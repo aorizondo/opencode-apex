@@ -5,6 +5,39 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-11-30
+
+### Added (Advisor)
+
+- **Advisor sees your real conversation, not just the bare permission request.** New
+  `advisor.conversationContext` (default `true`) and `advisor.conversationMessages` (default
+  `10`): before judging a permission, apex pulls your last user messages from the actual
+  session tree (`session.context`) and adds them to the request as `{{conversation}}`, so a
+  permission you already granted in plain chat ("you can run X from now on") is taken into
+  account — the same way a model that simply has the full conversation in context would.
+  Only `type: "user"` messages are used (never model/tool text — that would be a
+  prompt-injection vector), each one is redacted through Redact's own engine before leaving
+  the requesting session, and the block is folded into the decision cache key so a stale
+  cached `deny` isn't served after you grant permission mid-conversation.
+
+### Changed
+
+- **Advisor session is archived automatically.** It was cluttering the desktop app's session
+  list — one per active session tree, never meant to be opened by hand (the real audit trail is
+  `apex:auditlog`). `core/advisor-session.ts` now calls `session.update({ archived: true })` right
+  after creating it, and retrofits sessions created before this change on first reuse.
+
+### Added
+
+- **`cred` module — `/cred` command.** Declares secrets by exact literal (`/cred set
+  name=value`, `--from-env`, `--from-file`), so Redact masks them with recall 100% and no
+  guessing. Works with no model configured; `/cred learn "free text"` is an optional local-model
+  path (`cred.llm.enabled`, off by default) that only proposes a candidate — the value never
+  appears in the response, and nothing is saved until `/cred confirm`. New secrets apply to the
+  redaction engine immediately (no restart): `core/redact.ts` now accepts a pattern getter, and
+  `redact.ts` reads the cred store's literals on every redaction via a small shared singleton in
+  `core/cred.ts`.
+
 ## [0.5.1] — 2026-11-26
 
 ### Fixed

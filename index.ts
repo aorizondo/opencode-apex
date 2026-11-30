@@ -3,6 +3,8 @@
  *
  * Modules:
  * - redact: Secret detection (regex), encryption-based redaction, restore on tool input
+ * - cred: `/cred` command — user-declared secrets (literal match, no guessing), works
+ *   with or without a local model (`/cred set` vs. optional `/cred learn`)
  * - events: RPC event ingestion (callbacks/webhooks), subscriptions, delivery, tools.run
  * - advisor: allow/deny permission decisions via a dedicated agent + side session
  * - guard: meta-permissions per agent/tool/path (opt-in)
@@ -21,6 +23,7 @@ import { homedir } from "node:os"
 import { loadApexConfig, loadConfig, type ApexConfig } from "./core/config.js"
 import { emit as busEmit } from "./core/bus.js"
 import { register as registerRedact, createDefaultRedactConfig, type RedactConfig } from "./redact.js"
+import { register as registerCred, createDefaultCredConfig, type CredConfig } from "./cred.js"
 import { register as registerEvents, createDefaultEventsConfig, type EventsConfig } from "./events.js"
 import { register as registerAdvisor, createDefaultAdvisorConfig, type AdvisorConfig } from "./advisor.js"
 import { register as registerGuard, createDefaultGuardConfig, type GuardConfigShape } from "./guard.js"
@@ -36,6 +39,7 @@ const VERSION = "0.5.0"
 
 interface ModuleConfigs {
   redact: RedactConfig & { enabled: boolean }
+  cred: CredConfig & { enabled: boolean }
   events: EventsConfig & { enabled: boolean }
   advisor: AdvisorConfig & { enabled: boolean }
   guard: GuardConfigShape & { enabled: boolean }
@@ -48,6 +52,7 @@ interface ModuleConfigs {
 function getModuleConfigs(userConfig: ApexConfig): ModuleConfigs {
   return {
     redact: { ...createDefaultRedactConfig(), ...userConfig.redact, enabled: userConfig.modules?.redact ?? true },
+    cred: { ...createDefaultCredConfig(), ...userConfig.cred, enabled: userConfig.modules?.cred ?? true },
     events: { ...createDefaultEventsConfig(), ...userConfig.events, enabled: userConfig.modules?.events ?? true } as ModuleConfigs["events"],
     advisor: { ...createDefaultAdvisorConfig(), ...userConfig.advisor, enabled: userConfig.modules?.advisor ?? true },
     // Opt-in: sin reglas no hace nada útil, y con reglas mal puestas bloquea al
@@ -134,6 +139,12 @@ export default Plugin.define({
       // --- Feature modules (conditionally enabled) ---
       if (moduleConfigs.redact.enabled) {
         yield* registerRedact(ctx, moduleConfigs.redact)
+      }
+
+      // Independiente de redact: expone `/cred` y suma sus literales al motor
+      // de redacción vía el singleton de core/cred.ts (getActiveCredStore).
+      if (moduleConfigs.cred.enabled) {
+        yield* registerCred(ctx, moduleConfigs.cred)
       }
 
       const events = moduleConfigs.events.enabled ? yield* registerEvents(ctx, validatedConfig) : null

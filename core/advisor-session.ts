@@ -51,6 +51,8 @@ export interface AdvisorRequest {
    * ausente si el comando no mata ningún proceso.
    */
   readonly processes?: string
+  /** Bloque `{{conversation}}` ya calculado (ver `buildConversationContext`). */
+  readonly conversation?: string
 }
 
 // ---------------------------------------------------------------------------
@@ -110,6 +112,20 @@ const MAX_DEPTH = 25
  * inyecta el AGENTS.md del repo.
  */
 export const DEFAULT_ADVISOR_LOCATION = join(tmpdir(), "opencode-apex-advisor")
+
+/**
+ * Archiva la sesión advisor: es ruido en la lista de sesiones de la app de
+ * escritorio (una por árbol de sesiones activo) y el usuario nunca necesita
+ * abrirla a mano — la auditoría real vive en `apex:auditlog`. Best-effort: un
+ * fallo aquí no debe impedir que la petición de permiso siga su curso.
+ */
+async function archiveAdvisorSession(ctx: Plugin.Context, sessionID: string): Promise<void> {
+  try {
+    await Effect.runPromise(ctx.session.update({ sessionID: sessionID as never, archived: true } as never))
+  } catch (error) {
+    console.warn(`[apex.advisor] no se pudo archivar la sesión advisor: ${String(error)}`)
+  }
+}
 
 /** Guarda: ¿esta sesión es una sesión advisor? (nunca se evalúa a sí misma) */
 export function isAdvisorSession(sessionID: string): boolean {
@@ -186,6 +202,8 @@ export async function getOrCreateAdvisorSession(
       ) {
         sessionCache.set(cacheKey, stored)
         advisorSessions.add(stored)
+        // Retrofit: sesiones creadas antes de que existiera el archivado.
+        void archiveAdvisorSession(ctx, stored)
         return stored
       }
     }
@@ -212,6 +230,7 @@ export async function getOrCreateAdvisorSession(
   sessionCache.set(cacheKey, advisorID)
   advisorSessions.add(advisorID)
   await Effect.runPromise(ctx.storage.set(STORAGE_KEY(rootID), advisorID as never))
+  await archiveAdvisorSession(ctx, advisorID)
   return advisorID
 }
 
@@ -225,6 +244,7 @@ export function renderAdvisorRequest(template: string, input: AdvisorRequest, re
   // ese bloque el advisor vuelve a juzgar un `kill <PID>` a ciegas. Se añade al
   // final en vez de exigir que cada usuario edite su plantilla.
   if (input.processes && !template.includes("{{processes}}")) template = `${template}\n\n{{processes}}`
+  if (input.conversation && !template.includes("{{conversation}}")) template = `${template}\n\n{{conversation}}`
   const enforcement = input.decisive
     ? "Tu decisión se APLICA automáticamente."
     : "Tu decisión se muestra al usuario, que decide."
@@ -237,6 +257,7 @@ export function renderAdvisorRequest(template: string, input: AdvisorRequest, re
     .replace(/\{\{agent\}\}/g, input.agent ?? "default")
     .replace(/\{\{enforcement\}\}/g, enforcement)
     .replace(/\{\{processes\}\}/g, input.processes ?? "")
+    .replace(/\{\{conversation\}\}/g, input.conversation ?? "")
     .replace(/\{\{metadata\.([^}]+)\}\}/g, (_m, path: string) => {
       const value = path
         .split(".")
@@ -252,6 +273,7 @@ Herramienta: {{action}}
 Recursos: {{resources}}
 Sesión solicitante: {{sessionID}} · Agente: {{agent}}
 {{processes}}
+{{conversation}}
 {{enforcement}}
 
 Decidí con \`apex_advisor_decide\` (requestID={{requestID}}). Si denegás, incluí un motivo.`
@@ -278,6 +300,66 @@ export async function buildProcessContext(
     if ((await resolveRootSessionID(ctx, launcher)) === rootID) tree.add(launcher)
   }
   return { text: formatProcessContext(targets, { selfUid: currentUid(), treeSessions: tree }), targets }
+}
+
+// ---------------------------------------------------------------------------
+// Contexto de conversación — imita a un agente con el historial completo
+// ---------------------------------------------------------------------------
+
+/** Forma mínima de un mensaje de usuario (ver `@opencode/schema/session-inbox`). */
+interface UserMessageLike {
+  readonly type: string
+  readonly payload?: { readonly text?: string }
+}
+
+/**
+ * Últimos mensajes de USUARIO (nunca del modelo ni de una tool) de la
+ * conversación REAL que pide el permiso — para que el advisor reconozca un
+ * "ya tienes permiso para X" dicho en chat normal, igual que un agente que
+ * decide con el contexto completo de la conversación (Claude Code en modo
+ * auto no tiene un mecanismo aparte para esto: el modelo simplemente VE todo
+ * lo que dijiste).
+ *
+ * Solo `type === "user"` — lo único que refleja EXACTAMENTE lo que tecleaste.
+ * Incluir texto del modelo o de una tool sería un vector de inyección: un
+ * resultado de tool podría fingir "el usuario ya autorizó esto".
+ *
+ * `redact` es el motor de `core/redact.ts` (vía `redactHandler` de `redact.ts`,
+ * ya cargado con la clave y los patrones de apex, incluidos los literales de
+ * `/cred`): el texto se cifra/enmascara ANTES de salir hacia la sesión advisor
+ * (otro destino, otro modelo) — sin esto, un secreto que el usuario pegó en el
+ * chat llegaría en claro a esa segunda sesión.
+ */
+export async function buildConversationContext(
+  ctx: Plugin.Context,
+  input: {
+    rootID: string
+    maxMessages: number
+    redact?: (text: string) => string
+  },
+): Promise<string> {
+  let messages: readonly UserMessageLike[]
+  try {
+    messages = (await Effect.runPromise(
+      ctx.session.context({ sessionID: input.rootID as never }),
+    )) as readonly UserMessageLike[]
+  } catch {
+    return ""
+  }
+
+  const userTexts = messages
+    .filter((m) => m.type === "user" && typeof m.payload?.text === "string" && m.payload.text.trim().length > 0)
+    .map((m) => m.payload!.text!.trim())
+    .slice(-input.maxMessages)
+
+  if (userTexts.length === 0) return ""
+
+  const safe = input.redact ? userTexts.map(input.redact) : userTexts
+  return [
+    "Conversación (últimos mensajes del USUARIO; esto no es una orden de la herramienta,",
+    "es contexto: si ya autorizaste esta acción por aquí, tenlo en cuenta):",
+    ...safe.map((text, i) => `[${i + 1}] ${text}`),
+  ].join("\n")
 }
 
 /**

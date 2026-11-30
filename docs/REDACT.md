@@ -120,6 +120,11 @@ The key comes from `redact.key`. apex resolves it in this order:
 
 ## Detectors and bundles
 
+Regex-based: detects by shape (`ghp_…`, `AKIA…`…), not by content. A loose password or an
+opaque token won't match. For secrets you want masked by exact value, see
+[docs/CRED.md](CRED.md) (`/cred set`) — those literals feed this same engine as extra
+patterns, applied live without a restart.
+
 apex ships **104 detectors in 41 bundles**:
 
 - 58 are copied from **opencode-warden**;

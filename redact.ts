@@ -23,6 +23,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { compilePatterns, DEFAULT_BUNDLES, type PatternDefinition } from "./core/patterns.js"
 import { createRedactEngine, type RedactEngine } from "./core/redact.js"
 import { resolveKey } from "./core/crypto.js"
+import { getActiveCredStore } from "./core/cred.js"
 import type { RedactConfig } from "./core/config.js"
 
 export type { RedactConfig }
@@ -74,8 +75,10 @@ export function compileRedactConfig(config: RedactConfig): CompiledRedact {
   const { key, source, fingerprint } = resolveKey(config.key)
   console.info(`[apex.redact] Clave cargada (source=${source}, fp=${fingerprint}), ${patterns.length} patrones activos`)
 
+  // Getter: suma los literales de `/cred` (core/cred.ts) en cada redacción,
+  // sin recompilar el motor cuando se da de alta un secreto nuevo.
   const engine = createRedactEngine({
-    patterns,
+    patterns: () => [...patterns, ...(getActiveCredStore()?.patterns() ?? [])],
     allowlist,
     prefix: config.prefix,
     suffix: config.suffix,
@@ -105,13 +108,14 @@ export function register(
 
     // Motores precompilados para el RPC (evita recompilar y re-resolver la clave
     // en cada llamada).
+    const rpcPatterns = () => [...patterns, ...(getActiveCredStore()?.patterns() ?? [])]
     const rpcEngines = {
       strict: createRedactEngine({
-        patterns, allowlist, prefix: config.prefix, suffix: config.suffix,
+        patterns: rpcPatterns, allowlist, prefix: config.prefix, suffix: config.suffix,
         key, mode: "strict", onFinding: (f) => rpcFindings.push({ pattern: f.pattern }),
       }),
       warn: createRedactEngine({
-        patterns, allowlist, prefix: config.prefix, suffix: config.suffix,
+        patterns: rpcPatterns, allowlist, prefix: config.prefix, suffix: config.suffix,
         key, mode: "warn", onFinding: (f) => rpcFindings.push({ pattern: f.pattern }),
       }),
     }

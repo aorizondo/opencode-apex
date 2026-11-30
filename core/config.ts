@@ -94,6 +94,26 @@ export interface EventsToolsConfig {
   timeoutMs: number
 }
 
+export interface CredLlmConfig {
+  /** Off por defecto: `/cred set` explícito no necesita modelo. Solo habilita `/cred learn`. */
+  enabled: boolean
+  /** Endpoint OpenAI-compatible de un servidor LOCAL (Ollama, llama.cpp, LM Studio). */
+  endpoint: string
+  model: string
+  timeoutMs: number
+  /**
+   * Si no está en true, un modelo remoto se rechaza con aviso: el propósito de
+   * `/cred learn` es no sacar el secreto de la máquina para identificarlo.
+   */
+  allowRemote: boolean
+}
+
+export interface CredConfig {
+  /** Secretos más cortos se rechazan (ver core/cred.ts). */
+  minLength: number
+  llm: CredLlmConfig
+}
+
 export interface AdvisorConfig {
   model?: string
   actions: string[]
@@ -102,6 +122,7 @@ export interface AdvisorConfig {
 
 export interface ApexConfig {
   redact: RedactConfig
+  cred: CredConfig
   events: EventsConfig
   advisor: AdvisorConfig
   guard: GuardConfigShape
@@ -127,6 +148,27 @@ const redactConfigSchema = z.object({
       toolInput: z.boolean().default(true),
     })
     .default(() => ({ toolInput: true })),
+})
+
+const DEFAULT_CRED_LLM = {
+  enabled: false,
+  endpoint: "http://127.0.0.1:11434/v1",
+  model: "qwen2.5:3b",
+  timeoutMs: 4000,
+  allowRemote: false,
+}
+
+const credLlmConfigSchema = z.object({
+  enabled: z.boolean().default(DEFAULT_CRED_LLM.enabled),
+  endpoint: z.string().default(DEFAULT_CRED_LLM.endpoint),
+  model: z.string().default(DEFAULT_CRED_LLM.model),
+  timeoutMs: z.number().int().positive().default(DEFAULT_CRED_LLM.timeoutMs),
+  allowRemote: z.boolean().default(DEFAULT_CRED_LLM.allowRemote),
+})
+
+const credConfigSchema = z.object({
+  minLength: z.number().int().positive().default(6),
+  llm: credLlmConfigSchema.default(() => ({ ...DEFAULT_CRED_LLM })),
 })
 
 const ruleConditionSchema = z.object({
@@ -199,6 +241,11 @@ const advisorConfigSchema = z.object({
   location: z.string().optional(),
   // Lee /proc antes de juzgar un kill: de quién es cada PID. Ver core/process-context.ts.
   processContext: z.boolean().default(true),
+  // Últimos mensajes de USUARIO (nunca del modelo/tools) de la sesión que pide el
+  // permiso, para que el advisor reconozca un permiso ya dado en chat normal —
+  // igual que un agente con el contexto completo (p. ej. Claude Code en modo auto).
+  conversationContext: z.boolean().default(true),
+  conversationMessages: z.number().int().positive().default(10),
 })
 
 const guardRuleSchema = z.object({
@@ -238,6 +285,7 @@ const browserConfigSchema = z.object({
 
 export const apexConfigSchema = z.object({
   redact: redactConfigSchema.default(() => ({ mode: "strict" as const, patterns: [], bundles: [...DEFAULT_BUNDLES], minConfidence: "medium" as const, allowlist: [], prefix: "[SECRET:", suffix: "]", key: "", restore: { toolInput: true } })),
+  cred: credConfigSchema.default(() => ({ minLength: 6, llm: { ...DEFAULT_CRED_LLM } })),
   events: eventsConfigSchema.default(() => ({ routing: "all" as const, subscriptions: [], server: {}, tools: defaultEventsTools() })),
   advisor: advisorConfigSchema.default(() => ({ actions: [], decisive: false, evaluate: "ask-only" as const, timeoutMs: 10000, processContext: true })),
   guard: guardConfigSchema.default(() => ({
@@ -259,6 +307,7 @@ export const apexConfigSchema = z.object({
   modules: z
     .object({
       redact: z.boolean().optional(),
+      cred: z.boolean().optional(),
       events: z.boolean().optional(),
       advisor: z.boolean().optional(),
       guard: z.boolean().optional(),

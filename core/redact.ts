@@ -19,7 +19,8 @@ import type { PatternDefinition } from "./patterns.js"
 export type RedactMode = "strict" | "warn"
 
 export interface RedactEngineOptions {
-  readonly patterns: readonly PatternDefinition[]
+  /** Estáticos, o un getter que añade patrones en caliente (p. ej. secretos de `/cred`). */
+  readonly patterns: readonly PatternDefinition[] | (() => readonly PatternDefinition[])
   readonly allowlist: readonly RegExp[]
   readonly prefix: string
   readonly suffix: string
@@ -100,7 +101,8 @@ export function createRedactEngine(options: RedactEngineOptions): RedactEngine {
     const overlapsProtected = (start: number, end: number): boolean =>
       protectedSpans.some((span) => start < span.end && end > span.start)
 
-    for (const pattern of patterns) {
+    const activePatterns = typeof patterns === "function" ? patterns() : patterns
+    for (const pattern of activePatterns) {
       // Copia con flag global para no mutar el estado compartido entre llamadas.
       const flags = pattern.regex.flags.includes("g")
         ? pattern.regex.flags

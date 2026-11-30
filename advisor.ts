@@ -24,11 +24,14 @@ import { ADVISOR_AGENT_ID, ensureAdvisorAgent } from "./core/advisor-agent.js"
 import { readOrCreateTemplate } from "./core/templates.js"
 import { registerAdvisorTool } from "./core/advisor-tool.js"
 import {
+  buildConversationContext,
   buildProcessContext,
   DEFAULT_ADVISOR_REQUEST_TEMPLATE,
   isAdvisorSession,
   requestAdvisorDecision,
+  resolveRootSessionID,
 } from "./core/advisor-session.js"
+import { redactHandler } from "./redact.js"
 
 // ---------------------------------------------------------------------------
 // Configuración
@@ -71,6 +74,15 @@ export interface AdvisorConfig {
    * esto el advisor ve `kill 1234` y nada más. Solo Linux; en otro sistema no añade nada.
    */
   processContext?: boolean
+  /**
+   * Incluye los últimos mensajes de USUARIO (nunca del modelo/tools) de la
+   * conversación real en la petición al advisor, para que reconozca un
+   * permiso ya dado en chat normal — igual que un agente con el contexto
+   * completo de la conversación. Default `true`. Ver `core/advisor-session.ts`.
+   */
+  conversationContext?: boolean
+  /** Cuántos mensajes de usuario recientes incluir. Default 10. */
+  conversationMessages?: number
 }
 
 // ---------------------------------------------------------------------------
@@ -182,6 +194,8 @@ export function register(
     const evaluateAll = config.evaluate === "all"
     const actionFilter = new Set(config.actions ?? [])
     const processContext = config.processContext ?? true
+    const conversationContext = config.conversationContext ?? true
+    const conversationMessages = config.conversationMessages ?? 10
 
     // 1. Agente advisor dedicado (upsert)
     yield* ensureAdvisorAgent(ctx, { model: config.model, system: config.system, decisive })
@@ -206,13 +220,25 @@ export function register(
         if (!evaluateAll && e.effect !== "ask") return
 
         const startedAt = Date.now()
-        // Se calcula ANTES de la caché: forma parte de la clave.
+        // Se calculan ANTES de la caché: ambos forman parte de la clave — si el
+        // usuario acaba de autorizar algo en el chat, la clave cambia y no se
+        // sirve un veredicto cacheado de antes de esa autorización.
         const processes = processContext
           ? await buildProcessContext(ctx, { sessionID: e.sessionID, action: e.action, resources: e.resources }).catch(
               () => null,
             )
           : null
-        const cacheKey = generateCacheKey(e.action, e.resources, processes?.text)
+        const conversation = conversationContext
+          ? await (async () => {
+              const rootID = await resolveRootSessionID(ctx, e.sessionID)
+              return buildConversationContext(ctx, {
+                rootID,
+                maxMessages: conversationMessages,
+                redact: redactHandler ? (text) => redactHandler!({ text }).redacted : undefined,
+              })
+            })().catch(() => "")
+          : ""
+        const cacheKey = generateCacheKey(e.action, e.resources, `${processes?.text ?? ""}\n${conversation}`)
 
         // Camino rápido: veredicto cacheado
         const cached = cache.get(cacheKey)
@@ -240,6 +266,7 @@ export function register(
           template,
           location: config.location,
           processes: processes?.text,
+          conversation,
         })
 
         if (!decision) {
@@ -308,5 +335,7 @@ export function createDefaultAdvisorConfig(): AdvisorConfig {
     actions: [],
     promptTemplate: DEFAULT_ADVISOR_REQUEST_TEMPLATE,
     processContext: true,
+    conversationContext: true,
+    conversationMessages: 10,
   }
 }

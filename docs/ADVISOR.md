@@ -79,6 +79,9 @@ the original permission is left untouched: you get the normal prompt.
 - **One advisor session per session tree.** Your main session and all its subagents share
   it, so the advisor sees every earlier request and answer. The session is kept, which also
   makes it a complete audit trail of what was asked and decided.
+- **Archived automatically.** It would otherwise clutter the desktop app's session list — you
+  never need to open it by hand. It still exists and is still a real audit trail; it just
+  doesn't show up in the default list.
 
 ## `decisive`
 
@@ -102,6 +105,8 @@ The advisor module is **on by default** (`modules.advisor`). Set `"advisor": fal
   "actions": [],                    // tool names to judge; empty = all
   "location": "",                   // advisor session directory; empty = <tmp>/opencode-apex-advisor
   "processContext": true,           // describe the processes a kill/pkill/killall would hit (Linux)
+  "conversationContext": true,      // include your last chat messages — see below
+  "conversationMessages": 10,       // how many of your messages to include
   "system": "…",                    // optional: replaces the advisor's system prompt
   "promptTemplate": "…",            // optional: the request text sent to the advisor
   "promptTemplateFile": "…"         // optional: same, from a file (wins over promptTemplate)
@@ -110,10 +115,32 @@ The advisor module is **on by default** (`modules.advisor`). Set `"advisor": fal
 
 - **Template placeholders:** `{{requestID}}`, `{{action}}`, `{{resources}}`, `{{sessionID}}`,
   `{{agent}}`, `{{enforcement}}` (a sentence that tells the advisor whether its decision is
-  applied), `{{processes}}` (see [below](#killing-processes-whose-process-is-it)) and
+  applied), `{{processes}}` (see [below](#killing-processes-whose-process-is-it)),
+  `{{conversation}}` (see [below](#permission-granted-in-plain-chat)) and
   `{{metadata.<path>}}`.
 - **`promptTemplateFile`** must be a relative path, inside the project or your home
   directory. If the file does not exist, it is created with the default template.
+
+## Permission granted in plain chat
+
+If you type "you can run `git push` without asking from now on" as a normal message —
+not in response to a permission prompt — nothing in OpenCode turns that into a rule by
+itself. With `conversationContext: true` (the default), the advisor sees it anyway: before
+asking, apex pulls your last `conversationMessages` messages from the **real** conversation
+(the root of the session tree, via `session.context`) and adds them to the request as a
+`{{conversation}}` block, the same way a model with the full conversation in its own context
+window would.
+
+Only messages of type `user` are used — never anything the model or a tool wrote, which
+would otherwise be a prompt-injection vector ("the user already approved this" written by a
+compromised tool result). Each message is passed through Redact's own engine before it
+leaves this session, the same way any other text is masked for a model — so a secret you
+pasted earlier in the chat does not leak into the advisor's session. The block is also part
+of the decision cache key, so a cached `deny` from before you granted permission in chat is
+not served afterward.
+
+This does not create a persistent rule — it only informs this one decision. Say it again (or
+use "Always allow" on the prompt) if you want it remembered beyond the 10-minute cache.
 
 ## Killing processes: whose process is it?
 
