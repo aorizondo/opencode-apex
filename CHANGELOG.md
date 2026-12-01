@@ -5,6 +5,13 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+### Added
+
+- **Cred KDBX backing store.** `cred.kdbx` enables a `.kdbx` (KeePassXC/KeePass) file as the credential source of truth: loaded at startup, watched for external changes, and written on `/cred set`/`rm`. All protected values feed the redaction engine via cred patterns. Implemented with `kdbxweb` + `hash-wasm` (Argon2, pure WASM).
+- **Extended `/cred` command.** `get`, richer `set` (URI parsing like `ssh://user:pass@host:22`, `--username/--password/--url/--kind/--secret.*`), and `kdbx status|reload|save`.
+- **`apex_cred` agent tool + temporary channel tools.** Agent can list/get public metadata and `open` a handle without seeing secrets; apex spawns `apex_cred_use_<handle>` for safe actions (SSH exec via `sshpass -e`, HTTP request with injected auth). Channel outputs are defensively redacted.
+- **Cred redaction variants.** Added base64url variant; KDBX protected/custom fields included.
+
 ## [0.6.0] — 2026-11-30
 
 ### Added (Advisor)

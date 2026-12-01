@@ -52,7 +52,13 @@ interface ModuleConfigs {
 function getModuleConfigs(userConfig: ApexConfig): ModuleConfigs {
   return {
     redact: { ...createDefaultRedactConfig(), ...userConfig.redact, enabled: userConfig.modules?.redact ?? true },
-    cred: { ...createDefaultCredConfig(), ...userConfig.cred, enabled: userConfig.modules?.cred ?? true },
+    cred: {
+      ...createDefaultCredConfig(),
+      ...userConfig.cred,
+      llm: { ...createDefaultCredConfig().llm, ...userConfig.cred?.llm },
+      kdbx: { ...createDefaultCredConfig().kdbx, ...userConfig.cred?.kdbx },
+      enabled: userConfig.modules?.cred ?? true,
+    },
     events: { ...createDefaultEventsConfig(), ...userConfig.events, enabled: userConfig.modules?.events ?? true } as ModuleConfigs["events"],
     advisor: { ...createDefaultAdvisorConfig(), ...userConfig.advisor, enabled: userConfig.modules?.advisor ?? true },
     // Opt-in: sin reglas no hace nada útil, y con reglas mal puestas bloquea al

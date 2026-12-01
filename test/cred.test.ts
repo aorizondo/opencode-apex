@@ -127,5 +127,43 @@ console.log("\n4. Singleton activo (cred.ts ↔ redact.ts)")
 }
 
 // ===========================================================================
+console.log("\n5. Entradas ricas, variantes y metadatos públicos")
+// ===========================================================================
+
+{
+  const { secretValuesOf, publicEntry } = await import(`${APEX}/core/cred.ts`)
+  const store = createCredStore({ key: KEY, minLength: 6 })
+  store.setEntry({
+    name: "api",
+    username: "svc",
+    password: "supersecret123",
+    url: "https://api.example.com/v1",
+    kind: "http-bearer",
+    fields: { token: "tok_abcdef123456", env: "prod" },
+    protectedFields: ["token"],
+  })
+  const e = store.get("api")
+  check("get() devuelve entrada", !!e)
+  check("secretValuesOf incluye password", secretValuesOf(e!).includes("supersecret123"))
+  check("secretValuesOf incluye token protegido", secretValuesOf(e!).includes("tok_abcdef123456"))
+  check("secretValuesOf no incluye campo público", !secretValuesOf(e!).includes("prod"))
+
+  const pub = publicEntry(e!) as any
+  check("publicEntry no filtra password", !JSON.stringify(pub).includes("supersecret123"))
+  check("publicEntry no filtra token", !JSON.stringify(pub).includes("tok_abcdef123456"))
+  check("publicEntry incluye name", pub.name === "api")
+  check("publicEntry incluye host", pub.host === "api.example.com")
+
+  const engine = createRedactEngine({
+    patterns: () => store.patterns(),
+    allowlist: [], prefix: "[SECRET:", suffix: "]", key: KEY, mode: "strict",
+  })
+  const b64url = Buffer.from("supersecret123", "utf8").toString("base64url")
+  const red = engine.redactText(`token tok_abcdef123456 ${b64url}`, "test")
+  check("redacta token protegido", !red.includes("tok_abcdef123456"))
+  check("redacta variante base64url", !red.includes(b64url))
+}
+
+// ===========================================================================
 console.log(`\n${passed} pasan, ${failed} fallan`)
 if (failed > 0) process.exit(1)

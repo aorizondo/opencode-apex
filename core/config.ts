@@ -108,10 +108,28 @@ export interface CredLlmConfig {
   allowRemote: boolean
 }
 
+export interface CredKdbxConfig {
+  /** Usar un fichero .kdbx como almacén principal (interoperable con KeePassXC). */
+  enabled: boolean
+  /** Ruta al .kdbx. Soporta ~. */
+  path: string
+  /** Contraseña del .kdbx: literal | env:VAR | file:/ruta. */
+  password: string
+  /** Fichero de clave opcional. */
+  keyFile: string
+  /** Crear el .kdbx si no existe. */
+  createIfMissing: boolean
+  /** Recargar cuando el fichero cambie en disco (interop con apps externas). */
+  watch: boolean
+  /** Nombre del grupo KDBX donde se guardan entradas creadas por apex. */
+  group: string
+}
+
 export interface CredConfig {
   /** Secretos más cortos se rechazan (ver core/cred.ts). */
   minLength: number
   llm: CredLlmConfig
+  kdbx: CredKdbxConfig
 }
 
 export interface AdvisorConfig {
@@ -158,6 +176,16 @@ const DEFAULT_CRED_LLM = {
   allowRemote: false,
 }
 
+const DEFAULT_CRED_KDBX = {
+  enabled: false,
+  path: "~/.config/opencode/apex-creds.kdbx",
+  password: "env:APEX_CRED_KDBX_PASSWORD",
+  keyFile: "",
+  createIfMissing: true,
+  watch: true,
+  group: "apex",
+}
+
 const credLlmConfigSchema = z.object({
   enabled: z.boolean().default(DEFAULT_CRED_LLM.enabled),
   endpoint: z.string().default(DEFAULT_CRED_LLM.endpoint),
@@ -166,9 +194,20 @@ const credLlmConfigSchema = z.object({
   allowRemote: z.boolean().default(DEFAULT_CRED_LLM.allowRemote),
 })
 
+const credKdbxConfigSchema = z.object({
+  enabled: z.boolean().default(DEFAULT_CRED_KDBX.enabled),
+  path: z.string().default(DEFAULT_CRED_KDBX.path),
+  password: z.string().default(DEFAULT_CRED_KDBX.password),
+  keyFile: z.string().default(DEFAULT_CRED_KDBX.keyFile),
+  createIfMissing: z.boolean().default(DEFAULT_CRED_KDBX.createIfMissing),
+  watch: z.boolean().default(DEFAULT_CRED_KDBX.watch),
+  group: z.string().default(DEFAULT_CRED_KDBX.group),
+})
+
 const credConfigSchema = z.object({
   minLength: z.number().int().positive().default(6),
   llm: credLlmConfigSchema.default(() => ({ ...DEFAULT_CRED_LLM })),
+  kdbx: credKdbxConfigSchema.default(() => ({ ...DEFAULT_CRED_KDBX })),
 })
 
 const ruleConditionSchema = z.object({
@@ -285,7 +324,7 @@ const browserConfigSchema = z.object({
 
 export const apexConfigSchema = z.object({
   redact: redactConfigSchema.default(() => ({ mode: "strict" as const, patterns: [], bundles: [...DEFAULT_BUNDLES], minConfidence: "medium" as const, allowlist: [], prefix: "[SECRET:", suffix: "]", key: "", restore: { toolInput: true } })),
-  cred: credConfigSchema.default(() => ({ minLength: 6, llm: { ...DEFAULT_CRED_LLM } })),
+  cred: credConfigSchema.default(() => ({ minLength: 6, llm: { ...DEFAULT_CRED_LLM }, kdbx: { ...DEFAULT_CRED_KDBX } })),
   events: eventsConfigSchema.default(() => ({ routing: "all" as const, subscriptions: [], server: {}, tools: defaultEventsTools() })),
   advisor: advisorConfigSchema.default(() => ({ actions: [], decisive: false, evaluate: "ask-only" as const, timeoutMs: 10000, processContext: true })),
   guard: guardConfigSchema.default(() => ({

@@ -81,12 +81,13 @@ but are overridden by the local file.
 Each module has exactly one switch, under `modules`:
 
 ```jsonc
-"modules": { "redact": true, "events": true, "advisor": true, "guard": false, "browser": false, "tempAccess": true, "endpoints": true }
+"modules": { "redact": true, "cred": true, "events": true, "advisor": true, "guard": false, "browser": false, "tempAccess": true, "endpoints": true }
 ```
 
 | Module | Default when the key is omitted |
 | --- | --- |
 | `redact` | on |
+| `cred` | on |
 | `events` | on |
 | `advisor` | on |
 | `guard` | **off** (it can block the agent if its rules are wrong, so you opt in) |
