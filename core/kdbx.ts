@@ -308,7 +308,8 @@ export async function openKdbxStore(options: OpenKdbxOptions): Promise<KdbxStore
 function writeAtomic(path: string, data: Buffer): void {
   mkdirSync(dirname(path), { recursive: true })
   const tmp = `${path}.tmp.${process.pid}.${Date.now()}`
-  writeFileSync(tmp, data)
+  // 0600: el fichero está cifrado, pero no hay motivo para que otros usuarios lo lean.
+  writeFileSync(tmp, data, { mode: 0o600 })
   renameSync(tmp, path)
 }
 

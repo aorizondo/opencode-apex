@@ -81,13 +81,14 @@ export function publicEntry(entry: CredEntry): Record<string, unknown> {
   if (entry.url) {
     try {
       const u = new URL(entry.url)
-      out.url = `${u.protocol}//${u.host}${u.pathname}${u.search}`
+      // Sin query: ahí suelen viajar tokens (?api_key=…).
+      out.url = `${u.protocol}//${u.host}${u.pathname}`
       out.host = u.hostname
       out.protocol = u.protocol.replace(/:$/, "")
       if (u.port) out.port = Number(u.port)
       if (u.username) out.urlUsername = decodeURIComponent(u.username)
     } catch {
-      out.url = entry.url.replace(/:\/\/([^:@/\s]+):([^@/\s]+)@/, "://$1:***@")
+      out.url = entry.url.replace(/:\/\/[^@/\s]*@/, "://***@").replace(/[?#].*$/, "")
     }
   }
   const publicFields = Object.keys(entry.fields ?? {}).filter(

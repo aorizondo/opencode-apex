@@ -21,10 +21,10 @@
 import { Effect } from "effect"
 import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
-import { existsSync, readFileSync, watch as fsWatch, type FSWatcher } from "node:fs"
+import { randomBytes } from "node:crypto"
+import { readFileSync, watch as fsWatch, type FSWatcher } from "node:fs"
 import { homedir } from "node:os"
-import { resolve as resolvePath } from "node:path"
-import { spawn } from "node:child_process"
+import { basename, dirname } from "node:path"
 import { resolveKey } from "./core/crypto.js"
 import {
   createCredStore,
@@ -36,6 +36,7 @@ import {
   type CredStore,
 } from "./core/cred.js"
 import { openKdbxStore, parseCredentialUri, inferKind, type KdbxStore } from "./core/kdbx.js"
+import { channelKind, channelUsage, isSupportedChannel, runChannelAction } from "./core/cred-channel.js"
 import type { CredConfig } from "./core/config.js"
 
 export type { CredConfig }
@@ -91,16 +92,35 @@ function resolveSecretSpec(spec: string | undefined): string | undefined {
   return raw
 }
 
-function redactKnownSecrets(text: string, store: CredStore): string {
-  // Redacción defensiva de salida: reemplaza cualquier valor secreto conocido.
-  let out = text
+/**
+ * Redacción defensiva de la salida de un canal: cualquier secreto del almacén
+ * (y las cadenas derivadas que se inyectaron, p. ej. el base64 de Basic) se
+ * sustituye antes de devolver nada al agente. El hook `context` de redact lo
+ * volvería a cazar, pero esta salida también va al log de la sesión.
+ */
+export function scrubSecrets(value: unknown, store: CredStore, extra: readonly string[] = []): unknown {
+  const needles: Array<[string, string]> = []
   for (const entry of store.entries()) {
     for (const secret of secretValuesOf(entry)) {
-      if (!secret || secret.length < 2) continue
-      out = out.split(secret).join(`[REDACTED:${entry.name}]`)
+      if (secret.length >= 4) needles.push([secret, `[REDACTED:${entry.name}]`])
     }
   }
-  return out
+  for (const s of extra) if (s && s.length >= 4) needles.push([s, "[REDACTED]"])
+  needles.sort((a, b) => b[0].length - a[0].length)
+  const scrub = (text: string): string => {
+    let out = text
+    for (const [needle, label] of needles) if (out.includes(needle)) out = out.split(needle).join(label)
+    return out
+  }
+  const walk = (v: unknown): unknown => {
+    if (typeof v === "string") return scrub(v)
+    if (Array.isArray(v)) return v.map(walk)
+    if (v && typeof v === "object") {
+      return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [scrub(k), walk(x)]))
+    }
+    return v
+  }
+  return walk(value)
 }
 
 function notify(ctx: Plugin.Context, sessionID: string, text: string): Effect.Effect<void> {
@@ -322,18 +342,25 @@ function credEntryFromKdbx(rec: ReturnType<KdbxStore["entries"]>[number]): CredE
   }
 }
 
-function syncKdbxToStore(kdbx: KdbxStore, store: CredStore): void {
-  // Reemplazar entradas que vienen del KDBX: estrategia simple — recargar todo.
-  // Conservamos el store como índice vivo; limpiamos entradas existentes y cargamos del KDBX.
+/**
+ * Vuelca el KDBX al índice en memoria. Todo secreto del fichero tiene que
+ * acabar en el índice (es lo que se redacta), así que dos entradas con el mismo
+ * título, o sin título, NO se pisan: reciben un nombre único.
+ */
+export function syncKdbxToStore(kdbx: KdbxStore, store: CredStore): void {
   for (const name of store.list()) store.remove(name)
+  const used = new Set<string>()
   for (const rec of kdbx.entries()) {
     const entry = credEntryFromKdbx(rec)
-    const secrets = secretValuesOf(entry)
-    if (secrets.length === 0) continue
+    if (secretValuesOf(entry).length === 0) continue
+    const base = entry.name.trim() || `entry-${(rec.uuid ?? "").replace(/[^A-Za-z0-9]/g, "").slice(0, 8) || "untitled"}`
+    let name = base
+    for (let n = 2; used.has(name); n++) name = `${base}#${n}`
+    used.add(name)
     try {
-      store.setEntry(entry)
+      store.setEntry({ ...entry, name })
     } catch {
-      // entrada inválida/corta: ignorar pero no tumbar
+      // todos sus secretos son más cortos que minLength: no se indexa
     }
   }
 }
@@ -371,42 +398,11 @@ interface CredHandle {
   uses: number
 }
 
-interface HandleExecResult {
-  ok: boolean
-  output: unknown
-}
+const MAX_HANDLES = 16
+const HANDLE_TOOL_PREFIX = "apex_cred_use_"
 
 function makeHandleId(): string {
-  return Math.random().toString(36).slice(2, 10)
-}
-
-async function runProcess(
-  cmd: string,
-  args: string[],
-  opts: { env?: Record<string, string>; cwd?: string; timeoutMs?: number; stdin?: string },
-): Promise<{ code: number; stdout: string; stderr: string }> {
-  return await new Promise((resolveP, rejectP) => {
-    const child = spawn(cmd, args, {
-      cwd: opts.cwd,
-      env: { ...process.env, ...(opts.env ?? {}) },
-      stdio: ["pipe", "pipe", "pipe"],
-    })
-    let stdout = ""
-    let stderr = ""
-    child.stdout.on("data", (d) => (stdout += String(d)))
-    child.stderr.on("data", (d) => (stderr += String(d)))
-    child.on("error", rejectP)
-    const timer = setTimeout(() => {
-      child.kill("SIGTERM")
-      rejectP(new Error(`timeout after ${opts.timeoutMs ?? 30000}ms`))
-    }, opts.timeoutMs ?? 30000)
-    if (opts.stdin !== undefined) child.stdin.write(opts.stdin)
-    child.stdin.end()
-    child.on("close", (code) => {
-      clearTimeout(timer)
-      resolveP({ code: code ?? -1, stdout, stderr })
-    })
-  })
+  return randomBytes(4).toString("hex")
 }
 
 function safeUrlForMeta(url: string | undefined): string | undefined {
@@ -415,120 +411,8 @@ function safeUrlForMeta(url: string | undefined): string | undefined {
     const u = new URL(url)
     return `${u.protocol}//${u.host}${u.pathname}`
   } catch {
-    return url.replace(/:\/\/([^:@/\s]+):([^@/\s]+)@/, "://$1:***@")
+    return url.replace(/:\/\/[^@/\s]*@/, "://***@")
   }
-}
-
-async function executeHandleAction(
-  handle: CredHandle,
-  entry: CredEntry,
-  action: string,
-  params: Record<string, unknown>,
-  store: CredStore,
-): Promise<HandleExecResult> {
-  const kind = handle.kind || inferKind(entry)
-  const password = entry.password ?? entry.value ?? ""
-  const username = entry.username ?? ""
-
-  if (action === "describe") {
-    return { ok: true, output: publicEntry(entry) }
-  }
-
-  if (kind === "ssh" || action === "ssh.exec") {
-    if (action !== "exec" && action !== "ssh.exec") {
-      return { ok: false, output: `acción no soportada para ssh: ${action}. Usa exec.` }
-    }
-    const command = String(params.command ?? "")
-    if (!command) return { ok: false, output: "falta params.command" }
-    const u = entry.url ? new URL(entry.url) : null
-    const host = u?.hostname ?? String(params.host ?? "")
-    const port = u?.port || String(params.port ?? "22")
-    const user = username || u?.username || String(params.user ?? "")
-    if (!host || !user) return { ok: false, output: "credencial ssh incompleta: falta host/user" }
-
-    // Usar sshpass -e para no exponer password en argv; si no está, error claro.
-    const args = [
-      "-e",
-      "ssh",
-      "-o", "StrictHostKeyChecking=accept-new",
-      "-p", port,
-      `${user}@${host}`,
-      command,
-    ]
-    try {
-      const r = await runProcess("sshpass", args, {
-        env: { SSHPASS: password },
-        timeoutMs: Number(params.timeoutMs ?? 30000),
-      })
-      return {
-        ok: r.code === 0,
-        output: {
-          code: r.code,
-          stdout: redactKnownSecrets(r.stdout, store),
-          stderr: redactKnownSecrets(r.stderr, store),
-        },
-      }
-    } catch (error) {
-      return { ok: false, output: `ssh falló (${String(error)}). Requiere sshpass instalado.` }
-    }
-  }
-
-  if (kind === "http" || kind === "http-bearer" || kind === "http-basic" || kind === "api-key" || action === "http.request") {
-    if (action !== "request" && action !== "http.request") {
-      return { ok: false, output: `acción no soportada para http: ${action}. Usa request.` }
-    }
-    const method = String(params.method ?? "GET").toUpperCase()
-    const rawUrl = String(params.url ?? entry.url ?? "")
-    if (!rawUrl) return { ok: false, output: "falta url" }
-    const headers = new Headers()
-    const inHeaders = (params.headers ?? {}) as Record<string, string>
-    for (const [k, v] of Object.entries(inHeaders)) headers.set(k, String(v))
-
-    // Inyectar credencial según kind/campos
-    if (kind === "http-bearer" || entry.fields?.["token"] || entry.protectedFields?.includes("token")) {
-      const token = entry.fields?.["token"] ?? password
-      if (token && !headers.has("authorization")) headers.set("authorization", `Bearer ${token}`)
-    } else if (kind === "http-basic" || (username && password)) {
-      if (!headers.has("authorization") && username) {
-        headers.set("authorization", `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`)
-      }
-    } else if (kind === "api-key") {
-      const headerName = String(entry.fields?.["header"] ?? params.header ?? "x-api-key")
-      const key = entry.fields?.["apiKey"] ?? entry.fields?.["apikey"] ?? password
-      if (key && !headers.has(headerName)) headers.set(headerName, key)
-    }
-
-    const body = params.body !== undefined ? (typeof params.body === "string" ? params.body : JSON.stringify(params.body)) : undefined
-    if (body && !headers.has("content-type") && typeof params.body === "object") headers.set("content-type", "application/json")
-
-    try {
-      const resp = await fetch(rawUrl, { method, headers, body })
-      const text = await resp.text()
-      const limited = text.length > 20000 ? text.slice(0, 20000) + "\n...[truncado]" : text
-      return {
-        ok: resp.ok,
-        output: {
-          status: resp.status,
-          ok: resp.ok,
-          headers: Object.fromEntries(resp.headers.entries()),
-          body: redactKnownSecrets(limited, store),
-        },
-      }
-    } catch (error) {
-      return { ok: false, output: `http request falló: ${String(error)}` }
-    }
-  }
-
-  if (kind === "database") {
-    return {
-      ok: false,
-      output:
-        "canal database: no ejecuto queries directamente para evitar exponer URI/secreto. " +
-        "Usa un cliente externo con la credencial desde KDBX/tu almacén, o abre un canal ssh+comando si aplica.",
-    }
-  }
-
-  return { ok: false, output: `kind "${kind}" no tiene acción "${action}" soportada` }
 }
 
 // ---------------------------------------------------------------------------
@@ -574,20 +458,27 @@ export function register(
           const kdbxPath = expandHome(config.kdbx.path)
           try {
             let timer: ReturnType<typeof setTimeout> | null = null
-            watcher = fsWatch(kdbxPath, () => {
+            const file = basename(kdbxPath)
+            // Se vigila el DIRECTORIO: KeePassXC (y apex) guardan escribiendo un
+            // temporal y renombrando, y un watcher sobre el fichero se queda
+            // mirando el inodo viejo tras el primer guardado.
+            watcher = fsWatch(dirname(kdbxPath), (_event, changed) => {
+              if (changed && String(changed) !== file) return
               if (timer) clearTimeout(timer)
               timer = setTimeout(() => {
                 void (async () => {
                   try {
-                    await kdbx?.reload()
+                    if (!kdbx) return
+                    await kdbx.reload()
                     if (kdbx) syncKdbxToStore(kdbx, store)
-                    console.info("[apex.cred] KDBX recargado por cambio externo")
                   } catch (error) {
-                    console.warn(`[apex.cred] recarga KDBX falló: ${String(error)}`)
+                    // Guardado a medias o contraseña cambiada: se conserva el último índice válido.
+                    console.warn(`[apex.cred] KDBX reload failed, keeping the last good index: ${String(error)}`)
                   }
                 })()
-              }, 250)
+              }, 400)
             })
+            watcher.on("error", (error) => console.warn(`[apex.cred] KDBX watcher error: ${String(error)}`))
           } catch (error) {
             console.warn(`[apex.cred] no se pudo vigilar KDBX: ${String(error)}`)
           }
@@ -668,10 +559,17 @@ export function register(
             if (sub === "rm" || sub === "remove" || sub === "del") {
               const name = restParts[0]
               if (!name) { yield* notify(ctx, input.sessionID, "apex cred: uso: /cred rm <nombre>"); return }
-              const removed = store.remove(name)
+              let removed = store.remove(name)
               if (removed) {
-                if (kdbx) yield* Effect.promise(() => removeEntryFromKdbx(kdbx!, name))
-                else yield* persist()
+                if (kdbx) {
+                  // El fichero manda: si allí no se pudo borrar (título duplicado o
+                  // fallo al guardar), se resincroniza para no dejar de redactar.
+                  const inFile = yield* Effect.promise(() => removeEntryFromKdbx(kdbx!, name).catch(() => false))
+                  if (!inFile) {
+                    syncKdbxToStore(kdbx, store)
+                    removed = !store.has(name)
+                  }
+                } else yield* persist()
               }
               yield* notify(ctx, input.sessionID, removed ? `apex cred: "${name}" eliminado` : `apex cred: "${name}" no existía`)
               return
@@ -714,9 +612,13 @@ export function register(
                 return
               }
               if (kdbx) {
-                yield* Effect.promise(() => persistEntryToKdbx(kdbx!, entry)).pipe(
-                  Effect.catch((e) => Effect.sync(() => console.warn(`[apex.cred] no se pudo guardar en KDBX: ${String(e)}`))),
+                const saveError = yield* Effect.promise(() =>
+                  persistEntryToKdbx(kdbx!, entry).then(() => null, (e) => String((e as Error)?.message ?? e)),
                 )
+                if (saveError) {
+                  yield* notify(ctx, input.sessionID, `apex cred: "${entry.name}" is redacted for this session but could NOT be saved to the KDBX file (${saveError})`)
+                  return
+                }
               } else {
                 yield* persist()
               }
@@ -792,139 +694,196 @@ export function register(
     })
 
     // ---------------------------------------------------------------------
-    // Herramienta del agente: apex_cred
+    // Herramienta del agente: apex_cred (+ herramientas efímeras por canal)
     // ---------------------------------------------------------------------
-    const dynamicTools = new Map<string, any>()
+    // Cada canal abierto publica su propia herramienta `apex_cred_use_<id>`:
+    // el transform se vuelve a ejecutar con `ctx.tool.reload()` al abrir/cerrar.
+    // `apex_cred action=use` hace lo mismo sin depender de que el host haya
+    // refrescado ya la lista de herramientas del turno en curso.
+    const reloadTools = (): Promise<void> =>
+      Effect.runPromise(ctx.tool.reload().pipe(Effect.catch(() => Effect.void))).catch(() => undefined)
 
-    const buildHandleTool = (handle: CredHandle) => ({
-      name: `apex_cred_use_${handle.id}`,
+    const useHandle = async (
+      id: string,
+      action: string,
+      params: Record<string, unknown>,
+    ): Promise<{ ok: boolean; output: unknown }> => {
+      const handle = handles.get(id)
+      if (!handle) return { ok: false, output: "channel closed or unknown: open it again with apex_cred action=open" }
+      const entry = store.get(handle.credentialName)
+      if (!entry) {
+        handles.delete(id)
+        await reloadTools()
+        return { ok: false, output: `credential "${handle.credentialName}" no longer exists; channel closed` }
+      }
+      if (action === "describe") return { ok: true, output: { ...publicEntry(entry), channel: handle.kind } }
+      handle.lastUsedAt = Date.now()
+      handle.uses += 1
+      try {
+        const result = await runChannelAction(handle.kind, entry, action, params)
+        return { ok: result.ok, output: scrubSecrets(result.output, store, result.injected) }
+      } catch (error) {
+        return { ok: false, output: scrubSecrets(`channel error: ${String((error as Error)?.message ?? error)}`, store) }
+      }
+    }
+
+    const useParams = {
+      type: "object",
       description:
-        `Canal temporal para usar la credencial "${handle.credentialName}" (${handle.kind}) sin exponer el secreto. ` +
-        `Acciones: describe, request (http/api), exec (ssh). Cierra con apex_cred action=close handle=${handle.id}.`,
+        "ssh exec: { command, stdin?, timeoutMs? }. http request: { method?, path? (or url on the same origin), headers?, body?, timeoutMs? }.",
+      additionalProperties: true,
+    } as const
+    const useOutput = {
+      type: "object",
+      properties: {
+        ok: { type: "boolean" },
+        output: { description: "Result with every known secret removed" },
+      },
+      required: ["ok"],
+      additionalProperties: true,
+    } as const
+
+    const handleTool = (handle: CredHandle) => ({
+      name: `${HANDLE_TOOL_PREFIX}${handle.id}`,
+      description:
+        `Temporary channel to the resource of credential "${handle.credentialName}" (${handle.kind}). apex injects the ` +
+        `secret; you never see it. ` +
+        (handle.kind === "ssh"
+          ? `action="exec" runs params.command on the credential's host.`
+          : `action="request" sends an HTTP request to the credential's own origin (params.path).`) +
+        ` action="describe" returns public metadata. Close with apex_cred action=close handle=${handle.id}.`,
       input: {
         type: "object",
         properties: {
-          action: { type: "string", description: "describe | request | exec" },
-          params: { type: "object", description: "Parámetros de la acción", additionalProperties: true },
+          action: { type: "string", enum: ["describe", "exec", "request"] },
+          params: useParams,
         },
         required: ["action"],
         additionalProperties: false,
       },
-      output: {
-        type: "object",
-        properties: {
-          ok: { type: "boolean" },
-          output: {},
-        },
-        required: ["ok"],
-        additionalProperties: true,
-      },
+      output: useOutput,
       execute: (rawInput: unknown) =>
         Effect.promise(async () => {
-          const input = (rawInput ?? {}) as { action: string; params?: Record<string, unknown> }
-          const current = handles.get(handle.id)
-          if (!current) return { output: { ok: false, output: "handle cerrado o inexistente" } }
-          const entry = store.get(current.credentialName)
-          if (!entry) return { output: { ok: false, output: "credencial no encontrada" } }
-          current.lastUsedAt = Date.now()
-          current.uses += 1
-          const result = await executeHandleAction(current, entry, input.action, input.params ?? {}, store)
-          // Redacción defensiva: nunca devolver secretos
-          const safe = JSON.parse(JSON.stringify(result.output, (_k, v) => (typeof v === "string" ? redactKnownSecrets(v, store) : v)))
-          return { output: { ok: result.ok, output: safe } }
+          const input = (rawInput ?? {}) as { action?: string; params?: Record<string, unknown> }
+          return { output: await useHandle(handle.id, String(input.action ?? ""), input.params ?? {}) }
         }),
     })
 
+    yield* Effect.addFinalizer(() => Effect.sync(() => handles.clear()))
+
     yield* ctx.tool.transform((editor) => {
-      // Herramienta principal
       editor.add({
         name: "apex_cred",
         description:
-          "Accede a credenciales almacenadas en apex sin exponer secretos al agente. " +
-          "Acciones: list, get (metadatos públicos), open (crea canal temporal y herramienta efímera), close, handles. " +
-          "Los secretos nunca se devuelven; para usarlos, abre un canal y llama a la herramienta apex_cred_use_<handle>.",
+          "Use stored credentials without ever seeing the secret. list/get return public metadata only (name, kind, " +
+          "host, username). open creates a temporary channel bound to the credential's own host and returns a handle " +
+          "plus a dedicated tool apex_cred_use_<handle>; reuse it as many times as needed. use runs an action on an " +
+          "open channel (same as calling its dedicated tool). close ends it; handles lists open channels.",
         input: {
           type: "object",
           properties: {
-            action: { type: "string", enum: ["list", "get", "open", "close", "handles"] },
-            name: { type: "string", description: "Nombre de credencial (get/open)" },
-            handle: { type: "string", description: "Id de handle (close)" },
-            mode: { type: "string", description: "Modo del canal: ssh|http|http-bearer|http-basic|api-key|auto" },
+            action: { type: "string", enum: ["list", "get", "open", "use", "close", "handles"] },
+            name: { type: "string", description: "Credential name (get, open)" },
+            handle: { type: "string", description: "Channel handle (use, close)" },
+            mode: {
+              type: "string",
+              enum: ["auto", "ssh", "http-bearer", "http-basic", "api-key"],
+              description: "open: how to present the secret. auto (default) follows the credential's kind/URL",
+            },
+            do: { type: "string", enum: ["describe", "exec", "request"], description: "use: channel action" },
+            params: useParams,
           },
           required: ["action"],
           additionalProperties: false,
         },
-        output: { type: "object", properties: { ok: { type: "boolean" }, result: {} }, required: ["ok"], additionalProperties: true },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            result: { description: "Public metadata, channel info or the scrubbed result" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
         execute: (rawInput: unknown) =>
           Effect.promise(async () => {
-            const input = (rawInput ?? {}) as { action: string; name?: string; handle?: string; mode?: string }
-            const action = input.action
+            const input = (rawInput ?? {}) as {
+              action?: string; name?: string; handle?: string; mode?: string; do?: string; params?: Record<string, unknown>
+            }
+            const reply = (ok: boolean, result: unknown) => ({ output: { ok, result } })
 
-            if (action === "list") {
-              return {
-                output: {
-                  ok: true,
-                  result: store.entries().map((e) => publicEntry(e)),
-                },
+            switch (input.action) {
+              case "list":
+                return reply(true, store.entries().map((e) => publicEntry(e)))
+
+              case "get": {
+                if (!input.name) return reply(false, "missing name")
+                const entry = store.get(input.name)
+                return entry ? reply(true, publicEntry(entry)) : reply(false, "credential not found")
               }
-            }
 
-            if (action === "get") {
-              if (!input.name) return { output: { ok: false, result: "falta name" } }
-              const entry = store.get(input.name)
-              if (!entry) return { output: { ok: false, result: "credencial no encontrada" } }
-              return { output: { ok: true, result: publicEntry(entry) } }
-            }
+              case "handles":
+                return reply(
+                  true,
+                  [...handles.values()].map((h) => ({
+                    handle: h.id, tool: `${HANDLE_TOOL_PREFIX}${h.id}`, credential: h.credentialName, kind: h.kind, uses: h.uses,
+                  })),
+                )
 
-            if (action === "handles") {
-              return { output: { ok: true, result: [...handles.values()] } }
-            }
-
-            if (action === "close") {
-              if (!input.handle) return { output: { ok: false, result: "falta handle" } }
-              const existed = handles.delete(input.handle)
-              dynamicTools.delete(input.handle)
-              return { output: { ok: existed, result: existed ? "cerrado" : "handle no encontrado" } }
-            }
-
-            if (action === "open") {
-              if (!input.name) return { output: { ok: false, result: "falta name" } }
-              const entry = store.get(input.name)
-              if (!entry) return { output: { ok: false, result: "credencial no encontrada" } }
-              const kind = input.mode && input.mode !== "auto" ? input.mode : (entry.kind ?? inferKind(entry))
-              const handle: CredHandle = {
-                id: makeHandleId(),
-                credentialName: entry.name,
-                kind,
-                createdAt: Date.now(),
-                lastUsedAt: Date.now(),
-                uses: 0,
+              case "open": {
+                if (!input.name) return reply(false, "missing name")
+                const entry = store.get(input.name)
+                if (!entry) return reply(false, "credential not found")
+                const kind = channelKind(entry, input.mode)
+                if (!isSupportedChannel(kind)) {
+                  return reply(
+                    false,
+                    `no channel for kind "${kind}". Supported: ssh (URL ssh://host[:port]) and http(s) with mode ` +
+                      `http-bearer | http-basic | api-key. Ask the user to add a URL to the credential.`,
+                  )
+                }
+                if (!entry.url) return reply(false, "credential has no URL, so there is no host to bind the channel to")
+                // Reutiliza el canal ya abierto para la misma credencial y modo.
+                const existing = [...handles.values()].find((h) => h.credentialName === entry.name && h.kind === kind)
+                const handle: CredHandle = existing ?? {
+                  id: makeHandleId(), credentialName: entry.name, kind, createdAt: Date.now(), lastUsedAt: Date.now(), uses: 0,
+                }
+                if (!existing) {
+                  if (handles.size >= MAX_HANDLES) return reply(false, `too many open channels (${MAX_HANDLES}): close one first`)
+                  handles.set(handle.id, handle)
+                  await reloadTools()
+                }
+                return reply(true, {
+                  handle: handle.id,
+                  tool: `${HANDLE_TOOL_PREFIX}${handle.id}`,
+                  credential: entry.name,
+                  kind,
+                  target: safeUrlForMeta(entry.url),
+                  usage: channelUsage(kind),
+                  fallback: `apex_cred { action: "use", handle: "${handle.id}", do, params } works too`,
+                })
               }
-              handles.set(handle.id, handle)
-              dynamicTools.set(handle.id, buildHandleTool(handle))
-              return {
-                output: {
-                  ok: true,
-                  result: {
-                    handle: handle.id,
-                    tool: `apex_cred_use_${handle.id}`,
-                    credential: entry.name,
-                    kind,
-                    usage: kind === "ssh"
-                      ? { action: "exec", params: { command: "ls -la" } }
-                      : { action: "request", params: { method: "GET", url: safeUrlForMeta(entry.url) ?? "https://...", headers: {}, body: undefined } },
-                    note: "La herramienta efímera usa el secreto internamente; no devuelve valores secretos.",
-                  },
-                },
-              }
-            }
 
-            return { output: { ok: false, result: `acción desconocida: ${action}` } }
+              case "use": {
+                if (!input.handle) return reply(false, "missing handle")
+                const r = await useHandle(input.handle, String(input.do ?? ""), input.params ?? {})
+                return reply(r.ok, r.output)
+              }
+
+              case "close": {
+                if (!input.handle) return reply(false, "missing handle")
+                const existed = handles.delete(input.handle)
+                if (existed) await reloadTools()
+                return reply(existed, existed ? "closed" : "handle not found")
+              }
+
+              default:
+                return reply(false, `unknown action: ${String(input.action)}`)
+            }
           }),
       })
 
-      // Herramientas efímeras de handles activos
-      for (const tool of dynamicTools.values()) editor.add(tool)
+      for (const handle of handles.values()) editor.add(handleTool(handle) as never)
     })
   })
 }

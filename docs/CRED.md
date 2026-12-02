@@ -64,8 +64,12 @@ verdad: interoperable con apps externas. apex lo lee al arrancar, vigila cambios
 - `password`/`keyFile`: soportan `env:VAR`, `file:/ruta` o literal. Preferir
   `env:`/`file:` con permisos restrictivos.
 - KDBX4 usa Argon2; la apertura se hace con `kdbxweb` + `hash-wasm` (WASM puro).
-- `watch`: recarga en cambios externos; si falla, se mantiene el último índice
-  válido en memoria.
+- `watch`: recarga en cambios externos (se vigila el directorio, así que
+  sobrevive a los guardados atómicos de KeePassXC); si falla, se mantiene el
+  último índice válido en memoria.
+- Todos los secretos del fichero se redactan: dos entradas con el mismo título
+  aparecen como `nombre` y `nombre#2`, y una sin título como `entry-<uuid>`.
+- El fichero se escribe con permisos `0600`.
 - Interoperabilidad: KeePassXC u otra app puede editar el `.kdbx`; apex recarga.
   Credenciales creadas por `/cred set` se guardan en el KDBX.
 
@@ -73,23 +77,44 @@ verdad: interoperable con apps externas. apex lo lee al arrancar, vigila cambios
 
 El agente no recibe secretos. Flujo:
 
-1. `apex_cred { action: "list" }` o `get` → metadatos públicos.
-2. `apex_cred { action: "open", name: "mi-cred", mode: "auto" }` → crea un
-   handle y registra una herramienta efímera `apex_cred_use_<handle>`.
-3. El agente llama a `apex_cred_use_<handle>` con acciones seguras; la
-   herramienta inyecta el secreto internamente y devuelve salida redactada.
-4. `apex_cred { action: "close", handle: "..." }` cierra el canal.
+1. `apex_cred { action: "list" }` o `get` → metadatos públicos (nombre, tipo,
+   host, usuario; la URL sale sin credenciales ni query).
+2. `apex_cred { action: "open", name: "mi-cred" }` → crea un canal y publica una
+   herramienta efímera `apex_cred_use_<handle>`. Abrir dos veces la misma
+   credencial devuelve el mismo canal.
+3. El agente llama a `apex_cred_use_<handle>` las veces que haga falta; apex
+   inyecta el secreto y devuelve la salida limpia. `apex_cred { action: "use",
+   handle, do, params }` hace lo mismo, por si el host aún no ha refrescado la
+   lista de herramientas del turno.
+4. `apex_cred { action: "close", handle }` cierra el canal y retira su
+   herramienta. `handles` lista los abiertos (máximo 16).
 
-Canales soportados:
+**El destino lo fija la credencial, no el agente.** Si el agente pudiera elegir
+host, le bastaría apuntar el canal a un servidor suyo para recibir el secreto:
 
-- `ssh`: `action: "exec", params: { command }`. Ejecuta por SSH usando `sshpass`
-  con `SSHPASS` en entorno (no en argv). Requiere `sshpass`.
-- `http`/`http-bearer`/`http-basic`/`api-key`: `action: "request", params: {
-  method, url, headers, body }`. Inyecta `Authorization`/API key según tipo.
-- `database`: no expone URI ni ejecuta queries directas; usar cliente externo o
-  canal ssh si aplica.
+- `ssh` (`action: "exec", params: { command, stdin?, timeoutMs? }`): host,
+  puerto y usuario salen de la credencial (`ssh://host[:puerto]`). La contraseña
+  se entrega por `SSH_ASKPASS` (OpenSSH ≥ 8.4): no va en argv ni necesita
+  `sshpass`.
+- `http-bearer` / `http-basic` / `api-key` (`action: "request", params: {
+  method?, path?, headers?, body?, timeoutMs? }`): solo se llama al mismo origen
+  (esquema + host + puerto) que la URL guardada; otro origen se rechaza sin
+  enviar nada, las redirecciones no se siguen y la cabecera de autenticación no
+  se puede sustituir. `api-key` usa la cabecera del campo `header`
+  (`x-api-key` por defecto) y el secreto del campo protegido `apiKey`.
+- Una credencial sin URL, o de otro tipo (`database`, `generic`), no abre canal.
 
-La salida del canal pasa por redacción defensiva antes de volver al agente.
+`mode` en `open` elige cómo presentar el secreto (`auto` por defecto: sigue el
+`kind` y la URL de la credencial).
+
+La salida del canal se limpia de cualquier secreto del almacén (y del base64 de
+Basic) antes de volver al agente. Un canal cuya credencial se borra se cierra
+solo. `apex_cred` no es invocable desde fuera por `tools.run`: el `deny` por
+defecto de `events.tools` cubre `apex_*`.
+
+Límite conocido: un comando ssh lo ejecuta el servidor remoto con los permisos
+de esa cuenta; el canal protege el secreto, no lo que el agente haga con el
+acceso.
 
 ## Modelo local opcional (`/cred learn`)
 

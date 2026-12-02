@@ -9,8 +9,18 @@ All notable changes to `opencode-apex`. Format based on
 
 - **Cred KDBX backing store.** `cred.kdbx` enables a `.kdbx` (KeePassXC/KeePass) file as the credential source of truth: loaded at startup, watched for external changes, and written on `/cred set`/`rm`. All protected values feed the redaction engine via cred patterns. Implemented with `kdbxweb` + `hash-wasm` (Argon2, pure WASM).
 - **Extended `/cred` command.** `get`, richer `set` (URI parsing like `ssh://user:pass@host:22`, `--username/--password/--url/--kind/--secret.*`), and `kdbx status|reload|save`.
-- **`apex_cred` agent tool + temporary channel tools.** Agent can list/get public metadata and `open` a handle without seeing secrets; apex spawns `apex_cred_use_<handle>` for safe actions (SSH exec via `sshpass -e`, HTTP request with injected auth). Channel outputs are defensively redacted.
+- **`apex_cred` agent tool + temporary channel tools.** Agent can list/get public metadata and `open` a handle without seeing secrets; apex spawns `apex_cred_use_<handle>` for safe actions (SSH exec, HTTP request with injected auth). Channel outputs are defensively redacted.
 - **Cred redaction variants.** Added base64url variant; KDBX protected/custom fields included.
+
+### Fixed
+
+- **`apex_cred` channels could send the secret to any host.** `request` accepted an arbitrary `url` and `exec` an arbitrary `host`, so an agent could point a channel at its own server and receive the `Authorization` header or the password. The destination now always comes from the credential: HTTP only reaches the stored URL's own origin (other origins are refused before anything is sent, redirects are not followed, the auth header cannot be overridden), and SSH takes host, port and user from the credential. Channel code moved to `core/cred-channel.ts`.
+- **Temporary `apex_cred_use_<handle>` tools never appeared.** They were only added when the tool transform first ran; opening or closing a channel now calls `ctx.tool.reload()`. `apex_cred action=use` is the same call without the dedicated tool.
+- **SSH channel no longer needs `sshpass`.** The password is handed over through `SSH_ASKPASS` (`SSH_ASKPASS_REQUIRE=force`), still never in argv. A malformed `ssh://` URL returns an error instead of throwing.
+- **KDBX entries sharing a title (or with no title) were left unredacted.** The second entry overwrote the first in the index; each now gets a unique name (`name#2`, `entry-<uuid>`).
+- **KDBX watcher went blind after the first atomic save.** It watched the file's inode; it now watches the directory. A failed reload keeps the last good index.
+- **KDBX file was created `0644`**; now `0600`. `/cred set` reports when the entry could not be saved to the file instead of claiming success.
+- Channel output is scrubbed of every stored secret and of derived strings (the Basic base64); public metadata no longer includes the URL query.
 
 ## [0.6.0] — 2026-11-30
 
