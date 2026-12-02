@@ -455,6 +455,32 @@ export function register(ctx: Plugin.Context, config: BrowserConfigShape): Effec
                 "keep the current one; pass an empty string to go back to cdpUrl discovery.",
             },
           },
+          // Desde plugin 2.4, devolver `{ output }` exige declarar su schema.
+          output: {
+            type: "object",
+            properties: {
+              mode: { type: "string", enum: ["external", "in-app", "auto"] },
+              source: { type: "string" },
+              target: {
+                type: "object",
+                properties: { cdpUrl: { type: "string" }, profile: { type: ["string", "null"] } },
+                additionalProperties: false,
+              },
+              connected: {
+                type: ["object", "null"],
+                properties: {
+                  profile: { type: ["string", "null"] },
+                  cdp: { type: ["string", "null"] },
+                  how: { type: ["string", "null"] },
+                },
+                additionalProperties: true,
+              },
+              attached: { type: "array", items: { type: "string" } },
+              error: { type: ["string", "null"] },
+            },
+            required: ["mode", "source", "target", "attached"],
+            additionalProperties: true,
+          },
           options: { namespace: "browser", permission: "browser", codemode: true },
           execute: (input, context) =>
             Effect.gen(function* () {

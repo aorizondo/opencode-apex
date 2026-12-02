@@ -1,6 +1,6 @@
 {
   "name": "opencode-apex",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Modular plugin for OpenCode V2 (>= 2.1): secret redaction, RPC callbacks/webhooks/watchers that wake agents, OpenTunnel endpoints + verified webhooks (cross-platform daemon), tools.run, AI permission advisor, guard meta-permissions, temp-directory access",
   "license": "MIT",
   "author": "Antonio Orizondo Leyva",
@@ -53,8 +53,8 @@
     "LICENSE"
   ],
   "dependencies": {
-    "@opencode/plugin": "^2.1.1",
-    "@opencode/plugin-browser": "^2.1.1",
+    "@opencode/plugin": "^2.4.3",
+    "@opencode/plugin-browser": "^2.4.3",
     "@opentunnel/client": "^0.7.0",
     "hash-wasm": "^4.12.0",
     "jsonc-parser": "^3.3.1",

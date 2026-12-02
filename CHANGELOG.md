@@ -5,6 +5,8 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [0.7.0] — 2026-12-02
+
 ### Added
 
 - **Cred KDBX backing store.** `cred.kdbx` enables a `.kdbx` (KeePassXC/KeePass) file as the credential source of truth: loaded at startup, watched for external changes, and written on `/cred set`/`rm`. All protected values feed the redaction engine via cred patterns. Implemented with `kdbxweb` + `hash-wasm` (Argon2, pure WASM).
@@ -21,6 +23,10 @@ All notable changes to `opencode-apex`. Format based on
 - **KDBX watcher went blind after the first atomic save.** It watched the file's inode; it now watches the directory. A failed reload keeps the last good index.
 - **KDBX file was created `0644`**; now `0600`. `/cred set` reports when the entry could not be saved to the file instead of claiming success.
 - Channel output is scrubbed of every stored secret and of derived strings (the Basic base64); public metadata no longer includes the URL query.
+
+### Changed
+
+- **`@opencode/plugin` / `@opencode/plugin-browser` bumped to `^2.4.3`** (a fresh npm install already resolved inside that range). Code adapted to the 2.4 plugin API: the tool execute `Context` now requires `tool.call`, which `tools.run` implements by delegating to another registered tool under the same `events.tools` allow/deny; `browser.target` declares the `output` schema it always returned; `index.ts` `VERSION` was stuck at 0.5.0 and now matches the package.
 
 ## [0.6.0] — 2026-11-30
 

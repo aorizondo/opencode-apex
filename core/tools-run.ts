@@ -20,6 +20,7 @@
 
 import { Effect } from "effect"
 import type { Scope } from "effect"
+import { Tool } from "@opencode/plugin/effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import type { EventsToolsConfig } from "./config.js"
 
@@ -140,14 +141,28 @@ export function makeToolsRunner(ctx: Plugin.Context, config: ToolsRunConfig) {
       if (!found) return fail(`tool not registered in this project: ${tool}`, agent)
 
       const sessionID = await session()
+      // Contexto sintético. `tool.call` (requerido desde plugin 2.4) delega en
+      // otra tool registrada con el MISMO allow/deny de events.tools: una tool
+      // no puede alcanzar vía nested call lo que tools.run le negaría directo.
+      const context: Parameters<(typeof found)["execute"]>[1] = {
+        sessionID: sessionID as never,
+        agent: agent as never,
+        messageID: `msg_apexrun${Date.now().toString(36)}` as never,
+        id: `apex_run_${Date.now().toString(36)}_${++seq}` as never,
+        progress: () => Effect.void,
+        tool: {
+          call: (name, callInput) => {
+            const toolError = (message: string) => Effect.fail(new Tool.Error({ message }))
+            const nestedBlocked = checkTool(name, config)
+            if (nestedBlocked) return toolError(nestedBlocked)
+            const nested = tools.find((candidate) => candidate.id === name)
+            if (!nested) return toolError(`tool not registered in this project: ${name}`)
+            return nested.execute(callInput ?? {}, context)
+          },
+        },
+      }
       const result = await Effect.runPromise(
-        found.execute(input.input ?? {}, {
-          sessionID: sessionID as never,
-          agent: agent as never,
-          messageID: `msg_apexrun${Date.now().toString(36)}` as never,
-          id: `apex_run_${Date.now().toString(36)}_${++seq}` as never,
-          progress: () => Effect.void,
-        }),
+        found.execute(input.input ?? {}, context),
         { signal: AbortSignal.timeout(input.timeoutMs ?? config.timeoutMs) },
       )
       return {
