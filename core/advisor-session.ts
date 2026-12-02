@@ -441,6 +441,27 @@ export async function buildConversationContext(
 }
 
 /**
+ * Pone (o crea) la sesión advisor del árbol y resincroniza su título con el
+ * título ACTUAL de la sesión objetivo, sin pedir ninguna decisión.
+ *
+ * Se llama en cada evaluación de permiso, también cuando el veredicto sale del
+ * cache: el usuario puede renombrar la sesión objetivo en cualquier momento y
+ * el título del advisor debe seguirlo aunque no haya ida al modelo.
+ * Best-effort: un fallo aquí no debe frenar la evaluación.
+ */
+export async function syncAdvisorTitleForRoot(
+  ctx: Plugin.Context,
+  rootID: string,
+  location?: string,
+): Promise<void> {
+  try {
+    await getOrCreateAdvisorSession(ctx, rootID, location)
+  } catch {
+    // best-effort: la evaluación del permiso sigue su curso
+  }
+}
+
+/**
  * Pide una decisión al advisor del árbol.
  * Devuelve null si: la sesión solicitante es la del advisor, no hay sesión
  * advisor disponible, o se agota el timeout.

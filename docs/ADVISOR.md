@@ -84,8 +84,9 @@ the original permission is left untouched: you get the normal prompt.
   guards. So you can tell which advisor decides for which conversation at a glance. If the
   target has no title yet, it reads `apex advisor → sesión <target id>`. The short id in
   brackets is stable even when you rename the target, and disambiguates two targets that share
-  a title. When you rename the target session, the advisor's title catches up on its next
-  permission request (it is refreshed each time, so a rename is picked up without extra work).
+  a title. Every permission evaluation refreshes the title — even when the verdict is served
+  from the 10-minute decision cache — so a rename is picked up on the very next permission
+  prompt, with no model round trip.
 - **Archived automatically.** It would otherwise clutter the desktop app's session list — you
   never need to open it by hand. It still exists and is still a real audit trail; it just
   doesn't show up in the default list. (If you want to see it, unarchive it; the distinctive

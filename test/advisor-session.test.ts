@@ -10,7 +10,7 @@ import { Effect } from "effect"
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 
-const { renderAdvisorRequest, buildConversationContext, DEFAULT_ADVISOR_REQUEST_TEMPLATE, advisorTitleFor, ensureAdvisorTitle } = await import(
+const { renderAdvisorRequest, buildConversationContext, DEFAULT_ADVISOR_REQUEST_TEMPLATE, advisorTitleFor, ensureAdvisorTitle, syncAdvisorTitleForRoot } = await import(
   `${APEX}/core/advisor-session.ts`
 )
 
@@ -204,6 +204,67 @@ function mockUpdateCtx() {
     threw = true
   }
   check("un fallo de session.update no se propaga (best-effort)", !threw)
+}
+
+// ===========================================================================
+console.log("\n5. syncAdvisorTitleForRoot — el título sigue al objetivo en cada evaluación")
+// ===========================================================================
+
+{
+  const titles: Record<string, string | undefined> = { ses_rootT2ABCDEF: "Deploy inicial" }
+  const stored: Record<string, string> = {}
+  const updates: Array<{ sessionID: string; title?: string }> = []
+  const created: unknown[] = []
+  const ctx = {
+    session: {
+      get: ({ sessionID }: { sessionID: string }) =>
+        Effect.succeed({
+          id: sessionID,
+          agent: sessionID.startsWith("ses_adv_") ? "apex-advisor" : "build",
+          title: titles[sessionID],
+          metadata: {},
+        }),
+      create: (input: unknown) => {
+        created.push(input)
+        return Effect.succeed({ id: "ses_adv_newT2" })
+      },
+      update: (input: { sessionID: string; title?: string }) => {
+        updates.push(input)
+        return Effect.succeed(undefined)
+      },
+    },
+    storage: {
+      get: (key: string) => (key in stored ? Effect.succeed(stored[key]) : Effect.fail(new Error("none"))),
+      set: (key: string, value: string) => {
+        stored[key] = value
+        return Effect.succeed(undefined)
+      },
+    },
+  } as never
+
+  // 1ª evaluación: crea la sesión advisor con el título de la objetivo.
+  await syncAdvisorTitleForRoot(ctx, "ses_rootT2ABCDEF")
+  const createdInput = created[0] as { title?: string }
+  check(
+    "crea la sesión advisor con el título distintivo",
+    created.length === 1 && createdInput.title === advisorTitleFor("Deploy inicial", "ses_rootT2ABCDEF"),
+    JSON.stringify(createdInput),
+  )
+
+  // 2ª evaluación tras renombrar la objetivo: sin ida al modelo, el título sigue.
+  titles["ses_rootT2ABCDEF"] = "Deploy renombrado"
+  await syncAdvisorTitleForRoot(ctx, "ses_rootT2ABCDEF")
+  // El archivado de la sesión también pasa por session.update: contar solo renombrados.
+  const renames = () => updates.filter((u) => "title" in u)
+  check(
+    "renombra al seguir tras el cambio de título del usuario",
+    renames().length === 1 && renames()[0]!.title === advisorTitleFor("Deploy renombrado", "ses_rootT2ABCDEF"),
+    JSON.stringify(updates),
+  )
+
+  // 3ª evaluación con el mismo título: idempotente, no reescribe.
+  await syncAdvisorTitleForRoot(ctx, "ses_rootT2ABCDEF")
+  check("no reescribe si el título no volvió a cambiar", renames().length === 1)
 }
 
 // ===========================================================================

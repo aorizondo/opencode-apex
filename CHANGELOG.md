@@ -11,10 +11,12 @@ All notable changes to `opencode-apex`. Format based on
   `apex advisor`, so with several active trees you could not tell which advisor decided for
   which conversation. The title is now `apex advisor → <target title> [<target short id>]`
   (or `apex advisor → sesión <id>` when the target has no title). The short id is stable
-  across renames and disambiguates equal titles; when you rename the target session, the
-  advisor's title is refreshed on its next permission request. New exports in
-  `core/advisor-session.ts`: `advisorTitleFor()` (pure) and `ensureAdvisorTitle()`
-  (best-effort, idempotent). The in-process advisor state cell moved to key `v2` to hold the
+  across renames and disambiguates equal titles; every permission evaluation refreshes it —
+  even when the verdict comes from the 10-minute decision cache, so a rename is picked up on
+  the next prompt without a model round trip (`syncAdvisorTitleForRoot`, called before the
+  cache fast-path in `advisor.ts`). New exports in `core/advisor-session.ts`:
+  `advisorTitleFor()` (pure), `ensureAdvisorTitle()` (best-effort, idempotent) and
+  `syncAdvisorTitleForRoot()`. The in-process advisor state cell moved to key `v2` to hold the
   last-applied title per advisor session.
 
 ## [0.7.0] — 2026-12-02

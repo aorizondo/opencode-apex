@@ -30,6 +30,7 @@ import {
   isAdvisorSession,
   requestAdvisorDecision,
   resolveRootSessionID,
+  syncAdvisorTitleForRoot,
 } from "./core/advisor-session.js"
 import { redactHandler } from "./redact.js"
 
@@ -228,15 +229,18 @@ export function register(
               () => null,
             )
           : null
+        const rootID = await resolveRootSessionID(ctx, e.sessionID)
+        // El título de la sesión advisor sigue a la objetivo en CADA evaluación,
+        // también cuando el veredicto salga del cache: el usuario puede renombrar
+        // la sesión en cualquier momento y la lista debe reflejarlo siempre.
+        await syncAdvisorTitleForRoot(ctx, rootID, config.location)
+
         const conversation = conversationContext
-          ? await (async () => {
-              const rootID = await resolveRootSessionID(ctx, e.sessionID)
-              return buildConversationContext(ctx, {
-                rootID,
-                maxMessages: conversationMessages,
-                redact: redactHandler ? (text) => redactHandler!({ text }).redacted : undefined,
-              })
-            })().catch(() => "")
+          ? await buildConversationContext(ctx, {
+              rootID,
+              maxMessages: conversationMessages,
+              redact: redactHandler ? (text) => redactHandler!({ text }).redacted : undefined,
+            }).catch(() => "")
           : ""
         const cacheKey = generateCacheKey(e.action, e.resources, `${processes?.text ?? ""}\n${conversation}`)
 
