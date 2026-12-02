@@ -10,7 +10,7 @@ import { Effect } from "effect"
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 
-const { renderAdvisorRequest, buildConversationContext, DEFAULT_ADVISOR_REQUEST_TEMPLATE } = await import(
+const { renderAdvisorRequest, buildConversationContext, DEFAULT_ADVISOR_REQUEST_TEMPLATE, advisorTitleFor, ensureAdvisorTitle } = await import(
   `${APEX}/core/advisor-session.ts`
 )
 
@@ -132,6 +132,78 @@ function mockCtx(messages: unknown[]) {
   } as never
   const result = await buildConversationContext(failingCtx, { rootID: "root_1", maxMessages: 10 })
   check("si session.context falla, devuelve vacío sin lanzar", result === "")
+}
+
+// ===========================================================================
+console.log("\n3. advisorTitleFor — título distintivo por sesión objetivo")
+// ===========================================================================
+
+{
+  check(
+    "incluye el título de la objetivo y su id corto",
+    advisorTitleFor("Refactor del parser", "ses_abc123XYZ789") === "apex advisor → Refactor del parser [XYZ789]",
+  )
+  check(
+    "sin título, usa solo el id corto",
+    advisorTitleFor("", "ses_abc123XYZ789") === "apex advisor → sesión XYZ789",
+  )
+  check(
+    "título undefined se trata como vacío",
+    advisorTitleFor(undefined, "ses_abc123XYZ789") === "apex advisor → sesión XYZ789",
+  )
+  const long = "x".repeat(100)
+  const t = advisorTitleFor(long, "ses_abcdef")
+  check("trunca títulos largos con …", t.includes("…") && t.length < 100)
+  check("id más corto que 6 se usa entero", advisorTitleFor("t", "ses") === "apex advisor → t [ses]")
+  check(
+    "dos objetivos con el mismo título se distinguen por el id",
+    advisorTitleFor("deploy", "ses_000111") !== advisorTitleFor("deploy", "ses_000222"),
+  )
+}
+
+// ===========================================================================
+console.log("\n4. ensureAdvisorTitle — renombra la sesión advisor, idempotente")
+// ===========================================================================
+
+function mockUpdateCtx() {
+  const updates: Array<{ sessionID: string; title?: string }> = []
+  const ctx = {
+    session: {
+      update: (input: { sessionID: string; title?: string }) => {
+        updates.push(input)
+        return Effect.succeed(undefined)
+      },
+    },
+  } as never
+  return { ctx, updates }
+}
+
+{
+  const { ctx, updates } = mockUpdateCtx()
+  const desired = await ensureAdvisorTitle(ctx, "ses_adv_A", "ses_rootAAAAAA", "Mi tarea")
+  check("devuelve el título deseado", desired === advisorTitleFor("Mi tarea", "ses_rootAAAAAA"))
+  check("aplica el título vía session.update", updates.length === 1 && updates[0]!.title === desired)
+
+  // Segunda llamada con el MISMO título: no vuelve a actualizar (idempotente).
+  await ensureAdvisorTitle(ctx, "ses_adv_A", "ses_rootAAAAAA", "Mi tarea")
+  check("no reescribe si el título no cambió", updates.length === 1)
+
+  // El usuario renombra la objetivo → el advisor se resincroniza.
+  await ensureAdvisorTitle(ctx, "ses_adv_A", "ses_rootAAAAAA", "Tarea renombrada")
+  check("al cambiar el título objetivo, reescribe", updates.length === 2 && updates[1]!.title!.includes("Tarea renombrada"))
+}
+
+{
+  const failingCtx = {
+    session: { update: () => Effect.fail(new Error("no se pudo")) },
+  } as never
+  let threw = false
+  try {
+    await ensureAdvisorTitle(failingCtx, "ses_adv_B", "ses_rootBBBBBB", "x")
+  } catch {
+    threw = true
+  }
+  check("un fallo de session.update no se propaga (best-effort)", !threw)
 }
 
 // ===========================================================================

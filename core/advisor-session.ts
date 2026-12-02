@@ -81,9 +81,11 @@ interface AdvisorCell {
   readonly advisorSessions: Set<string>
   /** requestID → resolver de la promesa pendiente */
   readonly pending: Map<string, (decision: AdvisorDecision) => void>
+  /** advisor sessionID → último título aplicado (evita updates redundantes) */
+  readonly titleApplied: Map<string, string>
 }
 
-const CELL_KEY = Symbol.for("apex.advisor.state.v1")
+const CELL_KEY = Symbol.for("apex.advisor.state.v2")
 
 function cell(): AdvisorCell {
   const holder = globalThis as Record<symbol, AdvisorCell | undefined>
@@ -93,6 +95,7 @@ function cell(): AdvisorCell {
     sessionCache: new Map(),
     advisorSessions: new Set(),
     pending: new Map(),
+    titleApplied: new Map(),
   }
   holder[CELL_KEY] = created
   return created
@@ -101,6 +104,7 @@ function cell(): AdvisorCell {
 const sessionCache = cell().sessionCache
 const advisorSessions = cell().advisorSessions
 const pending = cell().pending
+const titleApplied = cell().titleApplied
 
 const STORAGE_KEY = (rootID: string) => `apex:advisor:session:${rootID}`
 const MAX_DEPTH = 25
@@ -130,6 +134,68 @@ async function archiveAdvisorSession(ctx: Plugin.Context, sessionID: string): Pr
 /** Guarda: ¿esta sesión es una sesión advisor? (nunca se evalúa a sí misma) */
 export function isAdvisorSession(sessionID: string): boolean {
   return advisorSessions.has(sessionID)
+}
+
+// ---------------------------------------------------------------------------
+// Título distintivo de la sesión advisor
+// ---------------------------------------------------------------------------
+
+/** Longitud máxima del título de la sesión objetivo que se refleja en el advisor. */
+const MAX_TARGET_TITLE = 60
+
+/**
+ * Título de la sesión advisor, derivado de la sesión OBJETIVO (la raíz del
+ * árbol que atiende). Lleva el título actual de la objetivo —para reconocerla
+ * de un vistazo— y su id corto entre corchetes —estable aunque el usuario
+ * renombre la sesión, y desambigua dos sesiones con el mismo título—.
+ *
+ * El prefijo con flecha (`apex advisor → …`) deja claro en la lista de sesiones
+ * que es el advisor de esa otra sesión, no una conversación normal.
+ */
+export function advisorTitleFor(rootTitle: string | undefined, rootID: string): string {
+  const short = rootID.length > 6 ? rootID.slice(-6) : rootID
+  const title = (rootTitle ?? "").trim()
+  if (!title) return `apex advisor → sesión ${short}`
+  const clipped = title.length > MAX_TARGET_TITLE ? `${title.slice(0, MAX_TARGET_TITLE - 1)}…` : title
+  return `apex advisor → ${clipped} [${short}]`
+}
+
+/** Título actual de una sesión; undefined si no se puede leer. */
+async function getSessionTitle(ctx: Plugin.Context, sessionID: string): Promise<string | undefined> {
+  try {
+    const info = (await Effect.runPromise(ctx.session.get({ sessionID: sessionID as never }))) as
+      | { title?: string }
+      | undefined
+    return typeof info?.title === "string" ? info.title : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Pone (o actualiza) el título de la sesión advisor para que refleje el título
+ * ACTUAL de la sesión objetivo. Best-effort e idempotente: si el título ya es
+ * el correcto no toca nada (se recuerda el último aplicado por proceso), así
+ * que llamarlo en cada petición de permiso recoge los renombrados del usuario
+ * sin trabajo redundante. Devuelve el título deseado.
+ */
+export async function ensureAdvisorTitle(
+  ctx: Plugin.Context,
+  advisorID: string,
+  rootID: string,
+  rootTitle: string | undefined,
+): Promise<string> {
+  const desired = advisorTitleFor(rootTitle, rootID)
+  if (titleApplied.get(advisorID) === desired) return desired
+  try {
+    await Effect.runPromise(
+      ctx.session.update({ sessionID: advisorID as never, title: desired as never } as never),
+    )
+    titleApplied.set(advisorID, desired)
+  } catch (error) {
+    console.warn(`[apex.advisor] no se pudo renombrar la sesión advisor: ${String(error)}`)
+  }
+  return desired
 }
 
 /** Llamado por la herramienta del advisor para resolver una decisión pendiente. */
@@ -183,8 +249,16 @@ export async function getOrCreateAdvisorSession(
   const directory = isAbsolute(rawDir) ? normalize(rawDir) : join(process.cwd(), rawDir)
   const cacheKey = `${rootID}|${directory}`
 
+  // Título actual de la sesión objetivo: puede haber cambiado desde la última
+  // vez (el usuario la renombra), así que se lee en cada petición y se
+  // resincroniza el título del advisor abajo.
+  const rootTitle = await getSessionTitle(ctx, rootID)
+
   const cached = sessionCache.get(cacheKey)
-  if (cached) return cached
+  if (cached) {
+    await ensureAdvisorTitle(ctx, cached, rootID, rootTitle)
+    return cached
+  }
 
   // Persistida entre recargas (se valida que siga existiendo, que el agente sea
   // el advisor y que la location coincida; si no, se recrea).
@@ -204,6 +278,8 @@ export async function getOrCreateAdvisorSession(
         advisorSessions.add(stored)
         // Retrofit: sesiones creadas antes de que existiera el archivado.
         void archiveAdvisorSession(ctx, stored)
+        // Retrofit del título distintivo (sesiones creadas con "apex advisor" fijo).
+        await ensureAdvisorTitle(ctx, stored, rootID, rootTitle)
         return stored
       }
     }
@@ -217,10 +293,11 @@ export async function getOrCreateAdvisorSession(
     // si no se puede crear, se intenta crear la sesión igualmente
   }
 
+  const initialTitle = advisorTitleFor(rootTitle, rootID)
   const created = (await Effect.runPromise(
     ctx.session.create({
       agent: ADVISOR_AGENT_ID as never,
-      title: "apex advisor",
+      title: initialTitle,
       metadata: { apexAdvisorFor: rootID, apexAdvisorLocation: directory } as never,
       location: { directory } as never,
     } as never),
@@ -229,6 +306,7 @@ export async function getOrCreateAdvisorSession(
   const advisorID = created.id
   sessionCache.set(cacheKey, advisorID)
   advisorSessions.add(advisorID)
+  titleApplied.set(advisorID, initialTitle)
   await Effect.runPromise(ctx.storage.set(STORAGE_KEY(rootID), advisorID as never))
   await archiveAdvisorSession(ctx, advisorID)
   return advisorID
