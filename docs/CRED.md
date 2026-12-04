@@ -114,6 +114,11 @@ tres últimas piden los datos al usuario por **elicitation MCP** (protocolo
 
 `apex_cred_remove` pide confirmación con un formulario antes de borrar.
 
+El agente puede proponer `name`, `kind`, `username`, `url` y `header` al llamar a
+`apex_cred_add`: llegan al formulario como valores por defecto, que el usuario
+puede cambiar. Si hay que volver a preguntar, el formulario conserva lo ya
+escrito, salvo el secreto.
+
 **Qué ve cada parte.**
 
 | | Ve el secreto |

@@ -112,6 +112,24 @@ try {
   file = await read()
   check("…y nada en el .kdbx", file.get("nuevo") === undefined)
 
+  // Sugerencias del agente → valores por defecto; al repreguntar se conserva lo escrito, no el secreto.
+  mcp.answers.push(
+    { action: "accept", content: { kind: "api-key", secret: "short", username: "u-typed", url: "https://x.example.com", header: "x-key" } },
+    { action: "accept", content: { kind: "api-key", secret: "long-enough-secret", username: "u-typed", url: "https://x.example.com", header: "x-key" } },
+  )
+  const before = mcp.asked.length
+  const suggested = await mcp.call("cred_add", { name: "sugerida", kind: "api-key", username: "u-agent", url: "https://x.example.com", header: "x-key" })
+  const [first, second] = mcp.asked.slice(before)
+  const props = first?.requestedSchema.properties ?? {}
+  check(
+    "las sugerencias del agente rellenan el formulario",
+    props.username?.default === "u-agent" && props.url?.default === "https://x.example.com" && props.header?.default === "x-key" && props.kind?.default === "api-key",
+    props,
+  )
+  check("al repreguntar conserva lo escrito…", second?.requestedSchema.properties.username?.default === "u-typed", second?.requestedSchema.properties)
+  check("…pero nunca el secreto", second !== undefined && !JSON.stringify(second).includes("short") && second.requestedSchema.properties.secret.default === undefined)
+  check("y guarda con lo de la segunda ronda", !suggested.isError && (await read()).get("sugerida")?.username === "u-typed", suggested)
+
   // Edición: secreto vacío conserva; cambia usuario y renombra.
   mcp.answers.push({ action: "accept", content: { name: "gh", kind: "api-key", secret: "", username: "octocat", url: "https://api.github.com", header: "x-api-key" } })
   const edited = await mcp.call("cred_edit", { name: "github" })

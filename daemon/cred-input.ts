@@ -76,6 +76,9 @@ export const CRED_TOOLS = [
       properties: {
         name: { type: "string", description: "Suggested name (e.g. github, prod-db). Asked in the form if omitted." },
         kind: { type: "string", enum: KIND_VALUES, description: "Suggested kind (the user can change it)" },
+        username: { type: "string", description: "Suggested username, prefilled in the form" },
+        url: { type: "string", description: "Where it is used (https://api.example.com, ssh://host:22), prefilled in the form" },
+        header: { type: "string", description: "Header name for an API key (e.g. x-api-key), prefilled in the form" },
       },
       additionalProperties: false,
     },
@@ -160,7 +163,7 @@ async function addCredential(input: CredToolCall, target: CredTarget, state: Flo
   if (!state) {
     if (suggested && (await withKdbx(target, (kdbx) => kdbx.get(suggested))))
       return failure(`A credential named "${suggested}" already exists: use cred_edit to change it.`)
-    return askAdd(input.directory, target, { name: suggested, kind }, mint)
+    return askAdd(input.directory, target, { name: suggested, kind }, prefillFrom(input.args), mint)
   }
   if (state.tool !== "cred_add") return failure("Unexpected form state.")
   const stopped = stoppedBy(input.responses, "entry")
@@ -168,7 +171,8 @@ async function addCredential(input: CredToolCall, target: CredTarget, state: Flo
   const answer = acceptedContent(input.responses, "entry") ?? {}
   const name = state.name ?? text(answer.name)
   const secret = text(answer.secret)
-  const again = (problem: string) => askAdd(input.directory, target, state, mint, problem)
+  // Al repreguntar se conserva lo ya escrito, salvo el secreto.
+  const again = (problem: string) => askAdd(input.directory, target, state, prefillFrom(answer), mint, problem)
   if (!name) return again("The name is required.")
   if (!secret || secret.length < target.minLength)
     return again(`The secret must have at least ${target.minLength} characters.`)
@@ -196,21 +200,30 @@ async function askAdd(
   directory: string,
   target: CredTarget,
   state: { name?: string; kind?: string },
+  prefill: Prefill,
   mint: Mint,
   problem?: string,
 ): Promise<InputRequiredResult> {
   const properties: Record<string, unknown> = {
     ...(state.name
       ? {}
-      : { name: { type: "string", title: "Name", description: "How you and the agent refer to it (github, prod-db…)", minLength: 1 } }),
-    kind: { type: "string", title: "Kind", oneOf: CRED_KINDS, default: state.kind ?? "generic" },
+      : {
+          name: {
+            type: "string",
+            title: "Name",
+            description: "How you and the agent refer to it (github, prod-db…)",
+            minLength: 1,
+            ...withDefault(prefill.name),
+          },
+        }),
+    kind: { type: "string", title: "Kind", oneOf: CRED_KINDS, default: prefill.kind ?? state.kind ?? "generic" },
     secret: {
       type: "string",
       title: "Secret",
       description: `Password, token or API key, at least ${target.minLength} characters. It is visible while you type.`,
       minLength: target.minLength,
     },
-    ...publicFieldsSchema(),
+    ...publicFieldsSchema(prefill),
   }
   return inputRequired({
     inputRequests: {
@@ -235,18 +248,18 @@ async function editCredential(input: CredToolCall, target: CredTarget, state: Fl
   if (!name) return failure("name is required.")
   const current = await withKdbx(target, (kdbx) => kdbx.get(name))
   if (!current) return failure(`No credential named "${name}".`)
-  if (!state) return askEdit(input.directory, target, current, mint)
+  const { inferKind } = await kdbxModule()
+  if (!state) return askEdit(input.directory, target, current, prefillOf(current, inferKind), mint)
   if (state.tool !== "cred_edit") return failure("Unexpected form state.")
   const stopped = stoppedBy(input.responses, "entry")
   if (stopped) return stopped
   const answer = acceptedContent(input.responses, "entry") ?? {}
   const newName = text(answer.name) ?? name
   const secret = text(answer.secret)
-  const again = (problem: string) => askEdit(input.directory, target, current, mint, problem)
+  const again = (problem: string) => askEdit(input.directory, target, current, prefillFrom(answer), mint, problem)
   if (secret && secret.length < target.minLength)
     return again(`The secret must have at least ${target.minLength} characters (or leave it empty to keep it).`)
   const header = text(answer.header)
-  const { inferKind } = await kdbxModule()
   const otherFields = Object.fromEntries(Object.entries(current.fields).filter(([key]) => key !== "header"))
   // Sin cambiar el tipo propuesto se conserva el guardado (vacío = inferido por la URL).
   const kind = String(answer.kind)
@@ -277,19 +290,19 @@ async function askEdit(
   directory: string,
   target: CredTarget,
   current: KdbxEntryRecord,
+  prefill: Prefill,
   mint: Mint,
   problem?: string,
 ): Promise<InputRequiredResult> {
-  const { inferKind } = await kdbxModule()
   const properties = {
-    name: { type: "string", title: "Name", default: current.name, minLength: 1 },
-    kind: { type: "string", title: "Kind", oneOf: CRED_KINDS, default: editKind(current, inferKind) },
+    name: { type: "string", title: "Name", default: prefill.name ?? current.name, minLength: 1 },
+    kind: { type: "string", title: "Kind", oneOf: CRED_KINDS, default: prefill.kind ?? "generic" },
     secret: {
       type: "string",
       title: "New secret",
       description: `Leave it empty to keep the current one. At least ${target.minLength} characters; visible while you type.`,
     },
-    ...publicFieldsSchema(current),
+    ...publicFieldsSchema(prefill),
   }
   return inputRequired({
     inputRequests: {
@@ -342,24 +355,62 @@ function editKind(current: KdbxEntryRecord, inferKind: (record: KdbxEntryRecord)
   return KIND_VALUES.includes(kind) ? kind : "generic"
 }
 
-/** Campos públicos comunes a alta y edición (con los valores actuales al editar). */
-function publicFieldsSchema(current?: KdbxEntryRecord) {
-  const withDefault = (value: string | undefined) => (value ? { default: value } : {})
+/** Valores no secretos con los que se rellena un formulario. Nunca lleva el secreto. */
+interface Prefill {
+  readonly name?: string
+  readonly kind?: string
+  readonly username?: string
+  readonly url?: string
+  readonly header?: string
+  readonly notes?: string
+}
+
+/** De lo que llega sin validar: los argumentos del agente o la respuesta de una ronda anterior. */
+function prefillFrom(values: Record<string, unknown>): Prefill {
+  const kind = String(values.kind)
   return {
-    username: { type: "string", title: "Username", description: "Optional", ...withDefault(current?.username) },
+    name: text(values.name),
+    kind: KIND_VALUES.includes(kind) ? kind : undefined,
+    username: text(values.username),
+    url: text(values.url),
+    header: text(values.header),
+    notes: text(values.notes),
+  }
+}
+
+/** De lo guardado, para el primer formulario de edición. */
+function prefillOf(current: KdbxEntryRecord, inferKind: (record: KdbxEntryRecord) => string): Prefill {
+  return {
+    name: current.name,
+    kind: editKind(current, inferKind),
+    username: current.username,
+    url: current.url,
+    header: current.fields.header,
+    notes: current.notes,
+  }
+}
+
+function withDefault(value: string | undefined) {
+  return value ? { default: value } : {}
+}
+
+/** Campos públicos comunes a alta y edición. */
+function publicFieldsSchema(prefill: Prefill) {
+  return {
+    username: { type: "string", title: "Username", description: "Optional", ...withDefault(prefill.username) },
     url: {
       type: "string",
       title: "URL",
       description: "Optional. Where it is used (https://api.example.com, ssh://host:22): lets the agent open a channel to it.",
-      ...withDefault(current?.url),
+      ...withDefault(prefill.url),
     },
     header: {
       type: "string",
       title: "Header name",
       description: "Only for API keys (default x-api-key)",
-      ...withDefault(current?.fields.header),
+      ...withDefault(prefill.header),
     },
-    notes: { type: "string", title: "Notes", description: "Optional", ...withDefault(current?.notes) },
+    notes: { type: "string", title: "Notes", description: "Optional", ...withDefault(prefill.notes) },
   }
 }
 

@@ -12,8 +12,10 @@ All notable changes to `opencode-apex`. Format based on
   The last three ask the user with a form (form-mode elicitation, protocol 2026-07-28) and
   the daemon writes the answer straight into the project's KDBX: the model that called the
   tool gets only public metadata, never the secret. Invalid answers (short secret, name
-  taken) are asked again with the reason; `cred_remove` asks for confirmation. Flow state
-  travels in a signed, expiring `requestState` that never holds a secret.
+  taken) are asked again with the reason, keeping what was typed except the secret;
+  `cred_remove` asks for confirmation. The agent can suggest `name`, `kind`, `username`,
+  `url` and `header` for `cred_add`, which prefill the form. Flow state travels in a signed,
+  expiring `requestState` that never holds a secret.
 - **`/cred add [name]` and `/cred edit <name>`** open those forms (they run the MCP tool
   without the model, so nothing lands in the session history) and reload the KDBX so the
   new secret is redacted at once. `/cred add name=value`, `--from-env`, `--from-file` and
