@@ -30,14 +30,16 @@ Dos superficies:
 
 Notas:
 
-- **Las respuestas de `/cred` no entran al contexto del modelo.** Son mensajes
-  `synthetic` con `metadata.apexUiOnly`, y el módulo los quita en los hooks
-  `context`, `compaction` y `generate`: se ven en la sesión pero el modelo no
-  los recibe ni acaban en un resumen de compactación. Se entregan con
-  `delivery: "steer"` y `resume: false`: esperan en la bandeja y pasan a la
-  transcripción junto a la siguiente llamada real al modelo, sin lanzar un
-  turno propio. Con el servidor en `--log-level debug`, cada descarte deja
-  `[apex.cred] context: N respuesta(s) de /cred fuera de la petición`.
+- **Las respuestas de `/cred` se muestran al momento y no quedan en el contexto.**
+  Son mensajes `synthetic` con `metadata.apexUiOnly`, entregados con
+  `delivery: "queue"` y `resume: true`: la sesión corre un turno que los pone en
+  pantalla (la app solo enseña la `description` de un synthetic, así que el texto
+  llega como respuesta de ese turno). En una sesión claude-* lo contesta acpbridge,
+  gratis y tal cual (el texto empieza por `<!-- acp-notice -->`); en otro modelo,
+  un comentario HTML le pide repetir el bloque. Solo la petición de ese turno
+  lleva la respuesta: en las siguientes, en las compactaciones y en `generate` el
+  módulo quita la respuesta y el eco. Con el servidor en `--log-level debug`, cada
+  descarte deja `[apex.cred] context: N respuesta(s) de /cred fuera de la petición`.
 - El TUI no enmascara la entrada: `/cred set nombre=valor` puede quedar en
   historial del terminal. Preferir `--from-env` o `--from-file`.
 - `set` acepta URIs como `ssh://user:pass@host:22`; apex extrae

@@ -5,6 +5,29 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [0.8.1] — 2026-12-04
+
+### Fixed (Cred)
+
+- **`/cred help` (and every `/cred` reply) showed nothing.** A `synthetic` only appears when a
+  turn takes it from the inbox, and with `resume: false` that waited for the next prompt;
+  even then the app shows a synthetic by its one-line `description` only. Replies now use
+  `delivery: "queue"` with `resume: true`, so the session runs a turn that puts them on
+  screen right away: in a claude-* session acpbridge answers it itself, free and verbatim
+  (the text starts with its `<!-- acp-notice -->` marker); any other model is asked, in an
+  HTML comment, to repeat the block as is. The `context` hook keeps the reply only in that
+  turn's request; later requests, compactions and `generate` drop both the reply and the
+  text-only answer that echoed it.
+
+### Added (Advisor)
+
+- **`advisor.markRead`** (default `true`): when the advisor answers with
+  `apex_advisor_decide` and its turn ends, its session is marked read and archived again
+  (`session.prompt` unarchives it), so it no longer shows as unread in the app. A turn that
+  ends without a decision stays unread. The plugin API exposes neither `session.view` nor
+  `archived`, so apex calls its own server (`POST /api/session/:id/view`,
+  `PATCH /api/session/:id`) with the service password, read in-process and never exposed.
+
 ## [0.8.0] — 2026-12-04
 
 ### Added (Automations bridge)

@@ -16,11 +16,11 @@
  */
 
 import { createHash } from "node:crypto"
-import { Effect } from "effect"
+import { Effect, Stream } from "effect"
 import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { homedir } from "node:os"
-import { ADVISOR_AGENT_ID, ensureAdvisorAgent } from "./core/advisor-agent.js"
+import { ADVISOR_AGENT_ID, ADVISOR_TOOL_NAME, ensureAdvisorAgent } from "./core/advisor-agent.js"
 import { readOrCreateTemplate } from "./core/templates.js"
 import { registerAdvisorTool } from "./core/advisor-tool.js"
 import {
@@ -28,10 +28,15 @@ import {
   buildProcessContext,
   DEFAULT_ADVISOR_REQUEST_TEMPLATE,
   isAdvisorSession,
+  markAdvisorSessionRead,
+  noteAdvisorAnswered,
   requestAdvisorDecision,
   resolveRootSessionID,
   syncAdvisorTitleForRoot,
+  takeAdvisorAnswered,
+  type ServerCall,
 } from "./core/advisor-session.js"
+import { readServerPassword, resolveServerEndpoint } from "./core/server-endpoint.js"
 import { redactHandler } from "./redact.js"
 
 // ---------------------------------------------------------------------------
@@ -84,6 +89,13 @@ export interface AdvisorConfig {
   conversationContext?: boolean
   /** Cuántos mensajes de usuario recientes incluir. Default 10. */
   conversationMessages?: number
+  /**
+   * Cuando el advisor responde con su herramienta y acaba el turno, su sesión se
+   * marca leída (y se vuelve a archivar) para que no aparezca como "no leída" en
+   * la app. Si el turno acaba sin decidir, se deja sin leer: ahí sí hay algo que
+   * mirar. Default `true`.
+   */
+  markRead?: boolean
 }
 
 // ---------------------------------------------------------------------------
@@ -204,6 +216,29 @@ export function register(
     // 2. Única herramienta del advisor
     yield* registerAdvisorTool(ctx)
 
+    // 2b. Turno del advisor resuelto con su herramienta → sesión leída al acabar.
+    if (config.markRead ?? true) {
+      yield* ctx.tool.hook("execute.after", (event) =>
+        Effect.sync(() => {
+          if (event.tool !== ADVISOR_TOOL_NAME) return
+          if (event.agent === ADVISOR_AGENT_ID || isAdvisorSession(event.sessionID)) noteAdvisorAnswered(event.sessionID)
+        }),
+      )
+      const call = serverCall(ctx)
+      yield* ctx.event.subscribe({ types: ["session.execution.succeeded"] }).pipe(
+        Stream.mapEffect((event) =>
+          Effect.promise(async () => {
+            const sessionID = String((event.data as { sessionID?: unknown })?.sessionID ?? "")
+            if (!sessionID || !takeAdvisorAnswered(sessionID)) return
+            if (!(await markAdvisorSessionRead(ctx, sessionID, call)))
+              console.warn(`[apex.advisor] no se pudo marcar como leída la sesión advisor ${sessionID}`)
+          }),
+        ),
+        Stream.runDrain,
+        Effect.forkScoped,
+      )
+    }
+
     // 3. Caché de veredictos
     const cache = yield* Effect.promise(() => loadCache(ctx.storage))
 
@@ -308,6 +343,33 @@ export function register(
 }
 
 /**
+ * Llamadas HTTP del plugin a su propio servidor (Basic `opencode:<password>`).
+ * La dirección y el password se resuelven en cada llamada: el servicio puede
+ * haber reescrito su registro tras un reinicio.
+ */
+function serverCall(ctx: Plugin.Context): ServerCall {
+  return async (path, init) => {
+    const endpoint = resolveServerEndpoint({ directory: ctx.location?.directory ?? process.cwd() })
+    const password = readServerPassword(endpoint.auth.password)
+    if (!endpoint.baseUrl || !password) return false
+    try {
+      const response = await fetch(`${endpoint.baseUrl.replace(/\/+$/, "")}${path}`, {
+        method: init.method,
+        headers: {
+          authorization: `Basic ${Buffer.from(`${endpoint.auth.username}:${password}`).toString("base64")}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(init.body),
+        signal: AbortSignal.timeout(5000),
+      })
+      return response.ok
+    } catch {
+      return false
+    }
+  }
+}
+
+/**
  * Aplica la decisión al evento de permiso.
  *  - decisive=true  → allow/deny sustituyen el efecto (deny deja el motivo).
  *  - decisive=false → no se toca el efecto; la decisión se anota en el mensaje.
@@ -341,5 +403,6 @@ export function createDefaultAdvisorConfig(): AdvisorConfig {
     processContext: true,
     conversationContext: true,
     conversationMessages: 10,
+    markRead: true,
   }
 }

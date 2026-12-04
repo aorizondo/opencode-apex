@@ -285,6 +285,9 @@ const advisorConfigSchema = z.object({
   // igual que un agente con el contexto completo (p. ej. Claude Code en modo auto).
   conversationContext: z.boolean().default(true),
   conversationMessages: z.number().int().positive().default(10),
+  // Al acabar un turno en el que decidió con su herramienta, la sesión advisor se
+  // marca leída (y se re-archiva) para no salir como "no leída" en la app.
+  markRead: z.boolean().default(true),
 })
 
 const guardRuleSchema = z.object({

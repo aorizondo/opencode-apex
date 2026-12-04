@@ -6,6 +6,9 @@
  * (si esto se rompe, un reinicio del plugin "olvida" los secretos).
  */
 
+import { Effect } from "effect"
+import type { Scope } from "effect"
+
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 
 const { createCredStore, setActiveCredStore, getActiveCredStore } = await import(`${APEX}/core/cred.ts`)
@@ -320,8 +323,8 @@ console.log("\n8. /cred: respuestas solo para el usuario, fuera del contexto")
   const { dropUiOnlyMessages, UI_ONLY_KEY, CRED_HELP } = await import(`${APEX}/cred.ts`)
   const msgs = [
     { role: "user", content: "hola" },
-    { role: "user", content: CRED_HELP, metadata: { [UI_ONLY_KEY]: true } },
     { role: "assistant", content: "ok", metadata: { other: 1 } },
+    { role: "user", content: CRED_HELP, metadata: { [UI_ONLY_KEY]: true } },
     { role: "user", content: "x", metadata: { [UI_ONLY_KEY]: false } },
   ]
   const kept = dropUiOnlyMessages(msgs)
@@ -329,7 +332,58 @@ console.log("\n8. /cred: respuestas solo para el usuario, fuera del contexto")
   check("conserva los demás, incluido metadata ajena o false", kept.map((m: any) => m.content).join(",") === "hola,ok,x")
   check("tolera mensajes sin metadata", dropUiOnlyMessages([{ role: "user" }]).length === 1)
   check("el manual documenta todos los subcomandos", ["set", "list", "get", "rm", "kdbx", "learn", "confirm", "apex_cred"].every((w) => CRED_HELP.includes(w)))
-  check("el manual dice que no entra al contexto", /no entra al contexto/.test(CRED_HELP))
+  check("el manual dice que no queda en el contexto", /no queda en el contexto/.test(CRED_HELP))
+}
+
+{
+  const { dropUiOnlyMessages, UI_ONLY_KEY, credNoticeText, ACP_NOTICE, CRED_HELP } = await import(`${APEX}/cred.ts`)
+  const ui = (content: string) => ({ role: "user", content, metadata: { [UI_ONLY_KEY]: true } })
+  const echo = { role: "assistant", content: [{ type: "text", text: "eco" }] }
+  const work = { role: "assistant", content: [{ type: "text", text: "a" }, { type: "tool-call", toolCallId: "t1" }] }
+  const sys = { role: "system", content: "s" }
+
+  const shown = dropUiOnlyMessages([{ role: "user", content: "hola" }, ui("help"), sys], { keepTrailing: true })
+  check("keepTrailing conserva la respuesta que cierra la petición (aunque siga un system)", shown.length === 3 && shown[1].content === "help")
+  check("sin keepTrailing también la quita", dropUiOnlyMessages([ui("help")]).length === 0)
+
+  const later = dropUiOnlyMessages(
+    [{ role: "user", content: "hola" }, ui("help"), echo, { role: "user", content: "sigue" }, work],
+    { keepTrailing: true },
+  )
+  check("en peticiones siguientes quita la respuesta y su eco", later.map((m: any) => m.role).join(",") === "user,user,assistant")
+  check("no confunde con el eco una respuesta con herramientas", later[2] === work)
+  check("dos respuestas seguidas: un solo eco quitado", dropUiOnlyMessages([ui("a"), ui("b"), echo, echo]).length === 1)
+
+  const text = credNoticeText(CRED_HELP)
+  check("el aviso empieza por la marca de acpbridge", text.startsWith(ACP_NOTICE))
+  check("el aviso lleva el manual entero", text.includes(CRED_HELP))
+}
+
+{
+  // `/cred` y `/cred help` despiertan la sesión (si no, el synthetic se queda en la bandeja y no se ve).
+  const { register, CRED_HELP } = await import(`${APEX}/cred.ts`)
+  const { tmpdir } = await import("node:os")
+  const calls: any[] = []
+  let command: any
+  const ctx: any = {
+    location: { directory: tmpdir() },
+    storage: { get: () => Effect.succeed(undefined), set: () => Effect.void },
+    session: {
+      hook: () => Effect.void,
+      synthetic: (input: any) => Effect.sync(() => { calls.push(input) }),
+    },
+    command: { transform: (fn: any) => Effect.sync(() => fn({ add: (c: any) => { command = c } })) },
+    tool: { transform: () => Effect.void },
+  }
+  const config = { enabled: true, minLength: 6, llm: { enabled: false }, kdbx: { enabled: false } }
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    yield* (register(ctx, config) as Effect.Effect<void, never, Scope.Scope>)
+    for (const text of ["", "help"]) yield* (command.execute({ sessionID: "ses_x", prompt: { text } }) as Effect.Effect<void>)
+  })))
+  check("/cred sin argumentos muestra el manual", calls[0]?.text?.includes(CRED_HELP))
+  check("/cred help muestra el manual", calls[1]?.text?.includes(CRED_HELP))
+  check("la respuesta despierta la sesión (resume:true, queue)", calls.every((c) => c.resume === true && c.delivery === "queue"))
+  check("la respuesta va marcada solo-UI", calls.every((c) => c.metadata?.apexUiOnly === true))
 }
 
 // ===========================================================================

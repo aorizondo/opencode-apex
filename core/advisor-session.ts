@@ -198,6 +198,68 @@ export async function ensureAdvisorTitle(
   return desired
 }
 
+// ---------------------------------------------------------------------------
+// Leída al terminar: la sesión advisor no avisa como "no leída"
+// ---------------------------------------------------------------------------
+
+/**
+ * Sesiones advisor que han respondido con `apex_advisor_decide` en el turno en
+ * curso. Ámbito de proceso, como `cell()` (la herramienta corre en la instancia
+ * del location del advisor y el evento puede llegar a otra), con su propia
+ * clave para no cambiar la forma de la celda v2.
+ */
+const ANSWERED_KEY = Symbol.for("apex.advisor.answered.v1")
+function answered(): Set<string> {
+  const holder = globalThis as Record<symbol, Set<string> | undefined>
+  return (holder[ANSWERED_KEY] ??= new Set())
+}
+
+/** La sesión advisor decidió con su herramienta: al acabar el turno se marca leída. */
+export function noteAdvisorAnswered(sessionID: string): void {
+  answered().add(sessionID)
+}
+
+/** ¿Respondió con su herramienta desde la última vez? Consume la marca. */
+export function takeAdvisorAnswered(sessionID: string): boolean {
+  return answered().delete(sessionID)
+}
+
+/** Llamada HTTP al propio servidor; la API de plugins no expone `session.view` ni `archived`. */
+export interface ServerCall {
+  (path: string, init: { method: string; body: unknown }): Promise<boolean>
+}
+
+/** Milisegundos de un `time.idle` tal como lo devuelve `session.get` (DateTime, Date o número). */
+export function idleMillis(idle: unknown): number | undefined {
+  if (typeof idle === "number" && Number.isFinite(idle)) return idle
+  if (idle instanceof Date) return idle.getTime()
+  // DateTime.Utc de Effect: `epochMilliseconds`.
+  const ms = (idle as { epochMilliseconds?: unknown } | null | undefined)?.epochMilliseconds
+  return typeof ms === "number" ? ms : undefined
+}
+
+/**
+ * Marca la sesión advisor como leída (y la vuelve a archivar: cada `session.prompt`
+ * la desarchiva). Sin esto, cada permiso deja la sesión advisor "no leída" en la
+ * app, avisando de un turno que el usuario no necesita mirar. Best-effort.
+ */
+export async function markAdvisorSessionRead(ctx: Plugin.Context, sessionID: string, call: ServerCall): Promise<boolean> {
+  let idle: number | undefined
+  try {
+    const info = (await Effect.runPromise(ctx.session.get({ sessionID: sessionID as never }))) as {
+      time?: { idle?: unknown }
+    }
+    idle = idleMillis(info?.time?.idle)
+  } catch {
+    return false
+  }
+  if (idle === undefined) return false
+  const path = `/api/session/${encodeURIComponent(sessionID)}`
+  const viewed = await call(`${path}/view`, { method: "POST", body: { idle } })
+  await call(path, { method: "PATCH", body: { archived: true } })
+  return viewed
+}
+
 /** Llamado por la herramienta del advisor para resolver una decisión pendiente. */
 export function resolvePendingDecision(requestID: string, decision: "allow" | "deny", reason?: string): boolean {
   const resolver = pending.get(requestID)

@@ -91,6 +91,12 @@ the original permission is left untouched: you get the normal prompt.
   never need to open it by hand. It still exists and is still a real audit trail; it just
   doesn't show up in the default list. (If you want to see it, unarchive it; the distinctive
   title makes it identifiable in any view.)
+- **Marked read when it decides.** Every request runs a turn in the advisor session, and the
+  app would flag each one as unread. When the advisor answers with `apex_advisor_decide` and
+  its turn ends, apex marks the session read and archives it again (a prompt unarchives it).
+  A turn that ends without a decision (the model only wrote text, or failed) stays unread:
+  that one is worth a look. Off with `markRead: false`. The plugin API has no call for this,
+  so apex uses its own server's HTTP API with the service password, read in-process.
 
 ## `decisive`
 
@@ -116,6 +122,7 @@ The advisor module is **on by default** (`modules.advisor`). Set `"advisor": fal
   "processContext": true,           // describe the processes a kill/pkill/killall would hit (Linux)
   "conversationContext": true,      // include your last chat messages — see below
   "conversationMessages": 10,       // how many of your messages to include
+  "markRead": true,                 // mark the advisor session read after a turn that decided
   "system": "…",                    // optional: replaces the advisor's system prompt
   "promptTemplate": "…",            // optional: the request text sent to the advisor
   "promptTemplateFile": "…"         // optional: same, from a file (wins over promptTemplate)

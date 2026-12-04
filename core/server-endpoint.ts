@@ -224,6 +224,22 @@ export function resolveServerEndpoint(input: {
   }
 }
 
+/**
+ * Password del servidor, para que el PROPIO plugin llame a rutas que la API de
+ * plugins no expone (p. ej. `session.view`). Se queda en el proceso: nunca va a
+ * una herramienta ni a la conversación. null si no se puede leer.
+ */
+export function readServerPassword(source: PasswordSource | null, env: NodeJS.ProcessEnv = process.env): string | null {
+  if (!source) return null
+  if (source.kind === "env") return (source.env && env[source.env]) || null
+  try {
+    const value = (JSON.parse(readFileSync(source.file!, "utf8")) as Record<string, unknown>)[source.field ?? "password"]
+    return typeof value === "string" && value.length > 0 ? value : null
+  } catch {
+    return null
+  }
+}
+
 /** curl listo para una llamada RPC (el password se lee al ejecutar, nunca va en claro). */
 export function curlExample(endpoint: ServerEndpoint, method: "ingest" | "toolsRun", body: unknown): string {
   const password = endpoint.auth.password?.shell ?? 'printenv OPENCODE_SERVER_PASSWORD'

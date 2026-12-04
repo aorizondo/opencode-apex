@@ -268,5 +268,54 @@ console.log("\n5. syncAdvisorTitleForRoot — el título sigue al objetivo en ca
 }
 
 // ===========================================================================
+console.log("\nN. Sesión advisor leída al terminar un turno con decisión")
+// ===========================================================================
+
+{
+  const { markAdvisorSessionRead, noteAdvisorAnswered, takeAdvisorAnswered, idleMillis } = await import(
+    `${APEX}/core/advisor-session.ts`
+  )
+  const { readServerPassword } = await import(`${APEX}/core/server-endpoint.ts`)
+  const { DateTime } = await import("effect")
+
+  noteAdvisorAnswered("ses_adv1")
+  check("la marca de respuesta se consume una vez", takeAdvisorAnswered("ses_adv1") && !takeAdvisorAnswered("ses_adv1"))
+  check("sin decisión no hay marca", !takeAdvisorAnswered("ses_otra"))
+
+  check("idle desde DateTime", idleMillis(DateTime.makeUnsafe(1796361902011)) === 1796361902011)
+  check("idle desde número y Date", idleMillis(5) === 5 && idleMillis(new Date(7)) === 7)
+  check("idle ausente", idleMillis(undefined) === undefined)
+
+  const calls: Array<{ path: string; method: string; body: unknown }> = []
+  const call = async (path: string, init: { method: string; body: unknown }) => {
+    calls.push({ path, ...init })
+    return true
+  }
+  const ctxFor = (time: Record<string, unknown>) =>
+    ({ session: { get: () => Effect.succeed({ id: "ses_adv1", time }) } }) as never
+
+  const ok = await markAdvisorSessionRead(ctxFor({ idle: DateTime.makeUnsafe(1796361902011) }), "ses_adv1", call)
+  check("marca vista hasta el idle actual", ok && calls[0]?.path === "/api/session/ses_adv1/view" && calls[0]?.method === "POST" && (calls[0]?.body as any)?.idle === 1796361902011, JSON.stringify(calls))
+  check("y la vuelve a archivar", calls[1]?.path === "/api/session/ses_adv1" && calls[1]?.method === "PATCH" && (calls[1]?.body as any)?.archived === true)
+
+  calls.length = 0
+  check("sin idle no llama a nada", !(await markAdvisorSessionRead(ctxFor({}), "ses_adv1", call)) && calls.length === 0)
+
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs")
+  const { join } = await import("node:path")
+  const { tmpdir } = await import("node:os")
+  const dir = mkdtempSync(join(tmpdir(), "apex-pw-"))
+  try {
+    const file = join(dir, "service.json")
+    writeFileSync(file, JSON.stringify({ url: "http://x", pid: 1, password: "pw-123" }))
+    check("password del registro del servicio", readServerPassword({ kind: "file", file, field: "password", shell: "" }) === "pw-123")
+    check("password del entorno", readServerPassword({ kind: "env", env: "PW_X", shell: "" }, { PW_X: "e" }) === "e")
+    check("sin fuente, null", readServerPassword(null) === null && readServerPassword({ kind: "file", file: join(dir, "no"), shell: "" }) === null)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+// ===========================================================================
 console.log(`\n${passed} pasan, ${failed} fallan`)
 if (failed > 0) process.exit(1)

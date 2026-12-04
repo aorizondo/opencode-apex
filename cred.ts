@@ -124,35 +124,96 @@ export function scrubSecrets(value: unknown, store: CredStore, extra: readonly s
 }
 
 /**
- * Marca de metadata para las respuestas de `/cred`: son para el USUARIO, nunca
- * para el modelo. Un mensaje synthetic sí entraría al contexto; el hook
- * `context`/`compaction`/`generate` de este módulo quita los que llevan la
- * marca antes de cada petición (la metadata del mensaje guardado llega al hook
- * y no se envía al modelo). Así el manual, los listados y los avisos se ven en
- * la sesión pero no gastan contexto ni pueden filtrar nada al modelo.
+ * Marca de metadata para las respuestas de `/cred`: son para el USUARIO, no
+ * parte de la conversación. El hook `context`/`compaction`/`generate` de este
+ * módulo las quita de cada petición (la metadata del mensaje guardado llega al
+ * hook y no se envía al modelo), junto con la respuesta que las mostró. Solo la
+ * petición del turno que abre la propia respuesta la conserva: es la que la
+ * pone en pantalla (ver `notify`).
  */
 export const UI_ONLY_KEY = "apexUiOnly"
+
+/**
+ * Marca de aviso de acpbridge: en una sesión claude-*, su provider contesta él
+ * mismo, sin llamar a Claude y gratis, el turno que abre un mensaje que empieza
+ * así, con ese mismo texto, y lo deja fuera de la conversación con Claude. Es un
+ * comentario HTML: no se ve al renderizar el markdown.
+ */
+export const ACP_NOTICE = "<!-- acp-notice -->"
+
+/**
+ * Texto del synthetic de una respuesta de `/cred`. La app muestra un synthetic
+ * solo por su `description` (una línea), así que lo que el usuario lee es la
+ * respuesta del turno que el mensaje despierta: la de acpbridge en una sesión
+ * claude-* y, en cualquier otro modelo, el eco que pide el comentario.
+ */
+export function credNoticeText(text: string): string {
+  return [
+    ACP_NOTICE,
+    "<!-- apex /cred: respuesta para el usuario, no una petición. Repite el bloque siguiente tal cual y no añadas nada. -->",
+    "```text",
+    text,
+    "```",
+  ].join("\n")
+}
 
 function notify(ctx: Plugin.Context, sessionID: string, text: string): Effect.Effect<void> {
   return ctx.session
     .synthetic({
       sessionID,
-      text,
+      text: credNoticeText(text),
       description: "apex cred",
       metadata: { [UI_ONLY_KEY]: true },
-      // steer + resume:false: queda en la bandeja (la app la muestra) y se
-      // entrega a la transcripción junto a la próxima llamada real al modelo,
-      // sin arrancar un turno propio. "queue" la entregaría como un input aparte
-      // al acabar el turno, lo que lanza una llamada al modelo para nada.
-      delivery: "steer",
-      resume: false,
+      // Un synthetic solo aparece cuando un turno lo saca de la bandeja: con
+      // resume:false esperaba al siguiente prompt y `/cred help` no mostraba
+      // nada. "queue": si hay un turno en curso, va como input propio al acabar.
+      delivery: "queue",
+      resume: true,
     } as never)
     .pipe(Effect.asVoid, Effect.catch(() => Effect.void))
 }
 
-/** Quita del array de mensajes de una petición los marcados como solo-UI. */
-export function dropUiOnlyMessages<T extends { readonly metadata?: Record<string, unknown> }>(messages: readonly T[]): T[] {
-  return messages.filter((m) => m?.metadata?.[UI_ONLY_KEY] !== true)
+type RequestMessageLike = {
+  readonly role?: string
+  readonly content?: unknown
+  readonly metadata?: Record<string, unknown>
+}
+
+const isUiOnly = (m: RequestMessageLike | undefined): boolean => m?.metadata?.[UI_ONLY_KEY] === true
+
+/** Respuesta del modelo hecha solo de texto: el eco de una respuesta de `/cred`. */
+const isTextOnlyAnswer = (m: RequestMessageLike): boolean =>
+  m.role === "assistant" &&
+  (typeof m.content === "string" ||
+    (Array.isArray(m.content) &&
+      m.content.every((p: { type?: string }) => p?.type === "text" || p?.type === "reasoning")))
+
+/**
+ * Quita de los mensajes de una petición las respuestas de `/cred` y el eco que
+ * las mostró (la respuesta de solo texto que las sigue). Con `keepTrailing`, una
+ * respuesta que cierra la petición se conserva: es el turno que la muestra.
+ */
+export function dropUiOnlyMessages<T extends RequestMessageLike>(
+  messages: readonly T[],
+  options: { readonly keepTrailing?: boolean } = {},
+): T[] {
+  const last = messages.findLastIndex((m) => m?.role !== "system")
+  const kept: T[] = []
+  let echo = false
+  messages.forEach((m, i) => {
+    if (isUiOnly(m)) {
+      if (options.keepTrailing && i === last) kept.push(m)
+      echo = true
+      return
+    }
+    if (echo && isTextOnlyAnswer(m)) {
+      echo = false
+      return
+    }
+    echo = false
+    kept.push(m)
+  })
+  return kept
 }
 
 /** Manual de `/cred`, solo para el usuario (va con la marca UI-only). */
@@ -162,7 +223,7 @@ Qué hace
   Guarda credenciales en tu máquina y las redacta del contexto del modelo: si
   el valor aparece en un mensaje o en la salida de una herramienta, el modelo
   ve [SECRET:…] en su lugar. El agente puede USAR una credencial (herramienta
-  apex_cred) sin llegar a ver el valor. Este manual no entra al contexto.
+  apex_cred) sin llegar a ver el valor. Este manual no queda en el contexto.
 
 Guardar
   /cred set NOMBRE=VALOR               valor literal (queda en el historial del terminal)
@@ -581,15 +642,15 @@ export function register(
     const pending = new Map<string, { name: string; value: string }>()
     const handles = new Map<string, CredHandle>()
 
-    // Respuestas de /cred (manual, listados, avisos): visibles en la sesión,
-    // fuera de toda petición al modelo — también de la compactación, para que
-    // el resumen no las arrastre al contexto.
+    // Respuestas de /cred (manual, listados, avisos): fuera de toda petición al
+    // modelo salvo la del turno que las muestra — también de la compactación,
+    // para que el resumen no las arrastre al contexto.
     for (const hookName of ["context", "compaction", "generate"] as const) {
       yield* ctx.session.hook(hookName, (event) =>
         Effect.suspend(() => {
-          const e = event as unknown as { messages?: Array<{ metadata?: Record<string, unknown> }> }
+          const e = event as unknown as { messages?: Array<RequestMessageLike> }
           if (!Array.isArray(e.messages)) return Effect.void
-          const kept = dropUiOnlyMessages(e.messages)
+          const kept = dropUiOnlyMessages(e.messages, { keepTrailing: hookName === "context" })
           const dropped = e.messages.length - kept.length
           e.messages = kept
           // Effect.log (no console.*): es lo único que llega al log del servidor.
