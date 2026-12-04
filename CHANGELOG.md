@@ -5,6 +5,8 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [0.9.0] — 2026-12-04
+
 ### Added (Cred)
 
 - **Credential forms over MCP elicitation.** The daemon's `apex` MCP server now offers
