@@ -23,7 +23,7 @@ import { homedir } from "node:os"
 import { loadApexConfig, loadConfig, type ApexConfig } from "./core/config.js"
 import { emit as busEmit } from "./core/bus.js"
 import { register as registerRedact, createDefaultRedactConfig, type RedactConfig } from "./redact.js"
-import { register as registerCred, createDefaultCredConfig, type CredConfig } from "./cred.js"
+import { register as registerCred, createDefaultCredConfig, credTargetFromConfig, type CredConfig } from "./cred.js"
 import { register as registerEvents, createDefaultEventsConfig, type EventsConfig } from "./events.js"
 import { register as registerAdvisor, createDefaultAdvisorConfig, type AdvisorConfig } from "./advisor.js"
 import { register as registerGuard, createDefaultGuardConfig, type GuardConfigShape } from "./guard.js"
@@ -180,6 +180,8 @@ export default Plugin.define({
           endpoint: events?.endpoint ?? null,
           // Servidor MCP `apex` para triggers de automations; se alimenta de events.ingest.
           automations: events !== null && (validatedConfig.modules?.automations ?? true),
+          // Sus tools cred_* (formularios) escriben en el KDBX de /cred: el daemon recibe ruta y clave.
+          cred: moduleConfigs.cred.enabled ? credTargetFromConfig(moduleConfigs.cred) : null,
         })
       }
 

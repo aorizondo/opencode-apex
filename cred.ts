@@ -20,6 +20,7 @@
 
 import { Effect } from "effect"
 import type { Scope } from "effect"
+import { Tool } from "@opencode/plugin/effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { randomBytes } from "node:crypto"
 import { readFileSync, watch as fsWatch, type FSWatcher } from "node:fs"
@@ -38,10 +39,15 @@ import {
 import { openKdbxStore, parseCredentialUri, inferKind, type KdbxStore } from "./core/kdbx.js"
 import { channelKind, channelUsage, isSupportedChannel, runChannelAction } from "./core/cred-channel.js"
 import type { CredConfig } from "./core/config.js"
+import type { CredTarget } from "./daemon/cred-input.js"
+import { contentText } from "./core/tools-run.js"
+import { MCP_SERVER } from "./endpoints.js"
 
 export type { CredConfig }
 
 const STORAGE_KEY = "apex:cred"
+/** Lo que espera `/cred add|edit` a que el usuario rellene el formulario. */
+const FORM_TIMEOUT_MS = 10 * 60_000
 
 export function createDefaultCredConfig(): CredConfig & { enabled: boolean } {
   return {
@@ -238,6 +244,13 @@ Guardar
     --field.CAMPO VALOR                  campo público (no se redacta)
   Secretos de menos de 6 caracteres se rechazan (redactarían texto normal).
 
+Por formulario (el secreto no se escribe en el chat; necesita cred.kdbx.enabled=true)
+  /cred add [NOMBRE]                   formulario: tipo, secreto, usuario, URL, notas
+  /cred edit NOMBRE                    formulario con los datos actuales; secreto vacío = se conserva
+  El secreto se ve mientras lo escribes, pero va del formulario al .kdbx sin
+  pasar por el modelo ni quedar en el historial. El agente puede abrir los
+  mismos formularios (apex_cred_add, apex_cred_edit, apex_cred_remove).
+
 Consultar y borrar (nunca muestran valores)
   /cred list                           nombres, tipo, host y usuario
   /cred get NOMBRE                     metadatos públicos de una entrada
@@ -330,6 +343,14 @@ function parseSetArgs(rest: string):
     secretFields,
     flags,
   }
+}
+
+/** `/cred add` o `/cred add NOMBRE` a secas (sin valor, URI ni flags): se pide por formulario. */
+export function isBareName(rest: string): boolean {
+  const tokens = rest.split(/\s+/).filter(Boolean)
+  if (tokens.length === 0) return true
+  const name = tokens[0]!
+  return tokens.length === 1 && !name.includes("=") && !name.startsWith("--") && !looksLikeUri(name)
 }
 
 function looksLikeUri(value: string): boolean {
@@ -454,6 +475,25 @@ async function openKdbxFromConfig(config: CredConfig["kdbx"]): Promise<KdbxStore
   } catch (error) {
     console.warn(`[apex.cred] No se pudo abrir KDBX ${path}: ${String(error)}`)
     return null
+  }
+}
+
+/**
+ * El KDBX de este proyecto tal como lo abre el plugin, para el daemon: sus tools MCP cred_*
+ * (formularios) escriben en el mismo fichero. Null sin KDBX o sin clave resoluble.
+ */
+export function credTargetFromConfig(config: CredConfig & { enabled?: boolean }): CredTarget | null {
+  if (config.enabled === false || !config.kdbx?.enabled) return null
+  const password = resolveSecretSpec(config.kdbx.password)
+  const keyFile = config.kdbx.keyFile ? expandHome(config.kdbx.keyFile) : undefined
+  if (!password && !keyFile) return null
+  return {
+    path: expandHome(config.kdbx.path),
+    ...(password ? { password } : {}),
+    ...(keyFile ? { keyFile } : {}),
+    group: config.kdbx.group,
+    createIfMissing: config.kdbx.createIfMissing,
+    minLength: config.minLength ?? 6,
   }
 }
 
@@ -661,6 +701,46 @@ export function register(
       )
     }
 
+    /**
+     * `/cred add|edit` por formulario: ejecuta la tool MCP `apex_cred_*` del daemon desde aquí,
+     * sin modelo (no queda en el historial de la sesión). El daemon pide los datos por
+     * elicitation y escribe el .kdbx; aquí solo llega el resumen público. Luego se recarga el
+     * fichero para redactar el secreto nuevo ya, sin esperar al watcher.
+     */
+    const viaForm = (sessionID: string, tool: "cred_add" | "cred_edit", args: Record<string, unknown>) =>
+      Effect.gen(function* () {
+        if (!kdbx) {
+          yield* notify(ctx, sessionID, "apex cred: el formulario necesita cred.kdbx.enabled=true (el daemon escribe en ese .kdbx). Sin KDBX usa /cred set.")
+          return
+        }
+        const file = kdbx
+        const message = yield* Effect.promise(async () => {
+          const tools = await Effect.runPromise(ctx.tool.list())
+          const found = tools.find((candidate) => candidate.id === `${MCP_SERVER}_${tool}`)
+          if (!found)
+            return `la herramienta ${MCP_SERVER}_${tool} no está disponible: hace falta el servidor MCP "${MCP_SERVER}" (modules.events y modules.automations) conectado en OpenCode`
+          const session = await Effect.runPromise(ctx.session.get({ sessionID: sessionID as never })).catch(() => undefined)
+          const agent = (session as { agent?: string } | undefined)?.agent ?? "build"
+          const context: Parameters<(typeof found)["execute"]>[1] = {
+            sessionID: sessionID as never,
+            agent: agent as never,
+            messageID: `msg_apexcred${Date.now().toString(36)}` as never,
+            id: `apex_cred_form_${Date.now().toString(36)}` as never,
+            progress: () => Effect.void,
+            tool: { call: () => Effect.fail(new Tool.Error({ message: "nested tool calls are not available here" })) },
+          }
+          try {
+            // El usuario rellena el formulario dentro de esta llamada: margen amplio.
+            const result = await Effect.runPromise(found.execute(args, context), { signal: AbortSignal.timeout(FORM_TIMEOUT_MS) })
+            await file.reload().then(() => syncKdbxToStore(file, store)).catch(() => undefined)
+            return contentText(result.content) ?? JSON.stringify(result.output)
+          } catch (error) {
+            return `el formulario no se completó (${String((error as { message?: unknown })?.message ?? error)})`
+          }
+        })
+        yield* notify(ctx, sessionID, `apex cred: ${message}`)
+      })
+
     // ---------------------------------------------------------------------
     // /cred command
     // ---------------------------------------------------------------------
@@ -723,6 +803,18 @@ export function register(
                 } else yield* persist()
               }
               yield* notify(ctx, input.sessionID, removed ? `apex cred: "${name}" eliminado` : `apex cred: "${name}" no existía`)
+              return
+            }
+
+            // Por formulario: el secreto va del formulario al daemon y al .kdbx, nunca al chat.
+            if (sub === "edit") {
+              const name = restParts[0]
+              if (!name) { yield* notify(ctx, input.sessionID, "apex cred: uso: /cred edit <nombre>"); return }
+              yield* viaForm(input.sessionID, "cred_edit", { name })
+              return
+            }
+            if ((sub === "set" || sub === "add" || sub === "new") && isBareName(rest)) {
+              yield* viaForm(input.sessionID, "cred_add", rest ? { name: rest } : {})
               return
             }
 

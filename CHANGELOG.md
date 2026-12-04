@@ -5,6 +5,29 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+### Added (Cred)
+
+- **Credential forms over MCP elicitation.** The daemon's `apex` MCP server now offers
+  `cred_list`, `cred_add`, `cred_edit` and `cred_remove` (in OpenCode: `apex_cred_add`…).
+  The last three ask the user with a form (form-mode elicitation, protocol 2026-07-28) and
+  the daemon writes the answer straight into the project's KDBX: the model that called the
+  tool gets only public metadata, never the secret. Invalid answers (short secret, name
+  taken) are asked again with the reason; `cred_remove` asks for confirmation. Flow state
+  travels in a signed, expiring `requestState` that never holds a secret.
+- **`/cred add [name]` and `/cred edit <name>`** open those forms (they run the MCP tool
+  without the model, so nothing lands in the session history) and reload the KDBX so the
+  new secret is redacted at once. `/cred add name=value`, `--from-env`, `--from-file` and
+  URIs work as before.
+- The plugin hands the daemon the KDBX path and key (`POST /v1/cred`, loopback + token) on
+  load and on every ping; the daemon keeps them in memory only. `/v1/state` lists which
+  projects have forms enabled, without keys.
+- Needs `cred.kdbx.enabled=true` plus `modules.events` and `modules.automations`. In form
+  mode the secret is visible while typing (MCP forms have no hidden field).
+
+### Changed
+
+- The daemon loads `kdbxweb`/`hash-wasm` on first use, not at start.
+
 ## [0.8.1] — 2026-12-04
 
 ### Fixed (Cred)

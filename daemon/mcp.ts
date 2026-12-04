@@ -14,11 +14,15 @@
  *
  * El SDK pone el transporte (createMcpHandler, solo era moderna); `events/list` y
  * `events/stream` van a mano porque el SDK 2.4 aún no trae servidor de Events.
+ *
+ * Además sirve las tools `cred_*` (daemon/cred-input.ts): piden credenciales al usuario por
+ * elicitation y las escriben en el KDBX del proyecto, sin que el modelo vea el secreto.
  */
 
 import { timingSafeEqual } from "node:crypto"
-import { createMcpHandler, ProtocolError, Server } from "@modelcontextprotocol/server"
+import { createMcpHandler, isInputRequiredResult, ProtocolError, Server } from "@modelcontextprotocol/server"
 import { z } from "zod"
+import { createCredTools, isCredTool, type CredTarget } from "./cred-input.js"
 
 export const EVENT_NAME = "apex.event"
 const EXTENSION = "io.modelcontextprotocol/events"
@@ -114,8 +118,15 @@ export interface EventsServer {
   readonly close: () => Promise<void>
 }
 
-export function createEventsServer(options: { version: string; token: string; epoch?: number }): EventsServer {
+export function createEventsServer(options: {
+  version: string
+  token: string
+  epoch?: number
+  /** El KDBX de cada proyecto, si su plugin lo entregó (POST /v1/cred del daemon). */
+  credTarget?: (directory: string) => CredTarget | undefined
+}): EventsServer {
   const epoch = String(options.epoch ?? Date.now())
+  const cred = createCredTools()
   const buffer: Buffered[] = []
   const listeners = new Set<Listener>()
   let seq = 0
@@ -145,13 +156,33 @@ export function createEventsServer(options: { version: string; token: string; ep
     const server = new Server(
       { name: "apex", version: options.version },
       {
-        capabilities: { extensions: { [EXTENSION]: {} } } as never,
+        capabilities: { tools: {}, extensions: { [EXTENSION]: {} } } as never,
         instructions:
           `apex publishes the events that reach this project (verified webhooks, events.ingest) as the "${EVENT_NAME}" ` +
           `event type. Use it as an automation trigger: { type: "event", server: "apex", event: "${EVENT_NAME}", ` +
-          `args: { source?, type? } }.`,
+          `args: { source?, type? } }. ` +
+          `When a task needs a password, token or API key, call cred_add: it asks the user with a form and stores ` +
+          `it without you seeing it. Never ask for a secret in the chat.`,
+        requestState: { verify: cred.verify },
       },
     )
+
+    server.setRequestHandler("tools/list", async () => ({ tools: cred.tools as never }))
+
+    server.setRequestHandler("tools/call", async (request, ctx) => {
+      const tool = request.params.name
+      if (!isCredTool(tool)) throw new ProtocolError(INVALID_PARAMS, `Unknown tool ${tool}`)
+      if (!directory) throw new ProtocolError(INVALID_PARAMS, "No project in the URL (/mcp/<directory>)")
+      const result = await cred.call({
+        tool,
+        args: request.params.arguments ?? {},
+        directory,
+        target: options.credTarget?.(directory),
+        state: ctx.mcpReq.requestState(),
+        responses: ctx.mcpReq.inputResponses,
+      })
+      return isInputRequiredResult(result) ? result : server.projectCallToolResult(result, undefined)
+    })
 
     server.setRequestHandler("events/list", { params: z.object({ cursor: z.string().optional() }).passthrough() }, async () => ({
       events: [EVENT_TYPE],

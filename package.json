@@ -69,7 +69,7 @@
     "typescript": "^5.5.0"
   },
   "scripts": {
-    "test": "bun test/events.test.ts && bun test/guard.test.ts && bun test/process-context.test.ts && bun test/temp-access.test.ts && bun test/endpoints.test.ts && bun test/automations.test.ts && bun test/cred.test.ts && bun test/advisor-session.test.ts",
+    "test": "bun test/events.test.ts && bun test/guard.test.ts && bun test/process-context.test.ts && bun test/temp-access.test.ts && bun test/endpoints.test.ts && bun test/automations.test.ts && bun test/cred.test.ts && bun test/cred-input.test.ts && bun test/advisor-session.test.ts",
     "typecheck": "tsc --noEmit -p .",
     "check:install": "node scripts/check-install.mjs",
     "prepublishOnly": "npm test && npm run typecheck && npm run check:install"

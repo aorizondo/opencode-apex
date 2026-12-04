@@ -84,6 +84,58 @@ verdad: interoperable con apps externas. apex lo lee al arrancar, vigila cambios
 - Interoperabilidad: KeePassXC u otra app puede editar el `.kdbx`; apex recarga.
   Credenciales creadas por `/cred set` se guardan en el KDBX.
 
+## Formularios: el secreto no pasa por el chat
+
+Con KDBX activo, `/cred add` y `/cred edit` abren un **formulario** en lugar de
+pedir el valor en la línea de comando. El agente puede abrir el mismo formulario
+cuando una tarea necesita una contraseña que aún no está guardada.
+
+```
+/cred add                 # pide nombre, tipo, secreto, usuario, URL, cabecera y notas
+/cred add github          # igual, con el nombre ya puesto
+/cred edit github         # datos públicos rellenos; secreto vacío = se conserva
+```
+
+`/cred add NOMBRE=VALOR`, `--from-env`, `--from-file` y las URI siguen igual
+(sin formulario).
+
+**Cómo funciona.** El servidor MCP `apex` del daemon (el mismo de las
+automations) ofrece cuatro tools que en OpenCode aparecen como
+`apex_cred_list`, `apex_cred_add`, `apex_cred_edit` y `apex_cred_remove`. Las
+tres últimas piden los datos al usuario por **elicitation MCP** (protocolo
+2026-07-28) y el daemon los escribe directamente en el `.kdbx`:
+
+1. El agente (o `/cred add`) llama a `apex_cred_add`.
+2. OpenCode muestra el formulario. La respuesta va al daemon, no al modelo.
+3. El daemon valida (longitud mínima, nombre libre) y, si algo falla, vuelve a
+   preguntar explicando el motivo.
+4. El daemon guarda en el `.kdbx`; el plugin lo recarga y lo redacta desde ya.
+5. Quien llamó recibe solo los metadatos públicos (nombre, tipo, host, usuario).
+
+`apex_cred_remove` pide confirmación con un formulario antes de borrar.
+
+**Qué ve cada parte.**
+
+| | Ve el secreto |
+|---|---|
+| El modelo | No: ni en la llamada ni en el resultado |
+| El historial de la sesión | No: `/cred add` ejecuta la tool sin pasar por el modelo |
+| Tu pantalla | **Sí, mientras lo escribes**: los formularios MCP no tienen campo oculto |
+| OpenCode | En memoria, hasta 10 min tras responder; nunca en disco. Viaja en el evento `form.replied` a los clientes conectados (TUI, app, acceso remoto) |
+| El estado entre preguntas (`requestState`) | No: va firmado (no cifrado) y solo lleva nombre y tipo |
+
+**Requisitos.** `cred.kdbx.enabled=true` con su `password` o `keyFile`, y
+`modules.events` + `modules.automations` (el servidor MCP `apex`). El plugin le
+pasa al daemon la ruta y la clave del `.kdbx` por su API local (127.0.0.1 con
+token); el daemon las guarda solo en memoria y las recibe de nuevo en cada ping,
+así que sobreviven a un reinicio del daemon. Sin KDBX las tools responden con
+un error que explica qué activar.
+
+**Otros harnesses.** El mecanismo es MCP estándar: cualquier cliente que
+soporte elicitation en modo `form` y hable 2026-07-28 puede usar estas tools
+contra el daemon. Hoy el daemon solo habla 2026-07-28 y la ruta del `.kdbx` la
+entrega el plugin de OpenCode.
+
 ## Herramienta del agente: `apex_cred`
 
 El agente no recibe secretos. Flujo:

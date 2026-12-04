@@ -50,6 +50,7 @@ import {
   type WebhookProvider,
 } from "./shared.js"
 import { createEventsServer, type EventsServer } from "./mcp.js"
+import type { CredTarget } from "./cred-input.js"
 import { parseBody, slackChallenge, toIngest, verify, type Headers } from "./webhooks.js"
 
 const VERSION = process.env.APEX_DAEMON_VERSION ?? "dev"
@@ -480,7 +481,7 @@ async function control(request: IncomingMessage, response: ServerResponse, token
       pid: process.pid,
       startedAt: info.startedAt,
       ports: { control: controlPort, hooks: hooksPort, mcp: mcp?.port ?? null },
-      mcp: { streams: events?.streams() ?? 0, error: mcpError },
+      mcp: { streams: events?.streams() ?? 0, error: mcpError, cred: [...credTargets.keys()] },
       tunnel: tunnelStatus(),
       tunnels: registry.tunnels.map(publicTunnel),
       webhooks: registry.webhooks.map(publicHook),
@@ -501,6 +502,28 @@ async function control(request: IncomingMessage, response: ServerResponse, token
   if (url.pathname === "/v1/mcp" && method === "GET") {
     if (!mcp) throw new HttpError(503, mcpError ?? "MCP server not running")
     return send(response, 200, { port: mcp.port, token: mcp.token })
+  }
+
+  // El KDBX de un proyecto para las tools cred_* (con su clave): solo en memoria, nunca a disco.
+  if (url.pathname === "/v1/cred" && method === "POST") {
+    const directory = typeof body.directory === "string" ? body.directory : ""
+    if (!directory) throw new HttpError(400, "directory is required")
+    const target = body.target as CredTarget | null | undefined
+    if (!target) {
+      credTargets.delete(directory)
+      return send(response, 200, { ok: true, cred: false })
+    }
+    if (typeof target.path !== "string" || !target.path) throw new HttpError(400, "target.path is required")
+    if (!target.password && !target.keyFile) throw new HttpError(400, "target needs a password or a keyFile")
+    credTargets.set(directory, {
+      path: target.path,
+      ...(typeof target.password === "string" ? { password: target.password } : {}),
+      ...(typeof target.keyFile === "string" ? { keyFile: target.keyFile } : {}),
+      ...(typeof target.group === "string" ? { group: target.group } : {}),
+      createIfMissing: target.createIfMissing !== false,
+      minLength: Number.isInteger(target.minLength) && target.minLength > 0 ? target.minLength : 6,
+    })
+    return send(response, 200, { ok: true, cred: true })
   }
 
   // events.ingest aceptado en un proyecto → a sus streams MCP (triggers de automations).
@@ -667,6 +690,8 @@ let mcp: McpInfo | null = null
 let mcpServer: ReturnType<typeof Bun.serve> | null = null
 let events: EventsServer | null = null
 let mcpError: string | null = null
+/** KDBX por proyecto para las tools cred_*: lo entrega el plugin al cargar y en cada ping. */
+const credTargets = new Map<string, CredTarget>()
 
 /**
  * Servidor MCP Events. Puerto y token se reutilizan (mcp.json) para que la entrada MCP que
@@ -681,7 +706,7 @@ function startMcp(): void {
     // primera vez
   }
   const token = typeof stored.token === "string" && stored.token.length >= 32 ? stored.token : randomToken(24)
-  events = createEventsServer({ version: VERSION, token })
+  events = createEventsServer({ version: VERSION, token, credTarget: (directory) => credTargets.get(directory) })
   const serve = (port: number) =>
     Bun.serve({
       hostname: "127.0.0.1",
