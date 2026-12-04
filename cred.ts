@@ -584,7 +584,12 @@ export function register(
       yield* ctx.session.hook(hookName, (event) =>
         Effect.sync(() => {
           const e = event as unknown as { messages?: Array<{ metadata?: Record<string, unknown> }> }
-          if (Array.isArray(e.messages)) e.messages = dropUiOnlyMessages(e.messages)
+          if (!Array.isArray(e.messages)) return
+          const kept = dropUiOnlyMessages(e.messages)
+          if (kept.length !== e.messages.length) {
+            console.debug(`[apex.cred] ${hookName}: ${e.messages.length - kept.length} respuesta(s) de /cred fuera de la petición`)
+          }
+          e.messages = kept
         }),
       )
     }
