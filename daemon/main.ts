@@ -10,9 +10,13 @@
  * Multiplataforma a propósito: sin systemd ni launchd. Lo lanza el plugin desacoplado con
  * el propio binario de OpenCode en modo bun (`BUN_BE_BUN=1`); un lockfile evita dos.
  *
- * Dos listeners en 127.0.0.1: control (token del daemon; nunca se publica) y webhooks
- * (lo único que apunta el túnel). Separarlos es lo que pide OpenTunnel: lo que solo debe
- * ser local, en un listener que nunca se enruta.
+ * - el servidor MCP Events (daemon/mcp.ts): lo que entra por `events.ingest` se publica
+ *   como evento `apex.event` para los triggers `event` de las automations de OpenCode.
+ *
+ * Tres listeners en 127.0.0.1: control (token del daemon; nunca se publica), webhooks
+ * (lo único que apunta el túnel) y MCP (token propio, puerto estable entre arranques porque
+ * la config MCP de OpenCode lo apunta). Separarlos es lo que pide OpenTunnel: lo que solo
+ * debe ser local, en un listener que nunca se enruta.
  */
 
 import {
@@ -37,6 +41,7 @@ import {
   randomToken,
   validRouteName,
   type DaemonInfo,
+  type McpInfo,
   type ProxyProtocol,
   type Registry,
   type ServerTarget,
@@ -44,6 +49,7 @@ import {
   type WebhookEntry,
   type WebhookProvider,
 } from "./shared.js"
+import { createEventsServer, type EventsServer } from "./mcp.js"
 import { parseBody, slackChallenge, toIngest, verify, type Headers } from "./webhooks.js"
 
 const VERSION = process.env.APEX_DAEMON_VERSION ?? "dev"
@@ -340,6 +346,8 @@ function removeWebhook(hook: WebhookEntry): void {
 }
 
 let idleSince: number | null = null
+/** Última petición de control: el plugin cargado hace ping para que el servidor MCP siga vivo. */
+let lastControlAt = Date.now()
 
 function sweep(): void {
   const now = Date.now()
@@ -361,9 +369,11 @@ function sweep(): void {
     save()
     void syncRoutes()
   }
-  const empty = registry.tunnels.length === 0 && registry.webhooks.length === 0
+  const empty = registry.tunnels.length === 0 && registry.webhooks.length === 0 && (events?.streams() ?? 0) === 0
   idleSince = empty ? (idleSince ?? now) : null
-  if (idleSince !== null && now - idleSince >= IDLE_EXIT_MS) {
+  // Inactivo de verdad: nada que mantener y nadie (plugin ni cliente MCP) ha llamado últimamente.
+  const quiet = Math.max(idleSince ?? now, lastControlAt, events?.lastRequestAt() ?? 0)
+  if (idleSince !== null && now - quiet >= IDLE_EXIT_MS) {
     log("idle: nothing to keep, exiting")
     void shutdown(0)
   }
@@ -457,6 +467,7 @@ async function control(request: IncomingMessage, response: ServerResponse, token
   const auth = request.headers.authorization ?? ""
 
   if (auth !== `Bearer ${token}`) return send(response, 401, { error: "unauthorized" })
+  lastControlAt = Date.now()
   const body = method === "POST" ? (parseBody(await readBody(request), "application/json") as Record<string, unknown>) : {}
   const [, , kind, id] = url.pathname.split("/")
 
@@ -468,7 +479,8 @@ async function control(request: IncomingMessage, response: ServerResponse, token
       version: VERSION,
       pid: process.pid,
       startedAt: info.startedAt,
-      ports: { control: controlPort, hooks: hooksPort },
+      ports: { control: controlPort, hooks: hooksPort, mcp: mcp?.port ?? null },
+      mcp: { streams: events?.streams() ?? 0, error: mcpError },
       tunnel: tunnelStatus(),
       tunnels: registry.tunnels.map(publicTunnel),
       webhooks: registry.webhooks.map(publicHook),
@@ -483,6 +495,28 @@ async function control(request: IncomingMessage, response: ServerResponse, token
     registry.servers[directory] = { baseUrl: target.baseUrl, password: target.password ?? null, updatedAt: Date.now() }
     save()
     return send(response, 200, { ok: true })
+  }
+
+  // El plugin registra el servidor MCP en OpenCode con esto (URL por proyecto + token).
+  if (url.pathname === "/v1/mcp" && method === "GET") {
+    if (!mcp) throw new HttpError(503, mcpError ?? "MCP server not running")
+    return send(response, 200, { port: mcp.port, token: mcp.token })
+  }
+
+  // events.ingest aceptado en un proyecto → a sus streams MCP (triggers de automations).
+  if (url.pathname === "/v1/events" && method === "POST") {
+    const directory = typeof body.directory === "string" ? body.directory : ""
+    const event = (body.event ?? {}) as Record<string, unknown>
+    if (!directory || typeof event.id !== "string" || typeof event.source !== "string" || !event.payload || typeof event.payload !== "object")
+      throw new HttpError(400, "directory and event {id, source, payload} are required")
+    if (!events) throw new HttpError(503, mcpError ?? "MCP server not running")
+    events.publish(directory, {
+      id: event.id,
+      source: event.source,
+      type: typeof event.type === "string" ? event.type : null,
+      payload: event.payload as Record<string, unknown>,
+    })
+    return send(response, 202, { ok: true, streams: events.streams() })
   }
 
   if (url.pathname === "/v1/shutdown" && method === "POST") {
@@ -629,6 +663,49 @@ let controlServer: Server
 let hooksServer: Server
 let sweeper: ReturnType<typeof setInterval>
 let closing = false
+let mcp: McpInfo | null = null
+let mcpServer: ReturnType<typeof Bun.serve> | null = null
+let events: EventsServer | null = null
+let mcpError: string | null = null
+
+/**
+ * Servidor MCP Events. Puerto y token se reutilizan (mcp.json) para que la entrada MCP que
+ * el plugin dio a OpenCode siga valiendo tras reiniciar el daemon; si el puerto está
+ * ocupado se toma otro y el plugin lo vuelve a registrar al cargar.
+ */
+function startMcp(): void {
+  let stored: Partial<McpInfo> = {}
+  try {
+    stored = JSON.parse(readFileSync(paths.mcp, "utf8")) as Partial<McpInfo>
+  } catch {
+    // primera vez
+  }
+  const token = typeof stored.token === "string" && stored.token.length >= 32 ? stored.token : randomToken(24)
+  events = createEventsServer({ version: VERSION, token })
+  const serve = (port: number) =>
+    Bun.serve({
+      hostname: "127.0.0.1",
+      port,
+      // Los streams de eventos son largos; los heartbeats los mantienen, no un timeout de inactividad.
+      idleTimeout: 0,
+      fetch: (request) => events!.fetch(request),
+    })
+  const preferred = Number.isInteger(stored.port) && stored.port! > 0 ? stored.port! : 0
+  try {
+    try {
+      mcpServer = serve(preferred)
+    } catch (error) {
+      if (preferred === 0) throw error
+      log(`mcp: port ${preferred} busy, taking another`)
+      mcpServer = serve(0)
+    }
+    mcp = { port: mcpServer.port!, token }
+    writePrivate(paths.mcp, JSON.stringify(mcp))
+  } catch (error) {
+    mcpError = `MCP server failed: ${String((error as Error).message ?? error)}`
+    log(mcpError)
+  }
+}
 
 async function shutdown(code: number): Promise<never> {
   if (!closing) {
@@ -643,6 +720,8 @@ async function shutdown(code: number): Promise<never> {
     }
     controlServer?.close()
     hooksServer?.close()
+    await events?.close().catch(() => undefined)
+    mcpServer?.stop(true)
     save()
     for (const file of [paths.info, paths.lock]) {
       try {
@@ -666,10 +745,13 @@ async function main(): Promise<void> {
   hooksServer = createServer(wrap(hooks))
   controlPort = await listen(controlServer)
   hooksPort = await listen(hooksServer)
+  startMcp()
   info = { pid: process.pid, port: controlPort, token, version: VERSION, startedAt: Date.now() }
   writePrivate(paths.info, JSON.stringify(info))
   save()
-  log(`apex daemon ${VERSION} pid ${process.pid} · control 127.0.0.1:${controlPort} · hooks 127.0.0.1:${hooksPort}`)
+  log(
+    `apex daemon ${VERSION} pid ${process.pid} · control 127.0.0.1:${controlPort} · hooks 127.0.0.1:${hooksPort} · mcp ${mcp ? `127.0.0.1:${mcp.port}` : "off"}`,
+  )
 
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => void shutdown(0))
   process.on("uncaughtException", (error) => log("uncaught:", error))

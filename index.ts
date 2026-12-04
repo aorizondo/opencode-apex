@@ -35,7 +35,7 @@ import { registerTempAccess } from "./core/temp-access.js"
 import { register as registerEndpoints } from "./endpoints.js"
 
 // Plugin version
-const VERSION = "0.7.0"
+const VERSION = "0.8.0"
 
 interface ModuleConfigs {
   redact: RedactConfig & { enabled: boolean }
@@ -175,7 +175,12 @@ export default Plugin.define({
 
       // Túneles y webhooks verificados, vía el daemon de apex.
       if (validatedConfig.modules?.endpoints ?? true) {
-        yield* registerEndpoints(ctx, { version: VERSION, endpoint: events?.endpoint ?? null })
+        yield* registerEndpoints(ctx, {
+          version: VERSION,
+          endpoint: events?.endpoint ?? null,
+          // Servidor MCP `apex` para triggers de automations; se alimenta de events.ingest.
+          automations: events !== null && (validatedConfig.modules?.automations ?? true),
+        })
       }
 
       if (moduleConfigs.browser.enabled) {

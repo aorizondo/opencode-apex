@@ -5,6 +5,9 @@
  * - apex_tunnel:  un puerto local en una ruta del túnel OpenTunnel (open/list/close, TTL)
  * - apex_webhook: un webhook con firma verificada que despierta al agente (create/list/delete)
  * - apex_daemon:  estado y parada del daemon
+ * - servidor MCP `apex` (automations): registra en OpenCode el servidor MCP Events del
+ *   daemon y le reenvía cada events.ingest aceptado, para triggers
+ *   `{ type: "event", server: "apex", event: "apex.event" }`
  *
  * El trabajo lo hace el daemon (un proceso por usuario, fuera del plugin, que OpenCode
  * descarga tras 60 min). Aquí solo se habla con él y se le dice cómo llegar al servidor
@@ -14,7 +17,9 @@
 import { Effect } from "effect"
 import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
-import { daemonPaths } from "./daemon/shared.js"
+import { subscribe } from "./core/bus.js"
+import { mcpPath } from "./daemon/mcp.js"
+import { daemonPaths, type McpInfo } from "./daemon/shared.js"
 import { ensureDaemon, hasRegistryEntries, serverTarget, type DaemonClient } from "./core/daemon-client.js"
 import type { ServerEndpoint } from "./core/server-endpoint.js"
 
@@ -22,6 +27,35 @@ interface EndpointsInput {
   readonly version: string
   /** Del módulo events (null si está apagado: sin events, un webhook no despierta a nadie). */
   readonly endpoint: (() => ServerEndpoint) | null
+  /** Registrar el servidor MCP `apex` para las automations (modules.automations, requiere events). */
+  readonly automations: boolean
+}
+
+/** Nombre del servidor MCP en OpenCode (el `server` de los triggers de automations). */
+export const MCP_SERVER = "apex"
+const PING_MS = Number(process.env.APEX_MCP_PING_MS ?? 60_000)
+
+/** Entrada MCP de OpenCode para el servidor Events del daemon, solo para este proyecto. */
+export function mcpConfig(info: McpInfo, directory: string) {
+  return {
+    type: "remote" as const,
+    url: `http://127.0.0.1:${info.port}${mcpPath(directory)}`,
+    headers: { authorization: `Bearer ${info.token}` },
+    oauth: false as const,
+    // Sin tools: nada que pasar por Code Mode (y así no se añade ?codemode=false a la URL).
+    codemode: false,
+    // Events solo existe en 2026-07-28; sin "auto" no hay sondeo legacy que el daemon rechace.
+    protocol: "2026-07-28" as const,
+  }
+}
+
+/** Lo que el bus de apex lleva en `apex:event` (lo emite events.ts al aceptar un ingest). */
+interface IngestedEvent {
+  eventID: string
+  source: string
+  type?: string
+  payload: Record<string, unknown>
+  location: string
 }
 
 type Args = Record<string, unknown>
@@ -63,11 +97,13 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
 
     // Al cargar: si hay endpoints que mantener (p. ej. tras reiniciar el equipo), que el
     // daemon esté vivo. Sin registro no se lanza nada.
-    if (hasRegistryEntries(paths)) {
+    if (hasRegistryEntries(paths) && !input.automations) {
       yield* Effect.promise(() =>
         daemon().catch((error) => console.warn(`[apex.endpoints] daemon: ${String((error as Error).message ?? error)}`)),
       )
     }
+
+    if (input.automations) yield* registerAutomationsBridge(ctx, daemon)
 
     const tool = (definition: {
       name: string
@@ -217,5 +253,73 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
         return { ...state, log: paths.log, home: paths.home }
       },
     })
+  })
+}
+
+/**
+ * Puente con automations: el servidor MCP Events del daemon entra en la config MCP de
+ * OpenCode como `apex` (URL de este proyecto), y cada events.ingest aceptado aquí se le
+ * reenvía. Un ping periódico mantiene vivo el daemon mientras el plugin esté cargado (sin
+ * él, una automation no podría crearse: OpenCode comprueba el tipo de evento al crearla) y,
+ * si el daemon cambió de puerto o token, recarga la entrada MCP.
+ */
+function registerAutomationsBridge(
+  ctx: Plugin.Context,
+  daemon: (spawn?: boolean) => Promise<DaemonClient>,
+): Effect.Effect<void, never, Scope.Scope> {
+  return Effect.gen(function* () {
+    const directory = ctx.location.directory
+    const warn = (what: string, error: unknown) =>
+      console.warn(`[apex.automations] ${what}: ${String((error as Error)?.message ?? error)}`)
+    // OpenCode < 2.1 no deja a los plugins tocar la config MCP.
+    const mcp = (ctx as { mcp?: Plugin.Context["mcp"] }).mcp
+    if (!mcp?.transform) {
+      warn("MCP bridge off", "this OpenCode has no ctx.mcp.transform")
+      return
+    }
+
+    const fetchInfo = () =>
+      daemon()
+        .then((client) => client.request<McpInfo>("GET", "/v1/mcp"))
+        .catch((error) => {
+          warn("daemon", error)
+          return null
+        })
+    let info = yield* Effect.promise(fetchInfo)
+    let shadowed = false
+
+    yield* mcp.transform((editor) => {
+      if (!info) return
+      // Un `apex` puesto a mano en la config del usuario manda.
+      if (editor.get(MCP_SERVER)) {
+        if (!shadowed) warn("MCP bridge off", `an MCP server named "${MCP_SERVER}" is already configured`)
+        shadowed = true
+        return
+      }
+      editor.set(MCP_SERVER, mcpConfig(info, directory) as never)
+    })
+
+    // Reenvío: el bus es de proceso y lo comparten todos los directorios cargados.
+    const forwarding = subscribe<IngestedEvent>("apex:event", (event) => {
+      const ingested = event.payload
+      if (ingested.location !== directory) return
+      void daemon()
+        .then((client) =>
+          client.request("POST", "/v1/events", {
+            directory,
+            event: { id: ingested.eventID, source: ingested.source, type: ingested.type, payload: ingested.payload },
+          }),
+        )
+        .catch((error) => warn("forward event", error))
+    })
+    yield* Effect.addFinalizer(() => Effect.sync(() => forwarding.unsubscribe()))
+
+    yield* Effect.gen(function* () {
+      yield* Effect.sleep(`${PING_MS} millis`)
+      const next = yield* Effect.promise(fetchInfo)
+      if (!next || (next.port === info?.port && next.token === info?.token)) return
+      info = next
+      yield* mcp.reload()
+    }).pipe(Effect.forever, Effect.forkScoped)
   })
 }

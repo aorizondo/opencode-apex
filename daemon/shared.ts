@@ -24,6 +24,8 @@ export interface DaemonPaths {
   /** Rutas, webhooks y servidores — 0600 (lleva secretos de webhooks). */
   readonly registry: string
   readonly log: string
+  /** { port, token } del servidor MCP Events — 0600; estable entre arranques (la config MCP de OpenCode lo apunta). */
+  readonly mcp: string
 }
 
 export function daemonPaths(home = daemonHome()): DaemonPaths {
@@ -33,6 +35,7 @@ export function daemonPaths(home = daemonHome()): DaemonPaths {
     lock: join(home, "daemon.lock"),
     registry: join(home, "registry.json"),
     log: join(home, "daemon.log"),
+    mcp: join(home, "mcp.json"),
   }
 }
 
@@ -43,6 +46,12 @@ export interface DaemonInfo {
   readonly token: string
   readonly version: string
   readonly startedAt: number
+}
+
+/** Servidor MCP Events del daemon (loopback, Bearer token). */
+export interface McpInfo {
+  readonly port: number
+  readonly token: string
 }
 
 /** Cómo llama el daemon al RPC `events.ingest` de un proyecto (el password nunca sale de la máquina). */

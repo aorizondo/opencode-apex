@@ -42,7 +42,9 @@
     // external_directory without asking in <tmpdir>/opencode (OpenCode's temp dir)
     "tempAccess": true,
     // Túneles OpenTunnel y webhooks verificados (daemon de apex, solo al usarlos)
-    "endpoints": true
+    "endpoints": true,
+    // Servidor MCP `apex` (MCP Events): events.ingest como trigger de automations de OpenCode
+    "automations": true
   },
 
 

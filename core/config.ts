@@ -356,6 +356,9 @@ export const apexConfigSchema = z.object({
       tempAccess: z.boolean().optional(),
       // Activado por defecto: apex_tunnel/webhook/daemon (el daemon solo se lanza al usarlas).
       endpoints: z.boolean().optional(),
+      // Activado por defecto (con events y endpoints): servidor MCP `apex` con MCP Events para
+      // los triggers de automations de OpenCode. Lanza el daemon al cargar el plugin.
+      automations: z.boolean().optional(),
     })
     .default(() => ({})),
 })

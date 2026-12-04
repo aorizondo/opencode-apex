@@ -5,6 +5,35 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [0.8.0] — 2026-12-04
+
+### Added (Automations bridge)
+
+- **`apex.event`: anything `events.ingest` accepts can trigger an OpenCode automation.**
+  Verified end to end against OpenCode 2.4.4 (shell and code actions, source filter, server
+  and daemon restarts). OpenCode's automations (≥ 2.4.1) run on timers or on MCP events, but have no webhook or HTTP
+  trigger. The apex daemon now serves an MCP server with the Events extension (SEP-3415,
+  protocol `2026-07-28`) on 127.0.0.1, and the plugin registers it as `apex` through
+  `ctx.mcp.transform`. Each accepted ingest (verified `apex_webhook`, relays, scripts) is
+  forwarded to it, so `{ type: "event", server: "apex", event: "apex.event", args: { source?,
+  type? } }` fires the automation with `{ id, source, type?, payload, receivedAt }`.
+  - Per-project URL (`/mcp/<directory>`): an automation only sees its own project's events.
+  - Replay after a disconnect from an in-memory buffer (500 events), with `truncated` when
+    events are missing (another daemon run, buffer overflow).
+  - Port and token stay the same across daemon restarts (`mcp.json`, 0600), so the MCP entry
+    stays valid; if the port is taken, the plugin re-registers it on its next ping.
+  - The daemon no longer exits idle while event streams are open or a plugin pinged it in
+    the last 10 minutes (the plugin pings every minute), so automations can always be created.
+  - New switch `modules.automations` (default on with `events` and `endpoints`). A server
+    named `apex` in your own MCP config takes precedence.
+  - Built on `createMcpHandler` from `@modelcontextprotocol/server` 2.4.0 (new dependency);
+    `events/list` and `events/stream` are implemented in `daemon/mcp.ts`.
+- Docs: `docs/EVENTS.md` explains when to use automations (schedules, checks) and when apex
+  (anything that comes from outside); the `apex-callbacks` skill recommends automations over
+  writing a watcher when OpenCode has them.
+- Version 0.8.0 in `package.json` and `index.ts`: a running 0.7.0 daemon (without the MCP
+  server) is replaced when the plugin loads.
+
 ### Added (Cred)
 
 - **`/cred help`** (also `-h`, `--help`, `ayuda`, or `/cred` with no arguments): the full user

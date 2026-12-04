@@ -252,6 +252,48 @@ from the Internet, expose the relay (with its own token), never the OpenCode ser
 behind NAT needs the provider's outbound mode, a tunnel, a reverse connection or a public
 receiver that stores events for it: the skill's `references/reachability.md` compares them.
 
+## Automations: `apex.event` as a trigger (OpenCode ≥ 2.4.1)
+
+OpenCode's **automations** (the `automation` tool) run a prompt, Code Mode or a shell command
+on a timer (`at`, `every`, `cron`) or on an **MCP event**. They have no webhook or HTTP
+trigger of their own, and that is the part apex fills: every event `events.ingest` accepts
+(from a script, a relay or a verified `apex_webhook`) is also published on the MCP server
+**`apex`**, which apex adds to this project's MCP config by itself.
+
+| Need | Use |
+| --- | --- |
+| Something on a schedule: "every 5 minutes check X", "at 9:00 summarize Y" | an automation with `every` / `cron` (no external cron, no relay) |
+| Something that happens outside: GitHub, Stripe, a chat, a monitor, a CI job | apex (`apex_webhook`, or a relay calling `events.ingest`) |
+| …and react to it without a session listening | automation with trigger `{ type: "event", server: "apex", event: "apex.event" }` |
+| …and wake a specific conversation | `apex_subscribe` (as before) |
+
+Both paths receive the same events; use whichever fits. An automation trigger:
+
+```json
+{
+  "type": "event",
+  "server": "apex",
+  "event": "apex.event",
+  "args": { "source": "github", "type": "pull_request.opened" }
+}
+```
+
+- `args` filters by exact `source` and `type`; both are optional. Any other argument is rejected.
+- A `code` action gets the event as `input.event.data` = `{ id, source, type?, payload, receivedAt }`.
+  A `prompt` action gets it appended as untrusted data.
+- Only this project's events: the MCP URL carries the project directory.
+- If OpenCode was away, the automation resumes from its last cursor and the daemon replays what
+  it still has (the last 500 events in memory, at most one hour old by default). Events from
+  before a daemon restart are gone; the automation is told some may be missing (`truncated`).
+
+How it works: the apex daemon (see [ENDPOINTS.md](ENDPOINTS.md)) serves an MCP server with the
+Events extension (protocol `2026-07-28`) on 127.0.0.1, with its own token and a port that stays
+the same across restarts (`mcp.json`). The plugin registers it as `apex` with
+`{ type: "remote", protocol: "2026-07-28", oauth: false, codemode: false }` and forwards each
+accepted `events.ingest` to it. While apex is loaded the daemon stays up (a ping every minute),
+so automations can always be created. A server you named `apex` yourself takes precedence and
+the bridge stays off. Turn it off with `"modules": { "automations": false }`.
+
 ## Tools
 
 - `apex_subscribe` — creates a subscription bound to the **calling session**.

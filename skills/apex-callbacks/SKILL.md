@@ -28,6 +28,13 @@ Three pieces. Only the last one lives inside OpenCode:
 | **Relay (pull)** | always on | holding an outbound connection: WebSocket, SSE, long-poll, IMAP IDLE, queue consumer | messaging, email, chat bots, event streams |
 | **Relay (webhook)** | always on, listening on a port | the service calls it over HTTP | GitHub, Stripe, n8n, forms |
 
+**OpenCode ≥ 2.4.1 has automations** (the `automation` tool). Prefer them over writing a program when you can:
+
+- **Schedules and checks** ("every 5 minutes, is X up?", "at 9:00 do Y"): an automation with `every` / `cron` and a `code` or `prompt` action. No watcher, no crontab, no `events.ingest`.
+- **Something outside happens** (webhook, chat, monitor): apex is still the way in (`apex_webhook`, or a relay calling `events.ingest`). To react without a session listening, create an automation with trigger `{ "type": "event", "server": "apex", "event": "apex.event", "args": { "source": "<source>" } }`; it receives `{ id, source, type, payload, receivedAt }`. To wake a specific conversation, `apex_subscribe` as below.
+
+The `apex` MCP server is added by apex itself (unless `modules.automations` is off); details in `docs/EVENTS.md`.
+
 ## Step 0 — Where do I point? (ask, do not guess)
 
 Call **`apex_callback_endpoint`**. It returns:
