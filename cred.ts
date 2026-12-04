@@ -140,7 +140,11 @@ function notify(ctx: Plugin.Context, sessionID: string, text: string): Effect.Ef
       text,
       description: "apex cred",
       metadata: { [UI_ONLY_KEY]: true },
-      delivery: "queue",
+      // steer + resume:false: queda en la bandeja (la app la muestra) y se
+      // entrega a la transcripción junto a la próxima llamada real al modelo,
+      // sin arrancar un turno propio. "queue" la entregaría como un input aparte
+      // al acabar el turno, lo que lanza una llamada al modelo para nada.
+      delivery: "steer",
       resume: false,
     } as never)
     .pipe(Effect.asVoid, Effect.catch(() => Effect.void))
@@ -582,14 +586,16 @@ export function register(
     // el resumen no las arrastre al contexto.
     for (const hookName of ["context", "compaction", "generate"] as const) {
       yield* ctx.session.hook(hookName, (event) =>
-        Effect.sync(() => {
+        Effect.suspend(() => {
           const e = event as unknown as { messages?: Array<{ metadata?: Record<string, unknown> }> }
-          if (!Array.isArray(e.messages)) return
+          if (!Array.isArray(e.messages)) return Effect.void
           const kept = dropUiOnlyMessages(e.messages)
-          if (kept.length !== e.messages.length) {
-            console.debug(`[apex.cred] ${hookName}: ${e.messages.length - kept.length} respuesta(s) de /cred fuera de la petición`)
-          }
+          const dropped = e.messages.length - kept.length
           e.messages = kept
+          // Effect.log (no console.*): es lo único que llega al log del servidor.
+          return dropped > 0
+            ? Effect.logDebug(`[apex.cred] ${hookName}: ${dropped} respuesta(s) de /cred fuera de la petición`)
+            : Effect.void
         }),
       )
     }
