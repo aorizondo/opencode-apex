@@ -13,6 +13,7 @@ Dos superficies:
 ## Comandos `/cred`
 
 ```
+/cred help                     # manual completo (también /cred sin argumentos)
 /cred set <nombre>=<valor>
 /cred set <nombre> <valor|uri>
 /cred set <nombre> --from-env VAR
@@ -29,6 +30,14 @@ Dos superficies:
 
 Notas:
 
+- **Las respuestas de `/cred` no entran al contexto del modelo.** Son mensajes
+  `synthetic` con `metadata.apexUiOnly`, y el módulo los quita en los hooks
+  `context`, `compaction` y `generate`: se ven en la sesión pero el modelo no
+  los recibe ni acaban en un resumen de compactación. Se entregan con
+  `delivery: "steer"` y `resume: false`: esperan en la bandeja y pasan a la
+  transcripción junto a la siguiente llamada real al modelo, sin lanzar un
+  turno propio. Con el servidor en `--log-level debug`, cada descarte deja
+  `[apex.cred] context: N respuesta(s) de /cred fuera de la petición`.
 - El TUI no enmascara la entrada: `/cred set nombre=valor` puede quedar en
   historial del terminal. Preferir `--from-env` o `--from-file`.
 - `set` acepta URIs como `ssh://user:pass@host:22`; apex extrae

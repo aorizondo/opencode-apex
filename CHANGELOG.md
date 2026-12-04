@@ -5,6 +5,24 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+### Added (Cred)
+
+- **`/cred help`** (also `-h`, `--help`, `ayuda`, or `/cred` with no arguments): the full user
+  manual — saving, listing, removing, KDBX, `/cred learn`, how the agent uses `apex_cred`, tips.
+  An unknown subcommand prints the error followed by the manual.
+
+### Fixed (Cred)
+
+- **`/cred` replies were reaching the model.** They are `synthetic` messages, which the model
+  does see (an old comment claimed otherwise). Every reply now carries `metadata.apexUiOnly`
+  and the module drops those messages in the `context`, `compaction` and `generate` hooks, so
+  the manual, listings and notices show in the session without spending context or leaking into
+  a compaction summary. Verified live: the drop is logged on every model call, and a model asked
+  about the manual's first line reported not seeing it.
+- **`/cred` replies used `delivery: "queue"`,** which delivered each one as a separate input
+  once the turn ended — a pointless model call, or never delivered when the turn failed. They
+  now use `steer` with `resume: false`: they wait in the inbox and ride on the next real call.
+
 ### Changed (Advisor)
 
 - **The advisor session is named after the session it advises.** It was always titled
