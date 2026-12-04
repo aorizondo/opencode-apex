@@ -91,6 +91,10 @@ export interface EnsureOptions {
   /** false: solo si ya corre (no lanzar). */
   readonly spawn: boolean
   readonly paths?: DaemonPaths
+  /** Script del daemon (tests); por defecto daemon/main.ts. */
+  readonly script?: string
+  /** Cuánto esperar a que arranque, en ms (por defecto 10 s). */
+  readonly startTimeoutMs?: number
 }
 
 /** El daemon vivo, lanzándolo (o sustituyéndolo por uno más nuevo) si hace falta. */
@@ -108,8 +112,9 @@ export async function ensureDaemon(options: EnsureOptions): Promise<DaemonClient
   if (!options.spawn) return null
 
   mkdirSync(paths.home, { recursive: true, mode: 0o700 })
-  const { command, args, env } = daemonCommand(options.version, process.execPath, DAEMON_SCRIPT, paths.home)
+  const { command, args, env } = daemonCommand(options.version, process.execPath, options.script ?? DAEMON_SCRIPT, paths.home)
   const fd = openSync(paths.log, "a", 0o600)
+  let pid: number | undefined
   try {
     const child = spawn(command, args, {
       cwd: paths.home,
@@ -120,13 +125,24 @@ export async function ensureDaemon(options: EnsureOptions): Promise<DaemonClient
     })
     child.on("error", () => {})
     child.unref()
+    pid = child.pid
   } finally {
     closeSync(fd)
   }
-  for (let i = 0; i < 100; i++) {
+  const deadline = Date.now() + (options.startTimeoutMs ?? 10_000)
+  while (Date.now() < deadline) {
     await sleep(100)
     info = readInfo(paths)
     if (info && (await healthy(info))) return client(info)
+  }
+  // No arrancó: Bun a veces se cuelga cargando módulos (zod/v4/locales del SDK MCP) al ~100 %
+  // de CPU y sin tomar el lock. Se mata, o cada reintento dejaría otro huérfano.
+  if (pid) {
+    try {
+      process.kill(pid, "SIGKILL")
+    } catch {
+      // ya había salido
+    }
   }
   throw new DaemonError(`apex daemon did not start; see ${paths.log}`)
 }

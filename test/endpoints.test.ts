@@ -199,6 +199,22 @@ try {
   fake.close()
 }
 
+console.log("daemon que no arranca")
+{
+  // Un "daemon" que nunca escribe daemon.json, como el que se cuelga cargando módulos.
+  const hangHome = mkdtempSync(join(tmpdir(), "apex-hang-"))
+  const script = join(hangHome, "hang.ts")
+  writeFileSync(script, "setInterval(() => {}, 1000)\n")
+  const error = await ensure({ version: "9.9.9", spawn: true, paths: daemonPaths(join(hangHome, "state")), script, startTimeoutMs: 1500 }).then(
+    () => null,
+    (e: Error) => e,
+  )
+  check("no arranca a tiempo → error", error instanceof Error && /did not start/.test(error.message), String(error))
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  const alive = Bun.spawnSync(["pgrep", "-f", script]).stdout.toString().trim()
+  check("…y no deja el proceso vivo", alive === "", alive)
+}
+
 console.log(`\n${passed} ok, ${failed} fallos`)
 if (failed) {
   console.log(`daemon log: ${paths.log}`)

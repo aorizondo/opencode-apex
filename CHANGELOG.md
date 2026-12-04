@@ -28,6 +28,12 @@ All notable changes to `opencode-apex`. Format based on
 
 - The daemon loads `kdbxweb`/`hash-wasm` on first use, not at start.
 
+### Fixed (Endpoints)
+
+- **Orphan daemons at 100% CPU.** Bun sometimes hangs while loading modules (the MCP SDK's
+  `zod/v4/locales`) before the daemon takes its lock, and every retry spawned another one.
+  `ensureDaemon` now kills the child it spawned when it does not come up in time.
+
 ## [0.8.1] — 2026-12-04
 
 ### Fixed (Cred)
