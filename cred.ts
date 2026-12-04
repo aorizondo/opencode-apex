@@ -123,17 +123,81 @@ export function scrubSecrets(value: unknown, store: CredStore, extra: readonly s
   return walk(value)
 }
 
+/**
+ * Marca de metadata para las respuestas de `/cred`: son para el USUARIO, nunca
+ * para el modelo. Un mensaje synthetic sí entraría al contexto; el hook
+ * `context`/`compaction`/`generate` de este módulo quita los que llevan la
+ * marca antes de cada petición (la metadata del mensaje guardado llega al hook
+ * y no se envía al modelo). Así el manual, los listados y los avisos se ven en
+ * la sesión pero no gastan contexto ni pueden filtrar nada al modelo.
+ */
+export const UI_ONLY_KEY = "apexUiOnly"
+
 function notify(ctx: Plugin.Context, sessionID: string, text: string): Effect.Effect<void> {
   return ctx.session
     .synthetic({
       sessionID,
       text,
       description: "apex cred",
+      metadata: { [UI_ONLY_KEY]: true },
       delivery: "queue",
       resume: false,
     } as never)
     .pipe(Effect.asVoid, Effect.catch(() => Effect.void))
 }
+
+/** Quita del array de mensajes de una petición los marcados como solo-UI. */
+export function dropUiOnlyMessages<T extends { readonly metadata?: Record<string, unknown> }>(messages: readonly T[]): T[] {
+  return messages.filter((m) => m?.metadata?.[UI_ONLY_KEY] !== true)
+}
+
+/** Manual de `/cred`, solo para el usuario (va con la marca UI-only). */
+export const CRED_HELP = `apex cred — almacén local de credenciales
+
+Qué hace
+  Guarda credenciales en tu máquina y las redacta del contexto del modelo: si
+  el valor aparece en un mensaje o en la salida de una herramienta, el modelo
+  ve [SECRET:…] en su lugar. El agente puede USAR una credencial (herramienta
+  apex_cred) sin llegar a ver el valor. Este manual no entra al contexto.
+
+Guardar
+  /cred set NOMBRE=VALOR               valor literal (queda en el historial del terminal)
+  /cred set NOMBRE --from-env VAR      lee la variable de entorno del servidor
+  /cred set NOMBRE --from-file RUTA    lee el fichero (sin salto final)
+  /cred set NOMBRE ssh://user:pass@host:22
+                                       URI: extrae usuario, contraseña, host y tipo
+  Opciones de set:
+    --url URL  --username U  --password P  --notes TEXTO
+    --kind ssh|http-bearer|http-basic|api-key|database|generic
+    --secret.CAMPO VALOR                 campo secreto extra (se redacta)
+    --field.CAMPO VALOR                  campo público (no se redacta)
+  Secretos de menos de 6 caracteres se rechazan (redactarían texto normal).
+
+Consultar y borrar (nunca muestran valores)
+  /cred list                           nombres, tipo, host y usuario
+  /cred get NOMBRE                     metadatos públicos de una entrada
+  /cred rm NOMBRE                      la borra (también del .kdbx si está activo)
+
+KeePassXC / KeePass (.kdbx)
+  Con cred.kdbx.enabled=true el fichero .kdbx es la fuente de verdad: lo puedes
+  abrir y editar con KeePassXC y apex recarga solo.
+  /cred kdbx status                    ruta y nº de entradas
+  /cred kdbx reload                    recarga a mano
+  /cred kdbx save                      fuerza el guardado
+
+Con modelo local (opcional, cred.llm.enabled=true)
+  /cred learn FRASE LIBRE              "la contraseña de X es Y": propone nombre y valor
+  /cred confirm | /cred discard        guarda o descarta la propuesta
+
+Para el agente
+  El agente usa apex_cred: list/get (metadatos), open (canal a la URL de la
+  credencial: ssh exec o http request), use, close. El destino lo fija la
+  credencial; el agente no puede mandar el secreto a otro host.
+
+Consejos
+  - Usa --from-env o --from-file para que el valor no quede en el historial.
+  - Para canales, guarda la URL: ssh://host:puerto o https://api.dominio.
+  - Más detalle: docs/CRED.md del plugin.`
 
 function parseFlags(rest: string): { positional: string[]; flags: Record<string, string | boolean> } {
   const tokens = rest.match(/(?:"[^"]*"|'[^']*'|\S+)/g) ?? []
@@ -513,6 +577,18 @@ export function register(
     const pending = new Map<string, { name: string; value: string }>()
     const handles = new Map<string, CredHandle>()
 
+    // Respuestas de /cred (manual, listados, avisos): visibles en la sesión,
+    // fuera de toda petición al modelo — también de la compactación, para que
+    // el resumen no las arrastre al contexto.
+    for (const hookName of ["context", "compaction", "generate"] as const) {
+      yield* ctx.session.hook(hookName, (event) =>
+        Effect.sync(() => {
+          const e = event as unknown as { messages?: Array<{ metadata?: Record<string, unknown> }> }
+          if (Array.isArray(e.messages)) e.messages = dropUiOnlyMessages(e.messages)
+        }),
+      )
+    }
+
     // ---------------------------------------------------------------------
     // /cred command
     // ---------------------------------------------------------------------
@@ -520,15 +596,18 @@ export function register(
       editor.add({
         name: "cred",
         description:
-          "Gestiona credenciales locales redactadas del contexto. " +
-          "`/cred set <n>=<v>|--from-env VAR|--from-file RUTA|<uri>`, " +
-          "`/cred get <n>`, `/cred list`, `/cred rm <n>`, " +
-          "`/cred kdbx status|reload`, `/cred learn ...` (+confirm/discard con modelo local).",
+          "Credenciales locales redactadas del contexto del modelo (set, list, get, rm, kdbx, learn). " +
+          "`/cred help` muestra el manual.",
         execute: (input) =>
           Effect.gen(function* () {
             const text = String(input.prompt.text ?? "").trim()
             const [sub, ...restParts] = text.split(/\s+/)
             const rest = text.slice(sub?.length ?? 0).trim()
+
+            if (!sub || sub === "help" || sub === "--help" || sub === "-h" || sub === "ayuda") {
+              yield* notify(ctx, input.sessionID, CRED_HELP)
+              return
+            }
 
             if (sub === "list") {
               const names = store.list()
@@ -688,7 +767,7 @@ export function register(
               return
             }
 
-            yield* notify(ctx, input.sessionID, "apex cred: subcomandos — set | get | list | rm | kdbx status|reload|save | learn | confirm | discard")
+            yield* notify(ctx, input.sessionID, `apex cred: subcomando desconocido "${sub}".\n\n${CRED_HELP}`)
           }),
       })
     })

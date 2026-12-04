@@ -313,5 +313,25 @@ console.log("\n7. KDBX: nada del fichero se queda sin redactar")
 }
 
 // ===========================================================================
+console.log("\n8. /cred: respuestas solo para el usuario, fuera del contexto")
+// ===========================================================================
+
+{
+  const { dropUiOnlyMessages, UI_ONLY_KEY, CRED_HELP } = await import(`${APEX}/cred.ts`)
+  const msgs = [
+    { role: "user", content: "hola" },
+    { role: "user", content: CRED_HELP, metadata: { [UI_ONLY_KEY]: true } },
+    { role: "assistant", content: "ok", metadata: { other: 1 } },
+    { role: "user", content: "x", metadata: { [UI_ONLY_KEY]: false } },
+  ]
+  const kept = dropUiOnlyMessages(msgs)
+  check("quita los mensajes marcados UI-only", kept.length === 3 && !kept.some((m: any) => m.content === CRED_HELP))
+  check("conserva los demás, incluido metadata ajena o false", kept.map((m: any) => m.content).join(",") === "hola,ok,x")
+  check("tolera mensajes sin metadata", dropUiOnlyMessages([{ role: "user" }]).length === 1)
+  check("el manual documenta todos los subcomandos", ["set", "list", "get", "rm", "kdbx", "learn", "confirm", "apex_cred"].every((w) => CRED_HELP.includes(w)))
+  check("el manual dice que no entra al contexto", /no entra al contexto/.test(CRED_HELP))
+}
+
+// ===========================================================================
 console.log(`\n${passed} pasan, ${failed} fallan`)
 if (failed > 0) process.exit(1)
