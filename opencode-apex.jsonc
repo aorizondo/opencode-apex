@@ -38,6 +38,8 @@
     "cred": true,
     // MCP servers added to OpenCode's config (see "extras" below)
     "extras": true,
+    // Send agents.<x>.request headers/body, which OpenCode 2.x drops (docs/AGENT-REQUEST.md)
+    "agentRequest": false,
     "events": false,
     "advisor": true,
     "guard": false,

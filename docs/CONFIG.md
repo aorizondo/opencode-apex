@@ -81,7 +81,7 @@ but are overridden by the local file.
 Each module has exactly one switch, under `modules`:
 
 ```jsonc
-"modules": { "redact": true, "cred": true, "extras": true, "events": true, "advisor": true, "guard": false, "browser": false, "tempAccess": true, "endpoints": true, "automations": true }
+"modules": { "redact": true, "cred": true, "extras": true, "agentRequest": false, "events": true, "advisor": true, "guard": false, "browser": false, "tempAccess": true, "endpoints": true, "automations": true }
 ```
 
 | Module | Default when the key is omitted |
@@ -89,6 +89,7 @@ Each module has exactly one switch, under `modules`:
 | `redact` | on |
 | `cred` | on |
 | `extras` | on (adds nothing unless a preset is on or `extras.mcp` has entries, see [EXTRAS.md](EXTRAS.md)) |
+| `agentRequest` | **off** (sends `agents.<x>.request` headers and body, which OpenCode 2.x drops, see [AGENT-REQUEST.md](AGENT-REQUEST.md)) |
 | `events` | on |
 | `advisor` | on |
 | `guard` | **off** (it can block the agent if its rules are wrong, so you opt in) |

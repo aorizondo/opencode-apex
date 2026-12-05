@@ -6,6 +6,7 @@
  * - cred: redacts the secrets stored in a KDBX (read only; managed by credential-use-mcp)
  * - extras: injects MCP servers into OpenCode's config (credential-use-mcp, ast-grep-edit-mcp,
  *   any other)
+ * - agentRequest: (opt-in) sends agents.<name>.request headers/body, which OpenCode 2.x ignores
  * - events: RPC event ingestion (callbacks/webhooks), subscriptions, delivery, tools.run
  * - advisor: allow/deny permission decisions via a dedicated agent + side session
  * - guard: meta-permissions per agent/tool/path (opt-in)
@@ -26,6 +27,7 @@ import { emit as busEmit } from "./core/bus.js"
 import { register as registerRedact, createDefaultRedactConfig, type RedactConfig } from "./redact.js"
 import { register as registerCred, createDefaultCredConfig, type CredConfig } from "./cred.js"
 import { register as registerExtras } from "./extras.js"
+import { register as registerAgentRequest } from "./agent-request.js"
 import { register as registerEvents, createDefaultEventsConfig, type EventsConfig } from "./events.js"
 import { register as registerAdvisor, createDefaultAdvisorConfig, type AdvisorConfig } from "./advisor.js"
 import { register as registerGuard, createDefaultGuardConfig, type GuardConfigShape } from "./guard.js"
@@ -37,7 +39,7 @@ import { registerTempAccess } from "./core/temp-access.js"
 import { register as registerEndpoints } from "./endpoints.js"
 
 // Plugin version
-const VERSION = "1.0.1"
+const VERSION = "1.1.0"
 
 interface ModuleConfigs {
   redact: RedactConfig & { enabled: boolean }
@@ -157,6 +159,12 @@ export default Plugin.define({
       // Servidores MCP en la config de OpenCode (credential-use-mcp con el mismo KDBX, ast-grep…).
       if (validatedConfig.modules?.extras ?? true) {
         yield* registerExtras(ctx, { extras: validatedConfig.extras, cred: moduleConfigs.cred })
+      }
+
+      // Opt-in: envía agents.<x>.request (headers/body), que OpenCode 2.x acepta y no envía
+      // (anomalyco/opencode#49550). Retirar cuando OpenCode lo haga solo.
+      if (validatedConfig.modules?.agentRequest ?? false) {
+        yield* registerAgentRequest(ctx)
       }
 
       const events = moduleConfigs.events.enabled ? yield* registerEvents(ctx, validatedConfig) : null

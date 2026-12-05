@@ -5,6 +5,21 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [1.1.0] — 2026-12-05
+
+### Added
+
+- **Agent request module** (`modules.agentRequest`, off by default). It sends each agent's
+  `request.headers` and `request.body` from OpenCode's config; OpenCode 2.x accepts both but
+  never sends them ([anomalyco/opencode#49550](https://github.com/anomalyco/opencode/issues/49550)).
+  - Headers are added to every model request of the agent, except those OpenCode sets for the
+    session.
+  - The body is merged into the provider JSON. `temperature` and `top_p` are left out for
+    models with `capabilities.temperature: false`, because V1 configs move the agent
+    temperature there.
+  - Temporary: switch it off once OpenCode sends these values itself. See
+    [docs/AGENT-REQUEST.md](docs/AGENT-REQUEST.md).
+
 ## [1.0.1] — 2026-12-05
 
 ### Fixed (Redact)

@@ -362,6 +362,8 @@ export const apexConfigSchema = z.object({
       cred: z.boolean().optional(),
       // Activado por defecto: inyecta los servidores MCP de `extras` (sin presets activos, nada).
       extras: z.boolean().optional(),
+      // Desactivado por defecto: envía agents.<x>.request (headers/body), que OpenCode 2.x ignora.
+      agentRequest: z.boolean().optional(),
       events: z.boolean().optional(),
       advisor: z.boolean().optional(),
       guard: z.boolean().optional(),
