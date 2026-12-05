@@ -94,22 +94,8 @@ export interface EventsToolsConfig {
   timeoutMs: number
 }
 
-export interface CredLlmConfig {
-  /** Off por defecto: `/cred set` explícito no necesita modelo. Solo habilita `/cred learn`. */
-  enabled: boolean
-  /** Endpoint OpenAI-compatible de un servidor LOCAL (Ollama, llama.cpp, LM Studio). */
-  endpoint: string
-  model: string
-  timeoutMs: number
-  /**
-   * Si no está en true, un modelo remoto se rechaza con aviso: el propósito de
-   * `/cred learn` es no sacar el secreto de la máquina para identificarlo.
-   */
-  allowRemote: boolean
-}
-
 export interface CredKdbxConfig {
-  /** Usar un fichero .kdbx como almacén principal (interoperable con KeePassXC). */
+  /** Redactar los secretos de este .kdbx (el de credential-use-mcp; interoperable con KeePassXC). */
   enabled: boolean
   /** Ruta al .kdbx. Soporta ~. */
   path: string
@@ -117,20 +103,22 @@ export interface CredKdbxConfig {
   password: string
   /** Fichero de clave opcional. */
   keyFile: string
-  /** Crear el .kdbx si no existe. */
+  /** Que credential-use-mcp (extras) cree el .kdbx si no existe; apex nunca lo escribe. */
   createIfMissing: boolean
   /** Recargar cuando el fichero cambie en disco (interop con apps externas). */
   watch: boolean
-  /** Nombre del grupo KDBX donde se guardan entradas creadas por apex. */
+  /** Grupo KDBX donde credential-use-mcp (extras) guarda las entradas nuevas. */
   group: string
 }
 
 export interface CredConfig {
-  /** Secretos más cortos se rechazan (ver core/cred.ts). */
+  /** Secretos más cortos no se redactan (ver core/cred.ts). */
   minLength: number
-  llm: CredLlmConfig
   kdbx: CredKdbxConfig
 }
+
+/** Servidores MCP que apex inyecta en la config de OpenCode (módulo `extras`, ver extras.ts). */
+export type ExtrasConfig = z.infer<typeof extrasConfigSchema>
 
 export interface AdvisorConfig {
   model?: string
@@ -141,6 +129,7 @@ export interface AdvisorConfig {
 export interface ApexConfig {
   redact: RedactConfig
   cred: CredConfig
+  extras: ExtrasConfig
   events: EventsConfig
   advisor: AdvisorConfig
   guard: GuardConfigShape
@@ -168,14 +157,6 @@ const redactConfigSchema = z.object({
     .default(() => ({ toolInput: true })),
 })
 
-const DEFAULT_CRED_LLM = {
-  enabled: false,
-  endpoint: "http://127.0.0.1:11434/v1",
-  model: "qwen2.5:3b",
-  timeoutMs: 4000,
-  allowRemote: false,
-}
-
 const DEFAULT_CRED_KDBX = {
   enabled: false,
   path: "~/.config/opencode/apex-creds.kdbx",
@@ -185,14 +166,6 @@ const DEFAULT_CRED_KDBX = {
   watch: true,
   group: "apex",
 }
-
-const credLlmConfigSchema = z.object({
-  enabled: z.boolean().default(DEFAULT_CRED_LLM.enabled),
-  endpoint: z.string().default(DEFAULT_CRED_LLM.endpoint),
-  model: z.string().default(DEFAULT_CRED_LLM.model),
-  timeoutMs: z.number().int().positive().default(DEFAULT_CRED_LLM.timeoutMs),
-  allowRemote: z.boolean().default(DEFAULT_CRED_LLM.allowRemote),
-})
 
 const credKdbxConfigSchema = z.object({
   enabled: z.boolean().default(DEFAULT_CRED_KDBX.enabled),
@@ -206,8 +179,44 @@ const credKdbxConfigSchema = z.object({
 
 const credConfigSchema = z.object({
   minLength: z.number().int().positive().default(6),
-  llm: credLlmConfigSchema.default(() => ({ ...DEFAULT_CRED_LLM })),
   kdbx: credKdbxConfigSchema.default(() => ({ ...DEFAULT_CRED_KDBX })),
+})
+
+const envRecordSchema = z.record(z.string(), z.string())
+
+const extrasConfigSchema = z.object({
+  // credential-use-mcp: altas/cambios de credenciales por formulario y proxies autenticados
+  // con aprobación. "auto": activo cuando cred.kdbx lo está (mismo fichero).
+  credentialUse: z
+    .object({
+      enabled: z.union([z.boolean(), z.literal("auto")]).default("auto"),
+      package: z.string().min(1).default("credential-use-mcp@0"),
+      secretInput: z.enum(["form", "url"]).default("form"),
+      urlAccess: z.enum(["loopback", "opentunnel", "both"]).default("loopback"),
+      approvalMinutes: z.number().int().positive().default(15),
+      approvalUses: z.number().int().nonnegative().default(0),
+      environment: envRecordSchema.default(() => ({})),
+    })
+    .default(() => ({
+      enabled: "auto" as const,
+      package: "credential-use-mcp@0",
+      secretInput: "form" as const,
+      urlAccess: "loopback" as const,
+      approvalMinutes: 15,
+      approvalUses: 0,
+      environment: {},
+    })),
+  // ast-grep-edit-mcp: búsqueda y reescritura estructural (requiere el binario ast-grep).
+  astGrep: z
+    .object({
+      enabled: z.boolean().default(false),
+      package: z.string().min(1).default("ast-grep-edit-mcp@0"),
+      root: z.string().default(""),
+      environment: envRecordSchema.default(() => ({})),
+    })
+    .default(() => ({ enabled: false, package: "ast-grep-edit-mcp@0", root: "", environment: {} })),
+  // Cualquier otro servidor, con la misma forma que la clave `mcp` de opencode.json.
+  mcp: z.record(z.string(), z.object({ type: z.enum(["local", "remote"]) }).passthrough()).default(() => ({})),
 })
 
 const ruleConditionSchema = z.object({
@@ -327,7 +336,8 @@ const browserConfigSchema = z.object({
 
 export const apexConfigSchema = z.object({
   redact: redactConfigSchema.default(() => ({ mode: "strict" as const, patterns: [], bundles: [...DEFAULT_BUNDLES], minConfidence: "medium" as const, allowlist: [], prefix: "[SECRET:", suffix: "]", key: "", restore: { toolInput: true } })),
-  cred: credConfigSchema.default(() => ({ minLength: 6, llm: { ...DEFAULT_CRED_LLM }, kdbx: { ...DEFAULT_CRED_KDBX } })),
+  cred: credConfigSchema.default(() => ({ minLength: 6, kdbx: { ...DEFAULT_CRED_KDBX } })),
+  extras: extrasConfigSchema.default(() => extrasConfigSchema.parse({})),
   events: eventsConfigSchema.default(() => ({ routing: "all" as const, subscriptions: [], server: {}, tools: defaultEventsTools() })),
   advisor: advisorConfigSchema.default(() => ({ actions: [], decisive: false, evaluate: "ask-only" as const, timeoutMs: 10000, processContext: true })),
   guard: guardConfigSchema.default(() => ({
@@ -350,6 +360,8 @@ export const apexConfigSchema = z.object({
     .object({
       redact: z.boolean().optional(),
       cred: z.boolean().optional(),
+      // Activado por defecto: inyecta los servidores MCP de `extras` (sin presets activos, nada).
+      extras: z.boolean().optional(),
       events: z.boolean().optional(),
       advisor: z.boolean().optional(),
       guard: z.boolean().optional(),
@@ -585,6 +597,11 @@ export async function loadApexConfig(input: {
     console.warn(
       `[apex] "events.listener" no longer exists and is ignored: use the apex/events.ingest RPC (tool apex_callback_endpoint)`,
     )
+  }
+
+  // 1.0: `/cred` y su modelo local se fueron a credential-use-mcp (módulo extras).
+  if ((merged as { cred?: Record<string, unknown> }).cred?.llm !== undefined) {
+    console.warn(`[apex] "cred.llm" no longer exists and is ignored (1.0): /cred learn is gone; credentials are managed by credential-use-mcp (extras.credentialUse)`)
   }
 
   const result = apexConfigSchema.safeParse(merged)

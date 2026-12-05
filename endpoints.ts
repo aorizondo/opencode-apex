@@ -7,8 +7,7 @@
  * - apex_daemon:  estado y parada del daemon
  * - servidor MCP `apex` (automations): registra en OpenCode el servidor MCP Events del
  *   daemon y le reenvía cada events.ingest aceptado, para triggers
- *   `{ type: "event", server: "apex", event: "apex.event" }`; el mismo servidor ofrece las
- *   tools cred_* (formularios de credenciales; el daemon recibe aquí el KDBX del proyecto)
+ *   `{ type: "event", server: "apex", event: "apex.event" }`
  *
  * El trabajo lo hace el daemon (un proceso por usuario, fuera del plugin, que OpenCode
  * descarga tras 60 min). Aquí solo se habla con él y se le dice cómo llegar al servidor
@@ -20,7 +19,6 @@ import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { subscribe } from "./core/bus.js"
 import { mcpPath } from "./daemon/mcp.js"
-import type { CredTarget } from "./daemon/cred-input.js"
 import { daemonPaths, type McpInfo } from "./daemon/shared.js"
 import { ensureDaemon, hasRegistryEntries, serverTarget, type DaemonClient } from "./core/daemon-client.js"
 import type { ServerEndpoint } from "./core/server-endpoint.js"
@@ -31,8 +29,6 @@ interface EndpointsInput {
   readonly endpoint: (() => ServerEndpoint) | null
   /** Registrar el servidor MCP `apex` para las automations (modules.automations, requiere events). */
   readonly automations: boolean
-  /** KDBX de este proyecto para las tools cred_* del servidor MCP (null: sin KDBX, no se ofrecen). */
-  readonly cred: CredTarget | null
 }
 
 /** Nombre del servidor MCP en OpenCode (el `server` de los triggers de automations). */
@@ -46,8 +42,7 @@ export function mcpConfig(info: McpInfo, directory: string) {
     url: `http://127.0.0.1:${info.port}${mcpPath(directory)}`,
     headers: { authorization: `Bearer ${info.token}` },
     oauth: false as const,
-    // Tools cred_* directas (apex_cred_add…): `/cred add` las busca por ese nombre, y son
-    // pocas. Sin Code Mode tampoco se añade ?codemode=false a la URL.
+    // Sin tools: nada que pasar por Code Mode (y así no se añade ?codemode=false a la URL).
     codemode: false,
     // Events solo existe en 2026-07-28; sin "auto" no hay sondeo legacy que el daemon rechace.
     protocol: "2026-07-28" as const,
@@ -97,8 +92,6 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
       if (!client) throw new Error("apex daemon is not running")
       const target = input.endpoint ? serverTarget(input.endpoint()) : null
       if (target) await client.request("POST", "/v1/server", { directory, target }).catch(() => undefined)
-      // Idempotente y en cada llamada: un daemon reiniciado lo recupera en el siguiente ping.
-      await client.request("POST", "/v1/cred", { directory, target: input.cred }).catch(() => undefined)
       return client
     }
 

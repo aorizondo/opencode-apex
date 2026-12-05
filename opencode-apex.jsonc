@@ -34,6 +34,10 @@
   // --------------------------------------------------------------------------
   "modules": {
     "redact": true,
+    // Redact the secrets of your .kdbx (read only; see "cred" below)
+    "cred": true,
+    // MCP servers added to OpenCode's config (see "extras" below)
+    "extras": true,
     "events": false,
     "advisor": true,
     "guard": false,
@@ -116,6 +120,54 @@
   // operator: equals | contains | matches | gt | lt | in | notIn | exists | notExists
   // delivery: "queue" (waits its turn) | "steer" (injected into the running turn)
   // --------------------------------------------------------------------------
+  // --------------------------------------------------------------------------
+  // cred — every secret of this KeePass file is redacted by exact value
+  // (read only; reloaded when it changes). docs/CRED.md
+  // --------------------------------------------------------------------------
+  "cred": {
+    "minLength": 6,
+    "kdbx": {
+      "enabled": false,
+      "path": "~/.config/opencode/apex-creds.kdbx",
+      // env:VAR | file:/path | literal
+      "password": "env:APEX_CRED_KDBX_PASSWORD",
+      "keyFile": "",
+      "watch": true,
+      // Passed to credential-use-mcp (extras): apex never writes the file
+      "createIfMissing": true,
+      "group": "apex"
+    }
+  },
+
+  // --------------------------------------------------------------------------
+  // extras — MCP servers apex adds to OpenCode. A server with the same name in
+  // opencode.json wins. docs/EXTRAS.md
+  // --------------------------------------------------------------------------
+  "extras": {
+    // credential-use-mcp on the cred.kdbx file: credential forms the model never
+    // sees, authenticating proxies you approve. "auto" = on with cred.kdbx.
+    "credentialUse": {
+      "enabled": "auto",
+      "package": "credential-use-mcp@0",
+      // form | url (the other one is the fallback)
+      "secretInput": "form",
+      // loopback | opentunnel | both
+      "urlAccess": "loopback",
+      "approvalMinutes": 15,
+      "approvalUses": 0,
+      "environment": {}
+    },
+    // ast-grep-edit-mcp: structural search/rewrite (needs the ast-grep binary)
+    "astGrep": {
+      "enabled": false,
+      "package": "ast-grep-edit-mcp@0",
+      "root": "",
+      "environment": {}
+    },
+    // Any other server, same shape as opencode.json's "mcp"
+    "mcp": {}
+  },
+
   "events": {
     "routing": "all",
     // Everything enters through the server's RPC (POST /api/rpc/apex/<method>,

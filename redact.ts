@@ -75,7 +75,7 @@ export function compileRedactConfig(config: RedactConfig): CompiledRedact {
   const { key, source, fingerprint } = resolveKey(config.key)
   console.info(`[apex.redact] Clave cargada (source=${source}, fp=${fingerprint}), ${patterns.length} patrones activos`)
 
-  // Getter: suma los literales de `/cred` (core/cred.ts) en cada redacción,
+  // Getter: suma los literales del .kdbx (cred.ts → core/cred.ts) en cada redacción,
   // sin recompilar el motor cuando se da de alta un secreto nuevo.
   const engine = createRedactEngine({
     patterns: () => [...patterns, ...(getActiveCredStore()?.patterns() ?? [])],

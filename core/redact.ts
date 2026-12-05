@@ -19,7 +19,7 @@ import type { PatternDefinition } from "./patterns.js"
 export type RedactMode = "strict" | "warn"
 
 export interface RedactEngineOptions {
-  /** Estáticos, o un getter que añade patrones en caliente (p. ej. secretos de `/cred`). */
+  /** Estáticos, o un getter que añade patrones en caliente (p. ej. los secretos del .kdbx, cred.ts). */
   readonly patterns: readonly PatternDefinition[] | (() => readonly PatternDefinition[])
   readonly allowlist: readonly RegExp[]
   readonly prefix: string

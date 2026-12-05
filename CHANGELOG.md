@@ -5,6 +5,49 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [1.0.0] — 2026-12-05
+
+Credential management leaves apex for a standalone MCP server that works with any agent app;
+apex keeps redacting the stored secrets and gains a module that adds MCP servers to OpenCode.
+
+### Added
+
+- **Extras module** (`modules.extras`, on): adds MCP servers to OpenCode's config through
+  `ctx.mcp.transform`. A server with the same name in `opencode.json` wins. See
+  [docs/EXTRAS.md](docs/EXTRAS.md).
+  - `extras.credentialUse` → [credential-use-mcp](https://github.com/aorizondo/credential-use-mcp)
+    (server `credential-use`): credential forms or a local page the model never sees,
+    authenticating local proxies approved for a time or a number of uses, `credentials.changed`
+    events, instructions and a skill. `"auto"` (default): on when `cred.kdbx` is, on the same
+    file. The KDBX password goes by reference (`CREDUSE_KDBX_PASSWORD_ENV` /
+    `CREDUSE_KDBX_PASSWORD_FILE`), never copied into the MCP config unless it is a literal.
+  - `extras.astGrep` → [ast-grep-edit-mcp](https://github.com/aorizondo/ast-grep-edit-mcp)
+    (server `ast-grep`): structural search and rewrite, off by default.
+  - `extras.mcp.<name>`: any other server, same shape as `opencode.json`'s `mcp`.
+
+### Changed (breaking)
+
+- **Cred is read-only.** It loads `cred.kdbx` and feeds every secret to Redact, reloading
+  when the file changes (also when it appears later). apex never creates or writes the file.
+  Without a KDBX, secrets saved by `/cred set` before 1.0 are still loaded and redacted.
+
+### Removed (breaking)
+
+- The `/cred` command (`set`, `add`, `edit`, `rm`, `list`, `get`, `learn`, `confirm`,
+  `kdbx …`), the `apex_cred` tool and its channels, and `/cred learn`'s local model.
+  `cred.llm` is ignored with a warning.
+- The `cred_*` tools of the daemon's `apex` MCP server (it serves MCP Events only again),
+  and the daemon's `/v1/cred` endpoint.
+
+### Migration
+
+- Keep `cred.kdbx` as it is: with `extras.credentialUse` on `"auto"`, the agent gets
+  `credential-use_cred_add`, `…_cred_edit`, `…_cred_remove`, `…_cred_list` and the proxy
+  tools on the same file. The table in [docs/CRED.md](docs/CRED.md#migrating-from-0x) maps
+  each old command.
+- No KDBX yet: enable `cred.kdbx` (the password as `env:VAR`), and add your secrets again with
+  `cred_add` or in KeePassXC.
+
 ## [0.9.0] — 2026-12-04
 
 ### Added (Cred)

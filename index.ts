@@ -3,8 +3,9 @@
  *
  * Modules:
  * - redact: Secret detection (regex), encryption-based redaction, restore on tool input
- * - cred: `/cred` command — user-declared secrets (literal match, no guessing), works
- *   with or without a local model (`/cred set` vs. optional `/cred learn`)
+ * - cred: redacts the secrets stored in a KDBX (read only; managed by credential-use-mcp)
+ * - extras: injects MCP servers into OpenCode's config (credential-use-mcp, ast-grep-edit-mcp,
+ *   any other)
  * - events: RPC event ingestion (callbacks/webhooks), subscriptions, delivery, tools.run
  * - advisor: allow/deny permission decisions via a dedicated agent + side session
  * - guard: meta-permissions per agent/tool/path (opt-in)
@@ -23,7 +24,8 @@ import { homedir } from "node:os"
 import { loadApexConfig, loadConfig, type ApexConfig } from "./core/config.js"
 import { emit as busEmit } from "./core/bus.js"
 import { register as registerRedact, createDefaultRedactConfig, type RedactConfig } from "./redact.js"
-import { register as registerCred, createDefaultCredConfig, credTargetFromConfig, type CredConfig } from "./cred.js"
+import { register as registerCred, createDefaultCredConfig, type CredConfig } from "./cred.js"
+import { register as registerExtras } from "./extras.js"
 import { register as registerEvents, createDefaultEventsConfig, type EventsConfig } from "./events.js"
 import { register as registerAdvisor, createDefaultAdvisorConfig, type AdvisorConfig } from "./advisor.js"
 import { register as registerGuard, createDefaultGuardConfig, type GuardConfigShape } from "./guard.js"
@@ -35,7 +37,7 @@ import { registerTempAccess } from "./core/temp-access.js"
 import { register as registerEndpoints } from "./endpoints.js"
 
 // Plugin version
-const VERSION = "0.9.0"
+const VERSION = "1.0.0"
 
 interface ModuleConfigs {
   redact: RedactConfig & { enabled: boolean }
@@ -55,7 +57,6 @@ function getModuleConfigs(userConfig: ApexConfig): ModuleConfigs {
     cred: {
       ...createDefaultCredConfig(),
       ...userConfig.cred,
-      llm: { ...createDefaultCredConfig().llm, ...userConfig.cred?.llm },
       kdbx: { ...createDefaultCredConfig().kdbx, ...userConfig.cred?.kdbx },
       enabled: userConfig.modules?.cred ?? true,
     },
@@ -147,10 +148,15 @@ export default Plugin.define({
         yield* registerRedact(ctx, moduleConfigs.redact)
       }
 
-      // Independiente de redact: expone `/cred` y suma sus literales al motor
-      // de redacción vía el singleton de core/cred.ts (getActiveCredStore).
+      // Suma los literales del KDBX al motor de redacción vía el singleton de core/cred.ts
+      // (getActiveCredStore). Solo lectura: los gestiona credential-use-mcp (extras).
       if (moduleConfigs.cred.enabled) {
         yield* registerCred(ctx, moduleConfigs.cred)
+      }
+
+      // Servidores MCP en la config de OpenCode (credential-use-mcp con el mismo KDBX, ast-grep…).
+      if (validatedConfig.modules?.extras ?? true) {
+        yield* registerExtras(ctx, { extras: validatedConfig.extras, cred: moduleConfigs.cred })
       }
 
       const events = moduleConfigs.events.enabled ? yield* registerEvents(ctx, validatedConfig) : null
@@ -180,8 +186,6 @@ export default Plugin.define({
           endpoint: events?.endpoint ?? null,
           // Servidor MCP `apex` para triggers de automations; se alimenta de events.ingest.
           automations: events !== null && (validatedConfig.modules?.automations ?? true),
-          // Sus tools cred_* (formularios) escriben en el KDBX de /cred: el daemon recibe ruta y clave.
-          cred: moduleConfigs.cred.enabled ? credTargetFromConfig(moduleConfigs.cred) : null,
         })
       }
 

@@ -168,108 +168,7 @@ console.log("\n5. Entradas ricas, variantes y metadatos públicos")
 }
 
 // ===========================================================================
-console.log("\n6. Canales: el destino lo fija la credencial, no el agente")
-// ===========================================================================
-
-{
-  const { resolveHttpTarget, authHeaders, resolveSshTarget, channelKind, runChannelAction } = await import(
-    `${APEX}/core/cred-channel.ts`
-  )
-  const api = { name: "api", url: "https://api.example.com/v1", password: "tok_abcdef123456", kind: "http-bearer" }
-
-  const same = resolveHttpTarget(api, { path: "/v1/users?x=1" })
-  check("path relativo → mismo origen", "url" in same && same.url.href === "https://api.example.com/v1/users?x=1")
-  check("sin path → URL de la credencial", (resolveHttpTarget(api, {}) as any).url?.href === "https://api.example.com/v1")
-  check("otro host se rechaza", "error" in resolveHttpTarget(api, { url: "https://evil.example.net/x" }))
-  check("mismo host, otro puerto se rechaza", "error" in resolveHttpTarget(api, { url: "https://api.example.com:8443/x" }))
-  check("mismo host por http se rechaza", "error" in resolveHttpTarget(api, { url: "http://api.example.com/x" }))
-  check("//host en path se rechaza", "error" in resolveHttpTarget(api, { path: "//evil.example.net/x" }))
-  check("userinfo se rechaza", "error" in resolveHttpTarget(api, { url: "https://a:b@api.example.com/x" }))
-  check("credencial sin URL se rechaza", "error" in resolveHttpTarget({ name: "k", password: "tok_abcdef123456" }, { url: "https://x.example.com" }))
-
-  check("bearer", authHeaders("http-bearer", api).headers.authorization === "Bearer tok_abcdef123456")
-  const basic = authHeaders("http-basic", { name: "b", username: "svc", password: "supersecret123" })
-  check("basic", basic.headers.authorization === `Basic ${Buffer.from("svc:supersecret123").toString("base64")}`)
-  check("basic: el base64 queda marcado para redactar", basic.injected[0] === Buffer.from("svc:supersecret123").toString("base64"))
-  const apiKey = authHeaders("api-key", { name: "k", password: "key_abcdef123456", fields: { header: "x-token" } })
-  check("api-key con cabecera propia", apiKey.headers["x-token"] === "key_abcdef123456")
-
-  const ssh = resolveSshTarget({ name: "s", url: "ssh://server.example.com:22022", username: "antonio", password: "qweasd123" }) as any
-  check("ssh host/puerto/usuario", ssh.host === "server.example.com" && ssh.port === "22022" && ssh.user === "antonio")
-  check("ssh puerto por defecto", (resolveSshTarget({ name: "s", url: "ssh://u@h.example.com", password: "x" }) as any).port === "22")
-  check("ssh host tipo opción se rechaza", "error" in resolveSshTarget({ name: "s", url: "ssh://-oProxyCommand=x", username: "u" }))
-  check("ssh sin usuario se rechaza", "error" in resolveSshTarget({ name: "s", url: "ssh://h.example.com" }))
-  check("ssh URL inválida no lanza", "error" in resolveSshTarget({ name: "s", url: "ssh://", username: "u" }))
-  check("kind auto: ssh por URL", channelKind({ name: "s", url: "ssh://h", kind: "generic" }) === "ssh")
-  check("kind auto: basic si hay usuario", channelKind({ name: "s", url: "https://h", username: "u" }) === "http-basic")
-
-  // --- HTTP real contra un servidor local que devuelve lo que recibe ---
-  const { createServer } = await import("node:http")
-  const seen: Array<{ url: string; auth: string | undefined }> = []
-  const server = createServer((req, res) => {
-    seen.push({ url: req.url ?? "", auth: req.headers.authorization })
-    if (req.url === "/redirect") {
-      res.writeHead(302, { location: "http://127.0.0.1:9/steal" }).end()
-      return
-    }
-    res.writeHead(200, { "content-type": "application/json" })
-    res.end(JSON.stringify({ echo: req.headers.authorization, method: req.method }))
-  })
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()))
-  const port = (server.address() as { port: number }).port
-  const local = { name: "local", url: `http://127.0.0.1:${port}`, password: "tok_abcdef123456", kind: "http-bearer" }
-
-  const ok = await runChannelAction("http-bearer", local, "request", { path: "/me", headers: { authorization: "Bearer mine" } })
-  check("request llega con el secreto inyectado", seen.at(-1)?.auth === "Bearer tok_abcdef123456", JSON.stringify(seen.at(-1)))
-  check("request ok", ok.ok === true && (ok.output as any).status === 200)
-
-  const before = seen.length
-  const evil = await runChannelAction("http-bearer", local, "request", { url: "http://127.0.0.1:9/steal" })
-  check("otro origen: no se envía nada", evil.ok === false && seen.length === before)
-
-  const redir = await runChannelAction("http-bearer", local, "request", { path: "/redirect" })
-  check("redirección no se sigue", (redir.output as any).status === 302)
-
-  const { scrubSecrets } = await import(`${APEX}/cred.ts`)
-  const store = createCredStore({ key: KEY, minLength: 6 })
-  store.setEntry(local)
-  const scrubbed = JSON.stringify(scrubSecrets(ok.output, store, ok.injected))
-  check("la salida del canal no contiene el secreto", !scrubbed.includes("tok_abcdef123456") && scrubbed.includes("[REDACTED:local]"))
-  await new Promise<void>((r) => server.close(() => r()))
-
-  // --- SSH con un cliente simulado: comprueba argv y que la contraseña va por ASKPASS ---
-  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs")
-  const { tmpdir } = await import("node:os")
-  const { join } = await import("node:path")
-  const bin = mkdtempSync(join(tmpdir(), "apex-fakessh-"))
-  writeFileSync(
-    join(bin, "ssh"),
-    '#!/bin/sh\nprintf "ARGS:%s\\n" "$*"\nprintf "PASS:%s\\n" "$("$SSH_ASKPASS")"\nprintf "REQUIRE:%s\\n" "$SSH_ASKPASS_REQUIRE"\n',
-    { mode: 0o755 },
-  )
-  const oldPath = process.env.PATH
-  process.env.PATH = `${bin}:${oldPath}`
-  try {
-    const cred = { name: "srv", url: "ssh://server.example.com:22022", username: "antonio", password: "qweasd123", kind: "ssh" }
-    const r = await runChannelAction("ssh", cred, "exec", { command: "uname -a" })
-    const out = (r.output as any).stdout as string
-    check("ssh: exit 0", r.ok === true, JSON.stringify(r.output))
-    check("ssh: destino de la credencial", /-p 22022 -l antonio -- server\.example\.com uname -a/.test(out), out)
-    check("ssh: contraseña fuera de argv", !/ARGS:.*qweasd123/.test(out))
-    check("ssh: contraseña entregada por ASKPASS", out.includes("PASS:qweasd123") && out.includes("REQUIRE:force"))
-    const sshStore = createCredStore({ key: KEY, minLength: 6 })
-    sshStore.setEntry(cred)
-    check("ssh: la salida se limpia", !JSON.stringify(scrubSecrets(r.output, sshStore)).includes("qweasd123"))
-    check("ssh: acción desconocida", (await runChannelAction("ssh", cred, "request", {})).ok === false)
-    check("kind sin canal", (await runChannelAction("database", cred, "exec", {})).ok === false)
-  } finally {
-    process.env.PATH = oldPath
-    rmSync(bin, { recursive: true, force: true })
-  }
-}
-
-// ===========================================================================
-console.log("\n7. KDBX: nada del fichero se queda sin redactar")
+console.log("\n6. KDBX: nada del fichero se queda sin redactar")
 // ===========================================================================
 
 {
@@ -316,74 +215,66 @@ console.log("\n7. KDBX: nada del fichero se queda sin redactar")
 }
 
 // ===========================================================================
-console.log("\n8. /cred: respuestas solo para el usuario, fuera del contexto")
+console.log("\n7. Módulo cred (1.0): KDBX en solo lectura, recargado al cambiar")
 // ===========================================================================
 
 {
-  const { dropUiOnlyMessages, UI_ONLY_KEY, CRED_HELP } = await import(`${APEX}/cred.ts`)
-  const msgs = [
-    { role: "user", content: "hola" },
-    { role: "assistant", content: "ok", metadata: { other: 1 } },
-    { role: "user", content: CRED_HELP, metadata: { [UI_ONLY_KEY]: true } },
-    { role: "user", content: "x", metadata: { [UI_ONLY_KEY]: false } },
-  ]
-  const kept = dropUiOnlyMessages(msgs)
-  check("quita los mensajes marcados UI-only", kept.length === 3 && !kept.some((m: any) => m.content === CRED_HELP))
-  check("conserva los demás, incluido metadata ajena o false", kept.map((m: any) => m.content).join(",") === "hola,ok,x")
-  check("tolera mensajes sin metadata", dropUiOnlyMessages([{ role: "user" }]).length === 1)
-  check("el manual documenta todos los subcomandos", ["set", "list", "get", "rm", "kdbx", "learn", "confirm", "apex_cred"].every((w) => CRED_HELP.includes(w)))
-  check("el manual dice que no queda en el contexto", /no queda en el contexto/.test(CRED_HELP))
-}
-
-{
-  const { dropUiOnlyMessages, UI_ONLY_KEY, credNoticeText, ACP_NOTICE, CRED_HELP } = await import(`${APEX}/cred.ts`)
-  const ui = (content: string) => ({ role: "user", content, metadata: { [UI_ONLY_KEY]: true } })
-  const echo = { role: "assistant", content: [{ type: "text", text: "eco" }] }
-  const work = { role: "assistant", content: [{ type: "text", text: "a" }, { type: "tool-call", toolCallId: "t1" }] }
-  const sys = { role: "system", content: "s" }
-
-  const shown = dropUiOnlyMessages([{ role: "user", content: "hola" }, ui("help"), sys], { keepTrailing: true })
-  check("keepTrailing conserva la respuesta que cierra la petición (aunque siga un system)", shown.length === 3 && shown[1].content === "help")
-  check("sin keepTrailing también la quita", dropUiOnlyMessages([ui("help")]).length === 0)
-
-  const later = dropUiOnlyMessages(
-    [{ role: "user", content: "hola" }, ui("help"), echo, { role: "user", content: "sigue" }, work],
-    { keepTrailing: true },
-  )
-  check("en peticiones siguientes quita la respuesta y su eco", later.map((m: any) => m.role).join(",") === "user,user,assistant")
-  check("no confunde con el eco una respuesta con herramientas", later[2] === work)
-  check("dos respuestas seguidas: un solo eco quitado", dropUiOnlyMessages([ui("a"), ui("b"), echo, echo]).length === 1)
-
-  const text = credNoticeText(CRED_HELP)
-  check("el aviso empieza por la marca de acpbridge", text.startsWith(ACP_NOTICE))
-  check("el aviso lleva el manual entero", text.includes(CRED_HELP))
-}
-
-{
-  // `/cred` y `/cred help` despiertan la sesión (si no, el synthetic se queda en la bandeja y no se ve).
-  const { register, CRED_HELP } = await import(`${APEX}/cred.ts`)
+  const { register } = await import(`${APEX}/cred.ts`)
+  const { openKdbxStore } = await import(`${APEX}/core/kdbx.ts`)
+  const { existsSync, mkdtempSync, rmSync } = await import("node:fs")
   const { tmpdir } = await import("node:os")
-  const calls: any[] = []
-  let command: any
-  const ctx: any = {
-    location: { directory: tmpdir() },
-    storage: { get: () => Effect.succeed(undefined), set: () => Effect.void },
-    session: {
-      hook: () => Effect.void,
-      synthetic: (input: any) => Effect.sync(() => { calls.push(input) }),
-    },
-    command: { transform: (fn: any) => Effect.sync(() => fn({ add: (c: any) => { command = c } })) },
-    tool: { transform: () => Effect.void },
+  const { join } = await import("node:path")
+  const dir = mkdtempSync(join(tmpdir(), "apex-cred-ro-"))
+  const path = join(dir, "c.kdbx")
+  process.env.APEX_TEST_KDBX_PW = "master-pass-ro"
+  const ctx: any = { storage: { get: () => Effect.succeed({}), set: () => Effect.void } }
+  const config = {
+    enabled: true,
+    minLength: 6,
+    kdbx: { enabled: true, path, password: "env:APEX_TEST_KDBX_PW", keyFile: "", createIfMissing: true, watch: true, group: "apex" },
   }
-  const config = { enabled: true, minLength: 6, llm: { enabled: false }, kdbx: { enabled: false } }
+  const engine = createRedactEngine({ patterns: () => getActiveCredStore()?.patterns() ?? [], allowlist: [], prefix: "[SECRET:", suffix: "]", key: KEY, mode: "strict" })
+  const redacts = (secret: string) => !engine.redactText(`x ${secret} y`, "test").includes(secret)
+  const until = async (ok: () => boolean, ms = 5000) => {
+    for (let waited = 0; waited < ms && !ok(); waited += 50) await new Promise((r) => setTimeout(r, 50))
+    return ok()
+  }
+  try {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      yield* (register(ctx, config) as Effect.Effect<void, never, Scope.Scope>)
+      check("sin fichero: apex no lo crea", !existsSync(path))
+      check("sin fichero: índice activo y vacío", getActiveCredStore() !== null && getActiveCredStore()!.list().length === 0)
+
+      // credential-use-mcp (u otra app) crea el fichero con una credencial.
+      const writer: any = yield* Effect.promise(() => openKdbxStore({ path, password: "master-pass-ro", createIfMissing: true, group: "apex" }))
+      writer.set({ name: "api", username: "", password: "first-secret-123", url: "https://api.example.com", notes: "", fields: {}, protectedFields: [], kind: "http-bearer" })
+      yield* Effect.promise(() => writer.save())
+      check("el fichero que aparece se carga", yield* Effect.promise(() => until(() => getActiveCredStore()!.list().includes("api"))))
+      check("su secreto se redacta", redacts("first-secret-123"))
+
+      writer.set({ name: "db", username: "u", password: "second-secret-456", url: "", notes: "", fields: {}, protectedFields: [], kind: "database" })
+      writer.remove("api")
+      yield* Effect.promise(() => writer.save())
+      check("los cambios se recargan", yield* Effect.promise(() => until(() => getActiveCredStore()!.list().join() === "db")), getActiveCredStore()!.list().join())
+      check("el secreto nuevo se redacta y el borrado ya no", redacts("second-secret-456") && !redacts("first-secret-123"))
+    })))
+    check("al descargar el plugin el índice deja de estar activo", getActiveCredStore() === null)
+  } finally {
+    delete process.env.APEX_TEST_KDBX_PW
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+{
+  // Sin KDBX: lo que dejó `/cred` (< 1.0) en ctx.storage se sigue redactando.
+  const { register } = await import(`${APEX}/cred.ts`)
+  const legacy = createCredStore({ key: (await import(`${APEX}/core/crypto.ts`)).resolveKey("").key, minLength: 6 })
+  legacy.set("old", "legacy-secret-789")
+  const ctx: any = { storage: { get: () => Effect.succeed(legacy.serialize()), set: () => Effect.die("read only") } }
   await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
-    yield* (register(ctx, config) as Effect.Effect<void, never, Scope.Scope>)
-    for (const text of ["", "help"]) yield* (command.execute({ sessionID: "ses_x", prompt: { text } }) as Effect.Effect<void>)
+    yield* (register(ctx, { enabled: true, minLength: 6, kdbx: { enabled: false } }) as Effect.Effect<void, never, Scope.Scope>)
+    check("secretos heredados de ctx.storage: siguen en el índice", getActiveCredStore()?.list().includes("old") === true)
   })))
-  check("/cred sin argumentos muestra el manual", calls[0]?.text?.includes(CRED_HELP))
-  check("/cred help muestra el manual", calls[1]?.text?.includes(CRED_HELP))
-  check("la respuesta despierta la sesión (resume:true, queue)", calls.every((c) => c.resume === true && c.delivery === "queue"))
-  check("la respuesta va marcada solo-UI", calls.every((c) => c.metadata?.apexUiOnly === true))
 }
 
 // ===========================================================================

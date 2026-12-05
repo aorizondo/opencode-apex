@@ -3,7 +3,7 @@
  *
  * Diferencia con `core/redact.ts`: ese motor detecta POR FORMA (regex con
  * prefijo conocido: `ghp_…`, `AKIA…`); este almacén conoce el LITERAL exacto
- * porque el usuario lo declaró (`/cred set ...`). Recall 100%, cero falsos
+ * porque está guardado en el .kdbx del usuario (cred.ts). Recall 100%, cero falsos
  * positivos — no hay heurística ni modelo en el camino caliente.
  *
  * Cada entrada se expone a `core/redact.ts` como `PatternDefinition`(s) vía

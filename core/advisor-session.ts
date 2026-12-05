@@ -466,7 +466,7 @@ interface UserMessageLike {
  *
  * `redact` es el motor de `core/redact.ts` (vía `redactHandler` de `redact.ts`,
  * ya cargado con la clave y los patrones de apex, incluidos los literales de
- * `/cred`): el texto se cifra/enmascara ANTES de salir hacia la sesión advisor
+ * los .kdbx de cred): el texto se cifra/enmascara ANTES de salir hacia la sesión advisor
  * (otro destino, otro modelo) — sin esto, un secreto que el usuario pegó en el
  * chat llegaría en claro a esa segunda sesión.
  */
