@@ -215,7 +215,7 @@ const extrasConfigSchema = z.object({
       environment: envRecordSchema.default(() => ({})),
     })
     .default(() => ({ enabled: false, package: "ast-grep-edit-mcp@0", root: "", environment: {} })),
-  // Cualquier otro servidor, con la misma forma que la clave `mcp` de opencode.json.
+  // Cualquier otro servidor, con la forma de una entrada de `mcp.servers` de opencode.json.
   mcp: z.record(z.string(), z.object({ type: z.enum(["local", "remote"]) }).passthrough()).default(() => ({})),
 })
 

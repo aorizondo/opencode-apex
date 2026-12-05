@@ -144,8 +144,9 @@
   // opencode.json wins. docs/EXTRAS.md
   // --------------------------------------------------------------------------
   "extras": {
-    // credential-use-mcp on the cred.kdbx file: credential forms the model never
-    // sees, authenticating proxies you approve. "auto" = on with cred.kdbx.
+    // credential-use-mcp on the cred.kdbx file: the agent manages credentials and
+    // you approve each step in a prefilled form; secrets you type never reach the
+    // model; authenticating proxies you approve. "auto" = on with cred.kdbx.
     "credentialUse": {
       "enabled": "auto",
       "package": "credential-use-mcp@0",
@@ -164,7 +165,7 @@
       "root": "",
       "environment": {}
     },
-    // Any other server, same shape as opencode.json's "mcp"
+    // Any other server, same shape as an entry of opencode.json's "mcp.servers"
     "mcp": {}
   },
 

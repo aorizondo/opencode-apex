@@ -54,7 +54,8 @@ and redacted, read-only. To keep managing them, add them to a KDBX with credenti
 | `/cred add`, `/cred edit`, `/cred rm`, MCP tools `apex_cred_*` | credential-use-mcp tools `cred_add`, `cred_edit`, `cred_remove` (forms) |
 | `/cred list` | `cred_list` |
 | `apex_cred` channels (`open`/`use`) | `proxy_open`: a local HTTP proxy that adds the auth, after you approve it |
-| `/cred set name=value`, `--from-env`, `--from-file` | Add the entry with `cred_add` or in KeePassXC |
+| `/cred set name=value`, `--from-env`, `--from-file` | `cred_add` (the agent can propose the value; you confirm it) or KeePassXC |
+| `/cred get` | `cred_reveal` (you approve each read; with apex the model sees a `[SECRET:…]` marker) |
 | `/cred learn` and `cred.llm` | Removed (`cred.llm` is ignored with a warning) |
 | `/cred kdbx reload` | Automatic (`cred.kdbx.watch`) |
 

@@ -13,8 +13,12 @@ warning. The switch is `modules.extras` (on by default; with no preset on and no
 
 ## credential-use
 
-Adds, edits and removes credentials through forms or a local page, so the model never sees a secret. It also
-opens local HTTP proxies that add the auth to requests, once you approve them for a time or a number of uses.
+The agent runs the credential CRUD itself and you approve each step in a form or a local page, prefilled with
+what it proposes. When it needs a secret you have not stored, you type it and the model never sees it. It also
+opens local HTTP proxies that add the auth to requests, once you approve them for a time or a number of uses, and
+can read a value (`cred_reveal`) only when you approve that one read. With apex, even a revealed value reaches
+the model as a `[SECRET:cred-…]` marker, which apex turns back into the real value when the agent passes it to a
+tool.
 It brings its own instructions and a skill (`credential-use:credential-use`), and emits `credentials.changed`
 events that an OpenCode automation can listen to.
 
@@ -59,8 +63,8 @@ Structural search and rewrite with [ast-grep](https://ast-grep.github.io) patter
 
 ## Any other server
 
-`extras.mcp` takes the same shape as the `mcp` key of `opencode.json`. An entry with a preset's name replaces
-that preset.
+Each entry of `extras.mcp` has the same shape as an entry of `mcp.servers` in `opencode.json`. An entry with a
+preset's name replaces that preset.
 
 ```jsonc
 "extras": {

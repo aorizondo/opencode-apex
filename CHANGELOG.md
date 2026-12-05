@@ -16,14 +16,16 @@ apex keeps redacting the stored secrets and gains a module that adds MCP servers
   `ctx.mcp.transform`. A server with the same name in `opencode.json` wins. See
   [docs/EXTRAS.md](docs/EXTRAS.md).
   - `extras.credentialUse` → [credential-use-mcp](https://github.com/aorizondo/credential-use-mcp)
-    (server `credential-use`): credential forms or a local page the model never sees,
-    authenticating local proxies approved for a time or a number of uses, `credentials.changed`
-    events, instructions and a skill. `"auto"` (default): on when `cred.kdbx` is, on the same
+    (server `credential-use`): the agent runs the credential CRUD and the user approves each
+    step in a form or a local page prefilled with the agent's proposal; a secret the user
+    types never reaches the model, and one the agent reads (`cred_reveal`, approved per read)
+    reaches it as a redacted marker. Also authenticating local proxies approved for a time or a
+    number of uses, `credentials.changed` events, instructions and a skill. `"auto"` (default): on when `cred.kdbx` is, on the same
     file. The KDBX password goes by reference (`CREDUSE_KDBX_PASSWORD_ENV` /
     `CREDUSE_KDBX_PASSWORD_FILE`), never copied into the MCP config unless it is a literal.
   - `extras.astGrep` → [ast-grep-edit-mcp](https://github.com/aorizondo/ast-grep-edit-mcp)
     (server `ast-grep`): structural search and rewrite, off by default.
-  - `extras.mcp.<name>`: any other server, same shape as `opencode.json`'s `mcp`.
+  - `extras.mcp.<name>`: any other server, same shape as an entry of `opencode.json`'s `mcp.servers`.
 
 ### Changed (breaking)
 
@@ -42,8 +44,8 @@ apex keeps redacting the stored secrets and gains a module that adds MCP servers
 ### Migration
 
 - Keep `cred.kdbx` as it is: with `extras.credentialUse` on `"auto"`, the agent gets
-  `credential-use_cred_add`, `…_cred_edit`, `…_cred_remove`, `…_cred_list` and the proxy
-  tools on the same file. The table in [docs/CRED.md](docs/CRED.md#migrating-from-0x) maps
+  `credential-use_cred_add`, `…_cred_edit`, `…_cred_remove`, `…_cred_reveal`, `…_cred_list`
+  and the proxy tools on the same file. The table in [docs/CRED.md](docs/CRED.md#migrating-from-0x) maps
   each old command.
 - No KDBX yet: enable `cred.kdbx` (the password as `env:VAR`), and add your secrets again with
   `cred_add` or in KeePassXC.

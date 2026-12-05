@@ -6,7 +6,7 @@
  *   que inyectan la autenticación tras la aprobación del usuario. Usa el KDBX de `cred.kdbx`,
  *   así que lo que guarda es lo mismo que apex redacta. "auto": activo cuando `cred.kdbx` lo está.
  * - `astGrep` → servidor `ast-grep` (ast-grep-edit-mcp): búsqueda y reescritura estructural.
- * - `mcp.<nombre>` → cualquier otro servidor, con la forma de la clave `mcp` de opencode.json.
+ * - `mcp.<nombre>` → cualquier otro servidor, con la forma de una entrada de `mcp.servers` de opencode.json.
  *
  * Un servidor con el mismo nombre en la config del usuario manda: apex no lo toca.
  * La contraseña del KDBX nunca se copia a la config: se pasa el NOMBRE de la variable o del
