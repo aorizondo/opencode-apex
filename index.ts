@@ -37,7 +37,7 @@ import { registerTempAccess } from "./core/temp-access.js"
 import { register as registerEndpoints } from "./endpoints.js"
 
 // Plugin version
-const VERSION = "1.0.0"
+const VERSION = "1.0.1"
 
 interface ModuleConfigs {
   redact: RedactConfig & { enabled: boolean }

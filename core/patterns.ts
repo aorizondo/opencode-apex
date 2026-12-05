@@ -35,6 +35,17 @@ export interface PatternDefinition {
 // ---------------------------------------------------------------------------
 
 /** Algoritmo de Luhn (tarjetas de crédito). */
+/**
+ * URL de base de datos (`scheme` es un fragmento de regex) que lleva credenciales: contraseña en
+ * la autoridad (`user:pass@`, `:pass@` en redis) o en la query (`?password=`, `&pwd=`…).
+ */
+function dbUriWithCredentials(scheme: string): RegExp {
+  const end = `[^\\s'"]*`
+  const inAuthority = `[^\\s'"/@:]*:[^\\s'"/@]+@${end}`
+  const inQuery = `[^\\s'"?]*\\?(?:[^\\s'"]*&)?(?:password|passwd|pwd|pass)=[^\\s'"&]+${end}`
+  return new RegExp(`\\b${scheme}:\\/\\/(?:${inAuthority}|${inQuery})`, "gi")
+}
+
 export function luhnCheck(value: string): boolean {
   const digits = value.replace(/\D/g, "")
   if (digits.length < 12) return false
@@ -277,10 +288,12 @@ const BUNDLES: Record<string, PatternDefinition[]> = {
       confidence: "high",
       source: "apex",
     },
-    { name: "mongodb-connection-string", regex: /\bmongodb(?:\+srv)?:\/\/[^\s'"]+/g, confidence: "medium", source: "warden" },
-    { name: "postgres-connection-string", regex: /\bpostgres(?:ql)?:\/\/[^\s'"]+/g, confidence: "medium", source: "warden" },
-    { name: "mysql-connection-string", regex: /\bmysql:\/\/[^\s'"]+/g, confidence: "medium", source: "warden" },
-    { name: "redis-connection-string", regex: /\bredis(?:s)?:\/\/[^\s'"]+/g, confidence: "low", source: "warden" },
+    // Solo URLs CON credenciales (usuario:contraseña@ o ?password=): un postgres://host suelto
+    // no es un secreto, y taparlo deja al agente sin la dirección.
+    { name: "mongodb-connection-string", regex: dbUriWithCredentials("mongodb(?:\\+srv)?"), confidence: "medium", source: "warden" },
+    { name: "postgres-connection-string", regex: dbUriWithCredentials("postgres(?:ql)?"), confidence: "medium", source: "warden" },
+    { name: "mysql-connection-string", regex: dbUriWithCredentials("mysql"), confidence: "medium", source: "warden" },
+    { name: "redis-connection-string", regex: dbUriWithCredentials("rediss?"), confidence: "low", source: "warden" },
     { name: "generic-connection-string", regex: /(?:Server|Data Source|Host)=[^;]+;.*(?:Password|Pwd)=[^;]+/gi, confidence: "medium", source: "warden" },
   ],
 

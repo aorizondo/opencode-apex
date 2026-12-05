@@ -5,6 +5,15 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [1.0.1] — 2026-12-05
+
+### Fixed (Redact)
+
+- The `postgres-`, `mysql-`, `mongodb-` and `redis-connection-string` detectors masked any
+  URL with that scheme, even a bare `postgres://db.internal:5432`, so the agent lost the
+  address. They now match only URLs that carry credentials (`user:password@` or a
+  `password=` query parameter).
+
 ## [1.0.0] — 2026-12-05
 
 Credential management leaves apex for a standalone MCP server that works with any agent app;
