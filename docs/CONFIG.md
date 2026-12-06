@@ -99,7 +99,7 @@ Each module has exactly one switch, under `modules`:
 | `endpoints` | on (the daemon starts only when an `apex_webhook` / `apex_tunnel` tool is used, see [ENDPOINTS.md](ENDPOINTS.md)) |
 | `automations` | on when `events` and `endpoints` are on: adds the MCP server `apex` whose `apex.event` triggers OpenCode automations, and starts the daemon on load (see [EVENTS.md](EVENTS.md#automations-apexevent-as-a-trigger-opencode--241)) |
 
-The swarm's options are in [SWARM.md](SWARM.md). `swarm.quotaCooldownMinutes` (default 60) sets how long a provider that ran out of quota stays out of the swarm.
+The swarm's options are in [SWARM.md](SWARM.md). Three of them concern quota: `swarm.quotaCooldownMinutes` (default 60) sets how long a provider that ran out of quota or balance stays out of the swarm; `swarm.fallbackProviders` (default `[]`) lists the providers `build` may pick as replacements without asking; `swarm.resumeOnQuota` (default `true`) resumes the root `build` or `plan` session on its new model when its provider runs out.
 
 There is no `<module>.enabled` key. A legacy `events.enabled` is ignored and logs a
 warning. So does `events.listener`: the HTTP listener was removed in 0.2.0, see

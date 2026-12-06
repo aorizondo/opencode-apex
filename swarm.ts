@@ -15,9 +15,11 @@
  *   `instructions` para cargar la skill `apex-swarm-models`, probar candidatos y guardar
  *   la elección con la tool `apex_swarm_models`. Va por `instructions` y no por `system`
  *   para no invalidar la caché del prompt de las sesiones abiertas.
- * - Cuota: un fallo `provider.quota` de una sesión saca a su proveedor de la rotación
- *   durante `quotaCooldownMinutes`. Los roles pasan a su siguiente candidato de otro
- *   proveedor y build recibe una nota informativa. Vence solo; `unblock` lo levanta a mano.
+ * - Cuota o saldo: un error de cuota (o un 402) de una sesión saca a su proveedor de la
+ *   rotación durante `quotaCooldownMinutes`. Los roles pasan a su siguiente candidato de otro
+ *   proveedor. Si el rol es build o plan y es sesión raíz, se la reanuda con su nuevo modelo
+ *   (`resumeOnQuota`). build recibe una nota obligatoria hasta que el bloqueo se resuelve
+ *   (`set` o `ack`). Vence solo; `unblock` lo levanta a mano.
  * - Permisos: los roles de solo lectura no pueden editar y ningún subagente lanza otros.
  *   Va como hook de `permission.evaluate` y no como reglas en el agente: las reglas
  *   globales del usuario (p. ej. `edit: allow`) se añaden después de las del plugin y
@@ -69,6 +71,10 @@ export interface SwarmConfig {
   readonly reviewDays?: number
   /** Minutos que un proveedor sin cuota queda fuera del enjambre (por defecto 60). */
   readonly quotaCooldownMinutes?: number
+  /** Proveedores pre-aprobados para reemplazos sin preguntar (por defecto ninguno). */
+  readonly fallbackProviders?: readonly string[]
+  /** Reanudar sola la sesión raíz de build o plan tras un fallo de cuota (por defecto sí). */
+  readonly resumeOnQuota?: boolean
   /** Fichero con lo aprendido; por defecto `<XDG_STATE_HOME>/opencode/apex-swarm.json`. */
   readonly stateFile?: string
 }
@@ -82,6 +88,8 @@ export interface SwarmState {
   note?: string
   /** Proveedores sin cuota: providerID → hasta cuándo (epoch ms). */
   blocked?: Record<string, number>
+  /** Bloqueos ya resueltos (reemplazos guardados o descartados): no vuelve a pedirse la nota. */
+  handled?: string[]
 }
 
 /**
@@ -262,20 +270,31 @@ export interface QuotaMove {
   readonly to: ModelChoice | null
 }
 
-/** Nota informativa para build tras un failover por cuota: no es la de mantenimiento. Vacía si no hay cambios. */
-export function quotaNote(blocks: Record<string, number>, moves: readonly QuotaMove[]): string {
-  const providers = Object.entries(blocks).map(([providerID, until]) => `- provider \`${providerID}\` is out of quota until ${utcTime(until)} UTC.`)
+/**
+ * Nota obligatoria para build cuando un bloqueo por cuota o saldo no está resuelto. `blocks` son
+ * solo los pendientes. Vacía si no hay bloqueos pendientes o si no cambia ningún rol.
+ */
+export function quotaNote(blocks: Record<string, number>, moves: readonly QuotaMove[], fallback: readonly string[]): string {
+  const providers = Object.entries(blocks).map(([providerID, until]) => `- provider \`${providerID}\` is out of quota or balance until ${utcTime(until)} UTC.`)
   if (providers.length === 0 || moves.length === 0) return ""
   const changes = moves.map(
     (move) =>
       `- \`${move.role}\`: ${move.from ? `\`${formatModel(move.from)}\`` : "the session's model"} → ${move.to ? `\`${formatModel(move.to)}\`` : "the session's model"}`,
   )
-  return `# Swarm quota failover
-A provider ran out of quota. The swarm takes it out of rotation until then and moves these agents to their next candidate from another provider:
+  const approved = fallback.length > 0 ? fallback.map((providerID) => `\`${providerID}\``).join(", ") : "none"
+  // Si ningún movimiento cayó en el modelo de la sesión, el candidato de respaldo es una opción válida.
+  const landed = moves.every((move) => move.to !== null)
+  const keep = landed ? ' If the moves above are acceptable, offer "keep the current fallback" (action ack) as the first option.' : ""
+  return `# Swarm quota maintenance pending
+A provider ran out of quota or balance. Its candidates are out of rotation until its block ends, and these agents moved to another provider:
 ${providers.join("\n")}
 ${changes.join("\n")}
-This is informational, not a task. Tell the user in one line that the swarm failed over to another provider, and re-launch any subagent that failed with a quota error.
-The note goes away when the block ends.`
+This is mandatory, but it is not the first thing to do. First re-launch every subagent that failed with a quota error and finish the user's task. Before you end your turn:
+1. Load the \`${SKILL_ID}\` skill and follow its "Quota failover" section: propose replacements for the affected tiers.
+2. Ask the user with \`question\` before saving.${keep} Skip the question only if every replacement comes from a provider in swarm.fallbackProviders (${approved}).
+3. Save what the user approves with \`${TOOL_NAME}\` (action "set"): that marks the block handled. In each tier list keep the blocked provider's candidates first and put the replacements after them, so it reverts by itself when the block ends. If the user declines, call action "ack".
+4. End with one line telling the user what you changed in the swarm and why.
+The note disappears once the block is handled or has ended.`
 }
 
 /**
@@ -294,7 +313,18 @@ export const QUOTA_ERROR_TYPES: ReadonlySet<string> = new Set([
 
 const NOTE_DONE =
   "Swarm model maintenance is complete: the saved tiers resolved it. Nothing else to do about it; just report the change if you have not yet."
-const QUOTA_DONE = "The quota block has ended; agents are back on their usual models."
+const QUOTA_DONE = "The quota maintenance is finished: the swarm uses its usual models again once the provider's block ends."
+/** Auto-reanudación: como mucho una vez cada 10 minutos por sesión. */
+const RESUME_COOLDOWN_MS = 10 * 60_000
+
+/**
+ * ¿Fallo de cuota o saldo? Los tipos de QUOTA_ERROR_TYPES, o un 402 («balance is empty»). OpenCode
+ * mapea todo 402 a error de cuota, incluido el tope de gasto de un modelo (`model-budget-limit`), que
+ * no bloquea al proveedor (opencode-v2 packages/ai/src/provider-error.ts:89, 247-252).
+ */
+export function isQuotaFailure(error: { type: string; status?: number }): boolean {
+  return QUOTA_ERROR_TYPES.has(error.type) || (error.status === 402 && error.type !== "provider.model-budget-limit")
+}
 /** Texto de `unselected` según qué nota estaba activa: OpenCode lo muestra cuando la nota deja de aplicar. */
 const doneText = (maintenance: boolean, quota: boolean): string =>
   [maintenance ? NOTE_DONE : "", quota ? QUOTA_DONE : ""].filter(Boolean).join("\n\n")
@@ -318,12 +348,16 @@ export function readState(file: string, now = Date.now()): SwarmState {
       Object.fromEntries(Object.entries(rawBlocked).filter((entry): entry is [string, number] => typeof entry[1] === "number")),
       now,
     )
+    const handled = Array.isArray(raw.handled)
+      ? raw.handled.filter((id): id is string => typeof id === "string" && blocked[id] !== undefined)
+      : []
     return {
       tiers,
       known: Array.isArray(raw.known) ? raw.known.filter((ref): ref is string => typeof ref === "string") : [],
       ...(typeof raw.lastReview === "number" ? { lastReview: raw.lastReview } : {}),
       ...(typeof raw.note === "string" ? { note: raw.note } : {}),
       ...(Object.keys(blocked).length > 0 ? { blocked } : {}),
+      ...(handled.length > 0 ? { handled } : {}),
     }
   } catch (error) {
     console.error(`[apex.swarm] no se pudo leer ${file}, se ignora: ${String(error)}`)
@@ -356,7 +390,17 @@ export function withBlock(state: SwarmState, providerID: string, until: number):
 }
 
 export function withoutBlock(state: SwarmState, providerID: string): SwarmState {
-  return { ...state, blocked: Object.fromEntries(Object.entries(liveBlocks(state.blocked)).filter(([id]) => id !== providerID)) }
+  const handled = (state.handled ?? []).filter((id) => id !== providerID)
+  return {
+    ...state,
+    blocked: Object.fromEntries(Object.entries(liveBlocks(state.blocked)).filter(([id]) => id !== providerID)),
+    handled,
+  }
+}
+
+/** Marca como resueltos todos los bloqueos vigentes. */
+export function withHandled(state: SwarmState): SwarmState {
+  return { ...state, handled: Object.keys(liveBlocks(state.blocked)) }
 }
 
 /** Ficha de un modelo del catálogo, la que ve el orquestador en `status`. */
@@ -433,7 +477,7 @@ export function validateCandidates(tier: string, list: readonly string[], catalo
 
 /** Lo que usa de `session.execution.failed` (packages/core/src/session/message-updater.ts en OpenCode V2). */
 interface ExecutionFailed {
-  readonly data: { readonly sessionID: string; readonly error: { readonly type: string } }
+  readonly data: { readonly sessionID: string; readonly error: { readonly type: string; readonly status?: number } }
 }
 
 export function register(
@@ -453,7 +497,12 @@ export function register(
     let models = resolveModels(config, catalog, learned)
     let note = ""
     let quota = ""
+    // Movimientos del último apply: qué roles cambiaron por un bloqueo.
+    let quotaMoves: readonly QuotaMove[] = []
+    const affectsTiers = (providerID: string): boolean => quotaMoves.some((move) => move.from?.providerID === providerID)
     const cooldownMs = (config.quotaCooldownMinutes ?? 60) * 60_000
+    // Última auto-reanudación por sesión (en memoria: cada instancia cuenta la suya).
+    const resumedAt = new Map<string, number>()
 
     yield* ctx.agent.transform((editor) => {
       for (const role of roles) {
@@ -551,7 +600,10 @@ export function register(
       )
       const assessment = assess(config, learned, catalog, cards.filter((card) => card.tools).map((card) => card.ref), usedTiers)
       const nextNote = maintenanceNote(assessment)
-      const nextQuota = quotaNote(live, moves)
+      const handled = new Set(learned.handled ?? [])
+      const pending = Object.fromEntries(Object.entries(live).filter(([providerID]) => !handled.has(providerID)))
+      quotaMoves = moves
+      const nextQuota = quotaNote(pending, moves, config.fallbackProviders ?? [])
       for (const role of roles)
         if (!next[role.id]) yield* Effect.logWarning(`[apex.swarm] ningún candidato de ${role.id} está libre (blocked or not in the catalog); se queda el modelo de la sesión`)
       const changed = JSON.stringify(next) !== JSON.stringify(models) || nextNote !== note || nextQuota !== quota
@@ -576,7 +628,8 @@ export function register(
     const refresh = serial(
       Effect.gen(function* () {
         // Escribir lo releído también limpia de disco los bloqueos vencidos.
-        learned = yield* persist((disk) => disk, { ...learned, blocked: readState(stateFile).blocked ?? {} })
+        const disk = readState(stateFile)
+        learned = yield* persist((current) => current, { ...learned, blocked: disk.blocked ?? {}, handled: disk.handled ?? [] })
         yield* applyNow
       }),
     )
@@ -606,9 +659,54 @@ export function register(
 
     // Un error de cuota (QUOTA_ERROR_TYPES) saca al proveedor de la sesión del enjambre. Otros
     // errores se ignoran. Un fallo repetido no acorta un bloqueo que ya dura más.
+    /**
+     * Sesión raíz de un rol primario del enjambre (build o plan) que falló por cuota: se le cambia
+     * el modelo al del rol ya resuelto, o al por defecto de OpenCode si ese proveedor está libre, y
+     * se la despierta. Las hijas no se reanudan: build las relanza. Como mucho una vez cada 10 min.
+     */
+    const resumeRoot = (sessionID: string, session: { parentID?: unknown; agent?: unknown; time?: { archived?: unknown } }, providerID: string) =>
+      Effect.gen(function* () {
+        const agent = session.agent === undefined ? undefined : String(session.agent)
+        const role = roles.find((entry) => entry.id === agent && entry.mode === "primary")
+        // Una sesión archivada no se reanuda: nadie la está mirando.
+        if (!role || session.parentID != null || session.time?.archived != null) return
+        const last = resumedAt.get(sessionID)
+        if (last !== undefined && Date.now() - last < RESUME_COOLDOWN_MS) {
+          yield* Effect.logInfo(`[apex.swarm] ${sessionID} ya se reanudó hace menos de 10 min; no se vuelve a reanudar`)
+          return
+        }
+        const configured = yield* ctx.model.default().pipe(
+          Effect.map((output) => output.data),
+          Effect.catch(() => Effect.succeed(undefined)),
+        )
+        const configuredFree = configured !== undefined && liveBlocks(learned.blocked)[String(configured.providerID)] === undefined
+        const fallback: ModelChoice | null = configured && configuredFree ? { providerID: String(configured.providerID), id: String(configured.id) } : null
+        // `models` puede ser viejo si el catálogo aún no cargó: si el modelo del rol está en el proveedor bloqueado, se usa el respaldo.
+        const own = models[role.id]
+        const target = own && !liveBlocks(learned.blocked)[own.providerID] ? own : fallback
+        if (!target) {
+          yield* Effect.logWarning(`[apex.swarm] ${sessionID} (${role.id}) falló por cuota y no hay modelo al que reanudar (${providerID} bloqueado); se queda como está`)
+          return
+        }
+        resumedAt.set(sessionID, Date.now())
+        const model = { providerID: target.providerID, id: target.id, ...(target.variant ? { variant: target.variant } : {}) }
+        yield* ctx.session.switchModel({ sessionID: sessionID as never, model: model as never })
+        // Solo se pide la mantención si el proveedor afecta a algún nivel; si no, la sesión solo sigue.
+        const text = affectsTiers(providerID)
+          ? `The provider ${providerID} ran out of quota or balance, so this session was switched to ${formatModel(target)}. Continue the task you were doing; the agents already run on replacement models. Before you end your turn, do the swarm quota maintenance (skill ${SKILL_ID}).`
+          : `The provider ${providerID} ran out of quota or balance, so this session was switched to ${formatModel(target)}. Continue the task you were doing.`
+        yield* ctx.session.synthetic({
+          sessionID: sessionID as never,
+          text,
+          description: "apex swarm: quota failover",
+          resume: true,
+        } as never)
+        yield* Effect.logInfo(`[apex.swarm] ${sessionID} reanudada en ${formatModel(target)}`)
+      })
+
     const onExecutionFailed = (event: ExecutionFailed) =>
       Effect.gen(function* () {
-        if (!QUOTA_ERROR_TYPES.has(event.data.error.type)) return
+        if (!isQuotaFailure(event.data.error)) return
         const info = yield* ctx.session.get({ sessionID: event.data.sessionID as never })
         const providerID = info.model?.providerID ?? (info.agent ? models[info.agent]?.providerID : undefined)
         if (!providerID) {
@@ -623,6 +721,7 @@ export function register(
             yield* applyNow
           }),
         )
+        if (config.resumeOnQuota ?? true) yield* resumeRoot(event.data.sessionID, info, providerID)
       }).pipe(Effect.catchCause(logFailure("fallo tratando un error de sesión")))
 
     yield* ctx.event.subscribe({ types: ["session.execution.failed"] } as never).pipe(
@@ -648,8 +747,18 @@ export function register(
       const lines: string[] = [`apex swarm · state ${stateFile}${learned.lastReview ? ` · last review ${new Date(learned.lastReview).toISOString().slice(0, 10)}` : ""}`]
       if (note) lines.push("", "PENDING:", ...note.split("\n").filter((line) => line.startsWith("- ")))
       const blocks = liveBlocks(learned.blocked)
-      if (Object.keys(blocks).length > 0)
-        lines.push("", "QUOTA (provider out of rotation; action=unblock once its quota is back):", ...Object.entries(blocks).map(([providerID, until]) => `${providerID} until ${utcTime(until)} UTC`))
+      if (Object.keys(blocks).length > 0) {
+        const handled = new Set(learned.handled ?? [])
+        lines.push(
+          "",
+          "QUOTA (provider out of rotation; action=unblock once its quota is back; action=ack if the user declines replacements):",
+          ...Object.entries(blocks).map(
+            ([providerID, until]) =>
+              `${providerID} until ${utcTime(until)} UTC · ${handled.has(providerID) ? "handled" : affectsTiers(providerID) ? "waiting for a decision" : "no tier affected"}`,
+          ),
+        )
+      }
+      lines.push(`fallback providers (replacements without asking): ${(config.fallbackProviders ?? []).join(", ") || "none"}`)
       lines.push("", "TIERS (candidates in order; ✓ in catalog, ✗ missing; → in use):")
       for (const tier of usedTiers) {
         const who = roles.filter((role) => role.tier === tier && !asList(config.agents?.[role.id]?.model).length).map((role) => role.id)
@@ -682,12 +791,14 @@ export function register(
         description:
           "Model tiers of the apex swarm. action=status shows each tier's candidates, the model catalog " +
           "(context, cost, variants, input, NEW flags) and the providers blocked by quota. action=set saves new candidate " +
-          "lists for one or more tiers, in order, as provider/model#variant, and reloads the agents. action=unblock puts a " +
-          `provider back in rotation after its quota is restored (pass provider). Load the ${SKILL_ID} skill before using set.`,
+          "lists for one or more tiers, in order, as provider/model#variant, reloads the agents and marks the active quota " +
+          "blocks handled. action=unblock puts a provider back in rotation after its quota is restored (pass provider). " +
+          "action=ack marks the active quota blocks handled without changes, when the user declines replacements. " +
+          `Load the ${SKILL_ID} skill before using set.`,
         input: {
           type: "object",
           properties: {
-            action: { type: "string", enum: ["status", "set", "unblock"] },
+            action: { type: "string", enum: ["status", "set", "unblock", "ack"] },
             tiers: {
               type: "object",
               description: "action=set: tier → ordered candidates. Tiers: orchestrator, fast, specialist, deep, vision.",
@@ -727,6 +838,21 @@ export function register(
                 }),
               )
             }
+            if (input.action === "ack") {
+              const pending = Object.keys(liveBlocks(learned.blocked)).filter((providerID) => !(learned.handled ?? []).includes(providerID))
+              if (pending.length === 0) return { report: "Nothing to acknowledge: no quota block is waiting for a decision." }
+              return yield* serial(
+                Effect.gen(function* () {
+                  const before = { ...models }
+                  const outcome = yield* trySave((disk) => withHandled(disk))
+                  if ("error" in outcome) return { report: notSaved(outcome.error) }
+                  learned = outcome.state
+                  yield* applyNow
+                  const changes = changesFrom(before)
+                  return { report: `Acknowledged ${pending.join(", ")}: marked handled. ${changes.length ? `Changes:\n${changes.join("\n")}` : "No agent changed model."}` }
+                }),
+              )
+            }
             if (input.action !== "set") return { report: status() }
             const entries = Object.entries(input.tiers ?? {}).map(
               ([tier, list]) => [tier, Array.isArray(list) ? list.filter((s): s is string => typeof s === "string") : []] as const,
@@ -738,8 +864,9 @@ export function register(
               Effect.gen(function* () {
                 const before = { ...models }
                 // Solo se sobrescriben los niveles que este `set` trae; el resto es lo que hay en el fichero.
+                // Guardar un reemplazo resuelve los bloqueos vigentes: ya no se pide la nota.
                 const outcome = yield* trySave((disk) => ({
-                  ...disk,
+                  ...withHandled(disk),
                   tiers: { ...disk.tiers, ...Object.fromEntries(entries.map(([tier, list]) => [tier, [...list]])) },
                   known: cards.filter((card) => card.tools).map((card) => card.ref),
                   lastReview: Date.now(),

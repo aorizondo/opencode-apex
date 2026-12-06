@@ -5,6 +5,42 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [1.3.0] — 2026-12-06
+
+### Added
+
+- **Quota maintenance follows the failure.** When a provider runs out of quota or balance, the swarm
+  now does what was done by hand before: it switches the interrupted root session and asks for
+  replacements.
+  - Errors with status 402 ("balance is empty") count as quota, as well as the quota types.
+  - `build` gets a mandatory note until the block is handled. It loads the `apex-swarm-models` skill,
+    proposes replacements, asks you with `question` before saving (unless they come from
+    `swarm.fallbackProviders`), re-launches the subagents that failed, and ends with one line to you.
+  - `apex_swarm_models` `set` marks the active blocks handled. The new `ack` action does the same
+    without changes, for when you decline the replacements.
+  - Root `build` and `plan` sessions are resumed on their new model and woken with a message, at most
+    once every 10 minutes per session. Child sessions are not resumed. Disable with
+    `swarm.resumeOnQuota: false`.
+  - `status` shows whether each block is `handled` or `waiting for a decision`, and the fallback providers.
+  - New options: `swarm.fallbackProviders` (default `[]`) and `swarm.resumeOnQuota` (default `true`).
+    See [docs/SWARM.md](docs/SWARM.md#quota-failover).
+
+### Changed
+
+- The quota note for `build` is mandatory while a block is unhandled. It replaces the informational
+  note from 1.2.1. The quota `unselected` text now reads "The quota maintenance is finished …".
+
+### Fixed (Quota)
+
+- A 402 with `provider.model-budget-limit` (the per-model spend cap) no longer blocks the provider. OpenCode
+  maps every 402 to a quota error, so the check now excludes that type.
+- The root session is resumed on its role's model only when that model is free. If the role's model is on the
+  blocked provider (the catalog not loaded yet, so the swarm's model is stale), the default model is used.
+- Resume skips archived sessions. `parentID: null` counts as a root session.
+- The wake message and the mandatory note now put the subagents and the user's task first, and the quota
+  maintenance before the turn ends. The wake asks for maintenance only when the provider affects a tier.
+- `status` shows a block that moves no tier as `no tier affected`, not `waiting for a decision`.
+
 ## [1.2.1] — 2026-12-06
 
 ### Added

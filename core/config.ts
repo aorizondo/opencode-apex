@@ -355,6 +355,10 @@ const swarmConfigSchema = z.object({
   reviewDays: z.number().positive().optional(),
   // Minutos que un proveedor sin cuota queda fuera del enjambre tras un provider.quota.
   quotaCooldownMinutes: z.number().positive().default(60),
+  // Proveedores pre-aprobados para reemplazar a uno sin cuota: build no pregunta si todo sale de aquí.
+  fallbackProviders: z.array(z.string()).default([]),
+  // Al agotarse la cuota, reanuda sola la sesión raíz de build o plan con otro modelo.
+  resumeOnQuota: z.boolean().default(true),
   // Lo que guarda el orquestador; por defecto <XDG_STATE_HOME>/opencode/apex-swarm.json.
   stateFile: z.string().optional(),
 })

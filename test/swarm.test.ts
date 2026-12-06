@@ -10,9 +10,10 @@ import { join } from "node:path"
 import type { Scope } from "effect"
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
-const { register, parseModel, pickModel, resolveModels, tighten, ROLES, tierCandidates, assess, maintenanceNote, readState, writeState, validateCandidates, DEFAULT_TIERS, quotaNote, QUOTA_ERROR_TYPES } =
+const { register, parseModel, pickModel, resolveModels, tighten, ROLES, tierCandidates, assess, maintenanceNote, readState, writeState, validateCandidates, DEFAULT_TIERS, quotaNote, QUOTA_ERROR_TYPES, isQuotaFailure } =
   await import(`${APEX}/swarm.ts`)
 const { loadPackagedSkills } = await import(`${APEX}/core/skills.ts`)
+const { apexConfigSchema } = await import(`${APEX}/core/config.ts`)
 const TMP = mkdtempSync(join(tmpdir(), "apex-swarm-"))
 
 let passed = 0
@@ -74,10 +75,16 @@ const until = Date.now() + 3_600_000
 const sb = join(TMP, "blocked.json")
 writeState(sb, { tiers: {}, known: [], blocked: { p: until, viejo: Date.now() - 1 } })
 check("estado: bloqueos vigentes ida y vuelta; vencidos fuera", same(readState(sb), { tiers: {}, known: [], blocked: { p: until } }), readState(sb))
-check("cuota: nota solo con cambios y bloqueo", quotaNote({}, [{ role: "explore", from: null, to: null }]) === "" && quotaNote({ p: until }, []) === "")
-check("cuota: nota informativa, no la de mantenimiento", (() => {
-  const note = quotaNote({ p: until }, [{ role: "explore", from: { providerID: "p", id: "cheap", variant: "low" }, to: { providerID: "q", id: "c" } }])
-  return note.includes("`p`") && note.includes("`explore`: `p/cheap#low` → `q/c`") && note.includes("re-launch") && !note.includes("mandatory")
+check("cuota: la opción de mantener el respaldo solo si todo aterrizó en un candidato", (() => {
+  const from = { providerID: "p", id: "cheap", variant: "low" }
+  const landed = quotaNote({ p: until }, [{ role: "explore", from, to: { providerID: "q", id: "c" } }], [])
+  const fellBack = quotaNote({ p: until }, [{ role: "explore", from, to: null }], [])
+  return landed.includes('"keep the current fallback" (action ack)') && !fellBack.includes("keep the current fallback")
+})())
+check("cuota: nota solo con cambios y bloqueo pendiente", quotaNote({}, [{ role: "explore", from: null, to: null }], []) === "" && quotaNote({ p: until }, [], []) === "")
+check("cuota: nota obligatoria con los pasos", (() => {
+  const note = quotaNote({ p: until }, [{ role: "explore", from: { providerID: "p", id: "cheap", variant: "low" }, to: { providerID: "q", id: "c" } }], ["zen"])
+  return note.includes("`p`") && note.includes("`explore`: `p/cheap#low` → `q/c`") && note.includes("re-launch") && note.includes("mandatory") && note.includes("`zen`") && note.includes('action "ack"') && !note.includes("informational")
 })())
 
 console.log("\n2. Permisos")
@@ -182,18 +189,32 @@ const fix: any = await runTool(tool.execute({ action: "set", tiers: { deep: ["cl
 check("resuelto: nota retirada", agents.get("build").instructions === undefined && fix.report.includes("Nothing pending"), fix.report)
 
 console.log("\n4. Cuota de un proveedor")
-const failure = (sessionID: string, type: string) => ({ type: "session.execution.failed", data: { sessionID, error: { type, message: "Your OpenCode Go limit is used up" } } })
+const failure = (sessionID: string, type: string, status?: number) => ({
+  type: "session.execution.failed",
+  data: { sessionID, error: { type, message: "Your OpenCode Go limit is used up", ...(status === undefined ? {} : { status }) } },
+})
+// Modelo por defecto de OpenCode (ctx.model.default), para el respaldo de la auto-reanudación.
+const defaultModel = { providerID: "claude-acp", id: "claude/haiku" }
+// Build en un proveedor que se va a quedar sin cuota, y su hija (subagente) en el mismo.
+const buildSessions = {
+  ses_b: { id: "ses_b", agent: "build", model: { providerID: "p", id: "cheap" } },
+  ses_child: { id: "ses_child", agent: "build", parentID: "ses_b", model: { providerID: "p", id: "cheap" } },
+}
+
 // register corre en un fiber que sigue vivo (no en un Effect.scoped que termina), para poder
 // mandarle eventos por las colas de model.updated y session.execution.failed.
-const quotaSwarm = async (config: Record<string, unknown>, file: string) => {
+const quotaSwarm = async (config: Record<string, unknown>, file: string, extra: Record<string, unknown> = {}, options: { catalog?: boolean } = {}) => {
   const agents = new Map<string, any>([
     ["build", { id: "build", permissions: [] }],
     ["explore", { id: "explore", mode: "subagent", permissions: [] }],
   ])
   const updated = await Effect.runPromise(Queue.unbounded<unknown>())
   const failed = await Effect.runPromise(Queue.unbounded<unknown>())
+  const switches: Array<{ sessionID: string; model: { providerID: string; id: string; variant?: string } }> = []
+  const prompts: Array<{ sessionID: string; text: string; resume?: boolean }> = []
   const sessions: Record<string, unknown> = {
     ses_p: { id: "ses_p", agent: "explore", model: { providerID: "p", id: "cheap" } },
+    ...extra,
   }
   const editor = {
     get: (id: string) => agents.get(id),
@@ -208,10 +229,14 @@ const quotaSwarm = async (config: Record<string, unknown>, file: string) => {
   const ctx: any = {
     agent: { transform: (fn: any) => Effect.sync(() => { transformAgents = fn; fn(editor) }), reload: () => Effect.sync(() => transformAgents(editor)) },
     permission: { hook: () => Effect.void },
-    model: { list: () => Effect.succeed({ data: catalogData }) },
+    model: { list: () => Effect.succeed({ data: catalogData }), default: () => Effect.succeed({ data: defaultModel }) },
     skill: { transform: (fn: any) => Effect.sync(() => fn({ add: () => {} })) },
     tool: { transform: (fn: any) => Effect.sync(() => fn({ add: (t: any) => (tool = t) })) },
-    session: { get: ({ sessionID }: { sessionID: string }) => Effect.succeed(sessions[sessionID]) },
+    session: {
+      get: ({ sessionID }: { sessionID: string }) => Effect.succeed(sessions[sessionID]),
+      switchModel: (input: any) => Effect.sync(() => void switches.push(input)),
+      synthetic: (input: any) => Effect.sync(() => void prompts.push(input)),
+    },
     event: { subscribe: (opts: { types: string[] }) => Stream.fromQueue(opts.types.includes("model.updated") ? updated : failed) },
   }
   const fiber = Effect.runFork(
@@ -229,9 +254,12 @@ const quotaSwarm = async (config: Record<string, unknown>, file: string) => {
   const explore = () => agents.get("explore")?.model
   // Primer model.updated: carga el catálogo y aplica (como en un arranque real). Sin catálogo
   // ya hay modelos (el primer candidato), así que se espera un rato en vez de mirar el estado.
-  await push(updated, { type: "model.updated" })
-  await Bun.sleep(150)
-  return { agents, fiber, explore, settle, push, failed, updated, tool: () => tool, settleTool: () => settle(() => tool !== undefined) }
+  // Sin `catalog: false` el catálogo carga ya; con false, `models` se queda en lo de antes de cargarlo.
+  if (options.catalog !== false) {
+    await push(updated, { type: "model.updated" })
+    await Bun.sleep(150)
+  }
+  return { agents, fiber, explore, settle, push, failed, updated, switches, prompts, tool: () => tool, settleTool: () => settle(() => tool !== undefined) }
 }
 
 // Todos los niveles con un candidato del catálogo de prueba: así no hay nota de mantenimiento que mezclar.
@@ -242,6 +270,8 @@ const quotaTiers = {
   deep: "claude-acp/claude/haiku#high",
   vision: "claude-acp/claude/haiku",
 }
+// Build con el proveedor sin cuota como primer candidato: al bloquearse, pasa a claude.
+const buildTiers = { ...quotaTiers, orchestrator: ["p/cheap#low", "claude-acp/claude/haiku#medium"] }
 const quotaFile = join(TMP, "quota.json")
 const q = await quotaSwarm({ tiers: quotaTiers }, quotaFile)
 await q.settleTool()
@@ -255,8 +285,8 @@ check("cuota: explore pasa al siguiente proveedor", same(q.explore(), { provider
 const quotaSaved = JSON.parse(readFileSync(quotaFile, "utf8"))
 check("cuota: persiste el bloqueo hasta +60 min", typeof quotaSaved.blocked?.p === "number" && quotaSaved.blocked.p > Date.now() + 59 * 60_000 && quotaSaved.blocked.p <= Date.now() + 61 * 60_000, quotaSaved.blocked)
 const buildNote = q.agents.get("build").instructions?.selected as string | undefined
-check("cuota: build recibe la nota informativa", !!buildNote && buildNote.includes("`p`") && buildNote.includes("`explore`: `p/cheap#low` → `claude-acp/claude/haiku#low`") && buildNote.includes("re-launch") && !buildNote.includes("mandatory"), buildNote)
-check("cuota: al acabar, unselected es el de cuota (no el de mantenimiento)", q.agents.get("build").instructions?.unselected === "The quota block has ended; agents are back on their usual models.", q.agents.get("build").instructions)
+check("cuota: build recibe la nota obligatoria", !!buildNote && buildNote.includes("`p`") && buildNote.includes("`explore`: `p/cheap#low` → `claude-acp/claude/haiku#low`") && buildNote.includes("re-launch") && buildNote.includes("mandatory") && !buildNote.includes("mantenimiento pendiente"), buildNote)
+check("cuota: al acabar, unselected es el de cuota (no el de mantenimiento)", q.agents.get("build").instructions?.unselected === "The quota maintenance is finished: the swarm uses its usual models again once the provider's block ends.", q.agents.get("build").instructions)
 const statusQuota: any = await runTool(q.tool().execute({ action: "status" }))
 check("cuota: status lista el bloqueo y marca candidatos", statusQuota.report.includes("QUOTA") && statusQuota.report.includes("p until") && statusQuota.report.includes("quota-blocked until"), statusQuota.report.slice(0, 300))
 const unblocked: any = await runTool(q.tool().execute({ action: "unblock", provider: "p" }))
@@ -274,6 +304,8 @@ check("expiry: al vencer vuelve el proveedor y se recargan los agentes", same(e.
 check("expiry: el fichero ya no guarda el bloqueo", Object.keys(JSON.parse(readFileSync(expiryFile, "utf8")).blocked ?? {}).length === 0)
 
 const blockedIn = (file: string): Record<string, number> => JSON.parse(readFileSync(file, "utf8")).blocked ?? {}
+const handledIn = (file: string): string[] => JSON.parse(readFileSync(file, "utf8")).handled ?? []
+const buildNoteOf = (h: { agents: Map<string, any> }): string | undefined => h.agents.get("build")?.instructions?.selected
 
 console.log("\n4b. Tipos de error que bloquean")
 check("cuota: tipos de error de cuota", same([...QUOTA_ERROR_TYPES].sort(), ["provider.budget-limit", "provider.chatgpt-limit", "provider.chatgpt-workspace-limit", "provider.free-limit", "provider.go-limit", "provider.quota"]), [...QUOTA_ERROR_TYPES])
@@ -348,6 +380,157 @@ console.log("\n4d. Fallo al escribir el fichero")
   check("escritura fallida: el bloqueo sigue en memoria", h.explore()?.providerID === "claude-acp", h.explore())
   const report: any = await runTool(h.tool().execute({ action: "set", tiers: { fast: ["p/cheap#low"] } }))
   check("escritura fallida: la tool lo dice y no aplica nada", report.report.startsWith("Not saved: could not write") && h.explore()?.providerID === "claude-acp", report.report)
+}
+
+console.log("\n4e. Saldo insuficiente (402)")
+check("402: cuenta como cuota aunque el tipo sea genérico", isQuotaFailure({ type: "provider", status: 402 }))
+check("402: otros estados no cuentan", !isQuotaFailure({ type: "provider", status: 500 }) && !isQuotaFailure({ type: "provider.rate-limit", status: 429 }))
+{
+  const file = join(TMP, "402.json")
+  const h = await quotaSwarm({ tiers: quotaTiers }, file)
+  await h.push(h.failed, failure("ses_p", "provider", 402))
+  await h.settle(() => "p" in blockedIn(file))
+  check("402: bloquea al proveedor con tipo genérico", "p" in blockedIn(file), blockedIn(file))
+}
+
+console.log("\n4f. Nota obligatoria, resuelta y reanudación")
+{
+  // Build en el proveedor que se queda sin saldo: la nota es obligatoria y la sesión se reanuda.
+  const file = join(TMP, "build-resume.json")
+  const h = await quotaSwarm({ tiers: buildTiers, fallbackProviders: ["zen"] }, file, buildSessions)
+  await h.push(h.failed, failure("ses_b", "provider.quota", 402))
+  await h.settle(() => h.prompts.length > 0)
+  check("reanudación: build pasa a su nuevo modelo", h.switches.length === 1 && same(h.switches[0]?.model, { providerID: "claude-acp", id: "claude/haiku", variant: "medium" }) && h.switches[0]?.sessionID === "ses_b", h.switches)
+  check("reanudación: la sesión recibe el aviso y se despierta", h.prompts.length === 1 && h.prompts[0]?.resume === true && h.prompts[0]?.text === "The provider p ran out of quota or balance, so this session was switched to claude-acp/claude/haiku#medium. Continue the task you were doing; the agents already run on replacement models. Before you end your turn, do the swarm quota maintenance (skill apex-swarm-models).", h.prompts)
+  const note = buildNoteOf(h)
+  check("nota: primero re-lanzar y terminar la tarea; el mantenimiento va antes de terminar el turno", !!note && note.includes("First re-launch every subagent") && note.includes("Before you end your turn:") && note.includes('keep the current fallback" (action ack)') && note.includes("keep the blocked provider's candidates first"), note)
+  check("nota: build recibe la nota obligatoria con los pasos y los proveedores pre-aprobados", !!note && note.includes("mandatory") && note.includes('"Quota failover" section') && note.includes("`zen`") && note.includes("question") && note.includes('action "ack"'), note)
+  await h.push(h.failed, failure("ses_b", "provider.quota"))
+  await Bun.sleep(150)
+  check("reanudación: no se reanuda otra vez dentro de 10 minutos", h.switches.length === 1 && h.prompts.length === 1, h.switches.length)
+}
+{
+  // La hija de build se queda como está: build la relanza.
+  const file = join(TMP, "child.json")
+  const h = await quotaSwarm({ tiers: buildTiers }, file, buildSessions)
+  await h.push(h.failed, failure("ses_child", "provider.quota"))
+  await Bun.sleep(150)
+  check("reanudación: una sesión hija no se reanuda", h.switches.length === 0 && h.prompts.length === 0 && "p" in blockedIn(file))
+}
+{
+  const file = join(TMP, "no-resume.json")
+  const h = await quotaSwarm({ tiers: buildTiers, resumeOnQuota: false }, file, buildSessions)
+  await h.push(h.failed, failure("ses_b", "provider.quota"))
+  await h.settle(() => "p" in blockedIn(file))
+  await Bun.sleep(100)
+  check("reanudación: resumeOnQuota false no reanuda, pero sí bloquea", h.switches.length === 0 && "p" in blockedIn(file))
+}
+{
+  // Build sin ningún candidato libre: se reanuda con el modelo por defecto de OpenCode.
+  const file = join(TMP, "default-model.json")
+  const h = await quotaSwarm({ tiers: { ...quotaTiers, orchestrator: ["p/cheap#low"] } }, file, buildSessions)
+  await h.push(h.failed, failure("ses_b", "provider.quota"))
+  await h.settle(() => h.switches.length > 0)
+  check("reanudación: sin modelo de rol, usa el por defecto de OpenCode", h.switches.length === 1 && same(h.switches[0]?.model, { providerID: "claude-acp", id: "claude/haiku" }) && (h.prompts[0]?.text ?? "").includes("claude-acp/claude/haiku"), h.switches)
+}
+{
+  // Set guardado: la nota desaparece y el informe lo dice.
+  const file = join(TMP, "set-handled.json")
+  const h = await quotaSwarm({ tiers: buildTiers }, file, buildSessions)
+  await h.push(h.failed, failure("ses_b", "provider.quota"))
+  await h.settle(() => buildNoteOf(h)?.includes("mandatory") === true)
+  await h.settleTool()
+  const report: any = await runTool(h.tool().execute({ action: "set", tiers: { deep: ["claude-acp/claude/haiku#high"] } }))
+  check("nota: set la marca resuelta y la quita", report.report.startsWith("Saved to") && handledIn(file).includes("p") && h.agents.get("build").instructions === undefined, { report: report.report, handled: handledIn(file) })
+}
+{
+  // Ack: el usuario descarta los reemplazos; la nota se va sin cambiar modelos.
+  const file = join(TMP, "ack.json")
+  const h = await quotaSwarm({ tiers: buildTiers }, file, buildSessions)
+  await h.push(h.failed, failure("ses_b", "provider.quota"))
+  await h.settle(() => buildNoteOf(h)?.includes("mandatory") === true)
+  await h.settleTool()
+  const first: any = await runTool(h.tool().execute({ action: "ack" }))
+  const second: any = await runTool(h.tool().execute({ action: "ack" }))
+  check("nota: ack la marca resuelta y la quita sin cambiar modelos", first.report.startsWith("Acknowledged p") && handledIn(file).includes("p") && h.agents.get("build").instructions === undefined && same(h.agents.get("build").model, { providerID: "claude-acp", id: "claude/haiku", variant: "medium" }), first.report)
+  check("nota: ack sin nada pendiente lo dice", second.report.startsWith("Nothing to acknowledge"), second.report)
+}
+{
+  // Un ack de otra instancia: el fichero lo guarda y esta instancia lo ve, aunque luego escriba otro bloqueo.
+  const file = join(TMP, "merge-handled.json")
+  const a = await quotaSwarm({ tiers: buildTiers }, file, buildSessions)
+  await a.push(a.failed, failure("ses_b", "provider.quota"))
+  await a.settle(() => buildNoteOf(a)?.includes("mandatory") === true)
+  const b = await quotaSwarm({ tiers: buildTiers }, file, buildSessions)
+  await b.settleTool()
+  await runTool(b.tool().execute({ action: "ack" }))
+  await a.push(a.failed, failure("ses_p", "provider.quota"))
+  await Bun.sleep(150)
+  check("handled sobrevive al merge entre instancias", handledIn(file).includes("p") && a.agents.get("build").instructions === undefined, handledIn(file))
+}
+{
+  const file = join(TMP, "fallback-status.json")
+  const h = await quotaSwarm({ tiers: buildTiers, fallbackProviders: ["zen", "opencode"] }, file, buildSessions)
+  await h.push(h.failed, failure("ses_b", "provider.quota"))
+  await h.settle(() => "p" in blockedIn(file))
+  await h.settleTool()
+  const status: any = await runTool(h.tool().execute({ action: "status" }))
+  check("status: muestra proveedores pre-aprobados y el estado del bloqueo", status.report.includes("fallback providers (replacements without asking): zen, opencode") && status.report.includes("waiting for a decision"), status.report.slice(0, 300))
+}
+check("config: fallbackProviders [] y resumeOnQuota true por defecto", (() => {
+  const parsed = apexConfigSchema.parse({}).swarm
+  return same(parsed.fallbackProviders, []) && parsed.resumeOnQuota === true && parsed.quotaCooldownMinutes === 60
+})())
+
+console.log("\n4g. Revisión: presupuesto por modelo, modelo viejo, archivadas y niveles no afectados")
+check("402 con tope de gasto de modelo no es cuota", !isQuotaFailure({ type: "provider.model-budget-limit", status: 402 }))
+{
+  const file = join(TMP, "model-budget.json")
+  const h = await quotaSwarm({ tiers: quotaTiers }, file)
+  await h.push(h.failed, failure("ses_p", "provider.model-budget-limit", 402))
+  await Bun.sleep(150)
+  check("402 con provider.model-budget-limit no bloquea al proveedor", !("p" in blockedIn(file)) && same(h.explore(), { providerID: "p", id: "cheap", variant: "low" }), blockedIn(file))
+}
+{
+  // Catálogo sin cargar: `models` sigue en p (bloqueado); la reanudación va al respaldo por defecto.
+  const file = join(TMP, "stale-model.json")
+  const h = await quotaSwarm({ tiers: buildTiers }, file, buildSessions, { catalog: false })
+  await h.push(h.failed, failure("ses_b", "provider.quota"))
+  await h.settle(() => h.switches.length > 0)
+  check("reanudación: si el modelo del rol está en el proveedor bloqueado, usa el respaldo", h.switches.length === 1 && same(h.switches[0]?.model, { providerID: "claude-acp", id: "claude/haiku" }) && (h.prompts[0]?.text ?? "").includes("claude-acp/claude/haiku"), h.switches)
+}
+{
+  const file = join(TMP, "archived.json")
+  const h = await quotaSwarm({ tiers: buildTiers }, file, {
+    ses_arch: { id: "ses_arch", agent: "build", model: { providerID: "p", id: "cheap" }, time: { created: 1, updated: 2, archived: 3 } },
+  })
+  await h.push(h.failed, failure("ses_arch", "provider.quota"))
+  await Bun.sleep(150)
+  check("reanudación: una sesión archivada no se reanuda", h.switches.length === 0 && h.prompts.length === 0 && "p" in blockedIn(file), h.switches)
+}
+{
+  // parentID null es una sesión raíz (no hija).
+  const file = join(TMP, "null-parent.json")
+  const h = await quotaSwarm({ tiers: buildTiers }, file, {
+    ses_null: { id: "ses_null", agent: "build", parentID: null, model: { providerID: "p", id: "cheap" } },
+  })
+  await h.push(h.failed, failure("ses_null", "provider.quota"))
+  await h.settle(() => h.switches.length > 0)
+  check("reanudación: parentID null cuenta como sesión raíz", h.switches.length === 1 && h.switches[0]?.sessionID === "ses_null", h.switches)
+}
+{
+  // build no usa el proveedor bloqueado (q): no hay nivel afectado, la sesión solo sigue y status lo dice.
+  const file = join(TMP, "no-tier.json")
+  const h = await quotaSwarm({ tiers: buildTiers }, file, {
+    ses_bq: { id: "ses_bq", agent: "build", model: { providerID: "q", id: "x" } },
+  })
+  await h.push(h.failed, failure("ses_bq", "provider.quota"))
+  await h.settle(() => h.prompts.length > 0)
+  const prompt = h.prompts[0]?.text ?? ""
+  check("wake: sin nivel afectado, solo pide seguir la tarea", prompt === "The provider q ran out of quota or balance, so this session was switched to p/cheap#low. Continue the task you were doing.", prompt)
+  await h.settleTool()
+  const status: any = await runTool(h.tool().execute({ action: "status" }))
+  check("status: un bloqueo sin nivel afectado figura como no tier affected", status.report.includes("q until") && status.report.includes("no tier affected") && !status.report.includes("waiting for a decision"), status.report.slice(0, 400))
 }
 
 console.log(`\n${passed} pasan, ${failed} fallan`)

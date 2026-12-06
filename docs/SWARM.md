@@ -88,12 +88,14 @@ it). Delete that file to start over.
 
 ### Quota failover
 
-A provider that runs out of quota fails every agent that uses it, and the catalog still lists its models. When a
-session fails with one of OpenCode's quota errors, apex takes that provider out of rotation:
+A provider that runs out of quota or balance fails every agent that uses it, and the catalog still lists its models.
+When a session fails with one of OpenCode's quota errors, or with a 402 ("balance is empty"), apex takes that provider
+out of rotation:
 
 - The quota errors are `provider.quota`, `provider.go-limit`, `provider.free-limit`, `provider.budget-limit`,
-  `provider.chatgpt-limit` and `provider.chatgpt-workspace-limit`. `provider.rate-limit` does not block: it is
-  temporary. `provider.model-budget-limit` does not block either: it applies to one model, not the provider.
+  `provider.chatgpt-limit` and `provider.chatgpt-workspace-limit`, and any error with status 402 except
+  `provider.model-budget-limit`. `provider.rate-limit` does not block: it is temporary. `provider.model-budget-limit`
+  does not block either, even with status 402: it is the spend cap of one model, not of the provider.
 - A failure in any session of any location blocks the provider for the whole swarm, since the state file is shared.
 - The provider stays out for `swarm.quotaCooldownMinutes` (60 by default), counted from the last quota error. A
   repeated quota error does not shorten a block that already lasts longer; it can only extend it. Other errors
@@ -101,28 +103,47 @@ session fails with one of OpenCode's quota errors, apex takes that provider out 
 - Each agent whose candidate was on that provider moves to its next candidate from another provider. A pinned model
   (`swarm.agents.<id>.model`) is blocked like any other candidate. If every candidate of a tier is blocked, the role
   keeps the session's model and a warning is logged: `blocked or not in the catalog`.
-- `build` gets a short informational note, separate from the maintenance note: the provider, the UTC time it comes
-  back, each agent's `old → new` change, and a request to tell you in one line and to re-launch any subagent that
-  failed with a quota error. The note goes away with the block.
-- Blocks end by themselves. Within a minute of the end, the provider is back and the agents return to their first
-  candidate.
+- If `build` or `plan` is affected, its root session is resumed by the plugin (`swarm.resumeOnQuota`, on by default):
+  it is switched to the role's new model, or to OpenCode's default model if the role's model is on the blocked
+  provider too or the role has none and that provider is free, and woken with a message. The message asks for the
+  quota maintenance only when the provider affects a tier; otherwise it only says to continue the task. Child
+  sessions and archived sessions are never resumed, and each session is resumed at most once every 10 minutes.
+- `build` then gets a **mandatory** note until the block is handled. Its order is: first re-launch the subagents that
+  failed with a quota error and finish your task; then, before ending the turn, load the `apex-swarm-models` skill
+  and follow its "Quota failover" section. That means proposing replacements and asking you with `question` before
+  saving (skipped when every replacement comes from `swarm.fallbackProviders`; when the moves landed on real
+  candidates, "keep the current fallback" is offered first), keeping the blocked provider's candidates first in each
+  tier, and ending with one line to you.
+- Blocks end by themselves. Within a minute of the end, the provider is back, and the tier lists put it first again,
+  so the agents return to their usual models with no change.
 
-When the balance is back before the cooldown ends, lift the block with the same tool:
+The decision is taken by `build`, with you, in one of three ways:
+
+- **Save replacements**: `set` saves them and marks the active blocks handled, so the note goes away. Keep the
+  blocked provider's candidates first in each tier and the replacements after them, so it reverts by itself.
+- **Decline, or keep the current fallback**: `apex_swarm_models({ action: "ack" })` marks the blocks handled without
+  changing any model.
+- **Provider back**: when the balance is back before the cooldown ends, lift the block:
 
 ```text
 apex_swarm_models({ action: "unblock", provider: "opencode-go" })
 ```
 
-`status` lists the blocked providers with their end time and marks the candidates they hold. Blocks are kept in the
-state file with the learned tiers (`blocked`, a provider → epoch ms map).
+`status` lists the blocked providers with their end time, whether each is `handled`, `waiting for a decision`, or
+`no tier affected` (no tier uses it, so nothing needs a decision), and the `fallback providers` that need no question. Blocks and their handled flag are kept in the state file with the
+learned tiers (`blocked`, a provider → epoch ms map, and `handled`, a list of providers).
 
 Each location runs its own plugin instance, and they share that file. Every write re-reads it first: a `set` only
-overwrites the tiers it names, and blocks keep the later expiry per provider. Blocks written by another instance
-are picked up on each `model.updated` and once a minute, and the file wins: an `unblock` in one instance holds in
-the others too.
+overwrites the tiers it names, blocks keep the later expiry per provider, and handled flags stay. Blocks written by
+another instance are picked up on each `model.updated` and once a minute, and the file wins: an `unblock` or `ack` in
+one instance holds in the others too. The 10-minute resume limit is kept in memory, so each instance counts its own.
 
 ```jsonc
-"swarm": { "quotaCooldownMinutes": 30 }
+"swarm": {
+  "quotaCooldownMinutes": 30,
+  "fallbackProviders": ["claude-acp"],
+  "resumeOnQuota": true
+}
 ```
 
 ## Permissions

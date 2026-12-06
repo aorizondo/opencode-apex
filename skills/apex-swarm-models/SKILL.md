@@ -20,9 +20,10 @@ and why.
 - **PENDING**: what triggered the maintenance.
 - **TIERS**: each tier's candidates in order, ✓ in catalog / ✗ missing, where each comes from
   (`learned` = saved by you before, `config`, `default`), and the model in use.
-- **QUOTA** (when present): providers the swarm took out of rotation after a quota error
-  (`provider.quota`), with the UTC time they come back. Their candidates are skipped until then,
-  so the agents listed run on another provider. Do not replace those candidates; wait or unblock.
+- **QUOTA** (when present): providers the swarm took out of rotation after a quota or balance error
+  (`provider.quota`, or a 402 "balance is empty"), with the UTC time they come back. Their candidates
+  are skipped until then. `waiting for a decision` means no replacement was saved yet: run the
+  "Quota failover" section below. `handled` means it was already resolved: nothing to do.
 - **CATALOG**: every model with tool calling: context, cost in $ per million tokens (input/output,
   `0/0` = free), variants (effort levels), input types, `NEW` for models not seen at the last review.
 
@@ -82,6 +83,31 @@ apex_swarm_models({
 - `set` validates every candidate against the catalog and refuses the whole call on any error;
   fix it and call again.
 - Saving marks the review done and clears the pending note once nothing is degraded.
+
+## 4a. Quota failover
+
+A provider ran out of quota or balance. Its candidates are out of rotation, so the agents on its tiers
+run on the next candidate of another provider, or on the session's model if nothing is left. The plugin
+already switched the interrupted build session and woke it. The order matters: the session must keep working
+without a person watching, so the subagents and the task come first, and the decision comes before the turn ends.
+
+1. Re-launch every subagent that failed with a quota error, and finish the user's task. Do not re-launch the
+   build session itself: the plugin already resumed it. Then, before you end the turn:
+2. Read `status`: the QUOTA lines and the affected tiers. A block marked `no tier affected` needs nothing.
+3. Per affected tier, pick 1–2 replacements from the shortlist table in step 2, from providers that are
+   not blocked. Prefer subscription or free providers already in the catalog.
+4. Ask the user with one `question` that lists the proposal per tier, plus the options
+   "only free models from the catalog (cost 0/0)" and "don't change anything". If the moves landed on real
+   candidates, offer "keep the current fallback" first. Skip the question only if every replacement comes
+   from a provider listed in `swarm.fallbackProviders` (`status` shows them).
+5. Once the user approves, probe the new first choices as in step 3.
+6. Save with `set`. In each tier keep the blocked provider's candidates first and put the replacements after
+   them: when the block ends, the blocked provider comes first again and the models revert by themselves.
+   `set` also marks the block handled, so the note goes away.
+7. If the user declines, or picks "keep the current fallback", call `apex_swarm_models({ action: "ack" })`.
+   Nothing changes; the note goes away.
+8. Tell the user in one line, for example: `Swarm: opencode-go out of balance until 14:30 UTC; fast and
+   specialist now on claude-acp (haiku, sonnet); deep unchanged.`
 
 ## 4b. Quota is back
 
