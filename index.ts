@@ -29,7 +29,7 @@ import { register as registerRedact, createDefaultRedactConfig, type RedactConfi
 import { register as registerCred, createDefaultCredConfig, type CredConfig } from "./cred.js"
 import { register as registerExtras } from "./extras.js"
 import { register as registerAgentRequest } from "./agent-request.js"
-import { register as registerSwarm } from "./swarm.js"
+import { register as registerSwarm, ROLES as SWARM_ROLES } from "./swarm.js"
 import { register as registerEvents, createDefaultEventsConfig, type EventsConfig } from "./events.js"
 import { register as registerAdvisor, createDefaultAdvisorConfig, type AdvisorConfig } from "./advisor.js"
 import { register as registerGuard, createDefaultGuardConfig, type GuardConfigShape } from "./guard.js"
@@ -40,8 +40,10 @@ import { compatibilityWarnings } from "./core/compat.js"
 import { registerTempAccess } from "./core/temp-access.js"
 import { register as registerEndpoints } from "./endpoints.js"
 
+const SWARM_SUBAGENTS = SWARM_ROLES.filter((role) => role.mode === "subagent").map((role) => role.id)
+
 // Plugin version
-const VERSION = "1.3.0"
+const VERSION = "1.4.0"
 
 interface ModuleConfigs {
   redact: RedactConfig & { enabled: boolean }
@@ -171,18 +173,12 @@ export default Plugin.define({
 
       const events = moduleConfigs.events.enabled ? yield* registerEvents(ctx, validatedConfig) : null
 
-      // ANTES del advisor, y el orden es funcional, no estético: el host recorre
-      // los hooks de `permission.evaluate` en orden de registro sobre el mismo
-      // evento, y el advisor solo juzga lo que siga en "ask". Con el guard
-      // delante, lo que él resuelve no llega al advisor; al revés, el advisor
-      // aprobaría cosas que el guard iba a prohibir.
-      if (moduleConfigs.guard.enabled) {
-        yield* registerGuard(ctx, moduleConfigs.guard)
-      }
-
-      // Opt-in: build orquestador y subagentes por nivel de modelo. Su hook de permisos
-      // solo endurece; va antes del advisor para que este no juzgue lo ya denegado.
-      if (validatedConfig.modules?.swarm ?? false) {
+      // Opt-in: build orquestador y subagentes por nivel de modelo. Su hook de permisos va
+      // ANTES del guard: el guard es la config explícita del usuario y debe decir la última
+      // palabra sobre lo que el enjambre endurece o suelta. Y antes del advisor, que solo
+      // juzga lo que siga en "ask".
+      const swarmOn = validatedConfig.modules?.swarm ?? false
+      if (swarmOn) {
         yield* registerSwarm(ctx, {
           config: validatedConfig.swarm ?? {},
           modules: {
@@ -192,6 +188,15 @@ export default Plugin.define({
             advisor: moduleConfigs.advisor.enabled,
           },
         })
+      }
+
+      // ANTES del advisor, y el orden es funcional, no estético: el host recorre
+      // los hooks de `permission.evaluate` en orden de registro sobre el mismo
+      // evento, y el advisor solo juzga lo que siga en "ask". Con el guard
+      // delante, lo que él resuelve no llega al advisor; al revés, el advisor
+      // aprobaría cosas que el guard iba a prohibir.
+      if (moduleConfigs.guard.enabled) {
+        yield* registerGuard(ctx, moduleConfigs.guard, { escalate: swarmOn ? SWARM_SUBAGENTS : [] })
       }
 
       // Después del guard (sus deny se respetan) y antes del advisor (no ve lo ya resuelto).

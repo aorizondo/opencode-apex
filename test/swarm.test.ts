@@ -10,9 +10,10 @@ import { join } from "node:path"
 import type { Scope } from "effect"
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
-const { register, parseModel, pickModel, resolveModels, tighten, ROLES, tierCandidates, assess, maintenanceNote, readState, writeState, validateCandidates, DEFAULT_TIERS, quotaNote, QUOTA_ERROR_TYPES, isQuotaFailure } =
+const { register, parseModel, pickModel, resolveModels, applyRolePolicy, ROLES, tierCandidates, assess, maintenanceNote, readState, writeState, validateCandidates, DEFAULT_TIERS, quotaNote, QUOTA_ERROR_TYPES, isQuotaFailure } =
   await import(`${APEX}/swarm.ts`)
 const { loadPackagedSkills } = await import(`${APEX}/core/skills.ts`)
+const { rolePolicies } = await import(`${APEX}/core/swarm-policy.ts`)
 const { apexConfigSchema } = await import(`${APEX}/core/config.ts`)
 const TMP = mkdtempSync(join(tmpdir(), "apex-swarm-"))
 
@@ -88,28 +89,38 @@ check("cuota: nota obligatoria con los pasos", (() => {
 })())
 
 console.log("\n2. Permisos")
-const limits = new Map(ROLES.map((role: any) => [role.id, role.limits]))
-const ev = (agent: string, action: string, effect: "allow" | "ask" | "deny") => ({ agent, action, effect }) as any
-const e1 = ev("oracle", "edit", "allow")
-check("oracle no edita", tighten(e1, limits) && e1.effect === "deny" && typeof e1.message === "string")
-const e2 = ev("fixer", "edit", "allow")
-check("fixer sí edita", !tighten(e2, limits) && e2.effect === "allow")
-const e3 = ev("fixer", "subagent", "allow")
-check("ningún subagente delega", tighten(e3, limits) && e3.effect === "deny")
-const e4 = ev("git-ops", "edit", "allow")
-check("git-ops: editar pregunta", tighten(e4, limits) && e4.effect === "ask")
-const e5 = ev("git-ops", "edit", "deny")
-check("nunca abre un deny", !tighten(e5, limits) && e5.effect === "deny")
-const e6 = ev("build", "subagent", "allow")
-check("build delega", !tighten(e6, limits) && e6.effect === "allow")
-const e8 = ev("explore", "shell", "allow")
-check("explore sin shell", tighten(e8, limits) && e8.effect === "deny")
-const e9 = ev("oracle", "shell", "allow")
-check("oracle conserva shell", !tighten(e9, limits))
-const e10 = ev("fixer", "apex_swarm_models", "allow")
-check("subagentes no tocan los modelos", tighten(e10, limits) && e10.effect === "deny")
-const e7 = ev("claude-auto", "edit", "allow")
-check("agentes ajenos: sin tocar", !tighten(e7, limits))
+const PROJ = "/repo"
+const policies = rolePolicies(PROJ)
+const pol = { projectDir: PROJ, home: "/home/u", autoAllow: true }
+const ev = (agent: string, action: string, effect: "allow" | "ask" | "deny", resources: string[] = [], reason?: string) =>
+  ({ agent, action, effect, resources, ...(reason ? { metadata: { reason } } : {}) }) as any
+const run = (e: any, options = pol) => (applyRolePolicy(e, policies, options), e.effect)
+check("oracle no edita (con mensaje)", run(ev("oracle", "edit", "allow", ["/repo/a.ts"])) === "deny")
+check("fixer edita dentro del proyecto sin preguntar", run(ev("fixer", "edit", "ask", ["/repo/src/a.ts"])) === "allow")
+check("fixer fuera del proyecto: como venga", run(ev("fixer", "edit", "ask", ["/etc/hosts"])) === "ask")
+check("fixer: varios ficheros, uno fuera → no sube", run(ev("fixer", "edit", "ask", ["/repo/a.ts", "/etc/hosts"])) === "ask")
+check("ningún subagente delega", run(ev("fixer", "subagent", "allow")) === "deny")
+check("subagente no pregunta al usuario", (() => { const e = ev("oracle", "question", "allow"); run(e); return e.effect === "deny" && e.message.includes("NEEDS") })())
+check("git-ops: editar pregunta", run(ev("git-ops", "edit", "allow", ["/repo/x"])) === "ask")
+check("nunca rebaja un deny", run(ev("fixer", "edit", "deny", ["/repo/a.ts"])) === "deny")
+check("build delega sin preguntar", run(ev("build", "subagent", "ask")) === "allow")
+check("explore: inspección sin preguntar", run(ev("explore", "shell", "ask", ["git log --oneline -5"])) === "allow")
+check("explore: shell que no es inspección → deny", run(ev("explore", "shell", "allow", ["npm install foo"])) === "deny")
+check("explore: inspección encadenada con algo más → deny", run(ev("explore", "shell", "ask", ["git log", "rm -rf x"])) === "deny")
+check("redirecciones inocuas: no cuentan", run(ev("explore", "shell", "ask", ["git log 2>&1"])) === "allow" && run(ev("explore", "shell", "ask", ["ls x 2>/dev/null"])) === "allow" && run(ev("build", "shell", "ask", ["git status >/dev/null"])) === "allow")
+check("git -C <dir>: cuenta el subcomando", run(ev("explore", "shell", "ask", ["git -C /repo log --oneline"])) === "allow" && run(ev("fixer", "shell", "allow", ["git -C /repo commit -m x"])) === "deny")
+check("find: lee sí, -delete/-exec no", run(ev("explore", "shell", "ask", ["find . -name x"])) === "allow" && run(ev("explore", "shell", "ask", ["find . -name x -delete"])) === "deny" && run(ev("explore", "shell", "ask", ["find . -exec rm {} ;"])) === "deny")
+check("explore: redirección → deny", run(ev("explore", "shell", "allow", ["cat a > b"])) === "deny")
+check("explore: sin web (es de researcher)", run(ev("explore", "webfetch", "ask", ["https://x"])) === "deny")
+check("researcher: web sin preguntar", run(ev("researcher", "webfetch", "ask", ["https://x"])) === "allow")
+check("oracle: tests sin preguntar, sed -i no", run(ev("oracle", "shell", "ask", ["bun test"])) === "allow" && run(ev("oracle", "shell", "allow", ["sed -i s/a/b/ f"])) === "deny")
+check("fixer: commit es de git-ops", run(ev("fixer", "shell", "allow", ["git commit -m x"])) === "deny")
+check("build: force-push pregunta aunque la config lo deje", run(ev("build", "shell", "allow", ["git push --force"])) === "ask")
+check("build: redirección no sube a allow", run(ev("build", "shell", "ask", ["cat a > b"])) === "ask")
+check("comando no troceable: nunca sube", run(ev("build", "shell", "ask", ["git log; rm -rf x"], "unparsed")) === "ask")
+check("autoAllow=false: solo endurece", run(ev("explore", "shell", "ask", ["git log"]), { ...pol, autoAllow: false }) === "ask" && run(ev("oracle", "edit", "allow", ["/repo/a"]), { ...pol, autoAllow: false }) === "deny")
+check("subagentes no tocan los modelos", run(ev("fixer", "apex_swarm_models", "allow")) === "deny")
+check("agentes ajenos: sin tocar", run(ev("claude-auto", "edit", "ask", ["/repo/a"])) === "ask")
 
 console.log("\n3. register con un ctx simulado")
 const agents = new Map<string, any>([
@@ -170,6 +181,11 @@ check("rol desactivado: no se crea", !agents.has("observer"))
 check("general oculto", agents.get("general").hidden === true)
 check("explore conserva sus permisos de fábrica", agents.get("explore").permissions.length === 1)
 check("subagentes sin sección apex", !agents.get("fixer").system.includes("apex_subscribe"))
+check(
+  "build y plan: conocimiento heredado, skills y anticipación",
+  ["build", "plan"].every((id) => ["# Inherited knowledge", "# Skills before recall", "# One turn ahead"].every((h) => agents.get(id).system.includes(h))),
+)
+check("subagentes: memoria como pista y «Worth recording»", ["explore", "fixer", "oracle"].every((id) => agents.get(id).system.includes("Worth recording:")))
 const pe = { agent: "oracle", action: "write", effect: "allow" } as any
 await Effect.runPromise(permissionHook(pe))
 check("hook de permisos registrado", pe.effect === "deny")
@@ -531,6 +547,31 @@ check("402 con tope de gasto de modelo no es cuota", !isQuotaFailure({ type: "pr
   await h.settleTool()
   const status: any = await runTool(h.tool().execute({ action: "status" }))
   check("status: un bloqueo sin nivel afectado figura como no tier affected", status.report.includes("q until") && status.report.includes("no tier affected") && !status.report.includes("waiting for a decision"), status.report.slice(0, 400))
+}
+
+console.log("\n5. tune: ajustar una sesión hija en vez de abrir otra")
+{
+  const file = join(TMP, "tune.json")
+  const h = await quotaSwarm({ tiers: buildTiers }, file, {
+    ses_root: { id: "ses_root", agent: "build", model: { providerID: "claude-acp", id: "claude/haiku", variant: "medium" } },
+    ses_kid: { id: "ses_kid", agent: "explore", parentID: "ses_root", model: { providerID: "claude-acp", id: "claude/haiku", variant: "low" } },
+    ses_other: { id: "ses_other", agent: "explore", parentID: "ses_x", model: { providerID: "p", id: "cheap" } },
+  })
+  await h.settleTool()
+  const tune = (input: Record<string, unknown>, caller = "ses_root") => runTool(h.tool().execute({ action: "tune", ...input }, { sessionID: caller }))
+  const up: any = await tune({ sessionID: "ses_kid", variant: "high" })
+  check("tune: sube el esfuerzo de su hija", h.switches.length === 1 && same(h.switches[0], { sessionID: "ses_kid", model: { providerID: "claude-acp", id: "claude/haiku", variant: "high" } }) && up.report.includes('sessionID "ses_kid"'), up.report)
+  const swap: any = await tune({ sessionID: "ses_kid", model: "p/cheap#low" })
+  check("tune: cambia de modelo", h.switches.length === 2 && same(h.switches[1]?.model, { providerID: "p", id: "cheap", variant: "low" }), swap.report)
+  const foreign: any = await tune({ sessionID: "ses_other", variant: "low" })
+  const root: any = await tune({ sessionID: "ses_root", variant: "high" }, "ses_root")
+  const badVariant: any = await tune({ sessionID: "ses_kid", model: "p/cheap#xhigh" })
+  const missing: any = await tune({ sessionID: "ses_kid", model: "p/nope" })
+  check(
+    "tune: rechaza sesiones ajenas, raíz, variantes y modelos inexistentes",
+    h.switches.length === 2 && [foreign, root, badVariant, missing].every((r) => r.report.startsWith("Not tuned")),
+    [foreign, root, badVariant, missing].map((r) => r.report),
+  )
 }
 
 console.log(`\n${passed} pasan, ${failed} fallan`)

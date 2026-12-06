@@ -5,6 +5,41 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [1.4.0] — 2026-12-06
+
+### Added
+
+- **Subagents ask the orchestrator, which answers in the same session.** A blocked subagent ends its turn with
+  a `NEEDS` block (research, user, permission, scope). `build` gets the answer (from `researcher`, from you with
+  `question`, or by deciding), checks and trims it, and continues the waiting child through its `sessionID`, so
+  the child keeps its history. Subagents are denied `question` and told not to work around a denied call.
+- **`apex_swarm_models` action `tune`.** `build` changes the model or the effort of one of its child sessions
+  (`session.switchModel`) and continues it, instead of starting a new session. It refuses other sessions, models
+  not in the catalog, unknown variants and quota-blocked providers.
+- **`swarm.autoAllow`** (default `true`). See below.
+
+### Changed
+
+- **Per-role permissions are guard-style rules with resources** (`core/swarm-policy.ts`), and they can lift
+  harmless calls from `ask` to `allow`: inspection commands for every role, the web for `researcher` and
+  `oracle`, edits inside the project and project checks for `fixer`, delegation for `build`. A lift needs a rule
+  for every resource of the call, and never applies to an unsplittable command or a `>` redirection to a file
+  (`2>&1` and `>/dev/null` are fine). A `deny` is
+  never lowered. `explore`, `researcher` and `observer` get read-only shell instead of none; `oracle`'s shell is
+  now limited to inspection and checks (it allowed `sed -i` before); `fixer` may not commit; destructive git asks
+  even for `build`. `swarm.autoAllow: false` keeps the hook tightening only.
+- `build`'s prompt forbids "waiting" with tool calls (`shell true`, `sleep`): seen in a live run.
+- **Hook order is swarm → guard → advisor**, so explicit `guard.agents` rules win over the swarm's defaults.
+  The swarm's decisions appear in `apex_guard_report` (`swarm: …`), and guard denials to swarm subagents tell
+  them to escalate with `NEEDS`.
+
+- **Swarm prompts use inherited knowledge, skills and foresight.** `build` and `plan` now check memory
+  tools, journals and the repository's record before the first edit, apply recorded decisions as given
+  and verify status claims, load skills instead of working from recall, pass inherited facts to
+  subagents in the brief, record durable findings and corrections, and prepare the user's likely next
+  request when it is cheap and reversible. Subagents treat memory as leads, load the relevant skill and
+  end their report with `Worth recording:`. See [docs/SWARM.md](docs/SWARM.md#prompts).
+
 ## [1.3.0] — 2026-12-06
 
 ### Added

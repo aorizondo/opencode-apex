@@ -20,10 +20,15 @@
  *   proveedor. Si el rol es build o plan y es sesión raíz, se la reanuda con su nuevo modelo
  *   (`resumeOnQuota`). build recibe una nota obligatoria hasta que el bloqueo se resuelve
  *   (`set` o `ack`). Vence solo; `unblock` lo levanta a mano.
- * - Permisos: los roles de solo lectura no pueden editar y ningún subagente lanza otros.
- *   Va como hook de `permission.evaluate` y no como reglas en el agente: las reglas
- *   globales del usuario (p. ej. `edit: allow`) se añaden después de las del plugin y
- *   las anularían. El hook solo endurece (allow → ask → deny), nunca abre.
+ * - Permisos (core/swarm-policy.ts): reglas por rol con acción y recurso. Los roles de solo
+ *   lectura no editan y en la shell solo inspeccionan; ningún subagente delega ni pregunta
+ *   al usuario: se para y pide lo que necesita al orquestador, que contesta en la misma
+ *   sesión. Lo inocuo de cada rol sube de `ask` a `allow` (`autoAllow`). Va como hook de
+ *   `permission.evaluate` y no como reglas en el agente: las reglas globales del usuario
+ *   (p. ej. `edit: allow`) se añaden después de las del plugin y las anularían. Un `deny`
+ *   nunca se rebaja, y el guard va detrás: sus reglas explícitas mandan.
+ * - Ajuste de sesiones: `apex_swarm_models` action=tune cambia el modelo o el esfuerzo de una
+ *   sesión hija de quien llama, para continuarla con más capacidad en vez de abrir otra.
  */
 
 import { Cause, Effect, Semaphore, Stream } from "effect"
@@ -33,6 +38,10 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname, join } from "node:path"
 import { stateDirectory } from "./core/server-endpoint.js"
 import { loadPackagedSkills } from "./core/skills.js"
+import { decideRole, denyMessage, rolePolicies } from "./core/swarm-policy.js"
+import { recordDecision } from "./guard.js"
+import { ruleLabel, type GuardEffect } from "./core/guard.js"
+import { homedir } from "node:os"
 import {
   EXPLORE_PROMPT,
   FIXER_PROMPT,
@@ -48,7 +57,6 @@ import {
 
 export type Tier = "orchestrator" | "fast" | "specialist" | "deep" | "vision"
 export const TIERS: readonly Tier[] = ["orchestrator", "fast", "specialist", "deep", "vision"]
-type Effect3 = "allow" | "ask" | "deny"
 
 export const TOOL_NAME = "apex_swarm_models"
 export const SKILL_ID = "apex-swarm-models"
@@ -77,6 +85,8 @@ export interface SwarmConfig {
   readonly resumeOnQuota?: boolean
   /** Fichero con lo aprendido; por defecto `<XDG_STATE_HOME>/opencode/apex-swarm.json`. */
   readonly stateFile?: string
+  /** Subir de `ask` a `allow` lo inocuo de cada rol (por defecto sí). Con false el hook solo endurece. */
+  readonly autoAllow?: boolean
 }
 
 /** Lo que guarda el orquestador, más lo necesario para saber qué es nuevo. */
@@ -114,25 +124,17 @@ interface Role {
   readonly mode: "primary" | "subagent"
   readonly tier: Tier
   readonly system: string
-  /** Endurecimiento de permisos para este agente (ver tighten). */
-  readonly limits: Record<string, Effect3>
 }
 
-/** Ningún subagente delega ni toca los modelos del enjambre. */
-const NO_NESTING: Record<string, Effect3> = { subagent: "deny", [TOOL_NAME]: "deny" }
-const READ_ONLY: Record<string, Effect3> = { ...NO_NESTING, edit: "deny", write: "deny", patch: "deny", apply_patch: "deny" }
-/** Solo lectura y sin shell: con `shell` también se edita (sed -i). oracle lo conserva para git log/diff. */
-const READ_ONLY_NO_SHELL: Record<string, Effect3> = { ...READ_ONLY, shell: "deny" }
-
 export const ROLES: readonly Role[] = [
-  { id: "build", name: "Build", mode: "primary", tier: "orchestrator", system: ORCHESTRATOR_PROMPT, limits: {} },
-  { id: "plan", name: "Plan", mode: "primary", tier: "deep", system: PLAN_PROMPT, limits: {} },
-  { id: "explore", name: "Explore", mode: "subagent", tier: "fast", system: EXPLORE_PROMPT, limits: READ_ONLY_NO_SHELL },
-  { id: "researcher", name: "Researcher", mode: "subagent", tier: "specialist", system: RESEARCHER_PROMPT, limits: READ_ONLY_NO_SHELL },
-  { id: "fixer", name: "Fixer", mode: "subagent", tier: "specialist", system: FIXER_PROMPT, limits: NO_NESTING },
-  { id: "oracle", name: "Oracle", mode: "subagent", tier: "deep", system: ORACLE_PROMPT, limits: READ_ONLY },
-  { id: "git-ops", name: "Git-ops", mode: "subagent", tier: "fast", system: GIT_OPS_PROMPT, limits: { ...NO_NESTING, edit: "ask", write: "ask", patch: "ask", apply_patch: "ask" } },
-  { id: "observer", name: "Observer", mode: "subagent", tier: "vision", system: OBSERVER_PROMPT, limits: READ_ONLY_NO_SHELL },
+  { id: "build", name: "Build", mode: "primary", tier: "orchestrator", system: ORCHESTRATOR_PROMPT },
+  { id: "plan", name: "Plan", mode: "primary", tier: "deep", system: PLAN_PROMPT },
+  { id: "explore", name: "Explore", mode: "subagent", tier: "fast", system: EXPLORE_PROMPT },
+  { id: "researcher", name: "Researcher", mode: "subagent", tier: "specialist", system: RESEARCHER_PROMPT },
+  { id: "fixer", name: "Fixer", mode: "subagent", tier: "specialist", system: FIXER_PROMPT },
+  { id: "oracle", name: "Oracle", mode: "subagent", tier: "deep", system: ORACLE_PROMPT },
+  { id: "git-ops", name: "Git-ops", mode: "subagent", tier: "fast", system: GIT_OPS_PROMPT },
+  { id: "observer", name: "Observer", mode: "subagent", tier: "vision", system: OBSERVER_PROMPT },
 ]
 
 /** Subagentes de fábrica que el enjambre oculta. */
@@ -438,22 +440,49 @@ export function toCard(info: unknown): ModelCard {
   }
 }
 
-const RANK: Record<Effect3, number> = { allow: 0, ask: 1, deny: 2 }
-
+/** Lo que usa del evento de `permission.evaluate` (como en guard.ts). */
 interface PermissionEvent {
+  readonly sessionID?: string
   readonly agent?: string
   readonly action: string
-  effect: Effect3
+  readonly resources?: readonly string[]
+  /** `reason` solo llega cuando OpenCode no pudo trocear el comando. */
+  readonly metadata?: { readonly reason?: string }
+  effect: GuardEffect
   message?: string
 }
 
-/** Endurece el permiso según el rol del agente. Devuelve true si lo cambió. */
-export function tighten(event: PermissionEvent, limits: ReadonlyMap<string, Record<string, Effect3>>): boolean {
-  const limit = event.agent ? limits.get(event.agent)?.[event.action] : undefined
-  if (!limit || RANK[limit] <= RANK[event.effect]) return false
-  event.effect = limit
-  if (limit === "deny") event.message = `The ${event.agent} role may not use ${event.action}. Report back to the orchestrator instead.`
-  return true
+/**
+ * Aplica la política del rol al permiso. Devuelve el efecto anterior si lo cambió, o null.
+ * La decisión queda en el informe del guard (apex_guard_report) si el guard está activo.
+ */
+export function applyRolePolicy(
+  event: PermissionEvent,
+  policies: ReturnType<typeof rolePolicies>,
+  options: { projectDir: string; home: string; autoAllow: boolean },
+): GuardEffect | null {
+  const resources = event.resources ?? []
+  const verdict = decideRole(
+    policies,
+    { agent: event.agent, action: event.action, resources, incoming: event.effect, opaque: event.action === "shell" && Boolean(event.metadata?.reason) },
+    options,
+  )
+  if (!verdict) return null
+  const before = event.effect
+  event.effect = verdict.effect
+  if (verdict.effect === "deny") event.message = `⛔ apex.swarm: ${denyMessage(event.agent, verdict)}`
+  recordDecision({
+    at: Date.now(),
+    agent: event.agent ?? "(sin agente)",
+    action: event.action,
+    resources,
+    incoming: before,
+    effect: verdict.effect,
+    applied: verdict.effect,
+    reason: verdict.reason,
+    rule: `swarm: ${ruleLabel(verdict.rule) ?? "?"}`,
+  })
+  return before
 }
 
 /** Valida una lista de candidatos contra el catálogo; devuelve los errores. */
@@ -532,12 +561,16 @@ export function register(
     const skill = loadPackagedSkills().find((entry) => entry.id === SKILL_ID)
     if (skill) yield* ctx.skill.transform((editor) => void editor.add(skill as never))
 
-    const limits = new Map(roles.map((role) => [role.id, role.limits]))
+    // Solo los roles activos: uno desactivado vuelve a lo que diga OpenCode.
+    const projectDir = ctx.location?.directory ?? process.cwd()
+    const allPolicies = rolePolicies(projectDir)
+    const policies = Object.fromEntries(roles.map((role) => [role.id, allPolicies[role.id] ?? []]))
+    const policyOptions = { projectDir, home: homedir(), autoAllow: config.autoAllow ?? true }
     // Envuelto como en guard.ts: un fallo aquí no debe cortar los hooks de detrás.
     yield* ctx.permission.hook("evaluate", (event) =>
       Effect.sync(() => {
         try {
-          tighten(event as unknown as PermissionEvent, limits)
+          applyRolePolicy(event as unknown as PermissionEvent, policies, policyOptions)
         } catch (error) {
           console.error(`[apex.swarm] fallo evaluando un permiso, se deja como estaba: ${String(error)}`)
         }
@@ -785,6 +818,52 @@ export function register(
       return lines.join("\n")
     }
 
+    /**
+     * Cambia el modelo o el esfuerzo de una sesión hija de quien llama, sin tocar el nivel del rol:
+     * el orquestador sube el esfuerzo de un subagente que se quedó corto y lo continúa en la misma
+     * sesión, con todo su historial, en vez de lanzar otra desde cero.
+     */
+    const tune = (input: { sessionID?: string; model?: string; variant?: string }, caller: string | undefined) =>
+      Effect.gen(function* () {
+        const target = input.sessionID?.trim() ?? ""
+        if (!target) return { report: "Not tuned: pass sessionID (the child session to adjust)." }
+        const info = (yield* ctx.session.get({ sessionID: target as never }).pipe(Effect.catch(() => Effect.succeed(null)))) as {
+          parentID?: unknown
+          agent?: unknown
+          model?: { providerID?: unknown; id?: unknown; variant?: unknown }
+        } | null
+        if (!info) return { report: `Not tuned: session ${target} does not exist.` }
+        if (info.parentID == null || (caller !== undefined && String(info.parentID) !== caller))
+          return { report: `Not tuned: ${target} is not a child session you launched. tune only adjusts your own subagent sessions.` }
+        const agent = info.agent === undefined ? "?" : String(info.agent)
+        const current: ModelChoice | null = info.model?.providerID && info.model.id
+          ? { providerID: String(info.model.providerID), id: String(info.model.id), ...(info.model.variant ? { variant: String(info.model.variant) } : {}) }
+          : models[agent] ?? null
+        let next: ModelChoice | null
+        if (input.model?.trim()) {
+          next = parseModel(input.model.trim())
+          if (!next) return { report: `Not tuned: "${input.model}" is not provider/model#variant.` }
+          if (input.variant?.trim()) next = { ...next, variant: input.variant.trim() }
+        } else if (input.variant?.trim()) {
+          if (!current) return { report: `Not tuned: the model of ${target} is unknown; pass model as provider/model#variant.` }
+          next = { providerID: current.providerID, id: current.id, variant: input.variant.trim() }
+        } else return { report: "Not tuned: pass model (provider/model#variant) or variant." }
+        const variants = catalog!.get(refOf(next))
+        if (!variants) return { report: `Not tuned: ${refOf(next)} is not in the catalog (action=status lists it).` }
+        if (next.variant && !variants.includes(next.variant))
+          return { report: `Not tuned: ${refOf(next)} has no variant "${next.variant}" (has: ${variants.join(", ") || "none"}).` }
+        const until = liveBlocks(learned.blocked)[next.providerID]
+        if (until) return { report: `Not tuned: ${next.providerID} is out of quota until ${utcTime(until)} UTC.` }
+        const model = { providerID: next.providerID, id: next.id, ...(next.variant ? { variant: next.variant } : {}) }
+        yield* ctx.session.switchModel({ sessionID: target as never, model: model as never })
+        yield* Effect.logInfo(`[apex.swarm] ${target} (${agent}) ajustada: ${formatModel(current)} → ${formatModel(next)}`)
+        return {
+          report:
+            `Tuned ${agent} session ${target}: ${formatModel(current)} → ${formatModel(next)}. Only this session changed; the ${agent} tier is the same. ` +
+            `Now continue it with the subagent tool: agent "${agent}", sessionID "${target}", no model parameter, and say what to look at again.`,
+        }
+      })
+
     yield* ctx.tool.transform((editor) => {
       editor.add({
         name: TOOL_NAME,
@@ -794,11 +873,16 @@ export function register(
           "lists for one or more tiers, in order, as provider/model#variant, reloads the agents and marks the active quota " +
           "blocks handled. action=unblock puts a provider back in rotation after its quota is restored (pass provider). " +
           "action=ack marks the active quota blocks handled without changes, when the user declines replacements. " +
+          "action=tune changes the model or the reasoning effort of ONE child session you launched (pass sessionID, and " +
+          "model as provider/model#variant or only variant); then continue that same session with the subagent tool. " +
           `Load the ${SKILL_ID} skill before using set.`,
         input: {
           type: "object",
           properties: {
-            action: { type: "string", enum: ["status", "set", "unblock", "ack"] },
+            action: { type: "string", enum: ["status", "set", "unblock", "ack", "tune"] },
+            sessionID: { type: "string", description: "action=tune: the child session to adjust (the sessionID the subagent tool returned)" },
+            model: { type: "string", description: "action=tune: provider/model#variant for that session; omit to keep its model" },
+            variant: { type: "string", description: "action=tune: only change the reasoning effort, e.g. high or xhigh" },
             tiers: {
               type: "object",
               description: "action=set: tier → ordered candidates. Tiers: orchestrator, fast, specialist, deep, vision.",
@@ -816,10 +900,19 @@ export function register(
           required: ["report"],
           additionalProperties: false,
         },
-        execute: (rawInput: unknown) =>
+        execute: (rawInput: unknown, toolCtx?: { sessionID?: string }) =>
           Effect.gen(function* () {
-            const input = (rawInput ?? {}) as { action?: string; tiers?: Record<string, unknown>; note?: string; provider?: string }
+            const input = (rawInput ?? {}) as {
+              action?: string
+              tiers?: Record<string, unknown>
+              note?: string
+              provider?: string
+              sessionID?: string
+              model?: string
+              variant?: string
+            }
             if (!(yield* loadCatalog)) return { report: "The model catalog is not available right now; try again in a moment." }
+            if (input.action === "tune") return yield* tune(input, toolCtx?.sessionID)
             if (input.action === "unblock") {
               const provider = input.provider?.trim() ?? ""
               const blocked = Object.keys(liveBlocks(learned.blocked)).join(", ") || "none"

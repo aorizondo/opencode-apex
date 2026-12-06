@@ -1,0 +1,193 @@
+/**
+ * Permisos por rol del enjambre (swarm.ts), como reglas del guard: acción + recurso, la
+ * última coincidencia gana por recurso, y entre recursos manda el más estricto
+ * (core/guard.ts, decide). Motor puro, sin Effect ni IO.
+ *
+ * Dos direcciones:
+ * - Endurecer: lo que el rol no debe hacer (editar siendo de solo lectura, delegar, preguntar
+ *   al usuario siendo subagente) pasa a `deny`, con un mensaje que le dice que lo pida al
+ *   orquestador. Un `deny` nunca se rebaja.
+ * - Soltar (`autoAllow`): lo inocuo y propio del rol (comandos de inspección, la web para
+ *   researcher, editar dentro del proyecto para fixer) sube de `ask` a `allow`, para que el
+ *   enjambre no se pare a preguntar por un `git log`. Exige una regla que cubra TODOS los
+ *   recursos de la llamada, y un comando que OpenCode no supo trocear nunca sube.
+ *
+ * Lo que la config del usuario deniega ni siquiera llega aquí (OpenCode corta antes de los
+ * hooks), y el guard va después: sus reglas explícitas mandan sobre estas.
+ */
+
+import { decide, type GuardConfigShape, type GuardDecision, type GuardEffect, type GuardRule } from "./guard.js"
+
+export type RolePolicies = Readonly<Record<string, readonly GuardRule[]>>
+
+/** Comandos que solo leen. Patrones del guard: `*` cubre cualquier cosa. */
+export const INSPECT_SHELL: readonly string[] = [
+  "git status*", "git log*", "git show*", "git diff*", "git blame*", "git grep*", "git ls-files*",
+  "git rev-parse*", "git describe*", "git remote -v", "git branch", "git branch -a", "git branch -vv", "git tag", "git tag -l*",
+  "ls", "ls *", "pwd", "tree*", "wc *", "head *", "tail *", "cat *", "file *", "stat *", "du *", "rg *", "grep *", "which *",
+  "jq *", "diff *", "cd *", "echo *", "echo", "printf *", "true", "date*", "env", "git stash list*", "git reflog*", "git shortlog*",
+  "find *", "node -v", "node --version", "npm -v", "npm --version", "bun -v", "bun --version", "python --version", "python3 --version", "go version", "git --version", "deno --version",
+  "git config --get*", "git config -l*", "git config --list*", "git remote*", "git worktree list*", "git cat-file*", "sort *", "uniq *", "cut *", "basename *", "dirname *", "realpath *",
+]
+/** Comprobaciones de proyecto: tests, tipos, lint. Escriben cachés, no código. */
+export const CHECK_SHELL: readonly string[] = [
+  "npm test*", "npm run test*", "npm run typecheck*", "npm run lint*", "npm run check*",
+  "bun test*", "bun run test*", "bun run typecheck*", "pnpm test*", "pnpm run test*", "yarn test*",
+  "npx tsc --noEmit*", "tsc --noEmit*", "pytest*", "python -m pytest*", "go test*", "go vet*", "cargo test*", "cargo check*",
+]
+/** Consultas a registros de paquetes, sin instalar nada. */
+const PACKAGE_INFO_SHELL: readonly string[] = ["npm view *", "npm info *", "npm ls*", "pip show *", "pip index versions *", "go list -m *"]
+/** GitHub de solo lectura. */
+const GH_READ_SHELL: readonly string[] = [
+  "gh pr view*", "gh pr list*", "gh pr checks*", "gh pr diff*", "gh run list*", "gh run view*", "gh issue view*", "gh issue list*", "gh repo view*", "gh release list*", "gh release view*",
+]
+/** Git que reescribe historia o borra trabajo: siempre se pregunta, aunque el encargo lo pida. */
+const GIT_DESTRUCTIVE: readonly string[] = [
+  "git push --force*", "git push -f*", "git push * --force*", "git push * -f*", "git reset --hard*", "git clean*",
+  "git branch -D*", "git rebase*", "git checkout -- *", "git restore *", "git stash drop*", "git stash clear*", "git filter-branch*",
+]
+/** Git que cambia el repositorio: es trabajo de git-ops. */
+const GIT_WRITE: readonly string[] = ["git add*", "git commit*", "git push*", "git pull*", "git merge*", "git rebase*", "git reset*", "git checkout*", "git switch*", "git stash*", "git tag *", "git branch -*", "git cherry-pick*", "git revert*", "git clean*", "git restore*"]
+
+const EDIT_ACTIONS = ["edit", "write", "patch", "apply_patch"]
+const WEB_ACTIONS = ["webfetch", "websearch"]
+/** Herramientas de trabajo que cualquier rol puede usar sin preguntar. */
+const COMMON_ALLOW = ["read", "glob", "grep", "list", "skill", "todowrite", "todoread"]
+
+/** Tools de apex que solo usa el orquestador. */
+export const ORCHESTRATOR_ONLY = ["apex_swarm_models"]
+
+const ESCALATE = "Stop here and end your turn with a NEEDS block for the orchestrator (see your instructions); it will answer in this same session."
+
+const rule = (action: string, effect: GuardEffect, resource?: string, reason?: string): GuardRule => ({
+  action,
+  effect,
+  ...(resource ? { resource } : {}),
+  ...(reason ? { reason } : {}),
+})
+const allowAll = (actions: readonly string[]) => actions.map((action) => rule(action, "allow"))
+const shell = (patterns: readonly string[], effect: GuardEffect, reason?: string) => patterns.map((pattern) => rule("shell", effect, pattern, reason))
+
+/** Lo común a todo subagente: no delega, no pregunta al usuario, no toca los modelos. */
+function subagentBase(): GuardRule[] {
+  return [
+    ...allowAll(COMMON_ALLOW),
+    rule("subagent", "deny", undefined, `Subagents do not launch other agents. ${ESCALATE}`),
+    rule("task", "deny", undefined, `Subagents do not launch other agents. ${ESCALATE}`),
+    rule("question", "deny", undefined, `Subagents do not ask the user directly. ${ESCALATE}`),
+    ...ORCHESTRATOR_ONLY.map((action) => rule(action, "deny", undefined, "Only the orchestrator manages the swarm's models.")),
+  ]
+}
+
+/** Solo lectura: nada de editar, y en la shell solo inspección (`sed -i` también edita). */
+function readOnly(role: string, extraShell: readonly string[] = []): GuardRule[] {
+  const why = `The ${role} role is read-only. Report the change that is needed instead of making it, or ${ESCALATE.charAt(0).toLowerCase()}${ESCALATE.slice(1)}`
+  return [
+    ...EDIT_ACTIONS.map((action) => rule(action, "deny", undefined, why)),
+    rule(
+      "shell",
+      "deny",
+      undefined,
+      `The ${role} role may only run read-only inspection commands (git log/show/diff/blame/status, rg, ls, cat, head…); every command in a chain must be one. Split the chain or use read/grep/glob. If you truly need something else, ${ESCALATE.charAt(0).toLowerCase()}${ESCALATE.slice(1)}`,
+    ),
+    ...shell([...INSPECT_SHELL, ...extraShell], "allow"),
+    // `find` también borra y ejecuta.
+    ...shell(["find * -delete*", "find * -exec*", "find * -execdir*", "find * -ok*", "find * -fprint*", "find * -fls*"], "deny", `find with -delete, -exec or -fprint is not read-only. ${ESCALATE}`),
+    // Una redirección escribe un fichero aunque el comando solo lea (las inocuas, 2>&1 y >/dev/null, se quitan antes).
+    rule("shell", "deny", "*>*", "Output redirection writes files; run the command without it (2>&1 and >/dev/null are fine)."),
+  ]
+}
+
+/**
+ * Políticas por rol. `projectDir` acota a fixer: editar dentro del proyecto sube a `allow`;
+ * fuera, se queda como venga (normalmente `ask`).
+ */
+export function rolePolicies(projectDir: string): RolePolicies {
+  const inside = `${projectDir.replace(/\/+$/, "")}/*`
+  const offLane = (lane: string) => `That belongs to ${lane}. ${ESCALATE}`
+  return {
+    build: [
+      ...allowAll(COMMON_ALLOW),
+      rule("subagent", "allow"),
+      ...allowAll(ORCHESTRATOR_ONLY),
+      ...shell(INSPECT_SHELL, "allow"),
+      ...shell(CHECK_SHELL, "allow"),
+      ...shell(GIT_DESTRUCTIVE, "ask"),
+    ],
+    plan: [...allowAll(COMMON_ALLOW), rule("subagent", "allow"), ...shell(INSPECT_SHELL, "allow")],
+    explore: [
+      ...subagentBase(),
+      ...readOnly("explore"),
+      ...WEB_ACTIONS.map((action) => rule(action, "deny", undefined, offLane("researcher (external docs and libraries)"))),
+    ],
+    researcher: [...subagentBase(), ...readOnly("researcher", PACKAGE_INFO_SHELL), ...allowAll(WEB_ACTIONS)],
+    observer: [...subagentBase(), ...readOnly("observer")],
+    oracle: [...subagentBase(), ...readOnly("oracle", CHECK_SHELL), ...allowAll(WEB_ACTIONS)],
+    fixer: [
+      ...subagentBase(),
+      ...EDIT_ACTIONS.map((action) => rule(action, "allow", inside)),
+      ...shell(INSPECT_SHELL, "allow"),
+      ...shell(CHECK_SHELL, "allow"),
+      ...shell(GIT_WRITE, "deny", offLane("git-ops (commits, branches, history)")),
+      ...shell(["git status*", "git log*", "git show*", "git diff*", "git blame*"], "allow"),
+    ],
+    "git-ops": [
+      ...subagentBase(),
+      ...EDIT_ACTIONS.map((action) => rule(action, "ask")),
+      ...shell(INSPECT_SHELL, "allow"),
+      ...shell(GH_READ_SHELL, "allow"),
+      ...shell(GIT_DESTRUCTIVE, "ask"),
+    ],
+  }
+}
+
+export interface RoleQuery {
+  readonly agent?: string
+  readonly action: string
+  readonly resources: readonly string[]
+  readonly incoming: GuardEffect
+  readonly opaque: boolean
+}
+
+/**
+ * Decide una llamada para un rol del enjambre. Devuelve null si el rol no tiene reglas o
+ * ninguna cambia nada. Con `autoAllow` apagado solo endurece.
+ */
+export function decideRole(
+  policies: RolePolicies,
+  query: RoleQuery,
+  options: { projectDir: string; home: string; autoAllow: boolean },
+): GuardDecision | null {
+  const rules = query.agent ? policies[query.agent] : undefined
+  if (!rules || query.incoming === "deny") return null
+  const config: GuardConfigShape = { mode: "enforce", fallback: "keep", keep: 0, agents: { [query.agent!]: rules } }
+  if (query.action === "shell") query = { ...query, resources: query.resources.map((command) => withoutGitDir(harmlessRedirects(command))) }
+  const verdict = decide(config, query, { projectDir: options.projectDir, home: options.home })
+  if (verdict.effect === query.incoming) return null
+  // Endurecer siempre vale.
+  if (STRICTNESS[verdict.effect] > STRICTNESS[query.incoming]) return verdict
+  // Soltar: solo con autoAllow, y nunca un comando con redirección (`cat a > b` casa con `cat *`).
+  if (!options.autoAllow) return null
+  if (query.action === "shell" && query.resources.some((resource) => resource.includes(">"))) return null
+  return verdict
+}
+
+const STRICTNESS: Record<GuardEffect, number> = { allow: 0, ask: 1, deny: 2 }
+
+/** `git -C <dir> log` es `git log` en otra carpeta: se evalúa como el subcomando. */
+export function withoutGitDir(command: string): string {
+  return command.replace(/^git\s+-C\s+(?:"[^"]*"|'[^']*'|\S+)\s+/, "git ")
+}
+
+/** Quita las redirecciones que no escriben ficheros: `2>&1`, `>/dev/null`, `2>/dev/null`, `&>/dev/null`. */
+export function harmlessRedirects(command: string): string {
+  return command
+    .replace(/\s*(?:\d|&)?>>?\s*\/dev\/null\b/g, "")
+    .replace(/\s*\d?>&\d\b/g, "")
+    .trim()
+}
+
+/** Mensaje para el modelo cuando se le deniega algo: el motivo de la regla, o uno genérico. */
+export function denyMessage(agent: string | undefined, verdict: GuardDecision): string {
+  return verdict.reason ?? `The ${agent ?? "current"} role may not use this tool here. ${ESCALATE}`
+}

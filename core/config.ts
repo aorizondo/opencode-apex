@@ -359,6 +359,8 @@ const swarmConfigSchema = z.object({
   fallbackProviders: z.array(z.string()).default([]),
   // Al agotarse la cuota, reanuda sola la sesión raíz de build o plan con otro modelo.
   resumeOnQuota: z.boolean().default(true),
+  // Sube de "ask" a "allow" lo inocuo de cada rol (inspección, web de researcher, edición de fixer).
+  autoAllow: z.boolean().default(true),
   // Lo que guarda el orquestador; por defecto <XDG_STATE_HOME>/opencode/apex-swarm.json.
   stateFile: z.string().optional(),
 })

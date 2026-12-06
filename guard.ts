@@ -85,6 +85,15 @@ export function guardReport(): GuardReport | null {
   return (globalThis as Record<symbol, GuardReport | undefined>)[CELL] ?? null
 }
 
+/**
+ * Anota una decisión tomada fuera del guard (los permisos por rol del enjambre) en el mismo
+ * informe, para que `apex_guard_report` cuente todo lo que se le negó a cada agente. Sin guard
+ * activo no hay informe y no se anota nada.
+ */
+export function recordDecision(entry: GuardEntry): void {
+  guardReport()?.add(entry)
+}
+
 interface PermissionEvaluationEvent {
   readonly sessionID: string
   readonly agent?: string
@@ -99,12 +108,15 @@ interface PermissionEvaluationEvent {
 export function register(
   ctx: Plugin.Context,
   config: GuardConfigShape & { enabled: boolean },
+  options: { escalate?: readonly string[] } = {},
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     const projectDir = ctx.location?.directory ?? process.cwd()
     const home = homedir()
     const enforce = config.mode === "enforce"
     const live = cell(config.keep)
+    // Subagentes del enjambre: ante un deny no deben rodearlo, sino pedirlo al orquestador.
+    const escalate = new Set(options.escalate ?? [])
 
     yield* Effect.logInfo(
       `[apex.guard] activo · modo=${config.mode} · fallback=${config.fallback} · agentes con reglas: ${
@@ -169,6 +181,8 @@ export function register(
         if (verdict.effect === "deny") {
           const motivo = verdict.reason ?? "prohibido por los meta-permisos de apex"
           e.message = `⛔ apex.guard: ${motivo}${verdict.rule ? ` [${ruleLabel(verdict.rule)}]` : ""}`
+          if (e.agent && escalate.has(e.agent))
+            e.message += " Do not work around it: if your task needs this, stop and end your turn with a NEEDS block for the orchestrator."
         }
       }
     }

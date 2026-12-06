@@ -14,12 +14,12 @@ orchestrator, cheap and fast models for searching, the strongest model for plann
 | --- | --- | --- | --- |
 | `build` | primary | orchestrator | Plans, delegates, integrates and verifies. Does single-file changes itself. |
 | `plan` | primary | deep | Turns a request into an executable plan. Does not change project files. |
-| `explore` | subagent | fast | Finding code and mapping an area. Read-only, no `shell`. |
-| `researcher` | subagent | specialist | Libraries, APIs, official docs, changelogs. Read-only, no `shell`. |
+| `explore` | subagent | fast | Finding code and mapping an area. Read-only; inspection commands only, no web. |
+| `researcher` | subagent | specialist | Libraries, APIs, official docs, changelogs. Read-only; web and inspection commands. |
 | `fixer` | subagent | specialist | Bounded edits it can be given a spec for: multi-file changes, refactors, tests, docs. |
-| `oracle` | subagent | deep | Architecture, risky trade-offs, hard bugs, code and security review. Read-only. |
+| `oracle` | subagent | deep | Architecture, risky trade-offs, hard bugs, code and security review. Read-only; may run tests. |
 | `git-ops` | subagent | fast | Commits, branches, PRs, CI and releases the user asked for. Editing files asks first. |
-| `observer` | subagent | vision | Images, screenshots, PDFs, diagrams. Read-only, no `shell`. |
+| `observer` | subagent | vision | Images, screenshots, PDFs, diagrams. Read-only; inspection commands only. |
 
 OpenCode's `general` subagent is hidden: with fewer roles the orchestrator picks the right one more often.
 
@@ -148,14 +148,82 @@ one instance holds in the others too. The 10-minute resume limit is kept in memo
 
 ## Permissions
 
-Each role's limits are applied in a `permission.evaluate` hook, not as rules on the agent, because OpenCode adds
-your global `permissions` after a plugin's agent rules and a global `edit: allow` would undo them. The hook only
-tightens (allow → ask → deny); it never opens anything your config denies.
+Each role has a policy of rules with an action and a resource, written like [guard](GUARD.md) rules and matched
+the same way: per resource the last matching rule wins, and across resources the strictest result wins. The
+policies live in `core/swarm-policy.ts` and are applied in a `permission.evaluate` hook, not as rules on the
+agent, because OpenCode adds your global `permissions` after a plugin's agent rules and a global `edit: allow`
+would undo them.
 
-- Read-only roles cannot use `edit`, `write` or `patch`. `explore`, `researcher` and `observer` cannot use `shell`
-  either, since `sed -i` edits just as well.
-- No subagent launches other subagents.
-- `git-ops` asks before editing files.
+The hook works both ways:
+
+- **Tightens** what a role must not do, with a message telling the model to ask the orchestrator instead.
+- **Lifts `ask` to `allow`** for what is harmless and part of the role's job, so the swarm does not stop to ask
+  about a `git log` (`swarm.autoAllow`, on by default). A lift needs a rule that covers every resource of the call:
+  `git log && rm -rf x` is not lifted. A shell command OpenCode could not split, or one with a `>` redirection to a file, is
+  never lifted (`2>&1` and `>/dev/null` do not count). For read-only roles every command of a chain must be an
+  inspection command, and `find` with `-delete`, `-exec` or `-fprint` is denied.
+- A `deny` is never lowered. A `deny` in your config does not even reach the hook.
+
+| Role | Without asking | Denied (asks the orchestrator instead) |
+| --- | --- | --- |
+| `build` | read, glob, grep, skills, todos, `subagent`, `apex_swarm_models`, inspection commands, project checks | — (force-push, `reset --hard`, `clean`, `rebase`… go back to **ask** even if your config allows them) |
+| `plan` | read, glob, grep, skills, todos, `subagent`, inspection commands | — |
+| `explore` | read, glob, grep, skills, inspection commands | edits, other shell commands, redirections, web (that is `researcher`'s lane) |
+| `researcher` | as `explore`, plus web and package-registry queries (`npm view`, `pip show`…) | edits, other shell commands |
+| `observer` | as `explore` | edits, other shell commands, redirections |
+| `oracle` | as `explore`, plus web and project checks (tests, typecheck, lint) | edits, other shell commands (`sed -i` included) |
+| `fixer` | edits inside the project, inspection commands, project checks | git that changes the repository (`commit`, `push`, `checkout`…: that is `git-ops`' lane) |
+| `git-ops` | inspection commands, read-only `gh` (`pr view`, `run list`, `pr checks`…) | — (editing files and destructive git **ask**) |
+
+Every subagent is denied `subagent` (no nesting), `question` (it does not ask the user directly) and
+`apex_swarm_models`. Inspection commands are read-only ones such as `git log/show/diff/blame/status`, `rg`, `grep`,
+`ls`, `cat`, `head`, `wc`, `jq`; the full lists are in `core/swarm-policy.ts`. Anything not covered keeps the effect
+your config and OpenCode gave it.
+
+Order of the hooks: swarm → [guard](GUARD.md) → [advisor](ADVISOR.md). The guard comes after the swarm, so your
+explicit `guard.agents` rules have the last word over these defaults, either way. With the guard on, the swarm's
+decisions also show up in `apex_guard_report`, with the rule labelled `swarm: …`.
+
+```jsonc
+"swarm": { "autoAllow": false }   // only tighten, never lift
+```
+
+## When a subagent needs something
+
+A subagent never asks the user or another agent, and never works around a denied call. When it cannot finish
+well without something outside its lane, it does what it can and ends its turn with a `NEEDS` block:
+
+```text
+NEEDS
+kind: research | user | permission | scope
+question: <one precise question>
+unblocks: <what it will do with the answer>
+done so far: <what it already found or changed>
+```
+
+`build` acts as a proxy. It evaluates the request, gets the answer from whoever owns it, checks and trims it,
+and sends it to the **same session** of the waiting child (the `subagent` tool with its `sessionID`), which then
+continues with its whole history. Two examples:
+
+- `explore` needs to know what a function of an external library does. It stops with `kind: research`; `build`
+  sends the question to `researcher` (or reuses an open researcher session), checks the answer, and forwards
+  the useful part to the `explore` session.
+- `oracle` finds a contradiction in the request. It stops with `kind: user` and both readings; `build` asks you
+  with `question`, then passes your decision to the `oracle` session.
+
+## Tuning a lane
+
+When a child's report shows gaps, `build` raises its effort or moves it to a stronger model and continues the
+same session rather than starting a new one:
+
+```text
+apex_swarm_models({ action: "tune", sessionID: "ses_…", variant: "high" })
+apex_swarm_models({ action: "tune", sessionID: "ses_…", model: "opencode-go/qwen3.8-max#xhigh" })
+```
+
+`tune` calls OpenCode's `session.switchModel` on that session only; the role's tier does not change. It refuses a
+session that is not a child of the caller, a model that is not in the catalog, a variant the model does not have,
+and a provider blocked by quota. It works the other way too, to lower the effort of a lane that is overkill.
 
 ## Prompts
 
@@ -163,6 +231,17 @@ tightens (allow → ask → deny); it never opens anything your config denies.
   in the language the user writes in.
 - `build` and `plan` share the house rules: concise output, dedicated tools before `shell`, read before you edit,
   verify before you claim, git only when asked.
+- They also share three working habits, written without naming any product so they fit whatever the user has:
+  - **Inherited knowledge**: before the first edit, look in the conversation, in any memory or journal tool
+    (Hindsight, an MCP memory server, notes) and in the repository's own record (AGENTS.md, docs, CHANGELOG,
+    `git log`). Apply recorded decisions as given, check status claims against the code, pass the relevant facts
+    to subagents in the brief, and record durable findings and corrections afterwards.
+  - **Skills before recall**: load the skill that covers an area even when the model thinks it knows how, unless
+    it is sure to get it right first time, and name it in the brief when delegating.
+  - **One turn ahead**: prepare what the user will likely ask next when it is cheap and reversible; offer, never
+    do ahead of time, anything visible, paid or hard to undo; end with one line naming the next step.
+- Subagents treat facts from memory as leads to verify, load the relevant skill, do not write to memory, and end
+  their report with `Worth recording:` so `build` records what was verified.
 - `build` also gets a short section on apex's own tools, listing only the modules that are on: events,
   endpoints, guard.
 - `swarm.house` appends your own text to the end of the `build` and `plan` prompts.

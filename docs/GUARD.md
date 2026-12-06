@@ -169,6 +169,13 @@ acts while the effect is still `ask`. So what the guard decides never reaches th
 and whatever the guard leaves as `ask` is exactly what the advisor should judge. The other
 way round, the advisor would approve calls the guard was about to forbid.
 
+With the [swarm](SWARM.md#permissions) on, its per-role hook runs **before** the guard: swarm → guard → advisor.
+The swarm ships defaults (it tightens what each role must not do and lifts harmless calls from `ask` to `allow`).
+The guard is your explicit configuration, so it gets the last word in either direction: a guard `deny` holds
+over a swarm lift, and a guard `allow` can open something the swarm denied. The swarm's decisions are recorded
+in the same report, with the rule labelled `swarm: …`. When the guard denies a call to a swarm subagent, its
+message also tells the subagent not to work around it and to ask the orchestrator with a `NEEDS` block.
+
 The guard's hook is wrapped in `try/catch`. OpenCode runs the hooks one after another, and a
 hook that throws stops the chain, so every hook registered after it, the advisor included,
 would silently stop running.
