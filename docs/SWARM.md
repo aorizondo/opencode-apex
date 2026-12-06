@@ -55,7 +55,7 @@ Override a tier, or one agent:
 ```
 
 The log shows the choice once the catalog loads: `[apex.swarm] modelos: build=… explore=…`. If no candidate of a
-tier is in the catalog, that agent keeps the session's model and a warning is logged.
+tier is left (not in the catalog, or blocked by quota), that agent keeps the session's model and a warning is logged.
 
 ### Keeping the tiers current
 
@@ -84,6 +84,45 @@ it). Delete that file to start over.
 
 ```jsonc
 "swarm": { "reviewDays": 14 }
+```
+
+### Quota failover
+
+A provider that runs out of quota fails every agent that uses it, and the catalog still lists its models. When a
+session fails with one of OpenCode's quota errors, apex takes that provider out of rotation:
+
+- The quota errors are `provider.quota`, `provider.go-limit`, `provider.free-limit`, `provider.budget-limit`,
+  `provider.chatgpt-limit` and `provider.chatgpt-workspace-limit`. `provider.rate-limit` does not block: it is
+  temporary. `provider.model-budget-limit` does not block either: it applies to one model, not the provider.
+- A failure in any session of any location blocks the provider for the whole swarm, since the state file is shared.
+- The provider stays out for `swarm.quotaCooldownMinutes` (60 by default), counted from the last quota error. A
+  repeated quota error does not shorten a block that already lasts longer; it can only extend it. Other errors
+  (transport, content filters, …) are ignored.
+- Each agent whose candidate was on that provider moves to its next candidate from another provider. A pinned model
+  (`swarm.agents.<id>.model`) is blocked like any other candidate. If every candidate of a tier is blocked, the role
+  keeps the session's model and a warning is logged: `blocked or not in the catalog`.
+- `build` gets a short informational note, separate from the maintenance note: the provider, the UTC time it comes
+  back, each agent's `old → new` change, and a request to tell you in one line and to re-launch any subagent that
+  failed with a quota error. The note goes away with the block.
+- Blocks end by themselves. Within a minute of the end, the provider is back and the agents return to their first
+  candidate.
+
+When the balance is back before the cooldown ends, lift the block with the same tool:
+
+```text
+apex_swarm_models({ action: "unblock", provider: "opencode-go" })
+```
+
+`status` lists the blocked providers with their end time and marks the candidates they hold. Blocks are kept in the
+state file with the learned tiers (`blocked`, a provider → epoch ms map).
+
+Each location runs its own plugin instance, and they share that file. Every write re-reads it first: a `set` only
+overwrites the tiers it names, and blocks keep the later expiry per provider. Blocks written by another instance
+are picked up on each `model.updated` and once a minute, and the file wins: an `unblock` in one instance holds in
+the others too.
+
+```jsonc
+"swarm": { "quotaCooldownMinutes": 30 }
 ```
 
 ## Permissions

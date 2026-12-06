@@ -5,6 +5,31 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [1.2.1] — 2026-12-06
+
+### Added
+
+- **Quota failover in the swarm** (`modules.swarm`). When a session fails with `provider.quota`
+  (OpenCode's out-of-quota error), apex takes that provider out of rotation for
+  `swarm.quotaCooldownMinutes` (60 by default). Each affected agent moves to its next candidate
+  from another provider, and `build` gets an informational note with the provider, the time it
+  comes back (UTC) and each agent's `old → new`. Blocks expire on their own, within a minute.
+  - `apex_swarm_models` `status` lists the blocked providers and marks blocked candidates.
+    `action: "unblock"` with `provider` puts a provider back at once, for example after adding
+    balance. See [docs/SWARM.md](docs/SWARM.md#quota-failover).
+  - Blocks live in the swarm state file (`apex-swarm.json`) as `blocked`.
+  - Six OpenCode errors count as quota: `provider.quota`, `provider.go-limit`, `provider.free-limit`,
+    `provider.budget-limit`, `provider.chatgpt-limit` and `provider.chatgpt-workspace-limit`.
+    `provider.rate-limit` (temporary) and `provider.model-budget-limit` (one model) do not block.
+
+### Fixed (Guard)
+
+- Guard rules are evaluated per resource and combined as deny > ask > allow. Before, one
+  sub-command matching an `allow` rule let a chained shell command through: with `shell *` deny and
+  `shell "git *"` allow, `git log && rm -rf foo` was allowed, and that `allow` overrode OpenCode's
+  own `ask`. Now the `rm` sub-command is denied. See [docs/GUARD.md](docs/GUARD.md).
+- Commands the shell scanner cannot parse are no longer raised to `allow` by narrow allow rules.
+
 ## [1.2.0] — 2026-12-06
 
 ### Added

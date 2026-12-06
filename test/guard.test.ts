@@ -235,5 +235,121 @@ console.log("\n10. El guard restringe, no amplía")
   check("expone el efecto de entrada", d.incoming === "allow" && d.effect === "allow")
 }
 
+// ===========================================================================
+console.log("\n11. Cada recurso se evalúa por separado")
+// ===========================================================================
+
+{
+  // Un comando encadenado llega como un recurso por subcomando. El `allow` de
+  // `git *` no puede dejar pasar el `rm` que viaja en la misma línea.
+  const c = cfg({
+    a: [
+      { action: "shell", effect: "deny" },
+      { action: "shell", resource: "git *", effect: "allow" },
+    ],
+  })
+  const q = (...resources: string[]) => decide(c, { agent: "a", action: "shell", resources, incoming: "ask" }, PATHS)
+
+  const mezcla = q("git log", "rm -rf foo")
+  check("git log && rm -rf foo → deny", mezcla.effect === "deny", mezcla.effect)
+  check("el deny nombra el recurso prohibido", mezcla.resource === "rm -rf foo", String(mezcla.resource))
+  const solo = q("git log", "git status")
+  check("git log && git status → allow", solo.effect === "allow", solo.effect)
+  const curl = q("git log", "curl x")
+  check("git log && curl x → deny", curl.effect === "deny", curl.effect)
+}
+
+{
+  // Un recurso sin regla cae al fallback. Con "keep" es el `ask` que ya decidió
+  // OpenCode, y no debe perderse porque otro recurso sí tenga `allow`.
+  const c = cfg({ a: [{ action: "shell", resource: "git *", effect: "allow" }] }, { fallback: "keep" })
+  const pide = decide(c, { agent: "a", action: "shell", resources: ["git log", "rm -rf foo"], incoming: "ask" }, PATHS)
+  check("keep + allow: conserva el ask de OpenCode", pide.effect === "ask", pide.effect)
+  check("ese ask no lleva regla", pide.rule === undefined && /ninguna regla/.test(pide.reason ?? ""), pide.reason)
+  const pasa = decide(c, { agent: "a", action: "shell", resources: ["git log", "rm -rf foo"], incoming: "allow" }, PATHS)
+  check("keep + allow con entrada allow → allow", pasa.effect === "allow", pasa.effect)
+}
+
+{
+  // Combinación: deny > ask > allow.
+  const c = cfg({
+    a: [
+      { action: "shell", effect: "ask" },
+      { action: "shell", resource: "git *", effect: "allow" },
+    ],
+  })
+  const d = decide(c, { agent: "a", action: "shell", resources: ["git log", "rm x"], incoming: "allow" }, PATHS)
+  check("ask gana sobre allow", d.effect === "ask", d.effect)
+}
+
+{
+  // Edición multi-archivo: una ruta de plan permitida y una del proyecto.
+  const c = cfg({
+    a: [
+      { action: "edit", effect: "deny", reason: "solo el plan" },
+      { action: "edit", resource: "~/.opencode/plan/**", effect: "allow" },
+    ],
+  })
+  const mixto = decide(
+    c,
+    { agent: "a", action: "edit", resources: ["/home/ant/.opencode/plan/notas.md", "/proy/src/a.ts"], incoming: "ask" },
+    PATHS,
+  )
+  check("una ruta de plan y otra de proyecto → deny", mixto.effect === "deny", mixto.effect)
+  check("el motivo es el de la ruta del proyecto", mixto.reason === "solo el plan" && mixto.resource === "/proy/src/a.ts",
+    `${mixto.reason} · ${mixto.resource}`)
+  const plan = decide(
+    c,
+    { agent: "a", action: "edit", resources: ["/home/ant/.opencode/plan/a.md", "/home/ant/.opencode/plan/b.md"], incoming: "ask" },
+    PATHS,
+  )
+  check("solo rutas de plan → allow", plan.effect === "allow", plan.effect)
+}
+
+// ===========================================================================
+console.log("\n12. Comandos no analizables (opacos)")
+// ===========================================================================
+
+{
+  // OpenCode no pudo trocear la línea: llega entera como un único recurso. El
+  // `allow` de `git *` no puede casar con ella y dejar pasar el `rm`.
+  const c = cfg({
+    a: [
+      { action: "shell", effect: "deny" },
+      { action: "shell", resource: "git *", effect: "allow" },
+    ],
+  })
+  const d = decide(
+    c,
+    { agent: "a", action: "shell", resources: ["git log; echo a b; rm -rf foo"], incoming: "ask", opaque: true },
+    PATHS,
+  )
+  check("comando opaco con rm → deny", d.effect === "deny", d.effect)
+}
+
+{
+  const c = cfg({ a: [{ action: "shell", resource: "git *", effect: "allow" }] }, { fallback: "keep" })
+  const d = decide(
+    c,
+    { agent: "a", action: "shell", resources: ["git log; echo a b; rm -rf foo"], incoming: "ask", opaque: true },
+    PATHS,
+  )
+  check("comando opaco: el allow de git * no lo levanta → ask", d.effect === "ask", d.effect)
+}
+
+{
+  // Un `allow` que cubre cualquier cosa sí puede aplicar, pero nunca por encima
+  // del efecto de OpenCode.
+  const c = cfg({ a: [{ action: "shell", effect: "allow" }] })
+  const d = decide(c, { agent: "a", action: "shell", resources: ["cualquier; cosa"], incoming: "ask", opaque: true }, PATHS)
+  check("comando opaco con allow * → ask (nunca más permisivo)", d.effect === "ask", d.effect)
+}
+
+{
+  const c = cfg({ a: [{ action: "shell", resource: "git *", effect: "allow" }] })
+  const d = decide(c, { agent: "a", action: "shell", resources: ["git status"], incoming: "ask", opaque: false }, PATHS)
+  check("git status sin opacidad → allow", d.effect === "allow", d.effect)
+}
+
 console.log(`\n${failed === 0 ? "✅" : "❌"} ${passed} pasan, ${failed} fallan`)
 process.exit(failed === 0 ? 0 : 1)

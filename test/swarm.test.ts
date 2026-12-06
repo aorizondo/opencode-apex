@@ -3,14 +3,14 @@
  * Ejecutar: bun test/swarm.test.ts
  */
 
-import { Effect, Stream } from "effect"
-import { mkdtempSync, existsSync, readFileSync } from "node:fs"
+import { Effect, Queue, Stream } from "effect"
+import { mkdtempSync, existsSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Scope } from "effect"
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
-const { register, parseModel, pickModel, resolveModels, tighten, ROLES, tierCandidates, assess, maintenanceNote, readState, writeState, validateCandidates, DEFAULT_TIERS } =
+const { register, parseModel, pickModel, resolveModels, tighten, ROLES, tierCandidates, assess, maintenanceNote, readState, writeState, validateCandidates, DEFAULT_TIERS, quotaNote, QUOTA_ERROR_TYPES } =
   await import(`${APEX}/swarm.ts`)
 const { loadPackagedSkills } = await import(`${APEX}/core/skills.ts`)
 const TMP = mkdtempSync(join(tmpdir(), "apex-swarm-"))
@@ -43,6 +43,11 @@ check("ninguno en catálogo: null", pickModel(["p/x", "p/y"], catalog) === null)
 const resolved = resolveModels({ tiers: { fast: "p/b#low" }, agents: { oracle: { model: ["p/zz", "p/c"] } } }, catalog)
 check("nivel configurado gana al de fábrica", same(resolved.explore, { providerID: "p", id: "b", variant: "low" }), resolved.explore)
 check("modelo por agente gana al nivel", same(resolved.oracle, { providerID: "p", id: "c" }), resolved.oracle)
+const quotaCat = new Map<string, string[]>([["p/b", ["low"]], ["q/c", []]])
+check("cuota: salta el proveedor bloqueado", same(pickModel(["p/b#low", "q/c"], quotaCat, new Set(["p"])), { providerID: "q", id: "c" }))
+check("cuota: todos bloqueados: null", pickModel(["p/b#low"], quotaCat, new Set(["p"])) === null)
+check("cuota: resolveModels no usa el bloqueado", resolveModels({ tiers: { fast: "p/b#low" } }, quotaCat, { tiers: {}, known: [], blocked: { p: Date.now() + 600_000 } }).explore === null)
+check("cuota: bloqueo vencido no cuenta", resolveModels({ tiers: { fast: "p/b#low" } }, quotaCat, { tiers: {}, known: [], blocked: { p: Date.now() - 1 } }).explore?.providerID === "p")
 
 check("aprendido > config > fábrica", same(tierCandidates("fast", { tiers: { fast: ["p/cfg"] } }, { tiers: { fast: ["p/learned"] }, known: [] }), ["p/learned", "p/cfg", ...DEFAULT_TIERS.fast]))
 check("sin repetidos", tierCandidates("fast", { tiers: { fast: DEFAULT_TIERS.fast[0] } }, null).length === DEFAULT_TIERS.fast.length)
@@ -65,6 +70,15 @@ const sf = join(TMP, "sub", "state.json")
 writeState(sf, { tiers: { deep: ["p/c"] }, known: ["p/c"], lastReview: 5 })
 check("estado: escribe y lee", same(readState(sf), { tiers: { deep: ["p/c"] }, known: ["p/c"], lastReview: 5 }))
 check("estado ausente: vacío", same(readState(join(TMP, "nada.json")), { tiers: {}, known: [] }))
+const until = Date.now() + 3_600_000
+const sb = join(TMP, "blocked.json")
+writeState(sb, { tiers: {}, known: [], blocked: { p: until, viejo: Date.now() - 1 } })
+check("estado: bloqueos vigentes ida y vuelta; vencidos fuera", same(readState(sb), { tiers: {}, known: [], blocked: { p: until } }), readState(sb))
+check("cuota: nota solo con cambios y bloqueo", quotaNote({}, [{ role: "explore", from: null, to: null }]) === "" && quotaNote({ p: until }, []) === "")
+check("cuota: nota informativa, no la de mantenimiento", (() => {
+  const note = quotaNote({ p: until }, [{ role: "explore", from: { providerID: "p", id: "cheap", variant: "low" }, to: { providerID: "q", id: "c" } }])
+  return note.includes("`p`") && note.includes("`explore`: `p/cheap#low` → `q/c`") && note.includes("re-launch") && !note.includes("mandatory")
+})())
 
 console.log("\n2. Permisos")
 const limits = new Map(ROLES.map((role: any) => [role.id, role.limits]))
@@ -166,6 +180,175 @@ check("set: estado con known y revisión", same(saved.tiers.fast, ["p/cheap#low"
 check("nivel sin candidatos: nota en build", agents.get("build").instructions?.selected?.includes("tier `deep`"), agents.get("build").instructions)
 const fix: any = await runTool(tool.execute({ action: "set", tiers: { deep: ["claude-acp/claude/haiku#high"], vision: ["claude-acp/claude/haiku#low"], specialist: ["p/cheap#low"] } }))
 check("resuelto: nota retirada", agents.get("build").instructions === undefined && fix.report.includes("Nothing pending"), fix.report)
+
+console.log("\n4. Cuota de un proveedor")
+const failure = (sessionID: string, type: string) => ({ type: "session.execution.failed", data: { sessionID, error: { type, message: "Your OpenCode Go limit is used up" } } })
+// register corre en un fiber que sigue vivo (no en un Effect.scoped que termina), para poder
+// mandarle eventos por las colas de model.updated y session.execution.failed.
+const quotaSwarm = async (config: Record<string, unknown>, file: string) => {
+  const agents = new Map<string, any>([
+    ["build", { id: "build", permissions: [] }],
+    ["explore", { id: "explore", mode: "subagent", permissions: [] }],
+  ])
+  const updated = await Effect.runPromise(Queue.unbounded<unknown>())
+  const failed = await Effect.runPromise(Queue.unbounded<unknown>())
+  const sessions: Record<string, unknown> = {
+    ses_p: { id: "ses_p", agent: "explore", model: { providerID: "p", id: "cheap" } },
+  }
+  const editor = {
+    get: (id: string) => agents.get(id),
+    update: (id: string, fn: (agent: any) => void) => {
+      const agent = agents.get(id) ?? { id, permissions: [] }
+      fn(agent)
+      agents.set(id, agent)
+    },
+  }
+  let transformAgents: any
+  let tool: any
+  const ctx: any = {
+    agent: { transform: (fn: any) => Effect.sync(() => { transformAgents = fn; fn(editor) }), reload: () => Effect.sync(() => transformAgents(editor)) },
+    permission: { hook: () => Effect.void },
+    model: { list: () => Effect.succeed({ data: catalogData }) },
+    skill: { transform: (fn: any) => Effect.sync(() => fn({ add: () => {} })) },
+    tool: { transform: (fn: any) => Effect.sync(() => fn({ add: (t: any) => (tool = t) })) },
+    session: { get: ({ sessionID }: { sessionID: string }) => Effect.succeed(sessions[sessionID]) },
+    event: { subscribe: (opts: { types: string[] }) => Stream.fromQueue(opts.types.includes("model.updated") ? updated : failed) },
+  }
+  const fiber = Effect.runFork(
+    Effect.scoped(
+      Effect.andThen(
+        register(ctx, { config: { ...config, stateFile: file }, modules: { events: true, endpoints: false, guard: false, advisor: true } }) as Effect.Effect<void, never, Scope.Scope>,
+        Effect.never,
+      ),
+    ),
+  )
+  const settle = async (done: () => boolean) => {
+    for (let i = 0; i < 300 && !done(); i++) await Bun.sleep(10)
+  }
+  const push = (queue: typeof updated, event: unknown) => Effect.runPromise(Queue.offer(queue, event))
+  const explore = () => agents.get("explore")?.model
+  // Primer model.updated: carga el catálogo y aplica (como en un arranque real). Sin catálogo
+  // ya hay modelos (el primer candidato), así que se espera un rato en vez de mirar el estado.
+  await push(updated, { type: "model.updated" })
+  await Bun.sleep(150)
+  return { agents, fiber, explore, settle, push, failed, updated, tool: () => tool, settleTool: () => settle(() => tool !== undefined) }
+}
+
+// Todos los niveles con un candidato del catálogo de prueba: así no hay nota de mantenimiento que mezclar.
+const quotaTiers = {
+  orchestrator: "claude-acp/claude/haiku#medium",
+  fast: ["p/cheap#low", "claude-acp/claude/haiku#low"],
+  specialist: "claude-acp/claude/haiku#low",
+  deep: "claude-acp/claude/haiku#high",
+  vision: "claude-acp/claude/haiku",
+}
+const quotaFile = join(TMP, "quota.json")
+const q = await quotaSwarm({ tiers: quotaTiers }, quotaFile)
+await q.settleTool()
+check("cuota: sin bloqueo, explore en p", same(q.explore(), { providerID: "p", id: "cheap", variant: "low" }), q.explore())
+await Effect.runPromise(Queue.offer(q.failed, { type: "session.execution.failed", data: { sessionID: "ses_p", error: { type: "provider", message: "rate limited" } } }))
+await Bun.sleep(100)
+check("cuota: error que no es de cuota no hace nada", same(q.explore(), { providerID: "p", id: "cheap", variant: "low" }) && !JSON.parse(readFileSync(quotaFile, "utf8")).blocked, q.explore())
+await q.push(q.failed, failure("ses_p", "provider.quota"))
+await q.settle(() => q.explore()?.providerID === "claude-acp")
+check("cuota: explore pasa al siguiente proveedor", same(q.explore(), { providerID: "claude-acp", id: "claude/haiku", variant: "low" }), q.explore())
+const quotaSaved = JSON.parse(readFileSync(quotaFile, "utf8"))
+check("cuota: persiste el bloqueo hasta +60 min", typeof quotaSaved.blocked?.p === "number" && quotaSaved.blocked.p > Date.now() + 59 * 60_000 && quotaSaved.blocked.p <= Date.now() + 61 * 60_000, quotaSaved.blocked)
+const buildNote = q.agents.get("build").instructions?.selected as string | undefined
+check("cuota: build recibe la nota informativa", !!buildNote && buildNote.includes("`p`") && buildNote.includes("`explore`: `p/cheap#low` → `claude-acp/claude/haiku#low`") && buildNote.includes("re-launch") && !buildNote.includes("mandatory"), buildNote)
+check("cuota: al acabar, unselected es el de cuota (no el de mantenimiento)", q.agents.get("build").instructions?.unselected === "The quota block has ended; agents are back on their usual models.", q.agents.get("build").instructions)
+const statusQuota: any = await runTool(q.tool().execute({ action: "status" }))
+check("cuota: status lista el bloqueo y marca candidatos", statusQuota.report.includes("QUOTA") && statusQuota.report.includes("p until") && statusQuota.report.includes("quota-blocked until"), statusQuota.report.slice(0, 300))
+const unblocked: any = await runTool(q.tool().execute({ action: "unblock", provider: "p" }))
+check("cuota: unblock devuelve el proveedor y recarga", unblocked.report.startsWith("Unblocked p") && same(q.explore(), { providerID: "p", id: "cheap", variant: "low" }) && q.agents.get("build").instructions === undefined, unblocked.report)
+
+const expiryFile = join(TMP, "expiry.json")
+const e = await quotaSwarm({ quotaCooldownMinutes: 0.0005, tiers: quotaTiers }, expiryFile)
+await e.push(e.failed, failure("ses_p", "provider.quota"))
+await e.settle(() => e.explore()?.providerID === "claude-acp")
+check("expiry: el bloqueo corto deja a explore en el otro proveedor", e.explore()?.providerID === "claude-acp", e.explore())
+await Bun.sleep(80)
+await e.push(e.updated, { type: "model.updated" })
+await e.settle(() => e.explore()?.providerID === "p")
+check("expiry: al vencer vuelve el proveedor y se recargan los agentes", same(e.explore(), { providerID: "p", id: "cheap", variant: "low" }) && e.agents.get("build").instructions === undefined, e.explore())
+check("expiry: el fichero ya no guarda el bloqueo", Object.keys(JSON.parse(readFileSync(expiryFile, "utf8")).blocked ?? {}).length === 0)
+
+const blockedIn = (file: string): Record<string, number> => JSON.parse(readFileSync(file, "utf8")).blocked ?? {}
+
+console.log("\n4b. Tipos de error que bloquean")
+check("cuota: tipos de error de cuota", same([...QUOTA_ERROR_TYPES].sort(), ["provider.budget-limit", "provider.chatgpt-limit", "provider.chatgpt-workspace-limit", "provider.free-limit", "provider.go-limit", "provider.quota"]), [...QUOTA_ERROR_TYPES])
+for (const [i, type] of [...QUOTA_ERROR_TYPES].entries()) {
+  const file = join(TMP, `type-${i}.json`)
+  const h = await quotaSwarm({ tiers: quotaTiers }, file)
+  await h.push(h.failed, failure("ses_p", type))
+  await h.settle(() => "p" in blockedIn(file))
+  check(`cuota: ${type} bloquea al proveedor`, "p" in blockedIn(file), blockedIn(file))
+}
+for (const type of ["provider.rate-limit", "provider.model-budget-limit"]) {
+  const file = join(TMP, `no-${type}.json`)
+  const h = await quotaSwarm({ tiers: quotaTiers }, file)
+  await h.push(h.failed, failure("ses_p", type))
+  await Bun.sleep(150)
+  check(`cuota: ${type} no bloquea`, !("p" in blockedIn(file)) && same(h.explore(), { providerID: "p", id: "cheap", variant: "low" }), h.explore())
+}
+
+console.log("\n4c. Varias instancias y escrituras")
+{
+  const file = join(TMP, "repeat.json")
+  const later = Date.now() + 90 * 60_000
+  writeState(file, { tiers: {}, known: [], blocked: { p: later } })
+  const h = await quotaSwarm({ tiers: quotaTiers }, file)
+  await h.push(h.failed, failure("ses_p", "provider.quota"))
+  await Bun.sleep(150)
+  check("cuota: un fallo repetido no acorta el bloqueo vigente", blockedIn(file).p === later, blockedIn(file))
+}
+{
+  const file = join(TMP, "tiers.json")
+  const h = await quotaSwarm({ tiers: quotaTiers }, file)
+  const theirs = readState(file)
+  writeState(file, { ...theirs, tiers: { ...theirs.tiers, specialist: ["other/x#low"] } })
+  await h.settleTool()
+  await runTool(h.tool().execute({ action: "set", tiers: { deep: ["claude-acp/claude/haiku#high"] } }))
+  const after = readState(file)
+  check("varias instancias: un set no pisa los niveles de otra instancia", same(after.tiers.specialist, ["other/x#low"]) && same(after.tiers.deep, ["claude-acp/claude/haiku#high"]), after.tiers)
+}
+{
+  const file = join(TMP, "other-block.json")
+  const h = await quotaSwarm({ tiers: quotaTiers }, file)
+  writeState(file, { ...readState(file), blocked: { p: Date.now() + 60 * 60_000 } })
+  await h.push(h.updated, { type: "model.updated" })
+  await h.settle(() => h.explore()?.providerID === "claude-acp")
+  check("varias instancias: un bloqueo de otra se aplica en model.updated", h.explore()?.providerID === "claude-acp", h.explore())
+}
+{
+  const file = join(TMP, "other-unblock.json")
+  const h = await quotaSwarm({ tiers: quotaTiers }, file)
+  await h.push(h.failed, failure("ses_p", "provider.quota"))
+  await h.settle(() => h.explore()?.providerID === "claude-acp")
+  writeState(file, { ...readState(file), blocked: {} })
+  await h.push(h.updated, { type: "model.updated" })
+  await h.settle(() => h.explore()?.providerID === "p")
+  check("varias instancias: un desbloqueo de otra gana (el fichero manda)", h.explore()?.providerID === "p", h.explore())
+}
+{
+  const file = join(TMP, "race.json")
+  const h = await quotaSwarm({ tiers: quotaTiers }, file)
+  await Promise.all([h.push(h.failed, failure("ses_p", "provider.quota")), h.push(h.updated, { type: "model.updated" }), h.push(h.updated, { type: "model.updated" })])
+  await h.settle(() => h.explore()?.providerID === "claude-acp" && "p" in blockedIn(file))
+  check("apply en serie: eventos a la vez, estado coherente", h.explore()?.providerID === "claude-acp" && "p" in blockedIn(file) && !!h.agents.get("build").instructions?.selected?.includes("`explore`"), h.explore())
+}
+
+console.log("\n4d. Fallo al escribir el fichero")
+{
+  // Un fichero donde debería haber un directorio: escribir falla.
+  writeFileSync(join(TMP, "blocker"), "no es un directorio")
+  const h = await quotaSwarm({ tiers: quotaTiers }, join(TMP, "blocker", "swarm.json"))
+  await h.push(h.failed, failure("ses_p", "provider.quota"))
+  await h.settle(() => h.explore()?.providerID === "claude-acp")
+  check("escritura fallida: el bloqueo sigue en memoria", h.explore()?.providerID === "claude-acp", h.explore())
+  const report: any = await runTool(h.tool().execute({ action: "set", tiers: { fast: ["p/cheap#low"] } }))
+  check("escritura fallida: la tool lo dice y no aplica nada", report.report.startsWith("Not saved: could not write") && h.explore()?.providerID === "claude-acp", report.report)
+}
 
 console.log(`\n${passed} pasan, ${failed} fallan`)
 if (failed > 0) process.exit(1)

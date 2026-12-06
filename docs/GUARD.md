@@ -97,8 +97,38 @@ How rules are matched:
 - **The `"*"` key** holds rules for every agent. They are checked *before* the agent's own
   rules, so an agent's rules can override them.
 - **`action` and `resource` are patterns**, where `*` matches anything, `/` included.
-  `resource` defaults to `"*"`. If a call touches several resources, the rule matches when
-  any one of them matches.
+  `resource` defaults to `"*"`.
+- **Each resource is evaluated on its own.** OpenCode sends one resource per parsed shell
+  sub-command and one per file of an edit, so a call can carry several. For each resource the
+  last matching rule decides; a resource that no rule covers gets the `fallback`. The results
+  are then combined as **deny > ask > allow**: the strictest one wins, so one `allow` never
+  hides a `deny` on another resource of the same call. The reason and the rule reported are
+  those of the resource that set the final effect.
+
+  For example, with these rules:
+
+  ```jsonc
+  "shell": [
+    { "action": "shell", "effect": "deny", "reason": "no shell" },
+    { "action": "shell", "resource": "git *", "effect": "allow" }
+  ]
+  ```
+
+  | Command | Resources OpenCode sends | Result |
+  | --- | --- | --- |
+  | `git log` | `["git log"]` | `allow` |
+  | `git log && git status` | `["git log", "git status"]` | `allow` |
+  | `git log && rm -rf foo` | `["git log", "rm -rf foo"]` | **`deny`** (`no shell`, on `rm -rf foo`) |
+
+  An `allow` on one resource does not lift OpenCode's `ask` on another. With only the
+  `{ "action": "shell", "resource": "git *", "effect": "allow" }` rule and `fallback: "keep"`,
+  `git log && rm -rf foo` stays `ask`: the `rm` matches no rule, so it keeps the `ask` OpenCode
+  gave it. `git log && git status` is upgraded to `allow`.
+- **Unparsed commands.** When OpenCode cannot split a shell command into sub-commands (for
+  example `git log; echo a b; rm -rf foo`, or a line ending in an unterminated `\`), it sends the whole line
+  as one resource. For such a call the guard ignores `allow` rules whose resource is not `*`,
+  so `git *` cannot match it, and the result is never more permissive than OpenCode's own
+  effect. A `deny` or `ask` rule on a pattern still applies.
 - **Relative paths** in `resource` are tested both **as written** and **expanded** against
   the project directory (`~/…` expands to your home), because OpenCode hands over resources
   both ways: `read` arrives as `package.json`, while OpenCode's own rules use absolute paths
@@ -125,7 +155,8 @@ What happens when no rule matches:
 
 A matching `allow` rule **does** upgrade an `ask` to `allow`, on purpose: that is how a
 subagent can write into its own directory without bothering you. The upgrade always needs
-an explicit rule; it never comes from the fallback.
+an explicit rule; it never comes from the fallback. It also needs **every** resource of the
+call to be allowed: a single resource left at `ask` keeps the whole call at `ask`.
 
 When the guard denies a call in `enforce` mode, the message reads
 `⛔ apex.guard: <reason> [<rule>]`.
@@ -194,10 +225,12 @@ path exceptions. apex does not generate this section for you.
 
 ## Tests
 
-`bun test/guard.test.ts` runs 56 checks on the engine:
+`bun test/guard.test.ts` runs 71 checks on the engine:
 - pattern matching;
 - resource expansion for relative and absolute paths;
 - order precedence;
+- per-resource evaluation and the deny > ask > allow combination;
+- unparsed (opaque) commands;
 - the advisor policy;
 - the report ring buffer;
 - the `keep` fallback.

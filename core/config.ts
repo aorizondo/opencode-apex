@@ -353,6 +353,8 @@ const swarmConfigSchema = z.object({
   house: z.string().optional(),
   // Días entre revisiones por modelos nuevos; la degradación se revisa siempre.
   reviewDays: z.number().positive().optional(),
+  // Minutos que un proveedor sin cuota queda fuera del enjambre tras un provider.quota.
+  quotaCooldownMinutes: z.number().positive().default(60),
   // Lo que guarda el orquestador; por defecto <XDG_STATE_HOME>/opencode/apex-swarm.json.
   stateFile: z.string().optional(),
 })
@@ -369,7 +371,7 @@ export const apexConfigSchema = z.object({
     keep: 500,
     agents: {},
   })),
-  swarm: swarmConfigSchema.default(() => ({ tiers: {}, agents: {} })),
+  swarm: swarmConfigSchema.default(() => swarmConfigSchema.parse({})),
   browser: browserConfigSchema.default(() => ({
     mode: "auto" as const,
     cdpUrl: "auto",

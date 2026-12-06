@@ -73,7 +73,7 @@ export interface GuardDecision {
   readonly reason?: string
   /** Regla que decidió, o undefined si decidió el fallback. */
   readonly rule?: GuardRule
-  /** Recurso concreto que provocó la decisión (el primero que la dispara). */
+  /** Recurso que fijó el efecto final (el primero que alcanza el efecto más estricto). */
   readonly resource?: string
 }
 
@@ -132,6 +132,11 @@ export interface GuardQuery {
   readonly action: string
   readonly resources: readonly string[]
   readonly incoming: GuardEffect
+  /**
+   * El comando no se pudo analizar por subcomandos: llega un único recurso con la
+   * línea entera. Ver `decideResource`.
+   */
+  readonly opaque: boolean
 }
 
 /**
@@ -144,49 +149,81 @@ export function policyFor(config: GuardConfigShape, agent: string | undefined): 
   return [...base, ...own]
 }
 
-/**
- * Decide el efecto. Recorre las reglas y se queda con la ÚLTIMA que coincide —
- * el mismo criterio que opencode aplica a su propio ruleset, donde las reglas
- * del agente se añaden al final y por eso mandan.
- *
- * Un `deny` gana sobre un `allow` de la misma pasada solo si va después. Eso es
- * lo que permite «nada, salvo esta ruta»: primero el `deny` amplio, luego el
- * `allow` estrecho.
- */
-export function decide(
-  config: GuardConfigShape,
-  query: GuardQuery,
-  paths: { projectDir: string; home: string },
-): GuardDecision {
-  const rules = policyFor(config, query.agent)
-  // Sin recursos el permiso sigue siendo evaluable: se trata como "*".
-  const resources = query.resources.length > 0 ? query.resources : ["*"]
+/** Cuánto cuenta cada efecto al combinar recursos: el más restrictivo gana. */
+const STRICTNESS: Record<GuardEffect, number> = { allow: 0, ask: 1, deny: 2 }
 
-  let winner: { rule: GuardRule; resource: string } | undefined
+/**
+ * Decide un solo recurso. Recorre las reglas que aplican a la acción y se queda
+ * con la ÚLTIMA que cubre ese recurso — el mismo criterio que opencode aplica a
+ * su propio ruleset, donde las reglas del agente se añaden al final y por eso
+ * mandan. Sin ninguna, decide el fallback.
+ */
+function decideResource(
+  rules: GuardPolicy,
+  query: GuardQuery,
+  resource: string,
+  paths: { projectDir: string; home: string },
+  fallback: GuardFallback,
+): GuardDecision {
+  let winner: GuardRule | undefined
   for (const rule of rules) {
-    if (!matches(rule.action, query.action)) continue
+    // Un comando opaco no se puede trocear: un `allow` con patrón (`git *`)
+    // casaría con `git log; rm -rf foo` entero. Solo cuenta el `allow` que cubre
+    // cualquier cosa. Los `deny` y `ask` concretos siguen aplicando.
+    if (query.opaque && rule.effect === "allow" && (rule.resource ?? "*") !== "*") continue
     // El patrón se prueba TAL CUAL y expandido a absoluto, porque el host entrega
     // el recurso de las dos formas según la tool: medido, `read` llega como
     // `package.json` (relativo al cwd) mientras las reglas del propio opencode
     // hablan de `/home/…/.opencode/plan/*`. Expandir sin más dejaría sin efecto
     // toda regla de ruta escrita en relativo, que son justo las útiles.
     const patterns = new Set([rule.resource ?? "*", expandResource(rule.resource ?? "*", paths.projectDir, paths.home)])
-    const hit = resources.find((resource) => [...patterns].some((pattern) => matches(pattern, resource)))
-    if (hit === undefined) continue
-    winner = { rule, resource: hit }
+    if ([...patterns].some((pattern) => matches(pattern, resource))) winner = rule
   }
 
   if (!winner) {
-    const effect = config.fallback === "keep" ? query.incoming : config.fallback
-    return { effect, incoming: query.incoming, reason: "ninguna regla coincide" }
+    const effect = fallback === "keep" ? query.incoming : fallback
+    return { effect, incoming: query.incoming, reason: "ninguna regla coincide", resource }
   }
   return {
-    effect: winner.rule.effect,
+    effect: winner.effect,
     incoming: query.incoming,
-    reason: winner.rule.reason,
-    rule: winner.rule,
-    resource: winner.resource,
+    reason: winner.reason,
+    rule: winner,
+    resource,
   }
+}
+
+/**
+ * Decide el efecto de una llamada. Cada recurso se evalúa por su cuenta: OpenCode
+ * entrega un recurso por subcomando en la shell (`git log && rm -rf foo` llega
+ * como `["git log", "rm -rf foo"]`), y un `allow` de uno no puede tapar el
+ * `deny` de otro. Los resultados se combinan como deny > ask > allow, y la
+ * decisión la fija el primer recurso que alcanza el efecto final.
+ *
+ * Un `deny` gana sobre un `allow` de la misma pasada solo si va después dentro
+ * de un mismo recurso. Eso es lo que permite «nada, salvo esta ruta»: primero el
+ * `deny` amplio, luego el `allow` estrecho.
+ */
+export function decide(
+  config: GuardConfigShape,
+  query: GuardQuery,
+  paths: { projectDir: string; home: string },
+): GuardDecision {
+  const rules = policyFor(config, query.agent).filter((rule) => matches(rule.action, query.action))
+  // Sin recursos el permiso sigue siendo evaluable: se trata como "*".
+  const resources = query.resources.length > 0 ? query.resources : ["*"]
+
+  let verdict: GuardDecision | undefined
+  for (const resource of resources) {
+    const d = decideResource(rules, query, resource, paths, config.fallback)
+    // Estrictamente mayor: en empate se queda el primer recurso.
+    if (!verdict || STRICTNESS[d.effect] > STRICTNESS[verdict.effect]) verdict = d
+  }
+  // Un comando opaco nunca sale más permisivo que el efecto de OpenCode: no
+  // se puede verificar qué ejecuta, así que no se levanta un `ask` a `allow`.
+  if (query.opaque && STRICTNESS[query.incoming] > STRICTNESS[verdict!.effect])
+    return { effect: query.incoming, incoming: query.incoming, reason: "comando no analizable", resource: verdict!.resource }
+  return verdict!
 }
 
 // ---------------------------------------------------------------------------

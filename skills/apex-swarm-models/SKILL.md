@@ -20,6 +20,9 @@ and why.
 - **PENDING**: what triggered the maintenance.
 - **TIERS**: each tier's candidates in order, ✓ in catalog / ✗ missing, where each comes from
   (`learned` = saved by you before, `config`, `default`), and the model in use.
+- **QUOTA** (when present): providers the swarm took out of rotation after a quota error
+  (`provider.quota`), with the UTC time they come back. Their candidates are skipped until then,
+  so the agents listed run on another provider. Do not replace those candidates; wait or unblock.
 - **CATALOG**: every model with tool calling: context, cost in $ per million tokens (input/output,
   `0/0` = free), variants (effort levels), input types, `NEW` for models not seen at the last review.
 
@@ -80,8 +83,20 @@ apex_swarm_models({
   fix it and call again.
 - Saving marks the review done and clears the pending note once nothing is degraded.
 
+## 4b. Quota is back
+
+When the user says they added balance or the provider's quota reset, do not wait for the cooldown:
+
+```
+apex_swarm_models({ action: "unblock", provider: "opencode-go" })
+```
+
+- Use the provider named under QUOTA. The call clears its block and reloads the agents at once.
+- If the provider is not blocked, the report says so and nothing changes.
+
 ## 5. Tell the user
 
 One line, for example: `Swarm: fast → opencode-go/hy4-flash#none (deepseek-v4.1-flash gone); deep unchanged.`
+After an unblock: `Swarm: opencode-go back in rotation; explore, git-ops return to it.`
 If a tier has no working candidate at all, say so plainly and which agents fall back to the
 session's model.

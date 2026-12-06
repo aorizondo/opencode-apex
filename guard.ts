@@ -90,6 +90,8 @@ interface PermissionEvaluationEvent {
   readonly agent?: string
   readonly action: string
   readonly resources: readonly string[]
+  /** `reason` solo llega cuando OpenCode no pudo analizar el comando (ver `opaque`). */
+  readonly metadata?: { readonly reason?: string }
   effect: GuardEffect
   message?: string
 }
@@ -130,7 +132,7 @@ export function register(
         const agent = e.agent ?? "(sin agente)"
         const verdict = decide(
           config,
-          { agent: e.agent, action: e.action, resources: e.resources, incoming: e.effect },
+          { agent: e.agent, action: e.action, resources: e.resources, incoming: e.effect, opaque: e.action === "shell" && Boolean(e.metadata?.reason) },
           { projectDir, home },
         )
 
@@ -160,7 +162,8 @@ export function register(
         //
         // Un `allow` SÍ eleva un `ask`, y es deliberado: es lo que deja a un
         // subagente escribir en su propio directorio sin molestar al usuario. La
-        // elevación exige una regla explícita — nunca sale del fallback.
+        // elevación exige una regla explícita que permita TODOS los recursos de la
+        // llamada (core/guard.ts, decide) — nunca sale del fallback.
         if (verdict.effect === e.effect) return
         e.effect = verdict.effect
         if (verdict.effect === "deny") {

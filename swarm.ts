@@ -15,13 +15,16 @@
  *   `instructions` para cargar la skill `apex-swarm-models`, probar candidatos y guardar
  *   la elección con la tool `apex_swarm_models`. Va por `instructions` y no por `system`
  *   para no invalidar la caché del prompt de las sesiones abiertas.
+ * - Cuota: un fallo `provider.quota` de una sesión saca a su proveedor de la rotación
+ *   durante `quotaCooldownMinutes`. Los roles pasan a su siguiente candidato de otro
+ *   proveedor y build recibe una nota informativa. Vence solo; `unblock` lo levanta a mano.
  * - Permisos: los roles de solo lectura no pueden editar y ningún subagente lanza otros.
  *   Va como hook de `permission.evaluate` y no como reglas en el agente: las reglas
  *   globales del usuario (p. ej. `edit: allow`) se añaden después de las del plugin y
  *   las anularían. El hook solo endurece (allow → ask → deny), nunca abre.
  */
 
-import { Effect, Stream } from "effect"
+import { Cause, Effect, Semaphore, Stream } from "effect"
 import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
@@ -64,6 +67,8 @@ export interface SwarmConfig {
   readonly house?: string
   /** Días mínimos entre revisiones por modelos nuevos (por defecto 7). */
   readonly reviewDays?: number
+  /** Minutos que un proveedor sin cuota queda fuera del enjambre (por defecto 60). */
+  readonly quotaCooldownMinutes?: number
   /** Fichero con lo aprendido; por defecto `<XDG_STATE_HOME>/opencode/apex-swarm.json`. */
   readonly stateFile?: string
 }
@@ -75,6 +80,8 @@ export interface SwarmState {
   known: string[]
   lastReview?: number
   note?: string
+  /** Proveedores sin cuota: providerID → hasta cuándo (epoch ms). */
+  blocked?: Record<string, number>
 }
 
 /**
@@ -142,11 +149,14 @@ const asList = (value: string | readonly string[] | undefined): readonly string[
   value === undefined ? [] : typeof value === "string" ? [value] : value
 
 /**
- * Primer candidato que está en el catálogo, sin variantes que no tenga. Sin catálogo
- * (todavía no cargado) se toma el primero tal cual.
+ * Primer candidato que está en el catálogo, sin variantes que no tenga y sin proveedores
+ * bloqueados por cuota. Sin catálogo (todavía no cargado) se toma el primero tal cual.
  */
-export function pickModel(candidates: readonly string[], catalog: Catalog | null): ModelChoice | null {
-  const parsed = candidates.map(parseModel).filter((choice): choice is ModelChoice => choice !== null)
+export function pickModel(candidates: readonly string[], catalog: Catalog | null, blocked: ReadonlySet<string> = new Set()): ModelChoice | null {
+  const parsed = candidates
+    .map(parseModel)
+    .filter((choice): choice is ModelChoice => choice !== null)
+    .filter((choice) => !blocked.has(choice.providerID))
   if (parsed.length === 0) return null
   if (!catalog) return parsed[0]!
   for (const choice of parsed) {
@@ -170,12 +180,24 @@ export function candidatesFor(role: Role, config: SwarmConfig, learned?: SwarmSt
   return own.length > 0 ? own : tierCandidates(role.tier, config, learned)
 }
 
+/** Bloqueos por cuota todavía vigentes en `now`; los vencidos no cuentan. */
+export function liveBlocks(blocked: Record<string, number> | undefined, now = Date.now()): Record<string, number> {
+  return Object.fromEntries(Object.entries(blocked ?? {}).filter(([, until]) => until > now))
+}
+
+const blockedSet = (learned: SwarmState | null | undefined, now = Date.now()): Set<string> =>
+  new Set(Object.keys(liveBlocks(learned?.blocked, now)))
+
+const utcTime = (ms: number): string => new Date(ms).toISOString().slice(11, 16)
+
 export function resolveModels(
   config: SwarmConfig,
   catalog: Catalog | null,
   learned?: SwarmState | null,
+  now = Date.now(),
 ): Record<string, ModelChoice | null> {
-  return Object.fromEntries(ROLES.map((role) => [role.id, pickModel(candidatesFor(role, config, learned), catalog)]))
+  const blocked = blockedSet(learned, now)
+  return Object.fromEntries(ROLES.map((role) => [role.id, pickModel(candidatesFor(role, config, learned), catalog, blocked)]))
 }
 
 const DAY = 86_400_000
@@ -200,10 +222,11 @@ export function assess(
   tiers: readonly Tier[],
   now = Date.now(),
 ): Assessment {
+  const blocked = blockedSet(learned, now)
   const degraded = tiers.flatMap((tier) => {
     const first = tierCandidates(tier, config, learned).map(parseModel).find((choice) => choice !== null)
     if (!first || catalog.has(refOf(first))) return []
-    return [{ tier, lost: formatModel(first), now: pickModel(tierCandidates(tier, config, learned), catalog) }]
+    return [{ tier, lost: formatModel(first), now: pickModel(tierCandidates(tier, config, learned), catalog, blocked) }]
   })
   const reviewDays = config.reviewDays ?? 7
   const due = learned.known.length > 0 && (!learned.lastReview || now - learned.lastReview >= reviewDays * DAY)
@@ -233,14 +256,55 @@ This is mandatory and part of your current turn: do not end the turn while this 
 The note disappears once the saved tiers resolve it.`
 }
 
+export interface QuotaMove {
+  readonly role: string
+  readonly from: ModelChoice | null
+  readonly to: ModelChoice | null
+}
+
+/** Nota informativa para build tras un failover por cuota: no es la de mantenimiento. Vacía si no hay cambios. */
+export function quotaNote(blocks: Record<string, number>, moves: readonly QuotaMove[]): string {
+  const providers = Object.entries(blocks).map(([providerID, until]) => `- provider \`${providerID}\` is out of quota until ${utcTime(until)} UTC.`)
+  if (providers.length === 0 || moves.length === 0) return ""
+  const changes = moves.map(
+    (move) =>
+      `- \`${move.role}\`: ${move.from ? `\`${formatModel(move.from)}\`` : "the session's model"} → ${move.to ? `\`${formatModel(move.to)}\`` : "the session's model"}`,
+  )
+  return `# Swarm quota failover
+A provider ran out of quota. The swarm takes it out of rotation until then and moves these agents to their next candidate from another provider:
+${providers.join("\n")}
+${changes.join("\n")}
+This is informational, not a task. Tell the user in one line that the swarm failed over to another provider, and re-launch any subagent that failed with a quota error.
+The note goes away when the block ends.`
+}
+
+/**
+ * Errores de OpenCode que significan «sin cuota» en un proveedor (opencode-v2
+ * packages/core/src/session/to-session-error.ts:47-60). `rate-limit` es temporal y
+ * `model-budget-limit` afecta a un solo modelo: ninguno de los dos bloquea.
+ */
+export const QUOTA_ERROR_TYPES: ReadonlySet<string> = new Set([
+  "provider.quota",
+  "provider.go-limit",
+  "provider.free-limit",
+  "provider.budget-limit",
+  "provider.chatgpt-limit",
+  "provider.chatgpt-workspace-limit",
+])
+
 const NOTE_DONE =
   "Swarm model maintenance is complete: the saved tiers resolved it. Nothing else to do about it; just report the change if you have not yet."
+const QUOTA_DONE = "The quota block has ended; agents are back on their usual models."
+/** Texto de `unselected` según qué nota estaba activa: OpenCode lo muestra cuando la nota deja de aplicar. */
+const doneText = (maintenance: boolean, quota: boolean): string =>
+  [maintenance ? NOTE_DONE : "", quota ? QUOTA_DONE : ""].filter(Boolean).join("\n\n")
+const OWN_DONE = [doneText(true, false), doneText(false, true), doneText(true, true)]
 
 export function defaultStateFile(): string {
   return join(stateDirectory(), "apex-swarm.json")
 }
 
-export function readState(file: string): SwarmState {
+export function readState(file: string, now = Date.now()): SwarmState {
   try {
     if (!existsSync(file)) return { tiers: {}, known: [] }
     const raw = JSON.parse(readFileSync(file, "utf8")) as Partial<SwarmState>
@@ -249,11 +313,17 @@ export function readState(file: string): SwarmState {
       const list = raw.tiers?.[tier]
       if (Array.isArray(list)) tiers[tier] = list.filter((spec): spec is string => typeof spec === "string")
     }
+    const rawBlocked: Record<string, unknown> = typeof raw.blocked === "object" && raw.blocked !== null ? raw.blocked : {}
+    const blocked = liveBlocks(
+      Object.fromEntries(Object.entries(rawBlocked).filter((entry): entry is [string, number] => typeof entry[1] === "number")),
+      now,
+    )
     return {
       tiers,
       known: Array.isArray(raw.known) ? raw.known.filter((ref): ref is string => typeof ref === "string") : [],
       ...(typeof raw.lastReview === "number" ? { lastReview: raw.lastReview } : {}),
       ...(typeof raw.note === "string" ? { note: raw.note } : {}),
+      ...(Object.keys(blocked).length > 0 ? { blocked } : {}),
     }
   } catch (error) {
     console.error(`[apex.swarm] no se pudo leer ${file}, se ignora: ${String(error)}`)
@@ -267,6 +337,26 @@ export function writeState(file: string, state: SwarmState): void {
   const tmp = `${file}.${process.pid}.tmp`
   writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`)
   renameSync(tmp, file)
+}
+
+/**
+ * Relee el fichero (varias instancias del plugin escriben el mismo), aplica el cambio sobre
+ * lo que hay ahora y escribe. Devuelve lo escrito.
+ */
+export function commitState(file: string, change: (disk: SwarmState) => SwarmState): SwarmState {
+  const next = change(readState(file))
+  writeState(file, next)
+  return next
+}
+
+/** Bloquea un proveedor. Si ya estaba bloqueado, gana el vencimiento más tardío. */
+export function withBlock(state: SwarmState, providerID: string, until: number): SwarmState {
+  const live = liveBlocks(state.blocked)
+  return { ...state, blocked: { ...live, [providerID]: Math.max(live[providerID] ?? 0, until) } }
+}
+
+export function withoutBlock(state: SwarmState, providerID: string): SwarmState {
+  return { ...state, blocked: Object.fromEntries(Object.entries(liveBlocks(state.blocked)).filter(([id]) => id !== providerID)) }
 }
 
 /** Ficha de un modelo del catálogo, la que ve el orquestador en `status`. */
@@ -341,6 +431,11 @@ export function validateCandidates(tier: string, list: readonly string[], catalo
   return errors
 }
 
+/** Lo que usa de `session.execution.failed` (packages/core/src/session/message-updater.ts en OpenCode V2). */
+interface ExecutionFailed {
+  readonly data: { readonly sessionID: string; readonly error: { readonly type: string } }
+}
+
 export function register(
   ctx: Plugin.Context,
   options: { config: SwarmConfig; modules: { events: boolean; endpoints: boolean; guard: boolean; advisor: boolean } },
@@ -357,6 +452,8 @@ export function register(
     let cards: ModelCard[] = []
     let models = resolveModels(config, catalog, learned)
     let note = ""
+    let quota = ""
+    const cooldownMs = (config.quotaCooldownMinutes ?? 60) * 60_000
 
     yield* ctx.agent.transform((editor) => {
       for (const role of roles) {
@@ -373,8 +470,9 @@ export function register(
           // enviaría «You are no longer the Build agent», que no es lo que pasa.
           if (role.id === "build") {
             const current = agent.instructions as { unselected?: string } | string | undefined
-            if (note) agent.instructions = { selected: note, unselected: NOTE_DONE } as never
-            else if (typeof current === "object" && current?.unselected === NOTE_DONE) agent.instructions = undefined as never
+            if (note || quota)
+              agent.instructions = { selected: [note, quota].filter(Boolean).join("\n\n"), unselected: doneText(Boolean(note), Boolean(quota)) } as never
+            else if (typeof current === "object" && current?.unselected && OWN_DONE.includes(current.unselected)) agent.instructions = undefined as never
           }
         })
       }
@@ -405,31 +503,83 @@ export function register(
       return true
     })
 
-    /** Recalcula modelos y nota; recarga los agentes solo si algo cambió. */
-    const apply = Effect.gen(function* () {
+    // Un solo dueño del estado a la vez: apply, la expiración, model.updated, el fallo de cuota
+    // y las tools pueden solaparse, y todos leen y escriben tiers, bloqueos y el fichero.
+    const lock = yield* Semaphore.make(1)
+    const serial = <A, E, R>(effect: Effect.Effect<A, E, R>) => lock.withPermits(1)(effect)
+
+    /** Relee el fichero, aplica el cambio sobre lo que hay ahora y escribe. Falla si no se puede escribir. */
+    const save = (change: (disk: SwarmState) => SwarmState) =>
+      Effect.try({ try: () => commitState(stateFile, change), catch: (error) => String(error) })
+
+    /** Como `save`, pero un fallo se registra y se sigue con `fallback` (lo que hay en memoria). */
+    const persist = (change: (disk: SwarmState) => SwarmState, fallback: SwarmState) =>
+      save(change).pipe(
+        Effect.catch((error) => Effect.logWarning(`[apex.swarm] no se pudo guardar ${stateFile}: ${error}`).pipe(Effect.as(fallback))),
+      )
+
+    /** Como `save`, pero el fallo vuelve como dato: la tool lo dice en su informe y no aplica nada. */
+    const trySave = (change: (disk: SwarmState) => SwarmState) =>
+      save(change).pipe(
+        Effect.map((state) => ({ state })),
+        Effect.catch((error) => Effect.succeed({ error })),
+      )
+    const notSaved = (error: string) => `Not saved: could not write ${stateFile} (${error}). Nothing was applied.`
+
+    /** Recalcula modelos y nota; recarga los agentes solo si algo cambió. Dentro de `serial`. */
+    const applyNow = Effect.gen(function* () {
       if (!catalog) return
       if (learned.known.length === 0) {
-        // Primera vez: se toma el catálogo de hoy como base, sin revisión.
-        learned = { ...learned, known: cards.filter((card) => card.tools).map((card) => card.ref), lastReview: Date.now() }
-        yield* Effect.sync(() => writeState(stateFile, learned)).pipe(
-          Effect.catch((error) => Effect.logWarning(`[apex.swarm] no se pudo guardar ${stateFile}: ${String(error)}`)),
-        )
+        // Primera vez: se toma el catálogo de hoy como base, sin revisión. Si otra instancia ya la guardó, vale la suya.
+        const known = cards.filter((card) => card.tools).map((card) => card.ref)
+        learned = yield* persist((disk) => (disk.known.length === 0 ? { ...disk, known, lastReview: Date.now() } : disk), {
+          ...learned,
+          known,
+          lastReview: Date.now(),
+        })
       }
+      // Un bloqueo vencido sale del estado, y el fichero se corrige con él.
+      const live = liveBlocks(learned.blocked)
+      if (Object.keys(live).length < Object.keys(learned.blocked ?? {}).length)
+        learned = yield* persist((disk) => disk, { ...learned, blocked: live })
       const next = resolveModels(config, catalog, learned)
+      const plain = resolveModels(config, catalog, { ...learned, blocked: {} })
+      const moves = roles.flatMap((role) =>
+        formatModel(plain[role.id] ?? null) === formatModel(next[role.id] ?? null)
+          ? []
+          : [{ role: role.id, from: plain[role.id] ?? null, to: next[role.id] ?? null }],
+      )
       const assessment = assess(config, learned, catalog, cards.filter((card) => card.tools).map((card) => card.ref), usedTiers)
       const nextNote = maintenanceNote(assessment)
+      const nextQuota = quotaNote(live, moves)
       for (const role of roles)
-        if (!next[role.id]) yield* Effect.logWarning(`[apex.swarm] ningún candidato de ${role.id} está en el catálogo; se queda el modelo de la sesión`)
-      const changed = JSON.stringify(next) !== JSON.stringify(models) || nextNote !== note
+        if (!next[role.id]) yield* Effect.logWarning(`[apex.swarm] ningún candidato de ${role.id} está libre (blocked or not in the catalog); se queda el modelo de la sesión`)
+      const changed = JSON.stringify(next) !== JSON.stringify(models) || nextNote !== note || nextQuota !== quota
       if (!changed) return
       if (JSON.stringify(next) !== JSON.stringify(models))
         yield* Effect.logInfo(`[apex.swarm] modelos: ${roles.map((role) => `${role.id}=${formatModel(next[role.id] ?? null)}`).join(" ")}`)
       if (nextNote && nextNote !== note)
         yield* Effect.logInfo(`[apex.swarm] mantenimiento pendiente: ${assessment.degraded.length} niveles degradados, ${assessment.fresh.length} modelos nuevos`)
+      if (nextQuota && nextQuota !== quota)
+        yield* Effect.logInfo(`[apex.swarm] failover por cuota: ${Object.keys(live).join(", ")} fuera; ${moves.length} roles cambian de modelo`)
       models = next
       note = nextNote
+      quota = nextQuota
       yield* ctx.agent.reload()
     })
+    const apply = serial(applyNow)
+
+    /**
+     * Toma los bloqueos del fichero (otra instancia pudo bloquear o desbloquear un proveedor) y aplica.
+     * El fichero manda: si otra instancia desbloqueó un proveedor, no vuelve por la memoria de esta.
+     */
+    const refresh = serial(
+      Effect.gen(function* () {
+        // Escribir lo releído también limpia de disco los bloqueos vencidos.
+        learned = yield* persist((disk) => disk, { ...learned, blocked: readState(stateFile).blocked ?? {} })
+        yield* applyNow
+      }),
+    )
 
     // Catálogo inicial en segundo plano (al arrancar puede no estar listo) y después,
     // cada vez que OpenCode lo refresca.
@@ -444,26 +594,73 @@ export function register(
     yield* ctx.event.subscribe({ types: ["model.updated"] } as never).pipe(
       Stream.runForEach(() =>
         Effect.gen(function* () {
-          if (yield* loadCatalog) yield* apply
+          if (yield* loadCatalog) yield* refresh
         }).pipe(Effect.catch((error) => Effect.logWarning(`[apex.swarm] fallo revisando el catálogo: ${String(error)}`))),
       ),
       Effect.forkScoped,
     )
 
+    /** Un fallo se registra y no corta el bucle; una interrupción (apagado) sigue su curso. */
+    const logFailure = (what: string) => (cause: Cause.Cause<unknown>) =>
+      Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.logWarning(`[apex.swarm] ${what}: ${String(cause)}`)
+
+    // Un error de cuota (QUOTA_ERROR_TYPES) saca al proveedor de la sesión del enjambre. Otros
+    // errores se ignoran. Un fallo repetido no acorta un bloqueo que ya dura más.
+    const onExecutionFailed = (event: ExecutionFailed) =>
+      Effect.gen(function* () {
+        if (!QUOTA_ERROR_TYPES.has(event.data.error.type)) return
+        const info = yield* ctx.session.get({ sessionID: event.data.sessionID as never })
+        const providerID = info.model?.providerID ?? (info.agent ? models[info.agent]?.providerID : undefined)
+        if (!providerID) {
+          yield* Effect.logWarning(`[apex.swarm] fallo por cuota en ${event.data.sessionID} sin proveedor conocido`)
+          return
+        }
+        const until = Date.now() + cooldownMs
+        yield* serial(
+          Effect.gen(function* () {
+            learned = yield* persist((disk) => withBlock(disk, providerID, until), withBlock(learned, providerID, until))
+            yield* Effect.logWarning(`[apex.swarm] ${providerID} sin cuota; fuera del enjambre hasta ${utcTime(learned.blocked?.[providerID] ?? until)} UTC`)
+            yield* applyNow
+          }),
+        )
+      }).pipe(Effect.catchCause(logFailure("fallo tratando un error de sesión")))
+
+    yield* ctx.event.subscribe({ types: ["session.execution.failed"] } as never).pipe(
+      Stream.runForEach((event) => onExecutionFailed(event as unknown as ExecutionFailed)),
+      Effect.forkScoped,
+    )
+
+    // Un bloqueo vence por tiempo, sin ningún evento: cada minuto se toman los bloqueos del
+    // fichero (también los de otras instancias) y se aplican.
+    const expiry = Effect.gen(function* () {
+      yield* Effect.sleep("1 minute")
+      yield* refresh
+    }).pipe(Effect.catchCause(logFailure("fallo revisando las cuotas")), Effect.forever)
+    yield* Effect.forkScoped(expiry)
+
     // --- Tool: estado y guardado de los niveles -------------------------------------
+    const changesFrom = (before: Record<string, ModelChoice | null>): string[] =>
+      roles
+        .filter((role) => formatModel(before[role.id] ?? null) !== formatModel(models[role.id] ?? null))
+        .map((role) => `${role.id}: ${formatModel(before[role.id] ?? null)} → ${formatModel(models[role.id] ?? null)}`)
+
     const status = (): string => {
       const lines: string[] = [`apex swarm · state ${stateFile}${learned.lastReview ? ` · last review ${new Date(learned.lastReview).toISOString().slice(0, 10)}` : ""}`]
       if (note) lines.push("", "PENDING:", ...note.split("\n").filter((line) => line.startsWith("- ")))
+      const blocks = liveBlocks(learned.blocked)
+      if (Object.keys(blocks).length > 0)
+        lines.push("", "QUOTA (provider out of rotation; action=unblock once its quota is back):", ...Object.entries(blocks).map(([providerID, until]) => `${providerID} until ${utcTime(until)} UTC`))
       lines.push("", "TIERS (candidates in order; ✓ in catalog, ✗ missing; → in use):")
       for (const tier of usedTiers) {
         const who = roles.filter((role) => role.tier === tier && !asList(config.agents?.[role.id]?.model).length).map((role) => role.id)
-        const chosen = pickModel(tierCandidates(tier, config, learned), catalog)
+        const chosen = pickModel(tierCandidates(tier, config, learned), catalog, blockedSet(learned))
         lines.push(`${tier} [${who.join(", ")}] → ${formatModel(chosen)}`)
         for (const spec of tierCandidates(tier, config, learned)) {
           const choice = parseModel(spec)
           const ok = choice && catalog?.has(refOf(choice))
           const origin = learned.tiers[tier]?.includes(spec) ? "learned" : asList(config.tiers?.[tier]).includes(spec) ? "config" : "default"
-          lines.push(`  ${ok ? "✓" : "✗"} ${spec} (${origin})`)
+          const blockedUntil = choice ? blocks[choice.providerID] : undefined
+          lines.push(`  ${ok ? "✓" : "✗"} ${spec} (${origin})${blockedUntil ? ` · quota-blocked until ${utcTime(blockedUntil)} UTC` : ""}`)
         }
       }
       const pinned = roles.filter((role) => asList(config.agents?.[role.id]?.model).length > 0)
@@ -483,19 +680,21 @@ export function register(
       editor.add({
         name: TOOL_NAME,
         description:
-          "Model tiers of the apex swarm. action=status shows each tier's candidates and the model catalog " +
-          "(context, cost, variants, input, NEW flags). action=set saves new candidate lists for one or more tiers, " +
-          `in order, as provider/model#variant, and reloads the agents. Load the ${SKILL_ID} skill before using set.`,
+          "Model tiers of the apex swarm. action=status shows each tier's candidates, the model catalog " +
+          "(context, cost, variants, input, NEW flags) and the providers blocked by quota. action=set saves new candidate " +
+          "lists for one or more tiers, in order, as provider/model#variant, and reloads the agents. action=unblock puts a " +
+          `provider back in rotation after its quota is restored (pass provider). Load the ${SKILL_ID} skill before using set.`,
         input: {
           type: "object",
           properties: {
-            action: { type: "string", enum: ["status", "set"] },
+            action: { type: "string", enum: ["status", "set", "unblock"] },
             tiers: {
               type: "object",
               description: "action=set: tier → ordered candidates. Tiers: orchestrator, fast, specialist, deep, vision.",
               additionalProperties: { type: "array", items: { type: "string" } },
             },
             note: { type: "string", description: "action=set: one line on why, kept with the state" },
+            provider: { type: "string", description: "action=unblock: provider to put back in rotation, e.g. opencode-go" },
           },
           required: ["action"],
           additionalProperties: false,
@@ -508,8 +707,26 @@ export function register(
         },
         execute: (rawInput: unknown) =>
           Effect.gen(function* () {
-            const input = (rawInput ?? {}) as { action?: string; tiers?: Record<string, unknown>; note?: string }
+            const input = (rawInput ?? {}) as { action?: string; tiers?: Record<string, unknown>; note?: string; provider?: string }
             if (!(yield* loadCatalog)) return { report: "The model catalog is not available right now; try again in a moment." }
+            if (input.action === "unblock") {
+              const provider = input.provider?.trim() ?? ""
+              const blocked = Object.keys(liveBlocks(learned.blocked)).join(", ") || "none"
+              if (!liveBlocks(learned.blocked)[provider])
+                return { report: `Not unblocked: ${provider || "pass provider"} is not blocked. Blocked: ${blocked}.` }
+              return yield* serial(
+                Effect.gen(function* () {
+                  const before = { ...models }
+                  const outcome = yield* trySave((disk) => withoutBlock(disk, provider))
+                  if ("error" in outcome) return { report: notSaved(outcome.error) }
+                  learned = outcome.state
+                  yield* applyNow
+                  yield* Effect.logInfo(`[apex.swarm] ${provider} vuelve a la rotación`)
+                  const changes = changesFrom(before)
+                  return { report: `Unblocked ${provider}. ${changes.length ? `Changes:\n${changes.join("\n")}` : "No agent changed model."}` }
+                }),
+              )
+            }
             if (input.action !== "set") return { report: status() }
             const entries = Object.entries(input.tiers ?? {}).map(
               ([tier, list]) => [tier, Array.isArray(list) ? list.filter((s): s is string => typeof s === "string") : []] as const,
@@ -517,24 +734,29 @@ export function register(
             if (entries.length === 0) return { report: "Nothing to save: pass tiers, e.g. { fast: [\"provider/model#low\", …] }." }
             const errors = entries.flatMap(([tier, list]) => validateCandidates(tier, list, catalog!))
             if (errors.length > 0) return { report: `Not saved:\n${errors.map((e) => `- ${e}`).join("\n")}` }
-            const before = { ...models }
-            learned = {
-              tiers: { ...learned.tiers, ...Object.fromEntries(entries.map(([tier, list]) => [tier, [...list]])) },
-              known: cards.filter((card) => card.tools).map((card) => card.ref),
-              lastReview: Date.now(),
-              ...(input.note ? { note: input.note } : learned.note ? { note: learned.note } : {}),
-            }
-            yield* Effect.sync(() => writeState(stateFile, learned))
-            yield* apply
-            const changes = roles
-              .filter((role) => formatModel(before[role.id] ?? null) !== formatModel(models[role.id] ?? null))
-              .map((role) => `${role.id}: ${formatModel(before[role.id] ?? null)} → ${formatModel(models[role.id] ?? null)}`)
-            yield* Effect.logInfo(`[apex.swarm] niveles guardados: ${entries.map(([tier]) => tier).join(", ")}`)
-            return {
-              report: `Saved to ${stateFile}. ${changes.length ? `Changes:\n${changes.join("\n")}` : "No agent changed model."}${
-                note ? "\nStill pending:\n" + note.split("\n").filter((l) => l.startsWith("- ")).join("\n") : "\nNothing pending."
-              }`,
-            }
+            return yield* serial(
+              Effect.gen(function* () {
+                const before = { ...models }
+                // Solo se sobrescriben los niveles que este `set` trae; el resto es lo que hay en el fichero.
+                const outcome = yield* trySave((disk) => ({
+                  ...disk,
+                  tiers: { ...disk.tiers, ...Object.fromEntries(entries.map(([tier, list]) => [tier, [...list]])) },
+                  known: cards.filter((card) => card.tools).map((card) => card.ref),
+                  lastReview: Date.now(),
+                  ...(input.note ? { note: input.note } : {}),
+                }))
+                if ("error" in outcome) return { report: notSaved(outcome.error) }
+                learned = outcome.state
+                yield* applyNow
+                const changes = changesFrom(before)
+                yield* Effect.logInfo(`[apex.swarm] niveles guardados: ${entries.map(([tier]) => tier).join(", ")}`)
+                return {
+                  report: `Saved to ${stateFile}. ${changes.length ? `Changes:\n${changes.join("\n")}` : "No agent changed model."}${
+                    note ? "\nStill pending:\n" + note.split("\n").filter((l) => l.startsWith("- ")).join("\n") : "\nNothing pending."
+                  }`,
+                }
+              }),
+            )
           }).pipe(
             Effect.catch((error) => Effect.succeed({ report: `Failed: ${String(error)}` })),
             // El host exige `{ output }` cuando la tool declara esquema de salida (core/tool/runtime.ts).
