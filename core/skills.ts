@@ -15,6 +15,9 @@ import type { Plugin } from "@opencode/plugin/effect"
 
 const SKILLS_DIR = fileURLToPath(new URL("../skills", import.meta.url))
 
+/** Skills que registra su propio módulo, solo cuando está activo. */
+const OWNED_BY_MODULE = new Set(["apex-swarm-models"])
+
 export interface PackagedSkill {
   readonly id: string
   readonly name: string
@@ -57,7 +60,7 @@ export function registerSkills(ctx: Plugin.Context): Effect.Effect<void, never, 
     const skills = loadPackagedSkills()
     if (skills.length === 0) return
     yield* ctx.skill.transform((editor) => {
-      for (const skill of skills) editor.add(skill as never)
+      for (const skill of skills) if (!OWNED_BY_MODULE.has(skill.id)) editor.add(skill as never)
     })
   })
 }

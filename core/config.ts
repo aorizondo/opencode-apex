@@ -134,6 +134,7 @@ export interface ApexConfig {
   advisor: AdvisorConfig
   guard: GuardConfigShape
   browser: z.infer<typeof browserConfigSchema>
+  swarm: z.infer<typeof swarmConfigSchema>
   modules: Record<string, boolean>
 }
 
@@ -334,6 +335,28 @@ const browserConfigSchema = z.object({
   insecureSkipVerify: z.boolean().default(false),
 })
 
+// Módulo swarm (swarm.ts): candidatos "proveedor/modelo#variante" por nivel o por agente.
+const modelCandidatesSchema = z.union([z.string(), z.array(z.string())])
+const swarmConfigSchema = z.object({
+  tiers: z
+    .object({
+      orchestrator: modelCandidatesSchema.optional(),
+      fast: modelCandidatesSchema.optional(),
+      specialist: modelCandidatesSchema.optional(),
+      deep: modelCandidatesSchema.optional(),
+      vision: modelCandidatesSchema.optional(),
+    })
+    .default(() => ({})),
+  agents: z
+    .record(z.string(), z.object({ model: modelCandidatesSchema.optional(), disabled: z.boolean().optional() }))
+    .default(() => ({})),
+  house: z.string().optional(),
+  // Días entre revisiones por modelos nuevos; la degradación se revisa siempre.
+  reviewDays: z.number().positive().optional(),
+  // Lo que guarda el orquestador; por defecto <XDG_STATE_HOME>/opencode/apex-swarm.json.
+  stateFile: z.string().optional(),
+})
+
 export const apexConfigSchema = z.object({
   redact: redactConfigSchema.default(() => ({ mode: "strict" as const, patterns: [], bundles: [...DEFAULT_BUNDLES], minConfidence: "medium" as const, allowlist: [], prefix: "[SECRET:", suffix: "]", key: "", restore: { toolInput: true } })),
   cred: credConfigSchema.default(() => ({ minLength: 6, kdbx: { ...DEFAULT_CRED_KDBX } })),
@@ -346,6 +369,7 @@ export const apexConfigSchema = z.object({
     keep: 500,
     agents: {},
   })),
+  swarm: swarmConfigSchema.default(() => ({ tiers: {}, agents: {} })),
   browser: browserConfigSchema.default(() => ({
     mode: "auto" as const,
     cdpUrl: "auto",
@@ -364,6 +388,8 @@ export const apexConfigSchema = z.object({
       extras: z.boolean().optional(),
       // Desactivado por defecto: envía agents.<x>.request (headers/body), que OpenCode 2.x ignora.
       agentRequest: z.boolean().optional(),
+      // Desactivado por defecto: build orquestador + subagentes con modelo por nivel (swarm.ts).
+      swarm: z.boolean().optional(),
       events: z.boolean().optional(),
       advisor: z.boolean().optional(),
       guard: z.boolean().optional(),

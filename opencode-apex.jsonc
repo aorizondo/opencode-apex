@@ -40,6 +40,8 @@
     "extras": true,
     // Send agents.<x>.request headers/body, which OpenCode 2.x drops (docs/AGENT-REQUEST.md)
     "agentRequest": false,
+    // build as orchestrator + specialist subagents with model tiers (docs/SWARM.md)
+    "swarm": false,
     "events": false,
     "advisor": true,
     "guard": false,

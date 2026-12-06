@@ -7,6 +7,7 @@
  * - extras: injects MCP servers into OpenCode's config (credential-use-mcp, ast-grep-edit-mcp,
  *   any other)
  * - agentRequest: (opt-in) sends agents.<name>.request headers/body, which OpenCode 2.x ignores
+ * - swarm: (opt-in) build as orchestrator plus specialist subagents, each with its model tier
  * - events: RPC event ingestion (callbacks/webhooks), subscriptions, delivery, tools.run
  * - advisor: allow/deny permission decisions via a dedicated agent + side session
  * - guard: meta-permissions per agent/tool/path (opt-in)
@@ -28,6 +29,7 @@ import { register as registerRedact, createDefaultRedactConfig, type RedactConfi
 import { register as registerCred, createDefaultCredConfig, type CredConfig } from "./cred.js"
 import { register as registerExtras } from "./extras.js"
 import { register as registerAgentRequest } from "./agent-request.js"
+import { register as registerSwarm } from "./swarm.js"
 import { register as registerEvents, createDefaultEventsConfig, type EventsConfig } from "./events.js"
 import { register as registerAdvisor, createDefaultAdvisorConfig, type AdvisorConfig } from "./advisor.js"
 import { register as registerGuard, createDefaultGuardConfig, type GuardConfigShape } from "./guard.js"
@@ -39,7 +41,7 @@ import { registerTempAccess } from "./core/temp-access.js"
 import { register as registerEndpoints } from "./endpoints.js"
 
 // Plugin version
-const VERSION = "1.1.0"
+const VERSION = "1.2.0"
 
 interface ModuleConfigs {
   redact: RedactConfig & { enabled: boolean }
@@ -176,6 +178,20 @@ export default Plugin.define({
       // aprobaría cosas que el guard iba a prohibir.
       if (moduleConfigs.guard.enabled) {
         yield* registerGuard(ctx, moduleConfigs.guard)
+      }
+
+      // Opt-in: build orquestador y subagentes por nivel de modelo. Su hook de permisos
+      // solo endurece; va antes del advisor para que este no juzgue lo ya denegado.
+      if (validatedConfig.modules?.swarm ?? false) {
+        yield* registerSwarm(ctx, {
+          config: validatedConfig.swarm ?? {},
+          modules: {
+            events: moduleConfigs.events.enabled,
+            endpoints: validatedConfig.modules?.endpoints ?? true,
+            guard: moduleConfigs.guard.enabled,
+            advisor: moduleConfigs.advisor.enabled,
+          },
+        })
       }
 
       // Después del guard (sus deny se respetan) y antes del advisor (no ve lo ya resuelto).

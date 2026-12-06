@@ -1,0 +1,116 @@
+# Swarm — build as an orchestrator, specialists on the right models
+
+With `modules.swarm` on, apex turns `build` into an orchestrator that delegates by default, and defines a small
+team of subagents. Each agent gets a model tier and an effort level that fit its job: a mid model for the
+orchestrator, cheap and fast models for searching, the strongest model for planning and review.
+
+```jsonc
+"modules": { "swarm": true }   // off by default
+```
+
+## The team
+
+| Agent | Mode | Tier | Use it for |
+| --- | --- | --- | --- |
+| `build` | primary | orchestrator | Plans, delegates, integrates and verifies. Does single-file changes itself. |
+| `plan` | primary | deep | Turns a request into an executable plan. Does not change project files. |
+| `explore` | subagent | fast | Finding code and mapping an area. Read-only, no `shell`. |
+| `researcher` | subagent | specialist | Libraries, APIs, official docs, changelogs. Read-only, no `shell`. |
+| `fixer` | subagent | specialist | Bounded edits it can be given a spec for: multi-file changes, refactors, tests, docs. |
+| `oracle` | subagent | deep | Architecture, risky trade-offs, hard bugs, code and security review. Read-only. |
+| `git-ops` | subagent | fast | Commits, branches, PRs, CI and releases the user asked for. Editing files asks first. |
+| `observer` | subagent | vision | Images, screenshots, PDFs, diagrams. Read-only, no `shell`. |
+
+OpenCode's `general` subagent is hidden: with fewer roles the orchestrator picks the right one more often.
+
+The descriptions OpenCode shows the model when it picks a subagent are written as routing rules (when to use
+it), not as job titles. That and the orchestrator's prompt are what make `build` delegate.
+
+## Models
+
+Each tier is a list of candidates written as `provider/model#variant`. apex uses the first one that is in
+OpenCode's model catalog and drops a variant that model does not have. Free models come and go, and an agent
+pointing at a model that no longer exists fails every request.
+
+| Tier | Default candidates |
+| --- | --- |
+| `orchestrator` | `opencode-go/minimax-m4#medium`, `opencode-go/glm-5.4#low`, `opencode/seaglass-alpha-free#medium` |
+| `fast` | `opencode-go/deepseek-v4.1-flash#low`, `opencode/deepseek-v4.1-flash-free#low`, `opencode/hy4-flash-free#none` |
+| `specialist` | `opencode-go/deepseek-v4.1-flash#high`, `opencode/deepseek-v4.1-flash-free#high`, `opencode/seaglass-alpha-free#high` |
+| `deep` | `opencode-go/qwen3.8-max#xhigh`, `opencode-go/glm-5.4#high`, `opencode/tidepool-alpha-free#high` |
+| `vision` | `opencode-go/mimo-v2.6-flash`, `opencode/nemotron-3.5-super-vl-free#medium`, `opencode/hy4-flash-free#none` |
+
+Override a tier, or one agent:
+
+```jsonc
+"swarm": {
+  "tiers": {
+    "deep": ["claude-acp/claude/opus#high", "opencode-go/qwen3.8-max#xhigh"]
+  },
+  "agents": {
+    "fixer": { "model": "opencode-go/kimi-k3.1-pro#low" },
+    "observer": { "disabled": true }
+  }
+}
+```
+
+The log shows the choice once the catalog loads: `[apex.swarm] modelos: build=… explore=…`. If no candidate of a
+tier is in the catalog, that agent keeps the session's model and a warning is logged.
+
+### Keeping the tiers current
+
+Models on OpenCode Go and Zen come and go. apex watches OpenCode's `model.updated` event (the catalog refreshes
+about every 5 minutes) and asks the orchestrator to re-pick models when:
+
+- a tier used by an active agent lost its first candidate (degraded), or
+- tool-calling models appeared that were not there at the last review, at most once every `swarm.reviewDays`
+  (default 7). The first catalog seen is the baseline and triggers nothing.
+
+The request reaches `build` as agent instructions, not as a change to its system prompt, so open sessions keep
+their prompt cache. `build` then loads the `apex-swarm-models` skill (registered only when swarm is on), which
+says what each tier needs (price, effort, input). Following it, `build`:
+
+1. reads the tiers and the catalog with `apex_swarm_models({ action: "status" })`;
+2. probes new first choices with a short `explore` subagent run on that model;
+3. saves the result with `apex_swarm_models({ action: "set", tiers, note })`.
+
+`set` validates every candidate and variant against the catalog and refuses the whole call on any error. The
+orchestrator changes models on its own and tells you in one line what changed. Subagents cannot call the tool.
+
+Candidates are chained in this order, first available wins: **learned** (saved by the orchestrator) →
+`swarm.tiers` from your config → apex's defaults. A model pinned for one agent under `swarm.agents.<id>.model` is
+never touched. What was learned lives in `<XDG_STATE_HOME>/opencode/apex-swarm.json` (`swarm.stateFile` to move
+it). Delete that file to start over.
+
+```jsonc
+"swarm": { "reviewDays": 14 }
+```
+
+## Permissions
+
+Each role's limits are applied in a `permission.evaluate` hook, not as rules on the agent, because OpenCode adds
+your global `permissions` after a plugin's agent rules and a global `edit: allow` would undo them. The hook only
+tightens (allow → ask → deny); it never opens anything your config denies.
+
+- Read-only roles cannot use `edit`, `write` or `patch`. `explore`, `researcher` and `observer` cannot use `shell`
+  either, since `sed -i` edits just as well.
+- No subagent launches other subagents.
+- `git-ops` asks before editing files.
+
+## Prompts
+
+- The prompts are in English, which cheap models follow more reliably. Each tells the model to reply and reason
+  in the language the user writes in.
+- `build` and `plan` share the house rules: concise output, dedicated tools before `shell`, read before you edit,
+  verify before you claim, git only when asked.
+- `build` also gets a short section on apex's own tools, listing only the modules that are on: events,
+  endpoints, guard.
+- `swarm.house` appends your own text to the end of the `build` and `plan` prompts.
+
+A definition of the same agent in your OpenCode config is applied after apex's and wins. Remove your own `build`,
+`plan` and `explore` prompts when you turn this on, or keep them on purpose.
+
+## Checking it
+
+`opencode api agent.list` shows each agent's model, variant and prompt. To see whether `build` delegates, look at
+the sessions: a delegated lane is a child session with its own agent and model.

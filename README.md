@@ -60,6 +60,7 @@ apex is one plugin with independent modules. Each one can be switched on or off.
 | **Cred** | Reads your KeePass (`.kdbx`) file read-only and has Redact mask every secret in it by exact value, reloading when the file changes. Managing credentials moved to [credential-use-mcp](https://github.com/aorizondo/credential-use-mcp) in 1.0 (see Extras). | on | [docs/CRED.md](docs/CRED.md) |
 | **Extras** | Adds MCP servers to OpenCode's config: [credential-use-mcp](https://github.com/aorizondo/credential-use-mcp) on the same `.kdbx` (credential forms the model never sees, approved authenticating proxies), [ast-grep-edit-mcp](https://github.com/aorizondo/ast-grep-edit-mcp) (structural search and rewrite), and any other server. | on (presets: credential-use with `cred.kdbx`, ast-grep off) | [docs/EXTRAS.md](docs/EXTRAS.md) |
 | **Agent request** | Sends each agent's `request.headers` and `request.body` from OpenCode's config, which OpenCode 2.x accepts but drops ([#49550](https://github.com/anomalyco/opencode/issues/49550)). Leaves out `temperature`/`top_p` for models that take no temperature. Temporary, until OpenCode sends them itself. | **off** | [docs/AGENT-REQUEST.md](docs/AGENT-REQUEST.md) |
+| **Swarm** | Turns `build` into an orchestrator that delegates by default, with six specialist subagents (explore, researcher, fixer, oracle, git-ops, observer). Each agent gets a model tier and an effort level, picked from a candidate list against OpenCode's catalog. Read-only roles are enforced in a permission hook. | **off** | [docs/SWARM.md](docs/SWARM.md) |
 | **Events** | Lets programs outside OpenCode (scripts, cron jobs, webhooks, n8n…) notify an agent. **Subscriptions** decide which session receives what. `tools.run` lets those programs use OpenCode tools. | on | [docs/EVENTS.md](docs/EVENTS.md) |
 | **Advisor** | When a tool call needs permission ("ask"), a small dedicated agent decides `allow` or `deny`, so you aren't asked about every step. For `kill`/`pkill` it is told whose process each target is (read from `/proc`). | on | [docs/ADVISOR.md](docs/ADVISOR.md) |
 | **Guard** | Meta-permissions per agent, tool and path, with a report of what was attempted and decided. | **off** | [docs/GUARD.md](docs/GUARD.md) |
@@ -70,7 +71,7 @@ apex is one plugin with independent modules. Each one can be switched on or off.
 Turn modules on or off in `modules`. That is the only switch: there is no `<module>.enabled`.
 
 ```jsonc
-"modules": { "redact": true, "cred": true, "extras": true, "agentRequest": false, "events": true, "advisor": true, "guard": false, "browser": false, "tempAccess": true, "endpoints": true }
+"modules": { "redact": true, "cred": true, "extras": true, "agentRequest": false, "swarm": false, "events": true, "advisor": true, "guard": false, "browser": false, "tempAccess": true, "endpoints": true }
 ```
 
 ## Requirements
@@ -335,7 +336,7 @@ dependencies.
 ```
 opencode-apex/
 ├── index.ts              # entry point: Plugin.define, config loading, module registration
-├── redact.ts · cred.ts · extras.ts · agent-request.ts · events.ts · advisor.ts · guard.ts · browser.ts · endpoints.ts   # the modules
+├── redact.ts · cred.ts · extras.ts · agent-request.ts · swarm.ts · events.ts · advisor.ts · guard.ts · browser.ts · endpoints.ts   # the modules
 ├── browser/              # CDP client, endpoint discovery, the 45 browser actions
 ├── core/
 │   ├── config.ts         # config hierarchy, merge, comments, Zod schema

@@ -5,6 +5,30 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [1.2.0] — 2026-12-06
+
+### Added
+
+- **Swarm module** (`modules.swarm`, off by default). `build` becomes an orchestrator that
+  delegates by default, backed by six subagents: `explore`, `researcher`, `fixer`, `oracle`,
+  `git-ops` and `observer`. OpenCode's `general` is hidden. See [docs/SWARM.md](docs/SWARM.md).
+  - Each agent has a model tier (`orchestrator`, `fast`, `specialist`, `deep`, `vision`). A tier
+    is a list of `provider/model#variant` candidates, and apex uses the first one in OpenCode's
+    catalog, so a free model that disappears no longer breaks the agent. Tiers and single
+    agents can be overridden under `swarm`.
+  - The subagent descriptions are routing rules. The orchestrator prompt says when to delegate,
+    how to write a brief and how to check a child's work. It also mentions apex's own tools,
+    listing only the modules that are on.
+  - Read-only roles cannot edit, `explore`, `researcher` and `observer` cannot use `shell`, and
+    no subagent launches another. A permission hook enforces this; it only tightens, never
+    opens.
+  - Prompts are in English and tell the model to reply and reason in the user's language.
+  - Model maintenance. On `model.updated`, apex checks whether a tier lost its first candidate or
+    whether new tool-calling models appeared (at most once every `swarm.reviewDays`, 7 by default).
+    If so, `build` gets instructions to load the new `apex-swarm-models` skill, probe candidates
+    and save them with the new `apex_swarm_models` tool (`status` / `set`). Saved candidates go to
+    `<XDG_STATE_HOME>/opencode/apex-swarm.json` and come before `swarm.tiers` and the defaults.
+
 ## [1.1.0] — 2026-12-05
 
 ### Added
