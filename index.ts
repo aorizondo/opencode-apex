@@ -30,6 +30,7 @@ import { register as registerCred, createDefaultCredConfig, type CredConfig } fr
 import { register as registerExtras } from "./extras.js"
 import { register as registerAgentRequest } from "./agent-request.js"
 import { register as registerSwarm, ROLES as SWARM_ROLES } from "./swarm.js"
+import { register as registerIdleCompact } from "./idle-compact.js"
 import { register as registerEvents, createDefaultEventsConfig, type EventsConfig } from "./events.js"
 import { register as registerAdvisor, createDefaultAdvisorConfig, type AdvisorConfig } from "./advisor.js"
 import { register as registerGuard, createDefaultGuardConfig, type GuardConfigShape } from "./guard.js"
@@ -43,7 +44,7 @@ import { register as registerEndpoints } from "./endpoints.js"
 const SWARM_SUBAGENTS = SWARM_ROLES.filter((role) => role.mode === "subagent").map((role) => role.id)
 
 // Plugin version
-const VERSION = "1.4.0"
+const VERSION = "1.5.0"
 
 interface ModuleConfigs {
   redact: RedactConfig & { enabled: boolean }
@@ -188,6 +189,11 @@ export default Plugin.define({
             advisor: moduleConfigs.advisor.enabled,
           },
         })
+      }
+
+      // Opt-in: compacta las sesiones raíz inactivas antes de que caduque la caché de prompt.
+      if (validatedConfig.modules?.idleCompact ?? false) {
+        yield* registerIdleCompact(ctx, validatedConfig.idleCompact ?? {})
       }
 
       // ANTES del advisor, y el orden es funcional, no estético: el host recorre

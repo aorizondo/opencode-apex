@@ -5,6 +5,14 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [1.5.0] — 2026-12-07
+
+### Added
+
+- **`idle-compact` module** (opt-in, `modules.idleCompact`). Compacts a top-level session once it has been idle for
+  `idleCompact.afterMinutes` (default 50, fractions allowed), so the 1 h prompt cache is used before it expires.
+  Optional `idleCompact.minContextTokens`. Skips subagents, archived and already compacted sessions.
+
 ## [1.4.0] — 2026-12-06
 
 ### Added

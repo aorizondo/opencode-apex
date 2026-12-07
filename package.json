@@ -1,6 +1,6 @@
 {
   "name": "opencode-apex",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Modular plugin for OpenCode V2 (>= 2.1): secret redaction, RPC callbacks/webhooks/watchers that wake agents, OpenTunnel endpoints + verified webhooks (cross-platform daemon), tools.run, AI permission advisor, guard meta-permissions, temp-directory access",
   "license": "MIT",
   "author": "Antonio Orizondo Leyva",
@@ -41,6 +41,7 @@
     "extras.ts",
     "agent-request.ts",
     "swarm.ts",
+    "idle-compact.ts",
     "swarm-prompts.ts",
     "events.ts",
     "daemon",
@@ -73,7 +74,7 @@
     "typescript": "^5.5.0"
   },
   "scripts": {
-    "test": "bun test/events.test.ts && bun test/guard.test.ts && bun test/process-context.test.ts && bun test/temp-access.test.ts && bun test/endpoints.test.ts && bun test/automations.test.ts && bun test/cred.test.ts && bun test/extras.test.ts && bun test/patterns.test.ts && bun test/agent-request.test.ts && bun test/swarm.test.ts && bun test/advisor-session.test.ts",
+    "test": "bun test/events.test.ts && bun test/guard.test.ts && bun test/process-context.test.ts && bun test/temp-access.test.ts && bun test/endpoints.test.ts && bun test/automations.test.ts && bun test/cred.test.ts && bun test/extras.test.ts && bun test/patterns.test.ts && bun test/agent-request.test.ts && bun test/swarm.test.ts && bun test/advisor-session.test.ts && bun test/idle-compact.test.ts",
     "typecheck": "tsc --noEmit -p .",
     "check:install": "node scripts/check-install.mjs",
     "prepublishOnly": "npm test && npm run typecheck && npm run check:install"

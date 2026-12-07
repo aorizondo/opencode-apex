@@ -81,7 +81,7 @@ but are overridden by the local file.
 Each module has exactly one switch, under `modules`:
 
 ```jsonc
-"modules": { "redact": true, "cred": true, "extras": true, "agentRequest": false, "swarm": false, "events": true, "advisor": true, "guard": false, "browser": false, "tempAccess": true, "endpoints": true, "automations": true }
+"modules": { "redact": true, "cred": true, "extras": true, "agentRequest": false, "swarm": false, "idleCompact": false, "events": true, "advisor": true, "guard": false, "browser": false, "tempAccess": true, "endpoints": true, "automations": true }
 ```
 
 | Module | Default when the key is omitted |
@@ -90,6 +90,7 @@ Each module has exactly one switch, under `modules`:
 | `cred` | on |
 | `extras` | on (adds nothing unless a preset is on or `extras.mcp` has entries, see [EXTRAS.md](EXTRAS.md)) |
 | `agentRequest` | **off** (sends `agents.<x>.request` headers and body, which OpenCode 2.x drops, see [AGENT-REQUEST.md](AGENT-REQUEST.md)) |
+| `idleCompact` | **off** (compacts idle top-level sessions, see [Idle compact](#idle-compact)) |
 | `swarm` | **off** (build as orchestrator plus specialist subagents with model tiers, see [SWARM.md](SWARM.md)) |
 | `events` | on |
 | `advisor` | on |
@@ -194,3 +195,20 @@ The old location `<project>/apex.jsonc` is **no longer read**. Move it:
 ```bash
 mv apex.jsonc .opencode/opencode-apex.jsonc
 ```
+
+## Idle compact
+
+With `modules.idleCompact` on, a top-level session that has been idle for `idleCompact.afterMinutes` is compacted once,
+while the 1 h prompt cache is still alive (through `claude-acp` it lasts about an hour). It only compacts; it does not
+warm the cache.
+
+```jsonc
+"modules": { "idleCompact": true },
+"idleCompact": { "afterMinutes": 50, "minContextTokens": 20000 }
+```
+
+- `afterMinutes` (default `50`, fractions allowed): idle time before compacting.
+- `minContextTokens` (optional): skip smaller contexts. Applied only when the session reports a token count.
+
+The timer starts when the session goes idle and resets on any new activity. It skips subagents, archived and deleted
+sessions and sessions already compacted since their last turn. Each decision is one `[apex.idle-compact]` log line.

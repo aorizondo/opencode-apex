@@ -135,6 +135,7 @@ export interface ApexConfig {
   guard: GuardConfigShape
   browser: z.infer<typeof browserConfigSchema>
   swarm: z.infer<typeof swarmConfigSchema>
+  idleCompact: z.infer<typeof idleCompactConfigSchema>
   modules: Record<string, boolean>
 }
 
@@ -365,6 +366,14 @@ const swarmConfigSchema = z.object({
   stateFile: z.string().optional(),
 })
 
+// Módulo idle-compact (idle-compact.ts): compacta una sesión raíz tras N minutos inactiva.
+const idleCompactConfigSchema = z.object({
+  // Acepta fracciones (0.5 = 30 s). Con la caché de prompt de 1 h, 50 deja margen.
+  afterMinutes: z.number().positive().default(50),
+  // Solo se aplica si la sesión informa de su recuento de tokens; si no, se ignora.
+  minContextTokens: z.number().int().nonnegative().optional(),
+})
+
 export const apexConfigSchema = z.object({
   redact: redactConfigSchema.default(() => ({ mode: "strict" as const, patterns: [], bundles: [...DEFAULT_BUNDLES], minConfidence: "medium" as const, allowlist: [], prefix: "[SECRET:", suffix: "]", key: "", restore: { toolInput: true } })),
   cred: credConfigSchema.default(() => ({ minLength: 6, kdbx: { ...DEFAULT_CRED_KDBX } })),
@@ -378,6 +387,7 @@ export const apexConfigSchema = z.object({
     agents: {},
   })),
   swarm: swarmConfigSchema.default(() => swarmConfigSchema.parse({})),
+  idleCompact: idleCompactConfigSchema.default(() => idleCompactConfigSchema.parse({})),
   browser: browserConfigSchema.default(() => ({
     mode: "auto" as const,
     cdpUrl: "auto",
@@ -398,6 +408,8 @@ export const apexConfigSchema = z.object({
       agentRequest: z.boolean().optional(),
       // Desactivado por defecto: build orquestador + subagentes con modelo por nivel (swarm.ts).
       swarm: z.boolean().optional(),
+      // Desactivado por defecto: compacta las sesiones raíz tras `idleCompact.afterMinutes` inactivas.
+      idleCompact: z.boolean().optional(),
       events: z.boolean().optional(),
       advisor: z.boolean().optional(),
       guard: z.boolean().optional(),
