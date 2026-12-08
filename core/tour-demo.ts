@@ -22,7 +22,14 @@ export const PROBE_ACTION = "apex_tour_probe"
 export const DEMO_MAX_AGE_MS = 60 * 60 * 1000
 
 export function tourDemoDir(base: string = join(tmpdir(), "opencode", "apex-tour")): string {
-  return base
+  // En algunas máquinas `<tmpdir>/opencode` es de root (visto en el 4096): si no se
+  // puede escribir ahí, la demo cae a un directorio hermano que sí sea del proceso.
+  try {
+    mkdirSync(base, { recursive: true })
+    return base
+  } catch {
+    return join(tmpdir(), "apex-tour")
+  }
 }
 
 export function hashValue(value: string): string {

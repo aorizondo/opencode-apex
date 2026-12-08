@@ -111,6 +111,13 @@ check("texto de actualización menciona el swarm", state.noticeText("update").in
 
 console.log("\n[demostraciones]")
 
+// El dir por defecto puede no ser escribible (visto en el 4096: /tmp/opencode era de root):
+// tourDemoDir debe caer a una alternativa escribible, nunca devolver una base que no pueda crear.
+const unwritable = "/proc/apex-tour-no-existe/demo"
+const fallback = demo.tourDemoDir(unwritable)
+check("base no escribible → fallback", fallback !== unwritable, fallback)
+check("el fallback es utilizable", (() => { try { demo.createFakeSecret(fallback); return true } catch { return false } })())
+
 const made = demo.createFakeSecret(demoDir)
 const fileText = readFileSync(made.path, "utf8")
 const token = fileText.match(/APEX_TOUR_FAKE_TOKEN=(\S+)/)?.[1] ?? ""
