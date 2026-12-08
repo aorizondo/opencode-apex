@@ -40,64 +40,120 @@ LEARN 1 (registro, recolector, model-tiers, defaults) ──► todo lo demás
 
 ## Fase 0: comprobaciones y medida, sin tocar producción
 
-Cada punto termina con un veredicto escrito aquí (hecho / respuesta) y, si es durable,
-una nota en Hindsight.
+Cada punto termina con un veredicto escrito aquí (✅ comprobado / ◐ parcial / ⏳
+pendiente) y, si es durable, una nota en Hindsight.
+
+**Banco de pruebas (2026-12-08)**: OpenCode 2.4.5 aislado (`opencode serve`, HOME y
+`OPENCODE_CONFIG` propios en `/tmp/apex-f0`), plugin sonda local que registra hooks,
+transforms, eventos del bus, storage y `session.list`; dos proyectos (projA/projB) y
+sesiones con el modelo gratuito `opencode/big-pickle`. Nada tocó producción.
 
 ### Permisos y agentes
 
-1. Si las reglas de `agent.<id>.permission` de la configuración de opencode llegan a
-   `ctx.agent.transform` (para sumar la biblioteca a la base fija del advisor).
-2. `ctx.permission.assert` desde `tool.hook("execute.before")` (freno `apex_conflict`):
-   cómo se le presenta la pregunta a la persona, qué pasa con la herramienta cuando se
-   rechaza (`Tool.Error`), y si una regla `apex_conflict: allow` la silencia.
-3. Si una escritura del bibliotecario fuera del directorio temporal dispara
-   `external_directory`, y cómo interactúa con su base fija (`ask` → `deny`).
+1. ✅ **Reglas del usuario para el agente del advisor.** La forma V2 es
+   `agents.<id>.permissions` (**array** de reglas `{action, resource, effect}`), no el
+   mapa `agent.<id>.permission` del ejemplo de `LEARN.md` (que es sintaxis V1 y no creó
+   el agente). Composición observada sobre un agente creado por transform (upsert) y
+   configurado por el usuario: **reglas del transform primero, las del usuario del
+   config añadidas después** (y al final las extra de serie, como `deny browser`); con
+   «última coincidencia gana», el usuario puede abrir la biblioteca… y también romper el
+   advisor (`apex_advisor_decide: deny`): documentarlo. `ensureAdvisorAgent` NO necesita
+   leer las reglas del usuario: OpenCode ya las compone detrás. Ojo: `ctx.agent.transform`
+   **no ve** los agentes definidos en el config del usuario (`editor.get` los devuelve
+   undefined incluso tras recarga); solo ve los de serie y los creados por transforms.
+2. ◐ **Freno de choques.** Correlación verificada: `tool.hook("execute.before")` corre
+   **antes** que `permission.hook("evaluate")` para la misma llamada, y el
+   `source.id` del permiso **es** el `Tool.CallID` de `execute.before`
+   (`call_8eea…` idéntico en ambos). Con eso el freno puede hacerse en `evaluate`
+   (efecto → `ask`) usando los argumentos cacheados por call id — mecanismo (a) —
+   siempre que el hook de apex se registre después de los de swarm/guard (el host los
+   recorre en orden de registro). `ctx.permission.assert` (mecanismo b) queda sin probar.
+   Extra: la respuesta a un permiso por API es `{"decision": "once"|"always"|"reject"}`.
+3. ⏳ `external_directory` en las escrituras del bibliotecario fuera del temporal.
 
 ### Sesiones y eventos
 
-4. A qué instancia llega `session.moved` (directorio viejo, nuevo o ambas) y si los
-   subagentes se mueven con la raíz.
-5. Si `ctx.storage` es por directorio (decide dónde vive la relación raíz → advisor).
-6. Si `session.list` desde un plugin ve sesiones de otros proyectos.
-7. Si `session.execution.failed` de las sesiones advisor (directorio temporal) llega a
-   la instancia que las creó, y con qué tipos de error; y si el `ctx.session.get` del
-   swarm puede leerlas (probablemente sí: el bus es global).
-8. Escrituras concurrentes al registro de la máquina con varios servidores de OpenCode
-   (releer-cambiar-escribir, como `commitState` del swarm): que no se pisen.
-9. Compactación nativa de la sesión advisor: `ctx.session.compact` +
-   `ctx.session.hook("compaction")` con `result.summary`, sin llamada al modelo; que el
-   corte persista tras reiniciar.
-10. Cómo se ve un mensaje sintético en una sesión de trabajo y en una recién creada
-    (TUI y app de escritorio), y si el modelo lo recibe (costaría tokens).
-11. Si un comando puede crear una sesión y la persona llega a ella con facilidad (tour).
+4. ✅ **`session.moved` llega a TODAS las instancias** (el bus es global; el evento trae
+   la location nueva y el `projectID` nuevo, sin `location` propio del evento). Los
+   subagentes **se mueven con la raíz** (hijo con `parentID` intacto y directorio nuevo
+   tras mover solo la raíz). Refuerza el dueño único por proceso.
+5. ✅ **`ctx.storage` es global al servidor, no por directorio**: la instancia de projB
+   lee las claves escritas por la de projA y `scan` las lista todas. Vale para la
+   relación raíz → advisor dentro de un servidor; el registro en `stateDirectory` sigue
+   haciendo falta para compartir entre servidores.
+6. ✅ **`session.list` desde el plugin ve sesiones de todos los proyectos**, con su
+   directorio (forma: `{ data, cursor }`).
+7. ◐ **El bus entrega todos los eventos a todas las instancias** (comprobado con
+   `execution.succeeded/started`, `inbox.*`, `form.*`, `compaction.*` de sesiones de otro
+   directorio). Tipos de error de `execution.failed` reales: pendiente. OJO: en el banco
+   **no se observó ningún `session.created` en el bus** (ni al crear por API ni al crear
+   el hijo el subagent); el enlace raíz→hija se hace con `parentID`
+   (`session.get`/`list`), no esperando ese evento.
+8. ⏳ Escrituras concurrentes al registro con varios servidores (releer-cambiar-escribir,
+   como `commitState`): regla de diseño, prueba pendiente.
+9. ✅ **Compactación nativa sin modelo**: `session.hook("compaction")` +
+   `result = { summary }` se usa tal cual (el `ended` llevó el texto de la sonda, al
+   instante y sin llamada al modelo). Matiz importante: **los hooks de sesión corren solo
+   en la instancia de la location de la sesión** (tras mover la sesión a projB, el hook
+   saltó solo en projB), a diferencia del bus. Y los hooks/transforms del plugin son
+   Effect: hay que `yield*`-los (sin eso no quedan registrados y no hay error).
+10. ◐ **Sintético**: con `resume: false` va al inbox y se entrega al siguiente turno; el
+    modelo **sí lo recibe** (respondió citándolo), así que cuesta tokens. `description`
+    existe para mostrar una etiqueta en vez del texto completo (tipos). Cómo se ve en
+    TUI/app: pendiente visual. Extra: un `compact` manual con inbox pendiente despierta
+    la sesión y consume lo encolado.
+11. ◐ Crear sesión desde el plugin ya lo hace apex (advisor). **Ojo**: crear una sesión
+    por API en otro directorio **no arranca la location** (los plugins de ese directorio
+    no se instancian hasta la primera llamada con esa location); la llegada de la persona
+    a la sesión del tour queda pendiente de probar en la TUI/app.
 
 ### Coste y medida
 
-12. Si hay lecturas de caché por la ruta del modelo elegido (en especial el gateway
-    `acp`): sin esto, el modelo de coste del advisor no vale.
-13. Volumen real de actividad por hora tras el filtro, con sesiones de esta máquina.
-14. Efecto del bloque efímero del hook `context` en la caché: dónde pone OpenCode los
-    puntos de caché y cuántas lecturas hay con y sin bloque (recitado del plan).
-15. Si el catálogo de modelos trae precios por token (estimación de ahorro del tour).
-16. Cuántos tokens gasta un tour completo con `tier:fast`.
+12. ⏳ Caché por el gateway `acp`: no se puede medir en el banco (sin credenciales ni
+    gateway); pendiente en producción, con gasto mínimo autorizado.
+13. ⏳ Volumen de actividad por hora tras el filtro: pendiente de medir en producción.
+14. ◐ **Bloque efímero al final de los mensajes**: con `big-pickle` (que sí reporta
+    caché), añadir por el hook `context` un mensaje de usuario cambiante al final NO
+    redujo las lecturas de caché (3584 leídos en el turno 2 con y sin bloque); solo se
+    pagan las líneas añadidas (+23 tokens de entrada). Pendiente repetirlo con el
+    proveedor real (`acp`/Anthropic). Extra: las partes de texto de los mensajes admiten
+    `cache` (CacheHint): OpenCode marca ahí los puntos de caché.
+15. ✅ El catálogo trae `cost` por modelo (`input`, `output`, `cache.read/write`): la
+    estimación de ahorro del tour es viable cuando hay precios.
+16. ⏳ Tokens de un tour completo con `tier:fast`: necesita el tour (fase 2 de TOUR).
 
 ### Swarm y plan
 
-17. Si `tool.hook("execute.before")` ve el texto del encargo de `subagent` y si el
-    resultado trae el `sessionID` de la hija.
-18. Qué pasa si la persona tiene además `experimental.todo: true`.
+17. ✅ **`execute.before` sobre `subagent` ve el encargo entero**: `input` =
+    `{ agent, description, prompt }`, con el `[step N]` en el prompt. El resultado de
+    `execute.after` llegó **vacío** (sin `sessionID` de la hija): el enlace paso→hija se
+    hace por `parentID` (la hija aparece en `session.list({parentID})` / `session.get`),
+    no por la salida de la herramienta. PLAN.md ajustado.
+18. ✅ Con `experimental.todo: true` aparece `todowrite` (entrada `todos`) y el modelo la
+    usa si se lo piden: con la lista de apex habría dos listas; apex puede detectar su
+    uso por el hook de herramientas y avisar o reflejarla (pregunta abierta de PLAN.md).
 
 ### Formularios (UI)
 
-19. Si un formulario creado por apex (por HTTP, `session.form.create`) se ve en la TUI,
-    la app de escritorio, la web y con un servidor remoto.
-20. Si un formulario pendiente bloquea al agente o el cuadro de texto.
-21. Longitud útil y Markdown en títulos y descripciones.
-22. Convivencia con la herramienta `question` y con los permisos pendientes.
-23. Si `events.emit` del RPC llega a las partes TUI y de la app de escritorio.
+19. ◐ **Ciclo completo por HTTP verificado**: `POST /api/session/{id}/form` (campos
+    `multiselect` con opciones y descripciones, `string`, `boolean`), `GET` lista y
+    detalle con `state: {status: "pending"}`, `reply`, y el detalle pasa a
+    `{status: "answered", answer: {...}}` — **el estado respondido persiste**, así que la
+    conciliación al arrancar (`list`/`get`) funciona aunque los eventos `form.*` sean
+    efímeros. Eventos `form.created`/`form.replied` llegan a todas las instancias.
+    Pendiente visual: cómo lo dibujan TUI, app, web y un servidor remoto.
+20. ✅ **Un formulario pendiente NO bloquea al agente**: con el formulario en `pending`,
+    un prompt a la misma sesión corrió y terminó bien. Si ocupa el cuadro de texto en la
+    interfaz: pendiente visual.
+21. ⏳ Longitud y Markdown en títulos y descripciones: pendiente visual.
+22. ⏳ Convivencia con `question` y con permisos pendientes: pendiente visual.
+23. ⏳ `events.emit` del RPC hacia las partes TUI/GUI: necesita esas partes (UI 3–4).
 
 ## Historia
 
 - **2026-12-08**: creado en la pasada de revisión, consolidando las cuatro fases 0 y
   añadiendo las comprobaciones nuevas de la revisión (assert del freno de choques,
   escrituras concurrentes, compactación nativa, external_directory del bibliotecario).
+- **2026-12-08 (noche)**: banco de pruebas aislado en `/tmp/apex-f0` (OpenCode 2.4.5 +
+  plugin sonda) y primera tanda de veredictos: resueltos 1, 4, 5, 6, 9, 15, 17, 18 y 20;
+  parciales 2, 7, 10, 11, 14 y 19; quedan 3, 8, 12, 13, 16 y los visuales 21–23.

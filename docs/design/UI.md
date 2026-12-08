@@ -109,8 +109,9 @@ En los tipos de `@opencode/plugin` y `@opencode/client` 2.4.3 y en la documentac
 ## Formularios: reglas
 
 - Solo para decidir algo. **Nunca como panel de estado**: un formulario queda pendiente
-  hasta que se contesta y probablemente ocupa el sitio del cuadro de texto, como los
-  permisos y las preguntas (fase 0).
+  hasta que se contesta. Fase 0 (2026-12-08): un formulario pendiente **no bloquea al
+  agente** (un prompt a la misma sesión corre y termina); si ocupa el cuadro de texto en
+  la interfaz sigue pendiente de ver (`ROADMAP.md` #20).
 - Uno a la vez por sesión; si hay otro pendiente de apex, se espera o se agrupa.
 - Cada formulario tiene su equivalente en texto: si no se contesta o se cancela, nada se
   bloquea y lo pendiente sigue disponible por comando.

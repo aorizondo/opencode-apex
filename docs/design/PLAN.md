@@ -81,6 +81,12 @@ Contenido:
 `[step N]`. apex la lee en `tool.hook("execute.before")` sobre la herramienta `subagent`
 y enlaza la sesión hija con el paso.
 
+Comprobado en el banco de fase 0 (2026-12-08): `execute.before` sobre `subagent` ve el
+encargo entero (`{ agent, description, prompt }` con el `[step N]`); la salida de
+`execute.after` llega vacía, **sin el ID de la hija**, así que el enlace paso → sesión
+hija se hace buscando la hija recién creada por `parentID` (`session.list({ parentID })`).
+En ese banco el bus no emitió `session.created`, así que no se depende de ese evento.
+
 | Pasa esto | El paso queda | Cómo lo sabe apex |
 |---|---|---|
 | `build` lo delega | En curso | `[step N]` en el encargo de `subagent` |
@@ -204,7 +210,9 @@ Es lo que OpenCode no publicó cuando quitó la lista.
 - Sin swarm: si la lista se ofrece al `build` normal (las actualizaciones serían turnos del
   modelo, justo el coste que midió Manus) o solo existe con el swarm.
 - Convivencia con `experimental.todo` de OpenCode: ignorarlo, desaconsejarlo o reflejar la
-  lista en `todowrite` para que la interfaz la dibuje.
+  lista en `todowrite` para que la interfaz la dibuje. (Fase 0: con el flag activo la
+  herramienta `todowrite` existe, entrada `todos`, y el modelo la usa si se lo piden;
+  apex la detecta por el hook de herramientas.)
 - Si «verificado» merece ser un estado propio que `build` marque.
 
 ## Fuentes

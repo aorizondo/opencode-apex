@@ -284,12 +284,22 @@ Extracción de recursos:
 
 Mecanismo del freno de choques (provisional, revisión 2026-12-08): el evento de
 `permission.evaluate` no trae los argumentos de la herramienta, solo `resources`; el
-único punto con los argumentos es `tool.hook("execute.before")`. Ahí, ante un choque,
-apex llama a `ctx.permission.assert` con la acción **`apex_conflict`** y el recurso como
-`resources`: OpenCode evalúa las reglas de la sesión y, si nada lo permite, pregunta a la
-persona con el motivo. Ventajas: no depende del orden de los hooks de permisos, y ni
-`swarm.autoAllow` ni los defaults del guard la tocan porque es una acción propia. Quien
-quiera silenciarla o endurecerla pone una regla para `apex_conflict` en su configuración.
+único punto con los argumentos es `tool.hook("execute.before")`. Dos opciones, ambas
+viables tras el banco de fase 0:
+
+- **(a) En `evaluate`, con argumentos correlacionados** (verificado 2026-12-08):
+  `execute.before` corre **antes** que `evaluate` para la misma llamada y el
+  `source.id` del permiso es el mismo `Tool.CallID`, así que apex guarda los argumentos
+  por call id en `execute.before` y en `evaluate` pasa el efecto a `ask` con el motivo.
+  Requiere registrar este hook después de los del swarm y el guard (el host los recorre
+  en orden de registro), para que `autoAllow` no lo vuelva a subir a `allow`.
+- **(b) `ctx.permission.assert`** desde `execute.before`, con la acción
+  **`apex_conflict`** y el recurso: OpenCode evalúa las reglas y pregunta. No depende del
+  orden de los hooks y ni `swarm.autoAllow` ni los defaults del guard la tocan porque es
+  una acción propia. Sin probar todavía (pendiente en `ROADMAP.md` #2).
+
+En ambos, quien quiera silenciar o endurecer el freno pone una regla para la acción del
+freno en su configuración.
 
 ### Bifurcaciones
 
@@ -419,10 +429,14 @@ En una sesión aparte (contexto limpio, sin caché que cuidar), programada:
 - Advisor: solo herramientas de lectura de la biblioteca, más las suyas.
 - Bibliotecario: lectura y escritura de la biblioteca, más escritura en el directorio de
   skills aprendidas.
-- Cambio necesario: hoy `ensureAdvisorAgent` sustituye los permisos del agente por una
-  lista fija (`deny *`, `allow execute`, `allow apex_advisor_decide`). Pasa a ser
-  base fija + las reglas que el usuario ponga para ese agente en su configuración de
-  opencode + las herramientas propias al final (la última coincidencia gana).
+- Comprobado en la fase 0 (2026-12-08): **OpenCode ya compone** las reglas — primero las
+  del transform del plugin (la base fija de `ensureAdvisorAgent`), después las de
+  `agents.<id>.permissions` del usuario, y la última coincidencia gana. Así que
+  `ensureAdvisorAgent` se queda como está y las reglas del usuario abren la biblioteca
+  sin cambio de código. Dos matices: `ctx.agent.transform` **no ve** los agentes ni las
+  reglas definidos en el config del usuario (no se puede «leerlas y recolocarlas»), y el
+  usuario puede romper el advisor con `apex_advisor_decide: deny` (documentarlo; apex
+  avisa si detecta timeouts sistemáticos).
 - Cambio necesario en el **guard**: sus defaults dan a `apex-advisor` `deny *` salvo
   `execute` y `apex_advisor_decide` (`guard.ts`), así que con el guard en `enforce` la
   biblioteca quedaría denegada aunque `ensureAdvisorAgent` la permita. Hay que sumar a los
@@ -434,17 +448,26 @@ En una sesión aparte (contexto limpio, sin caché que cuidar), programada:
 - Las sesiones advisor viven en el directorio temporal: las notas del proyecto se le dan
   con rutas absolutas.
 
-Forma orientativa en la configuración de opencode (el formato exacto de `permission` en
-v2 se comprueba en la fase 0):
+Forma en la configuración de opencode (V2, **comprobada en el banco de fase 0 el
+2026-12-08**: la clave es `agents` y `permissions` es un array de reglas; el mapa
+`agent.<id>.permission` es sintaxis V1 y no crea el agente):
 
 ```jsonc
 {
-  "agent": {
+  "agents": {
     "apex-advisor": {
-      "permission": { "localmem_search": "allow", "hindsight_search_pages": "allow", "read": "allow" }
+      "permissions": [
+        { "action": "localmem_search", "resource": "*", "effect": "allow" },
+        { "action": "hindsight_search_pages", "resource": "*", "effect": "allow" },
+        { "action": "read", "resource": "*", "effect": "allow" }
+      ]
     },
     "apex-librarian": {
-      "permission": { "localmem_*": "allow", "hindsight_ingest_document": "ask", "read": "allow" }
+      "permissions": [
+        { "action": "localmem_*", "resource": "*", "effect": "allow" },
+        { "action": "hindsight_ingest_document", "resource": "*", "effect": "ask" },
+        { "action": "read", "resource": "*", "effect": "allow" }
+      ]
     }
   }
 }
