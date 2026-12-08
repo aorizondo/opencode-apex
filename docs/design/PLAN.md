@@ -97,9 +97,12 @@ y enlaza la sesión hija con el paso.
 
 ### Repetir el objetivo sin romper la caché
 
-- apex añade la lista, en 5 a 10 líneas, al final de lo que va al modelo con
-  `ctx.session.hook("context")`, el mismo punto que usa `redact.ts`. **No se guarda en la
-  conversación**: lo anterior no cambia y solo se pagan esas líneas.
+- apex añade la lista, en 5 a 10 líneas (**techo: 10 líneas**; con más pasos, se resumen
+  los terminados en una línea), al final de lo que va al modelo con
+  `ctx.session.hook("context")`, el mismo punto que usa `redact.ts`. El bloque se añade
+  **después** de redact y pasa también por él (títulos de pasos y notas pueden traer
+  secretos). **No se guarda en la conversación**: lo anterior no cambia y solo se pagan
+  esas líneas.
 - Solo en sesiones primarias con una lista activa; los subagentes ya llevan su encargo.
 - Formato:
 
@@ -183,12 +186,8 @@ Es lo que OpenCode no publicó cuando quitó la lista.
 
 ## Fases
 
-0. **Comprobaciones**:
-   - si `tool.hook("execute.before")` ve el texto del encargo de `subagent` y si el
-     resultado trae el `sessionID` de la hija;
-   - efecto del bloque efímero del hook `context` en la caché;
-   - qué pasa si la persona tiene además `experimental.todo: true`;
-   - las de interfaz están en `docs/design/UI.md`.
+0. **Comprobaciones**: consolidadas con las de los otros documentos en
+   `docs/design/ROADMAP.md` (fase 0 común).
 1. **Base**: almacén en el registro, `apex_plan_set`/`update`/`get`, marcas `[step N]`,
    estados automáticos, `/apex-plan`, nota al cerrar, cambios en los prompts de `build` y
    `plan`. Tests con dependencias inyectadas.
@@ -199,7 +198,9 @@ Es lo que OpenCode no publicó cuando quitó la lista.
 
 ## Preguntas abiertas
 
-- Si entra en la 2.0.0 junto con `LEARN.md` y el tour.
+- Entra en la 2.0.0 junto con `LEARN.md` y el tour (provisional, revisión 2026-12-08:
+  es la decisión de alcance registrada; el reparto por fases está en
+  `docs/design/ROADMAP.md`).
 - Sin swarm: si la lista se ofrece al `build` normal (las actualizaciones serían turnos del
   modelo, justo el coste que midió Manus) o solo existe con el swarm.
 - Convivencia con `experimental.todo` de OpenCode: ignorarlo, desaconsejarlo o reflejar la
@@ -218,3 +219,6 @@ Es lo que OpenCode no publicó cuando quitó la lista.
 - **2026-12-08**: primera versión. Antonio duda de que quitar la lista de tareas no
   aporte; se diseña una lista adjunta al plan que mantiene apex por código, compartida por
   swarm y advisor, con medición antes de fijar el valor por defecto.
+- **2026-12-08 (revisión)**: techo de 10 líneas para el bloque recitado y orden fijado
+  con redact (el bloque también se redacta); fase 0 común en `docs/design/ROADMAP.md`;
+  alcance 2.0.0 marcado provisional según la decisión registrada.

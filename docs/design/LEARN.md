@@ -32,7 +32,7 @@ sin perder calidad en lo que recuerda, aunque las sesiones duren días.
 | Modelo | Uno flash (rápido y barato), configurable, cubierto por el mantenimiento de modelos de apex. |
 | Identidad del árbol | Todo lo de un árbol (advisor, cola, cursor, ficha) va ligado al **ID de la sesión raíz**, nunca al directorio, y se guarda en un registro de la máquina en `stateDirectory`. El proyecto es un atributo con historial. Así mover una sesión de proyecto no rompe nada. |
 | Sesiones relacionadas | Registro de sesiones de apex con una ficha por árbol: huella de recursos calculada por código + resumen corto escrito por el advisor. Detección por código; el advisor solo decide si da la pista. Los choques sobre un recurso modificable se frenan sin LLM. |
-| Valores por defecto | `modules.swarm` pasa a `true` (hoy `false`), con `swarm.autoAllow` en `true` también para quien recibe el swarm sin haberlo pedido. Ver «Valores por defecto». |
+| Valores por defecto | `modules.swarm` pasa a `true` (hoy `false`), con `swarm.autoAllow` en `true` también para quien recibe el swarm sin haberlo pedido. `advisor.decisive` pasa a `true` (decisión del 2026-12-08, revisión). Ver «Valores por defecto». |
 | Plan y lista de tareas | Lista adjunta opcionalmente a un plan, mantenida por apex a partir de las delegaciones del swarm y compartida con el advisor: `docs/design/PLAN.md`. |
 | Interfaz | Texto en la sesión, formularios de OpenCode para decisiones, RPC como fuente única y partes gráficas opcionales: `docs/design/UI.md`. |
 | Versión | Se publica como **2.0.0** si incluye todo lo de este diseño (advisor ampliado, sesiones relacionadas, fallos de modelo, swarm por defecto) y el tour de bienvenida (`docs/design/TOUR.md`). |
@@ -98,10 +98,16 @@ registro de sesiones (por máquina): ficha por árbol → choques, paralelos, an
 
 | Papel | Se activa con | Hace | Herramienta | Plazo |
 |---|---|---|---|---|
-| Permisos | Permiso en `ask` (o todos con `evaluate: "all"`) | allow/deny con motivo | `apex_advisor_decide` (existe) | 10 s |
+| Permisos | Permiso en `ask` (o todos con `evaluate: "all"`) | allow/deny con motivo, y con `decisive: true` (nuevo defecto en 2.0.0) la decisión se aplica | `apex_advisor_decide` (existe) | 10 s |
 | Pistas | Tarea nueva, señal o sesión relacionada (abajo) | Busca en la biblioteca; solo si hay algo útil con fuente, deja una nota en la sesión de trabajo | `apex_advisor_hint` | Sin prisa |
 | Consulta | Un agente de trabajo pregunta | Responde con su contexto y la biblioteca | `apex_advisor_ask` (la usan los agentes de trabajo) + `apex_advisor_answer` | 60 s |
-| Aprendizaje | Inactividad del árbol, antes de `idle-compact` | Saca propuestas con evidencia y las manda al bibliotecario | `apex_advisor_propose` | Sin prisa |
+| Aprendizaje | Inactividad del árbol, antes de `idle-compact` (si está activo; viene apagado) | Saca propuestas con evidencia y las manda al bibliotecario | `apex_advisor_propose` | Sin prisa |
+
+**Prioridad dentro de la sesión del advisor.** Las peticiones entran por `steer` al turno
+en curso, y un turno de fondo (pistas, aprendizaje) puede durar más que el plazo de 10 s
+de un permiso. Regla: con un permiso pendiente no arranca trabajo de fondo; y un permiso
+que llega en mitad de un turno de fondo lo corta (`ctx.session.interrupt`) sin avanzar el
+cursor de la cola, así que el fondo se repite entero en la siguiente activación.
 
 El prompt de sistema se organiza por secciones, una por papel, y no contiene nada
 variable entre sesiones (ni fechas, ni títulos, ni índices de la biblioteca), para que el
@@ -115,6 +121,15 @@ apex escucha los eventos de las sesiones de cada árbol y acumula la actividad e
 por árbol (memoria del proceso + registro de la máquina en `stateDirectory`, con el ID de
 la raíz como clave), con un cursor que marca hasta dónde la ha visto ya el advisor. **No la envía periódicamente**: va adjunta a la siguiente activación. Si en una
 hora no hay permisos, señales ni pausa, el advisor no gasta nada.
+
+**Un solo dueño por proceso.** El bus de eventos de OpenCode es global y el plugin se
+instancia una vez por location (también la del directorio temporal del advisor):
+`isForeignEvent` es un filtro de apex, no de OpenCode. Para no duplicar colas, fichas ni
+temporizadores N veces, el recolector, los temporizadores y el cortacircuitos viven en
+una celda de proceso (`Symbol.for`, como el `pending` de `core/advisor-session.ts`) con
+el ID de la raíz como clave, sin filtrar por directorio. Con varios servidores de
+OpenCode en la máquina, las escrituras al registro van con releer-cambiar-escribir (como
+`commitState` del swarm); se comprueba en la fase 0.
 
 ### Filtro (en código, sin tokens)
 
@@ -146,11 +161,12 @@ hora no hay permisos, señales ni pausa, el advisor no gasta nada.
   antecedente al empezar una tarea (ver «Sesiones relacionadas»).
 - **Inactividad**: el árbol lleva `learn.afterIdleMinutes` sin actividad y ha habido al
   menos `minUserTurns` mensajes del usuario o `minToolCalls` llamadas desde la última
-  revisión. Debe correr antes que `idle-compact` (50 min por defecto); la validación de la
-  configuración avisa si no es así.
+  revisión. Si `idle-compact` está activo (viene apagado; 50 min por defecto), debe
+  correr antes; la validación de la configuración avisa si no es así.
 
-Nunca se vigilan: sesiones advisor, la del bibliotecario, `apex-runner`, sesiones
-archivadas.
+Nunca se vigilan: sesiones advisor, la del bibliotecario, `apex-runner`, la sesión del
+tour (`metadata.apexTour`, `docs/design/TOUR.md`: su secreto falso y su webhook no deben
+acabar en fichas ni en propuestas), sesiones archivadas.
 
 ### Tope por activación
 
@@ -164,10 +180,13 @@ archivadas.
   siempre se lee de la caché.
 - **Cola que solo crece**: lo ya enviado no se edita, así que cada turno paga a precio
   completo solo lo nuevo y el resto son lecturas de caché.
-- **Techo** (`context.maxTokens`, 60k orientativo). Al llegar, el advisor escribe una nota
-  de traspaso (≤ `context.carryOverTokens`) y apex deja el contexto en prefijo + nota. Se
-  hace con `ctx.session.hook("context")`, el mismo punto donde `redact.ts` ya reescribe lo
-  que va al modelo. La mayoría de los árboles terminan antes de llegar.
+- **Techo** (`context.maxTokens`, 60k orientativo). Al llegar, apex compacta la sesión
+  advisor con la compactación nativa: `ctx.session.compact` + `ctx.session.hook("compaction")`
+  entregando en `result.summary` la nota de traspaso (≤ `context.carryOverTokens`), sin
+  llamada extra al modelo. El corte queda en el historial de la sesión: sobrevive a
+  reinicios y a descargas del plugin, cosa que un recorte hecho solo en el hook `context`
+  no garantiza (el historial guardado seguiría creciendo y tras un reinicio se enviaría
+  entero). La mayoría de los árboles terminan antes de llegar.
 - **Inactividad**: el recorte se hace justo antes de que caduque la caché, como
   `idle-compact` (50 min con caché de 1 h): ese turno lee de la caché casi gratis y al
   volver solo hay que escribir una base pequeña. Nunca se manda nada solo para mantener
@@ -259,9 +278,25 @@ Extracción de recursos:
 
 | Caso | Cómo se detecta | Qué pasa |
 |---|---|---|
-| **Choque en paralelo** | Dos árboles activos **modifican** el mismo recurso dentro de `related.conflictWindowMinutes` (fichero, despliegue, cambio de esquema, cambio de configuración de un servicio) | Al momento y sin LLM: el permiso de la segunda sesión pasa a `ask` con el motivo («la sesión X cambió solverius/pgsql hace 2 min») y las dos sesiones reciben un aviso. Si el advisor está activo, decide con ese contexto. No cuenta para los límites de pistas. |
+| **Choque en paralelo** | Dos árboles activos **modifican** el mismo recurso dentro de `related.conflictWindowMinutes` (fichero, despliegue, cambio de esquema, cambio de configuración de un servicio) | Al momento y sin LLM: pregunta directa a la persona con el motivo («la sesión X cambió solverius/pgsql hace 2 min»), y las dos sesiones reciben un aviso. El advisor lo recibe solo como nota en su actividad: **nunca re-decide un choque**, ni con `decisive`. No cuenta para los límites de pistas. |
 | **Mismo tema en paralelo** | Recursos o nombres en común con otro árbol activo, o resúmenes parecidos por encima de `related.similarity` | Se adjunta a la siguiente activación del advisor, que decide si da la pista |
 | **Antecedente** | Al empezar una tarea o cambiar de objetivo: búsqueda en el registro por recursos y nombres, por embeddings si los hay, y por título con `session.list({ search })` de OpenCode | Los `related.maxResults` más parecidos, con su antigüedad, van adjuntos a esa activación; el advisor da la pista si vienen al caso |
+
+Mecanismo del freno de choques (provisional, revisión 2026-12-08): el evento de
+`permission.evaluate` no trae los argumentos de la herramienta, solo `resources`; el
+único punto con los argumentos es `tool.hook("execute.before")`. Ahí, ante un choque,
+apex llama a `ctx.permission.assert` con la acción **`apex_conflict`** y el recurso como
+`resources`: OpenCode evalúa las reglas de la sesión y, si nada lo permite, pregunta a la
+persona con el motivo. Ventajas: no depende del orden de los hooks de permisos, y ni
+`swarm.autoAllow` ni los defaults del guard la tocan porque es una acción propia. Quien
+quiera silenciarla o endurecerla pone una regla para `apex_conflict` en su configuración.
+
+### Bifurcaciones
+
+El caso que motiva el diseño es un fork: OpenCode emite `session.forked` y el plugin
+tiene el hook `fork`. Al bifurcar, apex copia la huella y el resumen de la ficha original
+a la nueva y enlaza las dos, así el aviso de paralelo llega desde el primer turno, sin
+esperar a que la copia vuelva a tocar los recursos. Entra en la fase 2.
 
 Formato de las pistas en la sesión de trabajo:
 
@@ -287,7 +322,8 @@ Para saber más, el agente de trabajo usa `apex_session_card(id)` (devuelve la f
 - **Sesiones anteriores al registro**: sin ficha. Se pueden rellenar con una pasada única
   o quedarse solo con el título, que `session.list` ya permite buscar.
 - **Falsos choques**: dos sesiones que editan el mismo fichero a propósito (una revisa lo
-  de la otra). El paso a `ask` es reversible por la persona y la ventana es corta.
+  de la otra). La pregunta `apex_conflict` la contesta la persona al momento, la ventana
+  es corta y una regla `apex_conflict: allow` la silencia del todo.
 
 ## Sesiones movidas de proyecto
 
@@ -296,7 +332,7 @@ Al llegar `session.moved`:
 
 | Pieza | Qué pasa | Qué hace apex |
 |---|---|---|
-| Recolector y temporizadores | Cada instancia de apex solo ve los eventos de su directorio (`isForeignEvent` en `events.ts`): la vieja deja de ver la sesión y la nueva la empieza a ver a mitad | La instancia nueva toma la cola y el cursor del registro de la máquina; la vieja cancela sus temporizadores (aprendizaje, `idle-compact`) |
+| Recolector y temporizadores | Nada cambia de instancia: el bus es global y el recolector tiene un único dueño por proceso, ligado al ID de la raíz (ver «Recolector») | Solo se anota el cambio de proyecto en la cola y en la ficha |
 | Advisor del árbol | Vive fuera del proyecto (directorio temporal): no se mueve | La relación raíz → advisor pasa al registro de la máquina, en vez de `ctx.storage` (que puede ser por directorio; se comprueba en la fase 0), así que sobrevive a reinicios y a cambios de directorio |
 | Contexto del advisor | Su prompt de sistema no se toca (rompería la caché) | Se añade una línea a la actividad: «movida de A a B a las HH:MM» |
 | Ficha del registro | Cambian directorio y proyecto | Se añade el nuevo al historial; las búsquedas de antecedentes y de biblioteca miran todos los proyectos por los que pasó |
@@ -335,8 +371,11 @@ proyecto, persona si aplica, y una confianza.
 - Por cada propuesta: busca en la biblioteca, decide crear, actualizar o descartar, y
   escribe con las herramientas que tenga permitidas.
 - Su entrada son propuestas ya resumidas: sesión pequeña y barata.
-- La aprobación se expresa con permisos: herramientas de escritura en `allow` (entra sola)
-  o en `ask` (espera a la persona).
+- La aprobación se expresa con permisos, pero **en su sesión oculta nadie contestaría un
+  `ask`**: las herramientas de escritura en `allow` entran solas, y las que el usuario
+  tenga en `ask` apex las trata como `deny` dentro de esa sesión; la propuesta queda en la
+  cola de `/learn pending`, donde la persona la aprueba o rechaza (con formulario de
+  OpenCode: `docs/design/UI.md`). Decisión de Antonio, 2026-12-08.
 
 ### Skills aprendidas
 
@@ -349,7 +388,7 @@ proyecto, persona si aplica, y una confianza.
 
 ### Registro y vuelta atrás
 
-- `tool.execute.after` sobre la sesión del bibliotecario: cada escritura queda en
+- `ctx.tool.hook("execute.after")` sobre la sesión del bibliotecario: cada escritura queda en
   `<stateDirectory>/learn/ledger.jsonl` (herramienta, entrada resumida, resultado,
   propuesta de origen, hash antes/después si es un fichero).
 - Skills: copia antes de cada escritura y `/learn rollback <id|last>`.
@@ -358,7 +397,7 @@ proyecto, persona si aplica, y una confianza.
 ### Escáner y entradas no fiables
 
 - Antes de llegar al bibliotecario: `curl … | sh` y similares, envío de datos a hosts
-  externos, marcadores `[SECRET:…]` o `[apex::…]`, patrones de secretos del redact,
+  externos, marcadores `[SECRET:…]` y patrones de secretos del redact,
   Unicode invisible, tamaño máximo.
 - Lo marcado por el escáner y lo que viene de sesiones con entrada no fiable (despertadas
   por eventos de apex: Beeper, webhooks, correo; o con mucho contenido web) queda siempre
@@ -369,7 +408,7 @@ proyecto, persona si aplica, y una confianza.
 En una sesión aparte (contexto limpio, sin caché que cuidar), programada:
 
 - fusiona notas y skills duplicadas;
-- cuenta usos de las skills aprendidas (`tool.execute.after` sobre la herramienta `skill`):
+- cuenta usos de las skills aprendidas (`ctx.tool.hook("execute.after")` sobre la herramienta `skill`):
   sin uso 14 días → `stale`; 30 días → archivada (sale de la carga, sigue en disco).
   Nunca borra; las fijadas (`pin`) se saltan.
 
@@ -384,6 +423,14 @@ En una sesión aparte (contexto limpio, sin caché que cuidar), programada:
   lista fija (`deny *`, `allow execute`, `allow apex_advisor_decide`). Pasa a ser
   base fija + las reglas que el usuario ponga para ese agente en su configuración de
   opencode + las herramientas propias al final (la última coincidencia gana).
+- Cambio necesario en el **guard**: sus defaults dan a `apex-advisor` `deny *` salvo
+  `execute` y `apex_advisor_decide` (`guard.ts`), así que con el guard en `enforce` la
+  biblioteca quedaría denegada aunque `ensureAdvisorAgent` la permita. Hay que sumar a los
+  defaults las herramientas de lectura permitidas al advisor y añadir las reglas de
+  `apex-librarian` (escritura solo en la biblioteca y en `<stateDirectory>/learn/skills/`).
+- En las sesiones del advisor y del bibliotecario ningún `ask` tiene quien lo conteste:
+  la base fija convierte `ask` en `deny` (la del bibliotecario deja la propuesta en
+  `/learn pending`, ver arriba).
 - Las sesiones advisor viven en el directorio temporal: las notas del proyecto se le dan
   con rutas absolutas.
 
@@ -410,7 +457,7 @@ v2 se comprueba en la fase 0):
   "advisor": {
     "enabled": true,
     "model": "tier:fast",               // nivel, "proveedor/modelo#variante" o lista de candidatos
-    "decisive": false,
+    "decisive": true,                   // nuevo defecto en 2.0.0 (hoy false): el advisor resuelve
     "roles": { "permissions": true, "hints": true, "ask": true, "learn": true },
     "feed": { "maxChars": 12000, "maxPermissionChars": 3000 },
     "context": { "maxTokens": 60000, "carryOverTokens": 4000 },
@@ -454,8 +501,9 @@ v2 se comprueba en la fase 0):
     los detecta nadie;
   - la revisión del catálogo (`model.updated`) solo mira los candidatos de los niveles del
     swarm: si el modelo del advisor desaparece del catálogo, nadie lo nota;
-  - sin comprobar: las sesiones advisor viven en el directorio temporal y no se sabe si
-    el `ctx.session.get` del swarm llega a leerlas; si falla, el error solo se registra.
+  - sin comprobar (fase 0, probablemente sin problema porque el bus es global): si el
+    `ctx.session.get` del swarm llega a leer las sesiones advisor del directorio
+    temporal; si falla, el error solo se registra.
 - Cuando el modelo del advisor falla, apex espera los 10 s del plazo, deja el permiso como
   estaba (llega a la persona como pregunta) y lo apunta en la auditoría como «sin decisión
   del advisor (timeout/error)». No recuerda el fallo: con el proveedor caído, cada permiso
@@ -509,6 +557,12 @@ y si no hay, a la persona.
 
 Antonio quiere que `modules.swarm` venga activado por defecto (decisión del 2026-12-08).
 
+`advisor.decisive` pasa a **`true`** (hoy `false` en `core/config.ts` y `advisor.ts`;
+decisión del 2026-12-08, en la revisión de este diseño): el advisor resuelve los `ask`
+en vez de solo anotar la decisión. Sin esto, el paso 3 del tour y la cifra «permisos
+resueltos sin preguntar» no tendrían nada que enseñar. CHANGELOG en «Changed» con cómo
+volver atrás (`"advisor": { "decisive": false }`).
+
 Dónde está hoy el `false`:
 
 - `index.ts`: `validatedConfig.modules?.swarm ?? false`;
@@ -544,27 +598,20 @@ Para publicarlo:
 
 ## Fases
 
-0. **Comprobaciones y medida, sin tocar producción**:
-   - si las reglas de `agent.<id>.permission` de la config de opencode llegan a
-     `ctx.agent.transform`;
-   - si hay lecturas de caché por la ruta del modelo elegido (en especial `acp`);
-   - si un mensaje sintético en la sesión de trabajo se comporta como se espera;
-   - volumen real de actividad por hora tras el filtro, con sesiones de esta máquina;
-   - a qué instancia llega `session.moved` (la del directorio viejo, la del nuevo o
-     ambas), y si los subagentes se mueven con la raíz;
-   - si `ctx.storage` es por directorio;
-   - si `session.list` desde un plugin ve sesiones de otros proyectos;
-   - si `session.execution.failed` de las sesiones advisor (en el directorio temporal)
-     llega a la instancia que las creó, y con qué tipos de error.
+0. **Comprobaciones y medida, sin tocar producción**: la fase 0 es **común a los cuatro
+   documentos** y está consolidada en `docs/design/ROADMAP.md`, con las dependencias
+   entre fases.
 1. **Base**: registro de la máquina con el ID de la raíz como clave; recolector, filtro,
    cola y cursor por árbol; manejo de `session.moved`; actividad adjunta a los permisos;
    permisos del agente configurables; `core/model-tiers.ts` y fallos de modelo
-   (candidatos, bloqueos, cortacircuitos, turno sin respuesta); `modules.swarm` activado
-   por defecto; techo de contexto; `/advisor stats`. Tests con dependencias inyectadas, como `test/idle-compact.test.ts`.
+   (candidatos, bloqueos, cortacircuitos, turno sin respuesta); `modules.swarm` y
+   `advisor.decisive` activados por defecto; techo de contexto (compactación nativa);
+   `/advisor stats`. Tests con dependencias inyectadas, como `test/idle-compact.test.ts`.
 2. **Pistas, consulta y sesiones relacionadas**: activación por tarea nueva y señales,
    `apex_advisor_hint`, `apex_advisor_ask`/`answer`, límites anti-ruido; fichas con huella
-   y resumen (`apex_advisor_card`, `apex_session_card`), choques en paralelo, temas
-   paralelos y antecedentes.
+   y resumen (`apex_advisor_card`, `apex_session_card`), choques en paralelo
+   (`apex_conflict` en `execute.before`), bifurcaciones (hook `fork`), temas paralelos y
+   antecedentes.
 3. **Aprendizaje**: activación por inactividad, `apex_advisor_propose`, escáner,
    bibliotecario, skills aprendidas, registro y rollback.
 4. **Pasada nocturna** y `/learn promote` (subir una skill aprendida al config server).
@@ -587,9 +634,6 @@ Para publicarlo:
 
 ## Preguntas abiertas
 
-- Cómo llega a la persona un permiso en `ask` del bibliotecario, que trabaja en segundo
-  plano: la propia sesión en la app, o una cola `/learn pending` con aviso en la siguiente
-  sesión raíz.
 - Si hay varios servidores de OpenCode en la misma máquina, ¿un bibliotecario por
   servidor basta o hace falta uno por máquina?
 - Perfil por persona: si basta con notas `preference` en la biblioteca que el advisor usa
@@ -598,8 +642,6 @@ Para publicarlo:
   choque), a fijar con los datos de la fase 0.
 - Sesiones de otras máquinas: si las fichas se publican en una biblioteca compartida, y
   cuáles (solo choques sobre recursos de producción, o también resúmenes).
-- Bifurcaciones de una conversación: si el registro las enlaza con la original para
-  avisar desde el primer momento.
 
 ## Historia
 
@@ -623,3 +665,13 @@ Para publicarlo:
   con el tour de bienvenida.
 - **2026-12-08 (plan)**: se añade la lista de tareas adjunta al plan, en un documento
   aparte (`docs/design/PLAN.md`).
+- **2026-12-08 (revisión)**: pasada de revisión contra el código y los tipos de
+  OpenCode 2.4.3. Decisiones de Antonio: `advisor.decisive` a `true` por defecto y
+  aprobación del bibliotecario por `/learn pending`. Correcciones: recolector con un solo
+  dueño por proceso (el bus es global y hay una instancia por location), prioridad de los
+  permisos sobre el trabajo de fondo en la sesión advisor, freno de choques con
+  `apex_conflict` por `permission.assert` en `execute.before` (el evento de permiso no
+  trae los argumentos; **provisional**), los choques nunca los re-decide el advisor,
+  techo de contexto con la compactación nativa (persiste), reglas del guard para la
+  biblioteca y el bibliotecario, bifurcaciones a la fase 2 (hook `fork`), sesión del tour
+  excluida de la vigilancia, y fase 0 común en `docs/design/ROADMAP.md`.

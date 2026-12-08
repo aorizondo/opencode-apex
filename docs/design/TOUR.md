@@ -47,6 +47,9 @@ acompañada de las cifras de la propia persona.
   - **Sesión nueva** «apex · tour» con `tier:fast` (recomendado): no ensucia la sesión de
     trabajo ni gasta su modelo, que puede ser caro.
   - **Sesión actual**, cargando la skill: sin fricción, pero con el modelo de la persona.
+- La sesión del tour se marca con `metadata.apexTour`: el advisor, el registro de
+  sesiones y el aprendizaje no la vigilan (`LEARN.md`), para que el secreto falso y el
+  webhook de demostración no acaben en fichas ni en propuestas.
 
 ### Skill `apex-tour`
 
@@ -61,8 +64,8 @@ acompañada de las cifras de la propia persona.
 | Herramienta | Para qué |
 |---|---|
 | `apex_stats` | Solo lectura: módulos encendidos y apagados, versión, cifras por módulo, modelo en uso por rol. La usan el tour y `/advisor stats` (`LEARN.md`). |
-| `apex_tour_probe` | No hace nada. apex la pone en `ask` con su hook de permisos (como hace guard) para la demostración del advisor; va antes del advisor en el orden de hooks (swarm → guard → advisor). |
-| `apex_tour_fake_secret` | Genera un token falso con un formato que redact reconoce, lo guarda en `<tmpdir>/opencode/apex-tour/` y devuelve su hash, para la demostración de redact. |
+| `apex_tour_probe` | No hace nada. apex la pone en `ask` con su hook de permisos (como hace guard) para la demostración del advisor; va antes del advisor en el orden de hooks (la cadena real es swarm → guard → tempAccess → advisor, en orden de registro). |
+| `apex_tour_fake_secret` | Dos modos. `create`: genera un token falso con un formato que redact reconoce, lo guarda en `<tmpdir>/opencode/apex-tour/` y devuelve su hash. `hash`: recibe un valor y devuelve su hash, para demostrar que la herramienta recibió el valor real aunque el modelo solo viera `[SECRET:…]`. |
 
 ### Aviso de bienvenida
 
@@ -76,7 +79,9 @@ acompañada de las cifras de la propia persona.
     `/apex-tour novedades` (1 min). Para quitar el swarm: `"modules": { "swarm": false }`.»
 - Nunca en subagentes, sesiones advisor, la del bibliotecario, `apex-runner` ni sesiones
   despertadas por eventos.
-- Una vez por máquina y versión; `tour.notice: false` lo apaga.
+- Una vez por máquina y versión; `tour.notice: false` lo apaga. El estado se reclama de
+  forma atómica (crear el fichero con `wx` o equivalente): con varias instancias o varios
+  servidores a la vez, solo una gana y el aviso no sale duplicado.
 
 ### Cifras: «lo que apex ya ha hecho por ti»
 
@@ -107,13 +112,13 @@ el resto de contadores hay que añadirlos.
 |---|---|---|
 | 0. Bienvenida | Qué es apex en una frase, cuánto dura, cómo saltar pasos | — |
 | 1. Lo que ya ha hecho por ti | Sus cifras (tabla anterior). En una instalación nueva se salta: «vuelve en una semana con `/apex-tour cifras`» | Se omite la fila |
-| 2. Redact | `apex_tour_fake_secret` crea un token falso; el agente lee el fichero y solo ve `[SECRET:…]`; se lo pasa a una herramienta que devuelve su hash, que coincide con el del fichero: la herramienta recibió el valor real y el modelo nunca lo vio | Se explica y se dice cómo activarlo |
-| 3. Advisor | `apex_tour_probe` pide permiso y el advisor lo resuelve con un motivo, sin preguntar | La pregunta le llega a la persona: justo lo que el advisor le ahorraría |
+| 2. Redact | `apex_tour_fake_secret` (`create`) crea un token falso; el agente lee el fichero y solo ve `[SECRET:…]`; se lo pasa a `apex_tour_fake_secret` (`hash`), que devuelve un hash que coincide con el del fichero: la herramienta recibió el valor real y el modelo nunca lo vio | Se explica y se dice cómo activarlo |
+| 3. Advisor | `apex_tour_probe` pide permiso y el advisor lo resuelve con un motivo, sin preguntar (`decisive: true`, el defecto de la 2.0.0; con `decisive: false` el tour enseña la anotación y explica la diferencia) | La pregunta le llega a la persona: justo lo que el advisor le ahorraría |
 | 4. Swarm | Una pregunta pequeña y de solo lectura sobre el proyecto, delegada a `explore` con un modelo rápido; tabla de modelos por rol (`apex_swarm_models`); qué permite solo `autoAllow`; la lista del plan (`/apex-plan`) si hay una activa (`docs/design/PLAN.md`) | Se explica; en la 2.0 viene encendido |
-| 5. Automatizaciones (opcional) | Con consentimiento: `apex_webhook` crea un webhook verificado con TTL de 5 min; un `curl` firmado despierta al agente en esta misma sesión; se borra al terminar | Sin consentimiento o sin endpoints: un ejemplo explicado |
+| 5. Automatizaciones (opcional) | Con consentimiento: `apex_webhook` crea un webhook verificado con TTL de 5 min; la propia herramienta del tour firma y envía la petición de prueba (el secreto HMAC nunca pasa por el modelo ni por `shell`) y el evento despierta al agente en esta misma sesión; se borra al terminar | Sin consentimiento o sin endpoints: un ejemplo explicado |
 | 6. Credenciales (si está credential-use) | Formulario con un secreto falso que el agente nunca ve; se borra después | Se omite |
 | 7. Novedades (solo al actualizar) | Swarm por defecto con `autoAllow` (qué se permite ahora solo y cómo volver atrás); advisor con pistas, consulta y sesiones relacionadas; fallos de modelo | — |
-| 8. Tu configuración | Módulos apagados, qué ganaría con cada uno y qué cuesta o arriesga (incluye idle compact y guard, que no tienen demostración); un formulario de OpenCode con un sí/no por módulo (`docs/design/UI.md`); cambios solo con un diff y aprobación | — |
+| 8. Tu configuración | Módulos apagados, qué ganaría con cada uno y qué cuesta o arriesga (incluye idle compact y guard, que no tienen demostración); un formulario de OpenCode con un sí/no por módulo (`docs/design/UI.md`); cambios solo con un diff y aprobación, avisando de que aplicar el cambio pide recargar el plugin o reiniciar el servidor | — |
 | 9. Cierre | Dónde leer más, `/apex-tour <paso>`, `/advisor stats` | — |
 
 - **Instalación nueva**: 0, 2, 3, 4, 5, 6, 8, 9.
@@ -162,14 +167,10 @@ De paso: el README dice que apex «ships one» skill y hoy trae tres (`apex-call
 
 ## Fases
 
-0. **Comprobaciones**:
-   - cómo se ve un mensaje sintético en una sesión recién creada (TUI y app de
-     escritorio) y si el modelo lo recibe (costaría tokens);
-   - si un comando puede crear una sesión y la persona llega a ella con facilidad;
-   - si el hook de permisos de apex puede poner `apex_tour_probe` en `ask` antes del
-     advisor;
-   - si el catálogo de modelos trae precios por token;
-   - cuántos tokens gasta un tour completo con `tier:fast`.
+0. **Comprobaciones**: consolidadas con las de los otros documentos en
+   `docs/design/ROADMAP.md` (fase 0 común). La del orden de hooks ya no hace falta: el
+   host recorre los hooks de `permission.evaluate` en orden de registro (comentario en
+   `index.ts`), así que apex puede registrar el del tour antes del advisor.
 1. **Cifras**: `apex-stats.json`, contadores en cada módulo, `apex_stats`.
 2. **Tour**: comando, skill, `apex_tour_probe`, `apex_tour_fake_secret`, aviso, recorridos
    de instalación nueva y de actualización. Tests del guion con módulos encendidos y
@@ -189,3 +190,9 @@ De paso: el README dice que apex «ships one» skill y hoy trae tres (`apex-call
 - **2026-12-08**: primera versión. Antonio pide un tour que muestre a los usuarios lo que
   aporta apex; se diseña como recorrido guiado con demostraciones en vivo y cifras
   propias, publicado en la 2.0.0.
+- **2026-12-08 (revisión)**: `apex_tour_fake_secret` con dos modos (`create`/`hash`);
+  la petición del webhook la firma y envía la herramienta, no un `curl` del agente;
+  cadena de hooks corregida (swarm → guard → tempAccess → advisor); aviso con reclamo
+  atómico; sesión del tour marcada con `metadata.apexTour` y excluida de la vigilancia;
+  paso 3 condicionado a `decisive` (nuevo defecto `true`); paso 8 avisa de que el cambio
+  pide recargar; fase 0 común en `docs/design/ROADMAP.md`.

@@ -114,7 +114,14 @@ En los tipos de `@opencode/plugin` y `@opencode/client` 2.4.3 y en la documentac
 - Uno a la vez por sesión; si hay otro pendiente de apex, se espera o se agrupa.
 - Cada formulario tiene su equivalente en texto: si no se contesta o se cancela, nada se
   bloquea y lo pendiente sigue disponible por comando.
-- La respuesta llega por `form.replied`; apex la aplica y lo deja escrito en la sesión.
+- La respuesta llega por `form.replied`, pero los eventos `form.*` son **efímeros**
+  (`ephemeral(...)` en `@opencode/schema/form`): si apex se reinicia o se descarga con un
+  formulario pendiente, el evento se pierde. Por eso apex guarda el `formID` y a qué
+  decisión pertenece en el registro de la máquina y, al arrancar, concilia con
+  `session.form.list`/`get` (`Form.Detail.state`): aplica las respondidas y reengancha
+  las pendientes. apex la aplica y lo deja escrito en la sesión.
+- `session.form.*` no está en el `ctx.session` del plugin: apex los crea y consulta por
+  HTTP a su propio servidor (`serverCall`, como ya hace el advisor).
 - Textos cortos: el título dice qué se decide; las descripciones, lo necesario para
   decidir.
 - Nada secreto en títulos ni descripciones (pasan por el motor de redact).
@@ -151,13 +158,8 @@ En los tipos de `@opencode/plugin` y `@opencode/client` 2.4.3 y en la documentac
 
 ## Fases
 
-0. **Comprobaciones**:
-   - un formulario creado por apex se ve en la TUI, la app, la web y con un servidor
-     remoto;
-   - si un formulario pendiente bloquea al agente o el cuadro de texto;
-   - longitud y Markdown en títulos y descripciones;
-   - convivencia con la herramienta `question` y con los permisos pendientes;
-   - si `events.emit` del RPC llega a las partes TUI y de la app de escritorio.
+0. **Comprobaciones**: consolidadas con las de los otros documentos en
+   `docs/design/ROADMAP.md` (fase 0 común).
 1. **Texto y RPC**: mensajes, comandos (`/apex-plan`, `/learn pending`, `/advisor
    stats`) y métodos RPC con eventos.
 2. **Formularios**: aprobar plan, choque en paralelo, cortacircuitos, propuestas de
@@ -185,3 +187,7 @@ En los tipos de `@opencode/plugin` y `@opencode/client` 2.4.3 y en la documentac
 - **2026-12-08**: primera versión. Antonio pregunta qué hay para la app de escritorio y la
   web, además de la TUI, y propone usar formularios de elicitation para presentar
   información.
+- **2026-12-08 (revisión)**: los eventos `form.*` son efímeros, así que apex persiste el
+  `formID` y concilia al arrancar con `session.form.list`/`get`; se anota que
+  `session.form.*` solo es accesible por HTTP desde el plugin; fase 0 común en
+  `docs/design/ROADMAP.md`.
