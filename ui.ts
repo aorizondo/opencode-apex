@@ -132,11 +132,12 @@ function settle(rootID: string, formID: string, outcome: Outcome, now: number = 
   return out.text
 }
 
-/** Manda el texto a la sesión raíz como sintético sin reanudar (best-effort). */
+/** Manda el texto a la sesión raíz como sintético y la despierta para que el agente lo relate (best-effort). */
 async function say(ctx: Plugin.Context, sessionID: string, text: string, description: string): Promise<void> {
   try {
+    // La UI no pinta el texto de un sintético: sin resume la persona no ve nada (visto en vivo 2026-12-08).
     await Effect.runPromise(
-      ctx.session.synthetic({ sessionID: sessionID as never, text, description, resume: false } as never),
+      ctx.session.synthetic({ sessionID: sessionID as never, text, description, resume: true } as never),
     )
   } catch (error) {
     console.error(`[apex.ui] no se pudo dejar el aviso en la sesión: ${String(error)}`)
@@ -196,11 +197,12 @@ export function register(ctx: Plugin.Context, config: UiConfig): Effect.Effect<v
           Effect.gen(function* () {
             const sessionID = String(input.sessionID)
             const text = yield* Effect.promise(() => requestApproval(ctx, sessionID, formsOn))
+            // La UI no pinta el texto de un sintético: sin resume la persona no ve nada (visto en vivo 2026-12-08).
             yield* ctx.session.synthetic({
               sessionID: sessionID as never,
               text,
               description: "apex · plan: aprobación",
-              resume: false,
+              resume: true,
             } as never)
           }).pipe(
             Effect.catchCause((cause) =>

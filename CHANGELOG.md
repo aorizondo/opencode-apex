@@ -73,6 +73,12 @@ All notable changes to `opencode-apex`. Format based on
   only stage; work agents may use `apex_advisor_ask` and `apex_session_card`. Note: an `allow` rule in the guard replaces
   the incoming effect, so these two also lift a host `deny`.
 
+### Fixed
+
+- **Command answers reach the person**: `/apex-plan-approve`, the `/learn-*` answers and the results of their forms are sent
+  with `resume: true`. The UI does not show a synthetic message's text, so with `resume: false` the answer was invisible
+  until the next turn (`/apex-plan` and `/advisor-stats` already resumed).
+
 ### Not yet (LEARN 4)
 
 The nightly pass, merge of duplicate skills and `/learn promote`. The context ceiling (native compaction of the advisor

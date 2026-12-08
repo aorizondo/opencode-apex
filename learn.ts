@@ -515,10 +515,12 @@ export function registerLearn(
       })
     }
 
+    // Respuestas de comandos y de formularios: resume true, la UI no pinta el texto de un sintético
+    // sin reanudar (visto en vivo 2026-12-08).
     const say = (sessionID: string, text: string, description: string) =>
       Effect.promise(() =>
         Effect.runPromise(
-          ctx.session.synthetic({ sessionID: sessionID as never, text, description, resume: false } as never),
+          ctx.session.synthetic({ sessionID: sessionID as never, text, description, resume: true } as never),
         ).catch((error: unknown) => console.error(`[apex.learn] aviso no entregado: ${String(error)}`)),
       )
 
