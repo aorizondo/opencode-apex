@@ -14,7 +14,7 @@
  */
 
 import { mkdirSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { tmpdir, userInfo } from "node:os"
 import { isAbsolute, join, normalize } from "node:path"
 import { randomUUID } from "node:crypto"
 import { Effect } from "effect"
@@ -125,7 +125,18 @@ const MAX_DEPTH = 25
  * árbol cuando la sesión está dentro del root del proyecto, así que aquí NO se
  * inyecta el AGENTS.md del repo.
  */
-export const DEFAULT_ADVISOR_LOCATION = join(tmpdir(), "opencode-apex-advisor")
+/**
+ * Base temporal de las sesiones auxiliares de apex (advisor, bibliotecario), por usuario:
+ * en una máquina multiusuario un nombre fijo en /tmp puede ser de otro usuario (colisión
+ * o squatting). Sigue fuera de $HOME y del proyecto a propósito (ver arriba), y respeta
+ * TMPDIR a través de tmpdir().
+ */
+export function apexTmpBase(): string {
+  const who = typeof process.getuid === "function" ? String(process.getuid()) : userInfo().username.replace(/[^\w.-]/g, "_")
+  return join(tmpdir(), `opencode-apex-${who}`)
+}
+
+export const DEFAULT_ADVISOR_LOCATION = join(apexTmpBase(), "advisor")
 
 /**
  * Archiva la sesión advisor: es ruido en la lista de sesiones de la app de

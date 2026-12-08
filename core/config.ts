@@ -136,7 +136,7 @@ export interface AdvisorConfig {
   hints?: { enabled: boolean; minIntervalMinutes: number; maxPerSession: number; manyCallsThreshold: number }
   ask?: { timeoutMs: number; maxPerSession: number }
   learn?: { enabled: boolean; afterIdleMinutes: number; minUserTurns: number; minToolCalls: number }
-  librarian?: { model: string | string[] }
+  librarian?: { model: string | string[]; location?: string }
   actions: string[]
   decisive: boolean
 }
@@ -371,6 +371,8 @@ const advisorConfigSchema = z.object({
   librarian: z
     .object({
       model: z.union([z.string(), z.array(z.string())]).default("tier:fast"),
+      // Directorio de la sesión del bibliotecario; por defecto <tmpdir>/opencode-apex-<uid>/librarian.
+      location: z.string().optional(),
     })
     .default(() => ({ model: "tier:fast" })),
   // Consulta de los agentes de trabajo (apex_advisor_ask): plazo y tope por sesión.

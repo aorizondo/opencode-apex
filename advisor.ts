@@ -53,6 +53,7 @@ import {
   takeRootActivity,
   advisorRootOf,
   type ServerCall,
+  apexTmpBase,
 } from "./core/advisor-session.js"
 import {
   advanceAdvisorCandidate,
@@ -188,7 +189,7 @@ export interface AdvisorConfig {
   /** Aprendizaje por inactividad (LEARN.md, fase 3). */
   learn?: Partial<LearnSettings>
   /** Bibliotecario: modelo (por defecto `tier:fast`). */
-  librarian?: { model?: string | string[] }
+  librarian?: { model?: string | string[]; location?: string }
   /** `idleCompact.afterMinutes` si el módulo está activo (index.ts): aviso de orden. */
   idleCompactAfterMinutes?: number
   /**
@@ -271,8 +272,13 @@ const DEFAULT_PERMISSION_CHARS = 3000
 const DEFAULT_REVIEW_CHARS = 12000
 /** Herramientas que cuentan como respuesta del advisor en su turno. */
 const ADVISOR_TURN_TOOLS: readonly string[] = [ADVISOR_TOOL_NAME, ...ADVISOR_ONLY_TOOLS, PROPOSE_TOOL]
-/** Bibliotecario: sesión fuera del proyecto, como el advisor (sin AGENTS.md del repo). */
-const LIBRARIAN_LOCATION = join(tmpdir(), "opencode-apex-librarian")
+/**
+ * Bibliotecario: sesión fuera del proyecto, como el advisor (sin AGENTS.md del repo).
+ * Base por usuario (apexTmpBase) para no chocar con otros usuarios de la máquina;
+ * se puede fijar con `advisor.librarian.location`.
+ */
+const librarianLocation = (configured?: string): string =>
+  configured && configured.trim().length > 0 ? configured.trim() : join(apexTmpBase(), "librarian")
 
 /** Evento del hook de permisos (forma real del hook `permission.evaluate`). */
 interface PermissionEvaluationEvent {
@@ -417,7 +423,7 @@ export function register(
       learnController = createLearnController(
         liveLearnDeps(ctx, {
           settings: learnSettings,
-          location: LIBRARIAN_LOCATION,
+          location: librarianLocation(config.librarian?.location),
           busy: () => pendingCount() > 0 || advisorBreakerUntil() !== undefined,
           advisorFor: (rootID) => getOrCreateAdvisorSession(ctx, rootID, config.location),
           promptAdvisor: (advisorID, text) => promptQueued(ctx, advisorID, text),
