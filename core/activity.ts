@@ -133,6 +133,26 @@ export function activityItems(messages: readonly ActivityMessageLike[], redact?:
 const blockCost = (item: ActivityItem): number => item.lines.reduce((sum, line) => sum + line.length + 1, 0)
 
 /**
+ * Cuántos turnos de usuario y llamadas a herramientas hay DESPUÉS del cursor (sin tope de
+ * caracteres: es para decidir si toca una revisión de aprendizaje). Sin cursor, cuenta todo.
+ */
+export function countAfter(items: readonly ActivityItem[], cursor: string | undefined): { userTurns: number; toolCalls: number } {
+  const found = cursor === undefined ? -1 : items.findIndex((item) => item.id === cursor)
+  let userTurns = 0
+  let toolCalls = 0
+  for (const item of items.slice(found + 1)) {
+    for (const line of item.lines) {
+      if (line.startsWith("[usuario] ")) userTurns++
+      else if (line.startsWith("[herramienta] ")) {
+        const grouped = / ×(\d+)$/.exec(line)
+        toolCalls += grouped ? Number(grouped[1]) : 1
+      }
+    }
+  }
+  return { userTurns, toolCalls }
+}
+
+/**
  * Toma el bloque de actividad posterior al cursor, sin pasar de `maxChars`.
  *
  *   - Con cursor conocido: desde el mensaje siguiente, hacia delante. Lo que no

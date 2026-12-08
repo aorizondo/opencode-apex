@@ -20,7 +20,13 @@ export const ADVISOR_AGENT_ID = "apex-advisor"
 export const ADVISOR_TOOL_NAME = "apex_advisor_decide"
 
 /** Herramientas extra del advisor (fase 2): respuesta, pista y resumen de ficha. */
-export const ADVISOR_EXTRA_TOOLS: readonly string[] = ["apex_advisor_answer", "apex_advisor_hint", "apex_advisor_card"]
+export const ADVISOR_EXTRA_TOOLS: readonly string[] = [
+  "apex_advisor_answer",
+  "apex_advisor_hint",
+  "apex_advisor_card",
+  // LEARN fase 3: propuestas de aprendizaje en una revisión de fondo (learn.ts).
+  "apex_advisor_propose",
+]
 
 /** Instrucciones del agente: protocolo de decisión allow/deny. */
 export function advisorSystemPrompt(decisive: boolean): string {

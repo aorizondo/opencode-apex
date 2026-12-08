@@ -61,11 +61,23 @@ All notable changes to `opencode-apex`. Format based on
 - **Forks** (`session.forked`): the copy inherits the original's footprint and summary (`forkedFrom`).
 - **`advisor.quotaCooldownMinutes` and `advisor.stateFile` come from the swarm**: one quota block for both.
 
-### Not yet (LEARN 3)
+- **Learning** (`advisor.learn`, on by default): after a work tree is idle (`afterIdleMinutes`, 10) with enough activity,
+  the advisor proposes what is worth keeping (`apex_advisor_propose`, at most 5 per call). Proposals are scanned (secrets
+  rejected; invisible Unicode, `curl | sh` and data sent to a host flagged), then decided by the hidden `apex-librarian`
+  (`apex_librarian_stage`: create, update or discard). It writes nothing. `/learn-pending` opens an OpenCode form: what is
+  ticked is approved, the rest rejected. Learned skills are written under apex's state directory with a copy of the
+  previous version; `/learn-rollback last|<id>` undoes the last write. Lessons, preferences and corrections are delivered
+  to their session as approved text for it to save with its own tools. Commands: `/learn-pending`, `/learn-approve`,
+  `/learn-reject`, `/learn-rollback`.
+- **Guard defaults**: `apex-advisor` may use `apex_advisor_answer`, `_hint`, `_card` and `_propose`; `apex-librarian` may
+  only stage; work agents may use `apex_advisor_ask` and `apex_session_card`. Note: an `allow` rule in the guard replaces
+  the incoming effect, so these two also lift a host `deny`.
 
-Learning, the librarian and `/learn pending` (they need the UI forms, UI 2). The context ceiling (native compaction
-of the advisor session) waits for production token measurements (ROADMAP fase 0, point 13). The conflict brake uses
-only mechanism (a) of ROADMAP; the `ctx.permission.assert` variant is not implemented.
+### Not yet (LEARN 4)
+
+The nightly pass, merge of duplicate skills and `/learn promote`. The context ceiling (native compaction of the advisor
+session) waits for production token measurements (ROADMAP fase 0, point 13). The conflict brake uses only mechanism (a)
+of ROADMAP; the `ctx.permission.assert` variant is not implemented.
 
 ## [1.5.0] — 2026-12-07
 

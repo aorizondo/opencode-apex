@@ -364,9 +364,62 @@ permission rules were not changed for work agents, and the guard's defaults (`gu
 opt-in) would have to allow `apex_advisor_answer`, `apex_advisor_hint` and `apex_advisor_card`
 for `apex-advisor`, and `apex_advisor_ask` and `apex_session_card` for work agents.
 
+## Learning
+
+apex learns from sessions only through a queue that **you approve**. Nothing is written to a
+library, a skill or a note until you approve it with `/learn-pending` (a form in OpenCode).
+
+**When.** After a work turn, apex starts a timer per session tree (`advisor.learn.afterIdleMinutes`,
+10 by default). If the tree is still idle when it fires, and since the last review there were
+at least `minUserTurns` (6) messages from you or `minToolCalls` (12) tool calls, the advisor of
+that tree gets a background request: review the recent activity and propose what is worth
+keeping. Nothing is asked while a permission is pending or the breaker is open. Set
+`advisor.learn.enabled: false` to turn it off. Keep `afterIdleMinutes` below
+`idleCompact.afterMinutes` (apex warns in the log otherwise): the review must run before the
+cache-expiry compaction.
+
+**Proposals.** The advisor calls `apex_advisor_propose` (at most 5 per call) with `type`
+(`skill`, `skill.suggest`, `lesson`, `preference`, `correction`), `title`, `body`, `evidence`
+(a quote from you or a concrete step), and optionally `project`, `person` and `confidence`.
+A `preference` needs your literal quote in `evidence`. Each proposal is scanned first:
+- **rejected:** a secret (a `[SECRET:…]` marker or anything the redaction engine finds), or
+  too long;
+- **kept with a warning:** invisible Unicode, `curl … | sh`, sending data to a host. The
+  warning is shown in the approval form.
+
+**The librarian.** Accepted proposals go to `apex-librarian`, a hidden agent with one session
+per server. It searches the library with the read tools you allow it and decides, with
+`apex_librarian_stage`, to *create*, *update* (a learned skill, by id) or *discard* each one.
+It writes nothing itself: its only tools are execute and that one. You can give it read access
+to your library in `agents.apex-librarian.permissions` in your configuration.
+
+**Approval.** `/learn-pending` lists what is staged and opens a form: the proposals as options,
+with type, action, evidence and warnings. What you tick is saved; what you leave unticked is
+rejected. Nothing is ticked by default. The form is answered in the interface; the answer is
+applied once, even when several servers hear the event, and reconciled at start-up.
+- **skill / skill.suggest:** a learned skill is written to apex's store
+  (`<state>/apex/learn/skills/learned-…/SKILL.md`) with the previous version copied first. A
+  suggestion for a skill that is not apex's goes to `suggestions/` and is never edited.
+- **lesson / preference / correction:** apex cannot write to your library (it does not know
+  its backend). The approved text is delivered to the session the proposal came from, as an
+  instruction to save it with your own tools.
+
+**Undo.** `/learn-rollback last` (or `/learn-rollback learned-<name>`) undoes the last write to
+a learned skill: restores the copy, or deletes the skill if it was new. Each undo is recorded in
+`ledger.jsonl`. Library writes made by your session cannot be undone by apex; a correction is
+the way back there.
+
+**Commands.** `/learn-pending` (the form), `/learn-approve <id>`, `/learn-reject <id>`,
+`/learn-rollback <id|last>`. The names use hyphens, like `/advisor-stats`.
+
+Live-only (not verified without OpenCode): when the timer actually fires in a running
+session; how the form looks in the TUI and the app; whether command arguments reach the
+command (apex reads them from the prompt text); that the librarian really finds the library
+through the tools you allow; and the delivery of approved library items to their session.
+
 ## Not done yet
 
-- Learning and the librarian (LEARN phase 3): needs the UI forms (`/learn pending`).
+- The nightly pass, merge of duplicate skills and `/learn promote` (LEARN phase 4).
 - The context ceiling (native compaction of the advisor session): waits for production token
   measurements.
 - The one-time notice in the root session when the breaker opens.

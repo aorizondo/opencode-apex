@@ -79,6 +79,8 @@ function getModuleConfigs(userConfig: ApexConfig): ModuleConfigs {
       enabled: userConfig.modules?.advisor ?? true,
       quotaCooldownMinutes: userConfig.swarm?.quotaCooldownMinutes,
       stateFile: userConfig.swarm?.stateFile,
+      // Aviso de orden: la revisión de aprendizaje debe correr antes de idle-compact (LEARN.md).
+      idleCompactAfterMinutes: userConfig.modules?.idleCompact ? (userConfig.idleCompact?.afterMinutes ?? 50) : undefined,
     },
     // Opt-in: sin reglas no hace nada útil, y con reglas mal puestas bloquea al
     // agente, así que se activa a mano.

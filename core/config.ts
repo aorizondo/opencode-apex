@@ -135,6 +135,8 @@ export interface AdvisorConfig {
   }
   hints?: { enabled: boolean; minIntervalMinutes: number; maxPerSession: number; manyCallsThreshold: number }
   ask?: { timeoutMs: number }
+  learn?: { enabled: boolean; afterIdleMinutes: number; minUserTurns: number; minToolCalls: number }
+  librarian?: { model: string | string[] }
   actions: string[]
   decisive: boolean
 }
@@ -356,6 +358,21 @@ const advisorConfigSchema = z.object({
       manyCallsThreshold: z.number().int().positive().default(12),
     })
     .default(() => ({ enabled: true, minIntervalMinutes: 15, maxPerSession: 5, manyCallsThreshold: 12 })),
+  // Aprendizaje por inactividad (LEARN.md, fase 3): cuándo revisa el advisor un árbol ocioso.
+  learn: z
+    .object({
+      enabled: z.boolean().default(true),
+      afterIdleMinutes: z.number().positive().default(10),
+      minUserTurns: z.number().int().positive().default(6),
+      minToolCalls: z.number().int().positive().default(12),
+    })
+    .default(() => ({ enabled: true, afterIdleMinutes: 10, minUserTurns: 6, minToolCalls: 12 })),
+  // Bibliotecario (apex-librarian): modelo; por defecto un nivel rápido.
+  librarian: z
+    .object({
+      model: z.union([z.string(), z.array(z.string())]).default("tier:fast"),
+    })
+    .default(() => ({ model: "tier:fast" })),
   // Consulta de los agentes de trabajo (apex_advisor_ask): plazo de la respuesta.
   ask: z
     .object({
@@ -510,6 +527,8 @@ export const apexConfigSchema = z.object({
     },
     hints: { enabled: true, minIntervalMinutes: 15, maxPerSession: 5, manyCallsThreshold: 12 },
     ask: { timeoutMs: 60000 },
+    learn: { enabled: true, afterIdleMinutes: 10, minUserTurns: 6, minToolCalls: 12 },
+    librarian: { model: "tier:fast" },
   })),
   guard: guardConfigSchema.default(() => ({
     mode: "report" as const,

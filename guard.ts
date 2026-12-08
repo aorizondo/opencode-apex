@@ -26,6 +26,9 @@ import { Effect } from "effect"
 import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { homedir } from "node:os"
+import { ADVISOR_EXTRA_TOOLS } from "./core/advisor-agent.js"
+import { ASK_TOOL, SESSION_CARD_TOOL } from "./core/advisor-ask.js"
+import { LIBRARIAN_AGENT_ID, LIBRARIAN_STAGE_TOOL } from "./core/learn-librarian.js"
 import {
   decide,
   GuardReport,
@@ -61,6 +64,18 @@ export function createDefaultGuardConfig(): GuardConfigShape & { enabled: boolea
         { action: "*", effect: "deny", reason: "el advisor solo decide; no toca el workspace" },
         { action: "execute", effect: "allow" },
         { action: ADVISOR_TOOL, effect: "allow" },
+        // Fase 2 y 3: respuesta a consultas, pistas, resumen de ficha y propuestas (advisor-agent.ts).
+        ...ADVISOR_EXTRA_TOOLS.map((action) => ({ action, effect: "allow" as const })),
+      ],
+      [LIBRARIAN_AGENT_ID]: [
+        { action: "*", effect: "deny", reason: "el bibliotecario no escribe: deja su decisión en la cola de /learn-pending" },
+        { action: "execute", effect: "allow" },
+        { action: LIBRARIAN_STAGE_TOOL, effect: "allow" },
+      ],
+      // Agentes de trabajo: consultar al advisor y leer una ficha (ambas solo leen o preguntan).
+      "*": [
+        { action: ASK_TOOL, effect: "allow" },
+        { action: SESSION_CARD_TOOL, effect: "allow" },
       ],
     },
   }

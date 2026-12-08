@@ -274,6 +274,8 @@ are described in [ADVISOR.md](ADVISOR.md#model-choice-and-failover). In short:
   manyCallsThreshold) and `advisor.ask.timeoutMs`: see [ADVISOR.md](ADVISOR.md#related-sessions-and-clashes).
 - The advisor uses `swarm.quotaCooldownMinutes` and `swarm.stateFile` too, so one quota block
   applies to both.
+- `advisor.learn` (enabled, afterIdleMinutes, minUserTurns, minToolCalls) and
+  `advisor.librarian.model` (`tier:fast` by default): see [ADVISOR.md](ADVISOR.md#learning).
 
 ## Idle compact
 

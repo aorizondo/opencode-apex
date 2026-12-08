@@ -16,6 +16,9 @@
 import type { PlanState } from "../plan.js"
 
 export const PLAN_APPROVAL_KIND = "plan-approval" as const
+/** Formulario de /learn-pending: qué propuestas de aprendizaje se aprueban (learn.ts). */
+export const LEARN_APPROVAL_KIND = "learn-approval" as const
+export const LEARN_APPROVE_KEY = "approve"
 export const PLAN_STEPS_KEY = "steps"
 /** Formularios resueltos que se conservan por ficha (los pendientes siempre se conservan). */
 const MAX_SETTLED_KEPT = 20
@@ -46,7 +49,7 @@ export type FormState = "pending" | "answered" | "cancelled"
 
 export interface PendingForm {
   formID: string
-  kind: typeof PLAN_APPROVAL_KIND
+  kind: typeof PLAN_APPROVAL_KIND | typeof LEARN_APPROVAL_KIND
   /** ID de la sesión raíz donde está el formulario (y la ficha). */
   rootID: string
   /** Directorio de la instancia que lo creó: desde ahí se consulta al reconciliar. */
@@ -54,7 +57,7 @@ export interface PendingForm {
   createdAt: number
   state: FormState
   /** IDs de paso que el formulario ofrecía (los pendientes en el momento de crearlo). */
-  offered: number[]
+  offered: (number | string)[]
   resolvedAt?: number
 }
 
@@ -240,4 +243,70 @@ export function interpret(outcome: Outcome, offered: number[], plan: PlanState |
   if (!parsed) return { kind: "invalid" }
   if (!plan?.active) return { kind: "inactive" }
   return { kind: "applied", keep: parsed.keep, skip: parsed.skip }
+}
+
+/** Formularios de aprobación del plan pendientes (los de aprendizaje son de otro dueño). */
+export function pendingPlanForms(parcel: UiParcel | undefined): PendingForm[] {
+  return pendingForms(parcel).filter((form) => form.kind === PLAN_APPROVAL_KIND)
+}
+
+/** Formularios de aprendizaje pendientes. */
+export function pendingLearnForms(parcel: UiParcel | undefined): PendingForm[] {
+  return pendingForms(parcel).filter((form) => form.kind === LEARN_APPROVAL_KIND)
+}
+
+/** Propuesta que se puede ofrecer en el formulario de aprobación. */
+export interface LearnOffer {
+  readonly id: string
+  readonly type: string
+  readonly title: string
+  readonly evidence: string
+  readonly flags: readonly string[]
+  readonly action?: string
+  readonly target?: string
+}
+
+/** Un multiselect con las propuestas en espera: marcar = aprobar; no marcar = rechazar. */
+export function learnApprovalDraft(
+  offers: readonly LearnOffer[],
+  redact: (text: string) => string = identity,
+): { draft: FormDraft; offered: string[] } | null {
+  if (offers.length === 0) return null
+  const options: FormOption[] = offers.map((offer) => {
+    const action = offer.action ? `${offer.action}${offer.target ? ` → ${offer.target}` : ""}` : "sin decidir"
+    const warnings = offer.flags.length > 0 ? ` · ⚠ ${offer.flags.join(", ")}` : ""
+    return {
+      value: offer.id,
+      label: truncate(`[${offer.type}] ${redact(offer.title)}`, 120),
+      description: truncate(`${action} · ${redact(offer.evidence)}${warnings}`, 240),
+    }
+  })
+  return {
+    draft: {
+      title: truncate(`Aprendizaje: ${offers.length} propuesta(s) para aprobar`, 120),
+      fields: [
+        {
+          key: LEARN_APPROVE_KEY,
+          type: "multiselect",
+          title: "Aprobar",
+          description: "Marca las que quieras guardar. Las que no marques se rechazan. Nada se escribe sin aprobarlo aquí.",
+          required: false,
+          options,
+        },
+      ],
+    },
+    offered: offers.map((offer) => offer.id),
+  }
+}
+
+/** Respuesta del formulario de aprendizaje: aprobadas y rechazadas, de las ofrecidas. Null si no tiene la forma. */
+export function parseLearnApproval(answer: unknown, offered: readonly string[]): { approve: string[]; reject: string[] } | null {
+  if (typeof answer !== "object" || answer === null) return null
+  const value = (answer as Record<string, unknown>)[LEARN_APPROVE_KEY]
+  if (value !== undefined && (!Array.isArray(value) || !value.every((item) => typeof item === "string"))) return null
+  const chosen = new Set((value as string[] | undefined) ?? [])
+  return {
+    approve: offered.filter((id) => chosen.has(id)),
+    reject: offered.filter((id) => !chosen.has(id)),
+  }
 }

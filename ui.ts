@@ -29,6 +29,7 @@ import {
   applyApproval,
   interpret,
   pendingForms,
+  pendingPlanForms,
   planApprovalDraft,
   reconcileForm,
   settleForm,
@@ -82,7 +83,7 @@ async function requestApproval(ctx: Plugin.Context, sessionID: string, formsOn: 
   const plan = record.plan as PlanState | undefined
   if (!plan?.active) return "[apex · plan] No hay ninguna lista activa en esta tarea."
 
-  const open = pendingForms(parcelOf(record.ui))
+  const open = pendingPlanForms(parcelOf(record.ui))
   if (open.length > 0) {
     return `[apex · plan] Ya hay un formulario de aprobación sin contestar (${open[0]?.formID}). Contéstalo o cancélalo en la interfaz.`
   }
@@ -119,7 +120,7 @@ function settle(rootID: string, formID: string, outcome: Outcome, now: number = 
     const { parcel, settled } = settleForm(parcelOf(record.ui), formID, outcome.kind === "answered" ? "answered" : "cancelled", now)
     if (!settled) return record
     const plan = record.plan as PlanState | undefined
-    const settlement = interpret(outcome, settled.offered, plan)
+    const settlement = interpret(outcome, settled.offered as number[], plan)
     out.text = settlementText(settlement)
     if (settlement.kind !== "applied" || !plan) return { ...record, ui: parcel }
     return { ...record, ui: parcel, plan: applyApproval(plan, settlement.skip, now) }
@@ -146,7 +147,7 @@ async function onFormEvent(ctx: Plugin.Context, event: unknown): Promise<void> {
     const sessionID = typeof e.data?.sessionID === "string" ? e.data.sessionID : ""
     if (!formID || !sessionID) return
     // Los formularios de apex están en la sesión raíz y en la ficha; lo demás no es nuestro.
-    const known = pendingForms(parcelOf(readRecord(sessionID).ui)).some((form) => form.formID === formID)
+    const known = pendingPlanForms(parcelOf(readRecord(sessionID).ui)).some((form) => form.formID === formID)
     if (!known) return
     const outcome: Outcome =
       e.type === "form.replied" ? { kind: "answered", answer: e.data?.answer } : { kind: "cancelled" }
@@ -160,7 +161,7 @@ async function onFormEvent(ctx: Plugin.Context, event: unknown): Promise<void> {
 /** Al arrancar: cierra lo que se contestó o se canceló mientras apex no escuchaba. */
 async function reconcilePending(ctx: Plugin.Context): Promise<void> {
   for (const record of listRecords()) {
-    for (const form of pendingForms(parcelOf(record.ui))) {
+    for (const form of pendingPlanForms(parcelOf(record.ui))) {
       try {
         const remote = await getForm(serverJson(form.directory), form.rootID, form.formID)
         const action = reconcileForm(form, remote)
