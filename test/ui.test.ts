@@ -209,5 +209,9 @@ check("ui.forms false se respeta", apexConfigSchema.parse({ ui: { forms: false }
 check("ui.forms valor inválido rechazado", apexConfigSchema.safeParse({ ui: { forms: "sí" } }).success === false)
 check("modules.ui se acepta", apexConfigSchema.safeParse({ modules: { ui: true } }).success === true)
 
+// OpenCode recorre `events` de la definición RPC al registrar: sin la clave, apex no carga (visto en el 4096).
+const { UI_RPC_DEFINITION } = await import(`${APEX}/ui.ts`)
+check("definición RPC de ui con `events`", typeof UI_RPC_DEFINITION.events === "object" && UI_RPC_DEFINITION.events !== null)
+
 console.log(`\n${passed} ok, ${failed} fallos`)
 if (failed > 0) process.exit(1)

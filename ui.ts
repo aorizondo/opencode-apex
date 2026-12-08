@@ -68,6 +68,8 @@ export const UI_RPC_DEFINITION = {
     /** `{ sessionID }` → `{ rootID, forms }`: formularios de apex sin contestar. */
     "forms.pending": { input: SESSION_INPUT, output: ANY },
   },
+  // OpenCode recorre `events` al registrar (Object.entries): sin la clave, la carga de apex muere.
+  events: {},
 } as const
 
 /** Redacción del motor de redact (si el módulo está activo): títulos y descripciones sin secretos. */
