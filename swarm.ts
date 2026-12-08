@@ -37,6 +37,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { stateDirectory } from "./core/server-endpoint.js"
+import { withFileLock } from "./core/registry.js"
 import { loadPackagedSkills } from "./core/skills.js"
 import { decideRole, denyMessage, rolePolicies } from "./core/swarm-policy.js"
 import { recordDecision } from "./guard.js"
@@ -381,9 +382,13 @@ export function writeState(file: string, state: SwarmState): void {
  * lo que hay ahora y escribe. Devuelve lo escrito.
  */
 export function commitState(file: string, change: (disk: SwarmState) => SwarmState): SwarmState {
-  const next = change(readState(file))
-  writeState(file, next)
-  return next
+  // Con bloqueo entre procesos: sin él, releer-cambiar-escribir perdía el 70 % de las
+  // escrituras concurrentes (medido en la fase 0 de 2.0, ver core/registry.ts).
+  return withFileLock(file, () => {
+    const next = change(readState(file))
+    writeState(file, next)
+    return next
+  })
 }
 
 /** Bloquea un proveedor. Si ya estaba bloqueado, gana el vencimiento más tardío. */

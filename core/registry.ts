@@ -17,7 +17,7 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { stateDirectory } from "./server-endpoint.js"
 
 /** Ficha de un árbol. `updatedAt` lo mantiene `commitRecord`. */
@@ -76,9 +76,10 @@ function sleepSync(ms: number): void {
  * proceso muerto y se retira. Si no se consigue en `waitMs`, se sigue sin él
  * (mejor una posible pérdida que dejar sin plan a la sesión) y se avisa.
  */
-function withLock<T>(dir: string, rootID: string, run: () => T, waitMs = 5000, staleMs = 10_000): T {
-  mkdirSync(dir, { recursive: true })
-  const lock = `${fileFor(dir, rootID)}.lock`
+export function withFileLock<T>(file: string, run: () => T, waitMs = 5000, staleMs = 10_000): T {
+  mkdirSync(dirname(file), { recursive: true })
+  const lock = `${file}.lock`
+  const rootID = file
   const deadline = Date.now() + waitMs
   let held = false
   while (!held) {
@@ -119,7 +120,7 @@ export function commitRecord(
   dir: string = registryDirectory(),
   now: number = Date.now(),
 ): RootRecord {
-  return withLock(dir, rootID, () => {
+  return withFileLock(fileFor(dir, rootID), () => {
     const next = { ...change(readRecord(rootID, dir)), rootID, updatedAt: now }
     writeRecord(dir, next)
     return next
