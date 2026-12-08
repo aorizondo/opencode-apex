@@ -22,6 +22,8 @@
 import { Effect, Stream } from "effect"
 import type { Scope } from "effect"
 import { randomUUID } from "node:crypto"
+import { mkdirSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import type { Plugin } from "@opencode/plugin/effect"
 import { commitRecord, notePlace, readRecord } from "./core/registry.js"
 import { resolveRootSessionID } from "./core/advisor-session.js"
@@ -200,6 +202,52 @@ export function renderPlan(plan: PlanState): string {
     const note = step.note ? ` · ${step.note}` : ""
     lines.push(`${ICONS[step.status]} ${step.id} ${step.title}${who}${step.status === "in-progress" ? child : note ? note : ""}`)
   }
+  return lines.join("\n")
+}
+
+/** Marca de cada estado en la lista de Markdown (`- [x]`, `- [/]`…). */
+const MARKS: Record<StepStatus, string> = {
+  pending: " ",
+  "in-progress": "/",
+  delivered: "x",
+  blocked: "!",
+  failed: "!",
+  skipped: "~",
+}
+
+/** Una sola línea: los saltos de línea de un título o una nota romperían la lista de Markdown. */
+const oneLine = (text: string): string => text.replace(/\s*\r?\n\s*/g, " ").trim()
+
+/**
+ * El plan como fichero Markdown para que la persona lo vea en el panel (`apex_plan_show`).
+ * Distinto de renderPlan: título, metadatos, checkboxes y ancla `<!-- step: N -->` por paso,
+ * y una sección de comentarios para que la persona escriba sobre el plan.
+ */
+export function renderPlanMarkdown(plan: PlanState): string {
+  const goalLine = oneLine(plan.goal.split("\n").find((line) => line.trim().length > 0) ?? plan.goal)
+  const delivered = plan.steps.filter((step) => step.status === "delivered").length
+  const lines = [
+    `# Plan: ${goalLine}`,
+    "",
+    `- Versión: ${plan.version}`,
+    `- Estado: ${plan.active ? "activo" : "cerrado"}`,
+    `- Entregados: ${delivered}/${plan.steps.length}`,
+    "",
+    "## Pasos",
+    "",
+  ]
+  for (const step of plan.steps) {
+    const who = step.specialist ? ` _(${step.specialist})_` : ""
+    const note = step.note ? ` — ${oneLine(step.note)}` : ""
+    lines.push(`- [${MARKS[step.status]}] ${step.id}. ${oneLine(step.title)}${who}${note} <!-- step: ${step.id} -->`)
+  }
+  lines.push(
+    "",
+    "## Comentarios",
+    "",
+    "_Escribe aquí tus comentarios sobre el plan; apex los vigilará más adelante._",
+    "",
+  )
   return lines.join("\n")
 }
 
@@ -417,6 +465,47 @@ export function register(
             const plan = readPlan(rootID)
             if (!plan) return { output: { active: false } }
             return { output: { active: plan.active, version: plan.version, goal: plan.goal, steps: plan.steps, rendered: renderPlan(plan) } }
+          }),
+      })
+
+      editor.add({
+        name: "apex_plan_show",
+        description:
+          "Escribe el plan de esta tarea en un fichero Markdown del proyecto (.opencode/apex/plans/) y devuelve su ruta. " +
+          "Tras llamarla, ENSEÑA ese fichero a la persona: ábrelo en el panel (shown file). Citar la ruta no basta.",
+        input: { type: "object", properties: {}, additionalProperties: false },
+        output: {
+          type: "object",
+          properties: {
+            shown: { type: "boolean" },
+            path: { type: "string" },
+            relative: { type: "string" },
+            steps: { type: "integer" },
+            version: { type: "integer" },
+            reason: { type: "string" },
+          },
+          required: ["shown"],
+        },
+        execute: (_rawInput: unknown, context) =>
+          Effect.promise(async () => {
+            const rootID = await root(String(context.sessionID))
+            const plan = readPlan(rootID)
+            if (!plan) return { output: { shown: false, reason: "sin plan activo" } }
+            // Mismo criterio que el resto de módulos: el directorio del proyecto de la sesión.
+            const directory = ctx.location?.directory ?? process.cwd()
+            const plansDir = join(directory, ".opencode", "apex", "plans")
+            const file = `plan-${rootID.slice(-8)}.md`
+            mkdirSync(plansDir, { recursive: true })
+            writeFileSync(join(plansDir, file), renderPlanMarkdown(plan), "utf8")
+            return {
+              output: {
+                shown: true,
+                path: join(plansDir, file),
+                relative: join(".opencode", "apex", "plans", file),
+                steps: plan.steps.length,
+                version: plan.version,
+              },
+            }
           }),
       })
     })

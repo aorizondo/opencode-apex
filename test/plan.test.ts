@@ -15,6 +15,7 @@ const {
   patchStep,
   applyUpdate,
   renderPlan,
+  renderPlanMarkdown,
   summarizeUnfinished,
   planFingerprint,
 } = await import(`${APEX}/plan.ts`)
@@ -122,6 +123,22 @@ const done = applyUpdate(p4, { set: [{ id: 2, status: "delivered" }] }, t0 + 6)
 check("summarize sin pendientes → null", summarizeUnfinished(done) === null)
 check("fingerprint cambia con el estado", planFingerprint(p4) !== planFingerprint(done))
 check("fingerprint estable", planFingerprint(p4) === planFingerprint(p4))
+
+// --- renderPlanMarkdown (fichero que ve la persona: apex_plan_show) ----------
+
+const mdPlan = patchStep(patchStep(plan, 1, { status: "delivered" }, t0 + 7), 2, { status: "in-progress" }, t0 + 7)
+const md = renderPlanMarkdown(mdPlan)
+check("markdown: título con la primera línea del objetivo", md.startsWith("# Plan: migrar la base sin cambiar la API\n"), md)
+check("markdown: paso entregado con [x] y especialista", md.includes("- [x] 1. Leer la configuración _(explore)_ <!-- step: 1 -->"), md)
+check("markdown: paso en curso con [/]", md.includes("- [/] 2. Migrar el esquema _(fixer)_ <!-- step: 2 -->"), md)
+check("markdown: paso pendiente con [ ] y ancla estable", md.includes("- [ ] 3. Verificar _(explore)_ <!-- step: 3 -->"), md)
+check("markdown: sección de comentarios tras los pasos", md.includes("## Comentarios") && md.indexOf("## Comentarios") > md.indexOf("## Pasos"), md)
+check("markdown: saltado con [~] y bloqueado con [!] + nota", (() => {
+  const text = renderPlanMarkdown(p4)
+  return text.includes("- [~] 1. Leer la configuración _(explore)_ <!-- step: 1 -->") &&
+    text.includes("- [!] 2. Migrar el esquema _(fixer)_ — user <!-- step: 2 -->") &&
+    text.includes("- [x] 4. Desplegar _(build)_ <!-- step: 4 -->")
+})(), renderPlanMarkdown(p4))
 
 // --- registro de la máquina ---------------------------------------------------
 
