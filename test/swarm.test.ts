@@ -574,6 +574,34 @@ console.log("\n5. tune: ajustar una sesión hija en vez de abrir otra")
   )
 }
 
+console.log("\n6. Niveles compartidos (core/model-tiers.ts) y valores por defecto")
+{
+  const tiersMod = await import(`${APEX}/core/model-tiers.ts`)
+  const learned = { tiers: { fast: ["p/learned#low"] }, known: [] }
+  const fromTiers = tiersMod.tierCandidatesOf("fast", { fast: ["p/config#low", "p/learned#low"] }, learned)
+  check(
+    "tierCandidatesOf: aprendido, luego config, luego fábrica, sin repetir",
+    same(fromTiers.slice(0, 2), ["p/learned#low", "p/config#low"]) && new Set(fromTiers).size === fromTiers.length && fromTiers.includes(tiersMod.DEFAULT_TIERS.fast[0]),
+    fromTiers,
+  )
+  check(
+    "swarm.tierCandidates y model-tiers dan lo mismo (re-exportación)",
+    same(tierCandidates("fast", { tiers: { fast: "p/config#low" } }, learned), tiersMod.tierCandidatesOf("fast", { fast: "p/config#low" }, learned)),
+  )
+  check("swarm re-exporta pickModel y QUOTA_ERROR_TYPES del módulo común", pickModel === tiersMod.pickModel && QUOTA_ERROR_TYPES === tiersMod.QUOTA_ERROR_TYPES)
+  const lockFile = join(TMP, "tiers-state.json")
+  for (let i = 0; i < 3; i++) tiersMod.commitState(lockFile, (disk: any) => ({ ...disk, known: [...disk.known, `p/m${i}`] }))
+  const committed = tiersMod.readState(lockFile)
+  check(
+    "commitState: escrituras seguidas se acumulan y no deja el bloqueo",
+    same(committed.known, ["p/m0", "p/m1", "p/m2"]) && !existsSync(`${lockFile}.lock`),
+    committed,
+  )
+  const defaults = apexConfigSchema.parse({})
+  check("advisor.decisive viene a true por defecto (2.0.0)", defaults.advisor.decisive === true)
+  check("advisor.decisive: false sigue siendo válido", apexConfigSchema.parse({ advisor: { decisive: false } }).advisor.decisive === false)
+}
+
 console.log(`\n${passed} pasan, ${failed} fallan`)
 if (failed > 0) process.exit(1)
 process.exit(0)

@@ -1,6 +1,7 @@
 /**
  * Apex Swarm: build como orquestador y un equipo de subagentes, cada uno con su modelo y
- * su esfuerzo. Opt-in (`modules.swarm`).
+ * su esfuerzo. Activado por defecto desde 2.0.0 (`modules.swarm`; `false` lo apaga).
+ * Los niveles, el estado común y los bloqueos viven en core/model-tiers.ts.
  *
  * - Agentes: build (orquestador), plan, y los subagentes explore, researcher, fixer,
  *   oracle, git-ops y observer. `general` se oculta: con menos roles el orquestador
@@ -34,10 +35,29 @@
 import { Cause, Effect, Semaphore, Stream } from "effect"
 import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
-import { dirname, join } from "node:path"
-import { stateDirectory } from "./core/server-endpoint.js"
-import { withFileLock } from "./core/registry.js"
+import {
+  asList,
+  blockedSet,
+  commitState,
+  defaultStateFile,
+  formatModel,
+  isQuotaFailure,
+  liveBlocks,
+  parseModel,
+  pickModel,
+  QUOTA_ERROR_TYPES,
+  readState,
+  refOf,
+  tierCandidatesOf,
+  TIERS,
+  withBlock,
+  withHandled,
+  withoutBlock,
+  type Catalog,
+  type ModelChoice,
+  type SwarmState,
+  type Tier,
+} from "./core/model-tiers.js"
 import { loadPackagedSkills } from "./core/skills.js"
 import { decideRole, denyMessage, rolePolicies } from "./core/swarm-policy.js"
 import { recordDecision } from "./guard.js"
@@ -57,20 +77,13 @@ import {
   apexToolsSection,
 } from "./swarm-prompts.js"
 
-export type Tier = "orchestrator" | "fast" | "specialist" | "deep" | "vision"
-export const TIERS: readonly Tier[] = ["orchestrator", "fast", "specialist", "deep", "vision"]
+
+// Los niveles y el estado viven en core/model-tiers.ts (compartidos con advisor y bibliotecario).
+export * from "./core/model-tiers.js"
 
 export const TOOL_NAME = "apex_swarm_models"
 export const SKILL_ID = "apex-swarm-models"
 
-export interface ModelChoice {
-  readonly providerID: string
-  readonly id: string
-  readonly variant?: string
-}
-
-/** Lo que el catálogo dice de un modelo: si existe y qué variantes tiene. */
-export type Catalog = ReadonlyMap<string, readonly string[]>
 
 export interface SwarmConfig {
   readonly tiers?: Partial<Record<Tier, string | readonly string[]>>
@@ -91,34 +104,7 @@ export interface SwarmConfig {
   readonly autoAllow?: boolean
 }
 
-/** Lo que guarda el orquestador, más lo necesario para saber qué es nuevo. */
-export interface SwarmState {
-  tiers: Partial<Record<Tier, string[]>>
-  /** Modelos del catálogo en la última revisión, para detectar los nuevos. */
-  known: string[]
-  lastReview?: number
-  note?: string
-  /** Proveedores sin cuota: providerID → hasta cuándo (epoch ms). */
-  blocked?: Record<string, number>
-  /** Bloqueos ya resueltos (reemplazos guardados o descartados): no vuelve a pedirse la nota. */
-  handled?: string[]
-}
 
-/**
- * Niveles por defecto: opencode-go primero, Zen gratis de respaldo.
- * - orchestrator: razonamiento medio, sigue bien instrucciones largas.
- * - fast: barato y directo, para búsquedas y tareas mecánicas.
- * - specialist: mismo modelo barato con más esfuerzo, para implementar.
- * - deep: el más capaz, para planificar y revisar.
- * - vision: entrada de imagen.
- */
-export const DEFAULT_TIERS: Record<Tier, readonly string[]> = {
-  orchestrator: ["opencode-go/minimax-m4#medium", "opencode-go/glm-5.4#low", "opencode/seaglass-alpha-free#medium"],
-  fast: ["opencode-go/deepseek-v4.1-flash#low", "opencode/deepseek-v4.1-flash-free#low", "opencode/hy4-flash-free#none"],
-  specialist: ["opencode-go/deepseek-v4.1-flash#high", "opencode/deepseek-v4.1-flash-free#high", "opencode/seaglass-alpha-free#high"],
-  deep: ["opencode-go/qwen3.8-max#xhigh", "opencode-go/glm-5.4#high", "opencode/tidepool-alpha-free#high"],
-  vision: ["opencode-go/mimo-v2.6-flash", "opencode/nemotron-3.5-super-vl-free#medium", "opencode/hy4-flash-free#none"],
-}
 
 interface Role {
   readonly id: string
@@ -142,48 +128,10 @@ export const ROLES: readonly Role[] = [
 /** Subagentes de fábrica que el enjambre oculta. */
 const HIDDEN = ["general"]
 
-/** "proveedor/modelo#variante"; el modelo puede llevar "/" (claude-acp/claude/haiku). */
-export function parseModel(spec: string): ModelChoice | null {
-  const raw = spec.trim()
-  const hash = raw.lastIndexOf("#")
-  const ref = hash > 0 ? raw.slice(0, hash) : raw
-  const variant = hash > 0 ? raw.slice(hash + 1) : undefined
-  const slash = ref.indexOf("/")
-  if (slash <= 0 || slash === ref.length - 1) return null
-  return { providerID: ref.slice(0, slash), id: ref.slice(slash + 1), ...(variant ? { variant } : {}) }
-}
-
-const refOf = (choice: ModelChoice) => `${choice.providerID}/${choice.id}`
-export const formatModel = (choice: ModelChoice | null): string =>
-  choice ? `${refOf(choice)}${choice.variant ? `#${choice.variant}` : ""}` : "(ninguno)"
-
-const asList = (value: string | readonly string[] | undefined): readonly string[] =>
-  value === undefined ? [] : typeof value === "string" ? [value] : value
-
-/**
- * Primer candidato que está en el catálogo, sin variantes que no tenga y sin proveedores
- * bloqueados por cuota. Sin catálogo (todavía no cargado) se toma el primero tal cual.
- */
-export function pickModel(candidates: readonly string[], catalog: Catalog | null, blocked: ReadonlySet<string> = new Set()): ModelChoice | null {
-  const parsed = candidates
-    .map(parseModel)
-    .filter((choice): choice is ModelChoice => choice !== null)
-    .filter((choice) => !blocked.has(choice.providerID))
-  if (parsed.length === 0) return null
-  if (!catalog) return parsed[0]!
-  for (const choice of parsed) {
-    const variants = catalog.get(refOf(choice))
-    if (!variants) continue
-    if (choice.variant && !variants.includes(choice.variant)) return { providerID: choice.providerID, id: choice.id }
-    return choice
-  }
-  return null
-}
 
 /** Candidatos de un nivel: lo aprendido, luego `swarm.tiers`, luego los de fábrica; sin repetir. */
 export function tierCandidates(tier: Tier, config: SwarmConfig, learned?: SwarmState | null): readonly string[] {
-  const all = [...(learned?.tiers[tier] ?? []), ...asList(config.tiers?.[tier]), ...DEFAULT_TIERS[tier]]
-  return [...new Set(all.map((spec) => spec.trim()).filter(Boolean))]
+  return tierCandidatesOf(tier, config.tiers, learned)
 }
 
 /** Candidatos de un rol: los fijados para ese agente en la config, o los de su nivel. */
@@ -192,13 +140,6 @@ export function candidatesFor(role: Role, config: SwarmConfig, learned?: SwarmSt
   return own.length > 0 ? own : tierCandidates(role.tier, config, learned)
 }
 
-/** Bloqueos por cuota todavía vigentes en `now`; los vencidos no cuentan. */
-export function liveBlocks(blocked: Record<string, number> | undefined, now = Date.now()): Record<string, number> {
-  return Object.fromEntries(Object.entries(blocked ?? {}).filter(([, until]) => until > now))
-}
-
-const blockedSet = (learned: SwarmState | null | undefined, now = Date.now()): Set<string> =>
-  new Set(Object.keys(liveBlocks(learned?.blocked, now)))
 
 const utcTime = (ms: number): string => new Date(ms).toISOString().slice(11, 16)
 
@@ -301,19 +242,6 @@ This is mandatory, but it is not the first thing to do. First re-launch every su
 The note disappears once the block is handled or has ended.`
 }
 
-/**
- * Errores de OpenCode que significan «sin cuota» en un proveedor (opencode-v2
- * packages/core/src/session/to-session-error.ts:47-60). `rate-limit` es temporal y
- * `model-budget-limit` afecta a un solo modelo: ninguno de los dos bloquea.
- */
-export const QUOTA_ERROR_TYPES: ReadonlySet<string> = new Set([
-  "provider.quota",
-  "provider.go-limit",
-  "provider.free-limit",
-  "provider.budget-limit",
-  "provider.chatgpt-limit",
-  "provider.chatgpt-workspace-limit",
-])
 
 const NOTE_DONE =
   "Swarm model maintenance is complete: the saved tiers resolved it. Nothing else to do about it; just report the change if you have not yet."
@@ -321,95 +249,11 @@ const QUOTA_DONE = "The quota maintenance is finished: the swarm uses its usual 
 /** Auto-reanudación: como mucho una vez cada 10 minutos por sesión. */
 const RESUME_COOLDOWN_MS = 10 * 60_000
 
-/**
- * ¿Fallo de cuota o saldo? Los tipos de QUOTA_ERROR_TYPES, o un 402 («balance is empty»). OpenCode
- * mapea todo 402 a error de cuota, incluido el tope de gasto de un modelo (`model-budget-limit`), que
- * no bloquea al proveedor (opencode-v2 packages/ai/src/provider-error.ts:89, 247-252).
- */
-export function isQuotaFailure(error: { type: string; status?: number }): boolean {
-  return QUOTA_ERROR_TYPES.has(error.type) || (error.status === 402 && error.type !== "provider.model-budget-limit")
-}
 /** Texto de `unselected` según qué nota estaba activa: OpenCode lo muestra cuando la nota deja de aplicar. */
 const doneText = (maintenance: boolean, quota: boolean): string =>
   [maintenance ? NOTE_DONE : "", quota ? QUOTA_DONE : ""].filter(Boolean).join("\n\n")
 const OWN_DONE = [doneText(true, false), doneText(false, true), doneText(true, true)]
 
-export function defaultStateFile(): string {
-  return join(stateDirectory(), "apex-swarm.json")
-}
-
-export function readState(file: string, now = Date.now()): SwarmState {
-  try {
-    if (!existsSync(file)) return { tiers: {}, known: [] }
-    const raw = JSON.parse(readFileSync(file, "utf8")) as Partial<SwarmState>
-    const tiers: Partial<Record<Tier, string[]>> = {}
-    for (const tier of TIERS) {
-      const list = raw.tiers?.[tier]
-      if (Array.isArray(list)) tiers[tier] = list.filter((spec): spec is string => typeof spec === "string")
-    }
-    const rawBlocked: Record<string, unknown> = typeof raw.blocked === "object" && raw.blocked !== null ? raw.blocked : {}
-    const blocked = liveBlocks(
-      Object.fromEntries(Object.entries(rawBlocked).filter((entry): entry is [string, number] => typeof entry[1] === "number")),
-      now,
-    )
-    const handled = Array.isArray(raw.handled)
-      ? raw.handled.filter((id): id is string => typeof id === "string" && blocked[id] !== undefined)
-      : []
-    return {
-      tiers,
-      known: Array.isArray(raw.known) ? raw.known.filter((ref): ref is string => typeof ref === "string") : [],
-      ...(typeof raw.lastReview === "number" ? { lastReview: raw.lastReview } : {}),
-      ...(typeof raw.note === "string" ? { note: raw.note } : {}),
-      ...(Object.keys(blocked).length > 0 ? { blocked } : {}),
-      ...(handled.length > 0 ? { handled } : {}),
-    }
-  } catch (error) {
-    console.error(`[apex.swarm] no se pudo leer ${file}, se ignora: ${String(error)}`)
-    return { tiers: {}, known: [] }
-  }
-}
-
-/** Escritura atómica: un fichero a medias dejaría al enjambre sin lo aprendido. */
-export function writeState(file: string, state: SwarmState): void {
-  mkdirSync(dirname(file), { recursive: true })
-  const tmp = `${file}.${process.pid}.tmp`
-  writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`)
-  renameSync(tmp, file)
-}
-
-/**
- * Relee el fichero (varias instancias del plugin escriben el mismo), aplica el cambio sobre
- * lo que hay ahora y escribe. Devuelve lo escrito.
- */
-export function commitState(file: string, change: (disk: SwarmState) => SwarmState): SwarmState {
-  // Con bloqueo entre procesos: sin él, releer-cambiar-escribir perdía el 70 % de las
-  // escrituras concurrentes (medido en la fase 0 de 2.0, ver core/registry.ts).
-  return withFileLock(file, () => {
-    const next = change(readState(file))
-    writeState(file, next)
-    return next
-  })
-}
-
-/** Bloquea un proveedor. Si ya estaba bloqueado, gana el vencimiento más tardío. */
-export function withBlock(state: SwarmState, providerID: string, until: number): SwarmState {
-  const live = liveBlocks(state.blocked)
-  return { ...state, blocked: { ...live, [providerID]: Math.max(live[providerID] ?? 0, until) } }
-}
-
-export function withoutBlock(state: SwarmState, providerID: string): SwarmState {
-  const handled = (state.handled ?? []).filter((id) => id !== providerID)
-  return {
-    ...state,
-    blocked: Object.fromEntries(Object.entries(liveBlocks(state.blocked)).filter(([id]) => id !== providerID)),
-    handled,
-  }
-}
-
-/** Marca como resueltos todos los bloqueos vigentes. */
-export function withHandled(state: SwarmState): SwarmState {
-  return { ...state, handled: Object.keys(liveBlocks(state.blocked)) }
-}
 
 /** Ficha de un modelo del catálogo, la que ve el orquestador en `status`. */
 export interface ModelCard {
