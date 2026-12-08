@@ -16,7 +16,7 @@
  * `card`, `queue`…); este módulo no conoce sus formas.
  */
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { stateDirectory } from "./server-endpoint.js"
 
@@ -64,9 +64,54 @@ function writeRecord(dir: string, record: RootRecord): void {
   renameSync(tmp, file)
 }
 
+/** Pausa síncrona corta (sin ocupar la CPU) para esperar el bloqueo. */
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
 /**
- * Relee la ficha, aplica el cambio sobre lo que hay AHORA y escribe.
- * Devuelve lo escrito. `now` inyectable para tests.
+ * Bloqueo por ficha entre procesos: `mkdir` es atómico. Medido en la fase 0
+ * (4 procesos × 200 escrituras): releer-cambiar-escribir SIN bloqueo perdía
+ * 560 de 800 actualizaciones. Un bloqueo más viejo que `staleMs` es de un
+ * proceso muerto y se retira. Si no se consigue en `waitMs`, se sigue sin él
+ * (mejor una posible pérdida que dejar sin plan a la sesión) y se avisa.
+ */
+function withLock<T>(dir: string, rootID: string, run: () => T, waitMs = 5000, staleMs = 10_000): T {
+  mkdirSync(dir, { recursive: true })
+  const lock = `${fileFor(dir, rootID)}.lock`
+  const deadline = Date.now() + waitMs
+  let held = false
+  while (!held) {
+    try {
+      mkdirSync(lock)
+      held = true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") break
+      try {
+        if (Date.now() - statSync(lock).mtimeMs > staleMs) {
+          rmSync(lock, { recursive: true, force: true })
+          continue
+        }
+      } catch {
+        continue // desapareció entre medias: reintentar
+      }
+      if (Date.now() >= deadline) {
+        console.error(`[apex.registry] no se consiguió el bloqueo de ${rootID} en ${waitMs} ms; se escribe sin él`)
+        break
+      }
+      sleepSync(2 + Math.floor(Math.random() * 6))
+    }
+  }
+  try {
+    return run()
+  } finally {
+    if (held) rmSync(lock, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Relee la ficha, aplica el cambio sobre lo que hay AHORA y escribe, todo bajo
+ * el bloqueo de la ficha. Devuelve lo escrito. `now` inyectable para tests.
  */
 export function commitRecord(
   rootID: string,
@@ -74,9 +119,11 @@ export function commitRecord(
   dir: string = registryDirectory(),
   now: number = Date.now(),
 ): RootRecord {
-  const next = { ...change(readRecord(rootID, dir)), rootID, updatedAt: now }
-  writeRecord(dir, next)
-  return next
+  return withLock(dir, rootID, () => {
+    const next = { ...change(readRecord(rootID, dir)), rootID, updatedAt: now }
+    writeRecord(dir, next)
+    return next
+  })
 }
 
 /** Apunta un cambio de proyecto (session.moved) sin duplicar el último. */

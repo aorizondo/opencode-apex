@@ -103,8 +103,14 @@ sesiones con el modelo gratuito `opencode/big-pickle`. Nada tocó producción.
    silencio (respondió `big-pickle`). Para «modelo fuera del catálogo» el mantenimiento
    no puede esperar un error: tiene que comparar el modelo pedido con el usado
    (`message.model`) o vigilar el catálogo (`model.updated`).
-8. ⏳ Escrituras concurrentes al registro con varios servidores (releer-cambiar-escribir,
-   como `commitState`): regla de diseño, prueba pendiente.
+8. ✅ **Escrituras concurrentes: releer-cambiar-escribir NO basta.** Medido con 4
+   procesos × 200 escrituras al mismo árbol: sin bloqueo se perdieron **560 de 800**
+   actualizaciones (quedaron 240). Con un bloqueo por ficha (`mkdir` atómico, caducidad
+   de 10 s para procesos muertos, espera de 5 s y aviso si no lo consigue) quedan
+   **800 de 800**. Implementado en `core/registry.ts` y cubierto en `test/plan.test.ts`.
+   Consecuencia para el diseño: `commitState` del swarm (`apex-swarm.json`) tiene el mismo
+   riesgo con varios servidores; al sacar `core/model-tiers.ts` (LEARN fase 1) debe usar
+   este mismo bloqueo.
 9. ✅ **Compactación nativa sin modelo**: `session.hook("compaction")` +
    `result = { summary }` se usa tal cual (el `ended` llevó el texto de la sonda, al
    instante y sin llamada al modelo). Matiz importante: **los hooks de sesión corren solo

@@ -3,7 +3,7 @@
  * Ejecutar: bun test/plan.test.ts
  */
 
-import { mkdtempSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -140,6 +140,35 @@ check("IDs raros no escapan del directorio", (() => {
   commitRecord("../fuera", (r: Record<string, unknown>) => r, dir, 5)
   return listRecords(dir).some((r: { rootID: string }) => r.rootID === "___fuera")
 })())
+
+// --- bloqueo entre procesos (fase 0: sin él se perdían 560 de 800 escrituras) ---
+
+const lockDir = mkdtempSync(join(tmpdir(), "apex-registry-lock-"))
+const writer = join(lockDir, "writer.ts")
+writeFileSync(
+  writer,
+  `const { commitRecord } = await import("${APEX}/core/registry.ts")
+const [dir, n, tag] = process.argv.slice(2)
+for (let i = 0; i < Number(n); i++)
+  commitRecord("ses_conc", (r) => ({ ...r, [tag]: (r[tag] ?? 0) + 1, total: (r.total ?? 0) + 1 }), dir)
+`,
+)
+const procs = ["a", "b", "c"].map((tag) =>
+  Bun.spawn([process.execPath, writer, join(lockDir, "reg"), "60", tag], { stdout: "ignore", stderr: "inherit" }),
+)
+await Promise.all(procs.map((p) => p.exited))
+const conc = readRecord("ses_conc", join(lockDir, "reg"))
+check("3 procesos × 60 escrituras concurrentes: ninguna se pierde", conc.total === 180 && conc.a === 60 && conc.b === 60 && conc.c === 60, conc)
+
+// Un bloqueo de un proceso muerto (más viejo que la caducidad) se retira solo.
+const staleDir = join(lockDir, "stale")
+mkdirSync(staleDir, { recursive: true })
+const staleLock = join(staleDir, "ses_x.json.lock")
+mkdirSync(staleLock)
+const old = new Date(Date.now() - 60_000)
+utimesSync(staleLock, old, old)
+commitRecord("ses_x", (r: Record<string, unknown>) => ({ ...r, ok: true }), staleDir)
+check("bloqueo caducado: se retira y se escribe", readRecord("ses_x", staleDir).ok === true)
 
 // -----------------------------------------------------------------------------
 

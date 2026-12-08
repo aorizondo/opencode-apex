@@ -128,8 +128,9 @@ instancia una vez por location (también la del directorio temporal del advisor)
 temporizadores N veces, el recolector, los temporizadores y el cortacircuitos viven en
 una celda de proceso (`Symbol.for`, como el `pending` de `core/advisor-session.ts`) con
 el ID de la raíz como clave, sin filtrar por directorio. Con varios servidores de
-OpenCode en la máquina, las escrituras al registro van con releer-cambiar-escribir (como
-`commitState` del swarm); se comprueba en la fase 0.
+OpenCode en la máquina, las escrituras al registro van con releer-cambiar-escribir **bajo
+un bloqueo por ficha** (fase 0: sin bloqueo se perdían 560 de 800 escrituras entre
+procesos; `core/registry.ts`).
 
 ### Filtro (en código, sin tokens)
 
