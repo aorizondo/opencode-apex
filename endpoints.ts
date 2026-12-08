@@ -235,6 +235,39 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
     })
 
     yield* tool({
+      name: "apex_plan_panel",
+      description:
+        "Open this session's plan as a web panel (steps, status, refresh and ping buttons) served by the apex daemon, " +
+        "with no login and no CORS. Returns {url}: public through the device tunnel when it is up, otherwise a local " +
+        "URL that only works on this machine. Anyone with the URL can read the plan: share it with care, and use " +
+        "ttlMinutes for a temporary link. Needs the events module (it reaches the OpenCode server).",
+      properties: { ttlMinutes: ttl },
+      run: async (args, toolCtx) => {
+        if (!input.endpoint) throw new Error("the events module is off (modules.events): the panel cannot reach the OpenCode server")
+        if (!toolCtx.sessionID) throw new Error("no session in this call: the panel shows the plan of the session that opens it")
+        const client = await daemon()
+        const panel = await client.request<{
+          id: string
+          url: string | null
+          localUrl: string
+          tunnel?: { state?: string; lastError?: string | null }
+        }>("POST", "/v1/panels", owner(args, toolCtx))
+        if (panel.url) return { id: panel.id, url: panel.url, public: true }
+        const state = panel.tunnel?.state
+        return {
+          id: panel.id,
+          url: panel.localUrl,
+          public: false,
+          hint:
+            state === "error"
+              ? `Tunnel error: ${panel.tunnel?.lastError ?? "unknown"}. It retries by itself; the local URL works meanwhile.`
+              : "The device tunnel is still being created (first time only, about a minute). Call apex_plan_panel again " +
+                "shortly for the public URL; the local URL works on this machine meanwhile.",
+        }
+      },
+    })
+
+    yield* tool({
       name: "apex_daemon",
       description:
         "The apex daemon that keeps tunnels and webhooks alive: status (tunnel state, everything it keeps, log " +

@@ -156,7 +156,7 @@ export function hasRegistryEntries(paths: DaemonPaths = daemonPaths()): boolean 
   if (!existsSync(paths.registry)) return false
   try {
     const registry = JSON.parse(readFileSync(paths.registry, "utf8")) as Record<string, unknown[] | undefined>
-    return ["tunnels", "webhooks"].some((key) => (registry[key]?.length ?? 0) > 0)
+    return ["tunnels", "webhooks", "panels"].some((key) => (registry[key]?.length ?? 0) > 0)
   } catch {
     return false
   }

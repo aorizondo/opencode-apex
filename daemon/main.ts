@@ -42,6 +42,7 @@ import {
   validRouteName,
   type DaemonInfo,
   type McpInfo,
+  type PanelEntry,
   type ProxyProtocol,
   type Registry,
   type ServerTarget,
@@ -50,6 +51,7 @@ import {
   type WebhookProvider,
 } from "./shared.js"
 import { createEventsServer, type EventsServer } from "./mcp.js"
+import { panelPage, panelRpc, panelRpcPath, panelToken, PANEL_CSP, verifyPanelToken } from "./panel.js"
 import { parseBody, slackChallenge, toIngest, verify, type Headers } from "./webhooks.js"
 
 const VERSION = process.env.APEX_DAEMON_VERSION ?? "dev"
@@ -192,6 +194,8 @@ function routeTable(): Record<string, string | { target: string; proxyProtocol: 
     routes[entry.route] = entry.proxyProtocol ? { target: entry.target, proxyProtocol: entry.proxyProtocol } : entry.target
   // Todos los webhooks comparten el listener de webhooks; el Host elige cuál.
   for (const hook of registry.webhooks) routes[hook.route] = `127.0.0.1:${hooksPort}`
+  // Los paneles del plan también: su página y su proxy viven en el listener de webhooks.
+  for (const panel of registry.panels) routes[panel.route] = `127.0.0.1:${hooksPort}`
   return routes
 }
 
@@ -345,6 +349,10 @@ function removeWebhook(hook: WebhookEntry): void {
   }
 }
 
+function removePanel(panel: PanelEntry): void {
+  registry.panels = registry.panels.filter((entry) => entry.id !== panel.id)
+}
+
 let idleSince: number | null = null
 /** Última petición de control: el plugin cargado hace ping para que el servidor MCP siga vivo. */
 let lastControlAt = Date.now()
@@ -365,11 +373,19 @@ function sweep(): void {
       changed = true
     }
   }
+  for (const panel of [...registry.panels]) {
+    if (panel.expiresAt !== null && panel.expiresAt <= now) {
+      log(`expired panel ${panel.id}`)
+      removePanel(panel)
+      changed = true
+    }
+  }
   if (changed) {
     save()
     void syncRoutes()
   }
-  const empty = registry.tunnels.length === 0 && registry.webhooks.length === 0 && (events?.streams() ?? 0) === 0
+  const empty =
+    registry.tunnels.length === 0 && registry.webhooks.length === 0 && registry.panels.length === 0 && (events?.streams() ?? 0) === 0
   idleSince = empty ? (idleSince ?? now) : null
   // Inactivo de verdad: nada que mantener y nadie (plugin ni cliente MCP) ha llamado últimamente.
   const quiet = Math.max(idleSince ?? now, lastControlAt, events?.lastRequestAt() ?? 0)
@@ -436,6 +452,24 @@ function publicTunnel(entry: TunnelEntry) {
   return { ...entry, url: urlOf(entry.route) }
 }
 
+/**
+ * URL del panel: pública (su ruta del túnel) si el túnel está arriba, y siempre la local
+ * (127.0.0.1, el mismo listener). El token de la URL es lo que autentica, no el Host.
+ */
+function panelUrls(entry: PanelEntry) {
+  const path = `/panel/${panelToken(entry.secret, entry.id, entry.expiresAt)}`
+  return {
+    url: tunnel.hostname ? `https://${entry.route}.${tunnel.hostname}${path}` : null,
+    localUrl: `http://127.0.0.1:${hooksPort}${path}`,
+  }
+}
+
+/** Lo que ve el plugin de un panel: sin el secreto del token (la URL ya lo lleva). */
+function publicPanel(entry: PanelEntry) {
+  const { secret: _secret, ...rest } = entry
+  return { ...rest, ...panelUrls(entry) }
+}
+
 function tunnelStatus() {
   return {
     state: tunnel.state,
@@ -484,6 +518,7 @@ async function control(request: IncomingMessage, response: ServerResponse, token
       tunnel: tunnelStatus(),
       tunnels: registry.tunnels.map(publicTunnel),
       webhooks: registry.webhooks.map(publicHook),
+      panels: registry.panels.map(publicPanel),
       servers: Object.keys(registry.servers),
     })
   }
@@ -601,18 +636,92 @@ async function control(request: IncomingMessage, response: ServerResponse, token
     }
   }
 
+  // Un panel por sesión: si ya hay uno vivo para ella, se reutiliza (misma URL).
+  if (kind === "panels" && method === "POST" && !id) {
+    const sessionID = typeof body.sessionID === "string" && body.sessionID.length > 0 ? body.sessionID : null
+    if (!sessionID) throw new HttpError(400, "sessionID is required")
+    const base = owned(body)
+    const live = registry.panels.find(
+      (entry) => entry.directory === base.directory && entry.sessionID === sessionID && (entry.expiresAt === null || entry.expiresAt > Date.now()),
+    )
+    let entry = live
+    if (!entry) {
+      entry = { kind: "panel", id: newId("pan"), ...base, sessionID, route: pickRoute(undefined), secret: randomToken(32) }
+      registry.panels.push(entry)
+      save()
+      void syncRoutes()
+    }
+    await knownHostname()
+    return send(response, live ? 200 : 201, { ...publicPanel(entry), tunnel: tunnelStatus() })
+  }
+
   return send(response, 404, { error: `no route ${method} ${url.pathname}` })
+}
+
+/**
+ * Panel del plan: GET /panel/<token> (la página) y POST /panel/<token>/rpc/<ns>/<método>
+ * (proxy al servidor de OpenCode del proyecto, con su password). El token es lo que
+ * autentica; cualquier fallo responde 404 para no dar pistas.
+ */
+async function panel(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
+  const parts = url.pathname.split("/") // ["", "panel", <token>, ...]
+  const token = parts[2] ?? ""
+  const entry = registry.panels.find((candidate) => candidate.id === token.split(".")[0])
+  const live = entry !== undefined && (entry.expiresAt === null || entry.expiresAt > Date.now())
+  if (!entry || !live || !verifyPanelToken(entry.secret, token).ok) return send(response, 404, { error: "not found" })
+
+  if (parts.length === 3 || (parts.length === 4 && parts[3] === "")) {
+    if (request.method !== "GET") return send(response, 405, { error: "GET only" })
+    response.writeHead(200, {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "content-security-policy": PANEL_CSP,
+    })
+    response.end(panelPage(token))
+    return
+  }
+
+  // /panel/<token>/rpc/<ns>/<método>: solo la lista blanca; el input lo fija el daemon.
+  if (parts.length === 6 && parts[3] === "rpc") {
+    if (request.method !== "POST") return send(response, 405, { error: "POST only" })
+    const ns = parts[4]!
+    const method = parts[5]!
+    const input = panelRpc(ns, method)
+    if (!input) return send(response, 403, { error: `${ns}/${method} is not available in the panel` })
+    await readBody(request) // el cuerpo del navegador no se reenvía
+    const server = registry.servers[entry.directory]
+    if (!server || !entry.sessionID) return send(response, 503, { error: "no OpenCode server known for this project yet" })
+    const password = readPassword(server)
+    const headers: Record<string, string> = { "content-type": "application/json" }
+    if (password) headers.authorization = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`
+    try {
+      const upstream = await fetch(`${server.baseUrl.replace(/\/+$/, "")}${panelRpcPath(ns, method, entry.directory)}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ input: input(entry.sessionID) }),
+        signal: AbortSignal.timeout(15_000),
+      })
+      return send(response, upstream.status, await upstream.text())
+    } catch (error) {
+      return send(response, 502, { error: String((error as Error).message ?? error) })
+    }
+  }
+
+  return send(response, 404, { error: "not found" })
 }
 
 /** Webhooks: el Host (lo elige el visitante) solo SELECCIONA el webhook; la firma decide. */
 async function hooks(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  const url = new URL(request.url ?? "/", "https://webhook.invalid")
+  // Por ruta, antes que el Host: el panel se abre también por la URL local (127.0.0.1).
+  if (url.pathname === "/panel" || url.pathname.startsWith("/panel/")) return panel(request, response, url)
   const route = (request.headers.host ?? "").split(":")[0]!.split(".")[0]!.toLowerCase()
   const hook = registry.webhooks.find((entry) => entry.route === route)
   if (!hook) return send(response, 404, { error: "unknown webhook" })
   if (request.method !== "POST") return send(response, 405, { error: "POST only" })
   const body = await readBody(request)
   const headers = lowerHeaders(request)
-  const url = new URL(request.url ?? "/", "https://webhook.invalid")
   const verdict = verify(hook, headers, body, url)
   hook.stats.lastAt = Date.now()
   if (!verdict.ok) {

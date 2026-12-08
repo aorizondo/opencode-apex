@@ -100,16 +100,28 @@ export interface WebhookEntry extends Owned {
   readonly stats: { ok: number; rejected: number; failed: number; lastAt: number | null; lastError: string | null }
 }
 
+/**
+ * Panel del plan (apex_plan_panel): HTML servido por el daemon en el mismo origen que su
+ * proxy RPC. Lleva su propio secreto para firmar el token de la URL (panel.ts).
+ */
+export interface PanelEntry extends Owned {
+  readonly kind: "panel"
+  readonly route: string
+  /** Secreto del token de la URL (HMAC). Nunca sale por la API: va en el registro 0600. */
+  readonly secret: string
+}
+
 export interface Registry {
   version: 1
   tunnels: TunnelEntry[]
   webhooks: WebhookEntry[]
+  panels: PanelEntry[]
   /** directorio → cómo llegar a su servidor. */
   servers: Record<string, ServerTarget>
 }
 
 export function emptyRegistry(): Registry {
-  return { version: 1, tunnels: [], webhooks: [], servers: {} }
+  return { version: 1, tunnels: [], webhooks: [], panels: [], servers: {} }
 }
 
 /** Nombre de ruta aleatorio: 16 hex, como los del CLI de OpenTunnel (no aparecen en los logs de certificados). */
