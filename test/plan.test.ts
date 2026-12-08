@@ -18,6 +18,12 @@ const {
   renderPlanMarkdown,
   summarizeUnfinished,
   planFingerprint,
+  listPlans,
+  renderPlanList,
+  matchPlan,
+  planCommandArgument,
+  otherPlansLine,
+  planCommandText,
 } = await import(`${APEX}/plan.ts`)
 const { readRecord, commitRecord, notePlace, listRecords } = await import(`${APEX}/core/registry.ts`)
 
@@ -207,6 +213,65 @@ const old = new Date(Date.now() - 60_000)
 utimesSync(staleLock, old, old)
 commitRecord("ses_x", (r: Record<string, unknown>) => ({ ...r, ok: true }), staleDir)
 check("bloqueo caducado: se retira y se escribe", readRecord("ses_x", staleDir).ok === true)
+
+// --- enumeración de planes (/apex-plan list, apex_plan_show por ID) -----------
+
+const plansDir = mkdtempSync(join(tmpdir(), "apex-plans-"))
+const sumPlan = createPlan({ goal: "Primera línea del objetivo\nDetalle que no sale", steps: [{ title: "a" }, { title: "b" }, { title: "c" }] }, t0)
+const doneOne = patchStep(sumPlan, 1, { status: "delivered" }, t0 + 1) // patchStep no sube la versión: sigue en v1
+commitRecord("ses_plana0001111aaaa", (r: Record<string, unknown>) => ({ ...r, plan: doneOne }), plansDir, 300)
+const closedSum = { ...patchStep(createPlan({ goal: "Cerrado", steps: [{ title: "x" }] }, t0), 1, { status: "delivered" }, t0), active: false, closedAt: t0 }
+commitRecord("ses_planb0002222bbbb", (r: Record<string, unknown>) => ({ ...r, plan: closedSum }), plansDir, 200)
+commitRecord("ses_sinplan333cccc", (r: Record<string, unknown>) => ({ ...r, extra: 1 }), plansDir, 400)
+commitRecord("ses_movido4444dddd", (r: Record<string, unknown>) => ({ ...r, plan: closedSum }), plansDir, 100)
+commitRecord("ses_movido4444dddd", (r: Record<string, unknown>) => notePlace(r, { directory: "/proyectos/apex" }), plansDir, 101)
+
+const listed = listPlans(plansDir)
+check("listPlans: solo las fichas con plan, la más reciente primero", listed.map((p: { rootID: string }) => p.rootID).join(",") === "ses_plana0001111aaaa,ses_planb0002222bbbb,ses_movido4444dddd", listed)
+check("listPlans: progreso y estado", listed[0].entregados === 1 && listed[0].total === 3 && listed[0].active === true, listed[0])
+check("listPlans: plan cerrado", listed[1].active === false && listed[1].entregados === 1 && listed[1].total === 1, listed[1])
+check("listPlans: sin proyecto conocido no hay directory; con session.moved, el último", !("directory" in listed[0]) && listed[2].directory === "/proyectos/apex", listed)
+check("listPlans: directorio vacío → []", listPlans(join(plansDir, "no-existe")).length === 0)
+
+const summary = listed[0]
+check("resumen: goal completo (renderPlanList lo recorta)", summary.goal === "Primera línea del objetivo\nDetalle que no sale", summary)
+
+const listText = renderPlanList(listed, "ses_planb0002222bbbb")
+check("lista: cabecera con el total", listText.startsWith("[apex · planes] 3 plan(es)"), listText)
+check("lista: línea numerada con últimos 8, progreso y estado", listText.includes("1. 1111aaaa · activo · 1/3 entregados · v1 · Primera línea del objetivo"), listText)
+check("lista: marca la sesión actual", listText.includes("2. 2222bbbb · cerrado · 1/1 entregados · v1 · Cerrado · esta sesión"), listText)
+check("lista: nombre de proyecto si lo hay", listText.includes("3. 4444dddd · cerrado · 1/1 entregados · v1 · Cerrado · apex"), listText)
+check("lista: objetivo largo se recorta con …", renderPlanList([{ ...summary, goal: "x".repeat(80) }]).includes("x".repeat(59) + "…"))
+check("lista vacía", renderPlanList([]).includes("No hay ningún plan"))
+
+check("matchPlan por últimos 8", matchPlan(listed, "1111aaaa") === listed[0])
+check("matchPlan por ID completo", matchPlan(listed, "ses_planb0002222bbbb") === listed[1])
+check("matchPlan: menos de 8 caracteres no sirve como sufijo", matchPlan(listed, "bbbb") === undefined)
+check("matchPlan: inexistente → undefined", matchPlan(listed, "zzzzzzzzzz") === undefined)
+const twins = [{ ...summary, rootID: "ses_one_SAMEEND" }, { ...summary, rootID: "ses_two_SAMEEND" }]
+check("matchPlan: sufijo ambiguo → 'ambiguous'", matchPlan(twins, "_SAMEEND") === "ambiguous")
+check("matchPlan: sufijo único entre varios → ese plan", matchPlan(twins, "one_SAMEEND") === twins[0])
+
+check("argumento de /apex-plan: tras el nombre del comando", planCommandArgument({ text: "/apex-plan list" }) === "list")
+check("argumento de /apex-plan: vacío", planCommandArgument({ text: "/apex-plan" }) === "")
+check("argumento de /apex-plan: sin texto → vacío", planCommandArgument(undefined) === "" && planCommandArgument({}) === "")
+
+check("otros planes: cuenta los que no son el actual", otherPlansLine(listed, "ses_planb0002222bbbb") === "Otros planes: 2 (usa /apex-plan list)")
+check("otros planes: ninguno → null", otherPlansLine([listed[0]], listed[0].rootID) === null)
+
+const loadFrom = (table: Record<string, unknown>) => (id: string) => table[id]
+const table = { ses_plana0001111aaaa: doneOne, ses_planb0002222bbbb: closedSum }
+check("comando sin argumento: plan de la sesión + aviso de otros", (() => {
+  const text = planCommandText({ rootID: "ses_plana0001111aaaa", argument: "", plans: listed, load: loadFrom(table) })
+  return text.startsWith("[apex · plan v1] Objetivo: Primera línea") && text.endsWith("Otros planes: 2 (usa /apex-plan list)")
+})())
+check("comando sin argumento y sin plan: mensaje propio + aviso", (() => {
+  const text = planCommandText({ rootID: "ses_nadie", argument: "", plans: listed, load: loadFrom({}) })
+  return text.startsWith("[apex · plan] No hay ninguna lista registrada en esta tarea.") && text.includes("Otros planes: 3")
+})())
+check("comando 'list' → lista de la máquina", planCommandText({ rootID: "ses_nadie", argument: "LIST", plans: listed, load: loadFrom({}) }) === renderPlanList(listed, "ses_nadie"))
+check("comando con ID → renderPlan de ese plan", planCommandText({ rootID: "ses_nadie", argument: "2222bbbb", plans: listed, load: loadFrom(table) }).startsWith("[apex · plan v1] Objetivo: Cerrado"))
+check("comando con ID inexistente → aviso", planCommandText({ rootID: "ses_nadie", argument: "nopeNOPE", plans: listed, load: loadFrom(table) }).includes("No hay ningún plan con ID"))
 
 // -----------------------------------------------------------------------------
 

@@ -23,9 +23,9 @@ import { Effect, Stream } from "effect"
 import type { Scope } from "effect"
 import { randomUUID } from "node:crypto"
 import { mkdirSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import type { Plugin } from "@opencode/plugin/effect"
-import { commitRecord, notePlace, readRecord } from "./core/registry.js"
+import { commitRecord, listRecords, notePlace, readRecord, type RootRecord } from "./core/registry.js"
 import { resolveRootSessionID } from "./core/advisor-session.js"
 import { sayHidden } from "./core/hidden-messages.js"
 
@@ -264,6 +264,122 @@ export function planFingerprint(plan: PlanState): string {
   return `${plan.version}:${plan.steps.map((step) => `${step.id}=${step.status}`).join(",")}`
 }
 
+/** La parcela `plan` de una ficha, o undefined si no hay un plan válido. */
+export function planFromRecord(record: Record<string, unknown>): PlanState | undefined {
+  const plan = record.plan as PlanState | undefined
+  return plan && typeof plan === "object" && Array.isArray(plan.steps) ? plan : undefined
+}
+
+/** Resumen de un plan para elegirlo en `/apex-plan list`. */
+export interface PlanSummary {
+  rootID: string
+  goal: string
+  active: boolean
+  entregados: number
+  total: number
+  version: number
+  updatedAt: number
+  /** Último proyecto conocido de la raíz (session.moved). Undefined si nunca se movió. */
+  directory?: string
+}
+
+/** Fichas del registro → resúmenes de los que tienen plan, en el mismo orden (más recientes primero). */
+export function summarizePlans(records: RootRecord[]): PlanSummary[] {
+  const out: PlanSummary[] = []
+  for (const record of records) {
+    const plan = planFromRecord(record)
+    if (!plan) continue
+    const last = record.projects?.[record.projects.length - 1]
+    out.push({
+      rootID: record.rootID,
+      goal: plan.goal,
+      active: plan.active,
+      entregados: plan.steps.filter((step) => step.status === "delivered").length,
+      total: plan.steps.length,
+      version: plan.version,
+      updatedAt: record.updatedAt,
+      ...(last?.directory ? { directory: last.directory } : {}),
+    })
+  }
+  return out
+}
+
+/**
+ * Todos los planes de la máquina. El registro es uno por raíz en un solo directorio de estado
+ * (core/registry.ts), así que se enumera leyendo sus fichas; no se filtra por proyecto porque
+ * la ficha solo sabe el proyecto si la raíz se movió (session.moved).
+ */
+export function listPlans(dir?: string): PlanSummary[] {
+  return summarizePlans(listRecords(dir, 10_000))
+}
+
+const shortGoal = (goal: string, max = 60): string => (goal.length > max ? `${goal.slice(0, max - 1)}…` : goal)
+
+/** Lista numerada para `/apex-plan list`: objetivo recortado, progreso, activo/cerrado y últimos 8 del root. */
+export function renderPlanList(plans: PlanSummary[], current?: string): string {
+  if (plans.length === 0) return "[apex · planes] No hay ningún plan registrado en esta máquina."
+  const lines = [`[apex · planes] ${plans.length} plan(es). Para ver uno: /apex-plan <últimos 8 del ID>.`]
+  plans.forEach((plan, index) => {
+    const where = plan.directory ? ` · ${basename(plan.directory)}` : ""
+    const mine = plan.rootID === current ? " · esta sesión" : ""
+    const state = plan.active ? "activo" : "cerrado"
+    lines.push(
+      `${index + 1}. ${plan.rootID.slice(-8)} · ${state} · ${plan.entregados}/${plan.total} entregados · v${plan.version} · ${shortGoal(oneLine(plan.goal.split("\n").find((line) => line.trim().length > 0) ?? plan.goal))}${where}${mine}`,
+    )
+  })
+  return lines.join("\n")
+}
+
+/**
+ * Elige un plan por ID: el completo, o sus últimos caracteres (mínimo 8, como el nombre del
+ * fichero de apex_plan_show). Devuelve el plan, "ambiguous" si coincide con varios, o undefined.
+ */
+export function matchPlan(plans: PlanSummary[], query: string): PlanSummary | "ambiguous" | undefined {
+  const q = query.trim()
+  if (!q) return undefined
+  const hits = plans.filter((plan) => plan.rootID === q || (q.length >= 8 && plan.rootID.endsWith(q)))
+  if (hits.length === 1) return hits[0]
+  return hits.length > 1 ? "ambiguous" : undefined
+}
+
+/** Argumento de `/apex-plan`: el texto del input tras el nombre del comando (mismo criterio que learn.ts). */
+export function planCommandArgument(prompt: unknown): string {
+  const text = (prompt as { text?: unknown } | undefined)?.text
+  if (typeof text !== "string") return ""
+  return text.trim().split(/\s+/).slice(1).join(" ")
+}
+
+/** Aviso al final de `/apex-plan` sin argumento: cuántos otros planes hay. Null si no hay ninguno. */
+export function otherPlansLine(plans: PlanSummary[], current: string): string | null {
+  const others = plans.filter((plan) => plan.rootID !== current).length
+  return others > 0 ? `Otros planes: ${others} (usa /apex-plan list)` : null
+}
+
+/**
+ * Texto de `/apex-plan` según el argumento: sin argumento, el plan de esta sesión (+ aviso de
+ * otros); `list`, la lista de la máquina; un ID, ese plan. `load` lee un plan por raíz.
+ */
+export function planCommandText(args: {
+  rootID: string
+  argument: string
+  plans: PlanSummary[]
+  load: (rootID: string) => PlanState | undefined
+}): string {
+  const { rootID, argument, plans, load } = args
+  if (argument.toLowerCase() === "list") return renderPlanList(plans, rootID)
+  if (argument) {
+    const found = matchPlan(plans, argument)
+    if (found === "ambiguous") return `[apex · plan] «${argument}» coincide con varios planes; usa más caracteres (/apex-plan list).`
+    if (!found) return `[apex · plan] No hay ningún plan con ID «${argument}». Mira /apex-plan list.`
+    const plan = load(found.rootID)
+    return plan ? renderPlan(plan) : `[apex · plan] El plan «${argument}» ya no se puede leer.`
+  }
+  const plan = load(rootID)
+  const base = plan ? renderPlan(plan) : "[apex · plan] No hay ninguna lista registrada en esta tarea."
+  const other = otherPlansLine(plans, rootID)
+  return other ? `${base}\n${other}` : base
+}
+
 // ---------------------------------------------------------------------------
 // Estado de proceso (único dueño del bus por proceso; fase 0: el bus es global)
 // ---------------------------------------------------------------------------
@@ -294,10 +410,7 @@ function processState(): PlanProcessState {
 // Registro del módulo
 // ---------------------------------------------------------------------------
 
-const readPlan = (rootID: string, dir?: string): PlanState | undefined => {
-  const plan = readRecord(rootID, dir as never).plan as PlanState | undefined
-  return plan && typeof plan === "object" && Array.isArray(plan.steps) ? plan : undefined
-}
+const readPlan = (rootID: string, dir?: string): PlanState | undefined => planFromRecord(readRecord(rootID, dir as never))
 
 const commitPlan = (rootID: string, change: (plan: PlanState | undefined) => PlanState | undefined): PlanState | undefined => {
   let out: PlanState | undefined
@@ -473,7 +586,16 @@ export function register(
         description:
           "Escribe el plan de esta tarea en un fichero Markdown del proyecto (.opencode/apex/plans/) y devuelve su ruta. " +
           "Tras llamarla, ENSEÑA ese fichero a la persona: ábrelo en el panel (shown file). Citar la ruta no basta.",
-        input: { type: "object", properties: {}, additionalProperties: false },
+        input: {
+          type: "object",
+          properties: {
+            rootID: {
+              type: "string",
+              description: "ID del plan que se quiere ver (los últimos 8 caracteres o el completo, de /apex-plan list). Sin él, el plan de esta sesión.",
+            },
+          },
+          additionalProperties: false,
+        },
         output: {
           type: "object",
           properties: {
@@ -486,9 +608,16 @@ export function register(
           },
           required: ["shown"],
         },
-        execute: (_rawInput: unknown, context) =>
+        execute: (rawInput: unknown, context) =>
           Effect.promise(async () => {
-            const rootID = await root(String(context.sessionID))
+            const requested = String((rawInput as { rootID?: unknown } | undefined)?.rootID ?? "").trim()
+            let rootID = await root(String(context.sessionID))
+            if (requested) {
+              const found = matchPlan(listPlans(), requested)
+              if (found === "ambiguous") return { output: { shown: false, reason: `«${requested}» coincide con varios planes; usa más caracteres` } }
+              if (!found) return { output: { shown: false, reason: `no hay ningún plan con ID «${requested}»` } }
+              rootID = found.rootID
+            }
             const plan = readPlan(rootID)
             if (!plan) return { output: { shown: false, reason: "sin plan activo" } }
             // Mismo criterio que el resto de módulos: el directorio del proyecto de la sesión.
@@ -636,13 +765,15 @@ export function register(
     yield* ctx.command.transform((editor) => {
       editor.add({
         name: "apex-plan",
-        description: "Muestra la lista del plan de esta tarea (la mantiene apex a partir de las delegaciones)",
+        description:
+          "Muestra la lista del plan de esta tarea. Con `list`, los planes de la máquina; con un ID (últimos 8 de /apex-plan list), ese plan",
         execute: (input) =>
           Effect.gen(function* () {
             const sessionID = String(input.sessionID)
             const rootID = yield* Effect.promise(() => root(sessionID))
-            const plan = readPlan(rootID)
-            const text = plan ? renderPlan(plan) : "[apex · plan] No hay ninguna lista registrada en esta tarea."
+            const text = yield* Effect.promise(async () =>
+              planCommandText({ rootID, argument: planCommandArgument(input.prompt), plans: listPlans(), load: (id) => readPlan(id) }),
+            )
             // Respuesta de comando solo para la persona (core/hidden-messages.ts): sin turno del modelo.
             yield* Effect.promise(() => sayHidden(ctx, sessionID, text))
           }).pipe(

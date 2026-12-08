@@ -247,7 +247,10 @@ export function register(
         execute: (input) =>
           Effect.gen(function* () {
             const sessionID = String(input.sessionID)
-            const requested = String(input.prompt ?? "").trim().toLowerCase()
+            // `prompt` es un objeto PromptInput: el texto va en `prompt.text` (como en learn.ts);
+            // String(prompt) daba "[object Object]" y el argumento del paso se perdía.
+            const promptText = (input.prompt as { text?: string } | undefined)?.text ?? ""
+            const requested = promptText.replace(/^\S+\s*/, "").trim().toLowerCase()
             const step = COMMAND_STEP.test(requested) ? requested : ""
             const state = readTourState(stateFile)
             const mode = !state ? "first-run" : state.version !== deps.version ? "update" : "repeat"
