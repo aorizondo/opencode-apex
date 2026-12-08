@@ -5,8 +5,8 @@
  * Qué hace:
  *   - `/apex-plan-approve`: abre un formulario de OpenCode (multiselect) con los pasos
  *     pendientes del plan de la raíz. Lo contestado se aplica al registro: los pasos
- *     desmarcados pasan a `skipped`. El resultado queda en la sesión como sintético sin
- *     reanudar (convención de apex para comandos).
+ *     desmarcados pasan a `skipped`. El resultado lo ve la persona como mensaje solo-para-la-persona
+ *     (core/hidden-messages.ts) y el agente recibe un sintético que lo despierta.
  *   - `form.replied` / `form.cancelled`: aplican la respuesta una sola vez (el estado vive
  *     en la ficha de la raíz, core/ui-forms.ts), aunque el evento llegue a varias instancias.
  *   - Al arrancar, concilia los formularios pendientes con el servidor (los eventos `form.*`
@@ -42,6 +42,7 @@ import {
 } from "./core/ui-forms.js"
 import type { PlanState } from "./plan.js"
 import { redactHandler } from "./redact.js"
+import { sayHidden } from "./core/hidden-messages.js"
 
 export interface UiConfig {
   /** Formularios de OpenCode para aprobar pasos. Con false, el comando responde en texto. */
@@ -132,10 +133,14 @@ function settle(rootID: string, formID: string, outcome: Outcome, now: number = 
   return out.text
 }
 
-/** Manda el texto a la sesión raíz como sintético y la despierta para que el agente lo relate (best-effort). */
+/**
+ * Resultado de un formulario: la persona lo ve como mensaje solo-para-la-persona y el agente se
+ * despierta con el sintético (`resume: true`) para relatarlo. Las dos cosas hacen falta: la UI no
+ * pinta el texto de un sintético. Best-effort.
+ */
 async function say(ctx: Plugin.Context, sessionID: string, text: string, description: string): Promise<void> {
+  await sayHidden(ctx, sessionID, text)
   try {
-    // La UI no pinta el texto de un sintético: sin resume la persona no ve nada (visto en vivo 2026-12-08).
     await Effect.runPromise(
       ctx.session.synthetic({ sessionID: sessionID as never, text, description, resume: true } as never),
     )
@@ -197,13 +202,8 @@ export function register(ctx: Plugin.Context, config: UiConfig): Effect.Effect<v
           Effect.gen(function* () {
             const sessionID = String(input.sessionID)
             const text = yield* Effect.promise(() => requestApproval(ctx, sessionID, formsOn))
-            // La UI no pinta el texto de un sintético: sin resume la persona no ve nada (visto en vivo 2026-12-08).
-            yield* ctx.session.synthetic({
-              sessionID: sessionID as never,
-              text,
-              description: "apex · plan: aprobación",
-              resume: true,
-            } as never)
+            // Respuesta de comando solo para la persona (core/hidden-messages.ts): sin turno del modelo.
+            yield* Effect.promise(() => sayHidden(ctx, sessionID, text))
           }).pipe(
             Effect.catchCause((cause) =>
               Effect.sync(() => console.error(`[apex.ui] /apex-plan-approve falló: ${String(cause)}`)),

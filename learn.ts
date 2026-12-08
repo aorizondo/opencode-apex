@@ -76,6 +76,7 @@ import {
 import { isAdvisorSession, isUnwatchedSession, peekRootActivity, resolveRootSessionID, saveActivityCursor, type ActivityPeek } from "./core/advisor-session.js"
 import { commitRecord, listRecords, readRecord, registryDirectory } from "./core/registry.js"
 import { createForm, currentServer, getForm, serverJson } from "./core/ui-server.js"
+import { sayHidden } from "./core/hidden-messages.js"
 
 export const PROPOSE_TOOL = "apex_advisor_propose"
 /** Clave del cursor de aprendizaje en la ficha de la raíz (separada del cursor del advisor). */
@@ -515,14 +516,18 @@ export function registerLearn(
       })
     }
 
-    // Respuestas de comandos y de formularios: resume true, la UI no pinta el texto de un sintético
-    // sin reanudar (visto en vivo 2026-12-08).
-    const say = (sessionID: string, text: string, description: string) =>
-      Effect.promise(() =>
-        Effect.runPromise(
+    // Respuestas de comandos: solo para la persona (core/hidden-messages.ts), sin turno del modelo.
+    const say = (sessionID: string, text: string) => Effect.promise(() => sayHidden(ctx, sessionID, text))
+
+    // Resultado de un formulario: la persona lo ve (mensaje solo-para-la-persona) y el agente se
+    // despierta con el sintético (`resume: true`). La UI no pinta el texto de un sintético.
+    const sayForm = (sessionID: string, text: string, description: string) =>
+      Effect.promise(async () => {
+        await sayHidden(ctx, sessionID, text)
+        await Effect.runPromise(
           ctx.session.synthetic({ sessionID: sessionID as never, text, description, resume: true } as never),
-        ).catch((error: unknown) => console.error(`[apex.learn] aviso no entregado: ${String(error)}`)),
-      )
+        ).catch((error: unknown) => console.error(`[apex.learn] aviso no entregado: ${String(error)}`))
+      })
 
     yield* ctx.command.transform((editor) => {
       const run = (name: string, description: string, body: (rootID: string, arg: string) => Promise<string>) =>
@@ -534,7 +539,7 @@ export function registerLearn(
               const sessionID = String(input.sessionID)
               const rootID = yield* Effect.promise(() => resolveRootSessionID(ctx, sessionID))
               const text = yield* Effect.promise(() => body(rootID, argumentOf(input.prompt)))
-              yield* say(sessionID, text, "apex · aprendizaje")
+              yield* say(sessionID, text)
             }).pipe(Effect.catchCause((cause) => Effect.sync(() => console.error(`[apex.learn] ${name} falló: ${String(cause)}`)))),
         })
       run("learn-pending", "Pide aprobar las propuestas de aprendizaje en cola con un formulario", (rootID) => controller.pendingText(rootID))
@@ -559,7 +564,7 @@ export function registerLearn(
           const outcome: Outcome =
             e.type === "form.replied" ? { kind: "answered", answer: e.data?.answer } : { kind: "cancelled" }
           const text = await controller.formAnswered(sessionID, formID, outcome)
-          if (text) await Effect.runPromise(say(sessionID, text, "apex · aprendizaje"))
+          if (text) await Effect.runPromise(sayForm(sessionID, text, "apex · aprendizaje"))
         }),
       ),
       Effect.forkScoped,

@@ -25,6 +25,7 @@ import { randomUUID } from "node:crypto"
 import type { Plugin } from "@opencode/plugin/effect"
 import { commitRecord, notePlace, readRecord } from "./core/registry.js"
 import { resolveRootSessionID } from "./core/advisor-session.js"
+import { sayHidden } from "./core/hidden-messages.js"
 
 // ---------------------------------------------------------------------------
 // Formas
@@ -553,13 +554,8 @@ export function register(
             const rootID = yield* Effect.promise(() => root(sessionID))
             const plan = readPlan(rootID)
             const text = plan ? renderPlan(plan) : "[apex · plan] No hay ninguna lista registrada en esta tarea."
-            // Convención de apex: respuesta de comando por sintético sin reanudar.
-            yield* ctx.session.synthetic({
-              sessionID: sessionID as never,
-              text,
-              description: "apex · plan",
-              resume: true,
-            } as never)
+            // Respuesta de comando solo para la persona (core/hidden-messages.ts): sin turno del modelo.
+            yield* Effect.promise(() => sayHidden(ctx, sessionID, text))
           }).pipe(
             Effect.catchCause((cause) =>
               Effect.sync(() => console.error(`[apex.plan] /apex-plan falló: ${String(cause)}`)),

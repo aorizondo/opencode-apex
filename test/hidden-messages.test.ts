@@ -1,6 +1,6 @@
 /** Tests del filtro de mensajes solo-para-la-persona (core/hidden-messages.ts). */
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
-const { dropHidden, HIDDEN_FLAG } = await import(`${APEX}/core/hidden-messages.ts`)
+const { dropHidden, HIDDEN_FLAG, sayHidden } = await import(`${APEX}/core/hidden-messages.ts`)
 
 let passed = 0
 let failed = 0
@@ -26,5 +26,7 @@ check("quita exactamente los marcados con true", removed === 2, removed)
 check("deja el resto", msgs.length === 3)
 check("sin marcados no toca nada", dropHidden([{ metadata: {} }, {}]) === 0)
 check("lista vacía", dropHidden([]) === 0)
+// sayHidden necesita un servidor de OpenCode para probarlo de verdad: aquí solo se comprueba la forma.
+check("sayHidden existe y es función", typeof sayHidden === "function")
 
 console.log(`\n${passed} ok, ${failed} fallos`)

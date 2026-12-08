@@ -77,9 +77,7 @@ All notable changes to `opencode-apex`. Format based on
 
 - Advisor and librarian sessions live under a per-user temp dir (`<tmpdir>/opencode-apex-<uid>/…`) that is recreated on reuse; `/tmp` is wiped across reboots and a fixed shared name risked collisions. The librarian path is configurable via `advisor.librarian.location`.
 
-- **Command answers reach the person**: `/apex-plan-approve`, the `/learn-*` answers and the results of their forms are sent
-  with `resume: true`. The UI does not show a synthetic message's text, so with `resume: false` the answer was invisible
-  until the next turn (`/apex-plan` and `/advisor-stats` already resumed).
+- **Command answers reach the person without a model turn**: `/apex-plan`, `/apex-plan-approve`, `/learn-*` and `/advisor-stats` answers are visible-only-to-the-person messages (`sayHidden`, `core/hidden-messages.ts`), replacing the `resume: true` of the previous fix; form results also wake the agent.
 
 ### Not yet (LEARN 4)
 

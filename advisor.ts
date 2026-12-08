@@ -72,6 +72,7 @@ import {
   type FailoverConfig,
 } from "./core/advisor-failover.js"
 import { renderAdvisorStats } from "./core/advisor-stats.js"
+import { sayHidden } from "./core/hidden-messages.js"
 import { defaultStateFile, isQuotaFailure, readState } from "./core/model-tiers.js"
 import { commitRecord, notePlace, readRecord, registryDirectory } from "./core/registry.js"
 import { readServerPassword, resolveServerEndpoint } from "./core/server-endpoint.js"
@@ -902,13 +903,8 @@ export function register(
               now,
               maxEntries: MAX_AUDIT_ENTRIES,
             })
-            // Respuesta de comando por sintético, como /apex-plan.
-            yield* ctx.session.synthetic({
-              sessionID: sessionID as never,
-              text,
-              description: "apex · advisor",
-              resume: true,
-            } as never)
+            // Respuesta de comando solo para la persona (core/hidden-messages.ts): sin turno del modelo.
+            yield* Effect.promise(() => sayHidden(ctx, sessionID, text))
           }).pipe(
             Effect.catchCause((cause) =>
               Effect.sync(() => console.error(`[apex.advisor] /advisor-stats falló: ${String(cause)}`)),

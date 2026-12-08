@@ -54,3 +54,24 @@ export function registerHiddenMessages(ctx: Plugin.Context): Effect.Effect<void,
     yield* Effect.logInfo("[apex.hidden] filtro de mensajes solo-para-la-persona activo")
   })
 }
+
+/**
+ * Deja una respuesta de comando para la persona, sin despertar al agente: un prompt con
+ * `resume: false` y la marca `HIDDEN_FLAG`. La UI lo pinta como burbuja de usuario, así que
+ * el texto debe empezar por "[apex · …]" para distinguirlo de lo que escribe la persona.
+ * Best-effort, como `say()` de ui.ts: un fallo se registra y no para el comando.
+ */
+export async function sayHidden(ctx: Plugin.Context, sessionID: string, text: string): Promise<void> {
+  try {
+    await Effect.runPromise(
+      ctx.session.prompt({
+        sessionID: sessionID as never,
+        text,
+        metadata: { [HIDDEN_FLAG]: true },
+        resume: false,
+      } as never),
+    )
+  } catch (error) {
+    console.error(`[apex.hidden] no se pudo dejar el mensaje en la sesión: ${String(error)}`)
+  }
+}
