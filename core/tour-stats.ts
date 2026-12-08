@@ -140,21 +140,111 @@ export function bumpDistinct(
 }
 
 // --- Recogida desde los módulos ---------------------------------------------
-// Los módulos llaman a estas funciones en sus hooks. Nunca lanzan (un fallo de disco
-// no debe cortar al módulo que cuenta) y no escriben nada hasta `enableStats()`, que
-// index.ts llama al cargar: así los tests de cada módulo no tocan la máquina.
+// Los módulos llaman a estas funciones en sus hooks. Nunca lanzan y NO tocan el disco en el
+// camino caliente (oracle, 7): cada cuenta va a un búfer de memoria, y el búfer se escribe de
+// una vez (con bloqueo) cada `FLUSH_MS`, cuando llega a `FLUSH_AT` entradas, y al salir del
+// proceso. Así un hook que cuenta un permiso no espera un bloqueo de fichero.
+// `enableStats()` (index.ts) enciende la recogida; hasta entonces no se cuenta nada, y los
+// tests de cada módulo no tocan la máquina.
+
+/** Una cuenta pendiente de escribir. */
+export type StatOp =
+  | { readonly kind: "bump"; readonly module: string; readonly key: string; readonly by: number; readonly day: string }
+  | { readonly kind: "distinct"; readonly module: string; readonly key: string; readonly fingerprint: string; readonly day: string }
+  | { readonly kind: "gauge"; readonly module: string; readonly key: string; readonly value: number }
+
+export const FLUSH_MS = 30_000
+export const FLUSH_AT = 200
 
 let recording = false
+let target = ""
+let queue: StatOp[] = []
+let timer: ReturnType<typeof setInterval> | undefined
+let exitHook = false
 const known = new Set<string>()
 
-export function enableStats(on = true): void {
-  recording = on
+/** Aplica cuentas pendientes sobre un almacén (función pura: la usa el volcado y los tests). */
+export function applyOps(stats: StatsFile, ops: readonly StatOp[], now: Date = new Date()): StatsFile {
+  let next: StatsFile = { ...stats, days: { ...stats.days }, gauges: { ...stats.gauges }, seen: { ...stats.seen } }
+  for (const op of ops) {
+    if (op.kind === "gauge") {
+      next.gauges = { ...next.gauges, [op.module]: { ...(next.gauges[op.module] ?? {}), [op.key]: op.value } }
+      continue
+    }
+    if (op.kind === "distinct") {
+      const slot = `${op.module}.${op.key}`
+      const list = next.seen[slot] ?? []
+      if (list.includes(op.fingerprint)) continue
+      const grown = [...list, op.fingerprint]
+      next.seen = { ...next.seen, [slot]: grown.length > SEEN_CAP ? grown.slice(grown.length - SEEN_CAP) : grown }
+      addTo(next, op.day, op.module, op.key, 1)
+      continue
+    }
+    addTo(next, op.day, op.module, op.key, op.by)
+  }
+  return pruneDays(next, now)
+}
+
+function addTo(stats: StatsFile, day: string, module: string, key: string, by: number): void {
+  const today = { ...(stats.days[day] ?? {}) }
+  const mod = { ...(today[module] ?? {}) }
+  mod[key] = (mod[key] ?? 0) + by
+  today[module] = mod
+  stats.days = { ...stats.days, [day]: today }
+}
+
+/** Escribe el búfer en el almacén, en una sola operación con bloqueo. Sin cuentas, no hace nada. */
+export function flushStats(file: string = target): void {
+  if (queue.length === 0 || !file) return
+  const ops = queue
+  queue = []
+  try {
+    withFileLock(file, () => {
+      writeStats(file, applyOps(readStats(file), ops))
+    })
+  } catch (error) {
+    console.error(`[apex.stats] no se pudieron volcar ${ops.length} cuentas: ${String(error)}`)
+  }
+}
+
+/** Cuentas esperando a escribirse (diagnóstico y tests). */
+export function pendingStatOps(): number {
+  return queue.length
+}
+
+function enqueue(op: StatOp): void {
+  queue.push(op)
+  if (queue.length >= FLUSH_AT) flushStats()
+}
+
+/**
+ * Enciende la recogida hacia `file` (por defecto el almacén de la máquina). Con `on=false` se
+ * apaga y se vuelca lo pendiente.
+ */
+export function enableStats(on = true, file: string = statsFile()): void {
+  if (!on) {
+    flushStats()
+    recording = false
+    if (timer !== undefined) clearInterval(timer)
+    timer = undefined
+    return
+  }
+  recording = true
+  target = file
+  if (timer === undefined) {
+    timer = setInterval(() => flushStats(), FLUSH_MS)
+    ;(timer as { unref?: () => void }).unref?.()
+  }
+  if (!exitHook) {
+    exitHook = true
+    process.once("exit", () => flushStats())
+  }
 }
 
 export function countStat(module: string, key: string, by = 1): void {
-  if (!recording) return
+  if (!recording || !Number.isFinite(by) || by <= 0) return
   try {
-    bumpStat(module, key, by)
+    enqueue({ kind: "bump", module, key, by, day: new Date().toISOString().slice(0, 10) })
   } catch (error) {
     console.error(`[apex.stats] no se pudo contar ${module}.${key}: ${String(error)}`)
   }
@@ -166,7 +256,7 @@ export function countDistinctStat(module: string, key: string, fingerprint: stri
   if (known.has(id)) return
   known.add(id)
   try {
-    bumpDistinct(module, key, fingerprint)
+    enqueue({ kind: "distinct", module, key, fingerprint, day: new Date().toISOString().slice(0, 10) })
   } catch (error) {
     console.error(`[apex.stats] no se pudo contar ${module}.${key}: ${String(error)}`)
   }
@@ -175,7 +265,9 @@ export function countDistinctStat(module: string, key: string, fingerprint: stri
 export function gaugeStat(module: string, key: string, value: number): void {
   if (!recording) return
   try {
-    setGauge(module, key, value)
+    // Solo cuenta el último valor: se quita el anterior de la misma clave.
+    queue = queue.filter((op) => !(op.kind === "gauge" && op.module === module && op.key === key))
+    enqueue({ kind: "gauge", module, key, value })
   } catch (error) {
     console.error(`[apex.stats] no se pudo fijar ${module}.${key}: ${String(error)}`)
   }

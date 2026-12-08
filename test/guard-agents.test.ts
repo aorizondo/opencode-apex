@@ -46,9 +46,24 @@ check("consultar al advisor: allow aunque el usuario lo pidiera con ask", effect
 check("leer una ficha: allow", effectOf("build", "apex_session_card", "ask") === "allow")
 check("responder consultas: no es suyo (queda como venía)", effectOf("build", "apex_advisor_answer", "ask") === "ask")
 check("dar pistas: no es suyo", effectOf("build", "apex_advisor_hint", "ask") === "ask")
-// Una regla `allow` del guard sustituye el efecto de entrada (decide): también levanta un `deny` del
-// host. Es lo pedido para estas dos herramientas de solo lectura; queda señalado en el informe.
-check("la regla allow de la ficha también levanta un deny del host (señalado)", effectOf("explore", "apex_session_card", "deny") === "allow")
+// Regresión (oracle, 4): una regla de serie `allow` nunca levanta un `deny` de entrada.
+check("las reglas de serie no levantan un deny del host (ficha)", effectOf("explore", "apex_session_card", "deny") === "deny")
+check("las reglas de serie no levantan un deny del host (consulta)", effectOf("build", "apex_advisor_ask", "deny") === "deny")
+check("las reglas de serie no levantan un deny del host (respuesta del advisor)", effectOf("apex-advisor", "apex_advisor_answer", "deny") === "deny")
+check("una regla de la persona sí puede soltar un deny (su decisión)", (() => {
+  const mine = G.createDefaultGuardConfig()
+  mine.agents = CORE.mergeGuardAgents(mine.agents, { build: [{ action: "apex_advisor_ask", effect: "allow" }] })
+  return CORE.decide(mine, { agent: "build", action: "apex_advisor_ask", resources: ["*"], incoming: "deny", opaque: false }, paths).effect === "allow"
+})())
+
+console.log("\n## Fusión de reglas por agente (oracle, 8)")
+
+const defaults = { "apex-advisor": [{ action: "*", effect: "deny" }, { action: "apex_advisor_hint", effect: "allow" }], "*": [{ action: "apex_session_card", effect: "allow" }] }
+const merged = CORE.mergeGuardAgents(defaults, { "apex-advisor": [{ action: "bash", effect: "allow" }] })
+check("el agente de la persona conserva las reglas nuevas de serie", merged["apex-advisor"].some((r: { action: string }) => r.action === "apex_advisor_hint"))
+check("la regla de la persona va después (prevalece)", merged["apex-advisor"].at(-1).action === "bash")
+check("los agentes que la persona no toca quedan como estaban", merged["*"].length === 1)
+check("sin configuración de usuario: igual que los defaults", JSON.stringify(CORE.mergeGuardAgents(defaults, undefined)) === JSON.stringify(defaults))
 
 // ===========================================================================
 console.log(`\n${passed} pasan, ${failed} fallan`)

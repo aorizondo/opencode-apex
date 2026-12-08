@@ -22,8 +22,9 @@ import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { commitRecord, listRecords, readRecord } from "./core/registry.js"
 import { resolveRootSessionID } from "./core/advisor-session.js"
-import { createForm, getForm, serverJson } from "./core/ui-server.js"
+import { createForm, currentServer, getForm, serverJson } from "./core/ui-server.js"
 import {
+  formOnServer,
   PLAN_APPROVAL_KIND,
   addForm,
   applyApproval,
@@ -101,6 +102,7 @@ async function requestApproval(ctx: Plugin.Context, sessionID: string, formsOn: 
     kind: PLAN_APPROVAL_KIND,
     rootID,
     directory,
+    server: currentServer(directory),
     createdAt: Date.now(),
     state: "pending",
     offered: built.offered,
@@ -162,6 +164,8 @@ async function onFormEvent(ctx: Plugin.Context, event: unknown): Promise<void> {
 async function reconcilePending(ctx: Plugin.Context): Promise<void> {
   for (const record of listRecords()) {
     for (const form of pendingPlanForms(parcelOf(record.ui))) {
+      // Solo los formularios de este servidor (oracle, 5): otro servidor no conoce estos IDs.
+      if (!formOnServer(form, currentServer(ctx.location?.directory ?? process.cwd()))) continue
       try {
         const remote = await getForm(serverJson(form.directory), form.rootID, form.formID)
         const action = reconcileForm(form, remote)
@@ -211,7 +215,8 @@ export function register(ctx: Plugin.Context, config: UiConfig): Effect.Effect<v
     )
 
     // --- Conciliación al arrancar -------------------------------------------------
-    yield* Effect.promise(() => reconcilePending(ctx).catch((error: unknown) => console.error(`[apex.ui] ${String(error)}`)))
+    // En segundo plano (oracle, 6): reconciliar no debe retrasar el arranque ni depender de la red.
+    yield* Effect.forkScoped(Effect.promise(() => reconcilePending(ctx).catch((error: unknown) => console.error(`[apex.ui] ${String(error)}`))))
 
     // --- RPC de solo lectura ------------------------------------------------------
     yield* ctx.rpc.register(UI_RPC_DEFINITION as never, {

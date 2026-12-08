@@ -89,8 +89,11 @@ export function noticeText(kind: NoticeKind): string {
   if (kind === "install") {
     return "apex 2.0 está activo. `/apex-tour` te enseña en 3 minutos lo que hace en tu entorno."
   }
+  // Oracle, 8: el aviso nombra TODOS los valores por defecto que cambian, y cómo volver atrás.
   return (
-    "apex 2.0: el swarm viene activado y el advisor da pistas. `/apex-tour novedades` (1 min). " +
-    'Para quitar el swarm: `"modules": { "swarm": false }`.'
+    "apex 2.0 cambia tres valores por defecto: el swarm viene activado (`\"modules\": { \"swarm\": false }` lo apaga); " +
+    "el advisor resuelve los `ask` (`\"advisor\": { \"decisive\": false }` solo avisa); y aprende por inactividad, " +
+    "pero no escribe nada sin tu aprobación en `/learn-pending` (`\"advisor\": { \"learn\": { \"enabled\": false } }` lo apaga). " +
+    "`/apex-tour novedades` (1 min)."
   )
 }

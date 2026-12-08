@@ -134,7 +134,7 @@ export interface AdvisorConfig {
     extractors: { tool: string; keys?: string[]; mutates?: string[] }[]
   }
   hints?: { enabled: boolean; minIntervalMinutes: number; maxPerSession: number; manyCallsThreshold: number }
-  ask?: { timeoutMs: number }
+  ask?: { timeoutMs: number; maxPerSession: number }
   learn?: { enabled: boolean; afterIdleMinutes: number; minUserTurns: number; minToolCalls: number }
   librarian?: { model: string | string[] }
   actions: string[]
@@ -373,12 +373,13 @@ const advisorConfigSchema = z.object({
       model: z.union([z.string(), z.array(z.string())]).default("tier:fast"),
     })
     .default(() => ({ model: "tier:fast" })),
-  // Consulta de los agentes de trabajo (apex_advisor_ask): plazo de la respuesta.
+  // Consulta de los agentes de trabajo (apex_advisor_ask): plazo y tope por sesión.
   ask: z
     .object({
       timeoutMs: z.number().int().positive().default(60000),
+      maxPerSession: z.number().int().positive().default(10),
     })
-    .default(() => ({ timeoutMs: 60000 })),
+    .default(() => ({ timeoutMs: 60000, maxPerSession: 10 })),
   system: z.string().optional(),
   promptTemplate: z.string().optional(),
   promptTemplateFile: z.string().optional(),
@@ -526,7 +527,7 @@ export const apexConfigSchema = z.object({
       extractors: [],
     },
     hints: { enabled: true, minIntervalMinutes: 15, maxPerSession: 5, manyCallsThreshold: 12 },
-    ask: { timeoutMs: 60000 },
+    ask: { timeoutMs: 60000, maxPerSession: 10 },
     learn: { enabled: true, afterIdleMinutes: 10, minUserTurns: 6, minToolCalls: 12 },
     librarian: { model: "tier:fast" },
   })),

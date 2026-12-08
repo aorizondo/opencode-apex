@@ -36,6 +36,8 @@ import { register as registerUi } from "./ui.js"
 import { register as registerEvents, createDefaultEventsConfig, type EventsConfig } from "./events.js"
 import { register as registerAdvisor, createDefaultAdvisorConfig, type AdvisorConfig } from "./advisor.js"
 import { register as registerGuard, createDefaultGuardConfig, type GuardConfigShape } from "./guard.js"
+import { mergeGuardAgents } from "./core/guard.js"
+import { learnBlockers } from "./core/learn-librarian.js"
 import { register as registerBrowser, createDefaultBrowserConfig, type BrowserConfigShape } from "./browser.js"
 import { registerCentralRpc } from "./core/rpc.js"
 import { registerSkills } from "./core/skills.js"
@@ -89,7 +91,7 @@ function getModuleConfigs(userConfig: ApexConfig): ModuleConfigs {
     guard: {
       ...createDefaultGuardConfig(),
       ...userConfig.guard,
-      agents: { ...createDefaultGuardConfig().agents, ...userConfig.guard?.agents },
+      agents: mergeGuardAgents(createDefaultGuardConfig().agents, userConfig.guard?.agents),
       enabled: userConfig.modules?.guard ?? false,
     },
     // Obsoleto desde 0.3.0, desactivado por defecto: para usar tu navegador está `browse`
@@ -154,6 +156,11 @@ export default Plugin.define({
 
       // Get module configs with defaults
       const moduleConfigs = getModuleConfigs(validatedConfig)
+
+      // Aprendizaje que el guard impediría (oracle, 8): se avisa en el log, no se cambia la regla.
+      if (moduleConfigs.advisor.enabled && (validatedConfig.advisor?.learn?.enabled ?? true)) {
+        for (const warning of learnBlockers(moduleConfigs.guard)) console.warn(`[apex.learn] ${warning}`)
+      }
 
       // --- Bus: feed OpenCode events into the apex event buffer ---
       yield* ctx.event.subscribe().pipe(

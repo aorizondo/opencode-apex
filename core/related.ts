@@ -41,6 +41,8 @@ export interface SessionCard {
   /** Tema actual: primer mensaje del usuario de la tarea, recortado. */
   topic?: string
   lastActivityAt?: number
+  /** Última vez que se pidió una revisión de fondo (pistas): limita las peticiones, no las pistas. */
+  lastRequestAt?: number
   footprint: { reads: string[]; writes: FootprintWrite[] }
   summary?: { text: string; at: number }
   hints: CardHints
@@ -77,6 +79,7 @@ export function cardOf(record: RootRecord, rootID: string = record.rootID): Sess
     ...(projectOf(record) ? { project: projectOf(record) } : {}),
     ...(typeof raw.topic === "string" ? { topic: raw.topic } : {}),
     ...(typeof raw.lastActivityAt === "number" ? { lastActivityAt: raw.lastActivityAt } : {}),
+    ...(typeof raw.lastRequestAt === "number" ? { lastRequestAt: raw.lastRequestAt } : {}),
     footprint: { reads, writes },
     ...(raw.summary && typeof raw.summary.text === "string" ? { summary: raw.summary } : {}),
     hints: {
@@ -217,18 +220,24 @@ export function footprintOfCall(
   tool: string,
   input: unknown,
   extractors: readonly ExtractorConfig[] = [],
+  sanitize: Sanitize = identity,
 ): CallFootprintResult {
   const args = input && typeof input === "object" ? (input as Record<string, unknown>) : {}
+  // Los valores llegan con los secretos ya restaurados (redact corre antes): se sanean aquí,
+  // antes de que nada se guarde en la ficha o vaya a un prompt.
+  const clean = (list: readonly string[]) => list.map((value) => safeResource(value, sanitize))
   if (UNTRACKED_TOOLS.includes(tool)) return EMPTY
-  if (FILE_WRITE_TOOLS.includes(tool)) return { reads: [], writes: pathsOf(args) }
-  if (FILE_READ_TOOLS.includes(tool)) return { reads: pathsOf(args), writes: [] }
+  if (FILE_WRITE_TOOLS.includes(tool)) return { reads: [], writes: clean(pathsOf(args)) }
+  if (FILE_READ_TOOLS.includes(tool)) return { reads: clean(pathsOf(args)), writes: [] }
 
   const extractor = extractors.find((entry) => globMatch(entry.tool, tool))
   const values = extractor?.keys
     ? extractor.keys.map((key) => args[key]).filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim())
     : defaultKeyValues(args)
   if (values.length === 0) return EMPTY
-  const resource = values.join("/")
+  // Cada valor se sanea ANTES de unirlos: una URL unida con otra cosa dejaría de parecer URL y su
+  // query con el token saldría sin tocar (oracle, 1: el test lo detectó).
+  const resource = values.map((value) => safeResource(value, sanitize)).join("/")
   return mutatesTool(tool, extractor) ? { reads: [], writes: [resource] } : { reads: [resource], writes: [] }
 }
 
@@ -437,4 +446,35 @@ export function forkCard(source: SessionCard, rootID: string, now: number): Sess
     hints: { count: 0, hashes: [] },
     relatedShown: undefined,
   }
+}
+
+// ---------------------------------------------------------------------------
+// Saneado de recursos: lo que se guarda en la ficha no lleva credenciales ni secretos
+// ---------------------------------------------------------------------------
+
+/** Motor de redact (texto → texto con los secretos enmascarados). Identidad si no hay motor. */
+export type Sanitize = (text: string) => string
+
+const identity: Sanitize = (text) => text
+
+/**
+ * Recurso seguro para guardar: en una URL se quitan usuario, contraseña, query y fragmento
+ * (ahí van los tokens); después, el motor de redact (`sanitize`). Lo que queda es el
+ * recurso (host y ruta), no lo que da acceso.
+ */
+export function safeResource(value: string, sanitize: Sanitize = identity): string {
+  let text = value.trim()
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
+    try {
+      const url = new URL(text)
+      url.username = ""
+      url.password = ""
+      url.search = ""
+      url.hash = ""
+      text = url.toString().replace(/\/$/, "")
+    } catch {
+      text = text.replace(/\/\/[^/@]*@/, "//").split(/[?#]/)[0] ?? ""
+    }
+  }
+  return sanitize(text)
 }

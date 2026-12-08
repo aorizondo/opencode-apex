@@ -30,6 +30,15 @@ export const SESSION_CARD_TOOL = "apex_session_card"
 export const ADVISOR_ONLY_TOOLS: readonly string[] = [ANSWER_TOOL, HINT_TOOL, CARD_TOOL]
 
 export const ASK_MAX_CHARS = 1000
+/** Consultas por sesión de trabajo (config `advisor.ask.maxPerSession`). */
+export const ASK_MAX_PER_SESSION = 10
+const ASK_COUNTS_KEY = Symbol.for("apex.advisor.ask.counts.v1")
+
+/** Contador de consultas por sesión de trabajo, de proceso. */
+export function askCounts(): Map<string, number> {
+  const holder = globalThis as Record<symbol, Map<string, number> | undefined>
+  return (holder[ASK_COUNTS_KEY] ??= new Map())
+}
 const PENDING_TTL_MS = 30 * 60_000
 
 // ---------------------------------------------------------------------------
@@ -92,6 +101,12 @@ export function resolveAsk(requestID: string, text: string, sources: readonly st
 // ---------------------------------------------------------------------------
 
 export interface AskDeps {
+  /** Motor de redact: la pregunta sale del agente de trabajo sin secretos. */
+  readonly redact?: (text: string) => string
+  /** Consultas por sesión de trabajo (por defecto `ask.maxPerSession`, 10). */
+  readonly maxPerSession?: number
+  /** Contador de consultas por sesión (inyectable; por defecto el de proceso). */
+  readonly counts?: Map<string, number>
   /** Raíz del árbol de la sesión que pregunta. */
   readonly resolveRoot: (sessionID: string) => Promise<string>
   /** Sesión advisor de esa raíz (la crea si hace falta). */
@@ -128,9 +143,16 @@ export function renderAskRequest(requestID: string, question: string, conversati
  * responde al momento que no está disponible.
  */
 export async function askAdvisor(deps: AskDeps, sessionID: string, question: string): Promise<AskResult> {
-  const text = question.trim()
-  if (text.length === 0) return { ok: false, error: "question es obligatorio" }
-  if (text.length > ASK_MAX_CHARS) return { ok: false, error: `question supera ${ASK_MAX_CHARS} caracteres` }
+  const trimmed = question.trim()
+  if (trimmed.length === 0) return { ok: false, error: "question es obligatorio" }
+  if (trimmed.length > ASK_MAX_CHARS) return { ok: false, error: `question supera ${ASK_MAX_CHARS} caracteres` }
+  // Tope por sesión de trabajo: una sesión que pregunta sin parar no consume al advisor sin límite.
+  const cap = deps.maxPerSession ?? ASK_MAX_PER_SESSION
+  const counts = deps.counts ?? askCounts()
+  const used = counts.get(sessionID) ?? 0
+  if (used >= cap) return { ok: false, error: `límite de ${cap} consultas por sesión alcanzado` }
+  counts.set(sessionID, used + 1)
+  const text = deps.redact ? deps.redact(trimmed) : trimmed
   if (deps.breakerOpen()) {
     return { ok: false, error: "advisor no disponible (cortacircuitos abierto); decide tú o pregunta más tarde" }
   }
@@ -208,6 +230,8 @@ export function renderHintRequest(input: HintRequestInput): string {
 }
 
 export interface HintDeps {
+  /** Motor de redact: el texto y la fuente de la pista salen sin secretos. */
+  readonly redact?: (text: string) => string
   /** Raíz de una petición de pista vigente, o undefined. */
   readonly rootFor: (requestID: string) => string | undefined
   readonly stateOf: (rootID: string) => HintState
@@ -228,8 +252,12 @@ export async function acceptHint(
 ): Promise<string> {
   const rootID = deps.rootFor(input.requestID)
   if (!rootID) return "requestID no válido o caducado: no hay pista pendiente con ese ID"
-  const checked = validateHint(input.text, input.source)
-  if (!checked.ok) return `no se da la pista: ${checked.error}`
+  const raw = validateHint(input.text, input.source)
+  if (!raw.ok) return `no se da la pista: ${raw.error}`
+  // El texto del advisor pasa por redact antes de entregarse: no se filtra un secreto que el modelo haya copiado.
+  const checked = deps.redact
+    ? { ok: true as const, text: deps.redact(raw.text), source: deps.redact(raw.source) }
+    : raw
   const now = deps.now()
   const state = deps.stateOf(rootID)
   const gate = hintGate(state, checked.text, deps.policy, now)

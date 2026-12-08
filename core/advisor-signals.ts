@@ -191,3 +191,20 @@ export const SIGNAL_LABEL: Record<Signal, string> = {
   "muchas-llamadas": "muchas llamadas seguidas sin mensaje del usuario",
   "tarea-nueva": "tarea nueva o cambio de objetivo",
 }
+
+/**
+ * ¿Se puede pedir otra revisión de fondo a este árbol? El límite es sobre las PETICIONES
+ * (cada una cuesta un turno del advisor), no sobre las pistas dadas: una revisión que no da
+ * pista también cuenta. `lastRequestAt` viene de la ficha (persistida en el registro).
+ */
+export function requestAllowed(lastRequestAt: number | undefined, now: number, minIntervalMs: number): boolean {
+  return lastRequestAt === undefined || now - lastRequestAt >= minIntervalMs
+}
+
+/**
+ * Las señales salen solo de los turnos de la RAÍZ: el trabajo de un subagente se revisa a
+ * través de la raíz (su actividad ya está en el árbol). Evita que cada subagente dispare revisiones.
+ */
+export function isRootTurn(sessionID: string, rootID: string): boolean {
+  return sessionID === rootID
+}

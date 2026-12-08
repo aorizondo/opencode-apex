@@ -123,17 +123,24 @@ export function appendLedger(dir: string, entry: LedgerEntry): void {
   writeFileSync(file, `${JSON.stringify(entry)}\n`, { flag: "a" })
 }
 
+/**
+ * Registro completo. Una línea corrupta (corte a mitad de escritura) se salta; las demás
+ * cuentan. Antes, una sola línea mala dejaba el registro vacío y la vuelta atrás fallaba (oracle, 9).
+ */
 export function readLedger(dir: string): LedgerEntry[] {
   const file = join(dir, LEDGER_FILE)
-  try {
-    if (!existsSync(file)) return []
-    return readFileSync(file, "utf8")
-      .split("\n")
-      .filter((line) => line.trim().length > 0)
-      .map((line) => JSON.parse(line) as LedgerEntry)
-  } catch {
-    return []
+  if (!existsSync(file)) return []
+  const entries: LedgerEntry[] = []
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    if (line.trim().length === 0) continue
+    try {
+      const entry = JSON.parse(line) as LedgerEntry
+      if (typeof entry === "object" && entry !== null && typeof entry.op === "string") entries.push(entry)
+    } catch {
+      console.error(`[apex.learn] línea corrupta en ${file}, se salta`)
+    }
   }
+  return entries
 }
 
 // ---------------------------------------------------------------------------

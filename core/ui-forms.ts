@@ -54,6 +54,11 @@ export interface PendingForm {
   rootID: string
   /** Directorio de la instancia que lo creó: desde ahí se consulta al reconciliar. */
   directory: string
+  /**
+   * URL base del servidor de OpenCode que creó el formulario (sin credenciales). Al conciliar
+   * solo se tocan los formularios de este servidor (oracle, 5): otro servidor no sabe de ellos.
+   */
+  server?: string
   createdAt: number
   state: FormState
   /** IDs de paso que el formulario ofrecía (los pendientes en el momento de crearlo). */
@@ -258,6 +263,8 @@ export function pendingLearnForms(parcel: UiParcel | undefined): PendingForm[] {
 /** Propuesta que se puede ofrecer en el formulario de aprobación. */
 export interface LearnOffer {
   readonly id: string
+  /** Cuerpo de la propuesta: el formulario lo muestra (oracle, 3). */
+  readonly body?: string
   readonly type: string
   readonly title: string
   readonly evidence: string
@@ -278,7 +285,11 @@ export function learnApprovalDraft(
     return {
       value: offer.id,
       label: truncate(`[${offer.type}] ${redact(offer.title)}`, 120),
-      description: truncate(`${action} · ${redact(offer.evidence)}${warnings}`, 240),
+      // El cuerpo va en la descripción: la persona aprueba lo que lee, no solo el título (oracle, 3).
+      description: truncate(
+        `${action} · ${offer.body ? `${truncate(redact(offer.body), 240)} · ` : ""}evidencia: ${truncate(redact(offer.evidence), 120)}${warnings}`,
+        400,
+      ),
     }
   })
   return {
@@ -309,4 +320,13 @@ export function parseLearnApproval(answer: unknown, offered: readonly string[]):
     approve: offered.filter((id) => chosen.has(id)),
     reject: offered.filter((id) => !chosen.has(id)),
   }
+}
+
+/**
+ * ¿Es de este servidor? Los formularios sin servidor anotado (anteriores) se consideran de
+ * cualquiera, como antes. Con servidor conocido en ambos lados, deben coincidir.
+ */
+export function formOnServer(form: { readonly server?: string }, server: string | undefined): boolean {
+  if (form.server === undefined || server === undefined) return true
+  return form.server === server
 }

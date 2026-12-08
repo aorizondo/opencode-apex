@@ -11,7 +11,7 @@
  * Nada aquí toca datos reales: solo ficheros bajo `<tmpdir>/opencode/apex-tour/`.
  */
 
-import { createHash, createHmac, randomBytes } from "node:crypto"
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve, sep } from "node:path"
@@ -85,10 +85,18 @@ export function removeFakeSecret(dir: string, path: string): boolean {
 // creó `apex_webhook` con TTL). Lee el secreto del fichero y NUNCA lo devuelve: la
 // respuesta trae solo el estado HTTP. Cuerpo fijo, sin contenido externo.
 
-export const WEBHOOK_DEMO_BODY = JSON.stringify({
-  type: "apex.tour.demo",
-  text: "Demostración del tour de apex: este mensaje llegó firmado por un webhook verificado.",
-})
+/**
+ * Cuerpo de la demo de webhook. Lleva marca de tiempo y un nonce propios de cada envío (oracle, 10):
+ * un cuerpo fijo firmado una vez se podía reenviar tal cual, como si fuera nuevo.
+ */
+export function webhookDemoBody(now: number = Date.now(), nonce: string = randomUUID()): string {
+  return JSON.stringify({
+    type: "apex.tour.demo",
+    text: "Demostración del tour de apex: este mensaje llegó firmado por un webhook verificado.",
+    ts: now,
+    nonce,
+  })
+}
 
 /** Solo secretos de webhooks de apex: `<home>/secrets/hook_<id>.secret`. */
 export function isHookSecretFile(path: string): boolean {
@@ -123,11 +131,12 @@ export async function sendWebhookDemo(
   const header = (input.header ?? "x-signature").toLowerCase()
   if (!/^[a-z0-9-]{1,64}$/.test(header)) return { ok: false, reason: "header: letters, digits and dashes" }
   const secret = readFileSync(input.secretFile, "utf8")
-  const signature = signBody(secret, WEBHOOK_DEMO_BODY, input.encoding ?? "hex")
+  const body = webhookDemoBody()
+  const signature = signBody(secret, body, input.encoding ?? "hex")
   const response = await fetchImpl(input.url, {
     method: "POST",
     headers: { "content-type": "application/json", [header]: signature },
-    body: WEBHOOK_DEMO_BODY,
+    body,
     redirect: "error",
     signal: AbortSignal.timeout(10_000),
   })

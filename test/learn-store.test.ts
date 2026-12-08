@@ -106,6 +106,20 @@ try {
 
   writeFileSync(join(dir, "proposals.json"), "{no es json")
   check("cola corrupta: vacía, no revienta", S.readProposals(dir).length === 0)
+
+  // Regresión (oracle, 9): una línea corrupta del registro no anula la vuelta atrás.
+  const dir2 = mkdtempSync(join(tmpdir(), "apex-learn-ledger-"))
+  try {
+    S.writeLearnedSkill(dir2, { proposalID: "p1", id: "learned-ledger", description: "d", body: "b" }, NOW)
+    const fs = await import("node:fs")
+    fs.appendFileSync(join(dir2, "ledger.jsonl"), "{corta a medias\n")
+    S.writeLearnedSkill(dir2, { proposalID: "p2", id: "learned-ledger-2", description: "d", body: "b" }, NOW + 1)
+    check("registro con línea corrupta: las demás cuentan", S.readLedger(dir2).length === 2)
+    const undo2 = S.rollbackSkill(dir2, "last", NOW + 2)
+    check("vuelta atrás con una línea corrupta en medio", undo2.ok === true && undo2.skillID === "learned-ledger-2", undo2.message)
+  } finally {
+    rmSync(dir2, { recursive: true, force: true })
+  }
   check("directorio por defecto bajo apex/learn", S.learnDirectory("/x").endsWith("apex/learn") || S.learnDirectory("/x").endsWith("apex\\learn"))
 } finally {
   rmSync(dir, { recursive: true, force: true })

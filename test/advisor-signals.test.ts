@@ -90,5 +90,15 @@ check("formato de la pista", S.renderHint("usa X", "docs/x.md") === "[apex · pi
 check("etiquetas de todas las señales", Object.keys(S.SIGNAL_LABEL).length === 7)
 
 // ===========================================================================
+console.log("\n## Límite sobre peticiones y turnos de la raíz (oracle, 2)")
+
+const FIVE = 5 * MIN
+check("primera petición: permitida", S.requestAllowed(undefined, NOW, 15 * MIN) === true)
+check("petición reciente: no se pide otra", S.requestAllowed(NOW - 5 * MIN, NOW, 15 * MIN) === false)
+check("petición vieja: se puede pedir", S.requestAllowed(NOW - 16 * MIN, NOW, 15 * MIN) === true)
+check("el límite cuenta peticiones aunque no se diera ninguna pista", S.requestAllowed(NOW - FIVE, NOW, 15 * MIN) === false)
+check("turno de la raíz: sí", S.isRootTurn("ses_r", "ses_r") === true)
+check("turno de un subagente: no dispara revisiones", S.isRootTurn("ses_sub", "ses_r") === false)
+
 console.log(`\n${passed} pasan, ${failed} fallan`)
 if (failed > 0) process.exit(1)

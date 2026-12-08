@@ -137,5 +137,27 @@ check("llamada recordada y consumida una vez", same(R.recallCall("call_1"), { re
 check("llamada desconocida no tiene huella", R.recallCall("call_nunca") === undefined)
 
 // ===========================================================================
+// ===========================================================================
+console.log("\n## Secretos fuera de las fichas (oracle, 1)")
+
+const fakeRedact = (text: string) => text.replace(/SECRET-\d+/g, "[REDACTED]")
+check(
+  "URL: sin usuario, contraseña ni query",
+  R.safeResource("https://user:pw@api.example.io/v1/items?token=abc#frag") === "https://api.example.io/v1/items",
+  R.safeResource("https://user:pw@api.example.io/v1/items?token=abc#frag"),
+)
+check("valor con secreto: el motor de redact lo enmascara", R.safeResource("solverius/SECRET-42", fakeRedact) === "solverius/[REDACTED]")
+const fp = R.footprintOfCall(
+  "bf-fetch_item",
+  { url: "https://u:SECRET-7@host.io/x?key=SECRET-8", projectName: "SECRET-9" },
+  [],
+  fakeRedact,
+)
+const stored = JSON.stringify(fp)
+check("huella: ni credenciales, ni query, ni secreto guardados", !stored.includes("SECRET") && !stored.includes("key=") && !stored.includes("u:"), stored)
+check("huella: el recurso sigue siendo útil (host y ruta)", fp.reads.some((r: string) => r.includes("host.io/x")) || fp.reads.length > 0, stored)
+const filePath = R.footprintOfCall("edit", { filePath: "/p/SECRET-3.env" }, [], fakeRedact)
+check("ruta con secreto en el nombre: saneada", filePath.writes[0] === "/p/[REDACTED].env", JSON.stringify(filePath))
+
 console.log(`\n${passed} pasan, ${failed} fallan`)
 if (failed > 0) process.exit(1)

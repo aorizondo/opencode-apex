@@ -184,5 +184,38 @@ const self = A.renderSessionCard(card, { rootID: "ses_b", project: "cliente-x" }
 check("la propia ficha: completa", self.includes("Resumen: Objetivo: migrar"))
 
 // ===========================================================================
+console.log("\n## Tope por sesión y secretos (oracle, 1 y 11)")
+
+{
+  const counts = new Map<string, number>()
+  const { deps } = askDeps({ maxPerSession: 2, counts })
+  const a = await A.askAdvisor(deps, "ses_cap", "uno")
+  const b = await A.askAdvisor(deps, "ses_cap", "dos")
+  const c = await A.askAdvisor(deps, "ses_cap", "tres")
+  check("tope por sesión: dos consultas pasan", a.ok === true && b.ok === true)
+  check("tope por sesión: la tercera se rechaza sin molestar al advisor", c.ok === false && /límite de 2/.test(c.error))
+  const other = await A.askAdvisor(deps, "ses_otra", "algo")
+  check("el tope es por sesión de trabajo", other.ok === true)
+}
+{
+  let seen = ""
+  const { deps } = askDeps({
+    redact: (text: string) => text.replace("SECRET-1", "[REDACTED]"),
+    prompt: async (_advisor: string, text: string) => {
+      seen = text
+      return false
+    },
+  })
+  await A.askAdvisor(deps, "ses_red", "la clave es SECRET-1")
+  check("la pregunta sale sin secretos", seen.includes("[REDACTED]") && !seen.includes("SECRET-1"))
+}
+{
+  const { deps, delivered } = hintDeps()
+  const redacted = { ...deps, redact: (text: string) => text.replace("SECRET-2", "[REDACTED]") }
+  const msg = await A.acceptHint(redacted, { requestID: "hint_ok", text: "usa SECRET-2 aquí", source: "docs/x.md" })
+  check("la pista entregada sale sin secretos", msg === "pista entregada" && !(delivered[0]?.[1] ?? "").includes("SECRET-2"), delivered[0]?.[1] ?? "")
+}
+
+// ===========================================================================
 console.log(`\n${passed} pasan, ${failed} fallan`)
 if (failed > 0) process.exit(1)

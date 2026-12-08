@@ -60,22 +60,24 @@ export function createDefaultGuardConfig(): GuardConfigShape & { enabled: boolea
     fallback: "keep",
     keep: 500,
     agents: {
+      // Reglas de serie: marcadas `origin: "default"`, así que un `allow` de aquí nunca levanta un
+      // `deny` de entrada (guard.ts decide; oracle, 4).
       [ADVISOR_AGENT]: [
-        { action: "*", effect: "deny", reason: "el advisor solo decide; no toca el workspace" },
-        { action: "execute", effect: "allow" },
-        { action: ADVISOR_TOOL, effect: "allow" },
+        { action: "*", effect: "deny", reason: "el advisor solo decide; no toca el workspace", origin: "default" },
+        { action: "execute", effect: "allow", origin: "default" },
+        { action: ADVISOR_TOOL, effect: "allow", origin: "default" },
         // Fase 2 y 3: respuesta a consultas, pistas, resumen de ficha y propuestas (advisor-agent.ts).
-        ...ADVISOR_EXTRA_TOOLS.map((action) => ({ action, effect: "allow" as const })),
+        ...ADVISOR_EXTRA_TOOLS.map((action) => ({ action, effect: "allow" as const, origin: "default" as const })),
       ],
       [LIBRARIAN_AGENT_ID]: [
-        { action: "*", effect: "deny", reason: "el bibliotecario no escribe: deja su decisión en la cola de /learn-pending" },
-        { action: "execute", effect: "allow" },
-        { action: LIBRARIAN_STAGE_TOOL, effect: "allow" },
+        { action: "*", effect: "deny", reason: "el bibliotecario no escribe: deja su decisión en la cola de /learn-pending", origin: "default" },
+        { action: "execute", effect: "allow", origin: "default" },
+        { action: LIBRARIAN_STAGE_TOOL, effect: "allow", origin: "default" },
       ],
       // Agentes de trabajo: consultar al advisor y leer una ficha (ambas solo leen o preguntan).
       "*": [
-        { action: ASK_TOOL, effect: "allow" },
-        { action: SESSION_CARD_TOOL, effect: "allow" },
+        { action: ASK_TOOL, effect: "allow", origin: "default" },
+        { action: SESSION_CARD_TOOL, effect: "allow", origin: "default" },
       ],
     },
   }

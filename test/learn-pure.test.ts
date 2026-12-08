@@ -138,5 +138,25 @@ check("respuesta con forma inválida: null", FORMS.parseLearnApproval({ approve:
 check("formularios de plan y de aprendizaje separados", FORMS.pendingPlanForms({ forms: [{ formID: "f1", kind: "learn-approval", state: "pending", offered: [] }] }).length === 0 && FORMS.pendingLearnForms({ forms: [{ formID: "f1", kind: "learn-approval", state: "pending", offered: [] }] }).length === 1)
 
 // ===========================================================================
+console.log("\n## Regresiones de la revisión (oracle, 3, 5, 8)")
+
+const withBody = FORMS.learnApprovalDraft([
+  { id: "prop_c", type: "skill", title: "Migraciones", body: "Paso 1: dry-run. Paso 2: aplicar con el aviso.", evidence: "paso", flags: [] },
+])
+check("el formulario muestra el cuerpo de la propuesta", withBody.draft.fields[0].options[0].description.includes("Paso 1: dry-run"))
+check("formulario de un servidor no se toca desde otro", FORMS.formOnServer({ server: "http://a:4096" }, "http://b:4096") === false)
+check("mismo servidor: se toca", FORMS.formOnServer({ server: "http://a:4096" }, "http://a:4096") === true)
+check("formulario anterior sin servidor: se considera de cualquiera", FORMS.formOnServer({}, "http://b:4096") === true)
+
+const guardMod = await import(`${APEX}/guard.ts`)
+const enforce = guardMod.createDefaultGuardConfig()
+enforce.enabled = true
+enforce.mode = "enforce"
+check("guard en enforce con los defaults: sin avisos", LIB.learnBlockers(enforce).length === 0)
+const blockedAdvisor = { ...enforce, agents: { ...enforce.agents, "apex-advisor": [{ action: "*", effect: "deny" }] } }
+check("guard que impide proponer: aviso", LIB.learnBlockers(blockedAdvisor).some((w: string) => w.includes("apex_advisor_propose")))
+check("guard en report no bloquea: sin avisos", LIB.learnBlockers({ ...blockedAdvisor, mode: "report" }).length === 0)
+
+// ===========================================================================
 console.log(`\n${passed} pasan, ${failed} fallan`)
 if (failed > 0) process.exit(1)

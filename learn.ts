@@ -28,6 +28,7 @@ import { Effect, Stream } from "effect"
 import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import {
+  formOnServer,
   LEARN_APPROVAL_KIND,
   learnApprovalDraft,
   parseLearnApproval,
@@ -74,7 +75,7 @@ import {
 } from "./core/learn-librarian.js"
 import { isAdvisorSession, isUnwatchedSession, peekRootActivity, resolveRootSessionID, saveActivityCursor, type ActivityPeek } from "./core/advisor-session.js"
 import { commitRecord, listRecords, readRecord, registryDirectory } from "./core/registry.js"
-import { createForm, getForm, serverJson } from "./core/ui-server.js"
+import { createForm, currentServer, getForm, serverJson } from "./core/ui-server.js"
 
 export const PROPOSE_TOOL = "apex_advisor_propose"
 /** Clave del cursor de aprendizaje en la ficha de la raíz (separada del cursor del advisor). */
@@ -134,6 +135,8 @@ export interface LearnDeps {
     readonly remote: (rootID: string, formID: string, directory: string) => Promise<RemoteState | "missing" | null>
   }
   readonly directory: string
+  /** URL base del servidor de este proceso (sin credenciales): los formularios se anotan con ella. */
+  readonly server: () => string | undefined
 }
 
 export interface LearnController {
@@ -146,6 +149,7 @@ export interface LearnController {
   approve(rootID: string, ids: readonly string[]): Promise<string>
   reject(rootID: string, ids: readonly string[]): Promise<string>
   rollback(which: string): Promise<string>
+  show(id: string): string
   reconcile(): Promise<void>
 }
 
@@ -175,11 +179,28 @@ export function renderLearnRequest(requestID: string, rootID: string, activity: 
   ].join("\n")
 }
 
+/** Propuesta completa para `/learn-show <id>`: lo que se aprueba, sin recortes (oracle, 3). */
+export function renderProposalText(item: StoredProposal): string {
+  const staged = item.staged ? `${item.staged.action}${item.staged.target ? ` → ${item.staged.target}` : ""}` : "sin decidir"
+  return [
+    `[apex · aprendizaje] ${item.id} · ${item.type} · «${item.title}»`,
+    `estado: ${item.status} · decisión del bibliotecario: ${staged} · confianza: ${item.confidence}`,
+    item.project ? `proyecto: ${item.project}` : "",
+    item.flags.length > 0 ? `avisos del escáner: ${item.flags.join("; ")}` : "",
+    `evidencia: ${item.evidence}`,
+    "cuerpo:",
+    item.body,
+  ]
+    .filter((line) => line !== "")
+    .join("\n")
+}
+
 function offerOf(item: StoredProposal): LearnOffer {
   return {
     id: item.id,
     type: item.type,
     title: item.title,
+    body: item.body,
     evidence: item.evidence,
     flags: item.flags,
     ...(item.staged?.action ? { action: item.staged.action } : {}),
@@ -306,6 +327,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
         rootID,
         directory: deps.directory,
         createdAt: deps.now(),
+        server: deps.server(),
         state: "pending",
         offered: built.offered,
       })
@@ -329,6 +351,12 @@ export function createLearnController(deps: LearnDeps): LearnController {
       return applyDecisions(rootID, [], ids)
     },
 
+    show(id) {
+      const item = all().find((entry) => entry.id === id.trim())
+      if (!item) return `[apex · aprendizaje] No hay ninguna propuesta con id ${id.trim() || "(vacío)"}.`
+      return renderProposalText(item)
+    },
+
     async rollback(which) {
       const target = which.trim() || "last"
       const result = rollbackSkill(dir, target, deps.now())
@@ -339,6 +367,8 @@ export function createLearnController(deps: LearnDeps): LearnController {
     async reconcile() {
       for (const { rootID, form } of deps.parcel.openLearnForms()) {
         try {
+          // Solo los formularios de este servidor (oracle, 5): otro servidor no conoce estos IDs.
+          if (!formOnServer(form, deps.server())) continue
           const remote = await deps.form.remote(rootID, form.formID, form.directory)
           const action = reconcileForm(form, remote)
           if (action.action === "none") continue
@@ -513,6 +543,7 @@ export function registerLearn(
         controller.reject(rootID, arg.split(/\s+/).filter(Boolean)),
       )
       run("learn-rollback", "Deshace la última escritura de una skill aprendida (id o last)", (_rootID, arg) => controller.rollback(arg))
+      run("learn-show", "Muestra una propuesta completa (cuerpo, evidencia, avisos) por su id", async (_rootID, arg) => controller.show(arg))
     })
 
     // Respuestas de los formularios de aprendizaje (los de plan los trata ui.ts).
@@ -532,7 +563,8 @@ export function registerLearn(
       Effect.forkScoped,
     )
 
-    yield* Effect.promise(() => controller.reconcile().catch((error: unknown) => console.error(`[apex.learn] ${String(error)}`)))
+    // En segundo plano (oracle, 6): la conciliación no retrasa el arranque.
+    yield* Effect.forkScoped(Effect.promise(() => controller.reconcile().catch((error: unknown) => console.error(`[apex.learn] ${String(error)}`))))
   }) as Effect.Effect<void, never, Scope.Scope>
 }
 
@@ -636,6 +668,7 @@ export function liveLearnDeps(
       remote: async (rootID, formID, formDirectory) => getForm(serverJson(formDirectory), rootID, formID),
     },
     directory,
+    server: () => currentServer(directory),
   }
 }
 

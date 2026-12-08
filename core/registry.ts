@@ -17,6 +17,7 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { randomUUID } from "node:crypto"
 import { dirname, join } from "node:path"
 import { stateDirectory } from "./server-endpoint.js"
 
@@ -70,6 +71,39 @@ function sleepSync(ms: number): void {
 }
 
 /**
+ * Quita un bloqueo caducado sin la carrera de «mirar la edad y luego borrar» (oracle, 7): el
+ * bloqueo se aparta con `rename` a un nombre único (atómico) y se mira la edad de LO APARTADO.
+ * Si era viejo, se borra. Si era un bloqueo vivo que alguien creó entre medias, se devuelve a
+ * su sitio. Devuelve "retry" (seguir intentando) o "busy" (hay un bloqueo vivo).
+ * Residuo conocido: si otro proceso ocupa el sitio justo al devolverlo, el apartado se descarta.
+ */
+export function removeStaleLock(lock: string, staleMs: number): "retry" | "busy" {
+  const grave = `${lock}.stale-${process.pid}-${randomUUID()}`
+  try {
+    renameSync(lock, grave)
+  } catch {
+    return "retry" // ya no estaba: alguien lo soltó
+  }
+  let age: number
+  try {
+    age = Date.now() - statSync(grave).mtimeMs
+  } catch {
+    return "retry"
+  }
+  if (age > staleMs) {
+    rmSync(grave, { recursive: true, force: true })
+    return "retry"
+  }
+  try {
+    renameSync(grave, lock)
+    return "busy"
+  } catch {
+    rmSync(grave, { recursive: true, force: true })
+    return "retry"
+  }
+}
+
+/**
  * Bloqueo por ficha entre procesos: `mkdir` es atómico. Medido en la fase 0
  * (4 procesos × 200 escrituras): releer-cambiar-escribir SIN bloqueo perdía
  * 560 de 800 actualizaciones. Un bloqueo más viejo que `staleMs` es de un
@@ -88,14 +122,7 @@ export function withFileLock<T>(file: string, run: () => T, waitMs = 5000, stale
       held = true
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") break
-      try {
-        if (Date.now() - statSync(lock).mtimeMs > staleMs) {
-          rmSync(lock, { recursive: true, force: true })
-          continue
-        }
-      } catch {
-        continue // desapareció entre medias: reintentar
-      }
+      if (removeStaleLock(lock, staleMs) === "retry") continue
       if (Date.now() >= deadline) {
         console.error(`[apex.registry] no se consiguió el bloqueo de ${rootID} en ${waitMs} ms; se escribe sin él`)
         break

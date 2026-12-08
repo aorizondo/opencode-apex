@@ -79,3 +79,9 @@ export async function getForm(call: ServerJson, sessionID: string, formID: strin
   }
   return null
 }
+
+/** URL base del servidor de OpenCode que atiende este directorio (sin credenciales), o undefined. */
+export function currentServer(directory: string): string | undefined {
+  const base = resolveServerEndpoint({ directory }).baseUrl
+  return base ? base.replace(/\/+$/, "") : undefined
+}

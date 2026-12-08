@@ -47,6 +47,11 @@ export interface GuardRule {
   readonly resource?: string
   readonly effect: GuardEffect
   readonly reason?: string
+  /**
+   * Reglas de serie de apex (createDefaultGuardConfig). Una regla de serie `allow` nunca levanta un
+   * `deny` de entrada (oracle, 4): solo la configuración de la persona puede soltar lo que el host prohíbe.
+   */
+  readonly origin?: "default"
 }
 
 /** Política de un agente: lista ordenada, **la última coincidencia gana**. */
@@ -209,7 +214,11 @@ export function decide(
   query: GuardQuery,
   paths: { projectDir: string; home: string },
 ): GuardDecision {
-  const rules = policyFor(config, query.agent).filter((rule) => matches(rule.action, query.action))
+  // Una regla de serie `allow` no levanta un `deny` de entrada (oracle, 4).
+  const rules = policyFor(config, query.agent).filter(
+    (rule) =>
+      matches(rule.action, query.action) && !(rule.origin === "default" && rule.effect === "allow" && query.incoming === "deny"),
+  )
   // Sin recursos el permiso sigue siendo evaluable: se trata como "*".
   const resources = query.resources.length > 0 ? query.resources : ["*"]
 
@@ -282,4 +291,21 @@ export function ruleLabel(rule: GuardRule | undefined): string | undefined {
   if (!rule) return undefined
   const resource = rule.resource && rule.resource !== "*" ? ` ${rule.resource}` : ""
   return `${rule.effect} ${rule.action}${resource}`
+}
+
+/**
+ * Une las reglas de serie con las de la persona, agente por agente (oracle, 8). Antes, un
+ * `apex-advisor` o un `*` en la configuración del usuario reemplazaba entero el de serie y se
+ * perdían las herramientas nuevas. Ahora van primero las de serie y después las de la persona:
+ * la última coincidencia gana, así que lo que la persona escriba prevalece.
+ */
+export function mergeGuardAgents(
+  defaults: Readonly<Record<string, GuardPolicy>>,
+  user: Readonly<Record<string, GuardPolicy>> | undefined,
+): Record<string, GuardPolicy> {
+  const out: Record<string, GuardPolicy> = {}
+  for (const agent of new Set([...Object.keys(defaults), ...Object.keys(user ?? {})])) {
+    out[agent] = [...(defaults[agent] ?? []), ...(user?.[agent] ?? [])]
+  }
+  return out
 }

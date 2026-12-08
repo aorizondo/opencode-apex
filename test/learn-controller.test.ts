@@ -38,7 +38,7 @@ function fake(overrides: Record<string, unknown> = {}) {
     reloads: 0,
     saved: [] as [string, string][],
   }
-  const forms: Record<string, { formID: string; kind: string; state: string; offered: string[]; directory: string }[]> = {}
+  const forms: Record<string, { formID: string; kind: string; state: string; offered: string[]; directory: string; server?: string }[]> = {}
   const counts = { userTurns: 6, toolCalls: 0 }
   const state = { busy: false, remote: null as unknown, openForms: [] as { rootID: string; form: unknown }[] }
   const deps = {
@@ -84,7 +84,7 @@ function fake(overrides: Record<string, unknown> = {}) {
     redact: (text: string) => text,
     parcel: {
       read: (rootID: string) => ({ forms: forms[rootID] ?? [] }),
-      add: (rootID: string, form: { formID: string; kind: string; state: string; offered: string[]; directory: string }) => {
+      add: (rootID: string, form: { formID: string; kind: string; state: string; offered: string[]; directory: string; server?: string }) => {
         forms[rootID] = [...(forms[rootID] ?? []), form]
       },
       settleLearn: (rootID: string, formID: string, formState: string) => {
@@ -104,6 +104,7 @@ function fake(overrides: Record<string, unknown> = {}) {
       remote: async () => state.remote,
     },
     directory: "/proj",
+    server: () => "http://s:4096",
     ...overrides,
   }
   return { deps, log, counts, state, forms }
@@ -261,6 +262,42 @@ try {
     s2.remote = { status: "answered", answer: { approve: [found.id] } }
     await c2.reconcile()
     check("al arrancar: una respuesta dada sin escucharla se aplica", S.readProposals(dir).find((p: { id: string }) => p.id === found.id)?.status === "delegated")
+  }
+  // =========================================================================
+  console.log("\n## Regresiones (oracle, 3, 5)")
+
+  {
+    const { deps: d3, log: l3, state: s3, forms: f3 } = fake()
+    const c3 = L.createLearnController(d3)
+    await c3.fire("root_a")
+    await c3.propose("adv_1", requestIDOf(l3.advisorPrompts.at(-1)![1]), [
+      { type: "lesson", title: "Regla de servidor", body: "Cuerpo visible en el formulario.", evidence: "«regla»" },
+    ])
+    const item = S.readProposals(dir).find((p: { title: string }) => p.title === "Regla de servidor")
+    c3.stage("lib_1", { proposalID: item.id, action: "create" })
+    const shown = c3.show(item.id)
+    check("/learn-show: cuerpo y evidencia completos", shown.includes("Cuerpo visible en el formulario.") && shown.includes("evidencia: «regla»"))
+    check("/learn-show: id desconocido", /No hay ninguna propuesta/.test(c3.show("prop_nope")))
+
+    await c3.pendingText("root_a")
+    const stamped = (f3["root_a"] ?? []).find((f: { kind: string }) => f.kind === "learn-approval")
+    check("el formulario se anota con el servidor que lo creó", stamped?.server === "http://s:4096")
+
+    // Un formulario de OTRO servidor: esta instancia no lo concilia ni consulta.
+    const calls = { remote: 0 }
+    d3.form.remote = async () => {
+      calls.remote++
+      return { status: "answered", answer: { approve: [item.id] } }
+    }
+    s3.openForms = [{ rootID: "root_z", form: { formID: "frm_otro", kind: "learn-approval", state: "pending", offered: [item.id], directory: "/proj", server: "http://otro:4096" } }]
+    await c3.reconcile()
+    check("reconciliar: no toca formularios de otro servidor", calls.remote === 0 && S.readProposals(dir).find((p: { id: string }) => p.id === item.id)?.status === "staged")
+
+    // Un formulario de este servidor sí se concilia.
+    s3.openForms = [{ rootID: "root_a", form: { formID: "frm_mio", kind: "learn-approval", state: "pending", offered: [item.id], directory: "/proj", server: "http://s:4096" } }]
+    d3.parcel.add("root_a", { formID: "frm_mio", kind: "learn-approval", directory: "/proj", state: "pending", offered: [item.id], server: "http://s:4096" })
+    await c3.reconcile()
+    check("reconciliar: sí concilia los de este servidor", calls.remote === 1 && S.readProposals(dir).find((p: { id: string }) => p.id === item.id)?.status === "delegated")
   }
 } finally {
   rmSync(dir, { recursive: true, force: true })

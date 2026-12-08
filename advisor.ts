@@ -89,6 +89,7 @@ import {
   recordFootprint,
   rememberCall,
   relatedKey,
+  safeResource,
   updateCard,
   type ExtractorConfig,
   type RelatedHit,
@@ -96,6 +97,8 @@ import {
 import {
   detectSignals,
   hintGate,
+  isRootTurn,
+  requestAllowed,
   topicShift,
   type HintPolicy,
   type Signal,
@@ -181,7 +184,7 @@ export interface AdvisorConfig {
   /** Pistas de fondo. */
   hints?: Partial<HintSettings>
   /** Consultas de los agentes de trabajo. */
-  ask?: { timeoutMs?: number }
+  ask?: { timeoutMs?: number; maxPerSession?: number }
   /** Aprendizaje por inactividad (LEARN.md, fase 3). */
   learn?: Partial<LearnSettings>
   /** Bibliotecario: modelo (por defecto `tier:fast`). */
@@ -388,6 +391,9 @@ export function register(
     const hintPolicy: HintPolicy = { minIntervalMs: hints.minIntervalMinutes * 60_000, maxPerSession: hints.maxPerSession }
     const extractors = related.extractors
     const redact = redactHandler ? (text: string) => redactHandler!({ text }).redacted : undefined
+    // Todo lo que se guarda en una ficha o sale hacia un prompt de apex pasa por aquí (oracle: secretos en fichas).
+    const sanitize = (text: string): string => (redact ? redact(text) : text)
+    const safe = (value: string): string => safeResource(value, sanitize)
 
     const currentModel = (): string | undefined =>
       candidates.length > 0 ? chooseAdvisorModel(candidates, readState(stateFile), advisorCandidateIndex()) : undefined
@@ -445,11 +451,14 @@ export function register(
       },
       conversation: (rootID) => buildConversationContext(ctx, { rootID, maxMessages: conversationMessages, redact }),
       timeoutMs: askTimeoutMs,
+      maxPerSession: config.ask?.maxPerSession ?? 10,
+      redact: sanitize,
       onTimeout: () => {
         recordAdvisorFailure("consulta sin respuesta", failover)
       },
     })
     const hintDeps = (): HintDeps => ({
+      redact: sanitize,
       rootFor: (requestID) => hintRequestRoot(requestID),
       stateOf: (rootID) => readCard(rootID).hints,
       policy: hintPolicy,
@@ -482,7 +491,7 @@ export function register(
         if (!rootID) return "error: solo el advisor puede fijar el resumen de una ficha"
         const checked = validateSummary(text)
         if (!checked.ok) return `error: ${checked.error}`
-        updateCard(rootID, (card) => ({ ...card, summary: { text: checked.text, at: Date.now() } }))
+        updateCard(rootID, (card) => ({ ...card, summary: { text: sanitize(checked.text), at: Date.now() } }))
         return "resumen de la ficha guardado"
       },
       sessionCard: async (viewerSessionID, id) => {
@@ -499,7 +508,7 @@ export function register(
       Effect.sync(() => {
         if (!related.enabled) return
         if (isAdvisorSession(event.sessionID)) return
-        rememberCall(String(event.id), footprintOfCall(event.tool, event.input, extractors))
+        rememberCall(String(event.id), footprintOfCall(event.tool, event.input, extractors, sanitize))
       }),
     )
 
@@ -578,6 +587,8 @@ export function register(
       if (pendingCount() > 0 || advisorBreakerUntil() !== undefined) return
       if (await isUnwatchedSession(ctx, sessionID)) return
       const rootID = await resolveRootSessionID(ctx, sessionID)
+      // Las señales salen de los turnos de la raíz: un subagente no dispara revisiones (oracle, 2).
+      if (!isRootTurn(sessionID, rootID)) return
       const peek = await peekRootActivity(ctx, rootID, maxReviewChars, redact, registryDirectory())
       if (peek.text.length === 0) return
       const lines = peek.text.split("\n")
@@ -585,13 +596,15 @@ export function register(
       const shift = topicShift(lines, card.topic)
       const signals: Signal[] = detectSignals(lines, { manyCallsThreshold: hints.manyCallsThreshold })
       if (shift !== undefined) {
-        updateCard(rootID, (current) => ({ ...current, topic: shift.slice(0, 200) }))
+        updateCard(rootID, (current) => ({ ...current, topic: sanitize(shift).slice(0, 200) }))
         signals.unshift("tarea-nueva")
       }
       if (signals.length === 0) return
 
-      // Sin pista posible ahora (límite o intervalo), no se gasta un turno: el cursor no avanza.
+      // Límite sobre las PETICIONES (oracle, 2): cada una cuesta un turno, dé pista o no.
+      // Sin petición posible ahora, el cursor no avanza y la actividad sigue en cola.
       const now = Date.now()
+      if (!requestAllowed(card.lastRequestAt, now, hintPolicy.minIntervalMs)) return
       const gate = hintGate(card.hints, "", hintPolicy, now)
       if (!gate.ok) return
 
@@ -602,6 +615,7 @@ export function register(
       rememberHintRequest(requestID, rootID, now)
       await applyAdvisorModel(ctx, advisorID, currentModel(), defaultAppliedModels())
       noteBackgroundRequest(advisorID)
+      updateCard(rootID, (current) => ({ ...current, lastRequestAt: now }))
       const text = renderHintRequest({
         requestID,
         rootID,
@@ -797,9 +811,10 @@ export function register(
         const now = Date.now()
         const rootID = await resolveRootSessionID(ctx, e.sessionID)
         const entry = recallCall(callIDOf(e.source)) ?? { reads: [], writes: [] }
-        const writes = uniq([...entry.writes, ...(FILE_WRITE_TOOLS.includes(e.action) ? e.resources : [])])
-        const reads = uniq([...entry.reads, ...(FILE_READ_TOOLS.includes(e.action) ? e.resources : [])])
-        const title = await getSessionTitle(ctx, rootID)
+        const writes = uniq([...entry.writes, ...(FILE_WRITE_TOOLS.includes(e.action) ? e.resources.map(safe) : [])])
+        const reads = uniq([...entry.reads, ...(FILE_READ_TOOLS.includes(e.action) ? e.resources.map(safe) : [])])
+        const titleRaw = await getSessionTitle(ctx, rootID)
+        const title = titleRaw === undefined ? undefined : sanitize(titleRaw)
         const card = updateCard(
           rootID,
           (current) => recordFootprint({ ...current, ...(title ? { title } : {}) }, reads, writes, now),

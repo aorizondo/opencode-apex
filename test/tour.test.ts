@@ -80,6 +80,14 @@ check("sin estado → instalación", state.noticeKind(state.readTourState(stateP
 state.writeTourState(statePath, { version: "1.5.0" })
 check("estado round-trip", state.readTourState(statePath)?.version === "1.5.0")
 check("versión distinta → actualización", state.noticeKind(state.readTourState(statePath), "2.0.0") === "update")
+// Oracle, 8: el aviso de actualización nombra los defaults que cambian y cómo volver atrás.
+check(
+  "aviso de actualización: nombra swarm, decisive y aprendizaje con su salida",
+  (() => {
+    const text = state.noticeText("update")
+    return text.includes('"swarm": false') && text.includes('"decisive": false') && text.includes('"learn"')
+  })(),
+)
 check("misma versión → nada", state.noticeKind(state.readTourState(statePath), "1.5.0") === null)
 writeFileSync(statePath, "[]")
 check("estado corrupto → cuenta como instalación", state.noticeKind(state.readTourState(statePath), "2.0.0") === "install")
@@ -166,8 +174,12 @@ check("url rota rechazada", demo.isDemoUrl("no es una url") === false)
 
 const sent = await demo.sendWebhookDemo({ url: localUrl, secretFile: secretPath })
 check("envío firmado: 200", sent.ok === true && sent.status === 200, sent)
-check("firma = HMAC-SHA256(secreto, cuerpo) en x-signature", seen.signature === demo.signBody(hookSecret, demo.WEBHOOK_DEMO_BODY))
-check("el cuerpo es el fijo de la demo", seen.body === demo.WEBHOOK_DEMO_BODY)
+check("firma = HMAC-SHA256(secreto, cuerpo) en x-signature", seen.signature === demo.signBody(hookSecret, seen.body))
+check("el cuerpo lleva marca de tiempo y nonce propios del envío", (() => {
+  const b = JSON.parse(seen.body)
+  return typeof b.ts === "number" && typeof b.nonce === "string" && b.nonce.length >= 16
+})())
+check("dos cuerpos de demo nunca coinciden (nonce)", demo.webhookDemoBody() !== demo.webhookDemoBody())
 check("la respuesta no contiene el secreto", !JSON.stringify(sent).includes(hookSecret))
 
 const badUrl = await demo.sendWebhookDemo({ url: "http://example.com/x", secretFile: secretPath })

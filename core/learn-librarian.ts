@@ -17,6 +17,7 @@ import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import type { StagedDecision, StoredProposal } from "./learn-store.js"
 import { isLearnedSkillId } from "./learn-proposals.js"
+import { decide, type GuardConfigShape } from "./guard.js"
 
 export const LIBRARIAN_AGENT_ID = "apex-librarian"
 export const LIBRARIAN_STAGE_TOOL = "apex_librarian_stage"
@@ -211,5 +212,23 @@ export function registerLibrarianTool(
           }),
       } as never)
     })
+  })
+}
+
+/**
+ * Avisos de lo que el guard impediría al aprendizaje (oracle, 8). Solo cuenta el guard que
+ * aplica (`enabled` y `mode: "enforce"`); en `report` no bloquea nada.
+ */
+export function learnBlockers(guard: GuardConfigShape & { enabled?: boolean }): string[] {
+  if (!guard.enabled || guard.mode !== "enforce") return []
+  const paths = { projectDir: "/", home: "/" }
+  const needed: [agent: string, tool: string, purpose: string][] = [
+    ["apex-advisor", "apex_advisor_propose", "proponer lo aprendido"],
+    ["apex-advisor", "apex_advisor_hint", "dar pistas"],
+    [LIBRARIAN_AGENT_ID, LIBRARIAN_STAGE_TOOL, "dejar sus decisiones en la cola"],
+  ]
+  return needed.flatMap(([agent, tool, purpose]) => {
+    const effect = decide(guard, { agent, action: tool, resources: ["*"], incoming: "allow", opaque: false }, paths).effect
+    return effect === "allow" ? [] : [`el guard deja en ${effect} a ${agent} (${tool}): el aprendizaje no podrá ${purpose}`]
   })
 }
