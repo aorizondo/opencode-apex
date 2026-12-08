@@ -5,6 +5,15 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+### Added
+
+- **`plan` module** (opt-in, `modules.plan`). A task list attached to a plan, kept by code: the agent registers it
+  once (`apex_plan_set`), apex moves the steps from `[step N]` delegations and the child sessions' events, and
+  `/apex-plan` shows it. See `docs/design/PLAN.md`.
+- **Machine registry** (`core/registry.ts`): one JSON record per root session under
+  `<XDG_STATE_HOME>/opencode/apex/sessions/`, keyed by the root session ID (so `session.move` does not break it),
+  with a cross-process lock (unlocked read-modify-write lost 560 of 800 concurrent writes in testing).
+
 ## [1.5.0] — 2026-12-07
 
 ### Added

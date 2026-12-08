@@ -91,6 +91,7 @@ Each module has exactly one switch, under `modules`:
 | `extras` | on (adds nothing unless a preset is on or `extras.mcp` has entries, see [EXTRAS.md](EXTRAS.md)) |
 | `agentRequest` | **off** (sends `agents.<x>.request` headers and body, which OpenCode 2.x drops, see [AGENT-REQUEST.md](AGENT-REQUEST.md)) |
 | `idleCompact` | **off** (compacts idle top-level sessions, see [Idle compact](#idle-compact)) |
+| `plan` | **off** (task list kept by code from the swarm's delegations, see [Plan](#plan)) |
 | `swarm` | **off** (build as orchestrator plus specialist subagents with model tiers, see [SWARM.md](SWARM.md)) |
 | `events` | on |
 | `advisor` | on |
@@ -195,6 +196,27 @@ The old location `<project>/apex.jsonc` is **no longer read**. Move it:
 ```bash
 mv apex.jsonc .opencode/opencode-apex.jsonc
 ```
+
+## Plan
+
+With `modules.plan` on, a multi-step task gets a task list that apex keeps by code, so the model spends no turns
+maintaining it. Design: [docs/design/PLAN.md](design/PLAN.md).
+
+```jsonc
+"modules": { "plan": true },
+"plan": { "minSteps": 3, "closeCheck": true }
+```
+
+- The agent registers the list once with `apex_plan_set` (goal + steps with their specialist). With the swarm on, the
+  orchestrator's prompt tells it to.
+- Delegations start with `[step N]`; apex reads it on the `subagent` call and moves the step `pending → in-progress →
+  delivered` (or `failed`, or `blocked` with the `NEEDS` kind) from the child session's events. `apex_plan_update` is only
+  for changing the plan itself. `apex_plan_get` and `/apex-plan` show it. `/apex-plan`'s output is queued without
+  waking the agent, so it appears at the next turn.
+- `minSteps` (default `3`): the prompt asks for a list from this many steps. `closeCheck` (default `true`): when the
+  root goes idle with steps unfinished, one note says which; the list closes itself once every step is done.
+- State: `<XDG_STATE_HOME>/opencode/apex/sessions/<root session id>.json`, keyed by the ROOT session so it survives
+  compaction, restarts and `session.move`. Writes are locked across processes.
 
 ## Idle compact
 

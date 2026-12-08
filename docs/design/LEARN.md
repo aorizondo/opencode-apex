@@ -348,7 +348,7 @@ Al llegar `session.moved`:
 | Pieza | Qué pasa | Qué hace apex |
 |---|---|---|
 | Recolector y temporizadores | Nada cambia de instancia: el bus es global y el recolector tiene un único dueño por proceso, ligado al ID de la raíz (ver «Recolector») | Solo se anota el cambio de proyecto en la cola y en la ficha |
-| Advisor del árbol | Vive fuera del proyecto (directorio temporal): no se mueve | La relación raíz → advisor pasa al registro de la máquina, en vez de `ctx.storage` (que puede ser por directorio; se comprueba en la fase 0), así que sobrevive a reinicios y a cambios de directorio |
+| Advisor del árbol | Vive fuera del proyecto (directorio temporal): no se mueve | La relación raíz → advisor pasa al registro de la máquina, en vez de `ctx.storage` (fase 0: es global al servidor, no por directorio, pero no lo comparten varios servidores), así que sobrevive a reinicios y a cambios de directorio |
 | Contexto del advisor | Su prompt de sistema no se toca (rompería la caché) | Se añade una línea a la actividad: «movida de A a B a las HH:MM» |
 | Ficha del registro | Cambian directorio y proyecto | Se añade el nuevo al historial; las búsquedas de antecedentes y de biblioteca miran todos los proyectos por los que pasó |
 | Lo aprendido | Lo anterior al cambio pertenece al proyecto viejo | Cada bloque de actividad lleva el proyecto de su momento; las propuestas usan ese |

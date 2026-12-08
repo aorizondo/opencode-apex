@@ -133,6 +133,10 @@ registró la lista con `apex_plan_set`, delegó los pasos 1 y 2 en `explore` con
 y apex los llevó solo `pending → in-progress → delivered` (hija enlazada por `parentID`);
 el modelo hizo el 3 y la lista se cerró sola al entregarse todo (`active: false`).
 Comprobado además: `apex_plan_update` lo usó el modelo (la lista llegó a la v2) y el
+ruta NEEDS: un subagente que termina con el bloque `NEEDS` deja su paso en
+`blocked (user)` con la hija enlazada (informe leído del aviso del inbox); la continuación
+por `sessionID` (respuesta al NEEDS) no se pudo forzar con el modelo gratuito (creó otra
+delegación) y queda sin probar en vivo, solo por lectura de código;
 comando `/apex-plan` ejecuta, pero su salida es un sintético con `resume: false`, que
 **queda en el inbox hasta el siguiente turno** (no se ve al momento): decidir si el
 comando debe despertar la sesión (`resume: true`, cuesta un turno) o aceptar la espera;

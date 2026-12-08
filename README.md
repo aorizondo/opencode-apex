@@ -62,6 +62,7 @@ apex is one plugin with independent modules. Each one can be switched on or off.
 | **Agent request** | Sends each agent's `request.headers` and `request.body` from OpenCode's config, which OpenCode 2.x accepts but drops ([#49550](https://github.com/anomalyco/opencode/issues/49550)). Leaves out `temperature`/`top_p` for models that take no temperature. Temporary, until OpenCode sends them itself. | **off** | [docs/AGENT-REQUEST.md](docs/AGENT-REQUEST.md) |
 | **Swarm** | Turns `build` into an orchestrator that delegates by default, with six specialist subagents (explore, researcher, fixer, oracle, git-ops, observer). Each agent gets a model tier and an effort level, picked from a candidate list against OpenCode's catalog. Read-only roles are enforced in a permission hook. | **off** | [docs/SWARM.md](docs/SWARM.md) |
 | **Idle compact** | Compacts a top-level session after it has been idle for `idleCompact.afterMinutes` (default 50), so the 1 h prompt cache is used right before it expires. Skips subagents, archived and already compacted sessions. Does not warm the cache. | **off** | [docs/CONFIG.md](docs/CONFIG.md#idle-compact) |
+| **Plan** | A task list attached to a plan, kept up to date by code from the swarm's delegations (`[step N]` marks, child success/failure, `NEEDS`). The agent registers it once with `apex_plan_set`; `/apex-plan` shows it. Costs no model turns to maintain. State lives per root session in a machine-wide registry, so it survives compaction, restarts and moving the session to another project. | **off** | [docs/CONFIG.md](docs/CONFIG.md#plan) |
 | **Events** | Lets programs outside OpenCode (scripts, cron jobs, webhooks, n8n…) notify an agent. **Subscriptions** decide which session receives what. `tools.run` lets those programs use OpenCode tools. | on | [docs/EVENTS.md](docs/EVENTS.md) |
 | **Advisor** | When a tool call needs permission ("ask"), a small dedicated agent decides `allow` or `deny`, so you aren't asked about every step. For `kill`/`pkill` it is told whose process each target is (read from `/proc`). | on | [docs/ADVISOR.md](docs/ADVISOR.md) |
 | **Guard** | Meta-permissions per agent, tool and path, with a report of what was attempted and decided. | **off** | [docs/GUARD.md](docs/GUARD.md) |
@@ -72,7 +73,7 @@ apex is one plugin with independent modules. Each one can be switched on or off.
 Turn modules on or off in `modules`. That is the only switch: there is no `<module>.enabled`.
 
 ```jsonc
-"modules": { "redact": true, "cred": true, "extras": true, "agentRequest": false, "swarm": false, "idleCompact": false, "events": true, "advisor": true, "guard": false, "browser": false, "tempAccess": true, "endpoints": true }
+"modules": { "redact": true, "cred": true, "extras": true, "agentRequest": false, "swarm": false, "idleCompact": false, "plan": false, "events": true, "advisor": true, "guard": false, "browser": false, "tempAccess": true, "endpoints": true }
 ```
 
 ## Requirements
