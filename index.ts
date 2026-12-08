@@ -41,6 +41,7 @@ import { learnBlockers } from "./core/learn-librarian.js"
 import { register as registerBrowser, createDefaultBrowserConfig, type BrowserConfigShape } from "./browser.js"
 import { registerCentralRpc } from "./core/rpc.js"
 import { registerSkills } from "./core/skills.js"
+import { registerHiddenMessages } from "./core/hidden-messages.js"
 import { compatibilityWarnings } from "./core/compat.js"
 import { registerTempAccess } from "./core/temp-access.js"
 import { register as registerEndpoints } from "./endpoints.js"
@@ -298,6 +299,9 @@ export default Plugin.define({
         modules: moduleConfigs as unknown as Record<string, { enabled: boolean }>,
         events,
       })
+
+      // Filtro de mensajes solo-para-la-persona (experimental, core/hidden-messages.ts).
+      yield* registerHiddenMessages(ctx)
 
       // --- Skills que viajan con el paquete (callbacks, webhooks, tools.run) ---
       if (events) yield* registerSkills(ctx)
