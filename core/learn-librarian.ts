@@ -158,9 +158,13 @@ export async function getOrCreateLibrarianSession(ctx: Plugin.Context, location:
     const stored = await Effect.runPromise(ctx.storage.get(LIBRARIAN_SESSION_KEY))
     if (typeof stored === "string" && stored.length > 0) {
       const info = (await Effect.runPromise(ctx.session.get({ sessionID: stored as never }))) as
-        | { id?: string; agent?: string }
+        | { id?: string; agent?: string; location?: { directory?: string } }
         | undefined
-      if (info?.id && info.agent === LIBRARIAN_AGENT_ID) {
+      // Si la sesión guardada vive en otro directorio (p. ej. la ruta antigua sin
+      // sufijo de usuario, o una borrada de /tmp), se recrea: su historial no vale
+      // nada (las decisiones están en la biblioteca) y reutilizarla da DirectoryNotFoundError.
+      const sameLocation = !info?.location?.directory || info.location.directory === location
+      if (info?.id && info.agent === LIBRARIAN_AGENT_ID && sameLocation) {
         librarianIDs().add(stored)
         return stored
       }
