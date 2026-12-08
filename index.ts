@@ -31,7 +31,7 @@ import { register as registerExtras } from "./extras.js"
 import { register as registerAgentRequest } from "./agent-request.js"
 import { register as registerSwarm, ROLES as SWARM_ROLES } from "./swarm.js"
 import { register as registerIdleCompact } from "./idle-compact.js"
-import { register as registerPlan } from "./plan.js"
+import { register as registerPlan, type PanelOptions } from "./plan.js"
 import { register as registerUi } from "./ui.js"
 import { register as registerEvents, createDefaultEventsConfig, type EventsConfig } from "./events.js"
 import { register as registerAdvisor, createDefaultAdvisorConfig, type AdvisorConfig } from "./advisor.js"
@@ -222,13 +222,23 @@ export default Plugin.define({
       // delegaciones (docs/design/PLAN.md). Independiente del swarm: sin él,
       // las herramientas existen pero nadie marca [step N] salvo que el agente
       // lo haga por su cuenta.
+      // Enlace al panel del plan en /apex-plan y /apex-plan-approve (ui.panel.backend). El daemon
+      // necesita el servidor de OpenCode (módulo events) y el módulo endpoints: sin ellos, sin enlace.
+      const requestedPanel = validatedConfig.ui?.panel?.backend ?? "daemon"
+      const panel: PanelOptions = {
+        backend: requestedPanel === "daemon" && !(validatedConfig.modules?.endpoints ?? true) ? "off" : requestedPanel,
+        version: VERSION,
+        endpoint: events?.endpoint ?? null,
+        directory: projectDir,
+      }
+
       if (planOn) {
-        yield* registerPlan(ctx, validatedConfig.plan ?? {})
+        yield* registerPlan(ctx, validatedConfig.plan ?? {}, panel)
       }
 
       // Opt-in: texto, RPC `apex-ui` y formularios de decisión para el plan (ui.ts, docs/design/UI.md).
       if (validatedConfig.modules?.ui ?? false) {
-        yield* registerUi(ctx, validatedConfig.ui ?? {})
+        yield* registerUi(ctx, validatedConfig.ui ?? {}, panel)
       }
 
       // Opt-in: compacta las sesiones raíz inactivas antes de que caduque la caché de prompt.

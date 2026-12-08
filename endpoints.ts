@@ -81,6 +81,30 @@ function withHint<T extends { url?: string | null; tunnel?: { state?: string; la
   }
 }
 
+/**
+ * URL del panel del plan de una sesión: la misma petición que `apex_plan_panel`, sin la
+ * herramienta (la usa /apex-plan para dar el enlace). Pública si el túnel está arriba; si no,
+ * la local. Lanza si el daemon no responde.
+ */
+export async function planPanelUrl(args: {
+  version: string
+  endpoint: () => ServerEndpoint
+  directory: string
+  sessionID: string
+  ttlMinutes?: number
+}): Promise<{ id: string; url: string; public: boolean }> {
+  const client = await ensureDaemon({ version: args.version, spawn: true, paths: daemonPaths() })
+  if (!client) throw new Error("apex daemon is not running")
+  const target = serverTarget(args.endpoint())
+  if (target) await client.request("POST", "/v1/server", { directory: args.directory, target }).catch(() => undefined)
+  const panel = await client.request<{ id: string; url: string | null; localUrl: string }>("POST", "/v1/panels", {
+    directory: args.directory,
+    sessionID: args.sessionID,
+    ttlMinutes: args.ttlMinutes,
+  })
+  return panel.url ? { id: panel.id, url: panel.url, public: true } : { id: panel.id, url: panel.localUrl, public: false }
+}
+
 export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     const directory = ctx.location.directory

@@ -7,6 +7,7 @@ All notable changes to `opencode-apex`. Format based on
 
 ### Added
 
+- **Plan panel link**: `/apex-plan` and `/apex-plan-approve` end with a `Panel: <url>` line. `ui.panel.backend`: `daemon` (default, interactive, signed URL of the apex daemon), `artifact` (read-only HTML artifact, needs `experimental.artifacts` in OpenCode) or `off`.
 - **UI, phases 1–2** (opt-in, `modules.ui`; see `docs/design/UI.md`). `/apex-plan-approve` opens an OpenCode form
   (multiselect) with the pending steps of the root's plan; unticked steps become `skipped`. Answers and cancellations are
   applied once, kept in the machine registry, and reconciled with the server at startup (`session.form` events are

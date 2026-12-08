@@ -40,7 +40,7 @@ import {
   type PendingForm,
   type UiParcel,
 } from "./core/ui-forms.js"
-import type { PlanState } from "./plan.js"
+import { appendPanelLine, planPanelLink, type PanelOptions, type PlanState } from "./plan.js"
 import { redactHandler } from "./redact.js"
 import { sayHidden } from "./core/hidden-messages.js"
 
@@ -189,7 +189,11 @@ async function reconcilePending(ctx: Plugin.Context): Promise<void> {
   }
 }
 
-export function register(ctx: Plugin.Context, config: UiConfig): Effect.Effect<void, never, Scope.Scope> {
+export function register(
+  ctx: Plugin.Context,
+  config: UiConfig,
+  panel?: PanelOptions,
+): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     const formsOn = config.forms ?? true
 
@@ -202,8 +206,12 @@ export function register(ctx: Plugin.Context, config: UiConfig): Effect.Effect<v
           Effect.gen(function* () {
             const sessionID = String(input.sessionID)
             const text = yield* Effect.promise(() => requestApproval(ctx, sessionID, formsOn))
+            // Enlace al panel del plan de la raíz (ui.panel.backend); sin plan activo, sin enlace.
+            const rootID = yield* Effect.promise(() => resolveRootSessionID(ctx, sessionID))
+            const plan = readRecord(rootID).plan as PlanState | undefined
+            const url = panel && plan?.active ? yield* Effect.promise(() => planPanelLink(panel, rootID, plan)) : null
             // Respuesta de comando solo para la persona (core/hidden-messages.ts): sin turno del modelo.
-            yield* Effect.promise(() => sayHidden(ctx, sessionID, text))
+            yield* Effect.promise(() => sayHidden(ctx, sessionID, appendPanelLine(text, url)))
           }).pipe(
             Effect.catchCause((cause) =>
               Effect.sync(() => console.error(`[apex.ui] /apex-plan-approve falló: ${String(cause)}`)),

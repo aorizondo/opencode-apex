@@ -500,10 +500,23 @@ const tourConfigSchema = z.object({
     .default(() => ({ webhook: "ask" as const, cred: "ask" as const })),
 })
 
+// Enlace al panel del plan que añaden /apex-plan y /apex-plan-approve (plan.ts).
+// daemon = interactivo: URL firmada del daemon de apex (botones, RPC); necesita los módulos
+//          events y endpoints, si no, no hay enlace.
+// artifact = solo lectura: un artefacto HTML vía /api/experimental/artifacts. Requiere
+//          experimental.artifacts en OpenCode y no tiene botones (CSP sandbox → CORS). Para cuando su API madure.
+// off = sin enlace.
+export type PanelBackend = "daemon" | "artifact" | "off"
+
+const panelConfigSchema = z.object({
+  backend: z.enum(["daemon", "artifact", "off"]).default("daemon"),
+})
+
 // Interfaz (ui.ts, docs/design/UI.md): formularios de decisión. El módulo es opt-in (`modules.ui`).
 const uiConfigSchema = z.object({
   // Formularios de OpenCode para aprobar los pasos del plan. Con false, el comando responde en texto.
   forms: z.boolean().default(true),
+  panel: panelConfigSchema.default(() => panelConfigSchema.parse({})),
 })
 
 export const apexConfigSchema = z.object({

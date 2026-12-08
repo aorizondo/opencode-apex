@@ -24,6 +24,9 @@ const {
   planCommandArgument,
   otherPlansLine,
   planCommandText,
+  appendPanelLine,
+  panelRootFor,
+  renderPlanHtml,
 } = await import(`${APEX}/plan.ts`)
 const { readRecord, commitRecord, notePlace, listRecords } = await import(`${APEX}/core/registry.ts`)
 
@@ -272,6 +275,21 @@ check("comando sin argumento y sin plan: mensaje propio + aviso", (() => {
 check("comando 'list' → lista de la máquina", planCommandText({ rootID: "ses_nadie", argument: "LIST", plans: listed, load: loadFrom({}) }) === renderPlanList(listed, "ses_nadie"))
 check("comando con ID → renderPlan de ese plan", planCommandText({ rootID: "ses_nadie", argument: "2222bbbb", plans: listed, load: loadFrom(table) }).startsWith("[apex · plan v1] Objetivo: Cerrado"))
 check("comando con ID inexistente → aviso", planCommandText({ rootID: "ses_nadie", argument: "nopeNOPE", plans: listed, load: loadFrom(table) }).includes("No hay ningún plan con ID"))
+
+// --- enlace al panel (/apex-plan, /apex-plan-approve) -------------------------
+
+check("línea del panel con URL", appendPanelLine("[apex · plan v1] Objetivo: X", "https://panel.test/t") === "[apex · plan v1] Objetivo: X\nPanel: https://panel.test/t")
+check("sin URL el texto sale intacto", appendPanelLine("[apex · plan v1] Objetivo: X", null) === "[apex · plan v1] Objetivo: X")
+check("URL vacía no añade línea", appendPanelLine("texto", "") === "texto")
+const panelList = [{ rootID: "ses_aaaa1111bbbb2222", goal: "G", active: true, entregados: 0, total: 1, version: 1, updatedAt: 0 }]
+check("panel sin argumento → plan de esta sesión", panelRootFor("", "ses_root", panelList) === "ses_root")
+check("panel con list → plan de esta sesión", panelRootFor("list", "ses_root", panelList) === "ses_root")
+check("panel con ID → ese plan", panelRootFor("1111bbbb2222", "ses_root", panelList) === "ses_aaaa1111bbbb2222")
+check("panel con ID inexistente → sin plan", panelRootFor("nopeNOPE", "ses_root", panelList) === undefined)
+const htmlPlan = createPlan({ goal: "Probar <b>&\"", steps: [{ title: "Paso <script>" }] })
+const html = renderPlanHtml(htmlPlan)
+check("HTML del plan escapa el objetivo y los títulos", html.includes("Probar &lt;b&gt;&amp;&quot;") && html.includes("Paso &lt;script&gt;") && !html.includes("<script>"))
+check("HTML del plan sin botones (solo lectura)", !html.includes("<button") && !html.includes("<script"))
 
 // -----------------------------------------------------------------------------
 

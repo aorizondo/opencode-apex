@@ -208,6 +208,10 @@ check("ui.forms por defecto true", apexConfigSchema.parse({}).ui.forms === true)
 check("ui.forms false se respeta", apexConfigSchema.parse({ ui: { forms: false } }).ui.forms === false)
 check("ui.forms valor inválido rechazado", apexConfigSchema.safeParse({ ui: { forms: "sí" } }).success === false)
 check("modules.ui se acepta", apexConfigSchema.safeParse({ modules: { ui: true } }).success === true)
+check("ui.panel.backend por defecto daemon", apexConfigSchema.parse({}).ui.panel.backend === "daemon")
+check("ui.panel.backend: daemon, artifact y off se aceptan", ["daemon", "artifact", "off"].every((backend) => apexConfigSchema.safeParse({ ui: { panel: { backend } } }).success === true))
+check("ui.panel.backend valor inválido rechazado", apexConfigSchema.safeParse({ ui: { panel: { backend: "web" } } }).success === false)
+check("ui.panel.backend conserva ui.forms", apexConfigSchema.parse({ ui: { panel: { backend: "off" } } }).ui.forms === true)
 
 // OpenCode recorre `events` de la definición RPC al registrar: sin la clave, apex no carga (visto en el 4096).
 const { UI_RPC_DEFINITION } = await import(`${APEX}/ui.ts`)
