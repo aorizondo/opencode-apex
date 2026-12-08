@@ -384,6 +384,15 @@ export async function getOrCreateAdvisorSession(
   const directory = isAbsolute(rawDir) ? normalize(rawDir) : join(process.cwd(), rawDir)
   const cacheKey = `${rootID}|${directory}`
 
+  // Siempre, también al REUTILIZAR una sesión cacheada o persistida: el directorio vive
+  // bajo tmpdir y /tmp se limpia en los reinicios; sin él, OpenCode falla con
+  // DirectoryNotFoundError al tocar la sesión (visto en vivo 2026-12-08 con el bibliotecario).
+  try {
+    mkdirSync(directory, { recursive: true })
+  } catch {
+    // sin permiso: que el error real salga al usar la sesión
+  }
+
   // Título actual de la sesión objetivo: puede haber cambiado desde la última
   // vez (el usuario la renombra), así que se lee en cada petición y se
   // resincroniza el título del advisor abajo.
@@ -429,6 +438,7 @@ export async function getOrCreateAdvisorSession(
   } catch {
     // si no se puede crear, se intenta crear la sesión igualmente
   }
+
 
   const initialTitle = advisorTitleFor(rootTitle, rootID)
   const created = (await Effect.runPromise(
