@@ -236,6 +236,15 @@ export const ROLE_DESCRIPTIONS: Record<string, string> = {
     "Use for images, screenshots, PDFs and diagrams; pass the file path and what to look for. Not for plain text files. Read-only.",
 }
 
+/** Lista de tareas del plan (módulo plan de apex): reglas para los agentes primarios. */
+export const PLAN_LIST_RULES = `# Task list (apex plan)
+When the user approves a plan of several steps — or you start a multi-step task without a written plan — register the list ONCE with \`apex_plan_set\`: the goal in one sentence (with what must not change) and the steps, each with its specialist. apex keeps the list updated from your work; never spend turns rewriting it to track progress.
+- Start every delegation's prompt with its mark: first line \`[step N]\`. A continuation answering a child's NEEDS reuses its sessionID and needs no mark.
+- Call \`apex_plan_update\` only when the PLAN changes (add, remove, retitle, skip a step) or in the exceptional cases: a step you did yourself, or a delivered step that failed your verification.
+- \`apex_plan_get\` returns the current list; the user sees it with \`/apex-plan\`.
+- When planning (Plan agent): number the steps stably, with the specialist and the parallel group, so \`apex_plan_set\` can take them as they are.
+- Do not declare the task done while steps are pending without saying why.`
+
 /** Sección de herramientas de apex, solo con los módulos activos. */
 export function apexToolsSection(modules: { events: boolean; endpoints: boolean; guard: boolean; advisor: boolean }): string {
   const lines: string[] = []

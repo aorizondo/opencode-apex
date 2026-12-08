@@ -136,6 +136,7 @@ export interface ApexConfig {
   browser: z.infer<typeof browserConfigSchema>
   swarm: z.infer<typeof swarmConfigSchema>
   idleCompact: z.infer<typeof idleCompactConfigSchema>
+  plan: z.infer<typeof planConfigSchema>
   modules: Record<string, boolean>
 }
 
@@ -367,6 +368,13 @@ const swarmConfigSchema = z.object({
 })
 
 // Módulo idle-compact (idle-compact.ts): compacta una sesión raíz tras N minutos inactiva.
+const planConfigSchema = z.object({
+  // Con un plan de estos pasos o más, el prompt pide registrar la lista (no lo impone el código).
+  minSteps: z.number().int().min(1).default(3),
+  // Nota al quedar ociosa la raíz con pasos sin terminar.
+  closeCheck: z.boolean().default(true),
+})
+
 const idleCompactConfigSchema = z.object({
   // Acepta fracciones (0.5 = 30 s). Con la caché de prompt de 1 h, 50 deja margen.
   afterMinutes: z.number().positive().default(50),
@@ -388,6 +396,7 @@ export const apexConfigSchema = z.object({
   })),
   swarm: swarmConfigSchema.default(() => swarmConfigSchema.parse({})),
   idleCompact: idleCompactConfigSchema.default(() => idleCompactConfigSchema.parse({})),
+  plan: planConfigSchema.default(() => planConfigSchema.parse({})),
   browser: browserConfigSchema.default(() => ({
     mode: "auto" as const,
     cdpUrl: "auto",
@@ -410,6 +419,8 @@ export const apexConfigSchema = z.object({
       swarm: z.boolean().optional(),
       // Desactivado por defecto: compacta las sesiones raíz tras `idleCompact.afterMinutes` inactivas.
       idleCompact: z.boolean().optional(),
+      // Desactivado por defecto: lista de tareas del plan, mantenida por apex (plan.ts).
+      plan: z.boolean().optional(),
       events: z.boolean().optional(),
       advisor: z.boolean().optional(),
       guard: z.boolean().optional(),

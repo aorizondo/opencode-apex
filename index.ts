@@ -31,6 +31,7 @@ import { register as registerExtras } from "./extras.js"
 import { register as registerAgentRequest } from "./agent-request.js"
 import { register as registerSwarm, ROLES as SWARM_ROLES } from "./swarm.js"
 import { register as registerIdleCompact } from "./idle-compact.js"
+import { register as registerPlan } from "./plan.js"
 import { register as registerEvents, createDefaultEventsConfig, type EventsConfig } from "./events.js"
 import { register as registerAdvisor, createDefaultAdvisorConfig, type AdvisorConfig } from "./advisor.js"
 import { register as registerGuard, createDefaultGuardConfig, type GuardConfigShape } from "./guard.js"
@@ -179,6 +180,7 @@ export default Plugin.define({
       // palabra sobre lo que el enjambre endurece o suelta. Y antes del advisor, que solo
       // juzga lo que siga en "ask".
       const swarmOn = validatedConfig.modules?.swarm ?? false
+      const planOn = validatedConfig.modules?.plan ?? false
       if (swarmOn) {
         yield* registerSwarm(ctx, {
           config: validatedConfig.swarm ?? {},
@@ -187,8 +189,17 @@ export default Plugin.define({
             endpoints: validatedConfig.modules?.endpoints ?? true,
             guard: moduleConfigs.guard.enabled,
             advisor: moduleConfigs.advisor.enabled,
+            plan: planOn,
           },
         })
+      }
+
+      // Opt-in: lista de tareas del plan, mantenida por apex a partir de las
+      // delegaciones (docs/design/PLAN.md). Independiente del swarm: sin él,
+      // las herramientas existen pero nadie marca [step N] salvo que el agente
+      // lo haga por su cuenta.
+      if (planOn) {
+        yield* registerPlan(ctx, validatedConfig.plan ?? {})
       }
 
       // Opt-in: compacta las sesiones raíz inactivas antes de que caduque la caché de prompt.

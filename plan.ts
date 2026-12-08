@@ -1,0 +1,605 @@
+/**
+ * apex plan — lista de tareas adjunta a un plan, mantenida por código.
+ *
+ * Diseño: docs/design/PLAN.md (fase 1). Decisiones clave:
+ *   - El agente la registra UNA vez (`apex_plan_set`); después la mantiene apex
+ *     leyendo las delegaciones del swarm, sin gastar turnos del modelo.
+ *   - `build` marca el paso al delegar: la primera línea del encargo al
+ *     subagente es `[step N]`. apex la lee en `tool.hook("execute.before")`
+ *     sobre la herramienta `subagent` (fase 0: el hook ve el encargo entero;
+ *     la salida de `execute.after` llega vacía, sin el ID de la hija).
+ *   - La hija se enlaza por `parentID` cuando arranca (`execution.started`),
+ *     porque el bus no emite `session.created` (fase 0).
+ *   - El estado vive en el registro de la máquina (`core/registry.ts`), ligado
+ *     al ID de la sesión RAÍZ: sobrevive a compactar, reiniciar y mover.
+ *   - El bus entrega cada evento a TODAS las instancias del plugin (fase 0):
+ *     un único dueño por proceso procesa los eventos (celda `Symbol.for`).
+ *
+ * Fase 2 (recitado por el hook `context` y medición A/B) queda fuera de este
+ * fichero a propósito: primero se mide (ver PLAN.md «Medición»).
+ */
+
+import { Effect, Stream } from "effect"
+import type { Scope } from "effect"
+import { randomUUID } from "node:crypto"
+import type { Plugin } from "@opencode/plugin/effect"
+import { commitRecord, notePlace, readRecord } from "./core/registry.js"
+import { resolveRootSessionID } from "./core/advisor-session.js"
+
+// ---------------------------------------------------------------------------
+// Formas
+// ---------------------------------------------------------------------------
+
+export type StepStatus = "pending" | "in-progress" | "delivered" | "blocked" | "failed" | "skipped"
+
+export interface PlanStep {
+  id: number
+  title: string
+  specialist?: string
+  files?: string[]
+  group?: string
+  status: StepStatus
+  childSessionID?: string
+  /** Tipo del NEEDS cuando está bloqueado, o primera línea del fallo. */
+  note?: string
+  updatedAt: number
+}
+
+export interface PlanState {
+  goal: string
+  steps: PlanStep[]
+  source?: string
+  version: number
+  active: boolean
+  createdAt: number
+  updatedAt: number
+  closedAt?: number
+  /** Último ID repartido: los IDs son estables y no se reutilizan tras un remove. */
+  lastID?: number
+  /** Hash del último aviso de cierre, para no repetirlo. */
+  closeNoticeHash?: string
+}
+
+export interface PlanConfig {
+  /** Con un plan de estos pasos o más, el agente registra la lista (lo usa el prompt). */
+  minSteps?: number
+  /** Nota al quedar ociosa la raíz con pasos sin terminar. */
+  closeCheck?: boolean
+}
+
+// ---------------------------------------------------------------------------
+// Funciones puras (testeables sin ctx)
+// ---------------------------------------------------------------------------
+
+/** `[step N]` en la primera línea no vacía del encargo. */
+export function parseStepMark(prompt: string): number | null {
+  const firstLine = String(prompt ?? "")
+    .split("\n")
+    .find((line) => line.trim().length > 0)
+  const match = firstLine?.match(/^\s*\[step\s+(\d+)\]/i)
+  if (!match) return null
+  const n = Number(match[1])
+  return Number.isInteger(n) && n > 0 ? n : null
+}
+
+/**
+ * Bloque `NEEDS` del informe de un subagente (formato de swarm-prompts.ts):
+ *   NEEDS\n kind: research | user | permission | scope …
+ * Devuelve el `kind`, o null si no hay bloque.
+ */
+export function parseNeeds(text: string): string | null {
+  const match = String(text ?? "").match(/(?:^|\n)[ \t]*NEEDS[ \t]*\r?\n[\s\S]{0,400}?kind:[ \t]*([a-z]+)/i)
+  const kind = match?.[1]
+  return kind ? kind.toLowerCase() : null
+}
+
+export interface PlanStepInput {
+  title: string
+  specialist?: string
+  files?: string[]
+  group?: string
+}
+
+export function createPlan(
+  input: { goal: string; steps: PlanStepInput[]; source?: string },
+  now: number = Date.now(),
+): PlanState {
+  const steps: PlanStep[] = input.steps.map((step, index) => ({
+    id: index + 1,
+    title: step.title,
+    ...(step.specialist ? { specialist: step.specialist } : {}),
+    ...(step.files?.length ? { files: step.files } : {}),
+    ...(step.group ? { group: step.group } : {}),
+    status: "pending",
+    updatedAt: now,
+  }))
+  return {
+    goal: input.goal,
+    steps,
+    ...(input.source ? { source: input.source } : {}),
+    version: 1,
+    active: true,
+    createdAt: now,
+    updatedAt: now,
+    lastID: steps.length,
+  }
+}
+
+/** Parche de un paso; devuelve un plan nuevo (no muta). Pasos desconocidos se ignoran. */
+export function patchStep(plan: PlanState, id: number, patch: Partial<PlanStep>, now: number = Date.now()): PlanState {
+  let touched = false
+  const steps = plan.steps.map((step) => {
+    if (step.id !== id) return step
+    touched = true
+    return { ...step, ...patch, id: step.id, updatedAt: now }
+  })
+  return touched ? { ...plan, steps, updatedAt: now } : plan
+}
+
+export interface PlanUpdate {
+  goal?: string
+  set?: { id: number; status?: StepStatus; title?: string; note?: string; specialist?: string }[]
+  add?: { title: string; specialist?: string; after?: number }[]
+  remove?: number[]
+}
+
+/** Cambio del plan pedido por el modelo (`apex_plan_update`): sube la versión. */
+export function applyUpdate(plan: PlanState, update: PlanUpdate, now: number = Date.now()): PlanState {
+  let next: PlanState = { ...plan }
+  if (typeof update.goal === "string" && update.goal.trim()) next.goal = update.goal.trim()
+  for (const patch of update.set ?? []) {
+    const { id, ...rest } = patch
+    next = patchStep(next, id, rest, now)
+  }
+  if (update.remove?.length) {
+    const drop = new Set(update.remove)
+    next = { ...next, steps: next.steps.filter((step) => !drop.has(step.id)) }
+  }
+  for (const added of update.add ?? []) {
+    const id = Math.max(next.lastID ?? 0, ...next.steps.map((step) => step.id)) + 1
+    next = { ...next, lastID: id }
+    const step: PlanStep = {
+      id,
+      title: added.title,
+      ...(added.specialist ? { specialist: added.specialist } : {}),
+      status: "pending",
+      updatedAt: now,
+    }
+    const at = added.after !== undefined ? next.steps.findIndex((s) => s.id === added.after) + 1 : next.steps.length
+    const steps = [...next.steps]
+    steps.splice(at <= 0 ? steps.length : at, 0, step)
+    next = { ...next, steps }
+  }
+  return { ...next, version: plan.version + 1, updatedAt: now }
+}
+
+const ICONS: Record<StepStatus, string> = {
+  pending: "·",
+  "in-progress": "▶",
+  delivered: "✓",
+  blocked: "⏸",
+  failed: "✗",
+  skipped: "–",
+}
+
+/** El bloque que ve la persona (y, en fase 2, el modelo). Formato de PLAN.md. */
+export function renderPlan(plan: PlanState): string {
+  const lines = [`[apex · plan v${plan.version}] Objetivo: ${plan.goal}`]
+  for (const step of plan.steps) {
+    const who = step.specialist ? ` (${step.specialist})` : ""
+    const child = step.childSessionID ? ` · ${step.childSessionID}` : ""
+    const note = step.note ? ` · ${step.note}` : ""
+    lines.push(`${ICONS[step.status]} ${step.id} ${step.title}${who}${step.status === "in-progress" ? child : note ? note : ""}`)
+  }
+  return lines.join("\n")
+}
+
+/** «pasos sin terminar: 3 (bloqueado: user), 4» — null si no queda nada. */
+export function summarizeUnfinished(plan: PlanState): string | null {
+  const open = plan.steps.filter((step) => step.status === "pending" || step.status === "in-progress" || step.status === "blocked")
+  if (open.length === 0) return null
+  const parts = open.map((step) => (step.status === "blocked" ? `${step.id} (bloqueado: ${step.note ?? "?"})` : String(step.id)))
+  return `pasos sin terminar: ${parts.join(", ")}`
+}
+
+/** Huella de estado para no repetir el aviso de cierre. */
+export function planFingerprint(plan: PlanState): string {
+  return `${plan.version}:${plan.steps.map((step) => `${step.id}=${step.status}`).join(",")}`
+}
+
+// ---------------------------------------------------------------------------
+// Estado de proceso (único dueño del bus por proceso; fase 0: el bus es global)
+// ---------------------------------------------------------------------------
+
+interface Mark {
+  step: number
+  rootID: string
+  at: number
+}
+
+interface PlanProcessState {
+  owner?: string
+  /** `[step N]` anotados al delegar, pendientes de enlazar con su hija (clave: sesión que delega). */
+  marks: Map<string, Mark[]>
+  /** Hija enlazada → raíz y paso. */
+  links: Map<string, { rootID: string; step: number }>
+}
+
+const CELL = Symbol.for("apex.plan.state.v1")
+
+function processState(): PlanProcessState {
+  const bag = globalThis as Record<symbol, PlanProcessState | undefined>
+  if (!bag[CELL]) bag[CELL] = { marks: new Map(), links: new Map() }
+  return bag[CELL]
+}
+
+// ---------------------------------------------------------------------------
+// Registro del módulo
+// ---------------------------------------------------------------------------
+
+const readPlan = (rootID: string, dir?: string): PlanState | undefined => {
+  const plan = readRecord(rootID, dir as never).plan as PlanState | undefined
+  return plan && typeof plan === "object" && Array.isArray(plan.steps) ? plan : undefined
+}
+
+const commitPlan = (rootID: string, change: (plan: PlanState | undefined) => PlanState | undefined): PlanState | undefined => {
+  let out: PlanState | undefined
+  commitRecord(rootID, (record) => {
+    out = change(record.plan as PlanState | undefined)
+    return { ...record, plan: out }
+  })
+  return out
+}
+
+export function register(
+  ctx: Plugin.Context,
+  config: PlanConfig,
+): Effect.Effect<void, never, Scope.Scope> {
+  return Effect.gen(function* () {
+    const state = processState()
+    const token = randomUUID()
+    if (!state.owner) state.owner = token
+    // Si esta instancia era la dueña y se descarga, libera el turno.
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        if (state.owner === token) state.owner = undefined
+      }),
+    )
+    const owned = () => state.owner === token
+
+    const root = (sessionID: string) => resolveRootSessionID(ctx, sessionID)
+
+    // --- Herramientas -------------------------------------------------------
+    yield* ctx.tool.transform((editor) => {
+      editor.add({
+        name: "apex_plan_set",
+        description:
+          "Registra UNA vez la lista de tareas del plan aprobado (apex la mantiene sola a partir de tus delegaciones " +
+          "`[step N]`). Llámala al empezar una tarea de varios pasos; para cambiarla después usa apex_plan_update.",
+        input: {
+          type: "object",
+          properties: {
+            goal: { type: "string", description: "El objetivo en una frase, en imperativo, con lo que no se debe cambiar" },
+            steps: {
+              type: "array",
+              minItems: 1,
+              items: {
+                type: "object",
+                properties: {
+                  title: { type: "string" },
+                  specialist: { type: "string", description: "explore | researcher | fixer | oracle | git-ops | observer | build" },
+                  files: { type: "array", items: { type: "string" } },
+                  group: { type: "string", description: "Pasos con el mismo grupo pueden ir en paralelo" },
+                },
+                required: ["title"],
+                additionalProperties: false,
+              },
+            },
+            source: { type: "string", description: "Ruta del plan si está en un fichero, o referencia del mensaje aprobado" },
+          },
+          required: ["goal", "steps"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            registered: { type: "boolean" },
+            steps: { type: "integer" },
+            version: { type: "integer" },
+            reason: { type: "string" },
+          },
+          required: ["registered"],
+        },
+        execute: (rawInput: unknown, context) =>
+          Effect.promise(async () => {
+            const input = rawInput as { goal: string; steps: PlanStepInput[]; source?: string }
+            if (!input.goal?.trim()) throw new Error("goal es obligatorio")
+            if (!Array.isArray(input.steps) || input.steps.length === 0) throw new Error("steps no puede estar vacío")
+            const rootID = await root(String(context.sessionID))
+            const existing = readPlan(rootID)
+            if (existing?.active) {
+              return { output: { registered: false, reason: "ya hay una lista activa; usa apex_plan_update", version: existing.version } }
+            }
+            const plan = commitPlan(rootID, () => createPlan(input))
+            return { output: { registered: true, steps: plan?.steps.length ?? 0, version: plan?.version ?? 1 } }
+          }),
+      })
+
+      editor.add({
+        name: "apex_plan_update",
+        description:
+          "Cambia la lista del plan: añadir, quitar, retitular, saltar o corregir el estado de un paso, o reescribir el " +
+          "objetivo. Solo cuando el plan CAMBIA o en lo excepcional (un paso hecho por ti, una verificación fallida): " +
+          "los estados normales los pone apex solo.",
+        input: {
+          type: "object",
+          properties: {
+            goal: { type: "string" },
+            set: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  id: { type: "integer" },
+                  status: { type: "string", enum: ["pending", "in-progress", "delivered", "blocked", "failed", "skipped"] },
+                  title: { type: "string" },
+                  note: { type: "string" },
+                  specialist: { type: "string" },
+                },
+                required: ["id"],
+                additionalProperties: false,
+              },
+            },
+            add: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  title: { type: "string" },
+                  specialist: { type: "string" },
+                  after: { type: "integer", description: "ID del paso tras el que se inserta; sin él va al final" },
+                },
+                required: ["title"],
+                additionalProperties: false,
+              },
+            },
+            remove: { type: "array", items: { type: "integer" } },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            updated: { type: "boolean" },
+            version: { type: "integer" },
+            reason: { type: "string" },
+          },
+          required: ["updated"],
+        },
+        execute: (rawInput: unknown, context) =>
+          Effect.promise(async () => {
+            const update = rawInput as PlanUpdate
+            const rootID = await root(String(context.sessionID))
+            const plan = readPlan(rootID)
+            if (!plan) return { output: { updated: false, reason: "no hay lista registrada; usa apex_plan_set" } }
+            const next = commitPlan(rootID, () => applyUpdate(plan, update))
+            return { output: { updated: true, version: next?.version ?? plan.version + 1 } }
+          }),
+      })
+
+      editor.add({
+        name: "apex_plan_get",
+        description: "Devuelve la lista del plan de esta tarea (objetivo, pasos y estados), tal y como la mantiene apex.",
+        input: { type: "object", properties: {}, additionalProperties: false },
+        output: {
+          type: "object",
+          properties: {
+            active: { type: "boolean" },
+            version: { type: "integer" },
+            goal: { type: "string" },
+            steps: { type: "array", items: { type: "object" } },
+            rendered: { type: "string" },
+          },
+          required: ["active"],
+        },
+        execute: (_rawInput: unknown, context) =>
+          Effect.promise(async () => {
+            const rootID = await root(String(context.sessionID))
+            const plan = readPlan(rootID)
+            if (!plan) return { output: { active: false } }
+            return { output: { active: plan.active, version: plan.version, goal: plan.goal, steps: plan.steps, rendered: renderPlan(plan) } }
+          }),
+      })
+    })
+
+    // --- Delegaciones: `[step N]` en execute.before de `subagent` ------------
+    // (Los hooks de herramienta corren en la instancia de la location de la
+    // sesión — fase 0 —, así que aquí no hace falta el dueño del bus.)
+    yield* ctx.tool.hook("execute.before", (event) =>
+      Effect.promise(async () => {
+        try {
+          if (event.tool !== "subagent") return
+          const input = event.input as { prompt?: string; sessionID?: string } | undefined
+          const caller = String(event.sessionID)
+          const rootID = await root(caller)
+          const plan = readPlan(rootID)
+          if (!plan?.active) return
+
+          // Continuación de una hija (respuesta a su NEEDS): vuelve a «en curso».
+          const continued = typeof input?.sessionID === "string" ? input.sessionID : undefined
+          if (continued) {
+            const link = state.links.get(continued)
+            if (link) commitPlan(link.rootID, (p) => (p ? patchStep(p, link.step, { status: "in-progress", note: undefined }) : p))
+            return
+          }
+
+          const step = parseStepMark(input?.prompt ?? "")
+          if (!step) return
+          const queue = state.marks.get(caller) ?? []
+          queue.push({ step, rootID, at: Date.now() })
+          state.marks.set(caller, queue)
+          commitPlan(rootID, (p) => (p ? patchStep(p, step, { status: "in-progress", note: undefined }) : p))
+        } catch (error) {
+          console.error(`[apex.plan] fallo leyendo una delegación, se ignora: ${String(error)}`)
+        }
+      }),
+    )
+
+    // --- Eventos del bus (un único dueño por proceso) ------------------------
+    yield* ctx.event.subscribe().pipe(
+      Stream.tap((event) =>
+        Effect.promise(async () => {
+          if (!owned()) return
+          try {
+            const e = event as { type: string; data?: Record<string, unknown> }
+            switch (e.type) {
+              case "session.execution.started": {
+                const sid = String(e.data?.sessionID ?? "")
+                if (!sid || state.links.has(sid)) return
+                // ¿Es la hija de una delegación marcada? (enlace por parentID; el
+                // bus no emite session.created — fase 0)
+                let parentID: string | undefined
+                try {
+                  const info = (await Effect.runPromise(ctx.session.get({ sessionID: sid as never }))) as { parentID?: string }
+                  parentID = info?.parentID
+                } catch {
+                  return
+                }
+                if (!parentID) return
+                const queue = state.marks.get(parentID)
+                if (!queue?.length) return
+                const mark = queue.shift() as Mark
+                state.links.set(sid, { rootID: mark.rootID, step: mark.step })
+                commitPlan(mark.rootID, (p) => (p ? patchStep(p, mark.step, { childSessionID: sid }) : p))
+                return
+              }
+              case "session.execution.succeeded": {
+                const sid = String(e.data?.sessionID ?? "")
+                const link = state.links.get(sid)
+                if (!link) return
+                commitPlan(link.rootID, (p) =>
+                  p && p.steps.find((s) => s.id === link.step)?.status === "in-progress"
+                    ? patchStep(p, link.step, { status: "delivered" })
+                    : p,
+                )
+                return
+              }
+              case "session.execution.failed": {
+                const sid = String(e.data?.sessionID ?? "")
+                const link = state.links.get(sid)
+                if (!link) return
+                const error = e.data?.error as { type?: string } | undefined
+                commitPlan(link.rootID, (p) => (p ? patchStep(p, link.step, { status: "failed", note: error?.type ?? "error" }) : p))
+                return
+              }
+              case "session.inbox.enqueued": {
+                // El informe de la hija llega a la madre como aviso en el inbox:
+                // ahí viaja el bloque NEEDS (fase 0: item.payload.text).
+                const item = e.data?.item as { payload?: { text?: string } } | undefined
+                const text = item?.payload?.text ?? ""
+                if (!text.includes("NEEDS")) return
+                const kind = parseNeeds(text)
+                if (!kind) return
+                for (const match of text.matchAll(/ses_[A-Za-z0-9]+/g)) {
+                  const link = state.links.get(match[0])
+                  if (!link) continue
+                  commitPlan(link.rootID, (p) => (p ? patchStep(p, link.step, { status: "blocked", note: kind }) : p))
+                  return
+                }
+                return
+              }
+              case "session.moved": {
+                const sid = String(e.data?.sessionID ?? "")
+                if (!sid) return
+                try {
+                  const info = (await Effect.runPromise(ctx.session.get({ sessionID: sid as never }))) as { parentID?: string }
+                  if (info?.parentID) return
+                } catch {
+                  return
+                }
+                const location = e.data?.location as { directory?: string } | undefined
+                const directory = location?.directory
+                if (!directory) return
+                const projectID = typeof e.data?.projectID === "string" ? e.data.projectID : undefined
+                commitRecord(sid, (record) => notePlace(record, { directory, ...(projectID ? { projectID } : {}) }))
+                return
+              }
+            }
+          } catch (error) {
+            console.error(`[apex.plan] fallo procesando un evento, se ignora: ${String(error)}`)
+          }
+        }),
+      ),
+      Stream.runDrain,
+      Effect.forkScoped,
+    )
+
+    // --- Comando /apex-plan ---------------------------------------------------
+    yield* ctx.command.transform((editor) => {
+      editor.add({
+        name: "apex-plan",
+        description: "Muestra la lista del plan de esta tarea (la mantiene apex a partir de las delegaciones)",
+        execute: (input) =>
+          Effect.gen(function* () {
+            const sessionID = String(input.sessionID)
+            const rootID = yield* Effect.promise(() => root(sessionID))
+            const plan = readPlan(rootID)
+            const text = plan ? renderPlan(plan) : "[apex · plan] No hay ninguna lista registrada en esta tarea."
+            // Convención de apex: respuesta de comando por sintético sin reanudar.
+            yield* ctx.session.synthetic({
+              sessionID: sessionID as never,
+              text,
+              description: "apex · plan",
+              resume: false,
+            } as never)
+          }).pipe(Effect.catchCause(() => Effect.void)),
+      })
+    })
+
+    // --- Nota al cerrar: raíz ociosa con pasos sin terminar -------------------
+    if (config.closeCheck ?? true) {
+      yield* ctx.session.hook("experimental.idle", (idle) =>
+        Effect.promise(async () => {
+          try {
+            const sid = String(idle.sessionID)
+            // Solo la raíz del árbol, y solo sin hijas trabajando.
+            if ((idle.background?.length ?? 0) > 0) return
+            let info: { parentID?: string } | undefined
+            try {
+              info = (await Effect.runPromise(ctx.session.get({ sessionID: sid as never }))) as { parentID?: string }
+            } catch {
+              return
+            }
+            if (info?.parentID) return
+            const plan = readPlan(sid)
+            if (!plan?.active) return
+
+            const unfinished = summarizeUnfinished(plan)
+            if (!unfinished) {
+              // Todo entregado o saltado: la lista se cierra sola, sin avisos.
+              commitPlan(sid, (p) => (p ? { ...p, active: false, closedAt: Date.now() } : p))
+              return
+            }
+            const fingerprint = planFingerprint(plan)
+            if (plan.closeNoticeHash === fingerprint) return
+            commitPlan(sid, (p) => (p ? { ...p, closeNoticeHash: fingerprint } : p))
+            await Effect.runPromise(
+              ctx.session.synthetic({
+                sessionID: sid as never,
+                text: `[apex · plan] ${unfinished}. Sigue con ellos o di por qué paras.`,
+                description: "apex · plan: pasos sin terminar",
+                resume: true,
+              } as never),
+            )
+          } catch (error) {
+            console.error(`[apex.plan] fallo en la nota de cierre, se ignora: ${String(error)}`)
+          }
+        }),
+      )
+    }
+
+    yield* Effect.logInfo(
+      `[apex.plan] activo (minSteps=${config.minSteps ?? 3}, closeCheck=${config.closeCheck ?? true}, dueño del bus=${owned()})`,
+    )
+  })
+}

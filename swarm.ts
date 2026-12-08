@@ -50,6 +50,7 @@ import {
   ORACLE_PROMPT,
   ORCHESTRATOR_PROMPT,
   PLAN_PROMPT,
+  PLAN_LIST_RULES,
   RESEARCHER_PROMPT,
   ROLE_DESCRIPTIONS,
   apexToolsSection,
@@ -511,14 +512,14 @@ interface ExecutionFailed {
 
 export function register(
   ctx: Plugin.Context,
-  options: { config: SwarmConfig; modules: { events: boolean; endpoints: boolean; guard: boolean; advisor: boolean } },
+  options: { config: SwarmConfig; modules: { events: boolean; endpoints: boolean; guard: boolean; advisor: boolean; plan?: boolean } },
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     const { config } = options
     const roles = ROLES.filter((role) => !config.agents?.[role.id]?.disabled)
     const usedTiers = [...new Set(roles.map((role) => role.tier))]
     const tools = apexToolsSection(options.modules)
-    const extra = [tools, config.house?.trim() ?? ""].filter(Boolean).join("\n\n")
+    const extra = [tools, options.modules.plan ? PLAN_LIST_RULES : "", config.house?.trim() ?? ""].filter(Boolean).join("\n\n")
     const stateFile = config.stateFile ?? defaultStateFile()
     let learned = readState(stateFile)
     let catalog: Catalog | null = null
