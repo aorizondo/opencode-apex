@@ -170,6 +170,14 @@ export function applyUpdate(plan: PlanState, update: PlanUpdate, now: number = D
     steps.splice(at <= 0 ? steps.length : at, 0, step)
     next = { ...next, steps }
   }
+  // La lista se cierra sola al entregarse todo (ver experimental.idle). Si el
+  // update deja trabajo abierto, se reactiva: un plan inactivo no recibe
+  // delegaciones marcadas ni aparece en /apex-plan, y el trabajo nuevo quedaría sin seguir.
+  const reopen = next.steps.some((step) => step.status === "pending" || step.status === "in-progress")
+  if (!next.active && reopen) {
+    const { closedAt: _closedAt, ...open } = next
+    next = { ...open, active: true }
+  }
   return { ...next, version: plan.version + 1, updatedAt: now }
 }
 

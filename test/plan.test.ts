@@ -92,6 +92,22 @@ check("applyUpdate add tras el 2 con id nuevo", (() => {
 })())
 check("applyUpdate goal", applyUpdate(plan, { goal: "otro objetivo" }, t0 + 3).goal === "otro objetivo")
 
+// Un plan se cierra solo al entregarse todo (idle). Si un update deja pasos
+// abiertos, la lista vuelve a estar activa: si no, /apex-plan y las
+// delegaciones la darían por inexistente aunque el modelo acabe de añadir trabajo.
+const closedPlan = {
+  ...patchStep(patchStep(p3, 2, { status: "delivered" }, t0 + 3), 4, { status: "delivered" }, t0 + 3),
+  active: false,
+  closedAt: t0 + 3,
+}
+const reopenedByAdd = applyUpdate(closedPlan, { add: [{ title: "Revisar" }] }, t0 + 4)
+check("plan cerrado + add con pasos pendientes: vuelve a activo", reopenedByAdd.active === true, reopenedByAdd)
+check("plan cerrado + add: quita closedAt", !("closedAt" in reopenedByAdd), reopenedByAdd)
+const reopenedBySet = applyUpdate(closedPlan, { set: [{ id: 2, status: "pending" }] }, t0 + 5)
+check("plan cerrado + set a pending: vuelve a activo", reopenedBySet.active === true && !("closedAt" in reopenedBySet), reopenedBySet)
+const stillClosed = applyUpdate(closedPlan, { goal: "otro objetivo" }, t0 + 6)
+check("plan cerrado sin pasos abiertos tras el update: sigue cerrado", stillClosed.active === false && stillClosed.closedAt === t0 + 3, stillClosed)
+
 // --- renderPlan / summarizeUnfinished / planFingerprint -----------------------
 
 const p4 = patchStep(patchStep(p3, 2, { status: "blocked", note: "user" }, t0 + 4), 4, { status: "delivered" }, t0 + 5)
