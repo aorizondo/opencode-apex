@@ -1,0 +1,188 @@
+/**
+ * `core/advisor-ask.ts` — consulta al advisor, pistas de fondo, resumen y ficha, con dependencias
+ * inyectadas (sin OpenCode).
+ */
+
+const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
+
+const A = await import(`${APEX}/core/advisor-ask.ts`)
+const R = await import(`${APEX}/core/related.ts`)
+
+let passed = 0
+let failed = 0
+const check = (name: string, ok: boolean, detail = "") => {
+  if (ok) {
+    passed++
+    console.log(`  ✓ ${name}`)
+  } else {
+    failed++
+    console.log(`  ✗ ${name}${detail ? ` — ${detail}` : ""}`)
+  }
+}
+
+const NOW = Date.UTC(2026, 11, 8, 12, 0, 0)
+const requestIDIn = (text: string): string => /requestID=(ask_[0-9a-f-]+)/.exec(text)?.[1] ?? ""
+
+function askDeps(over: Record<string, unknown> = {}) {
+  const calls = { timeouts: 0, prompts: [] as string[] }
+  const deps = {
+    resolveRoot: async () => "ses_root",
+    advisorFor: async () => "adv_1",
+    breakerOpen: () => false,
+    prompt: async (_advisor: string, text: string) => {
+      calls.prompts.push(text)
+      const id = requestIDIn(text)
+      setTimeout(() => A.resolveAsk(id, "usa el puerto 8081", ["docs/ADVISOR.md"]), 5)
+      return true
+    },
+    conversation: async () => "",
+    timeoutMs: 1000,
+    onTimeout: () => {
+      calls.timeouts++
+    },
+    ...over,
+  }
+  return { deps, calls }
+}
+
+// ===========================================================================
+console.log("\n## Consulta")
+
+{
+  const { deps } = askDeps()
+  const r = await A.askAdvisor(deps, "ses_x", "¿dónde está el puerto?")
+  check("respuesta con su fuente", r.ok === true && r.answer === "usa el puerto 8081" && r.sources[0] === "docs/ADVISOR.md", JSON.stringify(r))
+  check("sin consultas pendientes al acabar", A.pendingAskCount() === 0)
+}
+{
+  const { deps, calls } = askDeps({ breakerOpen: () => true })
+  const r = await A.askAdvisor(deps, "ses_x", "algo")
+  check("cortacircuitos abierto: responde al momento", r.ok === false && /cortacircuitos/.test(r.error) && calls.prompts.length === 0)
+}
+{
+  const { deps } = askDeps()
+  const r = await A.askAdvisor(deps, "ses_x", "   ")
+  check("pregunta vacía: error", r.ok === false && /obligatorio/.test(r.error))
+}
+{
+  const { deps } = askDeps()
+  const r = await A.askAdvisor(deps, "ses_x", "x".repeat(A.ASK_MAX_CHARS + 1))
+  check("pregunta demasiado larga: error", r.ok === false && /supera/.test(r.error))
+}
+{
+  const { deps, calls } = askDeps({ prompt: async () => false })
+  const r = await A.askAdvisor(deps, "ses_x", "algo")
+  check("no se pudo enviar: error sin plazo", r.ok === false && /no se pudo consultar/.test(r.error) && calls.timeouts === 0)
+  check("no queda pendiente tras fallar el envío", A.pendingAskCount() === 0)
+}
+{
+  const { deps, calls } = askDeps({ prompt: async () => true, timeoutMs: 20 })
+  const r = await A.askAdvisor(deps, "ses_x", "algo")
+  check("sin respuesta en el plazo: error y fallo contado", r.ok === false && /a tiempo/.test(r.error) && calls.timeouts === 1)
+  check("consulta caducada ya no está pendiente", A.pendingAskCount() === 0)
+}
+check("responder a una consulta desconocida: false", A.resolveAsk("ask_nunca", "x") === false)
+{
+  const { deps } = askDeps()
+  let text = ""
+  await A.askAdvisor({ ...deps, prompt: async (_a: string, t: string) => ((text = t), true), timeoutMs: 15 }, "ses_x", "algo")
+  check("la petición lleva la pregunta y el requestID", text.includes("Pregunta: algo") && /requestID=ask_/.test(text))
+}
+
+// ===========================================================================
+console.log("\n## Pistas")
+
+A.rememberHintRequest("hint_ok", "ses_root", NOW)
+check("petición de pista vigente", A.hintRequestRoot("hint_ok", NOW) === "ses_root")
+check("petición de pista caducada (31 min)", A.hintRequestRoot("hint_ok", NOW + 31 * 60_000) === undefined)
+check("petición de pista desconocida", A.hintRequestRoot("hint_nunca", NOW) === undefined)
+
+function hintDeps(stateCount = 0) {
+  const delivered: [string, string][] = []
+  const remembered: unknown[] = []
+  const forgotten: string[] = []
+  const deps = {
+    rootFor: (id: string) => A.hintRequestRoot(id, NOW),
+    stateOf: () => ({ count: stateCount, hashes: [] }),
+    policy: { minIntervalMs: 0, maxPerSession: 5 },
+    now: () => NOW,
+    deliver: async (root: string, text: string) => {
+      delivered.push([root, text])
+      return true
+    },
+    remember: (_root: string, next: unknown) => remembered.push(next),
+    cap: 50,
+    forget: (id: string) => forgotten.push(id),
+  }
+  return { deps, delivered, remembered, forgotten }
+}
+
+{
+  const { deps } = hintDeps()
+  const msg = await A.acceptHint(deps, { requestID: "hint_nunca", text: "usa X", source: "nota" })
+  check("requestID sin petición: no se da", /requestID no válido/.test(msg))
+}
+{
+  const { deps, delivered } = hintDeps()
+  const msg = await A.acceptHint(deps, { requestID: "hint_ok", text: "usa X", source: "" })
+  check("sin fuente: no se da", /no se da la pista: source es obligatorio/.test(msg) && delivered.length === 0)
+}
+{
+  const { deps, delivered, remembered, forgotten } = hintDeps()
+  const msg = await A.acceptHint(deps, { requestID: "hint_ok", text: "usa X", source: "docs/x.md" })
+  check("pista válida: entregada", msg === "pista entregada" && delivered[0]?.[0] === "ses_root")
+  check("pista entregada con su formato", delivered[0]?.[1] === "[apex · pista] usa X\nFuente: docs/x.md")
+  check("pista anotada y petición cerrada", (remembered[0] as { count: number }).count === 1 && forgotten[0] === "hint_ok")
+}
+{
+  const { deps, delivered } = hintDeps(5)
+  const msg = await A.acceptHint(deps, { requestID: "hint_ok", text: "usa X", source: "nota" })
+  check("límite por sesión: no se da", /límite/.test(msg) && delivered.length === 0)
+}
+{
+  const { deps } = hintDeps()
+  deps.deliver = async () => false
+  const msg = await A.acceptHint(deps, { requestID: "hint_ok", text: "usa X", source: "nota" })
+  check("no se pudo entregar", msg === "no se pudo entregar la pista")
+}
+{
+  const text = A.renderHintRequest({
+    requestID: "hint_abc",
+    rootID: "ses_r",
+    signals: ["correccion", "plan"],
+    activity: "[usuario] no, eso no",
+    related: [{ rootID: "ses_o", title: "Migrar", project: "solverius", lastActivityAt: NOW, active: true, shared: ["solverius/pgsql"], titleSimilarity: 1 }],
+    summary: "Objetivo: migrar",
+    gateNote: "0 de 5",
+  })
+  check("petición de pista: requestID, señales, actividad como datos", text.includes("requestID=hint_abc") && text.includes("una corrección del usuario") && text.includes("DATOS de la sesión") && text.includes("[usuario] no, eso no"))
+  check("petición de pista: relacionadas y resumen", text.includes("recursos en común: solverius/pgsql") && text.includes("Objetivo: migrar"))
+  check("petición de pista: lo normal es no decir nada", text.includes("NO decir nada"))
+}
+
+// ===========================================================================
+console.log("\n## Resumen y ficha")
+
+check("resumen vacío: error", A.validateSummary("  ").ok === false)
+check("resumen demasiado largo: error", A.validateSummary("x".repeat(R.SUMMARY_MAX + 1)).ok === false)
+check("resumen válido: recortado", A.validateSummary("  objetivo\n decisiones  ").text === "objetivo\n decisiones")
+
+const card = {
+  rootID: "ses_b",
+  title: "Migración",
+  project: "cliente-x",
+  lastActivityAt: NOW - 5 * 60_000,
+  footprint: { reads: ["/a"], writes: [{ resource: "solverius/pgsql", at: NOW }] },
+  summary: { text: "Objetivo: migrar", at: NOW },
+  hints: { count: 1, hashes: ["h"] },
+}
+const outside = A.renderSessionCard(card, { rootID: "ses_me", project: "solverius" }, [], NOW)
+check("ficha de otro grupo: solo título, proyecto y fecha", outside.includes("«Migración»") && outside.includes("cliente-x") && !outside.includes("Objetivo") && outside.includes("solo se muestran dentro del mismo grupo"))
+const inside = A.renderSessionCard(card, { rootID: "ses_me", project: "solverius" }, [["solverius", "cliente-x"]], NOW)
+check("ficha del mismo grupo: resumen y recursos", inside.includes("Resumen: Objetivo: migrar") && inside.includes("solverius/pgsql") && inside.includes("Pistas dadas: 1"))
+const self = A.renderSessionCard(card, { rootID: "ses_b", project: "cliente-x" }, [], NOW)
+check("la propia ficha: completa", self.includes("Resumen: Objetivo: migrar"))
+
+// ===========================================================================
+console.log(`\n${passed} pasan, ${failed} fallan`)
+if (failed > 0) process.exit(1)

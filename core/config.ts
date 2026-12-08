@@ -121,7 +121,20 @@ export interface CredConfig {
 export type ExtrasConfig = z.infer<typeof extrasConfigSchema>
 
 export interface AdvisorConfig {
-  model?: string
+  model?: string | string[]
+  failover?: { breakerAfterFailures: number; breakerMinutes: number }
+  feed?: { maxPermissionChars: number; maxChars: number }
+  related?: {
+    enabled: boolean
+    conflictWindowMinutes: number
+    activeWindowMinutes: number
+    similarity: number
+    maxResults: number
+    groups: string[][]
+    extractors: { tool: string; keys?: string[]; mutates?: string[] }[]
+  }
+  hints?: { enabled: boolean; minIntervalMinutes: number; maxPerSession: number; manyCallsThreshold: number }
+  ask?: { timeoutMs: number }
   actions: string[]
   decisive: boolean
 }
@@ -137,6 +150,8 @@ export interface ApexConfig {
   swarm: z.infer<typeof swarmConfigSchema>
   idleCompact: z.infer<typeof idleCompactConfigSchema>
   plan: z.infer<typeof planConfigSchema>
+  tour: z.infer<typeof tourConfigSchema>
+  ui: z.infer<typeof uiConfigSchema>
   modules: Record<string, boolean>
 }
 
@@ -281,7 +296,72 @@ const eventsConfigSchema = z.object({
 })
 
 const advisorConfigSchema = z.object({
-  model: z.string().optional(),
+  // Un modelo "proveedor/modelo", un nivel "tier:fast" o una lista de candidatos en orden (LEARN fase 1).
+  model: z.union([z.string(), z.array(z.string())]).optional(),
+  // Cortacircuitos: tras N fallos seguidos, el advisor se salta M minutos (core/advisor-failover.ts).
+  failover: z
+    .object({
+      breakerAfterFailures: z.number().int().positive().default(3),
+      breakerMinutes: z.number().positive().default(10),
+    })
+    .default(() => ({ breakerAfterFailures: 3, breakerMinutes: 10 })),
+  // Tope de la actividad del árbol adjunta a cada permiso; lo que no cabe queda para la siguiente vez.
+  feed: z
+    .object({
+      maxPermissionChars: z.number().int().positive().default(3000),
+      // Tope de la actividad de las revisiones de fondo (pistas, consultas).
+      maxChars: z.number().int().positive().default(12000),
+    })
+    .default(() => ({ maxPermissionChars: 3000, maxChars: 12000 })),
+  // Sesiones relacionadas, choques en paralelo y fichas (LEARN.md, «Sesiones relacionadas»).
+  related: z
+    .object({
+      enabled: z.boolean().default(true),
+      // Ventana de un choque: otro árbol modificó el mismo recurso hace menos de esto.
+      conflictWindowMinutes: z.number().positive().default(30),
+      // Una sesión sin actividad en esta ventana cuenta como antecedente, no como activa.
+      activeWindowMinutes: z.number().positive().default(60),
+      // Jaccard mínimo de palabras del título para relacionar dos sesiones sin recursos comunes.
+      similarity: z.number().min(0).max(1).default(0.5),
+      maxResults: z.number().int().positive().default(3),
+      // Proyectos que comparten recursos y resúmenes entre sí; fuera del grupo, solo título y fecha.
+      groups: z.array(z.array(z.string())).default(() => []),
+      // Qué argumentos de cada herramienta forman su recurso, y cuáles modifican.
+      extractors: z
+        .array(
+          z.object({
+            tool: z.string(),
+            keys: z.array(z.string()).optional(),
+            mutates: z.array(z.string()).optional(),
+          }),
+        )
+        .default(() => []),
+    })
+    .default(() => ({
+      enabled: true,
+      conflictWindowMinutes: 30,
+      activeWindowMinutes: 60,
+      similarity: 0.5,
+      maxResults: 3,
+      groups: [],
+      extractors: [],
+    })),
+  // Pistas: revisión de fondo al cerrar un turno con señales (LEARN.md, «Pistas»).
+  hints: z
+    .object({
+      enabled: z.boolean().default(true),
+      minIntervalMinutes: z.number().positive().default(15),
+      maxPerSession: z.number().int().positive().default(5),
+      // Llamadas seguidas sin mensaje del usuario a partir de las que se revisa.
+      manyCallsThreshold: z.number().int().positive().default(12),
+    })
+    .default(() => ({ enabled: true, minIntervalMinutes: 15, maxPerSession: 5, manyCallsThreshold: 12 })),
+  // Consulta de los agentes de trabajo (apex_advisor_ask): plazo de la respuesta.
+  ask: z
+    .object({
+      timeoutMs: z.number().int().positive().default(60000),
+    })
+    .default(() => ({ timeoutMs: 60000 })),
   system: z.string().optional(),
   promptTemplate: z.string().optional(),
   promptTemplateFile: z.string().optional(),
@@ -383,12 +463,54 @@ const idleCompactConfigSchema = z.object({
   minContextTokens: z.number().int().nonnegative().optional(),
 })
 
+// Tour de bienvenida (tour.ts, docs/design/TOUR.md). El tour corre en la sesión actual:
+// no hay opción de sesión nueva (decisión 2026-12-08), así que `model` es inerte.
+const tourConfigSchema = z.object({
+  // Aviso tras instalar o actualizar, una vez por máquina y versión.
+  notice: z.boolean().default(true),
+  // Inerte: sin sesión nueva no hay modelo propio para el tour; usa el de la sesión.
+  model: z.string().default("tier:fast"),
+  demos: z
+    .object({
+      // Activo: `apex_tour_webhook` envía la petición firmada. `off` la bloquea.
+      webhook: z.enum(["ask", "off"]).default("ask"),
+      // Inerte: la demo de credenciales solo se explica (skills/apex-tour), no hay herramienta.
+      cred: z.enum(["ask", "off"]).default("ask"),
+    })
+    .default(() => ({ webhook: "ask" as const, cred: "ask" as const })),
+})
+
+// Interfaz (ui.ts, docs/design/UI.md): formularios de decisión. El módulo es opt-in (`modules.ui`).
+const uiConfigSchema = z.object({
+  // Formularios de OpenCode para aprobar los pasos del plan. Con false, el comando responde en texto.
+  forms: z.boolean().default(true),
+})
+
 export const apexConfigSchema = z.object({
   redact: redactConfigSchema.default(() => ({ mode: "strict" as const, patterns: [], bundles: [...DEFAULT_BUNDLES], minConfidence: "medium" as const, allowlist: [], prefix: "[SECRET:", suffix: "]", key: "", restore: { toolInput: true } })),
   cred: credConfigSchema.default(() => ({ minLength: 6, kdbx: { ...DEFAULT_CRED_KDBX } })),
   extras: extrasConfigSchema.default(() => extrasConfigSchema.parse({})),
   events: eventsConfigSchema.default(() => ({ routing: "all" as const, subscriptions: [], server: {}, tools: defaultEventsTools() })),
-  advisor: advisorConfigSchema.default(() => ({ actions: [], decisive: true, evaluate: "ask-only" as const, timeoutMs: 10000, processContext: true })),
+  advisor: advisorConfigSchema.default(() => ({
+    actions: [],
+    decisive: true,
+    evaluate: "ask-only" as const,
+    timeoutMs: 10000,
+    processContext: true,
+    failover: { breakerAfterFailures: 3, breakerMinutes: 10 },
+    feed: { maxPermissionChars: 3000, maxChars: 12000 },
+    related: {
+      enabled: true,
+      conflictWindowMinutes: 30,
+      activeWindowMinutes: 60,
+      similarity: 0.5,
+      maxResults: 3,
+      groups: [],
+      extractors: [],
+    },
+    hints: { enabled: true, minIntervalMinutes: 15, maxPerSession: 5, manyCallsThreshold: 12 },
+    ask: { timeoutMs: 60000 },
+  })),
   guard: guardConfigSchema.default(() => ({
     mode: "report" as const,
     fallback: "keep" as const,
@@ -398,6 +520,8 @@ export const apexConfigSchema = z.object({
   swarm: swarmConfigSchema.default(() => swarmConfigSchema.parse({})),
   idleCompact: idleCompactConfigSchema.default(() => idleCompactConfigSchema.parse({})),
   plan: planConfigSchema.default(() => planConfigSchema.parse({})),
+  tour: tourConfigSchema.default(() => tourConfigSchema.parse({})),
+  ui: uiConfigSchema.default(() => uiConfigSchema.parse({})),
   browser: browserConfigSchema.default(() => ({
     mode: "auto" as const,
     cdpUrl: "auto",
@@ -422,6 +546,8 @@ export const apexConfigSchema = z.object({
       idleCompact: z.boolean().optional(),
       // Desactivado por defecto: lista de tareas del plan, mantenida por apex (plan.ts).
       plan: z.boolean().optional(),
+      // Desactivado por defecto: texto, RPC `apex-ui` y formularios de decisión (ui.ts, docs/design/UI.md).
+      ui: z.boolean().optional(),
       events: z.boolean().optional(),
       advisor: z.boolean().optional(),
       guard: z.boolean().optional(),

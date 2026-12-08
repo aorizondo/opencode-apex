@@ -92,6 +92,7 @@ Each module has exactly one switch, under `modules`:
 | `agentRequest` | **off** (sends `agents.<x>.request` headers and body, which OpenCode 2.x drops, see [AGENT-REQUEST.md](AGENT-REQUEST.md)) |
 | `idleCompact` | **off** (compacts idle top-level sessions, see [Idle compact](#idle-compact)) |
 | `plan` | **off** (task list kept by code from the swarm's delegations, see [Plan](#plan)) |
+| `ui` | **off** (text, the `apex-ui` RPC namespace and OpenCode forms for decisions, see [UI](#ui)) |
 | `swarm` | **on** since 2.0.0; `false` turns it off (build as orchestrator plus specialist subagents with model tiers, see [SWARM.md](SWARM.md)) |
 | `events` | on |
 | `advisor` | on |
@@ -217,6 +218,62 @@ maintaining it. Design: [docs/design/PLAN.md](design/PLAN.md).
   root goes idle with steps unfinished, one note says which; the list closes itself once every step is done.
 - State: `<XDG_STATE_HOME>/opencode/apex/sessions/<root session id>.json`, keyed by the ROOT session so it survives
   compaction, restarts and `session.move`. Writes are locked across processes.
+
+## UI
+
+With `modules.ui` on (design: `docs/design/UI.md`, phases 1–2):
+
+- `/apex-plan-approve` opens an OpenCode form (a multiselect) with the pending steps of the root's plan, all ticked.
+  Unticked steps become `skipped`; the others are not touched. The result is left in the session as a note that does
+  not wake the agent. A pending form does not block the agent; cancelling it leaves the plan as it was.
+- Answers are applied once. The form state lives in the root's registry record, so a reply that reaches several
+  processes, or one that arrives while apex was down, is applied only once (apex reconciles pending forms at startup).
+- `ui.forms` (default `true`): `false` makes `/apex-plan-approve` answer in text only (`/apex-plan` still works).
+- RPC namespace `apex-ui` (`POST <server>/api/rpc/apex-ui/<method>?location[directory]=<dir>`, read only):
+  `plan.get` `{ sessionID }` → `{ rootID, plan }`; `forms.pending` `{ sessionID }` → `{ rootID, forms }`.
+  It is a separate namespace from `apex` for now, so the methods are not under `/api/rpc/apex/`.
+
+```jsonc
+"modules": { "ui": true },
+"ui": { "forms": true }
+```
+
+## Tour
+
+`/apex-tour` walks you through apex in your own environment: your figures (`apex_stats`), live demos of redaction, the
+advisor and the swarm, an optional webhook demo, and what changed in 2.0. `/apex-tour <step>` teaches one step
+(`redact`, `novedades`, `cifras`). The demos use only a fake secret in OpenCode's temporary directory and a no-op tool
+whose permission goes to the advisor.
+
+```jsonc
+"tour": { "notice": true, "demos": { "webhook": "ask", "cred": "ask" }, "model": "tier:fast" }
+```
+
+- `notice` (default `true`): one line after installing or updating, in the first idle root session. It shows once per
+  machine and version; `false` turns it off. The `/apex-tour` command still works.
+- `demos.webhook` (default `"ask"`): `"off"` blocks the webhook demo (`apex_tour_webhook`). With `"ask"` the tour asks
+  for consent before creating the 5-minute public URL.
+- `demos.cred`: **inert.** The credentials step is only explained; there is no demo tool.
+- `model`: **inert.** The tour runs in the current session, with that session's model (no separate session).
+- The figures are kept in `<XDG_STATE_HOME>/opencode/apex-stats.json`: counts and names only, never content. Nothing is
+  sent anywhere.
+
+## Advisor model, failover and activity
+
+The advisor's keys (`advisor.model`, `advisor.failover`, `advisor.feed.maxPermissionChars`)
+are described in [ADVISOR.md](ADVISOR.md#model-choice-and-failover). In short:
+
+- `advisor.model` accepts `"providerID/modelID"`, `"tier:fast"` or a list of candidates. The
+  quota blocks it causes are written to the shared state file (`apex-swarm.json` in the state
+  directory, the same one the swarm uses).
+- `advisor.failover.breakerAfterFailures` (3) and `breakerMinutes` (10) set the circuit breaker.
+- `advisor.feed.maxPermissionChars` (3000) caps the recent activity attached to each permission;
+  `advisor.feed.maxChars` (12000) caps the one attached to background reviews.
+- `advisor.related` (enabled, conflictWindowMinutes, activeWindowMinutes, similarity, maxResults,
+  groups, extractors), `advisor.hints` (enabled, minIntervalMinutes, maxPerSession,
+  manyCallsThreshold) and `advisor.ask.timeoutMs`: see [ADVISOR.md](ADVISOR.md#related-sessions-and-clashes).
+- The advisor uses `swarm.quotaCooldownMinutes` and `swarm.stateFile` too, so one quota block
+  applies to both.
 
 ## Idle compact
 

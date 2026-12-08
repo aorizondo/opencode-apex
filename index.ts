@@ -32,6 +32,7 @@ import { register as registerAgentRequest } from "./agent-request.js"
 import { register as registerSwarm, ROLES as SWARM_ROLES } from "./swarm.js"
 import { register as registerIdleCompact } from "./idle-compact.js"
 import { register as registerPlan } from "./plan.js"
+import { register as registerUi } from "./ui.js"
 import { register as registerEvents, createDefaultEventsConfig, type EventsConfig } from "./events.js"
 import { register as registerAdvisor, createDefaultAdvisorConfig, type AdvisorConfig } from "./advisor.js"
 import { register as registerGuard, createDefaultGuardConfig, type GuardConfigShape } from "./guard.js"
@@ -41,6 +42,8 @@ import { registerSkills } from "./core/skills.js"
 import { compatibilityWarnings } from "./core/compat.js"
 import { registerTempAccess } from "./core/temp-access.js"
 import { register as registerEndpoints } from "./endpoints.js"
+import { register as registerTour } from "./tour.js"
+import { enableStats } from "./core/tour-stats.js"
 
 const SWARM_SUBAGENTS = SWARM_ROLES.filter((role) => role.mode === "subagent").map((role) => role.id)
 
@@ -69,7 +72,14 @@ function getModuleConfigs(userConfig: ApexConfig): ModuleConfigs {
       enabled: userConfig.modules?.cred ?? true,
     },
     events: { ...createDefaultEventsConfig(), ...userConfig.events, enabled: userConfig.modules?.events ?? true } as ModuleConfigs["events"],
-    advisor: { ...createDefaultAdvisorConfig(), ...userConfig.advisor, enabled: userConfig.modules?.advisor ?? true },
+    // El advisor comparte con el swarm el enfriamiento de cuota y el fichero de estado (LEARN fase 1).
+    advisor: {
+      ...createDefaultAdvisorConfig(),
+      ...userConfig.advisor,
+      enabled: userConfig.modules?.advisor ?? true,
+      quotaCooldownMinutes: userConfig.swarm?.quotaCooldownMinutes,
+      stateFile: userConfig.swarm?.stateFile,
+    },
     // Opt-in: sin reglas no hace nada útil, y con reglas mal puestas bloquea al
     // agente, así que se activa a mano.
     // `agents` se mezcla por agente: la config validada siempre trae `agents: {}` y,
@@ -103,6 +113,9 @@ export default Plugin.define({
         console.warn(`[apex] ${warning}`)
         yield* Effect.logWarning(`[apex] ${warning}`)
       }
+
+      // Cifras del tour (core/tour-stats.ts): desde aquí los módulos cuentan en la máquina.
+      enableStats()
 
       // Configuración con JERARQUÍA y dos canales.
       //   precedencia (menor → mayor): fichero global
@@ -203,6 +216,11 @@ export default Plugin.define({
         yield* registerPlan(ctx, validatedConfig.plan ?? {})
       }
 
+      // Opt-in: texto, RPC `apex-ui` y formularios de decisión para el plan (ui.ts, docs/design/UI.md).
+      if (validatedConfig.modules?.ui ?? false) {
+        yield* registerUi(ctx, validatedConfig.ui ?? {})
+      }
+
       // Opt-in: compacta las sesiones raíz inactivas antes de que caduque la caché de prompt.
       if (validatedConfig.modules?.idleCompact ?? false) {
         yield* registerIdleCompact(ctx, validatedConfig.idleCompact ?? {})
@@ -221,6 +239,28 @@ export default Plugin.define({
       if (validatedConfig.modules?.tempAccess ?? true) {
         yield* registerTempAccess(ctx)
       }
+
+      // Tour (tour.ts): apex_stats, /apex-tour, demostraciones y aviso. Antes del advisor:
+      // el probe de la demostración pasa a `ask` aquí y el advisor lo resuelve.
+      yield* registerTour(ctx, validatedConfig.tour ?? {}, {
+        version: VERSION,
+        modules: {
+          redact: moduleConfigs.redact.enabled,
+          cred: moduleConfigs.cred.enabled,
+          extras: validatedConfig.modules?.extras ?? true,
+          agentRequest: validatedConfig.modules?.agentRequest ?? false,
+          swarm: swarmOn,
+          plan: planOn,
+          idleCompact: validatedConfig.modules?.idleCompact ?? false,
+          events: moduleConfigs.events.enabled,
+          advisor: moduleConfigs.advisor.enabled,
+          guard: moduleConfigs.guard.enabled,
+          browser: moduleConfigs.browser.enabled,
+          tempAccess: validatedConfig.modules?.tempAccess ?? true,
+          endpoints: validatedConfig.modules?.endpoints ?? true,
+          automations: validatedConfig.modules?.automations ?? true,
+        },
+      })
 
       if (moduleConfigs.advisor.enabled) {
         yield* registerAdvisor(ctx, moduleConfigs.advisor)

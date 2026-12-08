@@ -1,0 +1,243 @@
+/**
+ * apex UI — formularios de decisión (docs/design/UI.md, fase 2). Funciones puras: sin red
+ * ni registro. ui.ts las llama con la ficha del árbol y el servidor de OpenCode.
+ *
+ * Decisiones:
+ *   - Un formulario solo para decidir algo. Hoy: aprobar los pasos pendientes del plan.
+ *     Los pasos desmarcados pasan a `skipped`; los demás no se tocan.
+ *   - Una respuesta se aplica UNA vez: el estado del formulario vive en la ficha de la raíz
+ *     (`ui.forms`) y `settleForm` solo cambia un formulario que sigue `pending`. Así el
+ *     `form.replied` que llega a varias instancias del bus no duplica nada.
+ *   - Los formularios se guardan en el registro de la máquina: sobreviven a reinicios, y al
+ *     arrancar se concilian con el servidor (los eventos `form.*` son efímeros, ROADMAP #19).
+ *   - Textos cortos: el título dice qué se decide; la descripción del campo, lo necesario.
+ */
+
+import type { PlanState } from "../plan.js"
+
+export const PLAN_APPROVAL_KIND = "plan-approval" as const
+export const PLAN_STEPS_KEY = "steps"
+/** Formularios resueltos que se conservan por ficha (los pendientes siempre se conservan). */
+const MAX_SETTLED_KEPT = 20
+
+export interface FormOption {
+  value: string
+  label: string
+  description?: string
+}
+
+export interface MultiselectField {
+  key: string
+  type: "multiselect"
+  title?: string
+  description?: string
+  required?: boolean
+  options: FormOption[]
+  minItems?: number
+  default?: string[]
+}
+
+export interface FormDraft {
+  title: string
+  fields: MultiselectField[]
+}
+
+export type FormState = "pending" | "answered" | "cancelled"
+
+export interface PendingForm {
+  formID: string
+  kind: typeof PLAN_APPROVAL_KIND
+  /** ID de la sesión raíz donde está el formulario (y la ficha). */
+  rootID: string
+  /** Directorio de la instancia que lo creó: desde ahí se consulta al reconciliar. */
+  directory: string
+  createdAt: number
+  state: FormState
+  /** IDs de paso que el formulario ofrecía (los pendientes en el momento de crearlo). */
+  offered: number[]
+  resolvedAt?: number
+}
+
+/** Parcela `ui` de la ficha del registro (core/registry.ts). */
+export interface UiParcel {
+  forms?: PendingForm[]
+}
+
+/** Respuesta del formulario tal como la da OpenCode: campo → valor. */
+export type Answer = Record<string, unknown>
+
+/** Estado remoto de un formulario (`session.form.get`). `missing` = 404 del servidor. */
+export type RemoteState = { status: "pending" } | { status: "answered"; answer: Answer } | { status: "cancelled" }
+
+export type Outcome = { kind: "answered"; answer: unknown } | { kind: "cancelled" }
+
+export type Settlement =
+  | { kind: "applied"; keep: number[]; skip: number[] }
+  | { kind: "invalid" }
+  | { kind: "inactive" }
+  | { kind: "cancelled" }
+
+const identity = (text: string): string => text
+
+/** Recorta a `max` caracteres en una sola línea. */
+export function truncate(text: string, max: number): string {
+  const clean = String(text ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+  return clean.length <= max ? clean : `${clean.slice(0, Math.max(0, max - 1))}…`
+}
+
+/**
+ * Borrador del formulario de aprobación: un multiselect con los pasos `pending`, todos
+ * marcados por defecto. `redact` pasa por el motor de redacción (los títulos no llevan secretos).
+ * Devuelve null si no queda ningún paso pendiente.
+ */
+export function planApprovalDraft(
+  plan: PlanState,
+  redact: (text: string) => string = identity,
+): { draft: FormDraft; offered: number[] } | null {
+  const pending = plan.steps.filter((step) => step.status === "pending")
+  if (pending.length === 0) return null
+
+  const options: FormOption[] = pending.map((step) => {
+    const details = [step.specialist, ...(step.files ?? [])].filter(Boolean).join(", ")
+    return {
+      value: String(step.id),
+      label: truncate(`${step.id}. ${redact(step.title)}`, 120),
+      ...(details ? { description: truncate(redact(details), 200) } : {}),
+    }
+  })
+
+  return {
+    draft: {
+      title: truncate(`Aprobar el plan: ${redact(plan.goal)}`, 120),
+      fields: [
+        {
+          key: PLAN_STEPS_KEY,
+          type: "multiselect",
+          title: "Pasos a ejecutar",
+          description: "Desmarca los pasos que no quieras. Los desmarcados quedan saltados; los demás siguen igual.",
+          required: true,
+          minItems: 1,
+          options,
+          default: options.map((option) => option.value),
+        },
+      ],
+    },
+    offered: pending.map((step) => step.id),
+  }
+}
+
+/**
+ * Lee la respuesta: `keep` (pasos marcados) y `skip` (los ofrecidos y desmarcados).
+ * Null si la respuesta no tiene la forma esperada o no marca ningún paso (minItems: 1).
+ */
+export function parseApproval(answer: unknown, offered: number[]): { keep: number[]; skip: number[] } | null {
+  if (typeof answer !== "object" || answer === null) return null
+  const value = (answer as Record<string, unknown>)[PLAN_STEPS_KEY]
+  if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) return null
+  const chosen = new Set(value as string[])
+  const keep = offered.filter((id) => chosen.has(String(id)))
+  if (keep.length === 0) return null
+  const skip = offered.filter((id) => !chosen.has(String(id)))
+  return { keep, skip }
+}
+
+/**
+ * Salta los pasos de `skip` que siguen `pending`. Los que ya están en marcha o cerrados no
+ * se tocan, ni los añadidos después de crear el formulario (no están en `skip`).
+ * Devuelve un plan nuevo; sube la versión solo si cambió algo.
+ */
+export function applyApproval(plan: PlanState, skip: number[], now: number = Date.now()): PlanState {
+  const drop = new Set(skip)
+  let changed = false
+  const steps = plan.steps.map((step) => {
+    if (step.status !== "pending" || !drop.has(step.id)) return step
+    changed = true
+    return { ...step, status: "skipped" as const, updatedAt: now }
+  })
+  return changed ? { ...plan, steps, version: plan.version + 1, updatedAt: now } : plan
+}
+
+/** Texto que queda en la sesión al resolver un formulario (sintético sin reanudar). */
+export function settlementText(settlement: Settlement): string {
+  switch (settlement.kind) {
+    case "applied": {
+      const kept = settlement.keep.length
+      const total = kept + settlement.skip.length
+      const skipped = settlement.skip.length > 0 ? ` Saltados: ${settlement.skip.join(", ")}.` : ""
+      return `[apex · plan] Aprobados ${kept} de ${total} pasos pendientes.${skipped} Sigue con los aprobados.`
+    }
+    case "invalid":
+      return "[apex · plan] La respuesta del formulario no es válida; el plan sigue como estaba (/apex-plan)."
+    case "inactive":
+      return "[apex · plan] El plan ya no está activo; la respuesta no cambia nada."
+    case "cancelled":
+      return "[apex · plan] No contestaste al formulario de aprobación; el plan sigue como estaba (/apex-plan)."
+  }
+}
+
+/** Los formularios de la ficha que siguen sin contestar. */
+export function pendingForms(parcel: UiParcel | undefined): PendingForm[] {
+  return (parcel?.forms ?? []).filter((form) => form.state === "pending")
+}
+
+/** Añade un formulario y recorta los resueltos antiguos (los pendientes no se recortan). */
+export function addForm(parcel: UiParcel | undefined, form: PendingForm): UiParcel {
+  const forms = [...(parcel?.forms ?? []), form]
+  const settled = forms.filter((item) => item.state !== "pending")
+  const keep = new Set(settled.slice(Math.max(0, settled.length - MAX_SETTLED_KEPT)))
+  return { forms: forms.filter((item) => item.state === "pending" || keep.has(item)) }
+}
+
+/**
+ * Pasa un formulario `pending` a su estado final. Devuelve `settled` solo si ESTA llamada
+ * lo cambió: si ya estaba resuelto (otra instancia, o un reinicio), devuelve undefined.
+ */
+export function settleForm(
+  parcel: UiParcel | undefined,
+  formID: string,
+  state: "answered" | "cancelled",
+  now: number = Date.now(),
+): { parcel: UiParcel; settled?: PendingForm } {
+  let settled: PendingForm | undefined
+  const forms: PendingForm[] = []
+  for (const form of parcel?.forms ?? []) {
+    if (form.formID === formID && form.state === "pending") {
+      settled = { ...form, state, resolvedAt: now }
+      forms.push(settled)
+    } else {
+      forms.push(form)
+    }
+  }
+  return { parcel: { ...parcel, forms }, ...(settled ? { settled } : {}) }
+}
+
+/**
+ * Decide qué hacer con un formulario pendiente a la vista del servidor:
+ *   - sigue pendiente, o no se pudo consultar (null) → nada;
+ *   - contestado → aplicar la respuesta;
+ *   - cancelado, o `missing` (404: el servidor no lo tiene) → cerrar sin aplicar.
+ */
+export function reconcileForm(
+  form: PendingForm,
+  remote: RemoteState | "missing" | null,
+): { action: "none" } | { action: "answered"; answer: Answer } | { action: "cancelled" } {
+  if (form.state !== "pending" || remote === null) return { action: "none" }
+  if (remote === "missing") return { action: "cancelled" }
+  if (remote.status === "answered") return { action: "answered", answer: remote.answer }
+  if (remote.status === "cancelled") return { action: "cancelled" }
+  return { action: "none" }
+}
+
+/**
+ * Traduce el resultado de un formulario en lo que se aplica al plan.
+ * `plan` es el plan actual de la raíz (puede ser undefined).
+ */
+export function interpret(outcome: Outcome, offered: number[], plan: PlanState | undefined): Settlement {
+  if (outcome.kind === "cancelled") return { kind: "cancelled" }
+  const parsed = parseApproval(outcome.answer, offered)
+  if (!parsed) return { kind: "invalid" }
+  if (!plan?.active) return { kind: "inactive" }
+  return { kind: "applied", keep: parsed.keep, skip: parsed.skip }
+}

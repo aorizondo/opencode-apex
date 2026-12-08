@@ -1,0 +1,94 @@
+/**
+ * `core/advisor-signals.ts` — señales de la actividad, tarea nueva, límites y validación de pistas.
+ */
+
+const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
+
+const S = await import(`${APEX}/core/advisor-signals.ts`)
+
+let passed = 0
+let failed = 0
+const check = (name: string, ok: boolean, detail = "") => {
+  if (ok) {
+    passed++
+    console.log(`  ✓ ${name}`)
+  } else {
+    failed++
+    console.log(`  ✗ ${name}${detail ? ` — ${detail}` : ""}`)
+  }
+}
+
+const MIN = 60_000
+const NOW = Date.UTC(2026, 11, 8, 12, 0, 0)
+const OPTS = { manyCallsThreshold: 12 }
+
+// ===========================================================================
+console.log("\n## Renglones de herramienta")
+
+const ok = S.parseToolRow('[herramienta] bash {"command":"ls"} · completed ×2')
+check("completado agrupado: nombre, cuenta, estado", ok?.name === "bash" && ok.count === 2 && ok.status === "ok", JSON.stringify(ok))
+const err = S.parseToolRow('[herramienta] edit {"filePath":"a.ts"} · error · boom')
+check("error con mensaje", err?.status === "error" && err.message === "boom" && err.name === "edit", JSON.stringify(err))
+check("renglón que no es de herramienta", S.parseToolRow("[usuario] hola") === undefined)
+
+// ===========================================================================
+console.log("\n## Señales")
+
+const signalsOf = (lines: string[]) => S.detectSignals(lines, OPTS)
+
+check("corrección del usuario", signalsOf(["[usuario] no, eso no es lo que pedí"]).includes("correccion"))
+check("preferencia permanente", signalsOf(["[usuario] a partir de ahora usa pgsql"]).includes("preferencia"))
+check("plan presentado", signalsOf(["[agente] Plan: 1) migrar 2) probar"]).includes("plan"))
+check("error repetido (agrupado)", signalsOf(['[herramienta] edit {"filePath":"a"} · error · boom ×2']).includes("error-repetido"))
+check("error repetido (dos renglones)", signalsOf([
+  '[herramienta] edit {"filePath":"a"} · error · boom',
+  '[herramienta] edit {"filePath":"a"} · error · boom',
+]).includes("error-repetido"))
+check("un solo error no es repetido", !signalsOf(['[herramienta] edit {"filePath":"a"} · error · boom']).includes("error-repetido"))
+check("error seguido de arreglo", signalsOf([
+  '[herramienta] bash {"command":"x"} · error · fallo',
+  '[herramienta] bash {"command":"y"} · completed',
+]).includes("error-y-arreglo"))
+const many = Array.from({ length: 12 }, () => "[herramienta] read · completed")
+check("muchas llamadas sin mensaje del usuario", signalsOf(many).includes("muchas-llamadas"))
+check("un mensaje del usuario reinicia la cuenta", !signalsOf([...many.slice(0, 11), "[usuario] sigue", ...many.slice(0, 11)]).includes("muchas-llamadas"))
+check("sin señales en actividad normal", signalsOf(["[usuario] hola", "[agente] Listo.", "[herramienta] read · completed"]).length === 0)
+
+// ===========================================================================
+console.log("\n## Tarea nueva")
+
+check("primera vez: el primer mensaje es tarea nueva", S.topicShift(["[usuario] arregla el puerto"], undefined) === "arregla el puerto")
+check("mismo tema: no es tarea nueva", S.topicShift(["[usuario] migrar hindsight a pgsql"], "Migrar Hindsight a pgsql") === undefined)
+check("otro tema: tarea nueva", S.topicShift(["[usuario] arregla el puerto 8080"], "Migrar Hindsight a pgsql") === "arregla el puerto 8080")
+check("sin mensajes del usuario: nada", S.topicShift(["[agente] hola"], undefined) === undefined)
+
+// ===========================================================================
+console.log("\n## Límites de pistas")
+
+const policy = { minIntervalMs: 15 * MIN, maxPerSession: 5 }
+const empty = { count: 0, hashes: [] }
+check("primera pista: permitida", S.hintGate(empty, "usa X", policy, NOW).ok === true)
+check("límite por sesión", S.hintGate({ count: 5, hashes: [] }, "otra", policy, NOW).ok === false)
+const recent = { count: 1, lastAt: NOW - 5 * MIN, hashes: [] }
+const gated = S.hintGate(recent, "otra", policy, NOW)
+check("intervalo mínimo", gated.ok === false && /intervalo/.test(gated.reason))
+check("tras el intervalo: permitida", S.hintGate({ count: 1, lastAt: NOW - 16 * MIN, hashes: [] }, "otra", policy, NOW).ok === true)
+const once = S.recordHint(empty, "usa X", NOW, 50)
+check("misma pista repetida: rechazada", S.hintGate({ ...once, lastAt: NOW - 60 * MIN }, "  USA X ", policy, NOW).ok === false)
+check("recordHint cuenta y guarda huella", once.count === 1 && once.lastAt === NOW && once.hashes.length === 1)
+check("recordHint: tope de huellas", S.recordHint({ count: 0, hashes: ["a", "b", "c"] }, "d", NOW, 2).hashes.length === 2)
+
+// ===========================================================================
+console.log("\n## Validación y formato")
+
+check("texto vacío: error", S.validateHint("   ", "nota").ok === false)
+check("sin fuente: error", S.validateHint("hazlo así", "").ok === false)
+check("texto demasiado largo: error", S.validateHint("x".repeat(S.HINT_MAX_CHARS + 1), "nota").ok === false)
+const v = S.validateHint("  usa el puerto 8081  ", " docs/ADVISOR.md ")
+check("válida: recorta y conserva la fuente", v.ok === true && v.text === "usa el puerto 8081" && v.source === "docs/ADVISOR.md")
+check("formato de la pista", S.renderHint("usa X", "docs/x.md") === "[apex · pista] usa X\nFuente: docs/x.md")
+check("etiquetas de todas las señales", Object.keys(S.SIGNAL_LABEL).length === 7)
+
+// ===========================================================================
+console.log(`\n${passed} pasan, ${failed} fallan`)
+if (failed > 0) process.exit(1)

@@ -25,6 +25,7 @@ import { createRedactEngine, type RedactEngine } from "./core/redact.js"
 import { resolveKey } from "./core/crypto.js"
 import { getActiveCredStore } from "./core/cred.js"
 import type { RedactConfig } from "./core/config.js"
+import { countDistinctStat, countStat } from "./core/tour-stats.js"
 
 export type { RedactConfig }
 
@@ -84,8 +85,9 @@ export function compileRedactConfig(config: RedactConfig): CompiledRedact {
     suffix: config.suffix,
     key,
     mode: config.mode,
-    onFinding: ({ pattern, stage }) => {
+    onFinding: ({ pattern, stage, fingerprint }) => {
       console.debug(`[apex.redact] secreto detectado (patrón=${pattern}, stage=${stage ?? "?"})`)
+      if (fingerprint) countDistinctStat("redact", "hidden", fingerprint)
     },
   })
 
@@ -152,7 +154,9 @@ export function register(
       yield* ctx.tool.hook("execute.before", (event) =>
         Effect.sync(() => {
           if (event.input !== undefined) {
+            const before = JSON.stringify(event.input)
             event.input = engine.restoreValue(event.input)
+            if (JSON.stringify(event.input) !== before) countStat("redact", "restored")
           }
         }),
       )

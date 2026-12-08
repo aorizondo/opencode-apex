@@ -113,7 +113,17 @@ The advisor module is **on by default** (`modules.advisor`). Set `"advisor": fal
 ```jsonc
 "modules": { "advisor": true },
 "advisor": {
-  "model": "opencode/big-pickle",   // "providerID/modelID"; pick a fast, cheap one. Unset = the default model
+  "model": "opencode/big-pickle",   // "providerID/modelID", "tier:fast", or a list of candidates in order. Unset = the default model
+  "failover": { "breakerAfterFailures": 3, "breakerMinutes": 10 }, // see "Model choice and failover" below
+  "feed": { "maxPermissionChars": 3000, "maxChars": 12000 }, // caps on the recent activity: per permission / per background review
+  "related": {                      // related sessions and clashes, see "Related sessions and clashes"
+    "enabled": true, "conflictWindowMinutes": 30, "activeWindowMinutes": 60,
+    "similarity": 0.5, "maxResults": 3, "groups": [], "extractors": []
+  },
+  "hints": {                        // background hints, see "Hints"
+    "enabled": true, "minIntervalMinutes": 15, "maxPerSession": 5, "manyCallsThreshold": 12
+  },
+  "ask": { "timeoutMs": 60000 },    // apex_advisor_ask: how long a work agent waits for the advisor
   "decisive": true,                 // default true since 2.0.0; false = only advise, never change the effect
   "evaluate": "ask-only",           // "ask-only" | "all" (every tool call — much slower)
   "timeoutMs": 10000,               // wait this long for an answer, then leave the permission as it was
@@ -132,10 +142,80 @@ The advisor module is **on by default** (`modules.advisor`). Set `"advisor": fal
 - **Template placeholders:** `{{requestID}}`, `{{action}}`, `{{resources}}`, `{{sessionID}}`,
   `{{agent}}`, `{{enforcement}}` (a sentence that tells the advisor whether its decision is
   applied), `{{processes}}` (see [below](#killing-processes-whose-process-is-it)),
-  `{{conversation}}` (see [below](#permission-granted-in-plain-chat)) and
-  `{{metadata.<path>}}`.
+  `{{conversation}}` (see [below](#permission-granted-in-plain-chat)), `{{activity}}` (see
+  [Recent activity](#recent-activity-attached-to-each-permission)) and `{{metadata.<path>}}`.
+  A template without `{{activity}}` or `{{conversation}}` gets them appended, so older
+  template files keep working.
 - **`promptTemplateFile`** must be a relative path, inside the project or your home
   directory. If the file does not exist, it is created with the default template.
+
+## Model choice and failover
+
+`advisor.model` takes three forms:
+
+- `"providerID/modelID"`: one model.
+- `"tier:fast"` (or `orchestrator`, `specialist`, `deep`, `vision`): the candidates of that
+  tier, the same ones the swarm uses (`core/model-tiers.ts`).
+- a list, tried in order: `["opencode-go/deepseek-v4.1-flash", "tier:fast"]`.
+
+The first candidate whose provider is not blocked by a quota failure is used. Unset means
+OpenCode's default model, as before 2.0.0.
+
+Failures are counted per advisor, not per session. What counts as a failure:
+
+- a quota or balance error from the provider (`provider.quota`, a 402…): the provider is
+  **blocked for everyone** in the shared state file (`apex-swarm.json`, the same one the
+  swarm writes; blocks last `swarm.quotaCooldownMinutes`, an hour by default, and the same
+  state file `swarm.stateFile` if set) and the advisor moves to the next candidate at once;
+- any other model error (`session.execution.failed` of the advisor session);
+- a decision that does not arrive within `timeoutMs`;
+- an advisor turn that ends **without calling** `apex_advisor_decide`.
+
+After `breakerAfterFailures` failures in a row the **circuit breaker** opens for
+`breakerMinutes`: permissions go straight to you, without the wait for `timeoutMs`, and the
+advisor moves to the next candidate. When the time is up, the next permission is the test
+call: a decision closes the breaker. Nothing is sent just to keep the advisor warm.
+
+When the breaker opens, the skipped permissions are noted in the audit log, so
+`/advisor-stats` can show them.
+
+## Recent activity attached to each permission
+
+Each permission now carries a short summary of what the session tree did since the advisor
+last saw it, so the advisor knows what it is part of. Only code decides what goes in; no
+model call is involved.
+
+- `[usuario]`: your own messages, verbatim (clipped at 600 characters). These are the only
+  source with authority.
+- `[agente]`: the text the agent wrote at the end of a message (clipped at 300).
+  Reasoning is never included.
+- `[herramienta]`: the tool name, a summary of its arguments, its status, and the first
+  line of its error. Tool outputs are never included; identical calls in a row are grouped
+  (`×3`).
+
+The text goes through the redaction engine before it leaves apex. It is marked as data, not
+instructions. The cap is `feed.maxPermissionChars` (default 3000); whatever does not fit
+waits for the next permission. The cursor is stored per session tree in the machine
+registry (`<state>/opencode/apex/sessions/<rootID>.json`, key `advisor`), keyed by the root
+session ID, so moving a session to another project does not lose it.
+
+Known limits: only the root session's messages are read for now, not those of its
+subagents; and two permissions asked at the same moment in one tree can repeat a block.
+
+## `/advisor-stats`
+
+Shows the advisor's last evaluations (the audit log keeps the last 100):
+
+```
+[apex · advisor] últimas 12 evaluaciones (máximo 100 en el registro)
+decisiones: 10 (allow 8 · deny 2) · desde caché: 3 · latencia media: 840 ms
+sin decisión (plazo o error): 1 · saltadas por cortacircuitos: 1
+modelo en uso: opencode/big-pickle · candidato 0
+fallos seguidos: 0 · cortacircuitos: cerrado · veces abierto: 0
+bloqueos por cuota: ninguno
+```
+
+The command is `advisor-stats`; its answer arrives as a synthetic message, like `/apex-plan`.
 
 ## Permission granted in plain chat
 
@@ -206,6 +286,93 @@ Notes:
   appended at the end.
 - Linux only. On other systems, or if `/proc` cannot be read, nothing is added and the
   request is the same as before.
+
+## Related sessions and clashes
+
+apex keeps one **session card** per session tree in the machine registry
+(`<state>/opencode/apex/sessions/<rootID>.json`, key `card`). It is written by code: title,
+project (last directory the root was in), last activity, and a **footprint**: the resources
+the tree read and modified, with the time of each change. Resources come from file tools
+(`edit`, `write`… paths) and from the named arguments of MCP and plugin tools (`projectName`,
+`serviceName`… joined with `/`, e.g. `solverius/pgsql`). Shell commands are not read.
+`related.extractors` sets, per tool, which arguments form the resource and which tools modify
+(`mutates`; by default names such as `*create*`, `*update*`, `*delete*`, `*restart*`).
+
+Two checks use the cards:
+
+- **Clash in parallel (the brake).** When a permission would write a resource that another
+  tree modified within `conflictWindowMinutes`, apex sets the permission to **ask**, whatever
+  it was (even an `allow`), tells you which session changed what and when, and notifies that
+  other session. **The advisor is not consulted**: a clash is always yours to decide.
+  It is detected when the tool call is about to run (its arguments are correlated with the
+  permission by call ID). Silence it with `related.enabled: false` (the whole feature) or
+  a shorter window.
+- **Related sessions.** Other trees with the same resources, or a title with at least
+  `related.similarity` of its words in common (Jaccard), are attached to the next permission
+  request as data, once per set of sessions. Active ones (activity within
+  `activeWindowMinutes`) and older ones (*antecedents*) are both listed. Outside a group in
+  `related.groups`, only title, project and date are shared; resources and summaries are not.
+
+Live-only, not verified in the test bench: the call-ID correlation between `execute.before`
+and the permission event (ROADMAP phase 0, point 2 says it holds); the exact text the user sees
+in the prompt; and the notification in the other session.
+
+### Forks
+
+When a session is forked (`session.forked`), the copy inherits the original's footprint and
+summary, and records `forkedFrom`, so a clash shows up from its first turn. Live-only: which
+of `parentID` and `sessionID` is the original is taken from the event as documented in the
+client types; to confirm on the bench.
+
+## Hints
+
+After a work turn ends (`session.execution.succeeded` of a session that is not an advisor or
+the tour), apex checks the new activity for signals: the same tool error twice, an error
+followed by its fix, a user correction ("no", "eso no", "te dije"), a permanent preference
+("siempre", "a partir de ahora"), a plan presented before implementing, many tool calls
+without a user message (`hints.manyCallsThreshold`), and a new task (the first user message
+of a root, or one that shares fewer than a fifth of its words with the session's topic).
+
+Only if there is a signal does the advisor get a **background review** (queued after its
+current turn, never while a permission is pending, never with the breaker open). It may give
+one hint, with a **source** the work agent can check, through `apex_advisor_hint`. Otherwise
+it says nothing, which is the normal outcome. A hint is delivered as a synthetic message at
+the end of the work session, so it does not break that session's prompt cache.
+
+Limits per session: `hints.minIntervalMinutes` between hints, `hints.maxPerSession`, and the
+same hint is never given twice. A review that the limits would block is not requested, and
+its activity stays in the queue.
+
+Live-only: the timing of the queued review and the look of the synthetic message in the TUI
+and the app.
+
+## Asking the advisor
+
+Work agents have `apex_advisor_ask(question)`. apex sends the question to the advisor of the
+caller's tree and waits up to `ask.timeoutMs` for `apex_advisor_answer` (requestID, text,
+sources). If the breaker is open, the answer comes at once: "advisor no disponible". A timeout
+counts as a failure for the breaker.
+
+Only an advisor session can answer or give hints (`apex_advisor_answer`, `apex_advisor_hint`):
+the call is refused from anywhere else. `apex_advisor_card` (summary) is the same.
+
+`apex_session_card(id)` reads a session's card for work agents. Outside the caller's group of
+projects it shows only title, project and date.
+
+Live-only: which agents may call these tools depends on their permissions. The default
+permission rules were not changed for work agents, and the guard's defaults (`guard.ts`,
+opt-in) would have to allow `apex_advisor_answer`, `apex_advisor_hint` and `apex_advisor_card`
+for `apex-advisor`, and `apex_advisor_ask` and `apex_session_card` for work agents.
+
+## Not done yet
+
+- Learning and the librarian (LEARN phase 3): needs the UI forms (`/learn pending`).
+- The context ceiling (native compaction of the advisor session): waits for production token
+  measurements.
+- The one-time notice in the root session when the breaker opens.
+- The conflict brake through `ctx.permission.assert` (ROADMAP mechanism b): only mechanism (a).
+- Similarity by embeddings: title words (Jaccard) are used instead.
+- Subagent activity inside permission and review requests (only the root's messages are read).
 
 ## Keeping the project's AGENTS.md away from the advisor
 

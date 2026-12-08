@@ -7,12 +7,65 @@ All notable changes to `opencode-apex`. Format based on
 
 ### Added
 
+- **UI, phases 1–2** (opt-in, `modules.ui`; see `docs/design/UI.md`). `/apex-plan-approve` opens an OpenCode form
+  (multiselect) with the pending steps of the root's plan; unticked steps become `skipped`. Answers and cancellations are
+  applied once, kept in the machine registry, and reconciled with the server at startup (`session.form` events are
+  ephemeral). Read-only RPC namespace `apex-ui` (`plan.get`, `forms.pending`). `ui.forms: false` answers in text only.
+  Not yet: one-line step notes, the `/learn pending` and clash/breaker forms (they wait for LEARN 2–3), the TUI and
+  desktop parts (UI 3–4), and the `apex-ui` methods under `/api/rpc/apex/`.
+- **Tour** (`/apex-tour`, skill `apex-tour`, see `docs/design/TOUR.md`): a guided walk through apex in your own
+  environment. Live demos with a fake secret (`apex_tour_fake_secret`, redaction) and a no-op tool whose permission
+  goes to the advisor (`apex_tour_probe`). Optional `/apex-tour <step>`. A one-line notice after installing or updating,
+  once per machine and version; `tour.notice: false` turns it off.
+- **Figures** (`apex_stats`, `<XDG_STATE_HOME>/opencode/apex-stats.json`): per-module counters and per-day totals,
+  names and counts only. Recorded by redact (distinct secrets hidden, restores for tools), cred (secrets watched in the
+  .kdbx), idle-compact (compactions), guard (enforced blocks and allows) and events (ingested events). Advisor and swarm
+  counters, and the model per role, are not wired yet.
+- **Webhook demo** (`apex_tour_webhook`): signs one fixed test request to a webhook created with `apex_webhook` (TTL 5
+  min), reading the secret from its file. Only https (or loopback http); `tour.demos.webhook: "off"` blocks it.
 - **`plan` module** (opt-in, `modules.plan`). A task list attached to a plan, kept by code: the agent registers it
   once (`apex_plan_set`), apex moves the steps from `[step N]` delegations and the child sessions' events, and
   `/apex-plan` shows it. See `docs/design/PLAN.md`.
 - **Machine registry** (`core/registry.ts`): one JSON record per root session under
   `<XDG_STATE_HOME>/opencode/apex/sessions/`, keyed by the root session ID (so `session.move` does not break it),
   with a cross-process lock (unlocked read-modify-write lost 560 of 800 concurrent writes in testing).
+- **Advisor model choice** (`advisor.model`): a model, a tier (`"tier:fast"`, the swarm's tiers) or a list of
+  candidates in order. The first candidate whose provider has no quota block is used. Unset keeps OpenCode's default.
+  See `docs/ADVISOR.md#model-choice-and-failover`.
+- **Advisor failover** (`core/advisor-failover.ts`): a quota or balance error from the advisor's provider blocks that
+  provider for everyone in the shared state file (`apex-swarm.json`, one hour) and moves the advisor to the next
+  candidate. A circuit breaker opens after `advisor.failover.breakerAfterFailures` (3) failures in a row (timeouts,
+  turns that end without a decision, model errors) and skips the advisor for `breakerMinutes` (10): permissions go
+  straight to the user. A turn that ends without calling `apex_advisor_decide` counts as a failure.
+- **Recent activity on each permission**: the advisor gets what the session tree did since it last looked (user
+  messages verbatim, final agent texts, tool calls with status and the first error line; no reasoning, no tool
+  outputs; redacted; capped by `advisor.feed.maxPermissionChars`, 3000). The cursor is kept per root session in the
+  machine registry. New `{{activity}}` placeholder; older templates get it appended. Only the root session's messages
+  are read for now.
+- **`/advisor-stats`**: decisions, cache hits, latency, the model in use, failures and breaker state, quota blocks.
+- **`session.moved` is recorded** in the machine registry on the root session's record (new directory and project,
+  keyed by the root ID).
+
+- **Session cards and related sessions** (`core/related.ts`): one card per tree in the machine registry (title,
+  project, last activity, footprint of resources read and modified, summary, hints given). Clashes: a permission that
+  would write a resource another tree modified within `related.conflictWindowMinutes` (30) becomes **ask**, the advisor
+  is not consulted, and the other session is notified. Related sessions (same resources or similar titles) are
+  attached to the next permission request, once per set. `related.groups` decides what crosses projects.
+  Live-only parts are marked in `docs/ADVISOR.md`.
+- **Background hints** (`core/advisor-signals.ts`): after a work turn with a signal (repeated error, error then fix,
+  correction, permanent preference, plan, many calls, new task), the advisor may give one hint with a source, through
+  `apex_advisor_hint`. Delivered as a synthetic message; limits `hints.minIntervalMinutes` (15) and
+  `hints.maxPerSession` (5); never repeated.
+- **`apex_advisor_ask`** for work agents, answered by `apex_advisor_answer` from the advisor of their tree, within
+  `ask.timeoutMs` (60 s); at once if the breaker is open. Also `apex_session_card` and `apex_advisor_card`.
+- **Forks** (`session.forked`): the copy inherits the original's footprint and summary (`forkedFrom`).
+- **`advisor.quotaCooldownMinutes` and `advisor.stateFile` come from the swarm**: one quota block for both.
+
+### Not yet (LEARN 3)
+
+Learning, the librarian and `/learn pending` (they need the UI forms, UI 2). The context ceiling (native compaction
+of the advisor session) waits for production token measurements (ROADMAP fase 0, point 13). The conflict brake uses
+only mechanism (a) of ROADMAP; the `ctx.permission.assert` variant is not implemented.
 
 ## [1.5.0] — 2026-12-07
 

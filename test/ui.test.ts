@@ -1,0 +1,213 @@
+/**
+ * UI (ui.ts, core/ui-forms.ts, core/ui-server.ts): formularios de decisión del plan, su
+ * estado en la ficha y la configuración. Sin servidor: las llamadas HTTP van inyectadas.
+ * Ejecutar: bun test/ui.test.ts
+ */
+
+const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
+const forms = await import(`${APEX}/core/ui-forms.ts`)
+const uiServer = await import(`${APEX}/core/ui-server.ts`)
+const plan = await import(`${APEX}/plan.ts`)
+const { apexConfigSchema } = await import(`${APEX}/core/config.ts`)
+
+let passed = 0
+let failed = 0
+const check = (name: string, ok: boolean, detail?: unknown) => {
+  if (ok) {
+    passed++
+    console.log(`  ✓ ${name}`)
+  } else {
+    failed++
+    console.error(`  ✗ ${name}`, detail ?? "")
+  }
+}
+
+const NOW = Date.parse("2026-12-08T10:00:00Z")
+
+function samplePlan(overrides: Record<string, unknown> = {}) {
+  const base = plan.createPlan(
+    {
+      goal: "Migrar el esquema de solverius",
+      steps: [
+        { title: "Exportar tablas", specialist: "explore", files: ["db/export.sql"] },
+        { title: "Crear índices" },
+        { title: "Validar datos" },
+      ],
+    },
+    NOW,
+  )
+  return { ...base, ...overrides }
+}
+
+// --- Borrador del formulario ----------------------------------------------------
+
+console.log("\n[borrador]")
+
+const base = samplePlan()
+const built = forms.planApprovalDraft(base)
+check("con pasos pendientes hay borrador", built !== null)
+check("ofrece los tres pasos pendientes", built?.offered.join(",") === "1,2,3", built?.offered)
+const field = built?.draft.fields[0]
+check("un campo multiselect llamado steps", field?.type === "multiselect" && field?.key === "steps")
+check("al menos una selección (minItems 1)", field?.minItems === 1 && field?.required === true)
+check("todos marcados por defecto", field?.default?.join(",") === "1,2,3", field?.default)
+check("opciones con valor = ID del paso", field?.options.map((o: { value: string }) => o.value).join(",") === "1,2,3")
+check("la descripción lleva especialista y ficheros", field?.options[0]?.description === "explore, db/export.sql", field?.options[0])
+check("título con el objetivo", built?.draft.title === "Aprobar el plan: Migrar el esquema de solverius", built?.draft.title)
+
+const onlyDone = samplePlan({
+  steps: base.steps.map((step: { status: string }, index: number) => ({ ...step, status: index === 0 ? "delivered" : step.status })),
+})
+const partial = forms.planApprovalDraft(onlyDone)
+check("los pasos ya entregados no se ofrecen", partial?.offered.join(",") === "2,3", partial?.offered)
+
+const none = forms.planApprovalDraft({ ...base, steps: base.steps.map((s: object) => ({ ...s, status: "delivered" })) })
+check("sin pasos pendientes no hay borrador", none === null)
+
+const redacted = forms.planApprovalDraft(base, (text: string) => text.replace(/Migrar/g, "[REDACTADO]"))
+check("el redact pasa por título y etiquetas", redacted?.draft.title.startsWith("Aprobar el plan: [REDACTADO]") === true)
+
+const long = forms.planApprovalDraft({ ...base, goal: "x".repeat(300) })
+check("el título se recorta", (long?.draft.title.length ?? 0) <= 120)
+
+// --- Respuesta ------------------------------------------------------------------
+
+console.log("\n[respuesta]")
+
+const answered = forms.parseApproval({ steps: ["1", "3"] }, [1, 2, 3])
+check("keep y skip según lo marcado", answered?.keep.join(",") === "1,3" && answered?.skip.join(",") === "2", answered)
+check("sin lista de pasos: no válida", forms.parseApproval({}, [1]) === null)
+check("valores no-texto: no válida", forms.parseApproval({ steps: [1, 2] }, [1, 2]) === null)
+check("respuesta que no es objeto: no válida", forms.parseApproval("sí", [1]) === null)
+check("ninguna marca: no válida (minItems)", forms.parseApproval({ steps: [] }, [1, 2]) === null)
+check("valores ajenos al formulario se ignoran", forms.parseApproval({ steps: ["9", "2"] }, [1, 2])?.keep.join(",") === "2")
+
+// --- Aplicar al plan ------------------------------------------------------------
+
+console.log("\n[plan]")
+
+const applied = forms.applyApproval(base, [2], NOW + 1)
+check("el paso desmarcado pasa a skipped", applied.steps[1].status === "skipped")
+check("los marcados siguen pending", applied.steps[0].status === "pending" && applied.steps[2].status === "pending")
+check("sube la versión del plan", applied.version === base.version + 1)
+check("sin cambios devuelve el mismo plan", forms.applyApproval(base, [], NOW) === base)
+
+const running = samplePlan({
+  steps: base.steps.map((step: { status: string }, index: number) => ({ ...step, status: index === 1 ? "in-progress" : "pending" })),
+})
+const runningApplied = forms.applyApproval(running, [2], NOW)
+check("un paso en marcha no se salta aunque esté desmarcado", runningApplied.steps[1].status === "in-progress")
+
+const late = forms.applyApproval(base, [99], NOW)
+check("un id ajeno no cambia nada", late === base)
+
+// --- Ficha: estado y una sola aplicación -----------------------------------------
+
+console.log("\n[ficha]")
+
+const formEntry = {
+  formID: "frm_abc",
+  kind: "plan-approval",
+  rootID: "ses_root",
+  directory: "/tmp/projA",
+  createdAt: NOW,
+  state: "pending",
+  offered: [1, 2, 3],
+}
+const parcel = forms.addForm(undefined, formEntry)
+check("un formulario pendiente aparece en pendingForms", forms.pendingForms(parcel).length === 1)
+
+const first = forms.settleForm(parcel, "frm_abc", "answered", NOW + 5)
+check("la primera resolución cambia el estado", first.settled?.state === "answered" && first.settled?.resolvedAt === NOW + 5)
+check("tras resolver ya no es pendiente", forms.pendingForms(first.parcel).length === 0)
+
+const second = forms.settleForm(first.parcel, "frm_abc", "answered", NOW + 9)
+check("una segunda resolución no aplica nada", second.settled === undefined)
+
+const unknown = forms.settleForm(parcel, "frm_zzz", "cancelled", NOW)
+check("un formulario ajeno no cambia la ficha", unknown.settled === undefined && forms.pendingForms(unknown.parcel).length === 1)
+
+let many: { forms?: unknown[] } | undefined = undefined
+for (let i = 0; i < 30; i++) {
+  const entry = { ...formEntry, formID: `frm_${i}`, state: "pending" }
+  many = forms.addForm(many, entry)
+  many = { forms: forms.settleForm(many, `frm_${i}`, "answered", NOW).parcel.forms }
+}
+const pending = forms.addForm(many, { ...formEntry, formID: "frm_open" })
+check("los resueltos se recortan a 20", (pending.forms?.filter((f: { state: string }) => f.state !== "pending").length ?? 0) === 20)
+check("un pendiente nunca se recorta", forms.pendingForms(pending).some((f: { formID: string }) => f.formID === "frm_open"))
+
+// --- Conciliación con el servidor ----------------------------------------------
+
+console.log("\n[conciliación]")
+
+check("sigue pendiente: nada", forms.reconcileForm(formEntry, { status: "pending" }).action === "none")
+check("no se pudo consultar: nada", forms.reconcileForm(formEntry, null).action === "none")
+check(
+  "contestado mientras no escuchábamos: aplicar",
+  forms.reconcileForm(formEntry, { status: "answered", answer: { steps: ["1"] } }).action === "answered",
+)
+check("cancelado en el servidor: cerrar", forms.reconcileForm(formEntry, { status: "cancelled" }).action === "cancelled")
+check("404 del servidor: cerrar sin aplicar", forms.reconcileForm(formEntry, "missing").action === "cancelled")
+check("ya resuelto en la ficha: nada", forms.reconcileForm({ ...formEntry, state: "answered" }, { status: "pending" }).action === "none")
+
+// --- Interpretación y texto -----------------------------------------------------
+
+console.log("\n[interpretación]")
+
+const planOk = samplePlan()
+const applies = forms.interpret({ kind: "answered", answer: { steps: ["1", "2"] } }, [1, 2, 3], planOk)
+check("respuesta válida: aplicada con keep y skip", applies.kind === "applied" && applies.skip.join(",") === "3")
+check("respuesta inválida", forms.interpret({ kind: "answered", answer: { steps: [] } }, [1], planOk).kind === "invalid")
+check("plan cerrado: no cambia nada", forms.interpret({ kind: "answered", answer: { steps: ["1"] } }, [1], { ...planOk, active: false }).kind === "inactive")
+check("cancelado", forms.interpret({ kind: "cancelled" }, [1], planOk).kind === "cancelled")
+check("texto de aplicado", forms.settlementText(applies).includes("Aprobados 2 de 3 pasos"))
+check("texto de cancelado", forms.settlementText({ kind: "cancelled" }).includes("No contestaste"))
+
+// Flujo completo sobre un plan real: borrador → respuesta → plan.
+const flowPlan = samplePlan()
+const flowDraft = forms.planApprovalDraft(flowPlan)
+const flowAnswer = { steps: ["1", "3"] }
+const flowParsed = forms.parseApproval(flowAnswer, flowDraft?.offered ?? [])
+const flowNext = flowParsed ? forms.applyApproval(flowPlan, flowParsed.skip, NOW) : flowPlan
+check(
+  "flujo: solo el paso 2 queda saltado",
+  flowNext.steps.map((s: { status: string }) => s.status).join(",") === "pending,skipped,pending",
+  flowNext.steps.map((s: { status: string }) => s.status),
+)
+check("flujo: el resumen de la lista sigue sin los saltados", plan.summarizeUnfinished(flowNext) === "pasos sin terminar: 1, 3")
+
+// --- Servidor (sin red: cliente inyectado) -------------------------------------
+
+console.log("\n[servidor]")
+
+const calls: { method: string; path: string; body?: unknown }[] = []
+const fakeCall = async (method: "GET" | "POST", path: string, body?: unknown) => {
+  calls.push({ method, path, body })
+  if (method === "POST") return { status: 200, body: { data: { id: "frm_new1" } } }
+  if (path.endsWith("/frm_gone")) return { status: 404, body: { error: "not found" } }
+  return { status: 200, body: { data: { state: { status: "answered", answer: { steps: ["2"] } } } } }
+}
+
+const created = await uiServer.createForm(fakeCall, "ses_root", built?.draft ?? { title: "t", fields: [] })
+check("crear devuelve el ID del formulario", created === "frm_new1", created)
+check("crear va a /api/session/<id>/form con título y campos", calls[0]?.path === "/api/session/ses_root/form" && (calls[0]?.body as { title?: string })?.title !== undefined)
+
+const remote = await uiServer.getForm(fakeCall, "ses_root", "frm_abc")
+check("consulta: respuesta contestada con su answer", remote !== null && remote !== "missing" && remote.status === "answered")
+const gone = await uiServer.getForm(fakeCall, "ses_root", "frm_gone")
+check("consulta: 404 → missing", gone === "missing")
+const unreachable = await uiServer.createForm(async () => null, "ses_root", { title: "t", fields: [] })
+check("sin servidor: crear devuelve null", unreachable === null)
+
+// --- Configuración --------------------------------------------------------------
+
+console.log("\n[config]")
+
+check("ui.forms por defecto true", apexConfigSchema.parse({}).ui.forms === true)
+check("ui.forms false se respeta", apexConfigSchema.parse({ ui: { forms: false } }).ui.forms === false)
+check("ui.forms valor inválido rechazado", apexConfigSchema.safeParse({ ui: { forms: "sí" } }).success === false)
+check("modules.ui se acepta", apexConfigSchema.safeParse({ modules: { ui: true } }).success === true)
+
+console.log(`\n${passed} ok, ${failed} fallos`)
+if (failed > 0) process.exit(1)

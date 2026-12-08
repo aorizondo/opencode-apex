@@ -34,6 +34,7 @@ import {
   type GuardEffect,
   type GuardEntry,
 } from "./core/guard.js"
+import { countStat } from "./core/tour-stats.js"
 
 export type { GuardConfigShape }
 
@@ -178,6 +179,7 @@ export function register(
         // llamada (core/guard.ts, decide) — nunca sale del fallback.
         if (verdict.effect === e.effect) return
         e.effect = verdict.effect
+        countStat("guard", verdict.effect === "deny" ? "blocked" : verdict.effect === "allow" ? "allowed" : "asked")
         if (verdict.effect === "deny") {
           const motivo = verdict.reason ?? "prohibido por los meta-permisos de apex"
           e.message = `⛔ apex.guard: ${motivo}${verdict.rule ? ` [${ruleLabel(verdict.rule)}]` : ""}`

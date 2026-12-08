@@ -1,0 +1,204 @@
+/**
+ * Apex Advisor — modelo del advisor con candidatos, cortacircuitos y bloqueos por cuota.
+ *
+ * Diseño (docs/design/LEARN.md, «Fallos de modelo», fase 1, puntos 1–4):
+ *   - `advisor.model` admite un nivel (`tier:fast`), un modelo («proveedor/modelo») o una
+ *     lista de candidatos en orden. Los niveles salen de `core/model-tiers.ts`, igual que
+ *     en el swarm.
+ *   - Un fallo de cuota o saldo bloquea el proveedor en el fichero de estado común
+ *     (`apex-swarm.json`, vía `withBlock`) y pasa al siguiente candidato.
+ *   - Tras `breakerAfterFailures` fallos seguidos (timeouts, turnos sin respuesta, errores
+ *     de red o de modelo) el cortacircuitos se abre `breakerMinutes`: mientras tanto los
+ *     permisos llegan a la persona sin la espera del plazo. Al vencer, la siguiente
+ *     activación hace de prueba; un acierto lo cierra.
+ *
+ * El estado del cortacircuitos vive en la celda de proceso (`Symbol.for`, como el resto
+ * del advisor): cada instancia del plugin ve el mismo. Los bloqueos por cuota van al
+ * fichero común, así que los ven también el swarm y el resto de servidores.
+ */
+
+import {
+  blockedSet,
+  commitState,
+  defaultStateFile,
+  liveBlocks,
+  pickModel,
+  readState,
+  refOf,
+  tierCandidatesOf,
+  TIERS,
+  withBlock,
+  type SwarmState,
+  type Tier,
+} from "./model-tiers.js"
+
+export interface FailoverConfig {
+  /** Fallos seguidos que abren el cortacircuitos. */
+  readonly breakerAfterFailures: number
+  /** Minutos que el advisor se salta con el cortacircuitos abierto. */
+  readonly breakerMinutes: number
+}
+
+export const DEFAULT_FAILOVER: FailoverConfig = { breakerAfterFailures: 3, breakerMinutes: 10 }
+
+/** Enfriamiento de un proveedor sin cuota (igual que `swarm.quotaCooldownMinutes` por defecto). */
+export const ADVISOR_QUOTA_COOLDOWN_MS = 60 * 60_000
+
+/**
+ * Expande la configuración de `advisor.model` en candidatos "proveedor/modelo[#variante]",
+ * en orden y sin repetir. `tier:<nivel>` usa los candidatos del nivel (lo aprendido, luego
+ * los de fábrica). Un nivel desconocido se descarta. Sin configuración, lista vacía: el
+ * advisor usa el modelo por defecto de OpenCode, como antes de 2.0.0.
+ */
+export function advisorCandidates(spec: string | readonly string[] | undefined, learned?: SwarmState | null): string[] {
+  if (spec === undefined) return []
+  const entries = typeof spec === "string" ? [spec] : [...spec]
+  const out: string[] = []
+  for (const entry of entries) {
+    const raw = entry.trim()
+    if (raw.length === 0) continue
+    if (raw.startsWith("tier:")) {
+      const tier = raw.slice("tier:".length) as Tier
+      if (!TIERS.includes(tier)) continue
+      out.push(...tierCandidatesOf(tier, undefined, learned))
+    } else {
+      out.push(raw)
+    }
+  }
+  return [...new Set(out)]
+}
+
+/**
+ * Primer candidato disponible, empezando en `start` (el que toca tras los cortes) y dando la
+ * vuelta. Los proveedores bloqueados por cuota quedan fuera. Devuelve "proveedor/modelo"
+ * sin variante (el advisor no usa variantes), o undefined si todos están bloqueados.
+ */
+export function chooseAdvisorModel(
+  candidates: readonly string[],
+  learned: SwarmState | null | undefined,
+  start: number,
+  now = Date.now(),
+): string | undefined {
+  if (candidates.length === 0) return undefined
+  const offset = ((start % candidates.length) + candidates.length) % candidates.length
+  const rotated = [...candidates.slice(offset), ...candidates.slice(0, offset)]
+  const choice = pickModel(rotated, null, blockedSet(learned, now))
+  return choice ? refOf(choice) : undefined
+}
+
+// ---------------------------------------------------------------------------
+// Estado del proceso: cortacircuitos, candidato actual y modelo en uso
+// ---------------------------------------------------------------------------
+
+interface FailoverCell {
+  /** Fallos seguidos desde el último acierto o el último corte. */
+  failures: number
+  /** Hasta cuándo está abierto el cortacircuitos (epoch ms); 0 = cerrado. */
+  openUntil: number
+  /** Veces que se ha abierto. */
+  trips: number
+  /** Índice del candidato que toca (sube con cada corte y cada cuota). */
+  candidate: number
+  /** Modelo "proveedor/modelo" que se pidió por última vez al advisor. */
+  model?: string
+  lastFailure?: string
+  lastFailureAt?: number
+}
+
+const CELL_KEY = Symbol.for("apex.advisor.failover.v1")
+
+function cell(): FailoverCell {
+  const holder = globalThis as Record<symbol, FailoverCell | undefined>
+  return (holder[CELL_KEY] ??= { failures: 0, openUntil: 0, trips: 0, candidate: 0 })
+}
+
+/** Hasta cuándo está abierto el cortacircuitos; undefined si está cerrado. */
+export function advisorBreakerUntil(now = Date.now()): number | undefined {
+  const openUntil = cell().openUntil
+  return openUntil > now ? openUntil : undefined
+}
+
+/**
+ * Registra un fallo del advisor (timeout, turno sin respuesta, error de red o de modelo).
+ * Devuelve true si con él se abre el cortacircuitos; en ese caso el candidato avanza.
+ */
+export function recordAdvisorFailure(reason: string, config: FailoverConfig = DEFAULT_FAILOVER, now = Date.now()): boolean {
+  const state = cell()
+  state.failures++
+  state.lastFailure = reason
+  state.lastFailureAt = now
+  if (state.failures < config.breakerAfterFailures) return false
+  state.failures = 0
+  state.openUntil = now + config.breakerMinutes * 60_000
+  state.trips++
+  state.candidate++
+  return true
+}
+
+/** Un acierto cierra el cortacircuitos y borra la cuenta de fallos seguidos. */
+export function recordAdvisorSuccess(): void {
+  const state = cell()
+  state.failures = 0
+  state.openUntil = 0
+}
+
+/** Pasa al siguiente candidato sin abrir el cortacircuitos (cuota: el proveedor ya está bloqueado). */
+export function advanceAdvisorCandidate(): void {
+  cell().candidate++
+}
+
+export function advisorCandidateIndex(): number {
+  return cell().candidate
+}
+
+export function noteAdvisorModel(spec: string): void {
+  cell().model = spec
+}
+
+export function advisorModelInUse(): string | undefined {
+  return cell().model
+}
+
+/** Proveedor de un "proveedor/modelo". */
+export function providerOf(spec: string): string {
+  const slash = spec.indexOf("/")
+  return slash > 0 ? spec.slice(0, slash) : spec
+}
+
+/** Estado para `/advisor-stats` y los tests. */
+export interface FailoverSnapshot {
+  readonly failures: number
+  readonly openUntil: number
+  readonly trips: number
+  readonly candidate: number
+  readonly model?: string
+  readonly lastFailure?: string
+  readonly lastFailureAt?: number
+}
+
+export function advisorFailoverSnapshot(): FailoverSnapshot {
+  const state = cell()
+  return { ...state }
+}
+
+// ---------------------------------------------------------------------------
+// Bloqueos por cuota en el fichero común
+// ---------------------------------------------------------------------------
+
+/**
+ * Bloquea un proveedor sin cuota en el fichero de estado común. Lo ven el swarm, el propio
+ * advisor y el resto de servidores de la máquina.
+ */
+export function blockAdvisorProvider(
+  providerID: string,
+  now = Date.now(),
+  file: string = defaultStateFile(),
+  cooldownMs: number = ADVISOR_QUOTA_COOLDOWN_MS,
+): SwarmState {
+  return commitState(file, (disk) => withBlock(disk, providerID, now + cooldownMs))
+}
+
+/** Proveedores bloqueados por cuota ahora mismo, con su vencimiento. */
+export function advisorBlockedProviders(now = Date.now(), file: string = defaultStateFile()): Record<string, number> {
+  return liveBlocks(readState(file, now).blocked, now)
+}

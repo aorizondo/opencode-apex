@@ -13,6 +13,7 @@
  * Restauración: hook `execute.before` (salida hacia la herramienta).
  */
 
+import { createHmac } from "node:crypto"
 import { decryptSecret, encryptSecret, escapeRegExp } from "./crypto.js"
 import type { PatternDefinition } from "./patterns.js"
 
@@ -27,7 +28,8 @@ export interface RedactEngineOptions {
   readonly key: Buffer
   readonly mode: RedactMode
   /** Callback opcional de observabilidad (secreto nunca incluido). */
-  readonly onFinding?: (finding: { pattern: string; stage?: string }) => void
+  /** `fingerprint`: HMAC del valor con la clave de redact (identifica un secreto sin guardarlo). */
+  readonly onFinding?: (finding: { pattern: string; stage?: string; fingerprint?: string }) => void
 }
 
 export interface RedactEngine {
@@ -150,7 +152,7 @@ export function createRedactEngine(options: RedactEngineOptions): RedactEngine {
       if (isAllowed(hit.value)) {
         out += hit.value
       } else {
-        onFinding?.({ pattern: hit.pattern, stage })
+        onFinding?.({ pattern: hit.pattern, stage, fingerprint: createHmac("sha256", key).update(hit.value).digest("hex").slice(0, 32) })
         out +=
           mode === "warn"
             ? hit.value

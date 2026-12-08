@@ -19,6 +19,7 @@
 
 ## Contents
 
+- [Why apex](#why-apex)
 - [What is this, in plain words](#what-is-this-in-plain-words)
 - [Modules](#modules)
 - [Requirements](#requirements)
@@ -36,6 +37,18 @@
 
 ---
 
+## Why apex
+
+Five things apex does, each one you can see for yourself:
+
+- Your secrets never reach the model. Values are replaced by markers before the model sees them, and restored only for the tool that needs them.
+- Fewer permission prompts, each decision with its reason.
+- Cheap models do the legwork; the strong one orchestrates.
+- Scripts, webhooks and schedules can wake your agent.
+- It learns from your sessions and tells you when another session is on the same thing.
+
+Try it: run `/apex-tour` in OpenCode. It takes about 3 minutes, runs live demos in your own environment, and shows the figures apex has already produced on your machine; those figures stay local. A public URL is only created with your explicit consent. Any step can be skipped, and `/apex-tour <step>` teaches one step (for example `/apex-tour redact`).
+
 ## What is this, in plain words
 
 A few OpenCode terms used throughout these docs:
@@ -47,7 +60,7 @@ A few OpenCode terms used throughout these docs:
 | **Session** | One conversation with an agent. |
 | **Agent** | A configured assistant (`build`, `plan`, your own…) with its own model, prompt and permissions. |
 | **Tool** | Something an agent can call: `read`, `shell`, `edit`, MCP tools, browser tools… |
-| **Skill** | A Markdown guide an agent can load when a task needs it. apex ships one. |
+| **Skill** | A Markdown guide an agent can load when a task needs it. apex ships four (`apex-callbacks`, `apex-endpoints`, `apex-swarm-models`, `apex-tour`). |
 | **RPC** | Here, an **authenticated HTTP POST to the OpenCode server** that runs a method a plugin registered: `POST <server>/api/rpc/apex/<method>`. It lets scripts and other programs talk to apex. |
 
 apex is one plugin with independent modules. Each one can be switched on or off.
@@ -63,8 +76,9 @@ apex is one plugin with independent modules. Each one can be switched on or off.
 | **Swarm** | Turns `build` into an orchestrator that delegates by default, with six specialist subagents (explore, researcher, fixer, oracle, git-ops, observer). Each agent gets a model tier and an effort level, picked from a candidate list against OpenCode's catalog. Read-only roles are enforced in a permission hook. | **on** since 2.0.0 (`false` turns it off) | [docs/SWARM.md](docs/SWARM.md) |
 | **Idle compact** | Compacts a top-level session after it has been idle for `idleCompact.afterMinutes` (default 50), so the 1 h prompt cache is used right before it expires. Skips subagents, archived and already compacted sessions. Does not warm the cache. | **off** | [docs/CONFIG.md](docs/CONFIG.md#idle-compact) |
 | **Plan** | A task list attached to a plan, kept up to date by code from the swarm's delegations (`[step N]` marks, child success/failure, `NEEDS`). The agent registers it once with `apex_plan_set`; `/apex-plan` shows it. Costs no model turns to maintain. State lives per root session in a machine-wide registry, so it survives compaction, restarts and moving the session to another project. | **off** | [docs/CONFIG.md](docs/CONFIG.md#plan) |
+| **UI** | `/apex-plan-approve` opens an OpenCode form to approve the pending steps of the plan (unticked steps are skipped), answers are applied once and reconciled at startup. Read-only RPC namespace `apex-ui` (`plan.get`, `forms.pending`). Design in `docs/design/UI.md`. | **off** | [docs/CONFIG.md](docs/CONFIG.md#ui) |
 | **Events** | Lets programs outside OpenCode (scripts, cron jobs, webhooks, n8n…) notify an agent. **Subscriptions** decide which session receives what. `tools.run` lets those programs use OpenCode tools. | on | [docs/EVENTS.md](docs/EVENTS.md) |
-| **Advisor** | When a tool call needs permission ("ask"), a small dedicated agent decides `allow` or `deny`, so you aren't asked about every step. For `kill`/`pkill` it is told whose process each target is (read from `/proc`). | on | [docs/ADVISOR.md](docs/ADVISOR.md) |
+| **Advisor** | When a tool call needs permission ("ask"), a small dedicated agent decides `allow` or `deny`, so you aren't asked about every step. It sees the recent activity of the session tree (your messages, the agent's final texts, tool calls without outputs), and for `kill`/`pkill` it is told whose process each target is (read from `/proc`). Its model can be a tier or a list of candidates; quota failures and repeated failures move it to the next one, or send permissions straight to you for a while. It also gives background hints with a source, answers the questions of work agents, and asks you (not the advisor) when two sessions would write the same resource at the same time. `/advisor-stats` shows its numbers. | on | [docs/ADVISOR.md](docs/ADVISOR.md) |
 | **Guard** | Meta-permissions per agent, tool and path, with a report of what was attempted and decided. | **off** | [docs/GUARD.md](docs/GUARD.md) |
 | **Browser** *(deprecated)* | Serves OpenCode's `browser.*` tools against an **external** Chromium over CDP. Superseded by OpenCode's [browse](https://opencode.ai/product/browse) for your own browser; kept for a headless or remote Chromium and for `browser.*` performance captures. | **off** | [docs/BROWSER.md](docs/BROWSER.md) |
 | **Temp access** | Allows `external_directory` in OpenCode's temporary directory (`<tmpdir>/opencode`, `/tmp/opencode` on Linux) without asking. OpenCode tells the model to use it but no rule approves it. A deny you configure for that path still wins. | on | — |

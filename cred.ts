@@ -23,6 +23,7 @@ import { resolveKey } from "./core/crypto.js"
 import { createCredStore, getActiveCredStore, secretValuesOf, setActiveCredStore, type CredEntry, type CredStore } from "./core/cred.js"
 import { inferKind, openKdbxStore, type KdbxStore } from "./core/kdbx.js"
 import type { CredConfig } from "./core/config.js"
+import { gaugeStat } from "./core/tour-stats.js"
 
 export type { CredConfig }
 
@@ -156,7 +157,10 @@ function kdbxSource(config: CredConfig["kdbx"], store: CredStore): { load(): Pro
     try {
       if (kdbx) await kdbx.reload()
       else kdbx = await openKdbxStore({ path, password, keyFile, createIfMissing: false })
-      if (!closed) syncKdbxToStore(kdbx, store)
+      if (!closed) {
+        syncKdbxToStore(kdbx, store)
+        gaugeStat("cred", "watched", Array.from(kdbx.entries()).length)
+      }
     } catch (error) {
       // Guardado a medias o contraseña cambiada: se conserva el último índice válido.
       console.warn(`[apex.cred] cannot read the KDBX ${path}, keeping the last good index: ${String(error)}`)

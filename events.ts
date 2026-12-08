@@ -34,6 +34,7 @@ export type { EventSubscription } from "./core/config.js"
 import { evaluateCondition, type RuleCondition } from "./core/conditions.js"
 import { readOrCreateTemplate } from "./core/templates.js"
 import { ADVISOR_AGENT_ID } from "./core/advisor-agent.js"
+import { countStat } from "./core/tour-stats.js"
 import { curlExample, resolveServerEndpoint, type ServerEndpoint } from "./core/server-endpoint.js"
 import {
   ensureRunnerAgent,
@@ -766,6 +767,7 @@ async function handleIngest(
   // Process delivery using the routing policy captured from config in register()
   const delivered = await processDelivery(ctx, state, allSubscriptions, internalEvent, routing)
 
+  countStat("events", "ingested")
   return { accepted: true, eventID, delivered }
 }
 

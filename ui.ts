@@ -1,0 +1,235 @@
+/**
+ * apex UI — texto, RPC y formularios de decisión (docs/design/UI.md, fases 1–2).
+ * Opt-in: `"modules": { "ui": true }`.
+ *
+ * Qué hace:
+ *   - `/apex-plan-approve`: abre un formulario de OpenCode (multiselect) con los pasos
+ *     pendientes del plan de la raíz. Lo contestado se aplica al registro: los pasos
+ *     desmarcados pasan a `skipped`. El resultado queda en la sesión como sintético sin
+ *     reanudar (convención de apex para comandos).
+ *   - `form.replied` / `form.cancelled`: aplican la respuesta una sola vez (el estado vive
+ *     en la ficha de la raíz, core/ui-forms.ts), aunque el evento llegue a varias instancias.
+ *   - Al arrancar, concilia los formularios pendientes con el servidor (los eventos `form.*`
+ *     son efímeros: una respuesta dada mientras apex no escuchaba se aplica aquí).
+ *   - RPC de solo lectura `apex-ui` (`plan.get`, `forms.pending`) para scripts y partes gráficas.
+ *
+ * Límites: un formulario pendiente no bloquea al agente (ROADMAP #20). Cancelarlo o no
+ * contestarlo deja el plan como estaba; el texto (`/apex-plan`) sigue disponible.
+ */
+
+import { Effect, Stream } from "effect"
+import type { Scope } from "effect"
+import type { Plugin } from "@opencode/plugin/effect"
+import { commitRecord, listRecords, readRecord } from "./core/registry.js"
+import { resolveRootSessionID } from "./core/advisor-session.js"
+import { createForm, getForm, serverJson } from "./core/ui-server.js"
+import {
+  PLAN_APPROVAL_KIND,
+  addForm,
+  applyApproval,
+  interpret,
+  pendingForms,
+  planApprovalDraft,
+  reconcileForm,
+  settleForm,
+  settlementText,
+  type Answer,
+  type Outcome,
+  type PendingForm,
+  type UiParcel,
+} from "./core/ui-forms.js"
+import type { PlanState } from "./plan.js"
+import { redactHandler } from "./redact.js"
+
+export interface UiConfig {
+  /** Formularios de OpenCode para aprobar pasos. Con false, el comando responde en texto. */
+  forms?: boolean
+}
+
+const ANY = { type: "object", additionalProperties: true } as const
+const SESSION_INPUT = {
+  type: "object",
+  properties: { sessionID: { type: "string" } },
+  required: ["sessionID"],
+  additionalProperties: true,
+} as const
+
+/**
+ * Namespace RPC de la interfaz. Es aparte de "apex" porque core/rpc.ts no forma parte de
+ * este cambio: si se quiere `POST /api/rpc/apex/<método>`, hay que mover estos métodos ahí.
+ */
+export const UI_RPC_DEFINITION = {
+  id: "apex-ui",
+  methods: {
+    /** `{ sessionID }` → `{ rootID, plan }` (plan null si la raíz no tiene lista). */
+    "plan.get": { input: SESSION_INPUT, output: ANY },
+    /** `{ sessionID }` → `{ rootID, forms }`: formularios de apex sin contestar. */
+    "forms.pending": { input: SESSION_INPUT, output: ANY },
+  },
+} as const
+
+/** Redacción del motor de redact (si el módulo está activo): títulos y descripciones sin secretos. */
+const redact = (text: string): string => redactHandler?.({ text, mode: "strict" }).redacted ?? text
+
+const parcelOf = (value: unknown): UiParcel | undefined => (value && typeof value === "object" ? (value as UiParcel) : undefined)
+
+/** Pide el formulario de aprobación de la raíz de `sessionID` y deja la ficha pendiente. */
+async function requestApproval(ctx: Plugin.Context, sessionID: string, formsOn: boolean): Promise<string> {
+  if (!formsOn) return "[apex · plan] Los formularios están desactivados (ui.forms: false). Usa /apex-plan y responde en texto."
+  const directory = ctx.location?.directory ?? process.cwd()
+  const rootID = await resolveRootSessionID(ctx, sessionID)
+  const record = readRecord(rootID)
+  const plan = record.plan as PlanState | undefined
+  if (!plan?.active) return "[apex · plan] No hay ninguna lista activa en esta tarea."
+
+  const open = pendingForms(parcelOf(record.ui))
+  if (open.length > 0) {
+    return `[apex · plan] Ya hay un formulario de aprobación sin contestar (${open[0]?.formID}). Contéstalo o cancélalo en la interfaz.`
+  }
+
+  const built = planApprovalDraft(plan, redact)
+  if (!built) return "[apex · plan] No quedan pasos pendientes que aprobar."
+
+  const formID = await createForm(serverJson(directory), rootID, built.draft)
+  if (!formID) {
+    return "[apex · plan] No pude abrir el formulario (¿servidor de OpenCode no alcanzable?). Usa /apex-plan y sigue en texto."
+  }
+
+  const form: PendingForm = {
+    formID,
+    kind: PLAN_APPROVAL_KIND,
+    rootID,
+    directory,
+    createdAt: Date.now(),
+    state: "pending",
+    offered: built.offered,
+  }
+  commitRecord(rootID, (current) => ({ ...current, ui: addForm(parcelOf(current.ui), form) }))
+  return `[apex · plan] Te pedí aprobar ${built.offered.length} pasos pendientes en un formulario. Si lo cancelas o no lo contestas, el plan queda como está.`
+}
+
+/**
+ * Aplica el resultado de un formulario a la ficha de la raíz, una sola vez. Devuelve el texto
+ * para la sesión, o null si ESTA llamada no cambió nada (ya estaba resuelto o no es de apex).
+ */
+function settle(rootID: string, formID: string, outcome: Outcome, now: number = Date.now()): string | null {
+  const out: { text: string | null } = { text: null }
+  commitRecord(rootID, (record) => {
+    out.text = null
+    const { parcel, settled } = settleForm(parcelOf(record.ui), formID, outcome.kind === "answered" ? "answered" : "cancelled", now)
+    if (!settled) return record
+    const plan = record.plan as PlanState | undefined
+    const settlement = interpret(outcome, settled.offered, plan)
+    out.text = settlementText(settlement)
+    if (settlement.kind !== "applied" || !plan) return { ...record, ui: parcel }
+    return { ...record, ui: parcel, plan: applyApproval(plan, settlement.skip, now) }
+  })
+  return out.text
+}
+
+/** Manda el texto a la sesión raíz como sintético sin reanudar (best-effort). */
+async function say(ctx: Plugin.Context, sessionID: string, text: string, description: string): Promise<void> {
+  try {
+    await Effect.runPromise(
+      ctx.session.synthetic({ sessionID: sessionID as never, text, description, resume: false } as never),
+    )
+  } catch (error) {
+    console.error(`[apex.ui] no se pudo dejar el aviso en la sesión: ${String(error)}`)
+  }
+}
+
+/** `form.replied` / `form.cancelled` de un formulario de apex. Los de otros plugins se ignoran. */
+async function onFormEvent(ctx: Plugin.Context, event: unknown): Promise<void> {
+  try {
+    const e = event as { type?: unknown; data?: { id?: unknown; sessionID?: unknown; answer?: unknown } }
+    const formID = typeof e.data?.id === "string" ? e.data.id : ""
+    const sessionID = typeof e.data?.sessionID === "string" ? e.data.sessionID : ""
+    if (!formID || !sessionID) return
+    // Los formularios de apex están en la sesión raíz y en la ficha; lo demás no es nuestro.
+    const known = pendingForms(parcelOf(readRecord(sessionID).ui)).some((form) => form.formID === formID)
+    if (!known) return
+    const outcome: Outcome =
+      e.type === "form.replied" ? { kind: "answered", answer: e.data?.answer } : { kind: "cancelled" }
+    const text = settle(sessionID, formID, outcome)
+    if (text) await say(ctx, sessionID, text, "apex · plan: aprobación")
+  } catch (error) {
+    console.error(`[apex.ui] fallo procesando un formulario, se ignora: ${String(error)}`)
+  }
+}
+
+/** Al arrancar: cierra lo que se contestó o se canceló mientras apex no escuchaba. */
+async function reconcilePending(ctx: Plugin.Context): Promise<void> {
+  for (const record of listRecords()) {
+    for (const form of pendingForms(parcelOf(record.ui))) {
+      try {
+        const remote = await getForm(serverJson(form.directory), form.rootID, form.formID)
+        const action = reconcileForm(form, remote)
+        if (action.action === "none") continue
+        const outcome: Outcome =
+          action.action === "answered" ? { kind: "answered", answer: action.answer as Answer } : { kind: "cancelled" }
+        const text = settle(form.rootID, form.formID, outcome)
+        if (text) await say(ctx, form.rootID, text, "apex · plan: aprobación")
+      } catch (error) {
+        console.error(`[apex.ui] no se pudo conciliar el formulario ${form.formID}: ${String(error)}`)
+      }
+    }
+  }
+}
+
+export function register(ctx: Plugin.Context, config: UiConfig): Effect.Effect<void, never, Scope.Scope> {
+  return Effect.gen(function* () {
+    const formsOn = config.forms ?? true
+
+    // --- Comando /apex-plan-approve -----------------------------------------------
+    yield* ctx.command.transform((editor) => {
+      editor.add({
+        name: "apex-plan-approve",
+        description: "Pide aprobar los pasos pendientes del plan con un formulario (desmarca los que no quieras)",
+        execute: (input) =>
+          Effect.gen(function* () {
+            const sessionID = String(input.sessionID)
+            const text = yield* Effect.promise(() => requestApproval(ctx, sessionID, formsOn))
+            yield* ctx.session.synthetic({
+              sessionID: sessionID as never,
+              text,
+              description: "apex · plan: aprobación",
+              resume: false,
+            } as never)
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.sync(() => console.error(`[apex.ui] /apex-plan-approve falló: ${String(cause)}`)),
+            ),
+          ),
+      })
+    })
+
+    // --- Respuestas de los formularios (un solo dueño no hace falta: settle es idempotente)
+    yield* ctx.event.subscribe({ types: ["form.replied", "form.cancelled"] } as never).pipe(
+      Stream.runForEach((event) => Effect.promise(() => onFormEvent(ctx, event))),
+      Effect.forkScoped,
+    )
+
+    // --- Conciliación al arrancar -------------------------------------------------
+    yield* Effect.promise(() => reconcilePending(ctx).catch((error: unknown) => console.error(`[apex.ui] ${String(error)}`)))
+
+    // --- RPC de solo lectura ------------------------------------------------------
+    yield* ctx.rpc.register(UI_RPC_DEFINITION as never, {
+      "plan.get": (input: { sessionID?: string }) =>
+        Effect.promise(async () => {
+          const sid = String(input?.sessionID ?? "")
+          if (!sid) return { error: "falta sessionID" }
+          const rootID = await resolveRootSessionID(ctx, sid)
+          return { rootID, plan: readRecord(rootID).plan ?? null }
+        }),
+      "forms.pending": (input: { sessionID?: string }) =>
+        Effect.promise(async () => {
+          const sid = String(input?.sessionID ?? "")
+          if (!sid) return { error: "falta sessionID" }
+          const rootID = await resolveRootSessionID(ctx, sid)
+          return { rootID, forms: pendingForms(parcelOf(readRecord(rootID).ui)) }
+        }),
+    } as never)
+
+    yield* Effect.logInfo(`[apex.ui] activo (forms=${formsOn})`)
+  }) as Effect.Effect<void, never, Scope.Scope>
+}

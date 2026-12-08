@@ -18,6 +18,8 @@ acompañada de las cifras de la propia persona.
 | Aviso | Una sola vez por máquina y versión, tras instalar o actualizar. |
 | Versión | Dentro de la 2.0.0, con un paso «Qué ha cambiado» para quien actualiza. |
 | Alcance ahora | Solo diseño. |
+| Dónde corre (implementación, 2026-12-08) | **Sesión actual.** No hay opción de sesión nueva: `/apex-tour` carga la skill en la sesión de la persona, con su modelo. `tour.session` no existe y `tour.model` queda **inerte** (documentado en `core/config.ts`). |
+| Demos (implementación, 2026-12-08) | `tour.demos.webhook` activo (`apex_tour_webhook`, con consentimiento; `off` lo bloquea). `tour.demos.cred` **inerte**: la demo de credenciales solo se explica. |
 
 ## Principios
 

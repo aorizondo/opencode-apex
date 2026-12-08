@@ -12,6 +12,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { Effect, Stream } from "effect"
 import type { Scope } from "effect"
 import { idleMillis } from "./core/advisor-session.js"
+import { countStat } from "./core/tour-stats.js"
 
 export interface IdleCompactConfig {
   /** Minutos de inactividad antes de compactar (acepta fracciones). Por defecto 50. */
@@ -125,7 +126,7 @@ export function register(ctx: Plugin.Context, config: IdleCompactConfig = {}): E
       clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
       getSession: (sessionID) =>
         Effect.runPromise(ctx.session.get({ sessionID: sessionID as never })).then((info) => info as unknown as SessionInfo),
-      compact: (sessionID) => Effect.runPromise(ctx.session.compact({ sessionID: sessionID as never } as never)).then(() => undefined),
+      compact: (sessionID) => Effect.runPromise(ctx.session.compact({ sessionID: sessionID as never } as never)).then(() => countStat("idleCompact", "compacted")),
       log: (line) => console.log(`[apex.idle-compact] ${line}`),
     })
     yield* Effect.addFinalizer(() => Effect.sync(() => compactor.dispose()))
