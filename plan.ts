@@ -552,7 +552,11 @@ export function register(
               description: "apex · plan",
               resume: false,
             } as never)
-          }).pipe(Effect.catchCause(() => Effect.void)),
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.sync(() => console.error(`[apex.plan] /apex-plan falló: ${String(cause)}`)),
+            ),
+          ),
       })
     })
 

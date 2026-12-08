@@ -121,6 +121,17 @@ sesiones con el modelo gratuito `opencode/big-pickle`. Nada tocó producción.
     no se instancian hasta la primera llamada con esa location); la llegada de la persona
     a la sesión del tour queda pendiente de probar en la TUI/app.
 
+**Prueba de extremo a extremo del módulo `plan` (2026-12-08, rama `feat/2.0-fase1`)**: con
+`modules.plan` y `modules.swarm` en el banco, el modelo (`build` con modelos gratuitos)
+registró la lista con `apex_plan_set`, delegó los pasos 1 y 2 en `explore` con `[step N]`,
+y apex los llevó solo `pending → in-progress → delivered` (hija enlazada por `parentID`);
+el modelo hizo el 3 y la lista se cerró sola al entregarse todo (`active: false`).
+Comprobado además: `apex_plan_update` lo usó el modelo (la lista llegó a la v2) y el
+comando `/apex-plan` ejecuta, pero su salida es un sintético con `resume: false`, que
+**queda en el inbox hasta el siguiente turno** (no se ve al momento): decidir si el
+comando debe despertar la sesión (`resume: true`, cuesta un turno) o aceptar la espera;
+cómo lo muestra la TUI está pendiente de ver (#10).
+
 ### Coste y medida
 
 12. ⏳ Caché por el gateway `acp`: no se puede medir en el banco (sin credenciales ni
