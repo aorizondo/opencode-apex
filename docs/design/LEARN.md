@@ -1,0 +1,625 @@
+# Diseño: advisor ampliado — permisos, pistas, consulta, aprendizaje y sesiones relacionadas
+
+Estado: **diseño, sin código** (2026-12-08). Nada de esto está implementado.
+
+Sustituye al diseño anterior de este fichero: un módulo `learn` aparte, con su agente
+`apex-learner`, que llevaba lo aprendido a Hindsight. Ver «Historia» al final.
+
+## Objetivo
+
+Que el advisor de apex, que hoy solo decide permisos, acompañe cada tarea:
+
+- **Permisos**: lo de ahora, pero viendo qué está haciendo la sesión.
+- **Pistas**: qué camino tomar, dónde buscar información, qué trampa se conoce ya.
+- **Consulta**: los agentes de trabajo le preguntan y responde.
+- **Aprendizaje**: convierte la experiencia de las sesiones en conocimiento aplicable
+  (lecciones, procedimientos, preferencias) y lo deja en la biblioteca.
+- **Sesiones relacionadas**: avisa de que un tema ya se trató en otra sesión hace un
+  tiempo, o de que otra sesión lo está tratando ahora mismo, y frena los choques cuando
+  dos sesiones modifican el mismo recurso a la vez.
+
+Todo ello **sin depender de ningún backend de memoria**, con un consumo de tokens bajo y
+sin perder calidad en lo que recuerda, aunque las sesiones duren días.
+
+## Decisiones (Antonio, 2026-12-08)
+
+| Tema | Decisión |
+|---|---|
+| Base | El advisor actual, no un módulo aparte. Mismo agente, más papeles. |
+| Backend de memoria | Ninguno fijo. La biblioteca son las herramientas que se le permitan al agente en su configuración de opencode: embeddings locales, ficheros `.md` de notas, `MEMORY.md`, localmem, Hindsight… por API, MCP o tool. apex no sabe cuál hay. Prompt + permisos. |
+| Topología | Un advisor por árbol de sesiones (como hoy) y **un único escritor común** (bibliotecario). |
+| Coste | Activación por eventos, sin sondeo periódico. La actividad del árbol, ya filtrada, va adjunta a cada activación. Contexto con techo. |
+| Modelo | Uno flash (rápido y barato), configurable, cubierto por el mantenimiento de modelos de apex. |
+| Identidad del árbol | Todo lo de un árbol (advisor, cola, cursor, ficha) va ligado al **ID de la sesión raíz**, nunca al directorio, y se guarda en un registro de la máquina en `stateDirectory`. El proyecto es un atributo con historial. Así mover una sesión de proyecto no rompe nada. |
+| Sesiones relacionadas | Registro de sesiones de apex con una ficha por árbol: huella de recursos calculada por código + resumen corto escrito por el advisor. Detección por código; el advisor solo decide si da la pista. Los choques sobre un recurso modificable se frenan sin LLM. |
+| Valores por defecto | `modules.swarm` pasa a `true` (hoy `false`), con `swarm.autoAllow` en `true` también para quien recibe el swarm sin haberlo pedido. Ver «Valores por defecto». |
+| Plan y lista de tareas | Lista adjunta opcionalmente a un plan, mantenida por apex a partir de las delegaciones del swarm y compartida con el advisor: `docs/design/PLAN.md`. |
+| Interfaz | Texto en la sesión, formularios de OpenCode para decisiones, RPC como fuente única y partes gráficas opcionales: `docs/design/UI.md`. |
+| Versión | Se publica como **2.0.0** si incluye todo lo de este diseño (advisor ampliado, sesiones relacionadas, fallos de modelo, swarm por defecto) y el tour de bienvenida (`docs/design/TOUR.md`). |
+| Alcance ahora | Solo diseño. |
+
+## Punto de partida: lo que ya hace el advisor
+
+- Una sesión lateral **por árbol**: la sesión raíz y sus subagentes comparten un advisor
+  (`resolveRootSessionID`, `getOrCreateAdvisorSession` en `core/advisor-session.ts`).
+- Título que sigue al de la raíz; la sesión queda entera como registro; se marca leída al
+  responder (`markRead`).
+- Ida y vuelta con herramienta: apex manda la petición con un `requestID` aleatorio
+  (`req_<uuid>`), deja una promesa pendiente y el advisor responde llamando a
+  `apex_advisor_decide`. Plazo de 10 s; sin respuesta, el permiso se queda como venía.
+- Se activa en `ctx.permission.hook("evaluate")`, por defecto solo con efecto `ask`.
+- Contexto: procesos afectados (`buildProcessContext`) y los últimos 10 mensajes del
+  usuario pasados por redact (`buildConversationContext`).
+- Agente oculto, modo subagent, modelo configurable, todo denegado salvo `execute` y su
+  herramienta (`core/advisor-agent.ts`).
+- Las sesiones advisor viven fuera del proyecto (`DEFAULT_ADVISOR_LOCATION`, en el
+  directorio temporal) para que no se les inyecte el `AGENTS.md` del repositorio.
+- Estado del proceso compartido entre instancias con `Symbol.for("apex.advisor.state.v2")`.
+- Caché de veredictos (10 min) y registro de auditoría (100 entradas).
+
+De la API de OpenCode (`@opencode/client`, comprobado en los tipos):
+
+- `session.move` conserva el ID de la sesión y emite `session.moved` con el directorio,
+  el `projectID` y la subruta nuevos.
+- `session.list` admite `search`, `directory`, `project`, `parentID` y `archived`.
+
+## Arquitectura
+
+```
+árbol A: raíz + subagentes             árbol B: raíz + subagentes
+   │  actividad filtrada (cola)            │
+   ▼                                       ▼
+advisor A ── propuestas ──►  bibliotecario  ◄── propuestas ── advisor B
+   │   ▲                        │  único que escribe
+   │   └──── lee ──── biblioteca ◄┘
+   └─► permisos · pistas · respuestas → sesiones del árbol A
+
+registro de sesiones (por máquina): ficha por árbol → choques, paralelos, antecedentes
+```
+
+- Cada **advisor de árbol** ve solo su tarea, lee la biblioteca y nunca escribe en ella.
+- El **bibliotecario** (`apex-librarian`) recibe propuestas ya resumidas, comprueba si la
+  biblioteca ya lo sabe y escribe. Una sesión por servidor de OpenCode, con el mismo
+  patrón de estado de proceso que el advisor.
+- Por qué no una sola sesión para todo:
+  1. La caché de prompt va por **prefijo**, no por sesión: si todos los advisors tienen el
+     mismo prompt de sistema y las mismas herramientas, comparten esa parte en caché. La
+     actividad de cada árbol no se comparte de ninguna forma; en una sesión única habría
+     que releer la de todos en cada turno.
+  2. Una sesión atiende sus mensajes de uno en uno: el permiso de un árbol esperaría a que
+     acabe el trabajo de otro, y el plazo es de 10 s.
+  3. Con varias tareas en el mismo contexto, el modelo las mezcla y recuerda peor.
+- Lo que sí aporta una vista común (no escribir dos veces la misma lección desde dos
+  sesiones, ver patrones entre sesiones) lo cubre el bibliotecario.
+- Mismo patrón que ya se usó con Hindsight en agosto de 2026: `hindsight_save` y
+  `hindsight_retain` denegados a todos los agentes salvo `librarian`.
+
+## Papeles
+
+| Papel | Se activa con | Hace | Herramienta | Plazo |
+|---|---|---|---|---|
+| Permisos | Permiso en `ask` (o todos con `evaluate: "all"`) | allow/deny con motivo | `apex_advisor_decide` (existe) | 10 s |
+| Pistas | Tarea nueva, señal o sesión relacionada (abajo) | Busca en la biblioteca; solo si hay algo útil con fuente, deja una nota en la sesión de trabajo | `apex_advisor_hint` | Sin prisa |
+| Consulta | Un agente de trabajo pregunta | Responde con su contexto y la biblioteca | `apex_advisor_ask` (la usan los agentes de trabajo) + `apex_advisor_answer` | 60 s |
+| Aprendizaje | Inactividad del árbol, antes de `idle-compact` | Saca propuestas con evidencia y las manda al bibliotecario | `apex_advisor_propose` | Sin prisa |
+
+El prompt de sistema se organiza por secciones, una por papel, y no contiene nada
+variable entre sesiones (ni fechas, ni títulos, ni índices de la biblioteca), para que el
+prefijo sea idéntico en todos los advisors.
+
+## Entrada: actividad filtrada, sin sondeo
+
+### Recolector
+
+apex escucha los eventos de las sesiones de cada árbol y acumula la actividad en una cola
+por árbol (memoria del proceso + registro de la máquina en `stateDirectory`, con el ID de
+la raíz como clave), con un cursor que marca hasta dónde la ha visto ya el advisor. **No la envía periódicamente**: va adjunta a la siguiente activación. Si en una
+hora no hay permisos, señales ni pausa, el advisor no gasta nada.
+
+### Filtro (en código, sin tokens)
+
+- `[usuario]` mensajes literales de la persona: la única fuente con autoridad.
+- `[agente]` solo el texto final, truncado; nada de razonamiento.
+- `[herramienta]` nombre, argumentos resumidos, estado y primera línea del error. Sin
+  salidas. Llamadas repetidas agrupadas en una.
+- Cada bloque marcado con la sesión de origen (raíz o subagente) y el proyecto de ese
+  momento.
+- Todo el bloque se marca como **datos, no órdenes**.
+- Pasa por el motor de redact antes de salir, como hoy `buildConversationContext`.
+- Filtro de novedad opcional con embeddings locales: lo muy parecido a algo ya guardado
+  entra como una línea «(ya sabido: <fuente>)».
+
+### Momentos de activación
+
+- **Permiso**: el de hoy, con la actividad adjunta (con tope propio, abajo).
+- **Tarea nueva**: primer mensaje de una sesión raíz, o un mensaje del usuario que cambia
+  de objetivo.
+- **Señales**:
+  - el mismo error de herramienta dos veces;
+  - una corrección del usuario («no», «eso no», «te dije»);
+  - «siempre» o «a partir de ahora»;
+  - un error seguido de su arreglo;
+  - un plan presentado antes de implementarlo;
+  - muchas llamadas seguidas sin avance (umbral configurable).
+- **Pregunta**: un agente de trabajo llama a `apex_advisor_ask`.
+- **Sesión relacionada**: el registro detecta otra sesión activa con el mismo tema, o un
+  antecedente al empezar una tarea (ver «Sesiones relacionadas»).
+- **Inactividad**: el árbol lleva `learn.afterIdleMinutes` sin actividad y ha habido al
+  menos `minUserTurns` mensajes del usuario o `minToolCalls` llamadas desde la última
+  revisión. Debe correr antes que `idle-compact` (50 min por defecto); la validación de la
+  configuración avisa si no es así.
+
+Nunca se vigilan: sesiones advisor, la del bibliotecario, `apex-runner`, sesiones
+archivadas.
+
+### Tope por activación
+
+- `feed.maxChars` para pistas, consulta y aprendizaje.
+- `feed.maxPermissionChars`, más bajo, para no retrasar una decisión de permiso. Lo que no
+  cabe sigue en la cola para la siguiente activación.
+
+## Contexto y coste
+
+- **Prefijo idéntico**: prompt de sistema y herramientas iguales en todos los advisors;
+  siempre se lee de la caché.
+- **Cola que solo crece**: lo ya enviado no se edita, así que cada turno paga a precio
+  completo solo lo nuevo y el resto son lecturas de caché.
+- **Techo** (`context.maxTokens`, 60k orientativo). Al llegar, el advisor escribe una nota
+  de traspaso (≤ `context.carryOverTokens`) y apex deja el contexto en prefijo + nota. Se
+  hace con `ctx.session.hook("context")`, el mismo punto donde `redact.ts` ya reescribe lo
+  que va al modelo. La mayoría de los árboles terminan antes de llegar.
+- **Inactividad**: el recorte se hace justo antes de que caduque la caché, como
+  `idle-compact` (50 min con caché de 1 h): ese turno lee de la caché casi gratis y al
+  volver solo hay que escribir una base pequeña. Nunca se manda nada solo para mantener
+  la caché caliente.
+- **Lo antiguo se recuerda por la biblioteca**: regla del prompt — lo anterior al último
+  recorte solo se conoce buscando en la biblioteca; buscar antes de afirmar.
+
+Modelo de coste, por activación:
+
+```
+contexto_medio × precio_lectura_caché
++ entrada_nueva × precio_escritura_caché
++ salida × precio_salida
+```
+
+multiplicado por (1 + idas y vueltas de herramientas). Por día, la suma de activaciones.
+Los topes se fijan con datos de la fase 0, no a ojo. Referencia: el 2026-12-07 Hindsight
+procesó unos 73 M tokens.
+
+Aviso: por el gateway `acp` cada llamada abre una sesión de Claude Code, así que el prefijo
+que llega a Anthropic no es solo el nuestro. Hay que comprobar que hay lecturas de caché
+por esa ruta antes de fiarse del modelo de coste.
+
+### Medición
+
+`/advisor stats`: activaciones por tipo, tokens por activación, lecturas de caché,
+recortes, pistas dadas, consultas, propuestas enviadas y aceptadas por el bibliotecario,
+y el estado de los modelos (ver «Fallos de modelo»).
+
+## Pistas
+
+- Lo normal es no decir nada. Una pista solo si tiene una fuente concreta que el agente
+  de trabajo pueda comprobar (nota, skill, recuerdo).
+- Formato corto: qué hacer o dónde mirar, por qué y la fuente.
+- Límites: `hints.minIntervalMinutes` por sesión, `hints.maxPerSession`, y nunca la misma
+  pista dos veces (hash).
+- Entrega: mensaje sintético al final de la sesión de trabajo, como ya hacen `swarm.ts` y
+  `events.ts`. Va al final, así que no rompe la caché de esa sesión.
+- Los agentes de trabajo ya tratan lo que viene de la memoria como pista y no como prueba
+  (`KNOWLEDGE_RULES` en `swarm-prompts.ts`).
+
+## Consulta
+
+- `apex_advisor_ask(question)`: herramienta para los agentes de trabajo. apex resuelve la
+  raíz de la sesión que pregunta y manda la pregunta a **su** advisor.
+- Mismo patrón que los permisos: `requestID` aleatorio, promesa pendiente, respuesta con
+  `apex_advisor_answer(requestID, text, sources)`, plazo `ask.timeoutMs`.
+- Útil para «¿dónde está documentado X?», «¿qué se decidió sobre Y?», «¿qué camino tomo?».
+
+## Sesiones relacionadas
+
+Caso real que lo motiva (2026-12-08): una conversación se bifurcó y las dos copias iban
+a hacer la misma migración sobre `solverius/pgsql`. La copia tuvo que comprobar a mano
+que el Postgres ya se había reiniciado a las 02:46 y que la otra estaba exportando. Este
+mecanismo lo habría avisado antes de tocar nada.
+
+### Registro de sesiones
+
+Una ficha por árbol en `<stateDirectory>/sessions/`, con el ID de la raíz como clave.
+
+- **Lo que pone apex por código, sin tokens**:
+  - ID de la raíz, título, agente, inicio, última actividad, estado (activa, inactiva,
+    archivada);
+  - proyectos y directorios por los que ha pasado, con fecha de cada cambio;
+  - **huella**: los recursos que ha tocado, separando lectura y modificación:
+    - ficheros leídos y editados;
+    - servicios, bases de datos y otros objetos que aparecen en los argumentos de las
+      herramientas (por ejemplo `projectName`/`serviceName` de Easypanel, IDs de bases
+      de datos, IDs de flujos de n8n, zonas y dominios);
+    - rama de git;
+    - firmas de los errores que han salido.
+- **Lo que pone el advisor, sin llamada extra**: un resumen de 3 a 5 líneas (objetivo,
+  decisiones, lo pendiente) que actualiza en las activaciones que ya hace
+  (`apex_advisor_card`).
+- **Opcional**: embedding local del resumen, para encontrar temas parecidos aunque se
+  nombren distinto.
+
+Extracción de recursos:
+
+- Ficheros: de los `resources` del evento de permiso y de las entradas de las
+  herramientas de edición.
+- Herramientas MCP y de plugin: por defecto, los argumentos de tipo texto con nombres
+  como `*id`, `*Id`, `*Name`, `name`, `path`, `url`, `domain`, `host`.
+- Extractores por herramienta en la config (`related.extractors`) para lo que el defecto
+  no cubra, y para marcar qué herramientas modifican (`mutates`).
+- Shell: solo lo que se pueda sacar con seguridad (rutas, hosts); el resto no cuenta.
+
+### Detección (por código)
+
+| Caso | Cómo se detecta | Qué pasa |
+|---|---|---|
+| **Choque en paralelo** | Dos árboles activos **modifican** el mismo recurso dentro de `related.conflictWindowMinutes` (fichero, despliegue, cambio de esquema, cambio de configuración de un servicio) | Al momento y sin LLM: el permiso de la segunda sesión pasa a `ask` con el motivo («la sesión X cambió solverius/pgsql hace 2 min») y las dos sesiones reciben un aviso. Si el advisor está activo, decide con ese contexto. No cuenta para los límites de pistas. |
+| **Mismo tema en paralelo** | Recursos o nombres en común con otro árbol activo, o resúmenes parecidos por encima de `related.similarity` | Se adjunta a la siguiente activación del advisor, que decide si da la pista |
+| **Antecedente** | Al empezar una tarea o cambiar de objetivo: búsqueda en el registro por recursos y nombres, por embeddings si los hay, y por título con `session.list({ search })` de OpenCode | Los `related.maxResults` más parecidos, con su antigüedad, van adjuntos a esa activación; el advisor da la pista si vienen al caso |
+
+Formato de las pistas en la sesión de trabajo:
+
+```
+[apex · en paralelo] «Migrar Hindsight a solverius_pgsql» (otra sesión, activa hace 2 min)
+está cambiando solverius/pgsql: cambió su imagen a las 02:46. Coordina antes de tocarlo.
+
+[apex · antecedente] Hace 3 días, «…» (proyecto X). Se decidió: … Quedó pendiente: …
+Ficha: apex_session_card ses_…
+```
+
+Para saber más, el agente de trabajo usa `apex_session_card(id)` (devuelve la ficha) o
+`apex_advisor_ask`. Nunca se inyecta la conversación entera de otra sesión.
+
+### Límites
+
+- **Entre proyectos de clientes distintos** la pista solo lleva título, proyecto y fecha.
+  El resumen y los recursos solo se comparten entre proyectos del mismo grupo
+  (`related.groups`), para no pasar datos de un cliente a otro. Los choques sí se avisan
+  siempre, porque el recurso es el mismo.
+- **El registro es de una máquina**: no ve sesiones de otras (Hermes, el portátil). Para
+  eso habría que publicar las fichas en una biblioteca compartida (fase posterior).
+- **Sesiones anteriores al registro**: sin ficha. Se pueden rellenar con una pasada única
+  o quedarse solo con el título, que `session.list` ya permite buscar.
+- **Falsos choques**: dos sesiones que editan el mismo fichero a propósito (una revisa lo
+  de la otra). El paso a `ask` es reversible por la persona y la ventana es corta.
+
+## Sesiones movidas de proyecto
+
+`session.move` conserva el ID; por eso todo va ligado al ID de la raíz y no al directorio.
+Al llegar `session.moved`:
+
+| Pieza | Qué pasa | Qué hace apex |
+|---|---|---|
+| Recolector y temporizadores | Cada instancia de apex solo ve los eventos de su directorio (`isForeignEvent` en `events.ts`): la vieja deja de ver la sesión y la nueva la empieza a ver a mitad | La instancia nueva toma la cola y el cursor del registro de la máquina; la vieja cancela sus temporizadores (aprendizaje, `idle-compact`) |
+| Advisor del árbol | Vive fuera del proyecto (directorio temporal): no se mueve | La relación raíz → advisor pasa al registro de la máquina, en vez de `ctx.storage` (que puede ser por directorio; se comprueba en la fase 0), así que sobrevive a reinicios y a cambios de directorio |
+| Contexto del advisor | Su prompt de sistema no se toca (rompería la caché) | Se añade una línea a la actividad: «movida de A a B a las HH:MM» |
+| Ficha del registro | Cambian directorio y proyecto | Se añade el nuevo al historial; las búsquedas de antecedentes y de biblioteca miran todos los proyectos por los que pasó |
+| Lo aprendido | Lo anterior al cambio pertenece al proyecto viejo | Cada bloque de actividad lleva el proyecto de su momento; las propuestas usan ese |
+
+## Aprendizaje y bibliotecario
+
+### Propuestas
+
+El advisor del árbol, al activarse por inactividad, revisa la actividad nueva y manda
+propuestas con `apex_advisor_propose`. Responder «nada» es lo normal.
+
+| Tipo | Qué es |
+|---|---|
+| `skill` | Procedimiento reutilizable: crear uno nuevo o parchear uno aprendido |
+| `skill.suggest` | Cambio sugerido a una skill curada por personas; nunca se edita sola |
+| `lesson` | Regla del entorno o del proyecto + su porqué |
+| `preference` | Preferencia de la persona, con su cita literal |
+| `correction` | Lo que la biblioteca daba por cierto, lo que es verdad ahora y la evidencia |
+
+Cada propuesta lleva evidencia (cita del usuario o paso concreto, sesión de origen),
+proyecto, persona si aplica, y una confianza.
+
+### Reglas de calidad (tomadas de Hermes Agent)
+
+- Solo lo que está fundamentado en la conversación.
+- Lecciones, no registros: regla generalizable + porqué, sin fechas ni números de PR.
+- Preferir skills de clase y parchear antes que crear.
+- Una preferencia solo es permanente si la persona dice «siempre» o «a partir de ahora».
+- No se captura: fallos de entorno, errores pasajeros, «X no funciona», tareas puntuales,
+  intentos fallidos presentados como buena práctica.
+
+### Bibliotecario (`apex-librarian`)
+
+- Agente oculto, definido como el advisor. Una sesión por servidor de OpenCode.
+- Por cada propuesta: busca en la biblioteca, decide crear, actualizar o descartar, y
+  escribe con las herramientas que tenga permitidas.
+- Su entrada son propuestas ya resumidas: sesión pequeña y barata.
+- La aprobación se expresa con permisos: herramientas de escritura en `allow` (entra sola)
+  o en `ask` (espera a la persona).
+
+### Skills aprendidas
+
+- El bibliotecario las escribe en `<stateDirectory>/learn/skills/<id>/SKILL.md` (prefijo
+  `learned-`). Es lo único que escribe en disco de apex, y el guard de apex le limita la
+  escritura a ese directorio.
+- apex las carga con `ctx.skill.transform` y las recarga con `ctx.skill.reload()` sin
+  reiniciar.
+- Choque de id con una skill que no es aprendida: se convierte en `skill.suggest`.
+
+### Registro y vuelta atrás
+
+- `tool.execute.after` sobre la sesión del bibliotecario: cada escritura queda en
+  `<stateDirectory>/learn/ledger.jsonl` (herramienta, entrada resumida, resultado,
+  propuesta de origen, hash antes/después si es un fichero).
+- Skills: copia antes de cada escritura y `/learn rollback <id|last>`.
+- Backends externos: no siempre se puede borrar; la vuelta atrás es una `correction`.
+
+### Escáner y entradas no fiables
+
+- Antes de llegar al bibliotecario: `curl … | sh` y similares, envío de datos a hosts
+  externos, marcadores `[SECRET:…]` o `[apex::…]`, patrones de secretos del redact,
+  Unicode invisible, tamaño máximo.
+- Lo marcado por el escáner y lo que viene de sesiones con entrada no fiable (despertadas
+  por eventos de apex: Beeper, webhooks, correo; o con mucho contenido web) queda siempre
+  pendiente de la persona.
+
+### Pasada nocturna
+
+En una sesión aparte (contexto limpio, sin caché que cuidar), programada:
+
+- fusiona notas y skills duplicadas;
+- cuenta usos de las skills aprendidas (`tool.execute.after` sobre la herramienta `skill`):
+  sin uso 14 días → `stale`; 30 días → archivada (sale de la carga, sigue en disco).
+  Nunca borra; las fijadas (`pin`) se saltan.
+
+## Biblioteca y permisos
+
+- La biblioteca es lo que el agente tenga permitido: no hay código de ningún backend en
+  apex.
+- Advisor: solo herramientas de lectura de la biblioteca, más las suyas.
+- Bibliotecario: lectura y escritura de la biblioteca, más escritura en el directorio de
+  skills aprendidas.
+- Cambio necesario: hoy `ensureAdvisorAgent` sustituye los permisos del agente por una
+  lista fija (`deny *`, `allow execute`, `allow apex_advisor_decide`). Pasa a ser
+  base fija + las reglas que el usuario ponga para ese agente en su configuración de
+  opencode + las herramientas propias al final (la última coincidencia gana).
+- Las sesiones advisor viven en el directorio temporal: las notas del proyecto se le dan
+  con rutas absolutas.
+
+Forma orientativa en la configuración de opencode (el formato exacto de `permission` en
+v2 se comprueba en la fase 0):
+
+```jsonc
+{
+  "agent": {
+    "apex-advisor": {
+      "permission": { "localmem_search": "allow", "hindsight_search_pages": "allow", "read": "allow" }
+    },
+    "apex-librarian": {
+      "permission": { "localmem_*": "allow", "hindsight_ingest_document": "ask", "read": "allow" }
+    }
+  }
+}
+```
+
+## Configuración prevista (apex)
+
+```jsonc
+{
+  "advisor": {
+    "enabled": true,
+    "model": "tier:fast",               // nivel, "proveedor/modelo#variante" o lista de candidatos
+    "decisive": false,
+    "roles": { "permissions": true, "hints": true, "ask": true, "learn": true },
+    "feed": { "maxChars": 12000, "maxPermissionChars": 3000 },
+    "context": { "maxTokens": 60000, "carryOverTokens": 4000 },
+    "hints": { "minIntervalMinutes": 15, "maxPerSession": 5 },
+    "ask": { "timeoutMs": 60000 },
+    "learn": { "afterIdleMinutes": 10, "minUserTurns": 6, "minToolCalls": 12 },
+    "librarian": { "model": "tier:fast", "nightly": "0 4 * * *" },
+    "related": {
+      "enabled": true,
+      "conflictWindowMinutes": 30,
+      "similarity": 0.8,                // solo si hay embeddings
+      "maxResults": 3,
+      "groups": [["solverius", "opencode-apex"]],   // proyectos que comparten resumen
+      "extractors": [
+        { "tool": "bf-easypanel*", "keys": ["projectName", "serviceName"], "mutates": ["*mutation*", "*destructive*"] }
+      ]
+    }
+  }
+}
+```
+
+- `tier:fast` exige sacar la resolución de niveles y el mantenimiento de modelos de
+  `swarm.ts` a `core/model-tiers.ts`; ver «Fallos de modelo».
+
+## Fallos de modelo
+
+### Situación actual (revisada en el código el 2026-12-08)
+
+- El único mantenimiento de modelos es el del swarm, que es opcional (`modules.swarm`;
+  en la configuración de ejemplo del paquete, `opencode-apex.jsonc`, viene apagado).
+- Con el swarm encendido, el advisor queda casi fuera:
+  - el swarm escucha `session.execution.failed` de todas las sesiones sin mirar el
+    agente, así que un fallo de cuota o saldo (`QUOTA_ERROR_TYPES`, o un 402) en una
+    sesión advisor **sí** bloquea ese proveedor; pero el bloqueo solo cambia los modelos
+    de los roles del swarm, y el advisor sigue con su modelo fijo (`advisor.model`);
+  - efecto lateral: un fallo del advisor puede hacer que los roles del swarm cambien de
+    modelo;
+  - la reanudación tras un fallo de cuota (`resumeRoot`) solo se aplica a las sesiones
+    raíz de `build` y `plan`;
+  - otros fallos (5xx, modelo que ya no existe, respuesta sin llamar a la herramienta) no
+    los detecta nadie;
+  - la revisión del catálogo (`model.updated`) solo mira los candidatos de los niveles del
+    swarm: si el modelo del advisor desaparece del catálogo, nadie lo nota;
+  - sin comprobar: las sesiones advisor viven en el directorio temporal y no se sabe si
+    el `ctx.session.get` del swarm llega a leerlas; si falla, el error solo se registra.
+- Cuando el modelo del advisor falla, apex espera los 10 s del plazo, deja el permiso como
+  estaba (llega a la persona como pregunta) y lo apunta en la auditoría como «sin decisión
+  del advisor (timeout/error)». No recuerda el fallo: con el proveedor caído, cada permiso
+  vuelve a esperar 10 s.
+
+### Diseño (fase 1)
+
+1. **Niveles y mantenimiento fuera del swarm** (`core/model-tiers.ts`): resolución de
+   `tier:<nivel>`, catálogo (`model.updated`), bloqueos por cuota con enfriamiento y el
+   fichero de estado común (hoy `apex-swarm.json`), usados por el swarm, el advisor y el
+   bibliotecario. `advisor.model` y `librarian.model` admiten un nivel o una lista de
+   candidatos en orden. Un proveedor sin cuota queda fuera para todos: el bloqueo que hoy
+   es un efecto lateral pasa a ser intencionado.
+2. **El advisor vigila sus propias sesiones** (las reconoce con `isAdvisorSession`, y el
+   bibliotecario las suyas), sin filtrar por directorio porque viven en el temporal:
+   - fallo de cuota o saldo → bloqueo del proveedor en el estado común y cambio de las
+     sesiones advisor al siguiente candidato con `ctx.session.switchModel`, como hace el
+     swarm con sus roles;
+   - modelo fuera del catálogo → siguiente candidato en la próxima activación;
+   - otros fallos (5xx, red, respuesta inválida) → se cuentan como fallos seguidos.
+3. **Cortacircuitos**: tras `failover.breakerAfterFailures` fallos o plazos agotados
+   seguidos, el advisor se salta durante `failover.breakerMinutes`:
+   - permisos: llegan a la persona al momento, sin la espera de 10 s;
+   - consulta: `apex_advisor_ask` responde al instante «advisor no disponible» en vez de
+     agotar su plazo;
+   - pistas y aprendizaje: se aplazan; la cola del árbol se conserva;
+   - un solo aviso en la sesión raíz por cada corte («el advisor no responde: modelo X,
+     error Y; los permisos te llegan directamente durante N min»), como mensaje sintético
+     sin reanudar la sesión;
+   - al vencer, la siguiente activación hace de prueba: si sale bien, se cierra el corte.
+4. **Turno sin respuesta = fallo del protocolo**: si el turno del advisor acaba bien
+   (`session.execution.succeeded`) sin haber llamado a su herramienta (hoy
+   `takeAdvisorAnswered` ya lo distingue y solo deja la sesión sin leer), cuenta como fallo
+   del modelo para el cortacircuitos. Varios seguidos con el mismo modelo → siguiente
+   candidato.
+5. **Visibilidad**: `/advisor stats` muestra el modelo en uso por papel, los fallos por
+   tipo, los bloqueos activos y si el cortacircuitos está abierto.
+
+Ante un error de cuota, pistas y aprendizaje se aplazan hasta que acabe el enfriamiento en
+vez de pasar a un modelo caro: no son urgentes. Los permisos pasan al siguiente candidato,
+y si no hay, a la persona.
+
+```jsonc
+"advisor": {
+  "model": ["tier:fast", "opencode/big-pickle"],   // candidatos en orden
+  "failover": { "breakerAfterFailures": 3, "breakerMinutes": 10 }
+}
+```
+
+## Valores por defecto
+
+Antonio quiere que `modules.swarm` venga activado por defecto (decisión del 2026-12-08).
+
+Dónde está hoy el `false`:
+
+- `index.ts`: `validatedConfig.modules?.swarm ?? false`;
+- el comentario de `modules.swarm` en `core/config.ts` («Desactivado por defecto»);
+- la tabla de módulos y el ejemplo de `modules` del `README.md`;
+- `opencode-apex.jsonc` (`"swarm": false`) y `docs/SWARM.md`.
+
+Qué cambia para quien actualice sin tener `modules.swarm` en su configuración:
+
+- `build` pasa a orquestar y delega en seis subagentes (explore, researcher, fixer, oracle,
+  git-ops, observer), con sus prompts y un modelo por nivel.
+- `swarm.autoAllow` (por defecto `true`) sube de `ask` a `allow` llamadas inofensivas por
+  rol: comandos de inspección, la web para researcher y oracle, ediciones dentro del
+  proyecto para fixer, delegación para build. Menos preguntas, pero cambia lo que se
+  pregunta sin que la persona lo haya pedido.
+- Modelos: los candidatos de cada nivel salen de `DEFAULT_TIERS` (`opencode-go/…` y luego
+  los gratuitos). Si ninguno está en el catálogo de la persona, el rol se queda con el
+  modelo de la sesión: no rompe, pero no aporta.
+- Más sesiones (los subagentes) y, por tanto, otro reparto del consumo.
+
+Encaja con este diseño: con el swarm encendido, el mantenimiento de modelos ya está
+activo; y `core/model-tiers.ts` (fase 1) hace que advisor y bibliotecario lo usen aunque
+alguien apague el swarm.
+
+Para publicarlo:
+
+- CHANGELOG en «Changed», con cómo volver atrás (`"modules": { "swarm": false }`).
+- Aviso al actualizar, una sola vez, en la primera sesión raíz: lo cubre el tour de
+  bienvenida (`docs/design/TOUR.md`, paso «Qué ha cambiado»).
+- `swarm.autoAllow` se queda en `true` (decisión del 2026-12-08): el aviso y el tour lo
+  explican, con cómo ponerlo en `false`.
+- Versión **2.0.0**, junto con el resto de este diseño y el tour.
+
+## Fases
+
+0. **Comprobaciones y medida, sin tocar producción**:
+   - si las reglas de `agent.<id>.permission` de la config de opencode llegan a
+     `ctx.agent.transform`;
+   - si hay lecturas de caché por la ruta del modelo elegido (en especial `acp`);
+   - si un mensaje sintético en la sesión de trabajo se comporta como se espera;
+   - volumen real de actividad por hora tras el filtro, con sesiones de esta máquina;
+   - a qué instancia llega `session.moved` (la del directorio viejo, la del nuevo o
+     ambas), y si los subagentes se mueven con la raíz;
+   - si `ctx.storage` es por directorio;
+   - si `session.list` desde un plugin ve sesiones de otros proyectos;
+   - si `session.execution.failed` de las sesiones advisor (en el directorio temporal)
+     llega a la instancia que las creó, y con qué tipos de error.
+1. **Base**: registro de la máquina con el ID de la raíz como clave; recolector, filtro,
+   cola y cursor por árbol; manejo de `session.moved`; actividad adjunta a los permisos;
+   permisos del agente configurables; `core/model-tiers.ts` y fallos de modelo
+   (candidatos, bloqueos, cortacircuitos, turno sin respuesta); `modules.swarm` activado
+   por defecto; techo de contexto; `/advisor stats`. Tests con dependencias inyectadas, como `test/idle-compact.test.ts`.
+2. **Pistas, consulta y sesiones relacionadas**: activación por tarea nueva y señales,
+   `apex_advisor_hint`, `apex_advisor_ask`/`answer`, límites anti-ruido; fichas con huella
+   y resumen (`apex_advisor_card`, `apex_session_card`), choques en paralelo, temas
+   paralelos y antecedentes.
+3. **Aprendizaje**: activación por inactividad, `apex_advisor_propose`, escáner,
+   bibliotecario, skills aprendidas, registro y rollback.
+4. **Pasada nocturna** y `/learn promote` (subir una skill aprendida al config server).
+
+## Riesgos
+
+- **Latencia de permisos**: la actividad adjunta alarga el turno. Mitigación: tope propio
+  y como mucho una búsqueda en la biblioteca por decisión.
+- **Ruido de las pistas**: mitigación con fuente obligatoria, límites y medición de
+  cuántas se usan.
+- **Coste con muchos árboles a la vez**: cada advisor solo trabaja cuando se activa; los
+  topes de `feed` y `context` acotan cada activación.
+- **Inyección de instrucciones** desde el contenido de las sesiones: actividad marcada
+  como datos, escáner y aprobación obligatoria para entradas no fiables.
+- **Caché por el gateway `acp`**: sin comprobar; puede invalidar el modelo de coste.
+- **Fuga entre clientes** por las sesiones relacionadas: mitigación con `related.groups`
+  (fuera del grupo, solo título, proyecto y fecha).
+- **Falsos choques** o choques que no se ven (recursos que solo aparecen dentro de un
+  comando de shell): la detección cubre lo que los extractores saben leer, no más.
+
+## Preguntas abiertas
+
+- Cómo llega a la persona un permiso en `ask` del bibliotecario, que trabaja en segundo
+  plano: la propia sesión en la app, o una cola `/learn pending` con aviso en la siguiente
+  sesión raíz.
+- Si hay varios servidores de OpenCode en la misma máquina, ¿un bibliotecario por
+  servidor basta o hace falta uno por máquina?
+- Perfil por persona: si basta con notas `preference` en la biblioteca que el advisor usa
+  al dar pistas, o si se inyecta un perfil corto al empezar cada sesión.
+- Umbrales por defecto (señales, intervalo de pistas, techo de contexto, ventana de
+  choque), a fijar con los datos de la fase 0.
+- Sesiones de otras máquinas: si las fichas se publican en una biblioteca compartida, y
+  cuáles (solo choques sobre recursos de producción, o también resúmenes).
+- Bifurcaciones de una conversación: si el registro las enlaza con la original para
+  avisar desde el primer momento.
+
+## Historia
+
+- **2026-12-08 (primera versión)**: módulo `learn` con agente `apex-learner` que revisaba
+  la sesión al quedar inactiva, almacén propio de skills y lecciones y preferencias en
+  Hindsight (banco de perfiles aparte, al estilo de Honcho). La fase 0 era sanear
+  Hindsight; se hizo el mismo día (1.3.1, Haiku vía gateway `acp`, sin consolidaciones ni
+  páginas fallando) y ya no es requisito de este diseño.
+- **2026-12-08 (esta versión)**: Antonio descarta atar el aprendizaje a Hindsight; la
+  biblioteca pasa a ser cualquier herramienta permitida al agente. Se toma el advisor como
+  base, con un advisor por árbol y un único escritor, y el coste se controla con
+  activación por eventos, filtro de entrada y techo de contexto.
+- **2026-12-08 (ampliación)**: registro de sesiones de la máquina con ficha por árbol,
+  detección de choques, temas paralelos y antecedentes, y la regla de ligar todo al ID de
+  la sesión raíz para que mover una sesión de proyecto no rompa nada.
+- **2026-12-08 (fallos de modelo)**: se comprueba que el mantenimiento de modelos del
+  swarm no cubre al advisor; se añaden candidatos, bloqueos compartidos, cortacircuitos y
+  detección de turnos sin respuesta a la fase 1.
+- **2026-12-08 (valores por defecto)**: Antonio decide activar `modules.swarm` por
+  defecto, con `swarm.autoAllow` en `true`, y publicar como 2.0.0 todo este diseño junto
+  con el tour de bienvenida.
+- **2026-12-08 (plan)**: se añade la lista de tareas adjunta al plan, en un documento
+  aparte (`docs/design/PLAN.md`).
