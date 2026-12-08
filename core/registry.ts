@@ -71,36 +71,37 @@ function sleepSync(ms: number): void {
 }
 
 /**
- * Quita un bloqueo caducado sin la carrera de «mirar la edad y luego borrar» (oracle, 7): el
- * bloqueo se aparta con `rename` a un nombre único (atómico) y se mira la edad de LO APARTADO.
- * Si era viejo, se borra. Si era un bloqueo vivo que alguien creó entre medias, se devuelve a
- * su sitio. Devuelve "retry" (seguir intentando) o "busy" (hay un bloqueo vivo).
- * Residuo conocido: si otro proceso ocupa el sitio justo al devolverlo, el apartado se descarta.
+ * Quita un bloqueo caducado. Se mira la edad ANTES de tocar nada: si el bloqueo es fresco
+ * (lo tiene un proceso vivo) se devuelve "busy" y no se mueve. Solo un bloqueo caducado se
+ * aparta con `rename` a un nombre único y se borra.
+ *
+ * Por qué NO se devuelve nunca lo apartado: en Linux `rename(2)` reemplaza un directorio vacío
+ * que ya exista en el destino. Si se devolviera el bloqueo apartado con `rename(grave, lock)`,
+ * podría pisar en silencio el bloqueo que otro proceso acaba de crear en ese hueco, y los dos
+ * entrarían en la sección crítica a la vez. Por eso el bloqueo caducado se borra y punto.
+ *
+ * Devuelve "retry" (seguir intentando) o "busy" (hay un bloqueo vivo).
+ * Residuo conocido: dos procesos que retiran el MISMO bloqueo caducado a la vez pueden
+ * apartar un bloqueo fresco que el primero acaba de crear entre su `statSync` y su `renameSync`.
+ * Es una ventana de microsegundos que solo aparece con dos retiradas simultáneas de un bloqueo
+ * ya caducado; no se cubre aquí para no volver a devolver nada a su sitio.
  */
 export function removeStaleLock(lock: string, staleMs: number): "retry" | "busy" {
+  let age: number
+  try {
+    age = Date.now() - statSync(lock).mtimeMs
+  } catch {
+    return "retry" // ya no estaba: alguien lo soltó
+  }
+  if (age <= staleMs) return "busy" // bloqueo vivo: no se toca
   const grave = `${lock}.stale-${process.pid}-${randomUUID()}`
   try {
     renameSync(lock, grave)
   } catch {
-    return "retry" // ya no estaba: alguien lo soltó
+    return "retry" // lo retiró otro entre medias
   }
-  let age: number
-  try {
-    age = Date.now() - statSync(grave).mtimeMs
-  } catch {
-    return "retry"
-  }
-  if (age > staleMs) {
-    rmSync(grave, { recursive: true, force: true })
-    return "retry"
-  }
-  try {
-    renameSync(grave, lock)
-    return "busy"
-  } catch {
-    rmSync(grave, { recursive: true, force: true })
-    return "retry"
-  }
+  rmSync(grave, { recursive: true, force: true })
+  return "retry"
 }
 
 /**
@@ -109,8 +110,12 @@ export function removeStaleLock(lock: string, staleMs: number): "retry" | "busy"
  * 560 de 800 actualizaciones. Un bloqueo más viejo que `staleMs` es de un
  * proceso muerto y se retira. Si no se consigue en `waitMs`, se sigue sin él
  * (mejor una posible pérdida que dejar sin plan a la sesión) y se avisa.
+ *
+ * `waitMs` por defecto (15 s) es MAYOR que `staleMs` (10 s): un bloqueo de un proceso muerto
+ * caduca antes de que se acabe la espera, así que se retira y se escribe con bloqueo. Con la
+ * espera más corta (5 s) los que esperaban a un bloqueo fantasma escribían SIN bloqueo.
  */
-export function withFileLock<T>(file: string, run: () => T, waitMs = 5000, staleMs = 10_000): T {
+export function withFileLock<T>(file: string, run: () => T, waitMs = 15_000, staleMs = 10_000): T {
   mkdirSync(dirname(file), { recursive: true })
   const lock = `${file}.lock`
   const rootID = file

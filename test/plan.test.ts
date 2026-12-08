@@ -169,12 +169,17 @@ for (let i = 0; i < Number(n); i++)
   commitRecord("ses_conc", (r) => ({ ...r, [tag]: (r[tag] ?? 0) + 1, total: (r.total ?? 0) + 1 }), dir)
 `,
 )
-const procs = ["a", "b", "c"].map((tag) =>
-  Bun.spawn([process.execPath, writer, join(lockDir, "reg"), "60", tag], { stdout: "ignore", stderr: "inherit" }),
+const tags = ["a", "b", "c", "d", "e", "f"]
+const procs = tags.map((tag) =>
+  Bun.spawn([process.execPath, writer, join(lockDir, "reg"), "200", tag], { stdout: "ignore", stderr: "inherit" }),
 )
 await Promise.all(procs.map((p) => p.exited))
 const conc = readRecord("ses_conc", join(lockDir, "reg"))
-check("3 procesos × 60 escrituras concurrentes: ninguna se pierde", conc.total === 180 && conc.a === 60 && conc.b === 60 && conc.c === 60, conc)
+check(
+  "6 procesos × 200 escrituras concurrentes: ninguna se pierde",
+  conc.total === 1200 && tags.every((g) => conc[g] === 200),
+  conc,
+)
 
 // Un bloqueo de un proceso muerto (más viejo que la caducidad) se retira solo.
 const staleDir = join(lockDir, "stale")
