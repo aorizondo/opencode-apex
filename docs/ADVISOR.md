@@ -102,19 +102,19 @@ the original permission is left untouched: you get the normal prompt.
 
 | `decisive` | Effect on the permission | Message |
 | --- | --- | --- |
-| `true` | the advisor's `allow` / `deny` replaces the effect. A `deny` blocks the call | the deny reason |
-| `false` (default) | the effect is **not** changed: you still get the prompt | `⚖ apex.advisor: <decision> — <reason>` is added to it |
+| `true` (default since 2.0.0) | the advisor's `allow` / `deny` replaces the effect. A `deny` blocks the call | the deny reason |
+| `false` | the effect is **not** changed: you still get the prompt | `⚖ apex.advisor: <decision> — <reason>` is added to it |
 
 ## Configuration
 
 The advisor module is **on by default** (`modules.advisor`). Set `"advisor": false` in
-`modules` to turn it off. The values below are the defaults, except `model` and `decisive`:
+`modules` to turn it off. The values below are the defaults, except `model`:
 
 ```jsonc
 "modules": { "advisor": true },
 "advisor": {
   "model": "opencode/big-pickle",   // "providerID/modelID"; pick a fast, cheap one. Unset = the default model
-  "decisive": true,                 // default false: only advise, never change the effect
+  "decisive": true,                 // default true since 2.0.0; false = only advise, never change the effect
   "evaluate": "ask-only",           // "ask-only" | "all" (every tool call — much slower)
   "timeoutMs": 10000,               // wait this long for an answer, then leave the permission as it was
   "actions": [],                    // tool names to judge; empty = all

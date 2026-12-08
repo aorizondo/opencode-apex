@@ -81,7 +81,7 @@ but are overridden by the local file.
 Each module has exactly one switch, under `modules`:
 
 ```jsonc
-"modules": { "redact": true, "cred": true, "extras": true, "agentRequest": false, "swarm": false, "idleCompact": false, "events": true, "advisor": true, "guard": false, "browser": false, "tempAccess": true, "endpoints": true, "automations": true }
+"modules": { "redact": true, "cred": true, "extras": true, "agentRequest": false, "swarm": true, "idleCompact": false, "events": true, "advisor": true, "guard": false, "browser": false, "tempAccess": true, "endpoints": true, "automations": true }
 ```
 
 | Module | Default when the key is omitted |
@@ -92,7 +92,7 @@ Each module has exactly one switch, under `modules`:
 | `agentRequest` | **off** (sends `agents.<x>.request` headers and body, which OpenCode 2.x drops, see [AGENT-REQUEST.md](AGENT-REQUEST.md)) |
 | `idleCompact` | **off** (compacts idle top-level sessions, see [Idle compact](#idle-compact)) |
 | `plan` | **off** (task list kept by code from the swarm's delegations, see [Plan](#plan)) |
-| `swarm` | **off** (build as orchestrator plus specialist subagents with model tiers, see [SWARM.md](SWARM.md)) |
+| `swarm` | **on** since 2.0.0; `false` turns it off (build as orchestrator plus specialist subagents with model tiers, see [SWARM.md](SWARM.md)) |
 | `events` | on |
 | `advisor` | on |
 | `guard` | **off** (it can block the agent if its rules are wrong, so you opt in) |

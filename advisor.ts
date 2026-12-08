@@ -195,7 +195,8 @@ export function register(
   return Effect.gen(function* () {
     if (!config.enabled) return
 
-    const decisive = config.decisive ?? false
+    // Por defecto true desde 2.0.0 (LEARN.md, «Valores por defecto»); `decisive: false` solo anota.
+    const decisive = config.decisive ?? true
     const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS
     // Plantilla: fichero (relativo, con creación por defecto) > inline > default
     const templateFile = readOrCreateTemplate(
@@ -395,7 +396,7 @@ function applyDecision(
 export function createDefaultAdvisorConfig(): AdvisorConfig {
   return {
     enabled: true,
-    decisive: false,
+    decisive: true,
     evaluate: "ask-only",
     timeoutMs: DEFAULT_TIMEOUT_MS,
     actions: [],

@@ -286,7 +286,8 @@ const advisorConfigSchema = z.object({
   promptTemplate: z.string().optional(),
   promptTemplateFile: z.string().optional(),
   actions: z.array(z.string()).default(() => []),
-  decisive: z.boolean().default(false),
+  // Por defecto true desde 2.0.0: el advisor resuelve los `ask` (LEARN.md, «Valores por defecto»).
+  decisive: z.boolean().default(true),
   evaluate: z.enum(["ask-only", "all"]).default("ask-only"),
   timeoutMs: z.number().int().positive().default(10000),
   location: z.string().optional(),
@@ -387,7 +388,7 @@ export const apexConfigSchema = z.object({
   cred: credConfigSchema.default(() => ({ minLength: 6, kdbx: { ...DEFAULT_CRED_KDBX } })),
   extras: extrasConfigSchema.default(() => extrasConfigSchema.parse({})),
   events: eventsConfigSchema.default(() => ({ routing: "all" as const, subscriptions: [], server: {}, tools: defaultEventsTools() })),
-  advisor: advisorConfigSchema.default(() => ({ actions: [], decisive: false, evaluate: "ask-only" as const, timeoutMs: 10000, processContext: true })),
+  advisor: advisorConfigSchema.default(() => ({ actions: [], decisive: true, evaluate: "ask-only" as const, timeoutMs: 10000, processContext: true })),
   guard: guardConfigSchema.default(() => ({
     mode: "report" as const,
     fallback: "keep" as const,
@@ -415,7 +416,7 @@ export const apexConfigSchema = z.object({
       extras: z.boolean().optional(),
       // Desactivado por defecto: envía agents.<x>.request (headers/body), que OpenCode 2.x ignora.
       agentRequest: z.boolean().optional(),
-      // Desactivado por defecto: build orquestador + subagentes con modelo por nivel (swarm.ts).
+      // Activado por defecto desde 2.0.0 (index.ts): build orquestador + subagentes con modelo por nivel (swarm.ts). `false` lo apaga.
       swarm: z.boolean().optional(),
       // Desactivado por defecto: compacta las sesiones raíz tras `idleCompact.afterMinutes` inactivas.
       idleCompact: z.boolean().optional(),
