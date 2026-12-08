@@ -296,7 +296,11 @@ viables tras el banco de fase 0:
 - **(b) `ctx.permission.assert`** desde `execute.before`, con la acción
   **`apex_conflict`** y el recurso: OpenCode evalúa las reglas y pregunta. No depende del
   orden de los hooks y ni `swarm.autoAllow` ni los defaults del guard la tocan porque es
-  una acción propia. Sin probar todavía (pendiente en `ROADMAP.md` #2).
+  una acción propia. Probado (fase 0, 2026-12-08), con tres matices: con el ruleset por
+  defecto (`allow *`) pasa **sin preguntar**, así que apex debe inyectar antes una regla
+  `apex_conflict: ask` por `agent.transform`; un rechazo con mensaje falla con
+  `Tool.Error` (capturable, con el motivo de la persona); un rechazo sin mensaje
+  **interrumpe la fibra** que llamó, así que el assert corre en una fibra aparte.
 
 En ambos, quien quiera silenciar o endurecer el freno pone una regla para la acción del
 freno en su configuración.
@@ -442,6 +446,9 @@ En una sesión aparte (contexto limpio, sin caché que cuidar), programada:
   biblioteca quedaría denegada aunque `ensureAdvisorAgent` la permita. Hay que sumar a los
   defaults las herramientas de lectura permitidas al advisor y añadir las reglas de
   `apex-librarian` (escritura solo en la biblioteca y en `<stateDirectory>/learn/skills/`).
+  Las escrituras en disco fuera del proyecto emiten además `external_directory` con el
+  directorio como recurso (`<dir>/*`, comprobado en la fase 0): la base del bibliotecario
+  lo permite solo para esas rutas.
 - En las sesiones del advisor y del bibliotecario ningún `ask` tiene quien lo conteste:
   la base fija convierte `ask` en `deny` (la del bibliotecario deja la propuesta en
   `/learn pending`, ver arriba).
@@ -545,7 +552,10 @@ Forma en la configuración de opencode (V2, **comprobada en el banco de fase 0 e
    - fallo de cuota o saldo → bloqueo del proveedor en el estado común y cambio de las
      sesiones advisor al siguiente candidato con `ctx.session.switchModel`, como hace el
      swarm con sus roles;
-   - modelo fuera del catálogo → siguiente candidato en la próxima activación;
+   - modelo fuera del catálogo → siguiente candidato en la próxima activación. Ojo
+     (fase 0): pedir un modelo inexistente **no da error**, OpenCode usa otro en
+     silencio; se detecta comparando el modelo pedido con el usado (`message.model`) o
+     vigilando `model.updated`, nunca esperando un fallo;
    - otros fallos (5xx, red, respuesta inválida) → se cuentan como fallos seguidos.
 3. **Cortacircuitos**: tras `failover.breakerAfterFailures` fallos o plazos agotados
    seguidos, el advisor se salta durante `failover.breakerMinutes`:

@@ -61,15 +61,25 @@ sesiones con el modelo gratuito `opencode/big-pickle`. Nada tocó producción.
    leer las reglas del usuario: OpenCode ya las compone detrás. Ojo: `ctx.agent.transform`
    **no ve** los agentes definidos en el config del usuario (`editor.get` los devuelve
    undefined incluso tras recarga); solo ve los de serie y los creados por transforms.
-2. ◐ **Freno de choques.** Correlación verificada: `tool.hook("execute.before")` corre
-   **antes** que `permission.hook("evaluate")` para la misma llamada, y el
-   `source.id` del permiso **es** el `Tool.CallID` de `execute.before`
-   (`call_8eea…` idéntico en ambos). Con eso el freno puede hacerse en `evaluate`
-   (efecto → `ask`) usando los argumentos cacheados por call id — mecanismo (a) —
-   siempre que el hook de apex se registre después de los de swarm/guard (el host los
-   recorre en orden de registro). `ctx.permission.assert` (mecanismo b) queda sin probar.
-   Extra: la respuesta a un permiso por API es `{"decision": "once"|"always"|"reject"}`.
-3. ⏳ `external_directory` en las escrituras del bibliotecario fuera del temporal.
+2. ✅ **Freno de choques: los dos mecanismos caracterizados.**
+   - (a) Correlación verificada: `tool.hook("execute.before")` corre **antes** que
+     `permission.hook("evaluate")` para la misma llamada, y el `source.id` del permiso
+     **es** el `Tool.CallID` de `execute.before`. El freno puede hacerse en `evaluate`
+     (efecto → `ask`) con los argumentos cacheados por call id, registrando el hook
+     después de los de swarm/guard.
+   - (b) `ctx.permission.assert` probado: con el ruleset por defecto (`allow *`) la
+     acción `apex_conflict` **pasa sola, sin preguntar** — hace falta inyectar antes una
+     regla `{action: "apex_conflict", effect: "ask"}` (por `agent.transform` o en las
+     reglas de la sesión). Con la regla: queda pendiente con `metadata.reason` visible,
+     y la respuesta decide: `once` → el assert vuelve bien; `reject` con mensaje → falla
+     con `Tool.Error` y el mensaje («no toques pgsql»), capturable; `reject` sin mensaje
+     → **interrumpe la fibra** («ends the current step»): si apex lo llama desde un
+     watcher propio, debe correr en una fibra aparte o el watcher muere (le pasó a la
+     sonda). Respuesta por API: `{"decision": "once"|"always"|"reject", "message"?}`.
+3. ✅ **`external_directory`**: una escritura fuera del proyecto emite DOS evaluaciones
+   para la misma llamada (mismo `source.id`): `external_directory` con recurso
+   `<dir>/*` y `edit` con el fichero. La base del bibliotecario debe permitir
+   `external_directory` para las rutas de la biblioteca, además de la herramienta.
 
 ### Sesiones y eventos
 
@@ -88,7 +98,11 @@ sesiones con el modelo gratuito `opencode/big-pickle`. Nada tocó producción.
    directorio). Tipos de error de `execution.failed` reales: pendiente. OJO: en el banco
    **no se observó ningún `session.created` en el bus** (ni al crear por API ni al crear
    el hijo el subagent); el enlace raíz→hija se hace con `parentID`
-   (`session.get`/`list`), no esperando ese evento.
+   (`session.get`/`list`), no esperando ese evento. OJO 2: pedir un **modelo
+   inexistente** (`opencode/no-existe-123`) no falla: OpenCode usa otro modelo en
+   silencio (respondió `big-pickle`). Para «modelo fuera del catálogo» el mantenimiento
+   no puede esperar un error: tiene que comparar el modelo pedido con el usado
+   (`message.model`) o vigilar el catálogo (`model.updated`).
 8. ⏳ Escrituras concurrentes al registro con varios servidores (releer-cambiar-escribir,
    como `commitState`): regla de diseño, prueba pendiente.
 9. ✅ **Compactación nativa sin modelo**: `session.hook("compaction")` +
@@ -155,5 +169,6 @@ sesiones con el modelo gratuito `opencode/big-pickle`. Nada tocó producción.
   añadiendo las comprobaciones nuevas de la revisión (assert del freno de choques,
   escrituras concurrentes, compactación nativa, external_directory del bibliotecario).
 - **2026-12-08 (noche)**: banco de pruebas aislado en `/tmp/apex-f0` (OpenCode 2.4.5 +
-  plugin sonda) y primera tanda de veredictos: resueltos 1, 4, 5, 6, 9, 15, 17, 18 y 20;
-  parciales 2, 7, 10, 11, 14 y 19; quedan 3, 8, 12, 13, 16 y los visuales 21–23.
+  plugin sonda) y dos tandas de veredictos: resueltos 1–6, 9, 15, 17, 18 y 20; parciales
+  7, 10, 11, 14 y 19; quedan 8, 12, 13, 16 y los visuales 21–23 (los visuales y el gasto
+  en `acp` necesitan a Antonio).
