@@ -550,7 +550,7 @@ export function register(
               sessionID: sessionID as never,
               text,
               description: "apex · plan",
-              resume: false,
+              resume: true,
             } as never)
           }).pipe(
             Effect.catchCause((cause) =>
