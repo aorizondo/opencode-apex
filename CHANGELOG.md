@@ -7,6 +7,7 @@ All notable changes to `opencode-apex`. Format based on
 
 ### Changed
 
+- Plan agent prompt: steps are executable by Build without guessing (one global numbering S1, S2…; per step the specialist, files, dependencies, parallel group and a done-when command), decisions it adds are marked "pending (agent)", plans stay under ~120 lines with background in an appendix, and plan files go only in the folder its instructions name. New limits in Plan: no listing of secret stores or gateway configs, no shared-memory writes, and a blocked path is reported in one line instead of investigated.
 - Swarm subagents are terse (`swarm-prompts.ts`, shared rules): no narration between tool calls, independent calls batched in one turn, and a final report of at most 15 lines plus up to 3 "Worth recording" bullets. Chat text only; code, docs and commits keep their style. Antonio's measure of one day: reused fixer sessions read 48–70M cached tokens over 200+ one-call turns.
 - Silent notes (`[apex…]`) never cut the work or the final answer: the model acts on them quietly and carries on; the shadow suffix and rule were rewritten, `shadow()` replaces the previous suffix, and the plan, memory and parallel-session notes were reworded to match.
 - Plan reminder on idle: one note per open step (new, added or reopened), not one per state change; the noticed steps are kept in `noticedOpen` (the old `closeNoticeHash` is read once to migrate and no longer written).

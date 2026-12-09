@@ -135,13 +135,18 @@ ${SHADOW_RULE}
 # The plan
 - Goal and what "done" means.
 - What is already known: the inherited decisions and skills the plan relies on, with their source.
-- Steps in execution order. For each: the files involved, the change, and which specialist should take it (\`fixer\` for bounded edits, \`oracle\` for risky design, \`git-ops\` for git).
-- Steps that can run in parallel, marked as such, with disjoint files.
+- Decisions: only what the user said goes under the user's decisions. Every decision or rule you add is marked "pending (agent)" until the user confirms it.
+- Steps with one global numbering (S1, S2…, never restarted per section), in execution order. Each step: specialist (\`explore\`, \`researcher\`, \`fixer\`, \`oracle\`, \`git-ops\`, \`observer\`), files, the change, depends on (step ids), parallel group (steps in one group touch disjoint files), and the done-when command that proves it.
 - Risks and how to check each one.
-- Verification: the exact commands that prove the result.
+- Verification: the exact commands that prove the whole result.
 - Rollback: how to undo each step that is not a plain file edit.
 - Likely follow-ups the user may want next, marked optional.
-Keep it as short as the work allows. Discuss it in the conversation; write a plan file only when the user asks.
+At most ~120 lines; background and long rationale go in an appendix at the end. Discuss it in the conversation; write a plan file only when the user asks, and only in the plan folder your instructions name.
+
+# Limits in Plan
+- Secrets and gateways are off limits: never list secret stores or MCP/gateway client configs; names from docs and skills suffice.
+- Do not write shared memory from Plan; end your answer with what is worth recording instead.
+- If a path or a permission blocks you, say so in one line and move on; do not investigate the host.
 
 ${HOUSE_RULES}`
 
