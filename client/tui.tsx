@@ -9,6 +9,12 @@
  *     detallado en el editor, f pantalla completa, Esc cierra.
  *   - El pie del prompt muestra el avance («plan 6/9 · ▶ 7») mientras la raíz tenga pasos abiertos.
  *
+ * Refresco sin repintar: la vista vive en un store de solid-js. Cada `plan.updated` se aplica con
+ * `reconcile(…, { key: "id", merge: true })`, así que los pasos son los mismos objetos y solo cambian
+ * las propiedades que cambian. Las filas son `<For>` sobre el store, y la posición del cursor es el id
+ * del paso (no el índice). El reloj es una sola señal de 1 s que solo leen los textos de duración del
+ * paso en curso y del total; el intervalo no corre si el plan está cerrado y nada está en curso.
+ *
  * Datos: RPC `apex-ui` del servidor (rpc-ui.ts): `plan.view` para leer, `plan.detail` para el detalle y el
  * evento `plan.updated` para refrescar. Los tiempos se cuentan con la hora del servidor (`now`), así que el
  * desfase del reloj local no los altera.
@@ -16,7 +22,8 @@
  * Build: client/build.mjs genera dist/tui.js (y dist/rpc-ui.js, que este fichero importa).
  */
 
-import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js"
+import { createStore, reconcile } from "solid-js/store"
 import { Plugin } from "@opencode/plugin/tui"
 import { TextAttributes } from "@opentui/core"
 import { spawnSync } from "node:child_process"
@@ -48,8 +55,8 @@ const OPEN: ReadonlySet<PlanStepStatus> = new Set<PlanStepStatus>(["pending", "i
 /** Programas que son paginadores: abren el detalle en solo lectura, sin «copia» que avisar. */
 const PAGER_NAMES: ReadonlySet<string> = new Set(["less", "more", "most", "bat", "moar"])
 
-/** Vista guardada con el desfase del reloj: `offset` = hora del servidor − hora local al recibirla. */
-interface Snapshot {
+/** Una entrada del store: la vista y el desfase del reloj (hora del servidor − hora local al recibirla). */
+interface Entry {
   view: PlanView
   offset: number
 }
@@ -105,33 +112,42 @@ const shellQuote = (text: string): string => `'${text.replace(/'/g, "'\\''")}'`
 
 const errorText = (error: unknown): string => (error as { message?: string } | undefined)?.message ?? String(error)
 
-/** Pasos del panel con su prefijo de árbol. */
-const rowsOf = (steps: readonly PlanViewStep[]): { step: PlanViewStep; prefix: string }[] => {
-  const prefixes = treePrefixes(steps)
-  return steps.map((step, index) => ({ step, prefix: prefixes[index] ?? "" }))
-}
-
 export default Plugin.define({
   id: "apex-tui-plan",
   setup(ctx) {
     const apex = () => ctx.client.rpc(UI_RPC_DEFINITION)
 
-    // Vista por raíz de sesión. `null` = la raíz no tiene plan (se guarda para no pedirlo a cada render).
-    const [views, setViews] = createSignal<Record<string, Snapshot | null>>({})
+    // Store por raíz de sesión. `null` = la raíz no tiene plan. Cada respuesta se reconcilia con lo que hay.
+    const [views, setViews] = createStore<Record<string, Entry | null>>({})
 
-    /** Pide la vista de la raíz y la guarda con el desfase del reloj. Un fallo se lanza al llamador. */
+    /** Aplica una vista al store sin repintar lo que no cambia: pasos por id, propiedades por valor. */
+    function applyView(rootID: string, view: PlanView | null): void {
+      if (!view) {
+        setViews(rootID, null)
+        return
+      }
+      const offset = view.now - Date.now()
+      if (!views[rootID]) {
+        setViews(rootID, { view, offset })
+        return
+      }
+      setViews(rootID, "offset", offset)
+      setViews(rootID, "view", reconcile(view, { key: "id", merge: true }))
+    }
+
+    /** Pide la vista de la raíz y la aplica. Un fallo se lanza al llamador. */
     async function refresh(rootID: string): Promise<PlanView | null> {
       const out = (await apex()["plan.view"]({ sessionID: rootID }, { location: ctx.location })) as PlanViewOutput
       if (out.error) throw new Error(out.error)
       const view = out.plan ?? null
-      setViews((previous) => ({ ...previous, [rootID]: view ? { view, offset: view.now - Date.now() } : null }))
+      applyView(rootID, view)
       return view
     }
 
     // `plan.updated`: solo refresca las raíces que ya están en pantalla o en caché.
     const unsubscribe: unknown = apex().events.on("plan.updated", (event) => {
       const rootID = (event?.data as Partial<PlanUpdatedEvent> | undefined)?.rootID
-      if (rootID && rootID in views()) refresh(rootID).catch(() => undefined)
+      if (rootID && rootID in views) refresh(rootID).catch(() => undefined)
     })
 
     /** Copia la cita del paso (texto pegable en el prompt) por OSC 52 del renderer. */
@@ -209,7 +225,7 @@ export default Plugin.define({
       )
       const line = (): string | undefined => {
         if (!props.sessionID) return undefined
-        const view = views()[ctx.data.session.root(props.sessionID)]?.view
+        const view = views[ctx.data.session.root(props.sessionID)]?.view
         if (!view || !view.steps.some((step) => OPEN.has(step.status))) return undefined
         const { done, total, current } = view.progress
         return `plan ${done}/${total}${current ? ` · ▶ ${current.id}` : ""}`
@@ -245,32 +261,39 @@ export default Plugin.define({
       }
     }
 
-    /** Una fila del árbol: cursor, prefijo, icono, título, duración y dependencias. La nota va debajo. */
+    /**
+     * Una fila del árbol. Sus props son estables (el objeto del paso del store, funciones que leen memos),
+     * así que solo se actualizan los textos o atributos cuyo valor cambia (prefijo, cursor, estado, duración).
+     */
     function StepRow(props: {
       step: PlanViewStep
-      prefix: string
-      cursor: boolean
-      current: boolean
-      duration: number | undefined
+      prefixOf: (id: number) => string
+      cursorId: () => number | undefined
+      stepMs: (step: PlanViewStep) => number | undefined
     }) {
+      // Memos con igualdad por valor: un cambio de cursor o de prefijo solo toca las filas afectadas.
+      const prefix = createMemo(() => props.prefixOf(props.step.id))
+      const cursor = createMemo(() => props.cursorId() === props.step.id)
+      const current = createMemo(() => props.step.status === "in-progress")
+      const ms = () => props.stepMs(props.step)
       return (
         <box flexDirection="column" id={`apex-step-${props.step.id}`} flexShrink={0}>
           <box flexDirection="row">
             <text fg={ctx.theme.text.muted} flexShrink={0}>
-              {`${props.cursor ? "›" : " "} ${props.prefix}`}
+              {`${cursor() ? "›" : " "} ${prefix()}`}
             </text>
             <text fg={statusColor(props.step.status)} flexShrink={0}>
               {`${ICON[props.step.status]} `}
             </text>
             <text
-              fg={props.current ? ctx.theme.text.action.primary.focused : ctx.theme.text.base}
-              attributes={props.cursor || props.current ? TextAttributes.BOLD : TextAttributes.NONE}
+              fg={current() ? ctx.theme.text.action.primary.focused : ctx.theme.text.base}
+              attributes={cursor() || current() ? TextAttributes.BOLD : TextAttributes.NONE}
             >
               {`${props.step.id}. ${props.step.title}`}
             </text>
-            <Show when={props.duration !== undefined}>
+            <Show when={ms() !== undefined}>
               <text fg={ctx.theme.text.muted} flexShrink={0}>
-                {` · ${formatDuration(props.duration ?? 0)}`}
+                {` · ${formatDuration(ms() ?? 0)}`}
               </text>
             </Show>
             <Show when={props.step.dependsOn?.length}>
@@ -285,7 +308,7 @@ export default Plugin.define({
             </Show>
           </box>
           <Show when={props.step.note}>
-            <text fg={ctx.theme.text.muted}>{`${" ".repeat(4 + props.prefix.length)}${props.step.note}`}</text>
+            <text fg={ctx.theme.text.muted}>{`${" ".repeat(4 + prefix().length)}${props.step.note}`}</text>
           </Show>
         </box>
       )
@@ -300,44 +323,56 @@ export default Plugin.define({
       toggleFullscreen: () => void
     }) {
       const root = () => ctx.data.session.root(props.sessionID)
-      const loaded = () => root() in views()
-      const snapshot = (): Snapshot | null => views()[root()] ?? null
+      const entry = () => views[root()]
+      const view = () => entry()?.view
+      const loaded = () => root() in views
+      const steps = () => view()?.steps ?? []
 
-      // Reloj de 1 s, solo mientras el panel está montado: cuenta los tiempos en vivo.
-      const [tick, setTick] = createSignal(0)
-      const timer = setInterval(() => setTick((n) => n + 1), 1000)
-      onCleanup(() => clearInterval(timer))
+      // Reloj: una señal de 1 s, leída solo por los textos de duración. Sin plan abierto ni paso en curso, no corre.
+      const serverNow = (): number => Date.now() + (entry()?.offset ?? 0)
+      const [clock, setClock] = createSignal(serverNow())
+      const live = createMemo(() => {
+        const v = view()
+        if (!v) return false
+        return v.closedAt === undefined || v.steps.some((step) => step.status === "in-progress")
+      })
+      createEffect(() => {
+        if (!live()) return
+        setClock(untrack(serverNow))
+        const timer = setInterval(() => setClock(serverNow()), 1000)
+        onCleanup(() => clearInterval(timer))
+      })
 
-      /** Hora del servidor, corregida con el desfase de la última vista. */
-      const serverNow = (): number => {
-        tick()
-        return Date.now() + (snapshot()?.offset ?? 0)
-      }
-
-      const durationOf = (step: PlanViewStep): number | undefined => {
-        if (step.status === "in-progress" && step.startedAt !== undefined) return serverNow() - step.startedAt
+      /** Duración de un paso: en curso, desde su inicio (lee el reloj); cerrado, la del servidor. */
+      const stepMs = (step: PlanViewStep): number | undefined => {
+        if (step.status === "in-progress" && step.startedAt !== undefined) return clock() - step.startedAt
         return step.durationMs
       }
 
-      const steps = (): PlanViewStep[] => snapshot()?.view.steps ?? []
-
-      // Cursor por id: sobrevive a los refrescos. Sin cursor, el paso en curso o el primero.
-      const [cursorID, setCursorID] = createSignal<number | undefined>(undefined)
-      const cursorIndex = (): number => {
+      /** Prefijo de árbol por id: un memo que solo cambia cuando cambia la estructura. */
+      const prefixes = createMemo(() => {
         const list = steps()
-        const byId = cursorID() === undefined ? -1 : list.findIndex((step) => step.id === cursorID())
-        if (byId >= 0) return byId
-        const inProgress = list.findIndex((step) => step.status === "in-progress")
-        return inProgress >= 0 ? inProgress : 0
-      }
-      const cursorStep = (): PlanViewStep | undefined => steps()[cursorIndex()]
+        const pre = treePrefixes(list)
+        return new Map(list.map((step, index) => [step.id, pre[index] ?? ""] as const))
+      })
+      const prefixOf = (id: number): string => prefixes().get(id) ?? ""
+
+      // Cursor por id: sobrevive a los refrescos. Sin cursor válido, el paso en curso o el primero.
+      const [cursorID, setCursorID] = createSignal<number | undefined>(undefined)
+      const cursorId = createMemo((): number | undefined => {
+        const list = steps()
+        const wanted = cursorID()
+        if (wanted !== undefined && list.some((step) => step.id === wanted)) return wanted
+        return (list.find((step) => step.status === "in-progress") ?? list[0])?.id
+      })
 
       let scroll: { scrollChildIntoView(child: string): void } | undefined
 
       const move = (delta: number): void => {
         const list = steps()
         if (list.length === 0) return
-        const next = Math.min(list.length - 1, Math.max(0, cursorIndex() + delta))
+        const index = list.findIndex((step) => step.id === cursorId())
+        const next = Math.min(list.length - 1, Math.max(0, index + delta))
         const step = list[next]
         if (!step) return
         setCursorID(step.id)
@@ -370,16 +405,17 @@ export default Plugin.define({
             bind: "c",
             title: "Citar paso",
             run: () => {
-              const snap = snapshot()
-              if (snap) cite(snap.view, cursorStep())
+              const v = view()
+              const step = steps().find((candidate) => candidate.id === cursorId())
+              if (v) cite(v, step)
             },
           },
           {
             bind: "d",
             title: "Plan detallado",
             run: () => {
-              const snap = snapshot()
-              if (snap) void openDetail(root(), snap.view)
+              const v = view()
+              if (v) void openDetail(root(), v)
             },
           },
           { bind: "f", title: "Pantalla completa", run: () => props.toggleFullscreen() },
@@ -387,50 +423,48 @@ export default Plugin.define({
         ],
       }))
 
-      const barLine = (view: PlanView): string => {
-        const { done, total } = view.progress
-        const elapsed = view.closedAt !== undefined ? view.elapsedMs : serverNow() - view.createdAt
-        return `${progressBar(done, total)} ${done}/${total} hechos · ${formatDuration(elapsed)}`
+      /** Total del plan: cerrado, el del servidor; abierto, desde su creación con el reloj corregido. */
+      const totalMs = (): number => {
+        const v = view()
+        if (!v) return 0
+        return v.closedAt !== undefined ? v.elapsedMs : clock() - v.createdAt
       }
 
       return (
         <box flexDirection="column" flexGrow={1} minHeight={0} paddingLeft={1} paddingRight={1}>
           <Show
-            when={snapshot()}
+            when={view()}
             fallback={<text fg={ctx.theme.text.muted}>{loaded() ? "Esta sesión no tiene plan" : "cargando plan…"}</text>}
           >
             <box flexDirection="column" flexGrow={1} minHeight={0}>
-                <box flexDirection="column" flexShrink={0}>
-                  <text fg={ctx.theme.text.base} attributes={TextAttributes.BOLD}>
-                    {`Plan v${snapshot()!.view.version}`}
-                  </text>
-                  <text fg={ctx.theme.text.base}>{snapshot()!.view.goal}</text>
-                  <text fg={ctx.theme.text.muted}>{barLine(snapshot()!.view)}</text>
-                </box>
-                <scrollbox
-                  ref={(element: unknown) => (scroll = element as typeof scroll)}
-                  flexGrow={1}
-                  minHeight={0}
-                  paddingTop={1}
-                >
-                  <box flexDirection="column">
-                    <For each={rowsOf(steps())}>
-                      {(row) => (
-                        <StepRow
-                          step={row.step}
-                          prefix={row.prefix}
-                          cursor={cursorStep()?.id === row.step.id}
-                          current={row.step.status === "in-progress"}
-                          duration={durationOf(row.step)}
-                        />
-                      )}
-                    </For>
-                  </box>
-                </scrollbox>
-                <text fg={ctx.theme.text.muted} flexShrink={0} paddingTop={1}>
-                  ↑↓ paso · c citar · d detalle · f pantalla completa · Esc cerrar
+              <box flexDirection="column" flexShrink={0}>
+                <text fg={ctx.theme.text.base} attributes={TextAttributes.BOLD}>
+                  {`Plan v${view()?.version ?? ""}`}
                 </text>
+                <text fg={ctx.theme.text.base}>{view()?.goal ?? ""}</text>
+                <box flexDirection="row">
+                  <text fg={ctx.theme.text.muted}>
+                    {`${progressBar(view()?.progress.done ?? 0, view()?.progress.total ?? 0)} ${view()?.progress.done ?? 0}/${view()?.progress.total ?? 0} hechos`}
+                  </text>
+                  <text fg={ctx.theme.text.muted}>{` · ${formatDuration(totalMs())}`}</text>
+                </box>
               </box>
+              <scrollbox
+                ref={(element: unknown) => (scroll = element as typeof scroll)}
+                flexGrow={1}
+                minHeight={0}
+                paddingTop={1}
+              >
+                <box flexDirection="column">
+                  <For each={steps()}>
+                    {(step) => <StepRow step={step} prefixOf={prefixOf} cursorId={cursorId} stepMs={stepMs} />}
+                  </For>
+                </box>
+              </scrollbox>
+              <text fg={ctx.theme.text.muted} flexShrink={0} paddingTop={1}>
+                ↑↓ paso · c citar · d detalle · f pantalla completa · Esc cerrar
+              </text>
+            </box>
           </Show>
         </box>
       )

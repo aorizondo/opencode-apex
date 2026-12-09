@@ -27,6 +27,16 @@
   opacity: 0.6;
 }
 
+.apex-plan-notice {
+  margin: 0 0 8px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  color: #d97706;
+  background: color-mix(in srgb, #d97706 12%, transparent);
+  white-space: pre-wrap;
+}
+
 .apex-plan-error {
   margin: 0;
   color: #dc2626;

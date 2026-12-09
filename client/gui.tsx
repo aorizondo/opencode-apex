@@ -6,16 +6,24 @@
  *   - Vista rica: objetivo, barra de progreso, tiempo total en vivo, paso en curso, árbol de pasos con líneas
  *     guía, chips de estado y de dependencias, duración por paso y «Citar». El plan detallado (el fichero)
  *     se abre en el panel derecho con ctx.links.open.
- *   - Lee la vista con el RPC `apex-ui` del servidor de la sesión (rpc-ui.ts): `plan.view`. Vuelve a pedirla al
- *     cambiar de sesión, y con el evento `plan.updated` filtrado por la raíz que se muestra.
- *   - Reloj de 1 s mientras la pestaña está montada. La hora del servidor (`now` de la vista) corrige el desfase.
- *   - «Citar» adjunta el paso al compositor como cita nativa (composer.attach). Si no se puede citar, lo inserta en el prompt.
+ *   - Lee la vista con el RPC `apex-ui` del servidor de la sesión (rpc-ui.ts): `plan.view`. Se pide al cambiar
+ *     de sesión, al pulsar «Actualizar» y con el evento `plan.updated` filtrado por la raíz que se muestra.
+ *
+ * Sin repintados completos (ver el informe de la fase 6):
+ *   - La vista vive en un store. Cada respuesta se aplica con `reconcile(..., { key: "id", merge: true })`:
+ *     solo cambian los nodos de los campos que cambian; las filas (objetos con el mismo id) se conservan.
+ *   - No hay rama de «cargando» al refrescar: mientras llega la respuesta se queda lo anterior. Un fallo de
+ *     refresco es un aviso pequeño; la vista no se borra.
+ *   - El reloj es una sola señal `now` (1 s). Solo la leen los componentes `Elapsed`, que muestran la duración
+ *     de un paso en curso y el total de un plan abierto. Ningún memo de la vista depende de `now`.
+ *   - El intervalo solo corre si hay algo que contar (plan abierto o paso en curso), y se pausa con la pestaña oculta.
  *
  * Build: client/vite.config.mts genera dist/gui-experimental.cjs (vite + gui() de @opencode/plugin/gui/vite).
  * solid-js y @opencode/plugin/gui los provee la app: no se bundlean. El CSS entra con ?inline y ctx.add(Style).
  */
 
-import { createMemo, createResource, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
+import { createStore, reconcile } from "solid-js/store"
 import { Command, Panel, Plugin, Style } from "@opencode/plugin/gui"
 import type { Context, IconName, MountedSession, PanelTab } from "@opencode/plugin/gui"
 import {
@@ -62,32 +70,14 @@ interface Guide {
 
 const NO_GUIDE: Guide = { columns: [], last: true }
 
-type Location = NonNullable<MountedSession["location"]>
-
-/**
- * Resultado de leer la vista: el plan (o null si la raíz no tiene lista), la raíz y el desfase del reloj
- * (`skewMs` = hora del servidor − hora local al recibirla), o un error legible.
- */
-type ViewState =
-  | { kind: "view"; rootID: string; view: PlanView | null; skewMs: number }
-  | { kind: "error"; message: string }
-
 /**
  * Pide la vista de la sesión AL SERVIDOR DE LA SESIÓN (`session.server.client`), no al local de la app
  * (`ctx.client`): con la app conectada a un servidor remoto, el local no conoce esa location («Location
  * not found», visto en vivo 2026-12-09). El cliente se lee aquí, al llamar: tras un reinicio del servidor
- * cambia. Todo va dentro del try para que ningún fallo llegue a createResource como error sin tratar.
+ * cambia.
  */
-async function fetchView(session: MountedSession, sessionID: string, location: Location): Promise<ViewState> {
-  try {
-    const out = (await session.server.client.rpc(UI_RPC_DEFINITION)["plan.view"]({ sessionID }, { location })) as PlanViewOutput
-    if (out.error) return { kind: "error", message: `apex: ${out.error}` }
-    const view = out.plan ?? null
-    return { kind: "view", rootID: out.rootID ?? "", view, skewMs: view ? view.now - Date.now() : 0 }
-  } catch (error) {
-    const message = (error as { message?: string } | undefined)?.message ?? String(error)
-    return { kind: "error", message: `no se pudo leer el plan: ${message}` }
-  }
+async function requestView(session: MountedSession, location: NonNullable<MountedSession["location"]>): Promise<PlanViewOutput> {
+  return (await session.server.client.rpc(UI_RPC_DEFINITION)["plan.view"]({ sessionID: session.id }, { location })) as PlanViewOutput
 }
 
 /**
@@ -125,7 +115,7 @@ function formatDuration(ms: number): string {
   return `${seconds}s`
 }
 
-const clock = (ms: number): string => new Date(ms).toLocaleTimeString()
+const hora = (ms: number): string => new Date(ms).toLocaleTimeString()
 
 /**
  * Guías del árbol para cada paso, según `parent` y el orden de la vista. Un ancestro dibuja su línea vertical
@@ -169,10 +159,12 @@ function treeGuides(steps: readonly PlanViewStep[]): Map<number, Guide> {
 /** Ids que se resaltan al pasar sobre un paso: él mismo, de quien depende y quien depende de él. */
 const related = (step: PlanViewStep): number[] => [step.id, ...(step.dependsOn ?? []), ...(step.dependents ?? [])]
 
-/** Tiempo de un paso: en curso, el que lleva corriendo; cerrado, el que duró. */
-function stepDuration(step: PlanViewStep, now: number): number | undefined {
-  if (step.status === "in-progress" && step.startedAt !== undefined) return now - step.startedAt
-  return step.durationMs
+/**
+ * Tiempo transcurrido. Solo este componente lee el reloj (`clock`): cuando hay `to` (un paso cerrado, un plan
+ * cerrado) no lee nada que cambie, y el texto es fijo. Es el único nodo que se repinta cada segundo.
+ */
+function Elapsed(props: { from: number; to?: number; clock: () => number }) {
+  return <>{formatDuration((props.to ?? props.clock()) - props.from)}</>
 }
 
 /** Un paso: guía del árbol, chip de estado, título, duración, dependencias, nota y «Citar». */
@@ -183,23 +175,28 @@ function StepRow(props: {
   guide: Guide
   focus: readonly number[]
   setFocus: (ids: readonly number[]) => void
-  now: number
+  clock: () => number
 }) {
   const ui = props.ctx.ui
-  const duration = () => stepDuration(props.step, props.now)
-  const rowClass = () =>
+  const running = () => props.step.status === "in-progress" && props.step.startedAt !== undefined
+  // Memos de cadena: el DOM solo se toca cuando la clase cambia de verdad (no en cada hover ni alta).
+  const rowClass = createMemo(() =>
     [
       "apex-plan-row",
       `apex-plan-row--${props.step.status}`,
       props.focus.includes(props.step.id) ? "apex-plan-row--focus" : "",
     ]
       .filter(Boolean)
-      .join(" ")
+      .join(" "),
+  )
+  const elbowClass = createMemo(() =>
+    props.guide.last ? "apex-plan-col apex-plan-col--last" : "apex-plan-col apex-plan-col--mid",
+  )
   const durationTip = () => {
     const start = props.step.startedAt
     if (start === undefined) return "sin empezar"
-    const end = props.step.finishedAt === undefined ? "en curso" : clock(props.step.finishedAt)
-    return `Inicio ${clock(start)} · Fin ${end}`
+    const end = props.step.finishedAt === undefined ? "en curso" : hora(props.step.finishedAt)
+    return `Inicio ${hora(start)} · Fin ${end}`
   }
 
   return (
@@ -213,13 +210,7 @@ function StepRow(props: {
           {(line) => <span class={line ? "apex-plan-col apex-plan-col--line" : "apex-plan-col"} />}
         </For>
         <Show when={props.step.depth > 0}>
-          <span
-            class={
-              props.guide.last
-                ? "apex-plan-col apex-plan-col--last"
-                : "apex-plan-col apex-plan-col--mid"
-            }
-          />
+          <span class={elbowClass()} />
         </Show>
       </span>
       <div class="apex-plan-body">
@@ -231,9 +222,13 @@ function StepRow(props: {
             <span class="apex-plan-id">{props.step.id}</span>
             {props.step.title}
           </span>
-          <Show when={duration() !== undefined}>
+          <Show when={running() || props.step.durationMs !== undefined}>
             <ui.Tooltip value={durationTip()}>
-              <span class="apex-plan-duration">{formatDuration(duration() ?? 0)}</span>
+              <span class="apex-plan-duration">
+                <Show when={running()} fallback={formatDuration(props.step.durationMs ?? 0)}>
+                  <Elapsed from={props.step.startedAt ?? 0} clock={props.clock} />
+                </Show>
+              </span>
             </ui.Tooltip>
           </Show>
         </div>
@@ -282,14 +277,16 @@ function StepRow(props: {
   )
 }
 
-/** Cuerpo de la pestaña con un plan: cabecera (objetivo, progreso, tiempos, detalle) y el árbol de pasos. */
-function PlanBody(props: { ctx: Context; session: MountedSession; view: PlanView; now: number }) {
+/**
+ * Cuerpo de la pestaña con un plan: cabecera (objetivo, progreso, tiempos, detalle) y el árbol de pasos.
+ * `view` es el objeto del store: sus campos se leen donde se pintan, así que un refresco solo toca esos nodos.
+ */
+function PlanBody(props: { ctx: Context; session: MountedSession; view: PlanView; clock: () => number }) {
   const [focus, setFocus] = createSignal<readonly number[]>([])
   const guides = createMemo(() => treeGuides(props.view.steps))
   const ui = props.ctx.ui
   const pct = () =>
     props.view.progress.total > 0 ? Math.round((props.view.progress.done / props.view.progress.total) * 100) : 0
-  const totalMs = () => (props.view.closedAt ?? props.now) - props.view.createdAt
 
   return (
     <>
@@ -313,7 +310,7 @@ function PlanBody(props: { ctx: Context; session: MountedSession; view: PlanView
         </div>
         <div class="apex-plan-meta">
           <span>
-            tiempo total {formatDuration(totalMs())}
+            tiempo total <Elapsed from={props.view.createdAt} to={props.view.closedAt} clock={props.clock} />
             {props.view.closedAt !== undefined ? " (cerrado)" : ""}
           </span>
           <Show when={props.view.progress.current}>
@@ -349,7 +346,7 @@ function PlanBody(props: { ctx: Context; session: MountedSession; view: PlanView
               guide={guides().get(step.id) ?? NO_GUIDE}
               focus={focus()}
               setFocus={setFocus}
-              now={props.now}
+              clock={props.clock}
             />
           )}
         </For>
@@ -358,62 +355,137 @@ function PlanBody(props: { ctx: Context; session: MountedSession; view: PlanView
   )
 }
 
-/** Contenido de la pestaña: lee el plan de la sesión routed, se actualiza en vivo y lleva el reloj. */
+/** Contenido de la pestaña: plan de la sesión routed en un store, refresco sin parpadeo y reloj mínimo. */
 function PlanPanel(props: { session: MountedSession; ctx: Context }) {
-  // Sin location (el servidor aún no la informa) no hay petición: el source es false.
-  const [state, { refetch }] = createResource(
-    () => (props.session.location ? { sessionID: props.session.id, location: props.session.location } : false),
-    (source) => fetchView(props.session, source.sessionID, source.location),
+  const ui = props.ctx.ui
+
+  // La vista: un objeto del store, que se reconcilia con cada respuesta (las filas se conservan por id).
+  const [store, setStore] = createStore<{ view: PlanView | null }>({ view: null })
+  // Sesión a la que pertenece `store.view`: mientras no llegue su respuesta, no se pinta la de otra sesión.
+  const [shownKey, setShownKey] = createSignal<string | undefined>(undefined)
+  const [rootID, setRootID] = createSignal<string | undefined>(undefined)
+  // Desfase del reloj: hora del servidor − hora local al recibir la vista.
+  const [skew, setSkew] = createSignal(0)
+  // Aviso de un refresco fallido; la vista anterior se queda.
+  const [notice, setNotice] = createSignal<string | undefined>(undefined)
+
+  // Un único reloj de 1 s. `clock` es la hora del servidor; solo la leen los componentes `Elapsed`.
+  const [now, setNow] = createSignal(Date.now())
+  const clock = () => now() + skew()
+
+  // Raíz del panel: es el contenedor que hace scroll. Un refresco no la toca (el scroll se conserva); al
+  // cambiar de sesión vuelve arriba.
+  let rootEl: HTMLDivElement | undefined
+
+  let requestSeq = 0
+  async function refresh(): Promise<void> {
+    const session = props.session
+    const location = session.location
+    if (!location) return
+    const key = session.key
+    const mine = ++requestSeq
+    try {
+      const out = await requestView(session, location)
+      // Una respuesta vieja (otra petición la ha superado, o cambió la sesión): se descarta.
+      if (mine !== requestSeq) return
+      if (out.error) {
+        setNotice(`apex: ${out.error}`)
+        return
+      }
+      const plan = out.plan ?? null
+      // El desfase solo se actualiza si cambia de verdad (>1 s): el jitter de red no debe reescribir los relojes.
+      if (plan) {
+        const measured = plan.now - Date.now()
+        if (Math.abs(measured - skew()) > 1000) setSkew(measured)
+      }
+      setRootID(out.rootID ?? "")
+      setStore("view", reconcile(plan, { key: "id", merge: true }))
+      setShownKey(key)
+      setNotice(undefined)
+    } catch (error) {
+      if (mine !== requestSeq) return
+      const message = (error as { message?: string } | undefined)?.message ?? String(error)
+      setNotice(`no se pudo leer el plan: ${message}`)
+    }
+  }
+
+  // Al tener sesión con location, se pide su plan. Cambiar de sesión dispara una petición nueva.
+  createEffect(
+    on(
+      () => (props.session.location ? props.session.key : undefined),
+      (key) => {
+        if (key === undefined) return
+        if (rootEl) rootEl.scrollTop = 0
+        void refresh()
+      },
+    ),
   )
 
-  // Reloj de 1 s, solo mientras la pestaña está montada. `serverNow` pasa a hora del servidor con el desfase.
-  const [tick, setTick] = createSignal(0)
-  const timer = setInterval(() => setTick((n) => n + 1), 1000)
-  onCleanup(() => clearInterval(timer))
-  const serverNow = () => {
-    tick()
-    const current = state()
-    return Date.now() + (current?.kind === "view" ? current.skewMs : 0)
-  }
-
-  const view = createMemo(() => {
-    const current = state()
-    return current?.kind === "view" ? current.view : null
-  })
-  const errorOf = () => {
-    const current = state()
-    return current?.kind === "error" ? current.message : ""
-  }
-
-  // `plan.updated`: vuelve a pedir la vista solo si es la raíz que se muestra. El evento es solo en vivo y
-  // llega del servidor de la sesión (el mismo al que se pide la vista).
+  // `plan.updated`: se vuelve a pedir solo si es la raíz que se muestra. El evento es solo en vivo y llega
+  // del servidor de la sesión (el mismo al que se pide la vista).
   const off = props.session.server.client.rpc(UI_RPC_DEFINITION).events.on("plan.updated", (event) => {
-    const current = state()
-    if (current?.kind === "view" && current.rootID === event.data.rootID) refetch()
+    const root = rootID()
+    if (root && event.data.rootID === root) void refresh()
   })
   onCleanup(off)
 
-  const ui = props.ctx.ui
+  // Hay algo que contar: plan abierto (el total corre) o algún paso en curso. Solo esto cambia el boolean;
+  // ningún memo de la vista depende de `now`.
+  const needsClock = createMemo(() => {
+    const view = store.view
+    return view !== null && (view.closedAt === undefined || view.steps.some((step) => step.status === "in-progress"))
+  })
+
+  let timer: ReturnType<typeof setInterval> | undefined
+  const hidden = () => typeof document !== "undefined" && document.visibilityState === "hidden"
+  function startClock(): void {
+    if (timer !== undefined || hidden()) return
+    setNow(Date.now())
+    timer = setInterval(() => setNow(Date.now()), 1000)
+  }
+  function stopClock(): void {
+    if (timer === undefined) return
+    clearInterval(timer)
+    timer = undefined
+  }
+  createEffect(() => {
+    if (needsClock()) startClock()
+    else stopClock()
+  })
+  // Pestaña oculta: se para el intervalo; al volver, se reanuda si hay algo que contar.
+  const onVisibility = () => {
+    if (hidden()) stopClock()
+    else if (needsClock()) startClock()
+  }
+  if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility)
+  onCleanup(() => {
+    stopClock()
+    if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility)
+  })
+
+  // La vista se pinta solo si es de la sesión que se ve.
+  const visiblePlan = () => (shownKey() === props.session.key ? store.view : null)
+  const fallbackText = () => {
+    if (!props.session.location) return "esperando al servidor…"
+    if (shownKey() === props.session.key) return "esta sesión no tiene plan de apex"
+    return "cargando plan…"
+  }
 
   return (
-    <div class="apex-plan-root">
+    <div class="apex-plan-root" ref={(el) => (rootEl = el)}>
       <div class="apex-plan-top">
         <span>apex · plan</span>
-        <ui.Button size="small" variant="ghost" icon="refresh" onClick={() => refetch()}>
+        <ui.Button size="small" variant="ghost" icon="refresh" onClick={() => void refresh()}>
           Actualizar
         </ui.Button>
       </div>
-      <Switch fallback={<p class="apex-plan-muted">{state.loading ? "cargando plan…" : "esperando al servidor…"}</p>}>
-        <Match when={state()?.kind === "error"}>
-          <p class="apex-plan-error">{errorOf()}</p>
-        </Match>
-        <Match when={view()}>
-          {(current) => <PlanBody ctx={props.ctx} session={props.session} view={current()} now={serverNow()} />}
-        </Match>
-        <Match when={state()}>
-          <p class="apex-plan-muted">esta sesión no tiene plan de apex</p>
-        </Match>
-      </Switch>
+      {/* Un fallo de refresco es un aviso: si hay vista, se queda y el aviso va pequeño encima. */}
+      <Show when={notice()}>
+        {(message) => <p class={visiblePlan() ? "apex-plan-notice" : "apex-plan-error"}>{message()}</p>}
+      </Show>
+      <Show when={visiblePlan()} fallback={<p class="apex-plan-muted">{fallbackText()}</p>}>
+        {(view) => <PlanBody ctx={props.ctx} session={props.session} view={view()} clock={clock} />}
+      </Show>
     </div>
   )
 }
