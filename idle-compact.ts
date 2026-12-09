@@ -28,7 +28,7 @@ import { countStat } from "./core/tour-stats.js"
 export interface IdleCompactConfig {
   /** Minutos de inactividad antes de compactar (acepta fracciones). Por defecto 50. */
   afterMinutes?: number
-  /** Solo compacta si el contexto tiene al menos estos tokens; se ignora si no hay recuento. */
+  /** Solo compacta si el contexto tiene al menos estos tokens; sin recuento se compacta igual. */
   minContextTokens?: number
   /** Volcado a memoria antes de compactar: espera hasta `timeoutMinutes` y compacta igual si no termina. */
   beforeCompact?: { enabled: boolean; timeoutMinutes: number }
@@ -42,11 +42,10 @@ export const DEFAULT_AFTER_MINUTES = 50
 /** Plazo del volcado previo si no se indica (`beforeCompact.timeoutMinutes` de la config). */
 const DEFAULT_BEFORE_COMPACT_MS = 3 * 60_000
 
-/** Lo que usa de `session.get`. */
+/** Lo que usa de `session.get`. Los tokens no están aquí: `session.tokens` es acumulado, no el contexto actual. */
 export interface SessionInfo {
   parentID?: unknown
   time?: { idle?: unknown; archived?: unknown }
-  tokens?: { total?: unknown }
 }
 
 export interface IdleCompactorDeps {
@@ -56,6 +55,8 @@ export interface IdleCompactorDeps {
   setTimer: (fn: () => void, ms: number) => unknown
   clearTimer: (handle: unknown) => void
   getSession: (sessionID: string) => Promise<SessionInfo | null>
+  /** Tokens del contexto actual (`contextTokensOf`); `undefined` si no se puede saber. */
+  contextTokens?: (sessionID: string) => Promise<number | undefined>
   compact: (sessionID: string) => Promise<void>
   log: (line: string) => void
   /** Volcado previo a la compactación: se espera antes de compactar, como mucho `beforeCompactMs`. */
@@ -66,6 +67,23 @@ export interface IdleCompactorDeps {
 
 /** Margen para comparar `time.idle` con el plazo (relojes y redondeos). */
 const IDLE_TOLERANCE_MS = 1000
+
+const count = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0)
+
+/**
+ * Tamaño del contexto actual: entrada + caché (lectura y escritura) + salida del último mensaje del
+ * asistente completado. El mensaje en curso tiene `tokens` a null y se salta. Sin mensaje completado,
+ * `undefined`. Los tokens de la sesión (`session.tokens`) son acumulados y no sirven para esto.
+ */
+export function contextTokensOf(messages: readonly unknown[]): number | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i] as { type?: unknown; tokens?: { input?: unknown; output?: unknown; cache?: { read?: unknown; write?: unknown } } | null }
+    if (message?.type !== "assistant" || !message.tokens || typeof message.tokens.input !== "number") continue
+    const tokens = message.tokens
+    return count(tokens.input) + count(tokens.output) + count(tokens.cache?.read) + count(tokens.cache?.write)
+  }
+  return undefined
+}
 
 export function createIdleCompactor(deps: IdleCompactorDeps) {
   const timers = new Map<string, unknown>()
@@ -119,9 +137,13 @@ export function createIdleCompactor(deps: IdleCompactorDeps) {
       if (idleAt !== undefined && deps.now() - idleAt < deps.afterMs - IDLE_TOLERANCE_MS)
         return deps.log(`${sessionID} omitida: hubo actividad (inactiva desde hace ${Math.round((deps.now() - idleAt) / 1000)} s)`)
       if (compacted.has(sessionID)) return deps.log(`${sessionID} omitida: ya compactada desde el último turno`)
-      const tokens = info.tokens?.total
-      if (deps.minContextTokens !== undefined && typeof tokens === "number" && tokens < deps.minContextTokens)
-        return deps.log(`${sessionID} omitida: contexto de ${tokens} tokens (< ${deps.minContextTokens})`)
+      if (deps.minContextTokens !== undefined) {
+        // Sin recuento (no hay mensaje completado o no se pudo leer) se compacta igual, como sin mínimo.
+        const tokens = deps.contextTokens ? await deps.contextTokens(sessionID) : undefined
+        if (tokens === undefined) deps.log(`${sessionID} contexto sin recuento: se compacta igual`)
+        else if (tokens < deps.minContextTokens)
+          return deps.log(`${sessionID} omitida: contexto de ${tokens} tokens (< ${deps.minContextTokens})`)
+      }
       compacted.add(sessionID)
       if (deps.beforeCompact) await dumpFirst(sessionID, deps.beforeCompact)
       // Marca antes de compactar: el evento de fin de compactación puede llegar antes que la promesa.
@@ -245,6 +267,11 @@ export function register(ctx: Plugin.Context, config: IdleCompactConfig = {}): E
       clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
       getSession: (sessionID) =>
         Effect.runPromise(ctx.session.get({ sessionID: sessionID as never })).then((info) => info as unknown as SessionInfo),
+      contextTokens: (sessionID) =>
+        Effect.runPromise(ctx.session.context({ sessionID: sessionID as never })).then(
+          (messages) => contextTokensOf(messages as readonly unknown[]),
+          () => undefined,
+        ),
       compact: (sessionID) => Effect.runPromise(ctx.session.compact({ sessionID: sessionID as never } as never)).then(() => countStat("idleCompact", "compacted")),
       log: (line) => pluginLog("info", `[apex.idle-compact] ${line}`),
     })

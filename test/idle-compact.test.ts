@@ -4,7 +4,7 @@
  */
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
-const { createIdleCompactor } = await import(`${APEX}/idle-compact.ts`)
+const { createIdleCompactor, contextTokensOf } = await import(`${APEX}/idle-compact.ts`)
 const { apexConfigSchema } = await import(`${APEX}/core/config.ts`)
 
 let passed = 0
@@ -101,11 +101,39 @@ console.log("\n3. Se omiten")
 
 console.log("\n4. Tokens y errores")
 {
-  const h = harness({ a: idleSession(1_000_000, { tokens: { total: 100 } }), b: idleSession(1_000_000) }, { minContextTokens: 1000 })
-  h.compactor.arm("a")
-  h.compactor.arm("b")
+  // Contexto pequeño se omite; grande compacta; sin recuento compacta igual.
+  const sizes: Record<string, number | undefined> = { a: 100, b: 50_000, c: undefined }
+  const h = harness({ a: idleSession(1_000_000), b: idleSession(1_000_000), c: idleSession(1_000_000) }, {
+    minContextTokens: 1000,
+    contextTokens: async (id: string) => sizes[id],
+  })
+  for (const id of ["a", "b", "c"]) h.compactor.arm(id)
   await h.advance(60_000)
-  check("bajo el mínimo se omite; sin recuento se ignora el mínimo", h.compacted.join() === "b", h.compacted)
+  check("contexto pequeño se omite; grande y sin recuento compactan", [...h.compacted].sort().join() === "b,c", h.compacted)
+  check("el contexto pequeño deja una línea con sus tokens", h.logs.some((l: string) => l.includes("contexto de 100 tokens")), h.logs)
+  check("sin recuento se registra y compacta igual", h.logs.some((l: string) => l.includes("sin recuento")), h.logs)
+}
+{
+  // Sin minContextTokens no se consulta el contexto.
+  let asked = 0
+  const h = harness({ a: idleSession(1_000_000) }, { contextTokens: async () => (asked++, 1) })
+  h.compactor.arm("a")
+  await h.advance(60_000)
+  check("sin minContextTokens no se consulta y compacta", asked === 0 && h.compacted.join() === "a", asked)
+}
+{
+  // Recuento del contexto: último mensaje del asistente completado.
+  const usage = (input: number, output: number, read: number, write: number) => ({
+    type: "assistant",
+    tokens: { input, output, reasoning: 0, cache: { read, write } },
+  })
+  check("suma entrada, salida y caché del último completado", contextTokensOf([usage(1, 2, 3, 4)]) === 10)
+  check("usa el último, no la suma de todos", contextTokensOf([usage(1, 1, 1, 1), usage(5, 5, 5, 5)]) === 20)
+  check("salta el mensaje en curso (tokens null)", contextTokensOf([usage(1, 2, 3, 4), { type: "assistant", tokens: null }]) === 10)
+  check("ignora los mensajes que no son del asistente", contextTokensOf([{ type: "user", payload: { text: "hola" } }]) === undefined)
+  check("sin mensajes no hay recuento", contextTokensOf([]) === undefined)
+}
+{
   const e = harness({ a: idleSession(1_000_000) }, { compact: async () => { throw new Error("boom") } })
   e.compactor.arm("a")
   await e.advance(60_000)

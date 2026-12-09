@@ -553,7 +553,7 @@ const planConfigSchema = z.object({
 const idleCompactConfigSchema = z.object({
   // Acepta fracciones (0.5 = 30 s). Con la caché de prompt de 1 h, 50 deja margen.
   afterMinutes: z.number().positive().default(50),
-  // Solo se aplica si la sesión informa de su recuento de tokens; si no, se ignora.
+  // Tamaño del contexto del último mensaje completado (entrada + caché + salida); sin recuento, compacta igual.
   minContextTokens: z.number().int().nonnegative().optional(),
 })
 

@@ -400,7 +400,7 @@ Latencia objetivo: menos de 50 ms, con el registro en memoria. Sin tokens de mod
 - Build: línea `[step N]`, y `apex_plan_update` con `verified`, `verifiedNote` y `closeNote`.
   `ORACLE_PROMPT` con bloque `VERDICT`.
 - Plugin: intentos desde los eventos (`plan.ts:1422-1465`), líneas `tune`, `blockedMs` (nuevo en `timed`).
-- **Salida:** 30 intentos reales; 0 huérfanos sin cerrar; `tokens.total` y el orden
+- **Salida:** 30 intentos reales; 0 huérfanos sin cerrar; los tokens por intento y el orden
   de eventos verificados (§13, riesgos 4 y 8); al menos el 95 % con `expectedMin`; cuadre del 100 %
   con los pasos del plan; 60 tokens o menos de coste de Build por delegación.
 
@@ -434,11 +434,12 @@ como medida experimental.
 
 **Otros riesgos**
 
-4. **Campos de sesión sin verificar.** `idle-compact.ts:49` lee `tokens.total`, pero el esquema de
-   OpenCode en `node_modules` define `tokens { input, output, reasoning, cache }` sin `total`
-   (`@opencode/schema/dist/session.d.ts:130-137`). Si es así, `minContextTokens` (`core/config.ts:556`)
-   se ignora sin aviso. En F1: comprobarlo, y decidir si el registro suma `session.step.ended`
-   (`@opencode/client/dist/effect/generated/client.d.ts:1081-1110`) o usa el total de la sesión.
+4. **Campos de sesión (resuelto).** El `tokens` de la sesión no tiene `total` y es acumulado de toda
+   la sesión (comprobado en la base de datos: coincide con la suma de los mensajes del asistente), no el
+   tamaño del contexto. Cada mensaje del asistente trae su propio `tokens` (nulo mientras corre);
+   `idleCompact.minContextTokens` ya usa el último completado (`contextTokensOf`). En F1 el registro
+   suma los `tokens` de los mensajes de la sesión hija, o `session.step.ended`
+   (`@opencode/client/dist/effect/generated/client.d.ts:1081-1110`).
 5. **Coste 0 no es barato.** `cost: 0` es autoritativo: gratis o cubierto por suscripción
    (`@opencode/ai/dist/schema/events.d.ts:19-22`). Un modelo gratis sale en 0 aunque consuma cuota;
    la decisión por coste necesita también tokens.

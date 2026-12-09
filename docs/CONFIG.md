@@ -308,7 +308,7 @@ warm the cache.
 ```
 
 - `afterMinutes` (default `50`, fractions allowed): idle time before compacting.
-- `minContextTokens` (optional): skip smaller contexts. Applied only when the session reports a token count.
+- `minContextTokens` (optional): skip smaller contexts. The size is input + cache read + cache write + output of the last completed assistant message. If it can't be read, the session is compacted anyway.
 
 The timer starts when the session goes idle and resets on any new activity. It skips subagents, archived and deleted
 sessions and sessions already compacted since their last turn. Each decision is one `[apex.idle-compact]` log line.

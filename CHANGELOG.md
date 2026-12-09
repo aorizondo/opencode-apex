@@ -14,6 +14,7 @@ All notable changes to `opencode-apex`. Format based on
 
 ### Fixed
 
+- **`idleCompact.minContextTokens` never applied.** The check read a token total the session never reports, so every idle session was compacted. It now uses the context of the last completed assistant message (`contextTokensOf` in `idle-compact.ts`); with no count it still compacts.
 - **Filler lines after silent notes in ACP sessions.** The notes that ask the model to end its turn
   without text made Claude Code (via the ACP bridge) ask for a visible reply, and the model wrote a
   filler sentence. In sessions of the bridge the notes now ask for a single U+200B character as the
