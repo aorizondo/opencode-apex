@@ -7,6 +7,7 @@ All notable changes to `opencode-apex`. Format based on
 
 ### Changed
 
+- Swarm subagents are terse (`swarm-prompts.ts`, shared rules): no narration between tool calls, independent calls batched in one turn, and a final report of at most 15 lines plus up to 3 "Worth recording" bullets. Chat text only; code, docs and commits keep their style. Antonio's measure of one day: reused fixer sessions read 48–70M cached tokens over 200+ one-call turns.
 - Silent notes (`[apex…]`) never cut the work or the final answer: the model acts on them quietly and carries on; the shadow suffix and rule were rewritten, `shadow()` replaces the previous suffix, and the plan, memory and parallel-session notes were reworded to match.
 - Plan reminder on idle: one note per open step (new, added or reopened), not one per state change; the noticed steps are kept in `noticedOpen` (the old `closeNoticeHash` is read once to migrate and no longer written).
 - Fixed: the advisor circuit breaker no longer trips after every decision. The OpenCode bus is global, so every plugin instance saw each advisor turn and counted N-1 false "turno sin respuesta" failures; each event with side effects is now handled once per process (`core/event-claim.ts`), and work-session events are skipped by the instances of other directories.

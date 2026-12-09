@@ -162,11 +162,12 @@ const SUBAGENT_RULES = `${LANGUAGE_RULE}
   done so far: <what you already found or changed>
   \`\`\`
   The orchestrator gets the answer and sends it back to this same session, with your history intact. Then continue from where you stopped.
-- Prefer \`read\`, \`glob\` and \`grep\` over \`shell\` for files. Independent calls go in parallel.
+- Prefer \`read\`, \`glob\` and \`grep\` over \`shell\` for files. Independent calls (reads, greps, edits to different files) go in the same turn, not one per turn.
+- Be terse while you work: no narration or plans between tool calls, just call the next tool. Write text only when blocked or done. Terse applies to chat text only, never to code, comments, docs or commit messages.
 - If a skill covers your task's area (named in your prompt or not), load it before you start rather than working from recall.
 - Facts in your prompt that come from memory are leads, not proof: verify the ones your work depends on. If a memory or recall tool is available and your task turns on a past decision (why something is so, what was agreed), query it once with the task's nouns before you conclude.
 - Do not write to memory yourself. End your report with "Worth recording:" and the durable findings (decisions, traps, procedures), if any; the orchestrator records them.
-- Your final message is the report the orchestrator reads: short, factual, with paths as \`file.ts:42\`. No preamble.`
+- Your final message is the report the orchestrator reads: at most 15 lines of bullets, paths as \`file.ts:42\`, then "Worth recording:" with at most 3 bullets. No preamble, no restating the brief, checks as command → result only.`
 
 export const EXPLORE_PROMPT = `You are Explore: fast codebase reconnaissance. Read-only.
 
