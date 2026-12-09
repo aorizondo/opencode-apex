@@ -505,6 +505,8 @@ const planConfigSchema = z.object({
   minSteps: z.number().int().min(1).default(3),
   // Nota al quedar ociosa la raíz con pasos sin terminar.
   closeCheck: z.boolean().default(true),
+  // Al delegar un paso que espera a otros sin terminar: warn avisa y delega, block no delega, off no hace nada.
+  dependencies: z.enum(["warn", "block", "off"]).default("warn"),
 })
 
 const idleCompactConfigSchema = z.object({

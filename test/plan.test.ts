@@ -27,8 +27,14 @@ const {
   appendPanelLine,
   panelRootFor,
   renderPlanHtml,
+  checkTree,
+  stepWaitingOn,
+  readySteps,
+  orderedSteps,
+  delegationVerdict,
 } = await import(`${APEX}/plan.ts`)
 const { readRecord, commitRecord, notePlace, listRecords } = await import(`${APEX}/core/registry.ts`)
+const { apexConfigSchema } = await import(`${APEX}/core/config.ts`)
 
 let passed = 0
 let failed = 0
@@ -290,6 +296,83 @@ const htmlPlan = createPlan({ goal: "Probar <b>&\"", steps: [{ title: "Paso <scr
 const html = renderPlanHtml(htmlPlan)
 check("HTML del plan escapa el objetivo y los títulos", html.includes("Probar &lt;b&gt;&amp;&quot;") && html.includes("Paso &lt;script&gt;") && !html.includes("<script>"))
 check("HTML del plan sin botones (solo lectura)", !html.includes("<button") && !html.includes("<script"))
+
+// --- árbol de pasos: subpasos y dependencias (fase 5) -------------------------
+
+const bad = (steps: unknown[]) => checkTree(createPlan({ goal: "g", steps: steps as never }, t0).steps)
+check("árbol válido: sin error", bad([{ title: "a" }, { title: "b", parent: 1 }, { title: "c", dependsOn: [1] }]) === null)
+check("ciclo de padres rechazado", /ciclo/.test(bad([{ title: "a", parent: 2 }, { title: "b", parent: 1 }]) ?? ""))
+check("ciclo de dependencias rechazado", /ciclo/.test(bad([{ title: "a", dependsOn: [2] }, { title: "b", dependsOn: [1] }]) ?? ""))
+check("hijo que depende de su padre rechazado (deadlock)", /ciclo/.test(bad([{ title: "a" }, { title: "b", parent: 1, dependsOn: [1] }]) ?? ""))
+check("paso que depende de sí mismo rechazado", /sí mismo/.test(bad([{ title: "a", dependsOn: [1] }]) ?? ""))
+check("paso que es su propio padre rechazado", /propio padre/.test(bad([{ title: "a", parent: 1 }]) ?? ""))
+check("dependencia a id inexistente rechazada", /depende del paso 9, que no existe/.test(bad([{ title: "a", dependsOn: [9] }]) ?? ""))
+check("padre inexistente rechazado", /no existe/.test(bad([{ title: "a", parent: 4 }]) ?? ""))
+
+const tree = createPlan({
+  goal: "árbol",
+  steps: [{ title: "Raíz" }, { title: "Hijo", parent: 1 }, { title: "Nieto", parent: 2 }, { title: "Suelto", dependsOn: [2] }],
+}, t0)
+check("espera: el padre espera a sus hijos abiertos", JSON.stringify(stepWaitingOn(tree, 1)) === "[2]")
+check("espera: el hijo espera a su dependencia; el dependiente, a su paso", JSON.stringify(stepWaitingOn(tree, 4)) === "[2]")
+check("listos: solo la hoja sin esperas", JSON.stringify(readySteps(tree)) === "[3]", readySteps(tree))
+
+const nested = patchStep(tree, 3, { status: "delivered" }, t0 + 1)
+check("cierre del padre: al entregar el nieto, el hijo queda entregado", nested.steps.find((s: { id: number }) => s.id === 2)?.status === "delivered")
+check("cierre en cadena: el abuelo también", nested.steps.find((s: { id: number }) => s.id === 1)?.status === "delivered")
+check("tras cerrar, el dependiente queda listo", JSON.stringify(readySteps(nested)) === "[4]", readySteps(nested))
+const reopened = patchStep(nested, 3, { status: "in-progress" }, t0 + 2)
+check("reabrir un hijo reabre al padre", reopened.steps.find((s: { id: number }) => s.id === 1)?.status === "pending")
+const skipped = patchStep(tree, 2, { status: "skipped" }, t0 + 3)
+check("saltado cuenta como terminado para la espera", JSON.stringify(stepWaitingOn(skipped, 4)) === "[]")
+const fail = patchStep(tree, 3, { status: "failed" }, t0 + 4)
+check("fallido no cuenta como terminado: su padre sigue esperando", JSON.stringify(stepWaitingOn(fail, 2)) === "[3]" && fail.steps[0].status === "pending", stepWaitingOn(fail, 2))
+
+const orderTree = orderedSteps(tree).map((x: { step: { id: number }; depth: number }) => `${x.step.id}:${x.depth}`).join(",")
+check("orden de vista: hijos tras su padre, con profundidad", orderTree === "1:0,2:1,3:2,4:0", orderTree)
+
+const treeLines = renderPlan(tree).split("\n")
+check("render: hijos con sangría por nivel", treeLines[2] === "  · 2 Hijo · espera a: 3" && treeLines[3] === "    · 3 Nieto", treeLines)
+check("render: 'espera a' en pasos que esperan", treeLines[1] === "· 1 Raíz · espera a: 2" && treeLines[4] === "· 4 Suelto · espera a: 2", treeLines)
+check("render: línea 'Listos' al final", treeLines[treeLines.length - 1] === "Listos: 3", treeLines)
+const treeMd = renderPlanMarkdown(tree).split("\n")
+check("markdown: hijos con sangría y 'espera a'", treeMd.includes("  - [ ] 2. Hijo — espera a: 3 <!-- step: 2 -->") && treeMd.includes("    - [ ] 3. Nieto <!-- step: 3 -->"), treeMd)
+check("markdown: línea 'Listos'", treeMd.includes("Listos: 3"))
+const treeHtml = renderPlanHtml(tree)
+check("HTML: sangría y 'espera a'", treeHtml.includes("&nbsp;&nbsp;&nbsp;&nbsp;Hijo") && treeHtml.includes("espera a: 3"))
+
+// Regresión: un plan plano (sin parent ni dependsOn) se ve exactamente igual que antes.
+const flat = createPlan({ goal: "g", steps: [{ title: "a" }, { title: "b" }] }, t0)
+check("regresión: render plano exacto", renderPlan(flat) === "[apex · plan v1] Objetivo: g\n· 1 a\n· 2 b", renderPlan(flat))
+check("regresión: markdown plano sin sangría ni 'Listos'", renderPlanMarkdown(flat).includes("- [ ] 1. a <!-- step: 1 -->") && !renderPlanMarkdown(flat).includes("Listos"))
+check("regresión: sin dependencias, todos los pendientes están listos", JSON.stringify(readySteps(flat)) === "[1,2]")
+check("regresión: sin 'parent' ni 'dependsOn' en los pasos", flat.steps.every((s: object) => !("parent" in s) && !("dependsOn" in s)))
+
+// Cambios del árbol con apex_plan_update (applyUpdate)
+const grown = applyUpdate(flat, { add: [{ title: "x" }, { title: "y", dependsOn: [3] }] }, t0 + 5)
+check("add: los pasos nuevos reciben IDs consecutivos desde lastID + 1", grown.steps.map((s: { id: number }) => s.id).join(",") === "1,2,3,4" && grown.lastID === 4, grown.steps)
+check("add: dependsOn puede apuntar a un paso nuevo del mismo add", JSON.stringify(grown.steps[3].dependsOn) === "[3]" && checkTree(grown.steps) === null)
+const cyclic = applyUpdate(grown, { set: [{ id: 3, dependsOn: [4] }] }, t0 + 6)
+check("update que crea un ciclo: se detecta en checkTree", /ciclo/.test(checkTree(cyclic.steps) ?? ""))
+const unparented = applyUpdate(tree, { set: [{ id: 2, parent: null }] }, t0 + 7)
+check("set parent null: el paso pasa a raíz", unparented.steps[1].parent === undefined && checkTree(unparented.steps) === null)
+check("set parent 0 (como lo manda la tool): el paso pasa a raíz", applyUpdate(tree, { set: [{ id: 2, parent: 0 }] }, t0 + 7).steps[1].parent === undefined)
+const removedParent = applyUpdate(tree, { remove: [1] }, t0 + 8)
+check("quitar un padre suelta a sus hijos", removedParent.steps.find((s: { id: number }) => s.id === 2)?.parent === undefined)
+const removedDep = applyUpdate(tree, { remove: [2] }, t0 + 9)
+check("quitar un paso borra las dependencias que lo nombraban", removedDep.steps.find((s: { id: number }) => s.id === 4)?.dependsOn === undefined && checkTree(removedDep.steps) === null)
+
+// Freno de dependencias (función pura; el gancho execute.before la usa)
+check("freno off: deja pasar aunque espere", delegationVerdict("off", 4, [3, 5]).action === "pass")
+check("freno sin esperas: deja pasar", delegationVerdict("block", 4, []).action === "pass")
+const block = delegationVerdict("block", 4, [3, 5])
+check("freno block: texto del bloqueo", block.action === "block" && block.text === "[apex · plan] step 4 waits on: 3, 5 (not finished)", block)
+const warn = delegationVerdict("warn", 4, [3])
+check("freno warn: avisa y no bloquea", warn.action === "warn" && warn.text.startsWith("[apex · plan] step 4 waits on: 3 (not finished)"), warn)
+
+// Config: por defecto avisa
+const defaults = apexConfigSchema.parse({})
+check("config plan.dependencies por defecto: warn", defaults.plan.dependencies === "warn", defaults.plan)
 
 // -----------------------------------------------------------------------------
 

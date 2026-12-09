@@ -24,7 +24,7 @@ import type { Scope } from "effect"
 import { randomUUID } from "node:crypto"
 import { mkdirSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
-import type { Plugin } from "@opencode/plugin/effect"
+import { Tool, type Plugin } from "@opencode/plugin/effect"
 import { commitRecord, listRecords, notePlace, readRecord, type RootRecord } from "./core/registry.js"
 import { resolveRootSessionID } from "./core/advisor-session.js"
 import { sayHidden } from "./core/hidden-messages.js"
@@ -45,6 +45,10 @@ export interface PlanStep {
   specialist?: string
   files?: string[]
   group?: string
+  /** Paso padre (árbol de subpasos): el padre queda entregado cuando todos sus hijos lo están. */
+  parent?: number
+  /** Pasos que deben estar terminados antes de lanzar este (ver stepWaitingOn). */
+  dependsOn?: number[]
   status: StepStatus
   childSessionID?: string
   /** Tipo del NEEDS cuando está bloqueado, o primera línea del fallo. */
@@ -67,12 +71,20 @@ export interface PlanState {
   closeNoticeHash?: string
 }
 
+/** Freno al delegar un paso con dependencias sin terminar (plan.dependencies en config.ts). */
+export type DependencyMode = "warn" | "block" | "off"
+
 export interface PlanConfig {
   /** Con un plan de estos pasos o más, el agente registra la lista (lo usa el prompt). */
   minSteps?: number
   /** Nota al quedar ociosa la raíz con pasos sin terminar. */
   closeCheck?: boolean
+  /** Qué hacer al delegar un paso que espera a otros: avisar (por defecto), bloquear o nada. */
+  dependencies?: DependencyMode
 }
+
+/** Estados que cuentan como terminados para dependencias y padres. Fallido o bloqueado no lo son. */
+export const isFinished = (status: StepStatus): boolean => status === "delivered" || status === "skipped"
 
 // ---------------------------------------------------------------------------
 // Funciones puras (testeables sin ctx)
@@ -105,6 +117,54 @@ export interface PlanStepInput {
   specialist?: string
   files?: string[]
   group?: string
+  /** Posición (1..n) del paso padre en esta misma lista. */
+  parent?: number
+  /** Posiciones (1..n) de los pasos que deben terminar antes. */
+  dependsOn?: number[]
+}
+
+/**
+ * Forma del árbol de pasos: ids existentes, sin autorreferencias y sin ciclos en el grafo de
+ * espera (dependencias, y padre → hijos). Devuelve el motivo del primer error, o null si es válido.
+ */
+export function checkTree(steps: PlanStep[]): string | null {
+  const ids = new Set<number>()
+  for (const step of steps) {
+    if (ids.has(step.id)) return `el paso ${step.id} está repetido`
+    ids.add(step.id)
+  }
+  // Grafo de espera: X → lo que X espera. Un padre espera a sus hijos; un paso, a sus dependencias.
+  const waits = new Map<number, number[]>(steps.map((step) => [step.id, []]))
+  for (const step of steps) {
+    if (step.parent !== undefined) {
+      if (step.parent === step.id) return `el paso ${step.id} no puede ser su propio padre`
+      if (!ids.has(step.parent)) return `el paso ${step.id} tiene como padre el paso ${step.parent}, que no existe`
+      waits.get(step.parent)?.push(step.id)
+    }
+    for (const dep of step.dependsOn ?? []) {
+      if (dep === step.id) return `el paso ${step.id} no puede depender de sí mismo`
+      if (!ids.has(dep)) return `el paso ${step.id} depende del paso ${dep}, que no existe`
+      waits.get(step.id)?.push(dep)
+    }
+  }
+  const state = new Map<number, "open" | "done">()
+  const visit = (id: number): number | undefined => {
+    const seen = state.get(id)
+    if (seen === "done") return undefined
+    if (seen === "open") return id
+    state.set(id, "open")
+    for (const next of waits.get(id) ?? []) {
+      const hit = visit(next)
+      if (hit !== undefined) return hit
+    }
+    state.set(id, "done")
+    return undefined
+  }
+  for (const step of steps) {
+    const hit = visit(step.id)
+    if (hit !== undefined) return `hay un ciclo de dependencias o padres en el paso ${hit}`
+  }
+  return null
 }
 
 export function createPlan(
@@ -117,6 +177,8 @@ export function createPlan(
     ...(step.specialist ? { specialist: step.specialist } : {}),
     ...(step.files?.length ? { files: step.files } : {}),
     ...(step.group ? { group: step.group } : {}),
+    ...(step.parent !== undefined ? { parent: step.parent } : {}),
+    ...(step.dependsOn?.length ? { dependsOn: step.dependsOn } : {}),
     status: "pending",
     updatedAt: now,
   }))
@@ -132,6 +194,34 @@ export function createPlan(
   }
 }
 
+/**
+ * Regla del padre: un paso con hijos queda entregado cuando todos sus hijos están terminados, y
+ * vuelve a pendiente si alguno se reabre (un padre no queda entregado con hijos abiertos).
+ * Repite hasta estabilizar, para los padres de padres.
+ */
+export function settleParents(steps: PlanStep[], now: number): PlanStep[] {
+  let out = steps
+  for (let pass = 0; pass <= steps.length; pass++) {
+    let changed = false
+    out = out.map((step) => {
+      const children = out.filter((child) => child.parent === step.id)
+      if (children.length === 0) return step
+      const allDone = children.every((child) => isFinished(child.status))
+      if (allDone && (step.status === "pending" || step.status === "in-progress" || step.status === "blocked")) {
+        changed = true
+        return { ...step, status: "delivered", updatedAt: now }
+      }
+      if (!allDone && step.status === "delivered") {
+        changed = true
+        return { ...step, status: "pending", updatedAt: now }
+      }
+      return step
+    })
+    if (!changed) break
+  }
+  return out
+}
+
 /** Parche de un paso; devuelve un plan nuevo (no muta). Pasos desconocidos se ignoran. */
 export function patchStep(plan: PlanState, id: number, patch: Partial<PlanStep>, now: number = Date.now()): PlanState {
   let touched = false
@@ -140,27 +230,122 @@ export function patchStep(plan: PlanState, id: number, patch: Partial<PlanStep>,
     touched = true
     return { ...step, ...patch, id: step.id, updatedAt: now }
   })
-  return touched ? { ...plan, steps, updatedAt: now } : plan
+  return touched ? { ...plan, steps: settleParents(steps, now), updatedAt: now } : plan
+}
+
+/**
+ * Pasos que `id` espera, ordenados: sus dependencias sin terminar y sus hijos sin terminar
+ * (un padre espera a sus hijos igual que un paso a sus dependencias). Vacío = lanzable.
+ */
+export function stepWaitingOn(plan: PlanState, id: number): number[] {
+  const step = plan.steps.find((s) => s.id === id)
+  if (!step) return []
+  const open = new Set<number>()
+  for (const dep of step.dependsOn ?? []) {
+    const target = plan.steps.find((s) => s.id === dep)
+    if (target && !isFinished(target.status)) open.add(dep)
+  }
+  for (const child of plan.steps) if (child.parent === id && !isFinished(child.status)) open.add(child.id)
+  return [...open].sort((a, b) => a - b)
+}
+
+/** Hojas lanzables: pendientes que no esperan a nadie. Un padre con hijos abiertos no está aquí. */
+export function readySteps(plan: PlanState): number[] {
+  return plan.steps
+    .filter((step) => step.status === "pending" && stepWaitingOn(plan, step.id).length === 0)
+    .map((step) => step.id)
+    .sort((a, b) => a - b)
+}
+
+/**
+ * Pasos en orden de vista: cada hijo justo tras su padre, con su profundidad. Los hijos y las
+ * raíces siguen el orden del array (el de posición del plan), así que un plan plano sale igual.
+ * Un padre que no existe hace de raíz; un ciclo no se recorre dos veces.
+ */
+export function orderedSteps(plan: PlanState): { step: PlanStep; depth: number }[] {
+  const ids = new Set(plan.steps.map((step) => step.id))
+  const out: { step: PlanStep; depth: number }[] = []
+  const seen = new Set<number>()
+  const walk = (step: PlanStep, depth: number): void => {
+    if (seen.has(step.id)) return
+    seen.add(step.id)
+    out.push({ step, depth })
+    for (const child of plan.steps) if (child.parent === step.id) walk(child, depth + 1)
+  }
+  for (const step of plan.steps) if (step.parent === undefined || !ids.has(step.parent)) walk(step, 0)
+  for (const step of plan.steps) walk(step, 0)
+  return out
+}
+
+/**
+ * Freno al delegar un paso con dependencias sin terminar. `block` falla la llamada, `warn` la deja
+ * pasar con un aviso, `off` no hace nada. Función pura: la decide el gancho execute.before.
+ */
+export function delegationVerdict(
+  mode: DependencyMode,
+  step: number,
+  waitingOn: number[],
+): { action: "pass" } | { action: "warn" | "block"; text: string } {
+  if (mode === "off" || waitingOn.length === 0) return { action: "pass" }
+  const base = `[apex · plan] step ${step} waits on: ${waitingOn.join(", ")} (not finished)`
+  if (mode === "block") return { action: "block", text: base }
+  return { action: "warn", text: `${base}. Se delega igual (plan.dependencies = warn): revisa el orden.` }
 }
 
 export interface PlanUpdate {
   goal?: string
-  set?: { id: number; status?: StepStatus; title?: string; note?: string; specialist?: string }[]
-  add?: { title: string; specialist?: string; after?: number }[]
+  set?: {
+    id: number
+    status?: StepStatus
+    title?: string
+    note?: string
+    specialist?: string
+    /** Nuevo padre; null lo quita (el paso pasa a raíz). */
+    parent?: number | null
+    /** Nuevas dependencias; [] las quita. */
+    dependsOn?: number[]
+  }[]
+  /**
+   * Pasos nuevos. `parent` y `dependsOn` apuntan a IDs existentes o a los propios pasos nuevos de
+   * este mismo `add`, que reciben IDs consecutivos desde lastID + 1 (en el mismo orden).
+   */
+  add?: { title: string; specialist?: string; after?: number; parent?: number; dependsOn?: number[] }[]
   remove?: number[]
 }
 
-/** Cambio del plan pedido por el modelo (`apex_plan_update`): sube la versión. */
+/**
+ * Cambio del plan pedido por el modelo (`apex_plan_update`): sube la versión. Quitar un paso
+ * suelta a sus hijos (pasan a raíz) y quita las dependencias que lo nombraban.
+ */
 export function applyUpdate(plan: PlanState, update: PlanUpdate, now: number = Date.now()): PlanState {
   let next: PlanState = { ...plan }
   if (typeof update.goal === "string" && update.goal.trim()) next.goal = update.goal.trim()
   for (const patch of update.set ?? []) {
-    const { id, ...rest } = patch
-    next = patchStep(next, id, rest, now)
+    const { id, parent, dependsOn, ...rest } = patch
+    const links: Partial<PlanStep> = {
+      // 0 o null quitan el padre (la tool usa 0: un tipo ["integer","null"] lo rechazan algunos proveedores).
+      ...(parent !== undefined ? { parent: parent ? parent : undefined } : {}),
+      ...(dependsOn !== undefined ? { dependsOn } : {}),
+    }
+    next = patchStep(next, id, { ...rest, ...links }, now)
   }
   if (update.remove?.length) {
     const drop = new Set(update.remove)
-    next = { ...next, steps: next.steps.filter((step) => !drop.has(step.id)) }
+    const steps = next.steps
+      .filter((step) => !drop.has(step.id))
+      .map((step) => {
+        const parentGone = step.parent !== undefined && drop.has(step.parent)
+        const depsGone = step.dependsOn?.some((dep) => drop.has(dep)) ?? false
+        if (!parentGone && !depsGone) return step
+        const { parent: _parent, dependsOn: _dependsOn, ...rest } = step
+        const deps = step.dependsOn?.filter((dep) => !drop.has(dep)) ?? []
+        return {
+          ...rest,
+          ...(!parentGone && step.parent !== undefined ? { parent: step.parent } : {}),
+          ...(deps.length ? { dependsOn: deps } : {}),
+        }
+      })
+    next = { ...next, steps }
   }
   for (const added of update.add ?? []) {
     const id = Math.max(next.lastID ?? 0, ...next.steps.map((step) => step.id)) + 1
@@ -169,6 +354,8 @@ export function applyUpdate(plan: PlanState, update: PlanUpdate, now: number = D
       id,
       title: added.title,
       ...(added.specialist ? { specialist: added.specialist } : {}),
+      ...(added.parent !== undefined ? { parent: added.parent } : {}),
+      ...(added.dependsOn?.length ? { dependsOn: added.dependsOn } : {}),
       status: "pending",
       updatedAt: now,
     }
@@ -177,6 +364,7 @@ export function applyUpdate(plan: PlanState, update: PlanUpdate, now: number = D
     steps.splice(at <= 0 ? steps.length : at, 0, step)
     next = { ...next, steps }
   }
+  next = { ...next, steps: settleParents(next.steps, now) }
   // La lista se cierra sola al entregarse todo (ver experimental.idle). Si el
   // update deja trabajo abierto, se reactiva: un plan inactivo no recibe
   // delegaciones marcadas ni aparece en /apex-plan, y el trabajo nuevo quedaría sin seguir.
@@ -197,14 +385,31 @@ const ICONS: Record<StepStatus, string> = {
   skipped: "–",
 }
 
+/** Hay algún paso con padre o dependencias: solo entonces las vistas añaden sangría y «Listos». */
+const hasTree = (plan: PlanState): boolean => plan.steps.some((step) => step.parent !== undefined || (step.dependsOn?.length ?? 0) > 0)
+
+/** «· espera a: 3, 5» para un paso pendiente que espera a otros; vacío si no espera. */
+const waitSuffix = (plan: PlanState, step: PlanStep): string => {
+  if (step.status !== "pending") return ""
+  const waiting = stepWaitingOn(plan, step.id)
+  return waiting.length ? ` · espera a: ${waiting.join(", ")}` : ""
+}
+
 /** El bloque que ve la persona (y, en fase 2, el modelo). Formato de PLAN.md. */
 export function renderPlan(plan: PlanState): string {
   const lines = [`[apex · plan v${plan.version}] Objetivo: ${plan.goal}`]
-  for (const step of plan.steps) {
+  for (const { step, depth } of orderedSteps(plan)) {
     const who = step.specialist ? ` (${step.specialist})` : ""
     const child = step.childSessionID ? ` · ${step.childSessionID}` : ""
     const note = step.note ? ` · ${step.note}` : ""
-    lines.push(`${ICONS[step.status]} ${step.id} ${step.title}${who}${step.status === "in-progress" ? child : note ? note : ""}`)
+    const indent = "  ".repeat(depth)
+    lines.push(
+      `${indent}${ICONS[step.status]} ${step.id} ${step.title}${who}${step.status === "in-progress" ? child : note ? note : ""}${waitSuffix(plan, step)}`,
+    )
+  }
+  if (hasTree(plan)) {
+    const ready = readySteps(plan)
+    if (ready.length) lines.push(`Listos: ${ready.join(", ")}`)
   }
   return lines.join("\n")
 }
@@ -240,10 +445,15 @@ export function renderPlanMarkdown(plan: PlanState): string {
     "## Pasos",
     "",
   ]
-  for (const step of plan.steps) {
+  for (const { step, depth } of orderedSteps(plan)) {
     const who = step.specialist ? ` _(${step.specialist})_` : ""
     const note = step.note ? ` — ${oneLine(step.note)}` : ""
-    lines.push(`- [${MARKS[step.status]}] ${step.id}. ${oneLine(step.title)}${who}${note} <!-- step: ${step.id} -->`)
+    const indent = "  ".repeat(depth)
+    lines.push(`${indent}- [${MARKS[step.status]}] ${step.id}. ${oneLine(step.title)}${who}${note}${waitSuffix(plan, step).replace(" · ", " — ")} <!-- step: ${step.id} -->`)
+  }
+  if (hasTree(plan)) {
+    const ready = readySteps(plan)
+    if (ready.length) lines.push("", `Listos: ${ready.join(", ")}`)
   }
   lines.push(
     "",
@@ -428,11 +638,15 @@ const escapeHtml = (text: string): string =>
 export function renderPlanHtml(plan: PlanState): string {
   const goal = escapeHtml(plan.goal.split("\n").find((line) => line.trim().length > 0)?.trim() ?? plan.goal)
   const delivered = plan.steps.filter((step) => step.status === "delivered").length
-  const rows = plan.steps.map((step) => {
+  const rows = orderedSteps(plan).map(({ step, depth }) => {
     const who = step.specialist ? ` <span class="n">(${escapeHtml(step.specialist)})</span>` : ""
     const note = step.note ? ` <span class="n">· ${escapeHtml(step.note)}</span>` : ""
-    return `<tr><td>${ICONS[step.status]}</td><td>${step.id}</td><td>${escapeHtml(step.title)}${who}${note}</td></tr>`
+    const wait = waitSuffix(plan, step)
+    const waiting = wait ? ` <span class="n">${escapeHtml(wait.trim())}</span>` : ""
+    const indent = "&nbsp;&nbsp;&nbsp;&nbsp;".repeat(depth)
+    return `<tr><td>${ICONS[step.status]}</td><td>${step.id}</td><td>${indent}${escapeHtml(step.title)}${who}${note}${waiting}</td></tr>`
   })
+  const ready = hasTree(plan) ? readySteps(plan) : []
   return [
     "<!doctype html>",
     '<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
@@ -444,6 +658,7 @@ export function renderPlanHtml(plan: PlanState): string {
     `<h1>${goal}</h1>`,
     `<p class="n">Versión ${plan.version} · ${plan.active ? "activo" : "cerrado"} · ${delivered}/${plan.steps.length} entregados</p>`,
     `<table>${rows.join("")}</table>`,
+    ...(ready.length ? [`<p class="n">Listos: ${ready.join(", ")}</p>`] : []),
     "</body></html>",
   ].join("\n")
 }
@@ -615,7 +830,8 @@ export function register(
         name: "apex_plan_set",
         description:
           "Registra UNA vez la lista de tareas del plan aprobado (apex la mantiene sola a partir de tus delegaciones " +
-          "`[step N]`). Llámala al empezar una tarea de varios pasos; para cambiarla después usa apex_plan_update.",
+          "`[step N]`). Llámala al empezar una tarea de varios pasos; para cambiarla después usa apex_plan_update. " +
+          "Los pasos se numeran 1..n por su posición en `steps`; `parent` y `dependsOn` se refieren a esas posiciones.",
         input: {
           type: "object",
           properties: {
@@ -630,6 +846,15 @@ export function register(
                   specialist: { type: "string", description: "explore | researcher | fixer | oracle | git-ops | observer | build" },
                   files: { type: "array", items: { type: "string" } },
                   group: { type: "string", description: "Pasos con el mismo grupo pueden ir en paralelo" },
+                  parent: {
+                    type: "integer",
+                    description: "Posición (1..n) del paso padre en esta lista: este paso es un subpaso; el padre se entrega cuando todos sus hijos lo están",
+                  },
+                  dependsOn: {
+                    type: "array",
+                    items: { type: "integer" },
+                    description: "Posiciones (1..n) de los pasos que deben estar terminados antes de lanzar este",
+                  },
                 },
                 required: ["title"],
                 additionalProperties: false,
@@ -660,6 +885,9 @@ export function register(
             if (existing?.active) {
               return { output: { registered: false, reason: "ya hay una lista activa; usa apex_plan_update", version: existing.version } }
             }
+            // Un árbol inválido no se guarda: la tool explica el motivo y deja el plan como estaba.
+            const problem = checkTree(createPlan(input).steps)
+            if (problem) return { output: { registered: false, reason: problem } }
             const plan = commitPlan(rootID, () => createPlan(input))
             return { output: { registered: true, steps: plan?.steps.length ?? 0, version: plan?.version ?? 1 } }
           }),
@@ -670,7 +898,8 @@ export function register(
         description:
           "Cambia la lista del plan: añadir, quitar, retitular, saltar o corregir el estado de un paso, o reescribir el " +
           "objetivo. Solo cuando el plan CAMBIA o en lo excepcional (un paso hecho por ti, una verificación fallida): " +
-          "los estados normales los pone apex solo.",
+          "los estados normales los pone apex solo. `parent` y `dependsOn` apuntan a IDs existentes o a los pasos nuevos " +
+          "de este mismo `add`, que reciben IDs consecutivos desde lastID + 1 (apex_plan_get lo muestra); la respuesta devuelve `added`.",
         input: {
           type: "object",
           properties: {
@@ -685,6 +914,8 @@ export function register(
                   title: { type: "string" },
                   note: { type: "string" },
                   specialist: { type: "string" },
+                  parent: { type: "integer", minimum: 0, description: "ID del nuevo padre; 0 lo quita" },
+                  dependsOn: { type: "array", items: { type: "integer" }, description: "IDs de las nuevas dependencias; [] las quita" },
                 },
                 required: ["id"],
                 additionalProperties: false,
@@ -698,12 +929,14 @@ export function register(
                   title: { type: "string" },
                   specialist: { type: "string" },
                   after: { type: "integer", description: "ID del paso tras el que se inserta; sin él va al final" },
+                  parent: { type: "integer", description: "ID del paso padre (existente o nuevo de este add)" },
+                  dependsOn: { type: "array", items: { type: "integer" }, description: "IDs de los pasos que deben terminar antes" },
                 },
                 required: ["title"],
                 additionalProperties: false,
               },
             },
-            remove: { type: "array", items: { type: "integer" } },
+            remove: { type: "array", items: { type: "integer" }, description: "Quitar un padre suelta a sus hijos; quitar un paso borra las dependencias que lo nombraban" },
           },
           additionalProperties: false,
         },
@@ -712,6 +945,7 @@ export function register(
           properties: {
             updated: { type: "boolean" },
             version: { type: "integer" },
+            added: { type: "array", items: { type: "integer" } },
             reason: { type: "string" },
           },
           required: ["updated"],
@@ -722,22 +956,32 @@ export function register(
             const rootID = await root(String(context.sessionID))
             const plan = readPlan(rootID)
             if (!plan) return { output: { updated: false, reason: "no hay lista registrada; usa apex_plan_set" } }
-            const next = commitPlan(rootID, () => applyUpdate(plan, update))
-            return { output: { updated: true, version: next?.version ?? plan.version + 1 } }
+            const next = applyUpdate(plan, update)
+            // Un árbol inválido no se guarda: el plan queda como estaba y la respuesta dice por qué.
+            const problem = checkTree(next.steps)
+            if (problem) return { output: { updated: false, reason: problem } }
+            const saved = commitPlan(rootID, () => next)
+            const before = new Set(plan.steps.map((step) => step.id))
+            const added = (saved?.steps ?? []).filter((step) => !before.has(step.id)).map((step) => step.id)
+            return { output: { updated: true, version: saved?.version ?? plan.version + 1, added } }
           }),
       })
 
       editor.add({
         name: "apex_plan_get",
-        description: "Devuelve la lista del plan de esta tarea (objetivo, pasos y estados), tal y como la mantiene apex.",
+        description:
+          "Devuelve la lista del plan de esta tarea (objetivo, pasos y estados), tal y como la mantiene apex. " +
+          "`ready` son los pasos lanzables ahora; cada paso trae `waitingOn`, los pasos sin terminar que le impiden lanzarse.",
         input: { type: "object", properties: {}, additionalProperties: false },
         output: {
           type: "object",
           properties: {
             active: { type: "boolean" },
             version: { type: "integer" },
+            lastID: { type: "integer" },
             goal: { type: "string" },
             steps: { type: "array", items: { type: "object" } },
+            ready: { type: "array", items: { type: "integer" } },
             rendered: { type: "string" },
           },
           required: ["active"],
@@ -747,7 +991,18 @@ export function register(
             const rootID = await root(String(context.sessionID))
             const plan = readPlan(rootID)
             if (!plan) return { output: { active: false } }
-            return { output: { active: plan.active, version: plan.version, goal: plan.goal, steps: plan.steps, rendered: renderPlan(plan) } }
+            const steps = plan.steps.map((step) => ({ ...step, waitingOn: stepWaitingOn(plan, step.id) }))
+            return {
+              output: {
+                active: plan.active,
+                version: plan.version,
+                lastID: plan.lastID,
+                goal: plan.goal,
+                steps,
+                ready: readySteps(plan),
+                rendered: renderPlan(plan),
+              },
+            }
           }),
       })
 
@@ -812,34 +1067,66 @@ export function register(
     // --- Delegaciones: `[step N]` en execute.before de `subagent` ------------
     // (Los hooks de herramienta corren en la instancia de la location de la
     // sesión — fase 0 —, así que aquí no hace falta el dueño del bus.)
-    yield* ctx.tool.hook("execute.before", (event) =>
-      Effect.promise(async () => {
-        try {
-          if (event.tool !== "subagent") return
-          const input = event.input as { prompt?: string; sessionID?: string } | undefined
-          const caller = String(event.sessionID)
-          const rootID = await root(caller)
-          const plan = readPlan(rootID)
-          if (!plan?.active) return
+    const dependencyMode: DependencyMode = config.dependencies ?? "warn"
 
-          // Continuación de una hija (respuesta a su NEEDS): vuelve a «en curso».
-          const continued = typeof input?.sessionID === "string" ? input.sessionID : undefined
-          if (continued) {
-            const link = state.links.get(continued)
-            if (link) commitPlan(link.rootID, (p) => (p ? patchStep(p, link.step, { status: "in-progress", note: undefined }) : p))
-            return
-          }
+    /**
+     * Texto del bloqueo si el freno (plan.dependencies) impide esta delegación; undefined si pasa.
+     * Nunca lanza: un fallo propio se registra y la llamada sigue su curso.
+     */
+    const beforeDelegation = async (event: { tool: string; sessionID: unknown; input: unknown }): Promise<string | undefined> => {
+      try {
+        if (event.tool !== "subagent") return undefined
+        const input = event.input as { prompt?: string; sessionID?: string } | undefined
+        const caller = String(event.sessionID)
+        const rootID = await root(caller)
+        const plan = readPlan(rootID)
+        if (!plan?.active) return undefined
 
-          const step = parseStepMark(input?.prompt ?? "")
-          if (!step) return
-          const queue = state.marks.get(caller) ?? []
-          queue.push({ step, rootID, at: Date.now() })
-          state.marks.set(caller, queue)
-          commitPlan(rootID, (p) => (p ? patchStep(p, step, { status: "in-progress", note: undefined }) : p))
-        } catch (error) {
-          console.error(`[apex.plan] fallo leyendo una delegación, se ignora: ${String(error)}`)
+        // Continuación de una hija (respuesta a su NEEDS): vuelve a «en curso».
+        const continued = typeof input?.sessionID === "string" ? input.sessionID : undefined
+        if (continued) {
+          const link = state.links.get(continued)
+          if (link) commitPlan(link.rootID, (p) => (p ? patchStep(p, link.step, { status: "in-progress", note: undefined }) : p))
+          return undefined
         }
-      }),
+
+        const step = parseStepMark(input?.prompt ?? "")
+        if (!step) return undefined
+
+        const verdict = delegationVerdict(dependencyMode, step, stepWaitingOn(plan, step))
+        if (verdict.action === "block") return verdict.text
+        if (verdict.action === "warn") {
+          // Aviso visible al agente que delega; si el aviso falla, la delegación sigue.
+          try {
+            await Effect.runPromise(
+              ctx.session.synthetic({
+                sessionID: caller as never,
+                text: verdict.text,
+                description: "apex · plan: dependencias",
+                resume: false,
+              } as never),
+            )
+          } catch (error) {
+            console.error(`[apex.plan] no se pudo avisar de dependencias pendientes: ${String(error)}`)
+          }
+        }
+
+        const queue = state.marks.get(caller) ?? []
+        queue.push({ step, rootID, at: Date.now() })
+        state.marks.set(caller, queue)
+        commitPlan(rootID, (p) => (p ? patchStep(p, step, { status: "in-progress", note: undefined }) : p))
+        return undefined
+      } catch (error) {
+        console.error(`[apex.plan] fallo leyendo una delegación, se ignora: ${String(error)}`)
+        return undefined
+      }
+    }
+
+    // Un bloqueo se traslada como fallo de la llamada (Tool.Error): la herramienta no se ejecuta.
+    yield* ctx.tool.hook("execute.before", (event) =>
+      Effect.promise(() => beforeDelegation(event)).pipe(
+        Effect.flatMap((blocked) => (blocked ? Effect.fail(new Tool.Error({ message: blocked })) : Effect.void)),
+      ),
     )
 
     // --- Eventos del bus (un único dueño por proceso) ------------------------
@@ -1002,7 +1289,7 @@ export function register(
     }
 
     yield* Effect.logInfo(
-      `[apex.plan] activo (minSteps=${config.minSteps ?? 3}, closeCheck=${config.closeCheck ?? true}, dueño del bus=${state.owner === token})`,
+      `[apex.plan] activo (minSteps=${config.minSteps ?? 3}, closeCheck=${config.closeCheck ?? true}, dependencies=${dependencyMode}, dueño del bus=${state.owner === token})`,
     )
   })
 }

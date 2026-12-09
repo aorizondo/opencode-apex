@@ -7,6 +7,9 @@ All notable changes to `opencode-apex`. Format based on
 
 ### Added
 
+- **Plan tree and dependencies**: plan steps take `parent` (substeps; a parent closes when all its children finish) and `dependsOn` (steps that must finish first). Cycles and unknown IDs are rejected. `apex_plan_get` returns `ready` and per-step `waitingOn`; `/apex-plan` and the plan file show indentation, "espera a" and "Listos". Delegating `[step N]` while it waits: `plan.dependencies` = `warn` (default), `block` or `off`.
+- **Memory nudge**: apex counts turns and tool calls per session tree since the last memory write (`advisor.learn.memoryTools`) and, past `advisor.learn.nudge` thresholds (15 turns or 20 tools, 30 min cooldown), leaves a visible `[apex·memory]` note (`hidden: true` makes it model-only).
+- **Librarian wiki**: the librarian keeps an entity wiki (one page per entity: facts / prefers / avoid / links, `[[Entity]]` relations) and a dated log, under `advisor.learn.wiki.dir` (default `<state>/opencode/apex/wiki`); its file permissions are scoped to that directory.
 - **Plan panel link**: `/apex-plan` and `/apex-plan-approve` end with a `Panel: <url>` line. `ui.panel.backend`: `daemon` (default, interactive, signed URL of the apex daemon), `artifact` (read-only HTML artifact, needs `experimental.artifacts` in OpenCode) or `off`.
 - **UI, phases 1–2** (opt-in, `modules.ui`; see `docs/design/UI.md`). `/apex-plan-approve` opens an OpenCode form
   (multiselect) with the pending steps of the root's plan; unticked steps become `skipped`. Answers and cancellations are

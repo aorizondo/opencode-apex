@@ -125,6 +125,24 @@ En ese banco el bus no emitió `session.created`, así que no se depende de ese 
 - Comprobar en la fase 0 que el bloque efímero no rompe la caché: dónde pone OpenCode los
   puntos de caché y cuántas lecturas de caché hay con y sin bloque.
 
+### Árbol y dependencias (decisión de Antonio, 2026-12-09)
+
+Los pasos forman un árbol con dependencias:
+
+- `parent`: subpasos. Un padre se marca entregado solo cuando terminan todos sus hijos, y vuelve a
+  pendiente si se abre otro hijo. El hijo no espera a su padre.
+- `dependsOn`: uno o varios pasos que deben estar terminados antes. Terminado = `delivered` o `skipped`.
+- Validación al guardar: IDs existentes, sin autorreferencias ni ciclos (dependencias + padre→hijo).
+  Entrada inválida: no se guarda nada y la tool explica por qué.
+- «Espera» se calcula, no se guarda: dependencias o hijos sin terminar. «Listos» = pendientes sin espera.
+- Referencias: en `apex_plan_set`, por posición 1..n; en `apex_plan_update.add`, IDs existentes o los
+  nuevos (que reciben `lastID+1…`, devueltos en `added`). En `set`, `parent: 0` quita el padre.
+- Freno al delegar `[step N]` con espera abierta: `plan.dependencies` = `warn` (por defecto: aviso al
+  agente y delega), `block` (la llamada falla con `step N waits on: …`) u `off`.
+- Vistas: sangría por nivel, «espera a: 3, 5» y una línea «Listos: …»; un plan sin `parent` ni
+  `dependsOn` se ve exactamente igual que antes.
+- Quitar un paso deja a sus hijos en la raíz y lo borra de las dependencias de los demás.
+
 ### Dónde vive
 
 En el registro de apex de la máquina, ligada al ID de la sesión raíz, como el resto de
