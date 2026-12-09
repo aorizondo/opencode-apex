@@ -130,5 +130,14 @@ check("volcado en curso dentro del plazo", MEM.isDumping("ses_d", 999) === true)
 check("volcado vencido deja de contar", MEM.isDumping("ses_d", 1000) === false)
 MEM.dumpState().inFlight.delete("ses_d")
 
+{
+  const { appendToLastUserMessage } = await import(`${APEX}/advisor.ts`)
+  const msgs: unknown[] = [{ role: "user", content: [{ type: "text", text: "a" }] }, { role: "assistant", content: [] }]
+  check("instrucción al último mensaje de usuario", appendToLastUserMessage(msgs, "X") === true && (msgs[0] as { content: { text: string }[] }).content[1]?.text === "X")
+  check("sin mensaje de usuario: no toca", appendToLastUserMessage([{ role: "assistant", content: [] }], "X") === false)
+  const frozen = [{ role: "user", content: Object.freeze([{ type: "text", text: "a" }]) }]
+  check("contenido inmutable: no lanza", appendToLastUserMessage(frozen, "X") === false)
+}
+
 console.log(`\n${passed} pasan, ${failed} fallan`)
 if (failed > 0) process.exit(1)

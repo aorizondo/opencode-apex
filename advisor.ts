@@ -389,6 +389,25 @@ function callIDOf(source: unknown): string {
 // ---------------------------------------------------------------------------
 
 /**
+ * Añade un texto al final del último mensaje de usuario de una petición (mutando su `content`, que
+ * es un array de partes). Devuelve si pudo; nunca lanza.
+ */
+export function appendToLastUserMessage(messages: unknown[], text: string): boolean {
+  try {
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const message = messages[index] as { role?: unknown; content?: unknown }
+      if (message?.role !== "user") continue
+      if (!Array.isArray(message.content)) return false
+      message.content.push({ type: "text", text })
+      return true
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
+/**
  * Celda de proceso del codazo de memoria (compartida por las instancias del plugin, una por
  * directorio): contadores por raíz en memoria (se cargan de la ficha la primera vez y se guardan
  * al cerrar turno de la raíz), raíz resuelta por sesión (null = no vigilada), llamadas ya
@@ -683,7 +702,14 @@ export function register(
         Effect.promise(async () => {
           try {
             const sessionID = String(event.sessionID)
-            if ((await watchedRoot(sessionID)) === sessionID) event.system.push({ type: "text", text: compactionInstruction() })
+            if ((await watchedRoot(sessionID)) !== sessionID) return
+            event.system.push({ type: "text", text: compactionInstruction() })
+            // En vivo (2026-12-09) el modelo seguía la plantilla del resumen e ignoraba la parte añadida
+            // al system: la instrucción va también al final del último mensaje de usuario, donde está
+            // la plantilla. Si su contenido no admite cambios, se queda solo en el system.
+            const patched = appendToLastUserMessage(event.messages as unknown[], compactionInstruction())
+            // Constancia en la ficha (se comprueba desde fuera: el hook no deja otra traza en el log).
+            commitRecord(sessionID, (record) => ({ ...record, memoryCompactionHookAt: Date.now(), memoryCompactionPatched: patched }))
           } catch (error) {
             console.warn(`[apex.memory] fallo añadiendo la instrucción de compactación: ${String(error)}`)
           }
