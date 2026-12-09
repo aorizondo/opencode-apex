@@ -215,13 +215,19 @@ export async function sessionMetadata(ctx: Plugin.Context, sessionID: string): P
 
 /**
  * ¿Es una sesión que apex no vigila? Advisor, y la del tour (`metadata.apexTour`): su secreto
- * falso y su webhook no deben acabar en fichas ni en pistas (LEARN.md, «Activación»).
+ * falso y su webhook no deben acabar en fichas ni en pistas (LEARN.md, «Activación»). Una copia de
+ * memoria (`apexMemoryFork`, core/memory-fork.ts) tampoco es trabajo de la persona.
  */
 export async function isUnwatchedSession(ctx: Plugin.Context, sessionID: string): Promise<boolean> {
   if (isAdvisorSession(sessionID)) return true
   const meta = await sessionMetadata(ctx, sessionID)
   // `apexAdvisorFor`: sesión advisor creada por otro proceso (no está en nuestra celda).
-  return meta?.apexTour !== undefined || meta?.apexAdvisorFor !== undefined || meta?.apexLibrarian !== undefined
+  return (
+    meta?.apexTour !== undefined ||
+    meta?.apexAdvisorFor !== undefined ||
+    meta?.apexLibrarian !== undefined ||
+    meta?.apexMemoryFork !== undefined
+  )
 }
 
 // ---------------------------------------------------------------------------

@@ -280,6 +280,9 @@ are described in [ADVISOR.md](ADVISOR.md#model-choice-and-failover). In short:
   applies to both.
 - `advisor.learn` (enabled, afterIdleMinutes, minUserTurns, minToolCalls) and
   `advisor.librarian.model` (`tier:fast` by default): see [ADVISOR.md](ADVISOR.md#learning).
+- `advisor.learn.deliver`: `"session"` (default) wakes the root session with memory notes (nudge,
+  dumps before and after compacting); `"fork"` sends them to a disposable copy of the root that is
+  deleted when it finishes, so the root gets no extra turn. Design: [LEARN.md](design/LEARN.md) («Entrega de las notas de memoria»).
 
 ## Idle compact
 

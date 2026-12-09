@@ -147,6 +147,7 @@ export interface AdvisorConfig {
     beforeCompact?: { enabled: boolean; timeoutMinutes: number }
     afterCompact?: { enabled: boolean }
     consolidate?: { enabled: boolean; everyHours: number; maxLinesPerPage: number }
+    deliver?: "session" | "fork"
   }
   librarian?: { model: string | string[]; location?: string }
   actions: string[]
@@ -412,6 +413,9 @@ const advisorConfigSchema = z.object({
           maxLinesPerPage: z.number().int().positive().default(25),
         })
         .default(() => ({ enabled: true, everyHours: 24, maxLinesPerPage: 25 })),
+      // Dónde van las notas de memoria: "session" despierta a la raíz (por defecto); "fork" las manda a una
+      // copia desechable de la raíz que se borra al acabar (core/memory-fork.ts).
+      deliver: z.enum(["session", "fork"]).default("session"),
     })
     .default(() => ({
       enabled: true,
@@ -425,6 +429,7 @@ const advisorConfigSchema = z.object({
       beforeCompact: { enabled: true, timeoutMinutes: 3 },
       afterCompact: { enabled: true },
       consolidate: { enabled: true, everyHours: 24, maxLinesPerPage: 25 },
+      deliver: "session" as const,
     })),
   // Bibliotecario (apex-librarian): modelo; por defecto un nivel rápido.
   librarian: z
@@ -616,6 +621,7 @@ export const apexConfigSchema = z.object({
       beforeCompact: { enabled: true, timeoutMinutes: 3 },
       afterCompact: { enabled: true },
       consolidate: { enabled: true, everyHours: 24, maxLinesPerPage: 25 },
+      deliver: "session" as const,
     },
     librarian: { model: "tier:fast" },
   })),

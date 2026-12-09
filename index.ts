@@ -252,7 +252,12 @@ export default Plugin.define({
         // Volcado a memoria antes de compactar (apexlearn): solo si el aprendizaje del advisor está activo.
         const learn = moduleConfigs.advisor.enabled ? moduleConfigs.advisor.learn : undefined
         const beforeCompact = learn && (learn.enabled ?? true) ? learn.beforeCompact : undefined
-        yield* registerIdleCompact(ctx, { ...(validatedConfig.idleCompact ?? {}), ...(beforeCompact ? { beforeCompact } : {}) })
+        const deliver = learn?.deliver
+        yield* registerIdleCompact(ctx, {
+          ...(validatedConfig.idleCompact ?? {}),
+          ...(beforeCompact ? { beforeCompact } : {}),
+          ...(deliver ? { deliver } : {}),
+        })
       }
 
       // ANTES del advisor, y el orden es funcional, no estético: el host recorre

@@ -476,6 +476,17 @@ apex (`advisor.learn.wiki.dir`, por defecto `<state>/opencode/apex/wiki`) tiene 
 | Bibliotecario | Solo lee la wiki y decide. No escribe salvo en la consolidación. |
 | Consolidación | Cada `consolidate.everyHours`, y solo si la wiki cambió: duplicados y páginas largas al bibliotecario, que reescribe con `apex_librarian_rewrite` (solo durante el pase, con copia, reversible) y mantiene `entities/User.md` como perfil. `/learn-consolidate` lo fuerza. |
 
+**Entrega de las notas de memoria (`advisor.learn.deliver`).** Con `"session"` (por defecto) las
+notas del codazo y los volcados antes y después de compactar despiertan a la raíz. Con `"fork"` van
+a una copia desechable de la raíz (`core/memory-fork.ts`): `POST /api/session/{id}/fork` → `PATCH`
+(archivada, `metadata.apexMemoryFork` = raíz) → nota con `resume: true` → espera `succeeded|failed`
+de la copia, como mucho 3 min → `DELETE`, también si falla. La raíz no recibe turno. Las escrituras
+de memoria de la copia reinician los contadores de la raíz; su resto de trabajo no se vigila (ni
+aprendizaje, ni codazo, ni pistas, ni plan). Permiso dentro de la copia: memoria (`learn.memoryTools`),
+lectura (`read`, `glob`, `grep`, `list`) y el sandbox `execute`; lo demás se deniega sin `ask`. La
+copia no cambia de agente, modelo ni herramientas (prefijo de caché). idle-compact espera la copia
+antes de compactar y no despierta la raíz. Pendiente de prueba en vivo.
+
 **Idioma y notas en la sombra (Antonio, 2026-12-09).** Lo que lee el modelo (descripciones de
 herramientas, prompts de los agentes de apex, avisos, resultados) va en inglés escueto: cuesta
 menos tokens. Lo que solo lee la persona sigue en español. Un texto que ven los dos se separa en

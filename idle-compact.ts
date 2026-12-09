@@ -20,6 +20,7 @@ import { Effect, Stream } from "effect"
 import type { Scope } from "effect"
 import { idleMillis } from "./core/advisor-session.js"
 import { currentMemoryOrders, dumpState, markPredumped, dumpText, isDumping, dumpTextEs } from "./core/memory-track.js"
+import { deliverViaFork, liveForkIO, noteRoute, settleForkTurn } from "./core/memory-fork.js"
 import { countStat } from "./core/tour-stats.js"
 
 export interface IdleCompactConfig {
@@ -29,6 +30,8 @@ export interface IdleCompactConfig {
   minContextTokens?: number
   /** Volcado a memoria antes de compactar: espera hasta `timeoutMinutes` y compacta igual si no termina. */
   beforeCompact?: { enabled: boolean; timeoutMinutes: number }
+  /** `advisor.learn.deliver`: "fork" manda el volcado a una copia desechable y no despierta la raíz. */
+  deliver?: "session" | "fork"
   /** Texto del volcado previo. Por defecto el de core/memory-track.ts con las órdenes del árbol. */
   dumpPrompt?: (sessionID: string) => string
 }
@@ -174,7 +177,15 @@ export function register(ctx: Plugin.Context, config: IdleCompactConfig = {}): E
     const dump = config.beforeCompact?.enabled ? config.beforeCompact : undefined
     // Volcados en espera: la resuelve el fin de ejecución (succeeded/failed) de esa sesión.
     const finished = new Map<string, () => void>()
+    const forkMode = noteRoute(config.deliver) === "fork"
     const dumpAndWait = async (sessionID: string) => {
+      if (forkMode) {
+        // Copia desechable: espera a que vuelque antes de compactar (el plazo lo pone dumpFirst); la raíz no despierta.
+        // Sin copia en español en la sesión del usuario: el modo fork existe para no tocarla.
+        const text = config.dumpPrompt ? config.dumpPrompt(sessionID) : dumpText("before-compact", currentMemoryOrders(sessionID))
+        await deliverViaFork(liveForkIO(ctx), sessionID, text)
+        return
+      }
       const done = new Promise<void>((resolve) => finished.set(sessionID, resolve))
       try {
         const text = config.dumpPrompt ? config.dumpPrompt(sessionID) : dumpText("before-compact", currentMemoryOrders(sessionID))
@@ -244,7 +255,10 @@ export function register(ctx: Plugin.Context, config: IdleCompactConfig = {}): E
               if (type === "session.deleted") compactor.drop(sessionID, "sesión borrada")
               else if (type === "session.archived") compactor.drop(sessionID, "sesión archivada")
               else if (type === "session.compaction.ended") compactor.markCompacted(sessionID)
-              else if (type === "session.execution.succeeded" || type === "session.execution.failed") finished.get(sessionID)?.()
+              else if (type === "session.execution.succeeded" || type === "session.execution.failed") {
+                finished.get(sessionID)?.()
+                settleForkTurn(sessionID, type)
+              }
               else compactor.activity(sessionID)
             } catch (error) {
               console.error(`[apex.idle-compact] fallo tratando un evento: ${String(error)}`)

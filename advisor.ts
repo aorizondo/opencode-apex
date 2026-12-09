@@ -82,6 +82,7 @@ import {
 } from "./core/advisor-failover.js"
 import { renderAdvisorStats } from "./core/advisor-stats.js"
 import { sayHidden } from "./core/hidden-messages.js"
+import { deliverViaFork, forkPermission, liveForkIO, memoryForkRoot, noteRoute, settleForkTurn } from "./core/memory-fork.js"
 import { noteForWake, shadow, type SessionClock } from "./core/shadow.js"
 import { defaultStateFile, isQuotaFailure, readState } from "./core/model-tiers.js"
 import { commitRecord, notePlace, readRecord, registryDirectory } from "./core/registry.js"
@@ -213,6 +214,8 @@ export interface AdvisorConfig {
     beforeCompact?: { enabled: boolean; timeoutMinutes: number }
     /** Volcado tras una compactación nativa o manual, y «Pending memory» en el resumen. */
     afterCompact?: { enabled: boolean }
+    /** Dónde van las notas: "session" (por defecto, despierta a la raíz) o "fork" (copia desechable, core/memory-fork.ts). */
+    deliver?: "session" | "fork"
   }
   /** Bibliotecario: modelo (por defecto `tier:fast`). */
   librarian?: { model?: string | string[]; location?: string }
@@ -517,6 +520,8 @@ export function register(
     const nudgeSettings: NudgeSettings = { ...DEFAULT_NUDGE, ...(config.learn?.nudge ?? {}) }
     const memoryPatterns: readonly string[] = config.learn?.memoryTools ?? DEFAULT_MEMORY_TOOLS
     const memoryOn = learnSettings.enabled && nudgeSettings.enabled
+    // Entrega de las notas de memoria: "fork" las manda a una copia desechable y no despierta la raíz.
+    const deliverFork = noteRoute(config.learn?.deliver) === "fork"
     // Escribir un MEMORY.md o un fichero de la wiki con herramientas de ficheros cuenta como escribir en memoria.
     const wikiDirectory = (config.learn?.wiki?.dir ?? defaultWikiDir()).replace(/\/+$/, "")
     const memoryFilePatterns: readonly string[] = [...(config.learn?.memoryPaths ?? ["**/MEMORY.md"]), `${wikiDirectory}/**`]
@@ -677,7 +682,10 @@ export function register(
     async function watchedRoot(sessionID: string): Promise<string | null> {
       const cached = memoryCell.roots.get(sessionID)
       if (cached !== undefined) return cached
-      const rootID = (await isUnwatchedSession(ctx, sessionID)) ? null : await resolveRootSessionID(ctx, sessionID)
+      // Copia de memoria (core/memory-fork.ts): su raíz recibe sus escrituras de memoria. Los demás
+      // consumidores comparan con sessionID y no la tratan como raíz vigilada.
+      const forkOf = await memoryForkRoot(ctx, sessionID)
+      const rootID = forkOf ?? ((await isUnwatchedSession(ctx, sessionID)) ? null : await resolveRootSessionID(ctx, sessionID))
       if (memoryCell.roots.size > 5000) memoryCell.roots.clear()
       memoryCell.roots.set(sessionID, rootID)
       return rootID
@@ -754,6 +762,13 @@ export function register(
         // agente recibe la nota en inglés, en la sombra. La nota despierta al agente: lo atiende ya, en
         // silencio; al acabar ese turno la sesión queda no leída por sí sola.
         quietWindow(rootID, Date.now())
+        // "fork": la nota va a una copia que se borra al acabar; la sesión del usuario no recibe nada (ni la
+        // copia en español: es la razón del modo, decisión de Antonio 2026-12-09). No se espera aquí: el fin
+        // de turno de la copia llega por este mismo stream y bloquearía la espera.
+        if (deliverFork) {
+          void deliverViaFork(liveForkIO(ctx), rootID, text)
+          return
+        }
         if (!nudgeSettings.hidden && personText) await sayHidden(ctx, rootID, personText)
         await wakeAgent(rootID, text, "apex · memoria")
       } catch (error) {
@@ -808,8 +823,14 @@ export function register(
           // La persona ve la copia en español; el agente despierta y guarda lo pendiente en ese turno
           // (en silencio, en la sombra). «Pending memory» queda en el resumen. Al acabar, la sesión
           // queda no leída por sí sola.
-          await sayHidden(ctx, sessionID, dumpTextEs("after-compact"))
-          await wakeAgent(sessionID, dumpText("after-compact", currentMemoryOrders(rootID)), "apex · memoria")
+          const dump = dumpText("after-compact", currentMemoryOrders(rootID))
+          // "fork": copia desechable, sin esperar (ver nudgeWorkTurn); la sesión del usuario no recibe nada.
+          if (deliverFork) {
+            void deliverViaFork(liveForkIO(ctx), sessionID, dump)
+          } else {
+            await sayHidden(ctx, sessionID, dumpTextEs("after-compact"))
+            await wakeAgent(sessionID, dump, "apex · memoria")
+          }
         } catch (error) {
           dumpState().inFlight.delete(sessionID)
           throw error
@@ -852,6 +873,10 @@ export function register(
           // Trabajo de una sesión de la persona: al cerrar un turno, revisión de fondo si hay señales.
           // Fin de un volcado de apex (si lo hubo): ya no protege la sesión de la actividad.
           if (e.type === "session.execution.succeeded" || e.type === "session.execution.failed") dumpState().inFlight.delete(sessionID)
+          // Fin de una copia de memoria (core/memory-fork.ts): resuelve su espera. La copia no es trabajo de la
+          // persona: ni aprendizaje, ni codazo, ni pistas (su escritura de memoria ya contó para la raíz).
+          settleForkTurn(sessionID, String(e.type))
+          if (await memoryForkRoot(ctx, sessionID)) return
           if (e.type === "session.execution.succeeded") {
             await learnController?.onWorkTurn(sessionID)
             await nudgeWorkTurn(sessionID, event)
@@ -1014,6 +1039,14 @@ export function register(
         // agente — robusto ante recargas, cuando el registro de sesiones se pierde).
         if (isAdvisorSession(e.sessionID)) return
         if (e.agent === ADVISOR_AGENT_ID) return
+
+        // Copia de memoria (core/memory-fork.ts): solo memoria y lectura, denegado sin ask ni consulta al advisor.
+        if ((await memoryForkRoot(ctx, e.sessionID)) !== undefined && forkPermission(e.action, memoryPatterns) === "deny") {
+          e.effect = "deny"
+          e.message = `⛔ apex.memory: la copia de memoria solo puede usar herramientas de memoria y lectura, no «${e.action}»`
+          pluginLog("info", `[apex.memory] copia ${e.sessionID}: denegado ${e.action}`)
+          return
+        }
 
         // Choques y sesiones relacionadas (fase 2). Un choque lo pregunta la persona sin advisor.
         let relatedBlock = ""
