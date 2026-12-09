@@ -600,7 +600,12 @@ export function register(
         if (state.owner === token) state.owner = undefined
       }),
     )
-    const owned = () => state.owner === token
+    // Reclamo perezoso: en una recarga en caliente la instancia nueva arranca antes de que la
+    // vieja suelte el puesto; sin esto, al descargarse la vieja nadie procesaba los eventos.
+    const owned = () => {
+      if (!state.owner) state.owner = token
+      return state.owner === token
+    }
 
     const root = (sessionID: string) => resolveRootSessionID(ctx, sessionID)
 
@@ -997,7 +1002,7 @@ export function register(
     }
 
     yield* Effect.logInfo(
-      `[apex.plan] activo (minSteps=${config.minSteps ?? 3}, closeCheck=${config.closeCheck ?? true}, dueño del bus=${owned()})`,
+      `[apex.plan] activo (minSteps=${config.minSteps ?? 3}, closeCheck=${config.closeCheck ?? true}, dueño del bus=${state.owner === token})`,
     )
   })
 }

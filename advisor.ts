@@ -612,7 +612,10 @@ export function register(
 
     /** Turno cerrado de la raíz: suma el turno, guarda la parcela y, si toca, manda el codazo. Solo el dueño. */
     async function nudgeWorkTurn(sessionID: string): Promise<void> {
-      if (!memoryOn || memoryCell.owner !== memoryToken) return
+      if (!memoryOn) return
+      // Reclamo perezoso (como plan.ts): tras una recarga en caliente el puesto puede quedar libre.
+      if (!memoryCell.owner) memoryCell.owner = memoryToken
+      if (memoryCell.owner !== memoryToken) return
       try {
         const rootID = await watchedRoot(sessionID)
         if (!rootID || !isRootTurn(sessionID, rootID)) return
