@@ -69,7 +69,8 @@ console.log("\n## Config")
 const learn = apexConfigSchema.parse({}).advisor?.learn
 check("memoryTools por defecto", JSON.stringify(learn?.memoryTools) === JSON.stringify(P), learn?.memoryTools)
 check("nudge por defecto = DEFAULT_NUDGE", JSON.stringify(learn?.nudge) === JSON.stringify(S), learn?.nudge)
-check("wiki por defecto vacía", JSON.stringify(learn?.wiki) === "{}", learn?.wiki)
+check("wiki por defecto: apply", JSON.stringify(learn?.wiki) === JSON.stringify({ apply: true }), learn?.wiki)
+check("forzado y consolidación por defecto", learn?.beforeCompact?.timeoutMinutes === 3 && learn?.afterCompact?.enabled === true && learn?.consolidate?.maxLinesPerPage === 25 && learn?.memoryPaths?.[0] === "**/MEMORY.md", learn)
 const custom = apexConfigSchema.parse({ advisor: { learn: { nudge: { hidden: true, maxTurns: 5 } } } }).advisor?.learn?.nudge
 check("nudge parcial completa el resto", custom?.hidden === true && custom?.maxTurns === 5 && custom?.maxToolCalls === 20, custom)
 

@@ -142,7 +142,11 @@ export interface AdvisorConfig {
     minToolCalls: number
     memoryTools?: string[]
     nudge?: { enabled: boolean; maxTurns: number; maxToolCalls: number; cooldownMinutes: number; hidden: boolean }
-    wiki?: { dir?: string }
+    wiki?: { dir?: string; apply: boolean }
+    memoryPaths?: string[]
+    beforeCompact?: { enabled: boolean; timeoutMinutes: number }
+    afterCompact?: { enabled: boolean }
+    consolidate?: { enabled: boolean; everyHours: number; maxLinesPerPage: number }
   }
   librarian?: { model: string | string[]; location?: string }
   actions: string[]
@@ -386,8 +390,25 @@ const advisorConfigSchema = z.object({
           hidden: z.boolean().default(false),
         })
         .default(() => ({ enabled: true, maxTurns: 15, maxToolCalls: 20, cooldownMinutes: 30, hidden: false })),
-      // Directorio de la wiki del bibliotecario; por defecto el de core/learn-librarian.ts.
-      wiki: z.object({ dir: z.string().optional() }).default(() => ({})),
+      // Wiki de apex (core/wiki.ts): dir por defecto el de core/learn-librarian.ts; apply: lo aprobado
+      // (lección, preferencia, corrección) lo escribe apex en la wiki; false: se entrega a la sesión de origen.
+      wiki: z.object({ dir: z.string().optional(), apply: z.boolean().default(true) }).default(() => ({ apply: true })),
+      // Ficheros cuya escritura con las herramientas de ficheros cuenta como escribir en memoria (globs).
+      memoryPaths: z.array(z.string()).default(() => ["**/MEMORY.md"]),
+      // Antes de que idle-compact compacte: turno forzado para volcar a memoria (espera hasta timeoutMinutes).
+      beforeCompact: z
+        .object({ enabled: z.boolean().default(true), timeoutMinutes: z.number().positive().default(3) })
+        .default(() => ({ enabled: true, timeoutMinutes: 3 })),
+      // Compactación nativa o manual: el resumen guarda «Pending memory» y luego se fuerza el volcado.
+      afterCompact: z.object({ enabled: z.boolean().default(true) }).default(() => ({ enabled: true })),
+      // Pase de consolidación del bibliotecario sobre la wiki (duplicados, tope de líneas, perfil).
+      consolidate: z
+        .object({
+          enabled: z.boolean().default(true),
+          everyHours: z.number().positive().default(24),
+          maxLinesPerPage: z.number().int().positive().default(25),
+        })
+        .default(() => ({ enabled: true, everyHours: 24, maxLinesPerPage: 25 })),
     })
     .default(() => ({
       enabled: true,
@@ -396,7 +417,11 @@ const advisorConfigSchema = z.object({
       minToolCalls: 12,
       memoryTools: ["hindsight_*", "*memory*", "*ingest*", "*notes*", "*wiki*"],
       nudge: { enabled: true, maxTurns: 15, maxToolCalls: 20, cooldownMinutes: 30, hidden: false },
-      wiki: {},
+      wiki: { apply: true },
+      memoryPaths: ["**/MEMORY.md"],
+      beforeCompact: { enabled: true, timeoutMinutes: 3 },
+      afterCompact: { enabled: true },
+      consolidate: { enabled: true, everyHours: 24, maxLinesPerPage: 25 },
     })),
   // Bibliotecario (apex-librarian): modelo; por defecto un nivel rápido.
   librarian: z
@@ -583,7 +608,11 @@ export const apexConfigSchema = z.object({
       minToolCalls: 12,
       memoryTools: ["hindsight_*", "*memory*", "*ingest*", "*notes*", "*wiki*"],
       nudge: { enabled: true, maxTurns: 15, maxToolCalls: 20, cooldownMinutes: 30, hidden: false },
-      wiki: {},
+      wiki: { apply: true },
+      memoryPaths: ["**/MEMORY.md"],
+      beforeCompact: { enabled: true, timeoutMinutes: 3 },
+      afterCompact: { enabled: true },
+      consolidate: { enabled: true, everyHours: 24, maxLinesPerPage: 25 },
     },
     librarian: { model: "tier:fast" },
   })),
