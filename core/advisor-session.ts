@@ -13,6 +13,8 @@
  * La sesión advisor queda registrada entera → auditoría de cada allow/deny.
  */
 
+import { singleFlight } from "./single-flight.js"
+import { ensureMemoryOptOut } from "./memory-optout.js"
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs"
 import { tmpdir, userInfo } from "node:os"
 import { isAbsolute, join, normalize } from "node:path"
@@ -383,7 +385,12 @@ export async function resolveRootSessionID(
 }
 
 /** Obtiene (o crea) la ÚNICA sesión advisor del árbol. */
-export async function getOrCreateAdvisorSession(
+export function getOrCreateAdvisorSession(ctx: Plugin.Context, rootID: string, location?: string): Promise<string> {
+  // Una sola creación en curso por raíz y directorio (ver core/single-flight.ts).
+  return singleFlight(`advisor|${rootID}|${location?.trim() ?? ""}`, () => getOrCreateAdvisorSessionOnce(ctx, rootID, location))
+}
+
+async function getOrCreateAdvisorSessionOnce(
   ctx: Plugin.Context,
   rootID: string,
   location?: string,
@@ -403,6 +410,7 @@ export async function getOrCreateAdvisorSession(
   } catch {
     // sin permiso: que el error real salga al usar la sesión
   }
+  ensureMemoryOptOut(directory)
 
   // Título actual de la sesión objetivo: puede haber cambiado desde la última
   // vez (el usuario la renombra), así que se lee en cada petición y se

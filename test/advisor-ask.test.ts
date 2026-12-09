@@ -131,7 +131,7 @@ function hintDeps(stateCount = 0) {
   const { deps, delivered, remembered, forgotten } = hintDeps()
   const msg = await A.acceptHint(deps, { requestID: "hint_ok", text: "usa X", source: "docs/x.md" })
   check("pista válida: entregada", msg === "hint delivered" && delivered[0]?.[0] === "ses_root")
-  check("pista entregada con su formato", delivered[0]?.[1] === "[apex · hint] usa X\nSource: docs/x.md\nSilent note: act if needed; never reply to or mention it.")
+  check("pista entregada con su formato", delivered[0]?.[1] === "[apex · hint] usa X\nSource: docs/x.md\nSilent note: act if needed, then end turn with no text. Never reply to or mention it.")
   check("pista anotada y petición cerrada", (remembered[0] as { count: number }).count === 1 && forgotten[0] === "hint_ok")
 }
 {

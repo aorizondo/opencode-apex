@@ -119,7 +119,7 @@ check("módulo apagado por defecto", cfg.modules.idleCompact === undefined)
 check("acepta fracciones", apexConfigSchema.parse({ idleCompact: { afterMinutes: 0.5 } }).idleCompact.afterMinutes === 0.5)
 
 console.log("\n6. Volcado previo (beforeCompact)")
-const { dumpState, markPredumped, takePredumped, PREDUMP_TTL_MS } = await import(`${APEX}/core/memory-track.ts`)
+const { dumpState, markPredumped, takePredumped, PREDUMP_TTL_MS, quietWindow } = await import(`${APEX}/core/memory-track.ts`)
 dumpState().inFlight.clear()
 dumpState().predumped.clear()
 {
@@ -209,6 +209,21 @@ dumpState().predumped.clear()
   n.compactor.arm("b")
   await n.advance(60_000)
   check("sin volcado no se marca", plain === false, plain)
+}
+{
+  // Nota de apex justo tras armar (aviso de memoria): su evento no cancela el temporizador.
+  const h = harness({ q: idleSession(1_000_000) })
+  h.compactor.arm("q")
+  quietWindow("q", h.now())
+  h.compactor.activity("q")
+  check("nota de apex en la ventana: el temporizador sigue", h.compactor.pending() === 1)
+  dumpState().inFlight.delete("q")
+  h.compactor.activity("q")
+  check("fuera de la ventana: la actividad sí cancela", h.compactor.pending() === 0)
+  quietWindow("w", 0, 60_000)
+  quietWindow("w", 0, 1_000)
+  check("la ventana no se acorta", dumpState().inFlight.get("w") === 60_000)
+  dumpState().inFlight.delete("w")
 }
 {
   // Un volcado que falla no impide compactar.

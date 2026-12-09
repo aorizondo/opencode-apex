@@ -6,10 +6,10 @@
  * principales (SHADOW_RULE) y un sufijo corto en cada nota (shadow()).
  */
 
-export const SHADOW_SUFFIX = "Silent note: act if needed; never reply to or mention it."
+export const SHADOW_SUFFIX = "Silent note: act if needed, then end turn with no text. Never reply to or mention it."
 
 export const SHADOW_RULE = `# apex notes
-Messages starting "[apex" are silent notes: act if needed (tools, task), never reply to or mention them. Nothing to do: end turn without text.`
+Messages starting "[apex" are silent notes: act if needed (tools, task), then end turn with no text. Never reply to or mention them, not even to confirm.`
 
 /** Marca un texto para el modelo como nota en la sombra (idempotente). */
 export function shadow(text: string): string {

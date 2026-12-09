@@ -280,6 +280,21 @@ export function dumpState(): DumpState {
   return cell
 }
 
+/** Ventana de ruido propio tras una nota de apex (aviso de memoria, pista). */
+export const QUIET_WINDOW_MS = 15_000
+
+/**
+ * Abre una ventana corta en la que los eventos de la sesión no cuentan como actividad de la persona:
+ * los de una nota que apex acaba de mandar cancelaban idle-compact (visto en vivo el 2026-12-09: el
+ * aviso de memoria llegaba 70 ms después de armarse el temporizador). Seguro: antes de compactar,
+ * idle-compact vuelve a leer la inactividad real de la sesión. No acorta una ventana más larga.
+ */
+export function quietWindow(sessionID: string, now: number, ms: number = QUIET_WINDOW_MS): void {
+  const state = dumpState()
+  const until = now + ms
+  if ((state.inFlight.get(sessionID) ?? 0) < until) state.inFlight.set(sessionID, until)
+}
+
 /** ¿Hay un volcado de apex en curso en la sesión, y no ha vencido su plazo? */
 export function isDumping(sessionID: string, now: number): boolean {
   const until = dumpState().inFlight.get(sessionID)

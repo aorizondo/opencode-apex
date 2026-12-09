@@ -26,7 +26,7 @@ import { homedir } from "node:os"
 import { ADVISOR_AGENT_ID, ADVISOR_TOOL_NAME, ensureAdvisorAgent } from "./core/advisor-agent.js"
 import { createLearnController, defaultLearnState, liveLearnDeps, PROPOSE_TOOL, registerLearn, type LearnController, type LearnSettings } from "./learn.js"
 import { idleOrderWarning } from "./core/learn-proposals.js"
-import { compactionInstruction, currentMemoryOrders, DEFAULT_MEMORY_TOOLS, DEFAULT_NUDGE, dumpState, takePredumped, dumpText, isMemoryPath, MEMORY_KEY, onMemoryWrite, onToolCall, parcelOf, planNudge, writtenPaths, type MemoryParcel, type NudgeSettings, dumpTextEs, isMemoryTool, classifyMemoryTool } from "./core/memory-track.js"
+import { compactionInstruction, currentMemoryOrders, DEFAULT_MEMORY_TOOLS, DEFAULT_NUDGE, dumpState, takePredumped, dumpText, isMemoryPath, MEMORY_KEY, onMemoryWrite, onToolCall, parcelOf, planNudge, writtenPaths, type MemoryParcel, type NudgeSettings, dumpTextEs, isMemoryTool, classifyMemoryTool, quietWindow } from "./core/memory-track.js"
 import { defaultWikiDir, LIBRARIAN_AGENT_ID } from "./core/learn-librarian.js"
 import { RUNNER_AGENT_ID } from "./core/tools-run.js"
 import { join } from "node:path"
@@ -554,6 +554,7 @@ export function register(
       now: () => Date.now(),
       deliver: async (rootID, text) => {
         try {
+          quietWindow(rootID, Date.now())
           await Effect.runPromise(
             ctx.session.synthetic({ sessionID: rootID as never, text, description: "apex · pista", resume: false } as never),
           )
@@ -686,6 +687,7 @@ export function register(
         if (!text) return
         // Separado (decisión de Antonio): la persona ve la copia en español (salvo `nudge.hidden`) y el
         // modelo recibe la nota en inglés, en la sombra y sin abrir turno: la atiende en el siguiente.
+        quietWindow(rootID, Date.now())
         if (!nudgeSettings.hidden && personText) await sayHidden(ctx, rootID, personText)
         await Effect.runPromise(
           ctx.session.synthetic({ sessionID: rootID as never, text, description: "apex · memoria", resume: false } as never),

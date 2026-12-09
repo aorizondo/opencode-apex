@@ -13,6 +13,8 @@
  * de su configuración.
  */
 
+import { singleFlight } from "./single-flight.js"
+import { ensureMemoryOptOut } from "./memory-optout.js"
 import { existsSync, mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Effect } from "effect"
@@ -221,7 +223,12 @@ export function ensureLibrarianAgent(
 }
 
 /** La ÚNICA sesión del bibliotecario del servidor (la crea si hace falta). */
-export async function getOrCreateLibrarianSession(ctx: Plugin.Context, location: string): Promise<string> {
+export function getOrCreateLibrarianSession(ctx: Plugin.Context, location: string): Promise<string> {
+  // Una sola creación en curso (ver core/single-flight.ts): había dos sesiones del bibliotecario.
+  return singleFlight(`librarian|${location}`, () => getOrCreateLibrarianSessionOnce(ctx, location))
+}
+
+async function getOrCreateLibrarianSessionOnce(ctx: Plugin.Context, location: string): Promise<string> {
   // Siempre, también al REUTILIZAR la sesión guardada: vive bajo tmpdir y /tmp se
   // limpia en los reinicios; sin el directorio, OpenCode falla con DirectoryNotFoundError
   // al tocar la sesión (visto en vivo 2026-12-08).
@@ -230,6 +237,7 @@ export async function getOrCreateLibrarianSession(ctx: Plugin.Context, location:
   } catch {
     // sin permiso para crearlo: se deja que el error real salga después
   }
+  ensureMemoryOptOut(location)
   try {
     const stored = await Effect.runPromise(ctx.storage.get(LIBRARIAN_SESSION_KEY))
     if (typeof stored === "string" && stored.length > 0) {
