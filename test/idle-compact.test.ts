@@ -118,5 +118,106 @@ check("por defecto 50 min", cfg.idleCompact.afterMinutes === 50)
 check("módulo apagado por defecto", cfg.modules.idleCompact === undefined)
 check("acepta fracciones", apexConfigSchema.parse({ idleCompact: { afterMinutes: 0.5 } }).idleCompact.afterMinutes === 0.5)
 
+console.log("\n6. Volcado previo (beforeCompact)")
+const { dumpState } = await import(`${APEX}/core/memory-track.ts`)
+dumpState().inFlight.clear()
+dumpState().predumped.clear()
+{
+  // El volcado se espera antes de compactar.
+  const order: string[] = []
+  let finish = () => {}
+  const h = harness({ a: idleSession(1_000_000) }, {
+    beforeCompact: (id: string) =>
+      new Promise<void>((resolve) => {
+        order.push(`dump:${id}`)
+        finish = () => {
+          order.push("dumped")
+          resolve()
+        }
+      }),
+    beforeCompactMs: 300_000,
+    compact: async (id: string) => void order.push(`compact:${id}`),
+  })
+  h.compactor.arm("a")
+  await h.advance(60_000)
+  check("el volcado empieza antes de compactar", order.join() === "dump:a", order)
+  finish()
+  await h.advance(0)
+  check("compacta solo cuando el volcado termina", order.join() === "dump:a,dumped,compact:a", order)
+}
+{
+  // Sin fin del volcado: compacta al vencer el plazo.
+  const compactedAt: string[] = []
+  const h = harness({ a: idleSession(1_000_000) }, {
+    beforeCompact: () => new Promise<void>(() => {}),
+    beforeCompactMs: 300_000,
+    compact: async (id: string) => void compactedAt.push(id),
+  })
+  h.compactor.arm("a")
+  await h.advance(60_000)
+  check("volcando: aún no compacta", compactedAt.length === 0)
+  await h.advance(299_000)
+  check("antes del plazo: sigue esperando", compactedAt.length === 0)
+  await h.advance(2_000)
+  check("vencido el plazo: compacta igual", compactedAt.join() === "a", compactedAt)
+  check("el plazo vencido se registra", h.logs.some((l: string) => l.includes("sin terminar")), h.logs)
+}
+{
+  // Sin beforeCompact: compacta al vencer el temporizador, como antes.
+  const h = harness({ a: idleSession(1_000_000) })
+  h.compactor.arm("a")
+  await h.advance(60_000)
+  check("sin volcado: compacta al vencer", h.compacted.join() === "a", h.compacted)
+}
+{
+  // Bucle: los eventos del propio volcado no re-arman el temporizador.
+  const loop: string[] = []
+  const h: any = harness({ a: idleSession(1_000_000) }, {
+    beforeCompact: async (id: string) => {
+      h.compactor.activity(id) // execution.started del volcado
+      h.compactor.activity(id)
+    },
+    compact: async (id: string) => void loop.push(id),
+  })
+  h.compactor.arm("a")
+  await h.advance(60_000)
+  h.compactor.arm("a") // el experimental.idle que deja el volcado al terminar
+  check("tras el volcado no se re-arma", h.compactor.pending() === 0)
+  await h.advance(600_000)
+  check("sin bucle: una sola compactación", loop.length === 1, loop)
+  h.compactor.activity("a") // un turno real de la persona sí cuenta
+  h.compactor.arm("a")
+  check("un turno real sí rearma", h.compactor.pending() === 1)
+}
+{
+  // La marca `predumped` está puesta durante la compactación y se limpia al terminar.
+  let seen: boolean | undefined
+  const h = harness({ a: idleSession(1_000_000) }, {
+    beforeCompact: async () => {},
+    compact: async (id: string) => void (seen = dumpState().predumped.has(id)),
+  })
+  h.compactor.arm("a")
+  await h.advance(60_000)
+  check("durante la compactación la sesión figura como volcada", seen === true, seen)
+  check("al terminar la marca se limpia", !dumpState().predumped.has("a"))
+  let plain: boolean | undefined
+  const n = harness({ b: idleSession(1_000_000) }, { compact: async (id: string) => void (plain = dumpState().predumped.has(id)) })
+  n.compactor.arm("b")
+  await n.advance(60_000)
+  check("sin volcado no se marca", plain === false, plain)
+}
+{
+  // Un volcado que falla no impide compactar.
+  const h = harness({ a: idleSession(1_000_000) }, {
+    beforeCompact: async () => {
+      throw new Error("sin red")
+    },
+  })
+  h.compactor.arm("a")
+  await h.advance(60_000)
+  check("un volcado fallido no impide compactar", h.compacted.join() === "a", h.compacted)
+  check("el fallo del volcado se registra", h.logs.some((l: string) => l.includes("volcado fallido")), h.logs)
+}
+
 console.log(`\n${passed} ok, ${failed} fallos`)
 process.exit(failed ? 1 : 0)

@@ -28,7 +28,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { homedir } from "node:os"
 import { ADVISOR_EXTRA_TOOLS } from "./core/advisor-agent.js"
 import { ASK_TOOL, SESSION_CARD_TOOL } from "./core/advisor-ask.js"
-import { LIBRARIAN_AGENT_ID, LIBRARIAN_STAGE_TOOL } from "./core/learn-librarian.js"
+import { defaultWikiDir, LIBRARIAN_AGENT_ID, LIBRARIAN_REWRITE_TOOL, LIBRARIAN_STAGE_TOOL } from "./core/learn-librarian.js"
 import {
   decide,
   GuardReport,
@@ -73,6 +73,15 @@ export function createDefaultGuardConfig(): GuardConfigShape & { enabled: boolea
         { action: "*", effect: "deny", reason: "el bibliotecario no escribe: deja su decisión en la cola de /learn-pending", origin: "default" },
         { action: "execute", effect: "allow", origin: "default" },
         { action: LIBRARIAN_STAGE_TOOL, effect: "allow", origin: "default" },
+        // Consolidación de la wiki (learn.ts): solo dentro de un pase vigente, lo comprueba la tool.
+        { action: LIBRARIAN_REWRITE_TOOL, effect: "allow", origin: "default" },
+        // Lectura de la wiki por defecto (con otra `learn.wiki.dir`, añade la regla en la config).
+        ...["read", "glob", "grep", "list"].map((action) => ({
+          action,
+          resource: `${defaultWikiDir()}/**`,
+          effect: "allow" as const,
+          origin: "default" as const,
+        })),
       ],
       // Agentes de trabajo: consultar al advisor y leer una ficha (ambas solo leen o preguntan).
       "*": [

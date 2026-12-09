@@ -427,6 +427,33 @@ En una sesión aparte (contexto limpio, sin caché que cuidar), programada:
   sin uso 14 días → `stale`; 30 días → archivada (sale de la carga, sigue en disco).
   Nunca borra; las fijadas (`pin`) se saltan.
 
+## apexlearn: memoria administrada por el agente (Antonio, 2026-12-09)
+
+Objetivo: memoria eficaz y barata que el propio agente administra y que aprende cómo es la persona
+(cómo trabaja, habla, qué persigue, qué le gusta y qué no). No todos los modelos obedecen «anota
+esto», así que apex lo **induce** y lo **fuerza**.
+
+**Dos modelos de memoria.** Una bitácora cronológica (estilo Hindsight: secuencia de hechos) es
+pobre para relaciones; un grafo de entidades (estilo Honcho) las modela bien. Por eso la wiki de
+apex (`advisor.learn.wiki.dir`, por defecto `<state>/opencode/apex/wiki`) tiene las dos:
+`entities/<Nombre>.md` (secciones facts / prefers / avoid / links, relaciones `[[Entidad]]`, tope de
+25 líneas) y `log/YYYY-MM.md` (lecciones fechadas con evidencia, solo se añade). Otros backends
+(Hindsight por MCP, etc.) siguen valiendo: apex no los sustituye.
+
+| Pieza | Qué hace |
+|---|---|
+| `apex_memory_save` / `apex_memory_search` | El agente de trabajo guarda y busca en la wiki sin permisos de ficheros, con cualquier modelo. Todo pasa por redact. |
+| `apex_memory_order` | Órdenes permanentes («cuando encuentres algo de X, grábatelo»), por sesión, proyecto o globales, en `orders.json`. |
+| Detección (`core/memory-track.ts`) | Por árbol: turnos y llamadas desde la última escritura en memoria (`memoryTools` por nombre; `memoryPaths` y la wiki por ruta con write/edit/patch). Sin LLM. |
+| Inducción (codazo) | Al pasar `nudge.maxTurns` o `nudge.maxToolCalls`: `[apex·memory] N turns, M tools since last memory write…` + órdenes activas. Visible por defecto. |
+| Forzado antes de dormir | idle-compact: turno forzado de volcado antes de compactar (`beforeCompact`, espera ≤ 3 min). Compactación nativa o manual: el resumen añade «Pending memory» y después se despierta al agente para guardarla (`afterCompact`). |
+| Aprobado → wiki | Lo nuevo que propone el advisor sigue pasando por el formulario. Lo aprobado lo escribe apex en la wiki por código (copia previa, `/learn-rollback wiki`). `wiki.apply: false` vuelve a entregarlo a la sesión de origen. |
+| Bibliotecario | Solo lee la wiki y decide. No escribe salvo en la consolidación. |
+| Consolidación | Cada `consolidate.everyHours`, y solo si la wiki cambió: duplicados y páginas largas al bibliotecario, que reescribe con `apex_librarian_rewrite` (solo durante el pase, con copia, reversible) y mantiene `entities/User.md` como perfil. `/learn-consolidate` lo fuerza. |
+
+Live-only: el texto del resumen nativo, el despertar tras compactar y las claves reales de las
+herramientas de ficheros se comprueban en vivo, no en tests.
+
 ## Biblioteca y permisos
 
 - La biblioteca es lo que el agente tenga permitido: no hay código de ningún backend en

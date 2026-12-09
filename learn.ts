@@ -7,12 +7,18 @@
  *     del árbol revisa y manda propuestas con `apex_advisor_propose` (una petición de fondo).
  *   - Propuestas: se validan y escanean (core/learn-proposals.ts, core/learn-scan.ts) y van a
  *     la cola de `proposals.json`. El bibliotecario (`apex-librarian`, core/learn-librarian.ts)
- *     decide crear, actualizar o descartar con `apex_librarian_stage`; no escribe nada.
+ *     decide crear, actualizar o descartar con `apex_librarian_stage`; solo LEE la wiki.
  *   - Aprobación: `/learn-pending` abre un formulario de OpenCode con lo que está en cola. Solo
  *     lo que la persona marca se guarda. Las skills se escriben en el almacén de apex (con copia
- *     previa); lo demás se entrega a la sesión de origen como texto aprobado, para que lo guarde
- *     con sus propias herramientas.
- *   - Vuelta atrás: `/learn-rollback <id|last>` deshace la última escritura de una skill.
+ *     previa). Con `learn.wiki.apply` (por defecto), lesson/correction/preference se escriben en
+ *     la wiki (core/wiki.ts: registro y entidades, con copia previa). Sin él, se entregan a la
+ *     sesión de origen como texto aprobado, para que las guarde con sus propias herramientas.
+ *   - Consolidación: un pase periódico (`learn.consolidate`) manda al bibliotecario los candidatos
+ *     (páginas largas, duplicados, páginas contenidas en otra). Solo reescribe páginas de entidades
+ *     durante ese pase (`apex_librarian_rewrite`), con copia previa. Mantiene `entities/User.md`.
+ *     Solo si pasó el intervalo y la wiki cambió; `/learn-consolidate` lo fuerza.
+ *   - Vuelta atrás: `/learn-rollback <id|wiki|last>` deshace la última escritura de una skill o de
+ *     una página de la wiki (`last` = la más reciente de las dos).
  *
  * Las dependencias (sesiones, formularios, avisos) entran por `LearnDeps`: el controlador se
  * prueba sin OpenCode (test/learn-controller.test.ts). El temporizador y las peticiones
@@ -45,15 +51,31 @@ import {
 import {
   addProposals,
   appendLedger,
+  findUndoable,
   learnDirectory,
   loadLearnedSkills,
   patchProposal,
+  readConsolidatedAt,
   readProposals,
   rollbackSkill,
+  rollbackWiki,
+  writeConsolidatedAt,
   writeLearnedSkill,
   writeSuggestion,
   type StoredProposal,
 } from "./core/learn-store.js"
+import {
+  appendLog,
+  backupPage,
+  consolidationCandidates,
+  entityRelPath,
+  newestWikiMtime,
+  rewritePage,
+  shouldConsolidate,
+  upsertEntity,
+  type EntitySection,
+  type UpsertResult,
+} from "./core/wiki.js"
 import {
   learnedSkillId,
   MAX_PROPOSALS_PER_CALL,
@@ -65,29 +87,66 @@ import {
 } from "./core/learn-proposals.js"
 import { scanProposal } from "./core/learn-scan.js"
 import {
+  defaultWikiDir,
   ensureLibrarianAgent,
   getOrCreateLibrarianSession,
   isLibrarianSession,
+  registerLibrarianRewriteTool,
   registerLibrarianTool,
+  renderConsolidationRequest,
   renderLibrarianRequest,
   stageDecision,
+  type RewriteInput,
   type StageInput,
 } from "./core/learn-librarian.js"
 import { isAdvisorSession, isUnwatchedSession, peekRootActivity, resolveRootSessionID, saveActivityCursor, type ActivityPeek } from "./core/advisor-session.js"
 import { commitRecord, listRecords, readRecord, registryDirectory } from "./core/registry.js"
 import { createForm, currentServer, getForm, serverJson } from "./core/ui-server.js"
 import { sayHidden } from "./core/hidden-messages.js"
+import { existsSync, rmSync } from "node:fs"
+import { join } from "node:path"
 
 export const PROPOSE_TOOL = "apex_advisor_propose"
 /** Clave del cursor de aprendizaje en la ficha de la raíz (separada del cursor del advisor). */
 export const LEARN_CURSOR_KEY = "learn"
 const LEARN_TIMERS_KEY = Symbol.for("apex.learn.timers.v1")
 const LEARN_REQUESTS_KEY = Symbol.for("apex.learn.requests.v1")
+const CONSOLIDATE_KEY = Symbol.for("apex.learn.consolidate.v1")
 const REQUEST_TTL_MS = 60 * 60_000
+/** Cada cuánto mira el temporizador si toca un pase de consolidación (barato: no gasta modelo). */
+const CONSOLIDATE_TICK_MS = 60 * 60_000
 const FORM_MAX_OFFERS = 10
 
 export interface LearnSettings extends ReviewThresholds {
   readonly enabled: boolean
+  /** Pase de consolidación de la wiki (`learn.consolidate`). Sin él, no hay pase. */
+  readonly consolidate?: ConsolidateSettings
+}
+
+/** `learn.consolidate`: pase periódico del bibliotecario sobre la wiki. */
+export interface ConsolidateSettings {
+  readonly enabled: boolean
+  readonly everyHours: number
+  readonly maxLinesPerPage: number
+}
+
+/** `learn.wiki`: dónde está la wiki y si lo aprobado se escribe en ella (por defecto, sí). */
+export interface WikiSettings {
+  readonly dir: string
+  readonly apply: boolean
+}
+
+/** Pase de consolidación en vuelo, compartido por el proceso (lo lee `rewrite`). */
+export interface ConsolidatePass {
+  readonly requestID: string
+  readonly at: number
+  readonly maxLines: number
+}
+
+/** Estado del pase de consolidación en este proceso: último pase y el pase en vuelo. */
+export interface ConsolidateCell {
+  lastAt?: number
+  active?: ConsolidatePass
 }
 
 /** Estado de un árbol esperando la revisión de aprendizaje. */
@@ -138,6 +197,10 @@ export interface LearnDeps {
   readonly directory: string
   /** URL base del servidor de este proceso (sin credenciales): los formularios se anotan con ella. */
   readonly server: () => string | undefined
+  /** Wiki de apex (`learn.wiki`). Por defecto: `<estado>/apex/wiki`, con escritura activa. */
+  readonly wiki?: WikiSettings
+  /** Estado del pase de consolidación (por defecto, la celda compartida del proceso). */
+  readonly consolidation?: ConsolidateCell
 }
 
 export interface LearnController {
@@ -145,6 +208,8 @@ export interface LearnController {
   fire(rootID: string): Promise<void>
   propose(sessionID: string, requestID: string, raw: unknown): Promise<string>
   stage(sessionID: string, input: StageInput): string
+  /** Reescritura de una página de entidad: solo durante un pase de consolidación vigente. */
+  rewrite(sessionID: string, input: RewriteInput): string
   pendingText(rootID: string): Promise<string>
   formAnswered(sessionID: string, formID: string, outcome: Outcome): Promise<string | null>
   approve(rootID: string, ids: readonly string[]): Promise<string>
@@ -152,6 +217,10 @@ export interface LearnController {
   rollback(which: string): Promise<string>
   show(id: string): string
   reconcile(): Promise<void>
+  /** Pase de consolidación forzado (`/learn-consolidate`). Respeta `learn.consolidate.enabled`. */
+  consolidateNow(): Promise<string>
+  /** Pase de consolidación del temporizador: solo si toca. `null` si no toca. */
+  consolidateDue(): Promise<string | null>
 }
 
 const uniq = <T>(values: readonly T[]): T[] => [...new Set(values)]
@@ -161,6 +230,13 @@ export function defaultLearnState(): { timers: Map<string, unknown>; requests: M
   const holder = globalThis as Record<symbol, { timers: Map<string, unknown>; requests: Map<string, LearnRequest> } | undefined>
   holder[LEARN_TIMERS_KEY] ??= { timers: new Map(), requests: new Map() }
   return holder[LEARN_TIMERS_KEY]!
+}
+
+/** Celda de proceso del pase de consolidación (último pase y pase en vuelo). */
+export function defaultConsolidateCell(): ConsolidateCell {
+  const holder = globalThis as Record<symbol, ConsolidateCell | undefined>
+  holder[CONSOLIDATE_KEY] ??= {}
+  return holder[CONSOLIDATE_KEY]!
 }
 
 /** Mensaje de petición de revisión al advisor del árbol. */
@@ -212,9 +288,18 @@ function offerOf(item: StoredProposal): LearnOffer {
 /** Crea el controlador. Sin efectos hasta que se llama a sus métodos. */
 export function createLearnController(deps: LearnDeps): LearnController {
   const { settings, dir } = deps
+  const wiki: WikiSettings = deps.wiki ?? { dir: defaultWikiDir(), apply: true }
+  const cell: ConsolidateCell = deps.consolidation ?? defaultConsolidateCell()
 
   /** Vuelve a leer la lista de propuestas (siempre fresca: hay varias instancias). */
   const all = (): StoredProposal[] => readProposals(dir)
+
+  /** Último pase de consolidación: lo más reciente de la celda y del almacén. */
+  const lastPassAt = (): number => Math.max(cell.lastAt ?? 0, readConsolidatedAt(dir))
+  const markPass = (now: number): void => {
+    cell.lastAt = now
+    writeConsolidatedAt(dir, now)
+  }
 
   const controller: LearnController = {
     async onWorkTurn(sessionID) {
@@ -310,6 +395,51 @@ export function createLearnController(deps: LearnDeps): LearnController {
       return decision.status === "staged" ? `propuesta ${id} en cola para aprobar` : `propuesta ${id} descartada`
     },
 
+    rewrite(sessionID, input) {
+      if (!deps.isLibrarian(sessionID)) return "error: solo el bibliotecario reescribe la wiki"
+      const now = deps.now()
+      const pass = cell.active
+      // Solo durante un pase de consolidación vigente: fuera de él, nada se reescribe.
+      if (!pass || now - pass.at > REQUEST_TTL_MS) return "error: no hay un pase de consolidación vigente; solo se reescribe durante uno"
+      const path = typeof input.path === "string" ? input.path.trim() : ""
+      const content = typeof input.content === "string" ? input.content : ""
+      const reason = typeof input.reason === "string" ? input.reason.trim().slice(0, 400) : ""
+      if (!/^entities\/[^_/\\][^/\\]*\.md$/.test(path)) return "error: solo entities/<Name>.md (no el índice)"
+      if (!existsSync(join(wiki.dir, path))) return `error: la página ${path} no existe; solo se reescriben páginas existentes`
+      if (content.trim() === "") return "error: content vacío"
+      if (!reason) return "error: falta reason"
+      const trimmed = content.replace(/\s+$/, "")
+      const lineCount = trimmed.split("\n").length
+      if (lineCount > pass.maxLines) return `error: como mucho ${pass.maxLines} líneas por página (tiene ${lineCount})`
+      const scan = scanProposal({ title: reason, body: content, evidence: reason }, deps.redact)
+      if (scan.reject) return `error: rechazada por el escáner: ${scan.reject}`
+      try {
+        const result = rewritePage(wiki.dir, path, `${trimmed}\n`, new Date(now))
+        appendLedger(dir, {
+          ts: now,
+          op: "consolidate",
+          path: join(wiki.dir, result.path),
+          ...(result.backup ? { backup: join(wiki.dir, result.backup) } : {}),
+          note: reason,
+        })
+        return `página ${result.path} reescrita (copia previa: ${result.backup ?? "ninguna"})`
+      } catch (error) {
+        return `error: no se pudo reescribir ${path}: ${String(error)}`
+      }
+    },
+
+    async consolidateNow() {
+      if (!settings.consolidate?.enabled) return "[apex · aprendizaje] La consolidación está desactivada (learn.consolidate.enabled)."
+      return runPass(settings.consolidate)
+    },
+
+    async consolidateDue() {
+      const cfg = settings.consolidate
+      if (!cfg?.enabled) return null
+      if (!shouldConsolidate(lastPassAt(), newestWikiMtime(wiki.dir), deps.now(), cfg.everyHours)) return null
+      return runPass(cfg)
+    },
+
     async pendingText(rootID) {
       const open = pendingLearnForms(deps.parcel.read(rootID))
       if (open.length > 0) return `[apex · aprendizaje] Ya hay un formulario de aprendizaje sin contestar (${open[0]?.formID}). Contéstalo o cancélalo.`
@@ -360,6 +490,10 @@ export function createLearnController(deps: LearnDeps): LearnController {
 
     async rollback(which) {
       const target = which.trim() || "last"
+      // «wiki», o «last» cuando la escritura más reciente es de la wiki: se deshace la wiki.
+      const newest = findUndoable(dir, () => true)
+      const wikiFirst = target === "wiki" || (target === "last" && (newest?.op === "wiki" || newest?.op === "consolidate"))
+      if (wikiFirst) return `[apex · aprendizaje] ${rollbackWiki(dir, deps.now()).message}`
       const result = rollbackSkill(dir, target, deps.now())
       if (result.ok) await deps.reloadSkills()
       return `[apex · aprendizaje] ${result.message}`
@@ -407,7 +541,94 @@ export function createLearnController(deps: LearnDeps): LearnController {
     return `[apex · aprendizaje]\n${lines.join("\n")}`
   }
 
-  /** Una propuesta aprobada: skills al almacén de apex; lo demás, a la sesión de origen. */
+  /**
+   * Nombre de la entidad que nombra un destino («X», «entities/X.md»). `undefined` si el destino es
+   * el registro («log», «log/…») o no nombra una entidad.
+   */
+  function entityNamed(target: string | undefined): string | undefined {
+    if (!target) return undefined
+    const match = /^(?:entities\/)?([^/\\]+?)(?:\.md)?$/.exec(target.trim())
+    const name = match?.[1]
+    if (!name || name.toLowerCase() === "log") return undefined
+    return name
+  }
+
+  /**
+   * Añade una línea a una página de entidad. Si la página ya existía, guarda su copia antes y lo
+   * anota en el registro (`wiki`) para que `/learn-rollback` lo deshaga.
+   */
+  function writeEntityPage(name: string, section: EntitySection, line: string, item: StoredProposal, now: number): UpsertResult {
+    const rel = entityRelPath(name)
+    const file = join(wiki.dir, rel)
+    const existed = existsSync(file)
+    const backup = existed ? backupPage(wiki.dir, rel, new Date(now)) : null
+    const result = upsertEntity(wiki.dir, name, section, line, new Date(now))
+    if (result.duplicate) {
+      if (backup) rmSync(join(wiki.dir, backup), { force: true })
+      return result
+    }
+    appendLedger(dir, {
+      ts: now,
+      op: "wiki",
+      proposalID: item.id,
+      path: file,
+      created: !existed,
+      ...(backup ? { backup: join(wiki.dir, backup) } : {}),
+      note: item.title,
+    })
+    return result
+  }
+
+  /**
+   * Escribe una propuesta aprobada en la wiki: una línea en la entidad que corresponda (preferencias
+   * a `User` salvo destino explícito; lecciones y correcciones solo si nombran una entidad) y siempre
+   * una entrada en el registro cronológico. Si algo falla, la propuesta sigue en cola.
+   */
+  function applyWiki(item: StoredProposal, now: number): { status: StoredProposal["status"]; text: string } {
+    const named = entityNamed(item.staged?.target)
+    const where: string[] = []
+    try {
+      if (item.type === "preference" || named) {
+        const result = writeEntityPage(
+          named ?? "User",
+          item.type === "preference" ? "prefers" : "facts",
+          `${item.title}: ${item.body}`,
+          item,
+          now,
+        )
+        where.push(result.duplicate ? `${result.path} (ya estaba)` : result.path)
+      }
+      const rel = appendLog(wiki.dir, `${item.title}\n${item.body}\nEvidence: ${item.evidence}`, new Date(now))
+      appendLedger(dir, { ts: now, op: "wiki-log", proposalID: item.id, path: join(wiki.dir, rel), note: item.title })
+      where.push(rel)
+      return { status: "applied", text: `wiki: ${item.title} → ${where.join(", ")}` }
+    } catch (error) {
+      return { status: "staged", text: `no se pudo guardar en la wiki (${String(error)}): ${item.title}` }
+    }
+  }
+
+  /** Un pase de consolidación: candidatos al bibliotecario, o nada si la wiki está limpia (sin modelo). */
+  async function runPass(cfg: ConsolidateSettings): Promise<string> {
+    const now = deps.now()
+    const active = cell.active
+    if (active && now - active.at <= REQUEST_TTL_MS) return "[apex · aprendizaje] Ya hay un pase de consolidación en curso."
+    const candidates = consolidationCandidates(wiki.dir, cfg.maxLinesPerPage)
+    if (candidates.length === 0) {
+      markPass(now)
+      return "[apex · aprendizaje] Consolidación: la wiki está limpia; no hay nada que tocar (no gasté modelo)."
+    }
+    const requestID = `consolidate_${randomUUID()}`
+    cell.active = { requestID, at: now, maxLines: cfg.maxLinesPerPage }
+    const sent = await deps.promptLibrarian(renderConsolidationRequest(requestID, candidates, cfg.maxLinesPerPage))
+    if (!sent) {
+      cell.active = undefined
+      return "[apex · aprendizaje] No pude avisar al bibliotecario; la consolidación queda para la próxima vez."
+    }
+    markPass(now)
+    return `[apex · aprendizaje] Pase de consolidación pedido al bibliotecario: ${candidates.length} candidato(s).`
+  }
+
+  /** Una propuesta aprobada: skills al almacén de apex; lo demás, a la wiki o a la sesión de origen. */
   async function applyOne(item: StoredProposal, now: number): Promise<{ status: StoredProposal["status"]; text: string; skill?: boolean }> {
     const action = item.staged?.action
     if (item.type === "skill" && (action === "create" || action === "update")) {
@@ -422,6 +643,9 @@ export function createLearnController(deps: LearnDeps): LearnController {
     if (item.type === "skill.suggest") {
       writeSuggestion(dir, item.id, slugify(item.title), `# ${item.title}\n\n${item.body}\n\nEvidencia: ${item.evidence}`, now)
       return { status: "applied", text: `sugerencia guardada (no se edita ninguna skill curada): ${item.title}` }
+    }
+    if (wiki.apply && (item.type === "lesson" || item.type === "correction" || item.type === "preference")) {
+      return applyWiki(item, now)
     }
     const where = item.staged?.target ? ` Lugar: ${item.staged.target}.` : ""
     const text = `[apex · aprendizaje aprobado] (${item.type}) ${item.title}\n${item.body}\nEvidencia: ${item.evidence}\nGuárdalo en tu biblioteca con tus herramientas, donde corresponda.${where} Si ya está, no lo dupliques.`
@@ -510,6 +734,7 @@ export function registerLearn(
       ...(options.wikiDir ? { wikiDir: options.wikiDir } : {}),
     })
     yield* registerLibrarianTool(ctx, (sessionID, input) => controller.stage(sessionID, input))
+    yield* registerLibrarianRewriteTool(ctx, (sessionID, input) => controller.rewrite(sessionID, input))
     yield* registerProposeTool(ctx, (sessionID, requestID, raw) => controller.propose(sessionID, requestID, raw))
 
     const learned = loadLearnedSkills(learnDirectory())
@@ -552,9 +777,18 @@ export function registerLearn(
       run("learn-reject", "Rechaza una propuesta de aprendizaje por su id", (rootID, arg) =>
         controller.reject(rootID, arg.split(/\s+/).filter(Boolean)),
       )
-      run("learn-rollback", "Deshace la última escritura de una skill aprendida (id o last)", (_rootID, arg) => controller.rollback(arg))
+      run("learn-rollback", "Deshace la última escritura de una skill aprendida o de la wiki (id, wiki o last)", (_rootID, arg) => controller.rollback(arg))
       run("learn-show", "Muestra una propuesta completa (cuerpo, evidencia, avisos) por su id", async (_rootID, arg) => controller.show(arg))
+      run("learn-consolidate", "Fuerza un pase de consolidación de la wiki (si no hay candidatos, no gasta modelo)", () => controller.consolidateNow())
     })
+
+    // Pase de consolidación: el temporizador mira cada hora y solo actúa si toca (intervalo cumplido
+    // y cambios en la wiki). Se para al cerrar el ámbito del plugin.
+    const consolidateTimer = setInterval(() => {
+      void controller.consolidateDue().catch((error: unknown) => console.error(`[apex.learn] consolidación fallida: ${String(error)}`))
+    }, CONSOLIDATE_TICK_MS)
+    ;(consolidateTimer as { unref?: () => void }).unref?.()
+    yield* Effect.addFinalizer(() => Effect.sync(() => clearInterval(consolidateTimer)))
 
     // Respuestas de los formularios de aprendizaje (los de plan los trata ui.ts).
     yield* ctx.event.subscribe({ types: ["form.replied", "form.cancelled"] } as never).pipe(
@@ -594,6 +828,8 @@ export function liveLearnDeps(
     readonly takeBackground: (advisorID: string) => boolean
     readonly redact: (text: string) => string
     readonly maxChars: number
+    /** `learn.wiki`: si falta, la wiki por defecto con escritura activa. */
+    readonly wiki?: WikiSettings
   },
 ): LearnDeps {
   const directory = ctx.location?.directory ?? process.cwd()
@@ -605,6 +841,7 @@ export function liveLearnDeps(
   }
   return {
     settings: helpers.settings,
+    ...(helpers.wiki ? { wiki: helpers.wiki } : {}),
     dir,
     now: () => Date.now(),
     schedule: (fn, ms) => {

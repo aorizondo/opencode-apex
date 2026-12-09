@@ -46,6 +46,9 @@ import { compatibilityWarnings } from "./core/compat.js"
 import { registerTempAccess } from "./core/temp-access.js"
 import { register as registerEndpoints } from "./endpoints.js"
 import { register as registerTour } from "./tour.js"
+import { register as registerMemory, memoryOrdersFor } from "./memory.js"
+import { setMemoryOrdersProvider } from "./core/memory-track.js"
+import { defaultWikiDir } from "./core/learn-librarian.js"
 import { enableStats } from "./core/tour-stats.js"
 
 const SWARM_SUBAGENTS = SWARM_ROLES.filter((role) => role.mode === "subagent").map((role) => role.id)
@@ -243,7 +246,10 @@ export default Plugin.define({
 
       // Opt-in: compacta las sesiones raíz inactivas antes de que caduque la caché de prompt.
       if (validatedConfig.modules?.idleCompact ?? false) {
-        yield* registerIdleCompact(ctx, validatedConfig.idleCompact ?? {})
+        // Volcado a memoria antes de compactar (apexlearn): solo si el aprendizaje del advisor está activo.
+        const learn = moduleConfigs.advisor.enabled ? moduleConfigs.advisor.learn : undefined
+        const beforeCompact = learn && (learn.enabled ?? true) ? learn.beforeCompact : undefined
+        yield* registerIdleCompact(ctx, { ...(validatedConfig.idleCompact ?? {}), ...(beforeCompact ? { beforeCompact } : {}) })
       }
 
       // ANTES del advisor, y el orden es funcional, no estético: el host recorre
@@ -284,6 +290,11 @@ export default Plugin.define({
 
       if (moduleConfigs.advisor.enabled) {
         yield* registerAdvisor(ctx, moduleConfigs.advisor)
+        // Memoria administrada por el agente (apexlearn): tools de la wiki y órdenes permanentes.
+        if (moduleConfigs.advisor.learn?.enabled ?? true) {
+          yield* registerMemory(ctx, { wikiDir: moduleConfigs.advisor.learn?.wiki?.dir ?? defaultWikiDir() })
+          setMemoryOrdersProvider(memoryOrdersFor)
+        }
       }
 
       // Túneles y webhooks verificados, vía el daemon de apex.

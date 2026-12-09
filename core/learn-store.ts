@@ -14,7 +14,7 @@
  */
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { withFileLock } from "./registry.js"
 import { stateDirectory } from "./server-endpoint.js"
 import { parseSkillFile, type PackagedSkill } from "./skills.js"
@@ -47,7 +47,20 @@ export interface StoredProposal {
   readonly error?: string
 }
 
-export type LedgerOp = "skill-write" | "skill-rollback" | "suggestion" | "delegate"
+/**
+ * Operaciones del registro. `wiki` y `consolidate` son escrituras de una página de entidad (con
+ * copia previa, reversibles); `wiki-log` es una línea añadida al registro cronológico (no se
+ * deshace: el log solo se añade); `wiki-rollback` anula una escritura de la wiki.
+ */
+export type LedgerOp =
+  | "skill-write"
+  | "skill-rollback"
+  | "suggestion"
+  | "delegate"
+  | "wiki"
+  | "wiki-log"
+  | "wiki-rollback"
+  | "consolidate"
 
 export interface LedgerEntry {
   readonly ts: number
@@ -182,34 +195,52 @@ export function writeLearnedSkill(
   return { created, path, ...(backup ? { backup } : {}) }
 }
 
+/** Clave de la pila de deshacer: `skill:<id>` o `wiki:<ruta absoluta de la página>`. */
+function writeKey(entry: LedgerEntry): string | undefined {
+  if (entry.op === "skill-write" && entry.skillID) return `skill:${entry.skillID}`
+  if ((entry.op === "wiki" || entry.op === "consolidate") && entry.path) return `wiki:${entry.path}`
+  return undefined
+}
+
+function undoKey(entry: LedgerEntry): string | undefined {
+  if (entry.op === "skill-rollback" && entry.skillID) return `skill:${entry.skillID}`
+  if (entry.op === "wiki-rollback" && entry.path) return `wiki:${entry.path}`
+  return undefined
+}
+
+/**
+ * Escritura más reciente que sigue sin deshacer y cuya clave cumple `wanted`. Cada vuelta atrás
+ * anula la escritura más reciente de su clave que aún no esté anulada (pila por clave): dos
+ * vueltas seguidas deshacen dos escrituras, no la misma dos veces.
+ */
+export function findUndoable(dir: string, wanted: (key: string) => boolean): LedgerEntry | undefined {
+  const ledger = readLedger(dir)
+  const pendingUndo = new Map<string, number>()
+  for (let i = ledger.length - 1; i >= 0; i--) {
+    const entry = ledger[i]!
+    const undo = undoKey(entry)
+    if (undo) {
+      pendingUndo.set(undo, (pendingUndo.get(undo) ?? 0) + 1)
+      continue
+    }
+    const key = writeKey(entry)
+    if (!key) continue
+    const pending = pendingUndo.get(key) ?? 0
+    if (pending > 0) {
+      pendingUndo.set(key, pending - 1)
+      continue
+    }
+    if (wanted(key)) return entry
+  }
+  return undefined
+}
+
 /**
  * Deshace la última escritura de una skill (`which` = id, o `last` para la más reciente sin
  * deshacer). Si era nueva, la borra; si cambiaba una existente, restaura la copia.
  */
 export function rollbackSkill(dir: string, which: string, now: number = Date.now()): { ok: boolean; message: string; skillID?: string } {
-  // Cada vuelta atrás anula la escritura más reciente de su skill que aún no esté anulada
-  // (pila por skill): dos vueltas seguidas deshacen dos escrituras, no la misma dos veces.
-  const ledger = readLedger(dir)
-  const pendingUndo = new Map<string, number>()
-  let target: LedgerEntry | undefined
-  for (let i = ledger.length - 1; i >= 0; i--) {
-    const entry = ledger[i]!
-    if (!entry.skillID) continue
-    if (entry.op === "skill-rollback") {
-      pendingUndo.set(entry.skillID, (pendingUndo.get(entry.skillID) ?? 0) + 1)
-      continue
-    }
-    if (entry.op !== "skill-write") continue
-    const pending = pendingUndo.get(entry.skillID) ?? 0
-    if (pending > 0) {
-      pendingUndo.set(entry.skillID, pending - 1)
-      continue
-    }
-    if (which === "last" || which === entry.skillID) {
-      target = entry
-      break
-    }
-  }
+  const target = findUndoable(dir, (key) => key.startsWith("skill:") && (which === "last" || key === `skill:${which}`))
   if (!target?.skillID) return { ok: false, message: `no hay escritura que deshacer (${which})` }
   const skillID = target.skillID
   const path = learnedSkillPath(dir, skillID)
@@ -222,6 +253,45 @@ export function rollbackSkill(dir: string, which: string, now: number = Date.now
   }
   appendLedger(dir, { ts: now, op: "skill-rollback", skillID })
   return { ok: true, skillID, message: target.created ? `${skillID} borrada (era nueva)` : `${skillID} restaurada a su versión anterior` }
+}
+
+/**
+ * Deshace la última escritura de la wiki (la más reciente sin deshacer, de entidades): restaura
+ * su copia previa, o borra la página si era nueva. Las líneas del registro cronológico no se
+ * deshacen (el log solo se añade).
+ */
+export function rollbackWiki(dir: string, now: number = Date.now()): { ok: boolean; message: string; path?: string } {
+  const target = findUndoable(dir, (key) => key.startsWith("wiki:"))
+  if (!target?.path) return { ok: false, message: "no hay escritura de la wiki que deshacer" }
+  const page = target.path
+  const name = basename(page)
+  // Solo las páginas de entidades: nunca se borra nada fuera de ahí.
+  if (basename(dirname(page)) !== "entities") return { ok: false, message: `ruta fuera de entities/: ${name}` }
+  if (target.created) {
+    rmSync(page, { force: true })
+  } else if (target.backup && existsSync(target.backup)) {
+    writeAtomic(page, readFileSync(target.backup, "utf8"))
+  } else {
+    return { ok: false, message: `no hay copia para restaurar ${name}` }
+  }
+  appendLedger(dir, { ts: now, op: "wiki-rollback", path: page, ...(target.note ? { note: target.note } : {}) })
+  return { ok: true, path: page, message: target.created ? `${name} borrada (era nueva)` : `${name} restaurada a su versión anterior` }
+}
+
+const CONSOLIDATE_FILE = "consolidate.json"
+
+/** Instante (ms) del último pase de consolidación guardado en el almacén; 0 si no hay. */
+export function readConsolidatedAt(dir: string): number {
+  try {
+    const raw = JSON.parse(readFileSync(join(dir, CONSOLIDATE_FILE), "utf8")) as { lastAt?: unknown }
+    return typeof raw.lastAt === "number" ? raw.lastAt : 0
+  } catch {
+    return 0
+  }
+}
+
+export function writeConsolidatedAt(dir: string, lastAt: number): void {
+  writeAtomic(join(dir, CONSOLIDATE_FILE), `${JSON.stringify({ lastAt })}\n`)
 }
 
 /** Skills aprendidas que hay en disco, en el formato que carga `ctx.skill.transform`. */

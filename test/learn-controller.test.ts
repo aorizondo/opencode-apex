@@ -4,7 +4,7 @@
  * aprobación, la entrega, la vuelta atrás y la conciliación al arrancar.
  */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 
@@ -105,6 +105,8 @@ function fake(overrides: Record<string, unknown> = {}) {
     },
     directory: "/proj",
     server: () => "http://s:4096",
+    // Por defecto la wiki no se escribe (comportamiento anterior: se entrega a la sesión de origen).
+    wiki: { dir: join(dir, "wiki"), apply: false },
     ...overrides,
   }
   return { deps, log, counts, state, forms }
@@ -299,6 +301,94 @@ try {
     await c3.reconcile()
     check("reconciliar: sí concilia los de este servidor", calls.remote === 1 && S.readProposals(dir).find((p: { id: string }) => p.id === item.id)?.status === "delegated")
   }
+  // =========================================================================
+  console.log("\n## Wiki: lo aprobado se escribe, con copia y vuelta atrás")
+
+  const wikiApply = join(dir, "wiki-apply")
+  const cfgOn = { enabled: true, everyHours: 24, maxLinesPerPage: 25 }
+  const settingsOn = { enabled: true, afterIdleMinutes: 10, minUserTurns: 6, minToolCalls: 12, consolidate: cfgOn }
+  const wa = fake({ wiki: { dir: wikiApply, apply: true }, consolidation: {}, settings: settingsOn })
+  const ca = L.createLearnController(wa.deps)
+  const mine = () => S.readProposals(dir).filter((p: { rootID: string }) => p.rootID === "root_w")
+  const proposeWiki = async (items: unknown[]) => {
+    await ca.fire("root_w")
+    await ca.propose("adv_1", requestIDOf(wa.log.advisorPrompts.at(-1)![1]), items)
+  }
+  const user = join(wikiApply, "entities", "User.md")
+
+  await proposeWiki([
+    { type: "preference", title: "Dry-run primero", body: "Siempre dry-run.", evidence: "dijo «siempre dry-run»" },
+    { type: "lesson", title: "Puerto 8081", body: "El 8080 está ocupado.", evidence: "lsof mostró 8080" },
+  ])
+  for (const p of mine()) ca.stage("lib_1", { proposalID: p.id, action: "create" })
+  const out1 = await ca.approve("root_w", mine().map((p: { id: string }) => p.id))
+  check("preferencia: va a User, sección prefers", existsSync(user) && readFileSync(user, "utf8").includes("## prefers\n- Dry-run primero: Siempre dry-run."), out1)
+  const logDir = join(wikiApply, "log")
+  const logText = readdirSync(logDir).map((f) => readFileSync(join(logDir, f), "utf8")).join("\n")
+  check("lección: al registro cronológico con su evidencia", logText.includes("Puerto 8081") && logText.includes("Evidence: lsof mostró 8080"))
+  check("aplicadas en la wiki: estado applied y nada entregado a la sesión", mine().every((p: { status: string }) => p.status === "applied") && !wa.log.notes.some(([, t]) => t.includes("Puerto 8081")))
+  const wikiWrites = () => S.readLedger(dir).filter((e: { op: string }) => e.op === "wiki")
+  check("registro: escritura de wiki con su ruta, página nueva (sin copia)", wikiWrites().length === 1 && wikiWrites()[0].created === true && !wikiWrites()[0].backup && wikiWrites()[0].path === user)
+
+  await proposeWiki([{ type: "preference", title: "Dry-run primero", body: "Siempre dry-run.", evidence: "dijo «siempre dry-run»" }])
+  const dupID = mine().at(-1).id
+  ca.stage("lib_1", { proposalID: dupID, action: "create" })
+  const dupOut = await ca.approve("root_w", [dupID])
+  check("duplicado: no reescribe la página y lo dice", /ya estaba/.test(dupOut) && wikiWrites().length === 1, dupOut)
+
+  await proposeWiki([{ type: "preference", title: "Respuestas cortas", body: "Responde corto.", evidence: "dijo «responde corto»" }])
+  const shortID = mine().at(-1).id
+  ca.stage("lib_1", { proposalID: shortID, action: "create" })
+  await ca.approve("root_w", [shortID])
+  const withShort = readFileSync(user, "utf8")
+  const lastWrite = wikiWrites().at(-1)
+  check("segunda preferencia: se añade y la página anterior queda copiada", withShort.includes("Responde corto") && !!lastWrite?.backup && existsSync(lastWrite.backup))
+
+  const undo1 = await ca.rollback("last")
+  check("vuelta atrás (last): restaura User sin la última línea", /restaurada/.test(undo1) && !readFileSync(user, "utf8").includes("Responde corto") && readFileSync(user, "utf8").includes("Dry-run primero"), undo1)
+  const undo2 = await ca.rollback("wiki")
+  check("vuelta atrás (wiki): la página era nueva, se borra", /borrada/.test(undo2) && !existsSync(user), undo2)
+  check("nada más que deshacer en la wiki", /no hay escritura de la wiki/.test(await ca.rollback("wiki")))
+
+  // =========================================================================
+  console.log("\n## Consolidación de la wiki")
+
+  const wc = join(dir, "wiki-cons")
+  mkdirSync(join(wc, "entities"), { recursive: true })
+  const largo = `# Largo\n\n${Array.from({ length: 30 }, (_, i) => `- hecho ${i}`).join("\n")}\n`
+  const largoPath = join(wc, "entities", "Largo.md")
+  writeFileSync(largoPath, largo)
+  const cons = fake({ wiki: { dir: wc, apply: true }, consolidation: {}, settings: settingsOn })
+  const cc = L.createLearnController(cons.deps)
+
+  check("reescribir fuera de un pase: rechazado", /no hay un pase de consolidación vigente/.test(cc.rewrite("lib_1", { path: "entities/Largo.md", content: "# Largo\n- x\n", reason: "prueba" })))
+
+  const sent = await cc.consolidateDue()
+  const sentText = cons.log.libPrompts.at(-1) ?? ""
+  check("el pase toca: se pide al bibliotecario con el candidato", sent !== null && /requestID=consolidate_/.test(sentText) && sentText.includes("entities/Largo.md · 32 lines (cap 25)"), String(sent))
+  check("dentro del intervalo: el temporizador no vuelve a tocar", (await cc.consolidateDue()) === null)
+  check("pase en curso: el forzado no pide otro", /en curso/.test(await cc.consolidateNow()))
+  check("otro sid: no reescribe", /solo el bibliotecario/.test(cc.rewrite("adv_1", { path: "entities/Largo.md", content: "x", reason: "r" })))
+  check("ruta fuera de entities/ o índice: rechazada", /solo entities/.test(cc.rewrite("lib_1", { path: "../x.md", content: "x", reason: "r" })) && /solo entities/.test(cc.rewrite("lib_1", { path: "entities/_index.md", content: "x", reason: "r" })))
+  check("página inexistente: no se crea", /no existe/.test(cc.rewrite("lib_1", { path: "entities/Nueva.md", content: "x", reason: "r" })) && !existsSync(join(wc, "entities", "Nueva.md")))
+  const tooLong = Array.from({ length: 26 }, (_, i) => `- l${i}`).join("\n")
+  check("más líneas que el tope: rechazada", /como mucho 25/.test(cc.rewrite("lib_1", { path: "entities/Largo.md", content: tooLong, reason: "r" })))
+  check("sin motivo: rechazada", /falta reason/.test(cc.rewrite("lib_1", { path: "entities/Largo.md", content: "# Largo\n- x", reason: "" })))
+  check("secreto: rechazada por el escáner", /escáner/.test(cc.rewrite("lib_1", { path: "entities/Largo.md", content: "# Largo\n- [SECRET:db]", reason: "r" })))
+  const done = cc.rewrite("lib_1", { path: "entities/Largo.md", content: "# Largo\n- resumido: 30 hechos\n", reason: "condensar" })
+  check("con pase vigente: reescribe y guarda copia", /reescrita/.test(done) && readFileSync(largoPath, "utf8") === "# Largo\n- resumido: 30 hechos\n", done)
+  const consLedger = S.readLedger(dir).filter((e: { op: string }) => e.op === "consolidate")
+  check("registro: op consolidate con la ruta y la copia", consLedger.length === 1 && consLedger[0].path === largoPath && existsSync(consLedger[0].backup))
+  const back = await cc.rollback("wiki")
+  check("vuelta atrás: la página vuelve a su versión anterior", /restaurada/.test(back) && readFileSync(largoPath, "utf8") === largo, back)
+
+  // Sin nada que tocar, no se gasta modelo; con la consolidación apagada, no hace nada.
+  const quiet = fake({ wiki: { dir: join(dir, "wiki-vacia"), apply: true }, consolidation: {}, settings: settingsOn })
+  const cq = L.createLearnController(quiet.deps)
+  check("wiki limpia: /learn-consolidate lo dice y no pide modelo", /no hay nada que tocar/.test(await cq.consolidateNow()) && quiet.log.libPrompts.length === 0)
+  const off = fake({ wiki: { dir: wc, apply: true }, consolidation: {}, settings: { ...settingsOn, consolidate: { ...cfgOn, enabled: false } } })
+  const co = L.createLearnController(off.deps)
+  check("consolidación desactivada: no hace nada", /desactivada/.test(await co.consolidateNow()) && (await co.consolidateDue()) === null && off.log.libPrompts.length === 0)
 } finally {
   rmSync(dir, { recursive: true, force: true })
 }

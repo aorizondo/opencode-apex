@@ -25,8 +25,24 @@ import { homedir } from "node:os"
 import { ADVISOR_AGENT_ID, ADVISOR_TOOL_NAME, ensureAdvisorAgent } from "./core/advisor-agent.js"
 import { createLearnController, defaultLearnState, liveLearnDeps, PROPOSE_TOOL, registerLearn, type LearnController, type LearnSettings } from "./learn.js"
 import { idleOrderWarning } from "./core/learn-proposals.js"
-import { DEFAULT_MEMORY_TOOLS, DEFAULT_NUDGE, MEMORY_KEY, onToolCall, parcelOf, planNudge, type MemoryParcel, type NudgeSettings } from "./core/memory-track.js"
-import { LIBRARIAN_AGENT_ID } from "./core/learn-librarian.js"
+import {
+  compactionInstruction,
+  currentMemoryOrders,
+  DEFAULT_MEMORY_TOOLS,
+  DEFAULT_NUDGE,
+  dumpState,
+  dumpText,
+  isMemoryPath,
+  MEMORY_KEY,
+  onMemoryWrite,
+  onToolCall,
+  parcelOf,
+  planNudge,
+  writtenPaths,
+  type MemoryParcel,
+  type NudgeSettings,
+} from "./core/memory-track.js"
+import { defaultWikiDir, LIBRARIAN_AGENT_ID } from "./core/learn-librarian.js"
 import { RUNNER_AGENT_ID } from "./core/tools-run.js"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
@@ -197,7 +213,15 @@ export interface AdvisorConfig {
     /** Codazo de memoria (core/memory-track.ts). */
     nudge?: Partial<NudgeSettings>
     /** Directorio de la wiki del bibliotecario (core/learn-librarian.ts). */
-    wiki?: { dir?: string }
+    wiki?: { dir?: string; apply?: boolean }
+    /** Pase de consolidación de la wiki (learn.ts). */
+    consolidate?: { enabled: boolean; everyHours: number; maxLinesPerPage: number }
+    /** Ficheros de memoria (globs): escribirlos con herramientas de ficheros cuenta como escribir en memoria. */
+    memoryPaths?: string[]
+    /** Volcado antes de que idle-compact compacte (espera hasta timeoutMinutes). */
+    beforeCompact?: { enabled: boolean; timeoutMinutes: number }
+    /** Volcado tras una compactación nativa o manual, y «Pending memory» en el resumen. */
+    afterCompact?: { enabled: boolean }
   }
   /** Bibliotecario: modelo (por defecto `tier:fast`). */
   librarian?: { model?: string | string[]; location?: string }
@@ -442,11 +466,19 @@ export function register(
       afterIdleMinutes: config.learn?.afterIdleMinutes ?? 10,
       minUserTurns: config.learn?.minUserTurns ?? 6,
       minToolCalls: config.learn?.minToolCalls ?? 12,
+      ...(config.learn?.consolidate ? { consolidate: config.learn.consolidate } : {}),
     }
     // Codazo de memoria (core/memory-track.ts): necesita el aprendizaje y su propio interruptor.
     const nudgeSettings: NudgeSettings = { ...DEFAULT_NUDGE, ...(config.learn?.nudge ?? {}) }
     const memoryPatterns: readonly string[] = config.learn?.memoryTools ?? DEFAULT_MEMORY_TOOLS
     const memoryOn = learnSettings.enabled && nudgeSettings.enabled
+    // Escribir un MEMORY.md o un fichero de la wiki con herramientas de ficheros cuenta como escribir en memoria.
+    const wikiDirectory = (config.learn?.wiki?.dir ?? defaultWikiDir()).replace(/\/+$/, "")
+    const memoryFilePatterns: readonly string[] = [...(config.learn?.memoryPaths ?? ["**/MEMORY.md"]), `${wikiDirectory}/**`]
+    // Volcado tras compactar (core/memory-track.ts): «Pending memory» en el resumen y aviso posterior.
+    const afterCompactOn = learnSettings.enabled && (config.learn?.afterCompact?.enabled ?? true)
+    // Plazo de un volcado de apex: mientras dura, sus eventos no cuentan como actividad (idle-compact).
+    const AFTER_DUMP_WINDOW_MS = 10 * 60_000
     // Agentes técnicos de apex: sus llamadas no cuentan como trabajo del árbol.
     const memorySkipAgents: readonly string[] = [ADVISOR_AGENT_ID, LIBRARIAN_AGENT_ID, RUNNER_AGENT_ID]
     const idleWarning = idleOrderWarning(learnSettings.afterIdleMinutes, config.idleCompactAfterMinutes)
@@ -469,6 +501,7 @@ export function register(
           takeBackground: takeBackgroundRequest,
           redact: (text: string) => (redact ? redact(text) : text),
           maxChars: maxReviewChars,
+          wiki: { dir: config.learn?.wiki?.dir ?? defaultWikiDir(), apply: config.learn?.wiki?.apply ?? true },
         }),
       )
       yield* registerLearn(ctx, learnController, {
@@ -562,13 +595,16 @@ export function register(
     // 2b'. Codazo de memoria: cada llamada de un árbol vigilado suma a su parcela `memory`.
     const memoryCell = memoryProcessState()
     const memoryToken = randomUUID()
-    if (memoryOn) {
+    // Un solo dueño por proceso para los avisos (codazo y volcado tras compactar), como plan.ts.
+    if (memoryOn || afterCompactOn) {
       if (!memoryCell.owner) memoryCell.owner = memoryToken
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
           if (memoryCell.owner === memoryToken) memoryCell.owner = undefined
         }),
       )
+    }
+    if (memoryOn) {
       // Síncrono y sin disco: solo anota. Nunca lanza (un fallo aquí tumbaría todas las herramientas).
       yield* ctx.tool.hook("execute.before", (event) =>
         Effect.sync(() => {
@@ -577,7 +613,7 @@ export function register(
             if (memoryCell.seen.has(callID)) return
             if (memoryCell.seen.size > 5000) memoryCell.seen.clear()
             memoryCell.seen.add(callID)
-            void trackMemoryCall(String(event.sessionID), String(event.tool), String(event.agent))
+            void trackMemoryCall(String(event.sessionID), String(event.tool), String(event.agent), event.input)
           } catch (error) {
             console.warn(`[apex.memory] fallo anotando una llamada: ${String(error)}`)
           }
@@ -598,13 +634,19 @@ export function register(
     const memoryParcel = (rootID: string): MemoryParcel =>
       memoryCell.parcels.get(rootID) ?? parcelOf(readRecord(rootID)[MEMORY_KEY])
 
-    /** Una llamada a herramienta en un árbol vigilado: suma a su parcela (en memoria). */
-    async function trackMemoryCall(sessionID: string, tool: string, agent: string): Promise<void> {
+    /**
+     * Una llamada a herramienta en un árbol vigilado: suma a su parcela (en memoria). Si es una
+     * escritura de fichero en un MEMORY.md o en la wiki, cuenta como escribir en memoria.
+     */
+    async function trackMemoryCall(sessionID: string, tool: string, agent: string, input?: unknown): Promise<void> {
       try {
         if (!sessionID || memorySkipAgents.includes(agent)) return
         const rootID = await watchedRoot(sessionID)
         if (!rootID) return
-        memoryCell.parcels.set(rootID, onToolCall(memoryParcel(rootID), tool, memoryPatterns, Date.now()))
+        const now = Date.now()
+        const parcel = memoryParcel(rootID)
+        const toMemory = writtenPaths(tool, input).some((path) => isMemoryPath(path, memoryFilePatterns))
+        memoryCell.parcels.set(rootID, toMemory ? onMemoryWrite(parcel, now) : onToolCall(parcel, tool, memoryPatterns, now))
       } catch (error) {
         console.warn(`[apex.memory] fallo anotando ${tool}: ${String(error)}`)
       }
@@ -619,7 +661,7 @@ export function register(
       try {
         const rootID = await watchedRoot(sessionID)
         if (!rootID || !isRootTurn(sessionID, rootID)) return
-        const { parcel, text } = planNudge(memoryParcel(rootID), nudgeSettings, Date.now())
+        const { parcel, text } = planNudge(memoryParcel(rootID), nudgeSettings, Date.now(), currentMemoryOrders(rootID))
         memoryCell.parcels.set(rootID, parcel)
         commitRecord(rootID, (record) => ({ ...record, [MEMORY_KEY]: parcel }))
         if (!text) return
@@ -632,6 +674,62 @@ export function register(
       } catch (error) {
         console.warn(`[apex.memory] fallo en el codazo: ${String(error)}`)
       }
+    }
+
+    // Compactación de la raíz (nativa o manual): el resumen debe dejar «Pending memory».
+    // Barato y sin lanzar: usa la caché de raíces y no toca el disco si ya la conoce.
+    if (afterCompactOn) {
+      yield* ctx.session.hook("compaction", (event) =>
+        Effect.promise(async () => {
+          try {
+            const sessionID = String(event.sessionID)
+            if ((await watchedRoot(sessionID)) === sessionID) event.system.push({ type: "text", text: compactionInstruction() })
+          } catch (error) {
+            console.warn(`[apex.memory] fallo añadiendo la instrucción de compactación: ${String(error)}`)
+          }
+        }),
+      )
+    }
+
+    /**
+     * Compactación terminada de la raíz. Si idle-compact ya volcó antes, no se repite. Si no, se
+     * manda el volcado como prompt visible y con `resume`, para que el agente despierte y guarde.
+     */
+    async function afterCompaction(event: unknown): Promise<void> {
+      try {
+        const sessionID = String((event as { data?: { sessionID?: unknown } }).data?.sessionID ?? "")
+        if (!sessionID) return
+        // Solo el dueño, como nudgeWorkTurn: tras una recarga en caliente el puesto puede quedar libre.
+        if (!memoryCell.owner) memoryCell.owner = memoryToken
+        if (memoryCell.owner !== memoryToken) return
+        const rootID = await watchedRoot(sessionID)
+        if (rootID !== sessionID) return
+        if (dumpState().predumped.delete(sessionID)) return
+        // Volcado nuevo: la ventana evita que sus propios eventos cuenten como actividad de la persona.
+        dumpState().inFlight.set(sessionID, Date.now() + AFTER_DUMP_WINDOW_MS)
+        // Tras compactar, el codazo puede volver a sonar sin esperar al enfriamiento.
+        const parcel = { ...memoryParcel(rootID) }
+        delete parcel.lastNudgeAt
+        memoryCell.parcels.set(rootID, parcel)
+        commitRecord(rootID, (record) => ({ ...record, [MEMORY_KEY]: parcel }))
+        try {
+          await Effect.runPromise(
+            ctx.session.prompt({ sessionID: sessionID as never, text: dumpText("after-compact", currentMemoryOrders(rootID)), resume: true } as never),
+          )
+        } catch (error) {
+          dumpState().inFlight.delete(sessionID)
+          throw error
+        }
+      } catch (error) {
+        console.warn(`[apex.memory] fallo en el volcado tras compactar: ${String(error)}`)
+      }
+    }
+    if (afterCompactOn) {
+      yield* ctx.event.subscribe({ types: ["session.compaction.ended"] } as never).pipe(
+        Stream.mapEffect((event) => Effect.promise(() => afterCompaction(event))),
+        Stream.runDrain,
+        Effect.forkScoped,
+      )
     }
 
     // 2c. Turno del advisor: respondió con su herramienta (acierto, y leída al acabar si
@@ -658,6 +756,8 @@ export function register(
         if (!sessionID) return
         if (!isAdvisorSession(sessionID)) {
           // Trabajo de una sesión de la persona: al cerrar un turno, revisión de fondo si hay señales.
+          // Fin de un volcado de apex (si lo hubo): ya no protege la sesión de la actividad.
+          if (e.type === "session.execution.succeeded" || e.type === "session.execution.failed") dumpState().inFlight.delete(sessionID)
           if (e.type === "session.execution.succeeded") {
             await learnController?.onWorkTurn(sessionID)
             await nudgeWorkTurn(sessionID)

@@ -1,0 +1,248 @@
+/**
+ * apex memory — el agente administra su propia memoria sobre la wiki (core/wiki.ts) y las órdenes
+ * permanentes (core/memory-orders.ts). No necesita permisos de ficheros: todo pasa por estas tools,
+ * así cualquier modelo puede usarlas.
+ *
+ * Tools: apex_memory_save (log o entidad), apex_memory_search (la wiki) y apex_memory_order
+ * (órdenes permanentes: añadir, listar, quitar). Todo texto que se guarda pasa por el motor de
+ * redacción; si no hay motor, se guarda tal cual.
+ *
+ * Las herramientas se llaman `*memory*` para que casen con `advisor.learn.memoryTools` por defecto,
+ * y `apex_memory_save` contiene «save» para clasificarla como escritura.
+ */
+
+import { Effect } from "effect"
+import type { Scope } from "effect"
+import type { Plugin } from "@opencode/plugin/effect"
+import { resolveRootSessionID } from "./core/advisor-session.js"
+import { commitRecord, notePlace, readRecord } from "./core/registry.js"
+import { defaultWikiDir, wikiBootstrap } from "./core/learn-librarian.js"
+import { ENTITY_SECTIONS, PAGE_LINE_CAP, appendLog, searchWiki, upsertEntity, type EntitySection } from "./core/wiki.js"
+import { addOrder, ORDER_SCOPES, ordersFor, ordersText, removeOrder, type OrderScope } from "./core/memory-orders.js"
+import { redactHandler } from "./redact.js"
+
+/** Motor de redacción: devuelve el texto limpio y los hallazgos (como `redactHandler`). */
+export type Redactor = (text: string) => { redacted: string; findings: unknown[] } | undefined
+
+export interface MemoryOptions {
+  /** Directorio de la wiki (y de orders.json). */
+  wikiDir: string
+  /** Motor de redacción; por defecto el del módulo redact. */
+  redact?: Redactor
+}
+
+/** Wiki activa tras `register`; la usa `memoryOrdersFor` (el codazo no recibe opciones). */
+let activeWikiDir: string = defaultWikiDir()
+
+/** Líneas de las órdenes que aplican a una raíz de sesión, para meterlas en el codazo. */
+export function memoryOrdersFor(rootID: string): string[] {
+  const projects = readRecord(rootID).projects ?? []
+  const project = projects[projects.length - 1]?.directory
+  const text = ordersText(ordersFor(activeWikiDir, { rootID, project }))
+  return text ? text.split("\n") : []
+}
+
+/** Pasa el texto por el motor de redacción; cuenta los secretos que encontró. */
+function scrub(text: string, redact?: Redactor): { text: string; found: number } {
+  const run: Redactor = redact ?? ((value) => redactHandler?.({ text: value, mode: "strict" }))
+  const result = run(text)
+  if (!result) return { text, found: 0 }
+  return { text: result.redacted, found: result.findings.length }
+}
+
+/**
+ * Proyecto de una raíz: el último directorio de su ficha. Si la ficha no tiene ninguno, se apunta
+ * el del contexto de la llamada (así la orden y `memoryOrdersFor` ven el mismo proyecto).
+ */
+function projectOf(ctx: Plugin.Context, rootID: string): string {
+  const projects = readRecord(rootID).projects ?? []
+  const known = projects[projects.length - 1]?.directory
+  if (known) return known
+  const directory = ctx.location?.directory ?? process.cwd()
+  commitRecord(rootID, (record) => notePlace(record, { directory }))
+  return directory
+}
+
+const SECTION_LIST = ENTITY_SECTIONS.join(" | ")
+
+export function register(
+  ctx: Plugin.Context,
+  options: MemoryOptions,
+): Effect.Effect<void, never, Scope.Scope> {
+  return Effect.gen(function* () {
+    activeWikiDir = options.wikiDir
+    try {
+      wikiBootstrap(options.wikiDir)
+    } catch (error) {
+      console.error(`[apex.memory] no se pudo preparar la wiki ${options.wikiDir}: ${String(error)}`)
+    }
+    const redact = options.redact
+    const dir = options.wikiDir
+
+    // --- Herramientas -------------------------------------------------------
+    yield* ctx.tool.transform((editor) => {
+      editor.add({
+        name: "apex_memory_save",
+        description:
+          "Save memory. store=log: dated lesson, procedure that worked, correction, trap. " +
+          "store=entity: person, project, service or user preference (profile); one fact per call, " +
+          "section facts | prefers | avoid | links, entity = name. " +
+          "Search first (apex_memory_search). Never secrets, tokens, keys or passwords.",
+        input: {
+          type: "object",
+          properties: {
+            store: { type: "string", enum: ["log", "entity"] },
+            text: { type: "string", description: "One line. Log: first line = title, rest = detail." },
+            entity: { type: "string", description: "Entity name, store=entity only" },
+            section: { type: "string", enum: [...ENTITY_SECTIONS], description: `store=entity only: ${SECTION_LIST}. Default facts` },
+          },
+          required: ["store", "text"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            saved: { type: "boolean" },
+            path: { type: "string" },
+            note: { type: "string" },
+          },
+          required: ["saved"],
+        },
+        execute: (rawInput: unknown) =>
+          Effect.promise(async () => {
+            const input = (rawInput ?? {}) as { store?: string; text?: string; entity?: string; section?: string }
+            try {
+              const now = new Date()
+              const body = scrub(String(input.text ?? ""), redact)
+              if (!body.text.trim()) throw new Error("text obligatorio")
+              const notes: string[] = []
+              if (body.found > 0) notes.push(`${body.found} secret(s) redacted before save`)
+
+              if (input.store !== "entity") {
+                const path = appendLog(dir, body.text, now)
+                return { output: { saved: true, path, note: notes.join("; ") } }
+              }
+
+              if (!input.entity?.trim()) throw new Error("entity obligatoria con store=entity")
+              const name = scrub(input.entity, redact)
+              if (name.found > 0) notes.push(`${name.found} secret(s) redacted in entity name`)
+              const section = (input.section ?? "facts") as EntitySection
+              if (!(ENTITY_SECTIONS as readonly string[]).includes(section)) throw new Error(`section debe ser ${SECTION_LIST}`)
+              const result = upsertEntity(dir, name.text, section, body.text, now)
+              if (result.duplicate) notes.push("already in page, nothing written")
+              if (result.created) notes.push("new page")
+              if (result.overCap) notes.push(`page has ${result.lines} lines, cap ${PAGE_LINE_CAP}: condense it`)
+              return { output: { saved: !result.duplicate, path: result.path, note: notes.join("; ") } }
+            } catch (error) {
+              return { output: { saved: false, path: "", note: String(error instanceof Error ? error.message : error) } }
+            }
+          }),
+      })
+
+      editor.add({
+        name: "apex_memory_search",
+        description:
+          "Search memory wiki (entities and log) by words, case-insensitive; all words must be in the page. " +
+          "Use at task start and before apex_memory_save, to update instead of duplicating.",
+        input: {
+          type: "object",
+          properties: {
+            query: { type: "string", description: "Words, space separated" },
+          },
+          required: ["query"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            results: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  path: { type: "string" },
+                  line: { type: "integer" },
+                  snippet: { type: "string" },
+                },
+              },
+            },
+            count: { type: "integer" },
+          },
+          required: ["results", "count"],
+        },
+        execute: (rawInput: unknown) =>
+          Effect.promise(async () => {
+            const query = String((rawInput as { query?: unknown } | undefined)?.query ?? "")
+            const results = searchWiki(dir, query)
+            return { output: { results, count: results.length } }
+          }),
+      })
+
+      editor.add({
+        name: "apex_memory_order",
+        description:
+          "Standing memory order, kept across sessions. Use when the user says «when you find X, save it» " +
+          "or «keep a log of working procedures». action add | list | remove. scope: session (this session tree), " +
+          "project (this project, default), global. Remove by id from list.",
+        input: {
+          type: "object",
+          properties: {
+            action: { type: "string", enum: ["add", "list", "remove"] },
+            topic: { type: "string", description: "What to watch, short. add only" },
+            instruction: { type: "string", description: "What to do when it shows up. add only" },
+            scope: { type: "string", enum: [...ORDER_SCOPES], description: "add only. Default project" },
+            id: { type: "string", description: "Order id, remove only" },
+          },
+          required: ["action"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            id: { type: "string" },
+            removed: { type: "boolean" },
+            orders: { type: "array", items: { type: "object" } },
+            note: { type: "string" },
+          },
+          required: ["ok"],
+        },
+        execute: (rawInput: unknown, context) =>
+          Effect.promise(async () => {
+            const input = (rawInput ?? {}) as { action?: string; topic?: string; instruction?: string; scope?: string; id?: string }
+            try {
+              const rootID = await resolveRootSessionID(ctx, String(context.sessionID))
+
+              if (input.action === "list") {
+                const orders = ordersFor(dir, { rootID, project: projectOf(ctx, rootID) })
+                return { output: { ok: true, orders: orders.map(({ id, topic, instruction, scope }) => ({ id, topic, instruction, scope })) } }
+              }
+
+              if (input.action === "remove") {
+                if (!input.id?.trim()) throw new Error("id obligatorio para remove")
+                return { output: { ok: true, removed: removeOrder(dir, input.id.trim()) } }
+              }
+
+              if (input.action !== "add") throw new Error("action debe ser add, list o remove")
+              const topic = scrub(String(input.topic ?? ""), redact).text
+              const instruction = scrub(String(input.instruction ?? ""), redact).text
+              if (!topic.trim()) throw new Error("topic obligatorio para add")
+              if (!instruction.trim()) throw new Error("instruction obligatoria para add")
+              const scope = (input.scope ?? "project") as OrderScope
+              if (!ORDER_SCOPES.includes(scope)) throw new Error(`scope debe ser ${ORDER_SCOPES.join(" | ")}`)
+              const order = addOrder(dir, {
+                topic,
+                instruction,
+                scope,
+                ...(scope === "session" ? { rootID } : {}),
+                ...(scope === "project" ? { project: projectOf(ctx, rootID) } : {}),
+              })
+              return { output: { ok: true, id: order.id, note: `${scope} order saved` } }
+            } catch (error) {
+              return { output: { ok: false, note: String(error instanceof Error ? error.message : error) } }
+            }
+          }),
+      })
+    })
+  })
+}

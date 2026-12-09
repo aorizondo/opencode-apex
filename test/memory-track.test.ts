@@ -74,5 +74,61 @@ check("forzado y consolidación por defecto", learn?.beforeCompact?.timeoutMinut
 const custom = apexConfigSchema.parse({ advisor: { learn: { nudge: { hidden: true, maxTurns: 5 } } } }).advisor?.learn?.nudge
 check("nudge parcial completa el resto", custom?.hidden === true && custom?.maxTurns === 5 && custom?.maxToolCalls === 20, custom)
 
+console.log("\n## Ficheros de memoria (escrituras con herramientas de ficheros)")
+const MP = ["**/MEMORY.md", "/home/u/wiki/**"]
+check("MEMORY.md de cualquier carpeta casa", MEM.isMemoryPath("/proj/a/MEMORY.md", MP))
+check("MEMORY.md relativo casa (anclado en la raíz)", MEM.isMemoryPath("MEMORY.md", MP))
+check("fichero bajo la wiki casa", MEM.isMemoryPath("/home/u/wiki/lecciones/x.md", MP))
+check("otro fichero no casa", !MEM.isMemoryPath("/proj/src/a.ts", MP))
+check("carpeta parecida a la wiki no casa", !MEM.isMemoryPath("/home/u/wiki-old/x.md", MP))
+check("ruta vacía no casa", !MEM.isMemoryPath("   ", MP))
+const edited = MEM.writtenPaths("edit", { filePath: "/w/MEMORY.md", oldString: "a", newString: "b" })
+check("writtenPaths: edit usa filePath", JSON.stringify(edited) === JSON.stringify(["/w/MEMORY.md"]), edited)
+check("writtenPaths: shell no escribe rutas", MEM.writtenPaths("bash", { filePath: "/w/x" }).length === 0)
+check("writtenPaths: lectura no escribe rutas", MEM.writtenPaths("read", { filePath: "/w/x" }).length === 0)
+const patched = MEM.writtenPaths("apply_patch", {
+  patchText: "*** Begin Patch\n*** Update File: /w/MEMORY.md\n@@\n-a\n+b\n*** Add File: /w/wiki/n.md\n+x\n*** End Patch",
+})
+check("writtenPaths: apply_patch lee las cabeceras del parche", JSON.stringify(patched) === JSON.stringify(["/w/MEMORY.md", "/w/wiki/n.md"]), patched)
+const R = await import(`${APEX}/core/related.ts`)
+check("FILE_WRITE_NAMES = FILE_WRITE_TOOLS de related.ts", JSON.stringify(MEM.FILE_WRITE_NAMES) === JSON.stringify(R.FILE_WRITE_TOOLS), MEM.FILE_WRITE_NAMES)
+const afterWrite = MEM.onMemoryWrite({ turnsSince: 9, toolsSince: 9, lastNudgeAt: 4 }, 77)
+check("escritura en memoria reinicia contadores y marca el momento", afterWrite.turnsSince === 0 && afterWrite.toolsSince === 0 && afterWrite.lastWriteAt === 77 && afterWrite.lastNudgeAt === 4, afterWrite)
+
+console.log("\n## Órdenes permanentes en los textos")
+const plain = MEM.nudgeText({ turnsSince: 1, toolsSince: 2 })
+check("codazo sin órdenes: texto igual que antes", plain.endsWith("(lesson / procedure / preference / entity)"), plain)
+const withOrders = MEM.nudgeText({ turnsSince: 1, toolsSince: 2 }, ["usa bun", "  "])
+check("codazo con órdenes: bloque 'Standing orders:' (vacías fuera)", withOrders.endsWith("\nStanding orders:\n- usa bun"), withOrders)
+const nudged = MEM.planNudge({ turnsSince: 14, toolsSince: 0 }, S, now, ["x"])
+check("planNudge pasa las órdenes al texto", nudged.text?.endsWith("\nStanding orders:\n- x") === true, nudged.text)
+check("planNudge sin órdenes: no añade bloque", MEM.planNudge({ turnsSince: 14, toolsSince: 0 }, S, now).text?.includes("Standing") === false)
+
+console.log("\n## Textos de volcado")
+check(
+  "volcado antes de compactar: texto exacto",
+  MEM.dumpText("before-compact") ===
+    "[apex·memory] Context compacts soon. Save NOW what must survive: lessons, procedures that worked, corrections, user preferences, entities. Use your memory tools. Then stop.",
+  MEM.dumpText("before-compact"),
+)
+check("volcado tras compactar: pide 'Pending memory'", MEM.dumpText("after-compact").includes("'Pending memory'"))
+check("volcado con órdenes: bloque al final", MEM.dumpText("after-compact", ["no borres"]).endsWith("\nStanding orders:\n- no borres"))
+check("instrucción de compactación: sección '## Pending memory'", MEM.compactionInstruction().startsWith("Add a final section '## Pending memory'"))
+
+console.log("\n## Proveedor de órdenes y estado del volcado")
+check("órdenes por defecto: vacío", JSON.stringify(MEM.currentMemoryOrders("ses_x")) === "[]")
+MEM.setMemoryOrdersProvider((root: string) => [`orden de ${root}`])
+check("proveedor inyectado: se usa", JSON.stringify(MEM.currentMemoryOrders("ses_x")) === JSON.stringify(["orden de ses_x"]))
+MEM.setMemoryOrdersProvider(() => {
+  throw new Error("boom")
+})
+check("proveedor que lanza: lista vacía, no lanza", JSON.stringify(MEM.currentMemoryOrders("ses_x")) === "[]")
+MEM.setMemoryOrdersProvider(() => [])
+check("la celda del volcado es compartida", MEM.dumpState() === MEM.dumpState())
+MEM.dumpState().inFlight.set("ses_d", 1000)
+check("volcado en curso dentro del plazo", MEM.isDumping("ses_d", 999) === true)
+check("volcado vencido deja de contar", MEM.isDumping("ses_d", 1000) === false)
+MEM.dumpState().inFlight.delete("ses_d")
+
 console.log(`\n${passed} pasan, ${failed} fallan`)
 if (failed > 0) process.exit(1)

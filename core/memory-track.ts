@@ -106,9 +106,15 @@ export function shouldNudge(parcel: MemoryParcel, settings: NudgeSettings, now: 
   return now - parcel.lastNudgeAt >= settings.cooldownMinutes * 60_000
 }
 
-/** Texto del codazo, con las cifras reales del árbol. */
-export function nudgeText(parcel: MemoryParcel): string {
-  return `[apex·memory] ${parcel.turnsSince} turns, ${parcel.toolsSince} tools since last memory write. Check: anything worth saving? (lesson / procedure / preference / entity)`
+/** Bloque de órdenes permanentes (vacío si no hay ninguna). */
+function ordersBlock(orders: readonly string[]): string {
+  const clean = orders.map((order) => order.trim()).filter((order) => order.length > 0)
+  return clean.length === 0 ? "" : `\nStanding orders:\n${clean.map((order) => `- ${order}`).join("\n")}`
+}
+
+/** Texto del codazo, con las cifras reales del árbol y, si hay, las órdenes permanentes del árbol. */
+export function nudgeText(parcel: MemoryParcel, orders: readonly string[] = []): string {
+  return `[apex·memory] ${parcel.turnsSince} turns, ${parcel.toolsSince} tools since last memory write. Check: anything worth saving? (lesson / procedure / preference / entity)${ordersBlock(orders)}`
 }
 
 /**
@@ -119,8 +125,123 @@ export function planNudge(
   parcel: MemoryParcel,
   settings: NudgeSettings,
   now: number,
+  orders: readonly string[] = [],
 ): { parcel: MemoryParcel; text?: string } {
   const turned = onTurn(parcel)
   if (!shouldNudge(turned, settings, now)) return { parcel: turned }
-  return { parcel: { ...turned, lastNudgeAt: now }, text: nudgeText(turned) }
+  return { parcel: { ...turned, lastNudgeAt: now }, text: nudgeText(turned, orders) }
+}
+
+// ---------------------------------------------------------------------------
+// Escrituras con herramientas de ficheros: la wiki y los MEMORY.md cuentan como memoria
+// ---------------------------------------------------------------------------
+
+/**
+ * Herramientas de ficheros que escriben. Copia de FILE_WRITE_TOOLS (core/related.ts), que
+ * no se importa para no arrastrar el registro a esta capa; test/memory-track.test.ts vigila
+ * que coincidan.
+ */
+export const FILE_WRITE_NAMES: readonly string[] = ["edit", "write", "multiedit", "apply_patch", "patch"]
+
+/**
+ * Rutas que escribe una llamada de ficheros: `filePath` (o `file_path`, `path`) y, en un parche,
+ * las de sus cabeceras `*** Add File:`, `*** Update File:`, `*** Delete File:` y `*** Move to:`.
+ * Cualquier otra herramienta no escribe rutas: devuelve [].
+ */
+export function writtenPaths(tool: string, input: unknown): string[] {
+  if (!FILE_WRITE_NAMES.includes(tool)) return []
+  const args = typeof input === "object" && input !== null ? (input as Record<string, unknown>) : {}
+  const out: string[] = []
+  for (const key of ["filePath", "file_path", "path"]) {
+    const value = args[key]
+    if (typeof value === "string" && value.trim().length > 0) out.push(value.trim())
+  }
+  // Clave del parche sin verificar en vivo: se acepta `patchText` (esquema habitual de apply_patch).
+  const patch = args.patchText
+  if (typeof patch === "string") {
+    for (const match of patch.matchAll(/^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm)) {
+      out.push(match[1]!.trim())
+    }
+  }
+  return [...new Set(out)]
+}
+
+/**
+ * ¿La ruta es un fichero de memoria? Globs como los de guard (p. ej. el MEMORY.md de cualquier
+ * carpeta, o la carpeta de la wiki). Una ruta relativa también casa, anclada en la raíz.
+ */
+export function isMemoryPath(path: string, patterns: readonly string[]): boolean {
+  const value = path.trim()
+  if (value.length === 0) return false
+  const candidates = value.startsWith("/") ? [value] : [value, `/${value}`]
+  return patterns.some((pattern) => candidates.some((candidate) => matches(pattern, candidate)))
+}
+
+/** Escritura en un fichero de memoria: reinicia los contadores, igual que una herramienta de memoria. */
+export function onMemoryWrite(parcel: MemoryParcel, now: number): MemoryParcel {
+  return { ...parcel, lastWriteAt: now, turnsSince: 0, toolsSince: 0 }
+}
+
+// ---------------------------------------------------------------------------
+// Volcado alrededor de la compactación («anota lo importante antes de dormir»)
+// ---------------------------------------------------------------------------
+
+export type DumpKind = "before-compact" | "after-compact"
+
+const DUMP_BEFORE =
+  "[apex·memory] Context compacts soon. Save NOW what must survive: lessons, procedures that worked, corrections, user preferences, entities. Use your memory tools. Then stop."
+const DUMP_AFTER =
+  "[apex·memory] Context was compacted. Save now the items under 'Pending memory' in the summary, with your memory tools. Skip what is already saved."
+
+/** Texto del volcado (visible para persona y modelo), con las órdenes permanentes si las hay. */
+export function dumpText(kind: DumpKind, orders: readonly string[] = []): string {
+  return (kind === "before-compact" ? DUMP_BEFORE : DUMP_AFTER) + ordersBlock(orders)
+}
+
+/** Instrucción que se añade al system del resumen de compactación: deja «Pending memory». */
+export function compactionInstruction(): string {
+  return "Add a final section '## Pending memory': facts worth keeping across sessions not yet saved to memory (lessons, procedures that worked, corrections, user preferences, people/projects). Bullets. Empty if none."
+}
+
+/** De dónde salen las órdenes permanentes de un árbol. Por defecto ninguna. */
+let ordersProvider: (rootID: string) => readonly string[] = () => []
+
+/** Inyecta el proveedor de órdenes permanentes (el módulo de órdenes lo registra al cargar). */
+export function setMemoryOrdersProvider(fn: (rootID: string) => readonly string[]): void {
+  ordersProvider = fn
+}
+
+/** Órdenes permanentes de un árbol. Nunca lanza: un fallo deja la lista vacía. */
+export function currentMemoryOrders(rootID: string): string[] {
+  try {
+    return [...ordersProvider(rootID)]
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Estado compartido del volcado, en globalThis (`Symbol.for`, como las demás celdas de apex).
+ * Es el único estado global de este fichero: lo usan advisor.ts (volcado tras compactar) e
+ * idle-compact.ts (volcado antes de compactar), que son módulos distintos.
+ */
+const DUMP_CELL = Symbol.for("apex.memory.dump.v1")
+
+export interface DumpState {
+  /** Sesión → hasta cuándo (ms) hay un volcado de apex en curso. Sus eventos no son actividad de la persona. */
+  inFlight: Map<string, number>
+  /** Sesiones cuya compactación en curso ya tuvo volcado previo (idle-compact): el volcado posterior se omite. */
+  predumped: Set<string>
+}
+
+export function dumpState(): DumpState {
+  const bag = globalThis as Record<symbol, DumpState | undefined>
+  bag[DUMP_CELL] ??= { inFlight: new Map(), predumped: new Set() }
+  return bag[DUMP_CELL]!
+}
+
+/** ¿Hay un volcado de apex en curso en la sesión, y no ha vencido su plazo? */
+export function isDumping(sessionID: string, now: number): boolean {
+  const until = dumpState().inFlight.get(sessionID)
+  return until !== undefined && until > now
 }

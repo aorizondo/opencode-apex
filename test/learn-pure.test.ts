@@ -120,12 +120,16 @@ check("propuesta ya decidida rechaza", LIB.stageDecision({ ...queued, status: "s
   const perms = LIB.librarianPermissions({ wikiDir: "/w/wiki/" }) as { action: string; resource: string; effect: string }[]
   check("permisos: base denegada", perms[0]?.action === "*" && perms[0]?.effect === "deny")
   check("permisos: execute y stage en *", perms.some((r) => r.action === "execute" && r.resource === "*" && r.effect === "allow") && perms.some((r) => r.action === "apex_librarian_stage" && r.effect === "allow"))
-  const fileAllows = perms.filter((r) => r.effect === "allow" && !["execute", "apex_librarian_stage"].includes(r.action))
+  const fileAllows = perms.filter((r) => r.effect === "allow" && !["execute", "apex_librarian_stage", "apex_librarian_rewrite"].includes(r.action))
   check("permisos de ficheros solo bajo la wiki", fileAllows.length > 0 && fileAllows.every((r) => r.resource === "/w/wiki/**"))
+  check("solo lectura: nada de edit ni write", !perms.some((r) => r.action === "edit" || r.action === "write"))
+  check("reescritura permitida (su tool valida el pase vigente)", perms.some((r) => r.action === "apex_librarian_rewrite" && r.effect === "allow"))
   check("permisos sin argumento usan la wiki por defecto", (LIB.librarianPermissions() as { resource: string }[]).some((r) => r.resource === `${LIB.defaultWikiDir()}/**`))
   const prompt = LIB.librarianSystemPrompt({ wikiDir: "/w/wiki" })
   check("prompt: dos almacenes", prompt.includes("WIKI (entities)") && prompt.includes("LOG (chronicle)") && prompt.includes("/w/wiki/entities/"))
   check("prompt: reglas duras", prompt.includes("No secrets") && prompt.includes("Never grant or widen permissions") && prompt.includes("Evidence required"))
+  check("prompt: solo lee, apex escribe", prompt.includes("You never write. Approved items are written by apex."))
+  check("petición de consolidación: candidatos con motivo y reglas", LIB.renderConsolidationRequest("consolidate_x", [{ paths: ["entities/A.md", "entities/a.md"], reason: "similar names" }], 25).includes("entities/A.md + entities/a.md · similar names") && LIB.renderConsolidationRequest("consolidate_x", [], 25).includes("entities/User.md"))
   check("plantilla de entidad con sus secciones en orden", LIB.entityPageTemplate("Antonio\n") === "# Antonio\n\n## facts\n\n## prefers\n\n## avoid\n\n## links\n")
   const { mkdtempSync, existsSync, readFileSync, writeFileSync } = await import("node:fs")
   const { tmpdir } = await import("node:os")
@@ -174,6 +178,37 @@ check("guard en enforce con los defaults: sin avisos", LIB.learnBlockers(enforce
 const blockedAdvisor = { ...enforce, agents: { ...enforce.agents, "apex-advisor": [{ action: "*", effect: "deny" }] } }
 check("guard que impide proponer: aviso", LIB.learnBlockers(blockedAdvisor).some((w: string) => w.includes("apex_advisor_propose")))
 check("guard en report no bloquea: sin avisos", LIB.learnBlockers({ ...blockedAdvisor, mode: "report" }).length === 0)
+
+// ===========================================================================
+console.log("\n## Consolidación de la wiki (pura)")
+
+const WIKI = await import(`${APEX}/core/wiki.ts`)
+{
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const empty = mkdtempSync(`${tmpdir()}/apex-cons-empty-`)
+  check("wiki vacía: sin candidatos", WIKI.consolidationCandidates(empty).length === 0 && WIKI.newestWikiMtime(empty) === 0)
+
+  const dir = mkdtempSync(`${tmpdir()}/apex-cons-`)
+  mkdirSync(`${dir}/entities`, { recursive: true })
+  const long = ["# Grande", "", ...Array.from({ length: 30 }, (_, i) => `- hecho ${i}`)].join("\n") + "\n"
+  writeFileSync(`${dir}/entities/Grande.md`, long)
+  writeFileSync(`${dir}/entities/Proyecto-Alfa.md`, "# Proyecto Alfa\n\n## facts\n- usa dry-run\n- otra cosa\n")
+  writeFileSync(`${dir}/entities/proyecto_alfa.md`, "# Proyecto Alfa\n\n## facts\n- usa dry-run\n")
+  writeFileSync(`${dir}/entities/User.md`, "# User\n\n## prefers\n- respuestas cortas\n")
+  writeFileSync(`${dir}/entities/_index.md`, "- nada que consolidar aquí\n")
+  const found = WIKI.consolidationCandidates(dir, 25)
+  check("página por encima del tope: motivo con las líneas", found.some((c: { paths: string[]; reason: string }) => c.paths.join() === "entities/Grande.md" && /32 lines \(cap 25\)/.test(c.reason)))
+  check("nombres casi iguales: duplicado", found.some((c: { paths: string[]; reason: string }) => c.reason === "similar names" && c.paths.includes("entities/Proyecto-Alfa.md") && c.paths.includes("entities/proyecto_alfa.md")))
+  check("contenido ya en otra página: una sola vez", found.filter((c: { reason: string }) => c.reason.startsWith("content of")).length === 1)
+  check("User sin solapes no sale; el índice se ignora", !found.some((c: { paths: string[] }) => c.paths.includes("entities/User.md")) && !JSON.stringify(found).includes("_index"))
+  check("tope mayor: la página grande ya no sale", !WIKI.consolidationCandidates(dir, 40).some((c: { paths: string[] }) => c.paths.includes("entities/Grande.md")))
+  check("la wiki cambió: su mtime cuenta", WIKI.newestWikiMtime(dir) > 0)
+  check("pase: nada desde el último (sin cambios)", WIKI.shouldConsolidate(500, 500, 10 ** 12, 24) === false)
+  check("pase: cambios pero no pasó el intervalo", WIKI.shouldConsolidate(1000, 2000, 1000 + 3_600_000, 24) === false)
+  check("pase: intervalo cumplido y cambios", WIKI.shouldConsolidate(0, 5, 24 * 3_600_000, 24) === true)
+  check("pase: primer pase, pero el intervalo aún no se cumple", WIKI.shouldConsolidate(0, 5, 1, 24) === false)
+}
 
 // ===========================================================================
 console.log(`\n${passed} pasan, ${failed} fallan`)

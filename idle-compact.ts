@@ -5,6 +5,11 @@
  *
  * El temporizador se arma en `experimental.idle` y se cancela con cualquier actividad
  * nueva. Al vencer se vuelve a leer la sesión (`session.get`) antes de compactar.
+ * Volcado previo (`beforeCompact`, core/memory-track.ts): antes de compactar manda un turno
+ * visible para que el agente guarde lo importante en memoria, y espera a que termine o a su
+ * plazo. Las ejecuciones de ese volcado no cuentan como actividad: si no, el temporizador se
+ * re-armaría en bucle. La marca `predumped` evita que advisor.ts repita el volcado al compactar.
+ *
  * Ejecutar: bun test/idle-compact.test.ts
  */
 
@@ -12,6 +17,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { Effect, Stream } from "effect"
 import type { Scope } from "effect"
 import { idleMillis } from "./core/advisor-session.js"
+import { currentMemoryOrders, dumpState, dumpText, isDumping } from "./core/memory-track.js"
 import { countStat } from "./core/tour-stats.js"
 
 export interface IdleCompactConfig {
@@ -19,9 +25,15 @@ export interface IdleCompactConfig {
   afterMinutes?: number
   /** Solo compacta si el contexto tiene al menos estos tokens; se ignora si no hay recuento. */
   minContextTokens?: number
+  /** Volcado a memoria antes de compactar: espera hasta `timeoutMinutes` y compacta igual si no termina. */
+  beforeCompact?: { enabled: boolean; timeoutMinutes: number }
+  /** Texto del volcado previo. Por defecto el de core/memory-track.ts con las órdenes del árbol. */
+  dumpPrompt?: (sessionID: string) => string
 }
 
 export const DEFAULT_AFTER_MINUTES = 50
+/** Plazo del volcado previo si no se indica (`beforeCompact.timeoutMinutes` de la config). */
+const DEFAULT_BEFORE_COMPACT_MS = 3 * 60_000
 
 /** Lo que usa de `session.get`. */
 export interface SessionInfo {
@@ -39,6 +51,10 @@ export interface IdleCompactorDeps {
   getSession: (sessionID: string) => Promise<SessionInfo | null>
   compact: (sessionID: string) => Promise<void>
   log: (line: string) => void
+  /** Volcado previo a la compactación: se espera antes de compactar, como mucho `beforeCompactMs`. */
+  beforeCompact?: (sessionID: string) => Promise<void>
+  /** Plazo del volcado previo (ms). Vencido, se compacta igual. */
+  beforeCompactMs?: number
 }
 
 /** Margen para comparar `time.idle` con el plazo (relojes y redondeos). */
@@ -57,6 +73,34 @@ export function createIdleCompactor(deps: IdleCompactorDeps) {
     if (reason) deps.log(`${sessionID} temporizador cancelado: ${reason}`)
   }
 
+  /**
+   * Volcado previo: espera a `beforeCompact` o al plazo, lo que venga antes. Mientras dura, la
+   * sesión figura como «volcando» y sus eventos no cuentan como actividad. Nunca lanza.
+   */
+  const dumpFirst = async (sessionID: string, dump: (id: string) => Promise<void>) => {
+    const ms = deps.beforeCompactMs ?? DEFAULT_BEFORE_COMPACT_MS
+    const state = dumpState()
+    state.inFlight.set(sessionID, deps.now() + ms)
+    let handle: unknown
+    try {
+      const deadline = new Promise<void>((resolve) => {
+        handle = deps.setTimer(() => {
+          deps.log(`${sessionID} volcado sin terminar tras ${Math.round(ms / 1000)} s: se compacta igual`)
+          resolve()
+        }, ms)
+      })
+      await Promise.race([
+        Promise.resolve()
+          .then(() => dump(sessionID))
+          .catch((error) => deps.log(`${sessionID} volcado fallido: ${String(error)}`)),
+        deadline,
+      ])
+    } finally {
+      if (handle !== undefined) deps.clearTimer(handle)
+      state.inFlight.delete(sessionID)
+    }
+  }
+
   const fire = async (sessionID: string) => {
     timers.delete(sessionID)
     try {
@@ -72,7 +116,14 @@ export function createIdleCompactor(deps: IdleCompactorDeps) {
       if (deps.minContextTokens !== undefined && typeof tokens === "number" && tokens < deps.minContextTokens)
         return deps.log(`${sessionID} omitida: contexto de ${tokens} tokens (< ${deps.minContextTokens})`)
       compacted.add(sessionID)
-      await deps.compact(sessionID)
+      if (deps.beforeCompact) await dumpFirst(sessionID, deps.beforeCompact)
+      // Marca antes de compactar: el evento de fin de compactación puede llegar antes que la promesa.
+      if (deps.beforeCompact) dumpState().predumped.add(sessionID)
+      try {
+        await deps.compact(sessionID)
+      } finally {
+        dumpState().predumped.delete(sessionID)
+      }
       deps.log(`${sessionID} compactada tras ${Math.round(deps.afterMs / 1000)} s de inactividad`)
     } catch (error) {
       compacted.delete(sessionID)
@@ -90,6 +141,8 @@ export function createIdleCompactor(deps: IdleCompactorDeps) {
     },
     /** Actividad nueva (prompt, ejecución): cancela y permite una compactación futura. */
     activity(sessionID: string) {
+      // Los eventos de un volcado de apex no son actividad de la persona (evita el bucle).
+      if (isDumping(sessionID, deps.now())) return
       cancel(sessionID, "actividad")
       compacted.delete(sessionID)
     },
@@ -114,9 +167,24 @@ export function createIdleCompactor(deps: IdleCompactorDeps) {
 export function register(ctx: Plugin.Context, config: IdleCompactConfig = {}): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     const afterMinutes = config.afterMinutes ?? DEFAULT_AFTER_MINUTES
+    const dump = config.beforeCompact?.enabled ? config.beforeCompact : undefined
+    // Volcados en espera: la resuelve el fin de ejecución (succeeded/failed) de esa sesión.
+    const finished = new Map<string, () => void>()
+    const dumpAndWait = async (sessionID: string) => {
+      const done = new Promise<void>((resolve) => finished.set(sessionID, resolve))
+      try {
+        const text = config.dumpPrompt ? config.dumpPrompt(sessionID) : dumpText("before-compact", currentMemoryOrders(sessionID))
+        // Visible para la persona y para el modelo: `resume` despierta al agente para que vuelque.
+        await Effect.runPromise(ctx.session.prompt({ sessionID: sessionID as never, text, resume: true } as never))
+        await done
+      } finally {
+        finished.delete(sessionID)
+      }
+    }
     const compactor = createIdleCompactor({
       afterMs: afterMinutes * 60_000,
       minContextTokens: config.minContextTokens,
+      ...(dump ? { beforeCompact: dumpAndWait, beforeCompactMs: dump.timeoutMinutes * 60_000 } : {}),
       now: Date.now,
       setTimer: (fn, ms) => {
         const handle = setTimeout(fn, ms)
@@ -154,6 +222,8 @@ export function register(ctx: Plugin.Context, config: IdleCompactConfig = {}): E
           "session.deleted",
           "session.archived",
           "session.compaction.ended",
+          "session.execution.succeeded",
+          "session.execution.failed",
         ],
       } as never)
       .pipe(
@@ -166,6 +236,7 @@ export function register(ctx: Plugin.Context, config: IdleCompactConfig = {}): E
               if (type === "session.deleted") compactor.drop(sessionID, "sesión borrada")
               else if (type === "session.archived") compactor.drop(sessionID, "sesión archivada")
               else if (type === "session.compaction.ended") compactor.markCompacted(sessionID)
+              else if (type === "session.execution.succeeded" || type === "session.execution.failed") finished.get(sessionID)?.()
               else compactor.activity(sessionID)
             } catch (error) {
               console.error(`[apex.idle-compact] fallo tratando un evento: ${String(error)}`)

@@ -1,0 +1,146 @@
+/**
+ * `core/wiki.ts` — log (append), páginas de entidad (upsert, secciones, sin duplicar, tope),
+ * saneado de nombres, búsqueda, y copia previa + reescritura con rechazo de rutas.
+ */
+
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs"
+import { join } from "node:path"
+import { tmpdir } from "node:os"
+
+const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
+const W = await import(`${APEX}/core/wiki.ts`)
+
+let passed = 0
+let failed = 0
+const check = (name: string, ok: boolean, detail = "") => {
+  if (ok) {
+    passed++
+    console.log(`  ✓ ${name}`)
+  } else {
+    failed++
+    console.log(`  ✗ ${name}${detail ? ` — ${detail}` : ""}`)
+  }
+}
+
+const throws = (fn: () => unknown): boolean => {
+  try {
+    fn()
+    return false
+  } catch {
+    return true
+  }
+}
+
+const dir = mkdtempSync(join(tmpdir(), "apex-wiki-"))
+try {
+  // Fecha fija en local: el formato no depende de la zona horaria del runner.
+  const now = new Date(2026, 11, 9, 14, 5)
+
+  console.log("\n## appendLog")
+
+  const rel1 = W.appendLog(dir, "Primera lección\nDetalle de la lección", now)
+  check("devuelve la ruta relativa del mes", rel1 === "log/2026-12.md", rel1)
+  const logText = readFileSync(join(dir, "log", "2026-12.md"), "utf8")
+  check("crea el log con cabecera", logText.startsWith("# Log 2026-12\n"))
+  check("entrada con fecha y primera línea como título", logText.includes("## 2026-12-09 14:05 · Primera lección\nDetalle de la lección\n"))
+  W.appendLog(dir, "Segunda", new Date(2026, 11, 10, 9, 0))
+  const logAfter = readFileSync(join(dir, "log", "2026-12.md"), "utf8")
+  check("segunda entrada se añade sin repetir cabecera", logAfter.split("# Log 2026-12").length === 2 && logAfter.includes("## 2026-12-10 09:00 · Segunda"))
+  check("la primera entrada sigue intacta al añadir", logAfter.indexOf("Primera lección") < logAfter.indexOf("Segunda"))
+  check("texto vacío lanza", throws(() => W.appendLog(dir, "   \n  ", now)))
+
+  console.log("\n## Saneado de nombres")
+
+  check("espacios pasan a guion", W.sanitizeName("Ana García") === "Ana-García", W.sanitizeName("Ana García"))
+  const traversal = W.sanitizeName("../../etc/passwd")
+  check("sin / ni .. tras saneado", !traversal.includes("/") && !traversal.includes(".."), traversal)
+  const traversalPath = W.entityPath(dir, "../../../etc/passwd")
+  check("la ruta de un intento ../ queda dentro de entities/", traversalPath.startsWith(join(dir, "entities") + "/"), traversalPath)
+  check("entityPath termina en entities/<Name>.md", W.entityPath(dir, "Ana García").endsWith("entities/Ana-García.md"))
+  check("nombre vacío tras saneado lanza", throws(() => W.sanitizeName("../..")))
+  check("solo barras lanza", throws(() => W.sanitizeName("/ \\")))
+
+  console.log("\n## upsertEntity")
+
+  const created = W.upsertEntity(dir, "Ana García", "facts", "Vive en Madrid", now)
+  check("crea la página", created.created === true && created.path === "entities/Ana-García.md", JSON.stringify(created))
+  check("no marca duplicado al crear", created.duplicate === false)
+  const pagePath = join(dir, "entities", "Ana-García.md")
+  const page1 = readFileSync(pagePath, "utf8")
+  check("la página trae título y las cuatro secciones", page1.includes("# Ana García") && ["facts", "prefers", "avoid", "links"].every((s) => page1.includes(`## ${s}`)))
+  check("la línea queda bajo facts", page1.indexOf("- Vive en Madrid") > page1.indexOf("## facts") && page1.indexOf("- Vive en Madrid") < page1.indexOf("## prefers"))
+
+  const pref = W.upsertEntity(dir, "Ana García", "prefers", "Respuestas cortas")
+  const page2 = readFileSync(pagePath, "utf8")
+  check("created false en página existente", pref.created === false)
+  check("línea bajo prefers y no bajo facts", page2.indexOf("- Respuestas cortas") > page2.indexOf("## prefers") && page2.indexOf("- Respuestas cortas") < page2.indexOf("## avoid"))
+
+  const dup = W.upsertEntity(dir, "Ana García", "facts", "Vive en Madrid")
+  const page3 = readFileSync(pagePath, "utf8")
+  check("línea exacta repetida: duplicate true", dup.duplicate === true)
+  check("línea repetida no se escribe dos veces", page3.split("- Vive en Madrid").length === 2)
+  check("repetida no toca la página", page3 === page2)
+
+  const sameTextOtherSection = W.upsertEntity(dir, "Ana García", "avoid", "Vive en Madrid")
+  check("misma línea en otra sección sí se añade", sameTextOtherSection.duplicate === false)
+
+  check("sección no válida lanza", throws(() => W.upsertEntity(dir, "Ana García", "other", "x")))
+  check("línea vacía lanza", throws(() => W.upsertEntity(dir, "Ana García", "facts", "  ")))
+
+  const overDir = mkdtempSync(join(tmpdir(), "apex-wiki-cap-"))
+  try {
+    let last: { overCap: boolean; lines: number } = { overCap: false, lines: 0 }
+    for (let i = 1; i <= 20; i++) last = W.upsertEntity(overDir, "Proyecto X", "facts", `Dato ${i}`)
+    check("más de 25 líneas: overCap true", last.overCap === true, JSON.stringify(last))
+    check("overCap no impide escribir (las 20 están)", readFileSync(join(overDir, "entities", "Proyecto-X.md"), "utf8").includes("- Dato 20"))
+    check("lines cuenta la página completa", last.lines > 25)
+  } finally {
+    rmSync(overDir, { recursive: true, force: true })
+  }
+
+  console.log("\n## searchWiki")
+
+  W.appendLog(dir, "Deploy de n8n con Easypanel\nReiniciar el contenedor tras cambiar el dominio", now)
+  W.upsertEntity(dir, "Servicio n8n", "facts", "Corre en Easypanel")
+  const hits = W.searchWiki(dir, "EASYPANEL")
+  check("búsqueda sin distinguir mayúsculas", hits.length >= 2 && hits.every((h: { snippet: string }) => h.snippet.toLowerCase().includes("easypanel")), JSON.stringify(hits))
+  check("resultados con ruta relativa", hits.every((h: { path: string }) => h.path.startsWith("entities/") || h.path.startsWith("log/")))
+  const multi = W.searchWiki(dir, "n8n easypanel")
+  check("todas las palabras: página con las dos", multi.some((h: { path: string }) => h.path === "entities/Servicio-n8n.md"))
+  check("una palabra que no está en ningún fichero: nada", W.searchWiki(dir, "n8n kubernetes").length === 0)
+  check("consulta vacía: nada", W.searchWiki(dir, "   ").length === 0)
+  const expectedLine = readFileSync(join(dir, "log", "2026-12.md"), "utf8").split("\n").findIndex((l) => l.includes("Reiniciar")) + 1
+  check("línea informa su número (1-based)", W.searchWiki(dir, "Reiniciar")[0]?.line === expectedLine, JSON.stringify(W.searchWiki(dir, "Reiniciar")))
+  check("limit respetado", W.searchWiki(dir, "n8n", 1).length === 1)
+  check("no lee fuera de la wiki", W.searchWiki(dir, "passwd").every((h: { path: string }) => !h.path.includes("..")))
+
+  console.log("\n## backupPage y rewritePage")
+
+  const before = readFileSync(pagePath, "utf8")
+  const out = W.rewritePage(dir, "entities/Ana-García.md", "# Ana García\n\n## facts\n- Nuevo\n", new Date(2026, 11, 9, 15, 0, 0, 5))
+  check("rewritePage devuelve ruta y copia previa", out.path === "entities/Ana-García.md" && out.backup !== null, JSON.stringify(out))
+  check("la copia previa tiene el contenido anterior", out.backup !== null && readFileSync(join(dir, out.backup), "utf8") === before)
+  check("la copia va bajo .history/", out.backup?.startsWith(".history/entities/Ana-García.md.") === true)
+  check("el contenido nuevo queda escrito", readFileSync(pagePath, "utf8") === "# Ana García\n\n## facts\n- Nuevo\n")
+  check("no queda ningún .tmp en la carpeta", readdirSync(join(dir, "entities")).every((f) => !f.endsWith(".tmp")))
+
+  const fresh = W.rewritePage(dir, "entities/Nueva.md", "# Nueva\n", now)
+  check("página nueva: sin copia previa", fresh.backup === null && existsSync(join(dir, "entities", "Nueva.md")))
+
+  for (const bad of ["../secreto.md", "entities/../../secreto.md", "/etc/passwd", "C:/x.md", "other/x.md", "entities", "entities/sub/x.md", "entities/x.txt", "entities/../log/x.md"]) {
+    check(`rechaza «${bad}»`, throws(() => W.rewritePage(dir, bad, "x", now)) && throws(() => W.backupPage(dir, bad, now)))
+  }
+  check("rechazo no deja nada fuera de la wiki", !existsSync(join(dir, "..", "secreto.md")))
+
+  console.log("\n## writeAtomic")
+  const atomic = join(dir, "log", "atomic.md")
+  W.writeAtomic(atomic, "uno\n")
+  W.writeAtomic(atomic, "dos\n")
+  check("writeAtomic reemplaza el contenido", readFileSync(atomic, "utf8") === "dos\n")
+} finally {
+  rmSync(dir, { recursive: true, force: true })
+}
+
+// ===========================================================================
+console.log(`\n${passed} pasan, ${failed} fallan`)
+if (failed > 0) process.exit(1)
