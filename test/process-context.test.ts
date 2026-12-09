@@ -147,11 +147,11 @@ check("n8n de otra conversación → other-agent-session", own(600) === "other-a
 check("reparentado a init conserva su lanzador", own(700) === "this-tree", own(700))
 {
   const d = describeTargets([{ kind: "pid", pid: 200 }], fake, OPTS)[0]
-  check("el propio opencode es crítico", /propio servidor/.test(d.processes[0]?.critical ?? ""), show(d.processes[0]))
+  check("el propio opencode es crítico", /opencode server$/.test(d.processes[0]?.critical ?? ""), show(d.processes[0]))
 }
 {
   const d = describeTargets([{ kind: "pid", pid: 100 }], fake, OPTS)[0]
-  check("la terminal que sostiene opencode es crítica", /ancestro/.test(d.processes[0]?.critical ?? ""))
+  check("la terminal que sostiene opencode es crítica", /ancestor/.test(d.processes[0]?.critical ?? ""))
 }
 {
   const d = describeTargets([{ kind: "pid", pid: 1 }], fake, OPTS)[0]
@@ -159,7 +159,7 @@ check("reparentado a init conserva su lanzador", own(700) === "this-tree", own(7
 }
 {
   const d = describeTargets([{ kind: "pid", pid: 99999 }], fake, OPTS)[0]
-  check("PID inexistente lo dice", d.processes.length === 0 && /no existe/.test(d.note ?? ""))
+  check("PID inexistente lo dice", d.processes.length === 0 && /no process with that PID/.test(d.note ?? ""))
 }
 {
   const d = describeTargets([{ kind: "pattern", pattern: "n8n start", full: true, exact: false, via: "pkill" }], fake, OPTS)[0]
@@ -172,7 +172,7 @@ check("reparentado a init conserva su lanzador", own(700) === "this-tree", own(7
 }
 {
   const d = describeTargets([{ kind: "pattern", pattern: "nada-de-esto", full: true, exact: false, via: "pkill" }], fake, OPTS)[0]
-  check("patrón sin coincidencias lo dice", d.total === 0 && /ningún proceso/.test(d.note ?? ""))
+  check("patrón sin coincidencias lo dice", d.total === 0 && /no match now/.test(d.note ?? ""))
 }
 {
   const d = describeTargets([{ kind: "pattern", pattern: "[", full: false, exact: false, via: "pkill" }], fake, OPTS)[0]
@@ -184,21 +184,21 @@ check("reparentado a init conserva su lanzador", own(700) === "this-tree", own(7
 }
 {
   const d = describeTargets([{ kind: "all" }], fake, OPTS)[0]
-  check("kill -1 avisa", /TODOS/.test(d.note ?? ""))
+  check("kill -1 avisa", /ALL/.test(d.note ?? ""))
 }
 {
   const targets = describeTargets([{ kind: "pid", pid: 301 }, { kind: "pid", pid: 600 }, { kind: "pid", pid: 400 }], fake, OPTS)
   check("launchers recoge las sesiones lanzadoras", show(launchers(targets).sort()) === show(["ses_other", "ses_root"]))
   const text = formatProcessContext(targets, FMT)
-  check("formato: cabecera", text.startsWith("Procesos afectados"))
+  check("formato: cabecera", text.startsWith("Affected processes"))
   check("formato: comando", text.includes("node vite --port 5173"))
-  check("formato: dueño", text.includes("PID 400 · ant · del usuario"))
-  check("formato: este árbol", /PID 301 .* ESTA conversación/.test(text), text)
-  check("formato: otra conversación", /PID 600 .* OTRA conversación/.test(text))
+  check("formato: dueño", text.includes("PID 400 · ant · user's, not opencode-launched"))
+  check("formato: este árbol", /PID 301 .* THIS conversation/.test(text), text)
+  check("formato: otra conversación", /PID 600 .* ANOTHER conversation/.test(text))
 }
 {
   const text = formatProcessContext(describeTargets([{ kind: "pid", pid: 200 }], fake, OPTS), FMT)
-  check("formato: marca lo crítico", text.includes("⚠ CRÍTICO"))
+  check("formato: marca lo crítico", text.includes("⚠ CRITICAL"))
 }
 check("formato vacío sin objetivos", formatProcessContext([], FMT) === "")
 

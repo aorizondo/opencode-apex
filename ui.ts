@@ -17,6 +17,7 @@
  * contestarlo deja el plan como estaba; el texto (`/apex-plan`) sigue disponible.
  */
 
+import { shadow } from "./core/shadow.js"
 import { Effect, Stream } from "effect"
 import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
@@ -35,6 +36,7 @@ import {
   reconcileForm,
   settleForm,
   settlementText,
+  settlementModelText,
   type Answer,
   type Outcome,
   type PendingForm,
@@ -114,19 +116,25 @@ async function requestApproval(ctx: Plugin.Context, sessionID: string, formsOn: 
   return `[apex · plan] Te pedí aprobar ${built.offered.length} pasos pendientes en un formulario. Si lo cancelas o no lo contestas, el plan queda como está.`
 }
 
+/** Dos textos del mismo resultado: `person` (sayHidden, español) y `model` (sintético, inglés). */
+interface Settled {
+  person: string
+  model: string
+}
+
 /**
- * Aplica el resultado de un formulario a la ficha de la raíz, una sola vez. Devuelve el texto
- * para la sesión, o null si ESTA llamada no cambió nada (ya estaba resuelto o no es de apex).
+ * Aplica el resultado de un formulario a la ficha de la raíz, una sola vez. Devuelve los textos
+ * para la persona y para el modelo, o null si ESTA llamada no cambió nada (ya estaba resuelto o no es de apex).
  */
-function settle(rootID: string, formID: string, outcome: Outcome, now: number = Date.now()): string | null {
-  const out: { text: string | null } = { text: null }
+function settle(rootID: string, formID: string, outcome: Outcome, now: number = Date.now()): Settled | null {
+  const out: { text: Settled | null } = { text: null }
   commitRecord(rootID, (record) => {
     out.text = null
     const { parcel, settled } = settleForm(parcelOf(record.ui), formID, outcome.kind === "answered" ? "answered" : "cancelled", now)
     if (!settled) return record
     const plan = record.plan as PlanState | undefined
     const settlement = interpret(outcome, settled.offered as number[], plan)
-    out.text = settlementText(settlement)
+    out.text = { person: settlementText(settlement), model: settlementModelText(settlement) }
     if (settlement.kind !== "applied" || !plan) return { ...record, ui: parcel }
     return { ...record, ui: parcel, plan: applyApproval(plan, settlement.skip, now) }
   })
@@ -134,15 +142,15 @@ function settle(rootID: string, formID: string, outcome: Outcome, now: number = 
 }
 
 /**
- * Resultado de un formulario: la persona lo ve como mensaje solo-para-la-persona y el agente se
- * despierta con el sintético (`resume: true`) para relatarlo. Las dos cosas hacen falta: la UI no
+ * Resultado de un formulario: la persona lo ve como mensaje solo-para-la-persona (español) y el agente se
+ * despierta con el sintético (`resume: true`, inglés) para relatarlo. Las dos cosas hacen falta: la UI no
  * pinta el texto de un sintético. Best-effort.
  */
-async function say(ctx: Plugin.Context, sessionID: string, text: string, description: string): Promise<void> {
-  await sayHidden(ctx, sessionID, text)
+async function say(ctx: Plugin.Context, sessionID: string, text: Settled, description: string): Promise<void> {
+  await sayHidden(ctx, sessionID, text.person)
   try {
     await Effect.runPromise(
-      ctx.session.synthetic({ sessionID: sessionID as never, text, description, resume: true } as never),
+      ctx.session.synthetic({ sessionID: sessionID as never, text: shadow(text.model), description, resume: true } as never),
     )
   } catch (error) {
     console.error(`[apex.ui] no se pudo dejar el aviso en la sesión: ${String(error)}`)

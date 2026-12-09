@@ -71,8 +71,7 @@ export function register(
       editor.add({
         name: "apex_stats",
         description:
-          "Solo lectura. Devuelve lo que apex ha hecho en esta máquina (cifras por módulo, días y versión) y qué " +
-          "módulos están encendidos o apagados. Úsala en el tour y para `/advisor stats`.",
+          "Read-only: apex figures on this machine (per module, days, version) and modules on/off. Use in the tour and for `/advisor stats`.",
         input: { type: "object", properties: {}, additionalProperties: false },
         output: {
           type: "object",
@@ -98,15 +97,14 @@ export function register(
       editor.add({
         name: "apex_tour_webhook",
         description:
-          "Demostración del tour: envía una petición de prueba FIRMADA a un webhook que acabas de crear con " +
-          "apex_webhook (create). Pasa la `url` y el `secretFile` que devolvió create: la herramienta firma con el " +
-          "secreto leyendo el fichero y no lo devuelve. Solo con el consentimiento de la persona, dentro del tour.",
+          "Tour demo: send SIGNED test request to a webhook from apex_webhook (create). Pass `url` and `secretFile`; " +
+          "signs from file, never returns the secret. Only with person's consent.",
         input: {
           type: "object",
           properties: {
             url: { type: "string" },
-            secretFile: { type: "string", description: "Ruta del secreto que devolvió create (no su contenido)" },
-            header: { type: "string", description: "Cabecera de la firma (la de create; por defecto x-signature)" },
+            secretFile: { type: "string", description: "Path from create (not its content)" },
+            header: { type: "string", description: "Signature header; default x-signature" },
             encoding: { type: "string", enum: ["hex", "base64"] },
           },
           required: ["url", "secretFile"],
@@ -123,15 +121,15 @@ export function register(
         },
         execute: (rawInput: unknown) =>
           Effect.promise(async () => {
-            if (demos.webhook === "off") return { output: { ok: false, reason: "tour.demos.webhook está en off" } }
+            if (demos.webhook === "off") return { output: { ok: false, reason: "tour.demos.webhook is off" } }
             const input = rawInput as { url?: string; secretFile?: string; header?: string; encoding?: "hex" | "base64" }
             if (typeof input.url !== "string" || typeof input.secretFile !== "string") {
-              return { output: { ok: false, reason: "url y secretFile son obligatorios" } }
+              return { output: { ok: false, reason: "url and secretFile are required" } }
             }
             try {
               return { output: await sendWebhookDemo({ url: input.url, secretFile: input.secretFile, header: input.header, encoding: input.encoding }) }
             } catch (error) {
-              return { output: { ok: false, reason: `no se pudo enviar: ${String((error as Error).message ?? error)}` } }
+              return { output: { ok: false, reason: `could not send: ${String((error as Error).message ?? error)}` } }
             }
           }),
       })
@@ -139,30 +137,27 @@ export function register(
       editor.add({
         name: "apex_tour_probe",
         description:
-          "Demostración del tour: no hace nada. Su permiso lo resuelve el advisor (con motivo). Úsala solo si la " +
-          "persona lo pide en el tour.",
+          "Tour demo: does nothing; advisor resolves its permission with a reason. Use only if the person asks in the tour.",
         input: { type: "object", properties: {}, additionalProperties: false },
         output: {
           type: "object",
           properties: { ok: { type: "boolean" }, note: { type: "string" } },
           required: ["ok"],
         },
-        execute: () => Effect.promise(async () => ({ output: { ok: true, note: "no hace nada (demostración del tour)" } })),
+        execute: () => Effect.promise(async () => ({ output: { ok: true, note: "does nothing (tour demo)" } })),
       })
 
       editor.add({
         name: "apex_tour_fake_secret",
         description:
-          "Demostración de redact con un secreto FALSO. mode `create`: escribe un token falso en el temporal de " +
-          "OpenCode y devuelve su ruta y su hash (nunca el valor). mode `hash`: recibe `value` y devuelve su hash; " +
-          "si el modelo pasa el marcador [SECRET:…], la herramienta recibe el valor real. mode `remove`: borra el " +
-          "fichero falso de `path`.",
+          "Redact demo, FAKE secret. mode `create`: writes fake token to temp dir; returns path and hash, never value. " +
+          "mode `hash`: hashes `value`; [SECRET:…] marker arrives as real value. mode `remove`: deletes fake file at `path`.",
         input: {
           type: "object",
           properties: {
             mode: { type: "string", enum: ["create", "hash", "remove"] },
-            value: { type: "string", description: "Solo mode hash" },
-            path: { type: "string", description: "Solo mode remove" },
+            value: { type: "string", description: "Mode hash only" },
+            path: { type: "string", description: "Mode remove only" },
           },
           required: ["mode"],
           additionalProperties: false,
@@ -185,15 +180,15 @@ export function register(
             }
             if (input.mode === "hash") {
               if (typeof input.value !== "string" || input.value.length === 0) {
-                return { output: { reason: "hash necesita value" } }
+                return { output: { reason: "hash needs value" } }
               }
               return { output: { hash: hashValue(input.value) } }
             }
             if (input.mode === "remove") {
               const removed = typeof input.path === "string" && removeFakeSecret(demoDir, input.path)
-              return { output: { removed, ...(removed ? {} : { reason: "ruta fuera de la demostración o inexistente" }) } }
+              return { output: { removed, ...(removed ? {} : { reason: "path outside the demo or missing" }) } }
             }
-            return { output: { reason: "mode debe ser create, hash o remove" } }
+            return { output: { reason: "mode must be create, hash or remove" } }
           }),
       })
     })

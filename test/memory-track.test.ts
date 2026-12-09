@@ -6,6 +6,7 @@
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 
 const MEM = await import(`${APEX}/core/memory-track.ts`)
+const { SHADOW_SUFFIX: SUFFIX } = await import(`${APEX}/core/shadow.ts`)
 const { apexConfigSchema } = await import(`${APEX}/core/config.ts`)
 
 let passed = 0
@@ -61,7 +62,7 @@ const loud = MEM.planNudge({ turnsSince: 14, toolsSince: 4 }, S, now)
 check("con umbral: texto y lastNudgeAt", loud.text !== undefined && loud.parcel.lastNudgeAt === now, loud)
 check(
   "texto con cifras reales",
-  loud.text === "[apex·memory] 15 turns, 4 tools since last memory write. Check: anything worth saving? (lesson / procedure / preference / entity)",
+  loud.text === `[apex·memory] 15 turns, 4 tools since last memory write. Check: anything worth saving? (lesson / procedure / preference / entity)\n${SUFFIX}`,
   loud.text,
 )
 
@@ -97,22 +98,22 @@ check("escritura en memoria reinicia contadores y marca el momento", afterWrite.
 
 console.log("\n## Órdenes permanentes en los textos")
 const plain = MEM.nudgeText({ turnsSince: 1, toolsSince: 2 })
-check("codazo sin órdenes: texto igual que antes", plain.endsWith("(lesson / procedure / preference / entity)"), plain)
+check("codazo sin órdenes: sin bloque, con sufijo de nota en la sombra", plain.endsWith(`(lesson / procedure / preference / entity)\n${SUFFIX}`), plain)
 const withOrders = MEM.nudgeText({ turnsSince: 1, toolsSince: 2 }, ["usa bun", "  "])
-check("codazo con órdenes: bloque 'Standing orders:' (vacías fuera)", withOrders.endsWith("\nStanding orders:\n- usa bun"), withOrders)
+check("codazo con órdenes: bloque 'Standing orders:' (vacías fuera)", withOrders.endsWith(`\nStanding orders:\n- usa bun\n${SUFFIX}`), withOrders)
 const nudged = MEM.planNudge({ turnsSince: 14, toolsSince: 0 }, S, now, ["x"])
-check("planNudge pasa las órdenes al texto", nudged.text?.endsWith("\nStanding orders:\n- x") === true, nudged.text)
+check("planNudge pasa las órdenes al texto", nudged.text?.endsWith(`\nStanding orders:\n- x\n${SUFFIX}`) === true, nudged.text)
 check("planNudge sin órdenes: no añade bloque", MEM.planNudge({ turnsSince: 14, toolsSince: 0 }, S, now).text?.includes("Standing") === false)
 
 console.log("\n## Textos de volcado")
 check(
   "volcado antes de compactar: texto exacto",
   MEM.dumpText("before-compact") ===
-    "[apex·memory] Context compacts soon. Save NOW what must survive: lessons, procedures that worked, corrections, user preferences, entities. Use your memory tools. Then stop.",
+    `[apex·memory] Context compacts soon. Save NOW what must survive: lessons, procedures that worked, corrections, user preferences, entities. Use your memory tools. Nothing to save: end turn without text.\n${SUFFIX}`,
   MEM.dumpText("before-compact"),
 )
 check("volcado tras compactar: pide 'Pending memory'", MEM.dumpText("after-compact").includes("'Pending memory'"))
-check("volcado con órdenes: bloque al final", MEM.dumpText("after-compact", ["no borres"]).endsWith("\nStanding orders:\n- no borres"))
+check("volcado con órdenes: bloque al final", MEM.dumpText("after-compact", ["no borres"]).endsWith(`\nStanding orders:\n- no borres\n${SUFFIX}`))
 check("instrucción de compactación: sección '## Pending memory'", MEM.compactionInstruction().startsWith("Add a final section '## Pending memory'"))
 
 console.log("\n## Proveedor de órdenes y estado del volcado")
@@ -152,6 +153,11 @@ MEM.dumpState().inFlight.delete("ses_d")
   }
   check("celda de una versión anterior: se migra", ok)
 }
+
+console.log("\n## Copias para la persona (español)")
+check("codazo: copia en español con cifras", MEM.nudgeTextEs({ turnsSince: 3, toolsSince: 7 }).startsWith("[apex·memoria] 3 turnos y 7 herramientas"))
+check("planNudge devuelve la copia de la persona", typeof MEM.planNudge({ turnsSince: 14, toolsSince: 0 }, S, now).personText === "string")
+check("volcados: copia en español sin sufijo", !MEM.dumpTextEs("before-compact").includes(SUFFIX) && MEM.dumpTextEs("after-compact").includes("próximo turno"))
 
 console.log(`\n${passed} pasan, ${failed} fallan`)
 if (failed > 0) process.exit(1)

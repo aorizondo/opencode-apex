@@ -15,6 +15,7 @@ const {
   patchStep,
   applyUpdate,
   renderPlan,
+  renderPlanForModel,
   renderPlanMarkdown,
   summarizeUnfinished,
   planFingerprint,
@@ -133,7 +134,8 @@ check("render marca bloqueado", rendered.includes("⏸ 2 Migrar el esquema (fixe
 check("render marca entregado", rendered.includes("✓ 4 Desplegar (build)"))
 check("render marca saltado", rendered.includes("– 1 Leer la configuración (explore)"))
 
-check("summarize con bloqueado", summarizeUnfinished(p4) === "pasos sin terminar: 2 (bloqueado: user)")
+check("summarize con bloqueado", summarizeUnfinished(p4) === "unfinished steps: 2 (blocked: user)")
+check("summarize en español para la persona", summarizeUnfinished(p4, "es") === "pasos sin terminar: 2 (bloqueado: user)", summarizeUnfinished(p4, "es"))
 const done = applyUpdate(p4, { set: [{ id: 2, status: "delivered" }] }, t0 + 6)
 check("summarize sin pendientes → null", summarizeUnfinished(done) === null)
 check("fingerprint cambia con el estado", planFingerprint(p4) !== planFingerprint(done))
@@ -301,13 +303,13 @@ check("HTML del plan sin botones (solo lectura)", !html.includes("<button") && !
 
 const bad = (steps: unknown[]) => checkTree(createPlan({ goal: "g", steps: steps as never }, t0).steps)
 check("árbol válido: sin error", bad([{ title: "a" }, { title: "b", parent: 1 }, { title: "c", dependsOn: [1] }]) === null)
-check("ciclo de padres rechazado", /ciclo/.test(bad([{ title: "a", parent: 2 }, { title: "b", parent: 1 }]) ?? ""))
-check("ciclo de dependencias rechazado", /ciclo/.test(bad([{ title: "a", dependsOn: [2] }, { title: "b", dependsOn: [1] }]) ?? ""))
-check("hijo que depende de su padre rechazado (deadlock)", /ciclo/.test(bad([{ title: "a" }, { title: "b", parent: 1, dependsOn: [1] }]) ?? ""))
-check("paso que depende de sí mismo rechazado", /sí mismo/.test(bad([{ title: "a", dependsOn: [1] }]) ?? ""))
-check("paso que es su propio padre rechazado", /propio padre/.test(bad([{ title: "a", parent: 1 }]) ?? ""))
-check("dependencia a id inexistente rechazada", /depende del paso 9, que no existe/.test(bad([{ title: "a", dependsOn: [9] }]) ?? ""))
-check("padre inexistente rechazado", /no existe/.test(bad([{ title: "a", parent: 4 }]) ?? ""))
+check("ciclo de padres rechazado", /cycle/.test(bad([{ title: "a", parent: 2 }, { title: "b", parent: 1 }]) ?? ""))
+check("ciclo de dependencias rechazado", /cycle/.test(bad([{ title: "a", dependsOn: [2] }, { title: "b", dependsOn: [1] }]) ?? ""))
+check("hijo que depende de su padre rechazado (deadlock)", /cycle/.test(bad([{ title: "a" }, { title: "b", parent: 1, dependsOn: [1] }]) ?? ""))
+check("paso que depende de sí mismo rechazado", /itself/.test(bad([{ title: "a", dependsOn: [1] }]) ?? ""))
+check("paso que es su propio padre rechazado", /its own parent/.test(bad([{ title: "a", parent: 1 }]) ?? ""))
+check("dependencia a id inexistente rechazada", /depends on step 9, which does not exist/.test(bad([{ title: "a", dependsOn: [9] }]) ?? ""))
+check("padre inexistente rechazado", /does not exist/.test(bad([{ title: "a", parent: 4 }]) ?? ""))
 
 const tree = createPlan({
   goal: "árbol",
@@ -344,6 +346,10 @@ check("HTML: sangría y 'espera a'", treeHtml.includes("&nbsp;&nbsp;&nbsp;&nbsp;
 // Regresión: un plan plano (sin parent ni dependsOn) se ve exactamente igual que antes.
 const flat = createPlan({ goal: "g", steps: [{ title: "a" }, { title: "b" }] }, t0)
 check("regresión: render plano exacto", renderPlan(flat) === "[apex · plan v1] Objetivo: g\n· 1 a\n· 2 b", renderPlan(flat))
+const modelTree = renderPlanForModel(tree).split("\n")
+check("render del modelo: en inglés, con sangría y 'waits on'", modelTree[0] === "[apex · plan v" + tree.version + "] Goal: " + tree.goal && modelTree[2] === "  · 2 Hijo · waits on: 3" && modelTree[3] === "    · 3 Nieto", modelTree)
+check("render del modelo: 'Ready' al final, sin texto en español", modelTree[modelTree.length - 1] === "Ready: 3" && !renderPlanForModel(tree).includes("Objetivo"), modelTree)
+check("render del modelo plano: igual que el de persona salvo idioma", renderPlanForModel(flat) === "[apex · plan v1] Goal: g\n· 1 a\n· 2 b", renderPlanForModel(flat))
 check("regresión: markdown plano sin sangría ni 'Listos'", renderPlanMarkdown(flat).includes("- [ ] 1. a <!-- step: 1 -->") && !renderPlanMarkdown(flat).includes("Listos"))
 check("regresión: sin dependencias, todos los pendientes están listos", JSON.stringify(readySteps(flat)) === "[1,2]")
 check("regresión: sin 'parent' ni 'dependsOn' en los pasos", flat.steps.every((s: object) => !("parent" in s) && !("dependsOn" in s)))
@@ -353,7 +359,7 @@ const grown = applyUpdate(flat, { add: [{ title: "x" }, { title: "y", dependsOn:
 check("add: los pasos nuevos reciben IDs consecutivos desde lastID + 1", grown.steps.map((s: { id: number }) => s.id).join(",") === "1,2,3,4" && grown.lastID === 4, grown.steps)
 check("add: dependsOn puede apuntar a un paso nuevo del mismo add", JSON.stringify(grown.steps[3].dependsOn) === "[3]" && checkTree(grown.steps) === null)
 const cyclic = applyUpdate(grown, { set: [{ id: 3, dependsOn: [4] }] }, t0 + 6)
-check("update que crea un ciclo: se detecta en checkTree", /ciclo/.test(checkTree(cyclic.steps) ?? ""))
+check("update que crea un ciclo: se detecta en checkTree", /cycle/.test(checkTree(cyclic.steps) ?? ""))
 const unparented = applyUpdate(tree, { set: [{ id: 2, parent: null }] }, t0 + 7)
 check("set parent null: el paso pasa a raíz", unparented.steps[1].parent === undefined && checkTree(unparented.steps) === null)
 check("set parent 0 (como lo manda la tool): el paso pasa a raíz", applyUpdate(tree, { set: [{ id: 2, parent: 0 }] }, t0 + 7).steps[1].parent === undefined)
@@ -375,6 +381,15 @@ const defaults = apexConfigSchema.parse({})
 check("config plan.dependencies por defecto: warn", defaults.plan.dependencies === "warn", defaults.plan)
 
 // -----------------------------------------------------------------------------
+
+{
+  const { planSetBlocked, createPlan: mk, patchStep: ps } = await import(`${APEX}/plan.ts`)
+  const open = mk({ goal: "g", steps: [{ title: "a" }, { title: "b" }] })
+  check("plan_set: activo con pasos abiertos se rechaza", planSetBlocked(open) === true)
+  const done = ps(ps(open, 1, { status: "delivered" }), 2, { status: "skipped" })
+  check("plan_set: activo pero terminado se reemplaza", planSetBlocked({ ...done, active: true }) === false)
+  check("plan_set: sin plan, se registra", planSetBlocked(undefined) === false)
+}
 
 console.log(`\n${passed} ok, ${failed} fallos`)
 if (failed > 0) process.exit(1)

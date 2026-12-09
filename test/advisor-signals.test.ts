@@ -25,42 +25,42 @@ const OPTS = { manyCallsThreshold: 12 }
 // ===========================================================================
 console.log("\n## Renglones de herramienta")
 
-const ok = S.parseToolRow('[herramienta] bash {"command":"ls"} · completed ×2')
+const ok = S.parseToolRow('[tool] bash {"command":"ls"} · completed ×2')
 check("completado agrupado: nombre, cuenta, estado", ok?.name === "bash" && ok.count === 2 && ok.status === "ok", JSON.stringify(ok))
-const err = S.parseToolRow('[herramienta] edit {"filePath":"a.ts"} · error · boom')
+const err = S.parseToolRow('[tool] edit {"filePath":"a.ts"} · error · boom')
 check("error con mensaje", err?.status === "error" && err.message === "boom" && err.name === "edit", JSON.stringify(err))
-check("renglón que no es de herramienta", S.parseToolRow("[usuario] hola") === undefined)
+check("renglón que no es de herramienta", S.parseToolRow("[user] hola") === undefined)
 
 // ===========================================================================
 console.log("\n## Señales")
 
 const signalsOf = (lines: string[]) => S.detectSignals(lines, OPTS)
 
-check("corrección del usuario", signalsOf(["[usuario] no, eso no es lo que pedí"]).includes("correccion"))
-check("preferencia permanente", signalsOf(["[usuario] a partir de ahora usa pgsql"]).includes("preferencia"))
-check("plan presentado", signalsOf(["[agente] Plan: 1) migrar 2) probar"]).includes("plan"))
-check("error repetido (agrupado)", signalsOf(['[herramienta] edit {"filePath":"a"} · error · boom ×2']).includes("error-repetido"))
+check("corrección del usuario", signalsOf(["[user] no, eso no es lo que pedí"]).includes("correccion"))
+check("preferencia permanente", signalsOf(["[user] a partir de ahora usa pgsql"]).includes("preferencia"))
+check("plan presentado", signalsOf(["[agent] Plan: 1) migrar 2) probar"]).includes("plan"))
+check("error repetido (agrupado)", signalsOf(['[tool] edit {"filePath":"a"} · error · boom ×2']).includes("error-repetido"))
 check("error repetido (dos renglones)", signalsOf([
-  '[herramienta] edit {"filePath":"a"} · error · boom',
-  '[herramienta] edit {"filePath":"a"} · error · boom',
+  '[tool] edit {"filePath":"a"} · error · boom',
+  '[tool] edit {"filePath":"a"} · error · boom',
 ]).includes("error-repetido"))
-check("un solo error no es repetido", !signalsOf(['[herramienta] edit {"filePath":"a"} · error · boom']).includes("error-repetido"))
+check("un solo error no es repetido", !signalsOf(['[tool] edit {"filePath":"a"} · error · boom']).includes("error-repetido"))
 check("error seguido de arreglo", signalsOf([
-  '[herramienta] bash {"command":"x"} · error · fallo',
-  '[herramienta] bash {"command":"y"} · completed',
+  '[tool] bash {"command":"x"} · error · fallo',
+  '[tool] bash {"command":"y"} · completed',
 ]).includes("error-y-arreglo"))
-const many = Array.from({ length: 12 }, () => "[herramienta] read · completed")
+const many = Array.from({ length: 12 }, () => "[tool] read · completed")
 check("muchas llamadas sin mensaje del usuario", signalsOf(many).includes("muchas-llamadas"))
-check("un mensaje del usuario reinicia la cuenta", !signalsOf([...many.slice(0, 11), "[usuario] sigue", ...many.slice(0, 11)]).includes("muchas-llamadas"))
-check("sin señales en actividad normal", signalsOf(["[usuario] hola", "[agente] Listo.", "[herramienta] read · completed"]).length === 0)
+check("un mensaje del usuario reinicia la cuenta", !signalsOf([...many.slice(0, 11), "[user] sigue", ...many.slice(0, 11)]).includes("muchas-llamadas"))
+check("sin señales en actividad normal", signalsOf(["[user] hola", "[agent] Listo.", "[tool] read · completed"]).length === 0)
 
 // ===========================================================================
 console.log("\n## Tarea nueva")
 
-check("primera vez: el primer mensaje es tarea nueva", S.topicShift(["[usuario] arregla el puerto"], undefined) === "arregla el puerto")
-check("mismo tema: no es tarea nueva", S.topicShift(["[usuario] migrar hindsight a pgsql"], "Migrar Hindsight a pgsql") === undefined)
-check("otro tema: tarea nueva", S.topicShift(["[usuario] arregla el puerto 8080"], "Migrar Hindsight a pgsql") === "arregla el puerto 8080")
-check("sin mensajes del usuario: nada", S.topicShift(["[agente] hola"], undefined) === undefined)
+check("primera vez: el primer mensaje es tarea nueva", S.topicShift(["[user] arregla el puerto"], undefined) === "arregla el puerto")
+check("mismo tema: no es tarea nueva", S.topicShift(["[user] migrar hindsight a pgsql"], "Migrar Hindsight a pgsql") === undefined)
+check("otro tema: tarea nueva", S.topicShift(["[user] arregla el puerto 8080"], "Migrar Hindsight a pgsql") === "arregla el puerto 8080")
+check("sin mensajes del usuario: nada", S.topicShift(["[agent] hola"], undefined) === undefined)
 
 // ===========================================================================
 console.log("\n## Límites de pistas")
@@ -71,7 +71,7 @@ check("primera pista: permitida", S.hintGate(empty, "usa X", policy, NOW).ok ===
 check("límite por sesión", S.hintGate({ count: 5, hashes: [] }, "otra", policy, NOW).ok === false)
 const recent = { count: 1, lastAt: NOW - 5 * MIN, hashes: [] }
 const gated = S.hintGate(recent, "otra", policy, NOW)
-check("intervalo mínimo", gated.ok === false && /intervalo/.test(gated.reason))
+check("intervalo mínimo", gated.ok === false && /minimum interval/.test(gated.reason))
 check("tras el intervalo: permitida", S.hintGate({ count: 1, lastAt: NOW - 16 * MIN, hashes: [] }, "otra", policy, NOW).ok === true)
 const once = S.recordHint(empty, "usa X", NOW, 50)
 check("misma pista repetida: rechazada", S.hintGate({ ...once, lastAt: NOW - 60 * MIN }, "  USA X ", policy, NOW).ok === false)
@@ -86,7 +86,7 @@ check("sin fuente: error", S.validateHint("hazlo así", "").ok === false)
 check("texto demasiado largo: error", S.validateHint("x".repeat(S.HINT_MAX_CHARS + 1), "nota").ok === false)
 const v = S.validateHint("  usa el puerto 8081  ", " docs/ADVISOR.md ")
 check("válida: recorta y conserva la fuente", v.ok === true && v.text === "usa el puerto 8081" && v.source === "docs/ADVISOR.md")
-check("formato de la pista", S.renderHint("usa X", "docs/x.md") === "[apex · pista] usa X\nFuente: docs/x.md")
+check("formato de la pista (nota en la sombra)", S.renderHint("usa X", "docs/x.md") === "[apex · hint] usa X\nSource: docs/x.md\nSilent note: act if needed; never reply to or mention it.")
 check("etiquetas de todas las señales", Object.keys(S.SIGNAL_LABEL).length === 7)
 
 // ===========================================================================

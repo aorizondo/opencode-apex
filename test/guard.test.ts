@@ -62,7 +62,7 @@ console.log("\n3. Sin reglas")
 {
   const d = decide(cfg({}), { agent: "a", action: "write", resources: ["/proy/x"], incoming: "ask" }, PATHS)
   check("cae al fallback", d.effect === "ask", d.effect)
-  check("y lo dice", /ninguna regla/.test(d.reason ?? ""), d.reason)
+  check("y lo dice", /no rule matches/.test(d.reason ?? ""), d.reason)
   check("conserva el efecto de entrada", d.incoming === "ask")
 }
 
@@ -265,7 +265,7 @@ console.log("\n11. Cada recurso se evalúa por separado")
   const c = cfg({ a: [{ action: "shell", resource: "git *", effect: "allow" }] }, { fallback: "keep" })
   const pide = decide(c, { agent: "a", action: "shell", resources: ["git log", "rm -rf foo"], incoming: "ask" }, PATHS)
   check("keep + allow: conserva el ask de OpenCode", pide.effect === "ask", pide.effect)
-  check("ese ask no lleva regla", pide.rule === undefined && /ninguna regla/.test(pide.reason ?? ""), pide.reason)
+  check("ese ask no lleva regla", pide.rule === undefined && /no rule matches/.test(pide.reason ?? ""), pide.reason)
   const pasa = decide(c, { agent: "a", action: "shell", resources: ["git log", "rm -rf foo"], incoming: "allow" }, PATHS)
   check("keep + allow con entrada allow → allow", pasa.effect === "allow", pasa.effect)
 }

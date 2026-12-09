@@ -40,26 +40,26 @@ const text = (value: unknown): string => (typeof value === "string" ? value.trim
 
 /** Valida una propuesta tal como llega de la herramienta. Sin valores por defecto que oculten errores. */
 export function validateProposal(raw: unknown): ValidationResult {
-  if (typeof raw !== "object" || raw === null) return { ok: false, error: "la propuesta no es un objeto" }
+  if (typeof raw !== "object" || raw === null) return { ok: false, error: "the proposal is not an object" }
   const r = raw as Record<string, unknown>
   const type = text(r.type) as ProposalType
   if (!(PROPOSAL_TYPES as readonly string[]).includes(type)) {
-    return { ok: false, error: `type debe ser uno de ${PROPOSAL_TYPES.join(", ")}` }
+    return { ok: false, error: `type must be one of ${PROPOSAL_TYPES.join(", ")}` }
   }
   const title = text(r.title)
-  if (title.length < 3 || title.length > TITLE_MAX) return { ok: false, error: `title entre 3 y ${TITLE_MAX} caracteres` }
+  if (title.length < 3 || title.length > TITLE_MAX) return { ok: false, error: `title must be 3 to ${TITLE_MAX} characters` }
   const body = text(r.body)
-  if (body.length === 0 || body.length > BODY_MAX) return { ok: false, error: `body entre 1 y ${BODY_MAX} caracteres` }
+  if (body.length === 0 || body.length > BODY_MAX) return { ok: false, error: `body must be 1 to ${BODY_MAX} characters` }
   const evidence = text(r.evidence)
   if (evidence.length === 0 || evidence.length > EVIDENCE_MAX) {
-    return { ok: false, error: `evidence es obligatoria (cita o paso concreto, hasta ${EVIDENCE_MAX} caracteres)` }
+    return { ok: false, error: `evidence is required (quote or concrete step, up to ${EVIDENCE_MAX} characters)` }
   }
   if (type === "preference" && !citedQuote(evidence)) {
-    return { ok: false, error: "una preferencia lleva la cita literal de la persona entre comillas en evidence" }
+    return { ok: false, error: "a preference needs the person's literal quote in quotation marks in evidence" }
   }
   const confidence = (text(r.confidence) || "medium") as Confidence
   if (!(CONFIDENCE_LEVELS as readonly string[]).includes(confidence)) {
-    return { ok: false, error: `confidence debe ser ${CONFIDENCE_LEVELS.join(", ")}` }
+    return { ok: false, error: `confidence must be ${CONFIDENCE_LEVELS.join(", ")}` }
   }
   const project = text(r.project)
   const person = text(r.person)

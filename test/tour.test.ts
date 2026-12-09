@@ -104,7 +104,7 @@ check("apex-advisor: no", state.isNoticeSession({ agent: "apex-advisor" }) === f
 check("apex-runner: no", state.isNoticeSession({ agent: "apex-runner" }) === false)
 check("sesión advisor (metadata): no", state.isNoticeSession({ metadata: { apexAdvisorFor: "ses_root" } }) === false)
 check("sesión del tour (metadata): no", state.isNoticeSession({ metadata: { apexTour: true } }) === false)
-check("texto de instalación", state.noticeText("install").includes("apex 2.0 está activo"))
+check("texto de instalación", state.noticeText("install").includes("apex 2.0 is active"))
 check("texto de actualización menciona el swarm", state.noticeText("update").includes('"swarm": false'))
 
 // --- Demostraciones ---------------------------------------------------------

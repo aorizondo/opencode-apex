@@ -43,36 +43,36 @@ console.log("\n## Filtro")
 
 const items = A.activityItems(messages)
 check("solo usuario y agente; sintéticos fuera", items.length === 2 && items[0].id === "m1" && items[1].id === "m2")
-check("el usuario sale literal", items[0].lines[0] === "[usuario] arregla el puerto 8080")
+check("el usuario sale literal", items[0].lines[0] === "[user] arregla el puerto 8080")
 const joined = items.flatMap((item: { lines: string[] }) => item.lines).join("\n")
 check("el razonamiento no sale", !joined.includes("razonamiento interno"))
 check("la salida de herramienta no sale", !joined.includes("SALIDA LARGA"))
-check("el texto final del agente sale", joined.includes("[agente] Listo, lo cambié."))
-check("llamadas repetidas se agrupan", joined.includes("[herramienta] bash {\"command\":\"ls\"} · completed ×2"))
-check("error: primer renglón y estado", joined.includes("[herramienta] edit {\"file\":\"a.ts\"} · error · boom"))
+check("el texto final del agente sale", joined.includes("[agent] Listo, lo cambié."))
+check("llamadas repetidas se agrupan", joined.includes("[tool] bash {\"command\":\"ls\"} · completed ×2"))
+check("error: primer renglón y estado", joined.includes("[tool] edit {\"file\":\"a.ts\"} · error · boom"))
 check("el segundo renglón del error no sale", !joined.includes("segunda línea"))
 
 const redacted = A.activityItems(messages, (text: string) => text.replaceAll("8080", "[REDACTED]"))
-check("el redact se aplica a cada renglón", redacted[0].lines[0] === "[usuario] arregla el puerto [REDACTED]")
+check("el redact se aplica a cada renglón", redacted[0].lines[0] === "[user] arregla el puerto [REDACTED]")
 
 check("clip corta con puntos suspensivos", A.clip("a".repeat(20), 10) === `${"a".repeat(9)}…`)
 check("clip deja lo corto tal cual", A.clip("hola  mundo", 50) === "hola mundo")
 check(
   "herramienta sin argumentos ni error",
-  A.toolLine({ name: "read", state: { status: "running" } }) === "[herramienta] read · running",
+  A.toolLine({ name: "read", state: { status: "running" } }) === "[tool] read · running",
 )
 
 // ===========================================================================
 console.log("\n## Cursor y presupuesto")
 
-const small = Array.from({ length: 5 }, (_, i) => ({ id: String.fromCharCode(97 + i), lines: ["[usuario] " + "x".repeat(40)] }))
+const small = Array.from({ length: 5 }, (_, i) => ({ id: String.fromCharCode(97 + i), lines: ["[user] " + "x".repeat(40)] }))
 // Cada bloque cuesta 51 caracteres: dos caben en 110, tres no.
 
 const first = A.takeActivity(items, undefined, 10_000)
 check("primera vez: todo lo que cabe, cursor al último", first.cursor === "m2" && first.taken === 2 && first.pending === 0)
 
 const next = A.takeActivity(items, "m1", 10_000)
-check("con cursor: solo lo posterior", next.taken === 1 && next.cursor === "m2" && next.text.includes("[agente]"))
+check("con cursor: solo lo posterior", next.taken === 1 && next.cursor === "m2" && next.text.includes("[agent]"))
 
 const none = A.takeActivity(items, "m2", 10_000)
 check("nada nuevo: texto vacío y cursor igual", none.text === "" && none.taken === 0 && none.cursor === "m2")
@@ -92,7 +92,7 @@ check("lo pendiente sale en la siguiente activación", rest.cursor === "e" && re
 const bigItem = { id: "big", lines: ["x".repeat(500)] }
 const solo = A.takeActivity([bigItem], undefined, 10)
 check("un bloque mayor que el presupuesto se incluye igualmente", solo.cursor === "big" && solo.taken === 1)
-const withBig = [{ id: "a", lines: ["[usuario] a"] }, bigItem, { id: "after", lines: ["[usuario] corto"] }]
+const withBig = [{ id: "a", lines: ["[user] a"] }, bigItem, { id: "after", lines: ["[user] corto"] }]
 const stepOne = A.takeActivity(withBig, "a", 10)
 check("hacia delante, el bloque grande va solo y el cursor avanza", stepOne.cursor === "big" && stepOne.taken === 1 && stepOne.pending === 1)
 const stepTwo = A.takeActivity(withBig, stepOne.cursor, 10)

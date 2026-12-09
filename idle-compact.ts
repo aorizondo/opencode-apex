@@ -15,10 +15,11 @@
 
 import type { Plugin } from "@opencode/plugin/effect"
 import { pluginLog } from "./core/plugin-log.js"
+import { sayHidden } from "./core/hidden-messages.js"
 import { Effect, Stream } from "effect"
 import type { Scope } from "effect"
 import { idleMillis } from "./core/advisor-session.js"
-import { currentMemoryOrders, dumpState, markPredumped, dumpText, isDumping } from "./core/memory-track.js"
+import { currentMemoryOrders, dumpState, markPredumped, dumpText, isDumping, dumpTextEs } from "./core/memory-track.js"
 import { countStat } from "./core/tour-stats.js"
 
 export interface IdleCompactConfig {
@@ -177,8 +178,12 @@ export function register(ctx: Plugin.Context, config: IdleCompactConfig = {}): E
       const done = new Promise<void>((resolve) => finished.set(sessionID, resolve))
       try {
         const text = config.dumpPrompt ? config.dumpPrompt(sessionID) : dumpText("before-compact", currentMemoryOrders(sessionID))
-        // Visible para la persona y para el modelo: `resume` despierta al agente para que vuelque.
-        await Effect.runPromise(ctx.session.prompt({ sessionID: sessionID as never, text, resume: true } as never))
+        // Separado: copia en español para la persona y nota en la sombra para el modelo; `resume`
+        // despierta al agente para que vuelque antes de compactar (única ocasión con la memoria intacta).
+        await sayHidden(ctx, sessionID, dumpTextEs("before-compact"))
+        await Effect.runPromise(
+          ctx.session.synthetic({ sessionID: sessionID as never, text, description: "apex · memoria", resume: true } as never),
+        )
         await done
       } finally {
         finished.delete(sessionID)

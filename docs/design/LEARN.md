@@ -134,9 +134,9 @@ procesos; `core/registry.ts`).
 
 ### Filtro (en código, sin tokens)
 
-- `[usuario]` mensajes literales de la persona: la única fuente con autoridad.
-- `[agente]` solo el texto final, truncado; nada de razonamiento.
-- `[herramienta]` nombre, argumentos resumidos, estado y primera línea del error. Sin
+- `[user]` mensajes literales de la persona: la única fuente con autoridad.
+- `[agent]` solo el texto final, truncado; nada de razonamiento.
+- `[tool]` nombre, argumentos resumidos, estado y primera línea del error. Sin
   salidas. Llamadas repetidas agrupadas en una.
 - Cada bloque marcado con la sesión de origen (raíz o subagente) y el proyecto de ese
   momento.
@@ -450,6 +450,17 @@ apex (`advisor.learn.wiki.dir`, por defecto `<state>/opencode/apex/wiki`) tiene 
 | Aprobado → wiki | Lo nuevo que propone el advisor sigue pasando por el formulario. Lo aprobado lo escribe apex en la wiki por código (copia previa, `/learn-rollback wiki`). `wiki.apply: false` vuelve a entregarlo a la sesión de origen. |
 | Bibliotecario | Solo lee la wiki y decide. No escribe salvo en la consolidación. |
 | Consolidación | Cada `consolidate.everyHours`, y solo si la wiki cambió: duplicados y páginas largas al bibliotecario, que reescribe con `apex_librarian_rewrite` (solo durante el pase, con copia, reversible) y mantiene `entities/User.md` como perfil. `/learn-consolidate` lo fuerza. |
+
+**Idioma y notas en la sombra (Antonio, 2026-12-09).** Lo que lee el modelo (descripciones de
+herramientas, prompts de los agentes de apex, avisos, resultados) va en inglés escueto: cuesta
+menos tokens. Lo que solo lee la persona sigue en español. Un texto que ven los dos se separa en
+dos: copia en español para la persona (`sayHidden`) y versión inglesa para el modelo. Los avisos
+automáticos de apex al modelo son **notas en la sombra** (`core/shadow.ts`): el modelo puede razonar,
+usar herramientas o seguir con su tarea, pero no las contesta ni las menciona. OpenCode 2.4 no deja
+a un plugin ocultar ni borrar la respuesta del modelo, así que se evita que la genere: regla en el
+system de Build y Plan, sufijo corto en cada nota, y solo abren turno las que lo necesitan (el
+volcado previo a idle-compact y las aprobaciones de formularios); el aviso de memoria, las pistas y
+el volcado tras compactar esperan al siguiente turno.
 
 Live-only: el texto del resumen nativo, el despertar tras compactar y las claves reales de las
 herramientas de ficheros se comprueban en vivo, no en tests.

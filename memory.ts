@@ -92,7 +92,7 @@ export function register(
         name: "apex_memory_save",
         description:
           "Save memory. store=log: dated lesson, procedure that worked, correction, trap. " +
-          "store=entity: person, project, service or user preference (profile); one fact per call, " +
+          "store=entity: person, project, service; user profile and preferences go to entity User. One fact per call, " +
           "section facts | prefers | avoid | links, entity = name. " +
           "Search first (apex_memory_search). Never secrets, tokens, keys or passwords.",
         input: {
@@ -121,7 +121,7 @@ export function register(
             try {
               const now = new Date()
               const body = scrub(String(input.text ?? ""), redact)
-              if (!body.text.trim()) throw new Error("text obligatorio")
+              if (!body.text.trim()) throw new Error("text is required")
               const notes: string[] = []
               if (body.found > 0) notes.push(`${body.found} secret(s) redacted before save`)
 
@@ -130,11 +130,11 @@ export function register(
                 return { output: { saved: true, path, note: notes.join("; ") } }
               }
 
-              if (!input.entity?.trim()) throw new Error("entity obligatoria con store=entity")
+              if (!input.entity?.trim()) throw new Error("entity is required with store=entity")
               const name = scrub(input.entity, redact)
               if (name.found > 0) notes.push(`${name.found} secret(s) redacted in entity name`)
               const section = (input.section ?? "facts") as EntitySection
-              if (!(ENTITY_SECTIONS as readonly string[]).includes(section)) throw new Error(`section debe ser ${SECTION_LIST}`)
+              if (!(ENTITY_SECTIONS as readonly string[]).includes(section)) throw new Error(`section must be ${SECTION_LIST}`)
               const result = upsertEntity(dir, name.text, section, body.text, now)
               if (result.duplicate) notes.push("already in page, nothing written")
               if (result.created) notes.push("new page")
@@ -226,17 +226,17 @@ export function register(
               }
 
               if (input.action === "remove") {
-                if (!input.id?.trim()) throw new Error("id obligatorio para remove")
+                if (!input.id?.trim()) throw new Error("id is required for remove")
                 return { output: { ok: true, removed: removeOrder(dir, input.id.trim()) } }
               }
 
-              if (input.action !== "add") throw new Error("action debe ser add, list o remove")
+              if (input.action !== "add") throw new Error("action must be add, list or remove")
               const topic = scrub(String(input.topic ?? ""), redact).text
               const instruction = scrub(String(input.instruction ?? ""), redact).text
-              if (!topic.trim()) throw new Error("topic obligatorio para add")
-              if (!instruction.trim()) throw new Error("instruction obligatoria para add")
+              if (!topic.trim()) throw new Error("topic is required for add")
+              if (!instruction.trim()) throw new Error("instruction is required for add")
               const scope = (input.scope ?? "project") as OrderScope
-              if (!ORDER_SCOPES.includes(scope)) throw new Error(`scope debe ser ${ORDER_SCOPES.join(" | ")}`)
+              if (!ORDER_SCOPES.includes(scope)) throw new Error(`scope must be ${ORDER_SCOPES.join(" | ")}`)
               const order = addOrder(dir, {
                 topic,
                 instruction,

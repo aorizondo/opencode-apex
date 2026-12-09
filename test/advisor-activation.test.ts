@@ -57,7 +57,7 @@ try {
   const rootID = "ses_act"
   const first = [userMsg("m1", "arregla el puerto 8080"), agentMsg("m2", "Hecho.")]
   const text1 = await SESSION.takeRootActivityIn(ctxWith(first), rootID, 5000, undefined, dir)
-  check("primera vez: entra la actividad", text1.includes("[usuario] arregla el puerto 8080") && text1.includes("[agente] Hecho."))
+  check("primera vez: entra la actividad", text1.includes("[user] arregla el puerto 8080") && text1.includes("[agent] Hecho."))
   check("primera vez: el cursor queda en el último mensaje", REGISTRY.readRecord(rootID, dir).advisor?.cursor === "m2")
 
   const text2 = await SESSION.takeRootActivityIn(ctxWith(first), rootID, 5000, undefined, dir)

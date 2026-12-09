@@ -272,6 +272,33 @@ console.log("\nN. Sesión advisor leída al terminar un turno con decisión")
 // ===========================================================================
 
 {
+  // Migración de la plantilla española anterior: solo se reescribe si el contenido es EXACTAMENTE ese.
+  const { migrateLegacyTemplate, LEGACY_ADVISOR_REQUEST_TEMPLATE, DEFAULT_ADVISOR_REQUEST_TEMPLATE: NEW_TEMPLATE } = await import(
+    `${APEX}/core/advisor-session.ts`
+  )
+  const { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } = await import("node:fs")
+  const { join } = await import("node:path")
+  const { tmpdir } = await import("node:os")
+  const dir = mkdtempSync(join(tmpdir(), "apex-tpl-"))
+  try {
+    const file = join(dir, "advisor.md")
+    writeFileSync(file, LEGACY_ADVISOR_REQUEST_TEMPLATE, "utf8")
+    check("plantilla española anterior: migra", migrateLegacyTemplate(file, LEGACY_ADVISOR_REQUEST_TEMPLATE) === true)
+    check("migrada: el fichero tiene el texto nuevo", readFileSync(file, "utf8") === NEW_TEMPLATE)
+    check(
+      "migrada: copia .bak con el texto anterior",
+      existsSync(`${file}.bak`) && readFileSync(`${file}.bak`, "utf8") === LEGACY_ADVISOR_REQUEST_TEMPLATE,
+    )
+    check("segunda vez: ya migrada, no toca nada", migrateLegacyTemplate(file, NEW_TEMPLATE) === false && readFileSync(file, "utf8") === NEW_TEMPLATE)
+    const edited = `${LEGACY_ADVISOR_REQUEST_TEMPLATE}\nnota del usuario`
+    writeFileSync(file, edited, "utf8")
+    check("contenido editado por el usuario: no se toca", migrateLegacyTemplate(file, edited) === false && readFileSync(file, "utf8") === edited)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+{
   const { markAdvisorSessionRead, noteAdvisorAnswered, takeAdvisorAnswered, idleMillis } = await import(
     `${APEX}/core/advisor-session.ts`
   )

@@ -187,7 +187,7 @@ function decideResource(
 
   if (!winner) {
     const effect = fallback === "keep" ? query.incoming : fallback
-    return { effect, incoming: query.incoming, reason: "ninguna regla coincide", resource }
+    return { effect, incoming: query.incoming, reason: "no rule matches", resource }
   }
   return {
     effect: winner.effect,
@@ -231,7 +231,7 @@ export function decide(
   // Un comando opaco nunca sale más permisivo que el efecto de OpenCode: no
   // se puede verificar qué ejecuta, así que no se levanta un `ask` a `allow`.
   if (query.opaque && STRICTNESS[query.incoming] > STRICTNESS[verdict!.effect])
-    return { effect: query.incoming, incoming: query.incoming, reason: "comando no analizable", resource: verdict!.resource }
+    return { effect: query.incoming, incoming: query.incoming, reason: "command not analyzable", resource: verdict!.resource }
   return verdict!
 }
 

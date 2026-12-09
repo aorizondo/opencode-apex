@@ -2,9 +2,9 @@
  * Actividad de un árbol de sesiones para el advisor — filtro en código, sin tokens.
  *
  * Diseño (docs/design/LEARN.md, «Entrada: actividad filtrada, sin sondeo»):
- *   - `[usuario]` el texto literal de la persona: la única fuente con autoridad.
- *   - `[agente]` solo el texto final, truncado; nada de razonamiento.
- *   - `[herramienta]` nombre, argumentos resumidos y estado; el primer renglón del
+ *   - `[user]` el texto literal de la persona: la única fuente con autoridad.
+ *   - `[agent]` solo el texto final, truncado; nada de razonamiento.
+ *   - `[tool]` nombre, argumentos resumidos y estado; el primer renglón del
  *     error si lo hay. Sin salidas. Llamadas idénticas seguidas, agrupadas («×N»).
  *   - Todo pasa por el motor de redact antes de salir (lo aplica quien llama).
  *   - Un cursor marca hasta dónde lo ha visto ya el advisor: lo que no cabe en el
@@ -82,9 +82,9 @@ export function toolLine(part: ActivityPartLike & { name: string }): string {
   const head = args ? `${part.name} ${args}` : part.name
   if (status === "error") {
     const message = typeof part.state?.error?.message === "string" ? firstLine(part.state.error.message, ERROR_CLIP) : ""
-    return `[herramienta] ${head} · error${message ? ` · ${message}` : ""}`
+    return `[tool] ${head} · error${message ? ` · ${message}` : ""}`
   }
-  return `[herramienta] ${head} · ${status}`
+  return `[tool] ${head} · ${status}`
 }
 
 /** Agrupa renglones idénticos seguidos: «línea ×N». */
@@ -109,11 +109,11 @@ export function activityItems(messages: readonly ActivityMessageLike[], redact?:
     const raw: string[] = []
     if (message.type === "user") {
       const text = message.payload?.text
-      if (typeof text === "string" && text.trim().length > 0) raw.push(`[usuario] ${clip(text, USER_CLIP)}`)
+      if (typeof text === "string" && text.trim().length > 0) raw.push(`[user] ${clip(text, USER_CLIP)}`)
     } else if (message.type === "assistant" && Array.isArray(message.content)) {
       for (const part of message.content as ActivityPartLike[]) {
         if (part?.type === "text" && typeof part.text === "string" && part.text.trim().length > 0) {
-          raw.push(`[agente] ${clip(part.text, AGENT_CLIP)}`)
+          raw.push(`[agent] ${clip(part.text, AGENT_CLIP)}`)
         } else if (part?.type === "tool" && typeof part.name === "string") {
           raw.push(toolLine(part as ActivityPartLike & { name: string }))
         }
@@ -123,7 +123,7 @@ export function activityItems(messages: readonly ActivityMessageLike[], redact?:
     let lines = groupRepeated(raw)
     if (lines.length > MAX_LINES_PER_ITEM) {
       const hidden = lines.length - MAX_LINES_PER_ITEM
-      lines = [...lines.slice(0, MAX_LINES_PER_ITEM), `… +${hidden} más`]
+      lines = [...lines.slice(0, MAX_LINES_PER_ITEM), `… +${hidden} more`]
     }
     items.push({ id, lines: redact ? lines.map((line) => redact(line)) : lines })
   })
@@ -142,8 +142,8 @@ export function countAfter(items: readonly ActivityItem[], cursor: string | unde
   let toolCalls = 0
   for (const item of items.slice(found + 1)) {
     for (const line of item.lines) {
-      if (line.startsWith("[usuario] ")) userTurns++
-      else if (line.startsWith("[herramienta] ")) {
+      if (line.startsWith("[user] ")) userTurns++
+      else if (line.startsWith("[tool] ")) {
         const grouped = / ×(\d+)$/.exec(line)
         toolCalls += grouped ? Number(grouped[1]) : 1
       }

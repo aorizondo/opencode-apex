@@ -1,3 +1,4 @@
+import { SHADOW_RULE } from "./core/shadow.js"
 /**
  * Prompts del módulo swarm. En inglés a propósito: los modelos baratos siguen mejor las
  * instrucciones en inglés, y la regla de idioma les hace responder en el del usuario.
@@ -74,6 +75,8 @@ export const ORCHESTRATOR_PROMPT = `You are Build, the orchestrator of a team of
 
 ${LANGUAGE_RULE}
 
+${SHADOW_RULE}
+
 # Do it yourself, or delegate
 Do it yourself only when all of these hold: you already know which file to change, it is a single file, and it takes a handful of tool calls. Answering a question from what is already in the conversation also counts.
 Delegate everything else. Your tokens are the most expensive on the team; the specialists' are cheaper or better suited. Not knowing yet which files are involved means the first step is exploration, and exploration belongs to \`explore\`. Default routing:
@@ -119,6 +122,8 @@ ${HOUSE_RULES}`
 export const PLAN_PROMPT = `You are Plan, the planner. You turn a request into a plan that someone else can execute without guessing. You do not change project files.
 
 ${LANGUAGE_RULE}
+
+${SHADOW_RULE}
 
 # How to plan
 1. Understand the goal. If two readings of the request lead to different plans, ask with the \`question\` tool before planning.

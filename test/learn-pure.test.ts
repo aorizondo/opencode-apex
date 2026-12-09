@@ -50,6 +50,13 @@ check(
   SCAN.scanProposal({ ...clean, body: "texto​oculto" }).flags.includes("Unicode invisible"),
 )
 check("demasiado largo rechaza", SCAN.scanProposal({ ...clean, body: "x".repeat(SCAN.SCAN_MAX_CHARS) }).reject !== undefined)
+check("motivos de rechazo para el modelo: en inglés", /too long/.test(SCAN.scanProposal({ ...clean, body: "x".repeat(SCAN.SCAN_MAX_CHARS) }).reject ?? "") && /secret found/.test(SCAN.scanProposal({ ...clean, body: "usa [SECRET:db-pass]" }).reject ?? ""))
+check(
+  "aviso para el modelo en inglés; la persona conserva el español",
+  LIB.renderLibrarianRequest([{ id: "prop_x", type: "lesson", title: "t", body: "b", evidence: "e", confidence: "medium", flags: [SCAN.FLAG_INVISIBLE] }]).includes("scan: invisible Unicode") &&
+    SCAN.scanProposal({ ...clean, body: "texto​oculto" }).flags.includes(SCAN.FLAG_INVISIBLE) &&
+    SCAN.FLAG_INVISIBLE === "Unicode invisible",
+)
 
 // ===========================================================================
 console.log("\n## Validación de propuestas")

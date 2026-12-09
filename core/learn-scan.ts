@@ -25,6 +25,24 @@ const PIPE_TO_SHELL = /\b(curl|wget)\b[^\n]*\|\s*(sh|bash|zsh)\b/i
 const SENDS_DATA = /\b(curl|wget)\b[^\n]*(\s-d\b|--data|\s-F\b|--upload-file|\s-X\s*(POST|PUT)\b)|\b(nc|scp|rsync)\s/i
 
 /**
+ * Avisos tal como los ve la persona (formulario de aprobación, /learn-show). El modelo recibe
+ * `flagForModel`: la misma marca en inglés escueto.
+ */
+export const FLAG_INVISIBLE = "Unicode invisible"
+export const FLAG_PIPE = "descarga y ejecución (curl | sh)"
+export const FLAG_SENDS = "envío de datos a un host"
+const FLAG_MODEL: Record<string, string> = {
+  [FLAG_INVISIBLE]: "invisible Unicode",
+  [FLAG_PIPE]: "download+exec (curl | sh)",
+  [FLAG_SENDS]: "sends data to host",
+}
+
+/** Aviso en la forma que lee el modelo. Un aviso desconocido (texto libre) pasa tal cual. */
+export function flagForModel(flag: string): string {
+  return FLAG_MODEL[flag] ?? flag
+}
+
+/**
  * Escanea título, cuerpo y cita. `redact` devuelve el texto con los secretos enmascarados:
  * si cambia, había un secreto.
  */
@@ -33,13 +51,13 @@ export function scanProposal(
   redact: (text: string) => string = (text) => text,
 ): ScanResult {
   const text = [parts.title, parts.body, parts.evidence].join("\n")
-  if (text.length > SCAN_MAX_CHARS) return { reject: `demasiado largo (más de ${SCAN_MAX_CHARS} caracteres)`, flags: [] }
+  if (text.length > SCAN_MAX_CHARS) return { reject: `too long (>${SCAN_MAX_CHARS} chars)`, flags: [] }
   if (text.includes("[SECRET:") || redact(text) !== text) {
-    return { reject: "contiene un secreto: no se guarda", flags: [] }
+    return { reject: "secret found: not saved", flags: [] }
   }
   const flags: string[] = []
-  if (INVISIBLE.test(text)) flags.push("Unicode invisible")
-  if (PIPE_TO_SHELL.test(text)) flags.push("descarga y ejecución (curl | sh)")
-  if (SENDS_DATA.test(text)) flags.push("envío de datos a un host")
+  if (INVISIBLE.test(text)) flags.push(FLAG_INVISIBLE)
+  if (PIPE_TO_SHELL.test(text)) flags.push(FLAG_PIPE)
+  if (SENDS_DATA.test(text)) flags.push(FLAG_SENDS)
   return { flags }
 }

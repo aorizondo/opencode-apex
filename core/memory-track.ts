@@ -11,6 +11,7 @@
  */
 
 import { matches } from "./guard.js"
+import { shadow } from "./shadow.js"
 
 /** Clave de la parcela en la ficha de la raíz. */
 export const MEMORY_KEY = "memory"
@@ -112,9 +113,16 @@ function ordersBlock(orders: readonly string[]): string {
   return clean.length === 0 ? "" : `\nStanding orders:\n${clean.map((order) => `- ${order}`).join("\n")}`
 }
 
-/** Texto del codazo, con las cifras reales del árbol y, si hay, las órdenes permanentes del árbol. */
+/** Texto del codazo para el modelo (nota en la sombra), con las cifras reales y las órdenes permanentes. */
 export function nudgeText(parcel: MemoryParcel, orders: readonly string[] = []): string {
-  return `[apex·memory] ${parcel.turnsSince} turns, ${parcel.toolsSince} tools since last memory write. Check: anything worth saving? (lesson / procedure / preference / entity)${ordersBlock(orders)}`
+  return shadow(
+    `[apex·memory] ${parcel.turnsSince} turns, ${parcel.toolsSince} tools since last memory write. Check: anything worth saving? (lesson / procedure / preference / entity)${ordersBlock(orders)}`,
+  )
+}
+
+/** Copia para la persona (español): qué está pasando, no una orden. */
+export function nudgeTextEs(parcel: MemoryParcel): string {
+  return `[apex·memoria] ${parcel.turnsSince} turnos y ${parcel.toolsSince} herramientas sin escribir en memoria: el agente revisa si hay algo que guardar.`
 }
 
 /**
@@ -126,10 +134,10 @@ export function planNudge(
   settings: NudgeSettings,
   now: number,
   orders: readonly string[] = [],
-): { parcel: MemoryParcel; text?: string } {
+): { parcel: MemoryParcel; text?: string; personText?: string } {
   const turned = onTurn(parcel)
   if (!shouldNudge(turned, settings, now)) return { parcel: turned }
-  return { parcel: { ...turned, lastNudgeAt: now }, text: nudgeText(turned, orders) }
+  return { parcel: { ...turned, lastNudgeAt: now }, text: nudgeText(turned, orders), personText: nudgeTextEs(turned) }
 }
 
 // ---------------------------------------------------------------------------
@@ -189,13 +197,20 @@ export function onMemoryWrite(parcel: MemoryParcel, now: number): MemoryParcel {
 export type DumpKind = "before-compact" | "after-compact"
 
 const DUMP_BEFORE =
-  "[apex·memory] Context compacts soon. Save NOW what must survive: lessons, procedures that worked, corrections, user preferences, entities. Use your memory tools. Then stop."
+  "[apex·memory] Context compacts soon. Save NOW what must survive: lessons, procedures that worked, corrections, user preferences, entities. Use your memory tools. Nothing to save: end turn without text."
 const DUMP_AFTER =
   "[apex·memory] Context was compacted. Save now the items under 'Pending memory' in the summary, with your memory tools. Skip what is already saved."
 
-/** Texto del volcado (visible para persona y modelo), con las órdenes permanentes si las hay. */
+/** Texto del volcado para el modelo (nota en la sombra), con las órdenes permanentes si las hay. */
 export function dumpText(kind: DumpKind, orders: readonly string[] = []): string {
-  return (kind === "before-compact" ? DUMP_BEFORE : DUMP_AFTER) + ordersBlock(orders)
+  return shadow((kind === "before-compact" ? DUMP_BEFORE : DUMP_AFTER) + ordersBlock(orders))
+}
+
+/** Copia del volcado para la persona (español). */
+export function dumpTextEs(kind: DumpKind): string {
+  return kind === "before-compact"
+    ? "[apex·memoria] Se va a compactar el contexto: el agente vuelca a memoria lo importante antes."
+    : "[apex·memoria] Contexto compactado: el agente guardará lo pendiente de memoria en su próximo turno."
 }
 
 /** Instrucción que se añade al system del resumen de compactación: deja «Pending memory». */

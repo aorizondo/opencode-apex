@@ -87,13 +87,13 @@ export function isNoticeSession(
 /** Texto del aviso, según sea instalación o actualización (docs/design/TOUR.md). */
 export function noticeText(kind: NoticeKind): string {
   if (kind === "install") {
-    return "apex 2.0 está activo. `/apex-tour` te enseña en 3 minutos lo que hace en tu entorno."
+    return "apex 2.0 is active. `/apex-tour` shows you in 3 minutes what it does in your setup."
   }
   // Oracle, 8: el aviso nombra TODOS los valores por defecto que cambian, y cómo volver atrás.
   return (
-    "apex 2.0 cambia tres valores por defecto: el swarm viene activado (`\"modules\": { \"swarm\": false }` lo apaga); " +
-    "el advisor resuelve los `ask` (`\"advisor\": { \"decisive\": false }` solo avisa); y aprende por inactividad, " +
-    "pero no escribe nada sin tu aprobación en `/learn-pending` (`\"advisor\": { \"learn\": { \"enabled\": false } }` lo apaga). " +
+    "apex 2.0 changes three defaults: swarm is on by default (`\"modules\": { \"swarm\": false }` turns it off); " +
+    "the advisor resolves `ask` (`\"advisor\": { \"decisive\": false }` only warns); and it learns on idle, " +
+    "but writes nothing without your approval in `/learn-pending` (`\"advisor\": { \"learn\": { \"enabled\": false } }` turns it off). " +
     "`/apex-tour novedades` (1 min)."
   )
 }

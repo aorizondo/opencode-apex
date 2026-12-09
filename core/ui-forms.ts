@@ -185,6 +185,24 @@ export function settlementText(settlement: Settlement): string {
   }
 }
 
+/** Lo que lee el modelo al resolver un formulario (sintético con resume): inglés escueto. La persona ve settlementText. */
+export function settlementModelText(settlement: Settlement): string {
+  switch (settlement.kind) {
+    case "applied": {
+      const kept = settlement.keep.length
+      const total = kept + settlement.skip.length
+      const skipped = settlement.skip.length > 0 ? ` Skipped: ${settlement.skip.join(", ")}.` : ""
+      return `[apex · plan] Approved ${kept} of ${total} pending steps.${skipped} Continue with the approved ones.`
+    }
+    case "invalid":
+      return "[apex · plan] Form answer invalid; plan unchanged (/apex-plan)."
+    case "inactive":
+      return "[apex · plan] Plan no longer active; answer changed nothing."
+    case "cancelled":
+      return "[apex · plan] Approval form not answered; plan unchanged."
+  }
+}
+
 /** Los formularios de la ficha que siguen sin contestar. */
 export function pendingForms(parcel: UiParcel | undefined): PendingForm[] {
   return (parcel?.forms ?? []).filter((form) => form.state === "pending")

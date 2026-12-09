@@ -163,6 +163,9 @@ check("plan cerrado: no cambia nada", forms.interpret({ kind: "answered", answer
 check("cancelado", forms.interpret({ kind: "cancelled" }, [1], planOk).kind === "cancelled")
 check("texto de aplicado", forms.settlementText(applies).includes("Aprobados 2 de 3 pasos"))
 check("texto de cancelado", forms.settlementText({ kind: "cancelled" }).includes("No contestaste"))
+check("texto del modelo de aplicado: inglés, con saltados", forms.settlementModelText(applies) === "[apex · plan] Approved 2 of 3 pending steps. Skipped: 3. Continue with the approved ones.", forms.settlementModelText(applies))
+check("texto del modelo de cancelado: inglés", forms.settlementModelText({ kind: "cancelled" }).includes("not answered") && !forms.settlementModelText({ kind: "cancelled" }).includes("contestaste"))
+check("texto del modelo de inválido: inglés", forms.settlementModelText({ kind: "invalid" }).includes("invalid"))
 
 // Flujo completo sobre un plan real: borrador → respuesta → plan.
 const flowPlan = samplePlan()
@@ -175,7 +178,7 @@ check(
   flowNext.steps.map((s: { status: string }) => s.status).join(",") === "pending,skipped,pending",
   flowNext.steps.map((s: { status: string }) => s.status),
 )
-check("flujo: el resumen de la lista sigue sin los saltados", plan.summarizeUnfinished(flowNext) === "pasos sin terminar: 1, 3")
+check("flujo: el resumen de la lista sigue sin los saltados", plan.summarizeUnfinished(flowNext) === "unfinished steps: 1, 3")
 
 // --- Servidor (sin red: cliente inyectado) -------------------------------------
 

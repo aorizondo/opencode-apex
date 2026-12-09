@@ -10,6 +10,7 @@
  * Una pista se entrega como sintético al final de la sesión de trabajo: no rompe la caché.
  */
 
+import { shadow } from "./shadow.js"
 import { createHash } from "node:crypto"
 import { jaccard, titleWords } from "./related.js"
 
@@ -27,10 +28,10 @@ export const HINT_SOURCE_MAX_CHARS = 200
 /** Jaccard por debajo del cual un mensaje del usuario es otra tarea. */
 export const TOPIC_SHIFT = 0.2
 
-const TOOL_RE = /^\[herramienta\] (\S+)(.*)$/
-const USER_CORRECTION_RE = /^\[usuario\] (no\b|eso no\b|te dije\b|te lo dije\b|mal\b|incorrecto\b)/i
-const USER_PREFERENCE_RE = /^\[usuario\] .*\b(siempre|a partir de ahora|de ahora en adelante|cada vez que)\b/i
-const AGENT_PLAN_RE = /^\[agente\] .*\b(plan|pasos( a seguir)?)\s*:/i
+const TOOL_RE = /^\[tool\] (\S+)(.*)$/
+const USER_CORRECTION_RE = /^\[user\] (no\b|eso no\b|te dije\b|te lo dije\b|mal\b|incorrecto\b)/i
+const USER_PREFERENCE_RE = /^\[user\] .*\b(siempre|a partir de ahora|de ahora en adelante|cada vez que)\b/i
+const AGENT_PLAN_RE = /^\[agent\] .*\b(plan|pasos( a seguir)?)\s*:/i
 
 interface ToolRow {
   readonly name: string
@@ -41,7 +42,7 @@ interface ToolRow {
   readonly args: string
 }
 
-/** Lee un renglón `[herramienta] nombre args · estado[ · error] [×N]`. */
+/** Lee un renglón `[tool] nombre args · estado[ · error] [×N]`. */
 export function parseToolRow(line: string): ToolRow | undefined {
   const match = TOOL_RE.exec(line)
   if (!match) return undefined
@@ -82,13 +83,13 @@ export function detectSignals(lines: readonly string[], options: SignalOptions):
   let callsSinceUser = 0
 
   for (const line of lines) {
-    if (line.startsWith("[usuario]")) {
+    if (line.startsWith("[user]")) {
       callsSinceUser = 0
       if (USER_CORRECTION_RE.test(line)) found.add("correccion")
       if (USER_PREFERENCE_RE.test(line)) found.add("preferencia")
       continue
     }
-    if (line.startsWith("[agente]")) {
+    if (line.startsWith("[agent]")) {
       if (AGENT_PLAN_RE.test(line)) found.add("plan")
       continue
     }
@@ -114,9 +115,9 @@ export function detectSignals(lines: readonly string[], options: SignalOptions):
  * ficha (o no hay tema todavía). Devuelve el texto del mensaje, o undefined si es la misma tarea.
  */
 export function topicShift(lines: readonly string[], topic: string | undefined): string | undefined {
-  const line = lines.find((entry) => entry.startsWith("[usuario] "))
+  const line = lines.find((entry) => entry.startsWith("[user] "))
   if (!line) return undefined
-  const text = line.slice("[usuario] ".length).trim()
+  const text = line.slice("[user] ".length).trim()
   if (text.length === 0) return undefined
   if (topic === undefined) return text
   return jaccard(titleWords(text), titleWords(topic)) < TOPIC_SHIFT ? text : undefined
@@ -146,11 +147,11 @@ export type HintGate = { readonly ok: true } | { readonly ok: false; readonly re
 
 /** ¿Se puede dar esta pista ahora? Límite por sesión, intervalo mínimo y sin repetir. */
 export function hintGate(state: HintState, text: string, policy: HintPolicy, now: number): HintGate {
-  if (state.count >= policy.maxPerSession) return { ok: false, reason: `límite de ${policy.maxPerSession} pistas por sesión` }
+  if (state.count >= policy.maxPerSession) return { ok: false, reason: `limit of ${policy.maxPerSession} hints per session` }
   if (state.lastAt !== undefined && now - state.lastAt < policy.minIntervalMs) {
-    return { ok: false, reason: "intervalo mínimo entre pistas sin cumplir" }
+    return { ok: false, reason: "minimum interval between hints not met" }
   }
-  if (state.hashes.includes(hintHash(text))) return { ok: false, reason: "pista repetida" }
+  if (state.hashes.includes(hintHash(text))) return { ok: false, reason: "repeated hint" }
   return { ok: true }
 }
 
@@ -168,28 +169,28 @@ export type HintInput = { readonly ok: true; readonly text: string; readonly sou
 /** Valida lo que manda el advisor: texto corto y una fuente concreta. */
 export function validateHint(text: unknown, source: unknown): HintInput {
   const body = typeof text === "string" ? text.trim() : ""
-  if (body.length === 0) return { ok: false, error: "text es obligatorio" }
-  if (body.length > HINT_MAX_CHARS) return { ok: false, error: `text supera ${HINT_MAX_CHARS} caracteres` }
+  if (body.length === 0) return { ok: false, error: "text is required" }
+  if (body.length > HINT_MAX_CHARS) return { ok: false, error: `text exceeds ${HINT_MAX_CHARS} characters` }
   const src = typeof source === "string" ? source.trim() : ""
-  if (src.length === 0) return { ok: false, error: "source es obligatorio: una pista sin fuente comprobable no se da" }
-  if (src.length > HINT_SOURCE_MAX_CHARS) return { ok: false, error: `source supera ${HINT_SOURCE_MAX_CHARS} caracteres` }
+  if (src.length === 0) return { ok: false, error: "source is required: a hint without a checkable source is not given" }
+  if (src.length > HINT_SOURCE_MAX_CHARS) return { ok: false, error: `source exceeds ${HINT_SOURCE_MAX_CHARS} characters` }
   return { ok: true, text: body, source: src }
 }
 
 /** Formato de la pista en la sesión de trabajo (ver LEARN.md). */
 export function renderHint(text: string, source: string): string {
-  return `[apex · pista] ${text}\nFuente: ${source}`
+  return shadow(`[apex · hint] ${text}\nSource: ${source}`)
 }
 
 /** Etiqueta legible de una señal, para la petición al advisor. */
 export const SIGNAL_LABEL: Record<Signal, string> = {
-  "error-repetido": "el mismo error de una herramienta dos veces",
-  "error-y-arreglo": "un error seguido de su arreglo",
-  correccion: "una corrección del usuario",
-  preferencia: "una preferencia dicha como permanente («siempre», «a partir de ahora»)",
-  plan: "un plan presentado antes de implementarlo",
-  "muchas-llamadas": "muchas llamadas seguidas sin mensaje del usuario",
-  "tarea-nueva": "tarea nueva o cambio de objetivo",
+  "error-repetido": "same tool error twice",
+  "error-y-arreglo": "error, then its fix",
+  correccion: "user correction",
+  preferencia: "permanent preference (\"siempre\", \"a partir de ahora\")",
+  plan: "plan before implementing",
+  "muchas-llamadas": "many calls, no user message",
+  "tarea-nueva": "new task or goal change",
 }
 
 /**

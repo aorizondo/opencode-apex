@@ -19,6 +19,7 @@
  * fichero a propósito: primero se mide (ver PLAN.md «Medición»).
  */
 
+import { shadow } from "./core/shadow.js"
 import { Effect, Stream } from "effect"
 import type { Scope } from "effect"
 import { randomUUID } from "node:crypto"
@@ -86,6 +87,11 @@ export interface PlanConfig {
 /** Estados que cuentan como terminados para dependencias y padres. Fallido o bloqueado no lo son. */
 export const isFinished = (status: StepStatus): boolean => status === "delivered" || status === "skipped"
 
+/** ¿apex_plan_set debe rechazar? Solo si hay un plan activo con algún paso sin terminar. */
+export function planSetBlocked(existing: PlanState | undefined): boolean {
+  return existing?.active === true && existing.steps.some((step) => !isFinished(step.status))
+}
+
 // ---------------------------------------------------------------------------
 // Funciones puras (testeables sin ctx)
 // ---------------------------------------------------------------------------
@@ -130,20 +136,20 @@ export interface PlanStepInput {
 export function checkTree(steps: PlanStep[]): string | null {
   const ids = new Set<number>()
   for (const step of steps) {
-    if (ids.has(step.id)) return `el paso ${step.id} está repetido`
+    if (ids.has(step.id)) return `step ${step.id} is duplicated`
     ids.add(step.id)
   }
   // Grafo de espera: X → lo que X espera. Un padre espera a sus hijos; un paso, a sus dependencias.
   const waits = new Map<number, number[]>(steps.map((step) => [step.id, []]))
   for (const step of steps) {
     if (step.parent !== undefined) {
-      if (step.parent === step.id) return `el paso ${step.id} no puede ser su propio padre`
-      if (!ids.has(step.parent)) return `el paso ${step.id} tiene como padre el paso ${step.parent}, que no existe`
+      if (step.parent === step.id) return `step ${step.id} cannot be its own parent`
+      if (!ids.has(step.parent)) return `step ${step.id} has parent step ${step.parent}, which does not exist`
       waits.get(step.parent)?.push(step.id)
     }
     for (const dep of step.dependsOn ?? []) {
-      if (dep === step.id) return `el paso ${step.id} no puede depender de sí mismo`
-      if (!ids.has(dep)) return `el paso ${step.id} depende del paso ${dep}, que no existe`
+      if (dep === step.id) return `step ${step.id} cannot depend on itself`
+      if (!ids.has(dep)) return `step ${step.id} depends on step ${dep}, which does not exist`
       waits.get(step.id)?.push(dep)
     }
   }
@@ -162,7 +168,7 @@ export function checkTree(steps: PlanStep[]): string | null {
   }
   for (const step of steps) {
     const hit = visit(step.id)
-    if (hit !== undefined) return `hay un ciclo de dependencias o padres en el paso ${hit}`
+    if (hit !== undefined) return `dependency or parent cycle at step ${hit}`
   }
   return null
 }
@@ -289,7 +295,7 @@ export function delegationVerdict(
   if (mode === "off" || waitingOn.length === 0) return { action: "pass" }
   const base = `[apex · plan] step ${step} waits on: ${waitingOn.join(", ")} (not finished)`
   if (mode === "block") return { action: "block", text: base }
-  return { action: "warn", text: `${base}. Se delega igual (plan.dependencies = warn): revisa el orden.` }
+  return { action: "warn", text: shadow(`${base}. Delegating anyway (plan.dependencies = warn): check the order.`) }
 }
 
 export interface PlanUpdate {
@@ -414,6 +420,24 @@ export function renderPlan(plan: PlanState): string {
   return lines.join("\n")
 }
 
+/** Lo que lee el modelo (`apex_plan_get.rendered`): mismo formato que renderPlan, en inglés. */
+export function renderPlanForModel(plan: PlanState): string {
+  const lines = [`[apex · plan v${plan.version}] Goal: ${plan.goal}`]
+  for (const { step, depth } of orderedSteps(plan)) {
+    const who = step.specialist ? ` (${step.specialist})` : ""
+    const child = step.childSessionID ? ` · ${step.childSessionID}` : ""
+    const note = step.note ? ` · ${step.note}` : ""
+    const open = step.status === "pending" ? stepWaitingOn(plan, step.id) : []
+    const waiting = open.length ? ` · waits on: ${open.join(", ")}` : ""
+    lines.push(`${"  ".repeat(depth)}${ICONS[step.status]} ${step.id} ${step.title}${who}${step.status === "in-progress" ? child : note}${waiting}`)
+  }
+  if (hasTree(plan)) {
+    const ready = readySteps(plan)
+    if (ready.length) lines.push(`Ready: ${ready.join(", ")}`)
+  }
+  return lines.join("\n")
+}
+
 /** Marca de cada estado en la lista de Markdown (`- [x]`, `- [/]`…). */
 const MARKS: Record<StepStatus, string> = {
   pending: " ",
@@ -465,12 +489,16 @@ export function renderPlanMarkdown(plan: PlanState): string {
   return lines.join("\n")
 }
 
-/** «pasos sin terminar: 3 (bloqueado: user), 4» — null si no queda nada. */
-export function summarizeUnfinished(plan: PlanState): string | null {
+/**
+ * «unfinished steps: 3 (blocked: user), 4» para el modelo (por defecto), o «pasos sin terminar: 3 (bloqueado: user), 4»
+ * para la persona (`lang` "es"). Null si no queda nada.
+ */
+export function summarizeUnfinished(plan: PlanState, lang: "en" | "es" = "en"): string | null {
   const open = plan.steps.filter((step) => step.status === "pending" || step.status === "in-progress" || step.status === "blocked")
   if (open.length === 0) return null
-  const parts = open.map((step) => (step.status === "blocked" ? `${step.id} (bloqueado: ${step.note ?? "?"})` : String(step.id)))
-  return `pasos sin terminar: ${parts.join(", ")}`
+  const blocked = lang === "es" ? "bloqueado" : "blocked"
+  const parts = open.map((step) => (step.status === "blocked" ? `${step.id} (${blocked}: ${step.note ?? "?"})` : String(step.id)))
+  return `${lang === "es" ? "pasos sin terminar" : "unfinished steps"}: ${parts.join(", ")}`
 }
 
 /** Huella de estado para no repetir el aviso de cierre. */
@@ -829,13 +857,12 @@ export function register(
       editor.add({
         name: "apex_plan_set",
         description:
-          "Registra UNA vez la lista de tareas del plan aprobado (apex la mantiene sola a partir de tus delegaciones " +
-          "`[step N]`). Llámala al empezar una tarea de varios pasos; para cambiarla después usa apex_plan_update. " +
-          "Los pasos se numeran 1..n por su posición en `steps`; `parent` y `dependsOn` se refieren a esas posiciones.",
+          "Register the approved plan ONCE (a finished plan is replaced); apex updates statuses from `[step N]` delegations. Changes: apex_plan_update. " +
+          "parent/dependsOn = positions 1..n in steps.",
         input: {
           type: "object",
           properties: {
-            goal: { type: "string", description: "El objetivo en una frase, en imperativo, con lo que no se debe cambiar" },
+            goal: { type: "string", description: "Imperative goal; what must not change" },
             steps: {
               type: "array",
               minItems: 1,
@@ -845,22 +872,19 @@ export function register(
                   title: { type: "string" },
                   specialist: { type: "string", description: "explore | researcher | fixer | oracle | git-ops | observer | build" },
                   files: { type: "array", items: { type: "string" } },
-                  group: { type: "string", description: "Pasos con el mismo grupo pueden ir en paralelo" },
-                  parent: {
-                    type: "integer",
-                    description: "Posición (1..n) del paso padre en esta lista: este paso es un subpaso; el padre se entrega cuando todos sus hijos lo están",
-                  },
+                  group: { type: "string", description: "Same group may run in parallel" },
+                  parent: { type: "integer", description: "Parent position; done when children done" },
                   dependsOn: {
                     type: "array",
                     items: { type: "integer" },
-                    description: "Posiciones (1..n) de los pasos que deben estar terminados antes de lanzar este",
+                    description: "Positions (1..n) that must finish first",
                   },
                 },
                 required: ["title"],
                 additionalProperties: false,
               },
             },
-            source: { type: "string", description: "Ruta del plan si está en un fichero, o referencia del mensaje aprobado" },
+            source: { type: "string", description: "Plan file or approved-message ref" },
           },
           required: ["goal", "steps"],
           additionalProperties: false,
@@ -878,12 +902,15 @@ export function register(
         execute: (rawInput: unknown, context) =>
           Effect.promise(async () => {
             const input = rawInput as { goal: string; steps: PlanStepInput[]; source?: string }
-            if (!input.goal?.trim()) throw new Error("goal es obligatorio")
-            if (!Array.isArray(input.steps) || input.steps.length === 0) throw new Error("steps no puede estar vacío")
+            if (!input.goal?.trim()) throw new Error("goal is required")
+            if (!Array.isArray(input.steps) || input.steps.length === 0) throw new Error("steps must not be empty")
             const rootID = await root(String(context.sessionID))
             const existing = readPlan(rootID)
-            if (existing?.active) {
-              return { output: { registered: false, reason: "ya hay una lista activa; usa apex_plan_update", version: existing.version } }
+            // Un plan activo con pasos abiertos no se pisa. Uno con todo terminado sí: solo se cierra al
+            // quedar ociosa la sesión, y un orquestador que encadena trabajo no llega a ese momento
+            // (visto en vivo: los pasos nuevos acababan añadidos al plan viejo).
+            if (planSetBlocked(existing)) {
+              return { output: { registered: false, reason: "an active plan has open steps; use apex_plan_update", version: existing?.version } }
             }
             // Un árbol inválido no se guarda: la tool explica el motivo y deja el plan como estaba.
             const problem = checkTree(createPlan(input).steps)
@@ -896,10 +923,8 @@ export function register(
       editor.add({
         name: "apex_plan_update",
         description:
-          "Cambia la lista del plan: añadir, quitar, retitular, saltar o corregir el estado de un paso, o reescribir el " +
-          "objetivo. Solo cuando el plan CAMBIA o en lo excepcional (un paso hecho por ti, una verificación fallida): " +
-          "los estados normales los pone apex solo. `parent` y `dependsOn` apuntan a IDs existentes o a los pasos nuevos " +
-          "de este mismo `add`, que reciben IDs consecutivos desde lastID + 1 (apex_plan_get lo muestra); la respuesta devuelve `added`.",
+          "Change plan: add/remove/retitle/skip steps, fix status, rewrite goal. Only for CHANGES or exceptions; apex sets " +
+          "normal statuses. parent/dependsOn: existing IDs or new steps of this add (IDs from lastID+1). Reply: added.",
         input: {
           type: "object",
           properties: {
@@ -914,8 +939,8 @@ export function register(
                   title: { type: "string" },
                   note: { type: "string" },
                   specialist: { type: "string" },
-                  parent: { type: "integer", minimum: 0, description: "ID del nuevo padre; 0 lo quita" },
-                  dependsOn: { type: "array", items: { type: "integer" }, description: "IDs de las nuevas dependencias; [] las quita" },
+                  parent: { type: "integer", minimum: 0, description: "New parent ID; 0 removes" },
+                  dependsOn: { type: "array", items: { type: "integer" }, description: "New deps; [] clears" },
                 },
                 required: ["id"],
                 additionalProperties: false,
@@ -928,15 +953,15 @@ export function register(
                 properties: {
                   title: { type: "string" },
                   specialist: { type: "string" },
-                  after: { type: "integer", description: "ID del paso tras el que se inserta; sin él va al final" },
-                  parent: { type: "integer", description: "ID del paso padre (existente o nuevo de este add)" },
-                  dependsOn: { type: "array", items: { type: "integer" }, description: "IDs de los pasos que deben terminar antes" },
+                  after: { type: "integer", description: "Insert after ID; omit = append" },
+                  parent: { type: "integer", description: "Parent ID (existing or new in this add)" },
+                  dependsOn: { type: "array", items: { type: "integer" }, description: "IDs that must finish first" },
                 },
                 required: ["title"],
                 additionalProperties: false,
               },
             },
-            remove: { type: "array", items: { type: "integer" }, description: "Quitar un padre suelta a sus hijos; quitar un paso borra las dependencias que lo nombraban" },
+            remove: { type: "array", items: { type: "integer" }, description: "Removing parent frees kids; removing step drops its deps" },
           },
           additionalProperties: false,
         },
@@ -955,7 +980,7 @@ export function register(
             const update = rawInput as PlanUpdate
             const rootID = await root(String(context.sessionID))
             const plan = readPlan(rootID)
-            if (!plan) return { output: { updated: false, reason: "no hay lista registrada; usa apex_plan_set" } }
+            if (!plan) return { output: { updated: false, reason: "no plan registered; use apex_plan_set" } }
             const next = applyUpdate(plan, update)
             // Un árbol inválido no se guarda: el plan queda como estaba y la respuesta dice por qué.
             const problem = checkTree(next.steps)
@@ -970,8 +995,7 @@ export function register(
       editor.add({
         name: "apex_plan_get",
         description:
-          "Devuelve la lista del plan de esta tarea (objetivo, pasos y estados), tal y como la mantiene apex. " +
-          "`ready` son los pasos lanzables ahora; cada paso trae `waitingOn`, los pasos sin terminar que le impiden lanzarse.",
+          "This task's plan as apex keeps it. `ready`: steps startable now. Each step's `waitingOn`: unfinished steps blocking it.",
         input: { type: "object", properties: {}, additionalProperties: false },
         output: {
           type: "object",
@@ -1000,7 +1024,7 @@ export function register(
                 goal: plan.goal,
                 steps,
                 ready: readySteps(plan),
-                rendered: renderPlan(plan),
+                rendered: renderPlanForModel(plan),
               },
             }
           }),
@@ -1009,14 +1033,14 @@ export function register(
       editor.add({
         name: "apex_plan_show",
         description:
-          "Escribe el plan de esta tarea en un fichero Markdown del proyecto (.opencode/apex/plans/) y devuelve su ruta. " +
-          "Tras llamarla, ENSEÑA ese fichero a la persona: ábrelo en el panel (shown file). Citar la ruta no basta.",
+          "Write this plan to .opencode/apex/plans/*.md, return its path. Then SHOW that file to the person in the panel " +
+          "(shown file); quoting the path is not enough.",
         input: {
           type: "object",
           properties: {
             rootID: {
               type: "string",
-              description: "ID del plan que se quiere ver (los últimos 8 caracteres o el completo, de /apex-plan list). Sin él, el plan de esta sesión.",
+              description: "Plan ID (last 8 chars or full); omit for this session",
             },
           },
           additionalProperties: false,
@@ -1039,12 +1063,12 @@ export function register(
             let rootID = await root(String(context.sessionID))
             if (requested) {
               const found = matchPlan(listPlans(), requested)
-              if (found === "ambiguous") return { output: { shown: false, reason: `«${requested}» coincide con varios planes; usa más caracteres` } }
-              if (!found) return { output: { shown: false, reason: `no hay ningún plan con ID «${requested}»` } }
+              if (found === "ambiguous") return { output: { shown: false, reason: `«${requested}» matches several plans; use more characters` } }
+              if (!found) return { output: { shown: false, reason: `no plan with ID «${requested}»` } }
               rootID = found.rootID
             }
             const plan = readPlan(rootID)
-            if (!plan) return { output: { shown: false, reason: "sin plan activo" } }
+            if (!plan) return { output: { shown: false, reason: "no active plan" } }
             // Mismo criterio que el resto de módulos: el directorio del proyecto de la sesión.
             const directory = ctx.location?.directory ?? process.cwd()
             const plansDir = join(directory, ".opencode", "apex", "plans")
@@ -1273,10 +1297,13 @@ export function register(
             const fingerprint = planFingerprint(plan)
             if (plan.closeNoticeHash === fingerprint) return
             commitPlan(sid, (p) => (p ? { ...p, closeNoticeHash: fingerprint } : p))
+            // Dos textos: la persona lo ve en el chat (español, mensaje oculto); el modelo, en inglés, por el
+            // sintético con resume: true, que es lo que despierta la ejecución (mismo orden que ui.ts say()).
+            await sayHidden(ctx, sid, `[apex · plan] ${summarizeUnfinished(plan, "es")}. Sigue con ellos o di por qué paras.`)
             await Effect.runPromise(
               ctx.session.synthetic({
                 sessionID: sid as never,
-                text: `[apex · plan] ${unfinished}. Sigue con ellos o di por qué paras.`,
+                text: shadow(`[apex · plan] ${unfinished}. Continue them or say why you stop.`),
                 description: "apex · plan: pasos sin terminar",
                 resume: true,
               } as never),

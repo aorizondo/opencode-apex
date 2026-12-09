@@ -490,9 +490,9 @@ export interface TargetDescription {
 }
 
 function criticalReason(info: ProcInfo, selfPid: number, selfAncestors: Set<number>): string | undefined {
-  if (info.pid === 1) return "es init (PID 1)"
-  if (info.pid === selfPid) return "es el propio servidor de opencode"
-  if (selfAncestors.has(info.pid)) return "es un ancestro del servidor de opencode (la terminal o shell que lo sostiene)"
+  if (info.pid === 1) return "is init (PID 1)"
+  if (info.pid === selfPid) return "is the opencode server"
+  if (selfAncestors.has(info.pid)) return "ancestor of opencode (its terminal/shell)"
   return undefined
 }
 
@@ -526,7 +526,7 @@ export function describeTargets(
     switch (target.kind) {
       case "pid": {
         const info = readProc(src, target.pid)
-        if (!info) return { target, processes: [], total: 0, note: "no existe ningún proceso con ese PID (o ya terminó)" }
+        if (!info) return { target, processes: [], total: 0, note: "no process with that PID (gone)" }
         return { target, processes: [describe(info)], total: 1 }
       }
       case "all":
@@ -534,11 +534,11 @@ export function describeTargets(
           target,
           processes: [],
           total: 0,
-          note: "kill -1 envía la señal a TODOS los procesos del usuario, incluido opencode y la sesión gráfica",
+          note: "kill -1 signals ALL user processes (incl. opencode)",
         }
       case "group": {
         if (target.pgid === 0)
-          return { target, processes: [], total: 0, note: "kill 0 mata el grupo de procesos del propio shell que ejecuta el comando" }
+          return { target, processes: [], total: 0, note: "kill 0: the command's own shell group" }
         const members = listAll().filter((p) => p.info.pgid === target.pgid).map((p) => describe(p.info))
         return { target, processes: members.slice(0, max), total: members.length }
       }
@@ -556,7 +556,7 @@ export function describeTargets(
           target,
           processes: matched.slice(0, max),
           total: matched.length,
-          note: matched.length === 0 ? "ningún proceso coincide ahora mismo (el comando no mataría nada)" : undefined,
+          note: matched.length === 0 ? "no match now (would kill nothing)" : undefined,
         }
       }
     }
@@ -587,11 +587,11 @@ export function classify(info: ProcInfo, opts: FormatOptions): Ownership {
 }
 
 const OWNERSHIP_LABEL: Record<Ownership, string> = {
-  "this-tree": "lanzado por un agente de ESTA conversación (o uno de sus subagentes)",
-  "other-agent-session": "lanzado por un agente de OTRA conversación de opencode",
-  user: "del usuario, no lanzado por opencode",
-  "other-user": "de OTRO usuario del sistema",
-  unknown: "origen desconocido (entorno ilegible)",
+  "this-tree": "launched by THIS conversation's tree",
+  "other-agent-session": "launched by ANOTHER conversation",
+  user: "user's, not opencode-launched",
+  "other-user": "other system user",
+  unknown: "origin unknown (environ unreadable)",
 }
 
 function targetLabel(target: KillTarget): string {
@@ -599,11 +599,11 @@ function targetLabel(target: KillTarget): string {
     case "pid":
       return `PID ${target.pid}`
     case "group":
-      return target.pgid === 0 ? "grupo del propio shell (kill 0)" : `grupo de procesos ${target.pgid}`
+      return target.pgid === 0 ? "own shell group (kill 0)" : `process group ${target.pgid}`
     case "all":
-      return "todos los procesos (kill -1)"
+      return "all processes (kill -1)"
     case "pattern":
-      return `${target.via} "${target.pattern}"${target.full ? " (línea completa, -f)" : ""}${target.exact ? " (exacto)" : ""}`
+      return `${target.via} "${target.pattern}"${target.full ? " (full line, -f)" : ""}${target.exact ? " (exact)" : ""}`
   }
 }
 
@@ -617,19 +617,19 @@ function truncate(text: string, max: number): string {
  */
 export function formatProcessContext(descriptions: readonly TargetDescription[], opts: FormatOptions): string {
   if (descriptions.length === 0) return ""
-  const lines = ["Procesos afectados (leído de /proc por apex, no lo afirma el agente):"]
+  const lines = ["Affected processes (/proc, read by apex):"]
   for (const d of descriptions) {
     // Un `kill PID` encontrado no necesita cabecera: la línea del proceso ya dice el PID.
     const headed = d.target.kind !== "pid" || d.processes.length === 0
     if (headed) lines.push(`- ${targetLabel(d.target)}${d.note ? `: ${d.note}` : ""}`)
     const [bullet, indent] = headed ? ["    ", "      "] : ["- ", "    "]
     for (const p of d.processes) {
-      const flag = p.critical ? ` · ⚠ CRÍTICO: ${p.critical}` : ""
+      const flag = p.critical ? ` · ⚠ CRITICAL: ${p.critical}` : ""
       lines.push(
         `${bullet}PID ${p.info.pid} · ${p.info.user} · ${OWNERSHIP_LABEL[classify(p.info, opts)]}${flag}\n${indent}${truncate(p.info.command, 160)}`,
       )
     }
-    if (d.total > d.processes.length) lines.push(`    … y ${d.total - d.processes.length} más`)
+    if (d.total > d.processes.length) lines.push(`    … and ${d.total - d.processes.length} more`)
   }
   return lines.join("\n")
 }

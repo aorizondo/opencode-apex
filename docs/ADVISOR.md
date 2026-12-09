@@ -185,11 +185,11 @@ Each permission now carries a short summary of what the session tree did since t
 last saw it, so the advisor knows what it is part of. Only code decides what goes in; no
 model call is involved.
 
-- `[usuario]`: your own messages, verbatim (clipped at 600 characters). These are the only
+- `[user]`: your own messages, verbatim (clipped at 600 characters). These are the only
   source with authority.
-- `[agente]`: the text the agent wrote at the end of a message (clipped at 300).
+- `[agent]`: the text the agent wrote at the end of a message (clipped at 300).
   Reasoning is never included.
-- `[herramienta]`: the tool name, a summary of its arguments, its status, and the first
+- `[tool]`: the tool name, a summary of its arguments, its status, and the first
   line of its error. Tool outputs are never included; identical calls in a row are grouped
   (`×3`).
 

@@ -63,14 +63,14 @@ export function createDefaultGuardConfig(): GuardConfigShape & { enabled: boolea
       // Reglas de serie: marcadas `origin: "default"`, así que un `allow` de aquí nunca levanta un
       // `deny` de entrada (guard.ts decide; oracle, 4).
       [ADVISOR_AGENT]: [
-        { action: "*", effect: "deny", reason: "el advisor solo decide; no toca el workspace", origin: "default" },
+        { action: "*", effect: "deny", reason: "the advisor only decides; it does not touch the workspace", origin: "default" },
         { action: "execute", effect: "allow", origin: "default" },
         { action: ADVISOR_TOOL, effect: "allow", origin: "default" },
         // Fase 2 y 3: respuesta a consultas, pistas, resumen de ficha y propuestas (advisor-agent.ts).
         ...ADVISOR_EXTRA_TOOLS.map((action) => ({ action, effect: "allow" as const, origin: "default" as const })),
       ],
       [LIBRARIAN_AGENT_ID]: [
-        { action: "*", effect: "deny", reason: "el bibliotecario no escribe: deja su decisión en la cola de /learn-pending", origin: "default" },
+        { action: "*", effect: "deny", reason: "the librarian does not write: it leaves its decision in the /learn-pending queue", origin: "default" },
         { action: "execute", effect: "allow", origin: "default" },
         { action: LIBRARIAN_STAGE_TOOL, effect: "allow", origin: "default" },
         // Consolidación de la wiki (learn.ts): solo dentro de un pase vigente, lo comprueba la tool.
@@ -207,7 +207,7 @@ export function register(
         e.effect = verdict.effect
         countStat("guard", verdict.effect === "deny" ? "blocked" : verdict.effect === "allow" ? "allowed" : "asked")
         if (verdict.effect === "deny") {
-          const motivo = verdict.reason ?? "prohibido por los meta-permisos de apex"
+          const motivo = verdict.reason ?? "forbidden by apex meta-permissions"
           e.message = `⛔ apex.guard: ${motivo}${verdict.rule ? ` [${ruleLabel(verdict.rule)}]` : ""}`
           if (e.agent && escalate.has(e.agent))
             e.message += " Do not work around it: if your task needs this, stop and end your turn with a NEEDS block for the orchestrator."
@@ -220,15 +220,13 @@ export function register(
       editor.add({
         name: TOOL_NAME,
         description:
-          "Informe de los meta-permisos de apex: qué herramientas ha intentado cada agente y qué se decidió " +
-          "(allow/deny/ask), con la regla que lo decidió. Úsalo para auditar por qué se bloqueó una acción " +
-          "o para ajustar las reglas antes de pasar el guard a modo enforce.",
+          "apex guard report: per-agent tool attempts, decision (allow/deny/ask), deciding rule. Audit blocks, tune rules before enforce.",
         input: {
           type: "object",
           properties: {
-            limit: { type: "number", description: "Cuántas decisiones recientes devolver (por defecto 40)" },
-            agent: { type: "string", description: "Filtra por agente" },
-            effect: { type: "string", enum: ["allow", "deny", "ask"], description: "Filtra por efecto aplicado" },
+            limit: { type: "number", description: "recent decisions (default 40)" },
+            agent: { type: "string", description: "filter by agent" },
+            effect: { type: "string", enum: ["allow", "deny", "ask"], description: "filter by applied effect" },
           },
           additionalProperties: false,
         },
@@ -253,13 +251,13 @@ export function register(
             const shown = rows.slice(0, limit)
 
             const lineas: string[] = [
-              `apex.guard · modo=${config.mode} · fallback=${config.fallback} · ${live.all().length} decisiones registradas`,
+              `apex.guard · mode=${config.mode} · fallback=${config.fallback} · ${live.all().length} decisions recorded`,
             ]
 
             const resumen = live.summary()
             const agentes = Object.keys(resumen).sort()
             if (agentes.length > 0) {
-              lineas.push("", "resumen (allow/deny/ask por agente):")
+              lineas.push("", "summary (allow/deny/ask per agent):")
               for (const a of agentes) {
                 const r = resumen[a]!
                 lineas.push(`  ${a.padEnd(20)} allow=${r.allow} deny=${r.deny} ask=${r.ask}`)
@@ -267,14 +265,14 @@ export function register(
             }
 
             if (shown.length === 0) {
-              lineas.push("", "sin decisiones que encajen con el filtro")
+              lineas.push("", "no decisions match the filter")
             } else {
-              lineas.push("", `últimas ${shown.length} (más reciente primero):`)
+              lineas.push("", `last ${shown.length} (most recent first):`)
               for (const r of shown) {
                 const hora = new Date(r.at).toISOString().slice(11, 19)
                 const flecha = r.incoming === r.applied ? r.applied : `${r.incoming}→${r.applied}`
                 const recursos = r.resources.length > 0 ? ` ${r.resources.slice(0, 2).join(" ")}` : ""
-                const regla = r.rule ? ` · regla: ${r.rule}` : ""
+                const regla = r.rule ? ` · rule: ${r.rule}` : ""
                 const motivo = r.reason && r.applied === "deny" ? ` · ${r.reason}` : ""
                 lineas.push(`  ${hora} ${r.agent} ${r.action}${recursos} → ${flecha}${regla}${motivo}`)
               }
@@ -283,7 +281,7 @@ export function register(
             if (config.mode === "report") {
               lineas.push(
                 "",
-                'modo "report": la columna → muestra lo que se HABRÍA aplicado; el permiso no se ha tocado.',
+                'mode "report": the → column shows what WOULD have been applied; the permission was not touched.',
               )
             }
 

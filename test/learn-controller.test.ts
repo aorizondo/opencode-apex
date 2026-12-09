@@ -55,7 +55,7 @@ function fake(overrides: Record<string, unknown> = {}) {
     watched: async () => true,
     resolveRoot: async (sid: string) => sid.replace("sess_", "root_"),
     activity: async () => ({
-      text: "[usuario] siempre usa dry-run\n[herramienta] read · completed",
+      text: "[user] siempre usa dry-run\n[tool] read · completed",
       counts: { ...counts },
       cursor: "m9",
       pending: 0,
@@ -156,31 +156,31 @@ try {
   const prompt = log.advisorPrompts[0]?.[1] ?? ""
   const requestID = requestIDOf(prompt)
   check("se pide revisión al advisor del árbol", log.advisorPrompts.length === 1 && log.advisorPrompts[0]![0] === "adv_1")
-  check("la petición lleva requestID, la regla de «no proponer nada» y la actividad como datos", requestID.startsWith("learn_") && prompt.includes("NO proponer nada") && prompt.includes("DATOS"))
+  check("la petición lleva requestID, la regla de «no proponer nada» y la actividad como datos", requestID.startsWith("learn_") && prompt.includes("propose NOTHING") && prompt.includes("DATA"))
   check("el cursor de aprendizaje se guarda al pedir", log.saved.some(([r, cur]) => r === "root_a" && cur === "m9"))
 
-  check("propuestas solo desde el advisor", /solo la sesión advisor/.test(await c.propose("otra", requestID, [])))
-  check("requestID desconocido: error", /requestID de aprendizaje/.test(await c.propose("adv_1", "learn_nope", [{}])))
-  check("lista vacía: sin propuestas", (await c.propose("adv_1", requestID, [])) === "sin propuestas")
+  check("propuestas solo desde el advisor", /only the advisor session/.test(await c.propose("otra", requestID, [])))
+  check("requestID desconocido: error", /learning requestID/.test(await c.propose("adv_1", "learn_nope", [{}])))
+  check("lista vacía: sin propuestas", (await c.propose("adv_1", requestID, [])) === "no proposals")
 
   const result = await c.propose("adv_1", requestID, [
     { type: "lesson", title: "Usa el puerto 8081", body: "El 8080 está ocupado.", evidence: "lsof mostró 8080 ocupado" },
     { type: "preference", title: "Dry-run primero", body: "Siempre dry-run.", evidence: "dijo que siempre" },
     { type: "lesson", title: "Clave [SECRET:db]", body: "no", evidence: "x" },
   ])
-  check("una aceptada, dos rechazadas (cita y escáner)", /propuestas en cola: 1/.test(result) && /cita literal/.test(result) && /escáner/.test(result), result)
+  check("una aceptada, dos rechazadas (cita y escáner)", /proposals queued: 1/.test(result) && /literal quote/.test(result) && /scanner/.test(result), result)
   check("el bibliotecario recibe las propuestas", log.libPrompts.length === 1 && log.libPrompts[0]!.includes("Usa el puerto 8081"))
   const stored = S.readProposals(dir).filter((p: { rootID: string }) => p.rootID === "root_a")
   check("cola: una propuesta en estado queued", stored.length === 1 && stored[0].status === "queued")
-  check("la misma petición no se usa dos veces", /no válido o caducado/.test(await c.propose("adv_1", requestID, [{}])))
+  check("la misma petición no se usa dos veces", /invalid or expired/.test(await c.propose("adv_1", requestID, [{}])))
 
   // =========================================================================
   console.log("\n## Bibliotecario")
 
   const lessonId = stored[0].id
-  check("solo el bibliotecario decide", /solo el bibliotecario/.test(c.stage("adv_1", { proposalID: lessonId, action: "create" })))
-  check("create: en cola para aprobar", /en cola para aprobar/.test(c.stage("lib_1", { proposalID: lessonId, action: "create", note: "nueva" })))
-  check("ya decidida: no se vuelve a decidir", /ya está staged/.test(c.stage("lib_1", { proposalID: lessonId, action: "discard" })))
+  check("solo el bibliotecario decide", /only the librarian/.test(c.stage("adv_1", { proposalID: lessonId, action: "create" })))
+  check("create: en cola para aprobar", /queued for approval/.test(c.stage("lib_1", { proposalID: lessonId, action: "create", note: "nueva" })))
+  check("ya decidida: no se vuelve a decidir", /already staged/.test(c.stage("lib_1", { proposalID: lessonId, action: "discard" })))
 
   // =========================================================================
   console.log("\n## Formulario de aprobación")
@@ -190,7 +190,7 @@ try {
   check("el formulario queda pendiente en la ficha", deps.parcel.read("root_a").forms!.some((f: { kind: string; state: string }) => f.kind === "learn-approval" && f.state === "pending"))
 
   const applied = await c.formAnswered("root_a", "frm_1", { kind: "answered", answer: { approve: [lessonId] } })
-  check("aprobada: se entrega a la sesión de origen", /entregada/.test(applied ?? "") && log.notes.some(([sid, t]) => sid === "root_a" && t.includes("Usa el puerto 8081")))
+  check("aprobada: se entrega a la sesión de origen", /entregada/.test(applied?.person ?? "") && /delivered to origin/.test(applied?.model ?? "") && log.notes.some(([sid, t]) => sid === "root_a" && t.includes("Usa el puerto 8081")))
   check("la propuesta queda delegada", S.readProposals(dir).find((p: { id: string }) => p.id === lessonId)?.status === "delegated")
   check("contestar dos veces no aplica dos veces", (await c.formAnswered("root_a", "frm_1", { kind: "answered", answer: { approve: [lessonId] } })) === null)
 
@@ -204,7 +204,8 @@ try {
   await c.pendingText("root_a")
   const skillText = await c.formAnswered("root_a", `frm_${log.drafts.length}`, { kind: "answered", answer: { approve: [skill.id] } })
   const skillPath = join(dir, "skills", "learned-revisar-migraciones", "SKILL.md")
-  check("skill aprobada: escrita en el almacén de apex", existsSync(skillPath) && readFileSync(skillPath, "utf8").includes("Paso 2: aplicar."), skillText ?? "")
+  check("skill aprobada: escrita en el almacén de apex", existsSync(skillPath) && readFileSync(skillPath, "utf8").includes("Paso 2: aplicar."), skillText?.person ?? "")
+  check("skill aprobada: persona en español, modelo en inglés", /creada/.test(skillText?.person ?? "") && /created/.test(skillText?.model ?? ""))
   check("skill aprobada: se recargan las skills", log.reloads >= 1)
 
   // Rechazo explícito (no marcar) y cancelación
@@ -219,7 +220,7 @@ try {
     return found
   })()
   const rejectText = await c.formAnswered("root_a", `frm_${log.drafts.length}`, { kind: "answered", answer: {} })
-  check("no marcar = rechazar", /rechazada/.test(rejectText ?? "") && S.readProposals(dir).find((p: { id: string }) => p.id === other.id)?.status === "rejected")
+  check("no marcar = rechazar", /rechazada/.test(rejectText?.person ?? "") && /rejected:/.test(rejectText?.model ?? "") && S.readProposals(dir).find((p: { id: string }) => p.id === other.id)?.status === "rejected")
 
   await c.fire("root_a")
   await c.propose("adv_1", requestIDOf(log.advisorPrompts.at(-1)![1]), [{ type: "lesson", title: "Otra regla", body: "Regla.", evidence: "«regla»" }])
@@ -237,12 +238,16 @@ try {
   await c.pendingText("root_a")
   const openID = `frm_${log.drafts.length}`
   check("ya hay un formulario abierto: no abre otro", /Ya hay un formulario/.test(await c.pendingText("root_a")))
-  check("cancelado: nada cambia", /No contestaste/.test((await c.formAnswered("root_a", openID, { kind: "cancelled" })) ?? ""))
+  const cancelled = await c.formAnswered("root_a", openID, { kind: "cancelled" })
+  check("cancelado: nada cambia (persona en español)", /No contestaste/.test(cancelled?.person ?? ""))
+  check("cancelado: el modelo lo lee en inglés", /Not answered/.test(cancelled?.model ?? ""))
   check("la propuesta sigue en cola tras cancelar", S.readProposals(dir).find((p: { id: string }) => p.id === fourth.id)?.status === "staged")
   // Tras cancelar, se abre otro formulario; su respuesta con forma inválida no aplica nada.
   await c.pendingText("root_a")
   const invalidID = `frm_${log.drafts.length}`
-  check("respuesta de forma inválida: no aplica", /no es válida/.test((await c.formAnswered("root_a", invalidID, { kind: "answered", answer: { approve: 5 } })) ?? ""))
+  const invalid = await c.formAnswered("root_a", invalidID, { kind: "answered", answer: { approve: 5 } })
+  check("respuesta de forma inválida: no aplica (persona en español)", /no es válida/.test(invalid?.person ?? ""))
+  check("respuesta de forma inválida: el modelo lo lee en inglés", /invalid/.test(invalid?.model ?? ""))
   check("la propuesta sigue en cola tras una respuesta inválida", S.readProposals(dir).find((p: { id: string }) => p.id === fourth.id)?.status === "staged")
 
   // =========================================================================
@@ -361,7 +366,7 @@ try {
   const cons = fake({ wiki: { dir: wc, apply: true }, consolidation: {}, settings: settingsOn })
   const cc = L.createLearnController(cons.deps)
 
-  check("reescribir fuera de un pase: rechazado", /no hay un pase de consolidación vigente/.test(cc.rewrite("lib_1", { path: "entities/Largo.md", content: "# Largo\n- x\n", reason: "prueba" })))
+  check("reescribir fuera de un pase: rechazado", /no consolidation pass in progress/.test(cc.rewrite("lib_1", { path: "entities/Largo.md", content: "# Largo\n- x\n", reason: "prueba" })))
 
   const sent = await cc.consolidateDue()
   const sentText = cons.log.libPrompts.at(-1) ?? ""
@@ -370,15 +375,15 @@ try {
   check("pase en curso: el forzado no pide otro", /en curso/.test(await cc.consolidateNow()))
   cc.librarianIdle()
   check("bibliotecario ocioso: el pase termina y se puede pedir otro", !/en curso/.test(await cc.consolidateNow()))
-  check("otro sid: no reescribe", /solo el bibliotecario/.test(cc.rewrite("adv_1", { path: "entities/Largo.md", content: "x", reason: "r" })))
-  check("ruta fuera de entities/ o índice: rechazada", /solo entities/.test(cc.rewrite("lib_1", { path: "../x.md", content: "x", reason: "r" })) && /solo entities/.test(cc.rewrite("lib_1", { path: "entities/_index.md", content: "x", reason: "r" })))
-  check("página inexistente: no se crea", /no existe/.test(cc.rewrite("lib_1", { path: "entities/Nueva.md", content: "x", reason: "r" })) && !existsSync(join(wc, "entities", "Nueva.md")))
+  check("otro sid: no reescribe", /only the librarian/.test(cc.rewrite("adv_1", { path: "entities/Largo.md", content: "x", reason: "r" })))
+  check("ruta fuera de entities/ o índice: rechazada", /only entities\//.test(cc.rewrite("lib_1", { path: "../x.md", content: "x", reason: "r" })) && /only entities\//.test(cc.rewrite("lib_1", { path: "entities/_index.md", content: "x", reason: "r" })))
+  check("página inexistente: no se crea", /does not exist/.test(cc.rewrite("lib_1", { path: "entities/Nueva.md", content: "x", reason: "r" })) && !existsSync(join(wc, "entities", "Nueva.md")))
   const tooLong = Array.from({ length: 26 }, (_, i) => `- l${i}`).join("\n")
-  check("más líneas que el tope: rechazada", /como mucho 25/.test(cc.rewrite("lib_1", { path: "entities/Largo.md", content: tooLong, reason: "r" })))
-  check("sin motivo: rechazada", /falta reason/.test(cc.rewrite("lib_1", { path: "entities/Largo.md", content: "# Largo\n- x", reason: "" })))
-  check("secreto: rechazada por el escáner", /escáner/.test(cc.rewrite("lib_1", { path: "entities/Largo.md", content: "# Largo\n- [SECRET:db]", reason: "r" })))
+  check("más líneas que el tope: rechazada", /at most 25/.test(cc.rewrite("lib_1", { path: "entities/Largo.md", content: tooLong, reason: "r" })))
+  check("sin motivo: rechazada", /reason is required/.test(cc.rewrite("lib_1", { path: "entities/Largo.md", content: "# Largo\n- x", reason: "" })))
+  check("secreto: rechazada por el escáner", /scanner/.test(cc.rewrite("lib_1", { path: "entities/Largo.md", content: "# Largo\n- [SECRET:db]", reason: "r" })))
   const done = cc.rewrite("lib_1", { path: "entities/Largo.md", content: "# Largo\n- resumido: 30 hechos\n", reason: "condensar" })
-  check("con pase vigente: reescribe y guarda copia", /reescrita/.test(done) && readFileSync(largoPath, "utf8") === "# Largo\n- resumido: 30 hechos\n", done)
+  check("con pase vigente: reescribe y guarda copia", /rewritten/.test(done) && readFileSync(largoPath, "utf8") === "# Largo\n- resumido: 30 hechos\n", done)
   const consLedger = S.readLedger(dir).filter((e: { op: string }) => e.op === "consolidate")
   check("registro: op consolidate con la ruta y la copia", consLedger.length === 1 && consLedger[0].path === largoPath && existsSync(consLedger[0].backup))
   const back = await cc.rollback("wiki")

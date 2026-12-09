@@ -31,14 +31,13 @@ export function registerAdvisorTool(
       editor.add({
         name: ADVISOR_TOOL_NAME,
         description:
-          'Resuelve una solicitud de permiso: decision="allow" aprueba la ejecución de la herramienta; ' +
-          'decision="deny" la deniega (reason obligatorio).',
+          "Resolve a permission request: allow approves, deny blocks (reason required).",
         input: {
           type: "object",
           properties: {
-            requestID: { type: "string", description: "Identificador de la solicitud recibida" },
-            decision: { type: "string", enum: ["allow", "deny"], description: "allow = aprobar, deny = denegar" },
-            reason: { type: "string", description: "Motivo breve (obligatorio cuando decision=deny)" },
+            requestID: { type: "string", description: "request ID" },
+            decision: { type: "string", enum: ["allow", "deny"] },
+            reason: { type: "string", description: "short; required for deny" },
           },
           required: ["requestID", "decision"],
           additionalProperties: false,
@@ -46,7 +45,7 @@ export function registerAdvisorTool(
         output: {
           type: "object",
           properties: {
-            accepted: { type: "boolean", description: "true si la solicitud existía y quedó resuelta" },
+            accepted: { type: "boolean", description: "true if the request existed and was resolved" },
             decision: { type: "string", enum: ["allow", "deny"] },
           },
           required: ["accepted", "decision"],
@@ -57,14 +56,14 @@ export function registerAdvisorTool(
             // Validación estricta: un veredicto inválido se RECHAZA (nunca se
             // asume "allow" por defecto — eso sería fail-open).
             if (input.decision !== "allow" && input.decision !== "deny") {
-              throw new Error("decision debe ser \"allow\" o \"deny\"")
+              throw new Error('decision must be "allow" or "deny"')
             }
             const decision = input.decision
             const reason = typeof input.reason === "string" && input.reason.length > 0 ? input.reason : undefined
 
             // Regla del contrato: deny exige motivo.
             if (decision === "deny" && !reason) {
-              throw new Error("decision=deny requiere 'reason'")
+              throw new Error("decision=deny requires 'reason'")
             }
 
             const accepted = resolvePendingDecision(input.requestID, decision, reason)
