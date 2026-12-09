@@ -30,6 +30,7 @@
  */
 
 import { shadow } from "./core/shadow.js"
+import { noteFor } from "./core/silent-sentinel.js"
 import { claimForInstance } from "./core/event-claim.js"
 import { isForeignEvent } from "./events.js"
 import { closeRequest, REVIEW_CLOSE } from "./core/closing.js"
@@ -835,7 +836,7 @@ export function registerLearn(
       Effect.promise(async () => {
         await sayHidden(ctx, sessionID, text.person)
         await Effect.runPromise(
-          ctx.session.synthetic({ sessionID: sessionID as never, text: shadow(text.model), description, resume: true } as never),
+          ctx.session.synthetic({ sessionID: sessionID as never, text: await noteFor(ctx, sessionID, shadow(text.model)), description, resume: true } as never),
         ).catch((error: unknown) => console.error(`[apex.learn] aviso no entregado: ${String(error)}`))
       })
 
@@ -981,7 +982,7 @@ export function liveLearnDeps(
     isLibrarian: isLibrarianSession,
     notify: async (sessionID, text, description) => {
       await Effect.runPromise(
-        ctx.session.synthetic({ sessionID: sessionID as never, text: shadow(text), description, resume: false } as never),
+        ctx.session.synthetic({ sessionID: sessionID as never, text: await noteFor(ctx, sessionID, shadow(text)), description, resume: false } as never),
       ).catch((error: unknown) => console.error(`[apex.learn] aviso no entregado: ${String(error)}`))
     },
     reloadSkills: async () => {

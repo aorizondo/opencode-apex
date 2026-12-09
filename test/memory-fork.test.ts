@@ -58,6 +58,10 @@ check("delete: DELETE /api/session/{id}", drop.method === "DELETE" && drop.path 
 const text = F.forkNoteText("NOTA")
 check("nota: encabezado propio en inglés y luego la nota", text.startsWith(F.FORK_NOTE_HEAD) && text.endsWith("\n\nNOTA"), text)
 check("encabezado: pide solo memoria, no tocar ficheros y zero text", F.FORK_NOTE_HEAD.includes("memory tools") && F.FORK_NOTE_HEAD.includes("touch files") && F.FORK_NOTE_HEAD.includes("zero text"))
+check("encabezado: es una nota de apex (lo lee el filtro de centinela)", F.FORK_NOTE_HEAD.startsWith("Silent note:"))
+const bridgeText = F.forkNoteText("NOTA", true)
+check("raíz del puente: encabezado con U+200B, sin «zero text», con la nota al final", bridgeText.includes("​") && !bridgeText.includes("zero text") && bridgeText.includes("Only for an apex note") && bridgeText.endsWith("\n\nNOTA"), bridgeText)
+check("raíz normal: la nota no cambia", F.forkNoteText("NOTA", false) === text)
 
 console.log("\n## Permiso dentro de la copia")
 const P = DEFAULT_MEMORY_TOOLS

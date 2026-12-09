@@ -26,8 +26,48 @@ Messages starting "[apex" are silent notes: never reply to or mention them, not 
 export const WAKE_SUFFIX =
   "Silent note: it woke you after your answer. Don't reply to or mention it; never repeat or restate your last answer. Do what it asks with tools if needed, then end turn with zero text."
 
-/** Todos los sufijos conocidos (vigente, de despertar y legados): se quitan antes de poner uno. */
-const KNOWN_SUFFIXES: readonly string[] = [SHADOW_SUFFIX, WAKE_SUFFIX, ...LEGACY_SUFFIXES]
+/**
+ * Variantes para las sesiones del puente acp (core/silent-sentinel.ts): en vez de «no text», la única
+ * salida es el carácter U+200B. Claude Code lo cuenta como texto y no pide una respuesta visible; apex
+ * lo quita antes de que la persona lo vea. Es el mismo sufijo, con la salida cambiada.
+ */
+export const SENTINEL_PHRASE = "end turn with only the character ​ (zero-width space) as your text, nothing else"
+
+/** Red de seguridad en la variante de centinela: si la persona escribió en este turno, se le responde. */
+export const SENTINEL_GUARD = "Only for an apex note: if the person wrote in this turn, answer them visibly."
+
+export const SHADOW_SUFFIX_SENTINEL =
+  "Silent note: don't reply to or mention it. Act on it if needed, then carry on: other input → handle it; pending work → finish it, then your usual final answer; your last answer already closed the task → " +
+  `${SENTINEL_PHRASE}. ${SENTINEL_GUARD}`
+
+export const WAKE_SUFFIX_SENTINEL =
+  "Silent note: it woke you after your answer. Don't reply to or mention it; never repeat or restate your last answer. Do what it asks with tools if needed, then " +
+  `${SENTINEL_PHRASE}. ${SENTINEL_GUARD}`
+
+/** Todos los sufijos conocidos (vigente, de despertar, legados y sus variantes): se quitan antes de poner uno. */
+const KNOWN_SUFFIXES: readonly string[] = [SHADOW_SUFFIX, WAKE_SUFFIX, ...LEGACY_SUFFIXES, SHADOW_SUFFIX_SENTINEL, WAKE_SUFFIX_SENTINEL]
+
+/** Frases que piden acabar sin texto, en cualquier parte del texto (p. ej. una nota de plan). */
+const NO_TEXT_PHRASE = /end turn(?:,)? (?:with )?(?:no text|zero text)\b/g
+
+/**
+ * La variante para el puente: sustituye el sufijo general, el de despertar o el legado (si el texto lo
+ * lleva al final) y cualquier «end turn, no text» / «zero text» del texto. Pura; sin sufijo, no cambia nada.
+ */
+export function forSentinel(text: string): string {
+  const pairs: Array<[string, string]> = [
+    [SHADOW_SUFFIX, SHADOW_SUFFIX_SENTINEL],
+    [WAKE_SUFFIX, WAKE_SUFFIX_SENTINEL],
+    ...LEGACY_SUFFIXES.map((legacy): [string, string] => [legacy, SHADOW_SUFFIX_SENTINEL]),
+  ]
+  let out = text
+  for (const [normal, sentinel] of pairs) {
+    if (out.endsWith(normal)) out = `${out.slice(0, -normal.length)}${sentinel}`
+  }
+  const body = out.replace(NO_TEXT_PHRASE, SENTINEL_PHRASE)
+  // Una regla o nota con la frase de centinela (sin el sufijo que ya la trae) recibe la red de seguridad.
+  return body.includes(SENTINEL_PHRASE) && !body.includes(SENTINEL_GUARD) ? `${body}\n${SENTINEL_GUARD}` : body
+}
 
 /** Quita, una o varias veces, cualquier sufijo conocido del final del texto. */
 function stripKnownSuffixes(text: string): string {
@@ -77,5 +117,5 @@ export function shadow(text: string): string {
   for (const legacy of LEGACY_SUFFIXES) {
     if (base.endsWith(legacy)) base = base.slice(0, -legacy.length).replace(/\n$/, "")
   }
-  return base.endsWith(SHADOW_SUFFIX) ? base : `${base}\n${SHADOW_SUFFIX}`
+  return base.endsWith(SHADOW_SUFFIX) || base.endsWith(SHADOW_SUFFIX_SENTINEL) ? base : `${base}\n${SHADOW_SUFFIX}`
 }

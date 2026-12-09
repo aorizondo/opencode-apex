@@ -8,8 +8,8 @@
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 const grants = await import(`${APEX}/core/grants.ts`)
 const forced = await import(`${APEX}/core/forced-ask.ts`)
-const { defaultGrantsConfig } = await import(`${APEX}/core/config.ts`)
-const { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, existsSync } = await import("node:fs")
+const { defaultGrantsConfig, loadApexConfig } = await import(`${APEX}/core/config.ts`)
+const { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, existsSync, readFileSync } = await import("node:fs")
 const { tmpdir } = await import("node:os")
 const { join } = await import("node:path")
 
@@ -254,7 +254,7 @@ const hookFile = grants.grantsFile(PROJECT, base)
 grants.mutateGrantFile(hookFile, PROJECT, (list: any[], now: number) =>
   grants.addGrants(list, [candidate("external_directory", "/work/repo/*"), candidate("edit", "/work/repo/one.ts")], now, OPTS),
 )
-const hookOpts = { paths, storeRoots: [storeRoot], sessionFor: async () => ({ key: PROJECT, directory: REPO }), ttlDays: 14, base }
+const hookOpts = { paths, storeRoots: [storeRoot], sessionFor: async () => ({ key: PROJECT, directory: REPO }), ttlDays: 14, base, profile: { enabled: false, allow: [] } }
 const no = async () => false
 const yes = async () => true
 const ev = (effect: "ask" | "allow" | "deny", resources: string[], action = "external_directory", metadata?: Record<string, unknown>) =>
@@ -343,10 +343,12 @@ const replied = (requestID: string, reply: string, directory = REPO) => ({
 })
 const busFile = grants.grantsFile("project:bus", base)
 const countBus = () => grants.readGrantFile(busFile).grants.length
+const resetBus = () => rmSync(busFile, { force: true })
 
 {
   const a = bus(REPO)
   const b = bus(REPO)
+  resetBus()
   await grants.handlePermissionEvent(asked("req-one", "edit", ["/work/repo/src/a.ts"]), a)
   await grants.handlePermissionEvent(asked("req-one", "edit", ["/work/repo/src/a.ts"]), b)
   await grants.handlePermissionEvent(replied("req-one", "once"), a)
@@ -355,37 +357,42 @@ const countBus = () => grants.readGrantFile(busFile).grants.length
 }
 {
   const a = bus(REPO)
+  resetBus()
   await grants.handlePermissionEvent(asked("req-always", "edit", ["/work/repo/x.ts"]), a)
   await grants.handlePermissionEvent(replied("req-always", "always"), a)
-  check("«siempre» no crea grant (lo guarda OpenCode)", countBus() === 1)
+  check("«siempre» crea el grant estrecho (igual que «una vez»)", countBus() === 1)
   await grants.handlePermissionEvent(asked("req-reject", "edit", ["/work/repo/y.ts"]), a)
   await grants.handlePermissionEvent(replied("req-reject", "reject"), a)
   check("«rechazar» no crea grant", countBus() === 1)
 }
 {
   const a = bus(REPO)
+  resetBus()
   await grants.handlePermissionEvent(asked("req-shell", "shell", ["rm -rf /work/repo/x"]), a)
   await grants.handlePermissionEvent(replied("req-shell", "once"), a)
-  check("«una vez» sobre algo no concedible → nada", countBus() === 1)
+  check("«una vez» sobre algo no concedible → nada", countBus() === 0)
 }
 {
   const a = bus(REPO)
+  resetBus()
   await grants.handlePermissionEvent(asked("req-opaque", "edit", ["/work/repo/op.ts"], REPO, { reason: "x" }), a)
   await grants.handlePermissionEvent(replied("req-opaque", "once"), a)
-  check("«una vez» sobre un comando opaco → nada", countBus() === 1)
+  check("«una vez» sobre un comando opaco → nada", countBus() === 0)
 }
 {
   const a = bus(REPO)
+  resetBus()
   forced.markForcedAsk({ sessionID: "ses_bus", action: "edit", resources: ["/work/repo/forced.ts"] })
   await grants.handlePermissionEvent(asked("req-forced", "edit", ["/work/repo/forced.ts"]), a)
   await grants.handlePermissionEvent(replied("req-forced", "once"), a)
-  check("«una vez» sobre un ask forzado (guard o choque) → nada", countBus() === 1)
+  check("«una vez» sobre un ask forzado (guard o choque) → nada", countBus() === 0)
 }
 {
   const other = bus("/work/other")
+  resetBus()
   await grants.handlePermissionEvent(asked("req-foreign", "edit", ["/work/repo/z.ts"]), other)
   await grants.handlePermissionEvent(replied("req-foreign", "once"), other)
-  check("evento de otro directorio se ignora", countBus() === 1)
+  check("evento de otro directorio se ignora", countBus() === 0)
 }
 {
   const a = bus(REPO)
@@ -395,9 +402,10 @@ const countBus = () => grants.readGrantFile(busFile).grants.length
 }
 {
   const a = bus(REPO, false)
+  resetBus()
   await grants.handlePermissionEvent(asked("req-user-off", "edit", ["/work/repo/q.ts"]), a)
   await grants.handlePermissionEvent(replied("req-user-off", "once"), a)
-  check("fromUser false → sin altas de la persona", countBus() === 1)
+  check("fromUser false → sin altas de la persona", countBus() === 0)
 }
 {
   check("por defecto: enabled, fromUser, fromAdvisor, 14 días, 200", (() => {
@@ -535,6 +543,353 @@ console.log("variables de entorno que mueven las carpetas sensibles")
   check("$XDG_DATA_HOME/claude → nada", grants.derivePattern("external_directory", "/srv/xdgdata/claude/versions/*", env) === undefined)
   check("$XDG_CACHE_HOME entera → nada", grants.derivePattern("external_directory", "/srv/xc/x/*", env) === undefined)
   check("/srv/chatbot sigue concedible con esas variables", grants.derivePattern("external_directory", "/srv/chatbot/*", env) === "/srv/chatbot/*")
+}
+
+const statsMod = await import(`${APEX}/core/grants-stats.ts`)
+const savedMod = await import(`${APEX}/core/grants-saved.ts`)
+const { mkdirSync: mkdirS } = await import("node:fs")
+
+console.log("acciones que no pasan por el advisor")
+check("advisor: no salta webfetch ni MCP (lo decide advisor.actions)", !readFileSync(join(APEX, "advisor.ts"), "utf8").includes("userOnlyAction"))
+
+console.log("perfil seguro")
+{
+  const PROFILE_KEY = "project:profile"
+  const profOpts = {
+    paths,
+    storeRoots: [storeRoot],
+    sessionFor: async () => ({ key: PROFILE_KEY, directory: REPO }),
+    ttlDays: 14,
+    base,
+    profile: { enabled: true, allow: [] as any[] },
+  }
+  const pev = (resources: string[], action = "shell", extra: Record<string, unknown> = {}, sessionID = "ses_p") =>
+    ({ sessionID, action, resources, effect: "ask", ...extra }) as any
+  const run = async (e: any, opts: any = profOpts, advisor = false) => {
+    await grants.evaluateWithGrants(e, opts, () => advisor, no)
+    return e.effect
+  }
+  check("ls -la → allow por perfil", (await run(pev(["ls -la /work/repo"]))) === "allow")
+  check("git log --oneline → allow (subcomando de lectura)", (await run(pev(["git log --oneline -5"]))) === "allow")
+  check("npm test sin profileTests → ask (los tests no están en el perfil por defecto)", (await run(pev(["npm test"]))) === "ask")
+  check("go test ./... sin profileTests → ask", (await run(pev(["go test ./..."]))) === "ask")
+  const withTests = { ...profOpts, profile: { enabled: true, tests: true, allow: [] as any[] } }
+  check("npm test con profileTests → allow", (await run(pev(["npm test"]), withTests)) === "allow")
+  check("go test ./... con profileTests → allow", (await run(pev(["go test ./..."]), withTests)) === "allow")
+  check("npm test --watch con profileTests → ask (solo la forma exacta)", (await run(pev(["npm test --watch"]), withTests)) === "ask")
+  check("ls /etc → ask (fuera de la raíz del proyecto)", (await run(pev(["ls /etc"]))) === "ask")
+  check("cat ../x → ask (relativa que sale del proyecto)", (await run(pev(["cat ../x"]))) === "ask")
+  check("ls ~/x → ask (~ no se aprueba)", (await run(pev(["ls ~/x"]))) === "ask")
+  check("ls /proc/self → ask", (await run(pev(["ls /proc/self"]))) === "ask")
+  check("cd sin argumentos → ask (va a HOME)", (await run(pev(["cd"]))) === "ask")
+  check("ls src/a.ts (relativa dentro del proyecto) → allow", (await run(pev(["ls src/a.ts"]))) === "allow")
+  check("ls --color=/etc/x → ask (ruta en una opción)", (await run(pev(["ls --color=/etc/x"]))) === "ask")
+  check("npm test --watch → ask (solo la forma exacta)", (await run(pev(["npm test --watch"]))) === "ask")
+  check("rm -rf → ask", (await run(pev(["rm -rf /work/repo/x"]))) === "ask")
+  check("cat .env → ask", (await run(pev(["cat .env"]))) === "ask")
+  check("grep -r → ask", (await run(pev(["grep -r x ."]))) === "ask")
+  check("npm test con metadata.reason → ask", (await run(pev(["npm test"], "shell", { metadata: { reason: "x" } }))) === "ask")
+  {
+    const e = pev(["ls -la /work/repo"])
+    forced.markForcedAsk(e)
+    check("ask forzado por el guard → ask", (await run(e)) === "ask")
+  }
+  check("sesión advisor → ask (ignorada)", (await run(pev(["ls -la /work/repo"]), profOpts, true)) === "ask")
+  check("external_directory fuera de la lista → ask", (await run(pev(["/work/repo/a/*"], "external_directory"))) === "ask")
+  check("webfetch → ask (el perfil no lo cubre)", (await run(pev(["https://example.com/a"], "webfetch"))) === "ask")
+  check("MCP → ask (el perfil no lo cubre)", (await run(pev(["x"], "mcp__x__tool"))) === "ask")
+  check("perfil apagado → ls -la sigue en ask", (await run(pev(["ls -la /work/repo"]), { ...profOpts, profile: { enabled: false, allow: [] } })) === "ask")
+  const allowed = grants.validateAllowList([{ action: "external_directory", pattern: "/work/repo/*" }], paths).valid
+  check("lista allow del perfil: external del repo → allow", (await run(pev(["/work/repo/a/*"], "external_directory"), { ...profOpts, profile: { enabled: true, allow: allowed } })) === "allow")
+}
+{
+  // profileTests (opt-in): los tests se aprueban sin seguimiento; editar una definición de tests no cambia nada.
+  const TKEY = "project:profile-tests"
+  const tOpts = { paths, storeRoots: [storeRoot], sessionFor: async () => ({ key: TKEY, directory: REPO }), ttlDays: 14, base, profile: { enabled: true, tests: true, allow: [] as any[] } }
+  const te = (resources: string[], action = "shell") => ({ sessionID: "ses_t", action, resources, effect: "ask" }) as any
+  const edit = te(["/work/repo/package.json"], "edit")
+  await grants.evaluateWithGrants(edit, tOpts, () => false, no)
+  check("editar package.json: no es un grant ni un perfil (edit sigue ask)", edit.effect === "ask")
+  const npm = te(["npm test"])
+  await grants.evaluateWithGrants(npm, tOpts, () => false, no)
+  check("tras editar package.json, con profileTests: npm test sigue allow (sin seguimiento)", npm.effect === "allow")
+  const file = grants.grantsFile(TKEY, base)
+  check("el store no guarda ninguna anotación de tests", existsSync(file) ? !readFileSync(file, "utf8").includes("touched") : true)
+}
+{
+  // Campos de versiones previas (touched, touchedBy): se ignoran al leer y se quitan al escribir.
+  const LKEY = "project:legacy-fields"
+  const lFile = grants.grantsFile(LKEY, base)
+  mkdirS(grants.grantsDirectory(base), { recursive: true })
+  writeFileSync(lFile, JSON.stringify({ version: 1, project: LKEY, grants: [], touched: ["/work/repo/package.json"], touchedBy: { ses_x: { paths: ["/work/repo/package.json"], at: Date.now() } } }))
+  check("campos antiguos: se leen sin grants y sin bloquear nada", grants.readGrantFile(lFile).grants.length === 0)
+  grants.mutateGrantFile(lFile, LKEY, (list: any[]) => list, Date.now())
+  const after = JSON.parse(readFileSync(lFile, "utf8"))
+  check("campos antiguos: al escribir desaparecen touched y touchedBy", after.touched === undefined && after.touchedBy === undefined)
+}
+console.log("perfil: git de lectura y repos con claves peligrosas")
+{
+  // .git/config con fsmonitor: git ya no se aprueba por el perfil; sin esa clave, sí.
+  const gitRepo = mkdtempSync(join(tmpdir(), "apex-git-"))
+  mkdirSync(join(gitRepo, ".git"), { recursive: true })
+  writeFileSync(join(gitRepo, ".git", "config"), "[core]\n\tfsmonitor = ./hook.sh\n")
+  const gitPaths = grants.defaultGrantPaths(gitRepo, { XDG_CACHE_HOME: "/data/.cache" } as NodeJS.ProcessEnv, "/home/u", (d: string) => (d === gitRepo || d.startsWith(`${gitRepo}/`) ? gitRepo : undefined), () => undefined)
+  const gOpts = { paths: gitPaths, storeRoots: [storeRoot], sessionFor: async () => ({ key: "project:git-risky", directory: gitRepo }), ttlDays: 14, base, profile: { enabled: true, allow: [] as any[] } }
+  const gev = (command: string) => ({ sessionID: "ses_g", action: "shell", resources: [command], effect: "ask" }) as any
+  const g1 = gev("git status")
+  await grants.evaluateWithGrants(g1, gOpts, () => false, no)
+  check("git con fsmonitor en .git/config → git status ask", g1.effect === "ask" && grants.gitConfigRisky(gitRepo))
+  const ls1 = gev("ls")
+  await grants.evaluateWithGrants(ls1, gOpts, () => false, no)
+  check("el repo con fsmonitor no quita ls del perfil", ls1.effect === "allow")
+  writeFileSync(join(gitRepo, ".git", "config"), "[core]\n\tbare = false\n")
+  const g2 = gev("git status")
+  await grants.evaluateWithGrants(g2, gOpts, () => false, no)
+  check("sin claves peligrosas (cambio de mtime/tamaño) → git status allow", g2.effect === "allow")
+  rmSync(gitRepo, { recursive: true, force: true })
+}
+console.log("lista allow de la configuración")
+{
+  const v = grants.validateAllowList(
+    [
+      { action: "shell", pattern: "ls *" },
+      { action: "shell", pattern: "rm *" },
+      { action: "shell", pattern: "*" },
+      { action: "external_directory", pattern: "/*" },
+      { action: "external_directory", pattern: "/work/repo/*" },
+      { action: "shell", pattern: "cat .env *" },
+      { action: "mcp__x__tool", pattern: "x" },
+      { action: "read", pattern: "/work/repo/a.ts" },
+      { action: "edit", pattern: "/work/repo/*" },
+    ],
+    paths,
+  )
+  const valid = v.valid.map((g: any) => g.pattern)
+  const rejected = v.rejected.map((r: any) => r.entry.pattern)
+  check("allow: ls * válido", valid.includes("ls *"))
+  check("allow: raíz del repo válida", valid.includes("/work/repo/*"))
+  check("allow: archivo exacto válido", valid.includes("/work/repo/a.ts"))
+  check("allow: rm * rechazado", rejected.includes("rm *"))
+  check("allow: comodín suelto rechazado", rejected.includes("*"))
+  check("allow: /* rechazado", rejected.includes("/*"))
+  check("allow: .env rechazado", rejected.includes("cat .env *"))
+  check("allow: acción MCP rechazada", rejected.includes("x"))
+  check("allow: edit con comodín rechazado", rejected.includes("/work/repo/*") && v.rejected.some((r: any) => r.entry.action === "edit"))
+}
+
+console.log("lista allow: orígenes de webfetch")
+{
+  const w = grants.validateAllowList(
+    [
+      { action: "webfetch", pattern: "https://example.com/*" },
+      { action: "webfetch", pattern: "https://example.com/a/*" },
+      { action: "webfetch", pattern: "http://localhost:8080/*" },
+      { action: "webfetch", pattern: "http://localhost:8080/x" },
+      { action: "webfetch", pattern: "https://*/*" },
+    ],
+    paths,
+  )
+  const ok = w.valid.map((g: any) => g.pattern)
+  check("allow webfetch: origen público https://host/* válido", ok.includes("https://example.com/*"))
+  check("allow webfetch: ruta bajo el origen rechazada (no es un origen)", !ok.includes("https://example.com/a/*"))
+  check("allow webfetch: origen local con /* rechazado (solo URL exacta)", !ok.includes("http://localhost:8080/*"))
+  check("allow webfetch: URL exacta local válida", ok.includes("http://localhost:8080/x"))
+  check("allow webfetch: comodín en el host rechazado", !ok.includes("https://*/*"))
+}
+
+console.log("configuración de confianza: allow y profileTests no vienen del proyecto")
+{
+  const root = mkdtempSync(join(tmpdir(), "apex-trust-"))
+  const projectDir = join(root, "proj")
+  const home = join(root, "home")
+  const configDir = join(root, "cfg")
+  mkdirSync(join(projectDir, ".opencode"), { recursive: true })
+  mkdirSync(home, { recursive: true })
+  // El agente escribe el fichero del proyecto: intenta activar tests y una regla.
+  writeFileSync(
+    join(projectDir, ".opencode", "opencode-apex.jsonc"),
+    JSON.stringify({ grants: { profileTests: true, allow: [{ action: "shell", pattern: "rm *" }] } }),
+  )
+  const local = await loadApexConfig({ projectDir, home, configDir })
+  check("config: profileTests del fichero del proyecto se ignora", local.config.grants.profileTests === false)
+  check("config: allow del fichero del proyecto se ignora", local.config.grants.allow.length === 0)
+  const inline = await loadApexConfig({ projectDir, home, configDir, options: { grants: { profileTests: true, allow: [{ action: "shell", pattern: "git status *" }] } } })
+  check("config: profileTests inline sí cuenta", inline.config.grants.profileTests === true)
+  check("config: allow inline sí cuenta", inline.config.grants.allow.some((r: any) => r.pattern === "git status *"))
+  mkdirSync(join(configDir, "opencode"), { recursive: true })
+  writeFileSync(join(configDir, "opencode", "opencode-apex.jsonc"), JSON.stringify({ grants: { allow: [{ action: "shell", pattern: "ls *" }] } }))
+  const global = await loadApexConfig({ projectDir, home, configDir })
+  check("config: allow global sí cuenta", global.config.grants.allow.some((r: any) => r.pattern === "ls *"))
+  rmSync(root, { recursive: true, force: true })
+}
+
+console.log("«siempre» saneado")
+{
+  const rules = [
+    { id: "1", projectID: "p", action: "shell", resource: "rm *" },
+    { id: "2", projectID: "p", action: "shell", resource: "ls *" },
+    { id: "3", projectID: "p", action: "external_directory", resource: "/*" },
+    { id: "4", projectID: "p", action: "external_directory", resource: "/work/repo/*" },
+    { id: "5", projectID: "p", action: "shell", resource: "sort *" },
+    { id: "7", projectID: "p", action: "shell", resource: "rm -rf *" },
+  ]
+  const removedIds: string[] = []
+  const common = {
+    projectID: "p",
+    action: "shell",
+    patterns: ["rm *", "ls *", "sort *"],
+    remove: async (id: string) => {
+      removedIds.push(id)
+      return true
+    },
+    isDangerous: (a: string, res: string) => grants.isDangerousSavedRule(a, res, paths),
+    wait: async () => {},
+  }
+  const r = await savedMod.cleanupAlwaysRules({ ...common, list: async () => ({ data: rules }) })
+  check("siempre: quita rm * y sort *", JSON.stringify(r.removed) === JSON.stringify(["rm *", "sort *"]))
+  check("siempre: conserva ls *", r.kept.includes("ls *"))
+  check("siempre: no toca reglas de otra acción ni ajenas a la respuesta", JSON.stringify(removedIds) === JSON.stringify(["1", "5"]))
+  const flat = await savedMod.cleanupAlwaysRules({ ...common, removedIds: undefined, list: async () => rules })
+  check("siempre: el cuerpo plano (sin sobre) también vale", flat.removed.length === 2)
+  let calls = 0
+  let waited = 0
+  const retry = await savedMod.cleanupAlwaysRules({
+    ...common,
+    patterns: ["rm *"],
+    list: async () => {
+      calls++
+      return calls === 1 ? { data: [] } : { data: [{ id: "9", projectID: "p", action: "shell", resource: "rm *" }] }
+    },
+    wait: async (ms: number) => {
+      waited += ms
+    },
+  })
+  check("siempre: reintenta una vez si las reglas aún no están", calls === 2 && waited > 0 && retry.removed.length === 1)
+  let calls2 = 0
+  const none = await savedMod.cleanupAlwaysRules({ ...common, list: async () => (calls2++, { data: [] }) })
+  check("siempre: sin reglas tras reintentar → no hace nada", calls2 === 2 && none.found === 0 && none.removed.length === 0)
+  const refused = await savedMod.cleanupAlwaysRules({ ...common, remove: async () => false, list: async () => ({ data: rules }) })
+  check("siempre: si el borrado falla, no se cuenta como quitada", refused.removed.length === 0)
+  check("siempre: filas mal formadas se descartan", savedMod.parseSavedList({ data: [{ id: 1 }, { id: "a", action: "shell", resource: "ls *" }] }).length === 1)
+  const danger = (a: string, res: string) => grants.isDangerousSavedRule(a, res, paths)
+  check("peligrosa: /* y /tmp/* y /workspace/*", danger("external_directory", "/*") && danger("external_directory", "/tmp/*") && danger("external_directory", "/workspace/*"))
+  check("segura: /work/repo/*", !danger("external_directory", "/work/repo/*"))
+  check("peligrosa: rm *, sed *, sort *, find *, curl *", ["rm *", "sed *", "sort *", "find *", "curl *"].every((p) => danger("shell", p)))
+  check("segura: ls *, grep *, git status *, cd *", ["ls *", "grep *", "git status *", "cd *"].every((p) => !danger("shell", p)))
+  check("peligrosa: rm -rf x (exacta)", danger("shell", "rm -rf x"))
+  check("segura: npm test (exacta)", !danger("shell", "npm test"))
+  check("shell y external_directory con comodín suelto: peligrosos", danger("shell", "*") && danger("external_directory", "*"))
+  check("MCP «siempre» con * se conserva (elección de la persona)", !danger("mcp__x__tool", "*"))
+  check("read «siempre» se conserva", !danger("read", "/work/repo/*"))
+  check("edit «siempre» con comodín se conserva", !danger("edit", "/work/repo/*"))
+  check("webfetch https://opencode.ai/* se conserva", !danger("webfetch", "https://opencode.ai/*"))
+  check("fichero exacto: seguro", !danger("edit", "/work/repo/a.ts"))
+  check("shell rm * se borra", danger("shell", "rm *"))
+  // Explotación: «siempre» sobre /workspace/x guarda /workspace/* (o una carpeta que contiene la sesión).
+  const inWorkspace = grants.withSession(paths, "/workspace/x")
+  check("siempre en /workspace/x guarda /workspace/* → se borra", grants.isDangerousSavedRule("external_directory", "/workspace/*", inWorkspace))
+  check("carpeta que contiene la sesión (/work/repo/* con sesión /work/repo) → se borra", grants.isDangerousSavedRule("external_directory", "/work/repo/*", grants.withSession(paths, "/work/repo")))
+  check("subcarpeta que no contiene la sesión (/work/repo/sub/* con sesión /work/repo) → se queda", !grants.isDangerousSavedRule("external_directory", "/work/repo/sub/*", grants.withSession(paths, "/work/repo")))
+  // Sin cambiar nada: solo las reglas de este proyecto.
+  const other = await savedMod.cleanupAlwaysRules({
+    ...common,
+    list: async () => ({ data: [{ id: "8", projectID: "otro", action: "shell", resource: "rm *" }] }),
+  })
+  check("siempre: una regla de otro proyecto no se toca", other.found === 0 && other.removed.length === 0 && removedIds.every((id) => id !== "8"))
+}
+{
+  // «siempre» dispara la limpieza con los patrones de OpenCode; «una vez» y los casos bloqueados no.
+  const calls: any[] = []
+  const base2 = { ...bus(REPO), onAlways: async (info: any) => void calls.push(info) }
+  const a = base2
+  const ask = (id: string, save: string[], resources: string[], metadata?: Record<string, unknown>) => ({
+    type: "permission.asked",
+    location: { directory: REPO },
+    data: { id, sessionID: "ses_bus", action: "shell", resources, save, ...(metadata ? { metadata } : {}) },
+  })
+  const reply = (id: string, value: string) => ({ type: "permission.replied", location: { directory: REPO }, data: { sessionID: "ses_bus", requestID: id, reply: value } })
+  resetBus()
+  await grants.handlePermissionEvent(ask("req-al", ["ls *", "rm *"], ["ls -la /work/repo"]), a)
+  await grants.handlePermissionEvent(reply("req-al", "always"), a)
+  check("siempre: llama a la limpieza con los patrones de OpenCode", calls.length === 1 && JSON.stringify(calls[0].patterns) === JSON.stringify(["ls *", "rm *"]))
+  check("siempre: crea el grant estrecho de la petición", countBus() === 1)
+  await grants.handlePermissionEvent(ask("req-once", ["ls *"], ["ls -la /work/repo"]), a)
+  await grants.handlePermissionEvent(reply("req-once", "once"), a)
+  check("una vez: no llama a la limpieza", calls.length === 1)
+  await grants.handlePermissionEvent(ask("req-op", ["rm *"], ["ls -la /work/repo"], { reason: "x" }), a)
+  await grants.handlePermissionEvent(reply("req-op", "always"), a)
+  check("siempre sobre un comando opaco: no llama a la limpieza", calls.length === 1)
+}
+{
+  // La limpieza de «siempre» va en segundo plano: una que no termina nunca no bloquea el bus.
+  let started = false
+  const hang = { ...bus(REPO), onAlways: () => ((started = true), new Promise(() => {})) }
+  const askH = { type: "permission.asked", location: { directory: REPO }, data: { id: "req-hang", sessionID: "ses_bus", action: "shell", resources: ["ls -la /work/repo"], save: ["ls *"] } }
+  const replyH = { type: "permission.replied", location: { directory: REPO }, data: { sessionID: "ses_bus", requestID: "req-hang", reply: "always" } }
+  resetBus()
+  await grants.handlePermissionEvent(askH, hang)
+  await grants.handlePermissionEvent(replyH, hang)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  check("siempre: la limpieza se lanza sin esperarla (el bus vuelve aunque no termine)", started)
+}
+
+console.log("contador por nivel")
+{
+  const dayKey = new Date().toISOString().slice(0, 10)
+  const CNT = "project:cnt"
+  const cntFile = statsMod.statsFile(grants.grantsDirectory(base))
+  const cntOpts = { paths, storeRoots: [storeRoot], sessionFor: async () => ({ key: CNT, directory: REPO }), ttlDays: 14, base, profile: { enabled: true, allow: [] as any[] } }
+  const busCnt = { ...bus(REPO), sessionFor: async () => ({ key: CNT, directory: REPO }) }
+  const ev = (resources: string[], sessionID = "ses_cnt") => ({ sessionID, action: "shell", resources, effect: "ask" }) as any
+  const lsEv = ev(["ls -la /work/repo"])
+  await grants.evaluateWithGrants(lsEv, cntOpts, () => false, no)
+  const rmEv = ev(["rm -rf /work/repo/zz"])
+  await grants.evaluateWithGrants(rmEv, cntOpts, () => false, no)
+  await grants.handlePermissionEvent({ type: "permission.asked", location: { directory: REPO }, data: { id: "req-cnt", sessionID: "ses_cnt", action: "shell", resources: ["rm -rf /work/repo/zz"] } }, busCnt)
+  await grants.handlePermissionEvent({ type: "permission.replied", location: { directory: REPO }, data: { sessionID: "ses_cnt", requestID: "req-cnt", reply: "reject" } }, busCnt)
+  statsMod.flushStats(cntFile, Date.now(), { force: true })
+  const c = statsMod.readStats(cntFile).days[dayKey]?.[CNT]
+  check("contador: perfil 1", c?.profile === 1)
+  check("contador: no cubierto 1 y llegó a la persona 1 → advisor 0", c?.uncovered === 1 && c?.matched === 1 && statsMod.advisorShare(c) === 0)
+  check("contador: tú 1 y rechazar 1", c?.user === 1 && c?.reject === 1)
+  check("contador: resumen con el porcentaje que no llegó a ti", statsMod.renderStats(statsMod.readStats(cntFile), CNT, Date.now(), 7).includes("50%"))
+}
+{
+  const f = join(base, "lockstats", "stats.json")
+  statsMod.bump(f, "k", "profile", NOW)
+  mkdirS(`${f}.lock`, { recursive: true })
+  statsMod.bump(f, "k", "grants", NOW + 1)
+  check("contador: con el bloqueo ocupado no se escribe", statsMod.flushStats(f, NOW + 1, { force: true, waitMs: 50 }) === false)
+  rmSync(`${f}.lock`, { recursive: true, force: true })
+  check("contador: al liberarse, se vuelca lo pendiente", statsMod.flushStats(f, NOW + 2, { force: true }) === true)
+  const c = statsMod.readStats(f).days["2026-12-09"]?.k
+  check("contador: ambos niveles escritos", c?.profile === 1 && c?.grants === 1)
+  statsMod.bump(f, "k", "profile", NOW - 40 * DAY)
+  statsMod.flushStats(f, NOW + 3, { force: true })
+  const old = new Date(NOW - 40 * DAY).toISOString().slice(0, 10)
+  check("contador: lo de hace 40 días sale de la retención", statsMod.readStats(f).days[old] === undefined)
+}
+{
+  // Volcado sin esperar: un bloqueo ocupado se salta al instante, y el intento cuenta como volcado.
+  const g = join(base, "nowait", "stats.json")
+  const day = new Date(NOW).toISOString().slice(0, 10)
+  statsMod.bump(g, "k", "profile", NOW) // primer volcado automático: lastFlushAt = NOW
+  statsMod.bump(g, "k", "profile", NOW + 1) // pendiente: aún no toca volcar
+  mkdirS(`${g}.lock`, { recursive: true })
+  const t0 = Date.now()
+  const busy = statsMod.flushStats(g, NOW + 100_000)
+  check("contador sin esperar: bloqueo ocupado → false al instante", busy === false && Date.now() - t0 < 150)
+  rmSync(`${g}.lock`, { recursive: true, force: true })
+  check("contador: tras un intento fallido no se reintenta en la siguiente petición", statsMod.flushStats(g, NOW + 101_000) === true && statsMod.readStats(g).days[day]?.k?.profile === 1)
+  check("contador: el volcado forzado escribe lo pendiente", statsMod.flushStats(g, NOW + 102_000, { force: true }) === true && statsMod.readStats(g).days[day]?.k?.profile === 2)
+}
+{
+  const c = { ...statsMod.emptyCounts(), profile: 2, grants: 1, uncovered: 10, matched: 4, user: 4 }
+  const text = statsMod.renderStats({ version: 1, days: { "2026-12-09": { K: c } } }, "K", NOW, 7)
+  check("render: advisor = no cubiertas − llegaron a la persona", statsMod.advisorShare(c) === 6)
+  check("render: porcentaje que no llegó a ti (9 de 13)", text.includes("69%"))
+  check("render: cabecera en español", text.includes("no llegó a ti") && text.includes("tú"))
+  check("resumen: una petición no cubierta se marca y se recupera una vez", (statsMod.markUncovered("kk", NOW), statsMod.takeUncovered("kk", NOW)) === true && statsMod.takeUncovered("kk", NOW) === false)
 }
 
 console.log(`\n${passed} ok, ${failed} fallos`)

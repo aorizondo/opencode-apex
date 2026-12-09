@@ -18,6 +18,7 @@
  */
 
 import { shadow } from "./core/shadow.js"
+import { noteFor } from "./core/silent-sentinel.js"
 import { Effect, Stream } from "effect"
 import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
@@ -145,7 +146,7 @@ async function say(ctx: Plugin.Context, sessionID: string, text: Settled, descri
   await sayHidden(ctx, sessionID, text.person)
   try {
     await Effect.runPromise(
-      ctx.session.synthetic({ sessionID: sessionID as never, text: shadow(text.model), description, resume: true } as never),
+      ctx.session.synthetic({ sessionID: sessionID as never, text: await noteFor(ctx, sessionID, shadow(text.model)), description, resume: true } as never),
     )
   } catch (error) {
     console.error(`[apex.ui] no se pudo dejar el aviso en la sesión: ${String(error)}`)

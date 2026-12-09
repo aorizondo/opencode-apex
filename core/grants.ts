@@ -31,14 +31,18 @@
  */
 
 import { createHash, randomUUID } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs"
+import { acquireLock, writeAtomic } from "./grants-io.js"
 import { homedir } from "node:os"
 import { isAbsolute, join, posix } from "node:path"
 import { Effect, Stream } from "effect"
 import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import type { GrantsConfig } from "./config.js"
-import { configDirectory, stateDirectory } from "./server-endpoint.js"
+import { configDirectory, readServerPassword, resolveServerEndpoint, stateDirectory } from "./server-endpoint.js"
+import { claimForInstance } from "./event-claim.js"
+import { bump, flushStats, markUncovered, readStats, renderStats, requestKey, statsFile, takeUncovered } from "./grants-stats.js"
+import { cleanupAlwaysRules } from "./grants-saved.js"
 import { isAdvisorSession } from "./advisor-session.js"
 import { ADVISOR_AGENT_ID } from "./advisor-agent.js"
 import { memoryForkRoot } from "./memory-fork.js"
@@ -643,7 +647,8 @@ export function grantsFromOnce(action: string, resources: readonly string[], pat
 
 /** Respuesta de la persona: solo «una vez» concede, y nunca si la petición fue forzada. */
 export function grantsForReply(reply: unknown, asked: AskedRequest, paths: GrantPaths): NewGrant[] | undefined {
-  if (reply !== "once" || asked.blocked) return undefined
+  // «Siempre» también crea los grants estrechos; lo amplio que guardó OpenCode se limpia aparte (onAlways).
+  if ((reply !== "once" && reply !== "always") || asked.blocked) return undefined
   return grantsFromOnce(asked.action, asked.resources, paths, { source: "user", sessionID: asked.sessionID, opaque: asked.opaque })
 }
 
@@ -655,6 +660,10 @@ export interface GrantFile {
   readonly version: 1
   readonly project: string
   readonly grants: Grant[]
+}
+/** Estado que usan las lecturas y escrituras del store. */
+export interface GrantStore {
+  grants: Grant[]
 }
 
 export function grantsDirectory(base: string = stateDirectory()): string {
@@ -682,8 +691,11 @@ function isGrant(value: unknown): value is Grant {
   )
 }
 
-/** Lista del fichero; vacía si no existe o está corrupto (se avisa en el log). */
-export function readGrantFile(file: string): { project?: string; grants: Grant[] } {
+/**
+ * Lista del fichero; vacía si no existe o está corrupto (se avisa en el log). Los campos antiguos
+ * `touched` y `touchedBy` (versiones previas) se ignoran y se quitan al siguiente escribir.
+ */
+export function readGrantFile(file: string): GrantStore & { project?: string } {
   if (!existsSync(file)) return { grants: [] }
   try {
     const raw = JSON.parse(readFileSync(file, "utf8")) as Partial<GrantFile>
@@ -695,48 +707,34 @@ export function readGrantFile(file: string): { project?: string; grants: Grant[]
   }
 }
 
-function writeAtomic(file: string, content: string): void {
-  mkdirSync(join(file, ".."), { recursive: true })
-  const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`
-  writeFileSync(tmp, content)
-  renameSync(tmp, file)
-}
-
 /**
- * Bloqueo por mkdir con espera acotada. Devuelve la función que lo libera, o undefined si no se
- * consigue en `waitMs` (la escritura se salta: nunca se escribe sin bloqueo).
+ * Cambia la lista del proyecto bajo bloqueo: relee lo que hay AHORA (otra instancia pudo
+ * escribir), aplica `change` y escribe. Devuelve el estado nuevo, o undefined si no se pudo
+ * bloquear (nada se escribe: así un grant revocado no vuelve por una copia vieja).
  */
-function acquireLock(file: string, waitMs: number): (() => void) | undefined {
-  mkdirSync(join(file, ".."), { recursive: true })
-  const lock = `${file}.lock`
-  const deadline = Date.now() + waitMs
-  for (;;) {
-    try {
-      mkdirSync(lock)
-      return () => rmSync(lock, { recursive: true, force: true })
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") return undefined
-    }
-    let stale = false
-    try {
-      stale = Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS
-    } catch {
-      stale = false
-    }
-    if (stale) {
-      rmSync(lock, { recursive: true, force: true })
-      continue
-    }
-    if (Date.now() >= deadline) return undefined
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2 + Math.floor(Math.random() * 6))
+export function updateGrantFile(
+  file: string,
+  project: string,
+  change: (current: GrantStore, now: number) => GrantStore,
+  now: number = Date.now(),
+  waitMs: number = LOCK_WAIT_MS,
+): GrantStore | undefined {
+  const release = acquireLock(file, waitMs)
+  if (!release) {
+    console.warn(`[apex.grants] bloqueo ocupado en ${file}; no se escribe`)
+    return undefined
+  }
+  try {
+    const next = change({ grants: readGrantFile(file).grants }, now)
+    const body: GrantFile = { version: 1, project, grants: next.grants }
+    writeAtomic(file, `${JSON.stringify(body, null, 2)}\n`)
+    return next
+  } finally {
+    release()
   }
 }
 
-/**
- * Cambia la lista del proyecto bajo bloqueo: relee lo que hay AHORA (otra instancia pudo
- * escribir), aplica `change` y escribe. Devuelve la lista nueva, o undefined si no se pudo
- * bloquear (nada se escribe: así un grant revocado no vuelve por una copia vieja).
- */
+/** Cambia solo los grants del proyecto. */
 export function mutateGrantFile(
   file: string,
   project: string,
@@ -744,18 +742,7 @@ export function mutateGrantFile(
   now: number = Date.now(),
   waitMs: number = LOCK_WAIT_MS,
 ): Grant[] | undefined {
-  const release = acquireLock(file, waitMs)
-  if (!release) {
-    console.warn(`[apex.grants] bloqueo ocupado en ${file}; no se escribe`)
-    return undefined
-  }
-  try {
-    const next = change(readGrantFile(file).grants, now)
-    writeAtomic(file, `${JSON.stringify({ version: 1, project, grants: next } satisfies GrantFile, null, 2)}\n`)
-    return next
-  } finally {
-    release()
-  }
+  return updateGrantFile(file, project, (current, at) => ({ grants: change(current.grants, at) }), now, waitMs)?.grants
 }
 
 /** Caducidad para un grant creado o usado en `now`. ttlDays 0 = sin caducidad. */
@@ -841,6 +828,8 @@ export interface SessionInfo {
   readonly key: string
   /** Directorio de la sesión. */
   readonly directory: string
+  /** projectID tal cual lo da OpenCode (incluido `global`): la API de reglas guardadas lo pide así. */
+  readonly projectID?: string
 }
 
 /**
@@ -851,7 +840,7 @@ export function projectKeyFromInfo(info: { projectID?: unknown; directory?: unkn
   const directory = typeof info.directory === "string" && info.directory.length > 0 ? info.directory : fallbackDir
   const id = typeof info.projectID === "string" ? info.projectID : ""
   const key = id.length > 0 && id !== "global" ? `project:${id}` : directory
-  return { key, directory }
+  return { key, directory, ...(id.length > 0 ? { projectID: id } : {}) }
 }
 
 const sessionCache = new Map<string, SessionInfo>()
@@ -893,12 +882,177 @@ export function handleSessionMoved(event: { type: string; data?: unknown }): str
 // Hook permission.evaluate
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Perfil seguro y lista de la configuración
+// ---------------------------------------------------------------------------
+
+/** Tests del proyecto que aprueba el perfil con `grants.profileTests` (opt-in), solo en estas formas exactas. */
+export const TEST_COMMANDS: ReadonlySet<string> = new Set([
+  "npm test",
+  "npm run test",
+  "bun test",
+  "bun run test",
+  "pnpm test",
+  "yarn test",
+  "pytest",
+  "go test ./...",
+  "cargo test",
+])
+
+export interface AllowEntry {
+  readonly action: string
+  readonly pattern: string
+}
+
+/**
+ * Valida la lista `grants.allow` de la configuración con las reglas de siempre: acción concedible,
+ * sin comodín suelto, y el patrón debe ser exactamente lo que apex derivaría para él (nada destructivo,
+ * sensible ni fuera de la lista). Las válidas salen como grants de origen usuario, sin caducidad.
+ */
+export function validateAllowList(
+  entries: readonly AllowEntry[],
+  paths: GrantPaths,
+): { valid: Grant[]; rejected: { entry: AllowEntry; reason: string }[] } {
+  const valid: Grant[] = []
+  const rejected: { entry: AllowEntry; reason: string }[] = []
+  entries.forEach((entry, index) => {
+    const reject = (reason: string) => rejected.push({ entry, reason })
+    if (!GRANTABLE.has(entry.action)) return reject("acción no concedible")
+    const pattern = entry.pattern.trim()
+    if (pattern === "" || pattern === "*") return reject("comodín suelto")
+    let ok: boolean
+    if (entry.action === "shell" && pattern.endsWith(" *")) {
+      const base = pattern.slice(0, -2)
+      ok = !base.includes("*") && derivePattern("shell", `${base} x`, paths) === pattern
+    } else if (entry.action === "webfetch" && pattern.endsWith("/*")) {
+      // Origen `https://host/*`: solo si apex lo derivaría así (un host local o privado solo admite la URL exacta).
+      const origin = pattern.slice(0, -2)
+      ok = !origin.includes("*") && urlPattern(origin) === pattern
+    } else if (entry.action === "external_directory") {
+      ok = pattern.endsWith("/*") && derivePattern(entry.action, pattern, paths) === pattern
+    } else {
+      ok = !pattern.includes("*") && derivePattern(entry.action, pattern, paths) === pattern
+    }
+    if (!ok) return reject("no es una regla que apex concedería (destructiva, sensible o fuera de la lista)")
+    valid.push({ id: `allow:${index}`, action: entry.action, pattern, source: "user", createdAt: 0, lastUsedAt: 0, expiresAt: NO_EXPIRY, hits: 0 })
+  })
+  return { valid, rejected }
+}
+
+/** Proyecto del que cuelgan los recursos de la sesión: su raíz con `.git` (o el propio directorio de la sesión). */
+function projectRootOf(paths: GrantPaths): string | undefined {
+  if (!paths.sessionDir) return undefined
+  return paths.rootOf?.(paths.sessionDir) ?? paths.sessionDir
+}
+
+/** Claves de git que hacen que ejecute otra cosa: fsmonitor, diff/merge externos, filtros, textconv, pager, comandos. */
+const GIT_RISKY = /fsmonitor|external|textconv|filter\.|pager|command/i
+const gitRiskCache = new Map<string, { stamp: string; risky: boolean }>()
+
+/** ¿Este fichero contiene una de esas claves? Cacheado por mtime y tamaño; ante un error, sí (lado seguro). */
+function riskyGitFile(file: string): boolean {
+  if (!existsSync(file)) return false
+  try {
+    const info = statSync(file)
+    const stamp = `${info.mtimeMs}:${info.size}`
+    const hit = gitRiskCache.get(file)
+    if (hit && hit.stamp === stamp) return hit.risky
+    const risky = GIT_RISKY.test(readFileSync(file, "utf8"))
+    gitRiskCache.set(file, { stamp, risky })
+    return risky
+  } catch {
+    return true
+  }
+}
+
+/** ¿El repo de `root` puede hacer que git ejecute comandos? Entonces el perfil no aprueba sus lecturas. */
+export function gitConfigRisky(root: string): boolean {
+  return [join(root, ".git", "config"), join(root, ".gitattributes"), join(root, ".git", "info", "attributes")].some(riskyGitFile)
+}
+
+const PROFILE_REFUSED_ROOTS = /^\/(proc|sys|dev)(\/|$)/
+
+/** Una ruta ya absoluta: dentro de la raíz del proyecto, fuera de sensibles y de `.git`, /proc, /sys y /dev. */
+function insideProject(abs: string, root: string, paths: GrantPaths): boolean {
+  if (PROFILE_REFUSED_ROOTS.test(abs) || !isWithin(abs, root) || abs.split("/").includes(".git")) return false
+  if (paths.sensitive.some((sensitive) => isWithin(abs, sensitive) || isWithin(sensitive, abs))) return false
+  return isWithin(realOf(abs, paths), realOf(root, paths))
+}
+
+/**
+ * Argumentos de un comando de lectura: las rutas (relativas a la sesión o absolutas) deben quedar
+ * dentro de la raíz del proyecto. `~` y `$` no se aprueban; `cd` sin argumentos (va a HOME) tampoco.
+ */
+function pathArgsInside(command: string, root: string, paths: GrantPaths): boolean {
+  const [name = "", ...words] = command.split(" ")
+  if (name === "cd" && words.length === 0) return false
+  for (const word of words) {
+    if (word.includes("$") || word.startsWith("~")) return false
+    const value = word.startsWith("-") && word.includes("=") ? word.slice(word.indexOf("=") + 1) : word
+    if (!value.startsWith("/") && !value.startsWith(".") && !value.includes("/")) continue
+    const abs = value.startsWith("/") ? posix.normalize(value) : posix.normalize(posix.join(paths.sessionDir ?? root, value))
+    if (!insideProject(abs, root, paths)) return false
+  }
+  return true
+}
+
+/** Lectura de shell que el perfil aprueba: rutas dentro del proyecto y, para git, un repo sin claves peligrosas. */
+function profileReadAllowed(pattern: string, command: string, paths: GrantPaths): boolean {
+  const root = projectRootOf(paths)
+  if (!root) return false
+  if (pattern.startsWith("git ") && gitConfigRisky(root)) return false
+  return pathArgsInside(command, root, paths)
+}
+
+/**
+ * Lo que el perfil aprueba sin grant guardado, para TODOS los recursos o ninguno:
+ *   - shell de lectura (`<cmd> *`, la misma clasificación que los grants) con rutas dentro del proyecto;
+ *   - los tests de TEST_COMMANDS, solo si `tests` (opt-in, `grants.profileTests`); sin seguimiento;
+ *   - la lista `grants.allow` de la configuración (ya validada).
+ * El perfil no mira la razón del guard ni los asks forzados: eso lo decide el llamador.
+ */
+export function profileAllows(event: EvaluationEvent, paths: GrantPaths, opts: { tests?: boolean; allow: readonly Grant[] }): boolean {
+  if (event.resources.length === 0) return false
+  return event.resources.every((resource) => {
+    if (event.action === "shell") {
+      const command = resource.replace(/\s+/g, " ").trim()
+      if (opts.tests === true && TEST_COMMANDS.has(command)) return true
+      const pattern = derivePattern("shell", resource, paths)
+      if (pattern !== undefined && pattern.endsWith(" *") && profileReadAllowed(pattern, command, paths)) return true
+    }
+    return opts.allow.some((grant) => covers(grant, event.action, resource, paths))
+  })
+}
+
+/**
+ * «Siempre» de OpenCode: ¿la regla guardada es peligrosa, es decir, apex no la concedería tal cual?
+ * Solo se miran shell y external_directory; el resto (MCP, ficheros, webfetch, task…) es elección
+ * explícita de la persona y se conserva.
+ *   - shell: un comodín suelto, o lo que apex derivaría no es la misma regla (`rm *`, `sed *`,
+ *     `sort *`…). `<cmd> *` se compara con `<cmd> x`.
+ *   - external_directory: un comodín suelto, una carpeta que no apex derivaría (`/*`, `/workspace/*`),
+ *     o una carpeta que contiene o es la sesión (`/workspace/x` guardado como `/workspace/*`).
+ */
+export function isDangerousSavedRule(action: string, resource: string, paths: GrantPaths): boolean {
+  if (action !== "shell" && action !== "external_directory") return false
+  if (resource.trim() === "*") return true
+  if (action === "shell") {
+    const generated = resource.endsWith(" *") ? derivePattern("shell", `${resource.slice(0, -2)} x`, paths) : derivePattern("shell", resource, paths)
+    return generated !== resource
+  }
+  if (derivePattern(action, resource, paths) !== resource) return true
+  const dir = externalDir(resource)
+  return dir !== undefined && coversSession(dir, paths)
+}
+
 export interface EvaluationEvent {
   sessionID: string
   agent?: string
   action: string
   resources: readonly string[]
   metadata?: Record<string, unknown>
+  /** Origen de la llamada (`{ type, messageID, id }`): el id identifica la petición entre el hook y el bus. */
+  source?: unknown
   effect: "allow" | "deny" | "ask"
   message?: string
 }
@@ -940,17 +1094,18 @@ export function applyGrantsToEvent(event: EvaluationEvent, grants: readonly Gran
 }
 
 /** Caché de lecturas del store por fichero, validada por mtime y tamaño (varias instancias escriben). */
-const readCache = new Map<string, { stamp: string; grants: Grant[] }>()
+const readCache = new Map<string, { stamp: string; store: GrantStore }>()
 
-function readGrantsCached(file: string): Grant[] {
-  if (!existsSync(file)) return []
+function readStoreCached(file: string): GrantStore {
+  if (!existsSync(file)) return { grants: [] }
   const info = statSync(file)
   const stamp = `${info.mtimeMs}:${info.size}`
   const hit = readCache.get(file)
-  if (hit && hit.stamp === stamp) return hit.grants
-  const grants = readGrantFile(file).grants
-  readCache.set(file, { stamp, grants })
-  return grants
+  if (hit && hit.stamp === stamp) return hit.store
+  const read = readGrantFile(file)
+  const store = { grants: read.grants }
+  readCache.set(file, { stamp, store })
+  return store
 }
 
 export interface HookOptions {
@@ -959,6 +1114,9 @@ export interface HookOptions {
   readonly sessionFor: (sessionID: string) => Promise<SessionInfo>
   readonly ttlDays: number
   readonly base?: string
+  /** Perfil seguro (ver profileAllows). `enabled: false` lo apaga; `allow` es la lista ya validada. */
+  /** `tests`: aprueba los tests de TEST_COMMANDS sin grant (opt-in, `grants.profileTests`). */
+  readonly profile: { readonly enabled: boolean; readonly tests?: boolean; readonly allow: readonly Grant[] }
 }
 
 /** Hook de `permission.evaluate`: ask → allow si los grants lo cubren. Nunca toca un deny. */
@@ -986,16 +1144,32 @@ export async function evaluateWithGrants(
   const session = await opts.sessionFor(event.sessionID)
   const paths = withSession(opts.paths, session.directory)
   const file = grantsFile(session.key, opts.base)
+  const statsPath = statsFile(grantsDirectory(opts.base))
   const now = Date.now()
-  const grants = liveGrants(readGrantsCached(file), now, opts.ttlDays)
-  if (grants.length === 0) return
-  const used = applyGrantsToEvent(event, grants, paths)
-  if (!used) return
-  pluginLog("info", `[apex.grants] ${event.action} permitido por grant (${used.map((g) => g.pattern).join(", ")})`)
-  // Un acierto solo escribe si el último uso tiene más de una hora: no hay un lock por petición.
-  const stale = new Set(used.filter((g) => now - g.lastUsedAt > TOUCH_WRITE_MS).map((g) => g.id))
-  if (stale.size === 0) return
-  mutateGrantFile(file, session.key, (list, at) => list.map((g) => (stale.has(g.id) ? touchGrant(g, at, opts.ttlDays) : g)).filter((g) => g.expiresAt > at), now)
+  const store = readStoreCached(file)
+  // 1) Grants guardados: lo que la persona ya concedió (o el advisor permitió).
+  const grants = liveGrants(store.grants, now, opts.ttlDays)
+  const used = grants.length > 0 ? applyGrantsToEvent(event, grants, paths) : undefined
+  if (used) {
+    pluginLog("info", `[apex.grants] ${event.action} permitido por grant (${used.map((g) => g.pattern).join(", ")})`)
+    bump(statsPath, session.key, "grants", now)
+    // Un acierto solo escribe si el último uso tiene más de una hora: no hay un lock por petición.
+    const stale = new Set(used.filter((g) => now - g.lastUsedAt > TOUCH_WRITE_MS).map((g) => g.id))
+    if (stale.size > 0) {
+      mutateGrantFile(file, session.key, (list, at) => list.map((g) => (stale.has(g.id) ? touchGrant(g, at, opts.ttlDays) : g)).filter((g) => g.expiresAt > at), now)
+    }
+    return
+  }
+  // 2) Perfil seguro: lo que apex permite de serie. No se guarda como grant.
+  if (opts.profile.enabled && profileAllows(event, paths, { tests: opts.profile.tests === true, allow: opts.profile.allow })) {
+    event.effect = "allow"
+    pluginLog("info", `[apex.grants] ${event.action} permitido por perfil (${event.resources.join(", ")})`)
+    bump(statsPath, session.key, "profile", now)
+    return
+  }
+  // 3) Lo que no cubre nada: pasa al advisor o a la persona. Se cuenta para el contador por nivel.
+  bump(statsPath, session.key, "uncovered", now)
+  markUncovered(requestKey(event.sessionID, event.source, event.action, event.resources), now)
 }
 
 // ---------------------------------------------------------------------------
@@ -1010,6 +1184,10 @@ export interface AskedRequest {
   /** Petición forzada (guard o choque) o comando opaco: no crea grant aunque se conceda una vez. */
   readonly blocked: boolean
   readonly opaque: boolean
+  /** Patrones que OpenCode guardaría con «siempre» (campo `save` del permission.asked). */
+  readonly save: readonly string[]
+  /** Clave de la petición (ver requestKey), para casarla con lo que vio el hook. */
+  readonly key: string
 }
 const PENDING_KEY = Symbol.for("apex.grants.asked.v1")
 const PENDING_MAX = 200
@@ -1044,6 +1222,18 @@ export interface BusOptions {
   readonly paths: GrantPaths
   readonly sessionFor: (sessionID: string) => Promise<SessionInfo>
   readonly base?: string
+  /**
+   * «Siempre» de la persona: limpia de las reglas que guardó OpenCode las peligrosas, y avisa.
+   * Inyectable en tests; en el plugin lo implementa registerGrants (HTTP + sayHidden).
+   */
+  readonly onAlways?: (info: {
+    readonly sessionID: string
+    readonly projectID?: string
+    readonly action: string
+    readonly patterns: readonly string[]
+    readonly resources: readonly string[]
+    readonly paths: GrantPaths
+  }) => Promise<void>
 }
 
 /**
@@ -1059,6 +1249,7 @@ export async function handlePermissionEvent(
   if (!opts.fromUser) return
   if (isForeignEvent(event, opts.directory)) return
   const data = (event.data ?? {}) as Record<string, unknown>
+  const statsPath = statsFile(grantsDirectory(opts.base))
   if (event.type === "permission.asked") {
     const id = typeof data.id === "string" ? data.id : ""
     const sessionID = typeof data.sessionID === "string" ? data.sessionID : ""
@@ -1067,20 +1258,51 @@ export async function handlePermissionEvent(
     if (!id || !sessionID || !action) return
     const opaque = Boolean((data.metadata as { reason?: unknown } | undefined)?.reason)
     const blocked = opaque || wasForced(sessionID, action, resources)
-    rememberAsked(id, { sessionID, action, resources, blocked, opaque })
+    const save = Array.isArray(data.save) ? data.save.filter((p): p is string => typeof p === "string") : []
+    const key = requestKey(sessionID, data.source, action, resources)
+    rememberAsked(id, { sessionID, action, resources, blocked, opaque, save, key })
+    // El contador lo cuenta una sola instancia del bus (el bus es global).
+    if (claimForInstance(event, "grants.stats")) {
+      const session = await opts.sessionFor(sessionID)
+      const now = Date.now()
+      bump(statsPath, session.key, "user", now)
+      if (takeUncovered(key, now)) bump(statsPath, session.key, "matched", now)
+    }
     return
   }
   if (event.type !== "permission.replied") return
+  // Una sola instancia trata cada respuesta: alta de grants, «siempre» y contador.
+  if (!claimForInstance(event, "grants.replied")) return
   const requestID = typeof data.requestID === "string" ? data.requestID : ""
   const asked = takeAsked(requestID)
   if (!asked) return
   const session = await opts.sessionFor(asked.sessionID)
   const paths = withSession(opts.paths, session.directory)
-  const grants = grantsForReply(data.reply, asked, paths)
-  if (!grants) return
-  const file = grantsFile(session.key, opts.base)
-  const saved = mutateGrantFile(file, session.key, (list, now) => addGrants(list, grants, now, { ttlDays: opts.ttlDays, maxPerProject: opts.maxPerProject }))
-  if (saved) pluginLog("info", `[apex.grants] concedido por la persona (una vez): ${grants.map((g) => `${g.action} ${g.pattern}`).join("; ")}`)
+  const reply = data.reply
+  if (reply === "once" || reply === "always" || reply === "reject") bump(statsPath, session.key, reply, Date.now())
+  const grants = grantsForReply(reply, asked, paths)
+  if (grants) {
+    const file = grantsFile(session.key, opts.base)
+    const saved = mutateGrantFile(file, session.key, (list, now) => addGrants(list, grants, now, { ttlDays: opts.ttlDays, maxPerProject: opts.maxPerProject }))
+    const how = reply === "always" ? "siempre" : "una vez"
+    if (saved) pluginLog("info", `[apex.grants] concedido por la persona (${how}): ${grants.map((g) => `${g.action} ${g.pattern}`).join("; ")}`)
+  }
+  if (reply === "always" && !asked.blocked && asked.save.length > 0 && opts.onAlways) {
+    // Sin esperar: la limpieza reintenta y espera a que OpenCode guarde las reglas; no retrasa el bus.
+    const onAlways = opts.onAlways
+    void Promise.resolve()
+      .then(() =>
+        onAlways({
+          sessionID: asked.sessionID,
+          projectID: session.projectID,
+          action: asked.action,
+          patterns: asked.save,
+          resources: asked.resources,
+          paths,
+        }),
+      )
+      .catch((error: unknown) => pluginLog("warn", `[apex.grants] limpieza de «siempre» fallida: ${String(error)}`))
+  }
 }
 
 /** El advisor permitió: alta con source advisor si todo se puede conceder. Nunca lanza. */
@@ -1160,13 +1382,18 @@ async function grantsCommand(ctx: Plugin.Context, input: { sessionID?: unknown; 
           ? `[apex · grants] Revocado: ${removed.action} ${removed.pattern}. La próxima petición volverá a preguntar.`
           : "[apex · grants] No hay un grant con ese id (o el prefijo no es único). Lista los ids con /apex-grants."
   } else if (sub === "clear") {
+    // Borra los grants del proyecto y también las definiciones de tests anotadas (de todas las raíces): el perfil vuelve a aprobar los tests.
     const before = liveGrants(readGrantFile(file).grants, now, config.ttlDays).length
-    const saved = mutateGrantFile(file, session.key, () => [], now)
+    const saved = updateGrantFile(file, session.key, () => ({ grants: [] }), now)
     reply = saved === undefined ? "[apex · grants] El almacén está ocupado; vuelve a intentarlo." : `[apex · grants] Eliminados ${before} permisos recordados de este proyecto.`
+  } else if (sub === "stats") {
+    const statsPath = statsFile(grantsDirectory(base))
+    flushStats(statsPath, now, { force: true })
+    reply = renderStats(readStats(statsPath), session.key, now, 7)
   } else if (sub === "list") {
     reply = renderGrantList(readGrantFile(file).grants, now, config.ttlDays)
   } else {
-    reply = "[apex · grants] Uso: /apex-grants (listar) · /apex-grants revoke <id> · /apex-grants clear"
+    reply = "[apex · grants] Uso: /apex-grants (listar) · /apex-grants revoke <id> · /apex-grants clear · /apex-grants stats"
   }
   await sayHidden(ctx, sessionID, reply)
 }
@@ -1174,6 +1401,58 @@ async function grantsCommand(ctx: Plugin.Context, input: { sessionID?: unknown; 
 // ---------------------------------------------------------------------------
 // Registro
 // ---------------------------------------------------------------------------
+
+/** Llamadas HTTP del plugin a su propio servidor (Basic `opencode:<password>`), leyendo el cuerpo. */
+function serverRequest(ctx: Plugin.Context): { get(path: string): Promise<unknown | undefined>; del(path: string): Promise<boolean> } {
+  const call = async (method: "GET" | "DELETE", path: string): Promise<{ ok: boolean; body?: unknown }> => {
+    const endpoint = resolveServerEndpoint({ directory: ctx.location?.directory ?? process.cwd() })
+    const password = readServerPassword(endpoint.auth.password)
+    if (!endpoint.baseUrl || !password) return { ok: false }
+    try {
+      const response = await fetch(`${endpoint.baseUrl.replace(/\/+$/, "")}${path}`, {
+        method,
+        headers: { authorization: `Basic ${Buffer.from(`${endpoint.auth.username}:${password}`).toString("base64")}` },
+        signal: AbortSignal.timeout(5000),
+      })
+      if (!response.ok) return { ok: false }
+      return method === "GET" ? { ok: true, body: await response.json() } : { ok: true }
+    } catch {
+      return { ok: false }
+    }
+  }
+  return {
+    get: async (path) => {
+      const result = await call("GET", path)
+      return result.ok ? result.body : undefined
+    },
+    del: async (path) => (await call("DELETE", path)).ok,
+  }
+}
+
+/** «Siempre» de la persona: limpia las reglas peligrosas que OpenCode guardó en esa respuesta, y avisa. */
+function alwaysHandler(ctx: Plugin.Context): NonNullable<BusOptions["onAlways"]> {
+  const server = serverRequest(ctx)
+  return async (info) => {
+    if (!info.projectID) {
+      pluginLog("warn", "[apex.grants] «siempre» sin projectID: no se limpian las reglas guardadas")
+      return
+    }
+    const result = await cleanupAlwaysRules({
+      projectID: info.projectID,
+      action: info.action,
+      patterns: info.patterns,
+      list: (projectID) => server.get(`/api/permission/saved?projectID=${encodeURIComponent(projectID)}`),
+      remove: (id) => server.del(`/api/permission/saved/${encodeURIComponent(id)}`),
+      isDangerous: (action, resource) => isDangerousSavedRule(action, resource, info.paths),
+      wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    })
+    pluginLog("info", `[apex.grants] «siempre» (${info.action}): quitadas ${result.removed.length}, conservadas ${result.kept.length}`)
+    if (result.removed.length === 0) return
+    const narrow = [...new Set(info.resources.map((r) => derivePattern(info.action, r, info.paths)).filter((p): p is string => p !== undefined))]
+    const kept = narrow.length > 0 ? `apex guardó «${narrow.join("», «")}» de forma segura y ` : ""
+    await sayHidden(ctx, info.sessionID, `[apex · grants] ${kept}quitó la regla amplia «${result.removed.join("», «")}» que había guardado OpenCode.`)
+  }
+}
 
 export function registerGrants(
   ctx: Plugin.Context,
@@ -1186,6 +1465,11 @@ export function registerGrants(
     const storeDir = grantsDirectory(options.base)
     const storeRoots = [...new Set([storeDir, realOf(storeDir, paths)])]
     const sessionFor = (sessionID: string) => sessionInfoFor(ctx, sessionID)
+    // La lista de la configuración se valida con las reglas de siempre; lo que no pasa se avisa y se ignora.
+    const allow = validateAllowList(config.allow, paths)
+    for (const { entry, reason } of allow.rejected) {
+      pluginLog("warn", `[apex.grants] regla de grants.allow ignorada (${entry.action} ${entry.pattern}): ${reason}`)
+    }
     const busOptions: BusOptions = {
       directory,
       fromUser: config.fromUser,
@@ -1193,6 +1477,7 @@ export function registerGrants(
       maxPerProject: config.maxPerProject,
       paths,
       sessionFor,
+      onAlways: alwaysHandler(ctx),
       ...(options.base ? { base: options.base } : {}),
     }
     const hookOptions: HookOptions = {
@@ -1200,10 +1485,17 @@ export function registerGrants(
       storeRoots,
       sessionFor,
       ttlDays: config.ttlDays,
+      profile: { enabled: config.profile === "safe", tests: config.profileTests, allow: allow.valid },
       ...(options.base ? { base: options.base } : {}),
     }
     yield* Effect.logInfo(
-      `[apex.grants] activo · persona=${config.fromUser} · advisor=${config.fromAdvisor} · caducidad=${config.ttlDays > 0 ? `${config.ttlDays} días` : "sin caducidad"} · tope=${config.maxPerProject} por proyecto · archivos=${FILE_GRANT_SCOPE}`,
+      `[apex.grants] activo · persona=${config.fromUser} · advisor=${config.fromAdvisor} · perfil=${config.profile} · caducidad=${config.ttlDays > 0 ? `${config.ttlDays} días` : "sin caducidad"} · tope=${config.maxPerProject} por proyecto · archivos=${FILE_GRANT_SCOPE}`,
+    )
+    // El contador se vuelca al cerrar el plugin (si no se consigue el bloqueo, se queda pendiente).
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        flushStats(statsFile(storeDir), Date.now(), { force: true })
+      }),
     )
 
     // Envuelto como en guard.ts: un fallo aquí no debe cortar los hooks de detrás.
@@ -1242,7 +1534,7 @@ export function registerGrants(
     yield* ctx.command.transform((editor) => {
       editor.add({
         name: "apex-grants",
-        description: "Lista, revoca o borra los permisos que apex recuerda (/apex-grants [revoke <id> | clear])",
+        description: "Lista, revoca o borra los permisos que apex recuerda, y muestra el contador (/apex-grants [revoke <id> | clear | stats])",
         execute: (input) =>
           Effect.promise(async () => {
             try {

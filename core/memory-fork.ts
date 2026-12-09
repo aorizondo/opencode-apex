@@ -19,6 +19,8 @@ import { pluginLog } from "./plugin-log.js"
 import { sessionMetadata } from "./advisor-session.js"
 import { isMemoryTool } from "./memory-track.js"
 import { readServerPassword, resolveServerEndpoint } from "./server-endpoint.js"
+import { forSentinel } from "./shadow.js"
+import { isBridgeSession } from "./silent-sentinel.js"
 
 /** Clave de metadata de la hija: nombra a la raíz cuyas escrituras de memoria cuenta. */
 export const FORK_METADATA_KEY = "apexMemoryFork"
@@ -26,7 +28,7 @@ export const FORK_METADATA_KEY = "apexMemoryFork"
 export const FORK_TURN_TIMEOUT_MS = 3 * 60_000
 /** Texto que lleva la hija delante de la nota (en inglés: lo lee el modelo). */
 export const FORK_NOTE_HEAD =
-  "You are a temporary clone of the session. Only save what is worth keeping with memory tools; do not continue the task or touch files. Then end turn with zero text."
+  "Silent note: You are a temporary clone of the session. Only save what is worth keeping with memory tools; do not continue the task or touch files. Then end turn with zero text."
 /** Herramientas de lectura que la hija puede usar. */
 export const FORK_READ_TOOLS: readonly string[] = ["read", "glob", "grep", "list"]
 /** Sandbox de OpenCode v2: por él llegan las herramientas de memoria; sus llamadas internas se evalúan aparte. */
@@ -66,9 +68,13 @@ export function deleteRequest(childID: string): ApiRequest {
   return { method: "DELETE", path: sessionPath(childID) }
 }
 
-/** Pura: texto que se envía a la hija: el encabezado propio y la nota. */
-export function forkNoteText(note: string): string {
-  return `${FORK_NOTE_HEAD}\n\n${note}`
+/**
+ * Pura: texto que se envía a la hija: el encabezado propio y la nota. En una raíz del puente acp, el
+ * encabezado pide la variante de centinela (U+200B en vez de «zero text», core/silent-sentinel.ts).
+ */
+export function forkNoteText(note: string, bridge = false): string {
+  const head = bridge ? forSentinel(FORK_NOTE_HEAD) : FORK_NOTE_HEAD
+  return `${head}\n\n${note}`
 }
 
 export type ForkPermission = "allow" | "deny"
@@ -98,6 +104,8 @@ export interface ForkIO {
   watchTurn(childID: string): { done: Promise<"succeeded" | "failed">; cancel(): void }
   /** Envía la nota a la hija con `resume: true`. */
   send(childID: string, text: string): Promise<boolean>
+  /** ¿La raíz usa el puente acp? Opcional: sin él, la nota va con el encabezado normal. */
+  isBridge?(rootID: string): Promise<boolean>
   log(level: "info" | "warn", text: string): void
   now(): number
 }
@@ -145,7 +153,8 @@ export async function deliverViaFork(
     io.log("info", `[apex.memory] ${childID} marcada como copia de ${rootID} (${elapsed()})`)
 
     watch = io.watchTurn(childID)
-    if (!(await io.send(childID, forkNoteText(note)))) {
+    const bridge = io.isBridge ? await io.isBridge(rootID) : false
+    if (!(await io.send(childID, forkNoteText(note, bridge)))) {
       io.log("warn", `[apex.memory] ${childID}: no se pudo enviar la nota (${elapsed()})`)
       return "error"
     }
@@ -249,6 +258,7 @@ export function liveForkIO(ctx: Plugin.Context): ForkIO {
         () => true,
         () => false,
       ),
+    isBridge: (rootID) => isBridgeSession(ctx, rootID),
     log: (level, text) => pluginLog(level, text),
     now: () => Date.now(),
   }

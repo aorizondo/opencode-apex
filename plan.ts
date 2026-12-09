@@ -20,6 +20,7 @@
  */
 
 import { shadow } from "./core/shadow.js"
+import { noteFor } from "./core/silent-sentinel.js"
 import { Effect, Stream } from "effect"
 import type { Scope } from "effect"
 import { randomUUID } from "node:crypto"
@@ -1389,7 +1390,7 @@ export function register(
             await Effect.runPromise(
               ctx.session.synthetic({
                 sessionID: caller as never,
-                text: verdict.text,
+                text: await noteFor(ctx, caller, verdict.text),
                 description: "apex · plan: dependencias",
                 resume: false,
               } as never),
@@ -1567,8 +1568,12 @@ export function register(
             await Effect.runPromise(
               ctx.session.synthetic({
                 sessionID: sid as never,
-                text: shadow(
-                  `[apex · plan] ${unfinished}. Continue them, or mark them (apex_plan_update). Stopping on purpose: already said why → end turn, no text; else say why in one line.`,
+                text: await noteFor(
+                  ctx,
+                  sid,
+                  shadow(
+                    `[apex · plan] ${unfinished}. Continue them, or mark them (apex_plan_update). Stopping on purpose: already said why → end turn, no text; else say why in one line.`,
+                  ),
                 ),
                 description: "apex · plan: pasos sin terminar",
                 resume: true,

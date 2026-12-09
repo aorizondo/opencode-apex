@@ -16,6 +16,7 @@
 import type { Plugin } from "@opencode/plugin/effect"
 import { pluginLog } from "./core/plugin-log.js"
 import { sayHidden } from "./core/hidden-messages.js"
+import { noteFor } from "./core/silent-sentinel.js"
 import { Effect, Stream } from "effect"
 import type { Scope } from "effect"
 import { idleMillis } from "./core/advisor-session.js"
@@ -224,7 +225,7 @@ export function register(ctx: Plugin.Context, config: IdleCompactConfig = {}): E
         // despierta al agente para que vuelque antes de compactar (única ocasión con la memoria intacta).
         await sayHidden(ctx, sessionID, dumpTextEs("before-compact"))
         await Effect.runPromise(
-          ctx.session.synthetic({ sessionID: sessionID as never, text, description: "apex · memoria", resume: true } as never),
+          ctx.session.synthetic({ sessionID: sessionID as never, text: await noteFor(ctx, sessionID, text), description: "apex · memoria", resume: true } as never),
         )
         await done
       } finally {

@@ -125,6 +125,7 @@ export type GrantsConfig = z.infer<typeof grantsConfigSchema>
 
 export interface AdvisorConfig {
   model?: string | string[]
+  silentSentinel?: boolean
   failover?: { breakerAfterFailures: number; breakerMinutes: number }
   feed?: { maxPermissionChars: number; maxChars: number; maxActivityChars?: number }
   related?: {
@@ -317,6 +318,9 @@ const eventsConfigSchema = z.object({
 const advisorConfigSchema = z.object({
   // Un modelo "proveedor/modelo", un nivel "tier:fast" o una lista de candidatos en orden (LEARN fase 1).
   model: z.union([z.string(), z.array(z.string())]).optional(),
+  // Notas silenciosas en las sesiones del puente acp: pedir como única salida U+200B (core/silent-sentinel.ts)
+  // para que Claude Code no pida una respuesta visible. false: notas como siempre.
+  silentSentinel: z.boolean().default(true),
   // Cortacircuitos: tras N fallos seguidos, el advisor se salta M minutos (core/advisor-failover.ts).
   failover: z
     .object({
@@ -562,6 +566,13 @@ const grantsConfigSchema = z.object({
   fromAdvisor: z.boolean().default(true),
   ttlDays: z.number().nonnegative().default(14),
   maxPerProject: z.number().int().positive().default(200),
+  // Perfil seguro de serie: lectura de shell (y git de lectura) con rutas dentro del proyecto, y la lista `allow`. `off` lo apaga.
+  profile: z.enum(["safe", "off"]).default("safe"),
+  // Opt-in: el perfil aprueba también los tests del proyecto (formas exactas), sin seguimiento de ediciones.
+  profileTests: z.boolean().default(false),
+  // Reglas extra del perfil. Se validan como los grants: nada destructivo, sensible ni con `*` suelto.
+  // Solo se leen de la configuración global o inline (ver loadApexConfig), nunca del fichero del proyecto.
+  allow: z.array(z.object({ action: z.string().min(1), pattern: z.string().min(1) })).default([]),
 })
 
 export function defaultGrantsConfig(): GrantsConfig {
@@ -930,8 +941,14 @@ export async function loadApexConfig(input: {
     throw new Error(`Configuración inválida (merge inline+global+local): ${issues}`)
   }
 
+  // grants.allow y grants.profileTests solo cuentan desde la global o la inline: el fichero del
+  // proyecto lo escribe el agente. Si la parte de confianza no valida, se usan los valores por defecto.
+  const trustedGrants = grantsConfigSchema.safeParse((deepMerge(deepMerge({}, globalRaw), inline) as { grants?: unknown }).grants ?? {})
+  const trusted = trustedGrants.success ? trustedGrants.data : grantsConfigSchema.parse({})
+  const resolved = resolveEnvVariables(result.data)
+
   return {
-    config: resolveEnvVariables(result.data),
+    config: { ...resolved, grants: { ...resolved.grants, allow: trusted.allow, profileTests: trusted.profileTests } },
     sources: {
       inline: Object.keys(inline).length > 0,
       global: Object.keys(globalRaw).length > 0,

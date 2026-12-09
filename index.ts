@@ -36,6 +36,7 @@ import { register as registerPlan, type PanelOptions } from "./plan.js"
 import { register as registerUi } from "./ui.js"
 import { register as registerEvents, createDefaultEventsConfig, type EventsConfig } from "./events.js"
 import { register as registerAdvisor, createDefaultAdvisorConfig, type AdvisorConfig } from "./advisor.js"
+import { registerSilentSentinel } from "./core/silent-sentinel.js"
 import { register as registerGuard, createDefaultGuardConfig, type GuardConfigShape } from "./guard.js"
 import { mergeGuardAgents } from "./core/guard.js"
 import { learnBlockers } from "./core/learn-librarian.js"
@@ -305,6 +306,9 @@ export default Plugin.define({
           automations: validatedConfig.modules?.automations ?? true,
         },
       })
+
+      // Notas silenciosas con texto invisible en las sesiones del puente acp (core/silent-sentinel.ts).
+      if (validatedConfig.advisor?.silentSentinel !== false) yield* registerSilentSentinel(ctx)
 
       if (moduleConfigs.advisor.enabled) {
         yield* registerAdvisor(ctx, moduleConfigs.advisor, { grants: grantsConfig })

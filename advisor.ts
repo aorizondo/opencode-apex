@@ -90,6 +90,7 @@ import { renderAdvisorStats } from "./core/advisor-stats.js"
 import { sayHidden } from "./core/hidden-messages.js"
 import { deliverViaFork, forkPermission, liveForkIO, memoryForkRoot, noteRoute, settleForkTurn } from "./core/memory-fork.js"
 import { noteForWake, shadow, type SessionClock } from "./core/shadow.js"
+import { noteFor } from "./core/silent-sentinel.js"
 import { defaultStateFile, isQuotaFailure, readState } from "./core/model-tiers.js"
 import { commitRecord, notePlace, readRecord, registryDirectory } from "./core/registry.js"
 import { readServerPassword, resolveServerEndpoint } from "./core/server-endpoint.js"
@@ -606,7 +607,7 @@ export function register(
         try {
           quietWindow(rootID, Date.now())
           await Effect.runPromise(
-            ctx.session.synthetic({ sessionID: rootID as never, text, description: "apex · pista", resume: false } as never),
+            ctx.session.synthetic({ sessionID: rootID as never, text: await noteFor(ctx, rootID, text), description: "apex · pista", resume: false } as never),
           )
           return true
         } catch {
@@ -737,7 +738,7 @@ export function register(
       try {
         // Ociosa → sufijo de despertar (termina sin texto); en marcha o sin datos → el general.
         const note = noteForWake(text, await readSessionClock(ctx, sessionID))
-        await Effect.runPromise(ctx.session.synthetic({ sessionID: sessionID as never, text: note, description, resume: true } as never))
+        await Effect.runPromise(ctx.session.synthetic({ sessionID: sessionID as never, text: await noteFor(ctx, sessionID, note), description, resume: true } as never))
       } catch (error) {
         takeWake(pending, sessionID)
         throw error
@@ -1265,7 +1266,7 @@ export function register(
     async function notifySession(sessionID: string, text: string, description: string): Promise<void> {
       try {
         await Effect.runPromise(
-          ctx.session.synthetic({ sessionID: sessionID as never, text, description, resume: false } as never),
+          ctx.session.synthetic({ sessionID: sessionID as never, text: await noteFor(ctx, sessionID, text), description, resume: false } as never),
         )
       } catch (error) {
         console.warn(`[apex.advisor] no se pudo avisar a ${sessionID}: ${String(error)}`)
