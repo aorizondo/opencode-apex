@@ -124,10 +124,11 @@ export function planApprovalDraft(
           key: PLAN_STEPS_KEY,
           type: "multiselect",
           title: "Pasos a ejecutar",
-          description: "Desmarca los pasos que no quieras. Los desmarcados quedan saltados; los demás siguen igual.",
+          description:
+            "Desmarca los pasos que no quieras: quedan saltados; los demás siguen igual. Para saltar todos, marca solo «Ninguno».",
           required: true,
           minItems: 1,
-          options,
+          options: [...options, { value: NONE_OPTION_VALUE, label: "Ninguno (saltar todos)" }],
           default: options.map((option) => option.value),
         },
       ],
@@ -137,14 +138,15 @@ export function planApprovalDraft(
 }
 
 /**
- * Lee la respuesta: `keep` (pasos marcados) y `skip` (los ofrecidos y desmarcados).
- * Null si la respuesta no tiene la forma esperada o no marca ningún paso (minItems: 1).
+ * Lee la respuesta: `keep` (pasos marcados) y `skip` (los ofrecidos y desmarcados). Con «Ninguno»
+ * marcado se saltan todos. Null si la respuesta no tiene la forma esperada o no marca nada.
  */
 export function parseApproval(answer: unknown, offered: number[]): { keep: number[]; skip: number[] } | null {
   if (typeof answer !== "object" || answer === null) return null
   const value = (answer as Record<string, unknown>)[PLAN_STEPS_KEY]
   if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) return null
   const chosen = new Set(value as string[])
+  if (chosen.has(NONE_OPTION_VALUE)) return { keep: [], skip: [...offered] }
   const keep = offered.filter((id) => chosen.has(String(id)))
   if (keep.length === 0) return null
   const skip = offered.filter((id) => !chosen.has(String(id)))
@@ -173,6 +175,7 @@ export function settlementText(settlement: Settlement): string {
     case "applied": {
       const kept = settlement.keep.length
       const total = kept + settlement.skip.length
+      if (kept === 0) return `[apex · plan] Saltados los ${total} pasos pendientes (${settlement.skip.join(", ")}). No se ejecuta ninguno.`
       const skipped = settlement.skip.length > 0 ? ` Saltados: ${settlement.skip.join(", ")}.` : ""
       return `[apex · plan] Aprobados ${kept} de ${total} pasos pendientes.${skipped} Sigue con los aprobados.`
     }
@@ -191,6 +194,7 @@ export function settlementModelText(settlement: Settlement): string {
     case "applied": {
       const kept = settlement.keep.length
       const total = kept + settlement.skip.length
+      if (kept === 0) return `[apex · plan] All ${total} pending steps skipped (${settlement.skip.join(", ")}). Run none.`
       const skipped = settlement.skip.length > 0 ? ` Skipped: ${settlement.skip.join(", ")}.` : ""
       return `[apex · plan] Approved ${kept} of ${total} pending steps.${skipped} Continue with the approved ones.`
     }
@@ -291,6 +295,13 @@ export interface LearnOffer {
   readonly target?: string
 }
 
+/**
+ * Opción «ninguno» de los formularios de casillas. La app no deja enviar un campo obligatorio sin
+ * marcar nada (visto en vivo el 2026-12-09), así que rechazar o saltar todo necesita una opción
+ * explícita; si se marca, gana sobre las demás.
+ */
+export const NONE_OPTION_VALUE = "none"
+
 /** Un multiselect con las propuestas en espera: marcar = aprobar; no marcar = rechazar. */
 export function learnApprovalDraft(
   offers: readonly LearnOffer[],
@@ -318,9 +329,10 @@ export function learnApprovalDraft(
           key: LEARN_APPROVE_KEY,
           type: "multiselect",
           title: "Aprobar",
-          description: "Marca las que quieras guardar. Las que no marques se rechazan. Nada se escribe sin aprobarlo aquí.",
+          description:
+            "Marca las que quieras guardar; las que no marques se rechazan. Para rechazar todas, marca solo «Ninguna». Nada se escribe sin aprobarlo aquí.",
           required: false,
-          options,
+          options: [...options, { value: NONE_OPTION_VALUE, label: "Ninguna (rechazar todas)" }],
         },
       ],
     },
@@ -334,6 +346,7 @@ export function parseLearnApproval(answer: unknown, offered: readonly string[]):
   const value = (answer as Record<string, unknown>)[LEARN_APPROVE_KEY]
   if (value !== undefined && (!Array.isArray(value) || !value.every((item) => typeof item === "string"))) return null
   const chosen = new Set((value as string[] | undefined) ?? [])
+  if (chosen.has(NONE_OPTION_VALUE)) return { approve: [], reject: [...offered] }
   return {
     approve: offered.filter((id) => chosen.has(id)),
     reject: offered.filter((id) => !chosen.has(id)),

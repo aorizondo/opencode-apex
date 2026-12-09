@@ -51,7 +51,7 @@ const field = built?.draft.fields[0]
 check("un campo multiselect llamado steps", field?.type === "multiselect" && field?.key === "steps")
 check("al menos una selección (minItems 1)", field?.minItems === 1 && field?.required === true)
 check("todos marcados por defecto", field?.default?.join(",") === "1,2,3", field?.default)
-check("opciones con valor = ID del paso", field?.options.map((o: { value: string }) => o.value).join(",") === "1,2,3")
+check("opciones con valor = ID del paso, más «Ninguno»", field?.options.map((o: { value: string }) => o.value).join(",") === "1,2,3,none")
 check("la descripción lleva especialista y ficheros", field?.options[0]?.description === "explore, db/export.sql", field?.options[0])
 check("título con el objetivo", built?.draft.title === "Aprobar el plan: Migrar el esquema de solverius", built?.draft.title)
 
@@ -221,6 +221,25 @@ check("ui.panel.backend conserva ui.forms", apexConfigSchema.parse({ ui: { panel
 // OpenCode recorre `events` de la definición RPC al registrar: sin la clave, apex no carga (visto en el 4096).
 const { UI_RPC_DEFINITION } = await import(`${APEX}/ui.ts`)
 check("definición RPC de ui con `events`", typeof UI_RPC_DEFINITION.events === "object" && UI_RPC_DEFINITION.events !== null)
+
+// La app no deja enviar un campo obligatorio sin marcar nada (visto en vivo): «Ninguno» salta todo.
+{
+  const F = await import(`${APEX}/core/ui-forms.ts`)
+  const field = built?.draft.fields[0] as { options: { value: string }[]; default?: string[] }
+  check("plan: el formulario ofrece «Ninguno»", field.options.some((o) => o.value === F.NONE_OPTION_VALUE))
+  check("plan: «Ninguno» no viene marcado por defecto", !(field.default ?? []).includes(F.NONE_OPTION_VALUE))
+  const none = F.parseApproval({ steps: [F.NONE_OPTION_VALUE] }, [1, 2, 3])
+  check("plan: «Ninguno» salta todos", JSON.stringify(none) === JSON.stringify({ keep: [], skip: [1, 2, 3] }))
+  const wins = F.parseApproval({ steps: [F.NONE_OPTION_VALUE, "2"] }, [1, 2, 3])
+  check("plan: «Ninguno» gana sobre lo demás", wins?.keep.length === 0)
+  check("plan: texto para la persona con todo saltado", F.settlementText({ kind: "applied", keep: [], skip: [1, 2] }).includes("Saltados los 2"))
+  check("plan: texto para el modelo con todo saltado", F.settlementModelText({ kind: "applied", keep: [], skip: [1, 2] }).includes("Run none"))
+  const learn = F.learnApprovalDraft([{ id: "prop_1", type: "lesson", title: "t", body: "b", evidence: "e", flags: [] }])
+  const lf = learn?.draft.fields[0] as { options: { value: string }[] }
+  check("aprendizaje: el formulario ofrece «Ninguna»", lf.options.some((o) => o.value === F.NONE_OPTION_VALUE))
+  const rej = F.parseLearnApproval({ approve: [F.NONE_OPTION_VALUE, "prop_1"] }, ["prop_1", "prop_2"])
+  check("aprendizaje: «Ninguna» rechaza todas", JSON.stringify(rej) === JSON.stringify({ approve: [], reject: ["prop_1", "prop_2"] }))
+}
 
 console.log(`\n${passed} ok, ${failed} fallos`)
 if (failed > 0) process.exit(1)

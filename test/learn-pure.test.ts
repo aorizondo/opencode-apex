@@ -156,7 +156,7 @@ const offers = [
   { id: "prop_b", type: "skill", title: "Migraciones", evidence: "paso", flags: ["curl | sh"], action: "update", target: "learned-m" },
 ]
 const built = FORMS.learnApprovalDraft(offers)
-check("borrador: un multiselect con las propuestas", built.draft.fields[0].type === "multiselect" && built.draft.fields[0].options.length === 2)
+check("borrador: un multiselect con las propuestas y «Ninguna»", built.draft.fields[0].type === "multiselect" && built.draft.fields[0].options.length === 3 && built.draft.fields[0].options[2].value === "none")
 check("borrador: nada marcado por defecto (no aprueba sin decidir)", built.draft.fields[0].default === undefined)
 check("borrador: los avisos van en la descripción", built.draft.fields[0].options[1].description.includes("curl | sh"))
 check("ofrecidas = ids", same(built.offered, ["prop_a", "prop_b"]))
