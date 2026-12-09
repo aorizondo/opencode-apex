@@ -62,6 +62,8 @@ import { loadPackagedSkills } from "./core/skills.js"
 import { decideRole, denyMessage, rolePolicies } from "./core/swarm-policy.js"
 import { recordDecision } from "./guard.js"
 import { ruleLabel, type GuardEffect } from "./core/guard.js"
+import { claimForInstance } from "./core/event-claim.js"
+import { isForeignEvent } from "./events.js"
 import { homedir } from "node:os"
 import {
   EXPLORE_PROMPT,
@@ -607,8 +609,13 @@ export function register(
         if (config.resumeOnQuota ?? true) yield* resumeRoot(event.data.sessionID, info, providerID)
       }).pipe(Effect.catchCause(logFailure("fallo tratando un error de sesión")))
 
+    // Un fallo lo trata la instancia de su directorio, una sola vez por proceso (core/event-claim.ts).
     yield* ctx.event.subscribe({ types: ["session.execution.failed"] } as never).pipe(
-      Stream.runForEach((event) => onExecutionFailed(event as unknown as ExecutionFailed)),
+      Stream.runForEach((event) =>
+        claimForInstance(event, "swarm.failed", { skip: isForeignEvent(event as { location?: { directory?: string } | null }, ctx.location.directory) })
+          ? onExecutionFailed(event as unknown as ExecutionFailed)
+          : Effect.void,
+      ),
       Effect.forkScoped,
     )
 

@@ -19,6 +19,8 @@ import { sayHidden } from "./core/hidden-messages.js"
 import { Effect, Stream } from "effect"
 import type { Scope } from "effect"
 import { idleMillis } from "./core/advisor-session.js"
+import { claimForInstance } from "./core/event-claim.js"
+import { isForeignEvent } from "./events.js"
 import { currentMemoryOrders, dumpState, markPredumped, dumpText, isDumping, dumpTextEs } from "./core/memory-track.js"
 import { deliverViaFork, liveForkIO, noteRoute, settleForkTurn } from "./core/memory-fork.js"
 import { countStat } from "./core/tour-stats.js"
@@ -251,6 +253,8 @@ export function register(ctx: Plugin.Context, config: IdleCompactConfig = {}): E
             try {
               const sessionID = sessionOf(event)
               if (!sessionID) return
+              // Los temporizadores son de la instancia del directorio: los eventos ajenos no se tratan aquí.
+              if (!claimForInstance(event, "idle.compact", { skip: isForeignEvent(event as { location?: { directory?: string } | null }, ctx.location.directory) })) return
               const type = (event as { type: string }).type
               if (type === "session.deleted") compactor.drop(sessionID, "sesión borrada")
               else if (type === "session.archived") compactor.drop(sessionID, "sesión archivada")

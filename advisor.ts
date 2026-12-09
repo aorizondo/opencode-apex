@@ -26,6 +26,8 @@ import { homedir } from "node:os"
 import { ADVISOR_AGENT_ID, ADVISOR_TOOL_NAME, ensureAdvisorAgent } from "./core/advisor-agent.js"
 import { createLearnController, defaultLearnState, liveLearnDeps, PROPOSE_TOOL, registerLearn, type LearnController, type LearnSettings } from "./learn.js"
 import { idleOrderWarning } from "./core/learn-proposals.js"
+import { claimForInstance } from "./core/event-claim.js"
+import { isForeignEvent } from "./events.js"
 import { compactionInstruction, currentMemoryOrders, DEFAULT_MEMORY_TOOLS, DEFAULT_NUDGE, dumpState, takePredumped, dumpText, isMemoryPath, MEMORY_KEY, onMemoryWrite, onToolCall, parcelOf, planNudge, writtenPaths, type MemoryParcel, type NudgeSettings, dumpTextEs, isMemoryTool, classifyMemoryTool, quietWindow, markWake, takeWake } from "./core/memory-track.js"
 import { defaultWikiDir, LIBRARIAN_AGENT_ID } from "./core/learn-librarian.js"
 import { RUNNER_AGENT_ID } from "./core/tools-run.js"
@@ -806,6 +808,8 @@ export function register(
       try {
         const sessionID = String((event as { data?: { sessionID?: unknown } }).data?.sessionID ?? "")
         if (!sessionID) return
+        // Evento de otro directorio: lo trata la instancia de su directorio (antes de reclamarlo).
+        if (isForeignEvent(event as { location?: { directory?: string } | null }, ctx.location.directory)) return
         // Solo el dueño, como nudgeWorkTurn: tras una recarga en caliente el puesto puede quedar libre.
         if (!claimEvent(event)) return
         const rootID = await watchedRoot(sessionID)
@@ -869,7 +873,11 @@ export function register(
         const e = event as { type?: unknown; data?: { sessionID?: unknown; error?: { type?: unknown; status?: unknown } } }
         const sessionID = String(e.data?.sessionID ?? "")
         if (!sessionID) return
-        if (!isAdvisorSession(sessionID)) {
+        // Un turno se trata una sola vez por proceso (core/event-claim.ts). El turno de una sesión de la
+        // persona es de su directorio: las instancias ajenas no lo reclaman. El del advisor es de proceso.
+        const advisorTurn = isAdvisorSession(sessionID)
+        if (!claimForInstance(event, "advisor.turn", { skip: !advisorTurn && isForeignEvent(event as { location?: { directory?: string } | null }, ctx.location.directory) })) return
+        if (!advisorTurn) {
           // Trabajo de una sesión de la persona: al cerrar un turno, revisión de fondo si hay señales.
           // Fin de un volcado de apex (si lo hubo): ya no protege la sesión de la actividad.
           if (e.type === "session.execution.succeeded" || e.type === "session.execution.failed") dumpState().inFlight.delete(sessionID)
@@ -1005,8 +1013,11 @@ export function register(
     }
 
     // 2d. Sesión movida de proyecto (session.moved): se anota en la ficha de la raíz, por ID.
+    // Solo reclamo (sin filtro de directorio): la anotación va por ID de sesión, y el evento trae el directorio de origen.
     yield* ctx.event.subscribe({ types: ["session.moved"] } as never).pipe(
-      Stream.runForEach((event) => Effect.promise(() => noteSessionMoved(ctx, event))),
+      Stream.runForEach((event) =>
+        Effect.promise(() => (claimForInstance(event, "advisor.moved") ? noteSessionMoved(ctx, event) : Promise.resolve())),
+      ),
       Effect.forkScoped,
     )
 
@@ -1016,6 +1027,8 @@ export function register(
       yield* ctx.event.subscribe({ types: ["session.forked"] } as never).pipe(
         Stream.runForEach((event) =>
           Effect.promise(async () => {
+            // Solo reclamo: la ficha de la copia se escribe una vez por proceso.
+            if (!claimForInstance(event, "advisor.forked")) return
             const data = (event as { data?: { sessionID?: unknown; parentID?: unknown } }).data
             const copy = typeof data?.sessionID === "string" ? data.sessionID : ""
             const source = typeof data?.parentID === "string" ? data.parentID : ""

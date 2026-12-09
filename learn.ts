@@ -30,6 +30,8 @@
  */
 
 import { shadow } from "./core/shadow.js"
+import { claimForInstance } from "./core/event-claim.js"
+import { isForeignEvent } from "./events.js"
 import { closeRequest, REVIEW_CLOSE } from "./core/closing.js"
 import { randomUUID } from "node:crypto"
 import { Effect, Stream } from "effect"
@@ -885,6 +887,8 @@ export function registerLearn(
     yield* ctx.event.subscribe({ types: ["form.replied", "form.cancelled"] } as never).pipe(
       Stream.runForEach((event) =>
         Effect.promise(async () => {
+          // Un formulario lo trata la instancia de su directorio, una sola vez por proceso (core/event-claim.ts).
+          if (!claimForInstance(event, "learn.form", { skip: isForeignEvent(event as { location?: { directory?: string } | null }, ctx.location.directory) })) return
           const e = event as { type?: unknown; data?: { id?: unknown; sessionID?: unknown; answer?: unknown } }
           const formID = typeof e.data?.id === "string" ? e.data.id : ""
           const sessionID = typeof e.data?.sessionID === "string" ? e.data.sessionID : ""

@@ -205,7 +205,10 @@ const fix: any = await runTool(tool.execute({ action: "set", tiers: { deep: ["cl
 check("resuelto: nota retirada", agents.get("build").instructions === undefined && fix.report.includes("Nothing pending"), fix.report)
 
 console.log("\n4. Cuota de un proveedor")
+// Cada evento lleva su id, como el sobre real: el reparto entre instancias (core/event-claim.ts) lo usa como clave.
+let failureSeq = 0
 const failure = (sessionID: string, type: string, status?: number) => ({
+  id: `evt_swarm_${++failureSeq}`,
   type: "session.execution.failed",
   data: { sessionID, error: { type, message: "Your OpenCode Go limit is used up", ...(status === undefined ? {} : { status }) } },
 })
@@ -243,6 +246,8 @@ const quotaSwarm = async (config: Record<string, unknown>, file: string, extra: 
   let transformAgents: any
   let tool: any
   const ctx: any = {
+    // Como el contexto real: el reparto de eventos por directorio lee ctx.location (core/event-claim.ts).
+    location: { directory: "/tmp/apex-swarm-test-project" },
     agent: { transform: (fn: any) => Effect.sync(() => { transformAgents = fn; fn(editor) }), reload: () => Effect.sync(() => transformAgents(editor)) },
     permission: { hook: () => Effect.void },
     model: { list: () => Effect.succeed({ data: catalogData }), default: () => Effect.succeed({ data: defaultModel }) },
@@ -292,7 +297,7 @@ const quotaFile = join(TMP, "quota.json")
 const q = await quotaSwarm({ tiers: quotaTiers }, quotaFile)
 await q.settleTool()
 check("cuota: sin bloqueo, explore en p", same(q.explore(), { providerID: "p", id: "cheap", variant: "low" }), q.explore())
-await Effect.runPromise(Queue.offer(q.failed, { type: "session.execution.failed", data: { sessionID: "ses_p", error: { type: "provider", message: "rate limited" } } }))
+await Effect.runPromise(Queue.offer(q.failed, { id: `evt_swarm_${++failureSeq}`, type: "session.execution.failed", data: { sessionID: "ses_p", error: { type: "provider", message: "rate limited" } } }))
 await Bun.sleep(100)
 check("cuota: error que no es de cuota no hace nada", same(q.explore(), { providerID: "p", id: "cheap", variant: "low" }) && !JSON.parse(readFileSync(quotaFile, "utf8")).blocked, q.explore())
 await q.push(q.failed, failure("ses_p", "provider.quota"))

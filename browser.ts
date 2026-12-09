@@ -37,6 +37,7 @@ import { Browser } from "@opencode/plugin-browser/rpc"
 import { readFileSync } from "node:fs"
 import { CdpClient, CdpError, EventCollector, TabRegistry, type TlsOptions } from "./browser/cdp.js"
 import { executeAction } from "./browser/actions.js"
+import { claimForInstance } from "./core/event-claim.js"
 
 const PROTOCOL_VERSION = 4
 /** Mismo límite que browser-chromium.ts:451. */
@@ -405,6 +406,8 @@ export function register(ctx: Plugin.Context, config: BrowserConfigShape): Effec
             // el índice es sobre connectionID.
             const owner = [...sessions].find(([, session]) => session.connectionID === control.connectionID)
             if (!owner) return
+            // Solo la instancia que tiene la conexión ejecuta; el reclamo evita repetir el comando (core/event-claim.ts).
+            if (!claimForInstance(event, "browser.control")) return
             yield* Effect.forkDetach(runCommand(owner[0], control.connectionID, control.requestID))
           }),
         ),
