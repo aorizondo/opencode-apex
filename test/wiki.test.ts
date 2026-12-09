@@ -142,5 +142,11 @@ try {
 }
 
 // ===========================================================================
+{
+  const { dropSecretPayload } = await import(`${APEX}/memory.ts`)
+  check("memoria sin carga recuperable de secretos", dropSecretPayload("key [SECRET:anthropic-api-key:JxovA2sU_-x] ok") === "key [secret:anthropic-api-key] ok")
+  check("texto sin marcadores intacto", dropSecretPayload("nada [x] aquí") === "nada [x] aquí")
+}
+
 console.log(`\n${passed} pasan, ${failed} fallan`)
 if (failed > 0) process.exit(1)

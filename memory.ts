@@ -43,11 +43,18 @@ export function memoryOrdersFor(rootID: string): string[] {
 }
 
 /** Pasa el texto por el motor de redacción; cuenta los secretos que encontró. */
+/** Quita la carga cifrada de los marcadores de redact: `[SECRET:tipo:xxx]` → `[secret:tipo]`. */
+export function dropSecretPayload(text: string): string {
+  return text.replace(/\[SECRET:([A-Za-z0-9_.-]+):[^\]\s]*\]/g, "[secret:$1]")
+}
+
 function scrub(text: string, redact?: Redactor): { text: string; found: number } {
   const run: Redactor = redact ?? ((value) => redactHandler?.({ text: value, mode: "strict" }))
   const result = run(text)
   if (!result) return { text, found: 0 }
-  return { text: result.redacted, found: result.findings.length }
+  // El marcador de redact ([SECRET:tipo:<cifrado>]) es reversible: el host puede devolver el valor.
+  // En memoria no debe quedar nada recuperable, así que se deja solo el tipo.
+  return { text: dropSecretPayload(result.redacted), found: result.findings.length }
 }
 
 /**
