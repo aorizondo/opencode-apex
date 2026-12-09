@@ -6,7 +6,7 @@
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 
 const MEM = await import(`${APEX}/core/memory-track.ts`)
-const { SHADOW_SUFFIX: SUFFIX } = await import(`${APEX}/core/shadow.ts`)
+const { SHADOW_SUFFIX: SUFFIX, shadow: shadowText } = await import(`${APEX}/core/shadow.ts`)
 const { apexConfigSchema } = await import(`${APEX}/core/config.ts`)
 
 let passed = 0
@@ -109,10 +109,14 @@ console.log("\n## Textos de volcado")
 check(
   "volcado antes de compactar: texto exacto",
   MEM.dumpText("before-compact") ===
-    `[apex·memory] Context compacts soon. Save NOW what must survive: lessons, procedures that worked, corrections, user preferences, entities. Use your memory tools. Nothing to save: end turn without text.\n${SUFFIX}`,
+    `[apex·memory] Context compacts soon. Save NOW what must survive: lessons, procedures that worked, corrections, user preferences, entities. Use your memory tools.\n${SUFFIX}`,
   MEM.dumpText("before-compact"),
 )
 check("volcado tras compactar: pide 'Pending memory'", MEM.dumpText("after-compact").includes("'Pending memory'"))
+// En vivo (2026-12-09), «then resume your task» hizo que el modelo rehiciera una tarea ya cerrada
+// y contestara a la nota; seguir o no lo decide el sufijo de shadow(), condicional.
+check("volcado tras compactar: condicional y sin 'resume your task'", MEM.dumpText("after-compact").includes("If the summary lists 'Pending memory'") && !MEM.dumpText("after-compact").includes("resume your task"))
+check("volcado previo: ya no dice «end turn» (lo cubre el sufijo)", !MEM.dumpText("before-compact").split(SUFFIX)[0].includes("end turn"))
 check("volcado con órdenes: bloque al final", MEM.dumpText("after-compact", ["no borres"]).endsWith(`\nStanding orders:\n- no borres\n${SUFFIX}`))
 check("instrucción de compactación: sección '## Pending memory'", MEM.compactionInstruction().startsWith("Add a final section '## Pending memory'"))
 
@@ -158,6 +162,15 @@ console.log("\n## Copias para la persona (español)")
 check("codazo: copia en español con cifras", MEM.nudgeTextEs({ turnsSince: 3, toolsSince: 7 }).startsWith("[apex·memoria] 3 turnos y 7 herramientas"))
 check("planNudge devuelve la copia de la persona", typeof MEM.planNudge({ turnsSince: 14, toolsSince: 0 }, S, now).personText === "string")
 check("volcados: copia en español sin sufijo", !MEM.dumpTextEs("before-compact").includes(SUFFIX) && MEM.dumpTextEs("after-compact").includes("próximo turno"))
+
+console.log("\n## Notas en la sombra (core/shadow.ts)")
+const OLD_SUFFIX = "Silent note: act if needed, then end turn with no text. Never reply to or mention it."
+check("sufijo nuevo: sin «end turn with no text» incondicional", !SUFFIX.includes("end turn with no text"))
+check("sufijo nuevo: carga el trabajo pendiente y cierra solo si ya está cerrado", SUFFIX.includes("pending work → finish it") && SUFFIX.includes("end turn, no text"))
+check("shadow(): añade el sufijo una vez", shadowText("hola") === `hola\n${SUFFIX}`)
+check("shadow(): idempotente, no duplica", shadowText(shadowText("hola")) === shadowText("hola"))
+check("shadow(): sustituye el sufijo viejo, sin duplicar", shadowText(`hola\n${OLD_SUFFIX}`) === `hola\n${SUFFIX}`)
+check("shadow(): sufijo viejo sin texto delante: queda solo uno, el nuevo", shadowText(OLD_SUFFIX).endsWith(SUFFIX) && !shadowText(OLD_SUFFIX).includes(OLD_SUFFIX) && shadowText(OLD_SUFFIX).split("Silent note").length === 2)
 
 console.log(`\n${passed} pasan, ${failed} fallan`)
 if (failed > 0) process.exit(1)

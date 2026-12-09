@@ -484,8 +484,16 @@ automáticos de apex al modelo son **notas en la sombra** (`core/shadow.ts`): el
 usar herramientas o seguir con su tarea, pero no las contesta ni las menciona. OpenCode 2.4 no deja
 a un plugin ocultar ni borrar la respuesta del modelo, así que se evita que la genere: regla en el
 system de Build y Plan, sufijo corto en cada nota, y solo abren turno las que lo necesitan (el
-volcado previo a idle-compact y las aprobaciones de formularios); el aviso de memoria, las pistas y
-el volcado tras compactar esperan al siguiente turno.
+volcado previo a idle-compact y las aprobaciones de formularios); el aviso de memoria, las pistas,
+el volcado tras compactar y el aviso de paralelo esperan al siguiente turno.
+
+Una nota **nunca corta el trabajo ni la respuesta final**: el modelo la atiende en silencio y sigue
+donde estaba. Otro input del mismo turno se atiende; trabajo pendiente se termina y luego viene la
+respuesta final de siempre; si la última respuesta ya cerró la tarea, termina el turno sin texto.
+Un aviso de plan con pasos sin terminar despierta al modelo, que los continúa o los marca con
+`apex_plan_update`; si para a propósito, lo dice en una línea. El volcado tras compactar manda
+retomar la tarea después de guardar. Sufijo vigente: `SHADOW_SUFFIX` (2026-12-09); el de la versión
+anterior («…end turn with no text…») lo sustituye `shadow()` sin duplicarlo.
 
 Live-only: el texto del resumen nativo, el despertar tras compactar y las claves reales de las
 herramientas de ficheros se comprueban en vivo, no en tests.

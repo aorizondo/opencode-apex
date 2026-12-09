@@ -86,7 +86,7 @@ check("sin fuente: error", S.validateHint("hazlo así", "").ok === false)
 check("texto demasiado largo: error", S.validateHint("x".repeat(S.HINT_MAX_CHARS + 1), "nota").ok === false)
 const v = S.validateHint("  usa el puerto 8081  ", " docs/ADVISOR.md ")
 check("válida: recorta y conserva la fuente", v.ok === true && v.text === "usa el puerto 8081" && v.source === "docs/ADVISOR.md")
-check("formato de la pista (nota en la sombra)", S.renderHint("usa X", "docs/x.md") === "[apex · hint] usa X\nSource: docs/x.md\nSilent note: act if needed, then end turn with no text. Never reply to or mention it.")
+check("formato de la pista (nota en la sombra)", S.renderHint("usa X", "docs/x.md") === "[apex · hint] usa X\nSource: docs/x.md\nSilent note: don't reply to or mention it. Act on it if needed, then carry on: other input → handle it; pending work → finish it, then your usual final answer; your last answer already closed the task → end turn, no text.")
 check("etiquetas de todas las señales", Object.keys(S.SIGNAL_LABEL).length === 7)
 
 // ===========================================================================

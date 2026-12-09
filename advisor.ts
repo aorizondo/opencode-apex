@@ -81,6 +81,7 @@ import {
 } from "./core/advisor-failover.js"
 import { renderAdvisorStats } from "./core/advisor-stats.js"
 import { sayHidden } from "./core/hidden-messages.js"
+import { shadow } from "./core/shadow.js"
 import { defaultStateFile, isQuotaFailure, readState } from "./core/model-tiers.js"
 import { commitRecord, notePlace, readRecord, registryDirectory } from "./core/registry.js"
 import { readServerPassword, resolveServerEndpoint } from "./core/server-endpoint.js"
@@ -1127,7 +1128,7 @@ export function register(
             for (const other of uniq(conflicts.map((c) => c.rootID))) {
               await notifySession(
                 other,
-                `[apex · parallel] «${title ?? rootID}» wants to modify ${writes.join(", ")}. Coordinate before continuing.`,
+                shadow(`[apex · parallel] «${title ?? rootID}» wants to modify ${writes.join(", ")}. Coordinate with it before touching them; carry on with the rest.`),
                 "apex · en paralelo",
               )
             }

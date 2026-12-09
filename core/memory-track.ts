@@ -197,9 +197,9 @@ export function onMemoryWrite(parcel: MemoryParcel, now: number): MemoryParcel {
 export type DumpKind = "before-compact" | "after-compact"
 
 const DUMP_BEFORE =
-  "[apex·memory] Context compacts soon. Save NOW what must survive: lessons, procedures that worked, corrections, user preferences, entities. Use your memory tools. Nothing to save: end turn without text."
+  "[apex·memory] Context compacts soon. Save NOW what must survive: lessons, procedures that worked, corrections, user preferences, entities. Use your memory tools."
 const DUMP_AFTER =
-  "[apex·memory] Context was compacted. Save now the items under 'Pending memory' in the summary, with your memory tools. Skip what is already saved."
+  "[apex·memory] Context was compacted. If the summary lists 'Pending memory', save those items with your memory tools (skip what is already saved)."
 
 /** Texto del volcado para el modelo (nota en la sombra), con las órdenes permanentes si las hay. */
 export function dumpText(kind: DumpKind, orders: readonly string[] = []): string {

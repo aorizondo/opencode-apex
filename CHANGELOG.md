@@ -5,6 +5,11 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+### Changed
+
+- Silent notes (`[apex…]`) never cut the work or the final answer: the model acts on them quietly and carries on; the shadow suffix and rule were rewritten, `shadow()` replaces the previous suffix, and the plan, memory and parallel-session notes were reworded to match.
+- Plan reminder on idle: one note per open step (new, added or reopened), not one per state change; the noticed steps are kept in `noticedOpen` (the old `closeNoticeHash` is read once to migrate and no longer written).
+
 ### Added
 
 - Advisor and librarian: tools only, no free-text replies, English only; they ignore messages that are not from apex.

@@ -68,7 +68,9 @@ export interface PlanState {
   closedAt?: number
   /** Último ID repartido: los IDs son estables y no se reutilizan tras un remove. */
   lastID?: number
-  /** Hash del último aviso de cierre, para no repetirlo. */
+  /** Pasos abiertos ya avisados al quedar idle: solo se avisa de los que no están aquí (ver freshOpenIDs). */
+  noticedOpen?: number[]
+  /** Versión anterior: huella del último aviso. Solo se lee para migrar (ver noticedOpenIDs); ya no se escribe. */
   closeNoticeHash?: string
 }
 
@@ -501,9 +503,48 @@ export function summarizeUnfinished(plan: PlanState, lang: "en" | "es" = "en"): 
   return `${lang === "es" ? "pasos sin terminar" : "unfinished steps"}: ${parts.join(", ")}`
 }
 
-/** Huella de estado para no repetir el aviso de cierre. */
+/** Huella de estado (ya no decide el aviso de cierre; se conserva para leer la versión anterior). */
 export function planFingerprint(plan: PlanState): string {
   return `${plan.version}:${plan.steps.map((step) => `${step.id}=${step.status}`).join(",")}`
+}
+
+const isOpenStatus = (status: StepStatus): boolean => status === "pending" || status === "in-progress" || status === "blocked"
+
+/** IDs de los pasos abiertos (pendientes, en curso o bloqueados), en orden de plan. */
+export function openStepIDs(plan: PlanState): number[] {
+  return plan.steps.filter((step) => isOpenStatus(step.status)).map((step) => step.id)
+}
+
+/**
+ * Pasos abiertos ya avisados. Con la versión anterior (closeNoticeHash = "versión:id=estado,…") se
+ * toman los IDs que estaban abiertos en esa huella.
+ */
+export function noticedOpenIDs(plan: PlanState): number[] {
+  if (plan.noticedOpen !== undefined) return plan.noticedOpen
+  if (!plan.closeNoticeHash) return []
+  const body = plan.closeNoticeHash.slice(plan.closeNoticeHash.indexOf(":") + 1)
+  const open: number[] = []
+  for (const part of body.split(",")) {
+    const [id, status] = part.split("=")
+    if (status !== undefined && isOpenStatus(status as StepStatus)) open.push(Number(id))
+  }
+  return open
+}
+
+/** Pasos abiertos que todavía no se han avisado: son los únicos que justifican un aviso al quedar idle. */
+export function freshOpenIDs(plan: PlanState): number[] {
+  const noticed = new Set(noticedOpenIDs(plan))
+  return openStepIDs(plan).filter((id) => !noticed.has(id))
+}
+
+/**
+ * Quita de los avisados los pasos que ya no están abiertos (así, si se reabren, se vuelven a avisar)
+ * y pasa la versión anterior a `noticedOpen`. Sin avisos previos, devuelve el plan tal cual.
+ */
+export function keepNotice(plan: PlanState): PlanState {
+  if (plan.noticedOpen === undefined && plan.closeNoticeHash === undefined) return plan
+  const open = new Set(openStepIDs(plan))
+  return { ...plan, closeNoticeHash: undefined, noticedOpen: noticedOpenIDs(plan).filter((id) => open.has(id)) }
 }
 
 /** La parcela `plan` de una ficha, o undefined si no hay un plan válido. */
@@ -822,7 +863,9 @@ const readPlan = (rootID: string, dir?: string): PlanState | undefined => planFr
 const commitPlan = (rootID: string, change: (plan: PlanState | undefined) => PlanState | undefined): PlanState | undefined => {
   let out: PlanState | undefined
   commitRecord(rootID, (record) => {
-    out = change(record.plan as PlanState | undefined)
+    const next = change(record.plan as PlanState | undefined)
+    // Cada cambio poda los avisos de pasos que ya no están abiertos (un paso reabierto se vuelve a avisar).
+    out = next ? keepNotice(next) : next
     return { ...record, plan: out }
   })
   return out
@@ -1294,16 +1337,18 @@ export function register(
               commitPlan(sid, (p) => (p ? { ...p, active: false, closedAt: Date.now() } : p))
               return
             }
-            const fingerprint = planFingerprint(plan)
-            if (plan.closeNoticeHash === fingerprint) return
-            commitPlan(sid, (p) => (p ? { ...p, closeNoticeHash: fingerprint } : p))
+            // Se avisa solo si hay un paso abierto que aún no se avisó (nuevo, añadido o reabierto).
+            if (freshOpenIDs(plan).length === 0) return
+            commitPlan(sid, (p) => (p ? { ...p, noticedOpen: openStepIDs(p) } : p))
             // Dos textos: la persona lo ve en el chat (español, mensaje oculto); el modelo, en inglés, por el
             // sintético con resume: true, que es lo que despierta la ejecución (mismo orden que ui.ts say()).
             await sayHidden(ctx, sid, `[apex · plan] ${summarizeUnfinished(plan, "es")}. Sigue con ellos o di por qué paras.`)
             await Effect.runPromise(
               ctx.session.synthetic({
                 sessionID: sid as never,
-                text: shadow(`[apex · plan] ${unfinished}. Continue them or say why you stop.`),
+                text: shadow(
+                  `[apex · plan] ${unfinished}. Continue them, or mark them (apex_plan_update). Stopping on purpose: already said why → end turn, no text; else say why in one line.`,
+                ),
                 description: "apex · plan: pasos sin terminar",
                 resume: true,
               } as never),

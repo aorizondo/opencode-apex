@@ -33,6 +33,10 @@ const {
   readySteps,
   orderedSteps,
   delegationVerdict,
+  openStepIDs,
+  noticedOpenIDs,
+  freshOpenIDs,
+  keepNotice,
 } = await import(`${APEX}/plan.ts`)
 const { readRecord, commitRecord, notePlace, listRecords } = await import(`${APEX}/core/registry.ts`)
 const { apexConfigSchema } = await import(`${APEX}/core/config.ts`)
@@ -140,6 +144,49 @@ const done = applyUpdate(p4, { set: [{ id: 2, status: "delivered" }] }, t0 + 6)
 check("summarize sin pendientes → null", summarizeUnfinished(done) === null)
 check("fingerprint cambia con el estado", planFingerprint(p4) !== planFingerprint(done))
 check("fingerprint estable", planFingerprint(p4) === planFingerprint(p4))
+
+// --- avisos al quedar idle: uno por paso abierto, no uno por huella ----------
+
+const sameIDs = (a: number[], b: number[]) => JSON.stringify(a) === JSON.stringify(b)
+const noticePlan = {
+  goal: "avisos",
+  version: 1,
+  active: true,
+  createdAt: t0,
+  updatedAt: t0,
+  steps: [
+    { id: 1, title: "a", status: "pending", updatedAt: t0 },
+    { id: 2, title: "b", status: "delivered", updatedAt: t0 },
+    { id: 3, title: "c", status: "blocked", note: "user", updatedAt: t0 },
+  ],
+}
+check("abiertos: pendientes, en curso y bloqueados", sameIDs(openStepIDs(noticePlan), [1, 3]))
+check("sin avisos previos: todos los abiertos son nuevos", sameIDs(freshOpenIDs(noticePlan), [1, 3]))
+check("keepNotice sin avisos: mismo plan", keepNotice(noticePlan) === noticePlan)
+
+const ntNoticed = keepNotice({ ...noticePlan, noticedOpen: openStepIDs(noticePlan) })
+const ntMoved = keepNotice(patchStep(ntNoticed, 1, { status: "in-progress" }, t0 + 1))
+check("mismo conjunto de abiertos tras marcar uno: no avisa", freshOpenIDs(ntMoved).length === 0, freshOpenIDs(ntMoved))
+const ntAdded = applyUpdate(ntMoved, { add: [{ title: "d" }] }, t0 + 2)
+const newID = ntAdded.steps[ntAdded.steps.length - 1].id
+check("paso nuevo: avisa solo de ese", sameIDs(freshOpenIDs(keepNotice(ntAdded)), [newID]), freshOpenIDs(keepNotice(ntAdded)))
+const ntDone = keepNotice(patchStep(ntNoticed, 1, { status: "delivered" }, t0 + 3))
+check("paso cerrado: sale de los avisados", !noticedOpenIDs(ntDone).includes(1), noticedOpenIDs(ntDone))
+const ntReopened = keepNotice(patchStep(ntDone, 1, { status: "pending" }, t0 + 4))
+check("paso reabierto: vuelve a avisar", sameIDs(freshOpenIDs(ntReopened), [1]), freshOpenIDs(ntReopened))
+const blockedNow = keepNotice(patchStep(ntNoticed, 3, { status: "blocked", note: "tool" }, t0 + 5))
+check("abierto que cambia de bloqueo: no avisa de nuevo", freshOpenIDs(blockedNow).length === 0)
+
+const legacy = { ...noticePlan, closeNoticeHash: planFingerprint(noticePlan) }
+check("migración: lee los abiertos de closeNoticeHash", sameIDs(noticedOpenIDs(legacy), [1, 3]), noticedOpenIDs(legacy))
+check("migración: plan ya avisado no vuelve a avisar", freshOpenIDs(legacy).length === 0)
+const migrated = keepNotice(legacy)
+check("migración: escribe noticedOpen y quita closeNoticeHash", sameIDs(migrated.noticedOpen ?? [], [1, 3]) && migrated.closeNoticeHash === undefined, migrated)
+const legacyNew = applyUpdate(legacy, { add: [{ title: "e" }] }, t0 + 6)
+check("migración + paso nuevo: avisa solo del nuevo", sameIDs(freshOpenIDs(legacyNew), [legacyNew.steps[legacyNew.steps.length - 1].id]))
+const legacyClosed = keepNotice(patchStep(legacy, 1, { status: "delivered" }, t0 + 7))
+const legacyReopen = keepNotice(patchStep(legacyClosed, 1, { status: "pending" }, t0 + 8))
+check("migración + cerrado y reabierto: avisa del reabierto", sameIDs(freshOpenIDs(legacyReopen), [1]), freshOpenIDs(legacyReopen))
 
 // --- renderPlanMarkdown (fichero que ve la persona: apex_plan_show) ----------
 
