@@ -55,13 +55,14 @@ type Location = NonNullable<MountedSession["location"]>
 type ViewState = { kind: "view"; rootID: string; view: PlanView | null } | { kind: "error"; message: string }
 
 /**
- * Pide la vista de la sesión. El cliente se lee aquí, al llamar: tras un reinicio del servidor el cliente
- * cambia (core.d.ts: "read it where you call it"). Todo va dentro del try para que ningún fallo llegue a
- * createResource como error sin tratar.
+ * Pide la vista de la sesión AL SERVIDOR DE LA SESIÓN (`session.server.client`), no al local de la app
+ * (`ctx.client`): con la app conectada a un servidor remoto, el local no conoce esa location («Location
+ * not found», visto en vivo 2026-12-09). El cliente se lee aquí, al llamar: tras un reinicio del servidor
+ * cambia. Todo va dentro del try para que ningún fallo llegue a createResource como error sin tratar.
  */
-async function fetchView(ctx: Context, sessionID: string, location: Location): Promise<ViewState> {
+async function fetchView(session: MountedSession, sessionID: string, location: Location): Promise<ViewState> {
   try {
-    const out = (await ctx.client.rpc(UI_RPC_DEFINITION)["plan.view"]({ sessionID }, { location })) as PlanViewOutput
+    const out = (await session.server.client.rpc(UI_RPC_DEFINITION)["plan.view"]({ sessionID }, { location })) as PlanViewOutput
     if (out.error) return { kind: "error", message: `apex: ${out.error}` }
     return { kind: "view", rootID: out.rootID ?? "", view: out.plan ?? null }
   } catch (error) {
@@ -138,7 +139,7 @@ function PlanPanel(props: { session: MountedSession; ctx: Context }) {
   // Sin location (el servidor aún no la informa) no hay petición: el source es false.
   const [state, { refetch }] = createResource(
     () => (props.session.location ? { sessionID: props.session.id, location: props.session.location } : false),
-    (source) => fetchView(props.ctx, source.sessionID, source.location),
+    (source) => fetchView(props.session, source.sessionID, source.location),
   )
 
   const view = createMemo(() => {
@@ -150,8 +151,9 @@ function PlanPanel(props: { session: MountedSession; ctx: Context }) {
     return current?.kind === "error" ? current.message : ""
   }
 
-  // `plan.updated`: vuelve a pedir la vista solo si es la raíz que se muestra. El evento es solo en vivo.
-  const off = props.ctx.client.rpc(UI_RPC_DEFINITION).events.on("plan.updated", (event) => {
+  // `plan.updated`: vuelve a pedir la vista solo si es la raíz que se muestra. El evento es solo en vivo y
+  // llega del servidor de la sesión (el mismo al que se pide la vista).
+  const off = props.session.server.client.rpc(UI_RPC_DEFINITION).events.on("plan.updated", (event) => {
     const current = state()
     if (current?.kind === "view" && current.rootID === event.data.rootID) refetch()
   })
