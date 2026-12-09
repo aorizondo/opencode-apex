@@ -467,6 +467,76 @@ check("otro tipo de evento → nada", grants.handleSessionMoved({ type: "permiss
   check("una vez tras un comando con razón (sin razón en asked) → nada", countBus() === before)
 }
 
+// El entorno de este servidor: XDG_DATA_HOME, XDG_CACHE_HOME y XDG_STATE_HOME fuera de $HOME.
+const SERVER_ENV = { XDG_DATA_HOME: "/data/.local/share", XDG_CACHE_HOME: "/data/.cache", XDG_STATE_HOME: "/data/.local/state" }
+console.log("carpetas donde escribir equivale a ejecutar (HOME=/workspace)")
+{
+  const ws = grants.defaultGrantPaths(undefined, SERVER_ENV, "/workspace", () => undefined, () => undefined)
+  const dirs = [
+    "/workspace/.claude",
+    "/workspace/.config/claude",
+    "/workspace/.local/share/claude",
+    "/data/.local/share/claude",
+    "/workspace/.local/bin",
+    "/workspace/.config/systemd",
+    "/workspace/.config/autostart",
+    "/workspace/.config/git",
+    "/workspace/.npm",
+    "/workspace/.bun",
+    "/workspace/.cargo",
+    "/workspace/.rustup",
+    "/workspace/.nvm",
+    "/workspace/.deno",
+    "/workspace/.local/lib",
+    "/workspace/.pyenv",
+    "/workspace/.cache",
+    "/data/.cache",
+    "/usr/local/bin",
+    "/usr/lib/x",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib64",
+    "/opt/tool",
+    "/boot",
+    "/var/lib/x",
+    "/var/spool/cron",
+    "/etc/x",
+  ]
+  for (const dir of dirs) {
+    const parent = dir.slice(0, dir.lastIndexOf("/")) || "/"
+    const grantOf = (pattern: string) => ({ id: "g", action: "external_directory", pattern, source: "user", createdAt: 0, lastUsedAt: 0, expiresAt: NOW + DAY, hits: 0 })
+    check(`${dir}: nada como recurso`, grants.derivePattern("external_directory", `${dir}/*`, ws) === undefined)
+    check(`${dir}: nada como subcarpeta`, grants.derivePattern("external_directory", `${dir}/sub/*`, ws) === undefined)
+    check(`${dir}: no cubierta por un grant de la carpeta`, !grants.covers(grantOf(`${dir}/*`), "external_directory", `${dir}/sub/*`, ws))
+    check(`${dir}: no cubierta por un grant más amplio (${parent})`, !grants.covers(grantOf(`${parent}/*`), "external_directory", `${dir}/sub/*`, ws))
+  }
+  // Como raíz: un proyecto cuya raíz (la detectada) contiene una carpeta sensible no concede la raíz.
+  const rootInside = grants.defaultGrantPaths(undefined, SERVER_ENV, "/workspace", () => "/data/.local", () => undefined)
+  check("raíz que contiene una carpeta sensible → se usa el directorio exacto", grants.derivePattern("external_directory", "/data/.local/projects/x/*", rootInside) === "/data/.local/projects/x/*")
+  check("un grant con raíz que contiene una carpeta sensible no cubre", !grants.covers({ id: "g", action: "external_directory", pattern: "/data/.local/*", source: "user", createdAt: 0, lastUsedAt: 0, expiresAt: NOW + DAY, hits: 0 }, "external_directory", "/data/.local/projects/x/*", ws))
+}
+console.log("rutas que siguen funcionando")
+{
+  const ws = grants.defaultGrantPaths(undefined, SERVER_ENV, "/workspace", () => undefined, () => undefined)
+  check("/srv/chatbot sigue concedible", grants.derivePattern("external_directory", "/srv/chatbot/*", ws) === "/srv/chatbot/*")
+  check("/data/frontdesk/x sigue concedible", grants.derivePattern("external_directory", "/data/frontdesk/x/*", ws) === "/data/frontdesk/x/*")
+  check("/workspace/otro-repo sigue concedible", grants.derivePattern("external_directory", "/workspace/otro-repo/*", ws) === "/workspace/otro-repo/*")
+  check("~/.bashrc (edit): nada, el HOME no es un dir válido", grants.derivePattern("edit", "/workspace/.bashrc", ws) === undefined)
+  check("~/.profile (read): nada", grants.derivePattern("read", "/workspace/.profile", ws) === undefined)
+  check("~/.gitconfig (edit): nada", grants.derivePattern("edit", "/workspace/.gitconfig", ws) === undefined)
+  check("el HOME como raíz externa: nada", grants.derivePattern("external_directory", "/workspace/*", ws) === undefined)
+}
+console.log("variables de entorno que mueven las carpetas sensibles")
+{
+  const env = grants.defaultGrantPaths(undefined, { CLAUDE_CONFIG_DIR: "/srv/claude-cfg", XDG_CONFIG_HOME: "/srv/xdg", XDG_DATA_HOME: "/srv/xdgdata", XDG_CACHE_HOME: "/srv/xc" }, "/workspace", () => undefined, () => undefined)
+  check("$CLAUDE_CONFIG_DIR → nada", grants.derivePattern("external_directory", "/srv/claude-cfg/hooks/*", env) === undefined)
+  check("$XDG_CONFIG_HOME/systemd → nada", grants.derivePattern("external_directory", "/srv/xdg/systemd/x/*", env) === undefined)
+  check("$XDG_DATA_HOME/claude → nada", grants.derivePattern("external_directory", "/srv/xdgdata/claude/versions/*", env) === undefined)
+  check("$XDG_CACHE_HOME entera → nada", grants.derivePattern("external_directory", "/srv/xc/x/*", env) === undefined)
+  check("/srv/chatbot sigue concedible con esas variables", grants.derivePattern("external_directory", "/srv/chatbot/*", env) === "/srv/chatbot/*")
+}
+
 console.log(`\n${passed} ok, ${failed} fallos`)
 rmSync(base, { recursive: true, force: true })
 rmSync(scratch, { recursive: true, force: true })

@@ -158,8 +158,10 @@ export function defaultGrantPaths(
   rootOf: (dir: string) => string | undefined = findProjectRoot,
   realpath: (path: string) => string | undefined = realpathSafe,
 ): GrantPaths {
+  const xdgConfig = env.XDG_CONFIG_HOME && env.XDG_CONFIG_HOME.length > 0 ? env.XDG_CONFIG_HOME : join(home, ".config")
   const xdgData = env.XDG_DATA_HOME && env.XDG_DATA_HOME.length > 0 ? env.XDG_DATA_HOME : join(home, ".local", "share")
   const xdgCache = env.XDG_CACHE_HOME && env.XDG_CACHE_HOME.length > 0 ? env.XDG_CACHE_HOME : join(home, ".cache")
+  const claudeConfig = env.CLAUDE_CONFIG_DIR && env.CLAUDE_CONFIG_DIR.length > 0 ? [env.CLAUDE_CONFIG_DIR] : []
   const lexical = [
     configDirectory(env, home),
     join(home, ".config", "opencode"),
@@ -174,6 +176,45 @@ export function defaultGrantPaths(
     join(home, ".aws"),
     join(home, ".kube"),
     "/etc",
+    // Claude Code: ajustes y hooks, y su instalación (los binarios están en versions/).
+    join(home, ".claude"),
+    ...claudeConfig,
+    join(xdgConfig, "claude"),
+    join(home, ".config", "claude"),
+    join(home, ".local", "share", "claude"),
+    join(xdgData, "claude"),
+    join(home, ".local", "bin"),
+    // Autoarranque y configuración de git, que se ejecutan o cargan solos.
+    join(home, ".config", "systemd"),
+    join(xdgConfig, "systemd"),
+    join(home, ".config", "autostart"),
+    join(xdgConfig, "autostart"),
+    join(home, ".config", "git"),
+    join(xdgConfig, "git"),
+    // Runtimes y gestores de paquetes: lo que hay dentro se ejecuta.
+    join(home, ".npm"),
+    join(home, ".bun"),
+    join(home, ".cargo"),
+    join(home, ".rustup"),
+    join(home, ".nvm"),
+    join(home, ".deno"),
+    join(home, ".local", "lib"),
+    join(home, ".pyenv"),
+    // Caché entera (también la de XDG, no solo la de OpenCode).
+    xdgCache,
+    join(home, ".cache"),
+    // Sistema: el subárbol completo. /srv y /data no van aquí: tienen proyectos.
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib32",
+    "/lib64",
+    "/libx32",
+    "/opt",
+    "/boot",
+    "/var/lib",
+    "/var/spool/cron",
   ].map((path) => trimSlash(posix.normalize(path)))
   // "/" como ruta real (enlace colgado) dejaría todo el disco como sensible o como HOME: se descarta.
   const usable = (p: string | undefined): p is string => p !== undefined && p !== "/"
