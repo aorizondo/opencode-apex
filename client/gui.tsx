@@ -188,12 +188,14 @@ export default Plugin.define({
       render: (props) => <PlanPanel session={props.session} ctx={ctx} />,
     })
 
-    // Paleta: «apex: plan» abre la pestaña en la sesión que se ve.
+    // Paleta «apex: plan» y `/plan` en el compositor (como en la TUI): abre la pestaña en la sesión que se ve.
     ctx.add(Command, {
       id: "plan",
       title: "apex: plan",
       description: "Abre el plan de apex de la sesión",
       group: "apex",
+      keywords: "plan pasos apex",
+      slash: { name: "plan" },
       run: () => {
         const session = ctx.sessions.current()
         if (!session) {
