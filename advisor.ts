@@ -25,6 +25,9 @@ import { homedir } from "node:os"
 import { ADVISOR_AGENT_ID, ADVISOR_TOOL_NAME, ensureAdvisorAgent } from "./core/advisor-agent.js"
 import { createLearnController, defaultLearnState, liveLearnDeps, PROPOSE_TOOL, registerLearn, type LearnController, type LearnSettings } from "./learn.js"
 import { idleOrderWarning } from "./core/learn-proposals.js"
+import { DEFAULT_MEMORY_TOOLS, DEFAULT_NUDGE, MEMORY_KEY, onToolCall, parcelOf, planNudge, type MemoryParcel, type NudgeSettings } from "./core/memory-track.js"
+import { LIBRARIAN_AGENT_ID } from "./core/learn-librarian.js"
+import { RUNNER_AGENT_ID } from "./core/tools-run.js"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { readOrCreateTemplate } from "./core/templates.js"
@@ -188,7 +191,14 @@ export interface AdvisorConfig {
   /** Consultas de los agentes de trabajo. */
   ask?: { timeoutMs?: number; maxPerSession?: number }
   /** Aprendizaje por inactividad (LEARN.md, fase 3). */
-  learn?: Partial<LearnSettings>
+  learn?: Partial<LearnSettings> & {
+    /** Herramientas de memoria (globs). Ver core/memory-track.ts. */
+    memoryTools?: string[]
+    /** Codazo de memoria (core/memory-track.ts). */
+    nudge?: Partial<NudgeSettings>
+    /** Directorio de la wiki del bibliotecario (core/learn-librarian.ts). */
+    wiki?: { dir?: string }
+  }
   /** Bibliotecario: modelo (por defecto `tier:fast`). */
   librarian?: { model?: string | string[]; location?: string }
   /** `idleCompact.afterMinutes` si el módulo está activo (index.ts): aviso de orden. */
@@ -354,6 +364,27 @@ function callIDOf(source: unknown): string {
 // Registro del módulo
 // ---------------------------------------------------------------------------
 
+/**
+ * Celda de proceso del codazo de memoria (compartida por las instancias del plugin, una por
+ * directorio): contadores por raíz en memoria (se cargan de la ficha la primera vez y se guardan
+ * al cerrar turno de la raíz), raíz resuelta por sesión (null = no vigilada), llamadas ya
+ * contadas (el gancho puede llegar a varias instancias) y el dueño que evalúa los turnos.
+ */
+interface MemoryProcessState {
+  owner?: string
+  parcels: Map<string, MemoryParcel>
+  roots: Map<string, string | null>
+  seen: Set<string>
+}
+
+const MEMORY_CELL = Symbol.for("apex.memory.state.v1")
+
+function memoryProcessState(): MemoryProcessState {
+  const bag = globalThis as Record<symbol, MemoryProcessState | undefined>
+  bag[MEMORY_CELL] ??= { parcels: new Map(), roots: new Map(), seen: new Set() }
+  return bag[MEMORY_CELL]!
+}
+
 export function register(
   ctx: Plugin.Context,
   config: AdvisorConfig,
@@ -412,6 +443,12 @@ export function register(
       minUserTurns: config.learn?.minUserTurns ?? 6,
       minToolCalls: config.learn?.minToolCalls ?? 12,
     }
+    // Codazo de memoria (core/memory-track.ts): necesita el aprendizaje y su propio interruptor.
+    const nudgeSettings: NudgeSettings = { ...DEFAULT_NUDGE, ...(config.learn?.nudge ?? {}) }
+    const memoryPatterns: readonly string[] = config.learn?.memoryTools ?? DEFAULT_MEMORY_TOOLS
+    const memoryOn = learnSettings.enabled && nudgeSettings.enabled
+    // Agentes técnicos de apex: sus llamadas no cuentan como trabajo del árbol.
+    const memorySkipAgents: readonly string[] = [ADVISOR_AGENT_ID, LIBRARIAN_AGENT_ID, RUNNER_AGENT_ID]
     const idleWarning = idleOrderWarning(learnSettings.afterIdleMinutes, config.idleCompactAfterMinutes)
     if (idleWarning) console.warn(`[apex.advisor] ${idleWarning}`)
     const librarianCandidates = advisorCandidates(config.librarian?.model ?? "tier:fast", readState(stateFile))
@@ -434,7 +471,10 @@ export function register(
           maxChars: maxReviewChars,
         }),
       )
-      yield* registerLearn(ctx, learnController, { ...(librarianModel ? { librarianModel } : {}) })
+      yield* registerLearn(ctx, learnController, {
+        ...(librarianModel ? { librarianModel } : {}),
+        ...(config.learn?.wiki?.dir ? { wikiDir: config.learn.wiki.dir } : {}),
+      })
     }
 
     // 1. Agente advisor dedicado (upsert)
@@ -519,6 +559,78 @@ export function register(
       }),
     )
 
+    // 2b'. Codazo de memoria: cada llamada de un árbol vigilado suma a su parcela `memory`.
+    const memoryCell = memoryProcessState()
+    const memoryToken = randomUUID()
+    if (memoryOn) {
+      if (!memoryCell.owner) memoryCell.owner = memoryToken
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          if (memoryCell.owner === memoryToken) memoryCell.owner = undefined
+        }),
+      )
+      // Síncrono y sin disco: solo anota. Nunca lanza (un fallo aquí tumbaría todas las herramientas).
+      yield* ctx.tool.hook("execute.before", (event) =>
+        Effect.sync(() => {
+          try {
+            const callID = String(event.id)
+            if (memoryCell.seen.has(callID)) return
+            if (memoryCell.seen.size > 5000) memoryCell.seen.clear()
+            memoryCell.seen.add(callID)
+            void trackMemoryCall(String(event.sessionID), String(event.tool), String(event.agent))
+          } catch (error) {
+            console.warn(`[apex.memory] fallo anotando una llamada: ${String(error)}`)
+          }
+        }),
+      )
+    }
+
+    /** Raíz vigilada de la sesión (en caché), o null si es técnica (advisor, bibliotecario, tour). */
+    async function watchedRoot(sessionID: string): Promise<string | null> {
+      const cached = memoryCell.roots.get(sessionID)
+      if (cached !== undefined) return cached
+      const rootID = (await isUnwatchedSession(ctx, sessionID)) ? null : await resolveRootSessionID(ctx, sessionID)
+      if (memoryCell.roots.size > 5000) memoryCell.roots.clear()
+      memoryCell.roots.set(sessionID, rootID)
+      return rootID
+    }
+
+    const memoryParcel = (rootID: string): MemoryParcel =>
+      memoryCell.parcels.get(rootID) ?? parcelOf(readRecord(rootID)[MEMORY_KEY])
+
+    /** Una llamada a herramienta en un árbol vigilado: suma a su parcela (en memoria). */
+    async function trackMemoryCall(sessionID: string, tool: string, agent: string): Promise<void> {
+      try {
+        if (!sessionID || memorySkipAgents.includes(agent)) return
+        const rootID = await watchedRoot(sessionID)
+        if (!rootID) return
+        memoryCell.parcels.set(rootID, onToolCall(memoryParcel(rootID), tool, memoryPatterns, Date.now()))
+      } catch (error) {
+        console.warn(`[apex.memory] fallo anotando ${tool}: ${String(error)}`)
+      }
+    }
+
+    /** Turno cerrado de la raíz: suma el turno, guarda la parcela y, si toca, manda el codazo. Solo el dueño. */
+    async function nudgeWorkTurn(sessionID: string): Promise<void> {
+      if (!memoryOn || memoryCell.owner !== memoryToken) return
+      try {
+        const rootID = await watchedRoot(sessionID)
+        if (!rootID || !isRootTurn(sessionID, rootID)) return
+        const { parcel, text } = planNudge(memoryParcel(rootID), nudgeSettings, Date.now())
+        memoryCell.parcels.set(rootID, parcel)
+        commitRecord(rootID, (record) => ({ ...record, [MEMORY_KEY]: parcel }))
+        if (!text) return
+        // Visible (persona y modelo) por defecto; `nudge.hidden` lo deja solo para el modelo.
+        if (nudgeSettings.hidden)
+          await Effect.runPromise(
+            ctx.session.synthetic({ sessionID: rootID as never, text, description: "apex · memoria", resume: false } as never),
+          )
+        else await Effect.runPromise(ctx.session.prompt({ sessionID: rootID as never, text, resume: false } as never))
+      } catch (error) {
+        console.warn(`[apex.memory] fallo en el codazo: ${String(error)}`)
+      }
+    }
+
     // 2c. Turno del advisor: respondió con su herramienta (acierto, y leída al acabar si
     // markRead) o acabó sin responder (fallo del protocolo, cuenta para el cortacircuitos),
     // y fallos de sesión (cuota: bloqueo del proveedor y siguiente candidato).
@@ -545,6 +657,7 @@ export function register(
           // Trabajo de una sesión de la persona: al cerrar un turno, revisión de fondo si hay señales.
           if (e.type === "session.execution.succeeded") {
             await learnController?.onWorkTurn(sessionID)
+            await nudgeWorkTurn(sessionID)
             if (hints.enabled) await reviewWorkTurn(sessionID)
           }
           return

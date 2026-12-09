@@ -135,7 +135,15 @@ export interface AdvisorConfig {
   }
   hints?: { enabled: boolean; minIntervalMinutes: number; maxPerSession: number; manyCallsThreshold: number }
   ask?: { timeoutMs: number; maxPerSession: number }
-  learn?: { enabled: boolean; afterIdleMinutes: number; minUserTurns: number; minToolCalls: number }
+  learn?: {
+    enabled: boolean
+    afterIdleMinutes: number
+    minUserTurns: number
+    minToolCalls: number
+    memoryTools?: string[]
+    nudge?: { enabled: boolean; maxTurns: number; maxToolCalls: number; cooldownMinutes: number; hidden: boolean }
+    wiki?: { dir?: string }
+  }
   librarian?: { model: string | string[]; location?: string }
   actions: string[]
   decisive: boolean
@@ -365,8 +373,31 @@ const advisorConfigSchema = z.object({
       afterIdleMinutes: z.number().positive().default(10),
       minUserTurns: z.number().int().positive().default(6),
       minToolCalls: z.number().int().positive().default(12),
+      // Herramientas que cuentan como memoria (globs, como guard): leer o escribir en ella.
+      memoryTools: z.array(z.string()).default(() => ["hindsight_*", "*memory*", "*ingest*", "*notes*", "*wiki*"]),
+      // Codazo de memoria (core/memory-track.ts): tras N turnos o M llamadas sin escribir en memoria.
+      nudge: z
+        .object({
+          enabled: z.boolean().default(true),
+          maxTurns: z.number().int().positive().default(15),
+          maxToolCalls: z.number().int().positive().default(20),
+          cooldownMinutes: z.number().positive().default(30),
+          // false: el codazo va como prompt (lo ven persona y modelo); true: solo al modelo.
+          hidden: z.boolean().default(false),
+        })
+        .default(() => ({ enabled: true, maxTurns: 15, maxToolCalls: 20, cooldownMinutes: 30, hidden: false })),
+      // Directorio de la wiki del bibliotecario; por defecto el de core/learn-librarian.ts.
+      wiki: z.object({ dir: z.string().optional() }).default(() => ({})),
     })
-    .default(() => ({ enabled: true, afterIdleMinutes: 10, minUserTurns: 6, minToolCalls: 12 })),
+    .default(() => ({
+      enabled: true,
+      afterIdleMinutes: 10,
+      minUserTurns: 6,
+      minToolCalls: 12,
+      memoryTools: ["hindsight_*", "*memory*", "*ingest*", "*notes*", "*wiki*"],
+      nudge: { enabled: true, maxTurns: 15, maxToolCalls: 20, cooldownMinutes: 30, hidden: false },
+      wiki: {},
+    })),
   // Bibliotecario (apex-librarian): modelo; por defecto un nivel rápido.
   librarian: z
     .object({
@@ -543,7 +574,15 @@ export const apexConfigSchema = z.object({
     },
     hints: { enabled: true, minIntervalMinutes: 15, maxPerSession: 5, manyCallsThreshold: 12 },
     ask: { timeoutMs: 60000, maxPerSession: 10 },
-    learn: { enabled: true, afterIdleMinutes: 10, minUserTurns: 6, minToolCalls: 12 },
+    learn: {
+      enabled: true,
+      afterIdleMinutes: 10,
+      minUserTurns: 6,
+      minToolCalls: 12,
+      memoryTools: ["hindsight_*", "*memory*", "*ingest*", "*notes*", "*wiki*"],
+      nudge: { enabled: true, maxTurns: 15, maxToolCalls: 20, cooldownMinutes: 30, hidden: false },
+      wiki: {},
+    },
     librarian: { model: "tier:fast" },
   })),
   guard: guardConfigSchema.default(() => ({

@@ -502,10 +502,13 @@ function argumentOf(prompt: unknown): string {
 export function registerLearn(
   ctx: Plugin.Context,
   controller: LearnController,
-  options: { readonly librarianModel?: string } = {},
+  options: { readonly librarianModel?: string; readonly wikiDir?: string } = {},
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
-    yield* ensureLibrarianAgent(ctx, { ...(options.librarianModel ? { model: options.librarianModel } : {}) })
+    yield* ensureLibrarianAgent(ctx, {
+      ...(options.librarianModel ? { model: options.librarianModel } : {}),
+      ...(options.wikiDir ? { wikiDir: options.wikiDir } : {}),
+    })
     yield* registerLibrarianTool(ctx, (sessionID, input) => controller.stage(sessionID, input))
     yield* registerProposeTool(ctx, (sessionID, requestID, raw) => controller.propose(sessionID, requestID, raw))
 
