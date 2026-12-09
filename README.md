@@ -299,7 +299,7 @@ Namespace `apex`. Inputs and outputs go inside the `input` / `output` envelopes 
 
 With `modules.ui` on, the TUI part (`./tui`, loaded by OpenCode from the package) shows the plan of the current session, the way `/btw` shows its answer:
 
-- `/plan` (also «apex: plan» in the palette) opens the steps with their status icons, their indentation and «espera a N» for the steps that wait. `c` quotes the selected step to the clipboard (OSC 52: the terminal must support it); `v` or Enter shows the whole plan.
+- `/plan` (also «apex: plan» in the palette) opens the steps with their status icons, their indentation and «espera a N» for the steps that wait. `c` quotes the selected step to the clipboard (OSC 52: the terminal must support it); `v` or Enter opens the detail: the plan with colours and scrolling (↑↓ / j k, PgUp / PgDn); `c` copies the whole plan as plain text, and Esc or `q` goes back to the list.
 - While the root session has open steps, the prompt footer shows the progress (`plan 6/9 · ▶ 7`), refreshed by the `plan.updated` event.
 
 Data comes from the `apex-ui` namespace: `plan.view` `{ sessionID }` → `{ rootID, plan }` and the live event `plan.updated` `{ rootID, version }`. The contract lives in `rpc-ui.ts`, which the TUI and the GUI import without server code. The part is built from `client/tui.tsx` with `npm run build` into `dist/tui.js`.
