@@ -14,6 +14,7 @@
  * - browser: (deprecated, off by default; OpenCode's browse replaces it) browser.* tools
  *   against a headless or remote Chromium over CDP (attach on request)
  * - tempAccess: external_directory without prompts in OpenCode's temp directory
+ * - grants: lo concedido una vez y lo que permite el advisor, como permisos estrechos y duraderos
  * - endpoints: OpenTunnel routes and verified webhooks, kept by a per-user apex daemon
  *   that outlives the plugin (daemon/main.ts)
  *
@@ -44,6 +45,8 @@ import { registerSkills } from "./core/skills.js"
 import { registerHiddenMessages } from "./core/hidden-messages.js"
 import { compatibilityWarnings } from "./core/compat.js"
 import { registerTempAccess } from "./core/temp-access.js"
+import { registerGrants } from "./core/grants.js"
+import { defaultGrantsConfig } from "./core/config.js"
 import { register as registerEndpoints } from "./endpoints.js"
 import { register as registerTour } from "./tour.js"
 import { register as registerMemory, memoryOrdersFor } from "./memory.js"
@@ -274,6 +277,13 @@ export default Plugin.define({
         yield* registerTempAccess(ctx)
       }
 
+      // Permisos dinámicos (core/grants.ts): lo concedido una vez y lo que permite el advisor. Antes del
+      // advisor, para que lo que ya tiene grant no le llegue.
+      const grantsConfig = validatedConfig.grants ?? defaultGrantsConfig()
+      if (grantsConfig.enabled) {
+        yield* registerGrants(ctx, grantsConfig)
+      }
+
       // Tour (tour.ts): apex_stats, /apex-tour, demostraciones y aviso. Antes del advisor:
       // el probe de la demostración pasa a `ask` aquí y el advisor lo resuelve.
       yield* registerTour(ctx, validatedConfig.tour ?? {}, {
@@ -297,7 +307,7 @@ export default Plugin.define({
       })
 
       if (moduleConfigs.advisor.enabled) {
-        yield* registerAdvisor(ctx, moduleConfigs.advisor)
+        yield* registerAdvisor(ctx, moduleConfigs.advisor, { grants: grantsConfig })
         // Memoria administrada por el agente (apexlearn): tools de la wiki y órdenes permanentes.
         if (moduleConfigs.advisor.learn?.enabled ?? true) {
           yield* registerMemory(ctx, { wikiDir: moduleConfigs.advisor.learn?.wiki?.dir ?? defaultWikiDir() })

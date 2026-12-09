@@ -24,6 +24,9 @@ import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { homedir } from "node:os"
 import { ADVISOR_AGENT_ID, ADVISOR_TOOL_NAME, ensureAdvisorAgent } from "./core/advisor-agent.js"
+import { recordAdvisorGrant } from "./core/grants.js"
+import { markForcedAsk } from "./core/forced-ask.js"
+import type { GrantsConfig } from "./core/config.js"
 import { createLearnController, defaultLearnState, liveLearnDeps, PROPOSE_TOOL, registerLearn, type LearnController, type LearnSettings } from "./learn.js"
 import { idleOrderWarning } from "./core/learn-proposals.js"
 import { claimForInstance } from "./core/event-claim.js"
@@ -456,9 +459,12 @@ async function readSessionClock(ctx: Plugin.Context, sessionID: string): Promise
 export function register(
   ctx: Plugin.Context,
   config: AdvisorConfig,
+  // Permisos dinámicos (core/grants.ts): un allow del advisor puede recordarse como grant.
+  options: { grants?: GrantsConfig } = {},
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     if (!config.enabled) return
+    const grantsOptions = options.grants?.enabled && options.grants.fromAdvisor ? options.grants : undefined
 
     // Por defecto true desde 2.0.0 (LEARN.md, «Valores por defecto»); `decisive: false` solo anota.
     const decisive = config.decisive ?? true
@@ -1168,6 +1174,8 @@ export function register(
 
         recordAdvisorSuccess()
         applyDecision(e, decision.decision, decision.reason ?? "", decisive)
+        // Un allow del advisor recién decidido (no de caché) puede recordarse como grant.
+        if (grantsOptions && decision.decision === "allow" && e.effect === "allow") await recordAdvisorGrant(ctx, e, grantsOptions)
 
         cache.set(cacheKey, {
           verdict: decision.decision,
@@ -1215,6 +1223,7 @@ export function register(
               .map((c) => `«${c.title ?? c.rootID}» modificó ${c.resource} hace ${Math.max(1, Math.round((now - c.at) / 60_000))} min`)
               .join("; ")
             e.effect = "ask"
+            markForcedAsk(e) // un choque no lo convierte un grant
             e.message = [e.message, `[apex · en paralelo] ${described}. Decides tú: el advisor no juzga los choques.`]
               .filter((part) => part)
               .join("\n")

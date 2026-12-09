@@ -120,6 +120,9 @@ export interface CredConfig {
 /** Servidores MCP que apex inyecta en la config de OpenCode (módulo `extras`, ver extras.ts). */
 export type ExtrasConfig = z.infer<typeof extrasConfigSchema>
 
+/** Permisos dinámicos (core/grants.ts): lo concedido una vez y lo que permite el advisor. */
+export type GrantsConfig = z.infer<typeof grantsConfigSchema>
+
 export interface AdvisorConfig {
   model?: string | string[]
   failover?: { breakerAfterFailures: number; breakerMinutes: number }
@@ -161,6 +164,7 @@ export interface ApexConfig {
   events: EventsConfig
   advisor: AdvisorConfig
   guard: GuardConfigShape
+  grants: GrantsConfig
   browser: z.infer<typeof browserConfigSchema>
   swarm: z.infer<typeof swarmConfigSchema>
   idleCompact: z.infer<typeof idleCompactConfigSchema>
@@ -549,6 +553,21 @@ const idleCompactConfigSchema = z.object({
   minContextTokens: z.number().int().nonnegative().optional(),
 })
 
+// Permisos dinámicos (core/grants.ts). ttlDays 0 = sin caducidad; la caducidad es deslizante.
+const grantsConfigSchema = z.object({
+  enabled: z.boolean().default(true),
+  // Lo que la persona concede con «una vez» crea grants.
+  fromUser: z.boolean().default(true),
+  // Lo que el advisor permite crea grants (source advisor).
+  fromAdvisor: z.boolean().default(true),
+  ttlDays: z.number().nonnegative().default(14),
+  maxPerProject: z.number().int().positive().default(200),
+})
+
+export function defaultGrantsConfig(): GrantsConfig {
+  return grantsConfigSchema.parse({})
+}
+
 // Tour de bienvenida (tour.ts, docs/design/TOUR.md). El tour corre en la sesión actual:
 // no hay opción de sesión nueva (decisión 2026-12-08), así que `model` es inerte.
 const tourConfigSchema = z.object({
@@ -631,6 +650,7 @@ export const apexConfigSchema = z.object({
     keep: 500,
     agents: {},
   })),
+  grants: grantsConfigSchema.default(() => grantsConfigSchema.parse({})),
   swarm: swarmConfigSchema.default(() => swarmConfigSchema.parse({})),
   idleCompact: idleCompactConfigSchema.default(() => idleCompactConfigSchema.parse({})),
   plan: planConfigSchema.default(() => planConfigSchema.parse({})),

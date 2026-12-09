@@ -28,6 +28,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { homedir } from "node:os"
 import { ADVISOR_EXTRA_TOOLS } from "./core/advisor-agent.js"
 import { ASK_TOOL, SESSION_CARD_TOOL } from "./core/advisor-ask.js"
+import { markForcedAsk } from "./core/forced-ask.js"
 import { defaultWikiDir, LIBRARIAN_AGENT_ID, LIBRARIAN_REWRITE_TOOL, LIBRARIAN_STAGE_TOOL } from "./core/learn-librarian.js"
 import {
   decide,
@@ -194,6 +195,8 @@ export function register(
           console.log(`[apex.guard] ${agent} ${e.action} ${verdict.incoming}→${applied} ${verdict.reason ?? ""}`)
 
         if (!enforce) return
+        // Un `ask` que pone una regla explícita (o un comando opaco) no lo convierte un grant (core/grants.ts).
+        if (verdict.effect === "ask" && (verdict.rule || e.metadata?.reason)) markForcedAsk(e)
         // Solo se escribe cuando hay veredicto propio. Sin regla que coincida el
         // permiso se deja intacto (`fallback: "keep"`), y eso es lo que permite
         // que las reglas de `shell` de la config y el advisor sigan operando en
