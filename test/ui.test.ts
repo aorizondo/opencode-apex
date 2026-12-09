@@ -195,6 +195,8 @@ const fakeCall = async (method: "GET" | "POST", path: string, body?: unknown) =>
 const created = await uiServer.createForm(fakeCall, "ses_root", built?.draft ?? { title: "t", fields: [] })
 check("crear devuelve el ID del formulario", created === "frm_new1", created)
 check("crear va a /api/session/<id>/form con título y campos", calls[0]?.path === "/api/session/ses_root/form" && (calls[0]?.body as { title?: string })?.title !== undefined)
+// La app de escritorio solo pinta formularios con metadata.kind "question" (visto en vivo, 2.4.6).
+check("crear marca el formulario como question para que la app lo pinte", (calls[0]?.body as { metadata?: { kind?: string } })?.metadata?.kind === "question")
 
 const remote = await uiServer.getForm(fakeCall, "ses_root", "frm_abc")
 check("consulta: respuesta contestada con su answer", remote !== null && remote !== "missing" && remote.status === "answered")

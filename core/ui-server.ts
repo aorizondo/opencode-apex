@@ -51,10 +51,18 @@ export function serverJson(directory: string): ServerJson {
   }
 }
 
+/**
+ * Metadatos que exige la app para pintar un formulario: sin `kind: "question"` (o "websearch.provider")
+ * el cliente lo ignora. Verificado en vivo el 2026-12-09 con la app 2.4.6: sin la marca no se veía
+ * ninguno; con ella, las casillas (multiselect) sí; un campo boolean solo mostraba el botón de enviar.
+ */
+export const FORM_METADATA = { kind: "question", source: "apex" } as const
+
 /** Crea el formulario en la sesión y devuelve su ID (`frm_…`), o null si no se pudo. */
 export async function createForm(call: ServerJson, sessionID: string, draft: FormDraft): Promise<string | null> {
   const reply = await call("POST", `/api/session/${encodeURIComponent(sessionID)}/form`, {
     title: draft.title,
+    metadata: FORM_METADATA,
     fields: draft.fields,
   })
   if (!reply || reply.status >= 300) return null
