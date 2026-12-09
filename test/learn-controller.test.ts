@@ -368,6 +368,8 @@ try {
   check("el pase toca: se pide al bibliotecario con el candidato", sent !== null && /requestID=consolidate_/.test(sentText) && sentText.includes("entities/Largo.md · 32 lines (cap 25)"), String(sent))
   check("dentro del intervalo: el temporizador no vuelve a tocar", (await cc.consolidateDue()) === null)
   check("pase en curso: el forzado no pide otro", /en curso/.test(await cc.consolidateNow()))
+  cc.librarianIdle()
+  check("bibliotecario ocioso: el pase termina y se puede pedir otro", !/en curso/.test(await cc.consolidateNow()))
   check("otro sid: no reescribe", /solo el bibliotecario/.test(cc.rewrite("adv_1", { path: "entities/Largo.md", content: "x", reason: "r" })))
   check("ruta fuera de entities/ o índice: rechazada", /solo entities/.test(cc.rewrite("lib_1", { path: "../x.md", content: "x", reason: "r" })) && /solo entities/.test(cc.rewrite("lib_1", { path: "entities/_index.md", content: "x", reason: "r" })))
   check("página inexistente: no se crea", /no existe/.test(cc.rewrite("lib_1", { path: "entities/Nueva.md", content: "x", reason: "r" })) && !existsSync(join(wc, "entities", "Nueva.md")))

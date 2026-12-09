@@ -221,6 +221,8 @@ export interface LearnController {
   consolidateNow(): Promise<string>
   /** Pase de consolidación del temporizador: solo si toca. `null` si no toca. */
   consolidateDue(): Promise<string | null>
+  /** El bibliotecario quedó ocioso: el pase de consolidación vigente (si lo hay) termina. */
+  librarianIdle(): void
 }
 
 const uniq = <T>(values: readonly T[]): T[] => [...new Set(values)]
@@ -431,6 +433,11 @@ export function createLearnController(deps: LearnDeps): LearnController {
     async consolidateNow() {
       if (!settings.consolidate?.enabled) return "[apex · aprendizaje] La consolidación está desactivada (learn.consolidate.enabled)."
       return runPass(settings.consolidate)
+    },
+
+    librarianIdle() {
+      // Sin esto, un pase que acaba sin reescribir nada bloqueaba el siguiente hasta caducar (1 h).
+      cell.active = undefined
     },
 
     async consolidateDue() {
@@ -789,6 +796,17 @@ export function registerLearn(
     }, CONSOLIDATE_TICK_MS)
     ;(consolidateTimer as { unref?: () => void }).unref?.()
     yield* Effect.addFinalizer(() => Effect.sync(() => clearInterval(consolidateTimer)))
+
+    // Bibliotecario ocioso (sin nada en cola): cierra el pase de consolidación vigente.
+    yield* ctx.session.hook("experimental.idle", (event) =>
+      Effect.sync(() => {
+        try {
+          if (isLibrarianSession(String(event.sessionID))) controller.librarianIdle()
+        } catch (error) {
+          console.error(`[apex.learn] fallo cerrando el pase de consolidación: ${String(error)}`)
+        }
+      }),
+    )
 
     // Respuestas de los formularios de aprendizaje (los de plan los trata ui.ts).
     yield* ctx.event.subscribe({ types: ["form.replied", "form.cancelled"] } as never).pipe(

@@ -76,7 +76,7 @@ export function createDefaultGuardConfig(): GuardConfigShape & { enabled: boolea
         // Consolidación de la wiki (learn.ts): solo dentro de un pase vigente, lo comprueba la tool.
         { action: LIBRARIAN_REWRITE_TOOL, effect: "allow", origin: "default" },
         // Lectura de la wiki por defecto (con otra `learn.wiki.dir`, añade la regla en la config).
-        ...["read", "glob", "grep", "list"].map((action) => ({
+        ...["read", "glob", "grep", "list", "external_directory"].map((action) => ({
           action,
           resource: `${defaultWikiDir()}/**`,
           effect: "allow" as const,

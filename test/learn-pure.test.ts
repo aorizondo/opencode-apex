@@ -211,5 +211,21 @@ const WIKI = await import(`${APEX}/core/wiki.ts`)
 }
 
 // ===========================================================================
+{
+  // En vivo (2026-12-09): la wiki está fuera del directorio del bibliotecario y OpenCode pide
+  // external_directory antes de leer; sin permitirlo, el pase de consolidación no podía leer nada.
+  const ext = (LIB.librarianPermissions({ wikiDir: "/w/wiki" }) as { action: string; resource: string; effect: string }[]).find((r) => r.action === "external_directory")
+  check("permisos: external_directory solo bajo la wiki", ext?.effect === "allow" && ext?.resource === "/w/wiki/**", JSON.stringify(ext))
+  const g = guardMod.createDefaultGuardConfig()
+  g.enabled = true
+  g.mode = "enforce"
+  const { decide } = await import(`${APEX}/core/guard.ts`)
+  const wikiFile = `${LIB.defaultWikiDir()}/entities/X.md`
+  const verdict = decide(g, { agent: "apex-librarian", action: "external_directory", resources: [wikiFile], incoming: "ask", opaque: false }, { projectDir: "/tmp/lib", home: "/h" })
+  check("guard por defecto: el bibliotecario entra a la wiki", verdict.effect === "allow", JSON.stringify(verdict))
+  const outside = decide(g, { agent: "apex-librarian", action: "external_directory", resources: ["/etc/passwd"], incoming: "ask", opaque: false }, { projectDir: "/tmp/lib", home: "/h" })
+  check("guard por defecto: fuera de la wiki sigue denegado", outside.effect === "deny", JSON.stringify(outside))
+}
+
 console.log(`\n${passed} pasan, ${failed} fallan`)
 if (failed > 0) process.exit(1)

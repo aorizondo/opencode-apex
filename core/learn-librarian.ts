@@ -53,7 +53,7 @@ export function librarianPermissions(opts: LibrarianWikiOptions = { wikiDir: def
     { action: "execute", resource: "*", effect: "allow" },
     { action: LIBRARIAN_STAGE_TOOL, resource: "*", effect: "allow" },
     { action: LIBRARIAN_REWRITE_TOOL, resource: "*", effect: "allow" },
-    ...["read", "glob", "grep", "list"].map((action) => ({ action, resource: wiki, effect: "allow" as const })),
+    ...["read", "glob", "grep", "list", "external_directory"].map((action) => ({ action, resource: wiki, effect: "allow" as const })),
   ]
 }
 
