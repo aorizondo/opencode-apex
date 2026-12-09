@@ -3,7 +3,7 @@
  * Ejecutar: bun test/plan.test.ts
  */
 
-import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -436,6 +436,102 @@ check("config plan.dependencies por defecto: warn", defaults.plan.dependencies =
   const done = ps(ps(open, 1, { status: "delivered" }), 2, { status: "skipped" })
   check("plan_set: activo pero terminado se reemplaza", planSetBlocked({ ...done, active: true }) === false)
   check("plan_set: sin plan, se registra", planSetBlocked(undefined) === false)
+}
+
+// -----------------------------------------------------------------------------
+// Tiempos por paso (startedAt / finishedAt) y sellado de transiciones
+
+{
+  const tm = await import(`${APEX}/plan.ts`)
+  const T = 1_000_000
+  const base = tm.createPlan({ goal: "tiempos", steps: [{ title: "a" }, { title: "b" }, { title: "c" }] }, T)
+  const started = tm.patchStep(base, 1, { status: "in-progress" }, T + 10)
+  check("tiempos: en curso fija startedAt", started.steps[0].startedAt === T + 10 && started.steps[0].finishedAt === undefined, started.steps[0])
+  const delivered = tm.patchStep(started, 1, { status: "delivered" }, T + 30)
+  check("tiempos: entregado fija finishedAt y conserva startedAt", delivered.steps[0].startedAt === T + 10 && delivered.steps[0].finishedAt === T + 30, delivered.steps[0])
+  const reopened = tm.patchStep(delivered, 1, { status: "pending" }, T + 40)
+  check("tiempos: reabrir borra finishedAt y conserva startedAt", reopened.steps[0].finishedAt === undefined && reopened.steps[0].startedAt === T + 10, reopened.steps[0])
+  const again = tm.patchStep(reopened, 1, { status: "in-progress" }, T + 50)
+  check("tiempos: volver a en curso no pisa startedAt", again.steps[0].startedAt === T + 10, again.steps[0])
+  const direct = tm.patchStep(base, 2, { status: "delivered" }, T + 60)
+  check("tiempos: entregado directo: sin startedAt y con finishedAt", direct.steps[1].startedAt === undefined && direct.steps[1].finishedAt === T + 60, direct.steps[1])
+  const failed = tm.patchStep(started, 1, { status: "failed", note: "boom" }, T + 70)
+  check("tiempos: fallido cierra el paso", failed.steps[0].finishedAt === T + 70, failed.steps[0])
+  const blocked = tm.patchStep(started, 1, { status: "blocked", note: "user" }, T + 75)
+  check("tiempos: bloqueado no cierra el paso", blocked.steps[0].finishedAt === undefined && blocked.steps[0].startedAt === T + 10, blocked.steps[0])
+  const skipped = tm.applyUpdate(started, { set: [{ id: 1, status: "skipped" }] }, T + 80)
+  check("tiempos: applyUpdate sella el cierre", skipped.steps[0].finishedAt === T + 80 && skipped.steps[0].startedAt === T + 10, skipped.steps[0])
+  const titled = tm.patchStep(started, 1, { title: "a2" }, T + 90)
+  check("tiempos: cambiar solo el título no toca los tiempos", titled.steps[0].startedAt === T + 10 && titled.steps[0].finishedAt === undefined, titled.steps[0])
+
+  // Padre con hijos: sella al cerrar el último hijo y borra al reabrir uno.
+  const tree = tm.createPlan({ goal: "árbol", steps: [{ title: "p" }, { title: "h1", parent: 1 }, { title: "h2", parent: 1 }] }, T)
+  const kids = tm.patchStep(tm.patchStep(tree, 2, { status: "delivered" }, T + 100), 3, { status: "delivered" }, T + 110)
+  check("tiempos: el padre sella finishedAt al cerrar los hijos", kids.steps[0].status === "delivered" && kids.steps[0].finishedAt === T + 110 && kids.steps[0].startedAt === undefined, kids.steps[0])
+  const kidBack = tm.patchStep(kids, 2, { status: "pending" }, T + 120)
+  check("tiempos: el padre vuelve a pendiente y borra finishedAt", kidBack.steps[0].status === "pending" && kidBack.steps[0].finishedAt === undefined, kidBack.steps[0])
+
+  // Cambio que no pasa por patchStep (como applyApproval, que marca skipped directamente): commitPlan lo sella.
+  const direct2 = { ...base, steps: base.steps.map((s: { id: number }) => (s.id === 3 ? { ...s, status: "skipped" } : s)) }
+  const sealed = tm.stampTransitions(base, direct2, T + 200)
+  check("tiempos: stampTransitions sella un skipped directo", sealed.steps[2].finishedAt === T + 200 && sealed.steps[2].startedAt === undefined, sealed.steps[2])
+  const kept = tm.stampTransitions(base, tm.patchStep(base, 1, { status: "delivered" }, T + 210), T + 220)
+  check("tiempos: stampTransitions respeta lo que selló patchStep", kept.steps[0].finishedAt === T + 210, kept.steps[0])
+  check("tiempos: sin cambios de estado, el mismo plan", tm.stampTransitions(base, base, T + 230) === base)
+
+  // Plan viejo (sin tiempos): sigue funcionando y sella al cerrar.
+  const legacy = { goal: "viejo", steps: [{ id: 1, title: "a", status: "pending", updatedAt: T }], version: 1, active: true, createdAt: T, updatedAt: T }
+  const legacyDone = tm.patchStep(legacy, 1, { status: "delivered" }, T + 5)
+  check("planes viejos: se cierran y sellan sin fallar", legacyDone.steps[0].finishedAt === T + 5 && legacyDone.steps[0].startedAt === undefined, legacyDone.steps[0])
+}
+
+// -----------------------------------------------------------------------------
+// Detalle del plan: escritura atómica, lectura, tope y errores claros
+
+{
+  const tm = await import(`${APEX}/plan.ts`)
+  const dir = mkdtempSync(join(tmpdir(), "apex-detail-"))
+  const rootID = "ses_abcdefgh12345678"
+  const base = tm.createPlan({ goal: "detalle", steps: [{ title: "a" }] }, 1)
+  const md = "# Diseño\n\nPorqué: ñandú ✓\n\n- paso 1: nota"
+
+  const path = tm.writePlanDetail(dir, rootID, md)
+  check("detalle: ruta en .opencode/apex/plans con la raíz corta", path === join(dir, ".opencode", "apex", "plans", "plan-12345678-detail.md"), path)
+  check("detalle: no quedan temporales tras escribir", readdirSync(join(dir, ".opencode", "apex", "plans")).every((f: string) => !f.endsWith(".tmp")))
+  const withDetail = { ...base, detailPath: path }
+  const read = tm.readPlanDetail(withDetail)
+  check("detalle: se lee lo escrito", read.markdown === md && read.path === path && typeof read.updatedAt === "number", read)
+  check("detalle: la hora viene de planDetailInfo", tm.planDetailInfo(withDetail)?.path === path && typeof tm.planDetailInfo(withDetail)?.updatedAt === "number")
+
+  tm.writePlanDetail(dir, rootID, "# Segunda versión")
+  check("detalle: reescribir sustituye el contenido", tm.readPlanDetail(withDetail).markdown === "# Segunda versión")
+
+  let tooBig = false
+  try {
+    tm.writePlanDetail(dir, rootID, "x".repeat(tm.DETAIL_MAX_BYTES + 1))
+  } catch {
+    tooBig = true
+  }
+  check("detalle: más de 200 KB se rechaza al escribir", tooBig)
+
+  const noPlan = tm.readPlanDetail(undefined)
+  check("plan.detail sin plan: error claro", typeof noPlan.error === "string" && noPlan.error.includes("no hay plan"), noPlan)
+  const noDetail = tm.readPlanDetail(base)
+  check("plan.detail sin detalle: error claro", typeof noDetail.error === "string" && noDetail.error.includes("no tiene detalle"), noDetail)
+  const missing = tm.readPlanDetail({ ...base, detailPath: join(dir, "nope.md") })
+  check("plan.detail con fichero que falta: error", typeof missing.error === "string", missing)
+  const bigPath = join(dir, "big.md")
+  writeFileSync(bigPath, "x".repeat(tm.DETAIL_MAX_BYTES + 1))
+  const bigRead = tm.readPlanDetail({ ...base, detailPath: bigPath })
+  check("plan.detail con más de 200 KB en disco: error", typeof bigRead.error === "string" && bigRead.error.includes("tope"), bigRead)
+  check("planDetailInfo sin fichero: undefined", tm.planDetailInfo(base) === undefined && tm.planDetailInfo({ ...base, detailPath: join(dir, "nope.md") }) === undefined)
+
+  // `source` legible: sirve de detalle sin copiarlo; uno que no es fichero no cuenta.
+  const srcPath = join(dir, "plan.md")
+  writeFileSync(srcPath, "# plan fuente")
+  check("source: fichero legible relativo al proyecto", tm.readableSource(dir, "plan.md") === srcPath)
+  check("source: referencia que no es fichero → undefined", tm.readableSource(dir, "msg_123") === undefined && tm.readableSource(dir, undefined) === undefined)
+  check("source legible: el detalle es el propio fichero", tm.readPlanDetail({ ...base, detailPath: srcPath }).markdown === "# plan fuente")
 }
 
 console.log(`\n${passed} ok, ${failed} fallos`)

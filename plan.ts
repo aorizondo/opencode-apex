@@ -23,8 +23,8 @@ import { shadow } from "./core/shadow.js"
 import { Effect, Stream } from "effect"
 import type { Scope } from "effect"
 import { randomUUID } from "node:crypto"
-import { mkdirSync, writeFileSync } from "node:fs"
-import { basename, join } from "node:path"
+import { accessSync, constants, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
+import { basename, dirname, isAbsolute, join } from "node:path"
 import { Tool, type Plugin } from "@opencode/plugin/effect"
 import { commitRecord, listRecords, notePlace, readRecord, type RootRecord } from "./core/registry.js"
 import { resolveRootSessionID } from "./core/advisor-session.js"
@@ -33,7 +33,7 @@ import { readServerPassword, resolveServerEndpoint, type ServerEndpoint } from "
 import { currentServer } from "./core/ui-server.js"
 import { planPanelUrl } from "./endpoints.js"
 import type { PanelBackend } from "./core/config.js"
-import type { PlanView, PlanViewStep } from "./rpc-ui.js"
+import type { PlanDetail, PlanView, PlanViewDetail, PlanViewStep } from "./rpc-ui.js"
 
 // ---------------------------------------------------------------------------
 // Formas
@@ -55,6 +55,10 @@ export interface PlanStep {
   childSessionID?: string
   /** Tipo del NEEDS cuando está bloqueado, o primera línea del fallo. */
   note?: string
+  /** Primera vez que el paso pasa a en curso (ver timed). Planes viejos: ausente. */
+  startedAt?: number
+  /** Última vez que el paso se cerró (entregado, saltado o fallido); reabrirlo la borra. */
+  finishedAt?: number
   updatedAt: number
 }
 
@@ -62,6 +66,8 @@ export interface PlanState {
   goal: string
   steps: PlanStep[]
   source?: string
+  /** Fichero de detalle (Markdown con diseño y notas): el que escribió apex o `source` si es legible. */
+  detailPath?: string
   version: number
   active: boolean
   createdAt: number
@@ -89,6 +95,23 @@ export interface PlanConfig {
 
 /** Estados que cuentan como terminados para dependencias y padres. Fallido o bloqueado no lo son. */
 export const isFinished = (status: StepStatus): boolean => status === "delivered" || status === "skipped"
+
+/** Estados que cierran un paso para los tiempos (no solo los terminados: también fallido). */
+const closesStep = (status: StepStatus): boolean => status === "delivered" || status === "skipped" || status === "failed"
+
+/**
+ * Sella los tiempos de un paso que pasa a `status`: `startedAt` la primera vez que va a en curso
+ * (no se pisa), `finishedAt` al cerrarse. Reabrir (pendiente, bloqueado, en curso) borra `finishedAt`
+ * y conserva `startedAt`. Devuelve un paso nuevo; no muta.
+ */
+export function timed(step: PlanStep, status: StepStatus, now: number): PlanStep {
+  const { startedAt, finishedAt: _finishedAt, ...rest } = step
+  const out: PlanStep = { ...rest, status }
+  const began = status === "in-progress" ? (startedAt ?? now) : startedAt
+  if (began !== undefined) out.startedAt = began
+  if (closesStep(status)) out.finishedAt = now
+  return out
+}
 
 /** ¿apex_plan_set debe rechazar? Solo si hay un plan activo con algún paso sin terminar. */
 export function planSetBlocked(existing: PlanState | undefined): boolean {
@@ -218,11 +241,11 @@ export function settleParents(steps: PlanStep[], now: number): PlanStep[] {
       const allDone = children.every((child) => isFinished(child.status))
       if (allDone && (step.status === "pending" || step.status === "in-progress" || step.status === "blocked")) {
         changed = true
-        return { ...step, status: "delivered", updatedAt: now }
+        return timed({ ...step, updatedAt: now }, "delivered", now)
       }
       if (!allDone && step.status === "delivered") {
         changed = true
-        return { ...step, status: "pending", updatedAt: now }
+        return timed({ ...step, updatedAt: now }, "pending", now)
       }
       return step
     })
@@ -237,9 +260,28 @@ export function patchStep(plan: PlanState, id: number, patch: Partial<PlanStep>,
   const steps = plan.steps.map((step) => {
     if (step.id !== id) return step
     touched = true
-    return { ...step, ...patch, id: step.id, updatedAt: now }
+    const merged: PlanStep = { ...step, ...patch, id: step.id, updatedAt: now }
+    return patch.status !== undefined && patch.status !== step.status ? timed(merged, merged.status, now) : merged
   })
   return touched ? { ...plan, steps: settleParents(steps, now), updatedAt: now } : plan
+}
+
+/**
+ * Red de seguridad de los tiempos: un cambio de estado que no pasa por patchStep (p. ej. `skipped` de
+ * `applyApproval`, core/ui-forms.ts) se sella aquí, en commitPlan. Un paso cuyos tiempos cambiaron en
+ * este mismo commit ya lo selló patchStep y se respeta. Devuelve el plan nuevo; no muta.
+ */
+export function stampTransitions(before: PlanState | undefined, after: PlanState, now: number): PlanState {
+  const prev = new Map((before?.steps ?? []).map((step) => [step.id, step]))
+  let changed = false
+  const steps = after.steps.map((step) => {
+    const old = prev.get(step.id)
+    if (!old || old.status === step.status) return step
+    if (old.startedAt !== step.startedAt || old.finishedAt !== step.finishedAt) return step
+    changed = true
+    return timed(step, step.status, now)
+  })
+  return changed ? { ...after, steps } : after
 }
 
 /**
@@ -320,6 +362,8 @@ export interface PlanUpdate {
    */
   add?: { title: string; specialist?: string; after?: number; parent?: number; dependsOn?: number[] }[]
   remove?: number[]
+  /** Detalle en Markdown: sustituye el contenido del fichero de detalle (ver writePlanDetail). */
+  detail?: string
 }
 
 /**
@@ -509,17 +553,30 @@ export function summarizeUnfinished(plan: PlanState, lang: "en" | "es" = "en"): 
  * sangría, lo que espera cada uno, el avance (`done` = terminados, entregados o saltados; `total` = todos) y el primer paso en
  * curso. Null si no hay plan. Función pura.
  */
-export function planView(plan: PlanState | undefined): PlanView | null {
+export function planView(plan: PlanState | undefined, now: number = Date.now(), detail?: PlanViewDetail): PlanView | null {
   if (!plan) return null
   const steps: PlanViewStep[] = orderedSteps(plan).map(({ step, depth }) => {
     const waitingOn = stepWaitingOn(plan, step.id)
+    // Dependientes: los que lo tienen en `dependsOn` (todos, terminados o no). Los hijos NO: el padre
+    // espera a sus hijos, no al revés, y la relación padre-hijo ya la pinta el árbol.
+    const dependents = plan.steps
+      .filter((other) => (other.dependsOn ?? []).includes(step.id))
+      .map((other) => other.id)
+      .sort((a, b) => a - b)
     return {
       id: step.id,
       title: step.title,
       status: step.status,
       depth,
+      ...(step.parent !== undefined ? { parent: step.parent } : {}),
+      ...(step.dependsOn?.length ? { dependsOn: [...step.dependsOn] } : {}),
+      ...(dependents.length ? { dependents } : {}),
       ...(waitingOn.length ? { waitingOn } : {}),
       ...(step.note ? { note: step.note } : {}),
+      ...(step.startedAt !== undefined ? { startedAt: step.startedAt } : {}),
+      ...(step.finishedAt !== undefined ? { finishedAt: step.finishedAt } : {}),
+      // Sin startedAt no hay duración: el paso nunca empezó.
+      ...(step.startedAt !== undefined ? { durationMs: (step.finishedAt ?? now) - step.startedAt } : {}),
     }
   })
   const current = steps.find((step) => step.status === "in-progress")
@@ -534,6 +591,78 @@ export function planView(plan: PlanState | undefined): PlanView | null {
       ...(current ? { current: { id: current.id, title: current.title } } : {}),
     },
     steps,
+    createdAt: plan.createdAt,
+    ...(plan.closedAt !== undefined ? { closedAt: plan.closedAt } : {}),
+    elapsedMs: (plan.closedAt ?? now) - plan.createdAt,
+    now,
+    ...(detail ? { detail } : {}),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Detalle del plan (fichero Markdown aparte, `plan-<raíz corta>-detail.md`)
+// ---------------------------------------------------------------------------
+
+/** Tope del detalle, al escribirlo y al leerlo (`plan.detail`). */
+export const DETAIL_MAX_BYTES = 200 * 1024
+
+/** Carpeta de los ficheros del plan del proyecto (la misma que usa apex_plan_show). */
+export const planFilesDir = (directory: string): string => join(directory, ".opencode", "apex", "plans")
+
+/** Escritura atómica: un temporal al lado y un rename, así nadie lee un fichero a medias. */
+export function writeFileAtomic(path: string, text: string): void {
+  mkdirSync(dirname(path), { recursive: true })
+  const tmp = `${path}.${process.pid}.tmp`
+  writeFileSync(tmp, text, "utf8")
+  renameSync(tmp, path)
+}
+
+/** Escribe el detalle de la raíz y devuelve su ruta. Lanza si pasa del tope. */
+export function writePlanDetail(directory: string, rootID: string, markdown: string): string {
+  const bytes = Buffer.byteLength(markdown, "utf8")
+  if (bytes > DETAIL_MAX_BYTES) throw new Error(`detail is ${bytes} bytes; the limit is ${DETAIL_MAX_BYTES}`)
+  const path = join(planFilesDir(directory), `plan-${rootID.slice(-8)}-detail.md`)
+  writeFileAtomic(path, markdown)
+  return path
+}
+
+/**
+ * `source` como fichero de detalle: ruta absoluta, o relativa al proyecto, si es un fichero legible.
+ * Undefined si no lo es (p. ej. una referencia a un mensaje aprobado).
+ */
+export function readableSource(directory: string, source: string | undefined): string | undefined {
+  if (!source?.trim()) return undefined
+  const path = isAbsolute(source) ? source : join(directory, source)
+  try {
+    accessSync(path, constants.R_OK)
+    return statSync(path).isFile() ? path : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Fecha de la última escritura del detalle para `plan.view`; undefined si no hay fichero. */
+export function planDetailInfo(plan: PlanState | undefined): PlanViewDetail | undefined {
+  if (!plan?.detailPath) return undefined
+  try {
+    const stat = statSync(plan.detailPath)
+    return stat.isFile() ? { path: plan.detailPath, updatedAt: stat.mtimeMs } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Lo que devuelve `plan.detail`: el Markdown y su hora, o un error que dice qué falta. */
+export function readPlanDetail(plan: PlanState | undefined): PlanDetail | { error: string } {
+  if (!plan) return { error: "no hay plan en esta tarea" }
+  if (!plan.detailPath) return { error: "el plan no tiene detalle: pásalo con `detail` en apex_plan_set o apex_plan_update" }
+  try {
+    const stat = statSync(plan.detailPath)
+    if (!stat.isFile()) return { error: `el detalle no es un fichero: ${plan.detailPath}` }
+    if (stat.size > DETAIL_MAX_BYTES) return { error: `el detalle pesa ${stat.size} bytes; el tope es ${DETAIL_MAX_BYTES}` }
+    return { path: plan.detailPath, markdown: readFileSync(plan.detailPath, "utf8"), updatedAt: stat.mtimeMs }
+  } catch {
+    return { error: `no se puede leer el detalle: ${plan.detailPath}` }
   }
 }
 
@@ -920,9 +1049,11 @@ export const commitPlan = (
   commitRecord(
     rootID,
     (record) => {
-      const next = change(record.plan as PlanState | undefined)
-      // Cada cambio poda los avisos de pasos que ya no están abiertos (un paso reabierto se vuelve a avisar).
-      out = next ? keepNotice(next) : next
+      const before = record.plan as PlanState | undefined
+      const next = change(before)
+      // Cada cambio sella los tiempos de los pasos que cambiaron de estado y poda los avisos de pasos
+      // que ya no están abiertos (un paso reabierto se vuelve a avisar).
+      out = next ? keepNotice(stampTransitions(before, next, Date.now())) : next
       return { ...record, plan: out }
     },
     dir,
@@ -970,7 +1101,7 @@ export function register(
         name: "apex_plan_set",
         description:
           "Register the approved plan ONCE (a finished plan is replaced); apex updates statuses from `[step N]` delegations. Changes: apex_plan_update. " +
-          "parent/dependsOn = positions 1..n in steps.",
+          "parent/dependsOn = positions 1..n in steps. detail = optional Markdown file with the design and per-step notes.",
         input: {
           type: "object",
           properties: {
@@ -997,6 +1128,7 @@ export function register(
               },
             },
             source: { type: "string", description: "Plan file or approved-message ref" },
+            detail: { type: "string", description: "Markdown: design, why, per-step notes; kept beside the plan" },
           },
           required: ["goal", "steps"],
           additionalProperties: false,
@@ -1013,7 +1145,7 @@ export function register(
         },
         execute: (rawInput: unknown, context) =>
           Effect.promise(async () => {
-            const input = rawInput as { goal: string; steps: PlanStepInput[]; source?: string }
+            const input = rawInput as { goal: string; steps: PlanStepInput[]; source?: string; detail?: string }
             if (!input.goal?.trim()) throw new Error("goal is required")
             if (!Array.isArray(input.steps) || input.steps.length === 0) throw new Error("steps must not be empty")
             const rootID = await root(String(context.sessionID))
@@ -1027,7 +1159,17 @@ export function register(
             // Un árbol inválido no se guarda: la tool explica el motivo y deja el plan como estaba.
             const problem = checkTree(createPlan(input).steps)
             if (problem) return { output: { registered: false, reason: problem } }
-            const plan = commitPlan(rootID, () => createPlan(input))
+            // Detalle: el Markdown escrito (si hay `detail`), o `source` si es un fichero legible.
+            const directory = ctx.location?.directory ?? process.cwd()
+            let detailPath: string | undefined
+            try {
+              detailPath = input.detail?.trim()
+                ? writePlanDetail(directory, rootID, input.detail)
+                : readableSource(directory, input.source)
+            } catch (error) {
+              return { output: { registered: false, reason: String((error as Error)?.message ?? error) } }
+            }
+            const plan = commitPlan(rootID, () => ({ ...createPlan(input), ...(detailPath ? { detailPath } : {}) }))
             return { output: { registered: true, steps: plan?.steps.length ?? 0, version: plan?.version ?? 1 } }
           }),
       })
@@ -1036,7 +1178,7 @@ export function register(
         name: "apex_plan_update",
         description:
           "Change plan: add/remove/retitle/skip steps, fix status, rewrite goal. Only for CHANGES or exceptions; apex sets " +
-          "normal statuses. parent/dependsOn: existing IDs or new steps of this add (IDs from lastID+1). Reply: added.",
+          "normal statuses. parent/dependsOn: existing IDs or new steps of this add (IDs from lastID+1). detail replaces the detail file. Reply: added.",
         input: {
           type: "object",
           properties: {
@@ -1058,6 +1200,7 @@ export function register(
                 additionalProperties: false,
               },
             },
+            detail: { type: "string", description: "Markdown that replaces the plan's detail file" },
             add: {
               type: "array",
               items: {
@@ -1097,7 +1240,16 @@ export function register(
             // Un árbol inválido no se guarda: el plan queda como estaba y la respuesta dice por qué.
             const problem = checkTree(next.steps)
             if (problem) return { output: { updated: false, reason: problem } }
-            const saved = commitPlan(rootID, () => next)
+            // `detail` escribe el fichero de detalle de apex (nunca el `source` del usuario) y sustituye su contenido.
+            let detailPath: string | undefined
+            if (update.detail?.trim()) {
+              try {
+                detailPath = writePlanDetail(ctx.location?.directory ?? process.cwd(), rootID, update.detail)
+              } catch (error) {
+                return { output: { updated: false, reason: String((error as Error)?.message ?? error) } }
+              }
+            }
+            const saved = commitPlan(rootID, () => ({ ...next, ...(detailPath ? { detailPath } : {}) }))
             const before = new Set(plan.steps.map((step) => step.id))
             const added = (saved?.steps ?? []).filter((step) => !before.has(step.id)).map((step) => step.id)
             return { output: { updated: true, version: saved?.version ?? plan.version + 1, added } }

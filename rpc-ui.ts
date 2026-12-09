@@ -35,6 +35,8 @@ export const UI_RPC_DEFINITION = {
     "plan.get": { input: SESSION_INPUT, output: ANY },
     /** `{ sessionID }` → `{ rootID, plan: PlanView | null }`: la lista lista para pintar (ver PlanView). */
     "plan.view": { input: SESSION_INPUT, output: ANY },
+    /** `{ sessionID }` → `{ path, markdown, updatedAt }` (el detalle del plan) o `{ error }`. Tope 200 KB. */
+    "plan.detail": { input: SESSION_INPUT, output: ANY },
     /** `{ sessionID }` → `{ rootID, forms }`: formularios de apex sin contestar. */
     "forms.pending": { input: SESSION_INPUT, output: ANY },
   },
@@ -52,9 +54,27 @@ export interface PlanViewStep {
   title: string
   status: PlanStepStatus
   depth: number
+  /** Padre (árbol de subpasos), si lo tiene. */
+  parent?: number
+  /** Todas sus dependencias, terminadas o no. Ausente si no depende de nadie. */
+  dependsOn?: number[]
+  /** Pasos que lo tienen en `dependsOn` (todos, terminados o no). Los hijos no: los muestra el árbol. */
+  dependents?: number[]
   /** Pasos abiertos que lo bloquean (dependencias sin terminar y hijos abiertos). Ausente si no espera a nadie. */
   waitingOn?: number[]
   note?: string
+  /** Hora (ms) en que el paso pasó a en curso por primera vez. Ausente si nunca empezó. */
+  startedAt?: number
+  /** Hora (ms) en que el paso se cerró por última vez (entregado, saltado o fallido). */
+  finishedAt?: number
+  /** (finishedAt ?? now) - startedAt. Solo si hay startedAt. */
+  durationMs?: number
+}
+
+/** Fichero de detalle del plan: ruta y hora de su última escritura. */
+export interface PlanViewDetail {
+  path: string
+  updatedAt: number
 }
 
 /** Lo que pinta la TUI. `done` cuenta solo los entregados (como «Entregados» del Markdown). */
@@ -70,6 +90,23 @@ export interface PlanView {
     current?: { id: number; title: string }
   }
   steps: PlanViewStep[]
+  /** Hora de creación del plan (ms). */
+  createdAt: number
+  /** Hora de cierre (ms), si el plan está cerrado. */
+  closedAt?: number
+  /** (closedAt ?? now) - createdAt. */
+  elapsedMs: number
+  /** Hora del servidor al calcular la vista: el cliente la usa para corregir el desfase al contar en vivo. */
+  now: number
+  /** Fichero de detalle, si el plan tiene uno que existe. */
+  detail?: PlanViewDetail
+}
+
+/** Respuesta de `plan.detail` con éxito: el Markdown del detalle. */
+export interface PlanDetail {
+  path: string
+  markdown: string
+  updatedAt: number
 }
 
 /** Respuesta de `plan.view`. Sin `sessionID` responde `{ error }`, como el resto de métodos. */

@@ -1,18 +1,22 @@
 /**
  * apex · plan en la app de escritorio: pestaña «Plan» en el panel lateral de la sesión (GUI experimental).
  *
- *   - La pestaña «Plan» aparece en la región lateral cuando está abierta. El comando de paleta «apex: plan»
- *     la abre en la sesión routed.
- *   - Lee la vista con el RPC `apex-ui` del servidor (rpc-ui.ts): `plan.view`. Vuelve a pedirla al cambiar de sesión.
- *   - Se actualiza en vivo con el evento `plan.updated`, filtrado por la raíz de la sesión que se muestra.
+ *   - La pestaña «Plan» aparece en la región lateral cuando está abierta. El comando «apex: plan» (y `/plan`
+ *     en el compositor) la abre en la sesión que se ve.
+ *   - Vista rica: objetivo, barra de progreso, tiempo total en vivo, paso en curso, árbol de pasos con líneas
+ *     guía, chips de estado y de dependencias, duración por paso y «Citar». El plan detallado (el fichero)
+ *     se abre en el panel derecho con ctx.links.open.
+ *   - Lee la vista con el RPC `apex-ui` del servidor de la sesión (rpc-ui.ts): `plan.view`. Vuelve a pedirla al
+ *     cambiar de sesión, y con el evento `plan.updated` filtrado por la raíz que se muestra.
+ *   - Reloj de 1 s mientras la pestaña está montada. La hora del servidor (`now` de la vista) corrige el desfase.
  *   - «Citar» adjunta el paso al compositor como cita nativa (composer.attach). Si no se puede citar, lo inserta en el prompt.
  *
- * Build: client/vite.config.ts genera dist/gui-experimental.cjs (vite + gui() de @opencode/plugin/gui/vite).
- * solid-js y @opencode/plugin/gui los provee la app: no se bundlean.
+ * Build: client/vite.config.mts genera dist/gui-experimental.cjs (vite + gui() de @opencode/plugin/gui/vite).
+ * solid-js y @opencode/plugin/gui los provee la app: no se bundlean. El CSS entra con ?inline y ctx.add(Style).
  */
 
-import { createMemo, createResource, For, Match, onCleanup, Show, Switch } from "solid-js"
-import { Command, Panel, Plugin } from "@opencode/plugin/gui"
+import { createMemo, createResource, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
+import { Command, Panel, Plugin, Style } from "@opencode/plugin/gui"
 import type { Context, IconName, MountedSession, PanelTab } from "@opencode/plugin/gui"
 import {
   UI_RPC_DEFINITION,
@@ -21,6 +25,7 @@ import {
   type PlanViewOutput,
   type PlanViewStep,
 } from "../rpc-ui.js"
+import css from "./gui.css?inline"
 
 // Pestaña única del panel. Constante: el host la reconoce entre sesiones.
 const PLAN_TAB: PanelTab = { id: "plan", title: "Plan" }
@@ -38,21 +43,34 @@ const ICON: Record<PlanStepStatus, string> = {
   skipped: "–",
 }
 
-// Estilo sobrio oscuro (cadenas inline para no depender de hojas de estilo).
-const ROOT =
-  "padding:12px;box-sizing:border-box;height:100%;overflow:auto;background:#18181b;color:#d4d4d8;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;"
-const HEAD = "display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;color:#a1a1aa;"
-const GOAL = "margin:0 0 4px 0;color:#e4e4e7;white-space:pre-wrap;word-break:break-word;"
-const ROW = "display:flex;align-items:flex-start;gap:8px;padding:4px 0;border-top:1px solid #27272a;"
-const MUTED = "color:#71717a;margin:0;"
-const ERROR = "color:#f87171;margin:0;white-space:pre-wrap;"
-const BUTTON =
-  "background:#27272a;color:#d4d4d8;border:1px solid #3f3f46;border-radius:4px;padding:2px 8px;cursor:pointer;font:inherit;white-space:nowrap;"
+const STATUS_LABEL: Record<PlanStepStatus, string> = {
+  pending: "pendiente",
+  "in-progress": "en curso",
+  delivered: "entregado",
+  blocked: "bloqueado",
+  failed: "fallido",
+  skipped: "saltado",
+}
+
+/** Guía del árbol de un paso: una columna por nivel de sangría (`columns`) y el codo del propio paso (`last`). */
+interface Guide {
+  /** Columna de cada ancestro: línea vertical si ese ancestro tiene hermanos posteriores. */
+  readonly columns: readonly boolean[]
+  /** El paso es el último de sus hermanos: su codo no sigue hacia abajo. */
+  readonly last: boolean
+}
+
+const NO_GUIDE: Guide = { columns: [], last: true }
 
 type Location = NonNullable<MountedSession["location"]>
 
-/** Resultado de leer la vista: el plan (o null si la raíz no tiene lista), la raíz, o un error legible. */
-type ViewState = { kind: "view"; rootID: string; view: PlanView | null } | { kind: "error"; message: string }
+/**
+ * Resultado de leer la vista: el plan (o null si la raíz no tiene lista), la raíz y el desfase del reloj
+ * (`skewMs` = hora del servidor − hora local al recibirla), o un error legible.
+ */
+type ViewState =
+  | { kind: "view"; rootID: string; view: PlanView | null; skewMs: number }
+  | { kind: "error"; message: string }
 
 /**
  * Pide la vista de la sesión AL SERVIDOR DE LA SESIÓN (`session.server.client`), no al local de la app
@@ -64,7 +82,8 @@ async function fetchView(session: MountedSession, sessionID: string, location: L
   try {
     const out = (await session.server.client.rpc(UI_RPC_DEFINITION)["plan.view"]({ sessionID }, { location })) as PlanViewOutput
     if (out.error) return { kind: "error", message: `apex: ${out.error}` }
-    return { kind: "view", rootID: out.rootID ?? "", view: out.plan ?? null }
+    const view = out.plan ?? null
+    return { kind: "view", rootID: out.rootID ?? "", view, skewMs: view ? view.now - Date.now() : 0 }
   } catch (error) {
     const message = (error as { message?: string } | undefined)?.message ?? String(error)
     return { kind: "error", message: `no se pudo leer el plan: ${message}` }
@@ -95,52 +114,267 @@ function citeStep(ctx: Context, view: PlanView, step: PlanViewStep): void {
   }
 }
 
-/** Una fila del plan: estado, sangría, título, «espera a N», nota y el botón «Citar». */
-function StepRow(props: { ctx: Context; view: PlanView; step: PlanViewStep }) {
+/** Duración legible: «45s», «3m 12s», «2h 5m». */
+function formatDuration(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000))
+  const seconds = total % 60
+  const minutes = Math.floor(total / 60) % 60
+  const hours = Math.floor(total / 3600)
+  if (hours > 0) return `${hours}h ${minutes}m`
+  if (minutes > 0) return `${minutes}m ${seconds}s`
+  return `${seconds}s`
+}
+
+const clock = (ms: number): string => new Date(ms).toLocaleTimeString()
+
+/**
+ * Guías del árbol para cada paso, según `parent` y el orden de la vista. Un ancestro dibuja su línea vertical
+ * si tiene hermanos posteriores; el propio paso dibuja su codo (y el tramo que sigue si no es el último).
+ */
+function treeGuides(steps: readonly PlanViewStep[]): Map<number, Guide> {
+  const byId = new Map(steps.map((step) => [step.id, step]))
+  const withLaterSibling = new Set<number>()
+  steps.forEach((step, index) => {
+    const later = steps.slice(index + 1).some((other) => other.parent === step.parent && other.depth === step.depth)
+    if (later) withLaterSibling.add(step.id)
+  })
+
+  const guides = new Map<number, Guide>()
+  for (const step of steps) {
+    const last = !withLaterSibling.has(step.id)
+    if (step.depth === 0) {
+      guides.set(step.id, { columns: [], last })
+      continue
+    }
+    // Cadena de ancestros desde la raíz hasta el paso: chain[d] es el propio paso si la profundidad cuadra.
+    const chain: PlanViewStep[] = [step]
+    let current: PlanViewStep = step
+    while (current.parent !== undefined) {
+      const parent = byId.get(current.parent)
+      if (!parent) break
+      chain.unshift(parent)
+      current = parent
+    }
+    const consistent = chain.length === step.depth + 1
+    // Columnas 1..d-1: ancestros en niveles 1..d-1; la columna d es el codo del paso.
+    const columns = Array.from({ length: step.depth - 1 }, (_, index) => {
+      const ancestor = consistent ? chain[index + 1] : undefined
+      return ancestor !== undefined && withLaterSibling.has(ancestor.id)
+    })
+    guides.set(step.id, { columns, last })
+  }
+  return guides
+}
+
+/** Ids que se resaltan al pasar sobre un paso: él mismo, de quien depende y quien depende de él. */
+const related = (step: PlanViewStep): number[] => [step.id, ...(step.dependsOn ?? []), ...(step.dependents ?? [])]
+
+/** Tiempo de un paso: en curso, el que lleva corriendo; cerrado, el que duró. */
+function stepDuration(step: PlanViewStep, now: number): number | undefined {
+  if (step.status === "in-progress" && step.startedAt !== undefined) return now - step.startedAt
+  return step.durationMs
+}
+
+/** Un paso: guía del árbol, chip de estado, título, duración, dependencias, nota y «Citar». */
+function StepRow(props: {
+  ctx: Context
+  view: PlanView
+  step: PlanViewStep
+  guide: Guide
+  focus: readonly number[]
+  setFocus: (ids: readonly number[]) => void
+  now: number
+}) {
+  const ui = props.ctx.ui
+  const duration = () => stepDuration(props.step, props.now)
+  const rowClass = () =>
+    [
+      "apex-plan-row",
+      `apex-plan-row--${props.step.status}`,
+      props.focus.includes(props.step.id) ? "apex-plan-row--focus" : "",
+    ]
+      .filter(Boolean)
+      .join(" ")
+  const durationTip = () => {
+    const start = props.step.startedAt
+    if (start === undefined) return "sin empezar"
+    const end = props.step.finishedAt === undefined ? "en curso" : clock(props.step.finishedAt)
+    return `Inicio ${clock(start)} · Fin ${end}`
+  }
+
   return (
-    <div style={`${ROW}padding-left:${props.step.depth * 14}px;`}>
-      <span style="width:1em;text-align:center;color:#a1a1aa;">{ICON[props.step.status]}</span>
-      <div style="flex:1;min-width:0;">
-        <div style="color:#e4e4e7;white-space:pre-wrap;word-break:break-word;">
-          {props.step.id} {props.step.title}
+    <div
+      class={rowClass()}
+      onMouseEnter={() => props.setFocus(related(props.step))}
+      onMouseLeave={() => props.setFocus([])}
+    >
+      <span class="apex-plan-tree" aria-hidden="true">
+        <For each={props.guide.columns}>
+          {(line) => <span class={line ? "apex-plan-col apex-plan-col--line" : "apex-plan-col"} />}
+        </For>
+        <Show when={props.step.depth > 0}>
+          <span
+            class={
+              props.guide.last
+                ? "apex-plan-col apex-plan-col--last"
+                : "apex-plan-col apex-plan-col--mid"
+            }
+          />
+        </Show>
+      </span>
+      <div class="apex-plan-body">
+        <div class="apex-plan-line">
+          <span class={`apex-plan-chip apex-plan-chip--${props.step.status}`}>
+            {ICON[props.step.status]} {STATUS_LABEL[props.step.status]}
+          </span>
+          <span class="apex-plan-title">
+            <span class="apex-plan-id">{props.step.id}</span>
+            {props.step.title}
+          </span>
+          <Show when={duration() !== undefined}>
+            <ui.Tooltip value={durationTip()}>
+              <span class="apex-plan-duration">{formatDuration(duration() ?? 0)}</span>
+            </ui.Tooltip>
+          </Show>
         </div>
         <Show when={props.step.waitingOn?.length}>
-          <div style={MUTED}>espera a {props.step.waitingOn?.join(", ")}</div>
+          <div class="apex-plan-waiting">espera a {props.step.waitingOn?.join(", ")}</div>
+        </Show>
+        <Show when={props.step.dependsOn?.length || props.step.dependents?.length}>
+          <div class="apex-plan-chips">
+            <Show when={props.step.dependsOn?.length}>
+              <span
+                class="apex-plan-chip apex-plan-chip--dep"
+                onMouseEnter={() => props.setFocus(props.step.dependsOn ?? [])}
+                onMouseLeave={() => props.setFocus(related(props.step))}
+              >
+                depende de {props.step.dependsOn?.join(", ")}
+              </span>
+            </Show>
+            <Show when={props.step.dependents?.length}>
+              <span
+                class="apex-plan-chip apex-plan-chip--block"
+                onMouseEnter={() => props.setFocus(props.step.dependents ?? [])}
+                onMouseLeave={() => props.setFocus(related(props.step))}
+              >
+                bloquea a {props.step.dependents?.join(", ")}
+              </span>
+            </Show>
+          </div>
         </Show>
         <Show when={props.step.note}>
-          <div style={MUTED}>{props.step.note}</div>
+          <div class="apex-plan-note">
+            <ui.Markdown class="apex-plan-md" text={props.step.note ?? ""} />
+          </div>
         </Show>
       </div>
-      <button type="button" style={BUTTON} onClick={() => citeStep(props.ctx, props.view, props.step)}>
-        Citar
-      </button>
+      <div class="apex-plan-cite">
+        <ui.Button
+          size="small"
+          variant="ghost-muted"
+          icon="outline-quote"
+          onClick={() => citeStep(props.ctx, props.view, props.step)}
+        >
+          Citar
+        </ui.Button>
+      </div>
     </div>
   )
 }
 
-/** Cuerpo de la pestaña con un plan: objetivo, avance y pasos. */
-function PlanBody(props: { ctx: Context; view: PlanView }) {
+/** Cuerpo de la pestaña con un plan: cabecera (objetivo, progreso, tiempos, detalle) y el árbol de pasos. */
+function PlanBody(props: { ctx: Context; session: MountedSession; view: PlanView; now: number }) {
+  const [focus, setFocus] = createSignal<readonly number[]>([])
+  const guides = createMemo(() => treeGuides(props.view.steps))
+  const ui = props.ctx.ui
+  const pct = () =>
+    props.view.progress.total > 0 ? Math.round((props.view.progress.done / props.view.progress.total) * 100) : 0
+  const totalMs = () => (props.view.closedAt ?? props.now) - props.view.createdAt
+
   return (
     <>
-      <p style={GOAL}>{props.view.goal}</p>
-      <p style={MUTED}>
-        plan v{props.view.version} · {props.view.progress.done}/{props.view.progress.total}
-        {props.view.progress.current ? ` · ▶ ${props.view.progress.current.id} ${props.view.progress.current.title}` : ""}
-      </p>
-      <div style="margin-top:8px;">
-        <For each={props.view.steps}>{(step) => <StepRow ctx={props.ctx} view={props.view} step={step} />}</For>
+      <header>
+        <div class="apex-plan-goal">
+          <ui.Markdown class="apex-plan-md" text={props.view.goal} />
+        </div>
+        <div class="apex-plan-progress">
+          <div
+            class="apex-plan-bar"
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={props.view.progress.total}
+            aria-valuenow={props.view.progress.done}
+          >
+            <div class="apex-plan-bar-fill" style={`width:${pct()}%`} />
+          </div>
+          <span class="apex-plan-pct">
+            {props.view.progress.done}/{props.view.progress.total} · {pct()}%
+          </span>
+        </div>
+        <div class="apex-plan-meta">
+          <span>
+            tiempo total {formatDuration(totalMs())}
+            {props.view.closedAt !== undefined ? " (cerrado)" : ""}
+          </span>
+          <Show when={props.view.progress.current}>
+            {(current) => (
+              <span>
+                ▶ {current().id} {current().title}
+              </span>
+            )}
+          </Show>
+        </div>
+        <Show when={props.view.detail}>
+          {(detail) => (
+            <div class="apex-plan-actions">
+              <ui.Button
+                size="small"
+                variant="ghost"
+                icon="file-document"
+                onClick={() => props.ctx.links.open({ href: detail().path, session: props.session, exact: true })}
+              >
+                Plan detallado
+              </ui.Button>
+            </div>
+          )}
+        </Show>
+      </header>
+      <div class="apex-plan-list">
+        <For each={props.view.steps}>
+          {(step) => (
+            <StepRow
+              ctx={props.ctx}
+              view={props.view}
+              step={step}
+              guide={guides().get(step.id) ?? NO_GUIDE}
+              focus={focus()}
+              setFocus={setFocus}
+              now={props.now}
+            />
+          )}
+        </For>
       </div>
     </>
   )
 }
 
-/** Contenido de la pestaña: lee el plan de la sesión routed y se actualiza en vivo. */
+/** Contenido de la pestaña: lee el plan de la sesión routed, se actualiza en vivo y lleva el reloj. */
 function PlanPanel(props: { session: MountedSession; ctx: Context }) {
   // Sin location (el servidor aún no la informa) no hay petición: el source es false.
   const [state, { refetch }] = createResource(
     () => (props.session.location ? { sessionID: props.session.id, location: props.session.location } : false),
     (source) => fetchView(props.session, source.sessionID, source.location),
   )
+
+  // Reloj de 1 s, solo mientras la pestaña está montada. `serverNow` pasa a hora del servidor con el desfase.
+  const [tick, setTick] = createSignal(0)
+  const timer = setInterval(() => setTick((n) => n + 1), 1000)
+  onCleanup(() => clearInterval(timer))
+  const serverNow = () => {
+    tick()
+    const current = state()
+    return Date.now() + (current?.kind === "view" ? current.skewMs : 0)
+  }
 
   const view = createMemo(() => {
     const current = state()
@@ -159,21 +393,25 @@ function PlanPanel(props: { session: MountedSession; ctx: Context }) {
   })
   onCleanup(off)
 
+  const ui = props.ctx.ui
+
   return (
-    <div style={ROOT}>
-      <div style={HEAD}>
+    <div class="apex-plan-root">
+      <div class="apex-plan-top">
         <span>apex · plan</span>
-        <button type="button" style={BUTTON} onClick={() => refetch()}>
+        <ui.Button size="small" variant="ghost" icon="refresh" onClick={() => refetch()}>
           Actualizar
-        </button>
+        </ui.Button>
       </div>
-      <Switch fallback={<p style={MUTED}>{state.loading ? "cargando plan…" : "esperando al servidor…"}</p>}>
+      <Switch fallback={<p class="apex-plan-muted">{state.loading ? "cargando plan…" : "esperando al servidor…"}</p>}>
         <Match when={state()?.kind === "error"}>
-          <p style={ERROR}>{errorOf()}</p>
+          <p class="apex-plan-error">{errorOf()}</p>
         </Match>
-        <Match when={view()}>{(current) => <PlanBody ctx={props.ctx} view={current()} />}</Match>
+        <Match when={view()}>
+          {(current) => <PlanBody ctx={props.ctx} session={props.session} view={current()} now={serverNow()} />}
+        </Match>
         <Match when={state()}>
-          <p style={MUTED}>esta sesión no tiene plan de apex</p>
+          <p class="apex-plan-muted">esta sesión no tiene plan de apex</p>
         </Match>
       </Switch>
     </div>
@@ -182,6 +420,9 @@ function PlanPanel(props: { session: MountedSession; ctx: Context }) {
 
 export default Plugin.define({
   setup(ctx) {
+    // Estilos de la pestaña: el host los añade al documento mientras el plugin está activo.
+    ctx.add(Style, css)
+
     // Pestaña «Plan» en la región lateral. Se lista mientras esté abierta en la sesión (la abre el comando).
     ctx.add(Panel, {
       id: PLAN_TAB.id,

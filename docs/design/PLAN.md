@@ -143,6 +143,27 @@ Los pasos forman un árbol con dependencias:
   `dependsOn` se ve exactamente igual que antes.
 - Quitar un paso deja a sus hijos en la raíz y lo borra de las dependencias de los demás.
 
+### Tiempos, dependientes y detalle (segunda fase, 2026-12-09)
+
+Datos para el seguimiento en vivo; los planes viejos siguen funcionando sin estos campos.
+
+- Tiempos por paso: `startedAt` la primera vez que pasa a en curso (no se pisa); `finishedAt` al cerrarse
+  (`delivered`, `skipped` o `failed`). Reabrir borra `finishedAt` y conserva `startedAt`. Entregar sin
+  pasar por en curso deja `startedAt` vacío. El padre sella igual que cualquier paso (`settleParents`).
+  Se sella en `patchStep`/`applyUpdate` (`timed`), y `commitPlan` sella lo que cambió sin pasar por ellos
+  (`stampTransitions`: p. ej. el `skipped` de un formulario de aprobación).
+- Tiempos del plan: `createdAt`, `closedAt`, y en la vista `elapsedMs` = (cierre o ahora) − creación.
+- `plan.view` (RPC `apex-ui`) añade por paso `parent`, `dependsOn` (todas), `dependents` (los que
+  dependen de él o son sus hijos), `startedAt`, `finishedAt` y `durationMs` (= (fin o ahora) − inicio, solo
+  si hay `startedAt`). Del plan: `createdAt`, `closedAt?`, `elapsedMs`, `now` (hora del servidor, para
+  corregir el desfase al contar en vivo) y `detail?` ({`path`, `updatedAt`}).
+- Detalle: `apex_plan_set` y `apex_plan_update` aceptan `detail` (Markdown con diseño, porqué y notas por
+  paso). Se escribe en `.opencode/apex/plans/plan-<raíz corta>-detail.md`, con escritura atómica, y se guarda
+  su ruta en `detailPath`. En update, `detail` sustituye el contenido, pero nunca toca el `source` del usuario.
+  Sin `detail`, si `source` es un fichero legible, ese es el detalle (`detailPath` = su ruta).
+- RPC nuevo `plan.detail` `{ sessionID }` → `{ path, markdown, updatedAt }`, o `{ error }` si no hay plan,
+  no hay detalle, el fichero falta o pasa de 200 KB (el mismo tope al escribir).
+
 ### Dónde vive
 
 En el registro de apex de la máquina, ligada al ID de la sesión raíz, como el resto de

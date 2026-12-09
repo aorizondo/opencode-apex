@@ -248,6 +248,7 @@ When the user approves a plan of several steps — or you start a multi-step tas
 - Call \`apex_plan_update\` only when the PLAN changes (add, remove, retitle, skip a step) or in the exceptional cases: a step you did yourself, or a delivered step that failed your verification.
 - \`apex_plan_get\` returns the current list; the user sees it with \`/apex-plan\`.
 - When planning (Plan agent): number the steps stably, with the specialist and the parallel group, so \`apex_plan_set\` can take them as they are.
+- \`apex_plan_set\` and \`apex_plan_update\`: pass the detailed plan (design, why, per-step notes) as \`detail\`; keep step titles short.
 - Do not declare the task done while steps are pending without saying why.`
 
 /** Sección de herramientas de apex, solo con los módulos activos. */

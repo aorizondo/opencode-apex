@@ -45,9 +45,11 @@ import {
 import {
   appendPanelLine,
   onPlanCommitted,
+  planDetailInfo,
   planFromRecord,
   planPanelLink,
   planView,
+  readPlanDetail,
   type PanelOptions,
   type PlanState,
 } from "./plan.js"
@@ -245,7 +247,15 @@ export function register(
           const sid = String(input?.sessionID ?? "")
           if (!sid) return { error: "falta sessionID" }
           const rootID = await resolveRootSessionID(ctx, sid)
-          return { rootID, plan: planView(planFromRecord(readRecord(rootID))) }
+          const plan = planFromRecord(readRecord(rootID))
+          return { rootID, plan: planView(plan, Date.now(), planDetailInfo(plan)) }
+        }),
+      "plan.detail": (input: { sessionID?: string }) =>
+        Effect.promise(async () => {
+          const sid = String(input?.sessionID ?? "")
+          if (!sid) return { error: "falta sessionID" }
+          const rootID = await resolveRootSessionID(ctx, sid)
+          return readPlanDetail(planFromRecord(readRecord(rootID)))
         }),
       "forms.pending": (input: { sessionID?: string }) =>
         Effect.promise(async () => {

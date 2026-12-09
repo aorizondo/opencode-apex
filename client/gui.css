@@ -1,0 +1,278 @@
+/*
+ * Estilos de la pestaña «Plan» (client/gui.tsx). Se inyectan con ctx.add(Style, css), importado con ?inline.
+ * Todas las clases llevan el prefijo apex-plan-. Sin tokens de tema: texto en currentColor con opacidad, y
+ * colores de estado de tono medio que se leen igual en tema oscuro y claro.
+ */
+
+.apex-plan-root {
+  box-sizing: border-box;
+  height: 100%;
+  overflow: auto;
+  padding: 12px;
+  font-size: 12px;
+  color: inherit;
+}
+
+.apex-plan-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  opacity: 0.8;
+}
+
+.apex-plan-muted {
+  margin: 0;
+  opacity: 0.6;
+}
+
+.apex-plan-error {
+  margin: 0;
+  color: #dc2626;
+  white-space: pre-wrap;
+}
+
+/* Cabecera: objetivo, barra, tiempos y acciones. */
+
+.apex-plan-goal {
+  margin-bottom: 8px;
+  font-size: 13px;
+  word-break: break-word;
+}
+
+.apex-plan-goal p,
+.apex-plan-md p {
+  margin: 0;
+}
+
+.apex-plan-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.apex-plan-bar {
+  flex: 1;
+  height: 6px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.apex-plan-bar-fill {
+  height: 100%;
+  border-radius: 3px;
+  background: #16a34a;
+  transition: width 0.3s ease;
+}
+
+.apex-plan-pct {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.75;
+}
+
+.apex-plan-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 6px 0 4px;
+  opacity: 0.7;
+  font-variant-numeric: tabular-nums;
+}
+
+.apex-plan-actions {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+/* Árbol: una columna de 14px por nivel; la última es el codo del propio paso. */
+
+.apex-plan-list {
+  margin-top: 6px;
+}
+
+.apex-plan-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  padding: 4px 6px 4px 0;
+  border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  border-radius: 4px;
+  transition: background 0.15s ease, opacity 0.15s ease;
+}
+
+.apex-plan-row--delivered,
+.apex-plan-row--skipped {
+  opacity: 0.55;
+}
+
+.apex-plan-row--in-progress {
+  background: color-mix(in srgb, #3b82f6 14%, transparent);
+  box-shadow: inset 3px 0 0 #3b82f6;
+}
+
+.apex-plan-row--focus {
+  background: color-mix(in srgb, #a855f7 18%, transparent);
+}
+
+.apex-plan-tree {
+  display: flex;
+  flex-shrink: 0;
+}
+
+.apex-plan-col {
+  position: relative;
+  flex-shrink: 0;
+  width: 14px;
+}
+
+.apex-plan-col--line::before,
+.apex-plan-col--mid::before,
+.apex-plan-col--last::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: 0;
+  border-left: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+}
+
+.apex-plan-col--line::before,
+.apex-plan-col--mid::before {
+  bottom: 0;
+}
+
+.apex-plan-col--last::before {
+  height: 50%;
+}
+
+.apex-plan-col--mid::after,
+.apex-plan-col--last::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: 50%;
+  width: 8px;
+  border-top: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+}
+
+.apex-plan-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.apex-plan-line {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 6px;
+  word-break: break-word;
+}
+
+.apex-plan-id {
+  opacity: 0.55;
+  font-variant-numeric: tabular-nums;
+}
+
+.apex-plan-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.apex-plan-duration {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.75;
+}
+
+.apex-plan-note {
+  margin-top: 2px;
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.apex-plan-waiting {
+  margin-top: 2px;
+  font-size: 11px;
+  opacity: 0.6;
+}
+
+.apex-plan-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+/* Chips: estado y dependencias. */
+
+.apex-plan-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.apex-plan-chip--pending {
+  opacity: 0.7;
+}
+
+.apex-plan-chip--in-progress {
+  color: #3b82f6;
+  background: color-mix(in srgb, #3b82f6 14%, transparent);
+  border-color: transparent;
+}
+
+.apex-plan-chip--delivered {
+  color: #16a34a;
+  background: color-mix(in srgb, #16a34a 14%, transparent);
+  border-color: transparent;
+}
+
+.apex-plan-chip--blocked {
+  color: #d97706;
+  background: color-mix(in srgb, #d97706 14%, transparent);
+  border-color: transparent;
+}
+
+.apex-plan-chip--failed {
+  color: #dc2626;
+  background: color-mix(in srgb, #dc2626 14%, transparent);
+  border-color: transparent;
+}
+
+.apex-plan-chip--skipped {
+  opacity: 0.6;
+}
+
+.apex-plan-chip--dep {
+  border-style: dashed;
+  opacity: 0.8;
+}
+
+.apex-plan-chip--dep:hover {
+  opacity: 1;
+  background: color-mix(in srgb, #a855f7 16%, transparent);
+}
+
+.apex-plan-chip--block:hover {
+  background: color-mix(in srgb, #a855f7 16%, transparent);
+}
+
+.apex-plan-cite {
+  flex-shrink: 0;
+  align-self: flex-start;
+}
+
+/* Markdown de objetivo y notas: texto un poco menor que el de la pestaña. */
+.apex-plan-md {
+  font-size: 12px;
+}

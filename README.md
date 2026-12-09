@@ -297,23 +297,30 @@ Namespace `apex`. Inputs and outputs go inside the `input` / `output` envelopes 
 
 ## TUI: /plan
 
-With `modules.ui` on, the TUI part (`./tui`, loaded by OpenCode from the package) shows the plan of the current session, the way `/btw` shows its answer:
+With `modules.ui` on, the TUI part (`./tui`, loaded by OpenCode from the package) shows the plan of the current session in a side panel:
 
-- `/plan` (also «apex: plan» in the palette) opens the steps with their status icons, their indentation and «espera a N» for the steps that wait. `c` quotes the selected step to the clipboard (OSC 52: the terminal must support it); `v` or Enter opens the detail: the plan with colours and scrolling (↑↓ / j k, PgUp / PgDn); `c` copies the whole plan as plain text, and Esc or `q` goes back to the list.
+- `/plan` (also «apex: plan» in the palette) opens the panel «apex.plan»; `/plan` again closes it. Outside a session it says so in a toast.
+- The panel has the plan as a tree (children with `├─` / `└─` connectors), each step with its status icon, its duration (running for the step in progress), `← 1, 2` for the steps it depends on and `→ 6` for the steps that depend on it. The step in progress is highlighted and its note is shown dimmed. The header has a text progress bar (`█░`), `done/total` and the total time, which runs live. Live time uses the server's clock (`now`), so a skewed local clock does not change it.
+- Keys, while the panel has the focus (it takes it when it opens): ↑ ↓ or j k move the cursor, `c` quotes the step (`[plan vN · paso ID] title`, to the clipboard by OSC 52: the terminal must support it), `d` opens the detailed plan, `f` toggles full screen, Esc closes the panel.
+- `d` reads the detailed plan from the server (`plan.detail`), writes it to a temporary file on this machine and opens it with `$VISUAL`, `$EDITOR`, `$PAGER` or `less`, suspending the TUI while it runs. When the program is not a pager, a toast says it is a read-only copy: changes do not go back to the plan.
 - While the root session has open steps, the prompt footer shows the progress (`plan 6/9 · ▶ 7`), refreshed by the `plan.updated` event.
 
-Data comes from the `apex-ui` namespace: `plan.view` `{ sessionID }` → `{ rootID, plan }` and the live event `plan.updated` `{ rootID, version }`. The contract lives in `rpc-ui.ts`, which the TUI and the GUI import without server code. The part is built from `client/tui.tsx` with `npm run build` into `dist/tui.js`.
+Data comes from the `apex-ui` namespace: `plan.view` `{ sessionID }` → `{ rootID, plan }`, `plan.detail` `{ sessionID }` → `{ path, markdown, updatedAt }` and the live event `plan.updated` `{ rootID, version }`. The contract lives in `rpc-ui.ts`, which the TUI and the GUI import without server code. The part is built from `client/tui.tsx` with `npm run build` into `dist/tui.js`.
 
 ## App: pestaña Plan
 
-Experimental. The desktop app GUI part (`./gui-experimental`, `dist/gui-experimental.cjs`, built from `client/gui.tsx` by `npm run build`) adds a «Plan» tab to the session's side panel:
+Experimental. The desktop app GUI part (`./gui-experimental`, `dist/gui-experimental.cjs`, built from `client/gui.tsx` and `client/gui.css` by `npm run build`) adds a «Plan» tab to the session's side panel:
 
-- The tab shows the goal, the progress (`done/total`), the current step and the steps with their status icons (✓ ▶ · ⏸ ✗ –), indentation and «espera a N», the way the TUI does.
-- It reads the plan with `plan.view` and refreshes live on `plan.updated` (filtered by the session's root). It asks again when the routed session changes; «Actualizar» forces a new read.
+- Header: the goal (Markdown), a progress bar with `done/total` and the percentage, the total time running live (it stops when the plan closes), the current step, and «Actualizar». When the plan has a detail file, «Plan detallado» opens it in the right panel.
+- Tree: the substeps hang from their parent with guide lines. Each step shows a colored status chip (pendiente, en curso, entregado, bloqueado, fallido, saltado) with its icon, its title, and its duration («3m 12s»; it runs while the step is in progress; a tooltip gives the start and end times). Chips «depende de …» and «bloquea a …» list the related steps; hovering one highlights them. The step's note is rendered as Markdown. The step in progress is highlighted; the delivered and skipped ones are dimmed.
+- The clock ticks every second while the tab is mounted. The server's `now` corrects the local clock offset.
+- It reads the plan with `plan.view` from the session's own server (`session.server.client`) and refreshes live on `plan.updated` (filtered by the session's root). It asks again when the routed session changes.
 - Each step has a «Citar» button: it attaches the step to the composer as a native quote (`[plan vN · paso ID] título`, plus the note when there is one). When the session cannot take quotes (a subagent session, or shell commands running), the text goes into the prompt instead.
-- To open the tab, use the palette command «apex: plan» on the session on screen.
+- To open the tab, use the palette command «apex: plan» or `/plan` in the composer, on the session on screen.
 
-The tab needs the `apex-ui` RPC of the server, so `modules.ui` must be on, as for the TUI part. The GUI only calls `apex-ui`; it does not change the contract in `rpc-ui.ts`.
+The styles are the `client/gui.css` file, imported with `?inline` and added with `ctx.add(Style, css)`. All classes start with `apex-plan-`; the colors are neutral (`currentColor` with opacity) and the status colors are mid-tone, so they read in dark and light themes.
+
+The tab needs the `apex-ui` RPC of the server, so `modules.ui` must be on, as for the TUI part. The GUI only calls `apex-ui` (`plan.view`, `plan.updated`); it does not change the contract in `rpc-ui.ts`.
 
 ## Security notes
 

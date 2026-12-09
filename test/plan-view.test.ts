@@ -114,5 +114,48 @@ console.log("\nplan.updated (commitPlan con emisor falso)")
   failing()
 }
 
+console.log("\ntiempos, dependientes y resumen (now fijo)")
+
+{
+  // Pasos: 1 (entregado, con tiempo), 2 (en curso, espera a 1), 3 (sin empezar).
+  let p = plan.createPlan({ goal: "Vista rica", steps: [{ title: "Uno" }, { title: "Dos", dependsOn: [1] }, { title: "Tres" }] }, NOW)
+  p = plan.patchStep(p, 1, { status: "in-progress" }, NOW + 1000)
+  p = plan.patchStep(p, 1, { status: "delivered" }, NOW + 4000)
+  p = plan.patchStep(p, 2, { status: "in-progress" }, NOW + 5000)
+  const view = plan.planView(p, NOW + 9000)
+
+  check("tiempos: startedAt y finishedAt del paso entregado", view.steps[0].startedAt === NOW + 1000 && view.steps[0].finishedAt === NOW + 4000, view.steps[0])
+  check("durationMs: finishedAt - startedAt", view.steps[0].durationMs === 3000, view.steps[0].durationMs)
+  check("durationMs: en curso usa la hora del servidor", view.steps[1].durationMs === 4000 && !("finishedAt" in view.steps[1]), view.steps[1])
+  check("sin startedAt no hay durationMs ni startedAt", !("durationMs" in view.steps[2]) && !("startedAt" in view.steps[2]), view.steps[2])
+  check("dependsOn lleva todas las dependencias, también las terminadas", JSON.stringify(view.steps[1].dependsOn) === "[1]", view.steps[1].dependsOn)
+  check("dependents: quién depende del paso", JSON.stringify(view.steps[0].dependents) === "[2]", view.steps[0].dependents)
+  check("dependents ausente si nadie depende", !("dependents" in view.steps[2]))
+  check("plan: createdAt, now y elapsedMs con plan abierto", view.createdAt === NOW && view.now === NOW + 9000 && view.elapsedMs === 9000, view)
+  check("plan: sin closedAt no hay clave", !("closedAt" in view))
+  const closed = plan.planView({ ...p, active: false, closedAt: NOW + 6000 }, NOW + 9000)
+  check("plan cerrado: elapsedMs usa closedAt", closed.elapsedMs === 6000 && closed.closedAt === NOW + 6000, closed)
+  check("sin detalle no hay clave detail", !("detail" in view))
+  const withDetail = plan.planView(p, NOW + 9000, { path: "/tmp/x-detail.md", updatedAt: NOW + 8000 })
+  check("con detalle, plan.view lleva path y updatedAt", JSON.stringify(withDetail.detail) === JSON.stringify({ path: "/tmp/x-detail.md", updatedAt: NOW + 8000 }), withDetail.detail)
+  check("planView sin now usa la hora actual", typeof plan.planView(p).now === "number")
+}
+
+{
+  // Árbol: dependientes = solo quien lo tiene en dependsOn; los hijos se ven en el árbol, no aquí.
+  const view = plan.planView(treePlan())
+  check("dependents: solo dependencias explícitas, sin los hijos", JSON.stringify(view.steps[0].dependents) === "[4]", view.steps[0].dependents)
+  check("parent del hijo en la vista", view.steps[1].parent === 1, view.steps[1])
+  check("sin dependientes no hay clave", !("dependents" in view.steps[1]) && !("dependents" in view.steps[3]))
+}
+
+{
+  // Planes viejos (sin tiempos, sin detalle, sin cierre): la vista sigue saliendo.
+  const legacy = { goal: "viejo", steps: [{ id: 1, title: "a", status: "pending", updatedAt: NOW }], version: 1, active: true, createdAt: NOW, updatedAt: NOW }
+  const view = plan.planView(legacy, NOW + 10)
+  check("plan viejo: se ve con elapsedMs y now", view.elapsedMs === 10 && view.now === NOW + 10 && view.steps.length === 1, view)
+  check("plan viejo: el paso no lleva tiempos", !("startedAt" in view.steps[0]) && !("durationMs" in view.steps[0]))
+}
+
 console.log(`\n${passed} ok, ${failed} fallos`)
 if (failed > 0) process.exit(1)

@@ -14,5 +14,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["gui.tsx", "../rpc-ui.ts"]
+  "include": ["gui.tsx", "gui-css.d.ts", "../rpc-ui.ts"]
 }
