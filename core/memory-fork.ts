@@ -127,7 +127,9 @@ export async function deliverViaFork(
   try {
     const create = forkRequest(rootID)
     const created = await io.request(create.method, create.path, create.body)
-    const id = (created.json as { id?: unknown } | undefined)?.id
+    // El servidor responde con el sobre `{ data: Session.Info }`; la forma plana queda como respaldo.
+    const body = created.json as { data?: { id?: unknown }; id?: unknown } | undefined
+    const id = body?.data?.id ?? body?.id
     if (!created.ok || typeof id !== "string" || id.length === 0) {
       io.log("warn", `[apex.memory] fork de ${rootID}: no se creó la copia (${elapsed()})`)
       return "error"

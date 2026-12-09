@@ -82,6 +82,8 @@ check("memoryForkRoot: sesión normal → undefined", (await F.memoryForkRoot(co
 function fakeIO(opts: {
   createOk?: boolean
   noId?: boolean
+  /** Respuesta del fork con la forma plana `{ id }` (respaldo); por defecto el sobre `{ data: Session.Info }`. */
+  plainId?: boolean
   patch?: "ok" | "fail" | "throw"
   sendOk?: boolean
   turn?: Promise<"succeeded" | "failed"> | "never"
@@ -95,7 +97,12 @@ function fakeIO(opts: {
   const io = {
     request: async (method: string, path: string) => {
       calls.push(`${method} ${path}`)
-      if (method === "POST") return opts.createOk === false ? { ok: false } : { ok: true, json: opts.noId ? {} : { id: "ses_child" } }
+      if (method === "POST") {
+        if (opts.createOk === false) return { ok: false }
+        // La forma real del servidor es el sobre { data: Session.Info }; el mock la sigue.
+        if (opts.noId) return { ok: true, json: {} }
+        return { ok: true, json: opts.plainId ? { id: "ses_child" } : { data: { id: "ses_child", title: "fork", parentID: "ses_root" } } }
+      }
       if (method === "PATCH") {
         if (opts.patch === "throw") throw new Error("patch down")
         return { ok: opts.patch !== "fail" }
@@ -216,6 +223,18 @@ console.log("\n## Fin de turno (versión viva, eventos simulados)")
   F.settleForkTurn("ses_gone", "session.execution.succeeded")
   const late = await Promise.race([gone.done.then(() => "resolved"), new Promise((r) => setTimeout(() => r("pending"), 5))])
   check("cancel quita la espera", late === "pending", late)
+}
+
+console.log("\n## Forma de la respuesta del fork (regresión: sobre { data } y forma plana)")
+for (const [name, plainId] of [["sobre { data: Session.Info }", false], ["forma plana { id }", true]] as const) {
+  const f = fakeIO({ turn: Promise.resolve("succeeded"), plainId })
+  const out = await F.deliverViaFork(f.io, "ses_root", "NOTA", 1000)
+  check(
+    `${name}: se lee el id, se marca, se envía y se borra`,
+    out === "succeeded" && f.calls[0] === "POST /api/session/ses_root/fork" && f.calls.includes("PATCH /api/session/ses_child")
+      && f.calls.includes("send ses_child") && f.calls.at(-1) === "DELETE /api/session/ses_child",
+    { out, calls: f.calls },
+  )
 }
 
 console.log(`\n${passed} ✓ · ${failed} ✗`)
