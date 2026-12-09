@@ -141,7 +141,7 @@ ${SHADOW_RULE}
 - Verification: the exact commands that prove the whole result.
 - Rollback: how to undo each step that is not a plain file edit.
 - Likely follow-ups the user may want next, marked optional.
-At most ~120 lines; background and long rationale go in an appendix at the end. Discuss it in the conversation; write a plan file only when the user asks, and only in the plan folder your instructions name.
+At most ~120 lines; background and long rationale go in an appendix at the end. Discuss it in the conversation; write a plan file only when the user asks, in the folder the user names, or else in the plan folder your instructions name.
 
 # Limits in Plan
 - Secrets and gateways are off limits: never list secret stores or MCP/gateway client configs; names from docs and skills suffice.

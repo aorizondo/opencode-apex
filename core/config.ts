@@ -548,6 +548,8 @@ const planConfigSchema = z.object({
   closeCheck: z.boolean().default(true),
   // Al delegar un paso que espera a otros sin terminar: warn avisa y delega, block no delega, off no hace nada.
   dependencies: z.enum(["warn", "block", "off"]).default("warn"),
+  // Modo Plan: los planes van también en <proyecto>/.opencode/plan (permiso, texto y tablero; core/plan-path.ts).
+  projectDir: z.boolean().default(true),
 })
 
 const idleCompactConfigSchema = z.object({

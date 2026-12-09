@@ -223,6 +223,7 @@ maintaining it. Design: [docs/design/PLAN.md](design/PLAN.md).
   waking the agent, so it appears at the next turn.
 - `minSteps` (default `3`): the prompt asks for a list from this many steps. `closeCheck` (default `true`): when the
   root goes idle with steps unfinished, one note says which; the list closes itself once every step is done.
+- `projectDir` (default `true`): Plan mode's plan files also go in the project. The `plan` agent gets an `edit` allow on `.opencode/plan/*` of the project (after OpenCode's own rules), its Plan-mode text names both the project folder and HOME's as the default, and the plan board follows the `.md` Plan writes in either folder (`core/plan-path.ts`). `false` keeps OpenCode's behaviour.
 - State: `<XDG_STATE_HOME>/opencode/apex/sessions/<root session id>.json`, keyed by the ROOT session so it survives
   compaction, restarts and `session.move`. Writes are locked across processes.
 

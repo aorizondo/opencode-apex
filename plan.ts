@@ -25,11 +25,14 @@ import { Effect, Stream } from "effect"
 import type { Scope } from "effect"
 import { randomUUID } from "node:crypto"
 import { accessSync, constants, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join } from "node:path"
 import { Tool, type Plugin } from "@opencode/plugin/effect"
 import { commitRecord, listRecords, notePlace, readRecord, type RootRecord } from "./core/registry.js"
 import { resolveRootSessionID } from "./core/advisor-session.js"
 import { sayHidden } from "./core/hidden-messages.js"
+import { planFileFromWrite } from "./core/plan-path.js"
+import { pluginLog } from "./core/plugin-log.js"
 import { readServerPassword, resolveServerEndpoint, type ServerEndpoint } from "./core/server-endpoint.js"
 import { currentServer } from "./core/ui-server.js"
 import { planPanelUrl } from "./endpoints.js"
@@ -92,6 +95,8 @@ export interface PlanConfig {
   closeCheck?: boolean
   /** Qué hacer al delegar un paso que espera a otros: avisar (por defecto), bloquear o nada. */
   dependencies?: DependencyMode
+  /** Tablero: el `.md` que Plan escribe en `<proyecto>/.opencode/plan` o en la de HOME es el detalle del plan (plan-path.ts). */
+  projectDir?: boolean
 }
 
 /** Estados que cuentan como terminados para dependencias y padres. Fallido o bloqueado no lo son. */
@@ -1096,6 +1101,28 @@ export function register(
 
     const root = (sessionID: string) => resolveRootSessionID(ctx, sessionID)
 
+    // Tablero: el `.md` que escribe Plan en su carpeta de planes (plan-path.ts) es el detalle del plan de la
+    // raíz. Sin plan todavía, queda pendiente y apex_plan_set lo usa si no trae `detail` ni `source`.
+    const pendingPlanFile = new Map<string, string>()
+    const afterPlanWrite = async (event: { tool: string; agent: unknown; sessionID: unknown; status: string; input: unknown }): Promise<void> => {
+      try {
+        if (String(event.agent) !== "plan" || event.status !== "completed") return
+        if (!["write", "edit", "patch"].includes(event.tool)) return
+        const input = (event.input ?? {}) as { path?: unknown; filePath?: unknown }
+        const file = planFileFromWrite(input.path ?? input.filePath, homedir(), ctx.location?.directory ?? process.cwd())
+        if (!file) return
+        const rootID = await root(String(event.sessionID))
+        if (readPlan(rootID)) commitPlan(rootID, (p) => (p ? { ...p, detailPath: file } : p))
+        else pendingPlanFile.set(rootID, file)
+        pluginLog("info", `[apex.plan] ${rootID}: detail follows the plan file Plan wrote (${file})`)
+      } catch (error) {
+        console.error(`[apex.plan] no se pudo seguir el fichero de Plan, se ignora: ${String(error)}`)
+      }
+    }
+    if (config.projectDir !== false) {
+      yield* ctx.tool.hook("execute.after", (event) => Effect.promise(() => afterPlanWrite(event)))
+    }
+
     // --- Herramientas -------------------------------------------------------
     yield* ctx.tool.transform((editor) => {
       editor.add({
@@ -1164,9 +1191,11 @@ export function register(
             const directory = ctx.location?.directory ?? process.cwd()
             let detailPath: string | undefined
             try {
+              // Sin `detail` ni `source`, el fichero que Plan escribió antes de existir el plan (plan-path.ts).
               detailPath = input.detail?.trim()
                 ? writePlanDetail(directory, rootID, input.detail)
-                : readableSource(directory, input.source)
+                : readableSource(directory, input.source) ?? pendingPlanFile.get(rootID)
+              pendingPlanFile.delete(rootID)
             } catch (error) {
               return { output: { registered: false, reason: String((error as Error)?.message ?? error) } }
             }

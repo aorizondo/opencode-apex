@@ -37,6 +37,7 @@ import { register as registerUi } from "./ui.js"
 import { register as registerEvents, createDefaultEventsConfig, type EventsConfig } from "./events.js"
 import { register as registerAdvisor, createDefaultAdvisorConfig, type AdvisorConfig } from "./advisor.js"
 import { registerSilentSentinel } from "./core/silent-sentinel.js"
+import { registerPlanPath } from "./core/plan-path.js"
 import { register as registerGuard, createDefaultGuardConfig, type GuardConfigShape } from "./guard.js"
 import { mergeGuardAgents } from "./core/guard.js"
 import { learnBlockers } from "./core/learn-librarian.js"
@@ -309,6 +310,9 @@ export default Plugin.define({
 
       // Notas silenciosas con texto invisible en las sesiones del puente acp (core/silent-sentinel.ts).
       if (validatedConfig.advisor?.silentSentinel !== false) yield* registerSilentSentinel(ctx)
+
+      // Planes del modo Plan en la carpeta del proyecto, no en HOME (core/plan-path.ts; `plan.projectDir`).
+      if (validatedConfig.plan?.projectDir !== false) yield* registerPlanPath(ctx)
 
       if (moduleConfigs.advisor.enabled) {
         yield* registerAdvisor(ctx, moduleConfigs.advisor, { grants: grantsConfig })
