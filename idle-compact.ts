@@ -14,10 +14,11 @@
  */
 
 import type { Plugin } from "@opencode/plugin/effect"
+import { pluginLog } from "./core/plugin-log.js"
 import { Effect, Stream } from "effect"
 import type { Scope } from "effect"
 import { idleMillis } from "./core/advisor-session.js"
-import { currentMemoryOrders, dumpState, dumpText, isDumping } from "./core/memory-track.js"
+import { currentMemoryOrders, dumpState, markPredumped, dumpText, isDumping } from "./core/memory-track.js"
 import { countStat } from "./core/tour-stats.js"
 
 export interface IdleCompactConfig {
@@ -118,11 +119,13 @@ export function createIdleCompactor(deps: IdleCompactorDeps) {
       compacted.add(sessionID)
       if (deps.beforeCompact) await dumpFirst(sessionID, deps.beforeCompact)
       // Marca antes de compactar: el evento de fin de compactación puede llegar antes que la promesa.
-      if (deps.beforeCompact) dumpState().predumped.add(sessionID)
+      if (deps.beforeCompact) markPredumped(sessionID, deps.now())
       try {
         await deps.compact(sessionID)
-      } finally {
+      } catch (error) {
+        // Sin compactación no llegará el evento que consume la marca.
         dumpState().predumped.delete(sessionID)
+        throw error
       }
       deps.log(`${sessionID} compactada tras ${Math.round(deps.afterMs / 1000)} s de inactividad`)
     } catch (error) {
@@ -195,7 +198,7 @@ export function register(ctx: Plugin.Context, config: IdleCompactConfig = {}): E
       getSession: (sessionID) =>
         Effect.runPromise(ctx.session.get({ sessionID: sessionID as never })).then((info) => info as unknown as SessionInfo),
       compact: (sessionID) => Effect.runPromise(ctx.session.compact({ sessionID: sessionID as never } as never)).then(() => countStat("idleCompact", "compacted")),
-      log: (line) => console.log(`[apex.idle-compact] ${line}`),
+      log: (line) => pluginLog("info", `[apex.idle-compact] ${line}`),
     })
     yield* Effect.addFinalizer(() => Effect.sync(() => compactor.dispose()))
 

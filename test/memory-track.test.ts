@@ -139,5 +139,19 @@ MEM.dumpState().inFlight.delete("ses_d")
   check("contenido inmutable: no lanza", appendToLastUserMessage(frozen, "X") === false)
 }
 
+{
+  // Celda creada por una versión anterior (predumped como Set): se migra sin lanzar.
+  const bag = globalThis as Record<symbol, unknown>
+  bag[Symbol.for("apex.memory.dump.v1")] = { inFlight: new Map(), predumped: new Set(["x"]) }
+  let ok = true
+  try {
+    MEM.markPredumped("a", 0)
+    ok = MEM.takePredumped("a", 1) === true
+  } catch {
+    ok = false
+  }
+  check("celda de una versión anterior: se migra", ok)
+}
+
 console.log(`\n${passed} pasan, ${failed} fallan`)
 if (failed > 0) process.exit(1)

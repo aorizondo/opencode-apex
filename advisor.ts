@@ -18,6 +18,7 @@
  */
 
 import { createHash, randomUUID } from "node:crypto"
+import { pluginLog } from "./core/plugin-log.js"
 import { Effect, Stream } from "effect"
 import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
@@ -30,7 +31,7 @@ import {
   currentMemoryOrders,
   DEFAULT_MEMORY_TOOLS,
   DEFAULT_NUDGE,
-  dumpState,
+  dumpState, takePredumped,
   dumpText,
   isMemoryPath,
   MEMORY_KEY,
@@ -414,7 +415,8 @@ export function appendToLastUserMessage(messages: unknown[], text: string): bool
  * contadas (el gancho puede llegar a varias instancias) y el dueño que evalúa los turnos.
  */
 interface MemoryProcessState {
-  owner?: string
+  /** IDs de eventos del bus ya tratados: el bus entrega cada evento a todas las instancias. */
+  claimed?: Set<string>
   parcels: Map<string, MemoryParcel>
   roots: Map<string, string | null>
   seen: Set<string>
@@ -613,16 +615,8 @@ export function register(
 
     // 2b'. Codazo de memoria: cada llamada de un árbol vigilado suma a su parcela `memory`.
     const memoryCell = memoryProcessState()
-    const memoryToken = randomUUID()
-    // Un solo dueño por proceso para los avisos (codazo y volcado tras compactar), como plan.ts.
-    if (memoryOn || afterCompactOn) {
-      if (!memoryCell.owner) memoryCell.owner = memoryToken
-      yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          if (memoryCell.owner === memoryToken) memoryCell.owner = undefined
-        }),
-      )
-    }
+    // Los avisos (codazo y volcado tras compactar) se reparten por evento con claimEvent: la primera
+    // instancia que recibe un evento lo trata; no hay dueño que pueda quedar muerto tras una recarga.
     if (memoryOn) {
       // Síncrono y sin disco: solo anota. Nunca lanza (un fallo aquí tumbaría todas las herramientas).
       yield* ctx.tool.hook("execute.before", (event) =>
@@ -634,10 +628,24 @@ export function register(
             memoryCell.seen.add(callID)
             void trackMemoryCall(String(event.sessionID), String(event.tool), String(event.agent), event.input)
           } catch (error) {
-            console.warn(`[apex.memory] fallo anotando una llamada: ${String(error)}`)
+            pluginLog("warn", `[apex.memory] fallo anotando una llamada: ${String(error)}`)
           }
         }),
       )
+    }
+
+    /**
+     * Reclama un evento del bus para esta instancia: true solo para la primera que lo pide. No depende
+     * de un dueño con finalizador (un dueño muerto tras una recarga dejaba sin tratar los eventos).
+     */
+    function claimEvent(event: unknown): boolean {
+      const id = (event as { id?: unknown })?.id
+      if (typeof id !== "string" || !id) return true
+      memoryCell.claimed ??= new Set()
+      if (memoryCell.claimed.has(id)) return false
+      if (memoryCell.claimed.size > 5000) memoryCell.claimed.clear()
+      memoryCell.claimed.add(id)
+      return true
     }
 
     /** Raíz vigilada de la sesión (en caché), o null si es técnica (advisor, bibliotecario, tour). */
@@ -667,16 +675,15 @@ export function register(
         const toMemory = writtenPaths(tool, input).some((path) => isMemoryPath(path, memoryFilePatterns))
         memoryCell.parcels.set(rootID, toMemory ? onMemoryWrite(parcel, now) : onToolCall(parcel, tool, memoryPatterns, now))
       } catch (error) {
-        console.warn(`[apex.memory] fallo anotando ${tool}: ${String(error)}`)
+        pluginLog("warn", `[apex.memory] fallo anotando ${tool}: ${String(error)}`)
       }
     }
 
     /** Turno cerrado de la raíz: suma el turno, guarda la parcela y, si toca, manda el codazo. Solo el dueño. */
-    async function nudgeWorkTurn(sessionID: string): Promise<void> {
+    async function nudgeWorkTurn(sessionID: string, event?: unknown): Promise<void> {
       if (!memoryOn) return
       // Reclamo perezoso (como plan.ts): tras una recarga en caliente el puesto puede quedar libre.
-      if (!memoryCell.owner) memoryCell.owner = memoryToken
-      if (memoryCell.owner !== memoryToken) return
+      if (!claimEvent(event)) return
       try {
         const rootID = await watchedRoot(sessionID)
         if (!rootID || !isRootTurn(sessionID, rootID)) return
@@ -691,7 +698,7 @@ export function register(
           )
         else await Effect.runPromise(ctx.session.prompt({ sessionID: rootID as never, text, resume: false } as never))
       } catch (error) {
-        console.warn(`[apex.memory] fallo en el codazo: ${String(error)}`)
+        pluginLog("warn", `[apex.memory] fallo en el codazo: ${String(error)}`)
       }
     }
 
@@ -711,7 +718,7 @@ export function register(
             // Constancia en la ficha (se comprueba desde fuera: el hook no deja otra traza en el log).
             commitRecord(sessionID, (record) => ({ ...record, memoryCompactionHookAt: Date.now(), memoryCompactionPatched: patched }))
           } catch (error) {
-            console.warn(`[apex.memory] fallo añadiendo la instrucción de compactación: ${String(error)}`)
+            pluginLog("warn", `[apex.memory] fallo añadiendo la instrucción de compactación: ${String(error)}`)
           }
         }),
       )
@@ -726,11 +733,11 @@ export function register(
         const sessionID = String((event as { data?: { sessionID?: unknown } }).data?.sessionID ?? "")
         if (!sessionID) return
         // Solo el dueño, como nudgeWorkTurn: tras una recarga en caliente el puesto puede quedar libre.
-        if (!memoryCell.owner) memoryCell.owner = memoryToken
-        if (memoryCell.owner !== memoryToken) return
+        if (!claimEvent(event)) return
         const rootID = await watchedRoot(sessionID)
-        if (rootID !== sessionID) return
-        if (dumpState().predumped.delete(sessionID)) return
+        if (rootID !== sessionID) return pluginLog("info", `[apex.memory] compactación de ${sessionID}: no es raíz vigilada, sin volcado`)
+        if (takePredumped(sessionID, Date.now())) return pluginLog("info", `[apex.memory] compactación de ${sessionID}: ya hubo volcado previo`)
+        pluginLog("info", `[apex.memory] compactación de ${sessionID}: volcado posterior`)
         // Volcado nuevo: la ventana evita que sus propios eventos cuenten como actividad de la persona.
         dumpState().inFlight.set(sessionID, Date.now() + AFTER_DUMP_WINDOW_MS)
         // Tras compactar, el codazo puede volver a sonar sin esperar al enfriamiento.
@@ -747,7 +754,7 @@ export function register(
           throw error
         }
       } catch (error) {
-        console.warn(`[apex.memory] fallo en el volcado tras compactar: ${String(error)}`)
+        pluginLog("warn", `[apex.memory] fallo en el volcado tras compactar: ${String(error)}`)
       }
     }
     if (afterCompactOn) {
@@ -786,7 +793,7 @@ export function register(
           if (e.type === "session.execution.succeeded" || e.type === "session.execution.failed") dumpState().inFlight.delete(sessionID)
           if (e.type === "session.execution.succeeded") {
             await learnController?.onWorkTurn(sessionID)
-            await nudgeWorkTurn(sessionID)
+            await nudgeWorkTurn(sessionID, event)
             if (hints.enabled) await reviewWorkTurn(sessionID)
           }
           return

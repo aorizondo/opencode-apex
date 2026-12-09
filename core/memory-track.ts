@@ -230,14 +230,39 @@ const DUMP_CELL = Symbol.for("apex.memory.dump.v1")
 export interface DumpState {
   /** Sesión → hasta cuándo (ms) hay un volcado de apex en curso. Sus eventos no son actividad de la persona. */
   inFlight: Map<string, number>
-  /** Sesiones cuya compactación en curso ya tuvo volcado previo (idle-compact): el volcado posterior se omite. */
-  predumped: Set<string>
+  /**
+   * Sesión → hasta cuándo (ms) su compactación ya tuvo volcado previo (idle-compact): el volcado
+   * posterior se omite. Lo consume `takePredumped` al llegar `compaction.ended`, que puede llegar
+   * después de que `compact()` vuelva (visto en vivo 2026-12-09); por eso caduca y no se borra al volver.
+   */
+  predumped: Map<string, number>
+}
+
+/** Plazo de la marca de volcado previo. */
+export const PREDUMP_TTL_MS = 10 * 60_000
+
+export function markPredumped(sessionID: string, now: number): void {
+  dumpState().predumped.set(sessionID, now + PREDUMP_TTL_MS)
+}
+
+/** Consume la marca: true si la compactación de la sesión ya tuvo volcado previo vigente. */
+export function takePredumped(sessionID: string, now: number): boolean {
+  const until = dumpState().predumped.get(sessionID)
+  if (until === undefined) return false
+  dumpState().predumped.delete(sessionID)
+  return until > now
 }
 
 export function dumpState(): DumpState {
   const bag = globalThis as Record<symbol, DumpState | undefined>
-  bag[DUMP_CELL] ??= { inFlight: new Map(), predumped: new Set() }
-  return bag[DUMP_CELL]!
+  bag[DUMP_CELL] ??= { inFlight: new Map(), predumped: new Map() }
+  // La celda vive en globalThis y sobrevive a las recargas en caliente: si la creó una versión
+  // anterior con otra forma (predumped era un Set), se migra. Visto en vivo el 2026-12-09: el Set
+  // viejo hacía fallar markPredumped y la compactación no llegaba a hacerse.
+  const cell = bag[DUMP_CELL]!
+  if (!(cell.inFlight instanceof Map)) cell.inFlight = new Map()
+  if (!(cell.predumped instanceof Map)) cell.predumped = new Map()
+  return cell
 }
 
 /** ¿Hay un volcado de apex en curso en la sesión, y no ha vencido su plazo? */

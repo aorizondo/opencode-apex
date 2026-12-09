@@ -119,7 +119,7 @@ check("módulo apagado por defecto", cfg.modules.idleCompact === undefined)
 check("acepta fracciones", apexConfigSchema.parse({ idleCompact: { afterMinutes: 0.5 } }).idleCompact.afterMinutes === 0.5)
 
 console.log("\n6. Volcado previo (beforeCompact)")
-const { dumpState } = await import(`${APEX}/core/memory-track.ts`)
+const { dumpState, markPredumped, takePredumped, PREDUMP_TTL_MS } = await import(`${APEX}/core/memory-track.ts`)
 dumpState().inFlight.clear()
 dumpState().predumped.clear()
 {
@@ -199,7 +199,11 @@ dumpState().predumped.clear()
   h.compactor.arm("a")
   await h.advance(60_000)
   check("durante la compactación la sesión figura como volcada", seen === true, seen)
-  check("al terminar la marca se limpia", !dumpState().predumped.has("a"))
+  // El evento compaction.ended puede llegar tras volver compact(): la marca sigue hasta que se consume.
+  check("al terminar la marca sigue (la consume compaction.ended)", dumpState().predumped.has("a"))
+  check("takePredumped la consume una vez", takePredumped("a", 1_000_000) === true && takePredumped("a", 1_000_000) === false)
+  markPredumped("z", 0)
+  check("marca caducada no cuenta", takePredumped("z", PREDUMP_TTL_MS + 1) === false)
   let plain: boolean | undefined
   const n = harness({ b: idleSession(1_000_000) }, { compact: async (id: string) => void (plain = dumpState().predumped.has(id)) })
   n.compactor.arm("b")

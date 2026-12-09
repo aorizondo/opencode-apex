@@ -48,6 +48,7 @@ import { register as registerEndpoints } from "./endpoints.js"
 import { register as registerTour } from "./tour.js"
 import { register as registerMemory, memoryOrdersFor } from "./memory.js"
 import { setMemoryOrdersProvider } from "./core/memory-track.js"
+import { captureLogContext } from "./core/plugin-log.js"
 import { defaultWikiDir } from "./core/learn-librarian.js"
 import { enableStats } from "./core/tour-stats.js"
 
@@ -116,6 +117,8 @@ export default Plugin.define({
   id: "apex",
   effect: (ctx) =>
     Effect.gen(function* () {
+      // Contexto para el log desde callbacks (core/plugin-log.ts).
+      yield* captureLogContext
       // Versiones desalineadas con OpenCode: avisar con la solución antes de fallar críptico.
       for (const warning of compatibilityWarnings(ctx.app?.version)) {
         console.warn(`[apex] ${warning}`)
