@@ -42,7 +42,17 @@ import {
   type PendingForm,
   type UiParcel,
 } from "./core/ui-forms.js"
-import { appendPanelLine, planPanelLink, type PanelOptions, type PlanState } from "./plan.js"
+import {
+  appendPanelLine,
+  onPlanCommitted,
+  planFromRecord,
+  planPanelLink,
+  planView,
+  type PanelOptions,
+  type PlanState,
+} from "./plan.js"
+import { UI_RPC_DEFINITION } from "./rpc-ui.js"
+import type { PlanUpdatedEvent } from "./rpc-ui.js"
 import { redactHandler } from "./redact.js"
 import { sayHidden } from "./core/hidden-messages.js"
 
@@ -51,29 +61,12 @@ export interface UiConfig {
   forms?: boolean
 }
 
-const ANY = { type: "object", additionalProperties: true } as const
-const SESSION_INPUT = {
-  type: "object",
-  properties: { sessionID: { type: "string" } },
-  required: ["sessionID"],
-  additionalProperties: true,
-} as const
-
 /**
- * Namespace RPC de la interfaz. Es aparte de "apex" porque core/rpc.ts no forma parte de
- * este cambio: si se quiere `POST /api/rpc/apex/<método>`, hay que mover estos métodos ahí.
+ * Namespace RPC de la interfaz (definición en rpc-ui.ts, sin código de servidor: la TUI y la GUI la importan
+ * de ahí). Es aparte de "apex" porque core/rpc.ts no forma parte de este cambio: si se quiere
+ * `POST /api/rpc/apex/<método>`, hay que mover estos métodos ahí.
  */
-export const UI_RPC_DEFINITION = {
-  id: "apex-ui",
-  methods: {
-    /** `{ sessionID }` → `{ rootID, plan }` (plan null si la raíz no tiene lista). */
-    "plan.get": { input: SESSION_INPUT, output: ANY },
-    /** `{ sessionID }` → `{ rootID, forms }`: formularios de apex sin contestar. */
-    "forms.pending": { input: SESSION_INPUT, output: ANY },
-  },
-  // OpenCode recorre `events` al registrar (Object.entries): sin la clave, la carga de apex muere.
-  events: {},
-} as const
+export { UI_RPC_DEFINITION }
 
 /** Redacción del motor de redact (si el módulo está activo): títulos y descripciones sin secretos. */
 const redact = (text: string): string => redactHandler?.({ text, mode: "strict" }).redacted ?? text
@@ -238,14 +231,21 @@ export function register(
     // En segundo plano (oracle, 6): reconciliar no debe retrasar el arranque ni depender de la red.
     yield* Effect.forkScoped(Effect.promise(() => reconcilePending(ctx).catch((error: unknown) => console.error(`[apex.ui] ${String(error)}`))))
 
-    // --- RPC de solo lectura ------------------------------------------------------
-    yield* ctx.rpc.register(UI_RPC_DEFINITION as never, {
+    // --- RPC de solo lectura y evento plan.updated ----------------------------------
+    const apexUi = yield* ctx.rpc.register(UI_RPC_DEFINITION as never, {
       "plan.get": (input: { sessionID?: string }) =>
         Effect.promise(async () => {
           const sid = String(input?.sessionID ?? "")
           if (!sid) return { error: "falta sessionID" }
           const rootID = await resolveRootSessionID(ctx, sid)
           return { rootID, plan: readRecord(rootID).plan ?? null }
+        }),
+      "plan.view": (input: { sessionID?: string }) =>
+        Effect.promise(async () => {
+          const sid = String(input?.sessionID ?? "")
+          if (!sid) return { error: "falta sessionID" }
+          const rootID = await resolveRootSessionID(ctx, sid)
+          return { rootID, plan: planView(planFromRecord(readRecord(rootID))) }
         }),
       "forms.pending": (input: { sessionID?: string }) =>
         Effect.promise(async () => {
@@ -255,6 +255,15 @@ export function register(
           return { rootID, forms: pendingForms(parcelOf(readRecord(rootID).ui)) }
         }),
     } as never)
+
+    // Cada commit correcto del plan (plan.ts, commitPlan) sale como `plan.updated`. Solo en vivo: un cliente
+    // que llega tarde pide `plan.view`. Un fallo al emitir no toca el commit.
+    const emit = apexUi.events.emit as unknown as (name: "plan.updated", data: PlanUpdatedEvent) => Effect.Effect<void, unknown>
+    const offPlan = onPlanCommitted((rootID, plan) => {
+      const data: PlanUpdatedEvent = { rootID, version: plan.version }
+      Effect.runFork(emit("plan.updated", data).pipe(Effect.catchCause(() => Effect.void)))
+    })
+    yield* Effect.addFinalizer(() => Effect.sync(offPlan))
 
     yield* Effect.logInfo(`[apex.ui] activo (forms=${formsOn})`)
   }) as Effect.Effect<void, never, Scope.Scope>

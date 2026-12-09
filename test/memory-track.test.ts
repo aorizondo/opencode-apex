@@ -172,5 +172,48 @@ check("shadow(): idempotente, no duplica", shadowText(shadowText("hola")) === sh
 check("shadow(): sustituye el sufijo viejo, sin duplicar", shadowText(`hola\n${OLD_SUFFIX}`) === `hola\n${SUFFIX}`)
 check("shadow(): sufijo viejo sin texto delante: queda solo uno, el nuevo", shadowText(OLD_SUFFIX).endsWith(SUFFIX) && !shadowText(OLD_SUFFIX).includes(OLD_SUFFIX) && shadowText(OLD_SUFFIX).split("Silent note").length === 2)
 
+console.log("\n## Sufijo de despertar (toWake, noteForWake)")
+{
+  const { WAKE_SUFFIX: WAKE, toWake, noteForWake } = await import(`${APEX}/core/shadow.ts`)
+  check("toWake: sustituye el sufijo general", toWake(shadowText("hola")) === `hola\n${WAKE}`)
+  check("toWake: sustituye el sufijo legacy", toWake(`hola\n${OLD_SUFFIX}`) === `hola\n${WAKE}`)
+  check("toWake: sin texto, solo el sufijo", toWake("") === WAKE)
+  check("toWake: idempotente", toWake(toWake("hola")) === toWake("hola") && toWake(toWake(shadowText("hola"))) === `hola\n${WAKE}`)
+  check("toWake: sin duplicados (un solo «Silent note»)", toWake(`hola\n${WAKE}\n${SUFFIX}`).split("Silent note").length === 2)
+  check("toWake: no deja el sufijo general", !toWake(shadowText("hola")).includes(SUFFIX))
+  check("toWake: el sufijo de despertar termina sin texto y prohíbe repetir", WAKE.includes("zero text") && WAKE.includes("never repeat"))
+
+  check("noteForWake ociosa (busy < idle) → despertar", noteForWake("x", { busy: 1000, idle: 2000 }) === `x\n${WAKE}`)
+  check("noteForWake ociosa sin busy → despertar", noteForWake("x", { idle: 2000 }) === `x\n${WAKE}`)
+  check("noteForWake busy == idle → despertar", noteForWake("x", { busy: 2000, idle: 2000 }) === `x\n${WAKE}`)
+  check("noteForWake en marcha (busy > idle) → general", noteForWake("x", { busy: 2500, idle: 2000 }) === shadowText("x"))
+  check("noteForWake sin reloj → general", noteForWake("x", undefined) === shadowText("x"))
+  check("noteForWake sin idle (nunca terminó) → general", noteForWake("x", { busy: 1000 }) === shadowText("x"))
+  check("noteForWake no duplica el sufijo general", noteForWake(shadowText("x"), undefined) === shadowText("x"))
+}
+
+console.log("\n## Turno de despertar (el codazo despierta al agente: su turno no codea)")
+{
+  // Umbral 1 y sin enfriamiento: cada turno de trabajo cruzaría el umbral.
+  const low = { ...S, maxTurns: 1, cooldownMinutes: 0 }
+  const pending = new Set<string>()
+  const ROOT = "ses_root"
+  const first = MEM.planNudge(MEM.emptyParcel(), low, 1_000)
+  check("turno normal con umbral cruzado: codea", first.text !== undefined)
+  // El codazo despierta al agente: la raíz queda marcada antes de ese turno.
+  MEM.markWake(pending, ROOT)
+  check("otra raíz no se ve afectada por la marca", MEM.takeWake(pending, "ses_other") === false && pending.has(ROOT))
+  // Turno que despertó apex: consume la marca, no codea (y no cuenta: no se llama a planNudge).
+  check("turno de despertar: no codea", MEM.takeWake(pending, ROOT) === true)
+  check("la marca se consume una sola vez", MEM.takeWake(pending, ROOT) === false && pending.size === 0)
+  // El turno de después sí evalúa con normalidad.
+  const after = MEM.planNudge(first.parcel, low, 2_000)
+  check("el turno siguiente sí codea si toca", after.text !== undefined)
+  // Un fallo del turno de despertar cierra la marca: el siguiente turno sano codea.
+  MEM.markWake(pending, ROOT)
+  check("fallo del turno de despertar: la marca se cierra", MEM.takeWake(pending, ROOT) === true)
+  check("tras el fallo, el turno sano sí codea", MEM.planNudge(after.parcel, low, 3_000).text !== undefined)
+}
+
 console.log(`\n${passed} pasan, ${failed} fallan`)
 if (failed > 0) process.exit(1)

@@ -26,7 +26,7 @@ import { homedir } from "node:os"
 import { ADVISOR_AGENT_ID, ADVISOR_TOOL_NAME, ensureAdvisorAgent } from "./core/advisor-agent.js"
 import { createLearnController, defaultLearnState, liveLearnDeps, PROPOSE_TOOL, registerLearn, type LearnController, type LearnSettings } from "./learn.js"
 import { idleOrderWarning } from "./core/learn-proposals.js"
-import { compactionInstruction, currentMemoryOrders, DEFAULT_MEMORY_TOOLS, DEFAULT_NUDGE, dumpState, takePredumped, dumpText, isMemoryPath, MEMORY_KEY, onMemoryWrite, onToolCall, parcelOf, planNudge, writtenPaths, type MemoryParcel, type NudgeSettings, dumpTextEs, isMemoryTool, classifyMemoryTool, quietWindow } from "./core/memory-track.js"
+import { compactionInstruction, currentMemoryOrders, DEFAULT_MEMORY_TOOLS, DEFAULT_NUDGE, dumpState, takePredumped, dumpText, isMemoryPath, MEMORY_KEY, onMemoryWrite, onToolCall, parcelOf, planNudge, writtenPaths, type MemoryParcel, type NudgeSettings, dumpTextEs, isMemoryTool, classifyMemoryTool, quietWindow, markWake, takeWake } from "./core/memory-track.js"
 import { defaultWikiDir, LIBRARIAN_AGENT_ID } from "./core/learn-librarian.js"
 import { RUNNER_AGENT_ID } from "./core/tools-run.js"
 import { join } from "node:path"
@@ -44,6 +44,7 @@ import {
   knownAdvisorSession,
   isUnwatchedSession,
   markAdvisorSessionRead,
+  idleMillis,
   migrateLegacyTemplate,
   noteAdvisorAnswered,
   noteBackgroundRequest,
@@ -81,7 +82,7 @@ import {
 } from "./core/advisor-failover.js"
 import { renderAdvisorStats } from "./core/advisor-stats.js"
 import { sayHidden } from "./core/hidden-messages.js"
-import { shadow } from "./core/shadow.js"
+import { noteForWake, shadow, type SessionClock } from "./core/shadow.js"
 import { defaultStateFile, isQuotaFailure, readState } from "./core/model-tiers.js"
 import { commitRecord, notePlace, readRecord, registryDirectory } from "./core/registry.js"
 import { readServerPassword, resolveServerEndpoint } from "./core/server-endpoint.js"
@@ -406,6 +407,8 @@ export function appendToLastUserMessage(messages: unknown[], text: string): bool
 interface MemoryProcessState {
   /** IDs de eventos del bus ya tratados: el bus entrega cada evento a todas las instancias. */
   claimed?: Set<string>
+  /** Raíces cuyo próximo turno es el que despertó apex (codazo o nota tras compactar): no codea. */
+  wakePending?: Set<string>
   parcels: Map<string, MemoryParcel>
   roots: Map<string, string | null>
   seen: Set<string>
@@ -417,6 +420,31 @@ function memoryProcessState(): MemoryProcessState {
   const bag = globalThis as Record<symbol, MemoryProcessState | undefined>
   bag[MEMORY_CELL] ??= { parcels: new Map(), roots: new Map(), seen: new Set() }
   return bag[MEMORY_CELL]!
+}
+
+/**
+ * Conjunto de raíces despertadas. Se valida al leer: una celda creada por una versión anterior
+ * (recarga en caliente) puede no tenerlo.
+ */
+function wakeSet(): Set<string> {
+  const cell = memoryProcessState()
+  if (!(cell.wakePending instanceof Set)) cell.wakePending = new Set()
+  return cell.wakePending
+}
+
+/**
+ * Reloj de la sesión (busy/idle en ms) para decidir la forma de la nota de despertar. undefined si no
+ * se puede leer: la nota va entonces con el sufijo general (lado seguro, no corta trabajo).
+ */
+async function readSessionClock(ctx: Plugin.Context, sessionID: string): Promise<SessionClock | undefined> {
+  try {
+    const info = (await Effect.runPromise(ctx.session.get({ sessionID: sessionID as never }))) as {
+      time?: { busy?: unknown; idle?: unknown }
+    }
+    return { busy: idleMillis(info?.time?.busy), idle: idleMillis(info?.time?.idle) }
+  } catch {
+    return undefined
+  }
 }
 
 export function register(
@@ -681,6 +709,33 @@ export function register(
       }
     }
 
+    /**
+     * Despierta al agente con una nota (`resume: true`): lo atiende en su turno, en silencio (el
+     * texto va en la sombra). La marca de despertar va ANTES del turno, para que el turno que
+     * dispara no abra otro codazo; si la nota no llega a lanzarse, la marca se quita.
+     */
+    async function wakeAgent(sessionID: string, text: string, description: string): Promise<void> {
+      const pending = wakeSet()
+      markWake(pending, sessionID)
+      try {
+        // Ociosa → sufijo de despertar (termina sin texto); en marcha o sin datos → el general.
+        const note = noteForWake(text, await readSessionClock(ctx, sessionID))
+        await Effect.runPromise(ctx.session.synthetic({ sessionID: sessionID as never, text: note, description, resume: true } as never))
+      } catch (error) {
+        takeWake(pending, sessionID)
+        throw error
+      }
+    }
+
+    /**
+     * Un fallo del turno que despertó apex lo cierra: si no, el siguiente turno sano de la raíz se
+     * saltaría el codazo. Solo la raíz (el trabajo de un subagente no es su turno de despertar).
+     */
+    async function dropWake(sessionID: string): Promise<void> {
+      const rootID = await watchedRoot(sessionID)
+      if (rootID === sessionID) takeWake(wakeSet(), rootID)
+    }
+
     /** Turno cerrado de la raíz: suma el turno, guarda la parcela y, si toca, manda el codazo. Solo el dueño. */
     async function nudgeWorkTurn(sessionID: string, event?: unknown): Promise<void> {
       if (!memoryOn) return
@@ -689,17 +744,18 @@ export function register(
       try {
         const rootID = await watchedRoot(sessionID)
         if (!rootID || !isRootTurn(sessionID, rootID)) return
+        // El turno que despertó apex no cuenta ni codea: el siguiente sí (si toca).
+        if (takeWake(wakeSet(), rootID)) return pluginLog("info", `[apex.memory] ${rootID}: turno de despertar, sin codazo`)
         const { parcel, text, personText } = planNudge(memoryParcel(rootID), nudgeSettings, Date.now(), currentMemoryOrders(rootID))
         memoryCell.parcels.set(rootID, parcel)
         commitRecord(rootID, (record) => ({ ...record, [MEMORY_KEY]: parcel }))
         if (!text) return
         // Separado (decisión de Antonio): la persona ve la copia en español (salvo `nudge.hidden`) y el
-        // modelo recibe la nota en inglés, en la sombra y sin abrir turno: la atiende en el siguiente.
+        // agente recibe la nota en inglés, en la sombra. La nota despierta al agente: lo atiende ya, en
+        // silencio; al acabar ese turno la sesión queda no leída por sí sola.
         quietWindow(rootID, Date.now())
         if (!nudgeSettings.hidden && personText) await sayHidden(ctx, rootID, personText)
-        await Effect.runPromise(
-          ctx.session.synthetic({ sessionID: rootID as never, text, description: "apex · memoria", resume: false } as never),
-        )
+        await wakeAgent(rootID, text, "apex · memoria")
       } catch (error) {
         pluginLog("warn", `[apex.memory] fallo en el codazo: ${String(error)}`)
       }
@@ -749,17 +805,11 @@ export function register(
         memoryCell.parcels.set(rootID, parcel)
         commitRecord(rootID, (record) => ({ ...record, [MEMORY_KEY]: parcel }))
         try {
-          // Sin abrir turno (decisión de Antonio: las notas no deben provocar respuestas sueltas): el
-          // agente guarda lo pendiente en su siguiente turno; «Pending memory» queda en el resumen.
+          // La persona ve la copia en español; el agente despierta y guarda lo pendiente en ese turno
+          // (en silencio, en la sombra). «Pending memory» queda en el resumen. Al acabar, la sesión
+          // queda no leída por sí sola.
           await sayHidden(ctx, sessionID, dumpTextEs("after-compact"))
-          await Effect.runPromise(
-            ctx.session.synthetic({
-              sessionID: sessionID as never,
-              text: dumpText("after-compact", currentMemoryOrders(rootID)),
-              description: "apex · memoria",
-              resume: false,
-            } as never),
-          )
+          await wakeAgent(sessionID, dumpText("after-compact", currentMemoryOrders(rootID)), "apex · memoria")
         } catch (error) {
           dumpState().inFlight.delete(sessionID)
           throw error
@@ -807,6 +857,7 @@ export function register(
             await nudgeWorkTurn(sessionID, event)
             if (hints.enabled) await reviewWorkTurn(sessionID)
           }
+          if (e.type === "session.execution.failed") await dropWake(sessionID)
           return
         }
 

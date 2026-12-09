@@ -182,7 +182,7 @@ cómo lo muestra la TUI está pendiente de ver (#10).
     interfaz: pendiente visual.
 21. ⏳ Longitud y Markdown en títulos y descripciones: pendiente visual.
 22. ⏳ Convivencia con `question` y con permisos pendientes: pendiente visual.
-23. ⏳ `events.emit` del RPC hacia las partes TUI/GUI: necesita esas partes (UI 3–4).
+23. ✅ `events.emit` del RPC hacia las partes TUI/GUI: `plan.updated` `{rootID, version}` sale tras cada commit del plan (`onPlanCommitted`, plan.ts), en vivo. La TUI lo usa para el pie del prompt (UI 3). La GUI queda pendiente (UI 4).
 
 ## Historia
 

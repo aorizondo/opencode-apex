@@ -295,6 +295,26 @@ Namespace `apex`. Inputs and outputs go inside the `input` / `output` envelopes 
   - Nobody is around to answer an "ask" permission: it waits for the Advisor, or until
     `timeoutMs` (default 120 s).
 
+## TUI: /plan
+
+With `modules.ui` on, the TUI part (`./tui`, loaded by OpenCode from the package) shows the plan of the current session, the way `/btw` shows its answer:
+
+- `/plan` (also «apex: plan» in the palette) opens the steps with their status icons, their indentation and «espera a N» for the steps that wait. `c` quotes the selected step to the clipboard (OSC 52: the terminal must support it); `v` or Enter shows the whole plan.
+- While the root session has open steps, the prompt footer shows the progress (`plan 6/9 · ▶ 7`), refreshed by the `plan.updated` event.
+
+Data comes from the `apex-ui` namespace: `plan.view` `{ sessionID }` → `{ rootID, plan }` and the live event `plan.updated` `{ rootID, version }`. The contract lives in `rpc-ui.ts`, which the TUI and the GUI import without server code. The part is built from `client/tui.tsx` with `npm run build` into `dist/tui.js`.
+
+## App: pestaña Plan
+
+Experimental. The desktop app GUI part (`./gui-experimental`, `dist/gui-experimental.cjs`, built from `client/gui.tsx` by `npm run build`) adds a «Plan» tab to the session's side panel:
+
+- The tab shows the goal, the progress (`done/total`), the current step and the steps with their status icons (✓ ▶ · ⏸ ✗ –), indentation and «espera a N», the way the TUI does.
+- It reads the plan with `plan.view` and refreshes live on `plan.updated` (filtered by the session's root). It asks again when the routed session changes; «Actualizar» forces a new read.
+- Each step has a «Citar» button: it attaches the step to the composer as a native quote (`[plan vN · paso ID] título`, plus the note when there is one). When the session cannot take quotes (a subagent session, or shell commands running), the text goes into the prompt instead.
+- To open the tab, use the palette command «apex: plan» on the session on screen.
+
+The tab needs the `apex-ui` RPC of the server, so `modules.ui` must be on, as for the TUI part. The GUI only calls `apex-ui`; it does not change the contract in `rpc-ui.ts`.
+
 ## Security notes
 
 - **The server password is a full credential.** Anyone who has it can drive your agents

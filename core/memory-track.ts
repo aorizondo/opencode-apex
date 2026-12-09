@@ -140,6 +140,21 @@ export function planNudge(
   return { parcel: { ...turned, lastNudgeAt: now }, text: nudgeText(turned, orders), personText: nudgeTextEs(turned) }
 }
 
+/**
+ * Turno de despertar: el codazo y la nota tras compactar despiertan al agente (`resume`). Ese turno
+ * no puede abrir otro codazo al terminar: la raíz queda marcada desde que se despierta al agente
+ * hasta el siguiente cierre de turno suyo (con éxito o con fallo). El conjunto vive en la celda de
+ * proceso del advisor (sobrevive a la recarga en caliente; el llamador lo valida al leerlo).
+ */
+export function markWake(pending: Set<string>, rootID: string): void {
+  pending.add(rootID)
+}
+
+/** Consume la marca de despertar de la raíz. true = ese turno no codea. */
+export function takeWake(pending: Set<string>, rootID: string): boolean {
+  return pending.delete(rootID)
+}
+
 // ---------------------------------------------------------------------------
 // Escrituras con herramientas de ficheros: la wiki y los MEMORY.md cuentan como memoria
 // ---------------------------------------------------------------------------

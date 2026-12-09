@@ -230,7 +230,8 @@ With `modules.ui` on (design: `docs/design/UI.md`, phases 1–2):
   processes, or one that arrives while apex was down, is applied only once (apex reconciles pending forms at startup).
 - `ui.forms` (default `true`): `false` makes `/apex-plan-approve` answer in text only (`/apex-plan` still works).
 - RPC namespace `apex-ui` (`POST <server>/api/rpc/apex-ui/<method>?location[directory]=<dir>`, read only):
-  `plan.get` `{ sessionID }` → `{ rootID, plan }`; `forms.pending` `{ sessionID }` → `{ rootID, forms }`.
+  `plan.get` `{ sessionID }` → `{ rootID, plan }`; `plan.view` `{ sessionID }` → `{ rootID, plan }` (the plan ready to show: steps with `depth`, `waitingOn`, `progress`, `markdown`); `forms.pending` `{ sessionID }` → `{ rootID, forms }`.
+- Event `plan.updated` `{ rootID, version }` after each commit of a plan (live only; ask `plan.view` for the state). The TUI's `/plan` and footer use it, see [README](../README.md#tui-plan).
   It is a separate namespace from `apex` for now, so the methods are not under `/api/rpc/apex/`.
 
 ```jsonc

@@ -470,8 +470,8 @@ apex (`advisor.learn.wiki.dir`, por defecto `<state>/opencode/apex/wiki`) tiene 
 | `apex_memory_save` / `apex_memory_search` | El agente de trabajo guarda y busca en la wiki sin permisos de ficheros, con cualquier modelo. Todo pasa por redact. |
 | `apex_memory_order` | Órdenes permanentes («cuando encuentres algo de X, grábatelo»), por sesión, proyecto o globales, en `orders.json`. |
 | Detección (`core/memory-track.ts`) | Por árbol: turnos y llamadas desde la última escritura en memoria (`memoryTools` por nombre; `memoryPaths` y la wiki por ruta con write/edit/patch). Sin LLM. |
-| Inducción (codazo) | Al pasar `nudge.maxTurns` o `nudge.maxToolCalls`: `[apex·memory] N turns, M tools since last memory write…` + órdenes activas. Visible por defecto. |
-| Forzado antes de dormir | idle-compact: turno forzado de volcado antes de compactar (`beforeCompact`, espera ≤ 3 min). Compactación nativa o manual: el resumen añade «Pending memory» y después se despierta al agente para guardarla (`afterCompact`). |
+| Inducción (codazo) | Al pasar `nudge.maxTurns` o `nudge.maxToolCalls`: copia en español para la persona (salvo `nudge.hidden`) y `[apex·memory] N turns, M tools since last memory write…` + órdenes activas al agente con `resume: true`: lo atiende en su turno, en silencio. Ese turno no abre otro codazo (marca `wakePending` por raíz, se consume al cierre del turno, con éxito o con fallo). Al terminar, la sesión queda no leída por sí sola. |
+| Forzado antes de dormir | idle-compact: turno forzado de volcado antes de compactar (`beforeCompact`, espera ≤ 3 min). Compactación nativa o manual: el resumen añade «Pending memory» y después se despierta al agente para guardarla (`afterCompact`, `resume: true`, mismo guard que el codazo). |
 | Aprobado → wiki | Lo nuevo que propone el advisor sigue pasando por el formulario. Lo aprobado lo escribe apex en la wiki por código (copia previa, `/learn-rollback wiki`). `wiki.apply: false` vuelve a entregarlo a la sesión de origen. |
 | Bibliotecario | Solo lee la wiki y decide. No escribe salvo en la consolidación. |
 | Consolidación | Cada `consolidate.everyHours`, y solo si la wiki cambió: duplicados y páginas largas al bibliotecario, que reescribe con `apex_librarian_rewrite` (solo durante el pase, con copia, reversible) y mantiene `entities/User.md` como perfil. `/learn-consolidate` lo fuerza. |
@@ -484,8 +484,13 @@ automáticos de apex al modelo son **notas en la sombra** (`core/shadow.ts`): el
 usar herramientas o seguir con su tarea, pero no las contesta ni las menciona. OpenCode 2.4 no deja
 a un plugin ocultar ni borrar la respuesta del modelo, así que se evita que la genere: regla en el
 system de Build y Plan, sufijo corto en cada nota, y solo abren turno las que lo necesitan (el
-volcado previo a idle-compact y las aprobaciones de formularios); el aviso de memoria, las pistas,
-el volcado tras compactar y el aviso de paralelo esperan al siguiente turno.
+volcado previo a idle-compact, las aprobaciones de formularios, el codazo de memoria y el volcado
+tras compactar, Antonio 2026-12-09); las pistas y el aviso de paralelo esperan al siguiente turno.
+Las notas que despiertan al agente son las de memoria; la copia para la persona va antes, con
+`sayHidden`. Si la sesión está ociosa al despertarla, la nota lleva `WAKE_SUFFIX` (termina sin texto y
+no repite la respuesta anterior: en vivo, 2026-12-09, el agente la repitió con el sufijo general); en
+marcha o sin datos, lleva el sufijo general (`noteForWake`, `core/shadow.ts`). POST /view es monótono (`viewed = max(viewed, idle)`): una sesión ya vista no se puede
+volver a marcar no leída desde fuera; solo un turno nuevo que termine la deja no leída.
 
 Una nota **nunca corta el trabajo ni la respuesta final**: el modelo la atiende en silencio y sigue
 donde estaba. Otro input del mismo turno se atiende; trabajo pendiente se termina y luego viene la

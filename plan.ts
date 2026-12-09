@@ -33,6 +33,7 @@ import { readServerPassword, resolveServerEndpoint, type ServerEndpoint } from "
 import { currentServer } from "./core/ui-server.js"
 import { planPanelUrl } from "./endpoints.js"
 import type { PanelBackend } from "./core/config.js"
+import type { PlanView, PlanViewStep } from "./rpc-ui.js"
 
 // ---------------------------------------------------------------------------
 // Formas
@@ -503,6 +504,55 @@ export function summarizeUnfinished(plan: PlanState, lang: "en" | "es" = "en"): 
   return `${lang === "es" ? "pasos sin terminar" : "unfinished steps"}: ${parts.join(", ")}`
 }
 
+/**
+ * La lista lista para pintar (`plan.view` del RPC apex-ui y la TUI): pasos en orden de vista con su
+ * sangría, lo que espera cada uno, el avance (`done` = terminados, entregados o saltados; `total` = todos) y el primer paso en
+ * curso. Null si no hay plan. Función pura.
+ */
+export function planView(plan: PlanState | undefined): PlanView | null {
+  if (!plan) return null
+  const steps: PlanViewStep[] = orderedSteps(plan).map(({ step, depth }) => {
+    const waitingOn = stepWaitingOn(plan, step.id)
+    return {
+      id: step.id,
+      title: step.title,
+      status: step.status,
+      depth,
+      ...(waitingOn.length ? { waitingOn } : {}),
+      ...(step.note ? { note: step.note } : {}),
+    }
+  })
+  const current = steps.find((step) => step.status === "in-progress")
+  return {
+    version: plan.version,
+    goal: plan.goal,
+    markdown: renderPlanMarkdown(plan),
+    progress: {
+      // Terminados = entregados o saltados (isFinished): con un paso saltado el plan llega igual a N/N.
+      done: plan.steps.filter((step) => isFinished(step.status)).length,
+      total: plan.steps.length,
+      ...(current ? { current: { id: current.id, title: current.title } } : {}),
+    },
+    steps,
+  }
+}
+
+/** Oyente de los commits del plan: recibe la raíz y el plan ya escrito. */
+export type PlanCommitListener = (rootID: string, plan: PlanState) => void
+
+const planCommitListeners = new Set<PlanCommitListener>()
+
+/**
+ * Se avisa de cada commit correcto del plan (`commitPlan`). Devuelve la baja. Un oyente que falla se
+ * registra en el log y no deshace ni retrasa el commit.
+ */
+export function onPlanCommitted(listener: PlanCommitListener): () => void {
+  planCommitListeners.add(listener)
+  return () => {
+    planCommitListeners.delete(listener)
+  }
+}
+
 /** Huella de estado (ya no decide el aviso de cierre; se conserva para leer la versión anterior). */
 export function planFingerprint(plan: PlanState): string {
   return `${plan.version}:${plan.steps.map((step) => `${step.id}=${step.status}`).join(",")}`
@@ -860,14 +910,33 @@ function processState(): PlanProcessState {
 
 const readPlan = (rootID: string, dir?: string): PlanState | undefined => planFromRecord(readRecord(rootID, dir as never))
 
-const commitPlan = (rootID: string, change: (plan: PlanState | undefined) => PlanState | undefined): PlanState | undefined => {
+/** `dir`: registro a usar (por defecto, el de la máquina); los tests lo cambian. */
+export const commitPlan = (
+  rootID: string,
+  change: (plan: PlanState | undefined) => PlanState | undefined,
+  dir?: string,
+): PlanState | undefined => {
   let out: PlanState | undefined
-  commitRecord(rootID, (record) => {
-    const next = change(record.plan as PlanState | undefined)
-    // Cada cambio poda los avisos de pasos que ya no están abiertos (un paso reabierto se vuelve a avisar).
-    out = next ? keepNotice(next) : next
-    return { ...record, plan: out }
-  })
+  commitRecord(
+    rootID,
+    (record) => {
+      const next = change(record.plan as PlanState | undefined)
+      // Cada cambio poda los avisos de pasos que ya no están abiertos (un paso reabierto se vuelve a avisar).
+      out = next ? keepNotice(next) : next
+      return { ...record, plan: out }
+    },
+    dir,
+  )
+  // Fuera del bloqueo de la ficha: un oyente lento o roto no retiene el registro.
+  if (out) {
+    for (const listener of planCommitListeners) {
+      try {
+        listener(rootID, out)
+      } catch (error) {
+        console.error(`[apex.plan] oyente de commit falló: ${String(error)}`)
+      }
+    }
+  }
   return out
 }
 
