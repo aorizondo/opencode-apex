@@ -116,8 +116,26 @@ check("discard: descartada", LIB.stageDecision(queued, { proposalID: "prop_1", a
 check("acción inválida rechaza", LIB.stageDecision(queued, { proposalID: "prop_1", action: "borrar" }).ok === false)
 check("propuesta inexistente rechaza", LIB.stageDecision(undefined, { proposalID: "x", action: "create" }).ok === false)
 check("propuesta ya decidida rechaza", LIB.stageDecision({ ...queued, status: "staged" }, { proposalID: "prop_1", action: "create" }).ok === false)
-check("permisos fijos: todo denegado salvo execute y stage", LIB.librarianPermissions().filter((r: { effect: string }) => r.effect === "allow").map((r: { action: string }) => r.action).sort().join(",") === "apex_librarian_stage,execute")
-check("el prompt del bibliotecario prohíbe escribir", LIB.librarianSystemPrompt().includes("No escribas en la biblioteca"))
+{
+  const perms = LIB.librarianPermissions({ wikiDir: "/w/wiki/" }) as { action: string; resource: string; effect: string }[]
+  check("permisos: base denegada", perms[0]?.action === "*" && perms[0]?.effect === "deny")
+  check("permisos: execute y stage en *", perms.some((r) => r.action === "execute" && r.resource === "*" && r.effect === "allow") && perms.some((r) => r.action === "apex_librarian_stage" && r.effect === "allow"))
+  const fileAllows = perms.filter((r) => r.effect === "allow" && !["execute", "apex_librarian_stage"].includes(r.action))
+  check("permisos de ficheros solo bajo la wiki", fileAllows.length > 0 && fileAllows.every((r) => r.resource === "/w/wiki/**"))
+  check("permisos sin argumento usan la wiki por defecto", (LIB.librarianPermissions() as { resource: string }[]).some((r) => r.resource === `${LIB.defaultWikiDir()}/**`))
+  const prompt = LIB.librarianSystemPrompt({ wikiDir: "/w/wiki" })
+  check("prompt: dos almacenes", prompt.includes("WIKI (entities)") && prompt.includes("LOG (chronicle)") && prompt.includes("/w/wiki/entities/"))
+  check("prompt: reglas duras", prompt.includes("No secrets") && prompt.includes("Never grant or widen permissions") && prompt.includes("Evidence required"))
+  check("plantilla de entidad con sus secciones en orden", LIB.entityPageTemplate("Antonio\n") === "# Antonio\n\n## facts\n\n## prefers\n\n## avoid\n\n## links\n")
+  const { mkdtempSync, existsSync, readFileSync, writeFileSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const dir = mkdtempSync(`${tmpdir()}/apex-wiki-`)
+  LIB.wikiBootstrap(dir)
+  check("bootstrap crea entities/, log/ e índice", existsSync(`${dir}/entities`) && existsSync(`${dir}/log`) && readFileSync(`${dir}/entities/_index.md`, "utf8").startsWith("# Wiki index"))
+  writeFileSync(`${dir}/entities/_index.md`, "mío\n")
+  LIB.wikiBootstrap(dir)
+  check("bootstrap no pisa un índice existente", readFileSync(`${dir}/entities/_index.md`, "utf8") === "mío\n")
+}
 
 // ===========================================================================
 console.log("\n## Formulario de aprobación")
