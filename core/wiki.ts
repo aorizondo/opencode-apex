@@ -303,8 +303,18 @@ export interface ConsolidationCandidate {
  * casi iguales (sin mayúsculas, guiones, guiones bajos, puntos ni espacios) y páginas cuyo
  * contenido ya está entero en otra. Solo lee; nunca escribe.
  */
+/**
+ * Página retirada por una fusión: su contenido es solo `- merged into [[Destino]]` (la reescritura
+ * no borra páginas). No cuenta para la consolidación: si no, el par fusionado volvería a salir como
+ * «similar names» en cada pase (visto en vivo, 2026-12-09).
+ */
+export function isRedirectPage(text: string): boolean {
+  const lines = text.replace(/\r\n/g, "\n").split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#"))
+  return lines.length > 0 && lines.every((line) => /^-\s*merged into \[\[[^\]]+\]\]\.?$/i.test(line))
+}
+
 export function consolidationCandidates(dir: string, maxLines: number = PAGE_LINE_CAP): ConsolidationCandidate[] {
-  const pages = entityPages(dir)
+  const pages = entityPages(dir).filter((page) => !isRedirectPage(page.text))
   const out: ConsolidationCandidate[] = []
   for (const page of pages) {
     const lines = page.text.replace(/\r\n/g, "\n").replace(/\n+$/, "").split("\n").length

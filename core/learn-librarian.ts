@@ -101,6 +101,7 @@ export function renderConsolidationRequest(requestID: string, candidates: readon
     ...candidates.map((candidate) => `- ${candidate.paths.join(" + ")} · ${candidate.reason}`),
     "",
     `Rules: merge duplicates into one page, keep every fact, drop repetition. Max ${maxLines} lines per page. Keep [[links]].`,
+    `Retire a merged-away page: content exactly "- merged into [[Target]]".`,
     "Keep entities/User.md as the user profile (how he works, talks, wants, likes, dislikes). Never invent; only condense what is there.",
     `Read first. Then ${LIBRARIAN_REWRITE_TOOL} once per changed page: path, content (full page), reason. Nothing else.`,
   ].join("\n")

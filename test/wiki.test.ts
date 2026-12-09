@@ -148,5 +148,18 @@ try {
   check("texto sin marcadores intacto", dropSecretPayload("nada [x] aquí") === "nada [x] aquí")
 }
 
+{
+  const W2 = await import(`${APEX}/core/wiki.ts`)
+  check("redirección reconocida", W2.isRedirectPage("- merged into [[Easypanel]]\n") && W2.isRedirectPage("# x\n- merged into [[A B]].\n"))
+  check("página normal no es redirección", !W2.isRedirectPage("# x\n## facts\n- merged into [[A]]\n- other fact\n") && !W2.isRedirectPage(""))
+  const { mkdtempSync, writeFileSync, mkdirSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const d = mkdtempSync(`${tmpdir()}/apex-redir-`)
+  mkdirSync(`${d}/entities`, { recursive: true })
+  writeFileSync(`${d}/entities/Easypanel.md`, "# Easypanel\n## facts\n- panel\n")
+  writeFileSync(`${d}/entities/easy-panel.md`, "- merged into [[Easypanel]]\n")
+  check("par fusionado: ya no es candidato", W2.consolidationCandidates(d, 25).length === 0, JSON.stringify(W2.consolidationCandidates(d, 25)))
+}
+
 console.log(`\n${passed} pasan, ${failed} fallan`)
 if (failed > 0) process.exit(1)
