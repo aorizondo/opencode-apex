@@ -16,6 +16,8 @@
  * es de proceso; si el estado que toca el efecto vive en la instancia, el evento se filtra por directorio.
  */
 
+import { pluginLog } from "./plugin-log.js"
+
 const CLAIM_CELL = Symbol.for("apex.events.claimed.v1")
 
 /** Tiempo que un evento queda reclamado: basta para que todas las instancias lo vean. */
@@ -50,9 +52,10 @@ export function claimEvent(key: string, now = Date.now()): boolean {
 
 /**
  * Clave de un evento para un ámbito (cada suscripción reclama con el suyo, para que dos suscripciones
- * que miran el mismo evento no se quiten el reclamo).
+ * que miran el mismo evento no se quiten el reclamo). Undefined si el evento no tiene id ni instante de
+ * creación y secuencia: sin eso no hay forma de reconocer el mismo evento en otra instancia.
  */
-export function eventKey(event: unknown, scope: string): string {
+export function eventKey(event: unknown, scope: string): string | undefined {
   const e = (event ?? {}) as {
     id?: unknown
     type?: unknown
@@ -61,16 +64,33 @@ export function eventKey(event: unknown, scope: string): string {
     durable?: { seq?: unknown } | null
   }
   if (typeof e.id === "string" && e.id) return `${scope}|${e.id}`
+  if (typeof e.created !== "number" || typeof e.durable?.seq !== "number") return undefined
   const session = typeof e.data?.sessionID === "string" ? e.data.sessionID : ""
-  return `${scope}|${String(e.type ?? "")}|${String(e.created ?? "")}|${session}|${String(e.durable?.seq ?? "")}`
+  return `${scope}|${String(e.type ?? "")}|${e.created}|${session}|${e.durable.seq}`
+}
+
+const UNKEYED_WARNED_KEY = Symbol.for("apex.events.unkeyed-warned.v1")
+
+/** Aviso único por proceso: un evento sin clave se trata en cada instancia (se deja pasar, no se pierde). */
+function warnUnkeyedOnce(scope: string): void {
+  const bag = globalThis as Record<symbol, boolean | undefined>
+  if (bag[UNKEYED_WARNED_KEY]) return
+  bag[UNKEYED_WARNED_KEY] = true
+  pluginLog("warn", `[apex.events] evento sin id ni creación/secuencia (${scope}): se trata en cada instancia, sin reparto`)
 }
 
 /**
  * ¿Trata esta instancia el evento? `skip` marca los eventos de otro directorio (ver `isForeignEvent` en
  * events.ts): se comprueba ANTES de reclamar, porque si la instancia ajena reclamara primero el evento se
- * perdería. Devuelve true solo si esta instancia es la que lo trata.
+ * perdería. Sin clave (ni id ni creación y secuencia) se deja pasar: mejor un duplicado que un evento
+ * perdido. Devuelve true si esta instancia debe tratarlo.
  */
 export function claimForInstance(event: unknown, scope: string, options: { skip?: boolean; now?: number } = {}): boolean {
   if (options.skip) return false
-  return claimEvent(eventKey(event, scope), options.now)
+  const key = eventKey(event, scope)
+  if (key === undefined) {
+    warnUnkeyedOnce(scope)
+    return true
+  }
+  return claimEvent(key, options.now)
 }

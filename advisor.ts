@@ -42,6 +42,7 @@ import {
   DEFAULT_ADVISOR_REQUEST_TEMPLATE,
   getOrCreateAdvisorSession,
   getSessionTitle,
+  isAdvisorDirectory,
   isAdvisorSession,
   knownAdvisorSession,
   isUnwatchedSession,
@@ -875,7 +876,9 @@ export function register(
         if (!sessionID) return
         // Un turno se trata una sola vez por proceso (core/event-claim.ts). El turno de una sesión de la
         // persona es de su directorio: las instancias ajenas no lo reclaman. El del advisor es de proceso.
-        const advisorTurn = isAdvisorSession(sessionID)
+        // También cuenta como turno del advisor el que viene de su directorio, por si el registro se perdió.
+        const eventDirectory = (event as { location?: { directory?: string } | null }).location?.directory
+        const advisorTurn = isAdvisorSession(sessionID) || isAdvisorDirectory(eventDirectory, config.location)
         if (!claimForInstance(event, "advisor.turn", { skip: !advisorTurn && isForeignEvent(event as { location?: { directory?: string } | null }, ctx.location.directory) })) return
         if (!advisorTurn) {
           // Trabajo de una sesión de la persona: al cerrar un turno, revisión de fondo si hay señales.

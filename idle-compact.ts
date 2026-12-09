@@ -19,7 +19,6 @@ import { sayHidden } from "./core/hidden-messages.js"
 import { Effect, Stream } from "effect"
 import type { Scope } from "effect"
 import { idleMillis } from "./core/advisor-session.js"
-import { claimForInstance } from "./core/event-claim.js"
 import { isForeignEvent } from "./events.js"
 import { currentMemoryOrders, dumpState, markPredumped, dumpText, isDumping, dumpTextEs } from "./core/memory-track.js"
 import { deliverViaFork, liveForkIO, noteRoute, settleForkTurn } from "./core/memory-fork.js"
@@ -173,12 +172,41 @@ export function createIdleCompactor(deps: IdleCompactorDeps) {
   }
 }
 
+const DUMP_WAIT_CELL = Symbol.for("apex.idle-compact.dump-wait.v1")
+
+/**
+ * Volcados en espera por sesión, en globalThis (como las esperas de memory-fork): el fin de ejecución lo
+ * recibe la instancia del directorio, que puede no ser la que empezó el volcado (dos instancias del mismo
+ * directorio tras una recarga en caliente).
+ */
+function dumpWaiters(): Map<string, () => void> {
+  const bag = globalThis as Record<symbol, Map<string, () => void> | undefined>
+  bag[DUMP_WAIT_CELL] ??= new Map()
+  return bag[DUMP_WAIT_CELL]!
+}
+
+/** Espera el fin de ejecución que cierra el volcado de una sesión (lo resuelve `settleDumpWait`). */
+export function awaitDumpEnd(sessionID: string): Promise<void> {
+  return new Promise<void>((resolve) => dumpWaiters().set(sessionID, resolve))
+}
+
+/** Quita la espera de una sesión (al acabar el volcado, con éxito o no). */
+export function clearDumpWait(sessionID: string): void {
+  dumpWaiters().delete(sessionID)
+}
+
+/** Fin de ejecución de una sesión: resuelve su volcado en espera, si lo hay. Idempotente. */
+export function settleDumpWait(sessionID: string): void {
+  const resolve = dumpWaiters().get(sessionID)
+  if (!resolve) return
+  dumpWaiters().delete(sessionID)
+  resolve()
+}
+
 export function register(ctx: Plugin.Context, config: IdleCompactConfig = {}): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     const afterMinutes = config.afterMinutes ?? DEFAULT_AFTER_MINUTES
     const dump = config.beforeCompact?.enabled ? config.beforeCompact : undefined
-    // Volcados en espera: la resuelve el fin de ejecución (succeeded/failed) de esa sesión.
-    const finished = new Map<string, () => void>()
     const forkMode = noteRoute(config.deliver) === "fork"
     const dumpAndWait = async (sessionID: string) => {
       if (forkMode) {
@@ -188,7 +216,8 @@ export function register(ctx: Plugin.Context, config: IdleCompactConfig = {}): E
         await deliverViaFork(liveForkIO(ctx), sessionID, text)
         return
       }
-      const done = new Promise<void>((resolve) => finished.set(sessionID, resolve))
+      // Volcados en espera: la resuelve el fin de ejecución (succeeded/failed) de esa sesión, en cualquier instancia.
+      const done = awaitDumpEnd(sessionID)
       try {
         const text = config.dumpPrompt ? config.dumpPrompt(sessionID) : dumpText("before-compact", currentMemoryOrders(sessionID))
         // Separado: copia en español para la persona y nota en la sombra para el modelo; `resume`
@@ -199,7 +228,7 @@ export function register(ctx: Plugin.Context, config: IdleCompactConfig = {}): E
         )
         await done
       } finally {
-        finished.delete(sessionID)
+        clearDumpWait(sessionID)
       }
     }
     const compactor = createIdleCompactor({
@@ -254,13 +283,14 @@ export function register(ctx: Plugin.Context, config: IdleCompactConfig = {}): E
               const sessionID = sessionOf(event)
               if (!sessionID) return
               // Los temporizadores son de la instancia del directorio: los eventos ajenos no se tratan aquí.
-              if (!claimForInstance(event, "idle.compact", { skip: isForeignEvent(event as { location?: { directory?: string } | null }, ctx.location.directory) })) return
+              // Sin reclamo: cada instancia del directorio cancela o arma su propio temporizador.
+              if (isForeignEvent(event as { location?: { directory?: string } | null }, ctx.location.directory)) return
               const type = (event as { type: string }).type
               if (type === "session.deleted") compactor.drop(sessionID, "sesión borrada")
               else if (type === "session.archived") compactor.drop(sessionID, "sesión archivada")
               else if (type === "session.compaction.ended") compactor.markCompacted(sessionID)
               else if (type === "session.execution.succeeded" || type === "session.execution.failed") {
-                finished.get(sessionID)?.()
+                settleDumpWait(sessionID)
                 settleForkTurn(sessionID, type)
               }
               else compactor.activity(sessionID)

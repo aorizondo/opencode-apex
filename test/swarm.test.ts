@@ -344,6 +344,20 @@ for (const type of ["provider.rate-limit", "provider.model-budget-limit"]) {
   await Bun.sleep(150)
   check(`cuota: ${type} no bloquea`, !("p" in blockedIn(file)) && same(h.explore(), { providerID: "p", id: "cheap", variant: "low" }), h.explore())
 }
+{
+  // Un fallo de otro directorio lo trata su instancia: esta no bloquea ni reanuda nada.
+  const other = join(TMP, "other-dir.json")
+  const oh = await quotaSwarm({ tiers: quotaTiers }, other)
+  await oh.push(oh.failed, { ...failure("ses_p", "provider.quota"), location: { directory: "/tmp/otro-proyecto" } })
+  await Bun.sleep(150)
+  check("otro directorio: no bloquea ni cambia el modelo", !("p" in blockedIn(other)) && same(oh.explore(), { providerID: "p", id: "cheap", variant: "low" }), oh.explore())
+  // Control: el mismo fallo con el directorio de esta instancia sí bloquea.
+  const own = join(TMP, "own-dir.json")
+  const ow = await quotaSwarm({ tiers: quotaTiers }, own)
+  await ow.push(ow.failed, { ...failure("ses_p", "provider.quota"), location: { directory: "/tmp/apex-swarm-test-project" } })
+  await ow.settle(() => "p" in blockedIn(own))
+  check("mismo directorio: sí bloquea (control)", "p" in blockedIn(own), blockedIn(own))
+}
 
 console.log("\n4c. Varias instancias y escrituras")
 {

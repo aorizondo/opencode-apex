@@ -1,7 +1,7 @@
 /** core/event-claim.ts y el turno del advisor con N instancias (core/advisor-session.ts, core/advisor-failover.ts). */
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 const { claimEvent, claimForInstance, eventKey, CLAIM_TTL_MS, CLAIM_MAX } = await import(`${APEX}/core/event-claim.ts`)
-const { noteAdvisorAnswered, takeAdvisorAnswered } = await import(`${APEX}/core/advisor-session.ts`)
+const { noteAdvisorAnswered, takeAdvisorAnswered, isAdvisorDirectory, DEFAULT_ADVISOR_LOCATION } = await import(`${APEX}/core/advisor-session.ts`)
 const { recordAdvisorFailure, recordAdvisorSuccess, advisorBreakerUntil } = await import(`${APEX}/core/advisor-failover.ts`)
 
 let passed = 0
@@ -41,6 +41,25 @@ check("ámbitos distintos no se quitan el reclamo", claimForInstance(evt, "x-sco
 const skipped = { id: "evt_skip", type: "t" }
 check("evento ajeno (skip): no reclama", claimForInstance(skipped, "s", { skip: true }) === false)
 check("…y no le quita el reclamo a la dueña", claimForInstance(skipped, "s") === true)
+
+console.log("\n## eventos sin id (fail open)")
+const bareA = { type: "session.execution.failed", data: { sessionID: "ses_bare" }, error: { type: "provider.quota" } }
+const bareB = { type: "session.execution.failed", data: { sessionID: "ses_bare" }, error: { type: "provider.quota" } }
+check("sin id ni creación/secuencia: se trata en cada instancia (no se pierde)", claimForInstance(bareA, "fo") && claimForInstance(bareB, "fo"))
+check("sin id ni creación/secuencia: la clave no existe", eventKey(bareA, "fo") === undefined)
+const seqA = { type: "session.execution.failed", created: 100, data: { sessionID: "ses_bare" }, durable: { seq: 1 } }
+const seqB = { type: "session.execution.failed", created: 101, data: { sessionID: "ses_bare" }, durable: { seq: 2 } }
+check("sin id, con creación y secuencia distintas: ambas se tratan", claimForInstance(seqA, "fo2") && claimForInstance(seqB, "fo2"))
+check("sin id, misma creación y secuencia: la segunda instancia no la trata", claimForInstance(seqA, "fo2") === false)
+
+console.log("\n## directorio del advisor")
+const advisorDir = "/tmp/opencode-apex-test/advisor"
+check("el directorio del advisor cuenta como turno del advisor", isAdvisorDirectory(advisorDir, advisorDir))
+check("un subdirectorio del advisor también", isAdvisorDirectory(`${advisorDir}/x`, advisorDir))
+check("un directorio que solo empieza igual no", isAdvisorDirectory(`${advisorDir}X`, advisorDir) === false)
+check("un proyecto no es advisor", isAdvisorDirectory("/workspace/proyecto", advisorDir) === false)
+check("sin directorio no es advisor", isAdvisorDirectory(undefined, advisorDir) === false)
+check("sin location usa el directorio por defecto", isAdvisorDirectory(DEFAULT_ADVISOR_LOCATION) === true)
 
 console.log("\n## turno del advisor con N instancias")
 const N = 5

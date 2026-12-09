@@ -238,5 +238,36 @@ dumpState().predumped.clear()
   check("el fallo del volcado se registra", h.logs.some((l: string) => l.includes("volcado fallido")), h.logs)
 }
 
+console.log("\n7. Espera del volcado: el fin lo trata otra instancia")
+{
+  const { awaitDumpEnd, settleDumpWait, clearDumpWait } = await import(`${APEX}/idle-compact.ts`)
+  // La instancia que empezó el volcado espera; el fin de ejecución llega a otra instancia del directorio.
+  const seen = { resolved: false, late: false }
+  const waiting = awaitDumpEnd("ses_dump").then(() => {
+    seen.resolved = true
+  })
+  await Promise.resolve()
+  check("antes del fin, la espera sigue abierta", seen.resolved === false)
+  settleDumpWait("ses_dump")
+  await waiting
+  check("el fin de otra instancia resuelve la espera", seen.resolved === true)
+  let threw = false
+  try {
+    settleDumpWait("ses_dump")
+  } catch {
+    threw = true
+  }
+  check("un segundo fin no lanza (idempotente)", threw === false)
+  // Espera quitada al acabar el volcado: un fin posterior no la resuelve.
+  const cleared = awaitDumpEnd("ses_dump2").then(() => {
+    seen.late = true
+  })
+  clearDumpWait("ses_dump2")
+  settleDumpWait("ses_dump2")
+  await Promise.resolve()
+  check("una espera quitada no se resuelve con un fin posterior", seen.late === false)
+  void cleared
+}
+
 console.log(`\n${passed} ok, ${failed} fallos`)
 process.exit(failed ? 1 : 0)

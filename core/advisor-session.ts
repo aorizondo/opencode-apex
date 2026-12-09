@@ -408,6 +408,17 @@ function advisorDirectory(location?: string): string {
 }
 
 /**
+ * ¿El evento viene del directorio del advisor (o de dentro)? Las sesiones advisor viven ahí (`location`
+ * de `session.create`): sirve para reconocer un turno del advisor aunque el registro de sesiones se haya perdido.
+ */
+export function isAdvisorDirectory(directory: string | undefined, location?: string): boolean {
+  if (!directory) return false
+  const base = advisorDirectory(location).replace(/\/+$/, "")
+  const dir = directory.replace(/\/+$/, "")
+  return dir === base || dir.startsWith(`${base}/`)
+}
+
+/**
  * Sesión advisor ya conocida en este proceso para una raíz (solo caché, sin crear nada).
  * El cursor de actividad se compara contra ella: si cambia, la sesión se recreó y el cursor
  * no vale. Undefined si aún no se ha creado o leído en este proceso.
