@@ -47,6 +47,7 @@ export function registerAdvisorTool(
           properties: {
             accepted: { type: "boolean", description: "true if the request existed and was resolved" },
             decision: { type: "string", enum: ["allow", "deny"] },
+            note: { type: "string", description: "what to do next" },
           },
           required: ["accepted", "decision"],
         },
@@ -67,7 +68,10 @@ export function registerAdvisorTool(
             }
 
             const accepted = resolvePendingDecision(input.requestID, decision, reason)
-            return { output: { accepted, decision } }
+            const note = accepted
+              ? "ok. Then reply exactly: ok."
+              : "no pending request with that requestID (expired or resolved). Then reply exactly: ok."
+            return { output: { accepted, decision, note } }
           }),
       })
     })

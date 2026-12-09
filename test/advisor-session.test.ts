@@ -62,7 +62,7 @@ console.log("\n1. renderAdvisorRequest — placeholder {{conversation}}")
     } as never,
     "req_2",
   )
-  check("una plantilla propia sin {{conversation}} lo añade al final", text.trim().endsWith("ya puedes borrar eso"))
+  check("una plantilla propia sin {{conversation}} lo añade al final, antes del cierre", text.trim().endsWith("ya puedes borrar eso\nLast rule: act via your tool, then reply exactly: ok"))
 }
 
 {
@@ -341,6 +341,182 @@ console.log("\nN. Sesión advisor leída al terminar un turno con decisión")
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+}
+
+{
+  // Defaults anteriores de apex: cualquiera migra (con o sin espacios finales); un texto editado no.
+  const { migrateLegacyTemplate, HISTORICAL_ADVISOR_REQUEST_TEMPLATES, DEFAULT_ADVISOR_REQUEST_TEMPLATE: NEW_TEMPLATE } = await import(
+    `${APEX}/core/advisor-session.ts`
+  )
+  const { advisorSystemPrompt } = await import(`${APEX}/core/advisor-agent.ts`)
+  const { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } = await import("node:fs")
+  const { join } = await import("node:path")
+  const { tmpdir } = await import("node:os")
+  const dir = mkdtempSync(join(tmpdir(), "apex-tpl-hist-"))
+  try {
+    const first = `Solicitud de permiso {{requestID}}
+Herramienta: {{action}}
+Recursos: {{resources}}
+Sesión solicitante: {{sessionID}} · Agente: {{agent}}
+{{enforcement}}
+
+Decidí con \`apex_advisor_decide\` (requestID={{requestID}}). Si denegás, incluí un motivo.`
+    check("el primer default de apex (5fc09b3) está entre los históricos", HISTORICAL_ADVISOR_REQUEST_TEMPLATES.includes(first))
+    let n = 0
+    for (const old of HISTORICAL_ADVISOR_REQUEST_TEMPLATES) {
+      const file = join(dir, `old-${n++}.md`)
+      writeFileSync(file, `${old.split("\n").map((line: string) => `${line}  `).join("\n")}\n\n`, "utf8")
+      const content = readFileSync(file, "utf8")
+      check(`default histórico ${n} (con espacios finales): migra`, migrateLegacyTemplate(file, content) === true && readFileSync(file, "utf8") === NEW_TEMPLATE)
+    }
+    check("el default nuevo no lleva su propio cierre (lo pone closeRequest)", !/end turn|zero text/i.test(NEW_TEMPLATE))
+    check("el default nuevo no es histórico (si lo fuera, se reescribiría en cada arranque)", !HISTORICAL_ADVISOR_REQUEST_TEMPLATES.includes(NEW_TEMPLATE))
+
+    const user = join(dir, "custom.md")
+    const custom = "Solicitud {{requestID}}\nHerramienta: {{action}}\nSobre: {{resources}}"
+    writeFileSync(user, custom, "utf8")
+    check("plantilla personalizada: no se toca ni se copia", migrateLegacyTemplate(user, custom) === false && readFileSync(user, "utf8") === custom && !existsSync(`${user}.bak`))
+
+    const sys = advisorSystemPrompt(true)
+    check("prompt del advisor: inglés, solo tools, mensajes no-apex sin texto", sys.includes("English only, thinking included") && sys.includes("reply exactly: ok, no tools") && sys.includes("Non-apex message") && sys.includes("Think short") && !/zero text|end turn/.test(sys))
+    check("prompt del advisor: no sube de 1063 caracteres", sys.length <= 1063, String(sys.length))
+    check("prompt del advisor: reglas de decisión intactas", sys.includes("apex_advisor_decide") && sys.includes("REQUIRED for deny") && sys.includes("explicit approval"))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+// ===========================================================================
+console.log("\nO. Cierre de cada petición al advisor (última línea, una sola vez)")
+// ===========================================================================
+
+{
+  const { REQUEST_CLOSE, REVIEW_CLOSE, closeRequest } = await import(`${APEX}/core/closing.ts`)
+  const base = { sessionID: "ses_c", action: "shell", resources: ["ls"], decisive: true, timeoutMs: 1, template: "" }
+  const once = (text: string, close: string) => text.split(close).length === 2 && text.endsWith(`\n${close}`)
+
+  {
+    const out = renderAdvisorRequest(DEFAULT_ADVISOR_REQUEST_TEMPLATE, { ...base, processes: "PROC", conversation: "CONV", activity: "[user] ACT" }, "req_c1")
+    check("permiso por defecto: el cierre es la última línea, tras actividad y Decide", once(out, REQUEST_CLOSE) && out.includes("[user] ACT") && out.endsWith("Deny: give a reason.\n" + REQUEST_CLOSE), out.slice(-160))
+    check("permiso por defecto: sin «end turn» ni «zero text» en la petición", !/end turn|zero text/i.test(out))
+  }
+  {
+    const custom = "Solicitud {{requestID}}\nHerramienta: {{action}}"
+    const out = renderAdvisorRequest(custom, { ...base, activity: "[user] ACT" }, "req_c2")
+    check("plantilla personalizada: también lleva el cierre al final", once(out, REQUEST_CLOSE) && out.endsWith("[user] ACT\n" + REQUEST_CLOSE))
+  }
+  {
+    const custom = `Solicitud {{requestID}}\n${REQUEST_CLOSE}\nHerramienta: {{action}}\n${REQUEST_CLOSE}`
+    const out = renderAdvisorRequest(custom, base, "req_c3")
+    check("plantilla que ya trae el cierre: sale una sola vez, al final", once(out, REQUEST_CLOSE) && out.endsWith(`Herramienta: shell\n${REQUEST_CLOSE}`), out)
+  }
+  {
+    const out = renderAdvisorRequest(DEFAULT_ADVISOR_REQUEST_TEMPLATE, { ...base, template: "" }, "req_c4")
+    check("closeRequest: cambia el cierre sin duplicar", closeRequest(closeRequest("a\nb", REQUEST_CLOSE), REVIEW_CLOSE) === `a\nb\n${REVIEW_CLOSE}` && once(out, REQUEST_CLOSE))
+  }
+}
+
+// ===========================================================================
+console.log("\nP. Rotación de la sesión advisor y del bibliotecario al cambiar el prompt")
+// ===========================================================================
+
+{
+  const { mkdtempSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const { getOrCreateAdvisorSession, isAdvisorSession } = await import(`${APEX}/core/advisor-session.ts`)
+  const { recordAdvisorPrompt, advisorPromptFingerprint, promptFingerprint } = await import(`${APEX}/core/advisor-agent.ts`)
+  const { getOrCreateLibrarianSession, recordLibrarianPrompt, LIBRARIAN_AGENT_ID } = await import(`${APEX}/core/learn-librarian.ts`)
+
+  const dir = mkdtempSync(join(tmpdir(), "apex-rot-"))
+  const libDir = mkdtempSync(join(tmpdir(), "apex-rotlib-"))
+  const ADV_KEY = (rootID: string) => `apex:advisor:session:${rootID}`
+  const LIB_KEY = "apex:librarian:session"
+  const sessions: Record<string, { id: string; agent?: string; metadata?: Record<string, unknown>; location?: { directory?: string } }> = {}
+  const creates: string[] = []
+  let seq = 0
+  // Ctx falso: sin `delete`, así que si la rotación borrara la sesión vieja fallaría.
+  const fake = (stored: Record<string, unknown>) =>
+    ({
+      session: {
+        get: ({ sessionID }: { sessionID: string }) => (sessions[sessionID] ? Effect.succeed(sessions[sessionID]) : Effect.fail(new Error("no session"))),
+        create: (input: { agent?: string; metadata?: Record<string, unknown>; location?: { directory?: string } }) => {
+          const id = `ses_rot_${++seq}`
+          sessions[id] = { id, agent: input.agent, metadata: input.metadata, location: input.location }
+          creates.push(id)
+          return Effect.succeed({ id })
+        },
+        update: () => Effect.succeed(undefined),
+      },
+      storage: {
+        get: (key: string) => (key in stored ? Effect.succeed(stored[key]) : Effect.fail(new Error("none"))),
+        set: (key: string, value: unknown) => {
+          stored[key] = value
+          return Effect.succeed(undefined)
+        },
+      },
+    }) as never
+
+  // Advisor: mismo prompt → reutiliza; cambio → sesión nueva; la vieja se conserva.
+  recordAdvisorPrompt("PROMPT-A")
+  const storeA: Record<string, unknown> = {}
+  const ctxA = fake(storeA)
+  const n0 = creates.length
+  const a1 = await getOrCreateAdvisorSession(ctxA, "ses_rotA", dir)
+  const a2 = await getOrCreateAdvisorSession(ctxA, "ses_rotA", dir)
+  check("advisor, mismo prompt: reutiliza la sesión", a1 === a2 && creates.length === n0 + 1)
+  const recA = storeA[ADV_KEY("ses_rotA")] as { sessionID?: string; promptHash?: string } | undefined
+  check("advisor: el registro guarda el ID y la huella del prompt", recA?.sessionID === a1 && recA?.promptHash === promptFingerprint("PROMPT-A"), JSON.stringify(recA))
+
+  // Reinicio: caché fría, el registro persistido basta para reutilizar.
+  storeA[ADV_KEY("ses_rotCold")] = { sessionID: "ses_pre_cold", promptHash: advisorPromptFingerprint() }
+  sessions["ses_pre_cold"] = { id: "ses_pre_cold", agent: "apex-advisor", metadata: { apexAdvisorLocation: dir } }
+  const nCold = creates.length
+  const cold = await getOrCreateAdvisorSession(ctxA, "ses_rotCold", dir)
+  check("advisor, registro persistido con la huella actual: reutiliza tras reinicio", cold === "ses_pre_cold" && creates.length === nCold)
+
+  recordAdvisorPrompt("PROMPT-B")
+  const b1 = await getOrCreateAdvisorSession(ctxA, "ses_rotA", dir)
+  check("advisor, prompt cambiado: sesión nueva", b1 !== a1 && creates.length === n0 + 2, `${a1} → ${b1}`)
+  check("advisor, prompt cambiado: la vieja NO se borra y sigue siendo advisor", sessions[a1] !== undefined && isAdvisorSession(a1))
+  const recB = storeA[ADV_KEY("ses_rotA")] as { sessionID?: string; promptHash?: string } | undefined
+  check("advisor: el registro pasa a la nueva con la huella nueva", recB?.sessionID === b1 && recB?.promptHash === promptFingerprint("PROMPT-B"))
+  const b2 = await getOrCreateAdvisorSession(ctxA, "ses_rotA", dir)
+  check("advisor, prompt nuevo: la siguiente petición reutiliza la nueva", b2 === b1 && creates.length === n0 + 2)
+
+  // Registro antiguo (solo el ID, sin huella): rota una vez y la vieja queda intacta.
+  const storeC: Record<string, unknown> = { [ADV_KEY("ses_rotLegacy")]: "ses_legacy_old" }
+  sessions["ses_legacy_old"] = { id: "ses_legacy_old", agent: "apex-advisor", metadata: { apexAdvisorLocation: dir } }
+  const c1 = await getOrCreateAdvisorSession(fake(storeC), "ses_rotLegacy", dir)
+  check("advisor, registro sin huella: sesión nueva, la vieja se conserva", c1 !== "ses_legacy_old" && sessions["ses_legacy_old"] !== undefined)
+  const recC = storeC[ADV_KEY("ses_rotLegacy")] as { sessionID?: string; promptHash?: string } | undefined
+  check("advisor, registro sin huella: el nuevo registro lleva huella", recC?.sessionID === c1 && recC?.promptHash === promptFingerprint("PROMPT-B"))
+
+  // Single-flight: dos peticiones simultáneas con prompt nuevo → una sola sesión.
+  const nSF = creates.length
+  const ctxD = fake({})
+  const [d1, d2] = await Promise.all([getOrCreateAdvisorSession(ctxD, "ses_rotSF", dir), getOrCreateAdvisorSession(ctxD, "ses_rotSF", dir)])
+  check("single-flight: dos llamadas simultáneas crean una sola sesión advisor", d1 === d2 && creates.length === nSF + 1)
+
+  // Bibliotecario: mismo prompt → reutiliza; cambio → nueva; registro sin huella → rota una vez.
+  recordLibrarianPrompt("LIB-A")
+  const storeL: Record<string, unknown> = {}
+  const ctxL = fake(storeL)
+  const nL = creates.length
+  const l1 = await getOrCreateLibrarianSession(ctxL, libDir)
+  const l2 = await getOrCreateLibrarianSession(ctxL, libDir)
+  check("bibliotecario, mismo prompt: reutiliza la sesión", l1 === l2 && creates.length === nL + 1)
+  check("bibliotecario: el registro guarda el ID y la huella", (storeL[LIB_KEY] as { promptHash?: string })?.promptHash === promptFingerprint("LIB-A") && sessions[l1]?.agent === LIBRARIAN_AGENT_ID)
+  recordLibrarianPrompt("LIB-B")
+  const l3 = await getOrCreateLibrarianSession(ctxL, libDir)
+  check("bibliotecario, prompt cambiado: sesión nueva, la vieja se conserva", l3 !== l1 && sessions[l1] !== undefined)
+  const storeL2: Record<string, unknown> = { [LIB_KEY]: "ses_lib_legacy" }
+  sessions["ses_lib_legacy"] = { id: "ses_lib_legacy", agent: LIBRARIAN_AGENT_ID, location: { directory: libDir } }
+  const l4 = await getOrCreateLibrarianSession(fake(storeL2), libDir)
+  check("bibliotecario, registro sin huella: rota una vez", l4 !== "ses_lib_legacy" && sessions["ses_lib_legacy"] !== undefined)
+
+  rmSync(dir, { recursive: true, force: true })
+  rmSync(libDir, { recursive: true, force: true })
 }
 
 // ===========================================================================

@@ -225,7 +225,7 @@ const base = { sessionID: "ses_x", action: "shell", resources: ["kill 1"], decis
 }
 {
   const out = renderAdvisorRequest("Solicitud {{requestID}}\nHerramienta: {{action}}", { ...base, processes: "BLOQUE" }, "req_1")
-  check("una plantilla propia sin {{processes}} lo recibe al final", out.endsWith("BLOQUE"), out)
+  check("una plantilla propia sin {{processes}} lo recibe al final, antes del cierre", out.endsWith("BLOQUE\nLast rule: act via your tool, then reply exactly: ok"), out)
 }
 {
   const out = renderAdvisorRequest(DEFAULT_ADVISOR_REQUEST_TEMPLATE, base, "req_1")

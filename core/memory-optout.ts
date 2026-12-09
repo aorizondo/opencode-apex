@@ -2,8 +2,9 @@
  * Directorios internos de apex (advisor, bibliotecario) fuera de la memoria del agente: un
  * `.hindsight.json` con `disabled` y `retainSessions: false` hace que Hindsight no inyecte memoria en
  * esas sesiones ni las guarde como conversaciones (gastaban tokens y ensuciaban el banco; decisión
- * de Antonio, 2026-12-09). Fuera de las carpetas de confianza, Hindsight solo acepta claves que
- * apagan, que es justo lo que se escribe. Sin Hindsight, el fichero no hace nada. Nunca pisa uno existente.
+ * de Antonio, 2026-12-09). Solo lo lee el fork de Hindsight: coding-agents 0.9.1 lo ignora y necesita
+ * `paths["/tmp/opencode-apex-<uid>"]` en ~/.hindsight/coding-agent.json (docs/ADVISOR.md, «Keeping
+ * Hindsight out of the advisor's sessions»). Sin Hindsight, el fichero no hace nada. Nunca pisa uno existente.
  */
 
 import { existsSync, writeFileSync } from "node:fs"

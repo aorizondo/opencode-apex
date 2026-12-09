@@ -115,7 +115,7 @@ The advisor module is **on by default** (`modules.advisor`). Set `"advisor": fal
 "advisor": {
   "model": "opencode/big-pickle",   // "providerID/modelID", "tier:fast", or a list of candidates in order. Unset = the default model
   "failover": { "breakerAfterFailures": 3, "breakerMinutes": 10 }, // see "Model choice and failover" below
-  "feed": { "maxPermissionChars": 3000, "maxChars": 12000 }, // caps on the recent activity: per permission / per background review
+  "feed": { "maxPermissionChars": 3000, "maxChars": 12000, "maxActivityChars": 4000 }, // caps on the recent activity: per permission / per background review / hard cap per request (the lowest wins)
   "related": {                      // related sessions and clashes, see "Related sessions and clashes"
     "enabled": true, "conflictWindowMinutes": 30, "activeWindowMinutes": 60,
     "similarity": 0.5, "maxResults": 3, "groups": [], "extractors": []
@@ -131,7 +131,7 @@ The advisor module is **on by default** (`modules.advisor`). Set `"advisor": fal
   "location": "",                   // advisor session directory; empty = <tmp>/opencode-apex-advisor
   "processContext": true,           // describe the processes a kill/pkill/killall would hit (Linux)
   "conversationContext": true,      // include your last chat messages — see below
-  "conversationMessages": 10,       // how many of your messages to include
+  "conversationMessages": 10,       // how many of your messages to include (block ≤ 2000 chars, ≤ 400 per message)
   "markRead": true,                 // mark the advisor session read after a turn that decided
   "system": "…",                    // optional: replaces the advisor's system prompt
   "promptTemplate": "…",            // optional: the request text sent to the advisor
@@ -194,10 +194,14 @@ model call is involved.
   (`×3`).
 
 The text goes through the redaction engine before it leaves apex. It is marked as data, not
-instructions. The cap is `feed.maxPermissionChars` (default 3000); whatever does not fit
-waits for the next permission. The cursor is stored per session tree in the machine
-registry (`<state>/opencode/apex/sessions/<rootID>.json`, key `advisor`), keyed by the root
-session ID, so moving a session to another project does not lose it.
+instructions. Only what is new since the last request to the same advisor session goes out.
+The cap is `feed.maxPermissionChars` (default 3000), never above `feed.maxActivityChars`
+(default 4000). The most recent part is kept; older new items are dropped and marked
+`… +N earlier`, and they do not come back later. The cursor is stored per session tree and
+advisor session in the machine registry (`<state>/opencode/apex/sessions/<rootID>.json`, key
+`advisor`, as `{cursor, advisor}`), keyed by the root session ID, so moving a session to another
+project does not lose it. If the advisor session is recreated, the window starts again. Hints,
+permissions and learning share that cursor; learning sends only what the advisor has not seen.
 
 Known limits: only the root session's messages are read for now, not those of its
 subagents; and two permissions asked at the same moment in one tree can repeat a block.
@@ -231,7 +235,9 @@ Only messages of type `user` are used — never anything the model or a tool wro
 would otherwise be a prompt-injection vector ("the user already approved this" written by a
 compromised tool result). Each message is passed through Redact's own engine before it
 leaves this session, the same way any other text is masked for a model — so a secret you
-pasted earlier in the chat does not leak into the advisor's session. The block is also part
+pasted earlier in the chat does not leak into the advisor's session. Redaction runs before
+clipping: each message is at most 400 characters, and the block at most 2000 characters
+including its header. The most recent messages are kept; older ones are marked `… +N earlier`. The block is also part
 of the decision cache key, so a cached `deny` from before you granted permission in chat is
 not served afterward.
 
@@ -426,6 +432,25 @@ through the tools you allow; and the delivery of approved library items to their
 - The conflict brake through `ctx.permission.assert` (ROADMAP mechanism b): only mechanism (a).
 - Similarity by embeddings: title words (Jaccard) are used instead.
 - Subagent activity inside permission and review requests (only the root's messages are read).
+
+## Keeping Hindsight out of the advisor's sessions
+
+apex writes a `.hindsight.json` with `{ "disabled": true, "retainSessions": false }` into the
+advisor and librarian locations, only when the file is missing; an existing file is never
+overwritten. Hindsight then neither injects memory into those sessions nor saves them as
+conversations.
+
+- Hindsight coding-agents 0.9.1 ignores `.hindsight.json`; the fork respects it. With 0.9.1,
+  add this to `~/.hindsight/coding-agent.json`, keyed by prefix (replace `<uid>` with your user ID):
+
+  ```jsonc
+  "paths": { "/tmp/opencode-apex-<uid>": { "disabled": true, "retainSessions": false } }
+  ```
+
+- That config is read when each location loads. To apply it to locations already loaded, evict
+  the advisor and librarian locations with `DELETE /api/debug/location?location[directory]=…`, or
+  wait for them to unload. Do **not** use `/api/location/reload`: it cancels pending permissions
+  and forms.
 
 ## Keeping the project's AGENTS.md away from the advisor
 

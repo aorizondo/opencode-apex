@@ -123,7 +123,7 @@ export type ExtrasConfig = z.infer<typeof extrasConfigSchema>
 export interface AdvisorConfig {
   model?: string | string[]
   failover?: { breakerAfterFailures: number; breakerMinutes: number }
-  feed?: { maxPermissionChars: number; maxChars: number }
+  feed?: { maxPermissionChars: number; maxChars: number; maxActivityChars?: number }
   related?: {
     enabled: boolean
     conflictWindowMinutes: number
@@ -325,8 +325,11 @@ const advisorConfigSchema = z.object({
       maxPermissionChars: z.number().int().positive().default(3000),
       // Tope de la actividad de las revisiones de fondo (pistas, consultas).
       maxChars: z.number().int().positive().default(12000),
+      // Tope duro de la actividad NUEVA que sale en cada petición al advisor: se queda lo más
+      // reciente, con «… +N earlier». Si un tope anterior es menor, manda ese.
+      maxActivityChars: z.number().int().positive().default(4000),
     })
-    .default(() => ({ maxPermissionChars: 3000, maxChars: 12000 })),
+    .default(() => ({ maxPermissionChars: 3000, maxChars: 12000, maxActivityChars: 4000 })),
   // Sesiones relacionadas, choques en paralelo y fichas (LEARN.md, «Sesiones relacionadas»).
   related: z
     .object({
@@ -589,7 +592,7 @@ export const apexConfigSchema = z.object({
     timeoutMs: 10000,
     processContext: true,
     failover: { breakerAfterFailures: 3, breakerMinutes: 10 },
-    feed: { maxPermissionChars: 3000, maxChars: 12000 },
+    feed: { maxPermissionChars: 3000, maxChars: 12000, maxActivityChars: 4000 },
     related: {
       enabled: true,
       conflictWindowMinutes: 30,

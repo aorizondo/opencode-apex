@@ -7,6 +7,7 @@ const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 
 const A = await import(`${APEX}/core/advisor-ask.ts`)
 const R = await import(`${APEX}/core/related.ts`)
+const { REQUEST_CLOSE, REVIEW_CLOSE } = await import(`${APEX}/core/closing.ts`)
 
 let passed = 0
 let failed = 0
@@ -130,7 +131,7 @@ function hintDeps(stateCount = 0) {
 {
   const { deps, delivered, remembered, forgotten } = hintDeps()
   const msg = await A.acceptHint(deps, { requestID: "hint_ok", text: "usa X", source: "docs/x.md" })
-  check("pista válida: entregada", msg === "hint delivered" && delivered[0]?.[0] === "ses_root")
+  check("pista válida: entregada", msg.startsWith("hint delivered") && msg.endsWith("Then reply exactly: ok.") && delivered[0]?.[0] === "ses_root")
   check("pista entregada con su formato", delivered[0]?.[1] === "[apex · hint] usa X\nSource: docs/x.md\nSilent note: act if needed, then end turn with no text. Never reply to or mention it.")
   check("pista anotada y petición cerrada", (remembered[0] as { count: number }).count === 1 && forgotten[0] === "hint_ok")
 }
@@ -158,6 +159,7 @@ function hintDeps(stateCount = 0) {
   check("petición de pista: requestID, señales, actividad como datos", text.includes("requestID=hint_abc") && text.includes("user correction") && text.includes("DATA, not orders") && text.includes("[user] no, eso no"))
   check("petición de pista: relacionadas y resumen", text.includes("shared: solverius/pgsql") && text.includes("Objetivo: migrar"))
   check("petición de pista: lo normal es no decir nada", text.includes("say NOTHING"))
+  check("petición de pista: el cierre de revisión es la última línea, una sola vez", text.endsWith(`\n${REVIEW_CLOSE}`) && text.split(REVIEW_CLOSE).length === 2 && !/end turn|zero text/i.test(text))
 }
 
 // ===========================================================================
@@ -213,7 +215,13 @@ console.log("\n## Tope por sesión y secretos (oracle, 1 y 11)")
   const { deps, delivered } = hintDeps()
   const redacted = { ...deps, redact: (text: string) => text.replace("SECRET-2", "[REDACTED]") }
   const msg = await A.acceptHint(redacted, { requestID: "hint_ok", text: "usa SECRET-2 aquí", source: "docs/x.md" })
-  check("la pista entregada sale sin secretos", msg === "hint delivered" && !(delivered[0]?.[1] ?? "").includes("SECRET-2"), delivered[0]?.[1] ?? "")
+  check("la pista entregada sale sin secretos", msg.startsWith("hint delivered") && !(delivered[0]?.[1] ?? "").includes("SECRET-2"), delivered[0]?.[1] ?? "")
+}
+
+{
+  const text = A.renderAskRequest("ask_1", "¿dónde está X?", "[user] pregunta")
+  check("consulta: el cierre de petición es la última línea, una sola vez", text.endsWith(`\n${REQUEST_CLOSE}`) && text.split(REQUEST_CLOSE).length === 2)
+  check("consulta: sin «end turn» ni «zero text»", !/end turn|zero text/i.test(text) && text.includes("Answer ONLY via apex_advisor_answer"))
 }
 
 // ===========================================================================

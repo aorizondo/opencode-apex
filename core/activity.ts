@@ -46,6 +46,13 @@ export interface ActivityTake {
   readonly pending: number
 }
 
+/** Lo que sale cuando no hay nada nuevo desde el último envío a este advisor. */
+export const NO_NEW_ACTIVITY = "(no new activity)"
+/** Tope duro por petición (`feed.maxActivityChars`): el default, sin pasar de él. */
+export const DEFAULT_ACTIVITY_CHARS = 4000
+/** Hueco reservado para la marca «… +N earlier» dentro del tope. */
+const EARLIER_RESERVE = 24
+
 export const USER_CLIP = 600
 export const AGENT_CLIP = 300
 export const ERROR_CLIP = 160
@@ -150,6 +157,50 @@ export function countAfter(items: readonly ActivityItem[], cursor: string | unde
     }
   }
   return { userTurns, toolCalls }
+}
+
+/** Bloque de actividad NUEVA para una petición (ver `takeNewest`). */
+export interface NewActivity {
+  /** Texto para el advisor; «(no new activity)» si no hay nada nuevo. */
+  readonly text: string
+  /** Hay mensajes posteriores al cursor. */
+  readonly fresh: boolean
+  /** Último mensaje del árbol: el cursor que queda si se envía. */
+  readonly cursor?: string
+  /** Mensajes incluidos. */
+  readonly taken: number
+  /** Mensajes más antiguos que no caben y quedan fuera (marca «… +N earlier»). */
+  readonly earlier: number
+}
+
+/**
+ * Actividad posterior al cursor, SOLO lo más reciente que quepa en `maxChars` (tope duro).
+ * Lo más antiguo se descarta y se marca «… +N earlier». El cursor siempre queda en el último
+ * mensaje: lo descartado no vuelve a salir. Sin cursor (primera vez, o cursor ya no presente)
+ * es la ventana normal: lo más reciente que quepa.
+ */
+export function takeNewest(items: readonly ActivityItem[], cursor: string | undefined, maxChars: number): NewActivity {
+  const found = cursor === undefined ? -1 : items.findIndex((item) => item.id === cursor)
+  const after = items.slice(found + 1)
+  if (after.length === 0) return { text: NO_NEW_ACTIVITY, fresh: false, taken: 0, earlier: 0 }
+
+  const budget = Math.max(0, maxChars - EARLIER_RESERVE)
+  const picked: ActivityItem[] = []
+  let size = 0
+  for (let i = after.length - 1; i >= 0; i--) {
+    const cost = blockCost(after[i]!)
+    if (picked.length > 0 && size + cost > budget) break
+    picked.unshift(after[i]!)
+    size += cost
+  }
+  const earlier = after.length - picked.length
+  const lines = picked.flatMap((item) => item.lines)
+  if (earlier > 0) lines.unshift(`… +${earlier} earlier`)
+  let text = lines.join("\n")
+  // Un solo mensaje mayor que el tope: se conserva su final (lo más reciente), nunca se pasa.
+  if (text.length > maxChars) text = `…${text.slice(text.length - Math.max(0, maxChars - 1))}`
+  const last = picked[picked.length - 1]!
+  return { text, fresh: true, cursor: last.id, taken: picked.length, earlier }
 }
 
 /**

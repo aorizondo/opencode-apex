@@ -7,6 +7,15 @@ All notable changes to `opencode-apex`. Format based on
 
 ### Added
 
+- Advisor and librarian: tools only, no free-text replies, English only; they ignore messages that are not from apex.
+- Tool results of the advisor, librarian and learn tools end with "then reply exactly: ok". Every advisor and librarian request ends with one closing line (`core/closing.ts`): "Last rule: act via your tool, then reply exactly: ok" (`REQUEST_CLOSE`), or "Last rule: act via your tools only if needed, then reply exactly: ok" for background reviews (`REVIEW_CLOSE`).
+- Advisor and librarian sessions rotate when their effective system prompt changes: the record keeps `{ sessionID, promptHash }` (sha256, 12 hex of the prompt). A new session is created and the old one is kept (not deleted, only no longer used). A record without a hash (older versions) rotates once. Logged as `advisor session rotated: <old> → <new> (prompt changed)` (`librarian session rotated` for the librarian).
+- Migration of every historical default advisor request template file (`HISTORICAL_ADVISOR_REQUEST_TEMPLATES`, exact match ignoring trailing spaces; a `.bak` copy is kept). Custom templates are never touched.
+- Hard cap on the activity block of every advisor request: `advisor.feed.maxActivityChars` (default 4000); the lowest cap wins; the most recent part is kept and older items are marked `… +N earlier`.
+- Activity cursor per advisor session, shared by hints, permissions and learning; learning sends only what the advisor has not seen.
+- Conversation context of permissions: the last `conversationMessages` user messages, at most 400 characters each and 2000 for the block, most recent kept.
+- Hindsight 0.9.1 note: it ignores `.hindsight.json`; the advisor and librarian exclusion needs the `paths` entry in `~/.hindsight/coding-agent.json` (see docs/ADVISOR.md).
+
 - **Plan tree and dependencies**: plan steps take `parent` (substeps; a parent closes when all its children finish) and `dependsOn` (steps that must finish first). Cycles and unknown IDs are rejected. `apex_plan_get` returns `ready` and per-step `waitingOn`; `/apex-plan` and the plan file show indentation, "espera a" and "Listos". Delegating `[step N]` while it waits: `plan.dependencies` = `warn` (default), `block` or `off`.
 - **Memory nudge**: apex counts turns and tool calls per session tree since the last memory write (`advisor.learn.memoryTools`) and, past `advisor.learn.nudge` thresholds (15 turns or 20 tools, 30 min cooldown), leaves a visible `[apex·memory]` note (`hidden: true` makes it model-only).
 - **Librarian wiki**: the librarian keeps an entity wiki (one page per entity: facts / prefers / avoid / links, `[[Entity]]` relations) and a dated log, under `advisor.learn.wiki.dir` (default `<state>/opencode/apex/wiki`); its file permissions are scoped to that directory.

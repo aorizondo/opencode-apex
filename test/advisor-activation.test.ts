@@ -61,7 +61,7 @@ try {
   check("primera vez: el cursor queda en el último mensaje", REGISTRY.readRecord(rootID, dir).advisor?.cursor === "m2")
 
   const text2 = await SESSION.takeRootActivityIn(ctxWith(first), rootID, 5000, undefined, dir)
-  check("sin nada nuevo: vacío", text2 === "")
+  check("sin nada nuevo: «(no new activity)»", text2 === "(no new activity)")
 
   const grown = [...first, userMsg("m3", "ahora el 8081")]
   const text3 = await SESSION.takeRootActivityIn(ctxWith(grown), rootID, 5000, undefined, dir)
@@ -102,7 +102,7 @@ try {
     undefined,
     dir,
   )
-  check("error al leer la sesión: vacío, sin cursor", failing === "" && REGISTRY.readRecord("ses_err", dir).advisor === undefined)
+  check("error al leer la sesión: sin actividad, sin cursor", failing === "(no new activity)" && REGISTRY.readRecord("ses_err", dir).advisor === undefined)
 
   // =========================================================================
   console.log("\n## Modelo de la sesión advisor")

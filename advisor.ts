@@ -33,6 +33,7 @@ import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { readOrCreateTemplate } from "./core/templates.js"
 import { registerAdvisorTool } from "./core/advisor-tool.js"
+import { DEFAULT_ACTIVITY_CHARS } from "./core/activity.js"
 import {
   buildConversationContext,
   buildProcessContext,
@@ -40,6 +41,7 @@ import {
   getOrCreateAdvisorSession,
   getSessionTitle,
   isAdvisorSession,
+  knownAdvisorSession,
   isUnwatchedSession,
   markAdvisorSessionRead,
   migrateLegacyTemplate,
@@ -48,6 +50,7 @@ import {
   pendingCount,
   applyAdvisorModel,
   defaultAppliedModels,
+  ACTIVITY_CURSOR_KEY,
   peekRootActivity,
   requestAdvisorDecision,
   resolveRootSessionID,
@@ -185,7 +188,7 @@ export interface AdvisorConfig {
   /** Cortacircuitos y fallos de modelo (LEARN.md, «Fallos de modelo»). */
   failover?: Partial<FailoverConfig>
   /** Topes de la actividad: permisos (`maxPermissionChars`) y revisiones de fondo (`maxChars`). */
-  feed?: { maxPermissionChars?: number; maxChars?: number }
+  feed?: { maxPermissionChars?: number; maxChars?: number; maxActivityChars?: number }
   /** Sesiones relacionadas y choques. */
   related?: Partial<RelatedSettings>
   /** Pistas de fondo. */
@@ -446,8 +449,12 @@ export function register(
     const quotaCooldownMs = (config.quotaCooldownMinutes ?? 60) * 60_000
     const failover: FailoverConfig = { ...DEFAULT_FAILOVER, ...config.failover }
     const candidates = advisorCandidates(config.model, readState(stateFile))
-    const maxPermissionChars = config.feed?.maxPermissionChars ?? DEFAULT_PERMISSION_CHARS
+    // Tope duro de la actividad NUEVA por petición (`feed.maxActivityChars`): si un tope anterior
+    // es menor, manda ese. La ventana de señales (`maxReviewChars`) no se envía entera.
+    const activityCap = config.feed?.maxActivityChars ?? DEFAULT_ACTIVITY_CHARS
+    const maxPermissionChars = Math.min(config.feed?.maxPermissionChars ?? DEFAULT_PERMISSION_CHARS, activityCap)
     const maxReviewChars = config.feed?.maxChars ?? DEFAULT_REVIEW_CHARS
+    const maxSendChars = Math.min(maxReviewChars, activityCap)
     const startModel =
       candidates.length > 0
         ? (chooseAdvisorModel(candidates, readState(stateFile), advisorCandidateIndex()) ?? candidates[0])
@@ -509,7 +516,7 @@ export function register(
           noteBackground: noteBackgroundRequest,
           takeBackground: takeBackgroundRequest,
           redact: (text: string) => (redact ? redact(text) : text),
-          maxChars: maxReviewChars,
+          maxChars: maxSendChars,
           wiki: { dir: config.learn?.wiki?.dir ?? defaultWikiDir(), apply: config.learn?.wiki?.apply ?? true },
         }),
       )
@@ -582,7 +589,7 @@ export function register(
         const checked = validateSummary(text)
         if (!checked.ok) return `error: ${checked.error}`
         updateCard(rootID, (card) => ({ ...card, summary: { text: sanitize(checked.text), at: Date.now() } }))
-        return "card summary saved"
+        return "card summary saved. Then reply exactly: ok."
       },
       sessionCard: async (viewerSessionID, id) => {
         const card = readCard(id)
@@ -848,12 +855,18 @@ export function register(
       const rootID = await resolveRootSessionID(ctx, sessionID)
       // Las señales salen de los turnos de la raíz: un subagente no dispara revisiones (oracle, 2).
       if (!isRootTurn(sessionID, rootID)) return
-      const peek = await peekRootActivity(ctx, rootID, maxReviewChars, redact, registryDirectory())
-      if (peek.text.length === 0) return
-      const lines = peek.text.split("\n")
+      // Cursor de la sesión advisor ya conocida (solo caché): si cambió, el cursor no vale.
+      const known = knownAdvisorSession(rootID, config.location)
+      const peek = await peekRootActivity(ctx, rootID, maxSendChars, redact, registryDirectory(), ACTIVITY_CURSOR_KEY, {
+        advisorID: known,
+        windowChars: maxReviewChars,
+      })
+      if (!peek.fresh) return
+      // Señales y tarea nueva sobre lo nuevo desde el cursor, como antes del tope de envío.
+      const signalLines = peek.signalText.split("\n")
       const card = readCard(rootID)
-      const shift = topicShift(lines, card.topic)
-      const signals: Signal[] = detectSignals(lines, { manyCallsThreshold: hints.manyCallsThreshold })
+      const shift = topicShift(signalLines, card.topic)
+      const signals: Signal[] = detectSignals(signalLines, { manyCallsThreshold: hints.manyCallsThreshold })
       if (shift !== undefined) {
         updateCard(rootID, (current) => ({ ...current, topic: sanitize(shift).slice(0, 200) }))
         signals.unshift("tarea-nueva")
@@ -867,8 +880,18 @@ export function register(
       const gate = hintGate(card.hints, "", hintPolicy, now)
       if (!gate.ok) return
 
-      saveActivityCursor(rootID, peek.cursor, registryDirectory())
       const advisorID = await getOrCreateAdvisorSession(ctx, rootID, config.location)
+      // Si la sesión advisor no era la conocida (recreada, o sin caché aún), el bloque se recalcula
+      // con ella: cursor a cero y ventana normal.
+      const toSend =
+        advisorID === known
+          ? peek
+          : await peekRootActivity(ctx, rootID, maxSendChars, redact, registryDirectory(), ACTIVITY_CURSOR_KEY, {
+              advisorID,
+              windowChars: maxReviewChars,
+            })
+      if (!toSend.fresh || toSend.cursor === undefined) return
+      saveActivityCursor(rootID, toSend.cursor, registryDirectory(), ACTIVITY_CURSOR_KEY, advisorID)
       const relatedHits = findRelated(listCards(), rootID, { resources: [...card.footprint.reads, ...card.footprint.writes.map((w) => w.resource)], title: card.topic, project: card.project }, relatedOptions(now))
       const requestID = `hint_${randomUUID()}`
       rememberHintRequest(requestID, rootID, now)
@@ -879,7 +902,7 @@ export function register(
         requestID,
         rootID,
         signals,
-        activity: peek.text,
+        activity: toSend.text,
         related: relatedHits,
         ...(card.summary ? { summary: card.summary.text } : {}),
         gateNote: `${card.hints.count} of ${hints.maxPerSession} used; max ${HINT_MAX_CHARS} chars each`,
@@ -1004,7 +1027,9 @@ export function register(
 
         // Actividad NUEVA del árbol (solo al pedir decisión: una caché no avanza el cursor, así
         // que lo que el advisor no vio sigue pendiente).
-        const activity = await takeRootActivity(ctx, rootID, maxPermissionChars, redact)
+        // Sesión advisor del árbol primero: el cursor de actividad es por sesión advisor.
+        const advisorID = await getOrCreateAdvisorSession(ctx, rootID, config.location)
+        const activity = await takeRootActivity(ctx, rootID, maxPermissionChars, redact, advisorID)
         const activityText = [activity, relatedBlock].filter((part) => part.length > 0).join("\n")
 
         // Consultar a la sesión advisor del árbol

@@ -20,6 +20,7 @@ import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { renderHint, validateHint, type HintPolicy, type HintState, hintGate, recordHint, type Signal, SIGNAL_LABEL } from "./advisor-signals.js"
 import { SUMMARY_MAX, type RelatedHit, type SessionCard, sameGroup } from "./related.js"
+import { closeRequest, REQUEST_CLOSE, REVIEW_CLOSE } from "./closing.js"
 
 export const ASK_TOOL = "apex_advisor_ask"
 export const ANSWER_TOOL = "apex_advisor_answer"
@@ -126,15 +127,18 @@ export type AskResult = { readonly ok: true; readonly answer: string; readonly s
 
 /** Texto de la petición de consulta para el advisor. */
 export function renderAskRequest(requestID: string, question: string, conversation: string): string {
-  return [
-    `Work-agent question (requestID=${requestID}).`,
-    "Answer ONLY via apex_advisor_answer: requestID, text (short, question's language), sources (notes, skills, memories used). Unknown: say so, do not invent.",
-    "",
-    `Question: ${question}`,
-    conversation,
-  ]
-    .filter((line) => line !== undefined)
-    .join("\n")
+  return closeRequest(
+    [
+      `Work-agent question (requestID=${requestID}).`,
+      "Answer ONLY via apex_advisor_answer: requestID, text (short, English), sources (notes, skills, memories used). Unknown: say so, do not invent.",
+      "",
+      `Question: ${question}`,
+      conversation,
+    ]
+      .filter((line) => line !== undefined)
+      .join("\n"),
+    REQUEST_CLOSE,
+  )
 }
 
 /**
@@ -208,7 +212,7 @@ export function renderHintRequest(input: HintRequestInput): string {
     const shared = hit.shared.length > 0 ? ` · shared: ${hit.shared.join(", ")}` : ""
     return `- «${hit.title ?? hit.rootID}»${hit.project ? ` (${hit.project})` : ""} · ${when}${shared}`
   })
-  return [
+  const text = [
     `Background review (requestID=${input.requestID}, session ${input.rootID}).`,
     "Usually say NOTHING; no tool call.",
     "Hint only with a checkable source: apex_advisor_hint (requestID, text short, source).",
@@ -225,6 +229,7 @@ export function renderHintRequest(input: HintRequestInput): string {
   ]
     .filter((line) => line !== "")
     .join("\n")
+  return closeRequest(text, REVIEW_CLOSE)
 }
 
 export interface HintDeps {
@@ -264,7 +269,7 @@ export async function acceptHint(
   if (!sent) return "hint could not be delivered"
   deps.remember(rootID, recordHint(state, checked.text, now, deps.cap))
   deps.forget(input.requestID)
-  return "hint delivered"
+  return "hint delivered. Then reply exactly: ok."
 }
 
 // ---------------------------------------------------------------------------
@@ -359,7 +364,7 @@ function toolsFor(deps: ToolDeps): ToolSpec[] {
         const text = str(input.text).trim()
         if (!text) return "error: text is required"
         return deps.answer(sessionID, str(input.requestID), text, sources)
-          ? "answer delivered"
+          ? "answer delivered. Then reply exactly: ok."
           : "error: no pending question with that requestID (or not an advisor session)"
       },
     },

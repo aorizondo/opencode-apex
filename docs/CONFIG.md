@@ -268,7 +268,10 @@ are described in [ADVISOR.md](ADVISOR.md#model-choice-and-failover). In short:
   directory, the same one the swarm uses).
 - `advisor.failover.breakerAfterFailures` (3) and `breakerMinutes` (10) set the circuit breaker.
 - `advisor.feed.maxPermissionChars` (3000) caps the recent activity attached to each permission;
-  `advisor.feed.maxChars` (12000) caps the one attached to background reviews.
+  `advisor.feed.maxChars` (12000) caps the one attached to background reviews; and
+  `advisor.feed.maxActivityChars` (4000) is a hard cap on the new activity of every request. The
+  lowest of the caps applies. Only what is new since the last request to the same advisor session
+  goes out, most recent first; older items are marked `… +N earlier`.
 - `advisor.related` (enabled, conflictWindowMinutes, activeWindowMinutes, similarity, maxResults,
   groups, extractors), `advisor.hints` (enabled, minIntervalMinutes, maxPerSession,
   manyCallsThreshold) and `advisor.ask.timeoutMs`: see [ADVISOR.md](ADVISOR.md#related-sessions-and-clashes).

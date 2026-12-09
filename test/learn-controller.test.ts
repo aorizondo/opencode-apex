@@ -56,6 +56,8 @@ function fake(overrides: Record<string, unknown> = {}) {
     resolveRoot: async (sid: string) => sid.replace("sess_", "root_"),
     activity: async () => ({
       text: "[user] siempre usa dry-run\n[tool] read · completed",
+      fresh: true,
+      signalText: "",
       counts: { ...counts },
       cursor: "m9",
       pending: 0,
@@ -161,7 +163,7 @@ try {
 
   check("propuestas solo desde el advisor", /only the advisor session/.test(await c.propose("otra", requestID, [])))
   check("requestID desconocido: error", /learning requestID/.test(await c.propose("adv_1", "learn_nope", [{}])))
-  check("lista vacía: sin propuestas", (await c.propose("adv_1", requestID, [])) === "no proposals")
+  check("lista vacía: sin propuestas", (await c.propose("adv_1", requestID, [])).startsWith("no proposals"))
 
   const result = await c.propose("adv_1", requestID, [
     { type: "lesson", title: "Usa el puerto 8081", body: "El 8080 está ocupado.", evidence: "lsof mostró 8080 ocupado" },

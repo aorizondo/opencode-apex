@@ -122,6 +122,12 @@ por árbol (memoria del proceso + registro de la máquina en `stateDirectory`, c
 la raíz como clave), con un cursor que marca hasta dónde la ha visto ya el advisor. **No la envía periódicamente**: va adjunta a la siguiente activación. Si en una
 hora no hay permisos, señales ni pausa, el advisor no gasta nada.
 
+**Cursor por sesión advisor.** La ficha guarda el cursor junto con la sesión advisor que lo
+recibió (`{cursor, advisor}`, en la clave `advisor` de pistas y permisos y en la clave
+`learn` del aprendizaje). Si la sesión advisor cambia (se recreó), el cursor no vale y la
+petición sale con la ventana normal: lo más reciente que quepa en el tope. Sin sesión advisor
+conocida en el proceso, el cursor no se usa en la primera petición (un envío solapado, acotado).
+
 **Un solo dueño por proceso.** El bus de eventos de OpenCode es global y el plugin se
 instancia una vez por location (también la del directorio temporal del advisor):
 `isForeignEvent` es un filtro de apex, no de OpenCode. Para no duplicar colas, fichas ni
@@ -171,9 +177,28 @@ acabar en fichas ni en propuestas), sesiones archivadas.
 
 ### Tope por activación
 
-- `feed.maxChars` para pistas, consulta y aprendizaje.
-- `feed.maxPermissionChars`, más bajo, para no retrasar una decisión de permiso. Lo que no
-  cabe sigue en la cola para la siguiente activación.
+- **Tope duro por petición**: `feed.maxActivityChars` (4000). Sale lo MÁS RECIENTE que quepa;
+  lo más antiguo se descarta y el bloque lo marca con «… +N earlier». Lo descartado no vuelve
+  en la siguiente activación: el cursor queda en el último mensaje.
+- `feed.maxChars` (12000) para pistas, consulta y aprendizaje, y `feed.maxPermissionChars`
+  (3000) para permisos. Si un tope anterior es menor que `feed.maxActivityChars`, manda el menor.
+- **Señales y tarea nueva** se calculan sobre lo nuevo desde el cursor (hasta `feed.maxChars`),
+  igual que antes del tope: no se calculan sobre la ventana ya enviada. Una señal ya enviada en
+  una petición no vuelve a disparar.
+- **Aprendizaje**: el bloque lleva solo lo que la sesión advisor aún no vio, es decir, lo
+  posterior al más reciente entre el cursor del aprendizaje y el de pistas/permisos de ese
+  advisor. Sus conteos (`minUserTurns`, `minToolCalls`) siguen con el cursor del aprendizaje.
+  Si no queda nada sin ver, el bloque dice «(activity already sent in earlier requests)».
+- Sin actividad nueva en pistas o permisos, el bloque dice «(no new activity)».
+
+### Contexto de conversación del permiso
+
+- Los últimos `advisor.conversationMessages` mensajes del USUARIO, de la más reciente a la más
+  antigua, mientras quepan. Sin prioridades especiales: un mensaje antiguo se trata igual que
+  uno reciente.
+- Bloque ≤ 2000 caracteres, cabecera incluida; cada mensaje ≤ 400. Lo que no cabe se descarta
+  y se marca «… +N earlier». Lo mostrado sale en orden cronológico.
+- Se redacta antes de recortar.
 
 ## Contexto y coste
 
