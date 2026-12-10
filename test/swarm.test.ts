@@ -120,6 +120,7 @@ check("build: redirección no sube a allow", run(ev("build", "shell", "ask", ["c
 check("comando no troceable: nunca sube", run(ev("build", "shell", "ask", ["git log; rm -rf x"], "unparsed")) === "ask")
 check("autoAllow=false: solo endurece", run(ev("explore", "shell", "ask", ["git log"]), { ...pol, autoAllow: false }) === "ask" && run(ev("oracle", "edit", "allow", ["/repo/a"]), { ...pol, autoAllow: false }) === "deny")
 check("subagentes no tocan los modelos", run(ev("fixer", "apex_swarm_models", "allow")) === "deny")
+check("consulta de enjambre: build y plan sí, subagentes no", run(ev("build", "apex_swarm_advice", "ask")) === "allow" && run(ev("plan", "apex_swarm_advice", "ask")) === "allow" && run(ev("fixer", "apex_swarm_advice", "allow")) === "deny")
 check("agentes ajenos: sin tocar", run(ev("claude-auto", "edit", "ask", ["/repo/a"])) === "ask")
 
 console.log("\n3. register con un ctx simulado")
@@ -159,6 +160,7 @@ const ctx: any = {
   model: { list: () => Effect.succeed({ data: catalogData }) },
   skill: { transform: (fn: any) => Effect.sync(() => fn({ add: (s: any) => skills.push(s) })) },
   tool: { transform: (fn: any) => Effect.sync(() => fn({ add: (t: any) => (tool = t) })) },
+  command: { transform: (fn: any) => Effect.sync(() => fn({ add: () => undefined })) },
   event: { subscribe: () => Stream.empty },
 }
 const stateFile = join(TMP, "swarm.json")
@@ -253,6 +255,7 @@ const quotaSwarm = async (config: Record<string, unknown>, file: string, extra: 
     model: { list: () => Effect.succeed({ data: catalogData }), default: () => Effect.succeed({ data: defaultModel }) },
     skill: { transform: (fn: any) => Effect.sync(() => fn({ add: () => {} })) },
     tool: { transform: (fn: any) => Effect.sync(() => fn({ add: (t: any) => (tool = t) })) },
+    command: { transform: (fn: any) => Effect.sync(() => fn({ add: () => undefined })) },
     session: {
       get: ({ sessionID }: { sessionID: string }) => Effect.succeed(sessions[sessionID]),
       switchModel: (input: any) => Effect.sync(() => void switches.push(input)),

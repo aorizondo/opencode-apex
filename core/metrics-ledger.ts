@@ -62,6 +62,10 @@ export interface AttemptOpen {
   rationale?: string
   reviews?: number
   briefLen: number
+  /** Panel segments (METRICS.md §2): views, not part of the member. Not written by the plugin yet. */
+  promptHash?: string
+  catalogFP?: string
+  briefTpl?: string
 }
 
 /** Child linked to the attempt (when the child starts). Persisted: survives restarts. */
@@ -134,7 +138,17 @@ export interface AttemptNote {
   oracle?: { verdict: "go" | "no-go"; blockers: number }
 }
 
-export type LedgerLine = AttemptOpen | AttemptLink | AttemptTune | AttemptNeeds | AttemptCorrection | AttemptClose | AttemptNote
+/** The person marks where a member's history starts (`/apex-swarm baseline`, METRICS.md §2). No attemptID. */
+export interface BaselineLine {
+  t: "baseline"
+  v: typeof LEDGER_VERSION
+  at: number
+  member: string
+  segment?: "prompt" | "brief" | "catalog"
+  value?: string
+}
+
+export type LedgerLine = AttemptOpen | AttemptLink | AttemptTune | AttemptNeeds | AttemptCorrection | AttemptClose | AttemptNote | BaselineLine
 
 /** An attempt with its lines joined. View for the plugin and tests; never written. */
 export interface AttemptView {
@@ -273,6 +287,7 @@ export function firstUserText(messages: readonly unknown[]): string | undefined 
 export function mergeAttempts(lines: readonly LedgerLine[]): AttemptView[] {
   const byID = new Map<string, AttemptView>()
   for (const line of lines) {
+    if (line.t === "baseline") continue
     if (line.t === "open") {
       byID.set(line.attemptID, { attemptID: line.attemptID, open: line, tunes: [], needs: [], corrections: 0 })
       continue
