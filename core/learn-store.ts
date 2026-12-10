@@ -45,6 +45,8 @@ export interface StoredProposal {
   readonly updatedAt: number
   readonly staged?: StagedDecision
   readonly error?: string
+  /** Learning passes that offered this proposal to the librarian without a decision. */
+  readonly offers?: number
 }
 
 /**

@@ -42,8 +42,6 @@ export const ADVISOR_EXTRA_TOOLS: readonly string[] = [
   "apex_advisor_answer",
   "apex_advisor_hint",
   "apex_advisor_card",
-  // LEARN fase 3: propuestas de aprendizaje en una revisión de fondo (learn.ts).
-  "apex_advisor_propose",
 ]
 
 /** Instrucciones del agente: protocolo de decisión allow/deny. */

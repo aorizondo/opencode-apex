@@ -27,7 +27,7 @@ const effectOf = (agent: string, action: string, incoming: "allow" | "ask" | "de
 
 console.log("\n## Advisor: herramientas de fase 2 y 3")
 
-for (const tool of ["apex_advisor_answer", "apex_advisor_hint", "apex_advisor_card", "apex_advisor_propose", "apex_advisor_decide"]) {
+for (const tool of ["apex_advisor_answer", "apex_advisor_hint", "apex_advisor_card", "apex_advisor_decide"]) {
   check(`apex-advisor puede usar ${tool}`, effectOf("apex-advisor", tool, "ask") === "allow", tool)
 }
 check("apex-advisor no toca el workspace (bash denegado)", effectOf("apex-advisor", "bash", "allow") === "deny")

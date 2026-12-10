@@ -283,9 +283,10 @@ are described in [ADVISOR.md](ADVISOR.md#model-choice-and-failover). In short:
   as they were. Only the ACP bridge (`acpbridge` package) is affected.
 - `advisor.feed.maxPermissionChars` (3000) caps the recent activity attached to each permission;
   `advisor.feed.maxChars` (12000) caps the one attached to background reviews; and
-  `advisor.feed.maxActivityChars` (4000) is a hard cap on the new activity of every request. The
-  lowest of the caps applies. Only what is new since the last request to the same advisor session
-  goes out, most recent first; older items are marked `… +N earlier`.
+  `advisor.feed.maxActivityChars` (4000) is a hard cap on the new activity of every request to the
+  advisor. The lowest of the caps applies. Only what is new since the last request to the same
+  advisor session goes out, most recent first; older items are marked `… +N earlier`. The learning
+  pass is not an advisor request: it reads up to `advisor.feed.maxChars` of the new transcript.
 - `advisor.related` (enabled, conflictWindowMinutes, activeWindowMinutes, similarity, maxResults,
   groups, extractors), `advisor.hints` (enabled, minIntervalMinutes, maxPerSession,
   manyCallsThreshold) and `advisor.ask.timeoutMs`: see [ADVISOR.md](ADVISOR.md#related-sessions-and-clashes).
@@ -293,6 +294,12 @@ are described in [ADVISOR.md](ADVISOR.md#model-choice-and-failover). In short:
   applies to both.
 - `advisor.learn` (enabled, afterIdleMinutes, minUserTurns, minToolCalls) and
   `advisor.librarian.model` (`tier:fast` by default): see [ADVISOR.md](ADVISOR.md#learning).
+- `advisor.librarian.rotateAfterPasses` (20; 0 = never): after this many learning passes the librarian
+  gets a fresh session, so its context does not grow without bound. The count is stored with the
+  session ID. Rotation never happens during a consolidation pass.
+- `advisor.learn.autoApply` (`true` by default): lessons and corrections with target `log` go to the
+  wiki without approval, when the scanner raises no warning and `advisor.learn.wiki.apply` is on.
+  `false` sends them to `/learn-pending` like everything else.
 - `advisor.learn.deliver`: `"session"` (default) wakes the root session with memory notes (nudge,
   dumps before and after compacting); `"fork"` sends them to a disposable copy of the root that is
   deleted when it finishes, so the root gets no extra turn. Design: [LEARN.md](design/LEARN.md) («Entrega de las notas de memoria»).

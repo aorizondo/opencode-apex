@@ -153,7 +153,7 @@ export interface AdvisorConfig {
     consolidate?: { enabled: boolean; everyHours: number; maxLinesPerPage: number }
     deliver?: "session" | "fork"
   }
-  librarian?: { model: string | string[]; location?: string }
+  librarian?: { model: string | string[]; location?: string; rotateAfterPasses: number }
   actions: string[]
   decisive: boolean
 }
@@ -405,6 +405,9 @@ const advisorConfigSchema = z.object({
       // Wiki de apex (core/wiki.ts): dir por defecto el de core/learn-librarian.ts; apply: lo aprobado
       // (lección, preferencia, corrección) lo escribe apex en la wiki; false: se entrega a la sesión de origen.
       wiki: z.object({ dir: z.string().optional(), apply: z.boolean().default(true) }).default(() => ({ apply: true })),
+      // Learning pass: lessons and corrections without an entity, from the new part, go to the wiki
+      // without approval (no scanner warning). false: everything goes to /learn-pending.
+      autoApply: z.boolean().default(true),
       // Ficheros cuya escritura con las herramientas de ficheros cuenta como escribir en memoria (globs).
       memoryPaths: z.array(z.string()).default(() => ["**/MEMORY.md"]),
       // Antes de que idle-compact compacte: turno forzado para volcar a memoria (espera hasta timeoutMinutes).
@@ -433,6 +436,7 @@ const advisorConfigSchema = z.object({
       memoryTools: ["hindsight_*", "*memory*", "*ingest*", "*notes*", "*wiki*"],
       nudge: { enabled: false, maxTurns: 60, maxToolCalls: 400, cooldownMinutes: 240, hidden: false },
       wiki: { apply: true },
+      autoApply: true,
       memoryPaths: ["**/MEMORY.md"],
       beforeCompact: { enabled: true, timeoutMinutes: 3 },
       afterCompact: { enabled: true },
@@ -445,8 +449,10 @@ const advisorConfigSchema = z.object({
       model: z.union([z.string(), z.array(z.string())]).default("tier:fast"),
       // Directorio de la sesión del bibliotecario; por defecto <tmpdir>/opencode-apex-<uid>/librarian.
       location: z.string().optional(),
+      // Learning passes before the librarian session is replaced by a fresh one (0: never). Context grows with each pass.
+      rotateAfterPasses: z.number().int().min(0).default(20),
     })
-    .default(() => ({ model: "tier:fast" })),
+    .default(() => ({ model: "tier:fast", rotateAfterPasses: 20 })),
   // Consulta de los agentes de trabajo (apex_advisor_ask): plazo y tope por sesión.
   ask: z
     .object({
@@ -649,13 +655,14 @@ export const apexConfigSchema = z.object({
       memoryTools: ["hindsight_*", "*memory*", "*ingest*", "*notes*", "*wiki*"],
       nudge: { enabled: false, maxTurns: 60, maxToolCalls: 400, cooldownMinutes: 240, hidden: false },
       wiki: { apply: true },
+      autoApply: true,
       memoryPaths: ["**/MEMORY.md"],
       beforeCompact: { enabled: true, timeoutMinutes: 3 },
       afterCompact: { enabled: true },
       consolidate: { enabled: true, everyHours: 24, maxLinesPerPage: 25 },
       deliver: "session" as const,
     },
-    librarian: { model: "tier:fast" },
+    librarian: { model: "tier:fast", rotateAfterPasses: 20 },
   })),
   guard: guardConfigSchema.default(() => ({
     mode: "report" as const,

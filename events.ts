@@ -36,6 +36,8 @@ export type { EventSubscription } from "./core/config.js"
 import { evaluateCondition, type RuleCondition } from "./core/conditions.js"
 import { readOrCreateTemplate } from "./core/templates.js"
 import { ADVISOR_AGENT_ID } from "./core/advisor-agent.js"
+import { APEX_DELIVERED_META, recordApexPrompt } from "./core/apex-prompts.js"
+import { registryDirectory } from "./core/registry.js"
 import { countStat } from "./core/tour-stats.js"
 import { curlExample, resolveServerEndpoint, stateDirectory, type ServerEndpoint } from "./core/server-endpoint.js"
 import {
@@ -439,12 +441,15 @@ async function deliverToSubscription(
         } as never),
       )
     } else {
-      // User prompt: entra en la cola/inbox de la sesión
+      // User prompt: enters the session's queue/inbox. Recorded before the call, so the activity
+      // filter labels it [event] (core/apex-prompts.ts); the model does not see the metadata.
+      recordApexPrompt(registryDirectory(), String(targetSession), promptText)
       await Effect.runPromise(
         ctx.session.prompt({
           sessionID: targetSession as never,
           text: promptText,
           delivery: subscription.delivery,
+          metadata: { [APEX_DELIVERED_META]: "event" },
         } as never),
       )
     }

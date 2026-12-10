@@ -112,6 +112,22 @@ export function appendLog(dir: string, text: string, now: Date = new Date()): st
   return rel
 }
 
+/**
+ * Is an entry with this title already in the log of the month of `now`? Compared case-insensitively
+ * against the `## <stamp> · <title>` headings that appendLog writes.
+ */
+export function logHasTitle(dir: string, title: string, now: Date = new Date()): boolean {
+  const file = join(dir, "log", `${monthOf(now)}.md`)
+  if (!existsSync(file)) return false
+  const wanted = title.trim().toLowerCase()
+  return readFileSync(file, "utf8")
+    .split("\n")
+    .some((line) => {
+      const at = line.indexOf(" · ")
+      return line.startsWith("## ") && at >= 0 && line.slice(at + 3).trim().toLowerCase() === wanted
+    })
+}
+
 export interface UpsertResult {
   /** Ruta relativa de la página (`entities/X.md`). */
   path: string

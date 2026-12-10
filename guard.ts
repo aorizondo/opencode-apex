@@ -29,7 +29,7 @@ import { homedir } from "node:os"
 import { ADVISOR_EXTRA_TOOLS } from "./core/advisor-agent.js"
 import { ASK_TOOL, SESSION_CARD_TOOL } from "./core/advisor-ask.js"
 import { markForcedAsk } from "./core/forced-ask.js"
-import { defaultWikiDir, LIBRARIAN_AGENT_ID, LIBRARIAN_REWRITE_TOOL, LIBRARIAN_STAGE_TOOL } from "./core/learn-librarian.js"
+import { defaultWikiDir, LIBRARIAN_AGENT_ID, LIBRARIAN_LEARN_TOOL, LIBRARIAN_REWRITE_TOOL, LIBRARIAN_STAGE_TOOL } from "./core/learn-librarian.js"
 import {
   decide,
   GuardReport,
@@ -67,13 +67,16 @@ export function createDefaultGuardConfig(): GuardConfigShape & { enabled: boolea
         { action: "*", effect: "deny", reason: "the advisor only decides; it does not touch the workspace", origin: "default" },
         { action: "execute", effect: "allow", origin: "default" },
         { action: ADVISOR_TOOL, effect: "allow", origin: "default" },
-        // Fase 2 y 3: respuesta a consultas, pistas, resumen de ficha y propuestas (advisor-agent.ts).
+        // Phase 2: answers to queries, hints and card summaries (advisor-agent.ts).
         ...ADVISOR_EXTRA_TOOLS.map((action) => ({ action, effect: "allow" as const, origin: "default" as const })),
       ],
       [LIBRARIAN_AGENT_ID]: [
         { action: "*", effect: "deny", reason: "the librarian does not write: it leaves its decision in the /learn-pending queue", origin: "default" },
+        // Code Mode needs `execute`; `fetch` inside it is gated by `webfetch`, which the deny-all blocks.
         { action: "execute", effect: "allow", origin: "default" },
         { action: LIBRARIAN_STAGE_TOOL, effect: "allow", origin: "default" },
+        // Learning pass: what it extracts from the new part (learn.ts, `learn`).
+        { action: LIBRARIAN_LEARN_TOOL, effect: "allow", origin: "default" },
         // Consolidación de la wiki (learn.ts): solo dentro de un pase vigente, lo comprueba la tool.
         { action: LIBRARIAN_REWRITE_TOOL, effect: "allow", origin: "default" },
         // Lectura de la wiki por defecto (con otra `learn.wiki.dir`, añade la regla en la config).

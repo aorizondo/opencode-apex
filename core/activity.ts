@@ -2,7 +2,9 @@
  * Actividad de un árbol de sesiones para el advisor — filtro en código, sin tokens.
  *
  * Diseño (docs/design/LEARN.md, «Entrada: actividad filtrada, sin sondeo»):
- *   - `[user]` el texto literal de la persona: la única fuente con autoridad.
+ *   - `[user]` the person's literal text: the only source with authority.
+ *   - `[event]` a prompt apex delivered into the session (events, notes; core/apex-prompts.ts):
+ *     data, not the person. Only `[user]` lines count as user turns.
  *   - `[agent]` solo el texto final, truncado; nada de razonamiento.
  *   - `[tool]` nombre, argumentos resumidos y estado; el primer renglón del
  *     error si lo hay. Sin salidas. Llamadas idénticas seguidas, agrupadas («×N»).
@@ -18,8 +20,24 @@
 export interface ActivityMessageLike {
   readonly id?: unknown
   readonly type?: unknown
+  readonly time?: unknown
+  readonly metadata?: unknown
   readonly payload?: { readonly text?: unknown }
   readonly content?: unknown
+}
+
+/** Is this user message a prompt apex delivered? Gets the message and its text. */
+export type EventPredicate = (message: ActivityMessageLike, text: string) => boolean
+
+/** Message time in ms: a number, a date string, or an object with `created`. `undefined` if unknown. */
+export function messageTimeMs(time: unknown): number | undefined {
+  if (typeof time === "number" && Number.isFinite(time)) return time
+  if (typeof time === "string") {
+    const parsed = Date.parse(time)
+    return Number.isNaN(parsed) ? undefined : parsed
+  }
+  if (typeof time === "object" && time !== null && "created" in time) return messageTimeMs((time as { created: unknown }).created)
+  return undefined
 }
 
 interface ActivityPartLike {
@@ -109,14 +127,17 @@ function groupRepeated(lines: readonly string[]): string[] {
  * Filtra los mensajes de una sesión raíz en bloques de actividad, en orden.
  * Se descartan los mensajes sin texto útil (sintéticos, de sistema, razonamiento).
  */
-export function activityItems(messages: readonly ActivityMessageLike[], redact?: (text: string) => string): ActivityItem[] {
+export function activityItems(messages: readonly ActivityMessageLike[], redact?: (text: string) => string, isEvent?: EventPredicate): ActivityItem[] {
   const items: ActivityItem[] = []
   messages.forEach((message, index) => {
     const id = typeof message.id === "string" && message.id.length > 0 ? message.id : `#${index}`
     const raw: string[] = []
     if (message.type === "user") {
       const text = message.payload?.text
-      if (typeof text === "string" && text.trim().length > 0) raw.push(`[user] ${clip(text, USER_CLIP)}`)
+      if (typeof text === "string" && text.trim().length > 0) {
+        const tag = isEvent?.(message, text) ? "[event]" : "[user]"
+        raw.push(`${tag} ${clip(text, USER_CLIP)}`)
+      }
     } else if (message.type === "assistant" && Array.isArray(message.content)) {
       for (const part of message.content as ActivityPartLike[]) {
         if (part?.type === "text" && typeof part.text === "string" && part.text.trim().length > 0) {

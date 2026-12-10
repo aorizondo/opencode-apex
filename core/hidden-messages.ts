@@ -16,6 +16,8 @@
 
 import { Effect } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
+import { APEX_DELIVERED_META, recordApexPrompt } from "./apex-prompts.js"
+import { registryDirectory } from "./registry.js"
 import type { Scope } from "effect"
 
 /** Marca en `metadata` del mensaje: visible para la persona, invisible para el modelo. */
@@ -63,11 +65,13 @@ export function registerHiddenMessages(ctx: Plugin.Context): Effect.Effect<void,
  */
 export async function sayHidden(ctx: Plugin.Context, sessionID: string, text: string): Promise<void> {
   try {
+    // Recorded before the call: the activity filter labels it [event], not [user] (core/apex-prompts.ts).
+    recordApexPrompt(registryDirectory(), sessionID, text)
     await Effect.runPromise(
       ctx.session.prompt({
         sessionID: sessionID as never,
         text,
-        metadata: { [HIDDEN_FLAG]: true },
+        metadata: { [HIDDEN_FLAG]: true, [APEX_DELIVERED_META]: "note" },
         resume: false,
       } as never),
     )

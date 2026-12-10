@@ -1,0 +1,80 @@
+/**
+ * Prompts that apex itself delivers into a session (events, hidden notes).
+ *
+ * OpenCode V2 gives a user message no origin field: a message typed by the person and one sent by
+ * the API or an automation look the same (`{ id, time, text, type }`). So apex records what it
+ * delivers, and core/activity.ts labels those messages `[event]` instead of `[user]`. Only apex's
+ * own deliveries are labelled; OpenCode automations (MCP event triggers) stay `[user]`.
+ *
+ * Identity: the hash of the trimmed, whitespace-collapsed text, plus the message time, which must
+ * not be earlier than the delivery (minus a small clock skew). The record is written before the
+ * prompt call. Entries are capped and expire after a TTL; the file lives in the registry directory.
+ * The delivered metadata key (`APEX_DELIVERED_META`) is also honoured when the server returns it.
+ */
+
+import { createHash } from "node:crypto"
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+
+export const APEX_PROMPTS_FILE = "apex-prompts.json"
+/** Metadata key set on every prompt apex delivers into a session (the model never receives it). */
+export const APEX_DELIVERED_META = "apexDelivered"
+export const APEX_PROMPTS_CAP = 500
+export const APEX_PROMPTS_TTL_MS = 7 * 24 * 60 * 60_000
+/** Clock skew allowed between the delivery record and the message time. */
+const SKEW_MS = 5_000
+
+export interface ApexPromptEntry {
+  readonly hash: string
+  readonly sessionID: string
+  readonly at: number
+}
+
+/** Hash of the text as the activity filter sees it (trimmed, whitespace collapsed). */
+export function promptHash(text: string): string {
+  return createHash("sha256").update(text.replace(/\s+/g, " ").trim()).digest("hex").slice(0, 32)
+}
+
+function readEntries(file: string): ApexPromptEntry[] {
+  try {
+    const raw: unknown = JSON.parse(readFileSync(file, "utf8"))
+    if (!Array.isArray(raw)) return []
+    return raw.filter(
+      (entry): entry is ApexPromptEntry =>
+        typeof entry === "object" &&
+        entry !== null &&
+        typeof (entry as ApexPromptEntry).hash === "string" &&
+        typeof (entry as ApexPromptEntry).at === "number",
+    )
+  } catch {
+    return []
+  }
+}
+
+/** Live entries (not expired). */
+export function apexPromptEntries(dir: string, now: number = Date.now()): ApexPromptEntry[] {
+  return readEntries(join(dir, APEX_PROMPTS_FILE)).filter((entry) => now - entry.at <= APEX_PROMPTS_TTL_MS)
+}
+
+/** Records a prompt apex is about to deliver. Best effort: a failed write only loses the label. */
+export function recordApexPrompt(dir: string, sessionID: string, text: string, now: number = Date.now()): void {
+  try {
+    mkdirSync(dir, { recursive: true })
+    const file = join(dir, APEX_PROMPTS_FILE)
+    const kept = readEntries(file).filter((entry) => now - entry.at <= APEX_PROMPTS_TTL_MS)
+    kept.push({ hash: promptHash(text), sessionID, at: now })
+    // Write to a temporary file and rename, so a reader never sees half a file.
+    const tmp = `${file}.${process.pid}.tmp`
+    writeFileSync(tmp, JSON.stringify(kept.slice(-APEX_PROMPTS_CAP)))
+    renameSync(tmp, file)
+  } catch (error) {
+    console.warn(`[apex.prompts] could not record a delivered prompt: ${String(error)}`)
+  }
+}
+
+/** Is this user message one apex delivered? `time` is the message time in ms, when known. */
+export function isApexDelivered(text: string, time: number | undefined, entries: readonly ApexPromptEntry[]): boolean {
+  if (entries.length === 0) return false
+  const hash = promptHash(text)
+  return entries.some((entry) => entry.hash === hash && (time === undefined || time >= entry.at - SKEW_MS))
+}

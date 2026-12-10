@@ -5,6 +5,27 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+### Changed
+
+- Learning runs one pass per idle session tree: the librarian reads the new part of the transcript
+  (cursor per tree, at most `feed.maxChars`) and records its items with `apex_librarian_learn`. The
+  advisor no longer reviews turns for learning. Lessons and corrections without an entity are written
+  to the wiki log at once (`learn.autoApply`, default on; the scanner or `learn.wiki.apply: false`
+  send them to `/learn-pending`). Entity pages, preferences and skills still wait for approval.
+  The librarian's session is replaced after `librarian.rotateAfterPasses` (20) learning passes.
+  Auto-write needs an exact quote from a `[user]` line, an active redaction engine and a title not yet
+  in this month's log; anything else waits in `/learn-pending` (never rejected for that reason).
+  Queued proposals that nobody decides after two passes go to `/learn-pending` as staged.
+- Prompts apex delivers into a session (event subscriptions, hidden notes) are labelled `[event]` in
+  the activity sent to the advisor and the librarian, not `[user]`, and do not count as user turns.
+  OpenCode automations (MCP event triggers) cannot be told apart and still count as `[user]`.
+
+### Removed
+
+- The advisor's proposal tool `apex_advisor_propose`: no longer registered, no longer in the advisor's
+  tools or permissions, and no learning request goes to the advisor. Queued proposals from older
+  versions are still decided by the librarian.
+
 ## [1.6.0] — 2026-12-10
 
 **Upgrade note.** Defaults changed: `modules.swarm` and `advisor.decisive` are now on. Set them to `false` to keep 1.5 behaviour. Deferred to 2.0.0: PLAN phases 2–3, the TOUR counters for advisor and swarm and the step-8 config form, UI 2 breaker and clash forms with one-line step notes, and the ROADMAP fase-0 verdicts 12, 13, 16, 21 and 22.

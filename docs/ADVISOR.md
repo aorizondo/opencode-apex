@@ -187,6 +187,10 @@ model call is involved.
 
 - `[user]`: your own messages, verbatim (clipped at 600 characters). These are the only
   source with authority.
+- `[event]`: text apex itself delivered into the session (event subscriptions and hidden notes).
+  It is data, not your words, and it does not count as a user turn for the learning trigger. OpenCode
+  automations (MCP event triggers) cannot be told apart from your messages, so they still count as
+  `[user]`.
 - `[agent]`: the text the agent wrote at the end of a message (clipped at 300).
   Reasoning is never included.
 - `[tool]`: the tool name, a summary of its arguments, its status, and the first
@@ -200,8 +204,9 @@ The cap is `feed.maxPermissionChars` (default 3000), never above `feed.maxActivi
 `… +N earlier`, and they do not come back later. The cursor is stored per session tree and
 advisor session in the machine registry (`<state>/opencode/apex/sessions/<rootID>.json`, key
 `advisor`, as `{cursor, advisor}`), keyed by the root session ID, so moving a session to another
-project does not lose it. If the advisor session is recreated, the window starts again. Hints,
-permissions and learning share that cursor; learning sends only what the advisor has not seen.
+project does not lose it. If the advisor session is recreated, the window starts again. Hints and
+permissions share that cursor. Learning has its own cursor per session tree (key `learn`), which
+does not depend on the advisor session: the learning pass reads only what it has not seen yet.
 
 Known limits: only the root session's messages are read for now, not those of its
 subagents; and two permissions asked at the same moment in one tree can repeat a block.
@@ -377,27 +382,46 @@ library, a skill or a note until you approve it with `/learn-pending` (a form in
 
 **When.** After a work turn, apex starts a timer per session tree (`advisor.learn.afterIdleMinutes`,
 10 by default). If the tree is still idle when it fires, and since the last review there were
-at least `minUserTurns` (6) messages from you or `minToolCalls` (12) tool calls, the advisor of
-that tree gets a background request: review the recent activity and propose what is worth
-keeping. Nothing is asked while a permission is pending or the breaker is open. Set
+at least `minUserTurns` (6) messages from you or `minToolCalls` (12) tool calls, the librarian
+gets one learning pass: the new part of the conversation (at most `advisor.feed.maxChars`, 12000
+characters, from the last pass of that tree) and the proposals still queued. The advisor is not
+involved. Nothing is asked while a permission is pending or the breaker is open. Set
 `advisor.learn.enabled: false` to turn it off. Keep `afterIdleMinutes` below
 `idleCompact.afterMinutes` (apex warns in the log otherwise): the review must run before the
 cache-expiry compaction.
 
-**Proposals.** The advisor calls `apex_advisor_propose` (at most 5 per call) with `type`
-(`skill`, `skill.suggest`, `lesson`, `preference`, `correction`), `title`, `body`, `evidence`
-(a quote from you or a concrete step), and optionally `project`, `person` and `confidence`.
-A `preference` needs your literal quote in `evidence`. Each proposal is scanned first:
+**One pass.** The librarian reads the transcript delta as data and calls `apex_librarian_learn`
+once, with at most 5 items. Queued proposals are listed in the same pass, at most 5, oldest first;
+the rest wait for later passes. Each item has `type`, `title`, `body`, `evidence`, an `action`
+(`create`, `update` or `discard`) and a `target`:
+- **auto-written:** a `lesson` or `correction` with target `log` (no entity, no skill), only when all
+  of these hold: its `evidence` is an exact quote (at least 12 characters, quotation marks ignored)
+  from a `[user]` line of the pass, and that line shares at least 3 content words with the title and
+  body (or the quote is at least a third of the body's length); the scanner raises no warning; a redaction engine is active;
+  `advisor.learn.wiki.apply` and `advisor.learn.autoApply` are on (default); and its title is not
+  already in this month's log. It goes to the wiki log at once, with the same copy and undo record as
+  an approved item (`/learn-rollback wiki`). Anything else with an evidence that is not such a quote
+  waits in `/learn-pending`; it is never rejected for that reason.
+- **queued for approval:** everything else (entity pages, preferences, skills, flagged items, or any
+  item when `autoApply` is off). It shows in `/learn-pending`.
+
+**Proposals.** `apex_advisor_propose` is removed: apex no longer asks the advisor for proposals.
+Proposals queued by older versions are still offered in a pass (at most 5, oldest first); one offered
+in two passes without a decision goes to `/learn-pending` as staged. A `preference` needs your literal
+quote in `evidence`. Every item, whoever wrote it, is scanned first:
 - **rejected:** a secret (a `[SECRET:…]` marker or anything the redaction engine finds), or
   too long;
 - **kept with a warning:** invisible Unicode, `curl … | sh`, sending data to a host. The
   warning is shown in the approval form.
 
-**The librarian.** Accepted proposals go to `apex-librarian`, a hidden agent with one session
-per server. It searches the library with the read tools you allow it and decides, with
-`apex_librarian_stage`, to *create*, *update* (a learned skill, by id) or *discard* each one.
-It writes nothing itself: its only tools are execute and that one. You can give it read access
-to your library in `agents.apex-librarian.permissions` in your configuration.
+**The librarian.** Learning passes and accepted proposals go to `apex-librarian`, a hidden agent
+with one session per server. It searches the library with the read tools you allow it and decides
+each item: with `apex_librarian_learn` (passes) or `apex_librarian_stage` (queued proposals) it
+chooses *create*, *update* (a learned skill, by id) or *discard*. It writes nothing itself: its
+only tools are execute and those decision tools. You can give it read access to your library in
+`agents.apex-librarian.permissions` in your configuration. Its session is replaced by a fresh one
+after `librarian.rotateAfterPasses` (20) learning passes, so its context does not grow without
+bound; never during a consolidation pass.
 
 **Approval.** `/learn-pending` lists what is staged and opens a form: the proposals as options,
 with type, action, evidence and warnings. What you tick is saved; what you leave unticked is

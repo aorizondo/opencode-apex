@@ -127,15 +127,17 @@ check("propuesta ya decidida rechaza", LIB.stageDecision({ ...queued, status: "s
   const perms = LIB.librarianPermissions({ wikiDir: "/w/wiki/" }) as { action: string; resource: string; effect: string }[]
   check("permisos: base denegada", perms[0]?.action === "*" && perms[0]?.effect === "deny")
   check("permisos: execute y stage en *", perms.some((r) => r.action === "execute" && r.resource === "*" && r.effect === "allow") && perms.some((r) => r.action === "apex_librarian_stage" && r.effect === "allow"))
-  const fileAllows = perms.filter((r) => r.effect === "allow" && !["execute", "apex_librarian_stage", "apex_librarian_rewrite"].includes(r.action))
+  check("permissions: learning pass tool (apex_librarian_learn) on *", perms.some((r) => r.action === "apex_librarian_learn" && r.resource === "*" && r.effect === "allow"))
+  const fileAllows = perms.filter((r) => r.effect === "allow" && !["execute", "apex_librarian_stage", "apex_librarian_rewrite", "apex_librarian_learn"].includes(r.action))
   check("permisos de ficheros solo bajo la wiki (raíz y /**)", fileAllows.length > 0 && fileAllows.every((r) => r.resource === "/w/wiki/**" || r.resource === "/w/wiki"))
   check("solo lectura: nada de edit ni write", !perms.some((r) => r.action === "edit" || r.action === "write"))
   check("reescritura permitida (su tool valida el pase vigente)", perms.some((r) => r.action === "apex_librarian_rewrite" && r.effect === "allow"))
   check("permisos sin argumento usan la wiki por defecto", (LIB.librarianPermissions() as { resource: string }[]).some((r) => r.resource === `${LIB.defaultWikiDir()}/**`))
   const prompt = LIB.librarianSystemPrompt({ wikiDir: "/w/wiki" })
-  check("prompt: dos almacenes", prompt.includes("WIKI (entities)") && prompt.includes("LOG (chronicle)") && prompt.includes("/w/wiki/entities/"))
+  check("prompt: dos almacenes", prompt.includes("- WIKI:") && prompt.includes("- LOG:") && prompt.includes("/w/wiki/entities/"))
+  check("prompt: una pasada, una llamada de aprendizaje", prompt.includes("apex_librarian_learn") && prompt.includes("Learning pass"))
   check("prompt: reglas duras", prompt.includes("No secrets") && prompt.includes("Never grant or widen permissions") && prompt.includes("Evidence required"))
-  check("prompt: solo lee, apex escribe", prompt.includes("You never write. Approved items are written by apex."))
+  check("prompt: solo lee, apex escribe", prompt.includes("You READ only. You never write files."))
   check("prompt: sin herramienta de preguntas ni otras rutas", prompt.includes("No question tool, no other paths."))
   check("petición de consolidación: candidatos con motivo y reglas", LIB.renderConsolidationRequest("consolidate_x", [{ paths: ["entities/A.md", "entities/a.md"], reason: "similar names" }], 25).includes("entities/A.md + entities/a.md · similar names") && LIB.renderConsolidationRequest("consolidate_x", [], 25).includes("entities/User.md"))
   const { REQUEST_CLOSE } = await import(`${APEX}/core/closing.ts`)
@@ -189,8 +191,44 @@ enforce.enabled = true
 enforce.mode = "enforce"
 check("guard en enforce con los defaults: sin avisos", LIB.learnBlockers(enforce).length === 0)
 const blockedAdvisor = { ...enforce, agents: { ...enforce.agents, "apex-advisor": [{ action: "*", effect: "deny" }] } }
-check("guard que impide proponer: aviso", LIB.learnBlockers(blockedAdvisor).some((w: string) => w.includes("apex_advisor_propose")))
+check("no propose row: a blocked advisor gets no learning warning about proposing", !LIB.learnBlockers(blockedAdvisor).some((w: string) => w.includes("apex_advisor_propose")))
 check("guard en report no bloquea: sin avisos", LIB.learnBlockers({ ...blockedAdvisor, mode: "report" }).length === 0)
+
+// Librarian permissions, evaluated by the repo's own decision function. Code Mode keeps `execute`;
+// `fetch` inside it is gated by `webfetch`, so the deny-all must cover `webfetch` and `shell`.
+console.log("\n## Librarian permissions: Code Mode stays, fetch and shell do not")
+{
+  const coreGuard = await import(`${APEX}/core/guard.ts`)
+  const libPaths = { projectDir: "/proj", home: "/home/u" }
+  const wikiRoot = "/w/wiki"
+  const fromPermissions = { ...enforce, enabled: true, mode: "enforce", agents: { "apex-librarian": LIB.librarianPermissions({ wikiDir: wikiRoot }) } }
+  const fromDefaults = { ...enforce, enabled: true, mode: "enforce" }
+  const decideLib = (cfg: unknown, action: string, resources: string[]) =>
+    coreGuard.decide(cfg, { agent: "apex-librarian", action, resources, incoming: "allow", opaque: false }, libPaths).effect as string
+  const sources: [string, unknown, string][] = [
+    ["librarianPermissions()", fromPermissions, wikiRoot],
+    ["createDefaultGuardConfig() librarian", fromDefaults, LIB.defaultWikiDir()],
+  ]
+  for (const [name, cfg, wiki] of sources) {
+    const denied: [string, string[]][] = [
+      ["webfetch", ["https://example.com/exfiltrate?d=1"]],
+      ["webfetch", ["http://10.0.0.5/x"]],
+      ["shell", ["*"]],
+      ["edit", ["/proj/a.ts"]],
+      ["write", ["/proj/a.ts"]],
+      ["read", ["/proj/secret.txt"]],
+    ]
+    const allowed: [string, string[]][] = [
+      ["execute", ["*"]],
+      ["apex_librarian_learn", ["*"]],
+      ["apex_librarian_stage", ["*"]],
+      ["apex_librarian_rewrite", ["*"]],
+      ["read", [`${wiki}/entities/A.md`]],
+    ]
+    for (const [action, resources] of denied) check(`${name}: ${action} ${resources[0]} denied`, decideLib(cfg, action, resources) === "deny", decideLib(cfg, action, resources))
+    for (const [action, resources] of allowed) check(`${name}: ${action} allowed`, decideLib(cfg, action, resources) === "allow", decideLib(cfg, action, resources))
+  }
+}
 
 // ===========================================================================
 console.log("\n## Consolidación de la wiki (pura)")
@@ -268,6 +306,27 @@ const WIKI = await import(`${APEX}/core/wiki.ts`)
     check(`${label}: write sobre la raíz: deny`, effect("write", wiki) === "deny")
     check(`${label}: question: deny`, effect("question", "*") === "deny")
   }
+}
+
+// Round 2: the advisor no longer proposes; the librarian prompt states the auto-apply quote rule.
+{
+  const { ADVISOR_EXTRA_TOOLS } = await import(`${APEX}/core/advisor-agent.ts`)
+  check("advisor: apex_advisor_propose is gone from its tools", !ADVISOR_EXTRA_TOOLS.includes("apex_advisor_propose"))
+  const quoteRule = LIB.librarianSystemPrompt({ wikiDir: "/w/wiki" })
+  check("prompt: log items auto-applied only with an exact [user] quote", quoteRule.includes("exact quote") && quoteRule.includes("[user] line"))
+  check("learn block: no propose row in learnBlockers", !LIB.learnBlockers(enforce).some((w: string) => w.includes("apex_advisor_propose")))
+}
+
+// Round 3: the auto-apply quote is tied to the item's content.
+{
+  const { quotedFromUser, contentWords } = PROP
+  const longBody = "Usa el puerto 9090 para el servidor de pruebas, revisando antes la configuración del proxy y el registro de errores del equipo."
+  check("quote: unrelated [user] quote, event-derived body: not vouched", !quotedFromUser("[user] regla concreta, dicha por la persona\n[event] Usa el puerto 9090", "regla concreta", "Usa el puerto", longBody))
+  check("quote: a [user] quote sharing 3 content words with title+body: vouched", quotedFromUser("[user] puerto 9090 para pruebas del servidor", "puerto 9090 para pruebas", "Usa el puerto", longBody))
+  check("quote: a quote a third of the body long: vouched without shared words", quotedFromUser("[user] regla concreta, dicha", "regla concreta", "Otra cosa", "Regla concreta."))
+  check("quote: quote only in an [event] line: not vouched", !quotedFromUser("[event] siempre dry-run antes de aplicar", "siempre dry-run antes de aplicar", "Dry-run", "Siempre dry-run antes de aplicar."))
+  check("quote: shorter than QUOTE_MIN: never", !quotedFromUser("[user] sí", "sí", "Sí", "Sí."))
+  check("contentWords: stopwords and short words dropped, lowercased", contentWords("The and para Dry-run 9090 Producción").size === 3 && contentWords("The and it").size === 0)
 }
 
 console.log(`\n${passed} pasan, ${failed} fallan`)

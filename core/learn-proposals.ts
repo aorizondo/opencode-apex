@@ -1,9 +1,9 @@
 /**
- * Apex learn — propuestas y disparador de revisiones (docs/design/LEARN.md, «Aprendizaje»).
+ * Apex learn — proposal validation and review triggers (docs/design/LEARN.md, «Aprendizaje»).
  *
- * Funciones puras: validación de lo que manda el advisor con `apex_advisor_propose`, la
- * regla de cuándo toca una revisión por inactividad, identificadores y nombres de skill, y
- * el aviso de orden con `idle-compact`.
+ * Pure functions: validation of proposal items (also used by the librarian's learning pass), the
+ * rule for when an idle tree is due for review, identifiers and skill names, the ordering warning
+ * with `idle-compact`, and the quote check that gates auto-applied log items.
  */
 
 import { randomUUID } from "node:crypto"
@@ -14,6 +14,9 @@ export const CONFIDENCE_LEVELS = ["low", "medium", "high"] as const
 export type Confidence = (typeof CONFIDENCE_LEVELS)[number]
 /** Propuestas por llamada: más de estas se rechazan (LEARN.md: ruido). */
 export const MAX_PROPOSALS_PER_CALL = 5
+
+/** Shortest quote (after trimming) that can justify an auto-applied log item. */
+export const QUOTE_MIN = 12
 
 export const TITLE_MAX = 120
 export const BODY_MAX = 1500
@@ -132,4 +135,47 @@ const LEARNED_ID = /^learned-[a-z0-9][a-z0-9-]{0,59}$/
 /** ¿Es un id de skill aprendida válido? Solo ese se escribe en disco. */
 export function isLearnedSkillId(id: string): boolean {
   return LEARNED_ID.test(id)
+}
+
+/** Whitespace collapsed and trimmed: the form quotes are compared in. */
+const flat = (text: string): string => text.replace(/\s+/g, " ").trim()
+
+/** The quote inside an evidence string: flattened, with surrounding quotation marks removed. */
+export function quoteText(evidence: string): string {
+  return flat(evidence).replace(/^[«“"']+|[»”"']+$/g, "").trim()
+}
+
+/** Words that carry no topic, in English and Spanish. */
+const STOPWORDS = new Set([
+  "about", "after", "also", "because", "before", "being", "could", "does", "from", "have", "into", "just",
+  "more", "only", "other", "over", "should", "some", "such", "than", "that", "their", "them", "then", "there",
+  "these", "they", "this", "those", "through", "very", "were", "what", "when", "where", "which", "while",
+  "will", "with", "would", "your", "sobre", "entre", "desde", "hasta", "cuando", "donde", "porque", "pero",
+  "como", "todo", "todos", "esta", "este", "esto", "estos", "estas", "sera", "tiene", "hacer", "siempre",
+])
+
+/** Distinct content words (letters or digits, at least 4, not a stopword), lowercased. */
+export function contentWords(text: string): Set<string> {
+  const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
+  return new Set(words.filter((word) => word.length >= 4 && !STOPWORDS.has(word)))
+}
+
+/**
+ * Does `evidence` quote the person, and is the quote about this item? The quote must appear verbatim in
+ * the delta and lie inside a `[user]` line (not `[event]`, `[agent]` or `[tool]`). That line must also
+ * share at least 3 content words with the title and body, or the quote must be at least a third of the
+ * body's length. Otherwise an unrelated quote could vouch for text that came from elsewhere.
+ */
+export function quotedFromUser(delta: string, evidence: string, title: string, body: string): boolean {
+  const quote = quoteText(evidence)
+  if (quote.length < QUOTE_MIN) return false
+  if (!flat(delta).includes(quote)) return false
+  const line = delta.split("\n").find((entry) => entry.startsWith("[user] ") && flat(entry).includes(quote))
+  if (line === undefined) return false
+  const bodyLength = flat(body).length
+  if (bodyLength > 0 && quote.length * 3 >= bodyLength) return true
+  const topic = contentWords(`${title} ${body}`)
+  let shared = 0
+  for (const word of contentWords(line)) if (topic.has(word)) shared++
+  return shared >= 3
 }

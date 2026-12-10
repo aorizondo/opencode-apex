@@ -515,6 +515,32 @@ console.log("\nP. Rotación de la sesión advisor y del bibliotecario al cambiar
   const l4 = await getOrCreateLibrarianSession(fake(storeL2), libDir)
   check("bibliotecario, registro sin huella: rota una vez", l4 !== "ses_lib_legacy" && sessions["ses_lib_legacy"] !== undefined)
 
+  // Rotation after N learning passes: each pass is counted in the same record as the session ID.
+  recordLibrarianPrompt("LIB-R")
+  const storeR: Record<string, unknown> = {}
+  const ctxR = fake(storeR)
+  const pass = { pass: true, rotateAfterPasses: 3, rotateAllowed: true }
+  const countOf = () => (storeR[LIB_KEY] as { passes?: number } | undefined)?.passes
+  const r1 = await getOrCreateLibrarianSession(ctxR, libDir, pass)
+  const r2 = await getOrCreateLibrarianSession(ctxR, libDir, pass)
+  const r3 = await getOrCreateLibrarianSession(ctxR, libDir, pass)
+  check("librarian, 3 passes with rotateAfterPasses 3: same session", r1 === r2 && r2 === r3 && countOf() === 3)
+  const plain = await getOrCreateLibrarianSession(ctxR, libDir)
+  check("librarian, a call that is not a pass neither counts nor rotates", plain === r3 && countOf() === 3)
+  const r4 = await getOrCreateLibrarianSession(ctxR, libDir, pass)
+  check("librarian, 4th pass: fresh session, the old one is kept, count restarts", r4 !== r1 && sessions[r1] !== undefined && countOf() === 1)
+  const r5 = await getOrCreateLibrarianSession(ctxR, libDir, pass)
+  const r6 = await getOrCreateLibrarianSession(ctxR, libDir, pass)
+  check("librarian, passes 2 and 3 stay on the new session", r5 === r4 && r6 === r4 && countOf() === 3)
+  const held = await getOrCreateLibrarianSession(ctxR, libDir, { ...pass, rotateAllowed: false })
+  check("librarian, rotation held during a consolidation pass: same session, count goes on", held === r4 && countOf() === 4)
+  const r7 = await getOrCreateLibrarianSession(ctxR, libDir, pass)
+  check("librarian, rotation resumes once the consolidation pass ends", r7 !== r4 && countOf() === 1)
+  const never = { pass: true, rotateAfterPasses: 0, rotateAllowed: true }
+  const sameAll: string[] = []
+  for (let i = 0; i < 5; i++) sameAll.push(await getOrCreateLibrarianSession(ctxR, libDir, never))
+  check("librarian, rotateAfterPasses 0: never rotates", sameAll.every((id) => id === sameAll[0]) && countOf() === 6 && sameAll[0] === r7)
+
   rmSync(dir, { recursive: true, force: true })
   rmSync(libDir, { recursive: true, force: true })
 }

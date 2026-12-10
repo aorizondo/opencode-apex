@@ -268,7 +268,7 @@ try {
       const take = ACT.takeActivity(all, beforeLearn, 12000)
       const beforeBlock = `${HEADER}\n${take.text}`
       if (take.cursor) beforeLearn = take.cursor
-      const beforeReq = LEARN.renderLearnRequest(`learn_${step.turn}`, measureRoot, beforeBlock).length
+      const beforeReq = LEARN.renderLearnPass(`learn_${step.turn}`, measureRoot, beforeBlock, []).length
       // DESPUÉS: lo que el advisor aún no vio (el más reciente entre el cursor de aprendizaje y el de pistas).
       const after = await SESSION.peekRootActivity(ctxWith(session), measureRoot, 4000, undefined, mdir, LEARN_KEY, {
         advisorID: "adv_M",
@@ -276,7 +276,7 @@ try {
         emptyText: SESSION.ALREADY_SENT_ACTIVITY,
       })
       if (after.cursor) SESSION.saveActivityCursor(measureRoot, after.cursor, mdir, LEARN_KEY, "adv_M")
-      const afterReq = LEARN.renderLearnRequest(`learn_${step.turn}`, measureRoot, after.text).length
+      const afterReq = LEARN.renderLearnPass(`learn_${step.turn}`, measureRoot, after.text, []).length
       beforeTotal += beforeReq
       afterTotal += afterReq
       afterBlocks.push(after.text.length)
