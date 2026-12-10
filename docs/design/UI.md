@@ -1,194 +1,185 @@
-# Diseño: cómo muestra apex la información (texto, formularios, RPC e interfaz)
+# Design: how apex shows information (text, forms, RPC and interface)
 
-Estado: **diseño, sin código** (2026-12-08). Nada de esto está implementado. Lo usan
-`docs/design/LEARN.md` (advisor ampliado), `docs/design/PLAN.md` (plan y lista de tareas)
-y `docs/design/TOUR.md` (tour de bienvenida).
+Status: **design, no code** (2026-12-08). None of this is implemented. It is used by
+`docs/design/LEARN.md` (extended advisor), `docs/design/PLAN.md` (plan and task list)
+and `docs/design/TOUR.md` (welcome tour).
 
-## Objetivo
+> Note (2.0): the UI 2 forms (circuit-breaker and clash forms, one-line notes per step) are implemented in 2.0; the status line above predates that.
 
-Que el plan, los avisos del advisor, las sesiones relacionadas, las propuestas de
-aprendizaje y el tour se vean **en todos los sitios donde se usa OpenCode**: TUI, app de
-escritorio, web, y sesiones de un servidor remoto (como opencode2 desde la app de
-escritorio de otra máquina).
+## Goal
 
-## Decisiones (Antonio, 2026-12-08)
+That the plan, the advisor's notices, related sessions, learning proposals and the tour are
+visible **everywhere OpenCode is used**: TUI, desktop app, web, and sessions on a remote server
+(like opencode2 from the desktop app on another machine).
 
-| Tema | Decisión |
+## Decisions (Antonio, 2026-12-08)
+
+| Topic | Decision |
 |---|---|
-| Base | Lo importante va siempre como texto en la sesión: se ve en todas partes. |
-| Decisiones con información | Formularios de OpenCode (`session.form.*`), que dibuja el propio OpenCode, no el plugin. |
-| Fuente de datos | Una sola: métodos RPC de apex, con eventos para los cambios. |
-| Estado en vivo | Partes gráficas opcionales: `./tui` (también con servidores remotos) y `./gui-experimental` (app de escritorio, solo su servidor local). |
-| Servidores remotos y web | Esperar o contribuir a los issues de OpenCode; sin atajos inseguros ni panel web propio por ahora. |
+| Base | What matters always goes as text in the session: it is seen everywhere. |
+| Decisions that carry information | OpenCode forms (`session.form.*`), drawn by OpenCode itself, not by the plugin. |
+| Data source | Only one: apex RPC methods, with events for changes. |
+| Live state | Optional graphical parts: `./tui` (also with remote servers) and `./gui-experimental` (desktop app, only its local server). |
+| Remote servers and web | Wait for or contribute to OpenCode issues; no unsafe shortcuts and no own web panel for now. |
 
-## Qué ofrece OpenCode (comprobado el 2026-12-08)
+## What OpenCode offers (checked 2026-12-08)
 
-En los tipos de `@opencode/plugin` y `@opencode/client` 2.4.3 y en la documentación
+In the types of `@opencode/plugin` and `@opencode/client` 2.4.3 and in the documentation
 (opencode.ai/docs/build/plugins/gui).
 
-### Texto en la sesión
+### Text in the session
 
-- `ctx.session.synthetic` añade un mensaje a la sesión (ya lo usan `swarm.ts` y
-  `events.ts`); con `resume: false` no despierta al agente.
-- Las respuestas de los comandos de apex van por steer con `resume: false` (convención
-  desde `/cred`).
-- Se ve en todos los clientes, porque es contenido de la sesión.
+- `ctx.session.synthetic` adds a message to the session (already used by `swarm.ts` and
+  `events.ts`); with `resume: false` it does not wake the agent.
+- apex command replies go by steer with `resume: false` (convention since `/cred`).
+- Visible in all clients, because it is session content.
 
-### Formularios
+### Forms
 
-- API del servidor: `session.form.create`, `get`, `reply`, `cancel` y `list`; eventos
-  `form.created`, `form.replied` y `form.cancelled` (`@opencode/schema/form`).
-- Un formulario pertenece a una sesión: `title`, `metadata` y `fields` (al menos uno).
-- Tipos de campo:
-  - `string`: con `options` para elegir (y `custom` para escribir otra), `format` (email,
-    uri, date, date-time), `placeholder`, `default`, longitud y patrón;
-  - `number` e `integer`: con mínimo, máximo y valor por defecto;
+- Server API: `session.form.create`, `get`, `reply`, `cancel` and `list`; events
+  `form.created`, `form.replied` and `form.cancelled` (`@opencode/schema/form`).
+- A form belongs to a session: `title`, `metadata` and `fields` (at least one).
+- Field types:
+  - `string`: with `options` to choose from (and `custom` to type another), `format` (email,
+    uri, date, date-time), `placeholder`, `default`, length and pattern;
+  - `number` and `integer`: with minimum, maximum and default value;
   - `boolean`;
-  - `multiselect`: opciones con `label` y `description`, mínimo y máximo de elegidas;
-  - `external`: un enlace a una URL.
-- Todos llevan `title` y `description`, y pueden ser `required`, `hidden` o mostrarse solo
-  según otra respuesta (`when`).
-- **No hay cuerpo de texto libre**: la información va en el título y en las descripciones.
-- apex puede crearlos con una llamada HTTP a su propio servidor, como ya hace el advisor
-  (`serverCall` en `advisor.ts`). No necesita MCP.
-- La elicitation de MCP (lo que usa credential-use) muy probablemente se dibuja con este
-  mismo mecanismo; por MCP hace falta una llamada en curso (normalmente una herramienta).
-- Al ser parte del núcleo, deberían verse en la TUI, la app, la web y con servidores
-  remotos (fase 0).
+  - `multiselect`: options with `label` and `description`, minimum and maximum chosen;
+  - `external`: a link to a URL.
+- All have `title` and `description`, and can be `required`, `hidden` or shown only according to
+  another answer (`when`).
+- **There is no free-text body**: the information goes in the title and the descriptions.
+- apex can create them with an HTTP call to its own server, as the advisor already does
+  (`serverCall` in `advisor.ts`). It does not need MCP.
+- MCP elicitation (what credential-use uses) most likely draws with this same mechanism; over MCP
+  it needs a call in progress (usually a tool).
+- Being part of the core, they should show in the TUI, the app, the web and with remote servers
+  (phase 0).
 
-### Parte gráfica de la app de escritorio (`./gui-experimental`)
+### Graphical part of the desktop app (`./gui-experimental`)
 
-- Exportación `./gui-experimental` del mismo paquete npm, escrita con Solid y construida
-  con `gui()` de `@opencode/plugin/gui/vite`. API experimental (PR #55246, octubre de
-  2026).
-- Puede añadir:
+- Export `./gui-experimental` of the same npm package, written with Solid and built with `gui()`
+  from `@opencode/plugin/gui/vite`. Experimental API (PR #55246, October 2026).
+- It can add:
 
-| Elemento | Qué es |
+| Element | What it is |
 |---|---|
-| `ComposerPill` | Pastilla encima del cuadro de texto, junto a las de OpenCode; abre un menú de filas con icono, tono (success, warning, danger) y detalle, o un popover propio. No sale en sesiones de subagentes. |
-| `Panel` | Pestañas en la región lateral de la sesión (también vista para pantalla estrecha). |
+| `ComposerPill` | Pill above the text box, next to OpenCode's; opens a menu of rows with an icon, tone (success, warning, danger) and detail, or its own popover. It does not appear in subagent sessions. |
+| `Panel` | Tabs in the session's side region (also a view for narrow screens). |
 | `Slot` | `session.header`, `session.location.menu`, `session.panel.end`, `window.bottom`. |
-| `SettingsPage` | Página propia en los ajustes de la app. |
-| `Command` | Comando de la paleta, con atajo y comando con barra. |
-| `TitlebarItem`, `MenuItem`, `CodeBlock`, `CodeBlockAction`, `Theme`, `Style` | Resto de registros. |
+| `SettingsPage` | Own page in the app's settings. |
+| `Command` | Command in the palette, with shortcut and slash command. |
+| `TitlebarItem`, `MenuItem`, `CodeBlock`, `CodeBlockAction`, `Theme`, `Style` | Other registrations. |
 
-- Habla con su parte de servidor con `ctx.client.rpc(Def)`; el servidor puede emitir
-  eventos RPC (`ctx.rpc` → `events.emit`) para avisar de cambios.
-- **Límite**: solo la app de escritorio y solo desde su propio servidor local. La
-  documentación lo dice: «the web app and remote SSH, WSL and HTTP servers load no
-  third-party GUIs yet». La web solo ejecuta los plugins integrados.
-- Abiertos en OpenCode: #60976 (cargar GUIs en la web), PR #61950, PR #62608 (borrador),
-  #62561, #63990 (GUIs por sesión para cualquier servidor conectado; #64788 duplicado),
-  #58421, #43132.
+- It talks to its server part with `ctx.client.rpc(Def)`; the server can emit RPC events
+  (`ctx.rpc` → `events.emit`) to announce changes.
+- **Limit**: only the desktop app, and only from its own local server. The documentation says it:
+  "the web app and remote SSH, WSL and HTTP servers load no third-party GUIs yet". The web only runs
+  the built-in plugins.
+- Open in OpenCode: #60976 (load GUIs in the web), PR #61950, PR #62608 (draft), #62561, #63990
+  (per-session GUIs for any connected server; #64788 duplicate), #58421, #43132.
 
-### Parte de TUI (`./tui`)
+### TUI part (`./tui`)
 
-- Ranuras (`home.footer`, `prompt.footer.status`, `sidebar.content`, `sidebar.footer`…),
-  avisos emergentes (toasts), diálogos (alerta, confirmación, texto, selección), rutas
-  propias y acceso a los eventos y formularios de la sesión.
-- La TUI carga las partes TUI desde su propia instalación (`cli.json`) y pregunta al
-  servidor qué plugins están activos: **funciona también contra un servidor remoto**.
+- Slots (`home.footer`, `prompt.footer.status`, `sidebar.content`, `sidebar.footer`…), toasts,
+  dialogs (alert, confirm, text, select), own routes, and access to the session's events and forms.
+- The TUI loads the TUI parts from its own installation (`cli.json`) and asks the server which
+  plugins are active: **it also works against a remote server**.
 
-## Capas
+## Layers
 
-1. **Texto en la sesión**: informar. Funciona en todas partes.
-2. **Formularios**: decisiones que traen información. Deberían funcionar en todas partes.
-3. **RPC**: única fuente de datos para cualquier interfaz.
-4. **Estado en vivo**: parte TUI y parte de la app de escritorio, opcionales.
+1. **Text in the session**: inform. Works everywhere.
+2. **Forms**: decisions that carry information. Should work everywhere.
+3. **RPC**: the only data source for any interface.
+4. **Live state**: TUI part and desktop app part, optional.
 
-| Información | 1. Texto | 2. Formulario | 4. Estado en vivo |
+| Information | 1. Text | 2. Form | 4. Live state |
 |---|---|---|---|
-| Plan (`PLAN.md`) | `/apex-plan`; una línea al cambiar de paso; nota al cerrar con pasos pendientes | Aprobar el plan: pasos como `multiselect` (especialista y ficheros en la descripción); desmarcar los que no se quieran | Pastilla «Plan 2/5 · Migrar esquema» con los pasos en el menú; `sidebar.content` en la TUI |
-| Choque en paralelo (`LEARN.md`) | El aviso con la sesión, el recurso y la hora | «La sesión X cambió solverius/pgsql hace 2 min»: continuar, esperar o ver su ficha | Marca en `session.header` |
-| Pistas y antecedentes | Mensaje sintético | — | Pestaña «apex» del panel lateral |
-| Cortacircuitos del advisor | Un aviso por corte | Probar otra vez, pasar al siguiente modelo o seguir preguntándome | Pastilla en tono `warning` |
-| Propuestas de aprendizaje | `/learn pending` | Cada propuesta con su cita en la descripción: aprobar o rechazar | Pestaña del panel |
-| Tour (`TOUR.md`) | El recorrido | Paso «Tu configuración»: un `boolean` por módulo con su explicación; consentimiento para el webhook | `SettingsPage` con los módulos |
-| Cifras | `/advisor stats`, `apex_stats` | — | Pestaña del panel |
+| Plan (`PLAN.md`) | `/apex-plan`; one line when the step changes; note on close with pending steps | Approve the plan: steps as `multiselect` (specialist and files in the description); uncheck the ones not wanted | Pill "Plan 2/5 · Migrate schema" with the steps in the menu; `sidebar.content` in the TUI |
+| Parallel clash (`LEARN.md`) | The notice with the session, the resource and the time | "Session X changed solverius/pgsql 2 min ago": continue, wait or see its card | Mark in `session.header` |
+| Hints and background | Synthetic message | — | "apex" tab in the side panel |
+| Advisor circuit breaker | One notice per trip | Try again, move to the next model or keep asking me | Pill in `warning` tone |
+| Learning proposals | `/learn pending` | Each proposal with its citation in the description: approve or reject | Panel tab |
+| Tour (`TOUR.md`) | The walkthrough | "Your configuration" step: a `boolean` per module with its explanation; consent for the webhook | `SettingsPage` with the modules |
+| Figures | `/advisor stats`, `apex_stats` | — | Panel tab |
 
-## Formularios: reglas
+## Forms: rules
 
-- Solo para decidir algo. **Nunca como panel de estado**: un formulario queda pendiente
-  hasta que se contesta. Fase 0 (2026-12-08): un formulario pendiente **no bloquea al
-  agente** (un prompt a la misma sesión corre y termina); si ocupa el cuadro de texto en
-  la interfaz sigue pendiente de ver (`ROADMAP.md` #20).
-- Uno a la vez por sesión; si hay otro pendiente de apex, se espera o se agrupa.
-- Cada formulario tiene su equivalente en texto: si no se contesta o se cancela, nada se
-  bloquea y lo pendiente sigue disponible por comando.
-- La respuesta llega por `form.replied`, pero los eventos `form.*` son **efímeros**
-  (`ephemeral(...)` en `@opencode/schema/form`): si apex se reinicia o se descarga con un
-  formulario pendiente, el evento se pierde. Por eso apex guarda el `formID` y a qué
-  decisión pertenece en el registro de la máquina y, al arrancar, concilia con
-  `session.form.list`/`get` (`Form.Detail.state`): aplica las respondidas y reengancha
-  las pendientes. apex la aplica y lo deja escrito en la sesión.
-- `session.form.*` no está en el `ctx.session` del plugin: apex los crea y consulta por
-  HTTP a su propio servidor (`serverCall`, como ya hace el advisor).
-- Textos cortos: el título dice qué se decide; las descripciones, lo necesario para
-  decidir.
-- Nada secreto en títulos ni descripciones (pasan por el motor de redact).
+- Only to decide something. **Never as a status panel**: a form stays pending until it is answered.
+  Phase 0 (2026-12-08): a pending form **does not block the agent** (a prompt to the same session
+  runs and finishes); if it takes over the text box in the interface it is still pending a visual
+  check (`ROADMAP.md` #20).
+- One at a time per session; if another apex one is pending, it waits or is grouped.
+- Each form has its text equivalent: if it is not answered or is cancelled, nothing is blocked and
+  what is pending stays available by command.
+- The answer arrives through `form.replied`, but `form.*` events are **ephemeral**
+  (`ephemeral(...)` in `@opencode/schema/form`): if apex restarts or unloads with a pending form, the
+  event is lost. So apex stores the `formID` and which decision it belongs to in the machine's
+  registry and, at startup, reconciles with `session.form.list`/`get` (`Form.Detail.state`): it applies
+  the answered ones and re-attaches the pending ones. apex applies it and writes it down in the session.
+- `session.form.*` is not in the plugin's `ctx.session`: apex creates and queries them over HTTP to its
+  own server (`serverCall`, as the advisor already does).
+- Short texts: the title says what is decided; the descriptions, what is needed to decide.
+- Nothing secret in titles or descriptions (they pass through the redact engine).
 
 ## RPC
 
-- Métodos de solo lectura, por ejemplo `plan.get`, `stats`, `related.list`,
-  `advisor.status`, `learn.pending`, y las acciones que ya tengan su formulario o comando
-  (`learn.approve`…).
-- Eventos con `events.emit` cuando cambia algo (`plan.updated`, `advisor.breaker`,
-  `related.conflict`), para que las partes gráficas no tengan que preguntar cada poco.
-- Los mismos métodos sirven a scripts externos (el RPC de apex ya existe:
-  `POST <server>/api/rpc/apex/<método>`).
+- Read-only methods, for example `plan.get`, `stats`, `related.list`, `advisor.status`,
+  `learn.pending`, and the actions that already have their form or command (`learn.approve`…).
+- Events with `events.emit` when something changes (`plan.updated`, `advisor.breaker`,
+  `related.conflict`), so the graphical parts do not have to ask every so often.
+- The same methods serve external scripts (apex's RPC already exists:
+  `POST <server>/api/rpc/apex/<method>`).
 
-## Partes gráficas
+## Graphical parts
 
-- `./tui` primero: llega también a sesiones de servidores remotos.
-- `./gui-experimental` después, para la app de escritorio con su servidor local.
-- Cada parte en su propio bundle y con la versión de la API fijada: un cambio de la API
-  experimental solo rompe esa parte, no el plugin.
-- Sin datos propios: todo sale del RPC.
+- `./tui` first: it also reaches sessions on remote servers.
+- `./gui-experimental` afterwards, for the desktop app with its local server.
+- Each part in its own bundle and with the API version pinned: a change in the experimental API
+  only breaks that part, not the plugin.
+- No data of its own: everything comes from the RPC.
 
-## Servidores remotos y web
+## Remote servers and web
 
-- La parte gráfica no se carga hoy para sesiones de un servidor remoto ni en la web.
-  Mientras tanto cubren las capas 1 y 2.
-- Seguir #63990 y #60976, o contribuir: el autor de #63990 se ofreció a implementarlo y
-  apex sería un buen caso de prueba.
-- **Descartado**: llamar al apex remoto desde la parte gráfica local con
-  `ctx.servers.get(id)`, que da a cualquier plugin la contraseña y el cliente de todos los
-  servidores. El propio #63990 lo señala como problema de seguridad.
-- **Descartado por ahora**: un panel web propio servido por el daemon de apex (habría que
-  resolver la autenticación y exponerlo).
+- The graphical part is not loaded today for sessions on a remote server or in the web. Meanwhile
+  layers 1 and 2 cover it.
+- Follow #63990 and #60976, or contribute: the author of #63990 offered to implement it and apex
+  would be a good test case.
+- **Discarded**: calling the remote apex from the local graphical part with `ctx.servers.get(id)`,
+  which gives any plugin the password and the client of all servers. #63990 itself flags it as a
+  security problem.
+- **Discarded for now**: an own web panel served by the apex daemon (authentication would have to be
+  solved and exposed).
 
-## Fases
+## Phases
 
-0. **Comprobaciones**: consolidadas con las de los otros documentos en
-   `docs/design/ROADMAP.md` (fase 0 común).
-1. **Texto y RPC**: mensajes, comandos (`/apex-plan`, `/learn pending`, `/advisor
-   stats`) y métodos RPC con eventos.
-2. **Formularios**: aprobar plan, choque en paralelo, cortacircuitos, propuestas de
-   aprendizaje y configuración del tour.
-3. **Parte TUI**: plan en `sidebar.content`, estado en `prompt.footer.status`, toasts.
-4. **Parte de la app de escritorio**: pastilla del plan, pestaña «apex», marca en
-   `session.header`, página de ajustes.
+0. **Checks**: consolidated with those of the other documents in `docs/design/ROADMAP.md` (common
+   phase 0).
+1. **Text and RPC**: messages, commands (`/apex-plan`, `/learn pending`, `/advisor stats`) and RPC
+   methods with events.
+2. **Forms**: approve plan, parallel clash, circuit breaker, learning proposals and tour
+   configuration.
+3. **TUI part**: plan in `sidebar.content`, status in `prompt.footer.status`, toasts.
+4. **Desktop app part**: plan pill, "apex" tab, mark in `session.header`, settings page.
 
-## Preguntas abiertas
+## Open questions
 
-- Si la parte gráfica de la app de escritorio espera a #63990 (para que llegue también a
-  servidores remotos) o se hace ya solo para el servidor local.
-- Si los formularios de apex se crean por la API del servidor o por elicitation del MCP
-  `apex` cuando hay una herramienta en curso.
+- Whether the desktop app's graphical part waits for #63990 (so it also reaches remote servers) or is
+  done now for the local server only.
+- Whether apex's forms are created through the server API or through elicitation of the `apex` MCP
+  when a tool is in progress.
 
-## Fuentes
+## Sources
 
-- Tipos de `@opencode/plugin` 2.4.3 (`dist/gui`, `dist/tui`, `dist/effect/rpc.d.ts`),
-  `@opencode/client` (`session.form.*`) y `@opencode/schema/form`.
+- Types of `@opencode/plugin` 2.4.3 (`dist/gui`, `dist/tui`, `dist/effect/rpc.d.ts`),
+  `@opencode/client` (`session.form.*`) and `@opencode/schema/form`.
 - https://opencode.ai/docs/build/plugins/gui
 - OpenCode: PR #55246, issues #60976, #62561, #63990, #58421, #43132, PR #61950, #62608.
 
-## Historia
+## History
 
-- **2026-12-08**: primera versión. Antonio pregunta qué hay para la app de escritorio y la
-  web, además de la TUI, y propone usar formularios de elicitation para presentar
-  información.
-- **2026-12-08 (revisión)**: los eventos `form.*` son efímeros, así que apex persiste el
-  `formID` y concilia al arrancar con `session.form.list`/`get`; se anota que
-  `session.form.*` solo es accesible por HTTP desde el plugin; fase 0 común en
-  `docs/design/ROADMAP.md`.
+- **2026-12-08**: first version. Antonio asks what exists for the desktop app and the web, besides
+  the TUI, and proposes using elicitation forms to present information.
+- **2026-12-08 (revision)**: `form.*` events are ephemeral, so apex persists the `formID` and
+  reconciles at startup with `session.form.list`/`get`; it is noted that `session.form.*` is only
+  accessible over HTTP from the plugin; common phase 0 in `docs/design/ROADMAP.md`.

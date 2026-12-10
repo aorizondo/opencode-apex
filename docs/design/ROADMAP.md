@@ -1,212 +1,199 @@
-# Hoja de ruta 2.0.0: fase 0 común y orden de fases
+# Roadmap 2.0.0: common phase 0 and phase order
 
-Estado: **diseño, sin código** (2026-12-08). Consolida las fases 0 que estaban repetidas
-en `LEARN.md`, `PLAN.md`, `TOUR.md` y `UI.md`, y fija el orden entre fases. Los cuatro
-documentos remiten aquí.
+Status: **design, no code** (2026-12-08). It consolidates the phase 0 items that were repeated
+in `LEARN.md`, `PLAN.md`, `TOUR.md` and `UI.md`, and sets the order between phases. The four
+documents point here.
 
-## Entregado en 1.6.0 (2026-12-10)
+## Delivered in 1.6.0 (2026-12-10)
 
-Se publica ya como 1.x, con lo que está implementado en esta versión:
+It ships now as 1.x, with what is implemented in this version:
 
-- `LEARN.md` fases 1–3 (base, pistas, consulta, sesiones relacionadas, choques, fork, aprendizaje y bibliotecario).
-- `PLAN.md` fase 1 (lista, `[step N]`, `/apex-plan`).
-- `UI.md` fases 1–2 parciales: `/apex-plan-approve`, RPC `apex-ui` y formulario de `/learn-pending`.
-- `TOUR.md`: tour, demostraciones, aviso y contadores de redact, cred, idle-compact, guard y events.
-- Defaults: `modules.swarm: true` y `advisor.decisive: true` (entregados en 1.6.0, no en 2.0.0).
+- `LEARN.md` phases 1–3 (base, hints, query, related sessions, clashes, fork, learning and librarian).
+- `PLAN.md` phase 1 (list, `[step N]`, `/apex-plan`).
+- `UI.md` phases 1–2 partial: `/apex-plan-approve`, RPC `apex-ui` and the form of `/learn-pending`.
+- `TOUR.md`: tour, demonstrations, notice and counters for redact, cred, idle-compact, guard and events.
+- Defaults: `modules.swarm: true` and `advisor.decisive: true` (delivered in 1.6.0, not in 2.0.0).
 
-## 2.0.0 (entrega completa)
+## 2.0.0 (full delivery)
 
-Lo que falta para que 2.0.0 sea una entrega completa y limpia. Nada de ello está en 1.6.0:
+What is missing for 2.0.0 to be a complete, clean delivery. None of it is in 1.6.0:
 
-- `PLAN.md` fase 2 (`plan.recite` y medición) y fase 3 (el advisor usa el plan).
-- `TOUR.md`: contadores de advisor y swarm, y el formulario del paso 8.
-- `UI.md` fase 2: formularios de cortacircuitos y choque, y notas de una línea por paso.
-- Veredictos de fase 0 pendientes: ⏳ 12, 13, 16, 21 y 22.
+> Note (2.0): the items below are implemented in 2.0: `PLAN.md` phases 2 and 3, `TOUR.md` advisor and swarm counters, and `UI.md` phase 2 forms. `LEARN.md` phase 4 (listed as deferrable below) is also implemented in 2.0. This list is kept as the history of what was planned.
 
-## Alcance de la 2.0.0 (provisional, revisión 2026-12-10)
+- `PLAN.md` phase 2 (`plan.recite` and measurement) and phase 3 (the advisor uses the plan).
+- `TOUR.md`: advisor and swarm counters, and the form of step 8.
+- `UI.md` phase 2: circuit-breaker and clash forms, and one-line notes per step.
+- Pending phase 0 verdicts: ⏳ 12, 13, 16, 21 and 22.
 
-Reparto de lo que queda, pendiente de que Antonio lo confirme:
+## Scope of 2.0.0 (provisional, review 2026-12-10)
 
-| Pendiente para 2.0.0 (entrega completa) | Puede esperar a una 2.x |
+Split of what remains, pending Antonio's confirmation:
+
+| Pending for 2.0.0 (full delivery) | Can wait for a 2.x |
 |---|---|
-| `PLAN.md` fases 2 (recitado y medición) y 3 (el advisor usa el plan) | `LEARN.md` fase 4 (pasada nocturna, `/learn promote`) |
-| `TOUR.md`: contadores de advisor y swarm, formulario del paso 8 | `UI.md` fases 3–4 (parte TUI y parte de la app de escritorio) |
-| `UI.md` fase 2: formularios de cortacircuitos y choque, notas de una línea por paso | — |
-| Veredictos de fase 0 ⏳ 12, 13, 16, 21, 22 | — |
+| `PLAN.md` phases 2 (recital and measurement) and 3 (the advisor uses the plan) | `LEARN.md` phase 4 (nightly pass, `/learn promote`) |
+| `TOUR.md`: advisor and swarm counters, form of step 8 | `UI.md` phases 3–4 (TUI part and desktop app part) |
+| `UI.md` phase 2: circuit-breaker and clash forms, one-line notes per step | — |
+| Phase 0 verdicts ⏳ 12, 13, 16, 21, 22 | — |
 
-Lo de la columna derecha no rompe ni cambia defaults: puede publicarse después sin
-mayor de versión.
+The right-hand column does not break or change defaults: it can be published later without a
+major version bump.
 
-## Dependencias entre fases
+## Dependencies between phases
 
 ```
-LEARN 1 (registro, recolector, model-tiers, defaults) ──► todo lo demás
-   ├─► LEARN 2 (pistas, relacionadas, choques, fork)
-   │      └─► LEARN 3 (aprendizaje, bibliotecario) ◄── UI 2 (formulario /learn pending)
-   ├─► PLAN 1 (lista, [step N], /apex-plan) ──► PLAN 2 (recitado + medición A/B)
-   ├─► UI 1 (RPC + eventos) ──► UI 2 (formularios) ──► UI 3 (TUI) ──► UI 4 (GUI)
-   └─► TOUR 1 (contadores apex_stats) ──► TOUR 2 (tour; usa decisive=true, formulario
-          de UI 2 en el paso 8 y /apex-plan si existe) ──► TOUR 3 (README)
+LEARN 1 (registry, collector, model-tiers, defaults) ──► everything else
+   ├─► LEARN 2 (hints, related, clashes, fork)
+   │      └─► LEARN 3 (learning, librarian) ◄── UI 2 (/learn pending form)
+   ├─► PLAN 1 (list, [step N], /apex-plan) ──► PLAN 2 (recital + A/B measurement)
+   ├─► UI 1 (RPC + events) ──► UI 2 (forms) ──► UI 3 (TUI) ──► UI 4 (GUI)
+   └─► TOUR 1 (apex_stats counters) ──► TOUR 2 (tour; uses decisive=true, the UI 2 form
+          in step 8 and /apex-plan if it exists) ──► TOUR 3 (README)
 ```
 
-- El paso 3 del tour necesita `advisor.decisive: true` (LEARN 1).
-- El formulario de aprobación del plan (UI 2) necesita PLAN 1; el de `/learn pending`,
-  LEARN 3; el del paso 8 del tour, TOUR 2. UI 2 se puede entregar por partes.
-- Las cifras del tour sobre el advisor ampliado solo aparecen cuando LEARN 2–3 están;
-  el tour es honesto y omite la fila si no hay datos.
+- Step 3 of the tour needs `advisor.decisive: true` (LEARN 1).
+- The plan approval form (UI 2) needs PLAN 1; the `/learn pending` one, LEARN 3; the step 8
+  tour one, TOUR 2. UI 2 can be delivered in parts.
+- The tour's figures on the extended advisor only appear when LEARN 2–3 are in; the tour is
+  honest and omits the row if there is no data.
 
-## Fase 0: comprobaciones y medida, sin tocar producción
+## Phase 0: checks and measurement, without touching production
 
-Cada punto termina con un veredicto escrito aquí (✅ comprobado / ◐ parcial / ⏳
-pendiente) y, si es durable, una nota en Hindsight.
+Each item ends with a verdict written here (✅ checked / ◐ partial / ⏳ pending) and, if it is
+durable, a note in Hindsight.
 
-**Banco de pruebas (2026-12-08)**: OpenCode 2.4.5 aislado (`opencode serve`, HOME y
-`OPENCODE_CONFIG` propios en `/tmp/apex-f0`), plugin sonda local que registra hooks,
-transforms, eventos del bus, storage y `session.list`; dos proyectos (projA/projB) y
-sesiones con el modelo gratuito `opencode/big-pickle`. Nada tocó producción.
+**Test bench (2026-12-08)**: isolated OpenCode 2.4.5 (`opencode serve`, own HOME and
+`OPENCODE_CONFIG` in `/tmp/apex-f0`), local probe plugin that records hooks, transforms, bus
+events, storage and `session.list`; two projects (projA/projB) and sessions with the free model
+`opencode/big-pickle`. Nothing touched production.
 
-### Permisos y agentes
+### Permissions and agents
 
-1. ✅ **Reglas del usuario para el agente del advisor.** La forma V2 es
-   `agents.<id>.permissions` (**array** de reglas `{action, resource, effect}`), no el
-   mapa `agent.<id>.permission` del ejemplo de `LEARN.md` (que es sintaxis V1 y no creó
-   el agente). Composición observada sobre un agente creado por transform (upsert) y
-   configurado por el usuario: **reglas del transform primero, las del usuario del
-   config añadidas después** (y al final las extra de serie, como `deny browser`); con
-   «última coincidencia gana», el usuario puede abrir la biblioteca… y también romper el
-   advisor (`apex_advisor_decide: deny`): documentarlo. `ensureAdvisorAgent` NO necesita
-   leer las reglas del usuario: OpenCode ya las compone detrás. Ojo: `ctx.agent.transform`
-   **no ve** los agentes definidos en el config del usuario (`editor.get` los devuelve
-   undefined incluso tras recarga); solo ve los de serie y los creados por transforms.
-2. ✅ **Freno de choques: los dos mecanismos caracterizados.**
-   - (a) Correlación verificada: `tool.hook("execute.before")` corre **antes** que
-     `permission.hook("evaluate")` para la misma llamada, y el `source.id` del permiso
-     **es** el `Tool.CallID` de `execute.before`. El freno puede hacerse en `evaluate`
-     (efecto → `ask`) con los argumentos cacheados por call id, registrando el hook
-     después de los de swarm/guard.
-   - (b) `ctx.permission.assert` probado: con el ruleset por defecto (`allow *`) la
-     acción `apex_conflict` **pasa sola, sin preguntar** — hace falta inyectar antes una
-     regla `{action: "apex_conflict", effect: "ask"}` (por `agent.transform` o en las
-     reglas de la sesión). Con la regla: queda pendiente con `metadata.reason` visible,
-     y la respuesta decide: `once` → el assert vuelve bien; `reject` con mensaje → falla
-     con `Tool.Error` y el mensaje («no toques pgsql»), capturable; `reject` sin mensaje
-     → **interrumpe la fibra** («ends the current step»): si apex lo llama desde un
-     watcher propio, debe correr en una fibra aparte o el watcher muere (le pasó a la
-     sonda). Respuesta por API: `{"decision": "once"|"always"|"reject", "message"?}`.
-3. ✅ **`external_directory`**: una escritura fuera del proyecto emite DOS evaluaciones
-   para la misma llamada (mismo `source.id`): `external_directory` con recurso
-   `<dir>/*` y `edit` con el fichero. La base del bibliotecario debe permitir
-   `external_directory` para las rutas de la biblioteca, además de la herramienta.
+1. ✅ **User rules for the advisor agent.** The V2 form is `agents.<id>.permissions` (**array** of
+   rules `{action, resource, effect}`), not the `agent.<id>.permission` map of the `LEARN.md`
+   example (which is V1 syntax and did not create the agent). Composition observed on an agent
+   created by transform (upsert) and configured by the user: **transform rules first, the user's
+   rules from the config added after** (and at the end the extras that come by default, such as
+   `deny browser`); with "last match wins", the user can open the library… and also break the
+   advisor (`apex_advisor_decide: deny`): document it. `ensureAdvisorAgent` does NOT need to read
+   the user's rules: OpenCode already composes them behind. Note: `ctx.agent.transform`
+   **does not see** the agents defined in the user's config (`editor.get` returns undefined even
+   after reload); it only sees the built-in ones and those created by transforms.
+2. ✅ **Clash brake: the two mechanisms characterized.**
+   - (a) Verified correlation: `tool.hook("execute.before")` runs **before**
+     `permission.hook("evaluate")` for the same call, and the permission's `source.id` **is** the
+     `Tool.CallID` of `execute.before`. The brake can be done in `evaluate` (effect → `ask`) with
+     the arguments cached by call id, registering the hook after those of swarm/guard.
+   - (b) `ctx.permission.assert` tested: with the default ruleset (`allow *`) the action
+     `apex_conflict` **passes by itself, without asking** — a rule `{action: "apex_conflict", effect: "ask"}`
+     must be injected first (via `agent.transform` or in the session rules). With the rule: it stays
+     pending with `metadata.reason` visible, and the answer decides: `once` → the assert returns
+     fine; `reject` with a message → fails with `Tool.Error` and the message ("don't touch pgsql"),
+     catchable; `reject` without a message → **interrupts the fiber** ("ends the current step"): if
+     apex calls it from its own watcher, it must run in a separate fiber or the watcher dies (it
+     happened to the probe). Answer via API: `{"decision": "once"|"always"|"reject", "message"?}`.
+3. ✅ **`external_directory`**: a write outside the project emits TWO evaluations for the same call
+   (same `source.id`): `external_directory` with resource `<dir>/*` and `edit` with the file. The
+   librarian's base must allow `external_directory` for the library paths, in addition to the tool.
 
-### Sesiones y eventos
+### Sessions and events
 
-4. ✅ **`session.moved` llega a TODAS las instancias** (el bus es global; el evento trae
-   la location nueva y el `projectID` nuevo, sin `location` propio del evento). Los
-   subagentes **se mueven con la raíz** (hijo con `parentID` intacto y directorio nuevo
-   tras mover solo la raíz). Refuerza el dueño único por proceso.
-5. ✅ **`ctx.storage` es global al servidor, no por directorio**: la instancia de projB
-   lee las claves escritas por la de projA y `scan` las lista todas. Vale para la
-   relación raíz → advisor dentro de un servidor; el registro en `stateDirectory` sigue
-   haciendo falta para compartir entre servidores.
-6. ✅ **`session.list` desde el plugin ve sesiones de todos los proyectos**, con su
-   directorio (forma: `{ data, cursor }`).
-7. ◐ **El bus entrega todos los eventos a todas las instancias** (comprobado con
-   `execution.succeeded/started`, `inbox.*`, `form.*`, `compaction.*` de sesiones de otro
-   directorio). Tipos de error de `execution.failed` reales: pendiente. OJO: en el banco
-   **no se observó ningún `session.created` en el bus** (ni al crear por API ni al crear
-   el hijo el subagent); el enlace raíz→hija se hace con `parentID`
-   (`session.get`/`list`), no esperando ese evento. OJO 2: pedir un **modelo
-   inexistente** (`opencode/no-existe-123`) no falla: OpenCode usa otro modelo en
-   silencio (respondió `big-pickle`). Para «modelo fuera del catálogo» el mantenimiento
-   no puede esperar un error: tiene que comparar el modelo pedido con el usado
-   (`message.model`) o vigilar el catálogo (`model.updated`).
-8. ✅ **Escrituras concurrentes: releer-cambiar-escribir NO basta.** Medido con 4
-   procesos × 200 escrituras al mismo árbol: sin bloqueo se perdieron **560 de 800**
-   actualizaciones (quedaron 240). Con un bloqueo por ficha (`mkdir` atómico, caducidad
-   de 10 s para procesos muertos, espera de 5 s y aviso si no lo consigue) quedan
-   **800 de 800**. Implementado en `core/registry.ts` y cubierto en `test/plan.test.ts`.
-   Consecuencia para el diseño: `commitState` del swarm (`apex-swarm.json`) tiene el mismo
-   riesgo con varios servidores; al sacar `core/model-tiers.ts` (LEARN fase 1) debe usar
-   este mismo bloqueo.
-9. ✅ **Compactación nativa sin modelo**: `session.hook("compaction")` +
-   `result = { summary }` se usa tal cual (el `ended` llevó el texto de la sonda, al
-   instante y sin llamada al modelo). Matiz importante: **los hooks de sesión corren solo
-   en la instancia de la location de la sesión** (tras mover la sesión a projB, el hook
-   saltó solo en projB), a diferencia del bus. Y los hooks/transforms del plugin son
-   Effect: hay que `yield*`-los (sin eso no quedan registrados y no hay error).
-10. ◐ **Sintético**: con `resume: false` va al inbox y se entrega al siguiente turno; el
-    modelo **sí lo recibe** (respondió citándolo), así que cuesta tokens. `description`
-    existe para mostrar una etiqueta en vez del texto completo (tipos). Cómo se ve en
-    TUI/app: pendiente visual. Extra: un `compact` manual con inbox pendiente despierta
-    la sesión y consume lo encolado.
-11. ◐ Crear sesión desde el plugin ya lo hace apex (advisor). **Ojo**: crear una sesión
-    por API en otro directorio **no arranca la location** (los plugins de ese directorio
-    no se instancian hasta la primera llamada con esa location); la llegada de la persona
-    a la sesión del tour queda pendiente de probar en la TUI/app.
+4. ✅ **`session.moved` reaches ALL instances** (the bus is global; the event carries the new
+   location and the new `projectID`, without its own `location` in the event). Subagents **move with
+   the root** (child with `parentID` intact and new directory after moving only the root). It
+   reinforces the single owner per process.
+5. ✅ **`ctx.storage` is global to the server, not per directory**: the projB instance reads the keys
+   written by the projA one and `scan` lists them all. Valid for the root → advisor relation within
+   one server; registration in `stateDirectory` is still needed to share between servers.
+6. ✅ **`session.list` from the plugin sees sessions from all projects**, with their directory (shape:
+   `{ data, cursor }`).
+7. ◐ **The bus delivers all events to all instances** (checked with `execution.succeeded/started`,
+   `inbox.*`, `form.*`, `compaction.*` from sessions in another directory). Real error types of
+   `execution.failed`: pending. NOTE: in the bench **no `session.created` was observed on the bus**
+   (neither when creating via API nor when the subagent creates its child); the root → child link is
+   made with `parentID` (`session.get`/`list`), not by waiting for that event. NOTE 2: requesting a
+   **non-existent model** (`opencode/no-existe-123`) does not fail: OpenCode silently uses another
+   model (it answered `big-pickle`). For "model outside the catalog", maintenance cannot wait for an
+   error: it has to compare the requested model with the one used (`message.model`) or watch the
+   catalog (`model.updated`).
+8. ✅ **Concurrent writes: read-modify-write is NOT enough.** Measured with 4 processes × 200 writes
+   to the same tree: without locking, **560 of 800** updates were lost (240 remained). With a lock per
+   record (atomic `mkdir`, 10 s expiry for dead processes, 5 s wait and a warning if it cannot get it)
+   **800 of 800** remain. Implemented in `core/registry.ts` and covered in `test/plan.test.ts`.
+   Consequence for the design: swarm's `commitState` (`apex-swarm.json`) has the same risk with several
+   servers; when `core/model-tiers.ts` is split out (LEARN phase 1) it must use this same lock.
+9. ✅ **Native compaction without a model**: `session.hook("compaction")` + `result = { summary }` is
+   used as is (the `ended` carried the probe's text, instantly and without a model call). Important
+   nuance: **session hooks run only in the instance of the session's location** (after moving the
+   session to projB, the hook fired only in projB), unlike the bus. And the plugin's hooks/transforms
+   are Effect: they must be `yield*`-ed (without it they do not register and there is no error).
+10. ◐ **Synthetic**: with `resume: false` it goes to the inbox and is delivered at the next turn; the
+    model **does receive it** (it answered citing it), so it costs tokens. `description` exists to show
+    a label instead of the full text (types). How it looks in TUI/app: visual check pending. Extra: a
+    manual `compact` with a pending inbox wakes the session and consumes what is queued.
+11. ◐ Creating a session from the plugin is already done by apex (advisor). **NOTE**: creating a session
+    via API in another directory **does not start the location** (that directory's plugins are not
+    instantiated until the first call with that location); the person arriving at the tour session is
+    pending a test in the TUI/app.
 
-**Prueba de extremo a extremo del módulo `plan` (2026-12-08, rama `feat/2.0-fase1`)**: con
-`modules.plan` y `modules.swarm` en el banco, el modelo (`build` con modelos gratuitos)
-registró la lista con `apex_plan_set`, delegó los pasos 1 y 2 en `explore` con `[step N]`,
-y apex los llevó solo `pending → in-progress → delivered` (hija enlazada por `parentID`);
-el modelo hizo el 3 y la lista se cerró sola al entregarse todo (`active: false`).
-Comprobado además: `apex_plan_update` lo usó el modelo (la lista llegó a la v2) y el
-ruta NEEDS: un subagente que termina con el bloque `NEEDS` deja su paso en
-`blocked (user)` con la hija enlazada (informe leído del aviso del inbox); la continuación
-por `sessionID` (respuesta al NEEDS) no se pudo forzar con el modelo gratuito (creó otra
-delegación) y queda sin probar en vivo, solo por lectura de código;
-comando `/apex-plan` ejecuta, pero su salida es un sintético con `resume: false`, que
-**queda en el inbox hasta el siguiente turno** (no se ve al momento): decidir si el
-comando debe despertar la sesión (`resume: true`, cuesta un turno) o aceptar la espera;
-cómo lo muestra la TUI está pendiente de ver (#10).
+**End-to-end test of the `plan` module (2026-12-08, branch `feat/2.0-fase1`)**: with
+`modules.plan` and `modules.swarm` on in the bench, the model (`build` with free models) registered the
+list with `apex_plan_set`, delegated steps 1 and 2 to `explore` with `[step N]`, and apex moved them on
+its own `pending → in-progress → delivered` (child linked by `parentID`); the model did step 3 and the
+list closed by itself when everything was delivered (`active: false`). Also checked: `apex_plan_update`
+was used by the model (the list reached v2) and the NEEDS path: a subagent that finishes with the
+`NEEDS` block leaves its step at `blocked (user)` with the child linked (report read from the inbox
+notice); continuation by `sessionID` (answer to the NEEDS) could not be forced with the free model (it
+created another delegation) and stays untested live, only by reading code; the `/apex-plan` command
+runs, but its output is a synthetic with `resume: false`, which **stays in the inbox until the next
+turn** (not visible right away): decide whether the command should wake the session (`resume: true`,
+costs a turn) or accept the wait; how the TUI shows it is pending a look (#10).
 
-### Coste y medida
+### Cost and measurement
 
-12. ⏳ Caché por el gateway `acp`: no se puede medir en el banco (sin credenciales ni
-    gateway); pendiente en producción, con gasto mínimo autorizado.
-13. ⏳ Volumen de actividad por hora tras el filtro: pendiente de medir en producción.
-14. ◐ **Bloque efímero al final de los mensajes**: con `big-pickle` (que sí reporta
-    caché), añadir por el hook `context` un mensaje de usuario cambiante al final NO
-    redujo las lecturas de caché (3584 leídos en el turno 2 con y sin bloque); solo se
-    pagan las líneas añadidas (+23 tokens de entrada). Pendiente repetirlo con el
-    proveedor real (`acp`/Anthropic). Extra: las partes de texto de los mensajes admiten
-    `cache` (CacheHint): OpenCode marca ahí los puntos de caché.
-15. ✅ El catálogo trae `cost` por modelo (`input`, `output`, `cache.read/write`): la
-    estimación de ahorro del tour es viable cuando hay precios.
-16. ⏳ Tokens de un tour completo con `tier:fast`: necesita el tour (fase 2 de TOUR).
+12. ⏳ Cache through the `acp` gateway: cannot be measured in the bench (no credentials or gateway);
+    pending in production, with minimal authorized spend.
+13. ⏳ Activity volume per hour after the filter: pending measurement in production.
+14. ◐ **Ephemeral block at the end of the messages**: with `big-pickle` (which does report cache), adding
+    a changing user message at the end via the `context` hook did NOT reduce cache reads (3584 read in
+    turn 2 with and without the block); only the added lines are paid for (+23 input tokens). Pending
+    repetition with the real provider (`acp`/Anthropic). Extra: the text parts of messages accept
+    `cache` (CacheHint): OpenCode marks its cache points there.
+15. ✅ The catalog carries `cost` per model (`input`, `output`, `cache.read/write`): the tour's savings
+    estimate is viable when prices are available.
+16. ⏳ Tokens of a full tour with `tier:fast`: needs the tour (TOUR phase 2).
 
-### Swarm y plan
+### Swarm and plan
 
-17. ✅ **`execute.before` sobre `subagent` ve el encargo entero**: `input` =
-    `{ agent, description, prompt }`, con el `[step N]` en el prompt. El resultado de
-    `execute.after` llegó **vacío** (sin `sessionID` de la hija): el enlace paso→hija se
-    hace por `parentID` (la hija aparece en `session.list({parentID})` / `session.get`),
-    no por la salida de la herramienta. PLAN.md ajustado.
-18. ✅ Con `experimental.todo: true` aparece `todowrite` (entrada `todos`) y el modelo la
-    usa si se lo piden: con la lista de apex habría dos listas; apex puede detectar su
-    uso por el hook de herramientas y avisar o reflejarla (pregunta abierta de PLAN.md).
+17. ✅ **`execute.before` on `subagent` sees the whole brief**: `input` = `{ agent, description, prompt }`,
+    with the `[step N]` in the prompt. The result of `execute.after` came **empty** (no child
+    `sessionID`): the step→child link is made by `parentID` (the child appears in
+    `session.list({parentID})` / `session.get`), not from the tool output. PLAN.md adjusted.
+18. ✅ With `experimental.todo: true` the `todowrite` tool appears (entry `todos`) and the model uses it
+    if asked: with apex's list there would be two lists; apex can detect its use through the tool hook
+    and warn or mirror it (open question in PLAN.md).
 
-### Formularios (UI)
+### Forms (UI)
 
-19. ◐ **Ciclo completo por HTTP verificado**: `POST /api/session/{id}/form` (campos
-    `multiselect` con opciones y descripciones, `string`, `boolean`), `GET` lista y
-    detalle con `state: {status: "pending"}`, `reply`, y el detalle pasa a
-    `{status: "answered", answer: {...}}` — **el estado respondido persiste**, así que la
-    conciliación al arrancar (`list`/`get`) funciona aunque los eventos `form.*` sean
-    efímeros. Eventos `form.created`/`form.replied` llegan a todas las instancias.
-    Pendiente visual: cómo lo dibujan TUI, app, web y un servidor remoto.
-20. ✅ **Un formulario pendiente NO bloquea al agente**: con el formulario en `pending`,
-    un prompt a la misma sesión corrió y terminó bien. Si ocupa el cuadro de texto en la
-    interfaz: pendiente visual.
-21. ⏳ Longitud y Markdown en títulos y descripciones: pendiente visual.
-22. ⏳ Convivencia con `question` y con permisos pendientes: pendiente visual.
-23. ✅ `events.emit` del RPC hacia las partes TUI/GUI: `plan.updated` `{rootID, version}` sale tras cada commit del plan (`onPlanCommitted`, plan.ts), en vivo. La TUI lo usa para el pie del prompt (UI 3). La GUI queda pendiente (UI 4).
+19. ◐ **Full cycle over HTTP verified**: `POST /api/session/{id}/form` (fields `multiselect` with options
+    and descriptions, `string`, `boolean`), `GET` list and detail with `state: {status: "pending"}`,
+    `reply`, and the detail moves to `{status: "answered", answer: {...}}` — **the answered state
+    persists**, so reconciliation at startup (`list`/`get`) works even though `form.*` events are
+    ephemeral. Events `form.created`/`form.replied` reach all instances. Visual check pending: how TUI,
+    app, web and a remote server draw them.
+20. ✅ **A pending form does NOT block the agent**: with the form in `pending`, a prompt to the same
+    session ran and finished fine. If it takes over the text box in the interface: visual check pending.
+21. ⏳ Length and Markdown in titles and descriptions: visual check pending.
+22. ⏳ Coexistence with `question` and with pending permissions: visual check pending.
+23. ✅ `events.emit` of the RPC towards the TUI/GUI parts: `plan.updated` `{rootID, version}` goes out
+    after each plan commit (`onPlanCommitted`, plan.ts), live. The TUI uses it for the prompt footer
+    (UI 3). The GUI is pending (UI 4).
 
-## Historia
+## History
 
-- **2026-12-08**: creado en la pasada de revisión, consolidando las cuatro fases 0 y
-  añadiendo las comprobaciones nuevas de la revisión (assert del freno de choques,
-  escrituras concurrentes, compactación nativa, external_directory del bibliotecario).
-- **2026-12-08 (noche)**: banco de pruebas aislado en `/tmp/apex-f0` (OpenCode 2.4.5 +
-  plugin sonda) y dos tandas de veredictos: resueltos 1–6, 9, 15, 17, 18 y 20; parciales
-  7, 10, 11, 14 y 19; quedan 8, 12, 13, 16 y los visuales 21–23 (los visuales y el gasto
-  en `acp` necesitan a Antonio).
+- **2026-12-08**: created in the review pass, consolidating the four phase 0s and adding the new checks
+  from the review (clash brake assert, concurrent writes, native compaction, librarian's
+  external_directory).
+- **2026-12-08 (night)**: isolated test bench in `/tmp/apex-f0` (OpenCode 2.4.5 + probe plugin) and two
+  rounds of verdicts: resolved 1–6, 9, 15, 17, 18 and 20; partial 7, 10, 11, 14 and 19; 8, 12, 13, 16 and
+  the visual 21–23 remain (the visuals and the spend on `acp` need Antonio).
