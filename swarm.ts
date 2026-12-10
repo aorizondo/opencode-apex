@@ -66,7 +66,9 @@ import { claimForInstance } from "./core/event-claim.js"
 import { sharedTracker } from "./core/metrics-attempts.js"
 import { TASK_CLASSES } from "./core/metrics-ledger.js"
 import { decideExplore, setLinkHook } from "./core/explore.js"
-import { adviceReport, sharedLedgerCache, swarmCommand } from "./core/metrics-stats.js"
+import { adviceReport, doneList, sharedLedgerCache, swarmCommand, type Done } from "./core/metrics-stats.js"
+import { proposalText, tierProposals } from "./core/metrics-proposals.js"
+import { sendNote } from "./core/notes.js"
 import { sayHidden } from "./core/hidden-messages.js"
 import { isForeignEvent } from "./events.js"
 import { homedir } from "node:os"
@@ -109,7 +111,7 @@ export interface SwarmConfig {
   readonly stateFile?: string
   /** Subir de `ask` a `allow` lo inocuo de cada rol (por defecto sí). Con false el hook solo endurece. */
   readonly autoAllow?: boolean
-  /** Exploración de riesgo bajo (METRICS §7, F4). Apagada por defecto. */
+  /** Low-risk exploration (METRICS §7, F4). Off by default. */
   readonly explore?: { readonly enabled?: boolean; readonly rate?: number }
 }
 
@@ -169,12 +171,15 @@ export interface Assessment {
   readonly degraded: ReadonlyArray<{ tier: Tier; lost: string; now: ModelChoice | null }>
   /** Modelos con tools que no estaban en la última revisión (solo si toca revisar). */
   readonly fresh: readonly string[]
+  /** Propuestas de niveles desde los datos (METRICS §10), solo en una revisión. Nunca se aplican solas. */
+  readonly proposals: readonly string[]
 }
 
 /**
  * ¿Hay que pedirle al orquestador que revise los modelos? Solo cuenta los niveles que usa
  * algún rol activo. Los modelos nuevos se agrupan: como mucho una revisión cada
- * `reviewDays`. Sin `known` (primera vez) no hay nada que comparar.
+ * `reviewDays`. Sin `known` (primera vez) no hay nada que comparar. En una revisión,
+ * `items` (intentos cerrados) dan las propuestas de niveles.
  */
 export function assess(
   config: SwarmConfig,
@@ -183,6 +188,7 @@ export function assess(
   withTools: readonly string[],
   tiers: readonly Tier[],
   now = Date.now(),
+  items: readonly Done[] = [],
 ): Assessment {
   const blocked = blockedSet(learned, now)
   const degraded = tiers.flatMap((tier) => {
@@ -194,7 +200,8 @@ export function assess(
   const due = learned.known.length > 0 && (!learned.lastReview || now - learned.lastReview >= reviewDays * DAY)
   const known = new Set(learned.known)
   const fresh = due ? withTools.filter((ref) => !known.has(ref)) : []
-  return { degraded, fresh }
+  const proposals = due ? tierProposals(items, tiers.map((tier) => ({ tier, candidates: tierCandidates(tier, config, learned) }))) : []
+  return { degraded, fresh, proposals }
 }
 
 /** Nota para build; vacía si no hay nada pendiente. */
@@ -385,6 +392,9 @@ export function register(
     let models = resolveModels(config, catalog, learned)
     let note = ""
     let quota = ""
+    // Propuesta de niveles (METRICS §10): se entrega a build en su próximo turno, sin despertarla.
+    let pendingProposal = ""
+    let lastProposal = ""
     // Movimientos del último apply: qué roles cambiaron por un bloqueo.
     let quotaMoves: readonly QuotaMove[] = []
     const affectsTiers = (providerID: string): boolean => quotaMoves.some((move) => move.from?.providerID === providerID)
@@ -392,8 +402,8 @@ export function register(
     // Última auto-reanudación por sesión (en memoria: cada instancia cuenta la suya).
     const resumedAt = new Map<string, number>()
 
-    // Exploración de riesgo bajo (METRICS §7, F4): apagada por defecto. Con ella, una delegación `low`
-    // puede recibir el siguiente candidato de su rol; el sorteo y la propensión van al registro.
+    // Low-risk exploration (METRICS §7, F4): off by default. When on, a `low` delegation may get the
+    // next candidate of its role; the draw and its propensity go to the ledger.
     setLinkHook(
       config.explore?.enabled
         ? async ({ ref, childSessionID, requested }) => {
@@ -496,6 +506,17 @@ export function register(
       )
     const notSaved = (error: string) => `Not saved: could not write ${stateFile} (${error}). Nothing was applied.`
 
+    /** Intentos cerrados para las propuestas (METRICS §10). Si el registro no se lee, no hay propuestas. */
+    const ledgerItems = (): Done[] => {
+      try {
+        const snapshot = sharedLedgerCache().get()
+        return doneList(snapshot.views, snapshot.baselines, Date.now())
+      } catch (error) {
+        console.error(`[apex.swarm] ledger unreadable, no tier proposals: ${String(error)}`)
+        return []
+      }
+    }
+
     /** Recalcula modelos y nota; recarga los agentes solo si algo cambió. Dentro de `serial`. */
     const applyNow = Effect.gen(function* () {
       if (!catalog) return
@@ -519,8 +540,13 @@ export function register(
           ? []
           : [{ role: role.id, from: plain[role.id] ?? null, to: next[role.id] ?? null }],
       )
-      const assessment = assess(config, learned, catalog, cards.filter((card) => card.tools).map((card) => card.ref), usedTiers)
+      const assessment = assess(config, learned, catalog, cards.filter((card) => card.tools).map((card) => card.ref), usedTiers, Date.now(), ledgerItems())
       const nextNote = maintenanceNote(assessment)
+      const proposal = proposalText(assessment.proposals, TOOL_NAME)
+      if (proposal && proposal !== lastProposal) {
+        lastProposal = proposal
+        pendingProposal = proposal
+      }
       const handled = new Set(learned.handled ?? [])
       const pending = Object.fromEntries(Object.entries(live).filter(([providerID]) => !handled.has(providerID)))
       quotaMoves = moves
@@ -572,6 +598,24 @@ export function register(
         }).pipe(Effect.catch((error) => Effect.logWarning(`[apex.swarm] catalog check failed: ${String(error)}`))),
       ),
       Effect.forkScoped,
+    )
+
+    // La propuesta va a la sesión build que queda ociosa, como nota de su próximo turno (`next-turn`):
+    // no la despierta. Solo build y solo sesión raíz.
+    yield* ctx.session.hook("experimental.idle", (idle) =>
+      Effect.promise(async () => {
+        if (!pendingProposal) return
+        const sid = String(idle.sessionID)
+        try {
+          const info = (await Effect.runPromise(ctx.session.get({ sessionID: sid as never }))) as { parentID?: unknown; agent?: unknown } | undefined
+          if (info?.parentID != null || String(info?.agent) !== "build") return
+          const text = pendingProposal
+          pendingProposal = ""
+          await sendNote(ctx, sid, { kind: "swarm-proposal", text, mode: "next-turn", description: "apex · swarm: tier proposal" })
+        } catch (error) {
+          console.error(`[apex.swarm] tier proposal not delivered, ignored: ${String(error)}`)
+        }
+      }),
     )
 
     /** Un fallo se registra y no corta el bucle; una interrupción (apagado) sigue su curso. */

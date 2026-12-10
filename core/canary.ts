@@ -6,7 +6,7 @@
  *
  * Format, loader and validation are here. The runner takes an injected instance factory and never
  * spawns anything itself. The plugin never runs it (it lives in the live server): `/apex-swarm canary`
- * only prints how to run scripts/canary.ts, which owns the instances.
+ * only prints how to run scripts/canary.ts, which wires the instance driver (core/canary-instance.ts).
  */
 
 import { readdirSync, readFileSync } from "node:fs"
@@ -106,11 +106,6 @@ export interface CanaryInstance {
 
 export type CanaryFactory = (model: string) => Promise<CanaryInstance>
 
-/** Placeholder until an instance driver exists: the runner refuses to start without one. */
-export const notWiredFactory: CanaryFactory = async () => {
-  throw new Error("isolated instance factory not wired: the canary cannot start OpenCode instances yet")
-}
-
 export interface CanaryRunInput {
   tasks: readonly CanaryTask[]
   models: readonly string[]
@@ -182,10 +177,10 @@ export async function runCanary(input: CanaryRunInput): Promise<{ runID: string;
 }
 
 // ---------------------------------------------------------------------------
-// /apex-swarm canary (Spanish, for the person). Never starts anything.
+// /apex-swarm canary (for the person). Never starts anything.
 // ---------------------------------------------------------------------------
 
-const CANARY_USAGE = "Uso: /apex-swarm canary <proveedor/modelo#variante…> [confirm=yes]"
+const CANARY_USAGE = "Usage: /apex-swarm canary <provider/model#variant…> [confirm=yes]"
 
 /**
  * Answers `/apex-swarm canary …`: validates the models and says how to run the battery from a shell.
@@ -195,10 +190,9 @@ export function canaryCommand(args: readonly string[]): string {
   const confirm = args.includes("confirm=yes")
   const models = args.filter((arg) => arg !== "confirm=yes")
   if (models.length === 0 || models.some((model) => model.includes("=") || !model.includes("/"))) return CANARY_USAGE
-  if (!confirm)
-    return ["[apex · canary] Cuesta tokens: una ejecución por tarea y modelo, en una instancia aislada de OpenCode.", "Confirma con confirm=yes para recibir el comando."].join("\n")
+  if (!confirm) return ["[apex · canary] Costs tokens: one run per task and model, each in an isolated OpenCode instance.", "Add confirm=yes to get the command."].join("\n")
   return [
-    "[apex · canary] El plugin no arranca instancias: corren fuera del servidor de uso.",
-    `Desde una terminal: bun scripts/canary.ts --confirm ${models.join(" ")}`,
+    "[apex · canary] The plugin does not start instances: they run outside the live server.",
+    `From a terminal: bun scripts/canary.ts --confirm ${models.join(" ")}`,
   ].join("\n")
 }

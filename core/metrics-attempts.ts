@@ -32,6 +32,7 @@ import {
   type StepLine,
   type Tokens,
 } from "./metrics-ledger.js"
+import { cardFromView } from "./metrics-cards.js"
 
 export interface AttemptRef {
   attemptID: string
@@ -242,6 +243,16 @@ export class AttemptTracker {
       ...(closeNote ? { closeNote } : {}),
       ...(input.oracle ? { oracle: input.oracle } : {}),
     })
+  }
+
+  /**
+   * Case card of a closed step (METRICS §8): written at close and again when the note arrives; the
+   * last card of the step wins. Returns false if the attempt is not a closed delegation.
+   */
+  card(attemptID: string): boolean {
+    const view = mergeAttempts(readLedger(this.dir)).find((item) => item.attemptID === attemptID)
+    const line = view ? cardFromView(view, this.now()) : undefined
+    return line ? this.write(line) : false
   }
 
   /** Attempts joined from the file (for tests and, in F2, the panel). */

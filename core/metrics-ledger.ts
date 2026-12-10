@@ -180,7 +180,45 @@ export interface CanaryLine {
   error?: string
 }
 
-export type LedgerLine = AttemptOpen | AttemptLink | AttemptTune | AttemptNeeds | AttemptCorrection | AttemptClose | AttemptNote | AttemptExplore | BaselineLine | CanaryLine
+/**
+ * Case card of a closed step (METRICS.md §8, F3). Written by code, no model tokens. `id` is
+ * `rootID:stepID`: the last card of a step wins (LedgerCache). No attemptID, so the joins skip it.
+ */
+export interface CaseCard {
+  t: "card"
+  v: typeof LEDGER_VERSION
+  at: number
+  id: string
+  taskClass: TaskClass
+  size?: Size
+  risk?: Risk
+  /** Rationale of the `[step N]` line, ≤ 200 chars. */
+  summary: string
+  /** closeNote of Build, ≤ 300 chars. Without it the card stays out of the advice. */
+  approach?: string
+  /** ≤ 3: needs, escalations and corrections of the attempt. */
+  traps: string[]
+  member: string
+  attempts: number
+  minutes?: number
+  expectedMin?: number
+  costUSD?: number
+  outcome: "delivered" | "failed"
+  firstTry: boolean
+}
+
+export type LedgerLine =
+  | AttemptOpen
+  | AttemptLink
+  | AttemptTune
+  | AttemptNeeds
+  | AttemptCorrection
+  | AttemptClose
+  | AttemptNote
+  | AttemptExplore
+  | BaselineLine
+  | CanaryLine
+  | CaseCard
 
 /** An attempt with its lines joined. View for the plugin and tests; never written. */
 export interface AttemptView {
@@ -320,7 +358,7 @@ export function firstUserText(messages: readonly unknown[]): string | undefined 
 export function mergeAttempts(lines: readonly LedgerLine[]): AttemptView[] {
   const byID = new Map<string, AttemptView>()
   for (const line of lines) {
-    if (line.t === "baseline" || line.t === "canary") continue
+    if (line.t === "baseline" || line.t === "card" || line.t === "canary") continue
     if (line.t === "open") {
       byID.set(line.attemptID, { attemptID: line.attemptID, open: line, tunes: [], needs: [], corrections: 0 })
       continue

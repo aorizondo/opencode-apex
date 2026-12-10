@@ -162,6 +162,7 @@ const ctx: any = {
   tool: { transform: (fn: any) => Effect.sync(() => fn({ add: (t: any) => (tool = t) })) },
   command: { transform: (fn: any) => Effect.sync(() => fn({ add: () => undefined })) },
   event: { subscribe: () => Stream.empty },
+  session: { hook: () => Effect.void },
 }
 const stateFile = join(TMP, "swarm.json")
 await Effect.runPromise(
@@ -258,6 +259,7 @@ const quotaSwarm = async (config: Record<string, unknown>, file: string, extra: 
     command: { transform: (fn: any) => Effect.sync(() => fn({ add: () => undefined })) },
     session: {
       get: ({ sessionID }: { sessionID: string }) => Effect.succeed(sessions[sessionID]),
+      hook: () => Effect.void,
       switchModel: (input: any) => Effect.sync(() => void switches.push(input)),
       synthetic: (input: any) => Effect.sync(() => void prompts.push(input)),
     },

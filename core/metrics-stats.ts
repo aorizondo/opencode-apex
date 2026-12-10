@@ -5,9 +5,10 @@
  * from memory (§8: under 50 ms, no full rescan per call). The panel is Spanish for the person;
  * the advice is terse English for the model.
  *
- * F4 adds: exploration rows (`[explor.]`, separate from live rows) and `/apex-swarm canary`, which only
+ * F3 adds cards in the stats and advice (metrics-cards.ts) and tier proposals (metrics-proposals.ts).
+ * F4 adds exploration rows (`[explor.]`, separate from live rows) and `/apex-swarm canary`, which only
  * prints how to run the battery (core/canary.ts). Canary lines never join attempts here.
- * Not yet: cards and proposals (F3), decay of old attempts (§7).
+ * Not yet: decay of old attempts (§7).
  */
 
 import { readdirSync, statSync } from "node:fs"
@@ -23,6 +24,8 @@ import {
   TASK_CLASSES,
   type AttemptView,
   type BaselineLine,
+  type CaseCard,
+  type LedgerLine,
   type Size,
   type TaskClass,
 } from "./metrics-ledger.js"
@@ -60,6 +63,8 @@ export interface Done {
   /** Exploration draw (F4): explored attempts are shown in their own rows. */
   explored: boolean
   propensity?: number
+  /** Delegation number of the step: above 1 is a re-delegation (rework, F3, experimental). */
+  attempt?: number
 }
 
 /** One joined attempt → one `Done`, or undefined if it is not a closed delegation with a class and a member. */
@@ -93,6 +98,7 @@ export function toDone(view: AttemptView): Done | undefined {
     text: [open.rationale, view.closeNote].filter(Boolean).join(" "),
     explored: view.explore?.explored === true,
     ...(view.explore ? { propensity: view.explore.propensity } : {}),
+    attempt: open.attempt,
   }
 }
 
@@ -301,12 +307,14 @@ export function renderSwarmStats(items: readonly Done[], options: { days: number
   const widths = header.map((_, i) => Math.max(...all.map((row) => (row[i] ?? "").length)))
   const line = (row: string[]) => row.map((cell, i) => (i <= 1 ? cell.padEnd(widths[i] ?? 0) : cell.padStart(widths[i] ?? 0))).join("  ")
   const thin = rows.some((row) => !row.base && row.cell.n < MIN_CONCLUSION_N)
+  const reworked = items.filter((d) => (d.attempt ?? 1) > 1).length
   return [
     `[apex · swarm] Intentos cerrados de los últimos ${options.days} días${options.cls ? ` (clase ${options.cls})` : ""}:`,
     ...all.map(line),
     "primer intento: k de n con intervalo creíble al 80 % (prior = tasa de la clase). real = N× lo estimado, con la calibración.",
     "(base): todos los integrantes de la clase, sin separar. " +
       (options.segment ? `Segmento «${options.segment}»: vistas bajo cada integrante; la fila principal sigue con todo el historial.` : ""),
+    `rework (experimental, sin validar): ${reworked} de ${items.length} delegaciones cerradas son re-delegaciones del mismo paso.`,
     thin
       ? `Con n < ${MIN_CONCLUSION_N} no se saca conclusión: los datos detectan integrantes malos, no eligen al mejor (§7).`
       : "",
@@ -348,8 +356,38 @@ export function confidenceOf(n: number, top?: { lo: number }, second?: { hi: num
   return !second || (top && top.lo > second.hi) ? "high" : "medium"
 }
 
-/** Compact advice: k of n by member, top first. Lean only from `MIN_CONCLUSION_N` attempts (§7 riesgo 1). */
-export function adviceText(items: readonly Done[], query: AdviceQuery): string {
+/**
+ * Best case card for the step (§8): same class, size adjacent, keyword overlap from SIMILAR, and an
+ * approach (cards without one stay out). Undefined if none is similar enough.
+ */
+export function matchCard(cards: readonly CaseCard[], query: AdviceQuery, keywords: ReadonlySet<string>): CaseCard | undefined {
+  const sizeIndex = query.size ? SIZES.indexOf(query.size) : -1
+  let best: { card: CaseCard; sim: number } | undefined
+  for (const card of cards) {
+    if (card.taskClass !== query.cls || !card.approach) continue
+    if (sizeIndex >= 0) {
+      const index = card.size ? SIZES.indexOf(card.size) : -1
+      if (index < 0 || Math.abs(index - sizeIndex) > 1) continue
+    }
+    const sim = jaccard(terms(`${card.summary} ${card.approach}`), keywords)
+    if (sim >= SIMILAR && (!best || sim > best.sim)) best = { card, sim }
+  }
+  return best?.card
+}
+
+/** One advice line from a card: member, first try or retried, minutes, approach (≤ 140 chars). */
+const caseLine = (card: CaseCard): string => {
+  const [role = "", model = "", variant = ""] = card.member.split("|")
+  const label = `${role} · ${model}${variant ? `#${variant}` : ""}`
+  const minutes = card.minutes !== undefined ? `, ${Math.round(card.minutes)} min` : ""
+  return `case: ${label}, ${card.firstTry ? "first try" : "retried"}${minutes}: ${(card.approach ?? "").slice(0, 140)}`
+}
+
+/**
+ * Compact advice: k of n by member, top first. Lean only from `MIN_CONCLUSION_N` attempts (§7 riesgo 1).
+ * With a matching card (§8) it shows 2 members and the card as the fifth line; the cap is 5 lines.
+ */
+export function adviceText(items: readonly Done[], query: AdviceQuery, cards: readonly CaseCard[] = []): string {
   const sizeIndex = query.size ? SIZES.indexOf(query.size) : -1
   const keywords = terms(query.keywords)
   const matched = items.filter((d) => {
@@ -366,7 +404,8 @@ export function adviceText(items: readonly Done[], query: AdviceQuery): string {
     .sort((a, b) => b.cell.mean - a.cell.mean || b.cell.n - a.cell.n)
   const confidence = confidenceOf(matched.length, members[0]?.cell, members[1]?.cell)
   const lines = [`${head}: ${matched.length} closed${keywords.size ? `, ${members.reduce((s, x) => s + x.similar, 0)} similar` : ""}`]
-  for (const member of members.slice(0, 3)) {
+  const card = matchCard(cards, query, keywords)
+  for (const member of members.slice(0, card ? 2 : 3)) {
     const c = member.cell
     lines.push(
       `${member.label}: ${c.k} of ${c.n} first-try (80%: ${pct(c.lo)}-${pct(c.hi)}%)` +
@@ -377,6 +416,7 @@ export function adviceText(items: readonly Done[], query: AdviceQuery): string {
   const top = members[0]
   const lean = top && top.cell.n >= MIN_CONCLUSION_N && (confidence === "medium" || confidence === "high") ? `lean: ${top.label}` : "no lean: n < 15 or thin data"
   lines.push(`confidence: ${confidence} (n ${matched.length}). ${lean}`)
+  if (card) lines.push(caseLine(card))
   return lines.join("\n")
 }
 
@@ -388,7 +428,7 @@ export function adviceReport(input: unknown, cache: LedgerCache, now: number): s
   if (raw.size !== undefined && size === undefined) return "Unknown size. Use S, M or L."
   const snapshot = cache.get()
   const items = doneList(snapshot.views, snapshot.baselines, now)
-  return adviceText(items, { cls: raw.class as TaskClass, ...(size ? { size } : {}), keywords: String(raw.keywords ?? "").slice(0, 500) })
+  return adviceText(items, { cls: raw.class as TaskClass, ...(size ? { size } : {}), keywords: String(raw.keywords ?? "").slice(0, 500) }, snapshot.cards)
 }
 
 // ---------------------------------------------------------------------------
@@ -459,17 +499,28 @@ export function fingerprint(dir: string): string {
   }
 }
 
+/** One card per step (`rootID:stepID`): the last line of the file wins (§8). */
+export function cardsOf(lines: readonly LedgerLine[]): CaseCard[] {
+  const byID = new Map<string, CaseCard>()
+  for (const line of lines) if (line.t === "card") byID.set(line.id, line)
+  return [...byID.values()]
+}
+
 export class LedgerCache {
   private key = "\u0000"
-  private snapshot: { views: AttemptView[]; baselines: BaselineLine[] } = { views: [], baselines: [] }
+  private snapshot: { views: AttemptView[]; baselines: BaselineLine[]; cards: CaseCard[] } = { views: [], baselines: [], cards: [] }
 
   constructor(readonly dir: string) {}
 
-  get(): { views: AttemptView[]; baselines: BaselineLine[] } {
+  get(): { views: AttemptView[]; baselines: BaselineLine[]; cards: CaseCard[] } {
     const key = fingerprint(this.dir)
     if (key !== this.key || key.startsWith("!")) {
       const lines = readLedger(this.dir)
-      this.snapshot = { views: mergeAttempts(lines), baselines: lines.filter((line): line is BaselineLine => line.t === "baseline") }
+      this.snapshot = {
+        views: mergeAttempts(lines),
+        baselines: lines.filter((line): line is BaselineLine => line.t === "baseline"),
+        cards: cardsOf(lines),
+      }
       this.key = key
     }
     return this.snapshot

@@ -50,6 +50,14 @@ export interface SessionCard {
   relatedShown?: string
   /** Raíz de la que nace esta sesión (bifurcación). */
   forkedFrom?: string
+  /** Plan activo de la raíz, saneado: objetivo y título del paso actual (relacionadas por plan, PLAN.md). */
+  plan?: RelatedPlan
+}
+
+/** Objetivo y paso actual de un plan, como los guarda la ficha. */
+export interface RelatedPlan {
+  readonly goal: string
+  readonly step?: string
 }
 
 export const READ_CAP = 200
@@ -89,6 +97,9 @@ export function cardOf(record: RootRecord, rootID: string = record.rootID): Sess
     },
     ...(typeof raw.relatedShown === "string" ? { relatedShown: raw.relatedShown } : {}),
     ...(typeof raw.forkedFrom === "string" ? { forkedFrom: raw.forkedFrom } : {}),
+    ...(raw.plan && typeof raw.plan.goal === "string"
+      ? { plan: { goal: raw.plan.goal, ...(typeof raw.plan.step === "string" ? { step: raw.plan.step } : {}) } }
+      : {}),
   }
 }
 
@@ -332,6 +343,7 @@ export interface RelatedQuery {
   readonly resources: readonly string[]
   readonly title?: string
   readonly project?: string
+  readonly plan?: RelatedPlan
 }
 
 export interface RelatedOptions {
@@ -353,11 +365,27 @@ export interface RelatedHit {
   /** Recursos en común (vacío si el proyecto queda fuera del grupo). */
   readonly shared: readonly string[]
   readonly titleSimilarity: number
+  /** Mismo plan: "step" si además comparten paso actual, "goal" si solo el objetivo. */
+  readonly planTie?: "step" | "goal"
+}
+
+/** Relación por plan: mismo objetivo y mismo paso → "step"; solo mismo objetivo → "goal". Pura. */
+export function planTieOf(query: RelatedPlan | undefined, card: RelatedPlan | undefined): "step" | "goal" | undefined {
+  if (!query || !card || query.goal !== card.goal) return undefined
+  return query.step !== undefined && query.step === card.step ? "step" : "goal"
+}
+
+/** Lo que comparten dos sesiones para las peticiones: recursos y/o plan. Vacío si no comparten nada. */
+export function relatedTail(hit: RelatedHit): string {
+  const parts = [hit.shared.length > 0 ? `shared: ${hit.shared.join(", ")}` : "", hit.planTie ? `same plan ${hit.planTie}` : ""].filter(
+    (part) => part !== "",
+  )
+  return parts.length > 0 ? ` · ${parts.join(" · ")}` : ""
 }
 
 /**
- * Sesiones de otros árboles relacionadas con la consulta: por recursos en común, o por
- * título parecido. Activas primero, luego las más recientes. Sin entradas de la propia raíz.
+ * Sesiones de otros árboles relacionadas con la consulta: por recursos en común, por título parecido
+ * o por plan (mismo objetivo o paso). Activas primero, luego las más recientes. Sin entradas de la propia raíz.
  */
 export function findRelated(
   cards: readonly SessionCard[],
@@ -376,7 +404,8 @@ export function findRelated(
     const shareable = sameProject || sameGroup(query.project, card.project, options.groups)
     const shared = shareable ? sharedAll : []
     const similarity = jaccard(titleSelf, titleWords(card.title))
-    if (shared.length === 0 && similarity < options.similarity) continue
+    const planTie = planTieOf(query.plan, card.plan)
+    if (shared.length === 0 && similarity < options.similarity && planTie === undefined) continue
     hits.push({
       rootID: card.rootID,
       ...(card.title ? { title: card.title } : {}),
@@ -385,6 +414,7 @@ export function findRelated(
       active: options.now - at <= options.activeWindowMs,
       shared,
       titleSimilarity: similarity,
+      ...(planTie ? { planTie } : {}),
     })
   }
   hits.sort((a, b) => Number(b.active) - Number(a.active) || b.lastActivityAt - a.lastActivityAt)

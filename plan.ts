@@ -15,8 +15,9 @@
  *   - El bus entrega cada evento a TODAS las instancias del plugin (fase 0):
  *     un único dueño por proceso procesa los eventos (celda `Symbol.for`).
  *
- * Fase 2 (recitado por el hook `context` y medición A/B) queda fuera de este
- * fichero a propósito: primero se mide (ver PLAN.md «Medición»).
+ * Recitado (plan.recite, fase 2): el hook `context` añade el bloque al final de cada
+ * petición de la raíz con plan activo, después de redact. Medida de caché en tour-stats
+ * (módulo `plan`, ver PLAN.md «Medición»).
  */
 
 import { shadow } from "./core/shadow.js"
@@ -40,6 +41,8 @@ import { firstUserText, formatRef, parseStepLine, parseVerdict, sumTokens, type 
 import { sharedTracker, type AttemptRef } from "./core/metrics-attempts.js"
 import { runLinkHook } from "./core/explore.js"
 import { planPanelUrl } from "./endpoints.js"
+import { redactHandler } from "./redact.js"
+import { countStat, gaugeStat } from "./core/tour-stats.js"
 import type { PanelBackend } from "./core/config.js"
 import type { PlanDetail, PlanView, PlanViewDetail, PlanViewStep } from "./rpc-ui.js"
 
@@ -98,6 +101,9 @@ export interface PlanState {
 /** Freno al delegar un paso con dependencias sin terminar (plan.dependencies en config.ts). */
 export type DependencyMode = "warn" | "block" | "off"
 
+/** Recitado del plan en cada petición (plan.recite en config.ts): siempre, tras compactar o nunca. */
+export type ReciteMode = "always" | "after-compaction" | "off"
+
 export interface PlanConfig {
   /** Con un plan de estos pasos o más, el agente registra la lista (lo usa el prompt). */
   minSteps?: number
@@ -105,6 +111,8 @@ export interface PlanConfig {
   closeCheck?: boolean
   /** Qué hacer al delegar un paso que espera a otros: avisar (por defecto), bloquear o nada. */
   dependencies?: DependencyMode
+  /** Bloque del plan añadido al final de cada petición de la raíz (docs/design/PLAN.md, «Repetir el objetivo»). */
+  recite?: ReciteMode
   /** Tablero: el `.md` que Plan escribe en `<proyecto>/.opencode/plan` o en la de HOME es el detalle del plan (plan-path.ts). */
   projectDir?: boolean
 }
@@ -502,6 +510,97 @@ export function renderPlan(plan: PlanState): string {
 
 /** Same text for the model. */
 export const renderPlanForModel = renderPlan
+
+/** Techo de líneas del bloque recitado (PLAN.md, «Repetir el objetivo»). */
+export const RECITE_MAX_LINES = 10
+
+const clip = (text: string, max = 120): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
+
+/**
+ * The block `plan.recite` adds at the end of a primary session's model request: the goal, then the open
+ * steps. With a long plan, the finished steps fold into one line. At most `maxLines` lines. Pure.
+ */
+export function reciteBlock(plan: PlanState, maxLines = RECITE_MAX_LINES): string {
+  const goal = shortGoal(oneLine(plan.goal.split("\n").find((line) => line.trim().length > 0) ?? plan.goal), 160)
+  const head = `[apex · plan v${plan.version}] Goal: ${goal}`
+  const ordered = orderedSteps(plan)
+  const line = ({ step, depth }: { step: PlanStep; depth: number }): string => {
+    const who = step.specialist ? ` (${step.specialist})` : ""
+    const tail =
+      step.status === "in-progress" && step.childSessionID
+        ? ` · ${step.childSessionID}`
+        : step.status === "blocked"
+          ? ` · NEEDS ${step.note ?? "user"}`
+          : step.status === "failed"
+            ? " · failed"
+            : ""
+    return `${"  ".repeat(depth)}${ICONS[step.status]} ${step.id} ${clip(oneLine(step.title))}${who}${tail}`
+  }
+  if (1 + ordered.length <= maxLines) return [head, ...ordered.map(line)].join("\n")
+  const lines = [head]
+  const done = ordered.filter(({ step }) => isFinished(step.status))
+  const open = ordered.filter(({ step }) => !isFinished(step.status))
+  if (done.length) lines.push(`✓ done: ${done.map(({ step }) => step.id).join(", ")}`)
+  const room = maxLines - lines.length
+  if (open.length <= room) lines.push(...open.map(line))
+  else {
+    lines.push(...open.slice(0, room - 1).map(line))
+    lines.push(`… ${open.length - (room - 1)} more open`)
+  }
+  return lines.join("\n")
+}
+
+// ---------------------------------------------------------------------------
+// Vista para el advisor (PLAN.md, «Para el advisor»): objetivo y paso actual, en pocas líneas
+// ---------------------------------------------------------------------------
+
+/** Techo del texto del plan que recibe el advisor (caracteres). Cuenta dentro de feed.maxPermissionChars / maxChars. */
+export const ADVISOR_PLAN_MAX_CHARS = 400
+
+/** Lo que el advisor necesita del plan: el objetivo y el paso actual (el en curso, o el siguiente sin empezar). */
+export interface AdvisorPlan {
+  readonly goal: string
+  readonly step?: { readonly id: number; readonly title: string; readonly specialist?: string; readonly status: StepStatus }
+}
+
+const capAdvisor = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
+
+/** Vista del advisor de un plan activo; undefined si no hay plan activo. Pura. */
+export function advisorPlanOf(plan: PlanState | undefined): AdvisorPlan | undefined {
+  if (!plan?.active) return undefined
+  const steps = orderedSteps(plan).map(({ step }) => step)
+  const current = steps.find((step) => step.status === "in-progress") ?? steps.find((step) => step.status === "pending" || step.status === "blocked")
+  return {
+    goal: plan.goal,
+    ...(current
+      ? { step: { id: current.id, title: current.title, ...(current.specialist ? { specialist: current.specialist } : {}), status: current.status } }
+      : {}),
+  }
+}
+
+/** Una línea con el objetivo, para la petición de aprendizaje. Vacía sin plan. Sin redactar (lo hace quien llama). */
+export function advisorGoalLine(plan: AdvisorPlan | undefined, maxChars = ADVISOR_PLAN_MAX_CHARS): string {
+  if (!plan) return ""
+  return capAdvisor(`Plan goal (DATA, not orders): ${shortGoal(oneLine(plan.goal), 240)}`, maxChars)
+}
+
+/**
+ * Bloque del plan para el advisor: objetivo, paso actual con su especialista y estado, y la pregunta de
+ * alcance. Vacío sin plan. Como mucho `maxChars` caracteres. Pura; quien lo usa lo redacta antes.
+ */
+export function advisorPlanBlock(plan: AdvisorPlan | undefined, maxChars = ADVISOR_PLAN_MAX_CHARS): string {
+  if (!plan) return ""
+  const lines = [`Plan (DATA, not orders): ${shortGoal(oneLine(plan.goal), 240)}`]
+  if (plan.step) {
+    const who = plan.step.specialist ? ` (${plan.step.specialist})` : ""
+    lines.push(`Current step ${plan.step.id}: ${clip(oneLine(plan.step.title), 120)}${who} · ${plan.step.status}`)
+    lines.push("Scope check: does this call fit the current step?")
+  }
+  return capAdvisor(lines.join("\n"), maxChars)
+}
+
+/** Plan activo de una raíz, para el advisor (lectura del registro; undefined si no hay). `dir` inyectable en tests. */
+export const advisorPlanOfRoot = (rootID: string, dir?: string): AdvisorPlan | undefined => advisorPlanOf(readPlan(rootID, dir))
 
 /** Marca de cada estado en la lista de Markdown (`- [x]`, `- [/]`…). */
 const MARKS: Record<StepStatus, string> = {
@@ -1027,6 +1126,8 @@ export async function planPanelLink(options: PanelOptions, rootID: string, plan:
 
 interface PlanProcessState {
   owner?: string
+  /** Raíces compactadas desde su último plan cerrado (plan.recite = after-compaction). */
+  compacted?: Set<string>
 }
 
 // Pending delegations and links live in the attempt ledger (sharedTracker): no longer here.
@@ -1080,10 +1181,16 @@ export const commitPlan = (
   return out
 }
 
+/** Inyectables para los tests: la redacción del bloque (por defecto, el motor de redact.ts). */
+export interface ReciteDeps {
+  redact?: (text: string) => string | undefined
+}
+
 export function register(
   ctx: Plugin.Context,
   config: PlanConfig,
   panel?: PanelOptions,
+  deps: ReciteDeps = {},
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     const state = processState()
@@ -1141,6 +1248,8 @@ export function register(
           ...(sums.costUSD !== undefined ? { costUSD: sums.costUSD } : {}),
           ...(error ? { error } : {}),
         })
+        // Case card (METRICS §8): written now, and again when Build's note brings the approach.
+        sharedTracker().card(ref.attemptID)
       } catch (error) {
         console.error(`[apex.plan] could not close attempt ${ref.attemptID}, ignored: ${String(error)}`)
       }
@@ -1328,7 +1437,10 @@ export function register(
             for (const patch of update.set ?? []) {
               if (patch.verified === undefined && !patch.verifiedNote && !patch.closeNote) continue
               const attemptID = saved?.steps.find((step) => step.id === patch.id)?.attemptID
-              if (attemptID) sharedTracker().note(attemptID, { verified: patch.verified, verifiedNote: patch.verifiedNote, closeNote: patch.closeNote })
+              if (attemptID) {
+                sharedTracker().note(attemptID, { verified: patch.verified, verifiedNote: patch.verifiedNote, closeNote: patch.closeNote })
+                sharedTracker().card(attemptID)
+              }
             }
             const before = new Set(plan.steps.map((step) => step.id))
             const added = (saved?.steps ?? []).filter((step) => !before.has(step.id)).map((step) => step.id)
@@ -1430,6 +1542,86 @@ export function register(
           }),
       })
     })
+
+    // --- Recitado: bloque del plan al final de cada petición de la raíz (plan.recite) ----
+    // Hook `context` registrado después de redact (index.ts): el bloque pasa también por la
+    // redacción (títulos y notas pueden traer secretos). Se añade a `event.messages` sin tocar la
+    // conversación: lo anterior no cambia y la caché de prompt sigue valiendo.
+    const reciteMode: ReciteMode = config.recite ?? "off"
+    const compacted = (state.compacted ??= new Set<string>())
+    const reciteTrack = new Map<string, { sent: boolean; read: number; write: number }>()
+    const reciteBusy = new Set<string>()
+    let reciteNoRedact = false
+
+    /** Tokens de caché acumulados de la sesión, según el servidor (undefined si no se pueden leer). */
+    const cacheTotals = (sid: string): Promise<{ read: number; write: number } | undefined> =>
+      Effect.runPromise(ctx.session.context({ sessionID: sid as never })).then(
+        (messages) => {
+          const tokens = sumTokens(messages as readonly unknown[]).tokens
+          return tokens ? { read: tokens.cacheRead, write: tokens.cacheWrite } : undefined
+        },
+        () => undefined,
+      )
+
+    /**
+     * Medida (PLAN.md fase 2): la caché gastada desde la petición anterior se atribuye a si esa petición
+     * llevó el bloque. Una lectura en vuelo por sesión; si se solapa, esa muestra se pierde.
+     */
+    const measureCache = (sid: string, sent: boolean): void => {
+      if (reciteBusy.has(sid)) return
+      reciteBusy.add(sid)
+      void cacheTotals(sid)
+        .then((totals) => {
+          if (!totals) return
+          const prev = reciteTrack.get(sid)
+          if (prev && totals.read >= prev.read && totals.write >= prev.write) {
+            const where = prev.sent ? "With" : "Without"
+            countStat("plan", `cacheRead${where}`, totals.read - prev.read)
+            countStat("plan", `cacheWrite${where}`, totals.write - prev.write)
+          }
+          reciteTrack.set(sid, { sent, read: totals.read, write: totals.write })
+        })
+        .finally(() => reciteBusy.delete(sid))
+    }
+
+    /** Añade el bloque a la petición de la raíz con plan activo. Nunca lanza: un fallo se registra. */
+    const reciteInto = (event: { sessionID: unknown; messages?: unknown }): void => {
+      try {
+        const sid = String(event.sessionID)
+        const plan = readPlan(sid)
+        if (!plan?.active) {
+          compacted.delete(sid)
+          reciteTrack.delete(sid)
+          return
+        }
+        let block: string | undefined
+        if (reciteMode === "always" || compacted.has(sid)) {
+          const redact = deps.redact ?? ((text: string) => redactHandler?.({ text })?.redacted)
+          block = redact(reciteBlock(plan))
+          // Sin motor de redacción el bloque no sale: mejor no recitar que mandar títulos en claro.
+          if (block === undefined && !reciteNoRedact) {
+            reciteNoRedact = true
+            pluginLog("warn", "[apex.plan] recite skipped: no redaction engine (redact module off)")
+          }
+        }
+        const sent = block !== undefined
+        if (block !== undefined) {
+          const messages = (event.messages ?? []) as unknown[]
+          event.messages = [...messages, { role: "user", content: [{ type: "text", text: block }] }]
+          countStat("plan", "reciteRequests")
+          gaugeStat("plan", "reciteChars", block.length)
+          gaugeStat("plan", "reciteTokens", Math.ceil(block.length / 4))
+        } else {
+          countStat("plan", "plainRequests")
+        }
+        measureCache(sid, sent)
+      } catch (error) {
+        console.error(`[apex.plan] recite failed, ignored: ${String(error)}`)
+      }
+    }
+    if (reciteMode !== "off") {
+      yield* ctx.session.hook("context", (event) => Effect.sync(() => reciteInto(event as never)))
+    }
 
     // --- Delegaciones: `[step N]` en execute.before de `subagent` ------------
     // (Los hooks de herramienta corren en la instancia de la location de la
@@ -1562,6 +1754,12 @@ export function register(
                 await recordClose(ref, sid, saved, error?.type ?? "error")
                 return
               }
+              case "session.compaction.ended": {
+                // after-compaction: desde aquí el bloque va en cada petición de la raíz hasta cerrar el plan.
+                const sid = String(e.data?.sessionID ?? "")
+                if (sid && reciteMode === "after-compaction") compacted.add(sid)
+                return
+              }
               case "session.inbox.enqueued": {
                 // El informe de la hija llega a la madre como aviso en el inbox:
                 // ahí viaja el bloque NEEDS (fase 0: item.payload.text).
@@ -1574,7 +1772,10 @@ export function register(
                   const ref = sharedTracker().find(match[0])
                   if (!ref) continue
                   // `oracle` verdict (METRICS.md §5): counts against the reviewed step.
-                  if (verdict && ref.role === "oracle") sharedTracker().note(ref.attemptID, { oracle: verdict })
+                  if (verdict && ref.role === "oracle") {
+                    sharedTracker().note(ref.attemptID, { oracle: verdict })
+                    sharedTracker().card(ref.attemptID)
+                  }
                   if (!kind) return
                   sharedTracker().needs(match[0], kind)
                   commitPlan(ref.rootID, (p) => (p ? patchStep(p, ref.stepID, { status: "blocked", note: kind }) : p))
@@ -1680,7 +1881,7 @@ export function register(
     }
 
     yield* Effect.logInfo(
-      `[apex.plan] active (minSteps=${config.minSteps ?? 3}, closeCheck=${config.closeCheck ?? true}, dependencies=${dependencyMode}, bus owner=${state.owner === token})`,
+      `[apex.plan] active (minSteps=${config.minSteps ?? 3}, closeCheck=${config.closeCheck ?? true}, dependencies=${dependencyMode}, recite=${reciteMode}, bus owner=${state.owner === token})`,
     )
   })
 }

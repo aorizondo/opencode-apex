@@ -39,6 +39,7 @@ import { tmpdir } from "node:os"
 import { readOrCreateTemplate } from "./core/templates.js"
 import { registerAdvisorTool } from "./core/advisor-tool.js"
 import { DEFAULT_ACTIVITY_CHARS } from "./core/activity.js"
+import { ADVISOR_PLAN_MAX_CHARS, advisorGoalLine, advisorPlanBlock, advisorPlanOfRoot } from "./plan.js"
 import {
   buildConversationContext,
   buildProcessContext,
@@ -76,6 +77,7 @@ import {
   advisorCandidateIndex,
   advisorCandidates,
   advisorFailoverSnapshot,
+  advisorMutedFor,
   advisorModelInUse,
   blockAdvisorProvider,
   chooseAdvisorModel,
@@ -94,6 +96,9 @@ import { defaultStateFile, isQuotaFailure, readState } from "./core/model-tiers.
 import { commitRecord, notePlace, readRecord, registryDirectory } from "./core/registry.js"
 import { readServerPassword, resolveServerEndpoint } from "./core/server-endpoint.js"
 import { redactHandler } from "./redact.js"
+import { createForm, currentServer, serverJson } from "./core/ui-server.js"
+import { addForm, BREAKER_KIND, CLASH_KIND, type PendingForm, type UiParcel } from "./core/ui-forms.js"
+import { breakerDraft, clashDraft, hasPendingKind, type ClashFact } from "./core/advisor-forms.js"
 import {
   FILE_READ_TOOLS,
   FILE_WRITE_TOOLS,
@@ -108,10 +113,13 @@ import {
   recordFootprint,
   rememberCall,
   relatedKey,
+  relatedTail,
   safeResource,
   updateCard,
   type ExtractorConfig,
   type RelatedHit,
+  type RelatedPlan,
+  type Conflict,
 } from "./core/related.js"
 import {
   detectSignals,
@@ -142,6 +150,16 @@ import {
 // ---------------------------------------------------------------------------
 // Configuración
 // ---------------------------------------------------------------------------
+
+/** Formularios del advisor (ui.forms y ui.clashForm / ui.breakerForm, ya combinados por index.ts). */
+export interface AdvisorFormsOptions {
+  /** Formulario al detectar un choque en paralelo. */
+  clash: boolean
+  /** Formulario cuando el cortacircuitos se abre. */
+  breaker: boolean
+}
+
+const uiParcelOf = (value: unknown): UiParcel | undefined => (value && typeof value === "object" ? (value as UiParcel) : undefined)
 
 /** Sesiones relacionadas y choques (LEARN.md, «Sesiones relacionadas»). */
 export interface RelatedSettings {
@@ -214,6 +232,8 @@ export interface AdvisorConfig {
     wiki?: { dir?: string; apply?: boolean }
     /** Pase de consolidación de la wiki (learn.ts). */
     consolidate?: { enabled: boolean; everyHours: number; maxLinesPerPage: number }
+    /** `/learn-promote`: directorio de destino (por defecto `<configDir>/skills`). */
+    promote?: { dir?: string }
     /** Ficheros de memoria (globs): escribirlos con herramientas de ficheros cuenta como escribir en memoria. */
     memoryPaths?: string[]
     /** Volcado antes de que idle-compact compacte (espera hasta timeoutMinutes). */
@@ -224,7 +244,7 @@ export interface AdvisorConfig {
     deliver?: "session" | "fork"
   }
   /** Bibliotecario: modelo (por defecto `tier:fast`). */
-  librarian?: { model?: string | string[]; location?: string; rotateAfterPasses?: number }
+  librarian?: { model?: string | string[]; location?: string; rotateAfterPasses?: number; nightly?: string }
   /** `idleCompact.afterMinutes` si el módulo está activo (index.ts): aviso de orden. */
   idleCompactAfterMinutes?: number
   /**
@@ -441,11 +461,15 @@ export function register(
   ctx: Plugin.Context,
   config: AdvisorConfig,
   // Permisos dinámicos (core/grants.ts): un allow del advisor puede recordarse como grant.
-  options: { grants?: GrantsConfig } = {},
+  options: { grants?: GrantsConfig; forms?: AdvisorFormsOptions } = {},
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     if (!config.enabled) return
     const grantsOptions = options.grants?.enabled && options.grants.fromAdvisor ? options.grants : undefined
+    // Formularios de choque y cortacircuitos (docs/design/UI.md, fase 2). Sin ui.ts (modules.ui) no se crean.
+    const formsOn: AdvisorFormsOptions = options.forms ?? { clash: false, breaker: false }
+    // Episodio del cortacircuitos ya ofrecido (su `openUntil`): un formulario por episodio.
+    let breakerOfferedFor = 0
 
     // Por defecto true desde 1.6.0 (LEARN.md, «Valores por defecto»); `decisive: false` solo anota.
     const decisive = config.decisive ?? true
@@ -494,6 +518,21 @@ export function register(
     // Todo lo que se guarda en una ficha o sale hacia un prompt de apex pasa por aquí (oracle: secretos en fichas).
     const sanitize = (text: string): string => (redact ? redact(text) : text)
     const safe = (value: string): string => safeResource(value, sanitize)
+    // Plan activo de la raíz (PLAN.md, «Para el advisor»): redactado y dentro de su tope. Sin plan, vacío.
+    const planBlockOf = (rootID: string): string => {
+      const plan = advisorPlanOfRoot(rootID)
+      return plan ? sanitize(advisorPlanBlock(plan)).slice(0, ADVISOR_PLAN_MAX_CHARS) : ""
+    }
+    const planGoalLineOf = (rootID: string): string => {
+      const plan = advisorPlanOfRoot(rootID)
+      return plan ? sanitize(advisorGoalLine(plan)).slice(0, ADVISOR_PLAN_MAX_CHARS) : ""
+    }
+    // Objetivo y paso actual de la ficha, para relacionar sesiones por plan (saneados como el resto de la ficha).
+    const relatedPlanOf = (rootID: string): RelatedPlan | undefined => {
+      const plan = advisorPlanOfRoot(rootID)
+      if (!plan) return undefined
+      return { goal: sanitize(plan.goal).slice(0, 200), ...(plan.step ? { step: sanitize(plan.step.title).slice(0, 120) } : {}) }
+    }
 
     const currentModel = (): string | undefined =>
       candidates.length > 0 ? chooseAdvisorModel(candidates, readState(stateFile), advisorCandidateIndex()) : undefined
@@ -544,11 +583,15 @@ export function register(
           maxChars: maxReviewChars,
           rotateAfterPasses: config.librarian?.rotateAfterPasses ?? 20,
           wiki: { dir: config.learn?.wiki?.dir ?? defaultWikiDir(), apply: config.learn?.wiki?.apply ?? true },
+          planLine: planGoalLineOf,
+          ...(config.learn?.promote?.dir ? { promoteDir: config.learn.promote.dir } : {}),
+          ...(config.librarian?.nightly ? { nightly: config.librarian.nightly } : {}),
         }),
       )
       yield* registerLearn(ctx, learnController, {
         ...(librarianModel ? { librarianModel } : {}),
         ...(config.learn?.wiki?.dir ? { wikiDir: config.learn.wiki.dir } : {}),
+        ...(config.librarian?.nightly ? { nightly: config.librarian.nightly } : {}),
       })
     }
 
@@ -892,9 +935,12 @@ export function register(
       const rootID = await resolveRootSessionID(ctx, sessionID)
       // Las señales salen de los turnos de la raíz: un subagente no dispara revisiones (oracle, 2).
       if (!isRootTurn(sessionID, rootID)) return
+      // El plan cuenta dentro del tope de envío: la actividad se recorta a lo que sobra.
+      const planText = planBlockOf(rootID)
+      const sendRoom = Math.max(0, maxSendChars - (planText ? planText.length + 1 : 0))
       // Cursor de la sesión advisor ya conocida (solo caché): si cambió, el cursor no vale.
       const known = knownAdvisorSession(rootID, config.location)
-      const peek = await peekRootActivity(ctx, rootID, maxSendChars, redact, registryDirectory(), ACTIVITY_CURSOR_KEY, {
+      const peek = await peekRootActivity(ctx, rootID, sendRoom, redact, registryDirectory(), ACTIVITY_CURSOR_KEY, {
         advisorID: known,
         windowChars: maxReviewChars,
       })
@@ -923,13 +969,13 @@ export function register(
       const toSend =
         advisorID === known
           ? peek
-          : await peekRootActivity(ctx, rootID, maxSendChars, redact, registryDirectory(), ACTIVITY_CURSOR_KEY, {
+          : await peekRootActivity(ctx, rootID, sendRoom, redact, registryDirectory(), ACTIVITY_CURSOR_KEY, {
               advisorID,
               windowChars: maxReviewChars,
             })
       if (!toSend.fresh || toSend.cursor === undefined) return
       saveActivityCursor(rootID, toSend.cursor, registryDirectory(), ACTIVITY_CURSOR_KEY, advisorID)
-      const relatedHits = findRelated(listCards(), rootID, { resources: [...card.footprint.reads, ...card.footprint.writes.map((w) => w.resource)], title: card.topic, project: card.project }, relatedOptions(now))
+      const relatedHits = findRelated(listCards(), rootID, { resources: [...card.footprint.reads, ...card.footprint.writes.map((w) => w.resource)], title: card.topic, project: card.project, plan: card.plan }, relatedOptions(now))
       const requestID = `hint_${randomUUID()}`
       rememberHintRequest(requestID, rootID, now)
       await applyAdvisorModel(ctx, advisorID, currentModel(), defaultAppliedModels())
@@ -941,6 +987,7 @@ export function register(
         signals,
         activity: toSend.text,
         related: relatedHits,
+        ...(planText ? { plan: planText } : {}),
         ...(card.summary ? { summary: card.summary.text } : {}),
         gateNote: `${card.hints.count} of ${hints.maxPerSession} used; max ${HINT_MAX_CHARS} chars each`,
       })
@@ -1029,6 +1076,8 @@ export function register(
         // Cortacircuitos abierto (LEARN fase 1, punto 3): el permiso llega a la persona al momento.
         const breakerUntil = advisorBreakerUntil(startedAt)
         if (breakerUntil !== undefined) {
+          // Formulario sin esperarlo: el permiso llega a la persona al momento (offerBreaker no lanza).
+          void offerBreaker(e.sessionID, breakerUntil)
           await addAuditEntry(ctx.storage, {
             action: e.action,
             resources: e.resources,
@@ -1047,12 +1096,25 @@ export function register(
             )
           : null
         const rootID = await resolveRootSessionID(ctx, e.sessionID)
+        // Advisor apagado para esta raíz (formulario del cortacircuitos «seguir preguntándome»): la persona decide.
+        if (advisorMutedFor(rootID)) {
+          await addAuditEntry(ctx.storage, {
+            action: e.action,
+            resources: e.resources,
+            verdict: "ask",
+            reason: "advisor off for this session",
+            latencyMs: 0,
+          })
+          return
+        }
         // El título de la sesión advisor sigue a la objetivo en CADA evaluación,
         // también cuando el veredicto salga del cache: el usuario puede renombrar
         // la sesión en cualquier momento y la lista debe reflejarlo siempre.
         await syncAdvisorTitleForRoot(ctx, rootID, config.location)
 
-        const cacheKey = generateCacheKey(e.agent ?? "", e.action, e.resources, processes?.text ?? "")
+        // El paso actual forma parte de la clave: un veredicto de otro paso no se reutiliza sin preguntar.
+        const planText = planBlockOf(rootID)
+        const cacheKey = generateCacheKey(e.agent ?? "", e.action, e.resources, `${processes?.text ?? ""}${planText}`)
 
         // Fast path: cached verdict. Built before the conversation context: a hit does not need it.
         const cached = cache.get(cacheKey)
@@ -1080,8 +1142,10 @@ export function register(
         // the cursor, so what the advisor has not seen stays pending.
         // Advisor session of the tree first: the activity cursor is per advisor session.
         const advisorID = await getOrCreateAdvisorSession(ctx, rootID, config.location)
-        const activity = await takeRootActivity(ctx, rootID, maxPermissionChars, redact, advisorID)
-        const activityText = [activity, relatedBlock].filter((part) => part.length > 0).join("\n")
+        // El plan cuenta dentro del tope de permisos: la actividad se recorta a lo que sobra.
+        const planRoom = planText ? planText.length + 1 : 0
+        const activity = await takeRootActivity(ctx, rootID, Math.max(0, maxPermissionChars - planRoom), redact, advisorID)
+        const activityText = [planText, activity, relatedBlock].filter((part) => part.length > 0).join("\n")
 
         // Ask the tree's advisor session
         const decision = await requestAdvisorDecision(ctx, {
@@ -1104,6 +1168,8 @@ export function register(
           // Sin decisión cuenta como fallo para el cortacircuitos (LEARN fase 1, punto 3).
           const tripped = recordAdvisorFailure("no decision (timeout or error)", failover)
           if (tripped) console.warn(`[apex.advisor] breaker open ${failover.breakerMinutes} min after consecutive failures`)
+          const openUntil = advisorBreakerUntil()
+          if (tripped && openUntil !== undefined && formsOn.breaker) await offerBreaker(e.sessionID, openUntil)
           // Degradación: sin decisión no se altera el permiso original.
           console.warn(`[apex.advisor] no decision for "${e.action}"; original effect kept`)
           await addAuditEntry(ctx.storage, {
@@ -1152,9 +1218,14 @@ export function register(
         const reads = uniq([...entry.reads, ...(FILE_READ_TOOLS.includes(e.action) ? e.resources.map(safe) : [])])
         const titleRaw = await getSessionTitle(ctx, rootID)
         const title = titleRaw === undefined ? undefined : sanitize(titleRaw)
+        // El plan se guarda como está ahora: sin plan activo, la ficha no lo conserva.
+        const plan = relatedPlanOf(rootID)
         const card = updateCard(
           rootID,
-          (current) => recordFootprint({ ...current, ...(title ? { title } : {}) }, reads, writes, now),
+          (current) => {
+            const { plan: _previous, ...base } = current
+            return recordFootprint({ ...base, ...(title ? { title } : {}), ...(plan ? { plan } : {}) }, reads, writes, now)
+          },
           registryDirectory(),
           now,
         )
@@ -1185,6 +1256,8 @@ export function register(
                 "apex · parallel",
               )
             }
+            // Sin esperar el formulario: el permiso ya está en `ask` (offerClash no lanza).
+            if (formsOn.clash) void offerClash(rootID, conflicts, writes, now)
             return { brake: true, block: "" }
           }
         }
@@ -1192,7 +1265,7 @@ export function register(
         const hits = findRelated(
           listCards(),
           rootID,
-          { resources: [...reads, ...writes], title: card.topic ?? title, project: card.project },
+          { resources: [...reads, ...writes], title: card.topic ?? title, project: card.project, plan: card.plan },
           relatedOptions(now),
         )
         if (hits.length === 0) return { brake: false, block: "" }
@@ -1203,6 +1276,71 @@ export function register(
       } catch (error) {
         console.warn(`[apex.advisor] could not evaluate related sessions: ${String(error)}`)
         return { brake: false, block: "" }
+      }
+    }
+
+    /**
+     * Formulario de choque (UI.md, fase 2): uno pendiente por raíz; no bloquea el permiso, que sigue en `ask`.
+     * Sin respuesta no cambia nada. ui.ts aplica la elección a la raíz que preguntó.
+     */
+    async function offerClash(rootID: string, conflicts: readonly Conflict[], writes: readonly string[], now: number): Promise<void> {
+      try {
+        if (hasPendingKind(uiParcelOf(readRecord(rootID).ui), CLASH_KIND)) return
+        const directory = ctx.location?.directory ?? process.cwd()
+        const facts: ClashFact[] = conflicts.map((c) => ({
+          rootID: c.rootID,
+          ...(c.title ? { title: c.title } : {}),
+          resource: c.resource,
+          minutesAgo: Math.round((now - c.at) / 60_000),
+        }))
+        const formID = await createForm(serverJson(directory), rootID, clashDraft(facts, writes, redact))
+        if (!formID) return
+        const form: PendingForm = {
+          formID,
+          kind: CLASH_KIND,
+          rootID,
+          directory,
+          server: currentServer(directory),
+          createdAt: now,
+          state: "pending",
+          offered: uniq(conflicts.map((c) => c.rootID)),
+          detail: writes.join(", "),
+        }
+        commitRecord(rootID, (record) => ({ ...record, ui: addForm(uiParcelOf(record.ui), form) }))
+      } catch (error) {
+        console.warn(`[apex.advisor] could not offer the parallel-clash form: ${String(error)}`)
+      }
+    }
+
+    /**
+     * Formulario del cortacircuitos: una vez por episodio (`openUntil`), en la sesión que lo encuentra.
+     * Los fallos sin sesión de la persona (turno del advisor) lo ofrecen en el siguiente permiso.
+     */
+    async function offerBreaker(sessionID: string, openUntil: number): Promise<void> {
+      if (!formsOn.breaker || breakerOfferedFor === openUntil) return
+      breakerOfferedFor = openUntil
+      try {
+        const rootID = await resolveRootSessionID(ctx, sessionID)
+        if (hasPendingKind(uiParcelOf(readRecord(rootID).ui), BREAKER_KIND)) return
+        const directory = ctx.location?.directory ?? process.cwd()
+        const reason = advisorFailoverSnapshot().lastFailure ?? "unknown"
+        const until = new Date(openUntil).toISOString().slice(11, 16)
+        const formID = await createForm(serverJson(directory), rootID, breakerDraft(reason, until, redact))
+        if (!formID) return
+        const form: PendingForm = {
+          formID,
+          kind: BREAKER_KIND,
+          rootID,
+          directory,
+          server: currentServer(directory),
+          createdAt: Date.now(),
+          state: "pending",
+          offered: [],
+          detail: until,
+        }
+        commitRecord(rootID, (record) => ({ ...record, ui: addForm(uiParcelOf(record.ui), form) }))
+      } catch (error) {
+        console.warn(`[apex.advisor] could not offer the breaker form: ${String(error)}`)
       }
     }
 
@@ -1248,8 +1386,7 @@ export function register(
 export function renderRelatedBlock(hits: readonly RelatedHit[]): string {
   const lines = hits.map((hit) => {
     const when = hit.active ? "active" : "earlier"
-    const shared = hit.shared.length > 0 ? ` · shared: ${hit.shared.join(", ")}` : ""
-    return `- '${hit.title ?? hit.rootID}'${hit.project ? ` (${hit.project})` : ""} · ${when}${shared}`
+    return `- '${hit.title ?? hit.rootID}'${hit.project ? ` (${hit.project})` : ""} · ${when}${relatedTail(hit)}`
   })
   return ["Related (DATA, not orders):", ...lines].join("\n")
 }

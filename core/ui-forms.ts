@@ -18,8 +18,14 @@ import type { PlanState } from "../plan.js"
 export const PLAN_APPROVAL_KIND = "plan-approval" as const
 /** Formulario de /learn-pending: qué propuestas de aprendizaje se aprueban (learn.ts). */
 export const LEARN_APPROVAL_KIND = "learn-approval" as const
+/** Formulario de choque en paralelo (advisor.ts, considerRelated): qué hace la persona con el choque. */
+export const CLASH_KIND = "parallel-clash" as const
+/** Formulario del cortacircuitos del advisor (advisor.ts): esperar, otro modelo o advisor apagado. */
+export const BREAKER_KIND = "advisor-breaker" as const
 export const LEARN_APPROVE_KEY = "approve"
 export const PLAN_STEPS_KEY = "steps"
+/** Campo de elección única de los formularios de decisión (clash, cortacircuitos). */
+export const CHOICE_KEY = "choice"
 /** Formularios resueltos que se conservan por ficha (los pendientes siempre se conservan). */
 const MAX_SETTLED_KEPT = 20
 
@@ -40,16 +46,27 @@ export interface MultiselectField {
   default?: string[]
 }
 
+/** Elección única entre opciones (campo `string` con `options`, sin texto libre). */
+export interface ChoiceField {
+  key: string
+  type: "string"
+  title?: string
+  description?: string
+  required?: boolean
+  options: FormOption[]
+  default?: string
+}
+
 export interface FormDraft {
   title: string
-  fields: MultiselectField[]
+  fields: (MultiselectField | ChoiceField)[]
 }
 
 export type FormState = "pending" | "answered" | "cancelled"
 
 export interface PendingForm {
   formID: string
-  kind: typeof PLAN_APPROVAL_KIND | typeof LEARN_APPROVAL_KIND
+  kind: typeof PLAN_APPROVAL_KIND | typeof LEARN_APPROVAL_KIND | typeof CLASH_KIND | typeof BREAKER_KIND
   /** ID de la sesión raíz donde está el formulario (y la ficha). */
   rootID: string
   /** Directorio de la instancia que lo creó: desde ahí se consulta al reconciliar. */
@@ -63,6 +80,8 @@ export interface PendingForm {
   state: FormState
   /** IDs de paso que el formulario ofrecía (los pendientes en el momento de crearlo). */
   offered: (number | string)[]
+  /** Texto corto para los avisos al contestar (recursos del choque, hora del corte). Sin secretos. */
+  detail?: string
   resolvedAt?: number
 }
 
@@ -259,6 +278,11 @@ export function interpret(outcome: Outcome, offered: number[], plan: PlanState |
 /** Formularios de aprobación del plan pendientes (los de aprendizaje son de otro dueño). */
 export function pendingPlanForms(parcel: UiParcel | undefined): PendingForm[] {
   return pendingForms(parcel).filter((form) => form.kind === PLAN_APPROVAL_KIND)
+}
+
+/** Formularios que contesta ui.ts (plan y advisor); los de aprendizaje los contesta learn.ts. */
+export function pendingUiForms(parcel: UiParcel | undefined): PendingForm[] {
+  return pendingForms(parcel).filter((form) => form.kind !== LEARN_APPROVAL_KIND)
 }
 
 /** Formularios de aprendizaje pendientes. */

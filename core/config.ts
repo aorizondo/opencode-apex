@@ -151,9 +151,10 @@ export interface AdvisorConfig {
     beforeCompact?: { enabled: boolean; timeoutMinutes: number }
     afterCompact?: { enabled: boolean }
     consolidate?: { enabled: boolean; everyHours: number; maxLinesPerPage: number }
+    promote?: { dir?: string }
     deliver?: "session" | "fork"
   }
-  librarian?: { model: string | string[]; location?: string; rotateAfterPasses: number }
+  librarian?: { model: string | string[]; location?: string; rotateAfterPasses: number; nightly?: string }
   actions: string[]
   decisive: boolean
 }
@@ -424,6 +425,8 @@ const advisorConfigSchema = z.object({
           maxLinesPerPage: z.number().int().positive().default(25),
         })
         .default(() => ({ enabled: true, everyHours: 24, maxLinesPerPage: 25 })),
+      // `/learn-promote <id>`: directorio donde se copia una skill aprendida (por defecto <configDir>/skills).
+      promote: z.object({ dir: z.string().optional() }).default(() => ({})),
       // Where memory notes go: "session" wakes the root; "fork" sends them to a
       // throwaway copy of the root, deleted when done (core/memory-fork.ts; acp bridge only, else session).
       deliver: z.enum(["session", "fork"]).default("session"),
@@ -441,6 +444,7 @@ const advisorConfigSchema = z.object({
       beforeCompact: { enabled: true, timeoutMinutes: 3 },
       afterCompact: { enabled: true },
       consolidate: { enabled: true, everyHours: 24, maxLinesPerPage: 25 },
+      promote: {},
       deliver: "session" as const,
     })),
   // Bibliotecario (apex-librarian): modelo; por defecto un nivel rápido.
@@ -451,6 +455,8 @@ const advisorConfigSchema = z.object({
       location: z.string().optional(),
       // Learning passes before the librarian session is replaced by a fresh one (0: never). Context grows with each pass.
       rotateAfterPasses: z.number().int().min(0).default(20),
+      // Pasada nocturna (cron de 5 campos, hora local; core/cron.ts). Sin valor: apagada (sin coste de modelo).
+      nightly: z.string().optional(),
     })
     .default(() => ({ model: "tier:fast", rotateAfterPasses: 20 })),
   // Consulta de los agentes de trabajo (apex_advisor_ask): plazo y tope por sesión.
@@ -544,7 +550,7 @@ const swarmConfigSchema = z.object({
   autoAllow: z.boolean().default(true),
   // Lo que guarda el orquestador; por defecto <XDG_STATE_HOME>/opencode/apex-swarm.json.
   stateFile: z.string().optional(),
-  // Exploración de riesgo bajo (METRICS §7, F4): envía una parte de las delegaciones `low` al siguiente candidato. Apagada por defecto.
+  // Low-risk exploration (METRICS §7, F4): sends a share of `low` delegations to the next candidate. Off by default.
   explore: z
     .object({ enabled: z.boolean().default(false), rate: z.number().min(0).max(1).default(0.05) })
     .default(() => ({})),
@@ -558,6 +564,8 @@ const planConfigSchema = z.object({
   closeCheck: z.boolean().default(true),
   // Al delegar un paso que espera a otros sin terminar: warn avisa y delega, block no delega, off no hace nada.
   dependencies: z.enum(["warn", "block", "off"]).default("warn"),
+  // Recitado: bloque del plan al final de cada petición de la raíz (always, after-compaction o off; docs/design/PLAN.md).
+  recite: z.enum(["always", "after-compaction", "off"]).default("off"),
   // Modo Plan: los planes van también en <proyecto>/.opencode/plan (permiso, texto y tablero; core/plan-path.ts).
   projectDir: z.boolean().default(true),
 })
@@ -624,6 +632,10 @@ const panelConfigSchema = z.object({
 const uiConfigSchema = z.object({
   // Formularios de OpenCode para aprobar los pasos del plan. Con false, el comando responde en texto.
   forms: z.boolean().default(true),
+  // Formulario al detectar un choque en paralelo (advisor.ts, offerClash). Con false, solo el aviso en texto.
+  clashForm: z.boolean().default(true),
+  // Formulario cuando el cortacircuitos del advisor se abre (advisor.ts, offerBreaker). Con false, solo texto.
+  breakerForm: z.boolean().default(true),
   panel: panelConfigSchema.default(() => panelConfigSchema.parse({})),
 })
 
@@ -664,6 +676,7 @@ export const apexConfigSchema = z.object({
       beforeCompact: { enabled: true, timeoutMinutes: 3 },
       afterCompact: { enabled: true },
       consolidate: { enabled: true, everyHours: 24, maxLinesPerPage: 25 },
+      promote: {},
       deliver: "session" as const,
     },
     librarian: { model: "tier:fast", rotateAfterPasses: 20 },

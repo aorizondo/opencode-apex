@@ -118,12 +118,12 @@ check("the error is kept in the ledger line", L.readLedger(ledger).some((l: { t:
 let factoryError = ""
 const beforeFactory = L.readLedger(ledger).length
 try {
-  await C.runCanary({ ...base, confirm: true, liveServer: false, factory: C.notWiredFactory })
+  await C.runCanary({ ...base, confirm: true, liveServer: false, factory: async () => { throw new Error("spawn failed") } })
 } catch (error) {
   factoryError = String(error)
 }
-check("unwired factory stops the run with a clear message", factoryError.includes("not wired"), factoryError)
-check("unwired factory writes nothing", L.readLedger(ledger).length === beforeFactory)
+check("factory failure stops the run with its message", factoryError.includes("spawn failed"), factoryError)
+check("factory failure writes nothing", L.readLedger(ledger).length === beforeFactory)
 
 // --- Stats keep canary lines apart --------------------------------------------
 
@@ -135,8 +135,8 @@ check("canary lines do not reach the figures", S.doneList(views, [], NOW).length
 
 check("canary without confirm asks for confirm=yes", C.canaryCommand(["p/m1"]).includes("confirm=yes"))
 check("canary with confirm prints the shell command", C.canaryCommand(["p/m1", "confirm=yes"]).includes("bun scripts/canary.ts --confirm p/m1"))
-check("canary without a model shows usage", C.canaryCommand([]).startsWith("Uso:"))
-check("canary refuses a model without provider", C.canaryCommand(["gpt"]).startsWith("Uso:"))
+check("canary without a model shows usage", C.canaryCommand([]).startsWith("Usage:"))
+check("canary refuses a model without provider", C.canaryCommand(["gpt"]).startsWith("Usage:"))
 check("swarm command routes canary", S.swarmCommand("canary p/m1 confirm=yes", { get: () => ({ views: [], baselines: [] }), dir: ledger }, NOW).includes("bun scripts/canary.ts"))
 
 console.log(`\n${passed} ✓  ${failed} ✗`)
