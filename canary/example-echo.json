@@ -1,0 +1,6 @@
+{
+  "id": "example-echo",
+  "prompt": "Create a file named result.txt in the current directory whose only content is the word ok.",
+  "doneWhen": "test \"$(cat result.txt)\" = ok",
+  "expected": "result.txt exists and holds exactly the word ok"
+}

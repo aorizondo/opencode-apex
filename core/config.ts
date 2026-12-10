@@ -544,6 +544,10 @@ const swarmConfigSchema = z.object({
   autoAllow: z.boolean().default(true),
   // Lo que guarda el orquestador; por defecto <XDG_STATE_HOME>/opencode/apex-swarm.json.
   stateFile: z.string().optional(),
+  // Exploración de riesgo bajo (METRICS §7, F4): envía una parte de las delegaciones `low` al siguiente candidato. Apagada por defecto.
+  explore: z
+    .object({ enabled: z.boolean().default(false), rate: z.number().min(0).max(1).default(0.05) })
+    .default(() => ({})),
 })
 
 // Módulo idle-compact (idle-compact.ts): compacta una sesión raíz tras N minutos inactiva.

@@ -38,6 +38,7 @@ import { readServerPassword, resolveServerEndpoint, type ServerEndpoint } from "
 import { currentServer } from "./core/ui-server.js"
 import { firstUserText, formatRef, parseStepLine, parseVerdict, sumTokens, type Outcome } from "./core/metrics-ledger.js"
 import { sharedTracker, type AttemptRef } from "./core/metrics-attempts.js"
+import { runLinkHook } from "./core/explore.js"
 import { planPanelUrl } from "./endpoints.js"
 import type { PanelBackend } from "./core/config.js"
 import type { PlanDetail, PlanView, PlanViewDetail, PlanViewStep } from "./rpc-ui.js"
@@ -1534,6 +1535,8 @@ export function register(
                 })
                 if (!ref) return
                 commitPlan(ref.rootID, (p) => (p ? patchStep(p, ref.stepID, { childSessionID: sid }) : p))
+                // Exploration (F4, off by default): swarm.ts sets the hook when swarm.explore is on.
+                await runLinkHook({ ref, childSessionID: sid, requested: formatRef(info?.model) })
                 return
               }
               case "session.execution.succeeded": {

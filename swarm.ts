@@ -65,6 +65,7 @@ import { ruleLabel, type GuardEffect } from "./core/guard.js"
 import { claimForInstance } from "./core/event-claim.js"
 import { sharedTracker } from "./core/metrics-attempts.js"
 import { TASK_CLASSES } from "./core/metrics-ledger.js"
+import { decideExplore, setLinkHook } from "./core/explore.js"
 import { adviceReport, sharedLedgerCache, swarmCommand } from "./core/metrics-stats.js"
 import { sayHidden } from "./core/hidden-messages.js"
 import { isForeignEvent } from "./events.js"
@@ -108,6 +109,8 @@ export interface SwarmConfig {
   readonly stateFile?: string
   /** Subir de `ask` a `allow` lo inocuo de cada rol (por defecto sí). Con false el hook solo endurece. */
   readonly autoAllow?: boolean
+  /** Exploración de riesgo bajo (METRICS §7, F4). Apagada por defecto. */
+  readonly explore?: { readonly enabled?: boolean; readonly rate?: number }
 }
 
 
@@ -388,6 +391,35 @@ export function register(
     const cooldownMs = (config.quotaCooldownMinutes ?? 60) * 60_000
     // Última auto-reanudación por sesión (en memoria: cada instancia cuenta la suya).
     const resumedAt = new Map<string, number>()
+
+    // Exploración de riesgo bajo (METRICS §7, F4): apagada por defecto. Con ella, una delegación `low`
+    // puede recibir el siguiente candidato de su rol; el sorteo y la propensión van al registro.
+    setLinkHook(
+      config.explore?.enabled
+        ? async ({ ref, childSessionID, requested }) => {
+            const role = ROLES.find((entry) => entry.id === ref.role)
+            if (!role) return
+            const blocked = liveBlocks(learned.blocked)
+            const candidates = candidatesFor(role, config, learned)
+              .map((spec) => parseModel(spec))
+              .filter((choice): choice is ModelChoice => choice !== null && !blocked[choice.providerID] && catalog?.get(refOf(choice)) !== undefined)
+              .map((choice) => formatModel(choice))
+            const draw = decideExplore({ rate: config.explore?.rate ?? 0.05, roll: Math.random(), risk: ref.risk, requested, candidates })
+            if (!draw) return
+            if (draw.explored && draw.model) {
+              const next = parseModel(draw.model)
+              if (!next) return
+              const model = { providerID: next.providerID, id: next.id, ...(next.variant ? { variant: next.variant } : {}) }
+              await Effect.runPromise(ctx.session.switchModel({ sessionID: childSessionID as never, model: model as never }))
+            }
+            sharedTracker().explore(childSessionID, {
+              explored: draw.explored,
+              propensity: draw.propensity,
+              ...(draw.explored && draw.model ? { model: draw.model } : {}),
+            })
+          }
+        : undefined,
+    )
 
     yield* ctx.agent.transform((editor) => {
       for (const role of roles) {
@@ -763,7 +795,7 @@ export function register(
     yield* ctx.command.transform((editor) => {
       editor.add({
         name: "apex-swarm",
-        description: "Swarm figures: stats by member and class, or baseline <member>",
+        description: "Swarm figures: stats by member and class, baseline <member>, or canary <models…> (prints how to run it)",
         execute: (input) =>
           Effect.gen(function* () {
             const sessionID = String(input.sessionID)

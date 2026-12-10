@@ -148,7 +148,39 @@ export interface BaselineLine {
   value?: string
 }
 
-export type LedgerLine = AttemptOpen | AttemptLink | AttemptTune | AttemptNeeds | AttemptCorrection | AttemptClose | AttemptNote | BaselineLine
+/**
+ * Exploration draw of a low-risk attempt (METRICS.md §7, F4). Written after the link. `propensity` is
+ * the probability of this assignment under the draw; `explored` marks the alternative candidate.
+ */
+export interface AttemptExplore {
+  t: "explore"
+  v: typeof LEDGER_VERSION
+  at: number
+  attemptID: string
+  explored: boolean
+  propensity: number
+  model?: string
+}
+
+/**
+ * Canary run (METRICS.md §10, F4): one task × one model in an isolated instance. No attemptID:
+ * it never joins a live attempt, and stats skip it.
+ */
+export interface CanaryLine {
+  t: "canary"
+  v: typeof LEDGER_VERSION
+  at: number
+  runID: string
+  task: string
+  model: string
+  firstTry: boolean
+  minutes: number
+  tokens?: Tokens
+  costUSD?: number
+  error?: string
+}
+
+export type LedgerLine = AttemptOpen | AttemptLink | AttemptTune | AttemptNeeds | AttemptCorrection | AttemptClose | AttemptNote | AttemptExplore | BaselineLine | CanaryLine
 
 /** An attempt with its lines joined. View for the plugin and tests; never written. */
 export interface AttemptView {
@@ -165,6 +197,7 @@ export interface AttemptView {
   verifiedNote?: string
   closeNote?: string
   oracle?: { verdict: "go" | "no-go"; blockers: number }
+  explore?: { explored: boolean; propensity: number; model?: string }
 }
 
 // ---------------------------------------------------------------------------
@@ -287,7 +320,7 @@ export function firstUserText(messages: readonly unknown[]): string | undefined 
 export function mergeAttempts(lines: readonly LedgerLine[]): AttemptView[] {
   const byID = new Map<string, AttemptView>()
   for (const line of lines) {
-    if (line.t === "baseline") continue
+    if (line.t === "baseline" || line.t === "canary") continue
     if (line.t === "open") {
       byID.set(line.attemptID, { attemptID: line.attemptID, open: line, tunes: [], needs: [], corrections: 0 })
       continue
@@ -317,6 +350,9 @@ export function mergeAttempts(lines: readonly LedgerLine[]): AttemptView[] {
         if (line.verifiedNote !== undefined) view.verifiedNote = line.verifiedNote
         if (line.closeNote !== undefined) view.closeNote = line.closeNote
         if (line.oracle) view.oracle = line.oracle
+        break
+      case "explore":
+        view.explore = { explored: line.explored, propensity: line.propensity, ...(line.model ? { model: line.model } : {}) }
         break
     }
   }
