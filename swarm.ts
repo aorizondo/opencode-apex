@@ -63,6 +63,7 @@ import { decideRole, denyMessage, rolePolicies } from "./core/swarm-policy.js"
 import { recordDecision } from "./guard.js"
 import { ruleLabel, type GuardEffect } from "./core/guard.js"
 import { claimForInstance } from "./core/event-claim.js"
+import { sharedTracker } from "./core/metrics-attempts.js"
 import { isForeignEvent } from "./events.js"
 import { homedir } from "node:os"
 import {
@@ -713,6 +714,8 @@ export function register(
         if (until) return { report: `Not tuned: ${next.providerID} is out of quota until ${utcTime(until)} UTC.` }
         const model = { providerID: next.providerID, id: next.id, ...(next.variant ? { variant: next.variant } : {}) }
         yield* ctx.session.switchModel({ sessionID: target as never, model: model as never })
+        // Escalado = fallo objetivo del integrante inicial (METRICS.md §5): línea `tune` del intento.
+        sharedTracker().tune(target, formatModel(current), formatModel(next), "build")
         yield* Effect.logInfo(`[apex.swarm] ${target} (${agent}) ajustada: ${formatModel(current)} → ${formatModel(next)}`)
         return {
           report:

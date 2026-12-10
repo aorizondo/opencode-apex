@@ -81,7 +81,7 @@ export function forSentinel(text: string): string {
 }
 
 /** Quita, una o varias veces, cualquier sufijo conocido del final del texto. */
-function stripKnownSuffixes(text: string): string {
+export function stripKnownSuffixes(text: string): string {
   let base = text
   let changed = true
   while (changed) {

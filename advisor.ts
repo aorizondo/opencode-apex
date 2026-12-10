@@ -31,7 +31,7 @@ import { createLearnController, defaultLearnState, liveLearnDeps, PROPOSE_TOOL, 
 import { idleOrderWarning } from "./core/learn-proposals.js"
 import { claimForInstance } from "./core/event-claim.js"
 import { isForeignEvent } from "./events.js"
-import { compactionInstruction, currentMemoryOrders, DEFAULT_MEMORY_TOOLS, DEFAULT_NUDGE, dumpState, takePredumped, dumpText, isMemoryPath, MEMORY_KEY, onMemoryWrite, onToolCall, parcelOf, planNudge, writtenPaths, type MemoryParcel, type NudgeSettings, dumpTextEs, isMemoryTool, classifyMemoryTool, quietWindow, markWake, takeWake } from "./core/memory-track.js"
+import { compactionInstruction, currentMemoryOrders, DEFAULT_MEMORY_TOOLS, DEFAULT_NUDGE, memoryGates, dumpState, takePredumped, dumpText, isMemoryPath, MEMORY_KEY, onMemoryWrite, onToolCall, parcelOf, planNudge, writtenPaths, type MemoryParcel, type NudgeSettings, dumpTextEs, isMemoryTool, classifyMemoryTool } from "./core/memory-track.js"
 import { defaultWikiDir, LIBRARIAN_AGENT_ID } from "./core/learn-librarian.js"
 import { RUNNER_AGENT_ID } from "./core/tools-run.js"
 import { join } from "node:path"
@@ -50,7 +50,6 @@ import {
   knownAdvisorSession,
   isUnwatchedSession,
   markAdvisorSessionRead,
-  idleMillis,
   migrateLegacyTemplate,
   noteAdvisorAnswered,
   noteBackgroundRequest,
@@ -89,8 +88,8 @@ import {
 import { renderAdvisorStats } from "./core/advisor-stats.js"
 import { sayHidden } from "./core/hidden-messages.js"
 import { deliverViaFork, forkPermission, liveForkIO, memoryForkRoot, effectiveRoute, settleForkTurn } from "./core/memory-fork.js"
-import { noteForWake, shadow, type SessionClock } from "./core/shadow.js"
-import { noteFor } from "./core/silent-sentinel.js"
+import { shadow } from "./core/shadow.js"
+import { sendNote } from "./core/notes.js"
 import { defaultStateFile, isQuotaFailure, readState } from "./core/model-tiers.js"
 import { commitRecord, notePlace, readRecord, registryDirectory } from "./core/registry.js"
 import { readServerPassword, resolveServerEndpoint } from "./core/server-endpoint.js"
@@ -437,30 +436,6 @@ function memoryProcessState(): MemoryProcessState {
   return bag[MEMORY_CELL]!
 }
 
-/**
- * Conjunto de raíces despertadas. Se valida al leer: una celda creada por una versión anterior
- * (recarga en caliente) puede no tenerlo.
- */
-function wakeSet(): Set<string> {
-  const cell = memoryProcessState()
-  if (!(cell.wakePending instanceof Set)) cell.wakePending = new Set()
-  return cell.wakePending
-}
-
-/**
- * Reloj de la sesión (busy/idle en ms) para decidir la forma de la nota de despertar. undefined si no
- * se puede leer: la nota va entonces con el sufijo general (lado seguro, no corta trabajo).
- */
-async function readSessionClock(ctx: Plugin.Context, sessionID: string): Promise<SessionClock | undefined> {
-  try {
-    const info = (await Effect.runPromise(ctx.session.get({ sessionID: sessionID as never }))) as {
-      time?: { busy?: unknown; idle?: unknown }
-    }
-    return { busy: idleMillis(info?.time?.busy), idle: idleMillis(info?.time?.idle) }
-  } catch {
-    return undefined
-  }
-}
 
 export function register(
   ctx: Plugin.Context,
@@ -534,7 +509,10 @@ export function register(
     // Codazo de memoria (core/memory-track.ts): necesita el aprendizaje y su propio interruptor.
     const nudgeSettings: NudgeSettings = { ...DEFAULT_NUDGE, ...(config.learn?.nudge ?? {}) }
     const memoryPatterns: readonly string[] = config.learn?.memoryTools ?? DEFAULT_MEMORY_TOOLS
-    const memoryOn = learnSettings.enabled && nudgeSettings.enabled
+    // Two gates (memoryGates): tracking stays on with learning; the nudge also needs its own switch.
+    const gates = memoryGates(learnSettings.enabled, nudgeSettings)
+    const memoryTrackOn = gates.track
+    const memoryOn = gates.nudge
     // Note delivery: "fork" sends notes to a throwaway copy and does not wake the root (acp bridge only; else "session", core/memory-fork.ts).
     const deliverMode = config.learn?.deliver
     // Escribir un MEMORY.md o un fichero de la wiki con herramientas de ficheros cuenta como escribir en memoria.
@@ -610,10 +588,7 @@ export function register(
       now: () => Date.now(),
       deliver: async (rootID, text) => {
         try {
-          quietWindow(rootID, Date.now())
-          await Effect.runPromise(
-            ctx.session.synthetic({ sessionID: rootID as never, text: await noteFor(ctx, rootID, text), description: "apex · hint", resume: false } as never),
-          )
+          await sendNote(ctx, rootID, { kind: "hint", text, mode: "next-turn", description: "apex · hint" })
           return true
         } catch {
           return false
@@ -662,7 +637,7 @@ export function register(
     const memoryCell = memoryProcessState()
     // Los avisos (codazo y volcado tras compactar) se reparten por evento con claimEvent: la primera
     // instancia que recibe un evento lo trata; no hay dueño que pueda quedar muerto tras una recarga.
-    if (memoryOn) {
+    if (memoryTrackOn) {
       // Síncrono y sin disco: solo anota. Nunca lanza (un fallo aquí tumbaría todas las herramientas).
       yield* ctx.tool.hook("execute.before", (event) =>
         Effect.sync(() => {
@@ -732,34 +707,7 @@ export function register(
       }
     }
 
-    /**
-     * Despierta al agente con una nota (`resume: true`): lo atiende en su turno, en silencio (el
-     * texto va en la sombra). La marca de despertar va ANTES del turno, para que el turno que
-     * dispara no abra otro codazo; si la nota no llega a lanzarse, la marca se quita.
-     */
-    async function wakeAgent(sessionID: string, text: string, description: string): Promise<void> {
-      const pending = wakeSet()
-      markWake(pending, sessionID)
-      try {
-        // Ociosa → sufijo de despertar (termina sin texto); en marcha o sin datos → el general.
-        const note = noteForWake(text, await readSessionClock(ctx, sessionID))
-        await Effect.runPromise(ctx.session.synthetic({ sessionID: sessionID as never, text: await noteFor(ctx, sessionID, note), description, resume: true } as never))
-      } catch (error) {
-        takeWake(pending, sessionID)
-        throw error
-      }
-    }
-
-    /**
-     * Un fallo del turno que despertó apex lo cierra: si no, el siguiente turno sano de la raíz se
-     * saltaría el codazo. Solo la raíz (el trabajo de un subagente no es su turno de despertar).
-     */
-    async function dropWake(sessionID: string): Promise<void> {
-      const rootID = await watchedRoot(sessionID)
-      if (rootID === sessionID) takeWake(wakeSet(), rootID)
-    }
-
-    /** Turno cerrado de la raíz: suma el turno, guarda la parcela y, si toca, manda el codazo. Solo el dueño. */
+    /** Root turn closed: adds the turn, saves the parcel and, if due, sends the nudge (at the person's next turn). Owner only. */
     async function nudgeWorkTurn(sessionID: string, event?: unknown): Promise<void> {
       if (!memoryOn) return
       // Reclamo perezoso (como plan.ts): tras una recarga en caliente el puesto puede quedar libre.
@@ -767,16 +715,13 @@ export function register(
       try {
         const rootID = await watchedRoot(sessionID)
         if (!rootID || !isRootTurn(sessionID, rootID)) return
-        // El turno que despertó apex no cuenta ni codea: el siguiente sí (si toca).
-        if (takeWake(wakeSet(), rootID)) return pluginLog("info", `[apex.memory] ${rootID}: wake turn, no nudge`)
         const { parcel, text, personText } = planNudge(memoryParcel(rootID), nudgeSettings, Date.now(), currentMemoryOrders(rootID))
         memoryCell.parcels.set(rootID, parcel)
         commitRecord(rootID, (record) => ({ ...record, [MEMORY_KEY]: parcel }))
         if (!text) return
         // Separado (decisión de Antonio): la persona ve la copia en español (salvo `nudge.hidden`) y el
-        // agente recibe la nota en inglés, en la sombra. La nota despierta al agente: lo atiende ya, en
-        // silencio; al acabar ese turno la sesión queda no leída por sí sola.
-        quietWindow(rootID, Date.now())
+        // agent gets the note in English, in the shadow. No wake: the note waits for the person's next turn
+        // (core/notes.ts, next-turn mode).
         // "fork": la nota va a una copia que se borra al acabar; la sesión del usuario no recibe nada (ni la
         // copia en español: es la razón del modo, decisión de Antonio 2026-12-09). No se espera aquí: el fin
         // de turno de la copia llega por este mismo stream y bloquearía la espera.
@@ -785,7 +730,7 @@ export function register(
           return
         }
         if (!nudgeSettings.hidden && personText) await sayHidden(ctx, rootID, personText)
-        await wakeAgent(rootID, text, "apex · memory")
+        await sendNote(ctx, rootID, { kind: "memory", text, mode: "next-turn", description: "apex · memory" })
       } catch (error) {
         pluginLog("warn", `[apex.memory] nudge failed: ${String(error)}`)
       }
@@ -829,28 +774,22 @@ export function register(
         if (rootID !== sessionID) return pluginLog("info", `[apex.memory] compaction of ${sessionID}: not a watched root, no dump`)
         if (takePredumped(sessionID, Date.now())) return pluginLog("info", `[apex.memory] compaction of ${sessionID}: dump already done earlier`)
         pluginLog("info", `[apex.memory] compaction of ${sessionID}: dump after compaction`)
-        // Volcado nuevo: la ventana evita que sus propios eventos cuenten como actividad de la persona.
-        dumpState().inFlight.set(sessionID, Date.now() + AFTER_DUMP_WINDOW_MS)
         // Tras compactar, el codazo puede volver a sonar sin esperar al enfriamiento.
         const parcel = { ...memoryParcel(rootID) }
         delete parcel.lastNudgeAt
         memoryCell.parcels.set(rootID, parcel)
         commitRecord(rootID, (record) => ({ ...record, [MEMORY_KEY]: parcel }))
-        try {
-          // La persona ve la copia en español; el agente despierta y guarda lo pendiente en ese turno
-          // (en silencio, en la sombra). «Pending memory» queda en el resumen. Al acabar, la sesión
-          // queda no leída por sí sola.
-          const dump = dumpText("after-compact", currentMemoryOrders(rootID))
-          // "fork": copia desechable, sin esperar (ver nudgeWorkTurn); la sesión del usuario no recibe nada.
-          if ((await effectiveRoute(ctx, deliverMode, sessionID)) === "fork") {
-            void deliverViaFork(liveForkIO(ctx), sessionID, dump)
-          } else {
-            await sayHidden(ctx, sessionID, dumpTextEs("after-compact"))
-            await wakeAgent(sessionID, dump, "apex · memory")
-          }
-        } catch (error) {
-          dumpState().inFlight.delete(sessionID)
-          throw error
+        // The person sees the Spanish copy; the dump enters with their next message, no wake (next-turn mode,
+        // core/notes.ts). 'Pending memory' stays in the summary.
+        const dump = dumpText("after-compact", currentMemoryOrders(rootID))
+        // "fork": disposable copy, no waiting (see nudgeWorkTurn); the user's session receives nothing.
+        // Only the copy opens the window that stops its own events from counting as the person's activity.
+        if ((await effectiveRoute(ctx, deliverMode, sessionID)) === "fork") {
+          dumpState().inFlight.set(sessionID, Date.now() + AFTER_DUMP_WINDOW_MS)
+          void deliverViaFork(liveForkIO(ctx), sessionID, dump)
+        } else {
+          await sayHidden(ctx, sessionID, dumpTextEs("after-compact"))
+          await sendNote(ctx, sessionID, { kind: "memory", text: dump, mode: "next-turn", description: "apex · memory" })
         }
       } catch (error) {
         pluginLog("warn", `[apex.memory] dump after compaction failed: ${String(error)}`)
@@ -905,7 +844,6 @@ export function register(
             await nudgeWorkTurn(sessionID, event)
             if (hints.enabled) await reviewWorkTurn(sessionID)
           }
-          if (e.type === "session.execution.failed") await dropWake(sessionID)
           return
         }
 
@@ -1271,9 +1209,7 @@ export function register(
 
     async function notifySession(sessionID: string, text: string, description: string): Promise<void> {
       try {
-        await Effect.runPromise(
-          ctx.session.synthetic({ sessionID: sessionID as never, text: await noteFor(ctx, sessionID, text), description, resume: false } as never),
-        )
+        await sendNote(ctx, sessionID, { kind: "parallel", text, mode: "next-turn", description })
       } catch (error) {
         console.warn(`[apex.advisor] could not notify ${sessionID}: ${String(error)}`)
       }

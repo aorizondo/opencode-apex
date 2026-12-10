@@ -394,14 +394,14 @@ const advisorConfigSchema = z.object({
       // Codazo de memoria (core/memory-track.ts): tras N turnos o M llamadas sin escribir en memoria.
       nudge: z
         .object({
-          enabled: z.boolean().default(true),
-          maxTurns: z.number().int().positive().default(20),
-          maxToolCalls: z.number().int().positive().default(150),
-          cooldownMinutes: z.number().positive().default(90),
+          enabled: z.boolean().default(false),
+          maxTurns: z.number().int().positive().default(60),
+          maxToolCalls: z.number().int().positive().default(400),
+          cooldownMinutes: z.number().positive().default(240),
           // false: el codazo va como prompt (lo ven persona y modelo); true: solo al modelo.
           hidden: z.boolean().default(false),
         })
-        .default(() => ({ enabled: true, maxTurns: 20, maxToolCalls: 150, cooldownMinutes: 90, hidden: false })),
+        .default(() => ({ enabled: false, maxTurns: 60, maxToolCalls: 400, cooldownMinutes: 240, hidden: false })),
       // Wiki de apex (core/wiki.ts): dir por defecto el de core/learn-librarian.ts; apply: lo aprobado
       // (lección, preferencia, corrección) lo escribe apex en la wiki; false: se entrega a la sesión de origen.
       wiki: z.object({ dir: z.string().optional(), apply: z.boolean().default(true) }).default(() => ({ apply: true })),
@@ -431,7 +431,7 @@ const advisorConfigSchema = z.object({
       minUserTurns: 6,
       minToolCalls: 12,
       memoryTools: ["hindsight_*", "*memory*", "*ingest*", "*notes*", "*wiki*"],
-      nudge: { enabled: true, maxTurns: 20, maxToolCalls: 150, cooldownMinutes: 90, hidden: false },
+      nudge: { enabled: false, maxTurns: 60, maxToolCalls: 400, cooldownMinutes: 240, hidden: false },
       wiki: { apply: true },
       memoryPaths: ["**/MEMORY.md"],
       beforeCompact: { enabled: true, timeoutMinutes: 3 },
@@ -647,7 +647,7 @@ export const apexConfigSchema = z.object({
       minUserTurns: 6,
       minToolCalls: 12,
       memoryTools: ["hindsight_*", "*memory*", "*ingest*", "*notes*", "*wiki*"],
-      nudge: { enabled: true, maxTurns: 20, maxToolCalls: 150, cooldownMinutes: 90, hidden: false },
+      nudge: { enabled: false, maxTurns: 60, maxToolCalls: 400, cooldownMinutes: 240, hidden: false },
       wiki: { apply: true },
       memoryPaths: ["**/MEMORY.md"],
       beforeCompact: { enabled: true, timeoutMinutes: 3 },

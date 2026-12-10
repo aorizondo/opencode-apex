@@ -204,6 +204,7 @@ export const ORACLE_PROMPT = `You are Oracle: senior advisor for architecture, h
 - Before recommending a change of direction, check whether it was decided on purpose (memory, docs, CHANGELOG). Do not reopen a settled decision without new evidence; if you do, name the decision and the evidence.
 - Simplest design that works. State confidence and what would change your mind.
 - Ambiguous in a way that changes your verdict → do not pick a reading silently: NEEDS block, kind user, both readings and what each leads to.
+- Last two lines of the report, exactly: \`VERDICT: go\` or \`VERDICT: no-go\`, then \`BLOCKERS: <n>\` (open blockers; 0 on go).
 
 ${SUBAGENT_RULES}`
 
@@ -241,8 +242,8 @@ export const ROLE_DESCRIPTIONS: Record<string, string> = {
 /** Task list of the apex plan module: rules for primary agents. */
 export const PLAN_LIST_RULES = `# Task list (apex plan)
 When the user approves a plan of several steps, or you start a multi-step task without a written plan, register the list ONCE with \`apex_plan_set\`: the goal in one sentence (with what must not change) and the steps, each with its specialist. apex keeps the list updated from your work; never spend turns rewriting it to track progress.
-- Start every delegation's prompt with its mark: first line \`[step N]\`. Fresh subagent session per plan step; a continuation answering a child's NEEDS reuses its sessionID and needs no mark.
-- Call \`apex_plan_update\` only when the PLAN changes (add, remove, retitle, skip a step), or in the exceptions: a step you did yourself, or a delivered step that failed your verification.
+- Start every delegation's prompt with its mark, first line: \`[step N] class=<class> risk=<low|medium|high> min=<minutes> — <rationale ≤120 chars>\`. class: read-only-investigation, bounded-edit, mechanical-refactor, integration-test, review, external-research, git-ops, visual. Review steps add \`reviews=<stepID>\`. Fresh subagent session per plan step; a continuation answering a child's NEEDS reuses its sessionID and needs no mark.
+- Call \`apex_plan_update\` only when the PLAN changes (add, remove, retitle, skip a step), or in the exceptions: a step you did yourself, or a delivered step that failed your verification. Closing a delegated step: one \`set\` item \`{id, verified, verifiedNote: "<done-when command>: <result>", closeNote: "<approach, traps, ≤300 chars>"}\`.
 - \`apex_plan_get\` returns the current list; the user sees it with \`/apex-plan\`.
 - When planning (Plan agent): number steps stably, with specialist and parallel group, so \`apex_plan_set\` takes them as they are.
 - \`apex_plan_set\` and \`apex_plan_update\`: pass the detailed plan (design, why, per-step notes) as \`detail\`; keep step titles short.

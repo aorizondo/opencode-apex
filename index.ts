@@ -38,6 +38,7 @@ import { register as registerEvents, createDefaultEventsConfig, type EventsConfi
 import { register as registerAdvisor, createDefaultAdvisorConfig, type AdvisorConfig } from "./advisor.js"
 import { registerSilentSentinel } from "./core/silent-sentinel.js"
 import { registerPlanPath } from "./core/plan-path.js"
+import { registerNotes } from "./core/notes.js"
 import { register as registerGuard, createDefaultGuardConfig, type GuardConfigShape } from "./guard.js"
 import { mergeGuardAgents } from "./core/guard.js"
 import { learnBlockers } from "./core/learn-librarian.js"
@@ -241,6 +242,11 @@ export default Plugin.define({
         version: VERSION,
         endpoint: events?.endpoint ?? null,
         directory: projectDir,
+      }
+
+      // apex notes to the person (core/notes.ts): hooks registered once per instance, if the plan or the advisor use them.
+      if (planOn || moduleConfigs.advisor.enabled) {
+        yield* registerNotes(ctx)
       }
 
       if (planOn) {

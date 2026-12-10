@@ -31,10 +31,13 @@ import { Tool, type Plugin } from "@opencode/plugin/effect"
 import { commitRecord, listRecords, notePlace, readRecord, type RootRecord } from "./core/registry.js"
 import { resolveRootSessionID } from "./core/advisor-session.js"
 import { sayHidden } from "./core/hidden-messages.js"
+import { sendNote } from "./core/notes.js"
 import { planFileFromWrite } from "./core/plan-path.js"
 import { pluginLog } from "./core/plugin-log.js"
 import { readServerPassword, resolveServerEndpoint, type ServerEndpoint } from "./core/server-endpoint.js"
 import { currentServer } from "./core/ui-server.js"
+import { firstUserText, formatRef, parseStepLine, parseVerdict, sumTokens, type Outcome } from "./core/metrics-ledger.js"
+import { sharedTracker, type AttemptRef } from "./core/metrics-attempts.js"
 import { planPanelUrl } from "./endpoints.js"
 import type { PanelBackend } from "./core/config.js"
 import type { PlanDetail, PlanView, PlanViewDetail, PlanViewStep } from "./rpc-ui.js"
@@ -63,6 +66,12 @@ export interface PlanStep {
   startedAt?: number
   /** Última vez que el paso se cerró (entregado, saltado o fallido); reabrirlo la borra. */
   finishedAt?: number
+  /** Ms in `blocked` (NEEDS waits) already closed; wallMin subtracts them (see timed, wallMinutes). */
+  blockedMs?: number
+  /** Since when it is blocked; absent when not blocked. */
+  blockedAt?: number
+  /** Current or last attempt (ID in the attempt ledger, core/metrics-ledger.ts). */
+  attemptID?: string
   updatedAt: number
 }
 
@@ -111,12 +120,24 @@ const closesStep = (status: StepStatus): boolean => status === "delivered" || st
  * y conserva `startedAt`. Devuelve un paso nuevo; no muta.
  */
 export function timed(step: PlanStep, status: StepStatus, now: number): PlanStep {
-  const { startedAt, finishedAt: _finishedAt, ...rest } = step
+  // `step.status` is the previous state: a caller that already changed the step must pass the previous one.
+  const { startedAt, finishedAt: _finishedAt, blockedAt, ...rest } = step
   const out: PlanStep = { ...rest, status }
   const began = status === "in-progress" ? (startedAt ?? now) : startedAt
   if (began !== undefined) out.startedAt = began
   if (closesStep(status)) out.finishedAt = now
+  if (status === "blocked") out.blockedAt = step.status === "blocked" ? (blockedAt ?? now) : now
+  else if (step.status === "blocked" && blockedAt !== undefined) out.blockedMs = (step.blockedMs ?? 0) + Math.max(0, now - blockedAt)
   return out
+}
+
+/**
+ * Minutes of a step waiting on the person: finishedAt − startedAt − blockedMs (METRICS.md §6).
+ * Undefined if the step is not closed or has no start (old plans).
+ */
+export function wallMinutes(step: PlanStep | undefined): number | undefined {
+  if (step?.startedAt === undefined || step.finishedAt === undefined) return undefined
+  return Math.max(0, (step.finishedAt - step.startedAt - (step.blockedMs ?? 0)) / 60_000)
 }
 
 /** ¿apex_plan_set debe rechazar? Solo si hay un plan activo con algún paso sin terminar. */
@@ -267,7 +288,8 @@ export function patchStep(plan: PlanState, id: number, patch: Partial<PlanStep>,
     if (step.id !== id) return step
     touched = true
     const merged: PlanStep = { ...step, ...patch, id: step.id, updatedAt: now }
-    return patch.status !== undefined && patch.status !== step.status ? timed(merged, merged.status, now) : merged
+    // timed receives the previous state (not the new one): this counts the blocked time on exit.
+    return patch.status !== undefined && patch.status !== step.status ? timed({ ...merged, status: step.status }, merged.status, now) : merged
   })
   return touched ? { ...plan, steps: settleParents(steps, now), updatedAt: now } : plan
 }
@@ -285,7 +307,7 @@ export function stampTransitions(before: PlanState | undefined, after: PlanState
     if (!old || old.status === step.status) return step
     if (old.startedAt !== step.startedAt || old.finishedAt !== step.finishedAt) return step
     changed = true
-    return timed(step, step.status, now)
+    return timed({ ...step, status: old.status }, step.status, now)
   })
   return changed ? { ...after, steps } : after
 }
@@ -361,6 +383,12 @@ export interface PlanUpdate {
     parent?: number | null
     /** Nuevas dependencias; [] las quita. */
     dependsOn?: number[]
+    /** Step delivered and checked: the done-when command passed on the first try (attempt ledger). */
+    verified?: boolean
+    /** done-when command and its result. */
+    verifiedNote?: string
+    /** Step approach and pitfalls, ≤ 300 characters. */
+    closeNote?: string
   }[]
   /**
    * Pasos nuevos. `parent` y `dependsOn` apuntan a IDs existentes o a los propios pasos nuevos de
@@ -380,7 +408,8 @@ export function applyUpdate(plan: PlanState, update: PlanUpdate, now: number = D
   let next: PlanState = { ...plan }
   if (typeof update.goal === "string" && update.goal.trim()) next.goal = update.goal.trim()
   for (const patch of update.set ?? []) {
-    const { id, parent, dependsOn, ...rest } = patch
+    // Verification fields go to the attempt ledger (plan.ts, apex_plan_update), not to the step.
+    const { id, parent, dependsOn, verified: _verified, verifiedNote: _verifiedNote, closeNote: _closeNote, ...rest } = patch
     const links: Partial<PlanStep> = {
       // 0 o null quitan el padre (la tool usa 0: un tipo ["integer","null"] lo rechazan algunos proveedores).
       ...(parent !== undefined ? { parent: parent ? parent : undefined } : {}),
@@ -995,27 +1024,22 @@ export async function planPanelLink(options: PanelOptions, rootID: string, plan:
 // Estado de proceso (único dueño del bus por proceso; fase 0: el bus es global)
 // ---------------------------------------------------------------------------
 
-interface Mark {
-  step: number
-  rootID: string
-  at: number
-}
-
 interface PlanProcessState {
   owner?: string
-  /** `[step N]` anotados al delegar, pendientes de enlazar con su hija (clave: sesión que delega). */
-  marks: Map<string, Mark[]>
-  /** Hija enlazada → raíz y paso. */
-  links: Map<string, { rootID: string; step: number }>
 }
 
-const CELL = Symbol.for("apex.plan.state.v1")
+// Pending delegations and links live in the attempt ledger (sharedTracker): no longer here.
+const CELL = Symbol.for("apex.plan.state.v2")
 
 function processState(): PlanProcessState {
   const bag = globalThis as Record<symbol, PlanProcessState | undefined>
-  if (!bag[CELL]) bag[CELL] = { marks: new Map(), links: new Map() }
+  if (!bag[CELL]) bag[CELL] = {}
   return bag[CELL]
 }
+
+/** Attempt result from the step's state at close. */
+const stepOutcome = (status: string | undefined): Outcome =>
+  status === "delivered" || status === "failed" || status === "blocked" || status === "skipped" ? status : "interrupted"
 
 // ---------------------------------------------------------------------------
 // Registro del módulo
@@ -1078,6 +1102,48 @@ export function register(
     }
 
     const root = (sessionID: string) => resolveRootSessionID(ctx, sessionID)
+
+    // Attempt ledger (METRICS.md §3): on startup, orphans from the previous process are closed.
+    sharedTracker().sweepOnce()
+
+    /** Child session data (agent, model, parent); undefined if they cannot be read. */
+    const childInfo = (sessionID: string) =>
+      Effect.runPromise(ctx.session.get({ sessionID: sessionID as never })).then(
+        (info) => info as { parentID?: string; agent?: unknown; model?: { providerID?: unknown; id?: unknown; variant?: unknown } },
+        () => undefined,
+      )
+
+    /** Child messages to count tokens and read its brief; empty if they cannot be read. */
+    const childMessages = (sessionID: string): Promise<readonly unknown[]> =>
+      Effect.runPromise(ctx.session.context({ sessionID: sessionID as never })).then(
+        (messages) => messages as readonly unknown[],
+        () => [] as readonly unknown[],
+      )
+
+    /**
+     * Closes the attempt of a child that finished (or failed). The result comes from the step already saved:
+     * delivered, failed or blocked. What cannot be read is left out; never throws.
+     */
+    const recordClose = async (ref: AttemptRef, sessionID: string, plan: PlanState | undefined, error?: string) => {
+      try {
+        const step = plan?.steps.find((s) => s.id === ref.stepID)
+        const info = await childInfo(sessionID)
+        const sums = sumTokens(await childMessages(sessionID))
+        const actualModel = formatRef(info?.model)
+        sharedTracker().close(ref.attemptID, {
+          outcome: stepOutcome(step?.status),
+          ...(actualModel ? { actualModel } : {}),
+          wallMin: wallMinutes(step),
+          blockedMin: (step?.blockedMs ?? 0) / 60_000,
+          turns: sums.turns,
+          ...(sums.tokens ? { tokens: sums.tokens } : {}),
+          ...(sums.costUSD !== undefined ? { costUSD: sums.costUSD } : {}),
+          ...(error ? { error } : {}),
+        })
+      } catch (error) {
+        console.error(`[apex.plan] could not close attempt ${ref.attemptID}, ignored: ${String(error)}`)
+      }
+    }
 
     // Tablero: el `.md` que escribe Plan en su carpeta de planes (plan-path.ts) es el detalle del plan de la
     // raíz. Sin plan todavía, queda pendiente y apex_plan_set lo usa si no trae `detail` ni `source`.
@@ -1199,6 +1265,9 @@ export function register(
                   specialist: { type: "string" },
                   parent: { type: "integer", minimum: 0, description: "New parent ID; 0 removes" },
                   dependsOn: { type: "array", items: { type: "integer" }, description: "New deps; [] clears" },
+                  verified: { type: "boolean", description: "Delivered step: done-when passed on first delivery" },
+                  verifiedNote: { type: "string", description: "Done-when command and its result" },
+                  closeNote: { type: "string", description: "Approach and traps, <=300 chars" },
                 },
                 required: ["id"],
                 additionalProperties: false,
@@ -1254,6 +1323,12 @@ export function register(
               }
             }
             const saved = commitPlan(rootID, () => ({ ...next, ...(detailPath ? { detailPath } : {}) }))
+            // Verification and approach of each step: they go to the attempt ledger (METRICS.md §3), not to the plan.
+            for (const patch of update.set ?? []) {
+              if (patch.verified === undefined && !patch.verifiedNote && !patch.closeNote) continue
+              const attemptID = saved?.steps.find((step) => step.id === patch.id)?.attemptID
+              if (attemptID) sharedTracker().note(attemptID, { verified: patch.verified, verifiedNote: patch.verifiedNote, closeNote: patch.closeNote })
+            }
             const before = new Set(plan.steps.map((step) => step.id))
             const added = (saved?.steps ?? []).filter((step) => !before.has(step.id)).map((step) => step.id)
             return { output: { updated: true, version: saved?.version ?? plan.version + 1, added } }
@@ -1367,22 +1442,28 @@ export function register(
     const beforeDelegation = async (event: { tool: string; sessionID: unknown; input: unknown }): Promise<string | undefined> => {
       try {
         if (event.tool !== "subagent") return undefined
-        const input = event.input as { prompt?: string; sessionID?: string } | undefined
+        const input = event.input as { prompt?: string; sessionID?: string; agent?: string } | undefined
         const caller = String(event.sessionID)
         const rootID = await root(caller)
         const plan = readPlan(rootID)
         if (!plan?.active) return undefined
 
-        // Continuación de una hija (respuesta a su NEEDS): vuelve a «en curso».
+        // Child continuation (answer to its NEEDS): back to 'in progress'. Same attempt (METRICS.md §3).
         const continued = typeof input?.sessionID === "string" ? input.sessionID : undefined
         if (continued) {
-          const link = state.links.get(continued)
-          if (link) commitPlan(link.rootID, (p) => (p ? patchStep(p, link.step, { status: "in-progress", note: undefined }) : p))
+          const ref = sharedTracker().find(continued)
+          if (ref) {
+            const before = readPlan(ref.rootID)?.steps.find((s) => s.id === ref.stepID)?.status
+            if (before === "delivered" || before === "in-progress") sharedTracker().correction(continued)
+            commitPlan(ref.rootID, (p) => (p ? patchStep(p, ref.stepID, { status: "in-progress", note: undefined }) : p))
+          }
           return undefined
         }
 
-        const step = parseStepMark(input?.prompt ?? "")
-        if (!step) return undefined
+        const line = parseStepLine(input?.prompt ?? "")
+        if (!line) return undefined
+        const step = line.step
+        if (!plan.steps.some((s) => s.id === step)) return undefined
 
         const verdict = delegationVerdict(dependencyMode, step, stepWaitingOn(plan, step))
         if (verdict.action === "block") return verdict.text
@@ -1402,10 +1483,17 @@ export function register(
           }
         }
 
-        const queue = state.marks.get(caller) ?? []
-        queue.push({ step, rootID, at: Date.now() })
-        state.marks.set(caller, queue)
-        commitPlan(rootID, (p) => (p ? patchStep(p, step, { status: "in-progress", note: undefined }) : p))
+        // The attempt opens before assigning: the `[step N]` line with what Build declared (METRICS.md §3).
+        const ref = sharedTracker().open({
+          rootID,
+          stepID: step,
+          parentSessionID: caller,
+          goalVersion: plan.version,
+          role: String(input?.agent ?? "unknown"),
+          briefLen: (input?.prompt ?? "").length,
+          line,
+        })
+        commitPlan(rootID, (p) => (p ? patchStep(p, step, { status: "in-progress", note: undefined, attemptID: ref.attemptID }) : p))
         return undefined
       } catch (error) {
         console.error(`[apex.plan] failed reading a delegation, ignored: ${String(error)}`)
@@ -1430,41 +1518,45 @@ export function register(
             switch (e.type) {
               case "session.execution.started": {
                 const sid = String(e.data?.sessionID ?? "")
-                if (!sid || state.links.has(sid)) return
+                if (!sid || sharedTracker().find(sid)) return
                 // ¿Es la hija de una delegación marcada? (enlace por parentID; el
                 // bus no emite session.created — fase 0)
-                let parentID: string | undefined
-                try {
-                  const info = (await Effect.runPromise(ctx.session.get({ sessionID: sid as never }))) as { parentID?: string }
-                  parentID = info?.parentID
-                } catch {
-                  return
-                }
-                if (!parentID) return
-                const queue = state.marks.get(parentID)
-                if (!queue?.length) return
-                const mark = queue.shift() as Mark
-                state.links.set(sid, { rootID: mark.rootID, step: mark.step })
-                commitPlan(mark.rootID, (p) => (p ? patchStep(p, mark.step, { childSessionID: sid }) : p))
+                const info = await childInfo(sid)
+                const parentID = info?.parentID
+                if (!parentID || !sharedTracker().pending(parentID)) return
+                // Pairing by the child's brief `[step N]`; without a mark, the first one waiting.
+                const firstText = firstUserText(await childMessages(sid))
+                const ref = sharedTracker().link(sid, {
+                  parentSessionID: parentID,
+                  ...(firstText !== undefined ? { firstText } : {}),
+                  role: String(info?.agent ?? "unknown"),
+                  requestedModel: formatRef(info?.model),
+                })
+                if (!ref) return
+                commitPlan(ref.rootID, (p) => (p ? patchStep(p, ref.stepID, { childSessionID: sid }) : p))
                 return
               }
               case "session.execution.succeeded": {
                 const sid = String(e.data?.sessionID ?? "")
-                const link = state.links.get(sid)
-                if (!link) return
-                commitPlan(link.rootID, (p) =>
-                  p && p.steps.find((s) => s.id === link.step)?.status === "in-progress"
-                    ? patchStep(p, link.step, { status: "delivered" })
+                const ref = sharedTracker().find(sid)
+                if (!ref) return
+                const saved = commitPlan(ref.rootID, (p) =>
+                  p && p.steps.find((s) => s.id === ref.stepID)?.status === "in-progress"
+                    ? patchStep(p, ref.stepID, { status: "delivered" })
                     : p,
                 )
+                await recordClose(ref, sid, saved)
                 return
               }
               case "session.execution.failed": {
                 const sid = String(e.data?.sessionID ?? "")
-                const link = state.links.get(sid)
-                if (!link) return
+                const ref = sharedTracker().find(sid)
+                if (!ref) return
                 const error = e.data?.error as { type?: string } | undefined
-                commitPlan(link.rootID, (p) => (p ? patchStep(p, link.step, { status: "failed", note: error?.type ?? "error" }) : p))
+                const saved = commitPlan(ref.rootID, (p) =>
+                  p ? patchStep(p, ref.stepID, { status: "failed", note: error?.type ?? "error" }) : p,
+                )
+                await recordClose(ref, sid, saved, error?.type ?? "error")
                 return
               }
               case "session.inbox.enqueued": {
@@ -1472,13 +1564,17 @@ export function register(
                 // ahí viaja el bloque NEEDS (fase 0: item.payload.text).
                 const item = e.data?.item as { payload?: { text?: string } } | undefined
                 const text = item?.payload?.text ?? ""
-                if (!text.includes("NEEDS")) return
-                const kind = parseNeeds(text)
-                if (!kind) return
+                const kind = text.includes("NEEDS") ? parseNeeds(text) : null
+                const verdict = text.includes("VERDICT") ? parseVerdict(text) : undefined
+                if (!kind && !verdict) return
                 for (const match of text.matchAll(/ses_[A-Za-z0-9]+/g)) {
-                  const link = state.links.get(match[0])
-                  if (!link) continue
-                  commitPlan(link.rootID, (p) => (p ? patchStep(p, link.step, { status: "blocked", note: kind }) : p))
+                  const ref = sharedTracker().find(match[0])
+                  if (!ref) continue
+                  // `oracle` verdict (METRICS.md §5): counts against the reviewed step.
+                  if (verdict && ref.role === "oracle") sharedTracker().note(ref.attemptID, { oracle: verdict })
+                  if (!kind) return
+                  sharedTracker().needs(match[0], kind)
+                  commitPlan(ref.rootID, (p) => (p ? patchStep(p, ref.stepID, { status: "blocked", note: kind }) : p))
                   return
                 }
                 return
@@ -1564,23 +1660,15 @@ export function register(
             // Se avisa solo si hay un paso abierto que aún no se avisó (nuevo, añadido o reabierto).
             if (freshOpenIDs(plan).length === 0) return
             commitPlan(sid, (p) => (p ? { ...p, noticedOpen: openStepIDs(p) } : p))
-            // Two texts: the person sees the hidden message; the model gets the synthetic with resume: true,
-            // which wakes the run (same order as ui.ts say()).
+            // Two texts: the person sees the hidden message; the model gets the note through sendNote in
+            // idle mode (core/notes.ts), which merges it with the other idle notes of the session into one wake.
             await sayHidden(ctx, sid, `[apex · plan] ${summarizeUnfinished(plan)}. Continue them or say why you stop.`)
-            await Effect.runPromise(
-              ctx.session.synthetic({
-                sessionID: sid as never,
-                text: await noteFor(
-                  ctx,
-                  sid,
-                  shadow(
-                    `[apex · plan] ${unfinished}. Continue, or mark them (apex_plan_update). Stopping on purpose: if already said why, end with no text; else say why in one line.`,
-                  ),
-                ),
-                description: "apex · plan: unfinished steps",
-                resume: true,
-              } as never),
-            )
+            await sendNote(ctx, sid, {
+              kind: "plan",
+              text: `[apex · plan] ${unfinished}. Continue, or mark them (apex_plan_update). Stopping on purpose: if already said why, end with no text; else say why in one line.`,
+              mode: "idle",
+              description: "apex · plan: unfinished steps",
+            })
           } catch (error) {
             console.error(`[apex.plan] close note failed, ignored: ${String(error)}`)
           }

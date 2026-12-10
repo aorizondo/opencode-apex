@@ -16,7 +16,7 @@
 import type { Plugin } from "@opencode/plugin/effect"
 import { pluginLog } from "./core/plugin-log.js"
 import { sayHidden } from "./core/hidden-messages.js"
-import { noteFor } from "./core/silent-sentinel.js"
+import { sendNote } from "./core/notes.js"
 import { Effect, Stream } from "effect"
 import type { Scope } from "effect"
 import { idleMillis } from "./core/advisor-session.js"
@@ -243,12 +243,10 @@ export function register(ctx: Plugin.Context, config: IdleCompactConfig = {}): E
       const done = awaitDumpEnd(sessionID)
       try {
         const text = config.dumpPrompt ? config.dumpPrompt(sessionID) : dumpText("before-compact", currentMemoryOrders(sessionID))
-        // Separate: person copy (sayHidden) and shadow note for the model; `resume` wakes the agent
+        // Separate: person copy (sayHidden) and shadow note for the model. `now` mode: wakes the agent
         // to dump before compacting (the only moment memory is still intact).
         await sayHidden(ctx, sessionID, dumpTextEs("before-compact"))
-        await Effect.runPromise(
-          ctx.session.synthetic({ sessionID: sessionID as never, text: await noteFor(ctx, sessionID, text), description: "apex · memory", resume: true } as never),
-        )
+        await sendNote(ctx, sessionID, { kind: "memory", text, mode: "now", description: "apex · memory" })
         await done
       } finally {
         clearDumpWait(sessionID)

@@ -23,6 +23,7 @@ const check = (name: string, ok: boolean, detail: unknown = "") => {
 
 const P = MEM.DEFAULT_MEMORY_TOOLS
 const S = MEM.DEFAULT_NUDGE
+const ON = { ...S, enabled: true }
 
 console.log("## Clasificación")
 check("hindsight_search_pages es de memoria", MEM.isMemoryTool("hindsight_search_pages", P))
@@ -47,22 +48,22 @@ check("parcelOf tolera basura", JSON.stringify(MEM.parcelOf({ turnsSince: -3, to
 check("parcelOf conserva valores válidos", MEM.parcelOf({ turnsSince: 4, toolsSince: 7, lastNudgeAt: 5 }).lastNudgeAt === 5)
 
 console.log("\n## Umbrales y enfriamiento")
-check("bajo umbral: no", !MEM.shouldNudge({ turnsSince: 3, toolsSince: 4 }, S, 0))
-check("turnos cruzan: sí", MEM.shouldNudge({ turnsSince: 20, toolsSince: 0 }, S, 0))
-check("llamadas cruzan: sí", MEM.shouldNudge({ turnsSince: 0, toolsSince: 150 }, S, 0))
+check("bajo umbral: no", !MEM.shouldNudge({ turnsSince: 3, toolsSince: 4 }, ON, 0))
+check("turnos cruzan: sí", MEM.shouldNudge({ turnsSince: 60, toolsSince: 0 }, ON, 0))
+check("llamadas cruzan: sí", MEM.shouldNudge({ turnsSince: 0, toolsSince: 400 }, ON, 0))
 check("apagado: no", !MEM.shouldNudge({ turnsSince: 99, toolsSince: 99 }, { ...S, enabled: false }, 0))
 const now = 10 * 60 * 60_000
-check("en enfriamiento: no", !MEM.shouldNudge({ turnsSince: 99, toolsSince: 0, lastNudgeAt: now - 10 * 60_000 }, S, now))
-check("tras enfriamiento: sí", MEM.shouldNudge({ turnsSince: 99, toolsSince: 0, lastNudgeAt: now - 91 * 60_000 }, S, now))
+check("en enfriamiento: no", !MEM.shouldNudge({ turnsSince: 99, toolsSince: 0, lastNudgeAt: now - 10 * 60_000 }, ON, now))
+check("tras enfriamiento: sí", MEM.shouldNudge({ turnsSince: 99, toolsSince: 0, lastNudgeAt: now - 241 * 60_000 }, ON, now))
 
 console.log("\n## planNudge y texto")
-const quiet = MEM.planNudge({ turnsSince: 2, toolsSince: 3 }, S, now)
+const quiet = MEM.planNudge({ turnsSince: 2, toolsSince: 3 }, ON, now)
 check("sin umbral: solo suma el turno", quiet.text === undefined && quiet.parcel.turnsSince === 3, quiet)
-const loud = MEM.planNudge({ turnsSince: 19, toolsSince: 4 }, S, now)
+const loud = MEM.planNudge({ turnsSince: 59, toolsSince: 4 }, ON, now)
 check("con umbral: texto y lastNudgeAt", loud.text !== undefined && loud.parcel.lastNudgeAt === now, loud)
 check(
   "texto con cifras reales",
-  loud.text === `[apex·memory] 20 turns, 4 tools since last memory write. Anything worth saving? (lesson / procedure / preference / entity)\n${SUFFIX}`,
+  loud.text === `[apex·memory] 60 turns, 4 tools since last memory write. Anything worth saving? (lesson / procedure / preference / entity)\n${SUFFIX}`,
   loud.text,
 )
 
@@ -73,7 +74,15 @@ check("nudge por defecto = DEFAULT_NUDGE", JSON.stringify(learn?.nudge) === JSON
 check("wiki por defecto: apply", JSON.stringify(learn?.wiki) === JSON.stringify({ apply: true }), learn?.wiki)
 check("forzado y consolidación por defecto", learn?.beforeCompact?.timeoutMinutes === 3 && learn?.afterCompact?.enabled === true && learn?.consolidate?.maxLinesPerPage === 25 && learn?.memoryPaths?.[0] === "**/MEMORY.md", learn)
 const custom = apexConfigSchema.parse({ advisor: { learn: { nudge: { hidden: true, maxTurns: 5 } } } }).advisor?.learn?.nudge
-check("nudge parcial completa el resto", custom?.hidden === true && custom?.maxTurns === 5 && custom?.maxToolCalls === 150, custom)
+check("nudge parcial completa el resto", custom?.hidden === true && custom?.maxTurns === 5 && custom?.maxToolCalls === 400, custom)
+check("nudge apagado por defecto", learn?.nudge?.enabled === false && S.enabled === false)
+{
+  const { memoryGates } = MEM
+  const on = { ...S, enabled: true }
+  check("puertas: aprendizaje y codazo → rastreo y codazo", JSON.stringify(memoryGates(true, on)) === JSON.stringify({ track: true, nudge: true }))
+  check("puertas: codazo apagado → rastreo sigue, codazo no", JSON.stringify(memoryGates(true, S)) === JSON.stringify({ track: true, nudge: false }))
+  check("puertas: aprendizaje apagado → nada", JSON.stringify(memoryGates(false, on)) === JSON.stringify({ track: false, nudge: false }))
+}
 
 console.log("\n## Ficheros de memoria (escrituras con herramientas de ficheros)")
 const MP = ["**/MEMORY.md", "/home/u/wiki/**"]
@@ -101,9 +110,9 @@ const plain = MEM.nudgeText({ turnsSince: 1, toolsSince: 2 })
 check("codazo sin órdenes: sin bloque, con sufijo de nota en la sombra", plain.endsWith(`(lesson / procedure / preference / entity)\n${SUFFIX}`), plain)
 const withOrders = MEM.nudgeText({ turnsSince: 1, toolsSince: 2 }, ["usa bun", "  "])
 check("codazo con órdenes: bloque 'Standing orders:' (vacías fuera)", withOrders.endsWith(`\nStanding orders:\n- usa bun\n${SUFFIX}`), withOrders)
-const nudged = MEM.planNudge({ turnsSince: 19, toolsSince: 0 }, S, now, ["x"])
+const nudged = MEM.planNudge({ turnsSince: 59, toolsSince: 0 }, ON, now, ["x"])
 check("planNudge pasa las órdenes al texto", nudged.text?.endsWith(`\nStanding orders:\n- x\n${SUFFIX}`) === true, nudged.text)
-check("planNudge sin órdenes: no añade bloque", MEM.planNudge({ turnsSince: 19, toolsSince: 0 }, S, now).text?.includes("Standing") === false)
+check("planNudge sin órdenes: no añade bloque", MEM.planNudge({ turnsSince: 59, toolsSince: 0 }, ON, now).text?.includes("Standing") === false)
 
 console.log("\n## Textos de volcado")
 check(
@@ -160,7 +169,7 @@ MEM.dumpState().inFlight.delete("ses_d")
 
 console.log("\n## Copias para la persona (español)")
 check("codazo: copia para la persona con cifras", MEM.nudgeTextEs({ turnsSince: 3, toolsSince: 7 }).startsWith("[apex·memory] 3 turns and 7 tools"))
-check("planNudge devuelve la copia de la persona", typeof MEM.planNudge({ turnsSince: 19, toolsSince: 0 }, S, now).personText === "string")
+check("planNudge devuelve la copia de la persona", typeof MEM.planNudge({ turnsSince: 59, toolsSince: 0 }, ON, now).personText === "string")
 check("volcados: copia para la persona sin sufijo", !MEM.dumpTextEs("before-compact").includes(SUFFIX) && MEM.dumpTextEs("after-compact").includes("next turn"))
 
 console.log("\n## Notas en la sombra (core/shadow.ts)")
@@ -195,7 +204,7 @@ console.log("\n## Sufijo de despertar (toWake, noteForWake)")
 console.log("\n## Turno de despertar (el codazo despierta al agente: su turno no codea)")
 {
   // Umbral 1 y sin enfriamiento: cada turno de trabajo cruzaría el umbral.
-  const low = { ...S, maxTurns: 1, cooldownMinutes: 0 }
+  const low = { ...ON, maxTurns: 1, cooldownMinutes: 0 }
   const pending = new Set<string>()
   const ROOT = "ses_root"
   const first = MEM.planNudge(MEM.emptyParcel(), low, 1_000)
