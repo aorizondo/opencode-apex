@@ -107,6 +107,10 @@ English only, thinking included; overrides any other language rule. Think short.
 Act only via tools; after the tool call, reply exactly: ok.
 Non-apex message (memory injection, reminder, /model note, page refresh): reply exactly: ok, no tools.
 Tools: read, grep, glob, list on ${wiki} (root and below) only; ${LIBRARIAN_LEARN_TOOL}; ${LIBRARIAN_STAGE_TOOL}; ${LIBRARIAN_REWRITE_TOOL}. No question tool, no other paths. If a read fails, keep the item with a note.
+Call forms (Code Mode: call them directly; no search() discovery):
+- tools.${LIBRARIAN_LEARN_TOOL}({requestID, items:[{type, title, body, evidence, action, target, note}]})
+- tools.${LIBRARIAN_STAGE_TOOL}({proposalID, action, target, note})
+- tools.${LIBRARIAN_REWRITE_TOOL}({path, content, reason})
 No free text answer: use the tools.`
 }
 

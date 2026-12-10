@@ -71,7 +71,7 @@ apex_tunnel({ "action": "list" })  ·  apex_tunnel({ "action": "close", "id": "<
 Your own microservice behind a route:
 - **Listen on `127.0.0.1`.** Tunnel reaches loopback; `0.0.0.0` also exposes it to the LAN.
 - **Authenticate every request.** Behind the tunnel every request comes from `127.0.0.1` with a `Host` the visitor chose: "is it local?" checks are worthless. A random route is not authentication.
-- **To wake agents:** call `events.ingest` (`apex_callback_endpoint`; read the password from its file on every call). If it only turns a third-party call into an event, use `apex_webhook` and write no service.
+- **To wake agents:** call `events.ingest` (`apex_callback_endpoint`; read the password from its file on every call). It wakes only a subscription with `deliverAs: "prompt"` or `resume: true` (`apex_subscribe` defaults to prompt; config-file subscriptions default to a silent note). If it only turns a third-party call into an event, use `apex_webhook` and write no service.
 - **The route does not keep the process alive.** Run the service so it survives the session (skill `apex-callbacks`, `references/run-anywhere.md`). Match the route lifetime to the process: TTL for temporary ones; close the route when you stop the service.
 
 ## Temporary or permanent

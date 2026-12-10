@@ -273,7 +273,8 @@ const eventSubscriptionSchema = z.object({
   filters: z.array(ruleConditionSchema).default([]),
   promptTemplate: z.string().optional(),
   promptTemplateFile: z.string().optional(),
-  deliverAs: z.enum(["synthetic", "prompt"]).default("prompt"),
+  // Silent note by default (2.0): no user turn. `"prompt"` or `resume: true` wakes the agent.
+  deliverAs: z.enum(["synthetic", "prompt"]).default("synthetic"),
   resume: z.boolean().default(false),
   delivery: z.enum(["queue", "steer"]).default("queue"),
   priority: z.number().default(0),
@@ -723,7 +724,7 @@ export const apexConfigSchema = z.object({
       swarm: z.boolean().optional(),
       // Desactivado por defecto: compacta las sesiones raíz tras `idleCompact.afterMinutes` inactivas.
       idleCompact: z.boolean().optional(),
-      // Desactivado por defecto: lista de tareas del plan, mantenida por apex (plan.ts).
+      // Activado por defecto desde 2.0 (index.ts): lista de tareas del plan, mantenida por apex (plan.ts). `false` lo apaga.
       plan: z.boolean().optional(),
       // Desactivado por defecto: texto, RPC `apex-ui` y formularios de decisión (ui.ts, docs/design/UI.md).
       ui: z.boolean().optional(),
@@ -736,8 +737,8 @@ export const apexConfigSchema = z.object({
       tempAccess: z.boolean().optional(),
       // Activado por defecto: apex_tunnel/webhook/daemon (el daemon solo se lanza al usarlas).
       endpoints: z.boolean().optional(),
-      // Activado por defecto (con events y endpoints): servidor MCP `apex` con MCP Events para
-      // los triggers de automations de OpenCode. Lanza el daemon al cargar el plugin.
+      // On by default (with events and endpoints): `apex` MCP server with MCP Events for OpenCode
+      // automation triggers. The daemon starts on first real use, not at plugin load (endpoints.ts).
       automations: z.boolean().optional(),
     })
     .default(() => ({})),

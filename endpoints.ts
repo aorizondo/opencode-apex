@@ -34,6 +34,9 @@ interface EndpointsInput {
 /** Nombre del servidor MCP en OpenCode (el `server` de los triggers de automations). */
 export const MCP_SERVER = "apex"
 const PING_MS = Number(process.env.APEX_MCP_PING_MS ?? 60_000)
+/** Sondeo mientras el daemon no corre: solo lee su estado (sin modelo), para no perder el arranque. */
+const IDLE_PING_MS = Number(process.env.APEX_MCP_IDLE_PING_MS ?? 5_000)
+const NOT_RUNNING = "apex daemon is not running"
 
 /** Entrada MCP de OpenCode para el servidor Events del daemon, solo para este proyecto. */
 export function mcpConfig(info: McpInfo, directory: string) {
@@ -111,15 +114,15 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
     /** Daemon vivo + el servidor de este proyecto al día (su URL cambia al reiniciar). */
     const daemon = async (spawn = true): Promise<DaemonClient> => {
       const client = await ensureDaemon({ version: input.version, spawn, paths })
-      if (!client) throw new Error("apex daemon is not running")
+      if (!client) throw new Error(NOT_RUNNING)
       const target = input.endpoint ? serverTarget(input.endpoint()) : null
       if (target) await client.request("POST", "/v1/server", { directory, target }).catch(() => undefined)
       return client
     }
 
-    // Al cargar: si hay endpoints que mantener (p. ej. tras reiniciar el equipo), que el
-    // daemon esté vivo. Sin registro no se lanza nada.
-    if (hasRegistryEntries(paths) && !input.automations) {
+    // Al cargar: si hay túneles, webhooks o paneles en el registro (p. ej. tras reiniciar el
+    // equipo), que el daemon esté vivo. Sin registro no se lanza nada, ni por las automations.
+    if (hasRegistryEntries(paths)) {
       yield* Effect.promise(() =>
         daemon().catch((error) => console.warn(`[apex.endpoints] daemon: ${String((error as Error).message ?? error)}`)),
       )
@@ -201,8 +204,8 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
     yield* tool({
       name: "apex_webhook",
       description:
-        "Public webhook URL that verifies each call, then wakes this project's agents via events.ingest (server " +
-        "password stays local). Pair with apex_subscribe filtering on source. create → {url, secretFile}; list; delete {id}.",
+        "Public webhook URL that verifies each call, then delivers it via events.ingest to this project's subscriptions " +
+        "(wakes only prompt/resume ones; server password stays local). Pair with apex_subscribe filtering on source. create → {url, secretFile}; list; delete {id}.",
       properties: {
         action: { type: "string", enum: ["create", "list", "delete"] },
         name: { type: "string", description: "create: unique name (prefixes event IDs)" },
@@ -307,9 +310,11 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
 /**
  * Puente con automations: el servidor MCP Events del daemon entra en la config MCP de
  * OpenCode como `apex` (URL de este proyecto), y cada events.ingest aceptado aquí se le
- * reenvía. Un ping periódico mantiene vivo el daemon mientras el plugin esté cargado (sin
- * él, una automation no podría crearse: OpenCode comprueba el tipo de evento al crearla) y,
- * si el daemon cambió de puerto o token, recarga la entrada MCP.
+ * reenvía. La entrada necesita puerto y token del daemon, así que solo existe mientras el
+ * daemon corre (OpenCode comprueba el tipo de evento al crear la automation). El daemon no se
+ * lanza por el puente: lo arranca el primer uso real (apex_tunnel, apex_webhook, apex_daemon
+ * o un events.ingest). Un sondeo lee su estado (sin spawn), añade la entrada en cuanto aparece
+ * y recarga la MCP si el daemon cambió de puerto o token.
  */
 function registerAutomationsBridge(
   ctx: Plugin.Context,
@@ -326,11 +331,12 @@ function registerAutomationsBridge(
       return
     }
 
+    // Sin spawn: "not running" es el estado normal hasta el primer uso, no un aviso.
     const fetchInfo = () =>
-      daemon()
+      daemon(false)
         .then((client) => client.request<McpInfo>("GET", "/v1/mcp"))
         .catch((error) => {
-          warn("daemon", error)
+          if ((error as Error)?.message !== NOT_RUNNING) warn("daemon", error)
           return null
         })
     let info = yield* Effect.promise(fetchInfo)
@@ -363,7 +369,7 @@ function registerAutomationsBridge(
     yield* Effect.addFinalizer(() => Effect.sync(() => forwarding.unsubscribe()))
 
     yield* Effect.gen(function* () {
-      yield* Effect.sleep(`${PING_MS} millis`)
+      yield* Effect.sleep(`${info ? PING_MS : IDLE_PING_MS} millis`)
       const next = yield* Effect.promise(fetchInfo)
       if (!next || (next.port === info?.port && next.token === info?.token)) return
       info = next

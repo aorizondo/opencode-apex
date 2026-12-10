@@ -217,7 +217,8 @@ export default Plugin.define({
       // juzga lo que siga en "ask".
       // Activado por defecto desde 1.6.0; `"modules": { "swarm": false }` lo apaga.
       const swarmOn = validatedConfig.modules?.swarm ?? true
-      const planOn = validatedConfig.modules?.plan ?? false
+      // On by default since 2.0; `"modules": { "plan": false }` turns it off.
+      const planOn = validatedConfig.modules?.plan ?? true
       if (swarmOn) {
         yield* registerSwarm(ctx, {
           config: validatedConfig.swarm ?? {},
@@ -231,12 +232,10 @@ export default Plugin.define({
         })
       }
 
-      // Opt-in: lista de tareas del plan, mantenida por apex a partir de las
-      // delegaciones (docs/design/PLAN.md). Independiente del swarm: sin él,
-      // las herramientas existen pero nadie marca [step N] salvo que el agente
-      // lo haga por su cuenta.
-      // Enlace al panel del plan en /apex-plan y /apex-plan-approve (ui.panel.backend). El daemon
-      // necesita el servidor de OpenCode (módulo events) y el módulo endpoints: sin ellos, sin enlace.
+      // Plan task list, kept by apex from delegations (docs/design/PLAN.md). On by default since 2.0.
+      // Independent of swarm: without it, the tools exist but nobody marks [step N] unless the agent does.
+      // Link to the plan panel at /apex-plan and /apex-plan-approve (ui.panel.backend). The daemon
+      // needs the OpenCode server (events module) and the endpoints module: without them, no link.
       const requestedPanel = validatedConfig.ui?.panel?.backend ?? "daemon"
       const panel: PanelOptions = {
         backend: requestedPanel === "daemon" && !(validatedConfig.modules?.endpoints ?? true) ? "off" : requestedPanel,

@@ -68,10 +68,10 @@ Call **`apex_subscribe`**. Bound to the calling session:
   - Operators: `equals`, `contains`, `matches` (regex in `pattern`), `in`, `notIn` (array `value`), `gt`, `lt`, `exists`, `notExists`. All must match.
   - No filters = matches **every** event.
 - Template = the prompt the agent receives. Say what to check, when to answer, when only to tell the user. Placeholders: `{{type}}`, `{{source}}`, `{{eventID}}`, `{{payload}}` (whole payload as JSON, capped at ~4 KB inline; bigger goes to a file whose path is in the prompt), `{{payload.<field>}}`.
-- Delivery:
-  - `deliverAs: "prompt"`: text shown as a user turn.
+- Delivery (defaults: `apex_subscribe` = `prompt`, so it wakes; config-file subscriptions = `synthetic`, a silent note):
+  - `deliverAs: "prompt"`: text shown as a user turn; wakes the agent.
   - `synthetic` + `resume: true`: wakes the agent quietly.
-  - `synthetic` + `resume: false`: text waits for the next turn.
+  - `synthetic` + `resume: false`: silent note; text waits for the next turn, no wake.
 
 ## Step 2 — Write the program (any language)
 

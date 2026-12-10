@@ -114,7 +114,10 @@ export interface EventsHandles {
 const SUBSCRIPTIONS_STORAGE_KEY = "apex:subscriptions"
 const DEDUP_TTL_MS = 5 * 60 * 1000 // 5 minutes
 const DEFAULT_DELIVERY: "queue" | "steer" = "queue"
-const DEFAULT_DELIVER_AS: "synthetic" | "prompt" = "prompt"
+// Config and stored subscriptions: silent note by default (2.0). apex_subscribe keeps the wake
+// (TOOL_DELIVER_AS): an agent that subscribes itself asked to be woken.
+const DEFAULT_DELIVER_AS: "synthetic" | "prompt" = "synthetic"
+const TOOL_DELIVER_AS: "synthetic" | "prompt" = "prompt"
 const DEFAULT_RESUME = false
 const DEFAULT_PRIORITY = 0
 
@@ -525,7 +528,7 @@ function registerCallbackEndpointTool(
       editor.add({
         name: "apex_callback_endpoint",
         description:
-          "How external programs reach this OpenCode server: baseUrl, rpc URLs for this project (ingest wakes " +
+          "How external programs reach this OpenCode server: baseUrl, rpc URLs for this project (ingest delivers to subscriptions; wakes only prompt/resume ones, " +
           "agents, toolsRun runs tools), publicUrl/publicRpc for remote senders, auth (Basic; password location only, " +
           "never the value), curl examples. Call before writing any external script or loop.",
         input: { type: "object", properties: {}, additionalProperties: false },
@@ -624,7 +627,7 @@ function registerSubscribeTool(ctx: Plugin.Context): Effect.Effect<void, never, 
           agent: { type: "string", description: "Switch the session to this agent before delivery (persists)" },
           promptTemplate: { type: "string", description: "Prompt text. Placeholders: {{type}} {{source}} {{eventID}} {{payload}} {{payload.<field>}}" },
           promptTemplateFile: { type: "string", description: "Template file; wins over promptTemplate" },
-          deliverAs: { type: "string", enum: ["synthetic", "prompt"], description: "Default prompt" },
+          deliverAs: { type: "string", enum: ["synthetic", "prompt"], description: "Default prompt (wakes)" },
           resume: { type: "boolean", description: "synthetic only: wake the model (default false)" },
           delivery: { type: "string", enum: ["queue", "steer"], description: "prompt only (default queue)" },
           priority: { type: "number" },
@@ -659,7 +662,7 @@ function registerSubscribeTool(ctx: Plugin.Context): Effect.Effect<void, never, 
           filters: input.filters ?? [],
           promptTemplate: input.promptTemplate,
           promptTemplateFile: input.promptTemplateFile,
-          deliverAs: input.deliverAs ?? DEFAULT_DELIVER_AS,
+          deliverAs: input.deliverAs ?? TOOL_DELIVER_AS,
           resume: input.resume ?? DEFAULT_RESUME,
           delivery: input.delivery ?? DEFAULT_DELIVERY,
           priority: input.priority ?? DEFAULT_PRIORITY,

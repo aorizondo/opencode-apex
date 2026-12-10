@@ -1,0 +1,74 @@
+/**
+ * Defaults de 2.0: plan encendido, events como nota silenciosa (con el wake de apex_subscribe),
+ * daemon lazy para las automations y formas de llamada del bibliotecario en su prompt.
+ * Sin modelos, sin servidor, sin daemon real: el estado va a un directorio temporal.
+ * Ejecutar: bun test/defaults.test.ts
+ */
+
+import { mkdtempSync, readFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+const TMP = mkdtempSync(join(tmpdir(), "apex-defaults-"))
+const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
+
+const { apexConfigSchema } = await import(`${APEX}/core/config.ts`)
+const { ensureDaemon } = await import(`${APEX}/core/daemon-client.ts`)
+const { daemonPaths } = await import(`${APEX}/daemon/shared.ts`)
+const LIB = await import(`${APEX}/core/learn-librarian.ts`)
+
+let passed = 0
+let failed = 0
+const check = (name: string, ok: boolean, detail = "") => {
+  if (ok) {
+    passed++
+    console.log(`  ✓ ${name}`)
+  } else {
+    failed++
+    console.log(`  ✗ ${name}${detail ? ` — ${detail}` : ""}`)
+  }
+}
+
+// ===========================================================================
+console.log("\n## plan: encendido por defecto (index.ts)")
+
+const indexSource = readFileSync(join(APEX, "index.ts"), "utf8")
+check("planOn por defecto true", indexSource.includes("const planOn = validatedConfig.modules?.plan ?? true"))
+check("plan: false sigue apagándolo (el schema lo acepta)", apexConfigSchema.parse({ modules: { plan: false } }).modules.plan === false)
+
+// ===========================================================================
+console.log("\n## events: nota silenciosa por defecto")
+
+const cfg = apexConfigSchema.parse({ events: { subscriptions: [{ promptTemplate: "x" }, { promptTemplate: "y", deliverAs: "prompt" }] } })
+const [implicit, explicit] = cfg.events.subscriptions
+check("suscripción de config sin deliverAs → synthetic", implicit.deliverAs === "synthetic", JSON.stringify(implicit))
+check("suscripción de config sin resume → false (no despierta)", implicit.resume === false)
+check("deliverAs: prompt explícito se respeta", explicit.deliverAs === "prompt")
+
+const eventsSource = readFileSync(join(APEX, "events.ts"), "utf8")
+check("DEFAULT_DELIVER_AS es synthetic", eventsSource.includes(`const DEFAULT_DELIVER_AS: "synthetic" | "prompt" = "synthetic"`))
+check("apex_subscribe conserva el wake (TOOL_DELIVER_AS prompt)", eventsSource.includes(`const TOOL_DELIVER_AS: "synthetic" | "prompt" = "prompt"`) && eventsSource.includes("input.deliverAs ?? TOOL_DELIVER_AS"))
+
+// ===========================================================================
+console.log("\n## daemon: no se lanza sin uso")
+
+const emptyPaths = daemonPaths(join(TMP, "state"))
+const notStarted = await ensureDaemon({ version: "2.0.0", spawn: false, paths: emptyPaths })
+check("ensureDaemon sin spawn y sin daemon → null (nada arranca)", notStarted === null)
+
+const endpointsSource = readFileSync(join(APEX, "endpoints.ts"), "utf8")
+check("bridge sondea sin spawn (daemon(false))", endpointsSource.includes("daemon(false)"))
+check("al cargar no se fuerza el daemon por automations", !endpointsSource.includes("!input.automations"))
+check("sondeo corto mientras no hay daemon", endpointsSource.includes("info ? PING_MS : IDLE_PING_MS"))
+
+// ===========================================================================
+console.log("\n## bibliotecario: formas de llamada en el prompt")
+
+const prompt = LIB.librarianSystemPrompt({ wikiDir: "/w/wiki" })
+check("forma de apex_librarian_learn", prompt.includes("tools.apex_librarian_learn({requestID, items:[{type, title, body, evidence, action, target, note}]})"))
+check("forma de apex_librarian_stage", prompt.includes("tools.apex_librarian_stage({proposalID, action, target, note})"))
+check("forma de apex_librarian_rewrite", prompt.includes("tools.apex_librarian_rewrite({path, content, reason})"))
+check("prompt dice que no hace falta search()", prompt.includes("no search() discovery"))
+
+console.log(`\n${passed} pasan, ${failed} fallan`)
+if (failed > 0) process.exit(1)
