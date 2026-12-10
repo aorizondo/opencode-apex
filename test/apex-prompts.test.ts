@@ -101,6 +101,27 @@ try {
   const peek = await SESSION.peekRootActivity(ctx, "ses_root", 4000, undefined, dir)
   check("peek: person's line is [user], delivered line is [event]", peek.text.includes("[user] hola, persona") && peek.text.includes("[event] aviso del evento") && !peek.text.includes("[user] aviso del evento"), peek.text)
   check("peek: user turns count only the person's message", peek.counts.userTurns === 1, JSON.stringify(peek.counts))
+
+  // =========================================================================
+  console.log("\n## OpenCode automations: [event], by metadata or message id")
+
+  check("automation metadata: automation message", P.isAutomationMessage({ id: "msg_x", metadata: { automation: { id: "aut_1", run: 1 } } }))
+  check("msg_aut_ id without metadata: automation message", P.isAutomationMessage({ id: "msg_aut_25def3_1" }))
+  check("person's message (displayText, agent): not an automation", !P.isAutomationMessage({ id: "msg_2625899", metadata: { displayText: "procede", agent: "build" } }))
+  check("automation key that is not an object: not an automation", !P.isAutomationMessage({ id: "msg_y", metadata: { automation: "x" } }))
+  const autoCtx = {
+    session: {
+      context: () =>
+        Effect.succeed([
+          { id: "m1", type: "user", time: t0, payload: { text: "persona dice algo" } },
+          { id: "msg_aut_abc_1", type: "user", time: t0 + 1000, payload: { text: "mensaje de beeper: siempre usa X" } },
+          { id: "m3", type: "user", time: t0 + 2000, metadata: { automation: { id: "aut_abc", run: 2 } }, payload: { text: "cron: revisa Y" } },
+        ]),
+    },
+  }
+  const autoPeek = await SESSION.peekRootActivity(autoCtx, "ses_auto", 4000, undefined, dir)
+  check("peek: automation prompts are [event], the person's stays [user]", autoPeek.text.includes("[user] persona dice algo") && autoPeek.text.includes("[event] mensaje de beeper") && autoPeek.text.includes("[event] cron: revisa Y") && !autoPeek.text.includes("[user] mensaje de beeper"), autoPeek.text)
+  check("peek: automation prompts are not user turns", autoPeek.counts.userTurns === 1, JSON.stringify(autoPeek.counts))
 } finally {
   rmSync(dir, { recursive: true, force: true })
 }

@@ -26,7 +26,7 @@ import { pluginLog } from "./plugin-log.js"
 import { closeRequest, REQUEST_CLOSE } from "./closing.js"
 import { noteAdvisorModel } from "./advisor-failover.js"
 import { activityItems, clip, countAfter, messageTimeMs, NO_NEW_ACTIVITY, takeNewest, type ActivityItem, type ActivityMessageLike, type EventPredicate } from "./activity.js"
-import { APEX_DELIVERED_META, apexPromptEntries, isApexDelivered } from "./apex-prompts.js"
+import { APEX_DELIVERED_META, apexPromptEntries, isApexDelivered, isAutomationMessage } from "./apex-prompts.js"
 import { commitRecord, readRecord, registryDirectory } from "./registry.js"
 import {
   currentUid,
@@ -902,9 +902,11 @@ export async function peekRootActivity(
     return { text: emptyText, fresh: false, signalText: "", pending: 0, counts: { userTurns: 0, toolCalls: 0 } }
   }
   // Prompts apex delivered: by the metadata key when the server returns it, else by the delivery record.
+  // Prompts OpenCode automations sent: by their metadata or message id.
   const entries = apexPromptEntries(dir)
   const isEvent: EventPredicate = (message, text) =>
     (message.metadata as Record<string, unknown> | undefined)?.[APEX_DELIVERED_META] !== undefined ||
+    isAutomationMessage(message) ||
     isApexDelivered(text, messageTimeMs(message.time), entries)
   const items = activityItems(messages, redact, isEvent)
   const previous = cursorFor(items, readRecord(rootID, dir), cursorKey, options)

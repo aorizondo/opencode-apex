@@ -1,10 +1,11 @@
 /**
  * Prompts that apex itself delivers into a session (events, hidden notes).
  *
- * OpenCode V2 gives a user message no origin field: a message typed by the person and one sent by
- * the API or an automation look the same (`{ id, time, text, type }`). So apex records what it
- * delivers, and core/activity.ts labels those messages `[event]` instead of `[user]`. Only apex's
- * own deliveries are labelled; OpenCode automations (MCP event triggers) stay `[user]`.
+ * OpenCode V2 gives a user message no general origin field: a message typed by the person and one
+ * sent by the API look the same (`{ id, time, text, type }`). So apex records what it delivers, and
+ * core/activity.ts labels those messages `[event]` instead of `[user]`. OpenCode automations
+ * (cron, at, every, MCP event triggers such as Beeper) are also `[event]`: their messages carry
+ * `metadata.automation` and an id starting with `msg_aut_` (see `isAutomationMessage`).
  *
  * Identity: the hash of the trimmed, whitespace-collapsed text, plus the message time, which must
  * not be earlier than the delivery (minus a small clock skew). The record is written before the
@@ -19,6 +20,21 @@ import { join } from "node:path"
 export const APEX_PROMPTS_FILE = "apex-prompts.json"
 /** Metadata key set on every prompt apex delivers into a session (the model never receives it). */
 export const APEX_DELIVERED_META = "apexDelivered"
+/** Metadata key OpenCode sets on a prompt sent by one of its automations (`{ id, name, run, dueAt, late }`). */
+export const AUTOMATION_META = "automation"
+/** Id prefix of the messages OpenCode automations create (`msg_aut_<automationID>_<run>`). */
+export const AUTOMATION_MESSAGE_PREFIX = "msg_aut_"
+
+/**
+ * A message an OpenCode automation sent, not the person: by its metadata when the server returns it,
+ * else by its id. Its text may come from third parties (a Beeper message, a webhook), so it never
+ * counts as the person's word.
+ */
+export function isAutomationMessage(message: { id?: unknown; metadata?: unknown }): boolean {
+  const meta = message.metadata as Record<string, unknown> | undefined
+  if (meta && typeof meta[AUTOMATION_META] === "object" && meta[AUTOMATION_META] !== null) return true
+  return typeof message.id === "string" && message.id.startsWith(AUTOMATION_MESSAGE_PREFIX)
+}
 /**
  * Metadata key on a synthetic note that wakes the agent in `idle` mode, or with the wake suffix
  * (core/notes.ts). core/ephemeral-notes.ts leaves that note and its turn out of the model context once

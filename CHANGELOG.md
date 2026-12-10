@@ -74,6 +74,7 @@ All notable changes to `opencode-apex`. Format based on
 - Prompts apex delivers into a session (event subscriptions, hidden notes) are labelled `[event]` in
   the activity sent to the advisor and the librarian, not `[user]`, and do not count as user turns.
   OpenCode automations (MCP event triggers) cannot be told apart and still count as `[user]`.
+  (Fixed after 2.0.0: they carry `metadata.automation` and a `msg_aut_` id, and are `[event]` too.)
 
 ### Removed
 
