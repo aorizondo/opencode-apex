@@ -22,6 +22,8 @@ export const LEARN_APPROVAL_KIND = "learn-approval" as const
 export const CLASH_KIND = "parallel-clash" as const
 /** Formulario del cortacircuitos del advisor (advisor.ts): esperar, otro modelo o advisor apagado. */
 export const BREAKER_KIND = "advisor-breaker" as const
+/** Formulario del paso 8 del tour (core/tour-config-form.ts): módulos y `decisive`. No aplica nada. */
+export const TOUR_CONFIG_KIND = "tour-config" as const
 export const LEARN_APPROVE_KEY = "approve"
 export const PLAN_STEPS_KEY = "steps"
 /** Campo de elección única de los formularios de decisión (clash, cortacircuitos). */
@@ -66,7 +68,7 @@ export type FormState = "pending" | "answered" | "cancelled"
 
 export interface PendingForm {
   formID: string
-  kind: typeof PLAN_APPROVAL_KIND | typeof LEARN_APPROVAL_KIND | typeof CLASH_KIND | typeof BREAKER_KIND
+  kind: typeof PLAN_APPROVAL_KIND | typeof LEARN_APPROVAL_KIND | typeof CLASH_KIND | typeof BREAKER_KIND | typeof TOUR_CONFIG_KIND
   /** ID de la sesión raíz donde está el formulario (y la ficha). */
   rootID: string
   /** Directorio de la instancia que lo creó: desde ahí se consulta al reconciliar. */

@@ -297,6 +297,8 @@ export default Plugin.define({
       // el probe de la demostración pasa a `ask` aquí y el advisor lo resuelve.
       yield* registerTour(ctx, validatedConfig.tour ?? {}, {
         version: VERSION,
+        forms: validatedConfig.ui?.forms ?? true,
+        decisive: moduleConfigs.advisor.decisive,
         modules: {
           redact: moduleConfigs.redact.enabled,
           cred: moduleConfigs.cred.enabled,

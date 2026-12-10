@@ -30,10 +30,12 @@ import { breakerNotice, clashNotice, parseChoice, type BreakerChoice, type Clash
 import { renderSessionCard } from "./core/advisor-ask.js"
 import { sendNote } from "./core/notes.js"
 import { listCards } from "./core/related.js"
+import { parseTourConfig, tourConfigDraft, tourConfigNotice } from "./core/tour-config-form.js"
 import {
   CLASH_KIND,
   formOnServer,
   PLAN_APPROVAL_KIND,
+  TOUR_CONFIG_KIND,
   addForm,
   applyApproval,
   interpret,
@@ -117,6 +119,38 @@ async function requestApproval(ctx: Plugin.Context, sessionID: string, formsOn: 
   }
   commitRecord(rootID, (current) => ({ ...current, ui: addForm(parcelOf(current.ui), form) }))
   return `[apex · plan] Asked you to approve ${built.offered.length} pending steps in a form. If you cancel or ignore it, the plan stays as is.`
+}
+
+/**
+ * Paso 8 del tour: abre el formulario de módulos y `decisive` en la raíz de `sessionID`. No aplica
+ * nada: la respuesta se lleva como texto y el cambio de configuración pide aprobación.
+ */
+export async function requestTourConfig(
+  ctx: Plugin.Context,
+  sessionID: string,
+  input: { formsOn: boolean; modules: Record<string, boolean>; decisive: boolean },
+): Promise<string> {
+  if (!input.formsOn) return "[apex · tour] Forms are off (ui.forms: false). Explain the setup in text; show the config diff and wait for approval."
+  const directory = ctx.location?.directory ?? process.cwd()
+  const rootID = await resolveRootSessionID(ctx, sessionID)
+  const open = pendingForms(parcelOf(readRecord(rootID).ui)).filter((form) => form.kind === TOUR_CONFIG_KIND)
+  if (open.length > 0) return `[apex · tour] Setup form ${open[0]?.formID} is still unanswered. Answer or cancel it in the UI.`
+
+  const formID = await createForm(serverJson(directory), rootID, tourConfigDraft(input.modules, input.decisive))
+  if (!formID) return "[apex · tour] Could not open the form (OpenCode server unreachable?). Continue in text."
+
+  const form: PendingForm = {
+    formID,
+    kind: TOUR_CONFIG_KIND,
+    rootID,
+    directory,
+    server: currentServer(directory),
+    createdAt: Date.now(),
+    state: "pending",
+    offered: Object.keys(input.modules),
+  }
+  commitRecord(rootID, (current) => ({ ...current, ui: addForm(parcelOf(current.ui), form) }))
+  return "[apex · tour] Opened the setup form (modules on, advisor mode). Nothing is applied until they answer; then show the diff and wait for approval."
 }
 
 /** Two texts for one result: `person` (sayHidden) and `model` (synthetic). */
@@ -206,8 +240,36 @@ async function settleAdvisor(ctx: Plugin.Context, rootID: string, form: PendingF
   }
 }
 
-/** Aplica el resultado de un formulario de apex a su raíz, según su tipo (plan o advisor). */
+/**
+ * Formulario del paso 8 del tour: la elección se aplica una vez y se lleva a la persona y al modelo.
+ * No escribe la configuración (eso pide aprobación, en la conversación).
+ */
+async function settleTourConfig(ctx: Plugin.Context, rootID: string, form: PendingForm, outcome: Outcome): Promise<void> {
+  const out: { settled?: PendingForm } = {}
+  commitRecord(rootID, (record) => {
+    out.settled = undefined
+    const { parcel, settled } = settleForm(parcelOf(record.ui), form.formID, outcome.kind === "answered" ? "answered" : "cancelled")
+    if (!settled) return record
+    out.settled = settled
+    return { ...record, ui: parcel }
+  })
+  const settled = out.settled
+  if (!settled || outcome.kind !== "answered") return
+  try {
+    const known = settled.offered.map(String)
+    const choice = parseTourConfig(outcome.answer, known)
+    if (!choice) return
+    const notice = tourConfigNotice(choice, known)
+    await sayHidden(ctx, rootID, notice.person)
+    await sendNote(ctx, rootID, { kind: "tour", text: notice.model, mode: "next-turn", description: "apex · tour" })
+  } catch (error) {
+    console.error(`[apex.ui] failed applying the tour form, ignored: ${String(error)}`)
+  }
+}
+
+/** Aplica el resultado de un formulario de apex a su raíz, según su tipo (plan, advisor o tour). */
 async function applyOutcome(ctx: Plugin.Context, rootID: string, form: PendingForm, outcome: Outcome): Promise<void> {
+  if (form.kind === TOUR_CONFIG_KIND) return settleTourConfig(ctx, rootID, form, outcome)
   if (form.kind !== PLAN_APPROVAL_KIND) return settleAdvisor(ctx, rootID, form, outcome)
   const text = settle(rootID, form.formID, outcome)
   if (text) await say(ctx, rootID, text, "apex · plan: approval")
