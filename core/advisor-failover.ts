@@ -103,6 +103,8 @@ interface FailoverCell {
   model?: string
   lastFailure?: string
   lastFailureAt?: number
+  /** Raíces con el advisor apagado por la persona (formulario del cortacircuitos). Solo en este proceso. */
+  muted?: string[]
 }
 
 const CELL_KEY = Symbol.for("apex.advisor.failover.v1")
@@ -140,6 +142,23 @@ export function recordAdvisorSuccess(): void {
   const state = cell()
   state.failures = 0
   state.openUntil = 0
+}
+
+/** Cierra el cortacircuitos ya (formulario: «probar otra vez»). El candidato no cambia. */
+export function resetAdvisorBreaker(): void {
+  const state = cell()
+  state.failures = 0
+  state.openUntil = 0
+}
+
+/** Apaga el advisor para esta raíz: sus permisos los decide la persona (formulario del cortacircuitos). */
+export function muteAdvisorFor(rootID: string): void {
+  const state = cell()
+  state.muted = [...new Set([...(state.muted ?? []), rootID])]
+}
+
+export function advisorMutedFor(rootID: string): boolean {
+  return cell().muted?.includes(rootID) ?? false
 }
 
 /** Pasa al siguiente candidato sin abrir el cortacircuitos (cuota: el proveedor ya está bloqueado). */

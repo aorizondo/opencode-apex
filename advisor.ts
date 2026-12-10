@@ -77,6 +77,7 @@ import {
   advisorCandidateIndex,
   advisorCandidates,
   advisorFailoverSnapshot,
+  advisorMutedFor,
   advisorModelInUse,
   blockAdvisorProvider,
   chooseAdvisorModel,
@@ -95,6 +96,9 @@ import { defaultStateFile, isQuotaFailure, readState } from "./core/model-tiers.
 import { commitRecord, notePlace, readRecord, registryDirectory } from "./core/registry.js"
 import { readServerPassword, resolveServerEndpoint } from "./core/server-endpoint.js"
 import { redactHandler } from "./redact.js"
+import { createForm, currentServer, serverJson } from "./core/ui-server.js"
+import { addForm, BREAKER_KIND, CLASH_KIND, type PendingForm, type UiParcel } from "./core/ui-forms.js"
+import { breakerDraft, clashDraft, hasPendingKind, type ClashFact } from "./core/advisor-forms.js"
 import {
   FILE_READ_TOOLS,
   FILE_WRITE_TOOLS,
@@ -115,6 +119,7 @@ import {
   type ExtractorConfig,
   type RelatedHit,
   type RelatedPlan,
+  type Conflict,
 } from "./core/related.js"
 import {
   detectSignals,
@@ -145,6 +150,16 @@ import {
 // ---------------------------------------------------------------------------
 // Configuración
 // ---------------------------------------------------------------------------
+
+/** Formularios del advisor (ui.forms y ui.clashForm / ui.breakerForm, ya combinados por index.ts). */
+export interface AdvisorFormsOptions {
+  /** Formulario al detectar un choque en paralelo. */
+  clash: boolean
+  /** Formulario cuando el cortacircuitos se abre. */
+  breaker: boolean
+}
+
+const uiParcelOf = (value: unknown): UiParcel | undefined => (value && typeof value === "object" ? (value as UiParcel) : undefined)
 
 /** Sesiones relacionadas y choques (LEARN.md, «Sesiones relacionadas»). */
 export interface RelatedSettings {
@@ -444,11 +459,15 @@ export function register(
   ctx: Plugin.Context,
   config: AdvisorConfig,
   // Permisos dinámicos (core/grants.ts): un allow del advisor puede recordarse como grant.
-  options: { grants?: GrantsConfig } = {},
+  options: { grants?: GrantsConfig; forms?: AdvisorFormsOptions } = {},
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     if (!config.enabled) return
     const grantsOptions = options.grants?.enabled && options.grants.fromAdvisor ? options.grants : undefined
+    // Formularios de choque y cortacircuitos (docs/design/UI.md, fase 2). Sin ui.ts (modules.ui) no se crean.
+    const formsOn: AdvisorFormsOptions = options.forms ?? { clash: false, breaker: false }
+    // Episodio del cortacircuitos ya ofrecido (su `openUntil`): un formulario por episodio.
+    let breakerOfferedFor = 0
 
     // Por defecto true desde 1.6.0 (LEARN.md, «Valores por defecto»); `decisive: false` solo anota.
     const decisive = config.decisive ?? true
@@ -1052,6 +1071,8 @@ export function register(
         // Cortacircuitos abierto (LEARN fase 1, punto 3): el permiso llega a la persona al momento.
         const breakerUntil = advisorBreakerUntil(startedAt)
         if (breakerUntil !== undefined) {
+          // Formulario sin esperarlo: el permiso llega a la persona al momento (offerBreaker no lanza).
+          void offerBreaker(e.sessionID, breakerUntil)
           await addAuditEntry(ctx.storage, {
             action: e.action,
             resources: e.resources,
@@ -1070,6 +1091,17 @@ export function register(
             )
           : null
         const rootID = await resolveRootSessionID(ctx, e.sessionID)
+        // Advisor apagado para esta raíz (formulario del cortacircuitos «seguir preguntándome»): la persona decide.
+        if (advisorMutedFor(rootID)) {
+          await addAuditEntry(ctx.storage, {
+            action: e.action,
+            resources: e.resources,
+            verdict: "ask",
+            reason: "advisor off for this session",
+            latencyMs: 0,
+          })
+          return
+        }
         // El título de la sesión advisor sigue a la objetivo en CADA evaluación,
         // también cuando el veredicto salga del cache: el usuario puede renombrar
         // la sesión en cualquier momento y la lista debe reflejarlo siempre.
@@ -1131,6 +1163,8 @@ export function register(
           // Sin decisión cuenta como fallo para el cortacircuitos (LEARN fase 1, punto 3).
           const tripped = recordAdvisorFailure("no decision (timeout or error)", failover)
           if (tripped) console.warn(`[apex.advisor] breaker open ${failover.breakerMinutes} min after consecutive failures`)
+          const openUntil = advisorBreakerUntil()
+          if (tripped && openUntil !== undefined && formsOn.breaker) await offerBreaker(e.sessionID, openUntil)
           // Degradación: sin decisión no se altera el permiso original.
           console.warn(`[apex.advisor] no decision for "${e.action}"; original effect kept`)
           await addAuditEntry(ctx.storage, {
@@ -1217,6 +1251,8 @@ export function register(
                 "apex · parallel",
               )
             }
+            // Sin esperar el formulario: el permiso ya está en `ask` (offerClash no lanza).
+            if (formsOn.clash) void offerClash(rootID, conflicts, writes, now)
             return { brake: true, block: "" }
           }
         }
@@ -1235,6 +1271,71 @@ export function register(
       } catch (error) {
         console.warn(`[apex.advisor] could not evaluate related sessions: ${String(error)}`)
         return { brake: false, block: "" }
+      }
+    }
+
+    /**
+     * Formulario de choque (UI.md, fase 2): uno pendiente por raíz; no bloquea el permiso, que sigue en `ask`.
+     * Sin respuesta no cambia nada. ui.ts aplica la elección a la raíz que preguntó.
+     */
+    async function offerClash(rootID: string, conflicts: readonly Conflict[], writes: readonly string[], now: number): Promise<void> {
+      try {
+        if (hasPendingKind(uiParcelOf(readRecord(rootID).ui), CLASH_KIND)) return
+        const directory = ctx.location?.directory ?? process.cwd()
+        const facts: ClashFact[] = conflicts.map((c) => ({
+          rootID: c.rootID,
+          ...(c.title ? { title: c.title } : {}),
+          resource: c.resource,
+          minutesAgo: Math.round((now - c.at) / 60_000),
+        }))
+        const formID = await createForm(serverJson(directory), rootID, clashDraft(facts, writes, redact))
+        if (!formID) return
+        const form: PendingForm = {
+          formID,
+          kind: CLASH_KIND,
+          rootID,
+          directory,
+          server: currentServer(directory),
+          createdAt: now,
+          state: "pending",
+          offered: uniq(conflicts.map((c) => c.rootID)),
+          detail: writes.join(", "),
+        }
+        commitRecord(rootID, (record) => ({ ...record, ui: addForm(uiParcelOf(record.ui), form) }))
+      } catch (error) {
+        console.warn(`[apex.advisor] could not offer the parallel-clash form: ${String(error)}`)
+      }
+    }
+
+    /**
+     * Formulario del cortacircuitos: una vez por episodio (`openUntil`), en la sesión que lo encuentra.
+     * Los fallos sin sesión de la persona (turno del advisor) lo ofrecen en el siguiente permiso.
+     */
+    async function offerBreaker(sessionID: string, openUntil: number): Promise<void> {
+      if (!formsOn.breaker || breakerOfferedFor === openUntil) return
+      breakerOfferedFor = openUntil
+      try {
+        const rootID = await resolveRootSessionID(ctx, sessionID)
+        if (hasPendingKind(uiParcelOf(readRecord(rootID).ui), BREAKER_KIND)) return
+        const directory = ctx.location?.directory ?? process.cwd()
+        const reason = advisorFailoverSnapshot().lastFailure ?? "unknown"
+        const until = new Date(openUntil).toISOString().slice(11, 16)
+        const formID = await createForm(serverJson(directory), rootID, breakerDraft(reason, until, redact))
+        if (!formID) return
+        const form: PendingForm = {
+          formID,
+          kind: BREAKER_KIND,
+          rootID,
+          directory,
+          server: currentServer(directory),
+          createdAt: Date.now(),
+          state: "pending",
+          offered: [],
+          detail: until,
+        }
+        commitRecord(rootID, (record) => ({ ...record, ui: addForm(uiParcelOf(record.ui), form) }))
+      } catch (error) {
+        console.warn(`[apex.advisor] could not offer the breaker form: ${String(error)}`)
       }
     }
 

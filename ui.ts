@@ -25,7 +25,13 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { commitRecord, listRecords, readRecord } from "./core/registry.js"
 import { resolveRootSessionID } from "./core/advisor-session.js"
 import { createForm, currentServer, getForm, serverJson } from "./core/ui-server.js"
+import { advanceAdvisorCandidate, muteAdvisorFor, resetAdvisorBreaker } from "./core/advisor-failover.js"
+import { breakerNotice, clashNotice, parseChoice, type BreakerChoice, type ClashChoice } from "./core/advisor-forms.js"
+import { renderSessionCard } from "./core/advisor-ask.js"
+import { sendNote } from "./core/notes.js"
+import { listCards } from "./core/related.js"
 import {
+  CLASH_KIND,
   formOnServer,
   PLAN_APPROVAL_KIND,
   addForm,
@@ -33,6 +39,7 @@ import {
   interpret,
   pendingForms,
   pendingPlanForms,
+  pendingUiForms,
   planApprovalDraft,
   reconcileForm,
   settleForm,
@@ -152,6 +159,60 @@ async function say(ctx: Plugin.Context, sessionID: string, text: Settled, descri
   }
 }
 
+/** Tarjeta de otra sesión, escrita para la raíz que la pide (choque: «ver su ficha»). Vacía si ya no existe. */
+function cardOf(otherRootID: string, viewerRootID: string): string {
+  const card = listCards().find((item) => item.rootID === otherRootID)
+  return card ? renderSessionCard(card, { rootID: viewerRootID }, [], Date.now()) : ""
+}
+
+/**
+ * Formularios del advisor (choque en paralelo, cortacircuitos): la elección se aplica una vez, a la raíz
+ * que preguntó. Sin elección (cancelado o sin forma válida) no cambia nada.
+ */
+async function settleAdvisor(ctx: Plugin.Context, rootID: string, form: PendingForm, outcome: Outcome): Promise<void> {
+  const out: { settled?: PendingForm } = {}
+  commitRecord(rootID, (record) => {
+    out.settled = undefined
+    const { parcel, settled } = settleForm(parcelOf(record.ui), form.formID, outcome.kind === "answered" ? "answered" : "cancelled")
+    if (!settled) return record
+    out.settled = settled
+    return { ...record, ui: parcel }
+  })
+  const settled = out.settled
+  if (!settled || outcome.kind !== "answered") return
+  try {
+    if (settled.kind === CLASH_KIND) {
+      const choice = parseChoice<ClashChoice>(outcome.answer, ["continue", "wait", "card"])
+      if (!choice) return
+      const card = choice === "card" ? cardOf(String(settled.offered[0] ?? ""), rootID) : ""
+      const notice = clashNotice(choice, settled.detail ?? "the same resources", card)
+      await sayHidden(ctx, rootID, notice.person)
+      if (choice !== "card") await sendNote(ctx, rootID, { kind: "parallel", text: notice.model, mode: "next-turn", description: "apex · parallel" })
+      return
+    }
+    const choice = parseChoice<BreakerChoice>(outcome.answer, ["wait", "next", "off"])
+    if (!choice) return
+    // «Siguiente modelo» cierra el cortacircuitos para todos (es de proceso); «seguir preguntándome» solo apaga esta raíz.
+    if (choice === "next") {
+      advanceAdvisorCandidate()
+      resetAdvisorBreaker()
+    }
+    if (choice === "off") muteAdvisorFor(rootID)
+    const notice = breakerNotice(choice, settled.detail ?? "later")
+    await sayHidden(ctx, rootID, notice.person)
+    await sendNote(ctx, rootID, { kind: "advisor", text: notice.model, mode: "next-turn", description: "apex · advisor" })
+  } catch (error) {
+    console.error(`[apex.ui] failed applying an advisor form, ignored: ${String(error)}`)
+  }
+}
+
+/** Aplica el resultado de un formulario de apex a su raíz, según su tipo (plan o advisor). */
+async function applyOutcome(ctx: Plugin.Context, rootID: string, form: PendingForm, outcome: Outcome): Promise<void> {
+  if (form.kind !== PLAN_APPROVAL_KIND) return settleAdvisor(ctx, rootID, form, outcome)
+  const text = settle(rootID, form.formID, outcome)
+  if (text) await say(ctx, rootID, text, "apex · plan: approval")
+}
+
 /** `form.replied` / `form.cancelled` de un formulario de apex. Los de otros plugins se ignoran. */
 async function onFormEvent(ctx: Plugin.Context, event: unknown): Promise<void> {
   try {
@@ -160,12 +221,11 @@ async function onFormEvent(ctx: Plugin.Context, event: unknown): Promise<void> {
     const sessionID = typeof e.data?.sessionID === "string" ? e.data.sessionID : ""
     if (!formID || !sessionID) return
     // Los formularios de apex están en la sesión raíz y en la ficha; lo demás no es nuestro.
-    const known = pendingPlanForms(parcelOf(readRecord(sessionID).ui)).some((form) => form.formID === formID)
+    const known = pendingUiForms(parcelOf(readRecord(sessionID).ui)).find((form) => form.formID === formID)
     if (!known) return
     const outcome: Outcome =
       e.type === "form.replied" ? { kind: "answered", answer: e.data?.answer } : { kind: "cancelled" }
-    const text = settle(sessionID, formID, outcome)
-    if (text) await say(ctx, sessionID, text, "apex · plan: approval")
+    await applyOutcome(ctx, sessionID, known, outcome)
   } catch (error) {
     console.error(`[apex.ui] failed processing a form, ignored: ${String(error)}`)
   }
@@ -174,7 +234,7 @@ async function onFormEvent(ctx: Plugin.Context, event: unknown): Promise<void> {
 /** Al arrancar: cierra lo que se contestó o se canceló mientras apex no escuchaba. */
 async function reconcilePending(ctx: Plugin.Context): Promise<void> {
   for (const record of listRecords()) {
-    for (const form of pendingPlanForms(parcelOf(record.ui))) {
+    for (const form of pendingUiForms(parcelOf(record.ui))) {
       // Solo los formularios de este servidor (oracle, 5): otro servidor no conoce estos IDs.
       if (!formOnServer(form, currentServer(ctx.location?.directory ?? process.cwd()))) continue
       try {
@@ -183,8 +243,7 @@ async function reconcilePending(ctx: Plugin.Context): Promise<void> {
         if (action.action === "none") continue
         const outcome: Outcome =
           action.action === "answered" ? { kind: "answered", answer: action.answer as Answer } : { kind: "cancelled" }
-        const text = settle(form.rootID, form.formID, outcome)
-        if (text) await say(ctx, form.rootID, text, "apex · plan: approval")
+        await applyOutcome(ctx, form.rootID, form, outcome)
       } catch (error) {
         console.error(`[apex.ui] could not reconcile form ${form.formID}: ${String(error)}`)
       }

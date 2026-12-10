@@ -622,6 +622,10 @@ const panelConfigSchema = z.object({
 const uiConfigSchema = z.object({
   // Formularios de OpenCode para aprobar los pasos del plan. Con false, el comando responde en texto.
   forms: z.boolean().default(true),
+  // Formulario al detectar un choque en paralelo (advisor.ts, offerClash). Con false, solo el aviso en texto.
+  clashForm: z.boolean().default(true),
+  // Formulario cuando el cortacircuitos del advisor se abre (advisor.ts, offerBreaker). Con false, solo texto.
+  breakerForm: z.boolean().default(true),
   panel: panelConfigSchema.default(() => panelConfigSchema.parse({})),
 })
 
