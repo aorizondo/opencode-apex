@@ -257,6 +257,61 @@ console.log("\n## Idle: a note queued while the session works waits for the next
   N.resetNotesForTest()
 }
 
+console.log("\n## apex's own prompts do not cancel the pending idle wake")
+{
+  N.resetNotesForTest()
+  captureTimers()
+  const h = hookCtx()
+  Effect.runSync(N.registerNotes(h.ctx))
+  await N.sendNote(h.ctx, SID, { kind: "plan", text: "[apex · plan] 1 step open", mode: "idle" })
+  h.fire("experimental.idle", { sessionID: SID })
+  check("idle note armed", live().length === 1, live().length)
+  h.fire("prompt", { sessionID: SID, metadata: { apexHidden: true, apexDelivered: "note" } })
+  check("sayHidden prompt (apexHidden) keeps the idle timer", live().length === 1, live().length)
+  h.fire("prompt", { sessionID: SID, metadata: { apexDelivered: "event" } })
+  check("event delivery (apexDelivered) keeps the idle timer", live().length === 1, live().length)
+  await fireLive()
+  check("the pending idle wake survives: one resume message", wakes(h.calls).length === 1 && h.calls.length === 1, h.calls.length)
+  restoreTimers()
+  N.resetNotesForTest()
+}
+{
+  N.resetNotesForTest()
+  captureTimers()
+  const h = hookCtx()
+  Effect.runSync(N.registerNotes(h.ctx))
+  await N.sendNote(h.ctx, SID, { kind: "plan", text: "[apex · plan] 1 step open", mode: "idle" })
+  h.fire("experimental.idle", { sessionID: SID })
+  h.fire("prompt", { sessionID: SID })
+  check("the person's own prompt still cancels the timer", live().length === 0, live().length)
+  restoreTimers()
+  N.resetNotesForTest()
+}
+
+console.log("\n## Idle sessions: forgotten after 24 h")
+{
+  N.resetNotesForTest()
+  captureTimers()
+  const h = hookCtx()
+  Effect.runSync(N.registerNotes(h.ctx))
+  const realNow = Date.now
+  let now = 1_000_000
+  Date.now = () => now
+  try {
+    h.fire("experimental.idle", { sessionID: "ses_old" })
+    now += N.IDLE_SESSION_TTL_MS + 1
+    h.fire("experimental.idle", { sessionID: "ses_new" })
+    await N.sendNote(h.ctx, "ses_old", { kind: "plan", text: "old", mode: "idle" })
+    check("idle longer than 24 h: the note does not arm", live().length === 0, live().length)
+    await N.sendNote(h.ctx, "ses_new", { kind: "plan", text: "new", mode: "idle" })
+    check("recent idle session still arms", live().length === 1, live().length)
+  } finally {
+    Date.now = realNow
+  }
+  restoreTimers()
+  N.resetNotesForTest()
+}
+
 console.log("\n## Registration paths (source code)")
 {
   const advisor = readFileSync(`${APEX}/advisor.ts`, "utf8")
@@ -265,6 +320,7 @@ console.log("\n## Registration paths (source code)")
   check("registerNotes is called once, from index.ts", index.split("registerNotes(ctx)").length === 2 && !advisor.includes("registerNotes("))
   check("registerNotes: with plan or advisor", index.includes("if (planOn || moduleConfigs.advisor.enabled)"))
   check("plan close: sendNote in idle mode", plan.includes(`kind: "plan"`) && plan.includes(`mode: "idle"`) && !plan.includes("sessionID: sid as never,\n                text: await noteFor("))
+  check("plan close: sendNote runs before sayHidden", plan.indexOf("await sendNote(ctx, sid, {") > 0 && plan.indexOf("await sendNote(ctx, sid, {") < plan.indexOf("await sayHidden(ctx, sid,"))
 }
 
 console.log(`\n${passed} ✓ · ${failed} ✗`)

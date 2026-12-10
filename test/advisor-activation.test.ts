@@ -144,6 +144,9 @@ try {
   check("caché: sin procesos, la clave no depende de la conversación", same === generateCacheKey("build", "shell", ["ls -la"]))
   const kill = generateCacheKey("build", "shell", ["kill 1234"], "PID 1234 · user")
   check("caché: kill con otro proceso afectado → otra clave", kill !== generateCacheKey("build", "shell", ["kill 1234"], "PID 1234 · other"))
+  const rootA = generateCacheKey("build", "shell", ["ls -la"], "", "ses_a")
+  check("cache: other root session → other key (a chat allow is not reused elsewhere)", rootA !== generateCacheKey("build", "shell", ["ls -la"], "", "ses_b"), rootA)
+  check("cache: same root session → same key", rootA === generateCacheKey("build", "shell", ["ls -la"], "", "ses_a"))
 }
 
 console.log(`\n${passed} pasan, ${failed} fallan`)

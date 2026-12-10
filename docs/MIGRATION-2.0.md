@@ -19,7 +19,11 @@ Each change below says how to restore the 1.6.0 behaviour. Keys are in the apex 
 - **The daemon starts on first use, not at plugin load.** It starts with `apex_tunnel`, `apex_webhook`,
   `apex_daemon`, an `events.ingest`, or a registry entry left from earlier. An event automation needs the
   daemon running: on a fresh machine run `apex_daemon({action:"status"})` once. No setting restores the
-  eager start.
+  eager start. After an upgrade from 1.6.0: `apex_daemon` status no longer spawns the daemon, and its
+  no-spawn poll stops a running 1.6.0 daemon. The `apex` MCP entry keeps the dead port until the next use.
+- **Permission cache is per root session.** The advisor's decision cache key now includes the root session ID.
+  An allow the person gave in one session's chat is no longer reused in another session. Cached verdicts from
+  1.6.0 are not reused. No setting restores the shared cache.
 - **Ephemeral wake notes.** A wake note and its turn leave the model context once they end
   (`notes.ephemeral`, default `true`). The person still sees them. Restore: `"notes": { "ephemeral": false }`.
 
@@ -30,6 +34,8 @@ Each change below says how to restore the 1.6.0 behaviour. Keys are in the apex 
 | `modules.plan` | `false` | `true` | `"modules": { "plan": false }` |
 | `events.subscriptions[].deliverAs` | `"prompt"` | `"synthetic"` | `"deliverAs": "prompt"` per subscription |
 | `advisor.learn.nudge` | 15 turns / 20 tools / 30 min (per 1.6.0 changelog) | off; when on: 60 / 400 / 240 min | `"advisor": { "learn": { "nudge": { "enabled": true, "maxTurns": 15, "maxToolCalls": 20, "cooldownMinutes": 30 } } }` |
+| `advisor.feed.maxPermissionChars` | `3000` | `1500` | `"advisor": { "feed": { "maxPermissionChars": 3000 } }` |
+| `advisor.conversationMessages` | `10` | `4` | `"advisor": { "conversationMessages": 10 }` |
 | `advisor.learn.autoApply` | (approval only) | `true` | `"advisor": { "learn": { "autoApply": false } }` |
 | `notes.ephemeral` | (no flag: notes kept) | `true` | `"notes": { "ephemeral": false }` |
 | `advisor.librarian.rotateAfterPasses` | (none) | `20` (`0` = never) | `"advisor": { "librarian": { "rotateAfterPasses": 0 } }` |

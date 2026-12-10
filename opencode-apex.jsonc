@@ -30,7 +30,8 @@
   // --------------------------------------------------------------------------
   // Modules: turn each one on or off.
   // SINGLE SWITCH: it lives ONLY here — there is no <module>.enabled.
-  // An omitted key means the module's default: all ON except guard and browser (OFF).
+  // An omitted key means the module's default: all ON except agentRequest, guard,
+  // browser, ui and idleCompact (OFF).
   // --------------------------------------------------------------------------
   "modules": {
     "redact": true,
@@ -42,16 +43,23 @@
     "agentRequest": false,
     // build as orchestrator + specialist subagents with model tiers (docs/SWARM.md)
     "swarm": true,
-    "events": false,
+    // Plan task list kept by apex from delegations (docs/design/PLAN.md)
+    "plan": true,
+    // Text, RPC `apex-ui` and decision forms for the plan (docs/design/UI.md)
+    "ui": false,
+    // Compacts idle root sessions after idleCompact.afterMinutes
+    "idleCompact": false,
+    // RPC event ingestion: callbacks, webhooks, subscriptions (see "events" below)
+    "events": true,
     "advisor": true,
     "guard": false,
     // Deprecated: use OpenCode's browse for your browser (docs/BROWSER.md)
     "browser": false,
     // external_directory without asking in <tmpdir>/opencode (OpenCode's temp dir)
     "tempAccess": true,
-    // Túneles OpenTunnel y webhooks verificados (daemon de apex, solo al usarlos)
+    // OpenTunnel tunnels and verified webhooks (apex daemon, only when used)
     "endpoints": true,
-    // Servidor MCP `apex` (MCP Events): events.ingest como trigger de automations de OpenCode
+    // `apex` MCP server (MCP Events): events.ingest as a trigger for OpenCode automations
     "automations": true
   },
 
@@ -109,7 +117,8 @@
   // comes from promptTemplate (inline) or promptTemplateFile (wins).
   // Placeholders: {{payload.field}}, {{source}}, {{type}}, {{eventID}}.
   // agent:     switch the target session to this agent before delivering (optional).
-  // deliverAs: "prompt" (a user prompt: starts a turn; default) | "synthetic".
+  // deliverAs: "synthetic" (default: no user turn; with resume it wakes the agent) |
+  //            "prompt" (a user prompt: starts a turn; apex_subscribe keeps this default).
   // resume:    ONLY with deliverAs="synthetic". true → wakes the agent loop and
   //            the model processes the message; false → passive, it waits for
   //            the next turn (default false).

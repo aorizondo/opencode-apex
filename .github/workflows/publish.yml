@@ -1,12 +1,12 @@
-# Publica en npm al publicar un Release en GitHub (tag vX.Y.Z = versión de package.json).
+# Publishes to npm when a GitHub Release is published (tag vX.Y.Z = package.json version).
 #
-# Autenticación: Trusted Publishing (OIDC), sin secretos. Configuración única en
+# Auth: Trusted Publishing (OIDC), no secrets. One-time setup in
 # npmjs.com → opencode-apex → Settings → Trusted Publisher → GitHub Actions:
-#   owner aorizondo · repo opencode-apex · workflow publish.yml · environment vacío.
-# Respaldo: secreto NPM_TOKEN (granular, solo este paquete) si OIDC no está configurado.
+#   owner aorizondo · repo opencode-apex · workflow publish.yml · empty environment.
+# Fallback: NPM_TOKEN secret (granular, this package only) if OIDC is not configured.
 #
-# dist-tag: release marcado como pre-release → `next`; versión menor que `latest`
-# (rama de mantenimiento, p. ej. release/0.4.x) → `legacy-X.Y`; si no, `latest`.
+# dist-tag: release marked as pre-release → `next`; version lower than `latest`
+# (maintenance branch, e.g. release/0.4.x) → `legacy-X.Y`; otherwise `latest`.
 
 name: Publish
 
@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag del release a publicar (p. ej. v0.8.0)
+        description: Release tag to publish (e.g. v0.8.0)
         required: true
 
 concurrency:
@@ -29,7 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write # OIDC para Trusted Publishing y provenance
+      id-token: write # OIDC for Trusted Publishing and provenance
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
       PRERELEASE: ${{ github.event.release.prerelease || 'false' }}
@@ -43,7 +43,7 @@ jobs:
         with:
           bun-version: latest
 
-      # Node 24 trae npm ≥ 11.5.1, necesario para Trusted Publishing.
+      # Node 24 ships npm ≥ 11.5.1, required for Trusted Publishing.
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -58,9 +58,9 @@ jobs:
           VERSION=$(node -p "require('./package.json').version")
           [ "$TAG" = "v$VERSION" ] || { echo "::error::tag $TAG ≠ package.json v$VERSION"; exit 1; }
           grep -q "const VERSION = \"$VERSION\"" index.ts || { echo "::error::index.ts VERSION ≠ $VERSION"; exit 1; }
-          grep -q "^## \[$VERSION\]" CHANGELOG.md || { echo "::error::CHANGELOG.md sin entrada [$VERSION]"; exit 1; }
+          grep -q "^## \[$VERSION\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no [$VERSION] entry"; exit 1; }
           if npm view "$NAME@$VERSION" version >/dev/null 2>&1; then
-            echo "::notice::$NAME@$VERSION ya está en npm; nada que publicar"
+            echo "::notice::$NAME@$VERSION is already on npm; nothing to publish"
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -73,9 +73,9 @@ jobs:
             DIST=latest
           fi
           echo "dist=$DIST" >> "$GITHUB_OUTPUT"
-          echo "Publicando $NAME@$VERSION con dist-tag $DIST"
+          echo "Publishing $NAME@$VERSION with dist-tag $DIST"
 
-      # prepublishOnly corre tests, typecheck y check:install antes de subir.
+      # prepublishOnly runs tests, typecheck and check:install before upload.
       - name: Publish
         if: steps.version.outputs.skip != 'true'
         run: npm publish --provenance --access public --tag "${{ steps.version.outputs.dist }}"

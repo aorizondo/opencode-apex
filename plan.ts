@@ -1873,13 +1873,14 @@ export function register(
             commitPlan(sid, (p) => (p ? { ...p, noticedOpen: openStepIDs(p) } : p))
             // Two texts: the person sees the hidden message; the model gets the note through sendNote in
             // idle mode (core/notes.ts), which merges it with the other idle notes of the session into one wake.
-            await sayHidden(ctx, sid, `[apex · plan] ${summarizeUnfinished(plan)}. Continue them or say why you stop.`)
+            // sendNote first: the sayHidden prompt goes through the prompt hook, and it must not clear the idle note.
             await sendNote(ctx, sid, {
               kind: "plan",
               text: `[apex · plan] ${unfinished}. Continue, or mark them (apex_plan_update). Stopping on purpose: if already said why, end with no text; else say why in one line.`,
               mode: "idle",
               description: "apex · plan: unfinished steps",
             })
+            await sayHidden(ctx, sid, `[apex · plan] ${summarizeUnfinished(plan)}. Continue them or say why you stop.`)
           } catch (error) {
             console.error(`[apex.plan] close note failed, ignored: ${String(error)}`)
           }

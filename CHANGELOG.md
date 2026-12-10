@@ -3,7 +3,7 @@
 All notable changes to `opencode-apex`. Format based on
 [Keep a Changelog](https://keepachangelog.com/); versioning follows [SemVer](https://semver.org/).
 
-## [2.0.0] — unreleased
+## [2.0.0] — 2026-12-10
 
 **Upgrade note.** Defaults changed: `modules.plan` is on, events from config subscriptions are silent notes
 (`deliverAs: "synthetic"`), and the daemon starts on first use. To restore 1.6.0 behaviour see

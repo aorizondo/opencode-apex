@@ -353,12 +353,6 @@ interface PermissionEvaluationEvent {
 }
 
 /**
- * Cache key: who asks (agent), what (action) and on what (resources, trimmed and sorted).
- * `processes` (the affected-process block) joins the key only for kill-type commands: `kill 1234`
- * approved while 1234 was the agent's test server is no good once that PID is the user's browser.
- * Conversation is not in the key: it changed on every request, so the cache almost never hit.
- */
-/**
  * Plan part of the permission cache key: the goal and the current step id, never the step status (a verdict
  * does not change when a step moves from pending to in-progress). Empty without a plan.
  */
@@ -366,9 +360,23 @@ export function planCacheKey(plan: AdvisorPlan | undefined): string {
   return plan ? `plan:${plan.goal}|step:${plan.step?.id ?? ""}` : ""
 }
 
-export function generateCacheKey(agent: string, action: string, resources: readonly string[], processes = ""): string {
+/**
+ * Cache key: who asks (agent), what (action), on what (resources, trimmed and sorted) and in which root
+ * session (`rootID`). The root joins the key so an allow the person gave in one session's chat is not
+ * reused in another session.
+ * `processes` (the affected-process block) joins the key only for kill-type commands: `kill 1234`
+ * approved while 1234 was the agent's test server is no good once that PID is the user's browser.
+ * Conversation is not in the key: it changed on every request, so the cache almost never hit.
+ */
+export function generateCacheKey(
+  agent: string,
+  action: string,
+  resources: readonly string[],
+  processes = "",
+  rootID = "",
+): string {
   const normalized = [...new Set(resources.map((resource) => resource.trim()))].sort()
-  const input = JSON.stringify([agent, action, normalized, processes])
+  const input = JSON.stringify([agent, action, normalized, processes, rootID])
   return createHash("sha256").update(input).digest("hex").slice(0, 32)
 }
 
@@ -1132,7 +1140,7 @@ export function register(
         // El paso actual forma parte de la clave (su id, no su estado: el veredicto no cambia al pasar de pendiente a en curso).
         const planText = planBlockOf(rootID)
         const planKey = planOn ? planStepKeyOf(rootID) : ""
-        const cacheKey = generateCacheKey(e.agent ?? "", e.action, e.resources, `${processes?.text ?? ""}${planKey}`)
+        const cacheKey = generateCacheKey(e.agent ?? "", e.action, e.resources, `${processes?.text ?? ""}${planKey}`, rootID)
 
         // Fast path: cached verdict. Built before the conversation context: a hit does not need it.
         const cached = cache.get(cacheKey)

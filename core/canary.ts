@@ -182,6 +182,9 @@ export async function runCanary(input: CanaryRunInput): Promise<{ runID: string;
 
 const CANARY_USAGE = "Usage: /apex-swarm canary <provider/model#variant…> [confirm=yes]"
 
+/** Absolute path of scripts/canary.ts, resolved from the package root (works from any working directory). */
+const canaryScriptPath = (): string => join(dirname(fileURLToPath(import.meta.url)), "..", "scripts", "canary.ts")
+
 /**
  * Answers `/apex-swarm canary …`: validates the models and says how to run the battery from a shell.
  * The plugin does not spawn instances, so the answer is always the command to run.
@@ -193,6 +196,6 @@ export function canaryCommand(args: readonly string[]): string {
   if (!confirm) return ["[apex · canary] Costs tokens: one run per task and model, each in an isolated OpenCode instance.", "Add confirm=yes to get the command."].join("\n")
   return [
     "[apex · canary] The plugin does not start instances: they run outside the live server.",
-    `From a terminal: bun scripts/canary.ts --confirm ${models.join(" ")}`,
+    `From a terminal: bun ${canaryScriptPath()} --confirm ${models.join(" ")}`,
   ].join("\n")
 }

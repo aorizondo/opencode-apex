@@ -1,8 +1,7 @@
 #!/usr/bin/env node
-// Instala el paquete tal como lo hace OpenCode (npm, sin scripts) en un directorio
-// temporal y comprueba que funcionará: UNA sola copia de `effect` (la de
-// @opencode/plugin) y que el plugin se importa. Corre en prepublishOnly, así una
-// subida de versión de OpenCode que desalinee dependencias no llega a publicarse.
+// Installs the package the way OpenCode does (npm, no scripts) in a temporary directory and checks
+// that it will work: ONE copy of `effect` (the one of @opencode/plugin) and that the plugin imports.
+// Runs in prepublishOnly, so an OpenCode upgrade that misaligns dependencies is not published.
 import { execFileSync } from "node:child_process"
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -39,20 +38,20 @@ try {
   }
   walk(join(app, "node_modules"))
   const plugin = JSON.parse(readFileSync(join(app, "node_modules/@opencode/plugin/package.json"), "utf8")).version
-  console.log(`@opencode/plugin ${plugin} · effect: ${copies.join(", ") || "(ninguna)"}`)
-  if (copies.length !== 1) fail(`se esperaba una sola copia de effect, hay ${copies.length}`)
+  console.log(`@opencode/plugin ${plugin} · effect: ${copies.join(", ") || "(none)"}`)
+  if (copies.length !== 1) fail(`expected one copy of effect, found ${copies.length}`)
 
   const entry = join(app, "node_modules/opencode-apex/index.ts")
   const probe = `const m = await import(${JSON.stringify(entry)}); if (m.default?.id !== "apex" || typeof m.default.effect !== "function") process.exit(3)`
   try {
     run("bun", ["-e", probe], app)
-    console.log("✓ el plugin se importa desde la instalación npm")
+    console.log("✓ the plugin imports from the npm install")
   } catch (error) {
-    fail(`el plugin no se importa: ${String(error.stderr || error.message).trim().split("\n").slice(-3).join(" | ")}`)
+    fail(`the plugin does not import: ${String(error.stderr || error.message).trim().split("\n").slice(-3).join(" | ")}`)
   }
 } finally {
   rmSync(work, { recursive: true, force: true })
 }
 
-console.log(ok ? "✅ instalación compatible" : "❌ instalación incompatible")
+console.log(ok ? "✅ compatible install" : "❌ incompatible install")
 process.exit(ok ? 0 : 1)

@@ -23,7 +23,8 @@ import { pluginLog } from "./plugin-log.js"
 import { noteFor } from "./silent-sentinel.js"
 import { quietWindow } from "./memory-track.js"
 import { noteForWake, shadow, stripKnownSuffixes, WAKE_SUFFIX, type SessionClock } from "./shadow.js"
-import { APEX_EPHEMERAL_META } from "./apex-prompts.js"
+import { APEX_DELIVERED_META, APEX_EPHEMERAL_META } from "./apex-prompts.js"
+import { HIDDEN_FLAG } from "./hidden-messages.js"
 
 export type NoteMode = "now" | "next-turn" | "idle"
 
@@ -59,15 +60,18 @@ interface Pending {
 interface Cell {
   next: Map<string, Pending>
   idle: Map<string, Pending>
-  /** Sessions the `experimental.idle` hook just left idle that have not received a message yet. */
-  idleSessions: Set<string>
+  /** Sessions the `experimental.idle` hook left idle and that have not received a message yet, with the time they went idle. */
+  idleSessions: Map<string, number>
 }
 
 const CELL = Symbol.for("apex.notes.v1")
 
+/** An idle session older than this is forgotten: its next `idle` note waits for the person's next message. */
+export const IDLE_SESSION_TTL_MS = 24 * 60 * 60 * 1000
+
 function cell(): Cell {
   const bag = globalThis as Record<symbol, Cell | undefined>
-  bag[CELL] ??= { next: new Map(), idle: new Map(), idleSessions: new Set() }
+  bag[CELL] ??= { next: new Map(), idle: new Map(), idleSessions: new Map() }
   return bag[CELL]!
 }
 
@@ -154,7 +158,11 @@ function armIdle(sessionID: string): void {
  */
 export function markIdle(sessionID: string): void {
   try {
-    cell().idleSessions.add(sessionID)
+    const c = cell()
+    const now = Date.now()
+    c.idleSessions.set(sessionID, now)
+    // Prune sessions left idle for longer than the TTL, so the set does not grow for the life of the process.
+    for (const [id, since] of c.idleSessions) if (now - since > IDLE_SESSION_TTL_MS) c.idleSessions.delete(id)
     armIdle(sessionID)
   } catch (error) {
     pluginLog("warn", `[apex.notes] idle arming failed: ${String(error)}`)
@@ -230,6 +238,10 @@ export function registerNotes(ctx: Plugin.Context) {
     )
     yield* ctx.session.hook("prompt", (event) =>
       Effect.sync(() => {
+        // apex's own prompts (sayHidden, event deliveries) are not the person's turn: they must not cancel
+        // the pending idle wake.
+        const meta = event.metadata
+        if (meta?.[HIDDEN_FLAG] === true || meta?.[APEX_DELIVERED_META] !== undefined) return
         void userTurn(ctx, String(event.sessionID)).catch((error) =>
           pluginLog("warn", `[apex.notes] prompt hook failed: ${String(error)}`),
         )

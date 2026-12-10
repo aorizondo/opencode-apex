@@ -134,10 +134,11 @@ check("canary lines do not reach the figures", S.doneList(views, [], NOW).length
 // --- /apex-swarm canary -------------------------------------------------------
 
 check("canary without confirm asks for confirm=yes", C.canaryCommand(["p/m1"]).includes("confirm=yes"))
-check("canary with confirm prints the shell command", C.canaryCommand(["p/m1", "confirm=yes"]).includes("bun scripts/canary.ts --confirm p/m1"))
+check("canary with confirm prints the shell command", /bun \S*scripts\/canary\.ts --confirm p\/m1/.test(C.canaryCommand(["p/m1", "confirm=yes"])), C.canaryCommand(["p/m1", "confirm=yes"]))
+check("canary command path is absolute (resolved from the package root)", /bun \//.test(C.canaryCommand(["p/m1", "confirm=yes"])), C.canaryCommand(["p/m1", "confirm=yes"]))
 check("canary without a model shows usage", C.canaryCommand([]).startsWith("Usage:"))
 check("canary refuses a model without provider", C.canaryCommand(["gpt"]).startsWith("Usage:"))
-check("swarm command routes canary", S.swarmCommand("canary p/m1 confirm=yes", { get: () => ({ views: [], baselines: [] }), dir: ledger }, NOW).includes("bun scripts/canary.ts"))
+check("swarm command routes canary", S.swarmCommand("canary p/m1 confirm=yes", { get: () => ({ views: [], baselines: [] }), dir: ledger }, NOW).includes("scripts/canary.ts --confirm"))
 
 console.log(`\n${passed} ✓  ${failed} ✗`)
 if (failed) process.exit(1)
