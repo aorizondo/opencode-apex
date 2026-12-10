@@ -196,7 +196,7 @@ function StepRow(props: {
     const start = props.step.startedAt
     if (start === undefined) return "not started"
     const end = props.step.finishedAt === undefined ? "in progress" : hora(props.step.finishedAt)
-    return `Inicio ${hora(start)} · Fin ${end}`
+    return `Start ${hora(start)} · End ${end}`
   }
 
   return (

@@ -71,10 +71,14 @@ every step can be skipped; `/apex-tour <step>` teaches one step.
    a form the agent never sees, and that the agent can use it through a proxy. Do not
    ask for a real secret in chat.
 
-7. **What changed** (update mode only). apex 1.6.0: the swarm is on by default with
-   `autoAllow` (harmless actions run without asking); the advisor gives hints and
-   `decisive` is on. To go back: `"modules": { "swarm": false }`. Explain the model
-   failure messages if the person asks.
+7. **What changed** (update mode only). Give the top changes of 2.0 in at most 5 short
+   lines, then point to `docs/MIGRATION-2.0.md` in the apex package:
+   - plan is on: `"modules": { "plan": false }` turns it off;
+   - config event subscriptions are silent notes: `"deliverAs": "prompt"` (or `resume: true`) wakes the agent;
+   - the daemon starts on first use, not at load;
+   - the memory nudge is off; the dump before compacting is the main save path;
+   - lessons go to the wiki without approval when clean: `"advisor": { "learn": { "autoApply": false } }` restores approval.
+   Explain the model failure messages if the person asks.
 
 8. **Your configuration.** List the modules that are off, what each would gain, and what
    it costs or risks. Idle compact and guard have no demo: say so. Changes are made only

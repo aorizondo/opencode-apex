@@ -26,6 +26,9 @@ All notable changes to `opencode-apex`. Format based on
   `swarm.explore` (off by default) sends a share of `low` delegations to the next candidate.
 - **UI**: `ui.clashForm` and `ui.breakerForm` (on by default; need `modules.ui` and `ui.forms`). A form on a
   parallel write clash, and one when the advisor breaker opens.
+- **Metrics ledger (F1)**: one attempt ledger per step (`open`, `link`, `close`, `tune`, `note` lines) with blocked
+  time and token sums, in monthly files kept 12 months. `[step N]` delegations record estimate fields; `apex_plan_update`
+  takes verification fields; the oracle answers with a `VERDICT` block.
 - **Tour**: advisor and swarm counters in `apex-stats.json`, shown by `apex_stats`. Step 8 is a form
   (`apex_tour_config`). `/apex-tour news` and `/apex-tour stats` select a step.
 
@@ -42,6 +45,20 @@ All notable changes to `opencode-apex`. Format based on
 - **Ephemeral wake notes** (`notes.ephemeral`, default `true`): a wake note and its turn leave the model context once
   they end. The person still sees them. `false` restores 1.6.0 behaviour.
 - **Memory nudge off by default.** When on (`advisor.learn.nudge.enabled`): 60 turns, 400 tool calls, 240 min cooldown.
+- **English everywhere, terse prompts, lower-cost defaults.** All model- and person-facing text, logs and errors
+  are English. Prompts and tool descriptions are telegraphic: orchestrator −30 %, subagent roles −30 %, plan −25 %.
+  Build starts a fresh subagent session per plan step. The advisor's built-in system prompt carries the
+  approve-by-default policy; its decision cache is keyed on agent, action and resources (process context only for
+  `kill`); a permission carries 4 conversation messages and at most 1500 characters of activity.
+- **Events: 4 KB inline payload cap.** A wake payload is inlined up to 4 KB; larger bodies are saved to a pruned
+  file and referenced.
+- **Note dispatcher.** Apex notes are sent in one of three modes: `now`, `next-turn` (`resume: false`) or `idle`
+  (batched into one wake per idle session). Hints, the parallel-session note, the memory nudge and the
+  after-compaction dump ride the next turn. The plan's close note joins the idle batch.
+- **Memory is compaction-first.** The dump before compacting is the main save path. The memory nudge is off by
+  default. `memoryGates` keeps memory-write tracking apart from the nudge.
+- **`advisor.learn.deliver` defaults to `"session"` again.** `"fork"` stays opt-in and applies only to acp bridge
+  sessions.
 - Webhook, `apex_callback_endpoint` and skill text: only `prompt` or `resume: true` subscriptions wake the agent.
 - The librarian prompt lists the call forms of `apex_librarian_learn`, `apex_librarian_stage` and
   `apex_librarian_rewrite`, so no discovery turn is spent.
@@ -63,6 +80,13 @@ All notable changes to `opencode-apex`. Format based on
 - The advisor's proposal tool `apex_advisor_propose`: no longer registered, no longer in the advisor's
   tools or permissions, and no learning request goes to the advisor. Queued proposals from older
   versions are still decided by the librarian.
+
+### Fixed
+
+- The librarian's first `grep`, `glob` or `read` of the wiki root was denied by the base deny rule. The native and
+  default guard rules now allow the root and its contents, and the librarian's prompt lists its tools.
+- Oracle review of the 2.0 integration: the wake-note filter scope, the tour form gate, canary isolation and the
+  plan gate.
 
 ## [1.6.0] — 2026-12-10
 

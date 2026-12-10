@@ -69,7 +69,7 @@ function loadStrict(dir: string): MemoryOrder[] {
   const file = ordersFile(dir)
   if (!existsSync(file)) return []
   const raw: unknown = JSON.parse(readFileSync(file, "utf8"))
-  if (!Array.isArray(raw)) throw new Error(`orders.json no es una lista: ${file}`)
+  if (!Array.isArray(raw)) throw new Error(`orders.json is not a list: ${file}`)
   return raw.filter(isOrder)
 }
 

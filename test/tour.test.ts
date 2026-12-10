@@ -84,10 +84,12 @@ check("versión distinta → actualización", state.noticeKind(state.readTourSta
 check(
   "aviso de actualización: nombra swarm, decisive y aprendizaje con su salida",
   (() => {
-    const text = state.noticeText("update")
-    return text.includes('"swarm": false') && text.includes('"decisive": false') && text.includes('"learn"')
+    const text = state.noticeText("update", "2.0.0")
+    return text.includes('"plan": false') && text.includes('"deliverAs": "prompt"') && text.includes('"autoApply": false')
   })(),
 )
+check("aviso de actualización: versión de la app y enlace a la guía", state.noticeText("update", "2.0.0").startsWith("apex 2.0.0 changed") && state.noticeText("update", "2.0.0").includes("docs/MIGRATION-2.0.md"))
+check("aviso: al menos 5 líneas, sin el texto de 1.6.0", state.noticeText("update", "2.0.0").split("\n").length <= 7 && !state.noticeText("update", "2.0.0").includes("1.6.0"))
 check("misma versión → nada", state.noticeKind(state.readTourState(statePath), "1.5.0") === null)
 writeFileSync(statePath, "[]")
 check("estado corrupto → cuenta como instalación", state.noticeKind(state.readTourState(statePath), "2.0.0") === "install")
@@ -105,7 +107,19 @@ check("apex-runner: no", state.isNoticeSession({ agent: "apex-runner" }) === fal
 check("sesión advisor (metadata): no", state.isNoticeSession({ metadata: { apexAdvisorFor: "ses_root" } }) === false)
 check("sesión del tour (metadata): no", state.isNoticeSession({ metadata: { apexTour: true } }) === false)
 check("texto de instalación", state.noticeText("install").includes("apex is active"))
-check("texto de actualización menciona el swarm", state.noticeText("update").includes('"swarm": false'))
+check("texto de actualización menciona el plan", state.noticeText("update", "2.0.0").includes('"plan": false'))
+
+// --- Pasos del comando ------------------------------------------------------
+
+console.log("\n[pasos]")
+
+check("alias novedades → news", state.tourStep("novedades") === "news")
+check("alias cifras → stats", state.tourStep("cifras") === "stats")
+check("news y stats pasan tal cual", state.tourStep("news") === "news" && state.tourStep("stats") === "stats")
+check("redact pasa tal cual", state.tourStep("redact") === "redact")
+check("sin paso → vacío", state.tourStep("") === "")
+check("texto que no es nombre de paso → vacío", state.tourStep("rm -rf /") === "" && state.tourStep("Redact") === "")
+check("propiedades del objeto no son alias", state.tourStep("constructor") === "constructor")
 
 // --- Demostraciones ---------------------------------------------------------
 

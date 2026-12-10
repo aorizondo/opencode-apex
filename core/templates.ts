@@ -80,7 +80,7 @@ export function readOrCreateTemplate(
 
   const resolved = resolveTemplatePath(spec, location)
   if (!resolved.ok) {
-    console.warn(`[apex] plantilla "${spec}" rechazada: ${resolved.reason}`)
+    console.warn(`[apex] template "${spec}" rejected: ${resolved.reason}`)
     return { content: null, reason: resolved.reason }
   }
 

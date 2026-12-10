@@ -202,14 +202,14 @@ The tool **`apex_guard_report`** returns the recorded decisions:
   output validator, and a compact table costs far fewer tokens.
 
 ```
-apex.guard · modo=enforce · fallback=keep · 17 decisiones registradas
+apex.guard · mode=enforce · fallback=keep · 17 decisions recorded
 
-resumen (allow/deny/ask por agente):
+summary (allow/deny/ask per agent):
   build                allow=7 deny=0 ask=1
   code-reviewer        allow=5 deny=1 ask=0
 
-últimas 6 (más reciente primero):
-  15:08:48 code-reviewer edit core/HACK.ts → ask→deny · regla: deny edit · code-reviewer no modifica el proyecto
+last 6 (most recent first):
+  15:08:48 code-reviewer edit core/HACK.ts → ask→deny · rule: deny edit · code-reviewer does not modify the project
   15:08:33 code-reviewer grep guard\.ts → allow
 ```
 

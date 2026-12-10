@@ -106,7 +106,7 @@ export class CdpClient {
       })
 
       if (!opened) {
-        failures.push(`${candidate.profileDir ?? candidate.webSocketDebuggerUrl} (sin respuesta o popup sin aprobar)`)
+        failures.push(`${candidate.profileDir ?? candidate.webSocketDebuggerUrl} (no reply, or popup not approved)`)
         continue
       }
 

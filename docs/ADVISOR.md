@@ -216,12 +216,12 @@ subagents; and two permissions asked at the same moment in one tree can repeat a
 Shows the advisor's last evaluations (the audit log keeps the last 100):
 
 ```
-[apex · advisor] últimas 12 evaluaciones (máximo 100 en el registro)
-decisiones: 10 (allow 8 · deny 2) · desde caché: 3 · latencia media: 840 ms
-sin decisión (plazo o error): 1 · saltadas por cortacircuitos: 1
-modelo en uso: opencode/big-pickle · candidato 0
-fallos seguidos: 0 · cortacircuitos: cerrado · veces abierto: 0
-bloqueos por cuota: ninguno
+[apex · advisor] last 12 evaluations (max 100 in the log)
+decisions: 10 (allow 8 · deny 2) · from cache: 3 · average latency: 840 ms
+no decision (timeout or error): 1 · skipped by breaker: 1
+model in use: opencode/big-pickle · candidate 0
+consecutive failures: 0 · breaker: closed · times opened: 0
+quota blocks: none
 ```
 
 The command is `advisor-stats`; its answer arrives as a synthetic message, like `/apex-plan`.
@@ -262,10 +262,10 @@ With `processContext: true` (the default), apex reads `/proc` before asking. For
 this to the request:
 
 ```
-Procesos afectados (leído de /proc por apex, no lo afirma el agente):
-- PID 751365 · antonio · lanzado por un agente de ESTA conversación (o uno de sus subagentes)
+Affected processes (/proc, read by apex):
+- PID 751365 · antonio · launched by THIS conversation's tree
     sleep 60
-- PID 2914 · antonio · del usuario, no lanzado por opencode
+- PID 2914 · antonio · user's, not opencode-launched
     /usr/bin/kwin_wayland_wrapper --xwayland
 ```
 

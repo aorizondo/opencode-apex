@@ -84,16 +84,31 @@ export function isNoticeSession(
   return true
 }
 
+// Step names are English. The Spanish names are silent aliases: they work, but are not listed.
+const STEP_ALIASES = new Map([
+  ["novedades", "news"],
+  ["cifras", "stats"],
+])
+
+/** Step named in `/apex-tour <step>`; "" when there is none or it is not a plain name. */
+export function tourStep(requested: string): string {
+  if (!/^[a-z-]{1,30}$/.test(requested)) return ""
+  return STEP_ALIASES.get(requested) ?? requested
+}
+
 /** Texto del aviso, según sea instalación o actualización (docs/design/TOUR.md). */
-export function noticeText(kind: NoticeKind): string {
+export function noticeText(kind: NoticeKind, version: string): string {
   if (kind === "install") {
     return "apex is active. `/apex-tour` shows you in 3 minutes what it does in your setup."
   }
-  // Oracle, 8: el aviso nombra TODOS los valores por defecto que cambian, y cómo volver atrás.
+  // The top default changes of this version, with the way back; the full list is in docs/MIGRATION-2.0.md.
   return (
-    "apex 1.6.0 changes three defaults: swarm is on by default (`\"modules\": { \"swarm\": false }` turns it off); " +
-    "the advisor resolves `ask` (`\"advisor\": { \"decisive\": false }` only warns); and it learns on idle, " +
-    "but writes nothing without your approval in `/learn-pending` (`\"advisor\": { \"learn\": { \"enabled\": false } }` turns it off). " +
+    `apex ${version} changed some defaults (docs/MIGRATION-2.0.md):\n` +
+    "- plan is on: `\"modules\": { \"plan\": false }` turns it off\n" +
+    "- config event subscriptions are silent notes: `\"deliverAs\": \"prompt\"` wakes the agent\n" +
+    "- the daemon starts on first use, not at load\n" +
+    "- the memory nudge is off; the dump before compacting is the main save path\n" +
+    "- lessons go to the wiki without approval when clean: `\"advisor\": { \"learn\": { \"autoApply\": false } }` restores approval\n" +
     "`/apex-tour news` (1 min)."
   )
 }

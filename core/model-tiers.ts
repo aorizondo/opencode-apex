@@ -63,7 +63,7 @@ export function parseModel(spec: string): ModelChoice | null {
 
 export const refOf = (choice: ModelChoice) => `${choice.providerID}/${choice.id}`
 export const formatModel = (choice: ModelChoice | null): string =>
-  choice ? `${refOf(choice)}${choice.variant ? `#${choice.variant}` : ""}` : "(ninguno)"
+  choice ? `${refOf(choice)}${choice.variant ? `#${choice.variant}` : ""}` : "(none)"
 
 export const asList = (value: string | readonly string[] | undefined): readonly string[] =>
   value === undefined ? [] : typeof value === "string" ? [value] : value

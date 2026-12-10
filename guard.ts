@@ -159,7 +159,7 @@ export function register(
 
     yield* Effect.logInfo(
       `[apex.guard] active · mode=${config.mode} · fallback=${config.fallback} · agents with rules: ${
-        Object.keys(config.agents).join(", ") || "(ninguno)"
+        Object.keys(config.agents).join(", ") || "(none)"
       }`,
     )
 
