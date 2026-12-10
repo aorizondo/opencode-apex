@@ -321,7 +321,12 @@ export default Plugin.define({
       if (validatedConfig.plan?.projectDir !== false) yield* registerPlanPath(ctx)
 
       if (moduleConfigs.advisor.enabled) {
-        yield* registerAdvisor(ctx, moduleConfigs.advisor, { grants: grantsConfig })
+        // Formularios de choque y cortacircuitos: solo con el módulo ui (ui.ts los contesta) y con ui.forms.
+        const uiForms =
+          (validatedConfig.modules?.ui ?? false)
+            ? { clash: validatedConfig.ui.forms && validatedConfig.ui.clashForm, breaker: validatedConfig.ui.forms && validatedConfig.ui.breakerForm }
+            : undefined
+        yield* registerAdvisor(ctx, moduleConfigs.advisor, { grants: grantsConfig, forms: uiForms })
         // Memoria administrada por el agente (apexlearn): tools de la wiki y órdenes permanentes.
         if (moduleConfigs.advisor.learn?.enabled ?? true) {
           yield* registerMemory(ctx, { wikiDir: moduleConfigs.advisor.learn?.wiki?.dir ?? defaultWikiDir() })
