@@ -59,11 +59,14 @@ import {
   type Tier,
 } from "./core/model-tiers.js"
 import { loadPackagedSkills } from "./core/skills.js"
-import { decideRole, denyMessage, rolePolicies } from "./core/swarm-policy.js"
+import { ADVICE_TOOL, decideRole, denyMessage, rolePolicies } from "./core/swarm-policy.js"
 import { recordDecision } from "./guard.js"
 import { ruleLabel, type GuardEffect } from "./core/guard.js"
 import { claimForInstance } from "./core/event-claim.js"
 import { sharedTracker } from "./core/metrics-attempts.js"
+import { TASK_CLASSES } from "./core/metrics-ledger.js"
+import { adviceReport, sharedLedgerCache, swarmCommand } from "./core/metrics-stats.js"
+import { sayHidden } from "./core/hidden-messages.js"
 import { isForeignEvent } from "./events.js"
 import { homedir } from "node:os"
 import {
@@ -723,6 +726,57 @@ export function register(
             `Now continue it with the subagent tool: agent "${agent}", sessionID "${target}", no model parameter, and say what to look at again.`,
         }
       })
+
+    // Consulta de solo lectura de build y plan (METRICS §8): desde la caché del registro, sin modelo.
+    yield* ctx.tool.transform((editor) => {
+      editor.add({
+        name: ADVICE_TOOL,
+        description: "Read-only. Past swarm first-try k of n and minutes by member for a task class and size. Call before delegating M or L steps.",
+        input: {
+          type: "object",
+          properties: {
+            class: { type: "string", enum: [...TASK_CLASSES] },
+            size: { type: "string", enum: ["S", "M", "L"] },
+            keywords: { type: "string", description: "title and goal of the step, max 500 chars" },
+          },
+          required: ["class"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: { report: { type: "string" } },
+          required: ["report"],
+          additionalProperties: false,
+        },
+        execute: (rawInput: unknown) =>
+          Effect.sync(() => {
+            try {
+              return { output: { report: adviceReport(rawInput, sharedLedgerCache(), Date.now()) } }
+            } catch (error) {
+              return { output: { report: `Advice unavailable: ${String(error)}` } }
+            }
+          }),
+      } as never)
+    })
+
+    // /apex-swarm stats | baseline <integrante>: respuesta solo para la persona (sayHidden), sin turno del modelo.
+    yield* ctx.command.transform((editor) => {
+      editor.add({
+        name: "apex-swarm",
+        description: "Swarm figures: stats by member and class, or baseline <member>",
+        execute: (input) =>
+          Effect.gen(function* () {
+            const sessionID = String(input.sessionID)
+            const argument = typeof input.prompt === "string" ? input.prompt : String((input.prompt as { text?: unknown } | undefined)?.text ?? "")
+            const text = yield* Effect.sync(() => swarmCommand(argument, sharedLedgerCache(), Date.now()))
+            yield* Effect.promise(() => sayHidden(ctx, sessionID, text))
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.sync(() => console.error(`[apex.swarm] /apex-swarm failed: ${String(cause)}`)),
+            ),
+          ),
+      })
+    })
 
     yield* ctx.tool.transform((editor) => {
       editor.add({

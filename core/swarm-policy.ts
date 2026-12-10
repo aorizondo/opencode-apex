@@ -56,6 +56,8 @@ const COMMON_ALLOW = ["read", "glob", "grep", "list", "skill", "todowrite", "tod
 
 /** Tools de apex que solo usa el orquestador. */
 export const ORCHESTRATOR_ONLY = ["apex_swarm_models"]
+/** Consulta de solo lectura (METRICS §8): la piden build y plan al delegar o planear, nunca un subagente. */
+export const ADVICE_TOOL = "apex_swarm_advice"
 
 const ESCALATE = "Stop here and end your turn with a NEEDS block for the orchestrator (see your instructions); it will answer in this same session."
 
@@ -76,6 +78,7 @@ function subagentBase(): GuardRule[] {
     rule("task", "deny", undefined, `Subagents do not launch other agents. ${ESCALATE}`),
     rule("question", "deny", undefined, `Subagents do not ask the user directly. ${ESCALATE}`),
     ...ORCHESTRATOR_ONLY.map((action) => rule(action, "deny", undefined, "Only the orchestrator manages the swarm's models.")),
+    rule(ADVICE_TOOL, "deny", undefined, "Only build and plan read swarm advice."),
   ]
 }
 
@@ -110,11 +113,12 @@ export function rolePolicies(projectDir: string): RolePolicies {
       ...allowAll(COMMON_ALLOW),
       rule("subagent", "allow"),
       ...allowAll(ORCHESTRATOR_ONLY),
+      rule(ADVICE_TOOL, "allow"),
       ...shell(INSPECT_SHELL, "allow"),
       ...shell(CHECK_SHELL, "allow"),
       ...shell(GIT_DESTRUCTIVE, "ask"),
     ],
-    plan: [...allowAll(COMMON_ALLOW), rule("subagent", "allow"), ...shell(INSPECT_SHELL, "allow")],
+    plan: [...allowAll(COMMON_ALLOW), rule("subagent", "allow"), rule(ADVICE_TOOL, "allow"), ...shell(INSPECT_SHELL, "allow")],
     explore: [
       ...subagentBase(),
       ...readOnly("explore"),
