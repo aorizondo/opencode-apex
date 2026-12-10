@@ -263,6 +263,8 @@ export interface LibrarianSessionOptions {
   readonly rotateAfterPasses?: number
   /** Rotation is allowed now (only true outside an active consolidation pass). */
   readonly rotateAllowed?: boolean
+  /** A new session for this call (nightly pass: clean context). Replaces the stored one. */
+  readonly fresh?: boolean
 }
 
 /** THE ONLY librarian session of the server (creates it when needed). */
@@ -305,11 +307,12 @@ async function getOrCreateLibrarianSessionOnce(ctx: Plugin.Context, location: st
         passes = typeof record?.passes === "number" ? record.passes : 0
         const rotateNow =
           options.pass === true && (options.rotateAfterPasses ?? 0) > 0 && passes >= (options.rotateAfterPasses ?? 0) && options.rotateAllowed === true
-        if (record?.promptHash === fingerprint && !rotateNow) {
+        if (record?.promptHash === fingerprint && !rotateNow && !options.fresh) {
           reuse = stored
         } else {
           previous = stored
-          if (record?.promptHash === fingerprint) reason = `after ${passes} learning passes`
+          if (options.fresh) reason = "fresh session for the nightly pass"
+          else if (record?.promptHash === fingerprint) reason = `after ${passes} learning passes`
         }
       }
     }

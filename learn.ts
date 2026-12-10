@@ -25,6 +25,9 @@
  *     Solo si pasó el intervalo y la wiki cambió; `/learn-consolidate` lo fuerza.
  *   - Vuelta atrás: `/learn-rollback <id|wiki|last>` deshace la última escritura de una skill o de
  *     una página de la wiki (`last` = la más reciente de las dos).
+ *   - Nightly (`librarian.nightly`, cron, off by default): usage and stale/archive marks for learned
+ *     skills (code, no model), then the wiki consolidation in a fresh librarian session. Pins:
+ *     `/learn-pin`, `/learn-unpin`. Promote a skill out of the store: `/learn-promote <id> [--force]`.
  *
  * Las dependencias (sesiones, formularios, avisos) entran por `LearnDeps`: el controlador se
  * prueba sin OpenCode (test/learn-controller.test.ts). El temporizador y las peticiones
@@ -66,6 +69,7 @@ import {
   appendLedger,
   findUndoable,
   learnDirectory,
+  learnedSkillPath,
   loadLearnedSkills,
   patchProposal,
   readConsolidatedAt,
@@ -90,6 +94,7 @@ import {
   type UpsertResult,
 } from "./core/wiki.js"
 import {
+  isLearnedSkillId,
   learnedSkillId,
   MAX_PROPOSALS_PER_CALL,
   proposalId,
@@ -98,6 +103,11 @@ import {
   validateProposal,
   type ReviewThresholds,
 } from "./core/learn-proposals.js"
+import { archivedSkillIds, recordSkillUse, runUsagePass, setPinned } from "./core/learn-usage.js"
+import { promoteSkill } from "./core/learn-promote.js"
+import { cronMatches, parseCron } from "./core/cron.js"
+import { configDirectory } from "./core/server-endpoint.js"
+import { pluginLog } from "./core/plugin-log.js"
 import { scanProposal } from "./core/learn-scan.js"
 import {
   defaultWikiDir,
@@ -138,6 +148,8 @@ const CONSOLIDATE_KEY = Symbol.for("apex.learn.consolidate.v1")
 const REQUEST_TTL_MS = 60 * 60_000
 /** Cada cuánto mira el temporizador si toca un pase de consolidación (barato: no gasta modelo). */
 const CONSOLIDATE_TICK_MS = 60 * 60_000
+/** Cada cuánto mira el temporizador si el cron de `librarian.nightly` cumple este minuto (sin coste de modelo). */
+const NIGHTLY_TICK_MS = 60_000
 const FORM_MAX_OFFERS = 10
 
 export interface LearnSettings extends ReviewThresholds {
@@ -166,6 +178,8 @@ export interface LibrarianSend {
   readonly pass: boolean
   /** False during an active consolidation pass: the session must not rotate then. */
   readonly rotateAllowed: boolean
+  /** Nightly pass: a fresh librarian session for this call. */
+  readonly fresh?: boolean
 }
 
 /** Pase de consolidación en vuelo, compartido por el proceso (lo lee `rewrite`). */
@@ -181,6 +195,8 @@ export interface ConsolidatePass {
 export interface ConsolidateCell {
   lastAt?: number
   active?: ConsolidatePass
+  /** Minuto (epoch / 60 000) de la última pasada nocturna: una por minuto aunque haya varias instancias. */
+  nightlyMinute?: number
 }
 
 /** Estado de un árbol esperando la revisión de aprendizaje. */
@@ -241,6 +257,10 @@ export interface LearnDeps {
   readonly wiki?: WikiSettings
   /** Estado del pase de consolidación (por defecto, la celda compartida del proceso). */
   readonly consolidation?: ConsolidateCell
+  /** `librarian.nightly` (cron, hora local). Sin valor: no hay pasada nocturna. */
+  readonly nightly?: string
+  /** `learn.promote.dir`. Por defecto `<configDir>/skills`. */
+  readonly promoteDir?: string
 }
 
 /**
@@ -273,6 +293,14 @@ export interface LearnController {
   consolidateDue(): Promise<string | null>
   /** A librarian session went idle: the consolidation pass ends only if that session received it. */
   librarianIdle(sessionID: string): void
+  /** Pasada nocturna: uso de skills (sin modelo) y fusión de duplicados por la consolidación. */
+  nightly(): Promise<string>
+  /** Temporizador nocturno: la pasada solo si el cron cumple este minuto. `null` si no toca. */
+  nightlyDue(): Promise<string | null>
+  /** `/learn-pin <id>` y `/learn-unpin <id>`. */
+  pin(args: string, pinned: boolean): Promise<string>
+  /** `/learn-promote <id> [--force]`: copia la skill al directorio de destino. */
+  promote(args: string): Promise<string>
 }
 
 const uniq = <T>(values: readonly T[]): T[] => [...new Set(values)]
@@ -344,6 +372,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
   const { settings, dir } = deps
   const wiki: WikiSettings = deps.wiki ?? { dir: defaultWikiDir(), apply: true }
   const cell: ConsolidateCell = deps.consolidation ?? defaultConsolidateCell()
+  const promoteDir = deps.promoteDir ?? join(configDirectory(), "skills")
 
   /** Vuelve a leer la lista de propuestas (siempre fresca: hay varias instancias). */
   const all = (): StoredProposal[] => readProposals(dir)
@@ -544,6 +573,45 @@ export function createLearnController(deps: LearnDeps): LearnController {
       // Only the session that got the pass ends it; other librarian sessions going idle leave it running.
       // Without this a pass that ends with no rewrite would block the next one for an hour.
       if (cell.active?.sessionID === sessionID) cell.active = undefined
+    },
+
+    async nightlyDue() {
+      const spec = deps.nightly ? parseCron(deps.nightly) : null
+      if (!spec) return null
+      const now = deps.now()
+      const minute = Math.floor(now / 60_000)
+      if (cell.nightlyMinute === minute || !cronMatches(spec, new Date(now))) return null
+      cell.nightlyMinute = minute
+      return controller.nightly()
+    },
+
+    async nightly() {
+      if (!settings.enabled) return "[apex · learn] Nightly pass skipped: learning is off."
+      // Sin modelo: marca skills sin uso como `stale` o `archived` (nunca borra; las fijadas se saltan).
+      const usage = runUsagePass(dir, deps.now())
+      if (usage.changed.length > 0) await deps.reloadSkills()
+      const skills = usage.changed.length > 0 ? usage.changed.map((change) => `${change.id} ${change.from}→${change.to}`).join(", ") : "no state changes"
+      // Duplicados: la consolidación de la wiki, en una sesión del bibliotecario limpia. Sin candidatos, no usa modelo.
+      const merge = settings.consolidate?.enabled ? await runPass(settings.consolidate, { fresh: true }) : "[apex · learn] Consolidation is off: no merge."
+      return `[apex · learn] Nightly pass. Skills: ${skills}. ${merge}`
+    },
+
+    async pin(args, pinned) {
+      const id = args.trim().split(/\s+/)[0] ?? ""
+      if (!isLearnedSkillId(id) || !existsSync(learnedSkillPath(dir, id))) return `[apex · learn] No learned skill ${id || "(empty)"}.`
+      setPinned(dir, id, pinned, deps.now())
+      await deps.reloadSkills()
+      return pinned
+        ? `[apex · learn] ${id} pinned: the nightly pass will not archive it.`
+        : `[apex · learn] ${id} unpinned: the nightly pass applies its age rules again.`
+    },
+
+    async promote(args) {
+      const parts = args.trim().split(/\s+/).filter(Boolean)
+      const id = parts.find((part) => part !== "--force") ?? ""
+      const result = promoteSkill({ learnDir: dir, promoteDir, id, force: parts.includes("--force"), now: deps.now() })
+      if (!result.ok) return `[apex · learn] ${result.error}.`
+      return `[apex · learn] ${id} ${result.created ? "promoted" : "replaced"} at ${result.path}${result.backup ? ` (previous copy: ${result.backup})` : ""}.`
     },
 
     async consolidateDue() {
@@ -753,7 +821,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
   }
 
   /** Un pase de consolidación: candidatos al bibliotecario, o nada si la wiki está limpia (sin modelo). */
-  async function runPass(cfg: ConsolidateSettings): Promise<string> {
+  async function runPass(cfg: ConsolidateSettings, options: { fresh?: boolean } = {}): Promise<string> {
     const now = deps.now()
     const active = cell.active
     if (active && now - active.at <= REQUEST_TTL_MS) return "[apex · learn] A consolidation pass is already running."
@@ -765,7 +833,11 @@ export function createLearnController(deps: LearnDeps): LearnController {
     const requestID = `consolidate_${randomUUID()}`
     const pass: ConsolidatePass = { requestID, at: now, maxLines: cfg.maxLinesPerPage }
     cell.active = pass
-    const sent = await deps.promptLibrarian(renderConsolidationRequest(requestID, candidates, cfg.maxLinesPerPage), { pass: false, rotateAllowed: false })
+    const sent = await deps.promptLibrarian(renderConsolidationRequest(requestID, candidates, cfg.maxLinesPerPage), {
+      pass: false,
+      rotateAllowed: false,
+      fresh: options.fresh === true,
+    })
     if (!sent) {
       if (cell.active === pass) cell.active = undefined
       return "[apex · learn] Could not notify the librarian; consolidation waits for next time."
@@ -871,7 +943,7 @@ function argumentOf(prompt: unknown): string {
 export function registerLearn(
   ctx: Plugin.Context,
   controller: LearnController,
-  options: { readonly librarianModel?: string; readonly wikiDir?: string } = {},
+  options: { readonly librarianModel?: string; readonly wikiDir?: string; readonly nightly?: string } = {},
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     yield* ensureLibrarianAgent(ctx, {
@@ -882,12 +954,24 @@ export function registerLearn(
     yield* registerLibrarianRewriteTool(ctx, (sessionID, input) => controller.rewrite(sessionID, input))
     yield* registerLibrarianLearnTool(ctx, (sessionID, input) => controller.learn(sessionID, input))
 
-    const learned = loadLearnedSkills(learnDirectory())
-    if (learned.length > 0) {
-      yield* ctx.skill.transform((editor) => {
-        for (const skill of learned) editor.add(skill as never)
-      })
-    }
+    // Se lee al cargar, no al registrar: las archivadas (learn-usage.ts) salen de la carga; siguen en disco.
+    yield* ctx.skill.transform((editor) => {
+      const archived = archivedSkillIds(learnDirectory())
+      for (const skill of loadLearnedSkills(learnDirectory(), archived)) editor.add(skill as never)
+    })
+
+    // Uso de las skills aprendidas: cada carga con la herramienta `skill` cuenta (sin modelo).
+    yield* ctx.tool.hook("execute.after", (event) =>
+      Effect.sync(() => {
+        try {
+          if (event.tool !== "skill") return
+          const name = (event.input as { name?: unknown } | undefined)?.name
+          if (typeof name === "string" && isLearnedSkillId(name)) recordSkillUse(learnDirectory(), name, Date.now())
+        } catch (error) {
+          console.error(`[apex.learn] skill use not counted: ${String(error)}`)
+        }
+      }),
+    )
 
     // Respuestas de comandos: solo para la persona (core/hidden-messages.ts), sin turno del modelo.
     const say = (sessionID: string, text: string) => Effect.promise(() => sayHidden(ctx, sessionID, text))
@@ -925,6 +1009,9 @@ export function registerLearn(
       run("learn-rollback", "Undo the last write of a learned skill or of the wiki (id, wiki or last)", (_rootID, arg) => controller.rollback(arg))
       run("learn-show", "Show a full proposal (body, evidence, flags) by id", async (_rootID, arg) => controller.show(arg))
       run("learn-consolidate", "Force a wiki consolidation pass (no candidates means no model use)", () => controller.consolidateNow())
+      run("learn-promote", "Copy a learned skill to learn.promote.dir (--force replaces it, keeping a copy)", (_rootID, arg) => controller.promote(arg))
+      run("learn-pin", "Pin a learned skill: the nightly pass never archives it", (_rootID, arg) => controller.pin(arg, true))
+      run("learn-unpin", "Unpin a learned skill: the nightly pass applies its age rules again", (_rootID, arg) => controller.pin(arg, false))
     })
 
     // Pase de consolidación: el temporizador mira cada hora y solo actúa si toca (intervalo cumplido
@@ -934,6 +1021,24 @@ export function registerLearn(
     }, CONSOLIDATE_TICK_MS)
     ;(consolidateTimer as { unref?: () => void }).unref?.()
     yield* Effect.addFinalizer(() => Effect.sync(() => clearInterval(consolidateTimer)))
+
+    // Pasada nocturna (`librarian.nightly`): mira cada minuto si el cron cumple (sin cron, no hay temporizador).
+    if (options.nightly !== undefined) {
+      if (!parseCron(options.nightly)) {
+        console.warn(`[apex.learn] librarian.nightly is not a 5-field cron; nightly pass off: ${options.nightly}`)
+      } else {
+        const nightlyTimer = setInterval(() => {
+          void controller
+            .nightlyDue()
+            .then((text) => {
+              if (text) pluginLog("info", text)
+            })
+            .catch((error: unknown) => console.error(`[apex.learn] nightly pass failed: ${String(error)}`))
+        }, NIGHTLY_TICK_MS)
+        ;(nightlyTimer as { unref?: () => void }).unref?.()
+        yield* Effect.addFinalizer(() => Effect.sync(() => clearInterval(nightlyTimer)))
+      }
+    }
 
     // Bibliotecario ocioso (sin nada en cola): cierra el pase de consolidación vigente.
     yield* ctx.session.hook("experimental.idle", (event) =>
@@ -989,6 +1094,10 @@ export function liveLearnDeps(
     readonly rotateAfterPasses: number
     /** `learn.wiki`: si falta, la wiki por defecto con escritura activa. */
     readonly wiki?: WikiSettings
+    /** `librarian.nightly`: cron de la pasada nocturna. Sin valor, apagada. */
+    readonly nightly?: string
+    /** `learn.promote.dir`: destino de `/learn-promote`. Sin valor, `<configDir>/skills`. */
+    readonly promoteDir?: string
   },
 ): LearnDeps {
   const directory = ctx.location?.directory ?? process.cwd()
@@ -1001,6 +1110,8 @@ export function liveLearnDeps(
   return {
     settings: helpers.settings,
     ...(helpers.wiki ? { wiki: helpers.wiki } : {}),
+    ...(helpers.nightly !== undefined ? { nightly: helpers.nightly } : {}),
+    ...(helpers.promoteDir !== undefined ? { promoteDir: helpers.promoteDir } : {}),
     dir,
     now: () => Date.now(),
     schedule: (fn, ms) => {
@@ -1023,6 +1134,7 @@ export function liveLearnDeps(
           pass: send.pass,
           rotateAfterPasses: helpers.rotateAfterPasses,
           rotateAllowed: send.rotateAllowed,
+          fresh: send.fresh === true,
         })
         await Effect.runPromise(
           ctx.session.prompt({ sessionID: librarian as never, text, delivery: "queue", resume: true } as never),
