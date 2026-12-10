@@ -64,6 +64,7 @@ import { recordDecision } from "./guard.js"
 import { ruleLabel, type GuardEffect } from "./core/guard.js"
 import { claimForInstance } from "./core/event-claim.js"
 import { sharedTracker } from "./core/metrics-attempts.js"
+import { countStat } from "./core/tour-stats.js"
 import { TASK_CLASSES } from "./core/metrics-ledger.js"
 import { adviceReport, doneList, sharedLedgerCache, swarmCommand, type Done } from "./core/metrics-stats.js"
 import { proposalText, tierProposals } from "./core/metrics-proposals.js"
@@ -523,10 +524,15 @@ export function register(
         if (!next[role.id]) yield* Effect.logWarning(`[apex.swarm] no free candidate for ${role.id} (blocked or not in the catalog); session model kept`)
       const changed = JSON.stringify(next) !== JSON.stringify(models) || nextNote !== note || nextQuota !== quota
       if (!changed) return
-      if (JSON.stringify(next) !== JSON.stringify(models))
+      if (JSON.stringify(next) !== JSON.stringify(models)) {
+        countStat("swarm", "repicks", roles.filter((role) => formatModel(next[role.id] ?? null) !== formatModel(models[role.id] ?? null)).length)
         yield* Effect.logInfo(`[apex.swarm] modelos: ${roles.map((role) => `${role.id}=${formatModel(next[role.id] ?? null)}`).join(" ")}`)
-      if (nextNote && nextNote !== note)
+      }
+      if (nextNote && nextNote !== note) {
+        // Tier switch (tour, «Swarm»): cada nivel que perdió su primer candidato, una vez por aviso.
+        countStat("swarm", "tierSwitches", assessment.degraded.length)
         yield* Effect.logInfo(`[apex.swarm] maintenance pending: ${assessment.degraded.length} degraded tiers, ${assessment.fresh.length} new models`)
+      }
       if (nextQuota && nextQuota !== quota)
         yield* Effect.logInfo(`[apex.swarm] quota failover: ${Object.keys(live).join(", ")} out; ${moves.length} roles change model`)
       models = next
@@ -624,6 +630,7 @@ export function register(
         resumedAt.set(sessionID, Date.now())
         const model = { providerID: target.providerID, id: target.id, ...(target.variant ? { variant: target.variant } : {}) }
         yield* ctx.session.switchModel({ sessionID: sessionID as never, model: model as never })
+        countStat("swarm", "failovers")
         // Solo se pide la mantención si el proveedor afecta a algún nivel; si no, la sesión solo sigue.
         const text = affectsTiers(providerID)
           ? `The provider ${providerID} ran out of quota or balance, so this session was switched to ${formatModel(target)}. Continue the task you were doing; the agents already run on replacement models. Before you end your turn, do the swarm quota maintenance (skill ${SKILL_ID}).`
@@ -763,6 +770,7 @@ export function register(
         yield* ctx.session.switchModel({ sessionID: target as never, model: model as never })
         // Escalado = fallo objetivo del integrante inicial (METRICS.md §5): línea `tune` del intento.
         sharedTracker().tune(target, formatModel(current), formatModel(next), "build")
+        countStat("swarm", "tunes")
         yield* Effect.logInfo(`[apex.swarm] ${target} (${agent}) ajustada: ${formatModel(current)} → ${formatModel(next)}`)
         return {
           report:

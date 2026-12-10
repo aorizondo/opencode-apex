@@ -1676,15 +1676,19 @@ export function register(
         }
 
         // The attempt opens before assigning: the `[step N]` line with what Build declared (METRICS.md §3).
+        const role = String(input?.agent ?? "unknown")
         const ref = sharedTracker().open({
           rootID,
           stepID: step,
           parentSessionID: caller,
           goalVersion: plan.version,
-          role: String(input?.agent ?? "unknown"),
+          role,
           briefLen: (input?.prompt ?? "").length,
           line,
         })
+        // Tour («Swarm»): tareas delegadas en total y por rol.
+        countStat("swarm", "attempts")
+        countStat("swarm", `role.${role}`)
         commitPlan(rootID, (p) => (p ? patchStep(p, step, { status: "in-progress", note: undefined, attemptID: ref.attemptID }) : p))
         return undefined
       } catch (error) {

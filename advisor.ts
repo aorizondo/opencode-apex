@@ -92,6 +92,7 @@ import { sayHidden } from "./core/hidden-messages.js"
 import { deliverViaFork, forkPermission, liveForkIO, memoryForkRoot, effectiveRoute, settleForkTurn } from "./core/memory-fork.js"
 import { shadow } from "./core/shadow.js"
 import { sendNote } from "./core/notes.js"
+import { countStat } from "./core/tour-stats.js"
 import { defaultStateFile, isQuotaFailure, readState } from "./core/model-tiers.js"
 import { commitRecord, notePlace, readRecord, registryDirectory } from "./core/registry.js"
 import { readServerPassword, resolveServerEndpoint } from "./core/server-endpoint.js"
@@ -631,6 +632,7 @@ export function register(
       deliver: async (rootID, text) => {
         try {
           await sendNote(ctx, rootID, { kind: "hint", text, mode: "next-turn", description: "apex · hint" })
+          countStat("advisor", "hints")
           return true
         } catch {
           return false
@@ -643,7 +645,10 @@ export function register(
       forget: forgetHintRequest,
     })
     yield* registerAdvisorTools(ctx, {
-      ask: (sessionID, question) => askAdvisor(askDeps(), sessionID, question),
+      ask: (sessionID, question) => {
+        countStat("advisor", "asks")
+        return askAdvisor(askDeps(), sessionID, question)
+      },
       answer: (sessionID, requestID, text, sources) => isAdvisorSession(sessionID) && resolveAsk(requestID, text, sources),
       hint: async (sessionID, requestID, text, source) =>
         isAdvisorSession(sessionID)
@@ -901,6 +906,7 @@ export function register(
             return
           }
           const tripped = recordAdvisorFailure(`model error (${type})`, failover)
+          if (tripped) countStat("advisor", "breakerOpens")
           console.warn(`[apex.advisor] model failure (${type})${tripped ? "; breaker open" : ""}`)
           return
         }
@@ -1119,7 +1125,9 @@ export function register(
         // Fast path: cached verdict. Built before the conversation context: a hit does not need it.
         const cached = cache.get(cacheKey)
         if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
+          const before = e.effect
           applyDecision(e, cached.verdict, cached.reason, decisive)
+          countDecided(before, e, true)
           await addAuditEntry(ctx.storage, {
             action: e.action,
             resources: e.resources,
@@ -1167,6 +1175,8 @@ export function register(
         if (!decision) {
           // Sin decisión cuenta como fallo para el cortacircuitos (LEARN fase 1, punto 3).
           const tripped = recordAdvisorFailure("no decision (timeout or error)", failover)
+          if (tripped) countStat("advisor", "breakerOpens")
+          countStat("advisor", "unanswered")
           if (tripped) console.warn(`[apex.advisor] breaker open ${failover.breakerMinutes} min after consecutive failures`)
           const openUntil = advisorBreakerUntil()
           if (tripped && openUntil !== undefined && formsOn.breaker) await offerBreaker(e.sessionID, openUntil)
@@ -1183,7 +1193,9 @@ export function register(
         }
 
         recordAdvisorSuccess()
+        const before = e.effect
         applyDecision(e, decision.decision, decision.reason ?? "", decisive)
+        countDecided(before, e, false)
         // Un allow del advisor recién decidido (no de caché) puede recordarse como grant.
         if (grantsOptions && decision.decision === "allow" && e.effect === "allow") await recordAdvisorGrant(ctx, e, grantsOptions)
 
@@ -1445,6 +1457,16 @@ function serverCall(ctx: Plugin.Context): ServerCall {
  *  - decisive=true  → allow/deny sustituyen el efecto (deny deja el motivo).
  *  - decisive=false → no se toca el efecto; la decisión se anota en el mensaje.
  */
+/**
+ * Tour (paso 3, «Advisor»): cuenta un permiso que el advisor resolvió sin preguntar. Solo si
+ * `before` era `ask` y ahora es allow/deny; con `decisive: false` no cuenta (la persona decide).
+ */
+export function countDecided(before: string, event: { effect: string }, cached: boolean): void {
+  if (before !== "ask" || event.effect === "ask") return
+  countStat("advisor", event.effect === "allow" ? "allowed" : "denied")
+  if (cached) countStat("advisor", "cached")
+}
+
 function applyDecision(
   event: PermissionEvaluationEvent,
   decision: "allow" | "deny",

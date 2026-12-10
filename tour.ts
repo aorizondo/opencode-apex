@@ -16,6 +16,7 @@ import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { dirname } from "node:path"
 import { readStats, statsFile, statsReport } from "./core/tour-stats.js"
+import { requestTourConfig } from "./ui.js"
 import {
   claimNotice,
   isNoticeSession,
@@ -48,6 +49,10 @@ export interface TourDeps {
   version: string
   /** Módulo → encendido, para el paso «Tu configuración» y `apex_stats`. */
   modules: Record<string, boolean>
+  /** `ui.forms`: con false, el paso 8 se explica en texto (apex_tour_config no abre formulario). */
+  forms?: boolean
+  /** `advisor.decisive`: valor actual, marcado por defecto en el formulario del paso 8. */
+  decisive?: boolean
   /** Directorios inyectables en tests; por defecto, los de la máquina. */
   stateFile?: string
   demoDir?: string
@@ -189,6 +194,28 @@ export function register(
               return { output: { removed, ...(removed ? {} : { reason: "path outside the demo or missing" }) } }
             }
             return { output: { reason: "mode must be create, hash or remove" } }
+          }),
+      })
+
+      editor.add({
+        name: "apex_tour_config",
+        description:
+          "Tour step 8: opens apex setup form (modules on/off, advisor decisive or annotate). Applies nothing; change needs approval.",
+        input: { type: "object", properties: {}, additionalProperties: false },
+        output: {
+          type: "object",
+          properties: { text: { type: "string" } },
+          required: ["text"],
+        },
+        execute: (_rawInput: unknown, toolCtx?: { sessionID?: string }) =>
+          Effect.promise(async () => {
+            if (!toolCtx?.sessionID) return { output: { text: "[apex · tour] No session for the form." } }
+            const text = await requestTourConfig(ctx, toolCtx.sessionID, {
+              formsOn: deps.forms ?? true,
+              modules: deps.modules,
+              decisive: deps.decisive ?? true,
+            })
+            return { output: { text } }
           }),
       })
     })

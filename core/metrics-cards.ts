@@ -7,6 +7,7 @@
 
 import { LEDGER_VERSION, scrubText, type AttemptView, type CaseCard } from "./metrics-ledger.js"
 import { toDone } from "./metrics-stats.js"
+import { countStat } from "./tour-stats.js"
 
 /** Card of a view, or undefined if the attempt is not a closed delegation (delivered or failed). */
 export function cardFromView(view: AttemptView, at: number): CaseCard | undefined {
@@ -23,6 +24,8 @@ export function cardFromView(view: AttemptView, at: number): CaseCard | undefine
     .map((trap) => scrubText(trap, 120) ?? "")
   const summary = scrubText(open.rationale, 200) ?? ""
   const approach = scrubText(view.closeNote, 300)
+  // Tour («Swarm»): pasos entregados a la primera, sin corrección.
+  if (done.first && close.outcome !== "failed") countStat("swarm", "firstTry")
   return {
     t: "card",
     v: LEDGER_VERSION,
