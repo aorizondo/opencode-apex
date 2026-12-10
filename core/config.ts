@@ -151,9 +151,10 @@ export interface AdvisorConfig {
     beforeCompact?: { enabled: boolean; timeoutMinutes: number }
     afterCompact?: { enabled: boolean }
     consolidate?: { enabled: boolean; everyHours: number; maxLinesPerPage: number }
+    promote?: { dir?: string }
     deliver?: "session" | "fork"
   }
-  librarian?: { model: string | string[]; location?: string; rotateAfterPasses: number }
+  librarian?: { model: string | string[]; location?: string; rotateAfterPasses: number; nightly?: string }
   actions: string[]
   decisive: boolean
 }
@@ -424,6 +425,8 @@ const advisorConfigSchema = z.object({
           maxLinesPerPage: z.number().int().positive().default(25),
         })
         .default(() => ({ enabled: true, everyHours: 24, maxLinesPerPage: 25 })),
+      // `/learn-promote <id>`: directorio donde se copia una skill aprendida (por defecto <configDir>/skills).
+      promote: z.object({ dir: z.string().optional() }).default(() => ({})),
       // Where memory notes go: "session" wakes the root; "fork" sends them to a
       // throwaway copy of the root, deleted when done (core/memory-fork.ts; acp bridge only, else session).
       deliver: z.enum(["session", "fork"]).default("session"),
@@ -441,6 +444,7 @@ const advisorConfigSchema = z.object({
       beforeCompact: { enabled: true, timeoutMinutes: 3 },
       afterCompact: { enabled: true },
       consolidate: { enabled: true, everyHours: 24, maxLinesPerPage: 25 },
+      promote: {},
       deliver: "session" as const,
     })),
   // Bibliotecario (apex-librarian): modelo; por defecto un nivel rápido.
@@ -451,6 +455,8 @@ const advisorConfigSchema = z.object({
       location: z.string().optional(),
       // Learning passes before the librarian session is replaced by a fresh one (0: never). Context grows with each pass.
       rotateAfterPasses: z.number().int().min(0).default(20),
+      // Pasada nocturna (cron de 5 campos, hora local; core/cron.ts). Sin valor: apagada (sin coste de modelo).
+      nightly: z.string().optional(),
     })
     .default(() => ({ model: "tier:fast", rotateAfterPasses: 20 })),
   // Consulta de los agentes de trabajo (apex_advisor_ask): plazo y tope por sesión.
@@ -666,6 +672,7 @@ export const apexConfigSchema = z.object({
       beforeCompact: { enabled: true, timeoutMinutes: 3 },
       afterCompact: { enabled: true },
       consolidate: { enabled: true, everyHours: 24, maxLinesPerPage: 25 },
+      promote: {},
       deliver: "session" as const,
     },
     librarian: { model: "tier:fast", rotateAfterPasses: 20 },

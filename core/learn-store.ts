@@ -63,6 +63,7 @@ export type LedgerOp =
   | "wiki-log"
   | "wiki-rollback"
   | "consolidate"
+  | "promote"
 
 export interface LedgerEntry {
   readonly ts: number
@@ -85,7 +86,7 @@ export function learnDirectory(base: string = stateDirectory()): string {
   return join(base, "apex", "learn")
 }
 
-function writeAtomic(file: string, content: string): void {
+export function writeAtomic(file: string, content: string): void {
   mkdirSync(join(file, ".."), { recursive: true })
   const tmp = `${file}.${process.pid}.tmp`
   writeFileSync(tmp, content)
@@ -296,12 +297,15 @@ export function writeConsolidatedAt(dir: string, lastAt: number): void {
   writeAtomic(join(dir, CONSOLIDATE_FILE), `${JSON.stringify({ lastAt })}\n`)
 }
 
-/** Skills aprendidas que hay en disco, en el formato que carga `ctx.skill.transform`. */
-export function loadLearnedSkills(dir: string): PackagedSkill[] {
+/**
+ * Skills aprendidas que hay en disco, en el formato que carga `ctx.skill.transform`. `skip`: ids
+ * que no se cargan (archivadas, core/learn-usage.ts); siguen en disco.
+ */
+export function loadLearnedSkills(dir: string, skip: ReadonlySet<string> = new Set()): PackagedSkill[] {
   const root = join(dir, "skills")
   if (!existsSync(root)) return []
   return readdirSync(root, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && isLearnedSkillId(entry.name) && existsSync(join(root, entry.name, "SKILL.md")))
+    .filter((entry) => entry.isDirectory() && isLearnedSkillId(entry.name) && !skip.has(entry.name) && existsSync(join(root, entry.name, "SKILL.md")))
     .map((entry) => {
       const path = join(root, entry.name, "SKILL.md")
       return parseSkillFile(entry.name, path, readFileSync(path, "utf8"))

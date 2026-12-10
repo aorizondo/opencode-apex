@@ -232,6 +232,8 @@ export interface AdvisorConfig {
     wiki?: { dir?: string; apply?: boolean }
     /** Pase de consolidación de la wiki (learn.ts). */
     consolidate?: { enabled: boolean; everyHours: number; maxLinesPerPage: number }
+    /** `/learn-promote`: directorio de destino (por defecto `<configDir>/skills`). */
+    promote?: { dir?: string }
     /** Ficheros de memoria (globs): escribirlos con herramientas de ficheros cuenta como escribir en memoria. */
     memoryPaths?: string[]
     /** Volcado antes de que idle-compact compacte (espera hasta timeoutMinutes). */
@@ -242,7 +244,7 @@ export interface AdvisorConfig {
     deliver?: "session" | "fork"
   }
   /** Bibliotecario: modelo (por defecto `tier:fast`). */
-  librarian?: { model?: string | string[]; location?: string; rotateAfterPasses?: number }
+  librarian?: { model?: string | string[]; location?: string; rotateAfterPasses?: number; nightly?: string }
   /** `idleCompact.afterMinutes` si el módulo está activo (index.ts): aviso de orden. */
   idleCompactAfterMinutes?: number
   /**
@@ -582,11 +584,14 @@ export function register(
           rotateAfterPasses: config.librarian?.rotateAfterPasses ?? 20,
           wiki: { dir: config.learn?.wiki?.dir ?? defaultWikiDir(), apply: config.learn?.wiki?.apply ?? true },
           planLine: planGoalLineOf,
+          ...(config.learn?.promote?.dir ? { promoteDir: config.learn.promote.dir } : {}),
+          ...(config.librarian?.nightly ? { nightly: config.librarian.nightly } : {}),
         }),
       )
       yield* registerLearn(ctx, learnController, {
         ...(librarianModel ? { librarianModel } : {}),
         ...(config.learn?.wiki?.dir ? { wikiDir: config.learn.wiki.dir } : {}),
+        ...(config.librarian?.nightly ? { nightly: config.librarian.nightly } : {}),
       })
     }
 
