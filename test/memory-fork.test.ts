@@ -37,7 +37,7 @@ check("ruta efectiva: fork con puente acp → fork", (await F.effectiveRoute(und
 check("ruta efectiva: fork sin puente → session", (await F.effectiveRoute(undefined, "fork", "ses_other")) === "session")
 check("ruta efectiva: fork con sesión desconocida → session", (await F.effectiveRoute(undefined, "fork", "ses_unknown")) === "session")
 check("ruta efectiva: session con puente → session", (await F.effectiveRoute(undefined, "session", "ses_bridge")) === "session")
-check("schema: por defecto fork", apexConfigSchema.parse({}).advisor?.learn?.deliver === "fork", apexConfigSchema.parse({}).advisor?.learn)
+check("schema: default session", apexConfigSchema.parse({}).advisor?.learn?.deliver === "session", apexConfigSchema.parse({}).advisor?.learn)
 check(
   "schema: acepta fork",
   apexConfigSchema.parse({ advisor: { learn: { deliver: "fork" } } }).advisor?.learn?.deliver === "fork",

@@ -423,7 +423,7 @@ const advisorConfigSchema = z.object({
         .default(() => ({ enabled: true, everyHours: 24, maxLinesPerPage: 25 })),
       // Where memory notes go: "session" wakes the root; "fork" sends them to a
       // throwaway copy of the root, deleted when done (core/memory-fork.ts; acp bridge only, else session).
-      deliver: z.enum(["session", "fork"]).default("fork"),
+      deliver: z.enum(["session", "fork"]).default("session"),
     })
     .default(() => ({
       enabled: true,
@@ -437,7 +437,7 @@ const advisorConfigSchema = z.object({
       beforeCompact: { enabled: true, timeoutMinutes: 3 },
       afterCompact: { enabled: true },
       consolidate: { enabled: true, everyHours: 24, maxLinesPerPage: 25 },
-      deliver: "fork" as const,
+      deliver: "session" as const,
     })),
   // Bibliotecario (apex-librarian): modelo; por defecto un nivel rápido.
   librarian: z
@@ -653,7 +653,7 @@ export const apexConfigSchema = z.object({
       beforeCompact: { enabled: true, timeoutMinutes: 3 },
       afterCompact: { enabled: true },
       consolidate: { enabled: true, everyHours: 24, maxLinesPerPage: 25 },
-      deliver: "fork" as const,
+      deliver: "session" as const,
     },
     librarian: { model: "tier:fast" },
   })),
