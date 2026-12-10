@@ -20,7 +20,7 @@ every step can be skipped; `/apex-tour <step>` teaches one step.
 - Config (`apex_stats` → `demos`): `tour.demos.webhook: "off"` disables the webhook demo.
   `tour.demos.cred` has no demo tool: explain the credentials step only.
 - Mode comes from the command: `first-run` (new install), `update` (new version), or
-  `repeat`. Requested step: `all` or a name (`redact`, `novedades`, `cifras`).
+  `repeat`. Requested step: `all` or a name (`redact`, `news`, `stats`).
 
 ## Script
 
@@ -29,7 +29,7 @@ every step can be skipped; `/apex-tour <step>` teaches one step.
 
 1. **What it has already done** (update and repeat modes). Call `apex_stats`. Show the
    `rendered` lines and `since`. If there are no figures yet, say: "come back in a week
-   with `/apex-tour cifras`." Skip the step in `first-run` mode.
+   with `/apex-tour stats`." Skip the step in `first-run` mode.
 
 2. **Redact.** If `redact` is on:
    - Call `apex_tour_fake_secret` with `mode: "create"`. It returns `path` and `hash`.

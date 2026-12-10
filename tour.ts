@@ -59,6 +59,8 @@ export interface TourDeps {
 }
 
 const COMMAND_STEP = /^[a-z-]{1,30}$/
+// Step names are English. The Spanish ones stay as silent aliases (not listed in help).
+const STEP_ALIASES: Record<string, string> = { novedades: "news", cifras: "stats" }
 
 export function register(
   ctx: Plugin.Context,
@@ -276,7 +278,7 @@ export function register(
             // String(prompt) daba "[object Object]" y el argumento del paso se perdía.
             const promptText = (input.prompt as { text?: string } | undefined)?.text ?? ""
             const requested = promptText.replace(/^\S+\s*/, "").trim().toLowerCase()
-            const step = COMMAND_STEP.test(requested) ? requested : ""
+            const step = COMMAND_STEP.test(requested) ? (STEP_ALIASES[requested] ?? requested) : ""
             const state = readTourState(stateFile)
             const mode = !state ? "first-run" : state.version !== deps.version ? "update" : "repeat"
             writeTourState(stateFile, { version: deps.version, lastRunAt: new Date().toISOString() })

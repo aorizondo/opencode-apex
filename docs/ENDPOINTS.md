@@ -17,7 +17,7 @@ OpenCode automations; see [EVENTS.md](EVENTS.md#automations-apexevent-as-a-trigg
 - **Why a daemon?** OpenCode unloads a directory's plugins after 60 minutes without activity, and a tunnel or listener inside the plugin dies with it.
   - The daemon is a separate process, **one per user**, and a lockfile keeps it that way.
   - The plugin launches it detached on the first `apex_webhook` / `apex_tunnel` call, and again on plugin load whenever its registry is not empty.
-  - With the automations bridge on (the default), the plugin launches it on load and pings it every minute.
+  - With the automations bridge on (the default), the bridge reads the daemon's port and token without starting it: it pings every 60 s while the daemon runs and every 5 s (`APEX_MCP_IDLE_PING_MS`) while it is absent. Event automations need the daemon running first, so run `apex_daemon({action:"status"})` once on a fresh machine.
   - It exits after 10 minutes with nothing to keep: no routes, no webhooks, no open event streams and no calls from a plugin or MCP client.
   - After a reboot, it comes back when apex loads in any project.
 - **Runtime:** OpenCode's own executable in bun mode (`BUN_BE_BUN=1`).

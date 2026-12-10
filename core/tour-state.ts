@@ -94,6 +94,6 @@ export function noticeText(kind: NoticeKind): string {
     "apex 1.6.0 changes three defaults: swarm is on by default (`\"modules\": { \"swarm\": false }` turns it off); " +
     "the advisor resolves `ask` (`\"advisor\": { \"decisive\": false }` only warns); and it learns on idle, " +
     "but writes nothing without your approval in `/learn-pending` (`\"advisor\": { \"learn\": { \"enabled\": false } }` turns it off). " +
-    "`/apex-tour novedades` (1 min)."
+    "`/apex-tour news` (1 min)."
   )
 }

@@ -340,7 +340,7 @@ client types; to confirm on the bench.
 After a work turn ends (`session.execution.succeeded` of a session that is not an advisor or
 the tour), apex checks the new activity for signals: the same tool error twice, an error
 followed by its fix, a user correction ("no", "eso no", "te dije"), a permanent preference
-("siempre", "a partir de ahora"), a plan presented before implementing, many tool calls
+("always", "from now on"), a plan presented before implementing, many tool calls
 without a user message (`hints.manyCallsThreshold`), and a new task (the first user message
 of a root, or one that shares fewer than a fifth of its words with the session's topic).
 
@@ -377,8 +377,10 @@ for `apex-advisor`, and `apex_advisor_ask` and `apex_session_card` for work agen
 
 ## Learning
 
-apex learns from sessions only through a queue that **you approve**. Nothing is written to a
-library, a skill or a note until you approve it with `/learn-pending` (a form in OpenCode).
+apex learns from sessions in one pass per idle session tree. Entity pages, preferences and skills
+are written only after you approve them with `/learn-pending` (a form in OpenCode). The exception is
+lessons and corrections without an entity, which go to the wiki log at once when
+`advisor.learn.autoApply` is on (default; see "Auto-written" below).
 
 **When.** After a work turn, apex starts a timer per session tree (`advisor.learn.afterIdleMinutes`,
 10 by default). If the tree is still idle when it fires, and since the last review there were
@@ -420,7 +422,7 @@ each item: with `apex_librarian_learn` (passes) or `apex_librarian_stage` (queue
 chooses *create*, *update* (a learned skill, by id) or *discard*. It writes nothing itself: its
 only tools are execute and those decision tools. You can give it read access to your library in
 `agents.apex-librarian.permissions` in your configuration. Its session is replaced by a fresh one
-after `librarian.rotateAfterPasses` (20) learning passes, so its context does not grow without
+after `advisor.librarian.rotateAfterPasses` (20) learning passes, so its context does not grow without
 bound; never during a consolidation pass.
 
 **Approval.** `/learn-pending` lists what is staged and opens a form: the proposals as options,
@@ -449,7 +451,7 @@ through the tools you allow; and the delivery of approved library items to their
 
 ## Not done yet
 
-- The nightly pass, merge of duplicate skills and `/learn promote` (LEARN phase 4).
+- Merge of duplicate learned skills: the consolidation pass only covers wiki entity pages. (The nightly pass, `advisor.librarian.nightly`, and `/learn-promote` are in 2.0.)
 - The context ceiling (native compaction of the advisor session): waits for production token
   measurements.
 - The one-time notice in the root session when the breaker opens.

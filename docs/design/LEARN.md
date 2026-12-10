@@ -464,6 +464,8 @@ reading (`read`, `glob`, `grep`, `list`) and the `execute` sandbox; everything e
 copy does not change agent, model or tools (cache prefix). idle-compact waits for the copy before compacting and
 does not wake the root. Pending live test.
 
+> Note (2.0): English is primary everywhere, including person-facing text; this supersedes the 2026-12-09 rule.
+
 **Language and shadow notes (Antonio, 2026-12-09).** What the model reads (tool descriptions, apex agents'
 prompts, notices, results) goes in terse English: it costs fewer tokens. What only the person reads stays in
 Spanish. A text that both see is split in two: a Spanish copy for the person (`sayHidden`) and an English

@@ -91,7 +91,7 @@ Each module has exactly one switch, under `modules`:
 | `extras` | on (adds nothing unless a preset is on or `extras.mcp` has entries, see [EXTRAS.md](EXTRAS.md)) |
 | `agentRequest` | **off** (sends `agents.<x>.request` headers and body, which OpenCode 2.x drops, see [AGENT-REQUEST.md](AGENT-REQUEST.md)) |
 | `idleCompact` | **off** (compacts idle top-level sessions, see [Idle compact](#idle-compact)) |
-| `plan` | **off** (task list kept by code from the swarm's delegations, see [Plan](#plan)) |
+| `plan` | **on** since 2.0; `false` turns it off (task list kept by code from the swarm's delegations, see [Plan](#plan)) |
 | `ui` | **off** (text, the `apex-ui` RPC namespace and OpenCode forms for decisions, see [UI](#ui)) |
 | `swarm` | **on** since 1.6.0; `false` turns it off (build as orchestrator plus specialist subagents with model tiers, see [SWARM.md](SWARM.md)) |
 | `events` | on |
@@ -101,21 +101,27 @@ Each module has exactly one switch, under `modules`:
 | `tempAccess` | on |
 | `grants` | on: top-level block, not a module flag (see below) |
 | `endpoints` | on (the daemon starts only when an `apex_webhook` / `apex_tunnel` tool is used, see [ENDPOINTS.md](ENDPOINTS.md)) |
-| `automations` | on when `events` and `endpoints` are on: adds the MCP server `apex` whose `apex.event` triggers OpenCode automations, and starts the daemon on load (see [EVENTS.md](EVENTS.md#automations-apexevent-as-a-trigger-opencode--241)) |
+| `automations` | on when `events` and `endpoints` are on: adds the MCP server `apex` whose `apex.event` triggers OpenCode automations. The daemon starts on first use, not on load (see [EVENTS.md](EVENTS.md#automations-apexevent-as-a-trigger-opencode--241)) |
 
-`grants` (`core/grants.ts`) makes apex remember what you allow with «una vez» and what the advisor allows, as narrow grants applied in `permission.evaluate` (ask → allow). Defaults: `{ "enabled": true, "fromUser": true, "fromAdvisor": true, "ttlDays": 14, "maxPerProject": 200, "profile": "safe", "profileTests": false }`. `ttlDays` is sliding (each use extends it); `0` means no expiry. Only `shell`, `external_directory`, `webfetch` and `read`/`edit`/`write`/`patch` can be granted: shell as the exact command or `<cmd> *` for plain read-only commands with simple arguments, external_directory as the project root (never the session directory or a parent of it), file tools as the exact file (`FILE_GRANT_SCOPE` in `core/grants.ts` switches them to the project root), webfetch as the URL's origin, or the exact URL when the host is `localhost`, private, `*.internal` or an IP literal. Destructive commands, commands with quotes, `$`, `*` or shell wrappers, secret-looking names and any other action are never granted; a deny, an `ask` forced by a guard rule or a parallel-session brake, and a command with `metadata.reason` are never turned into allow. «Siempre» creates the same narrow grants as «una vez»; then apex removes, in the background, from the rules OpenCode saved in that answer (and that belong to this project) only the `shell` and `external_directory` ones apex would not grant as they are: a bare `*`, a shell pattern apex would derive differently (`rm *`, `sed *`, `sort *`, `find *`, `curl *`…), an `external_directory` folder that apex would not derive (`/*`, `/workspace/*`), or one that contains or is the session directory (`/workspace/x` saved as `/workspace/*` is removed), and tells you which ones it took out. Every other action (MCP, file tools, webfetch, task…) is kept: that is the person's explicit choice. Rules that were not saved by that answer are never touched. Rejecting creates nothing. `/apex-grants` lists them, `/apex-grants revoke <id>` removes one and `/apex-grants clear` removes all for the project; no model tool creates or deletes grants. A folder where writing means running code is never granted, whether as a root, as a covered resource, or under a broader root: Claude Code's config and install (`~/.claude`, `$CLAUDE_CONFIG_DIR`, `~/.local/share/claude`, `~/.local/bin`), autostart and git config, the package managers' and runtimes' homes (npm, bun, cargo, rustup, nvm, deno, pyenv, `~/.local/lib`), the whole cache (also `$XDG_CACHE_HOME`), and the system trees (`/usr`, `/bin`, `/sbin`, `/lib*`, `/opt`, `/boot`, `/var/lib`, `/var/spool/cron`, `/etc`). `/srv` and `/data` are not blocked as a whole.
+`grants` (`core/grants.ts`) makes apex remember what you allow with "once" and what the advisor allows, as narrow grants applied in `permission.evaluate` (ask → allow). Defaults: `{ "enabled": true, "fromUser": true, "fromAdvisor": true, "ttlDays": 14, "maxPerProject": 200, "profile": "safe", "profileTests": false }`. `ttlDays` is sliding (each use extends it); `0` means no expiry. Only `shell`, `external_directory`, `webfetch` and `read`/`edit`/`write`/`patch` can be granted: shell as the exact command or `<cmd> *` for plain read-only commands with simple arguments, external_directory as the project root (never the session directory or a parent of it), file tools as the exact file (`FILE_GRANT_SCOPE` in `core/grants.ts` switches them to the project root), webfetch as the URL's origin, or the exact URL when the host is `localhost`, private, `*.internal` or an IP literal. Destructive commands, commands with quotes, `$`, `*` or shell wrappers, secret-looking names and any other action are never granted; a deny, an `ask` forced by a guard rule or a parallel-session brake, and a command with `metadata.reason` are never turned into allow. "Always" creates the same narrow grants as "once"; then apex removes, in the background, from the rules OpenCode saved in that answer (and that belong to this project) only the `shell` and `external_directory` ones apex would not grant as they are: a bare `*`, a shell pattern apex would derive differently (`rm *`, `sed *`, `sort *`, `find *`, `curl *`…), an `external_directory` folder that apex would not derive (`/*`, `/workspace/*`), or one that contains or is the session directory (`/workspace/x` saved as `/workspace/*` is removed), and tells you which ones it took out. Every other action (MCP, file tools, webfetch, task…) is kept: that is the person's explicit choice. Rules that were not saved by that answer are never touched. Rejecting creates nothing. `/apex-grants` lists them, `/apex-grants revoke <id>` removes one and `/apex-grants clear` removes all for the project; no model tool creates or deletes grants. A folder where writing means running code is never granted, whether as a root, as a covered resource, or under a broader root: Claude Code's config and install (`~/.claude`, `$CLAUDE_CONFIG_DIR`, `~/.local/share/claude`, `~/.local/bin`), autostart and git config, the package managers' and runtimes' homes (npm, bun, cargo, rustup, nvm, deno, pyenv, `~/.local/lib`), the whole cache (also `$XDG_CACHE_HOME`), and the system trees (`/usr`, `/bin`, `/sbin`, `/lib*`, `/opt`, `/boot`, `/var/lib`, `/var/spool/cron`, `/etc`). `/srv` and `/data` are not blocked as a whole.
 
 **Safe profile (`grants.profile`, default `"safe"`; `"off"` disables it).** Before a request reaches the advisor or you, the plugin lets through, without asking: read-only shell (`<cmd> *` with simple arguments, the same classification as the grants) whose path arguments stay inside the project root (relative paths resolve against the session directory; `~`, `$`, `/proc`, `/sys`, `/dev`, `.git` and sensitive folders are refused; `cd` without arguments is refused), and read-only git subcommands only when the repo's `.git/config`, `.gitattributes` or `.git/info/attributes` contain no `fsmonitor`, `external`, `textconv`, `filter.`, `pager` or `command` (case-insensitive). The project's tests are **not** in the default profile: `grants.profileTests: true` (opt-in, default `false`) lets the exact forms `npm test`, `npm run test`, `bun test`, `bun run test`, `pnpm test`, `yarn test`, `pytest`, `go test ./...`, `cargo test` pass without prior approval, with no tracking of edits to test definitions. The profile never covers a command with `metadata.reason`, a forced ask, a sub-agent of the advisor or memory copies, and it does not save what it allows as grants. `grants.allow` extends the profile with `{ "action", "pattern" }` entries, validated with the same rules as the grants (a bare `*`, destructive or sensitive rules, and folders apex would not grant are ignored with a log line; webfetch accepts `https://host/*` for public hosts or an exact URL). `grants.allow` and `grants.profileTests` are read only from the global file and the inline plugin options, never from the project's `.opencode/opencode-apex.jsonc`, which the agent can write. A project-local `opencode.json` is not separated from the inline options: an agent that can write it can already change OpenCode's own permissions, which is outside apex's scope. What reaches the advisor is decided by `advisor.actions`, as before.
 
-**Counter (`/apex-grants stats`).** Per project and day (30 days kept): `profile`, `grants`, `advisor` (requests not covered by a grant or the profile that the advisor resolved without reaching you), `tú` (requests that reached you), and the answers «una vez», «siempre» and «rechazar». The last column is the share that never reached you. Counts are flushed at most once a minute, and at shutdown. A flush tries the store lock once and never waits: if it is busy the flush is skipped and the counts stay pending for the next one. A failed attempt also counts as the flush, so it is not retried on every request.
+**Counter (`/apex-grants stats`).** Per project and day (30 days kept): `profile`, `grants`, `advisor` (requests not covered by a grant or the profile that the advisor resolved without reaching you), `you` (requests that reached you), and the answers "once", "always" and "reject" (the labels of the prompt). The last column is the share that never reached you. Counts are flushed at most once a minute, and at shutdown. A flush tries the store lock once and never waits: if it is busy the flush is skipped and the counts stay pending for the next one. A failed attempt also counts as the flush, so it is not retried on every request.
 
-The swarm's options are in [SWARM.md](SWARM.md). Three of them concern quota: `swarm.quotaCooldownMinutes` (default 60) sets how long a provider that ran out of quota or balance stays out of the swarm; `swarm.fallbackProviders` (default `[]`) lists the providers `build` may pick as replacements without asking; `swarm.resumeOnQuota` (default `true`) resumes the root `build` or `plan` session on its new model when its provider runs out. `swarm.autoAllow` (default `true`) lets each role's policy lift harmless calls from `ask` to `allow`; set it to `false` to only tighten (see [SWARM.md § Permissions](SWARM.md#permissions)).
+The swarm's options are in [SWARM.md](SWARM.md). Three of them concern quota: `swarm.quotaCooldownMinutes` (default 60) sets how long a provider that ran out of quota or balance stays out of the swarm; `swarm.fallbackProviders` (default `[]`) lists the providers `build` may pick as replacements without asking; `swarm.resumeOnQuota` (default `true`) resumes the root `build` or `plan` session on its new model when its provider runs out. `swarm.autoAllow` (default `true`) lets each role's policy lift harmless calls from `ask` to `allow`; set it to `false` to only tighten (see [SWARM.md § Permissions](SWARM.md#permissions)). `swarm.explore` (`{ "enabled": false, "rate": 0.05 }`) sends a share of `low` delegations to the next candidate model, to measure it; off by default. Case cards and the `/apex-swarm stats` figures cost no model tokens.
 
 There is no `<module>.enabled` key. A legacy `events.enabled` is ignored and logs a
 warning. So does `events.listener`: the HTTP listener was removed in 0.2.0, see
 [EVENTS.md](EVENTS.md).
 
+## Wake notes
+
+- `notes.ephemeral` (default `true`): a wake note apex sends (`idle` or wake-suffix `now` mode) and its turn leave the model context once the turn is over. Memory notes are already saved by then, and the person still sees them in the session. `false` keeps them in context, as in 1.6.0.
+
 ## Environment variables
+
+- `APEX_MCP_IDLE_PING_MS` (default `5000`): how often the `apex` MCP bridge polls while the daemon is absent. Reads only, no model tokens. While the daemon runs, the ping is 60 s.
 
 Two different substitution mechanisms exist, depending on which file the value is in:
 
@@ -207,13 +213,18 @@ mv apex.jsonc .opencode/opencode-apex.jsonc
 
 ## Plan
 
-With `modules.plan` on, a multi-step task gets a task list that apex keeps by code, so the model spends no turns
-maintaining it. Design: [docs/design/PLAN.md](design/PLAN.md).
+With `modules.plan` on (the default since 2.0), a multi-step task gets a task list that apex keeps by code, so the
+model spends no turns maintaining it. Design: [docs/design/PLAN.md](design/PLAN.md).
 
 ```jsonc
 "modules": { "plan": true },
-"plan": { "minSteps": 3, "closeCheck": true }
+"plan": { "minSteps": 3, "closeCheck": true, "dependencies": "warn", "recite": "off", "projectDir": true }
 ```
+
+- `recite` (default `"off"`): `"always"` or `"after-compaction"` adds the plan to the end of each model request
+  of the root session, as a block of at most 10 lines (goal, open steps). It is redacted first and never stored
+  in the conversation. `"after-compaction"` adds it only after a compaction, until the plan closes.
+  Measurement counters are in `apex-stats.json` (module `plan`).
 
 - The agent registers the list once with `apex_plan_set` (goal + steps with their specialist). With the swarm on, the
   orchestrator's prompt tells it to.
@@ -237,6 +248,11 @@ With `modules.ui` on (design: `docs/design/UI.md`, phases 1–2):
 - Answers are applied once. The form state lives in the root's registry record, so a reply that reaches several
   processes, or one that arrives while apex was down, is applied only once (apex reconciles pending forms at startup).
 - `ui.forms` (default `true`): `false` makes `/apex-plan-approve` answer in text only (`/apex-plan` still works).
+- `ui.clashForm` (default `true`): a single-choice form (continue / wait / show their card) when two sessions write
+  the same resource at once. The answer goes back to the asking session as a next-turn note.
+- `ui.breakerForm` (default `true`): a form when the advisor's circuit breaker opens (wait / next model / advisor off
+  for this session). Both forms need `modules.ui` and `ui.forms`; neither blocks the agent, and an unanswered form
+  changes nothing.
 - RPC namespace `apex-ui` (`POST <server>/api/rpc/apex-ui/<method>?location[directory]=<dir>`, read only):
   `plan.get` `{ sessionID }` → `{ rootID, plan }`; `plan.view` `{ sessionID }` → `{ rootID, plan }` (the plan ready to show: steps with `depth`, `waitingOn`, `progress`, `markdown`); `forms.pending` `{ sessionID }` → `{ rootID, forms }`.
 - Event `plan.updated` `{ rootID, version }` after each commit of a plan (live only; ask `plan.view` for the state). The TUI's `/plan` and footer use it, see [README](../README.md#tui-plan).
@@ -251,7 +267,7 @@ With `modules.ui` on (design: `docs/design/UI.md`, phases 1–2):
 
 `/apex-tour` walks you through apex in your own environment: your figures (`apex_stats`), live demos of redaction, the
 advisor and the swarm, an optional webhook demo, and what changed in 2.0. `/apex-tour <step>` teaches one step
-(`redact`, `novedades`, `cifras`). The demos use only a fake secret in OpenCode's temporary directory and a no-op tool
+(`redact`, `news`, `stats`). The demos use only a fake secret in OpenCode's temporary directory and a no-op tool
 whose permission goes to the advisor.
 
 ```jsonc
@@ -281,7 +297,7 @@ are described in [ADVISOR.md](ADVISOR.md#model-choice-and-failover). In short:
   for a visible reply after a turn that ended with a tool and no text, so the model writes no
   filler line; apex drops text blocks that hold only invisible characters. `false` keeps the notes
   as they were. Only the ACP bridge (`acpbridge` package) is affected.
-- `advisor.feed.maxPermissionChars` (3000) caps the recent activity attached to each permission;
+- `advisor.feed.maxPermissionChars` (1500) caps the recent activity attached to each permission;
   `advisor.feed.maxChars` (12000) caps the one attached to background reviews; and
   `advisor.feed.maxActivityChars` (4000) is a hard cap on the new activity of every request to the
   advisor. The lowest of the caps applies. Only what is new since the last request to the same
@@ -300,9 +316,18 @@ are described in [ADVISOR.md](ADVISOR.md#model-choice-and-failover). In short:
 - `advisor.learn.autoApply` (`true` by default): lessons and corrections with target `log` go to the
   wiki without approval, when the scanner raises no warning and `advisor.learn.wiki.apply` is on.
   `false` sends them to `/learn-pending` like everything else.
+- `advisor.learn.nudge` (`enabled: false` by default): the memory nudge. When on, it fires after
+  `maxTurns` (60) turns or `maxToolCalls` (400) tool calls without a memory write, at most once per
+  `cooldownMinutes` (240). `hidden: true` makes the note model-only.
+- `advisor.librarian.nightly` (unset by default): a 5-field cron (local time) for the nightly pass. It counts
+  learned-skill use, marks unused skills `stale` (14 days) or `archived` (30 days; archived skills leave the
+  load but stay on disk), skips pinned skills and deletes nothing. Unset: no timer, no model use.
+  Pin with `/learn-pin <id>`, unpin with `/learn-unpin <id>`.
+- `advisor.learn.promote.dir` (default `<configDir>/skills`): where `/learn-promote <id> [--force]` copies a
+  learned skill. It never overwrites without `--force`; the previous copy goes to `backups/promote-<id>/`.
 - `advisor.learn.deliver`: `"session"` (default) wakes the root session with memory notes (nudge,
   dumps before and after compacting); `"fork"` sends them to a disposable copy of the root that is
-  deleted when it finishes, so the root gets no extra turn. Design: [LEARN.md](design/LEARN.md) («Entrega de las notas de memoria»).
+  deleted when it finishes, so the root gets no extra turn. Design: [LEARN.md](design/LEARN.md) («Delivery of memory notes»).
 
 ## Idle compact
 

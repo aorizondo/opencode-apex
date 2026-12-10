@@ -63,7 +63,7 @@ Subscriptions come from two places:
       "agent": "plan",       // optional: switch the target session to this agent before delivering
       "filters": [{ "field": "type", "operator": "equals", "value": "ci.failed" }],
       "promptTemplateFile": "prompts/ci-failure.md",
-      "deliverAs": "prompt", // "prompt" (default) | "synthetic"
+      "deliverAs": "synthetic", // "synthetic" (default in config since 2.0) | "prompt"
       "resume": false,       // synthetic only: true wakes the agent; false leaves it passive
       "delivery": "queue",   // "queue" (default: wait for the current turn) | "steer" (inject into the current turn)
       "priority": 10,        // higher first (default 0)
@@ -82,7 +82,7 @@ Subscriptions come from two places:
 | `filters` | `[]` | All conditions must hold. **No filters = the subscription matches every event.** |
 | `promptTemplate` | — | Inline prompt text with placeholders (below). |
 | `promptTemplateFile` | — | Prompt file; wins over `promptTemplate`. Relative paths only: to the project (`prompts/x.md`) or to your home (`~/x.md`). Absolute paths and `..` escapes are rejected. If the file does not exist it is created with a default template. |
-| `deliverAs` | `"prompt"` | `"prompt"` = user message (wakes the agent); `"synthetic"` = synthetic message. |
+| `deliverAs` | `"synthetic"` in config, `"prompt"` in `apex_subscribe` | `"prompt"` = user message (wakes the agent); `"synthetic"` = silent note (wakes only with `resume: true`). Config default changed in 2.0; see [MIGRATION-2.0.md](MIGRATION-2.0.md). |
 | `resume` | `false` | Only for `synthetic`: `true` wakes the agent loop, `false` just leaves the message in the session until its next turn. |
 | `delivery` | `"queue"` | `"queue"` waits for the current turn to end; `"steer"` injects the message into the turn in progress. |
 | `priority` | `0` | Order of delivery; with `routing: "first"` only the highest one is delivered. |

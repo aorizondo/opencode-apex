@@ -3,16 +3,54 @@
 All notable changes to `opencode-apex`. Format based on
 [Keep a Changelog](https://keepachangelog.com/); versioning follows [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [2.0.0] — unreleased
+
+**Upgrade note.** Defaults changed: `modules.plan` is on, events from config subscriptions are silent notes
+(`deliverAs: "synthetic"`), and the daemon starts on first use. To restore 1.6.0 behaviour see
+[docs/MIGRATION-2.0.md](docs/MIGRATION-2.0.md).
+
+### Added
+
+- **Plan**: `plan.recite` (`"off"` by default): in a root session with an active plan, a block of at most 10 lines
+  (goal, open steps) goes at the end of each model request, after redaction. It is never stored in the conversation.
+  The advisor sees the current step; sessions on the same plan goal or step count as related.
+- **Learning**: nightly pass `advisor.librarian.nightly` (5-field cron, local time, off by default). It counts
+  learned-skill use, marks unused skills `stale` (14 days) or `archived` (30 days), skips pinned ones and deletes
+  nothing. `/learn-pin <id>`, `/learn-unpin <id>`, `/learn-promote <id> [--force]` (copies to
+  `advisor.learn.promote.dir`; previous copy kept in `backups/`).
+- **Swarm**: case cards per closed step (written by code, no model tokens). `/apex-swarm stats [class=…] [days=N]
+  [segment=…]` shows first-try rate with an 80 % interval, escalations, median minutes, cost and calibration per
+  member and class; rework is an experimental line. `/apex-swarm baseline <member>` restarts a member's counted
+  attempts. `apex_swarm_advice` (read-only; build and plan only) returns the best member for a class and size.
+  Tier proposals come from the maintenance review (`swarm.reviewDays`) as a next-turn note; never applied.
+  `swarm.explore` (off by default) sends a share of `low` delegations to the next candidate.
+- **UI**: `ui.clashForm` and `ui.breakerForm` (on by default; need `modules.ui` and `ui.forms`). A form on a
+  parallel write clash, and one when the advisor breaker opens.
+- **Tour**: advisor and swarm counters in `apex-stats.json`, shown by `apex_stats`. Step 8 is a form
+  (`apex_tour_config`). `/apex-tour news` and `/apex-tour stats` select a step.
 
 ### Changed
 
+- **Plan module on by default**: `modules.plan` now defaults to `true` (was `false`). `"modules": { "plan": false }`
+  turns it off.
+- **Events**: config subscriptions default to `deliverAs: "synthetic"` (a silent note, no user turn). `"prompt"` or
+  `resume: true` wakes the agent. `apex_subscribe` keeps `deliverAs: "prompt"` by default.
+- **Daemon starts on first use**, not at plugin load: `apex_tunnel`, `apex_webhook`, `apex_daemon`, an
+  `events.ingest`, or a registry entry left from earlier. The `apex` MCP entry appears within about 5 s
+  (`APEX_MCP_IDLE_PING_MS`, default `5000`). On a fresh machine, run `apex_daemon({action:"status"})` before creating
+  an event automation.
+- **Ephemeral wake notes** (`notes.ephemeral`, default `true`): a wake note and its turn leave the model context once
+  they end. The person still sees them. `false` restores 1.6.0 behaviour.
+- **Memory nudge off by default.** When on (`advisor.learn.nudge.enabled`): 60 turns, 400 tool calls, 240 min cooldown.
+- Webhook, `apex_callback_endpoint` and skill text: only `prompt` or `resume: true` subscriptions wake the agent.
+- The librarian prompt lists the call forms of `apex_librarian_learn`, `apex_librarian_stage` and
+  `apex_librarian_rewrite`, so no discovery turn is spent.
 - Learning runs one pass per idle session tree: the librarian reads the new part of the transcript
   (cursor per tree, at most `feed.maxChars`) and records its items with `apex_librarian_learn`. The
   advisor no longer reviews turns for learning. Lessons and corrections without an entity are written
-  to the wiki log at once (`learn.autoApply`, default on; the scanner or `learn.wiki.apply: false`
+  to the wiki log at once (`advisor.learn.autoApply`, default on; the scanner or `advisor.learn.wiki.apply: false`
   send them to `/learn-pending`). Entity pages, preferences and skills still wait for approval.
-  The librarian's session is replaced after `librarian.rotateAfterPasses` (20) learning passes.
+  The librarian's session is replaced after `advisor.librarian.rotateAfterPasses` (20) learning passes.
   Auto-write needs an exact quote from a `[user]` line, an active redaction engine and a title not yet
   in this month's log; anything else waits in `/learn-pending` (never rejected for that reason).
   Queued proposals that nobody decides after two passes go to `/learn-pending` as staged.
@@ -70,7 +108,7 @@ All notable changes to `opencode-apex`. Format based on
 - Hindsight 0.9.1 note: it ignores `.hindsight.json`; the advisor and librarian exclusion needs the `paths` entry in `~/.hindsight/coding-agent.json` (see docs/ADVISOR.md).
 
 - **Plan tree and dependencies**: plan steps take `parent` (substeps; a parent closes when all its children finish) and `dependsOn` (steps that must finish first). Cycles and unknown IDs are rejected. `apex_plan_get` returns `ready` and per-step `waitingOn`; `/apex-plan` and the plan file show indentation, "espera a" and "Listos". Delegating `[step N]` while it waits: `plan.dependencies` = `warn` (default), `block` or `off`.
-- **Memory nudge**: apex counts turns and tool calls per session tree since the last memory write (`advisor.learn.memoryTools`) and, past `advisor.learn.nudge` thresholds (15 turns or 20 tools, 30 min cooldown), leaves a visible `[apex·memory]` note (`hidden: true` makes it model-only).
+- **Memory nudge**: apex counts turns and tool calls per session tree since the last memory write (`advisor.learn.memoryTools`) and, past `advisor.learn.nudge` thresholds (15 turns or 20 tools, 30 min cooldown in 1.6.0; off by default since 2.0, when on: 60 turns, 400 tool calls, 240 min cooldown), leaves a visible `[apex·memory]` note (`hidden: true` makes it model-only).
 - **Memory nudge and post-compaction dump wake the agent**: both send a silent note with `resume: true`, so the agent handles it at once; the turn a wake opens never triggers another nudge, and the session is left unread by its own turn end. An idle session gets `WAKE_SUFFIX` (end the turn with no text, never repeat the last answer); a running or unknown session keeps the general shadow suffix, so a mid-task compaction never cuts the work.
 - **Librarian wiki**: the librarian keeps an entity wiki (one page per entity: facts / prefers / avoid / links, `[[Entity]]` relations) and a dated log, under `advisor.learn.wiki.dir` (default `<state>/opencode/apex/wiki`); its file permissions are scoped to that directory.
 - **Model-facing texts in terse English, shadow notes**: tool descriptions, apex agents' system prompts (advisor 1,573 → 898 chars), requests to the advisor and librarian, notes and tool results are now short English (plan/tour tool descriptions 3,167 → 1,878 chars, advisor tools 1,098 → 588; activity feed labels `[user]`/`[agent]`/`[tool]`). Texts the person reads stay in Spanish; texts both read are split (Spanish copy for the person, English for the model). Automated apex notes are shadow notes: the model acts silently and never replies to them (rule in Build/Plan prompts + a short suffix); the memory nudge, hints and the post-compaction dump no longer open a turn. A custom advisor request template that still holds the old Spanish default is migrated (with a `.bak`).

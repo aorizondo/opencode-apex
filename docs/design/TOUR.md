@@ -43,7 +43,7 @@ comes with the person's own figures.
 
 - Registered with `ctx.command.transform` → `editor.add({ name: "apex-tour", … })`, the same way as
   `/browser-target` in `browser.ts`.
-- Optional argument: the step (`/apex-tour redact`, `/apex-tour novedades`, `/apex-tour cifras`).
+- Optional argument: the step (`/apex-tour redact`, `/apex-tour news`, `/apex-tour stats`; the Spanish names `novedades` and `cifras` are silent aliases).
 - When run, it prepares the state (modules, version, new install or update, figures) and starts the
   tour with a message asking to load the `apex-tour` skill.
 - Where it runs (see "Open questions"):
@@ -78,7 +78,7 @@ comes with the person's own figures.
   - install: "apex 2.0 is active. `/apex-tour` shows you in 3 minutes what it does in your
     environment."
   - update to 2.0: "apex 2.0: the swarm comes on by default and the advisor gives hints.
-    `/apex-tour novedades` (1 min). To turn the swarm off: `"modules": { "swarm": false }`."
+    `/apex-tour news` (1 min). To turn the swarm off: `"modules": { "swarm": false }`."
 - Never in subagents, advisor sessions, the librarian's session, `apex-runner` or sessions woken by
   events.
 - Once per machine and version; `tour.notice: false` turns it off. The state is claimed atomically
@@ -112,7 +112,7 @@ and names of tools or models, never content. Today only the advisor audit (last 
 | Step | What the person sees | If the module is off |
 |---|---|---|
 | 0. Welcome | What apex is in one sentence, how long it takes, how to skip steps | — |
-| 1. What it has already done for you | Their figures (table above). On a new install it is skipped: "come back in a week with `/apex-tour cifras`" | The row is omitted |
+| 1. What it has already done for you | Their figures (table above). On a new install it is skipped: "come back in a week with `/apex-tour stats`" | The row is omitted |
 | 2. Redact | `apex_tour_fake_secret` (`create`) creates a fake token; the agent reads the file and only sees `[SECRET:…]`; it passes it to `apex_tour_fake_secret` (`hash`), which returns a hash that matches the one in the file: the tool received the real value and the model never saw it | Explained, and it says how to turn it on |
 | 3. Advisor | `apex_tour_probe` asks for permission and the advisor resolves it with a reason, without asking (`decisive: true`, the 2.0.0 default; with `decisive: false` the tour shows the annotation and explains the difference) | The question reaches the person: exactly what the advisor would have saved them |
 | 4. Swarm | A small, read-only question about the project, delegated to `explore` with a fast model; model table per role (`apex_swarm_models`); what only `autoAllow` permits; the plan list (`/apex-plan`) if one is active (`docs/design/PLAN.md`) | Explained; in 2.0 it comes on |
