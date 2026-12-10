@@ -1,222 +1,226 @@
-# Diseño: plan y lista de tareas para el swarm y el advisor
+# Design: task plan and task list for the swarm and the advisor
 
-Estado: **diseño, sin código** (2026-12-08). Nada de esto está implementado. Relacionado
-con `docs/design/LEARN.md` (advisor ampliado) y `docs/design/TOUR.md`.
+Status: **design, no code** (2026-12-08). None of this is implemented. Related to
+`docs/design/LEARN.md` (extended advisor) and `docs/design/TOUR.md`.
 
-## Objetivo
+> Note (2.0): phases 2 and 3 of this plan are implemented in 2.0 (the status line above predates that).
 
-Que una tarea de varios pasos tenga una lista de tareas, adjunta opcionalmente a un plan,
-que:
+## Goal
 
-- no se olvide a mitad de una sesión larga ni después de compactar;
-- deje ver a la persona en qué punto está la tarea;
-- sirva de estado común entre `build`, sus subagentes y el advisor;
-- **no gaste turnos del modelo en mantenerla**.
+A multi-step task gets a task list, optionally attached to a plan, that:
 
-## Antecedentes
+- is not forgotten halfway through a long session or after compaction;
+- lets the person see where the task stands;
+- serves as shared state for `build`, its subagents and the advisor;
+- **does not spend model turns keeping it up to date**.
+
+## Background
 
 ### OpenCode
 
-- Julio de 2026: la v2 quita `todowrite`/`todoread` (PR #35989).
-- Motivo, de rekram1-node en el issue #42421: *«it slows agent down and we haven't
-  noticed significant performance improvements from its existence»*.
-- El issue se llena de quejas: no se ve el progreso en sesiones largas, y tras compactar
-  el modelo olvida la lista.
-- Octubre: vuelve en v2.2 detrás de `experimental.todo: true`, apagado por defecto (PR
-  #56947 y #56948; app de escritorio y web desde v2.2.0). Vuelve sin sus instrucciones en
-  el prompt, así que los modelos casi no la usan (#59259, abierto).
-- 13 de noviembre: thdxr abre un PR para quitarla otra vez, herramienta y flag (#63800), y
-  lo cierra sin fusionar.
-- Los tipos de `@opencode/schema` que usa apex todavía traen el flag `todo` («Off by
-  default in every build»).
+- July 2026: v2 removes `todowrite`/`todoread` (PR #35989).
+- Reason, from rekram1-node in issue #42421: *"it slows agent down and we haven't
+  noticed significant performance improvements from its existence"*.
+- The issue fills with complaints: no visible progress in long sessions, and after
+  compaction the model forgets the list.
+- October: it returns in v2.2 behind `experimental.todo: true`, off by default (PRs
+  #56947 and #56948; desktop and web app from v2.2.0). It returns without its instructions
+  in the prompt, so models barely use it (#59259, open).
+- 13 November: thdxr opens a PR to remove it again, tool and flag (#63800), and closes it
+  without merging.
+- The `@opencode/schema` types that apex uses still carry the `todo` flag ("Off by
+  default in every build").
 
-Conclusión: es una pieza en el aire; apex no debe depender de ella.
+Conclusion: it is a loose piece; apex must not depend on it.
 
 ### Manus
 
-- Usaba un `todo.md` que el agente reescribía en cada paso para repetir el objetivo al
-  final del contexto, donde el modelo atiende más («Context Engineering for AI Agents:
-  Lessons from Building Manus», julio de 2025).
-- Después midió que cerca de un tercio de las acciones se iba en actualizar esa lista, y
-  pasó a un agente planificador que reparte tareas a subagentes ejecutores (webinar con
-  LangChain, octubre de 2025).
-- Lección: la lista no sobra; sobra que la mantenga quien ejecuta.
+- Used a `todo.md` that the agent rewrote at each step to repeat the goal at the end of
+  the context, where the model pays most attention ("Context Engineering for AI Agents:
+  Lessons from Building Manus", July 2025).
+- Later it measured that about a third of the actions went into updating that list, and
+  moved to a planner agent that hands tasks to executor subagents (webinar with
+  LangChain, October 2025).
+- Lesson: the list is not superfluous; what is superfluous is having the executor keep it.
 
-## Postura
+## Stance
 
-- Lo que miden los de OpenCode es creíble: si el agente que ejecuta mantiene la lista,
-  gasta turnos, y cada turno vuelve a leer todo el contexto. En tareas cortas con un
-  modelo fuerte, que no mejore el éxito es creíble.
-- Pero la lista sirve para tres cosas que esa medida no recoge: no olvidar pasos en
-  tareas largas y tras compactar, que la persona vea el progreso, y coordinar a varios
-  agentes.
-- El swarm ya tiene la forma que Manus encontró: `plan`/`build` planifican y los
-  subagentes ejecutan. La lista se monta sobre eso y **la mantiene apex por código**.
-- No se da por bueno sin medir: ver «Medición».
+- What the OpenCode people measured is credible: if the executing agent keeps the list, it
+  spends turns, and each turn re-reads the whole context. In short tasks with a strong
+  model, not improving success is credible.
+- But the list serves three things that measure does not capture: not forgetting steps in
+  long tasks and after compaction, the person seeing progress, and coordinating several
+  agents.
+- The swarm already has the shape Manus found: `plan`/`build` plan and the subagents
+  execute. The list sits on top of that and **apex maintains it in code**.
+- It is not accepted without measurement: see "Measurement".
 
-## Diseño
+## Design
 
-### De dónde sale la lista
+### Where the list comes from
 
-- El agente `plan` ya escribe pasos en orden, con el especialista de cada uno y cuáles
-  pueden ir en paralelo (`PLAN_PROMPT` en `swarm-prompts.ts`).
-- Cuando la persona aprueba un plan de `plan.minSteps` pasos o más, el agente primario que
-  lo va a ejecutar lo registra **una vez** con `apex_plan_set`.
-- Sin plan escrito también vale: `build` puede registrar una lista corta al empezar una
-  tarea de varios pasos. «Adjunta opcionalmente a un plan»: si el plan está en un fichero
-  (solo cuando la persona lo pide), la lista guarda su ruta.
+- The `plan` agent already writes steps in order, with the specialist for each and which
+  ones can run in parallel (`PLAN_PROMPT` in `swarm-prompts.ts`).
+- When the person approves a plan of `plan.minSteps` steps or more, the primary agent that
+  will execute it registers it **once** with `apex_plan_set`.
+- A plan written down is not required: `build` can register a short list when it starts a
+  multi-step task. "Optionally attached to a plan": if the plan is in a file (only when the
+  person asks for it), the list stores its path.
 
-Contenido:
+Contents:
 
-| Campo | Qué es |
+| Field | What it is |
 |---|---|
-| `goal` | El objetivo en una frase, en imperativo, con lo que no se debe cambiar. Va delante de la lista: repetir el objetivo con fuerza reduce la deriva más que la lista sola. |
-| `steps[]` | `id`, título corto, especialista, ficheros (opcional), grupo paralelo (opcional), estado, sesión hija, nota (tipo de `NEEDS` o primera línea del fallo), fechas |
-| `source` | Ruta del plan si es un fichero, o el mensaje donde se aprobó |
-| `version` | Sube con cada cambio del plan |
+| `goal` | The goal in one sentence, imperative, with what must not change. It goes ahead of the list: repeating the goal strongly reduces drift more than the list alone. |
+| `steps[]` | `id`, short title, specialist, files (optional), parallel group (optional), state, child session, note (type of `NEEDS` or first line of the failure), dates |
+| `source` | Path of the plan if it is a file, or the message where it was approved |
+| `version` | Goes up with each change to the plan |
 
-### Quién la mantiene: apex, por código
+### Who maintains it: apex, by code
 
-`build` marca el paso al delegar: la primera línea del encargo al subagente es
-`[step N]`. apex la lee en `tool.hook("execute.before")` sobre la herramienta `subagent`
-y enlaza la sesión hija con el paso.
+`build` marks the step when it delegates: the first line of the brief to the subagent is
+`[step N]`. apex reads it in `tool.hook("execute.before")` on the `subagent` tool and links
+the child session to the step.
 
-Comprobado en el banco de fase 0 (2026-12-08): `execute.before` sobre `subagent` ve el
-encargo entero (`{ agent, description, prompt }` con el `[step N]`); la salida de
-`execute.after` llega vacía, **sin el ID de la hija**, así que el enlace paso → sesión
-hija se hace buscando la hija recién creada por `parentID` (`session.list({ parentID })`).
-En ese banco el bus no emitió `session.created`, así que no se depende de ese evento.
+Checked in the phase 0 bench (2026-12-08): `execute.before` on `subagent` sees the whole
+brief (`{ agent, description, prompt }` with the `[step N]`); the output of
+`execute.after` arrives empty, **without the child's ID**, so the step → child session
+link is made by searching for the newly created child by `parentID`
+(`session.list({ parentID })`). On that bench the bus did not emit `session.created`, so
+that event is not relied on.
 
-| Pasa esto | El paso queda | Cómo lo sabe apex |
+| This happens | The step becomes | How apex knows |
 |---|---|---|
-| `build` lo delega | En curso | `[step N]` en el encargo de `subagent` |
-| El subagente termina sin `NEEDS` | Entregado | `session.execution.succeeded` de la sesión hija |
-| El subagente termina con `NEEDS` | Bloqueado (con el tipo) | Bloque `NEEDS` al final de su informe |
-| El subagente falla | Fallido | `session.execution.failed` de la sesión hija |
-| `build` responde al `NEEDS` y continúa la hija | En curso | `subagent` con el `sessionID` de esa hija |
+| `build` delegates it | In progress | `[step N]` in the `subagent` brief |
+| The subagent finishes without `NEEDS` | Delivered | `session.execution.succeeded` of the child session |
+| The subagent finishes with `NEEDS` | Blocked (with the type) | `NEEDS` block at the end of its report |
+| The subagent fails | Failed | `session.execution.failed` of the child session |
+| `build` answers the `NEEDS` and continues the child | In progress | `subagent` with the `sessionID` of that child |
 
-- El modelo solo toca la lista con `apex_plan_update` cuando cambia el plan (añadir,
-  quitar, reordenar, dar un paso por saltado) o en lo excepcional: un paso que hizo `build`
-  directamente, o uno entregado que no superó su verificación.
-- «Entregado» no es «verificado»: `build` ya verifica por su prompt; solo avisa si la
-  verificación falla.
+- The model only touches the list with `apex_plan_update` when the plan changes (adding,
+  removing, reordering, marking a step as skipped) or in exceptional cases: a step that
+  `build` did directly, or a delivered step that did not pass its verification.
+- "Delivered" is not "verified": `build` already verifies through its prompt; it only
+  warns if the verification fails.
 
-### Repetir el objetivo sin romper la caché
+### Repeating the goal without breaking the cache
 
-- apex añade la lista, en 5 a 10 líneas (**techo: 10 líneas**; con más pasos, se resumen
-  los terminados en una línea), al final de lo que va al modelo con
-  `ctx.session.hook("context")`, el mismo punto que usa `redact.ts`. El bloque se añade
-  **después** de redact y pasa también por él (títulos de pasos y notas pueden traer
-  secretos). **No se guarda en la conversación**: lo anterior no cambia y solo se pagan
-  esas líneas.
-- Solo en sesiones primarias con una lista activa; los subagentes ya llevan su encargo.
-- Formato:
+- apex adds the list, in 5 to 10 lines (**ceiling: 10 lines**; with more steps, finished
+  ones are summarized in one line), at the end of what goes to the model, through
+  `ctx.session.hook("context")`, the same point `redact.ts` uses. The block is added
+  **after** redact and also passes through it (step titles and notes may carry secrets).
+  **It is not saved in the conversation**: what came before does not change, and only those
+  lines are paid for.
+- Only in primary sessions with an active list; subagents already carry their brief.
+- Format:
 
 ```
-[apex · plan v2] Objetivo: migrar la base sin cambiar la API pública.
-✓ 1 Leer la configuración actual (explore)
-▶ 2 Migrar el esquema (fixer) · ses_…
-⏸ 3 Desplegar (build) · NEEDS user
-· 4 Verificar en producción (explore)
+[apex · plan v2] Goal: migrate the database without changing the public API.
+✓ 1 Read the current configuration (explore)
+▶ 2 Migrate the schema (fixer) · ses_…
+⏸ 3 Deploy (build) · NEEDS user
+· 4 Verify in production (explore)
 ```
 
-- Modos (`plan.recite`): `always` (cada llamada), `after-compaction` (solo tras compactar,
-  hasta que se cierre la lista) u `off`.
-- Comprobar en la fase 0 que el bloque efímero no rompe la caché: dónde pone OpenCode los
-  puntos de caché y cuántas lecturas de caché hay con y sin bloque.
+- Modes (`plan.recite`): `always` (every call), `after-compaction` (only after compacting,
+  until the list is closed) or `off`.
+- Check in phase 0 that the ephemeral block does not break the cache: where OpenCode puts
+  its cache points and how many cache reads there are with and without the block.
 
-### Árbol y dependencias (decisión de Antonio, 2026-12-09)
+### Tree and dependencies (Antonio's decision, 2026-12-09)
 
-Los pasos forman un árbol con dependencias:
+Steps form a tree with dependencies:
 
-- `parent`: subpasos. Un padre se marca entregado solo cuando terminan todos sus hijos, y vuelve a
-  pendiente si se abre otro hijo. El hijo no espera a su padre.
-- `dependsOn`: uno o varios pasos que deben estar terminados antes. Terminado = `delivered` o `skipped`.
-- Validación al guardar: IDs existentes, sin autorreferencias ni ciclos (dependencias + padre→hijo).
-  Entrada inválida: no se guarda nada y la tool explica por qué.
-- «Espera» se calcula, no se guarda: dependencias o hijos sin terminar. «Listos» = pendientes sin espera.
-- Referencias: en `apex_plan_set`, por posición 1..n; en `apex_plan_update.add`, IDs existentes o los
-  nuevos (que reciben `lastID+1…`, devueltos en `added`). En `set`, `parent: 0` quita el padre.
-- Freno al delegar `[step N]` con espera abierta: `plan.dependencies` = `warn` (por defecto: aviso al
-  agente y delega), `block` (la llamada falla con `step N waits on: …`) u `off`.
-- Vistas: sangría por nivel, «espera a: 3, 5» y una línea «Listos: …»; un plan sin `parent` ni
-  `dependsOn` se ve exactamente igual que antes.
-- Quitar un paso deja a sus hijos en la raíz y lo borra de las dependencias de los demás.
+- `parent`: substeps. A parent is marked delivered only when all its children finish, and
+  goes back to pending if another child is opened. The child does not wait for its parent.
+- `dependsOn`: one or more steps that must be finished first. Finished = `delivered` or `skipped`.
+- Validation on save: existing IDs, no self-references and no cycles (dependencies + parent→child).
+  Invalid input: nothing is saved and the tool explains why.
+- "Waiting" is computed, not stored: unfinished dependencies or children. "Ready" = pending
+  steps without waiting.
+- References: in `apex_plan_set`, by position 1..n; in `apex_plan_update.add`, existing IDs or
+  the new ones (which receive `lastID+1…`, returned in `added`). In `set`, `parent: 0` removes
+  the parent.
+- Brake when delegating `[step N]` with an open wait: `plan.dependencies` = `warn` (default: a
+  warning to the agent and it delegates), `block` (the call fails with `step N waits on: …`) or
+  `off`.
+- Views: indentation per level, "waits on: 3, 5" and a "Ready: …" line; a plan without `parent`
+  or `dependsOn` looks exactly as before.
+- Removing a step leaves its children at the root and removes it from the dependencies of the others.
 
-### Tiempos, dependientes y detalle (segunda fase, 2026-12-09)
+### Times, dependents and detail (second phase, 2026-12-09)
 
-Datos para el seguimiento en vivo; los planes viejos siguen funcionando sin estos campos.
+Data for live tracking; old plans keep working without these fields.
 
-- Tiempos por paso: `startedAt` la primera vez que pasa a en curso (no se pisa); `finishedAt` al cerrarse
-  (`delivered`, `skipped` o `failed`). Reabrir borra `finishedAt` y conserva `startedAt`. Entregar sin
-  pasar por en curso deja `startedAt` vacío. El padre sella igual que cualquier paso (`settleParents`).
-  Se sella en `patchStep`/`applyUpdate` (`timed`), y `commitPlan` sella lo que cambió sin pasar por ellos
-  (`stampTransitions`: p. ej. el `skipped` de un formulario de aprobación).
-- Tiempos del plan: `createdAt`, `closedAt`, y en la vista `elapsedMs` = (cierre o ahora) − creación.
-- `plan.view` (RPC `apex-ui`) añade por paso `parent`, `dependsOn` (todas), `dependents` (los que
-  dependen de él o son sus hijos), `startedAt`, `finishedAt` y `durationMs` (= (fin o ahora) − inicio, solo
-  si hay `startedAt`). Del plan: `createdAt`, `closedAt?`, `elapsedMs`, `now` (hora del servidor, para
-  corregir el desfase al contar en vivo) y `detail?` ({`path`, `updatedAt`}).
-- Detalle: `apex_plan_set` y `apex_plan_update` aceptan `detail` (Markdown con diseño, porqué y notas por
-  paso). Se escribe en `.opencode/apex/plans/plan-<raíz corta>-detail.md`, con escritura atómica, y se guarda
-  su ruta en `detailPath`. En update, `detail` sustituye el contenido, pero nunca toca el `source` del usuario.
-  Sin `detail`, si `source` es un fichero legible, ese es el detalle (`detailPath` = su ruta).
-- RPC nuevo `plan.detail` `{ sessionID }` → `{ path, markdown, updatedAt }`, o `{ error }` si no hay plan,
-  no hay detalle, el fichero falta o pasa de 200 KB (el mismo tope al escribir).
+- Step times: `startedAt` the first time it moves to in progress (never overwritten); `finishedAt` when
+  it closes (`delivered`, `skipped` or `failed`). Reopening clears `finishedAt` and keeps `startedAt`.
+  Delivering without passing through in progress leaves `startedAt` empty. The parent is sealed like any
+  step (`settleParents`). It is sealed in `patchStep`/`applyUpdate` (`timed`), and `commitPlan` seals what
+  changed without going through them (`stampTransitions`: e.g. the `skipped` from an approval form).
+- Plan times: `createdAt`, `closedAt`, and in the view `elapsedMs` = (close or now) − creation.
+- `plan.view` (RPC `apex-ui`) adds per step `parent`, `dependsOn` (all), `dependents` (those that depend on
+  it or are its children), `startedAt`, `finishedAt` and `durationMs` (= (end or now) − start, only if
+  there is `startedAt`). For the plan: `createdAt`, `closedAt?`, `elapsedMs`, `now` (server time, to correct
+  the offset when counting live) and `detail?` ({`path`, `updatedAt`}).
+- Detail: `apex_plan_set` and `apex_plan_update` accept `detail` (Markdown with design, reasons and notes per
+  step). It is written to `.opencode/apex/plans/plan-<short root>-detail.md`, with atomic writing, and its
+  path is stored in `detailPath`. On update, `detail` replaces the content, but never touches the user's
+  `source`. Without `detail`, if `source` is a readable file, that is the detail (`detailPath` = its path).
+- New RPC `plan.detail` `{ sessionID }` → `{ path, markdown, updatedAt }`, or `{ error }` if there is no plan,
+  no detail, the file is missing or it exceeds 200 KB (the same cap when writing).
 
-### Dónde vive
+### Where it lives
 
-En el registro de apex de la máquina, ligada al ID de la sesión raíz, como el resto de
-`LEARN.md`. Sobrevive a compactar, a reiniciar y a mover la sesión de proyecto.
+In the apex registry of the machine, tied to the root session ID, like the rest of
+`LEARN.md`. It survives compaction, restarts and moving the session to another project.
 
-### Verla
+### Viewing it
 
-- `/apex-plan`: muestra la lista en la sesión, por steer con `resume: false` (convención
-  de las respuestas de comandos de apex).
-- Aprobar el plan con un formulario de OpenCode, y estado en vivo con las partes TUI y de
-  la app de escritorio: ver `docs/design/UI.md`.
-- El tour la enseña en el paso del swarm cuando hay una activa.
+- `/apex-plan`: shows the list in the session, by steer with `resume: false` (the convention
+  for apex command replies).
+- Approve the plan with an OpenCode form, and live status with the TUI and desktop app parts:
+  see `docs/design/UI.md`.
+- The tour shows it in the swarm step when one is active.
 
-### Al cerrar
+### On close
 
-Cuando el turno de la sesión raíz termina con pasos pendientes, en curso o bloqueados y
-sin ninguna hija trabajando, apex añade **una** nota: «pasos sin terminar: 3 (bloqueado:
-user), 4». El modelo decide si sigue o explica por qué para. Por código, sin llamada extra.
+When the root session's turn ends with pending, in-progress or blocked steps and no child
+working, apex adds **one** note: "unfinished steps: 3 (blocked: user), 4". The model decides
+whether to continue or explain why it stops. Done in code, with no extra call.
 
-### Para el advisor
+### For the advisor
 
-- **Permisos**: sabe en qué paso está la tarea y si la acción encaja con el plan aprobado.
-  Es un indicio, no un permiso automático: lo destructivo sigue preguntando.
-- **Pistas**: «te saltaste el paso 2», «el paso 4 ya lo hizo la sesión X».
-- **Sesiones relacionadas**: el objetivo y los títulos de los pasos entran en la huella de
-  la ficha.
-- **Aprendizaje**: las diferencias entre plan y realidad (pasos fallidos, repetidos o que
-  aparecieron sin estar) son buenas candidatas a lección.
+- **Permissions**: it knows which step the task is on and whether the action fits the approved
+  plan. It is a hint, not an automatic permission: destructive actions still ask.
+- **Hints**: "you skipped step 2", "step 4 was already done by session X".
+- **Related sessions**: the goal and the step titles enter the fingerprint of the card.
+- **Learning**: differences between plan and reality (failed, repeated or unplanned steps that
+  appeared) are good candidates for a lesson.
 
-### Cambios en los prompts del swarm
+### Changes to the swarm prompts
 
-- `build`: con un plan de `plan.minSteps` pasos o más, `apex_plan_set` una vez; `[step N]`
-  en la primera línea de cada encargo; `apex_plan_update` solo cuando cambie el plan; no
-  dar la tarea por terminada con pasos pendientes sin decirlo.
-- `plan`: numerar los pasos de forma estable, con el especialista y el grupo paralelo,
-  para que `apex_plan_set` los tome tal cual.
+- `build`: with a plan of `plan.minSteps` steps or more, `apex_plan_set` once; `[step N]` in the
+  first line of each brief; `apex_plan_update` only when the plan changes; do not declare the task
+  finished with pending steps without saying so.
+- `plan`: number the steps in a stable way, with the specialist and the parallel group, so that
+  `apex_plan_set` takes them as they are.
 
-## Medición
+## Measurement
 
-Antes de fijar el valor por defecto, con el swarm encendido:
+Before fixing the default value, with the swarm on:
 
-- Conjunto fijo de tareas de 5 pasos o más, algunas largas con compactación forzada.
-- Dos brazos: `plan.enabled` en `true` y en `false`, mismos modelos.
-- Métricas:
-  - pasos pedidos que se quedaron sin hacer (con una rúbrica por tarea);
-  - tokens y turnos del modelo;
-  - veces que la persona tuvo que recordar algo;
-  - comportamiento tras compactar;
-  - coste del bloque de `plan.recite`.
+- Fixed set of tasks of 5 steps or more, some long, with forced compaction.
+- Two arms: `plan.enabled` set to `true` and `false`, same models.
+- Metrics:
+  - requested steps that were left undone (with a rubric per task);
+  - model tokens and turns;
+  - times the person had to remind it of something;
+  - behaviour after compaction;
+  - cost of the `plan.recite` block.
 
-Es lo que OpenCode no publicó cuando quitó la lista.
+This is what OpenCode did not publish when it removed the list.
 
-## Configuración prevista
+## Planned configuration
 
 ```jsonc
 {
@@ -229,43 +233,41 @@ Es lo que OpenCode no publicó cuando quitó la lista.
 }
 ```
 
-## Fases
+## Phases
 
-0. **Comprobaciones**: consolidadas con las de los otros documentos en
-   `docs/design/ROADMAP.md` (fase 0 común).
-1. **Base**: almacén en el registro, `apex_plan_set`/`update`/`get`, marcas `[step N]`,
-   estados automáticos, `/apex-plan`, nota al cerrar, cambios en los prompts de `build` y
-   `plan`. Tests con dependencias inyectadas.
-2. **Recitado y medición**: `plan.recite` con medida de caché; las dos tandas de la
-   medición; valor por defecto según los datos.
-3. **Advisor**: permisos, pistas, sesiones relacionadas y aprendizaje con la lista (junto
-   con las fases 2 y 3 de `LEARN.md`).
+0. **Checks**: consolidated with those of the other documents in
+   `docs/design/ROADMAP.md` (common phase 0).
+1. **Base**: store in the registry, `apex_plan_set`/`update`/`get`, `[step N]` marks, automatic
+   states, `/apex-plan`, close note, changes to the `build` and `plan` prompts. Tests with
+   injected dependencies.
+2. **Recital and measurement**: `plan.recite` with cache measurement; the two measurement rounds;
+   default value according to the data.
+3. **Advisor**: permissions, hints, related sessions and learning with the list (together with
+   phases 2 and 3 of `LEARN.md`).
 
-## Preguntas abiertas
+## Open questions
 
-- Entra en la 2.0.0 junto con `LEARN.md` y el tour (provisional, revisión 2026-12-08:
-  es la decisión de alcance registrada; el reparto por fases está en
-  `docs/design/ROADMAP.md`).
-- Sin swarm: si la lista se ofrece al `build` normal (las actualizaciones serían turnos del
-  modelo, justo el coste que midió Manus) o solo existe con el swarm.
-- Convivencia con `experimental.todo` de OpenCode: ignorarlo, desaconsejarlo o reflejar la
-  lista en `todowrite` para que la interfaz la dibuje. (Fase 0: con el flag activo la
-  herramienta `todowrite` existe, entrada `todos`, y el modelo la usa si se lo piden;
-  apex la detecta por el hook de herramientas.)
-- Si «verificado» merece ser un estado propio que `build` marque.
+- Does it enter 2.0.0 together with `LEARN.md` and the tour (provisional, review 2026-12-08:
+  it is the recorded scope decision; the phase split is in `docs/design/ROADMAP.md`).
+- Without the swarm: whether the list is offered to the normal `build` (the updates would be
+  model turns, exactly the cost Manus measured) or only exists with the swarm.
+- Coexistence with OpenCode's `experimental.todo`: ignore it, discourage it, or mirror the list
+  in `todowrite` so the interface draws it. (Phase 0: with the flag active, the `todowrite` tool
+  exists, entry `todos`, and the model uses it if asked; apex detects it through the tool hook.)
+- Whether "verified" deserves its own state that `build` sets.
 
-## Fuentes
+## Sources
 
 - OpenCode: PR #35989, issue #42421, PR #56947, PR #56948, issue #59259, PR #63800
   (github.com/anomalyco/opencode).
 - Manus: https://manus.im/blog/Context-Engineering-for-AI-Agents-Lessons-from-Building-Manus
-  y notas del webinar en https://rlancemartin.github.io/2025/10/15/manus/
+  and webinar notes at https://rlancemartin.github.io/2025/10/15/manus/
 
-## Historia
+## History
 
-- **2026-12-08**: primera versión. Antonio duda de que quitar la lista de tareas no
-  aporte; se diseña una lista adjunta al plan que mantiene apex por código, compartida por
-  swarm y advisor, con medición antes de fijar el valor por defecto.
-- **2026-12-08 (revisión)**: techo de 10 líneas para el bloque recitado y orden fijado
-  con redact (el bloque también se redacta); fase 0 común en `docs/design/ROADMAP.md`;
-  alcance 2.0.0 marcado provisional según la decisión registrada.
+- **2026-12-08**: first version. Antonio doubts that removing the task list adds nothing; a list
+  attached to the plan is designed, maintained by apex in code, shared by swarm and advisor, with
+  measurement before fixing the default value.
+- **2026-12-08 (revision)**: ceiling of 10 lines for the recited block and order fixed with redact
+  (the block is also redacted); common phase 0 in `docs/design/ROADMAP.md`; 2.0.0 scope marked
+  provisional according to the recorded decision.

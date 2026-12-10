@@ -1,165 +1,164 @@
-# Diseño: tour de bienvenida de apex (`/apex-tour`)
+# Design: apex welcome tour (`/apex-tour`)
 
-Estado: **diseño, sin código** (2026-12-08). Nada de esto está implementado. Se publica en
-la **2.0.0**, junto con lo de `docs/design/LEARN.md`.
+Status: **design, no code** (2026-12-08). None of this is implemented. It ships in
+**2.0.0**, together with what is in `docs/design/LEARN.md`.
 
-## Objetivo
+> Note (2.0): the tour counters are implemented in 2.0; the status line above predates that.
 
-Que quien instala o actualiza apex vea en pocos minutos, en su propio entorno, qué hace y
-qué gana con él. **Enseñar en vez de contar**: cada ventaja se demuestra en vivo y va
-acompañada de las cifras de la propia persona.
+## Goal
 
-## Decisiones (Antonio, 2026-12-08)
+That whoever installs or updates apex sees in a few minutes, in their own environment, what it
+does and what they gain from it. **Show instead of tell**: each advantage is demonstrated live and
+comes with the person's own figures.
 
-| Tema | Decisión |
+## Decisions (Antonio, 2026-12-08)
+
+| Topic | Decision |
 |---|---|
-| Formato | Recorrido guiado por un agente: comando `/apex-tour` + skill empaquetada `apex-tour`. Prompt y herramientas, como el resto de apex. |
-| Prueba | Demostraciones en vivo en el entorno de la persona y cifras propias de lo que apex ya ha hecho. |
-| Aviso | Una sola vez por máquina y versión, tras instalar o actualizar. |
-| Versión | Dentro de la 2.0.0, con un paso «Qué ha cambiado» para quien actualiza. |
-| Alcance ahora | Solo diseño. |
-| Dónde corre (implementación, 2026-12-08) | **Sesión actual.** No hay opción de sesión nueva: `/apex-tour` carga la skill en la sesión de la persona, con su modelo. `tour.session` no existe y `tour.model` queda **inerte** (documentado en `core/config.ts`). |
-| Demos (implementación, 2026-12-08) | `tour.demos.webhook` activo (`apex_tour_webhook`, con consentimiento; `off` lo bloquea). `tour.demos.cred` **inerte**: la demo de credenciales solo se explica. |
+| Format | Guided tour run by an agent: command `/apex-tour` + packaged skill `apex-tour`. Prompt and tools, like the rest of apex. |
+| Proof | Live demonstrations in the person's environment and figures of what apex has already done for them. |
+| Notice | Once per machine and version, after installing or updating. |
+| Version | Inside 2.0.0, with a "What changed" step for those who update. |
+| Scope now | Design only. |
+| Where it runs (implementation, 2026-12-08) | **Current session.** There is no new-session option: `/apex-tour` loads the skill in the person's session, with their model. `tour.session` does not exist and `tour.model` stays **inert** (documented in `core/config.ts`). |
+| Demos (implementation, 2026-12-08) | `tour.demos.webhook` active (`apex_tour_webhook`, with consent; `off` blocks it). `tour.demos.cred` **inert**: the credentials demo is only explained. |
 
-## Principios
+## Principles
 
-- **Enseñar, no contar**: nada de «apex es increíble»; la persona ve el efecto.
-- **Su entorno, sus cifras**: los números son suyos y no salen de su máquina (sin
-  telemetría).
-- **Corto**: de 3 a 5 minutos; cada paso se puede saltar; `/apex-tour <paso>` enseña uno.
-- **Seguro**: las demostraciones no tocan datos reales y se deshacen solas; lo que se
-  publica en Internet, solo con consentimiento.
-- **Barato**: pocas llamadas al modelo, con un modelo rápido.
-- **Honesto**: si un módulo está apagado o algo no se puede demostrar, se dice qué haría y
-  qué hace falta, sin simularlo.
-- **En el idioma de la persona**, con la misma regla que los prompts del swarm
-  (`LANGUAGE_RULE` en `swarm-prompts.ts`).
+- **Show, don't tell**: no "apex is amazing"; the person sees the effect.
+- **Their environment, their figures**: the numbers are theirs and do not leave their machine (no
+  telemetry).
+- **Short**: 3 to 5 minutes; each step can be skipped; `/apex-tour <step>` teaches one.
+- **Safe**: demonstrations do not touch real data and undo themselves; anything published on the
+  Internet, only with consent.
+- **Cheap**: few model calls, with a fast model.
+- **Honest**: if a module is off or something cannot be demonstrated, it says what it would do and
+  what is needed, without simulating it.
+- **In the person's language**, with the same rule as the swarm prompts (`LANGUAGE_RULE` in
+  `swarm-prompts.ts`).
 
-## Piezas
+## Pieces
 
-### Comando `/apex-tour`
+### Command `/apex-tour`
 
-- Se registra con `ctx.command.transform` → `editor.add({ name: "apex-tour", … })`, igual
-  que `/browser-target` en `browser.ts`.
-- Argumento opcional: el paso (`/apex-tour redact`, `/apex-tour novedades`,
-  `/apex-tour cifras`).
-- Al ejecutarse prepara el estado (módulos, versión, instalación nueva o actualización,
-  cifras) y arranca el tour con un mensaje que pide cargar la skill `apex-tour`.
-- Dónde corre (ver «Preguntas abiertas»):
-  - **Sesión nueva** «apex · tour» con `tier:fast` (recomendado): no ensucia la sesión de
-    trabajo ni gasta su modelo, que puede ser caro.
-  - **Sesión actual**, cargando la skill: sin fricción, pero con el modelo de la persona.
-- La sesión del tour se marca con `metadata.apexTour`: el advisor, el registro de
-  sesiones y el aprendizaje no la vigilan (`LEARN.md`), para que el secreto falso y el
-  webhook de demostración no acaben en fichas ni en propuestas.
+- Registered with `ctx.command.transform` → `editor.add({ name: "apex-tour", … })`, the same way as
+  `/browser-target` in `browser.ts`.
+- Optional argument: the step (`/apex-tour redact`, `/apex-tour novedades`, `/apex-tour cifras`).
+- When run, it prepares the state (modules, version, new install or update, figures) and starts the
+  tour with a message asking to load the `apex-tour` skill.
+- Where it runs (see "Open questions"):
+  - **New session** "apex · tour" with `tier:fast` (recommended): does not dirty the working session
+    and does not spend its model, which may be expensive.
+  - **Current session**, loading the skill: no friction, but with the person's model.
+- The tour session is marked with `metadata.apexTour`: the advisor, the session registry and learning
+  do not watch it (`LEARN.md`), so the fake secret and the demo webhook do not end up in cards or
+  proposals.
 
 ### Skill `apex-tour`
 
-- `skills/apex-tour/SKILL.md`, registrada por `registerSkills` como las demás skills del
-  paquete.
-- Contiene el guion: orden de los pasos, qué decir (poco), qué herramienta usar en cada
-  demostración, cómo comprobar que funcionó y qué hacer si un módulo está apagado.
-- No lleva cifras ni estado: eso lo da `apex_stats` en el momento.
+- `skills/apex-tour/SKILL.md`, registered by `registerSkills` like the package's other skills.
+- Holds the script: order of steps, what to say (little), which tool to use in each demonstration,
+  how to check that it worked and what to do if a module is off.
+- Carries no figures or state: `apex_stats` provides those at the moment.
 
-### Herramientas
+### Tools
 
-| Herramienta | Para qué |
+| Tool | What for |
 |---|---|
-| `apex_stats` | Solo lectura: módulos encendidos y apagados, versión, cifras por módulo, modelo en uso por rol. La usan el tour y `/advisor stats` (`LEARN.md`). |
-| `apex_tour_probe` | No hace nada. apex la pone en `ask` con su hook de permisos (como hace guard) para la demostración del advisor; va antes del advisor en el orden de hooks (la cadena real es swarm → guard → tempAccess → advisor, en orden de registro). |
-| `apex_tour_fake_secret` | Dos modos. `create`: genera un token falso con un formato que redact reconoce, lo guarda en `<tmpdir>/opencode/apex-tour/` y devuelve su hash. `hash`: recibe un valor y devuelve su hash, para demostrar que la herramienta recibió el valor real aunque el modelo solo viera `[SECRET:…]`. |
+| `apex_stats` | Read only: modules on and off, version, figures per module, model in use per role. Used by the tour and by `/advisor stats` (`LEARN.md`). |
+| `apex_tour_probe` | Does nothing. apex puts it at `ask` with its permission hook (as guard does) for the advisor demonstration; it goes before the advisor in the hook order (the real chain is swarm → guard → tempAccess → advisor, in registration order). |
+| `apex_tour_fake_secret` | Two modes. `create`: generates a fake token in a format redact recognizes, stores it in `<tmpdir>/opencode/apex-tour/` and returns its hash. `hash`: receives a value and returns its hash, to show that the tool received the real value even though the model only saw `[SECRET:…]`. |
 
-### Aviso de bienvenida
+### Welcome notice
 
-- Estado en `<stateDirectory>/apex-tour.json`: última versión vista, si se hizo el tour y
-  qué pasos.
-- En la primera sesión raíz tras instalar, o tras actualizar a una versión con novedades,
-  una sola línea como mensaje sintético sin reanudar la sesión:
-  - instalación: «apex 2.0 está activo. `/apex-tour` te enseña en 3 minutos lo que hace
-    en tu entorno.»
-  - actualización a 2.0: «apex 2.0: el swarm viene activado y el advisor da pistas.
-    `/apex-tour novedades` (1 min). Para quitar el swarm: `"modules": { "swarm": false }`.»
-- Nunca en subagentes, sesiones advisor, la del bibliotecario, `apex-runner` ni sesiones
-  despertadas por eventos.
-- Una vez por máquina y versión; `tour.notice: false` lo apaga. El estado se reclama de
-  forma atómica (crear el fichero con `wx` o equivalente): con varias instancias o varios
-  servidores a la vez, solo una gana y el aviso no sale duplicado.
+- State in `<stateDirectory>/apex-tour.json`: last version seen, whether the tour was done and
+  which steps.
+- In the first root session after installing, or after updating to a version with news, a single
+  line as a synthetic message without resuming the session:
+  - install: "apex 2.0 is active. `/apex-tour` shows you in 3 minutes what it does in your
+    environment."
+  - update to 2.0: "apex 2.0: the swarm comes on by default and the advisor gives hints.
+    `/apex-tour novedades` (1 min). To turn the swarm off: `"modules": { "swarm": false }`."
+- Never in subagents, advisor sessions, the librarian's session, `apex-runner` or sessions woken by
+  events.
+- Once per machine and version; `tour.notice: false` turns it off. The state is claimed atomically
+  (create the file with `wx` or equivalent): with several instances or several servers at once, only
+  one wins and the notice is not sent twice.
 
-### Cifras: «lo que apex ya ha hecho por ti»
+### Figures: "what apex has already done for you"
 
-Almacén local `<stateDirectory>/apex-stats.json`, con contadores por módulo y por día. Solo
-números y nombres de herramientas o modelos, nunca contenido. Hoy solo existen la
-auditoría del advisor (últimas 100 decisiones, en `ctx.storage`) y el informe del guard;
-el resto de contadores hay que añadirlos.
+Local store `<stateDirectory>/apex-stats.json`, with counters per module and per day. Only numbers
+and names of tools or models, never content. Today only the advisor audit (last 100 decisions, in
+`ctx.storage`) and the guard report exist; the other counters have to be added.
 
-| Módulo | Cifra | Dónde se cuenta |
+| Module | Figure | Where it is counted |
 |---|---|---|
-| Redact | Secretos distintos ocultados y veces que se restauraron para una herramienta | Hook `context` y `tool.hook("execute.before")` de `redact.ts` |
-| Cred | Secretos del `.kdbx` vigilados | Al cargar el fichero |
-| Advisor | Permisos resueltos sin preguntar (allow/deny), desde caché y sin respuesta | `permission.hook("evaluate")`, que ya audita |
-| Swarm | Tareas delegadas por rol y modelo; tokens procesados por modelos de nivel inferior | Eventos de las sesiones hijas |
-| Idle compact | Sesiones compactadas antes de que caducara la caché | El compactador |
-| Guard | Llamadas frenadas o permitidas por regla | Ya lo registra `apex_guard_report` |
-| Events / Endpoints | Eventos entregados; webhooks verificados y rechazados por firma | `events.ingest` y el daemon |
-| Advisor ampliado (2.0) | Pistas dadas, consultas, choques frenados, lecciones guardadas | Según `LEARN.md` |
+| Redact | Distinct secrets hidden and times they were restored for a tool | `context` hook and `tool.hook("execute.before")` of `redact.ts` |
+| Cred | Secrets of the `.kdbx` watched | When the file loads |
+| Advisor | Permissions resolved without asking (allow/deny), from cache and with no answer | `permission.hook("evaluate")`, which already audits |
+| Swarm | Tasks delegated per role and model; tokens processed by lower-tier models | Events of the child sessions |
+| Idle compact | Sessions compacted before the cache expired | The compactor |
+| Guard | Calls stopped or allowed by rule | Already recorded by `apex_guard_report` |
+| Events / Endpoints | Events delivered; webhooks verified and rejected by signature | `events.ingest` and the daemon |
+| Extended advisor (2.0) | Hints given, queries, clashes stopped, lessons saved | According to `LEARN.md` |
 
-- **Dinero**: solo como estimación y marcada así: tokens de los subagentes × (precio del
-  modelo de build − precio del modelo usado), con los precios del catálogo si los trae.
-  Sin precios, no se muestra.
-- **Tiempo**: no se estima. Se dice «N veces que no tuviste que contestar».
+- **Money**: only as an estimate and marked as such: subagent tokens × (price of the build model −
+  price of the model used), with the catalog prices if it provides them. Without prices, it is not
+  shown.
+- **Time**: not estimated. It says "N times you did not have to answer".
 
-## Recorrido
+## Walkthrough
 
-| Paso | Qué ve la persona | Si el módulo está apagado |
+| Step | What the person sees | If the module is off |
 |---|---|---|
-| 0. Bienvenida | Qué es apex en una frase, cuánto dura, cómo saltar pasos | — |
-| 1. Lo que ya ha hecho por ti | Sus cifras (tabla anterior). En una instalación nueva se salta: «vuelve en una semana con `/apex-tour cifras`» | Se omite la fila |
-| 2. Redact | `apex_tour_fake_secret` (`create`) crea un token falso; el agente lee el fichero y solo ve `[SECRET:…]`; se lo pasa a `apex_tour_fake_secret` (`hash`), que devuelve un hash que coincide con el del fichero: la herramienta recibió el valor real y el modelo nunca lo vio | Se explica y se dice cómo activarlo |
-| 3. Advisor | `apex_tour_probe` pide permiso y el advisor lo resuelve con un motivo, sin preguntar (`decisive: true`, el defecto de la 2.0.0; con `decisive: false` el tour enseña la anotación y explica la diferencia) | La pregunta le llega a la persona: justo lo que el advisor le ahorraría |
-| 4. Swarm | Una pregunta pequeña y de solo lectura sobre el proyecto, delegada a `explore` con un modelo rápido; tabla de modelos por rol (`apex_swarm_models`); qué permite solo `autoAllow`; la lista del plan (`/apex-plan`) si hay una activa (`docs/design/PLAN.md`) | Se explica; en la 2.0 viene encendido |
-| 5. Automatizaciones (opcional) | Con consentimiento: `apex_webhook` crea un webhook verificado con TTL de 5 min; la propia herramienta del tour firma y envía la petición de prueba (el secreto HMAC nunca pasa por el modelo ni por `shell`) y el evento despierta al agente en esta misma sesión; se borra al terminar | Sin consentimiento o sin endpoints: un ejemplo explicado |
-| 6. Credenciales (si está credential-use) | Formulario con un secreto falso que el agente nunca ve; se borra después | Se omite |
-| 7. Novedades (solo al actualizar) | Swarm por defecto con `autoAllow` (qué se permite ahora solo y cómo volver atrás); advisor con pistas, consulta y sesiones relacionadas; fallos de modelo | — |
-| 8. Tu configuración | Módulos apagados, qué ganaría con cada uno y qué cuesta o arriesga (incluye idle compact y guard, que no tienen demostración); un formulario de OpenCode con un sí/no por módulo (`docs/design/UI.md`); cambios solo con un diff y aprobación, avisando de que aplicar el cambio pide recargar el plugin o reiniciar el servidor | — |
-| 9. Cierre | Dónde leer más, `/apex-tour <paso>`, `/advisor stats` | — |
+| 0. Welcome | What apex is in one sentence, how long it takes, how to skip steps | — |
+| 1. What it has already done for you | Their figures (table above). On a new install it is skipped: "come back in a week with `/apex-tour cifras`" | The row is omitted |
+| 2. Redact | `apex_tour_fake_secret` (`create`) creates a fake token; the agent reads the file and only sees `[SECRET:…]`; it passes it to `apex_tour_fake_secret` (`hash`), which returns a hash that matches the one in the file: the tool received the real value and the model never saw it | Explained, and it says how to turn it on |
+| 3. Advisor | `apex_tour_probe` asks for permission and the advisor resolves it with a reason, without asking (`decisive: true`, the 2.0.0 default; with `decisive: false` the tour shows the annotation and explains the difference) | The question reaches the person: exactly what the advisor would have saved them |
+| 4. Swarm | A small, read-only question about the project, delegated to `explore` with a fast model; model table per role (`apex_swarm_models`); what only `autoAllow` permits; the plan list (`/apex-plan`) if one is active (`docs/design/PLAN.md`) | Explained; in 2.0 it comes on |
+| 5. Automations (optional) | With consent: `apex_webhook` creates a verified webhook with a 5-minute TTL; the tour's own tool signs and sends the test request (the HMAC secret never goes through the model or `shell`) and the event wakes the agent in this same session; it is deleted when done | Without consent or endpoints: an explained example |
+| 6. Credentials (if credential-use is present) | A form with a fake secret that the agent never sees; it is deleted afterwards | Omitted |
+| 7. What's new (only when updating) | Swarm on by default with `autoAllow` (what is now allowed alone and how to go back); advisor with hints, query and related sessions; model failures | — |
+| 8. Your configuration | Modules off, what they would gain with each and what they cost or risk (includes idle compact and guard, which have no demonstration); an OpenCode form with a yes/no per module (`docs/design/UI.md`); changes only with a diff and approval, warning that applying the change asks to reload the plugin or restart the server | — |
+| 9. Close | Where to read more, `/apex-tour <step>`, `/advisor stats` | — |
 
-- **Instalación nueva**: 0, 2, 3, 4, 5, 6, 8, 9.
-- **Actualización**: 0, 1, 7, 8, 9; las demostraciones, a petición.
+- **New install**: 0, 2, 3, 4, 5, 6, 8, 9.
+- **Update**: 0, 1, 7, 8, 9; the demonstrations, on request.
 
-## README: «Why apex»
+## README: "Why apex"
 
-Antes de «What is this, in plain words»:
+Before "What is this, in plain words":
 
-- Una frase.
-- Cinco resultados, no módulos. Borrador:
+- One sentence.
+- Five results, not modules. Draft:
   - Your secrets never reach the model.
   - Fewer permission prompts, each decision with its reason.
   - Cheap models do the legwork; the strong one orchestrates.
   - Scripts, webhooks and schedules can wake your agent.
   - It learns from your sessions and tells you when another session is on the same thing.
-- Una grabación corta del tour (redact, advisor y webhook).
-- «Try it: `/apex-tour`».
+- A short recording of the tour (redact, advisor and webhook).
+- "Try it: `/apex-tour`".
 
-De paso: el README dice que apex «ships one» skill y hoy trae tres (`apex-callbacks`,
-`apex-endpoints`, `apex-swarm-models`); con el tour serán cuatro.
+Incidentally: the README says apex "ships one" skill and today it ships three (`apex-callbacks`,
+`apex-endpoints`, `apex-swarm-models`); with the tour there will be four.
 
-## Coste y riesgos
+## Cost and risks
 
-- **Tokens**: el tour usa el modelo. Con `tier:fast` y un guion corto, pocas llamadas por
-  paso; se mide en la fase 0.
-- **Demostraciones**: nada real; ficheros en el temporal de OpenCode; webhook con TTL;
-  secreto falso borrado al terminar.
-- **URL pública**: solo con consentimiento explícito en el momento.
-- **Aviso**: una vez y apagable.
-- **Inyección de instrucciones**: el tour no lee contenido externo salvo el webhook de la
-  demostración, que trae un texto fijo.
+- **Tokens**: the tour uses the model. With `tier:fast` and a short script, few calls per step; it
+  is measured in phase 0.
+- **Demonstrations**: nothing real; files in OpenCode's temp directory; webhook with TTL; fake secret
+  deleted when done.
+- **Public URL**: only with explicit consent at the moment.
+- **Notice**: once, and can be turned off.
+- **Instruction injection**: the tour reads no external content except the demonstration webhook,
+  which carries a fixed text.
 
-## Configuración prevista
+## Planned configuration
 
 ```jsonc
 {
   "tour": {
-    "notice": true,              // aviso tras instalar o actualizar
+    "notice": true,              // notice after install or update
     "model": "tier:fast",
     "session": "new",            // "new" | "current"
     "demos": { "webhook": "ask", "cred": "ask" }
@@ -167,34 +166,31 @@ De paso: el README dice que apex «ships one» skill y hoy trae tres (`apex-call
 }
 ```
 
-## Fases
+## Phases
 
-0. **Comprobaciones**: consolidadas con las de los otros documentos en
-   `docs/design/ROADMAP.md` (fase 0 común). La del orden de hooks ya no hace falta: el
-   host recorre los hooks de `permission.evaluate` en orden de registro (comentario en
-   `index.ts`), así que apex puede registrar el del tour antes del advisor.
-1. **Cifras**: `apex-stats.json`, contadores en cada módulo, `apex_stats`.
-2. **Tour**: comando, skill, `apex_tour_probe`, `apex_tour_fake_secret`, aviso, recorridos
-   de instalación nueva y de actualización. Tests del guion con módulos encendidos y
-   apagados, con dependencias inyectadas.
-3. **README** «Why apex» y grabación.
+0. **Checks**: consolidated with those of the other documents in `docs/design/ROADMAP.md` (common
+   phase 0). The hook-order check is no longer needed: the host walks the `permission.evaluate`
+   hooks in registration order (comment in `index.ts`), so apex can register the tour's hook before
+   the advisor's.
+1. **Figures**: `apex-stats.json`, counters in each module, `apex_stats`.
+2. **Tour**: command, skill, `apex_tour_probe`, `apex_tour_fake_secret`, notice, new-install and
+   update walkthroughs. Tests of the script with modules on and off, with injected dependencies.
+3. **README** "Why apex" and recording.
 
-## Preguntas abiertas
+## Open questions
 
-- Dónde corre el tour: sesión nueva con modelo rápido (recomendado) o la sesión actual.
-- Si `apex_tour_probe` y `apex_tour_fake_secret` existen siempre o solo durante el tour.
-- Si la estimación de ahorro en dinero se muestra, o solo tokens.
-- Idioma del guion: skill en inglés con la regla de responder en el idioma de la persona
-  (como los prompts del swarm), o traducciones.
+- Where the tour runs: new session with a fast model (recommended) or the current session.
+- Whether `apex_tour_probe` and `apex_tour_fake_secret` exist always or only during the tour.
+- Whether the money-saving estimate is shown, or only tokens.
+- Script language: skill in English with the rule to answer in the person's language (as the swarm
+  prompts do), or translations.
 
-## Historia
+## History
 
-- **2026-12-08**: primera versión. Antonio pide un tour que muestre a los usuarios lo que
-  aporta apex; se diseña como recorrido guiado con demostraciones en vivo y cifras
-  propias, publicado en la 2.0.0.
-- **2026-12-08 (revisión)**: `apex_tour_fake_secret` con dos modos (`create`/`hash`);
-  la petición del webhook la firma y envía la herramienta, no un `curl` del agente;
-  cadena de hooks corregida (swarm → guard → tempAccess → advisor); aviso con reclamo
-  atómico; sesión del tour marcada con `metadata.apexTour` y excluida de la vigilancia;
-  paso 3 condicionado a `decisive` (nuevo defecto `true`); paso 8 avisa de que el cambio
-  pide recargar; fase 0 común en `docs/design/ROADMAP.md`.
+- **2026-12-08**: first version. Antonio asks for a tour that shows users what apex gives them; it is
+  designed as a guided walkthrough with live demonstrations and their own figures, shipped in 2.0.0.
+- **2026-12-08 (revision)**: `apex_tour_fake_secret` with two modes (`create`/`hash`); the webhook
+  request is signed and sent by the tool, not by an agent `curl`; hook chain corrected (swarm → guard
+  → tempAccess → advisor); notice with atomic claim; tour session marked with `metadata.apexTour` and
+  excluded from watching; step 3 conditioned on `decisive` (new default `true`); step 8 warns that the
+  change asks for a reload; common phase 0 in `docs/design/ROADMAP.md`.

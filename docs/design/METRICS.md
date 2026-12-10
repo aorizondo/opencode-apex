@@ -1,122 +1,126 @@
-# Diseño: métricas del swarm (registro de intentos, estadística y playbook)
+# Design: swarm metrics (attempt log, statistics and playbook)
 
-Estado: **diseño, sin código** (2026-12-09). Nada de esto está implementado. Se apoya en
-`docs/design/PLAN.md` (la lista de pasos que da la unidad de medida), `docs/design/LEARN.md`
-(advisor y bibliotecario) y `docs/design/ROADMAP.md` (fase 0 común).
+Status: **design, no code** (2026-12-09). None of this is implemented. It relies on
+`docs/design/PLAN.md` (the list of steps that gives the unit of measure),
+`docs/design/LEARN.md` (advisor and librarian) and `docs/design/ROADMAP.md` (common phase 0).
 
-Las referencias `archivo:línea` apuntan al código actual de `/workspace/opencode-apex`.
+> Note (2.0): METRICS phases F1–F4 are implemented in 2.0; the status line above predates that.
 
-## 1. Objetivo y no-objetivos
+The `file:line` references point to the current code in `/workspace/opencode-apex`.
 
-Objetivo: que `build` y `plan`, como jefes de equipo, elijan **agente, modelo y esfuerzo** para
-cada tarea con datos propios del proyecto, y que la persona los vea. Un líder de equipo sabe
-estimar complejidad, quién lo hará bien y cuánto tardará porque lleva un registro: capacidades
-demostradas, tareas terminadas, esfuerzo y tiempo estimados frente a los reales, y tareas
-parecidas ya hechas. El swarm tiene la misma estructura pero no ese registro. Aquí se añade.
+## 1. Goal and non-goals
 
-Sí: registrar cada intento (un paso del plan delegado a una hija) con su estimación y su resultado
-real; medir calidad solo con señales objetivas (§5); calibrar estimaciones por integrante y clase
-(§6); dar a `build` y `plan` una recomendación corta con casos (§8); un panel para la persona y
-métricas de jefe de equipo (§9); proponer cambios de niveles con sus datos, que aprueba la persona (§10).
+Goal: that `build` and `plan`, as team leads, choose **agent, model and effort** for each task
+with the project's own data, and that the person sees it. A team lead knows how to estimate
+complexity, who will do it well and how long it will take because they keep a record: proven
+capabilities, finished tasks, estimated versus actual effort and time, and similar tasks already
+done. The swarm has the same structure but not that record. It is added here.
 
-No: enrutado automático sin muestras suficientes (§7); analítica por turno; autoevaluación de los
-agentes (Goodhart); una cifra por modelo sin separar la clase; sustituir a `plan`, advisor o
-bibliotecario (el registro los alimenta, no los reemplaza).
+Yes: record each attempt (a plan step delegated to a child) with its estimate and its actual
+result; measure quality only with objective signals (§5); calibrate estimates per member and class
+(§6); give `build` and `plan` a short recommendation with cases (§8); a panel for the person and
+team-lead metrics (§9); propose level changes with their data, which the person approves (§10).
 
-## 2. El integrante
+No: automatic routing without enough samples (§7); per-turn analytics; self-assessment by the
+agents (Goodhart); a single figure per model without separating the class; replacing `plan`, the
+advisor or the librarian (the record feeds them, it does not replace them).
 
-El integrante (`member`) es la combinación:
+## 2. The member
+
+The member (`member`) is the combination:
 
 ```
-member = role × model × variant (esfuerzo)
+member = role × model × variant (effort)
 ```
 
-| Dimensión | Origen en el código hoy |
+| Dimension | Origin in the code today |
 |---|---|
-| `role` | `ROLES`, `swarm.ts:119-127`. `PlanStep.specialist` lo guarda, `plan.ts:48`. |
-| `model` | `candidatesFor` y `pickModel`, `swarm.ts:140-142` y `core/model-tiers.ts:75-89`. |
-| `variant` | Sufijo `#low/#medium/#high…` del candidato, `parseModel` en `core/model-tiers.ts:54-61`. |
+| `role` | `ROLES`, `swarm.ts:119-127`. `PlanStep.specialist` stores it, `plan.ts:48`. |
+| `model` | `candidatesFor` and `pickModel`, `swarm.ts:140-142` and `core/model-tiers.ts:75-89`. |
+| `variant` | `#low/#medium/#high…` suffix of the candidate, `parseModel` in `core/model-tiers.ts:54-61`. |
 
-**Segmentos del panel.** `promptHash` (hash de `ROLES[i].system`, `swarm.ts:120-127`), `briefTpl` y
-`catalogFP` (huella de `ModelCard`, `swarm.ts:261-290`) no forman parte del integrante: son vistas
-(«desde prompt X»). **Solo parten el historial cuando la persona lo decide**, con
-`/apex-swarm baseline <integrante>`, que escribe una línea `baseline`. Sin esa orden, el historial
-sigue unido.
+**Panel segments.** `promptHash` (hash of `ROLES[i].system`, `swarm.ts:120-127`), `briefTpl` and
+`catalogFP` (fingerprint of `ModelCard`, `swarm.ts:261-290`) are not part of the member: they are
+views ("since prompt X"). **They only split the history when the person decides**, with
+`/apex-swarm baseline <member>`, which writes a `baseline` line. Without that command, the history
+stays joined.
 
-`briefTpl` es el **id de la plantilla de encargo** (las cinco partes de `swarm-prompts.ts:105-111`),
-no un hash del texto, porque cada encargo es distinto. `briefLen` se guarda aparte.
+`briefTpl` is the **ID of the brief template** (the five parts of `swarm-prompts.ts:105-111`), not a
+hash of the text, because each brief is different. `briefLen` is stored separately.
 
-**Quién fija el modelo.** Build no elige modelo en cada delegación. El tier fija el primer candidato
-disponible (`pickModel`, `core/model-tiers.ts:75-89`). Build solo lo cambia al escalar, con
-`apex_swarm_models` (`tune`, o `model:` en esa acción; `swarm-prompts.ts:104`; implementación en
-`swarm.ts:683-694`). El cambio de nivel lo decide la persona (§10). La única excepción es la
-exploración de §7, que elige el plugin.
+**Who sets the model.** Build does not choose a model in each delegation. The tier sets the first
+available candidate (`pickModel`, `core/model-tiers.ts:75-89`). Build only changes it when escalating,
+with `apex_swarm_models` (`tune`, or `model:` in that action; `swarm-prompts.ts:104`; implementation in
+`swarm.ts:683-694`). The level change is decided by the person (§10). The only exception is the
+exploration in §7, which the plugin chooses.
 
-**Pedido frente a efectivo.** El modelo puede cambiar a mitad por failover de cuota
-(`swarm.ts:501`, `core/model-tiers.ts:115-117`). El registro guarda `requestedModel` y
-`actualModel`. El integrante es el **efectivo**; el pedido sirve para ver los desvíos en el panel.
+**Requested versus effective.** The model can change midway through a quota failover
+(`swarm.ts:501`, `core/model-tiers.ts:115-117`). The record stores `requestedModel` and
+`actualModel`. The member is the **effective** one; the requested one serves to see the deviations
+in the panel.
 
-## 3. Intento de tarea
+## 3. Task attempt
 
-**Unidad:** un paso del plan delegado a una sesión hija. Una continuación que responde a un NEEDS
-es el mismo intento. Un reintento tras fallo abre un intento nuevo; un escalado (`tune`) queda como
-línea `tune` del mismo intento.
+**Unit:** a plan step delegated to a child session. A continuation that answers a NEEDS is the same
+attempt. A retry after a failure opens a new attempt; an escalation (`tune`) is recorded as a `tune`
+line of the same attempt.
 
-| Campo | Qué es | Cómo se captura |
+| Field | What it is | How it is captured |
 |---|---|---|
 | `attemptID` | `<rootID>:<stepID>:<attempt>` | plugin |
-| `rootID`, `stepID` | raíz del plan y paso (`plan.ts:45-64`) | plugin (`beforeDelegation`, `plan.ts:1365`) |
+| `rootID`, `stepID` | plan root and step (`plan.ts:45-64`) | plugin (`beforeDelegation`, `plan.ts:1365`) |
 | `goalVersion` | `PlanState.version` (`plan.ts:72`) | plugin |
-| `taskClass`, `risk` | clase (§4) y riesgo | Build, en la línea `[step N]` |
-| `expectedMin`, `size` | minutos estimados; `size` (S/M/L) lo deriva el plugin de `expectedMin` | Build y plugin |
-| `rationale` | una línea, ≤ 120 caracteres | Build, en la línea `[step N]` |
-| `reviews` | `stepID` revisado, solo si la clase es `review` | Build, en la línea `[step N]` |
-| `advice` | id y confianza de la consulta (§8) | plugin |
-| `role` | subagente elegido | plugin (`execute.before` de `subagent`, `plan.ts:1365-1412`) |
-| `requestedModel`, `actualModel`, `variant` | modelo pedido y efectivo | pedido: config (`swarm.ts:374-378`); efectivo: mensajes de la hija (§13) |
-| `promptHash`, `briefTpl`, `briefLen`, `catalogFP` | segmentos del panel (§2) | plugin y Build |
-| `propensity` | probabilidad de la asignación si fue exploración (§7) | plugin |
-| `childSessionID` | hija enlazada | plugin (`plan.ts:1446`) |
-| `startedAt`, `finishedAt`, `blockedMs` | tiempos del paso (`plan.ts:60-62`, `timed`, `plan.ts:108-116`). `blockedMs` es nuevo en F1 | plugin |
-| `busyMin`, `idleMin` | tiempo de ejecución de la hija (`session.time.busy/idle`, `@opencode/schema/dist/session.d.ts:141-148`) | plugin (`session.get`) |
-| `turns` | respuestas del asistente en la hija | plugin |
-| `tokens`, `costUSD` | entrada, salida, razonamiento, caché y coste | plugin (`session.step.ended`, §13) |
-| `needs`, `needsKinds` | nº de NEEDS del informe y su tipo | plugin (`parseNeeds`, `plan.ts:142-146`) |
-| `corrections` | continuaciones sobre un paso `delivered` o `in-progress` | plugin (regla abajo) |
-| `escalations` | `tune` de la hija o cambio de integrante sobre el mismo paso | plugin (línea `tune`) |
-| `verified`, `verifiedNote` | ¿el done-when pasó en la primera entrega? y el comando con su resultado | Build, con `apex_plan_update` |
-| `closeNote` | enfoque y trampas, ≤ 300 caracteres | Build, con `apex_plan_update` |
-| `oracle` | `{ verdict: go \| no-go, blockers }`, del informe de `oracle` | plugin (requiere bloque `VERDICT`, abajo) |
-| `personCorrections` | veces que la persona corrigió; solo informativo | Build |
+| `taskClass`, `risk` | class (§4) and risk | Build, on the `[step N]` line |
+| `expectedMin`, `size` | estimated minutes; `size` (S/M/L) is derived by the plugin from `expectedMin` | Build and plugin |
+| `rationale` | one line, ≤ 120 characters | Build, on the `[step N]` line |
+| `reviews` | `stepID` reviewed, only if the class is `review` | Build, on the `[step N]` line |
+| `advice` | ID and confidence of the query (§8) | plugin |
+| `role` | chosen subagent | plugin (`execute.before` of `subagent`, `plan.ts:1365-1412`) |
+| `requestedModel`, `actualModel`, `variant` | requested and effective model | requested: config (`swarm.ts:374-378`); effective: child messages (§13) |
+| `promptHash`, `briefTpl`, `briefLen`, `catalogFP` | panel segments (§2) | plugin and Build |
+| `propensity` | probability of the assignment if it was exploration (§7) | plugin |
+| `childSessionID` | linked child | plugin (`plan.ts:1446`) |
+| `startedAt`, `finishedAt`, `blockedMs` | step times (`plan.ts:60-62`, `timed`, `plan.ts:108-116`). `blockedMs` is new in F1 | plugin |
+| `busyMin`, `idleMin` | child execution time (`session.time.busy/idle`, `@opencode/schema/dist/session.d.ts:141-148`) | plugin (`session.get`) |
+| `turns` | assistant replies in the child | plugin |
+| `tokens`, `costUSD` | input, output, reasoning, cache and cost | plugin (`session.step.ended`, §13) |
+| `needs`, `needsKinds` | number of NEEDS in the report and their type | plugin (`parseNeeds`, `plan.ts:142-146`) |
+| `corrections` | continuations on a `delivered` or `in-progress` step | plugin (rule below) |
+| `escalations` | `tune` of the child or change of member on the same step | plugin (`tune` line) |
+| `verified`, `verifiedNote` | did the done-when pass on first delivery? and the command with its result | Build, with `apex_plan_update` |
+| `closeNote` | approach and traps, ≤ 300 characters | Build, with `apex_plan_update` |
+| `oracle` | `{ verdict: go \| no-go, blockers }`, from the `oracle` report | plugin (requires a `VERDICT` block, below) |
+| `personCorrections` | times the person corrected; informative only | Build |
 | `outcome` | `delivered`, `failed`, `blocked`, `skipped`, `interrupted` | plugin (`plan.ts:1449-1465`) |
 
-**Regla de `corrections`.** Una continuación sobre un paso `blocked` es la respuesta a un NEEDS. Una
-continuación sobre `delivered` o `in-progress` es una corrección (`plan.ts:1374-1380`, rama de
-continuación). Build no marca nada para esto.
+**`corrections` rule.** A continuation on a `blocked` step is the answer to a NEEDS. A continuation on
+`delivered` or `in-progress` is a correction (`plan.ts:1374-1380`, continuation branch). Build does not
+mark anything for this.
 
-**Línea `[step N]`.** Build declara `class`, `risk`, `min`, `rationale` y, si es `review`, `reviews`:
-`[step 4] class=bounded-edit risk=low min=20 reviews=… — rationale`. El plugin la lee con el
-mismo tipo de parser que `parseStepMark` (`plan.ts:126-132`) y deriva `size`. Son unos 25 a 35 tokens.
+**`[step N]` line.** Build declares `class`, `risk`, `min`, `rationale` and, if it is `review`,
+`reviews`: `[step 4] class=bounded-edit risk=low min=20 reviews=… — rationale`. The plugin reads it with
+the same kind of parser as `parseStepMark` (`plan.ts:126-132`) and derives `size`. It costs about 25 to
+35 tokens.
 
-**Dónde vive.** `<stateDirectory>/apex/swarm/ledger-AAAA-MM.jsonl` (`server-endpoint.ts:59-62`), un
-fichero por mes y una línea por evento, con campo `v`. Solo escribe el proceso dueño (`owned()`,
-`plan.ts:1092`), con appends de menos de 2 KB. Retención de 12 meses. La rotación es lo único que va
-bajo bloqueo (`withFileLock`, `core/registry.ts:118`). Al arrancar, los intentos abiertos pasan a
-`interrupted`. Si cambian las clases, el campo `v` indica qué mapa aplicar al leer líneas antiguas.
+**Where it lives.** `<stateDirectory>/apex/swarm/ledger-AAAA-MM.jsonl` (`server-endpoint.ts:59-62`), one
+file per month and one line per event, with a `v` field. Only the owning process writes (`owned()`,
+`plan.ts:1092`), with appends under 2 KB. Retention of 12 months. Rotation is the only thing that runs
+under the lock (`withFileLock`, `core/registry.ts:118`). On startup, open attempts move to
+`interrupted`. If the classes change, the `v` field indicates which map to apply when reading old lines.
 
-**Enlace hija → paso.** Hoy el enlace vive solo en memoria y se empareja en FIFO por `parentID`
-(`plan.ts:1434-1445`). Antes de atribuir una línea, el plugin valida que la hija coincida con
-`childSessionID` del paso en el registro del plan (`plan.ts:1446`).
+**Child → step link.** Today the link lives only in memory and is paired FIFO by `parentID`
+(`plan.ts:1434-1445`). Before attributing a line, the plugin checks that the child matches the step's
+`childSessionID` in the plan registry (`plan.ts:1446`).
 
-**Decisiones fuera de la lista:** los campos de Build van en la línea `[step N]` (cuatro o cinco, no
-«unos 3»); `verified`, `verifiedNote` y `closeNote` van en `apex_plan_update` (`plan.ts:1182-1215`),
-que Build llama al cerrar cada paso. Lo que el plugin puede derivar no se le pide a Build.
+**Decisions outside the list:** Build's fields go on the `[step N]` line (four or five, not "about 3");
+`verified`, `verifiedNote` and `closeNote` go in `apex_plan_update` (`plan.ts:1182-1215`), which Build
+calls when closing each step. What the plugin can derive is not asked of Build.
 
-**Oracle.** `ORACLE_PROMPT` no tiene formato de veredicto hoy. Hay que añadir un bloque `VERDICT:
-go|no-go` y `BLOCKERS: n`. Cambiar el prompt cambia `promptHash`, pero ya no reinicia nada: el
-historial queda unido y el panel muestra el segmento nuevo.
+**Oracle.** `ORACLE_PROMPT` has no verdict format today. A `VERDICT: go|no-go` and `BLOCKERS: n` block
+must be added. Changing the prompt changes `promptHash`, but it no longer resets anything: the history
+stays joined and the panel shows the new segment.
 
-### Esquema del registro (JSONL)
+### Record schema (JSONL)
 
 ```ts
 type TaskClass =
@@ -125,7 +129,7 @@ type TaskClass =
 type Size = "S" | "M" | "L"
 type Risk = "low" | "medium" | "high"
 
-/** Al delegar. Todo lo que Build decide va aquí, antes de asignar. */
+/** When delegating. Everything Build decides goes here, before assigning. */
 interface AttemptOpen {
   t: "open"; v: 1
   attemptID: string; rootID: string; stepID: number; goalVersion: number; attempt: number; at: number
@@ -136,12 +140,12 @@ interface AttemptOpen {
   role: string
   requestedModel: string                 // "provider/model#variant"
   promptHash: string; catalogFP?: string
-  propensity?: number                    // solo en exploración (§7)
+  propensity?: number                    // only in exploration (§7)
   advice?: { id: string; confidence: "prior" | "low" | "medium" | "high" }
   childSessionID: string
 }
 
-/** Escalado: tune de la hija o cambio de integrante en el mismo paso. */
+/** Escalation: tune of the child or change of member on the same step. */
 interface AttemptTune {
   t: "tune"; v: 1
   attemptID: string; at: number
@@ -149,14 +153,14 @@ interface AttemptTune {
   by: "build" | "plugin"
 }
 
-/** Al cerrar el paso (o al fallar el intento). */
+/** When closing the step (or when the attempt fails). */
 interface AttemptClose {
   t: "close"; v: 1
   attemptID: string; at: number
   outcome: "delivered" | "failed" | "blocked" | "skipped" | "interrupted"
   actualModel: string; actualVariant?: string
-  wallMin: number                         // finishedAt − startedAt, sin blockedMs
-  blockedMin: number                      // blockedMs del paso
+  wallMin: number                         // finishedAt − startedAt, without blockedMs
+  blockedMin: number                      // blockedMs of the step
   busyMin?: number
   turns?: number
   tokens?: { input: number; output: number; reasoning: number; cacheRead: number; cacheWrite: number }
@@ -166,17 +170,17 @@ interface AttemptClose {
   verified?: boolean; verifiedNote?: string
   closeNote?: string
   oracle?: { verdict: "go" | "no-go"; blockers: number }
-  personCorrections?: number              // solo informativo
+  personCorrections?: number              // informative only
 }
 
-/** Decisiones de build y plan: lo recomendado, lo elegido y lo que quedó al final. */
+/** Build and plan decisions: what was recommended, what was chosen and what remained at the end. */
 interface Decision {
   t: "decision"; v: 1; at: number; rootID: string; stepID: number
   by: "build" | "plan"
   recommended?: string; chosen: string; final?: string; reason?: string
 }
 
-/** La persona fija el inicio de un segmento de un integrante (§2). */
+/** The person sets the start of a member's segment (§2). */
 interface Baseline {
   t: "baseline"; v: 1; at: number
   member: string                          // role|model|variant
@@ -184,100 +188,100 @@ interface Baseline {
 }
 ```
 
-## 4. Clases
+## 4. Classes
 
-Ocho clases. La clase la declara Build por paso; no hay reglas de mezcla.
+Eight classes. Build declares the class per step; there are no mixing rules.
 
-| Clase | Qué es | Señal de éxito principal |
+| Class | What it is | Main success signal |
 |---|---|---|
-| `read-only-investigation` | Leer y responder; sin escritura | El done-when acepta la respuesta a la primera |
-| `bounded-edit` | Cambio acotado en pocos ficheros | Done-when pasa a la primera |
-| `mechanical-refactor` | Renombrar, mover, reemplazos repetidos | Compila y tests pasan a la primera |
-| `integration-test` | Prueba en vivo o de integración | Pasa sin intervención y sin efectos fuera de la prueba |
-| `review` | Revisión de código o seguridad (go/no-go) | Sin señal propia: solo `n` y coste (§5) |
-| `external-research` | Documentación, librerías, versiones (`researcher`) | Fuentes verificables, sin NEEDS |
-| `git-ops` | Commits, ramas, PR, CI | Aplicado sin rework |
-| `visual` | Capturas, diagramas, imágenes (`observer`) | Lo pedido aparece sin que la persona lo rehaga |
+| `read-only-investigation` | Read and answer; no writing | The done-when accepts the answer on the first try |
+| `bounded-edit` | Bounded change in a few files | Done-when passes on the first try |
+| `mechanical-refactor` | Rename, move, repeated replacements | Compiles and tests pass on the first try |
+| `integration-test` | Live or integration test | Passes without intervention and without effects outside the test |
+| `review` | Code or security review (go/no-go) | No own signal: only `n` and cost (§5) |
+| `external-research` | Documentation, libraries, versions (`researcher`) | Verifiable sources, no NEEDS |
+| `git-ops` | Commits, branches, PR, CI | Applied without rework |
+| `visual` | Screenshots, diagrams, images (`observer`) | What was asked appears without the person redoing it |
 
-**Tamaño (propuesta, a confirmar):** S = hasta 10 min; M = 10 a 40; L = más de 40, derivado de `min`.
-**Riesgo** (lo declara Build): high si toca producción, datos reales, dinero o credenciales; medium si
-toca ficheros compartidos; low en el resto.
+**Size (proposal, to confirm):** S = up to 10 min; M = 10 to 40; L = more than 40, derived from `min`.
+**Risk** (declared by Build): high if it touches production, real data, money or credentials; medium if
+it touches shared files; low otherwise.
 
-## 5. Calidad
+## 5. Quality
 
-Solo señales objetivas. Ningún agente califica su propio resultado.
+Objective signals only. No agent grades its own result.
 
-1. **`verified`** (Build, con el resultado del comando del done-when).
+1. **`verified`** (Build, with the result of the done-when command).
 2. **`corrections`** (plugin, §3).
-3. **`escalations`** (plugin): que Build escale (tune, otro integrante o reintento) es un fallo
-   objetivo del integrante inicial. No cuesta nada.
-4. **`oracle`** (plugin): el veredicto de `review` cuenta contra el paso revisado (`reviews`). La
-   clase `review` no tiene señal propia.
+3. **`escalations`** (plugin): Build escalating (tune, another member or a retry) is an objective
+   failure of the initial member. It costs nothing.
+4. **`oracle`** (plugin): the `review` verdict counts against the reviewed step (`reviews`). The
+   `review` class has no own signal.
 
-`firstTry` = `verified === true` y `corrections === 0` y `escalations === 0` y (sin `oracle`, o
-`verdict === go`). Se atribuye al **integrante inicial** del intento.
+`firstTry` = `verified === true` and `corrections === 0` and `escalations === 0` and (no `oracle`, or
+`verdict === go`). It is attributed to the **initial member** of the attempt.
 
-Fuera de `firstTry`: `personCorrections` (solo informativo) y el rework. El rework (commits `fix:` o
-`revert` que tocan los mismos ficheros en N días, con solape de líneas o trailer) pasa a F3 como
-experimental: sin ficheros conocidos, el campo es «sin datos», no éxito.
+Outside `firstTry`: `personCorrections` (informative only) and the rework. The rework (`fix:` commits or
+`revert` commits that touch the same files within N days, with line overlap or trailer) moves to F3 as
+experimental: without known files, the field is "no data", not success.
 
-Un NEEDS no es fallo: es coste, y se cuenta en `needs`. Un fallo `failed` sí entra en la calidad.
+A NEEDS is not a failure: it is a cost, and it is counted in `needs`. A `failed` outcome does enter
+quality.
 
-## 6. Estimación y calibración
+## 6. Estimation and calibration
 
-- **Tiempo del integrante:** `busyMin`, tiempo de ejecución de la hija. Es lo que cuesta al modelo.
-- **Tiempo del plan:** `wallMin` = `finishedAt − startedAt − blockedMs`. Es lo que espera la persona,
-  sin contar las esperas de NEEDS. Es la medida principal para estimar.
-- **Esfuerzo estimado frente a aplicado:** estimado = la variante pedida (`requestedModel`);
-  aplicado = la efectiva (`actualModel`, `actualVariant`), con tokens y coste.
-- **Calibración por integrante y clase:** `ratio = wallMin / expectedMin`. El factor es el promedio
-  geométrico con encogimiento hacia 1:
+- **Member time:** `busyMin`, the child's execution time. It is what the model costs.
+- **Plan time:** `wallMin` = `finishedAt − startedAt − blockedMs`. It is what the person waits for,
+  without counting NEEDS waits. It is the main measure for estimating.
+- **Estimated versus applied effort:** estimated = the requested variant (`requestedModel`); applied =
+  the effective one (`actualModel`, `actualVariant`), with tokens and cost.
+- **Calibration per member and class:** `ratio = wallMin / expectedMin`. The factor is the geometric mean
+  shrunk towards 1:
 
   ```
-  calib = exp( Σ ln(ratio_i) / (n + k) )      con k = 5 (pseudo-observaciones de ratio 1)
+  calib = exp( Σ ln(ratio_i) / (n + k) )      with k = 5 (pseudo-observations of ratio 1)
   ```
 
-  Se muestra como «estima 1,4× más de lo real (n = 7)». La calibración se agrega por
-  `role × model × variant`, sin segmentos.
-- **Precisión:** con una dispersión del logaritmo del cociente de unos 0,4 (supuesto, a medir en F1),
-  n ≈ 15–20 por celda da ±20 %. Con menos, el panel muestra el factor pero no lo usa para estimar.
-- **Estimación para una tarea nueva:** p50 y p80 de `wallMin` de los casos similares × `calib`.
-  Sin casos: S = 10 min, M = 30, L = 60 (propuesta, a confirmar).
+  It is shown as "estimates 1.4× more than actual (n = 7)". Calibration is aggregated by
+  `role × model × variant`, without segments.
+- **Precision:** with a spread of the log of the ratio of about 0.4 (assumption, to measure in F1),
+  n ≈ 15–20 per cell gives ±20 %. With fewer, the panel shows the factor but does not use it to estimate.
+- **Estimate for a new task:** p50 and p80 of `wallMin` of similar cases × `calib`. Without cases:
+  S = 10 min, M = 30, L = 60 (proposal, to confirm).
 
-## 7. Estadística y sesgos
+## 7. Statistics and biases
 
-- **Muestras pequeñas.** Cada cifra se muestra como «k de n» crudo, con su intervalo creíble al
-  80 % de la posterior Beta(4m + k, 4(1 − m) + n − k), donde m es la tasa de la clase entre todos los
-  integrantes. Nada de porcentajes pelados ni de Wilson. Con n < 5 el panel no recomienda al
-  integrante.
-- **Aritmética de lo que se puede ver.** Para separar `firstTry` 0,70 de 0,85 con α = 0,05 bilateral
-  y potencia 0,80 hacen falta unos **120 intentos por brazo**. Con n = 10 por brazo, el error típico
-  de la diferencia es de unos 0,2: solo se ven diferencias de 30 puntos o más.
-- **Conclusión:** los datos vivos **detectan integrantes malos**; **no eligen al mejor**. Para
-  comparar modelos se usa el canario pareado (§10). Los datos vivos sirven para calibrar tiempos y
-  para vigilar que un integrante no empeore frente a su propia línea base.
-- **Selección y exploración.** Build no elige modelo: lo fija el tier. En todo riesgo `low`, el plugin
-  elige al azar entre `candidatesFor(role)` (`swarm.ts:140-142`), también `fixer` en `bounded-edit`, y
-  registra `propensity`. Solo esas asignaciones permiten estimar por ponderación inversa; el resto es
-  descriptivo. Exploración en F4. Clase, tamaño y riesgo van en la línea `open`, antes de asignar.
-- **No estacionariedad.** Los datos de un integrante decaen con vida media de 45 días sobre el
-  tiempo (no sobre el número de intentos). Los segmentos (§2) se muestran aparte.
+- **Small samples.** Each figure is shown as raw "k of n", with its 80 % credible interval from the
+  posterior Beta(4m + k, 4(1 − m) + n − k), where m is the class rate across all members. No bare
+  percentages and no Wilson. With n < 5 the panel does not recommend the member.
+- **Arithmetic of what can be seen.** To separate `firstTry` 0.70 from 0.85 with α = 0.05 two-sided and
+  power 0.80, about **120 attempts per arm** are needed. With n = 10 per arm, the typical error of the
+  difference is about 0.2: only differences of 30 points or more are visible.
+- **Conclusion:** live data **detects bad members**; it **does not pick the best one**. To compare
+  models the paired canary (§10) is used. Live data serves to calibrate times and to watch that a member
+  does not get worse against its own baseline.
+- **Selection and exploration.** Build does not choose a model: the tier sets it. In every `low` risk, the
+  plugin picks at random among `candidatesFor(role)` (`swarm.ts:140-142`), also `fixer` in `bounded-edit`,
+  and records `propensity`. Only those assignments allow inverse-weighting estimates; the rest is
+  descriptive. Exploration in F4. Class, size and risk go in the `open` line, before assigning.
+- **Non-stationarity.** A member's data decays with a half-life of 45 days over time (not over the number
+  of attempts). The segments (§2) are shown separately.
 
-## 8. Playbook y consulta
+## 8. Playbook and query
 
-### Tarjeta de caso
+### Case card
 
-Se escribe al cerrar un **paso** (entregado, saltado o fallido sin reintento), no por intento.
+It is written when closing a **step** (delivered, skipped, or failed without retry), not per attempt.
 
 ```ts
 interface CaseCard {
   t: "card"; v: 1
   id: string                              // rootID:stepID
   taskClass: TaskClass; size: Size; risk: Risk
-  summary: string                         // objetivo del paso, ≤ 200 caracteres
-  approach: string                        // de closeNote, ≤ 300 caracteres
-  traps: string[]                         // ≤ 3, de NEEDS, escalados y correcciones
-  member: string                          // integrante final
+  summary: string                         // goal of the step, ≤ 200 characters
+  approach: string                        // from closeNote, ≤ 300 characters
+  traps: string[]                         // ≤ 3, from NEEDS, escalations and corrections
+  member: string                          // final member
   attempts: number
   minutes: number; costUSD?: number
   outcome: "delivered" | "failed" | "skipped"
@@ -286,20 +290,20 @@ interface CaseCard {
 }
 ```
 
-- Línea `card` en el registro; el texto narrativo va a la memoria de apex (`apex_memory_save`,
-  `memory.ts:92`). Todo texto pasa por `redact.ts` antes de escribirse. Sin `closeNote` no hay
-  `approach` y la tarjeta no entra en la consulta.
+- A `card` line in the record; the narrative text goes to apex memory (`apex_memory_save`,
+  `memory.ts:92`). All text passes through `redact.ts` before being written. Without a `closeNote` there
+  is no `approach` and the card does not enter the query.
 
-### Consulta: `apex_swarm_advice`
+### Query: `apex_swarm_advice`
 
-Build y `plan` la llaman al delegar o al planear. Sin modelo, sin red.
+Build and `plan` call it when delegating or planning. No model, no network.
 
 ```ts
 interface AdviceInput {
   taskClass: TaskClass
   size: Size
   risk: Risk
-  text: string                            // título y objetivo del paso, ≤ 500 caracteres
+  text: string                            // step title and goal, ≤ 500 characters
 }
 
 interface AdviceCase {
@@ -309,32 +313,31 @@ interface AdviceCase {
   firstTry: boolean
   costUSD?: number
   similarity: number                      // 0..1
-  note: string                            // approach o trap, ≤ 140 caracteres
+  note: string                            // approach or trap, ≤ 140 characters
 }
 
 interface AdviceOutput {
   confidence: "prior" | "low" | "medium" | "high"
-  n: number                               // casos detrás de la recomendación
-  pick: { role: string; model: string; variant?: string } | null   // null si confidence = prior
+  n: number                               // cases behind the recommendation
+  pick: { role: string; model: string; variant?: string } | null   // null if confidence = prior
   minutes: { p50: number; p80: number } | null
   cases: AdviceCase[]                     // ≤ 3
-  text: string                            // ≤ 5 líneas, inglés, terso
+  text: string                            // ≤ 5 lines, English, terse
 }
 ```
 
-Proceso:
+Process:
 
-1. Filtra casos por clase; tamaño igual o adyacente.
-2. Puntúa la similitud con las palabras clave de `text` (Jaccard sobre términos normalizados, sin
-   palabras vacías). Sin embeddings: ver §13.
-3. Elige el integrante con mejor media posterior de `firstTry` y mejor calibración; desempata por
-   coste.
-4. Devuelve hasta 3 casos. **Con confianza `prior` no hay `pick`**: solo estimación y trampas.
+1. Filter cases by class; size equal or adjacent.
+2. Score similarity with the keywords of `text` (Jaccard over normalized terms, without stop words).
+   No embeddings: see §13.
+3. Choose the member with the best posterior mean of `firstTry` and the best calibration; break ties by cost.
+4. Return up to 3 cases. **With `prior` confidence there is no `pick`**: only estimate and traps.
 
-Confianza: `prior` si n < 3; `low` de 3 a 4; `medium` de 5 a 9; `high` si n ≥ 10 y el intervalo del
-elegido no se solapa con el del segundo.
+Confidence: `prior` if n < 3; `low` for 3 to 4; `medium` for 5 to 9; `high` if n ≥ 10 and the chosen one's
+interval does not overlap the second one's.
 
-Ejemplo de `text` (lo que lee Build):
+Example of `text` (what Build reads):
 
 ```
 [apex · swarm] bounded-edit / M · pick fixer / deepseek-v4.1-flash#high · confidence medium (n=7)
@@ -342,124 +345,128 @@ p50 14 min, p80 22 min (calib 1.3×). 6 of 7 first-try.
 trap: the test fixture reads the state file; set swarm.stateFile in the temp dir.
 ```
 
-Latencia objetivo: menos de 50 ms, con el registro en memoria. Sin tokens de modelo.
+Target latency: under 50 ms, with the record in memory. No model tokens.
 
-## 9. Superficies
+## 9. Surfaces
 
-- **`apex_swarm_advice`** (tool): la usan `build` y `plan`. Solo lectura.
-- **`/apex-swarm stats`** (comando, en español), tabla como `renderStats` (`core/grants-stats.ts:166-189`)
-  y `/advisor-stats` (`advisor.ts:1279`). Columnas: integrante, clase, tareas, primer intento (`k de n`
-  con intervalo), escalados, mediana de minutos, coste, calibración. Opciones: `class=…`,
-  `days=…`, `segment=prompt|brief|catalog`, y `exploration` aparte.
-- **`/apex-swarm baseline <integrante>`**: escribe la línea `baseline` (§2).
-- **Contadores** (`apex-stats`, `core/tour-stats.ts:36-44`) y **decisiones** de build y plan (líneas
-  `decision`; `plan` al fijar el plan, `apex_plan_set` en `plan.ts:1117`; `build` al delegar).
-- **Métricas de jefe de equipo** (por objetivo, es decir, por `rootID`):
-  - tasa de re-plan: pasos añadidos o quitados tras `apex_plan_set` (`goalVersion` sube);
-  - acierto de las estimaciones del plan: suma de `wallMin` frente a la suma de `expectedMin`;
-  - coste y tokens acumulados, con aviso al superar un tope configurable (sin tope por defecto);
-  - delegaciones en curso a la vez, como límite de trabajo en curso (WIP);
-  - veredictos de `review` contra los pasos revisados (`reviews`).
-- **Build y plan no leen tablas:** solo reciben la consulta resumida.
+- **`apex_swarm_advice`** (tool): used by `build` and `plan`. Read only.
+- **`/apex-swarm stats`** (command; text in English), table like `renderStats` (`core/grants-stats.ts:166-189`)
+  and `/advisor-stats` (`advisor.ts:1279`). Columns: member, class, tasks, first try (`k of n` with
+  interval), escalations, median minutes, cost, calibration. Options: `class=…`, `days=…`,
+  `segment=prompt|brief|catalog`, and `exploration` separately.
+- **`/apex-swarm baseline <member>`**: writes the `baseline` line (§2).
+- **Counters** (`apex-stats`, `core/tour-stats.ts:36-44`) and **decisions** of build and plan (`decision`
+  lines; `plan` when setting the plan, `apex_plan_set` in `plan.ts:1117`; `build` when delegating).
+- **Team-lead metrics** (per goal, that is, per `rootID`):
+  - re-plan rate: steps added or removed after `apex_plan_set` (`goalVersion` goes up);
+  - accuracy of the plan's estimates: sum of `wallMin` against the sum of `expectedMin`;
+  - cost and accumulated tokens, with a warning when a configurable cap is exceeded (no cap by default);
+  - delegations in progress at the same time, as a work-in-progress (WIP) limit;
+  - `review` verdicts against the reviewed steps (`reviews`).
+- **Build and plan do not read tables:** they only receive the summarized query.
 
-## 10. Mantenimiento y batería canaria
+## 10. Maintenance and canary battery
 
-- **Hoy:** `assess()` (`swarm.ts:172-190`) avisa de modelos nuevos cada `reviewDays`
-  (`swarm.ts:186-187`, por defecto 7). El aviso no tiene datos.
-- **Con datos:** la revisión propone cambios de niveles con la tabla de integrantes del nivel (n,
-  `firstTry`, calibración, coste) y la propuesta. Antonio aprueba con `apex_swarm_models`
-  (`swarm.ts:728-730`, acción `set`). Nunca se aplica sola.
-- **Canario pareado: la vía principal para comparar modelos.** 5 a 10 tareas reales pasadas, con
-  resultado conocido, anonimizadas y guardadas en el repositorio (carpeta propuesta `canary/`), con
-  done-when ejecutable. Cada tarea se corre con cada modelo, con la misma entrada, en una **instancia
-  aislada** de OpenCode, nunca en el servidor de uso. Resultado: `firstTry`, minutos y coste.
-- **Datos vivos:** calibran tiempos (§6) y vigilan que cada integrante no empeore frente a su propia
-  línea base. Una caída se avisa, no se aplica.
-- **Regla de cambio:** un cambio de nivel necesita datos del canario y al menos 15 intentos en vivo
-  del integrante propuesto (§13, riesgo 1), o aprobación explícita de Antonio.
+- **Today:** `assess()` (`swarm.ts:172-190`) warns about new models every `reviewDays`
+  (`swarm.ts:186-187`, default 7). The warning has no data.
+- **With data:** the review proposes level changes with the table of the level's members (n,
+  `firstTry`, calibration, cost) and the proposal. Antonio approves with `apex_swarm_models`
+  (`swarm.ts:728-730`, action `set`). It is never applied on its own.
+- **Paired canary: the main route to compare models.** 5 to 10 past real tasks, with a known result,
+  anonymized and stored in the repository (proposed folder `canary/`), with an executable done-when.
+  Each task runs with each model, with the same input, in an **isolated OpenCode instance**, never on the
+  server in use. Result: `firstTry`, minutes and cost.
+- **Live data:** calibrates times (§6) and watches that each member does not get worse against its own
+  baseline. A drop is warned about, not applied.
+- **Change rule:** a level change needs canary data and at least 15 live attempts of the proposed member
+  (§13, risk 1), or explicit approval from Antonio.
 
-## 11. Coste
+## 11. Cost
 
-- **Subagentes:** cero tokens nuevos. Todo lo de la hija lo captura el plugin y los eventos (§3).
-  Los escalados y la exploración son llamadas del plugin: cero tokens de Build.
-- **Build, por paso:**
-  - la línea `[step N]` con sus campos: unos 25 a 35 tokens por delegación;
-  - `apex_plan_update` con `verified`, `verifiedNote` y `closeNote` al cerrar: unos 40 a 60 tokens;
-  - la consulta `apex_swarm_advice`: entrada de hasta 500 caracteres (unos 120 tokens) y salida de
-    hasta 5 líneas (unos 80 tokens). Obligatoria en M y L; opcional en S.
-  - Total: unos 200 tokens por paso, frente a encargos de cientos de tokens y resultados de miles.
-- **Persistencia:** unos 1 KB por intento. **Canario:** 10 tareas × 3 modelos × unos 50 k tokens ≈
-  1,5 M tokens por comparación, solo cuando aparece un modelo nuevo.
-- **Medida:** en F2, `firstTry` y error de estimación, con consulta frente a sin consulta, durante dos
-  semanas. Si la consulta no mejora ninguna de las dos, queda opcional por clase.
+- **Subagents:** zero new tokens. Everything from the child is captured by the plugin and the events (§3).
+  Escalations and exploration are plugin calls: zero Build tokens.
+- **Build, per step:**
+  - the `[step N]` line with its fields: about 25 to 35 tokens per delegation;
+  - `apex_plan_update` with `verified`, `verifiedNote` and `closeNote` on closing: about 40 to 60 tokens;
+  - the `apex_swarm_advice` query: input of up to 500 characters (about 120 tokens) and output of up to
+    5 lines (about 80 tokens). Mandatory for M and L; optional for S.
+  - Total: about 200 tokens per step, against briefs of hundreds of tokens and results of thousands.
+- **Persistence:** about 1 KB per attempt. **Canary:** 10 tasks × 3 models × about 50 k tokens ≈ 1.5 M
+  tokens per comparison, only when a new model appears.
+- **Measurement:** in F2, `firstTry` and estimation error, with query versus without query, for two weeks.
+  If the query does not improve either, it stays optional per class.
 
-## 12. Fases con criterios de salida
+## 12. Phases with exit criteria
 
-**F1. Registro y estimaciones en el plan.**
+**F1. Record and estimates in the plan.**
 
-- Build: línea `[step N]`, y `apex_plan_update` con `verified`, `verifiedNote` y `closeNote`.
-  `ORACLE_PROMPT` con bloque `VERDICT`.
-- Plugin: intentos desde los eventos (`plan.ts:1422-1465`), líneas `tune`, `blockedMs` (nuevo en `timed`).
-- **Salida:** 30 intentos reales; 0 huérfanos sin cerrar; los tokens por intento y el orden
-  de eventos verificados (§13, riesgos 4 y 8); al menos el 95 % con `expectedMin`; cuadre del 100 %
-  con los pasos del plan; 60 tokens o menos de coste de Build por delegación.
+- Build: `[step N]` line, and `apex_plan_update` with `verified`, `verifiedNote` and `closeNote`.
+  `ORACLE_PROMPT` with a `VERDICT` block.
+- Plugin: attempts from the events (`plan.ts:1422-1465`), `tune` lines, `blockedMs` (new in `timed`).
+- **Exit:** 30 real attempts; 0 orphans left open; tokens per attempt and event order verified (§13,
+  risks 4 and 8); at least 95 % with `expectedMin`; 100 % match with the plan's steps; 60 tokens or fewer
+  of Build cost per delegation.
 
-**F2. Panel y consulta.** `/apex-swarm stats` con segmentos y baseline; `apex_swarm_advice` sin
-tarjetas (clase, tamaño y palabras clave).
-- **Salida:** `k de n` con intervalos; consulta en menos de 50 ms; dos semanas con y sin consulta,
-  comparando `firstTry` y error de estimación.
+**F2. Panel and query.** `/apex-swarm stats` with segments and baseline; `apex_swarm_advice` without cards
+(class, size and keywords).
 
-**F3. Tarjetas, propuestas y rework.** Tarjetas al cierre; propuestas de niveles desde datos; rework
-como medida experimental.
-- **Salida:** al menos 20 tarjetas; una propuesta decidida por Antonio; el error de calibración baja o
-  queda explicado en la propuesta.
+- **Exit:** `k of n` with intervals; query in under 50 ms; two weeks with and without query, comparing
+  `firstTry` and estimation error.
 
-**F4. Canario pareado y exploración.** Batería de 5 a 10 tareas; exploración aleatoria en riesgo bajo.
-- **Salida:** el canario da resultados estables; un modelo nuevo se compara con él antes de proponerlo;
-  la exploración aparece separada en el panel.
+**F3. Cards, proposals and rework.** Cards at close; level proposals from data; rework as an experimental
+measure.
 
-## 13. Riesgos y preguntas abiertas
+- **Exit:** at least 20 cards; one proposal decided by Antonio; the calibration error goes down or is
+  explained in the proposal.
 
-**Riesgos principales (del oracle)**
+**F4. Paired canary and exploration.** Battery of 5 to 10 tasks; random exploration at low risk.
 
-1. **`n` atomizada.** Un integrante es `role × model × variant`; con los segmentos, cada celda queda
-   con n de 0 a 5 durante meses. Mitigación: los segmentos son vistas, no particiones. La calibración
-   se agrega por integrante; ninguna decisión sale de una celda con n < 15.
-2. **Confusión de selección.** El tier, no Build, fija el modelo, pero el orden de los tiers lo decide
-   la persona y los datos. Solo la exploración tiene `propensity`. Mitigación: fuera de la exploración,
-   todo es descriptivo, y el panel lo marca.
-3. **Señales que dependen de Build.** `verified`, `verifiedNote`, `closeNote`, `rationale`. Mitigación:
-   lo que el plugin pueda derivar no se le pide a Build; `verifiedNote` debe llevar el comando y su
-   resultado, y se audita una muestra cada semana.
+- **Exit:** the canary gives stable results; a new model is compared against it before being proposed;
+  exploration appears separately in the panel.
 
-**Otros riesgos**
+## 13. Risks and open questions
 
-4. **Campos de sesión (resuelto).** El `tokens` de la sesión no tiene `total` y es acumulado de toda
-   la sesión (comprobado en la base de datos: coincide con la suma de los mensajes del asistente), no el
-   tamaño del contexto. Cada mensaje del asistente trae su propio `tokens` (nulo mientras corre);
-   `idleCompact.minContextTokens` ya usa el último completado (`contextTokensOf`). En F1 el registro
-   suma los `tokens` de los mensajes de la sesión hija, o `session.step.ended`
+**Main risks (from the oracle)**
+
+1. **`n` atomized.** A member is `role × model × variant`; with the segments, each cell ends up with n
+   of 0 to 5 for months. Mitigation: segments are views, not partitions. Calibration is aggregated per
+   member; no decision comes from a cell with n < 15.
+2. **Selection confusion.** The tier, not Build, sets the model, but the order of the tiers is decided
+   by the person and the data. Only exploration has `propensity`. Mitigation: outside exploration,
+   everything is descriptive, and the panel marks it.
+3. **Signals that depend on Build.** `verified`, `verifiedNote`, `closeNote`, `rationale`. Mitigation:
+   what the plugin can derive is not asked of Build; `verifiedNote` must carry the command and its
+   result, and a sample is audited every week.
+
+**Other risks**
+
+4. **Session fields (resolved).** The session's `tokens` has no `total` and is accumulated over the whole
+   session (checked in the database: it matches the sum of the assistant messages), not the size of the
+   context. Each assistant message carries its own `tokens` (null while it runs);
+   `idleCompact.minContextTokens` already uses the last completed one (`contextTokensOf`). In F1 the record
+   adds up the `tokens` of the child session's messages, or `session.step.ended`
    (`@opencode/client/dist/effect/generated/client.d.ts:1081-1110`).
-5. **Coste 0 no es barato.** `cost: 0` es autoritativo: gratis o cubierto por suscripción
-   (`@opencode/ai/dist/schema/events.d.ts:19-22`). Un modelo gratis sale en 0 aunque consuma cuota;
-   la decisión por coste necesita también tokens.
-6. **Failover.** Un cambio de modelo a mitad cambia el integrante; el panel marca los desvíos entre
-   pedido y efectivo.
-7. **Privacidad y similitud.** Objetivos y notas pasan por `redact.ts`. Las palabras clave no
-   encuentran tareas parecidas con otras palabras; embeddings locales, si hace falta, en F3.
-8. **Sin verificar en F1:** tokens y coste de `session.get` (¿acumulados o del último paso?) y el
-   orden de `session.execution.*` frente a `session.step.ended` con dependencias.
-**Preguntas abiertas para Antonio**
+5. **Cost 0 is not cheap.** `cost: 0` is authoritative: free or covered by a subscription
+   (`@opencode/ai/dist/schema/events.d.ts:19-22`). A free model shows 0 even though it consumes quota;
+   a cost-based decision also needs tokens.
+6. **Failover.** A model change midway changes the member; the panel marks the deviations between
+   requested and effective.
+7. **Privacy and similarity.** Goals and notes pass through `redact.ts`. Keywords do not find similar tasks
+   with other words; local embeddings, if needed, in F3.
+8. **Unverified in F1:** tokens and cost from `session.get` (accumulated or from the last step?) and the
+   order of `session.execution.*` against `session.step.ended` with dependencies.
 
-- ¿Las tarjetas de caso van a la memoria de apex (wiki), a Hindsight, o a las dos?
-- ¿Umbrales de tamaño (S ≤ 10 min, M 10–40, L > 40) y minutos por defecto?
-- ¿El coste del panel en USD, en tokens, o en los dos? ¿Tope de coste por objetivo, y cuánto?
-- ¿Exploración aleatoria en riesgo bajo: de acuerdo?
-- ¿Qué 5 a 10 tareas pasadas forman el canario? ¿Palabras clave en F2 o embeddings desde el principio?
+**Open questions for Antonio**
 
-## Historia
+- Do case cards go to apex memory (wiki), to Hindsight, or to both?
+- Size thresholds (S ≤ 10 min, M 10–40, L > 40) and default minutes?
+- Is the panel's cost in USD, in tokens, or both? Cost cap per goal, and how much?
+- Random exploration at low risk: agreed?
+- Which 5 to 10 past tasks form the canary? Keywords in F2 or embeddings from the start?
 
-- **2026-12-09**: primera versión, a partir de la iniciativa de métricas del swarm.
-- **2026-12-09 (revisión del oracle)**: identidad `role × model × variant` con segmentos de vista;
-  exploración en el plugin; canario pareado como vía principal; escalados como señales; aritmética
-  de muestras; consulta sin `pick` con `prior`; rotación mensual del registro.
+## History
+
+- **2026-12-09**: first version, from the swarm metrics initiative.
+- **2026-12-09 (oracle review)**: identity `role × model × variant` with view segments; exploration in the
+  plugin; paired canary as the main route; escalations as signals; sample arithmetic; query without `pick`
+  with `prior`; monthly rotation of the record.
