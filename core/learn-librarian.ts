@@ -53,13 +53,16 @@ export function defaultWikiDir(base: string = stateDirectory()): string {
  * en un dir aparte). Sin `edit` ni `write`: la wiki la escribe apex, no el bibliotecario.
  */
 export function librarianPermissions(opts: LibrarianWikiOptions = { wikiDir: defaultWikiDir() }): { action: string; resource: string; effect: "allow" | "deny" }[] {
-  const wiki = `${opts.wikiDir.replace(/\/+$/, "")}/**`
+  const root = opts.wikiDir.replace(/\/+$/, "")
   return [
     { action: "*", resource: "*", effect: "deny" },
     { action: "execute", resource: "*", effect: "allow" },
     { action: LIBRARIAN_STAGE_TOOL, resource: "*", effect: "allow" },
     { action: LIBRARIAN_REWRITE_TOOL, resource: "*", effect: "allow" },
-    ...["read", "glob", "grep", "list", "external_directory"].map((action) => ({ action, resource: wiki, effect: "allow" as const })),
+    // La raíz (`/wiki`) y lo que hay debajo (`/wiki/**`): `/**` no casa con la raíz misma.
+    ...["read", "glob", "grep", "list", "external_directory"].flatMap((action) =>
+      [`${root}/**`, root].map((resource) => ({ action, resource, effect: "allow" as const })),
+    ),
   ]
 }
 
@@ -100,6 +103,7 @@ Hard rules:
 English only, thinking included; overrides any other language rule (CLAUDE.md etc.). Think short.
 Act only via your tools; after the tool call, then reply exactly: ok.
 Non-apex message (memory injection, reminder, /model note, page refresh): reply exactly: ok, no tools.
+Tools: read, grep, glob, list on ${wiki} (root and below) only; ${LIBRARIAN_STAGE_TOOL}; ${LIBRARIAN_REWRITE_TOOL}. No question tool, no other paths. If a read fails, stage the proposal anyway with a note.
 No free text answer: use the tools.`
 }
 

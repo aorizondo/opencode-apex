@@ -128,7 +128,7 @@ check("propuesta ya decidida rechaza", LIB.stageDecision({ ...queued, status: "s
   check("permisos: base denegada", perms[0]?.action === "*" && perms[0]?.effect === "deny")
   check("permisos: execute y stage en *", perms.some((r) => r.action === "execute" && r.resource === "*" && r.effect === "allow") && perms.some((r) => r.action === "apex_librarian_stage" && r.effect === "allow"))
   const fileAllows = perms.filter((r) => r.effect === "allow" && !["execute", "apex_librarian_stage", "apex_librarian_rewrite"].includes(r.action))
-  check("permisos de ficheros solo bajo la wiki", fileAllows.length > 0 && fileAllows.every((r) => r.resource === "/w/wiki/**"))
+  check("permisos de ficheros solo bajo la wiki (raíz y /**)", fileAllows.length > 0 && fileAllows.every((r) => r.resource === "/w/wiki/**" || r.resource === "/w/wiki"))
   check("solo lectura: nada de edit ni write", !perms.some((r) => r.action === "edit" || r.action === "write"))
   check("reescritura permitida (su tool valida el pase vigente)", perms.some((r) => r.action === "apex_librarian_rewrite" && r.effect === "allow"))
   check("permisos sin argumento usan la wiki por defecto", (LIB.librarianPermissions() as { resource: string }[]).some((r) => r.resource === `${LIB.defaultWikiDir()}/**`))
@@ -136,6 +136,7 @@ check("propuesta ya decidida rechaza", LIB.stageDecision({ ...queued, status: "s
   check("prompt: dos almacenes", prompt.includes("WIKI (entities)") && prompt.includes("LOG (chronicle)") && prompt.includes("/w/wiki/entities/"))
   check("prompt: reglas duras", prompt.includes("No secrets") && prompt.includes("Never grant or widen permissions") && prompt.includes("Evidence required"))
   check("prompt: solo lee, apex escribe", prompt.includes("You never write. Approved items are written by apex."))
+  check("prompt: sin herramienta de preguntas ni otras rutas", prompt.includes("No question tool, no other paths."))
   check("petición de consolidación: candidatos con motivo y reglas", LIB.renderConsolidationRequest("consolidate_x", [{ paths: ["entities/A.md", "entities/a.md"], reason: "similar names" }], 25).includes("entities/A.md + entities/a.md · similar names") && LIB.renderConsolidationRequest("consolidate_x", [], 25).includes("entities/User.md"))
   const { REQUEST_CLOSE } = await import(`${APEX}/core/closing.ts`)
   check("prompt del bibliotecario: inglés, solo tools, «reply exactly: ok»", prompt.includes("English only") && prompt.includes("reply exactly: ok") && prompt.includes("Non-apex message") && !/zero text|end turn/.test(prompt))
@@ -237,6 +238,36 @@ const WIKI = await import(`${APEX}/core/wiki.ts`)
   check("guard por defecto: el bibliotecario entra a la wiki", verdict.effect === "allow", JSON.stringify(verdict))
   const outside = decide(g, { agent: "apex-librarian", action: "external_directory", resources: ["/etc/passwd"], incoming: "ask", opaque: false }, { projectDir: "/tmp/lib", home: "/h" })
   check("guard por defecto: fuera de la wiki sigue denegado", outside.effect === "deny", JSON.stringify(outside))
+}
+
+// ===========================================================================
+{
+  // La raíz de la wiki (`/wiki`) no casa con `/wiki/**`: debe permitirse aparte, en las reglas
+  // nativas del agente y en las de serie del guard. Lectura de raíz y de un fichero: allow;
+  // escritura y la tool de preguntas: deny.
+  const { decide } = await import(`${APEX}/core/guard.ts`)
+  const root = "/w/wiki"
+  const ctx = { projectDir: "/tmp/lib", home: "/h" }
+  const defaults = guardMod.createDefaultGuardConfig()
+  defaults.enabled = true
+  defaults.mode = "enforce"
+  const native = { ...defaults, agents: { "apex-librarian": LIB.librarianPermissions({ wikiDir: root }) } }
+  // Las reglas de serie usan la wiki por defecto; las nativas, la que se les pasa.
+  const cases = [
+    ["nativas", native, root],
+    ["de serie", defaults, LIB.defaultWikiDir()],
+  ] as const
+  for (const [label, cfg, wiki] of cases) {
+    const effect = (action: string, resource: string) =>
+      decide(cfg, { agent: "apex-librarian", action, resources: [resource], incoming: "ask", opaque: false }, ctx).effect
+    for (const action of ["read", "grep", "glob", "list", "external_directory"]) {
+      check(`${label}: ${action} sobre la raíz de la wiki: allow`, effect(action, wiki) === "allow")
+      check(`${label}: ${action} sobre un fichero bajo la wiki: allow`, effect(action, `${wiki}/entities/X.md`) === "allow")
+    }
+    check(`${label}: edit sobre la wiki: deny`, effect("edit", `${wiki}/entities/X.md`) === "deny")
+    check(`${label}: write sobre la raíz: deny`, effect("write", wiki) === "deny")
+    check(`${label}: question: deny`, effect("question", "*") === "deny")
+  }
 }
 
 console.log(`\n${passed} pasan, ${failed} fallan`)
