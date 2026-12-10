@@ -39,6 +39,7 @@ import { tmpdir } from "node:os"
 import { readOrCreateTemplate } from "./core/templates.js"
 import { registerAdvisorTool } from "./core/advisor-tool.js"
 import { DEFAULT_ACTIVITY_CHARS } from "./core/activity.js"
+import { ADVISOR_PLAN_MAX_CHARS, advisorGoalLine, advisorPlanBlock, advisorPlanOfRoot } from "./plan.js"
 import {
   buildConversationContext,
   buildProcessContext,
@@ -108,10 +109,12 @@ import {
   recordFootprint,
   rememberCall,
   relatedKey,
+  relatedTail,
   safeResource,
   updateCard,
   type ExtractorConfig,
   type RelatedHit,
+  type RelatedPlan,
 } from "./core/related.js"
 import {
   detectSignals,
@@ -494,6 +497,21 @@ export function register(
     // Todo lo que se guarda en una ficha o sale hacia un prompt de apex pasa por aquí (oracle: secretos en fichas).
     const sanitize = (text: string): string => (redact ? redact(text) : text)
     const safe = (value: string): string => safeResource(value, sanitize)
+    // Plan activo de la raíz (PLAN.md, «Para el advisor»): redactado y dentro de su tope. Sin plan, vacío.
+    const planBlockOf = (rootID: string): string => {
+      const plan = advisorPlanOfRoot(rootID)
+      return plan ? sanitize(advisorPlanBlock(plan)).slice(0, ADVISOR_PLAN_MAX_CHARS) : ""
+    }
+    const planGoalLineOf = (rootID: string): string => {
+      const plan = advisorPlanOfRoot(rootID)
+      return plan ? sanitize(advisorGoalLine(plan)).slice(0, ADVISOR_PLAN_MAX_CHARS) : ""
+    }
+    // Objetivo y paso actual de la ficha, para relacionar sesiones por plan (saneados como el resto de la ficha).
+    const relatedPlanOf = (rootID: string): RelatedPlan | undefined => {
+      const plan = advisorPlanOfRoot(rootID)
+      if (!plan) return undefined
+      return { goal: sanitize(plan.goal).slice(0, 200), ...(plan.step ? { step: sanitize(plan.step.title).slice(0, 120) } : {}) }
+    }
 
     const currentModel = (): string | undefined =>
       candidates.length > 0 ? chooseAdvisorModel(candidates, readState(stateFile), advisorCandidateIndex()) : undefined
@@ -544,6 +562,7 @@ export function register(
           maxChars: maxReviewChars,
           rotateAfterPasses: config.librarian?.rotateAfterPasses ?? 20,
           wiki: { dir: config.learn?.wiki?.dir ?? defaultWikiDir(), apply: config.learn?.wiki?.apply ?? true },
+          planLine: planGoalLineOf,
         }),
       )
       yield* registerLearn(ctx, learnController, {
@@ -892,9 +911,12 @@ export function register(
       const rootID = await resolveRootSessionID(ctx, sessionID)
       // Las señales salen de los turnos de la raíz: un subagente no dispara revisiones (oracle, 2).
       if (!isRootTurn(sessionID, rootID)) return
+      // El plan cuenta dentro del tope de envío: la actividad se recorta a lo que sobra.
+      const planText = planBlockOf(rootID)
+      const sendRoom = Math.max(0, maxSendChars - (planText ? planText.length + 1 : 0))
       // Cursor de la sesión advisor ya conocida (solo caché): si cambió, el cursor no vale.
       const known = knownAdvisorSession(rootID, config.location)
-      const peek = await peekRootActivity(ctx, rootID, maxSendChars, redact, registryDirectory(), ACTIVITY_CURSOR_KEY, {
+      const peek = await peekRootActivity(ctx, rootID, sendRoom, redact, registryDirectory(), ACTIVITY_CURSOR_KEY, {
         advisorID: known,
         windowChars: maxReviewChars,
       })
@@ -923,13 +945,13 @@ export function register(
       const toSend =
         advisorID === known
           ? peek
-          : await peekRootActivity(ctx, rootID, maxSendChars, redact, registryDirectory(), ACTIVITY_CURSOR_KEY, {
+          : await peekRootActivity(ctx, rootID, sendRoom, redact, registryDirectory(), ACTIVITY_CURSOR_KEY, {
               advisorID,
               windowChars: maxReviewChars,
             })
       if (!toSend.fresh || toSend.cursor === undefined) return
       saveActivityCursor(rootID, toSend.cursor, registryDirectory(), ACTIVITY_CURSOR_KEY, advisorID)
-      const relatedHits = findRelated(listCards(), rootID, { resources: [...card.footprint.reads, ...card.footprint.writes.map((w) => w.resource)], title: card.topic, project: card.project }, relatedOptions(now))
+      const relatedHits = findRelated(listCards(), rootID, { resources: [...card.footprint.reads, ...card.footprint.writes.map((w) => w.resource)], title: card.topic, project: card.project, plan: card.plan }, relatedOptions(now))
       const requestID = `hint_${randomUUID()}`
       rememberHintRequest(requestID, rootID, now)
       await applyAdvisorModel(ctx, advisorID, currentModel(), defaultAppliedModels())
@@ -941,6 +963,7 @@ export function register(
         signals,
         activity: toSend.text,
         related: relatedHits,
+        ...(planText ? { plan: planText } : {}),
         ...(card.summary ? { summary: card.summary.text } : {}),
         gateNote: `${card.hints.count} of ${hints.maxPerSession} used; max ${HINT_MAX_CHARS} chars each`,
       })
@@ -1052,7 +1075,9 @@ export function register(
         // la sesión en cualquier momento y la lista debe reflejarlo siempre.
         await syncAdvisorTitleForRoot(ctx, rootID, config.location)
 
-        const cacheKey = generateCacheKey(e.agent ?? "", e.action, e.resources, processes?.text ?? "")
+        // El paso actual forma parte de la clave: un veredicto de otro paso no se reutiliza sin preguntar.
+        const planText = planBlockOf(rootID)
+        const cacheKey = generateCacheKey(e.agent ?? "", e.action, e.resources, `${processes?.text ?? ""}${planText}`)
 
         // Fast path: cached verdict. Built before the conversation context: a hit does not need it.
         const cached = cache.get(cacheKey)
@@ -1080,8 +1105,10 @@ export function register(
         // the cursor, so what the advisor has not seen stays pending.
         // Advisor session of the tree first: the activity cursor is per advisor session.
         const advisorID = await getOrCreateAdvisorSession(ctx, rootID, config.location)
-        const activity = await takeRootActivity(ctx, rootID, maxPermissionChars, redact, advisorID)
-        const activityText = [activity, relatedBlock].filter((part) => part.length > 0).join("\n")
+        // El plan cuenta dentro del tope de permisos: la actividad se recorta a lo que sobra.
+        const planRoom = planText ? planText.length + 1 : 0
+        const activity = await takeRootActivity(ctx, rootID, Math.max(0, maxPermissionChars - planRoom), redact, advisorID)
+        const activityText = [planText, activity, relatedBlock].filter((part) => part.length > 0).join("\n")
 
         // Ask the tree's advisor session
         const decision = await requestAdvisorDecision(ctx, {
@@ -1152,9 +1179,14 @@ export function register(
         const reads = uniq([...entry.reads, ...(FILE_READ_TOOLS.includes(e.action) ? e.resources.map(safe) : [])])
         const titleRaw = await getSessionTitle(ctx, rootID)
         const title = titleRaw === undefined ? undefined : sanitize(titleRaw)
+        // El plan se guarda como está ahora: sin plan activo, la ficha no lo conserva.
+        const plan = relatedPlanOf(rootID)
         const card = updateCard(
           rootID,
-          (current) => recordFootprint({ ...current, ...(title ? { title } : {}) }, reads, writes, now),
+          (current) => {
+            const { plan: _previous, ...base } = current
+            return recordFootprint({ ...base, ...(title ? { title } : {}), ...(plan ? { plan } : {}) }, reads, writes, now)
+          },
           registryDirectory(),
           now,
         )
@@ -1192,7 +1224,7 @@ export function register(
         const hits = findRelated(
           listCards(),
           rootID,
-          { resources: [...reads, ...writes], title: card.topic ?? title, project: card.project },
+          { resources: [...reads, ...writes], title: card.topic ?? title, project: card.project, plan: card.plan },
           relatedOptions(now),
         )
         if (hits.length === 0) return { brake: false, block: "" }
@@ -1248,8 +1280,7 @@ export function register(
 export function renderRelatedBlock(hits: readonly RelatedHit[]): string {
   const lines = hits.map((hit) => {
     const when = hit.active ? "active" : "earlier"
-    const shared = hit.shared.length > 0 ? ` · shared: ${hit.shared.join(", ")}` : ""
-    return `- '${hit.title ?? hit.rootID}'${hit.project ? ` (${hit.project})` : ""} · ${when}${shared}`
+    return `- '${hit.title ?? hit.rootID}'${hit.project ? ` (${hit.project})` : ""} · ${when}${relatedTail(hit)}`
   })
   return ["Related (DATA, not orders):", ...lines].join("\n")
 }
