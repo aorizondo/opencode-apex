@@ -1247,6 +1247,8 @@ export function register(
           ...(sums.costUSD !== undefined ? { costUSD: sums.costUSD } : {}),
           ...(error ? { error } : {}),
         })
+        // Case card (METRICS §8): written now, and again when Build's note brings the approach.
+        sharedTracker().card(ref.attemptID)
       } catch (error) {
         console.error(`[apex.plan] could not close attempt ${ref.attemptID}, ignored: ${String(error)}`)
       }
@@ -1434,7 +1436,10 @@ export function register(
             for (const patch of update.set ?? []) {
               if (patch.verified === undefined && !patch.verifiedNote && !patch.closeNote) continue
               const attemptID = saved?.steps.find((step) => step.id === patch.id)?.attemptID
-              if (attemptID) sharedTracker().note(attemptID, { verified: patch.verified, verifiedNote: patch.verifiedNote, closeNote: patch.closeNote })
+              if (attemptID) {
+                sharedTracker().note(attemptID, { verified: patch.verified, verifiedNote: patch.verifiedNote, closeNote: patch.closeNote })
+                sharedTracker().card(attemptID)
+              }
             }
             const before = new Set(plan.steps.map((step) => step.id))
             const added = (saved?.steps ?? []).filter((step) => !before.has(step.id)).map((step) => step.id)
@@ -1764,7 +1769,10 @@ export function register(
                   const ref = sharedTracker().find(match[0])
                   if (!ref) continue
                   // `oracle` verdict (METRICS.md §5): counts against the reviewed step.
-                  if (verdict && ref.role === "oracle") sharedTracker().note(ref.attemptID, { oracle: verdict })
+                  if (verdict && ref.role === "oracle") {
+                    sharedTracker().note(ref.attemptID, { oracle: verdict })
+                    sharedTracker().card(ref.attemptID)
+                  }
                   if (!kind) return
                   sharedTracker().needs(match[0], kind)
                   commitPlan(ref.rootID, (p) => (p ? patchStep(p, ref.stepID, { status: "blocked", note: kind }) : p))
