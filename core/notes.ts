@@ -42,6 +42,9 @@ export interface NoteRequest {
 /** Wait after the session goes idle before sending the `idle` wake. */
 export const IDLE_DEBOUNCE_MS = 5_000
 
+/** Note kinds whose idle wake may leave the context once done (memory and hint work, no visible answer). */
+const EPHEMERAL_KINDS = new Set(["memory", "hint"])
+
 interface Note {
   readonly text: string
   readonly description: string
@@ -172,10 +175,13 @@ export async function flushIdle(sessionID: string): Promise<void> {
   c.idleSessions.delete(sessionID)
   if (entry.notes.size === 0) return
   const { ctx, notes } = entry
+  // Ephemeral only when every merged note is memory/hint work: a plan note asks for a visible answer,
+  // and that answer must stay in the context.
+  const ephemeral = [...notes.keys()].every((kind) => EPHEMERAL_KINDS.has(kind))
   try {
     // Shadow wording, not the wake suffix: a merged note may ask for work (plan steps), so the
     // agent finishes pending work and answers as usual; with nothing to do it ends silently.
-    await admit(ctx, sessionID, shadow(batchText(notes)), batchDescription(notes), true, true)
+    await admit(ctx, sessionID, shadow(batchText(notes)), batchDescription(notes), true, ephemeral)
   } catch (error) {
     for (const [kind, note] of notes) put(c.next, ctx, sessionID, kind, note)
     pluginLog("warn", `[apex.notes] idle wake failed, notes kept for next turn: ${String(error)}`)

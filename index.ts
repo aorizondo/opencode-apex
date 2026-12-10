@@ -297,7 +297,8 @@ export default Plugin.define({
       // el probe de la demostración pasa a `ask` aquí y el advisor lo resuelve.
       yield* registerTour(ctx, validatedConfig.tour ?? {}, {
         version: VERSION,
-        forms: validatedConfig.ui?.forms ?? true,
+        // Forms are settled by registerUi (ui.ts), which runs only with modules.ui.
+        forms: (validatedConfig.modules?.ui ?? false) && (validatedConfig.ui?.forms ?? true),
         decisive: moduleConfigs.advisor.decisive,
         modules: {
           redact: moduleConfigs.redact.enabled,
@@ -329,7 +330,7 @@ export default Plugin.define({
           (validatedConfig.modules?.ui ?? false)
             ? { clash: validatedConfig.ui.forms && validatedConfig.ui.clashForm, breaker: validatedConfig.ui.forms && validatedConfig.ui.breakerForm }
             : undefined
-        yield* registerAdvisor(ctx, moduleConfigs.advisor, { grants: grantsConfig, forms: uiForms })
+        yield* registerAdvisor(ctx, moduleConfigs.advisor, { grants: grantsConfig, forms: uiForms, plan: planOn })
         // Memoria administrada por el agente (apexlearn): tools de la wiki y órdenes permanentes.
         if (moduleConfigs.advisor.learn?.enabled ?? true) {
           yield* registerMemory(ctx, { wikiDir: moduleConfigs.advisor.learn?.wiki?.dir ?? defaultWikiDir() })

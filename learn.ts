@@ -958,9 +958,18 @@ export function registerLearn(
     yield* registerLibrarianLearnTool(ctx, (sessionID, input) => controller.learn(sessionID, input))
 
     // Se lee al cargar, no al registrar: las archivadas (learn-usage.ts) salen de la carga; siguen en disco.
+    // A broken learned SKILL.md must not break skill loading: the error is logged once, not thrown.
+    let skillLoadLogged = false
     yield* ctx.skill.transform((editor) => {
-      const archived = archivedSkillIds(learnDirectory())
-      for (const skill of loadLearnedSkills(learnDirectory(), archived)) editor.add(skill as never)
+      try {
+        const archived = archivedSkillIds(learnDirectory())
+        for (const skill of loadLearnedSkills(learnDirectory(), archived)) editor.add(skill as never)
+      } catch (error) {
+        if (!skillLoadLogged) {
+          skillLoadLogged = true
+          console.error(`[apex.learn] learned skills not loaded, ignored: ${String(error)}`)
+        }
+      }
     })
 
     // Uso de las skills aprendidas: cada carga con la herramienta `skill` cuenta (sin modelo).

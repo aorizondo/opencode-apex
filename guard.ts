@@ -29,6 +29,7 @@ import { homedir } from "node:os"
 import { ADVISOR_EXTRA_TOOLS } from "./core/advisor-agent.js"
 import { ASK_TOOL, SESSION_CARD_TOOL } from "./core/advisor-ask.js"
 import { markForcedAsk } from "./core/forced-ask.js"
+import { ADVICE_TOOL } from "./core/swarm-policy.js"
 import { defaultWikiDir, LIBRARIAN_AGENT_ID, LIBRARIAN_LEARN_TOOL, LIBRARIAN_REWRITE_TOOL, LIBRARIAN_STAGE_TOOL } from "./core/learn-librarian.js"
 import {
   decide,
@@ -65,6 +66,8 @@ export function createDefaultGuardConfig(): GuardConfigShape & { enabled: boolea
       // `deny` de entrada (guard.ts decide; oracle, 4).
       [ADVISOR_AGENT]: [
         { action: "*", effect: "deny", reason: "the advisor only decides; it does not touch the workspace", origin: "default" },
+        // Swarm advice is for build and plan only, as for subagents (core/swarm-policy.ts).
+        { action: ADVICE_TOOL, effect: "deny", reason: "swarm advice is for build and plan", origin: "default" },
         { action: "execute", effect: "allow", origin: "default" },
         { action: ADVISOR_TOOL, effect: "allow", origin: "default" },
         // Phase 2: answers to queries, hints and card summaries (advisor-agent.ts).
@@ -72,6 +75,8 @@ export function createDefaultGuardConfig(): GuardConfigShape & { enabled: boolea
       ],
       [LIBRARIAN_AGENT_ID]: [
         { action: "*", effect: "deny", reason: "the librarian does not write: it leaves its decision in the /learn-pending queue", origin: "default" },
+        // Swarm advice is for build and plan only, as for subagents (core/swarm-policy.ts).
+        { action: ADVICE_TOOL, effect: "deny", reason: "swarm advice is for build and plan", origin: "default" },
         // Code Mode needs `execute`; `fetch` inside it is gated by `webfetch`, which the deny-all blocks.
         { action: "execute", effect: "allow", origin: "default" },
         { action: LIBRARIAN_STAGE_TOOL, effect: "allow", origin: "default" },

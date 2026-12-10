@@ -33,6 +33,7 @@ import {
   type Tokens,
 } from "./metrics-ledger.js"
 import { cardFromView } from "./metrics-cards.js"
+import { countStat } from "./tour-stats.js"
 
 export interface AttemptRef {
   attemptID: string
@@ -250,9 +251,16 @@ export class AttemptTracker {
    * last card of the step wins. Returns false if the attempt is not a closed delegation.
    */
   card(attemptID: string): boolean {
-    const view = mergeAttempts(readLedger(this.dir)).find((item) => item.attemptID === attemptID)
+    const ledger = readLedger(this.dir)
+    const view = mergeAttempts(ledger).find((item) => item.attemptID === attemptID)
     const line = view ? cardFromView(view, this.now()) : undefined
-    return line ? this.write(line) : false
+    if (!line) return false
+    // Tour counter: first try once per attempt. The card at close can still say firstTry false (the note
+    // comes later), so it counts on the first card of the attempt that reports firstTry true.
+    const earlier = ledger.some((item) => item.t === "card" && item.id === line.id && item.attempts === line.attempts && item.firstTry === true)
+    const written = this.write(line)
+    if (written && !earlier && line.firstTry && line.outcome !== "failed") countStat("swarm", "firstTry")
+    return written
   }
 
   /** Attempts joined from the file (for tests and, in F2, the panel). */

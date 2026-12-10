@@ -31,6 +31,7 @@ import { basename, dirname, isAbsolute, join } from "node:path"
 import { Tool, type Plugin } from "@opencode/plugin/effect"
 import { commitRecord, listRecords, notePlace, readRecord, type RootRecord } from "./core/registry.js"
 import { resolveRootSessionID } from "./core/advisor-session.js"
+import { APEX_RECITE_META } from "./core/apex-prompts.js"
 import { sayHidden } from "./core/hidden-messages.js"
 import { sendNote } from "./core/notes.js"
 import { planFileFromWrite } from "./core/plan-path.js"
@@ -42,7 +43,7 @@ import { sharedTracker, type AttemptRef } from "./core/metrics-attempts.js"
 import { runLinkHook } from "./core/explore.js"
 import { planPanelUrl } from "./endpoints.js"
 import { redactHandler } from "./redact.js"
-import { countStat, gaugeStat } from "./core/tour-stats.js"
+import { countStat, gaugeStat, statsRecording } from "./core/tour-stats.js"
 import type { PanelBackend } from "./core/config.js"
 import type { PlanDetail, PlanView, PlanViewDetail, PlanViewStep } from "./rpc-ui.js"
 
@@ -1568,7 +1569,8 @@ export function register(
      * llevó el bloque. Una lectura en vuelo por sesión; si se solapa, esa muestra se pierde.
      */
     const measureCache = (sid: string, sent: boolean): void => {
-      if (reciteBusy.has(sid)) return
+      // Only feeds the tour counters: no conversation fetch unless they are recording.
+      if (!statsRecording() || reciteBusy.has(sid)) return
       reciteBusy.add(sid)
       void cacheTotals(sid)
         .then((totals) => {
@@ -1607,7 +1609,8 @@ export function register(
         const sent = block !== undefined
         if (block !== undefined) {
           const messages = (event.messages ?? []) as unknown[]
-          event.messages = [...messages, { role: "user", content: [{ type: "text", text: block }] }]
+          // Marked, so the ephemeral filter (core/ephemeral-notes.ts) does not read it as a turn boundary.
+          event.messages = [...messages, { role: "user", content: [{ type: "text", text: block }], metadata: { [APEX_RECITE_META]: true } }]
           countStat("plan", "reciteRequests")
           gaugeStat("plan", "reciteChars", block.length)
           gaugeStat("plan", "reciteTokens", Math.ceil(block.length / 4))

@@ -2,7 +2,7 @@
  * Swarm figures (docs/design/METRICS.md §5–§9, F2): `/apex-swarm stats`, `/apex-swarm baseline`
  * and the read-only `apex_swarm_advice` tool. Pure over the attempt ledger (metrics-ledger.ts).
  * `LedgerCache` re-reads a month file only when its size or mtime changes, so the advice answers
- * from memory (§8: under 50 ms, no full rescan per call). The panel is Spanish for the person;
+ * from memory (§8: under 50 ms, no full rescan per call). The panel is English;
  * the advice is terse English for the model.
  *
  * F3 adds cards in the stats and advice (metrics-cards.ts) and tier proposals (metrics-proposals.ts).
@@ -274,7 +274,7 @@ function rowsOf(items: readonly Done[], all: readonly Done[], segment: Segment |
     for (const [, list] of members) {
       rows.push({ label: `${list[0]!.label}${suffix}`, cls, cell: cellOf(list, m) })
       if (segment) {
-        const values = [...group(list, (d) => d.segments[segment] ?? "sin datos").entries()].sort(([a], [b]) => a.localeCompare(b))
+        const values = [...group(list, (d) => d.segments[segment] ?? "no data").entries()].sort(([a], [b]) => a.localeCompare(b))
         for (const [value, sub] of values) rows.push({ label: `  ↳ ${value}${suffix}`, cls, cell: cellOf(sub, m) })
       }
     }
@@ -287,9 +287,9 @@ const es = (value: number, digits: number): string => value.toFixed(digits).repl
 const pct = (value: number): string => `${Math.round(value * 100)}`
 
 export function renderSwarmStats(items: readonly Done[], options: { days: number; cls?: TaskClass; segment?: Segment }): string {
-  if (items.length === 0) return `[apex · swarm] Sin intentos cerrados en los últimos ${options.days} días.`
+  if (items.length === 0) return `[apex · swarm] No closed attempts in the last ${options.days} days.`
   const rows = statRows(items, options.segment)
-  const header = ["integrante", "clase", "tareas", "primer intento", "escalados", "mediana min", "coste", "calibración"]
+  const header = ["member", "class", "tasks", "first try", "escalations", "median min", "cost", "calibration"]
   const body = rows.map((row) => {
     const c = row.cell
     return [
@@ -309,14 +309,14 @@ export function renderSwarmStats(items: readonly Done[], options: { days: number
   const thin = rows.some((row) => !row.base && row.cell.n < MIN_CONCLUSION_N)
   const reworked = items.filter((d) => (d.attempt ?? 1) > 1).length
   return [
-    `[apex · swarm] Intentos cerrados de los últimos ${options.days} días${options.cls ? ` (clase ${options.cls})` : ""}:`,
+    `[apex · swarm] Closed attempts, last ${options.days} days${options.cls ? ` (class ${options.cls})` : ""}:`,
     ...all.map(line),
-    "primer intento: k de n con intervalo creíble al 80 % (prior = tasa de la clase). real = N× lo estimado, con la calibración.",
-    "(base): todos los integrantes de la clase, sin separar. " +
-      (options.segment ? `Segmento «${options.segment}»: vistas bajo cada integrante; la fila principal sigue con todo el historial.` : ""),
-    `rework (experimental, sin validar): ${reworked} de ${items.length} delegaciones cerradas son re-delegaciones del mismo paso.`,
+    "first try: k of n with an 80 % credible interval (prior = class rate). real = N× estimated, after calibration.",
+    "(base): all members of the class, not split. " +
+      (options.segment ? `Segment «${options.segment}»: views under each member; the main row keeps the full history.` : ""),
+    `rework (experimental, unvalidated): ${reworked} of ${items.length} closed delegations are re-delegations of the same step.`,
     thin
-      ? `Con n < ${MIN_CONCLUSION_N} no se saca conclusión: los datos detectan integrantes malos, no eligen al mejor (§7).`
+      ? `With n < ${MIN_CONCLUSION_N} no conclusion is drawn: the data flags bad members, it does not pick the best (§7).`
       : "",
   ]
     .filter(Boolean)
@@ -435,7 +435,7 @@ export function adviceReport(input: unknown, cache: LedgerCache, now: number): s
 // /apex-swarm command
 // ---------------------------------------------------------------------------
 
-const USAGE = "Uso: /apex-swarm stats [class=<clase>] [days=<N>] [segment=prompt|brief|catalog] · /apex-swarm baseline <integrante>"
+const USAGE = "Usage: /apex-swarm stats [class=<class>] [days=<N>] [segment=prompt|brief|catalog] · /apex-swarm baseline <member>"
 
 /** Finds one member by label, key or role. Returns the key, or an error for the person. */
 export function resolveMember(items: readonly Done[], arg: string): { member: string } | { error: string } {
@@ -444,8 +444,8 @@ export function resolveMember(items: readonly Done[], arg: string): { member: st
   const found = [...new Map(items.map((d) => [d.member, d] as const)).values()].filter(
     (d) => norm(d.label) === wanted || norm(d.member) === wanted || norm(d.member.split("|")[0]!) === wanted,
   )
-  if (found.length === 0) return { error: `No hay integrante «${arg}». Mira /apex-swarm stats.` }
-  if (found.length > 1) return { error: `«${arg}» coincide con ${found.map((d) => d.label).join(", ")}. Escribe el integrante completo.` }
+  if (found.length === 0) return { error: `No member «${arg}». See /apex-swarm stats.` }
+  if (found.length > 1) return { error: `«${arg}» matches ${found.map((d) => d.label).join(", ")}. Write the full member name.` }
   return { member: found[0]!.member }
 }
 
@@ -462,7 +462,7 @@ export function swarmCommand(argument: string, cache: LedgerCache, now: number):
       if (key === "class" && (TASK_CLASSES as readonly string[]).includes(value)) cls = value as TaskClass
       else if (key === "days" && Number.isInteger(Number(value)) && Number(value) > 0 && Number(value) <= 365) days = Number(value)
       else if (key === "segment" && (SEGMENTS as readonly string[]).includes(value)) segment = value as Segment
-      else return `Opción no válida «${token}». ${USAGE}`
+      else return `Invalid option «${token}». ${USAGE}`
     }
     const items = doneList(snapshot.views, snapshot.baselines, now, days).filter((d) => !cls || d.cls === cls)
     return renderSwarmStats(items, { days, ...(cls ? { cls } : {}), ...(segment ? { segment } : {}) })
@@ -473,7 +473,7 @@ export function swarmCommand(argument: string, cache: LedgerCache, now: number):
     const resolved = resolveMember(doneList(snapshot.views, [], now), arg)
     if ("error" in resolved) return resolved.error
     appendLine(cache.dir, { t: "baseline", v: LEDGER_VERSION, at: now, member: resolved.member })
-    return `[apex · swarm] Baseline de ${resolved.member.split("|").join(" · ")} fijado ahora. Las cifras anteriores dejan de contar para este integrante.`
+    return `[apex · swarm] Baseline of ${resolved.member.split("|").join(" · ")} set now. Earlier figures stop counting for this member.`
   }
   if (sub === "canary") return canaryCommand(rest)
   return USAGE

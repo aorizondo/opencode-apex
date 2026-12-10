@@ -25,6 +25,11 @@ export const APEX_DELIVERED_META = "apexDelivered"
  * the turn is over. Notes meant to stay (`next-turn`, the pre-compaction dump) do not carry it.
  */
 export const APEX_EPHEMERAL_META = "apexEphemeral"
+/**
+ * Metadata key on the plan recite block (plan.ts, `plan.recite`), added at the end of each root request.
+ * It is not a person's message: core/ephemeral-notes.ts does not count it as a turn boundary.
+ */
+export const APEX_RECITE_META = "apexRecite"
 export const APEX_PROMPTS_CAP = 500
 export const APEX_PROMPTS_TTL_MS = 7 * 24 * 60 * 60_000
 /** Clock skew allowed between the delivery record and the message time. */

@@ -31,6 +31,8 @@ interface Options {
   doneWhenCode?: number
   dieOnKill?: boolean
   exitAtSpawn?: number
+  /** Parent files the fake disk holds (path → text). */
+  parentFiles?: Record<string, string>
 }
 
 /** Fake deps: a fake clock, a fake server answering the routes of the brief, recorded calls. */
@@ -42,6 +44,7 @@ function fakeDeps(options: Options = {}) {
     removed: [] as string[],
     made: [] as string[],
     execs: [] as { command: string; cwd: string }[],
+    written: [] as { path: string; content: string; mode: number }[],
   }
   let clock = 1_000_000
   let exitCode: number | null = null
@@ -84,11 +87,22 @@ function fakeDeps(options: Options = {}) {
       return dir
     },
     removeDir: (dir: string) => void rec.removed.push(dir),
+    readFile: (path: string) => options.parentFiles?.[path],
+    writeFile: (path: string, content: string, mode: number) => void rec.written.push({ path, content, mode }),
     sleep: async (ms: number) => {
       clock += ms
     },
     now: () => clock,
-    env: { PATH: "/bin", XDG_CONFIG_HOME: "/cfg", OPENCODE_PASSWORD: "stale", HOME: "/home/x" } as Record<string, string | undefined>,
+    env: {
+      PATH: "/bin",
+      XDG_CONFIG_HOME: "/cfg",
+      OPENCODE_PASSWORD: "stale",
+      OPENCODE_PORT: "5000",
+      OPENCODE_SERVER_PORT: "5001",
+      OPENCODE_SERVER_PASSWORD: "parent-server-pw",
+      OPENCODE_CONFIG: "/parent/opencode.json",
+      HOME: "/home/x",
+    } as Record<string, string | undefined>,
     password: () => "pw-test",
   }
   return { deps, rec }
@@ -107,7 +121,10 @@ const options = { binary: "opencode", live: { ports: [4096], dirs: ["/home/x/.lo
   check("temp XDG dirs for data, state and cache", spawn.env.XDG_DATA_HOME === rec.made[0] && spawn.env.XDG_STATE_HOME === rec.made[1] && spawn.env.XDG_CACHE_HOME === rec.made[2], spawn.env)
   check("server password is set for the instance", spawn.env.OPENCODE_SERVER_PASSWORD === "pw-test")
   check("parent OPENCODE_PASSWORD does not leak in", spawn.env.OPENCODE_PASSWORD === undefined)
-  check("XDG_CONFIG_HOME is inherited", spawn.env.XDG_CONFIG_HOME === "/cfg")
+  check("XDG_CONFIG_HOME is a temp dir, not the parent's", spawn.env.XDG_CONFIG_HOME === rec.made[3] && spawn.env.XDG_CONFIG_HOME !== "/cfg", spawn.env)
+  check("parent OPENCODE_PORT and OPENCODE_SERVER_* do not leak in", spawn.env.OPENCODE_PORT === undefined && spawn.env.OPENCODE_SERVER_PORT === undefined && spawn.env.OPENCODE_SERVER_PASSWORD === "pw-test")
+  check("parent OPENCODE_CONFIG does not leak in", spawn.env.OPENCODE_CONFIG === undefined)
+  check("other parent env (PATH, HOME) is inherited", spawn.env.PATH === "/bin" && spawn.env.HOME === "/home/x")
   const auth = rec.requests[0]!.headers.Authorization
   check("readiness uses basic auth as user opencode", auth === `Basic ${Buffer.from("opencode:pw-test").toString("base64")}`, auth)
   await instance.close()
@@ -151,7 +168,7 @@ const options = { binary: "opencode", live: { ports: [4096], dirs: ["/home/x/.lo
     error = String(e)
   }
   check("a server that never answers fails readiness", error.includes("not ready in time"), error)
-  check("failed readiness kills the server and removes the dirs", rec.killed.includes("SIGTERM") && rec.removed.length === 3, { killed: rec.killed, removed: rec.removed })
+  check("failed readiness kills the server and removes the dirs", rec.killed.includes("SIGTERM") && rec.removed.length === 4, { killed: rec.killed, removed: rec.removed })
 }
 
 {
@@ -163,7 +180,7 @@ const options = { binary: "opencode", live: { ports: [4096], dirs: ["/home/x/.lo
     error = String(e)
   }
   check("an instance that exits before ready is reported", error.includes("exited (1)"), error)
-  check("early exit removes the dirs", rec.removed.length === 3, rec.removed)
+  check("early exit removes the dirs", rec.removed.length === 4, rec.removed)
 }
 
 {
@@ -182,8 +199,48 @@ const options = { binary: "opencode", live: { ports: [4096], dirs: ["/home/x/.lo
     error = String(e)
   }
   check("refuses the live server's port", error.includes("live server's") && rec.spawned.length === 0, error)
-  check("refusal leaves no dirs behind", rec.removed.length === 3, rec.removed)
+  check("refusal leaves no dirs behind", rec.removed.length === 4, rec.removed)
 }
+
+// --- Isolated config and auth (fake parent files) -----------------------------
+
+{
+  const parentFiles = {
+    "/cfg/opencode/opencode.json": JSON.stringify({ plugin: ["evil-plugin"], mcp: { x: { type: "local" } }, provider: { p: { models: { m1: {} } } } }),
+    "/home/x/.local/share/opencode/auth.json": JSON.stringify({ p: { type: "api", key: "fake-key-for-test" } }),
+  }
+  const { deps, rec } = fakeDeps({ idleAfter: 1, parentFiles })
+  const instance = await I.instanceFactory(deps, { ...options, live: { ports: [4096], dirs: ["/data/opencode"] } })("p/m1")
+  const spawn = rec.spawned[0]!
+  const configWrite = rec.written.find((w) => w.path === `${rec.made[3]}/opencode/opencode.json`)
+  const config = JSON.parse(configWrite?.content ?? "null")
+  check("instance config is written into the temp config dir, 0600", configWrite !== undefined && configWrite.mode === 0o600, rec.written)
+  check("instance config keeps the parent provider section only", config !== null && JSON.stringify(config.provider) === JSON.stringify({ p: { models: { m1: {} } } }) && Object.keys(config).join() === "provider", config)
+  check("instance config has no plugins and no MCP servers", !configWrite?.content.includes("evil-plugin") && !configWrite?.content.includes("mcp"), configWrite?.content)
+  const authWrite = rec.written.find((w) => w.path === `${rec.made[0]}/opencode/auth.json`)
+  check("parent auth copied into the instance data dir, 0600", authWrite?.content === parentFiles["/home/x/.local/share/opencode/auth.json"] && authWrite.mode === 0o600, rec.written)
+  check("instance XDG_DATA_HOME points at that data dir", spawn.env.XDG_DATA_HOME === rec.made[0], spawn.env)
+  check("auth copy is not removed before close", !rec.removed.some((d) => d.endsWith("auth.json")), rec.removed)
+  await instance.close()
+  check("auth copy is deleted on close", rec.removed.includes(`${rec.made[0]}/opencode/auth.json`), rec.removed)
+}
+
+{
+  // No parent config and no auth file: the instance config has no provider, and no auth copy is written.
+  const { deps, rec } = fakeDeps({ idleAfter: 1 })
+  const instance = await I.instanceFactory(deps, options)("p/m1")
+  const config = rec.written.find((w) => w.path.endsWith("opencode.json"))
+  check("no parent config: instance config is empty", config?.content.trim() === "{}", config)
+  check("no parent auth: nothing copied", !rec.written.some((w) => w.path.endsWith("auth.json")), rec.written)
+  await instance.close()
+}
+
+check("instanceConfigOf: unparsable parent config gives no provider", I.instanceConfigOf("{ not json") === "{}\n")
+check("instanceEnvOf: drops OPENCODE_CONFIG_* and server vars, keeps the rest", (() => {
+  const out = I.instanceEnvOf({ OPENCODE_CONFIG_DIR: "/x", OPENCODE_CONFIG_CONTENT: "{}", OPENCODE_SERVER_HOST: "h", OPENCODE_PORT: "1", OPENCODE_PASSWORD: "p", PATH: "/bin", UNSET: undefined })
+  return Object.keys(out).join() === "PATH"
+})())
+check("parentFileOf follows XDG_CONFIG_HOME, else ~/.config", I.parentFileOf({ XDG_CONFIG_HOME: "/c" }, "XDG_CONFIG_HOME", ".config", "opencode.json", "/h") === "/c/opencode/opencode.json" && I.parentFileOf({}, "XDG_CONFIG_HOME", ".config", "opencode.json", "/h") === "/h/.config/opencode/opencode.json")
 
 {
   const { deps, rec } = fakeDeps()
@@ -233,7 +290,7 @@ check("live dirs follow XDG_DATA_HOME and the defaults", env.dirs.includes("/dat
   const { deps, rec } = fakeDeps({ idleAfter: 1 })
   await I.instanceFactory(deps, options)("p/m1")
   await I.closeAllInstances()
-  check("closeAllInstances stops the running instances", rec.killed.length === 1 && rec.removed.length === 3, { killed: rec.killed, removed: rec.removed })
+  check("closeAllInstances stops the running instances", rec.killed.length === 1 && rec.removed.length === 4, { killed: rec.killed, removed: rec.removed })
 }
 
 console.log(`\n${passed} ✓  ${failed} ✗`)

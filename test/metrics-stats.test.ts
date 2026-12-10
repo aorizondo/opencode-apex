@@ -99,22 +99,22 @@ check("a tune is an escalation, not first try", items.filter((d: any) => d.label
 // --- /apex-swarm stats ----------------------------------------------------------
 
 const table = S.renderSwarmStats(items, { days: 30 })
-check("stats table has the §9 columns", ["integrante", "clase", "tareas", "primer intento", "escalados", "mediana min", "coste", "calibración"].every((h) => table.includes(h)))
+check("stats table has the §9 columns", ["member", "class", "tasks", "first try", "escalations", "median min", "cost", "calibration"].every((h) => table.includes(h)))
 check("stats shows k of n with interval", table.includes("1 de 4 [") && table.includes(" %]"), table)
 check("stats shows the class baseline", table.includes("(base)"))
-check("stats warns below 15 attempts", table.includes("Con n < 15"))
+check("stats warns below 15 attempts", table.includes("With n < 15"))
 check("stats reads calibration as real over estimate", table.includes("×") && table.includes("real = N×"))
 const withSegment = S.renderSwarmStats(items, { days: 30, segment: "prompt" })
-check("segment is a view under each member", withSegment.includes("↳ sin datos"), withSegment)
-check("empty window says so", S.renderSwarmStats([], { days: 7 }).includes("Sin intentos cerrados"))
-check("class filter keeps one class", S.renderSwarmStats(items.filter((d: any) => d.cls === "visual"), { days: 30, cls: "visual" }).includes("clase visual") && !S.renderSwarmStats(items.filter((d: any) => d.cls === "visual"), { days: 30 }).includes("bounded-edit"))
+check("segment is a view under each member", withSegment.includes("↳ no data"), withSegment)
+check("empty window says so", S.renderSwarmStats([], { days: 7 }).includes("No closed attempts"))
+check("class filter keeps one class", S.renderSwarmStats(items.filter((d: any) => d.cls === "visual"), { days: 30, cls: "visual" }).includes("class visual") && !S.renderSwarmStats(items.filter((d: any) => d.cls === "visual"), { days: 30 }).includes("bounded-edit"))
 check("days window drops old attempts", S.doneList(snap.views, snap.baselines, NOW, 7).length < items.length)
 
-check("command: stats with options", S.swarmCommand("stats class=bounded-edit days=30", cache, NOW).includes("clase bounded-edit"))
-check("command: bad option is refused", S.swarmCommand("stats class=nope", cache, NOW).includes("Opción no válida"))
+check("command: stats with options", S.swarmCommand("stats class=bounded-edit days=30", cache, NOW).includes("class bounded-edit"))
+check("command: bad option is refused", S.swarmCommand("stats class=nope", cache, NOW).includes("Invalid option"))
 check("command: no argument is stats", S.swarmCommand("", cache, NOW).includes("[apex · swarm]"))
-check("command: ambiguous member is refused", S.swarmCommand("baseline fixer", cache, NOW).includes("coincide"))
-check("command: unknown member is refused", S.swarmCommand("baseline nadie", cache, NOW).includes("No hay integrante"))
+check("command: ambiguous member is refused", S.swarmCommand("baseline fixer", cache, NOW).includes("matches"))
+check("command: unknown member is refused", S.swarmCommand("baseline nadie", cache, NOW).includes("No member"))
 
 // --- apex_swarm_advice ----------------------------------------------------------
 
@@ -148,7 +148,7 @@ check("advice answers in under 50 ms per call", perCall < 50, `${perCall.toFixed
 
 const before = S.doneList(cache.get().views, cache.get().baselines, NOW).filter((d: any) => d.label === "explore · p/x").length
 const set = S.swarmCommand("baseline explore p/x", cache, NOW)
-check("baseline: confirmed and written", set.includes("Baseline de explore"), set)
+check("baseline: confirmed and written", set.includes("Baseline of explore"), set)
 const after = cache.get()
 check("baseline: one line in the ledger", after.baselines.length === 1 && after.baselines[0].member === "explore|p/x|")
 check("baseline: earlier attempts stop counting for that member", S.doneList(after.views, after.baselines, NOW).filter((d: any) => d.label === "explore · p/x").length === 0 && before > 0)

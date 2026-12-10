@@ -103,6 +103,20 @@ const card3 = cards.find((c: { id: string }) => c.id === "r1:3")
 check("traps: needs and escalation, at most three", card3?.traps.includes("needs: blocked-on-api") && card3?.traps.some((t: string) => t.startsWith("escalated:")) && card3?.traps.length <= 3, card3)
 check("cards are not attempts: the joins skip them", S.doneList(cache.get().views, cache.get().baselines, NOW).length === 3)
 
+// Tour counter: a first try is counted once per attempt, though the attempt writes two cards.
+{
+  const T = await import(`${APEX}/core/tour-stats.ts`)
+  const statsDir = mkdtempSync(join(tmpdir(), "apex-cards-stats-"))
+  const statFile = join(statsDir, "apex-stats.json")
+  const tracker2 = new A.AttemptTracker(statsDir, 1, () => NOW)
+  T.enableStats(true, statFile)
+  delegate(tracker2, { rootID: "r9", stepID: 1, cls: "bounded-edit", expected: 20, rationale: "rename a helper", verified: true, closeNote: "done" })
+  T.enableStats(false)
+  T.flushStats(statFile)
+  const firstTries = T.totalsOf(T.readStats(statFile)).swarm?.firstTry
+  check("firstTry counted once for an attempt with two cards", cardLines(statsDir, "r9:1").length === 2 && firstTries === 1, { cards: cardLines(statsDir, "r9:1").length, firstTries })
+}
+
 // --- Advice with cards ----------------------------------------------------------
 
 console.log("\n2. Consulta con tarjetas")
@@ -138,7 +152,7 @@ delegate(rwTracker, { rootID: "rw", stepID: 10, cls: "mechanical-refactor", expe
 const rwCache = new S.LedgerCache(rwDir)
 const rwItems = S.doneList(rwCache.get().views, rwCache.get().baselines, NOW)
 const rwText = S.renderSwarmStats(rwItems, { days: 30 })
-check("rework: one re-delegation of three closed delegations, marked experimental", rwText.includes("rework (experimental, sin validar): 1 de 3"), rwText)
+check("rework: one re-delegation of three closed delegations, marked experimental", rwText.includes("rework (experimental, unvalidated): 1 of 3"), rwText)
 check("rework: the re-delegated attempt is number 2", rwItems.filter((d: { attempt?: number }) => d.attempt === 2).length === 1)
 
 // --- Tier proposals ---------------------------------------------------------------

@@ -211,6 +211,11 @@ process.env.XDG_STATE_HOME = join(base, "xdg")
 stats.countStat("redact", "restored")
 stats.countDistinctStat("redact", "hidden", "cccc")
 check("sin enableStats no se escribe nada", !existsSync(join(base, "xdg", "opencode", "apex-stats.json")))
+check("statsRecording false until enableStats", stats.statsRecording() === false)
+stats.enableStats(true, join(base, "recording-stats.json"))
+check("statsRecording true after enableStats", stats.statsRecording() === true)
+stats.enableStats(false)
+check("statsRecording false after enableStats(false)", stats.statsRecording() === false)
 
 // Huella de redact: keyed (HMAC), estable para el mismo valor, distinta para otro.
 const { createRedactEngine } = await import(`${APEX}/core/redact.ts`)
@@ -243,6 +248,31 @@ check("tour.demos por defecto: webhook y cred en ask", apexConfigSchema.parse({}
 check("tour.demos.webhook off se respeta", apexConfigSchema.parse({ tour: { demos: { webhook: "off" } } }).tour.demos.webhook === "off")
 check("tour.model por defecto tier:fast (inerte)", apexConfigSchema.parse({}).tour.model === "tier:fast")
 check("tour.demos valor inválido rechazado", apexConfigSchema.safeParse({ tour: { demos: { webhook: "yes" } } }).success === false)
+
+// --- Registro: apex_tour_config solo con formularios ------------------------
+
+console.log("\n[registro]")
+
+const { Effect } = await import("effect")
+const { register: registerTour } = await import(`${APEX}/tour.ts`)
+async function toolNamesFor(forms: boolean): Promise<string[]> {
+  const names: string[] = []
+  const fakeCtx = {
+    tool: { transform: (fn: (editor: { add: (tool: { name: string }) => void }) => void) => Effect.sync(() => fn({ add: (tool) => void names.push(tool.name) })) },
+    permission: { hook: () => Effect.void },
+    session: { hook: () => Effect.void, get: () => Effect.fail(new Error("no session")), synthetic: () => Effect.void },
+    command: { transform: () => Effect.void },
+  } as never
+  await Effect.runPromise(
+    Effect.scoped(registerTour(fakeCtx, {}, { version: "test", modules: {}, forms, stateFile: join(base, "tour-reg.json"), demoDir: join(base, "tour-reg-demo") })),
+  )
+  return names
+}
+const withForms = await toolNamesFor(true)
+check("forms on: apex_tour_config registered", withForms.includes("apex_tour_config"), withForms)
+const noForms = await toolNamesFor(false)
+check("forms off: apex_tour_config not registered", !noForms.includes("apex_tour_config"), noForms)
+check("forms off: apex_stats still registered", noForms.includes("apex_stats"), noForms)
 
 console.log(`\n${passed} ok, ${failed} fallos`)
 if (failed > 0) process.exit(1)

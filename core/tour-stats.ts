@@ -241,6 +241,11 @@ export function enableStats(on = true, file: string = statsFile()): void {
   }
 }
 
+/** True once `enableStats()` has turned recording on: callers skip work that only feeds the counters. */
+export function statsRecording(): boolean {
+  return recording
+}
+
 export function countStat(module: string, key: string, by = 1): void {
   if (!recording || !Number.isFinite(by) || by <= 0) return
   try {

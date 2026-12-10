@@ -39,6 +39,8 @@ check("apex-librarian puede usar apex_librarian_stage", effectOf("apex-librarian
 check("apex-librarian no escribe en ficheros", effectOf("apex-librarian", "edit", "allow", ["/proj/a.ts"]) === "deny")
 check("apex-librarian no responde consultas", effectOf("apex-librarian", "apex_advisor_answer", "ask") === "deny")
 check("apex-librarian ejecuta comandos de consulta (execute)", effectOf("apex-librarian", "execute", "ask") === "allow")
+check("apex-librarian no ve swarm advice (deny)", effectOf("apex-librarian", "apex_swarm_advice", "allow") === "deny")
+check("apex-advisor no ve swarm advice (deny)", effectOf("apex-advisor", "apex_swarm_advice", "allow") === "deny")
 
 console.log("\n## Agentes de trabajo")
 

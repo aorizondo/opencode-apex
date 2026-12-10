@@ -186,6 +186,27 @@ console.log("ephemeral notes")
   check("call without its result leaves the turn incomplete: kept", out.includes(n), out.length)
 }
 
+console.log("plan recite block (metadata marker)")
+
+{
+  const recite = { role: "user", content: text("[apex · plan] goal"), metadata: { [AP.APEX_RECITE_META]: true } }
+  const p1 = person("guarda X")
+  const n = note("nota de inactividad")
+  const a1 = answer("ok")
+  const p2 = person("y ahora Y")
+  const { out, removed } = run([p1, n, a1, p2, recite])
+  check("recite at the tail does not stop a completed note turn from being dropped", same(out, [p1, p2, recite]) && removed === 2, out.map((m) => m.role))
+}
+
+{
+  const recite = { role: "user", content: text("[apex · plan] goal"), metadata: { [AP.APEX_RECITE_META]: true } }
+  const p1 = person("guarda X")
+  const n = note("nota de inactividad")
+  const a1 = answer("ok")
+  const { out, removed } = run([p1, n, a1, recite])
+  check("recite after the answer: the note turn is still in flight, kept", same(out, [p1, n, a1, recite]) && removed === 0, out.length)
+}
+
 console.log("flag on the notes sent by core/notes.ts")
 
 {
@@ -203,6 +224,23 @@ console.log("flag on the notes sent by core/notes.ts")
   await N.sendNote(ctx, SID, { kind: "memory", text: "guarda X", mode: "idle" })
   await N.flushIdle(SID)
   check("idle wake note carries the ephemeral flag", calls.length === 1 && calls[0].metadata?.[AP.APEX_EPHEMERAL_META] === true, calls)
+
+  calls.length = 0
+  await N.sendNote(ctx, SID, { kind: "plan", text: "[apex · plan] 1 step open", mode: "idle", description: "apex · plan" })
+  await N.flushIdle(SID)
+  check("idle plan note (visible answer asked) is not ephemeral", calls.length === 1 && calls[0].metadata === undefined, calls)
+
+  calls.length = 0
+  await N.sendNote(ctx, SID, { kind: "memory", text: "guarda P", mode: "idle" })
+  await N.sendNote(ctx, SID, { kind: "plan", text: "[apex · plan] 1 step open", mode: "idle", description: "apex · plan" })
+  await N.flushIdle(SID)
+  check("idle batch with a plan note is not ephemeral", calls.length === 1 && calls[0].metadata === undefined, calls)
+
+  calls.length = 0
+  await N.sendNote(ctx, SID, { kind: "memory", text: "guarda M", mode: "idle" })
+  await N.sendNote(ctx, SID, { kind: "hint", text: "pista H", mode: "idle" })
+  await N.flushIdle(SID)
+  check("idle batch of memory and hint notes is ephemeral", calls.length === 1 && calls[0].metadata?.[AP.APEX_EPHEMERAL_META] === true, calls)
 
   calls.length = 0
   await N.sendNote(ctx, SID, { kind: "memory", text: "guarda Y", mode: "next-turn" })

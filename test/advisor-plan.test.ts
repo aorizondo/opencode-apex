@@ -161,5 +161,14 @@ check("pase con plan: la línea aparece una vez", pass.split(goalLine).length ==
 const passNone = LEARN.renderLearnPass("learn_1", "root_a", "[user] hola", [])
 check("pase sin plan: ninguna línea del plan", !passNone.includes("Plan goal"), passNone)
 
+// Permission cache key: the plan goal and step id, never the step status.
+const ADV = await import(`${APEX}/advisor.ts`)
+const pendingStep = { goal: "ship", step: { id: 2, title: "edit", status: "pending" } }
+const runningStep = { goal: "ship", step: { id: 2, title: "edit", status: "in-progress" } }
+const nextStep = { goal: "ship", step: { id: 3, title: "edit", status: "pending" } }
+check("cache key: same step id, other status → same key", ADV.planCacheKey(pendingStep) === ADV.planCacheKey(runningStep), [ADV.planCacheKey(pendingStep), ADV.planCacheKey(runningStep)])
+check("cache key: other step id → other key", ADV.planCacheKey(pendingStep) !== ADV.planCacheKey(nextStep))
+check("cache key: no plan → empty", ADV.planCacheKey(undefined) === "")
+
 console.log(`\n${passed} ✓  ${failed} ✗`)
 if (failed > 0) process.exit(1)

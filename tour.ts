@@ -197,27 +197,30 @@ export function register(
           }),
       })
 
-      editor.add({
-        name: "apex_tour_config",
-        description:
-          "Tour step 8: opens apex setup form (modules on/off, advisor decisive or annotate). Applies nothing; change needs approval.",
-        input: { type: "object", properties: {}, additionalProperties: false },
-        output: {
-          type: "object",
-          properties: { text: { type: "string" } },
-          required: ["text"],
-        },
-        execute: (_rawInput: unknown, toolCtx?: { sessionID?: string }) =>
-          Effect.promise(async () => {
-            if (!toolCtx?.sessionID) return { output: { text: "[apex · tour] No session for the form." } }
-            const text = await requestTourConfig(ctx, toolCtx.sessionID, {
-              formsOn: deps.forms ?? true,
-              modules: deps.modules,
-              decisive: deps.decisive ?? true,
-            })
-            return { output: { text } }
-          }),
-      })
+      // Only with forms on: ui.ts settles the form, and it runs only with modules.ui (index.ts).
+      if (deps.forms ?? true) {
+        editor.add({
+          name: "apex_tour_config",
+          description:
+            "Tour step 8: opens apex setup form (modules on/off, advisor decisive or annotate). Applies nothing; change needs approval.",
+          input: { type: "object", properties: {}, additionalProperties: false },
+          output: {
+            type: "object",
+            properties: { text: { type: "string" } },
+            required: ["text"],
+          },
+          execute: (_rawInput: unknown, toolCtx?: { sessionID?: string }) =>
+            Effect.promise(async () => {
+              if (!toolCtx?.sessionID) return { output: { text: "[apex · tour] No session for the form." } }
+              const text = await requestTourConfig(ctx, toolCtx.sessionID, {
+                formsOn: true,
+                modules: deps.modules,
+                decisive: deps.decisive ?? true,
+              })
+              return { output: { text } }
+            }),
+        })
+      }
     })
 
     // --- Demostración del advisor: el probe pasa a `ask` ----------------------

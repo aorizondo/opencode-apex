@@ -39,7 +39,7 @@ import { tmpdir } from "node:os"
 import { readOrCreateTemplate } from "./core/templates.js"
 import { registerAdvisorTool } from "./core/advisor-tool.js"
 import { DEFAULT_ACTIVITY_CHARS } from "./core/activity.js"
-import { ADVISOR_PLAN_MAX_CHARS, advisorGoalLine, advisorPlanBlock, advisorPlanOfRoot } from "./plan.js"
+import { ADVISOR_PLAN_MAX_CHARS, advisorGoalLine, advisorPlanBlock, advisorPlanOfRoot, type AdvisorPlan } from "./plan.js"
 import {
   buildConversationContext,
   buildProcessContext,
@@ -358,6 +358,14 @@ interface PermissionEvaluationEvent {
  * approved while 1234 was the agent's test server is no good once that PID is the user's browser.
  * Conversation is not in the key: it changed on every request, so the cache almost never hit.
  */
+/**
+ * Plan part of the permission cache key: the goal and the current step id, never the step status (a verdict
+ * does not change when a step moves from pending to in-progress). Empty without a plan.
+ */
+export function planCacheKey(plan: AdvisorPlan | undefined): string {
+  return plan ? `plan:${plan.goal}|step:${plan.step?.id ?? ""}` : ""
+}
+
 export function generateCacheKey(agent: string, action: string, resources: readonly string[], processes = ""): string {
   const normalized = [...new Set(resources.map((resource) => resource.trim()))].sort()
   const input = JSON.stringify([agent, action, normalized, processes])
@@ -462,10 +470,12 @@ export function register(
   ctx: Plugin.Context,
   config: AdvisorConfig,
   // Permisos dinámicos (core/grants.ts): un allow del advisor puede recordarse como grant.
-  options: { grants?: GrantsConfig; forms?: AdvisorFormsOptions } = {},
+  // `plan`: modules.plan is on. Off, the advisor never reads the registry for a root's plan.
+  options: { grants?: GrantsConfig; forms?: AdvisorFormsOptions; plan?: boolean } = {},
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     if (!config.enabled) return
+    const planOn = options.plan ?? false
     const grantsOptions = options.grants?.enabled && options.grants.fromAdvisor ? options.grants : undefined
     // Formularios de choque y cortacircuitos (docs/design/UI.md, fase 2). Sin ui.ts (modules.ui) no se crean.
     const formsOn: AdvisorFormsOptions = options.forms ?? { clash: false, breaker: false }
@@ -521,16 +531,17 @@ export function register(
     const safe = (value: string): string => safeResource(value, sanitize)
     // Plan activo de la raíz (PLAN.md, «Para el advisor»): redactado y dentro de su tope. Sin plan, vacío.
     const planBlockOf = (rootID: string): string => {
-      const plan = advisorPlanOfRoot(rootID)
+      const plan = planOn ? advisorPlanOfRoot(rootID) : undefined
       return plan ? sanitize(advisorPlanBlock(plan)).slice(0, ADVISOR_PLAN_MAX_CHARS) : ""
     }
     const planGoalLineOf = (rootID: string): string => {
-      const plan = advisorPlanOfRoot(rootID)
+      const plan = planOn ? advisorPlanOfRoot(rootID) : undefined
       return plan ? sanitize(advisorGoalLine(plan)).slice(0, ADVISOR_PLAN_MAX_CHARS) : ""
     }
+    const planStepKeyOf = (rootID: string): string => planCacheKey(advisorPlanOfRoot(rootID))
     // Objetivo y paso actual de la ficha, para relacionar sesiones por plan (saneados como el resto de la ficha).
     const relatedPlanOf = (rootID: string): RelatedPlan | undefined => {
-      const plan = advisorPlanOfRoot(rootID)
+      const plan = planOn ? advisorPlanOfRoot(rootID) : undefined
       if (!plan) return undefined
       return { goal: sanitize(plan.goal).slice(0, 200), ...(plan.step ? { step: sanitize(plan.step.title).slice(0, 120) } : {}) }
     }
@@ -1118,9 +1129,10 @@ export function register(
         // la sesión en cualquier momento y la lista debe reflejarlo siempre.
         await syncAdvisorTitleForRoot(ctx, rootID, config.location)
 
-        // El paso actual forma parte de la clave: un veredicto de otro paso no se reutiliza sin preguntar.
+        // El paso actual forma parte de la clave (su id, no su estado: el veredicto no cambia al pasar de pendiente a en curso).
         const planText = planBlockOf(rootID)
-        const cacheKey = generateCacheKey(e.agent ?? "", e.action, e.resources, `${processes?.text ?? ""}${planText}`)
+        const planKey = planOn ? planStepKeyOf(rootID) : ""
+        const cacheKey = generateCacheKey(e.agent ?? "", e.action, e.resources, `${processes?.text ?? ""}${planKey}`)
 
         // Fast path: cached verdict. Built before the conversation context: a hit does not need it.
         const cached = cache.get(cacheKey)

@@ -12,10 +12,10 @@
 
 import { execFile, spawn as nodeSpawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:net"
 import { homedir, tmpdir } from "node:os"
-import { join, resolve, sep } from "node:path"
+import { dirname, join, resolve, sep } from "node:path"
 import type { CanaryFactory, CanaryInstance, CanaryResult, CanaryTask } from "./canary.js"
 import { sumTokens } from "./metrics-ledger.js"
 import { parseModel } from "./model-tiers.js"
@@ -43,9 +43,13 @@ export interface DriverDeps {
   removeDir(dir: string): void
   sleep(ms: number): Promise<void>
   now(): number
-  /** Parent environment; passed on to the instance except for the variables it must override. */
+  /** Parent environment; passed on to the instance except for the variables listed in `instanceEnvOf`. */
   env: Record<string, string | undefined>
   password(): string
+  /** Text of a file, or undefined if it is missing. */
+  readFile(path: string): string | undefined
+  /** Writes a file (parent dirs created) with the given permission bits. */
+  writeFile(path: string, content: string, mode: number): void
 }
 
 /** The live server's footprint: ports it may listen on and dirs it uses. A new instance must not overlap. */
@@ -75,6 +79,48 @@ export function liveServerOf(env: Record<string, string | undefined>, home: stri
     join(base("XDG_CACHE_HOME", ".cache"), "opencode"),
   ]
   return { ports, dirs }
+}
+
+/** A file of the parent's OpenCode dir: `$xdgKey` or the home default, then `opencode/<file>`. */
+export function parentFileOf(
+  env: Record<string, string | undefined>,
+  xdgKey: "XDG_CONFIG_HOME" | "XDG_DATA_HOME",
+  fallback: string,
+  file: string,
+  home: string = homedir(),
+): string {
+  return join(env[xdgKey] || join(home, fallback), "opencode", file)
+}
+
+/**
+ * The parent env minus what would point the instance at the live server (OPENCODE_SERVER_*, OPENCODE_PORT),
+ * override its password, or load the parent's config and plugins (OPENCODE_CONFIG*).
+ */
+export function instanceEnvOf(env: Record<string, string | undefined>): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) continue
+    if (key === "OPENCODE_PORT" || key === "OPENCODE_PASSWORD") continue
+    if (key.startsWith("OPENCODE_SERVER_") || key.startsWith("OPENCODE_CONFIG")) continue
+    out[key] = value
+  }
+  return out
+}
+
+/**
+ * The instance's opencode.json: no plugins, no MCP servers. Only the parent's `provider` section, so the
+ * instance reaches the same models. Missing or unparsable parent config: no provider.
+ */
+export function instanceConfigOf(parentConfigText: string | undefined): string {
+  let provider: unknown
+  if (parentConfigText !== undefined) {
+    try {
+      provider = (JSON.parse(parentConfigText) as { provider?: unknown }).provider
+    } catch {
+      provider = undefined
+    }
+  }
+  return `${JSON.stringify(provider === undefined ? {} : { provider }, null, 2)}\n`
 }
 
 const overlaps = (a: string, b: string): boolean => {
@@ -127,9 +173,15 @@ export function instanceFactory(deps: DriverDeps, options: DriverOptions): Canar
   return async (model: string): Promise<CanaryInstance> => {
     const choice = parseModel(model)
     if (!choice) throw new Error(`not a provider/model#variant: ${model}`)
-    const dirs = { data: deps.makeDir("apex-canary-data-"), state: deps.makeDir("apex-canary-state-"), cache: deps.makeDir("apex-canary-cache-") }
+    const dirs = {
+      data: deps.makeDir("apex-canary-data-"),
+      state: deps.makeDir("apex-canary-state-"),
+      cache: deps.makeDir("apex-canary-cache-"),
+      config: deps.makeDir("apex-canary-config-"),
+    }
     const workdirs: string[] = []
     let child: ChildHandle | undefined
+    let authCopy: string | undefined
     let stopped = false
 
     const removeAll = () => {
@@ -144,17 +196,26 @@ export function instanceFactory(deps: DriverDeps, options: DriverOptions): Canar
         for (let i = 0; i < 50 && child.exitCode() === null; i++) await deps.sleep(100)
         if (child.exitCode() === null) child.kill("SIGKILL")
       }
+      if (authCopy) deps.removeDir(authCopy)
       removeAll()
     }
 
     try {
       const port = await deps.freePort()
       assertIsolated(port, Object.values(dirs), options.live)
+      // Minimal config of our own (no plugins, no MCP), with the parent's provider section only.
+      const home = deps.env.HOME
+      deps.writeFile(join(dirs.config, "opencode", "opencode.json"), instanceConfigOf(deps.readFile(parentFileOf(deps.env, "XDG_CONFIG_HOME", ".config", "opencode.json", home))), 0o600)
+      // The parent's auth (provider keys) goes into the instance data dir; stop() deletes it.
+      const parentAuth = deps.readFile(parentFileOf(deps.env, "XDG_DATA_HOME", ".local/share", "auth.json", home))
+      if (parentAuth !== undefined) {
+        authCopy = join(dirs.data, "opencode", "auth.json")
+        deps.writeFile(authCopy, parentAuth, 0o600)
+      }
       const password = deps.password()
-      // The parent env minus OPENCODE_PASSWORD (it would win over ours); XDG_CONFIG_HOME stays inherited.
-      const env: Record<string, string> = {}
-      for (const [key, value] of Object.entries(deps.env)) if (value !== undefined && key !== "OPENCODE_PASSWORD") env[key] = value
+      const env = instanceEnvOf(deps.env)
       Object.assign(env, {
+        XDG_CONFIG_HOME: dirs.config,
         XDG_DATA_HOME: dirs.data,
         XDG_STATE_HOME: dirs.state,
         XDG_CACHE_HOME: dirs.cache,
@@ -276,6 +337,17 @@ export function nodeDeps(env: Record<string, string | undefined> = process.env):
     },
     makeDir: (prefix) => mkdtempSync(join(tmpdir(), prefix)),
     removeDir: (dir) => rmSync(dir, { recursive: true, force: true }),
+    readFile: (path) => {
+      try {
+        return readFileSync(path, "utf8")
+      } catch {
+        return undefined
+      }
+    },
+    writeFile: (path, content, mode) => {
+      mkdirSync(dirname(path), { recursive: true })
+      writeFileSync(path, content, { mode })
+    },
     sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
     now: () => Date.now(),
     env,

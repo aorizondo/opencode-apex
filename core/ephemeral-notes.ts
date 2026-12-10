@@ -19,7 +19,7 @@
 
 import { Effect, type Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
-import { APEX_EPHEMERAL_META } from "./apex-prompts.js"
+import { APEX_EPHEMERAL_META, APEX_RECITE_META } from "./apex-prompts.js"
 import { isMemoryTool } from "./memory-track.js"
 
 interface Part {
@@ -52,6 +52,11 @@ function idsOf(message: Msg): string[] {
 /** The note apex sent to wake the agent (core/notes.ts marks it with APEX_EPHEMERAL_META). */
 export function isEphemeralNote(message: Msg): boolean {
   return message.role === "user" && message.metadata?.[APEX_EPHEMERAL_META] === true
+}
+
+/** A person's message: a user message that is not the plan recite block (APEX_RECITE_META, added by plan.ts). */
+function isPersonTurn(message: Msg): boolean {
+  return message.role === "user" && message.metadata?.[APEX_RECITE_META] !== true
 }
 
 /** The turn [start, end) ended with a text answer: a reply after the note, and every tool call has its result. */
@@ -103,7 +108,7 @@ export function dropEphemeralTurns(messages: Msg[], memoryTools: readonly string
   for (let i = 0; i < count; i++) {
     if (!isEphemeralNote(messages[i]!)) continue
     let end = i + 1
-    while (end < count && messages[end]!.role !== "user") end++
+    while (end < count && !isPersonTurn(messages[end]!)) end++
     // No later user message: this is the last user message, the in-flight turn. Nothing after it is a note either.
     if (end >= count) break
     if (completed(messages, i, end) && memoryOnly(messages, i, end, memoryTools) && !referencedAfter(messages, i, end)) {
