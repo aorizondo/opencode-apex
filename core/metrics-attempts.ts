@@ -28,6 +28,7 @@ import {
   type AttemptView,
   type LedgerLine,
   type Outcome,
+  type Risk,
   type StepLine,
   type Tokens,
 } from "./metrics-ledger.js"
@@ -39,6 +40,8 @@ export interface AttemptRef {
   stepID: number
   /** Chosen subagent; comes from the child when linked. */
   role?: string
+  /** Risk declared in the `[step N]` line; exploration only runs on `low`. */
+  risk?: Risk
 }
 
 export interface OpenInput {
@@ -122,7 +125,7 @@ export class AttemptTracker {
       ...(input.line.reviews ? { reviews: input.line.reviews } : {}),
       briefLen: input.briefLen,
     })
-    const ref: AttemptRef = { attemptID, rootID: input.rootID, stepID: input.stepID, role: input.role }
+    const ref: AttemptRef = { attemptID, rootID: input.rootID, stepID: input.stepID, role: input.role, ...(input.line.risk ? { risk: input.line.risk } : {}) }
     const queue = this.queues.get(input.parentSessionID) ?? []
     queue.push({ ref, stepID: input.stepID })
     this.queues.set(input.parentSessionID, queue)
@@ -168,9 +171,22 @@ export class AttemptTracker {
       this.misses.add(childSessionID)
       return undefined
     }
-    const ref: AttemptRef = { attemptID: hit.attemptID, rootID: hit.open.rootID, stepID: hit.open.stepID, role: hit.role }
+    const ref: AttemptRef = {
+      attemptID: hit.attemptID,
+      rootID: hit.open.rootID,
+      stepID: hit.open.stepID,
+      role: hit.role,
+      ...(hit.open.risk ? { risk: hit.open.risk } : {}),
+    }
     this.linked.set(childSessionID, ref)
     return ref
+  }
+
+  /** Exploration draw of a linked child (F4): `explored` = the alternative model was assigned. */
+  explore(childSessionID: string, draw: { explored: boolean; propensity: number; model?: string }): boolean {
+    const ref = this.find(childSessionID)
+    if (!ref) return false
+    return this.write({ t: "explore", v: LEDGER_VERSION, at: this.now(), attemptID: ref.attemptID, ...draw })
   }
 
   /** Child escalation (`tune`): a `tune` line of the attempt. */

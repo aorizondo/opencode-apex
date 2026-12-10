@@ -5,12 +5,15 @@
  * from memory (§8: under 50 ms, no full rescan per call). The panel is Spanish for the person;
  * the advice is terse English for the model.
  *
- * Cards (§8, metrics-cards.ts) and tier proposals (§10, metrics-proposals.ts) are F3. Not here: canary
- * and exploration (F4), decay of old attempts (§7).
+ * F3 adds cards in the stats and advice (metrics-cards.ts) and tier proposals (metrics-proposals.ts).
+ * F4 adds exploration rows (`[explor.]`, separate from live rows) and `/apex-swarm canary`, which only
+ * prints how to run the battery (core/canary.ts). Canary lines never join attempts here.
+ * Not yet: decay of old attempts (§7).
  */
 
 import { readdirSync, statSync } from "node:fs"
 import { join } from "node:path"
+import { canaryCommand } from "./canary.js"
 import {
   appendLine,
   LEDGER_VERSION,
@@ -57,6 +60,9 @@ export interface Done {
   tunes: number
   segments: Partial<Record<Segment, string>>
   text: string
+  /** Exploration draw (F4): explored attempts are shown in their own rows. */
+  explored: boolean
+  propensity?: number
   /** Delegation number of the step: above 1 is a re-delegation (rework, F3, experimental). */
   attempt?: number
 }
@@ -90,6 +96,8 @@ export function toDone(view: AttemptView): Done | undefined {
     tunes: view.tunes.length,
     segments,
     text: [open.rationale, view.closeNote].filter(Boolean).join(" "),
+    explored: view.explore?.explored === true,
+    ...(view.explore ? { propensity: view.explore.propensity } : {}),
     attempt: open.attempt,
   }
 }
@@ -250,20 +258,27 @@ export interface StatRow {
 
 /** Rows per class: member × class, then its segment views (not partitions), then the class baseline. */
 export function statRows(items: readonly Done[], segment?: Segment): StatRow[] {
+  // Exploration (F4) is its own block, with the same prior as the live rows of its class.
+  const live = items.filter((d) => !d.explored)
+  const explored = items.filter((d) => d.explored)
+  return [...rowsOf(live, items, segment, ""), ...rowsOf(explored, items, segment, " [explor.]")]
+}
+
+function rowsOf(items: readonly Done[], all: readonly Done[], segment: Segment | undefined, suffix: string): StatRow[] {
   const rows: StatRow[] = []
   for (const cls of TASK_CLASSES) {
     const inClass = items.filter((d) => d.cls === cls)
     if (inClass.length === 0) continue
-    const m = classRate(inClass)
+    const m = classRate(all.filter((d) => d.cls === cls))
     const members = [...group(inClass, (d) => d.member).entries()].sort(([a], [b]) => a.localeCompare(b))
     for (const [, list] of members) {
-      rows.push({ label: list[0]!.label, cls, cell: cellOf(list, m) })
+      rows.push({ label: `${list[0]!.label}${suffix}`, cls, cell: cellOf(list, m) })
       if (segment) {
         const values = [...group(list, (d) => d.segments[segment] ?? "sin datos").entries()].sort(([a], [b]) => a.localeCompare(b))
-        for (const [value, sub] of values) rows.push({ label: `  ↳ ${value}`, cls, cell: cellOf(sub, m) })
+        for (const [value, sub] of values) rows.push({ label: `  ↳ ${value}${suffix}`, cls, cell: cellOf(sub, m) })
       }
     }
-    rows.push({ label: "(base)", cls, cell: cellOf(inClass, m), base: true })
+    rows.push({ label: `(base)${suffix}`, cls, cell: cellOf(inClass, m), base: true })
   }
   return rows
 }
@@ -460,6 +475,7 @@ export function swarmCommand(argument: string, cache: LedgerCache, now: number):
     appendLine(cache.dir, { t: "baseline", v: LEDGER_VERSION, at: now, member: resolved.member })
     return `[apex · swarm] Baseline de ${resolved.member.split("|").join(" · ")} fijado ahora. Las cifras anteriores dejan de contar para este integrante.`
   }
+  if (sub === "canary") return canaryCommand(rest)
   return USAGE
 }
 
