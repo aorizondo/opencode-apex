@@ -331,14 +331,14 @@ const advisorConfigSchema = z.object({
   // Tope de la actividad del árbol adjunta a cada permiso; lo que no cabe queda para la siguiente vez.
   feed: z
     .object({
-      maxPermissionChars: z.number().int().positive().default(3000),
+      maxPermissionChars: z.number().int().positive().default(1500),
       // Tope de la actividad de las revisiones de fondo (pistas, consultas).
       maxChars: z.number().int().positive().default(12000),
       // Tope duro de la actividad NUEVA que sale en cada petición al advisor: se queda lo más
       // reciente, con «… +N earlier». Si un tope anterior es menor, manda ese.
       maxActivityChars: z.number().int().positive().default(4000),
     })
-    .default(() => ({ maxPermissionChars: 3000, maxChars: 12000, maxActivityChars: 4000 })),
+    .default(() => ({ maxPermissionChars: 1500, maxChars: 12000, maxActivityChars: 4000 })),
   // Sesiones relacionadas, choques en paralelo y fichas (LEARN.md, «Sesiones relacionadas»).
   related: z
     .object({
@@ -395,13 +395,13 @@ const advisorConfigSchema = z.object({
       nudge: z
         .object({
           enabled: z.boolean().default(true),
-          maxTurns: z.number().int().positive().default(15),
-          maxToolCalls: z.number().int().positive().default(20),
-          cooldownMinutes: z.number().positive().default(30),
+          maxTurns: z.number().int().positive().default(20),
+          maxToolCalls: z.number().int().positive().default(150),
+          cooldownMinutes: z.number().positive().default(90),
           // false: el codazo va como prompt (lo ven persona y modelo); true: solo al modelo.
           hidden: z.boolean().default(false),
         })
-        .default(() => ({ enabled: true, maxTurns: 15, maxToolCalls: 20, cooldownMinutes: 30, hidden: false })),
+        .default(() => ({ enabled: true, maxTurns: 20, maxToolCalls: 150, cooldownMinutes: 90, hidden: false })),
       // Wiki de apex (core/wiki.ts): dir por defecto el de core/learn-librarian.ts; apply: lo aprobado
       // (lección, preferencia, corrección) lo escribe apex en la wiki; false: se entrega a la sesión de origen.
       wiki: z.object({ dir: z.string().optional(), apply: z.boolean().default(true) }).default(() => ({ apply: true })),
@@ -421,9 +421,9 @@ const advisorConfigSchema = z.object({
           maxLinesPerPage: z.number().int().positive().default(25),
         })
         .default(() => ({ enabled: true, everyHours: 24, maxLinesPerPage: 25 })),
-      // Dónde van las notas de memoria: "session" despierta a la raíz (por defecto); "fork" las manda a una
-      // copia desechable de la raíz que se borra al acabar (core/memory-fork.ts).
-      deliver: z.enum(["session", "fork"]).default("session"),
+      // Where memory notes go: "session" wakes the root; "fork" sends them to a
+      // throwaway copy of the root, deleted when done (core/memory-fork.ts; acp bridge only, else session).
+      deliver: z.enum(["session", "fork"]).default("fork"),
     })
     .default(() => ({
       enabled: true,
@@ -431,13 +431,13 @@ const advisorConfigSchema = z.object({
       minUserTurns: 6,
       minToolCalls: 12,
       memoryTools: ["hindsight_*", "*memory*", "*ingest*", "*notes*", "*wiki*"],
-      nudge: { enabled: true, maxTurns: 15, maxToolCalls: 20, cooldownMinutes: 30, hidden: false },
+      nudge: { enabled: true, maxTurns: 20, maxToolCalls: 150, cooldownMinutes: 90, hidden: false },
       wiki: { apply: true },
       memoryPaths: ["**/MEMORY.md"],
       beforeCompact: { enabled: true, timeoutMinutes: 3 },
       afterCompact: { enabled: true },
       consolidate: { enabled: true, everyHours: 24, maxLinesPerPage: 25 },
-      deliver: "session" as const,
+      deliver: "fork" as const,
     })),
   // Bibliotecario (apex-librarian): modelo; por defecto un nivel rápido.
   librarian: z
@@ -469,7 +469,7 @@ const advisorConfigSchema = z.object({
   // permiso, para que el advisor reconozca un permiso ya dado en chat normal —
   // igual que un agente con el contexto completo (p. ej. Claude Code en modo auto).
   conversationContext: z.boolean().default(true),
-  conversationMessages: z.number().int().positive().default(10),
+  conversationMessages: z.number().int().positive().default(4),
   // Al acabar un turno en el que decidió con su herramienta, la sesión advisor se
   // marca leída (y se re-archiva) para no salir como "no leída" en la app.
   markRead: z.boolean().default(true),
@@ -629,7 +629,7 @@ export const apexConfigSchema = z.object({
     timeoutMs: 10000,
     processContext: true,
     failover: { breakerAfterFailures: 3, breakerMinutes: 10 },
-    feed: { maxPermissionChars: 3000, maxChars: 12000, maxActivityChars: 4000 },
+    feed: { maxPermissionChars: 1500, maxChars: 12000, maxActivityChars: 4000 },
     related: {
       enabled: true,
       conflictWindowMinutes: 30,
@@ -647,13 +647,13 @@ export const apexConfigSchema = z.object({
       minUserTurns: 6,
       minToolCalls: 12,
       memoryTools: ["hindsight_*", "*memory*", "*ingest*", "*notes*", "*wiki*"],
-      nudge: { enabled: true, maxTurns: 15, maxToolCalls: 20, cooldownMinutes: 30, hidden: false },
+      nudge: { enabled: true, maxTurns: 20, maxToolCalls: 150, cooldownMinutes: 90, hidden: false },
       wiki: { apply: true },
       memoryPaths: ["**/MEMORY.md"],
       beforeCompact: { enabled: true, timeoutMinutes: 3 },
       afterCompact: { enabled: true },
       consolidate: { enabled: true, everyHours: 24, maxLinesPerPage: 25 },
-      deliver: "session" as const,
+      deliver: "fork" as const,
     },
     librarian: { model: "tier:fast" },
   })),
@@ -721,7 +721,7 @@ function resolveValue(value: string): string {
 
     if (envValue !== undefined) return envValue
     if (braceVar && defaultValue !== undefined) return defaultValue
-    if (braceVar) throw new Error(`Variable de entorno requerida no encontrada: ${varName}`)
+    if (braceVar) throw new Error(`Required environment variable not found: ${varName}`)
     return _match // $VAR sin valor y sin default -> mantener original
   })
 }
@@ -816,7 +816,7 @@ export function parseConfigText(text: string, path: string): Record<string, unkn
     console.warn(`[apex] config syntax errors in ${path} (${where}): the affected keys may be missing`)
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error(`Configuración inválida en ${path}: se esperaba un objeto`)
+    throw new Error(`Invalid configuration in ${path}: expected an object`)
   }
   return parsed as Record<string, unknown>
 }
@@ -905,7 +905,7 @@ export async function loadApexConfig(input: {
     try {
       return await loadConfigSource(path)
     } catch (error) {
-      console.warn(`[apex] config ${label} inválida (${path}): ${String(error)} — se ignora`)
+      console.warn(`[apex] config ${label} invalid (${path}): ${String(error)} — ignored`)
       return {}
     }
   }
@@ -921,7 +921,7 @@ export async function loadApexConfig(input: {
   const legacyEnabled = (legacy as Record<string, unknown> | undefined)?.enabled
   if (legacyEnabled !== undefined) {
     console.warn(
-      `[apex] "events.enabled" está obsoleto y se ignora; usa "modules.events" (valor indicado: ${String(legacyEnabled)})`,
+      `[apex] "events.enabled" is obsolete and ignored; use "modules.events" (value given: ${String(legacyEnabled)})`,
     )
   }
   // 0.2.0: el listener HTTP plano desapareció (se cerraba al descargarse el plugin
@@ -940,7 +940,7 @@ export async function loadApexConfig(input: {
   const result = apexConfigSchema.safeParse(merged)
   if (!result.success) {
     const issues = result.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")
-    throw new Error(`Configuración inválida (merge inline+global+local): ${issues}`)
+    throw new Error(`Invalid configuration (merge inline+global+local): ${issues}`)
   }
 
   // grants.allow y grants.profileTests solo cuentan desde la global o la inline: el fichero del
@@ -966,7 +966,7 @@ export async function loadConfig(path: string): Promise<ApexConfig> {
   const result = apexConfigSchema.safeParse(raw)
   if (!result.success) {
     const issues = result.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")
-    throw new Error(`Configuración inválida en ${path}: ${issues}`)
+    throw new Error(`Invalid configuration in ${path}: ${issues}`)
   }
   return resolveEnvVariables(result.data)
 }

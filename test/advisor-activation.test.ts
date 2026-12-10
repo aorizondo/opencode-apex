@@ -134,5 +134,17 @@ try {
 }
 
 // ===========================================================================
+// Caché del advisor: clave = agente + acción + recursos normalizados; los procesos solo en kill.
+{
+  const { generateCacheKey } = await import(`${APEX}/advisor.ts`)
+  const same = generateCacheKey("build", "shell", ["ls -la"], "")
+  check("caché: recursos con espacios sobrantes → misma clave", same === generateCacheKey("build", "shell", ["ls -la", "ls -la "], ""))
+  check("caché: otro agente → otra clave", same !== generateCacheKey("plan", "shell", ["ls -la"], ""))
+  check("caché: orden de los recursos no cambia la clave", generateCacheKey("build", "shell", ["a", "b"], "") === generateCacheKey("build", "shell", ["b", "a"], ""))
+  check("caché: sin procesos, la clave no depende de la conversación", same === generateCacheKey("build", "shell", ["ls -la"]))
+  const kill = generateCacheKey("build", "shell", ["kill 1234"], "PID 1234 · user")
+  check("caché: kill con otro proceso afectado → otra clave", kill !== generateCacheKey("build", "shell", ["kill 1234"], "PID 1234 · other"))
+}
+
 console.log(`\n${passed} pasan, ${failed} fallan`)
 if (failed > 0) process.exit(1)

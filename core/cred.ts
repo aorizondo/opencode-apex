@@ -187,24 +187,24 @@ export function createCredStore(options: CredStoreOptions): CredStore {
 
   return {
     set: (name, value) => {
-      if (!name.trim()) throw new Error("apex cred: el nombre no puede estar vacío")
+      if (!name.trim()) throw new Error("apex cred: name must not be empty")
       if (value.length < minLength) {
         throw new Error(
-          `apex cred: el valor es demasiado corto (${value.length} < ${minLength}); ` +
-            `un secreto débil redactaría coincidencias normales del texto`,
+          `apex cred: value too short (${value.length} < ${minLength}); ` +
+            `a weak secret would redact ordinary text matches`,
         )
       }
       entries.set(name, normalizeEntry({ name, value, password: value, kind: "generic" }))
     },
     setEntry: (entry) => {
-      if (!entry.name?.trim()) throw new Error("apex cred: el nombre no puede estar vacío")
+      if (!entry.name?.trim()) throw new Error("apex cred: name must not be empty")
       const normalized = normalizeEntry(entry)
       const secrets = secretValuesOf(normalized)
-      if (secrets.length === 0) throw new Error("apex cred: la entrada no tiene ningún valor secreto")
+      if (secrets.length === 0) throw new Error("apex cred: entry has no secret value")
       if (secrets.every((v) => v.length < minLength)) {
         throw new Error(
-          `apex cred: todos los secretos son demasiado cortos (< ${minLength}); ` +
-            `un secreto débil redactaría coincidencias normales del texto`,
+          `apex cred: all secrets too short (< ${minLength}); ` +
+            `a weak secret would redact ordinary text matches`,
         )
       }
       entries.set(normalized.name, normalized)

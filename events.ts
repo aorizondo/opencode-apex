@@ -24,6 +24,8 @@
  */
 
 import { homedir } from "node:os"
+import { mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { Effect, Stream } from "effect"
 import type { Scope } from "effect"
 import { emit, subscribe } from "./core/bus.js"
@@ -35,7 +37,7 @@ import { evaluateCondition, type RuleCondition } from "./core/conditions.js"
 import { readOrCreateTemplate } from "./core/templates.js"
 import { ADVISOR_AGENT_ID } from "./core/advisor-agent.js"
 import { countStat } from "./core/tour-stats.js"
-import { curlExample, resolveServerEndpoint, type ServerEndpoint } from "./core/server-endpoint.js"
+import { curlExample, resolveServerEndpoint, stateDirectory, type ServerEndpoint } from "./core/server-endpoint.js"
 import {
   ensureRunnerAgent,
   makeToolsRunner,
@@ -200,14 +202,14 @@ export async function handleLifecycleEvent(
     if (!isPrimaryCandidate(data)) return
     if (state.autoBoundSessionID === sessionID) return
     await setAutoBoundSession(ctx, state, sessionID)
-    console.log(`[Apex Events] suscripciones auto vinculadas a la sesión principal ${sessionID}`)
+    console.log(`[Apex Events] subscriptions auto-bound to primary session ${sessionID}`)
     return
   }
 
   if (event.type === "session.deleted") {
     if (state.autoBoundSessionID !== sessionID) return
     await setAutoBoundSession(ctx, state, null)
-    console.log(`[Apex Events] sesión principal ${sessionID} cerrada: suscripciones auto desvinculadas`)
+    console.log(`[Apex Events] primary session ${sessionID} closed: subscriptions auto-unbound`)
   }
 }
 
@@ -254,9 +256,73 @@ async function saveSubscriptions(ctx: Plugin.Context, subscriptions: EventSubscr
 }
 
 /** Plantilla por defecto que se escribe si el fichero no existe. */
-export const DEFAULT_EVENT_PROMPT_TEMPLATE = `Evento {{type}} de {{source}} ({{eventID}})
+export const DEFAULT_EVENT_PROMPT_TEMPLATE = `Event {{type}} from {{source}} ({{eventID}})
 Payload: {{payload}}
 `
+
+/** Inline cap for a wake prompt's payload, in chars. Above it the full JSON goes to a file. */
+export const INLINE_PAYLOAD_CAP = 4096
+const PAYLOAD_HEAD_CHARS = 512
+
+/** Where full payloads that do not fit inline are kept (0600 files). */
+export function payloadDirectory(): string {
+  return join(stateDirectory(), "apex", "events")
+}
+
+/** Payload files kept: older than 7 days are removed; at most 200 remain (oldest go first). */
+export const PAYLOAD_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+export const PAYLOAD_MAX_FILES = 200
+
+/** Best effort: removes stale payload files in `dir`. Never throws. */
+export function prunePayloadDirectory(
+  dir: string = payloadDirectory(),
+  now: number = Date.now(),
+  maxAgeMs: number = PAYLOAD_MAX_AGE_MS,
+  maxFiles: number = PAYLOAD_MAX_FILES,
+): void {
+  try {
+    const files = readdirSync(dir)
+      .filter((name) => name.endsWith(".json"))
+      .map((name) => {
+        const path = join(dir, name)
+        return { path, mtime: statSync(path).mtimeMs }
+      })
+      .sort((a, b) => a.mtime - b.mtime)
+    const kept: typeof files = []
+    for (const file of files) {
+      if (now - file.mtime > maxAgeMs) {
+        try { unlinkSync(file.path) } catch { kept.push(file) }
+      } else kept.push(file)
+    }
+    for (const file of kept.slice(0, Math.max(0, kept.length - maxFiles))) {
+      try { unlinkSync(file.path) } catch { /* best effort */ }
+    }
+  } catch {
+    // best effort: a missing or unreadable directory is not an error
+  }
+}
+
+/**
+ * Payload JSON for a prompt: whole if within the cap; above it, a head plus the path of the
+ * file holding the full JSON. Event IDs come from callers, so the file name is sanitized.
+ */
+export function inlinePayloadJson(
+  event: Pick<InternalEvent, "eventID" | "payload">,
+  dir: string = payloadDirectory(),
+): string {
+  const json = JSON.stringify(event.payload)
+  if (json.length <= INLINE_PAYLOAD_CAP) return json
+  const head = json.slice(0, PAYLOAD_HEAD_CHARS)
+  const file = join(dir, `${event.eventID.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 128)}.json`)
+  try {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(file, json, { mode: 0o600 })
+    prunePayloadDirectory(dir)
+    return `${head}… [${json.length} chars; full payload: ${file}]`
+  } catch (error) {
+    return `${head}… [${json.length} chars; not saved: ${String(error)}]`
+  }
+}
 
 /**
  * Resuelve el texto de la plantilla: fichero si `promptTemplateFile` está
@@ -280,13 +346,13 @@ export function resolveTemplate(
   return subscription.promptTemplate
 }
 
-export function renderPromptTemplate(template: string, event: InternalEvent): string {
+export function renderPromptTemplate(template: string, event: InternalEvent, dir?: string): string {
   return template
     .replace(/\{\{eventID\}\}/g, event.eventID)
     .replace(/\{\{source\}\}/g, event.source)
     .replace(/\{\{type\}\}/g, event.type ?? "")
-    // `{{payload}}` a secas: el payload entero en JSON (lo usa la plantilla por defecto).
-    .replace(/\{\{payload\}\}/g, () => JSON.stringify(event.payload))
+    // `{{payload}}` alone: the whole payload as JSON, capped (used by the default template).
+    .replace(/\{\{payload\}\}/g, () => inlinePayloadJson(event, dir))
     .replace(/\{\{payload\.([^}]+)\}\}/g, (_match, path) => {
       const value = path.split(".").reduce((acc: unknown, key: string) => {
         return (acc as Record<string, unknown>)?.[key]
@@ -297,13 +363,14 @@ export function renderPromptTemplate(template: string, event: InternalEvent): st
     })
 }
 
-/** Get default prompt for event */
-function getDefaultPrompt(event: InternalEvent): string {
+/** Default prompt (no template): JSON envelope; an oversized payload becomes head + file path. */
+function getDefaultPrompt(event: InternalEvent, dir?: string): string {
+  const whole = JSON.stringify(event.payload).length <= INLINE_PAYLOAD_CAP
   return JSON.stringify({
     eventID: event.eventID,
     source: event.source,
     type: event.type,
-    payload: event.payload,
+    payload: whole ? event.payload : inlinePayloadJson(event, dir),
     timestamp: new Date(event.timestamp).toISOString(),
   }, null, 2)
 }
@@ -335,7 +402,7 @@ async function deliverToSubscription(
   const targetSession = resolveTargetSession(state, subscription)
   if (!targetSession) {
     console.warn(
-      `[Apex Events] suscripción ${subscription.id} sin sesión destino (sessionID vacío y sin sesión principal activa)`,
+      `[Apex Events] subscription ${subscription.id} has no target session (empty sessionID, no active primary session)`,
     )
     return false
   }
@@ -453,32 +520,11 @@ function registerCallbackEndpointTool(
       editor.add({
         name: "apex_callback_endpoint",
         description:
-          "Returns how an external program (script, cron, systemd, n8n, webhook relay) reaches THIS OpenCode " +
-          "server: base URL, the apex RPC URLs for this project (events.ingest to notify events that wake an " +
-          "agent, tools.run to run OpenCode tools), Basic auth and where to read the password (never the " +
-          "password itself), plus curl examples. Call it before writing any external script or loop.",
+          "How external programs reach this OpenCode server: baseUrl, rpc URLs for this project (ingest wakes " +
+          "agents, toolsRun runs tools), publicUrl/publicRpc for remote senders, auth (Basic; password location only, " +
+          "never the value), curl examples. Call before writing any external script or loop.",
         input: { type: "object", properties: {}, additionalProperties: false },
-        output: {
-          type: "object",
-          properties: {
-            baseUrl: { type: ["string", "null"], description: "Server base URL, as reachable from this machine" },
-            source: { type: ["string", "null"], description: "Where baseUrl came from: config | service | argv" },
-            publicUrl: { type: ["string", "null"], description: "URL for senders on other machines (tunnel/proxy)" },
-            publicUrlSource: {
-              type: ["string", "null"],
-              description:
-                "runtime (apex_set_callback_url) | config | service-remote (OpenCode remote access: " +
-                "`opencode service set remote true`)",
-            },
-            publicRpc: { type: ["object", "null"], description: "The rpc URLs over publicUrl, for remote senders" },
-            directory: { type: "string", description: "Value of location[directory] for every call" },
-            auth: { type: "object", description: "Basic opencode:<password>; password says where it is, password.shell prints it" },
-            rpc: { type: "object", description: "Full URLs: ingest, toolsRun, status, ping" },
-            examples: { type: "object", description: "Ready-to-run curl for ingest and toolsRun" },
-            hint: { type: "string" },
-          },
-          additionalProperties: true,
-        },
+        output: { type: "object" },
         execute: () =>
           Effect.sync(() => {
             const current = endpoint()
@@ -516,29 +562,18 @@ function registerSetCallbackUrlTool(
       editor.add({
         name: "apex_set_callback_url",
         description:
-          "Sets (or clears) the public URL through which programs on OTHER machines reach this OpenCode " +
-          "server, e.g. a tunnel (cloudflared/ngrok) pointing at its base URL. It is persisted and shown by " +
-          "apex_callback_endpoint. Pass null to clear it. Precedence: runtime > config > OpenCode remote " +
-          "access (found on its own; usually there is no need to set it).",
+          "Set (or clear with null) the public URL that programs on OTHER machines use to reach this server " +
+          "(tunnel or proxy to its base URL). Persisted; shown by apex_callback_endpoint. Precedence: runtime > " +
+          "config > OpenCode remote access (usually unneeded). Returns {publicUrl, baseUrl}.",
         input: {
           type: "object",
           properties: {
-            url: {
-              type: ["string", "null"],
-              description: "Public base URL of the server (e.g. https://x.trycloudflare.com) or null to clear",
-            },
+            url: { type: ["string", "null"], description: "Public base URL, e.g. https://x.trycloudflare.com; null clears" },
           },
           required: ["url"],
           additionalProperties: false,
         },
-        output: {
-          type: "object",
-          properties: {
-            publicUrl: { type: ["string", "null"] },
-            baseUrl: { type: ["string", "null"] },
-          },
-          additionalProperties: false,
-        },
+        output: { type: "object" },
         execute: (rawInput: unknown) =>
           Effect.promise(async () => {
             const input = rawInput as { url?: string | null }
@@ -558,17 +593,18 @@ function registerSubscribeTool(ctx: Plugin.Context): Effect.Effect<void, never, 
     yield* ctx.tool.transform((editor) => {
     editor.add({
       name: "apex_subscribe",
-      description: "Create an event subscription with filters. Captures sessionID from execution context.",
+      description:
+        "Subscribe this session to events. Matching events are delivered to it (wakes it). Bound to the calling session. Returns {id}.",
       input: {
         type: "object",
         properties: {
           filters: {
             type: "array",
-            description: "Filter conditions to match events",
+            description: "All must match; none = every event. pattern for matches (regex)",
             items: {
               type: "object",
               properties: {
-                field: { type: "string" },
+                field: { type: "string", description: "e.g. source, type, payload.repo" },
                 operator: {
                   type: "string",
                   enum: ["equals", "contains", "matches", "gt", "lt", "in", "notIn", "exists", "notExists"],
@@ -580,21 +616,17 @@ function registerSubscribeTool(ctx: Plugin.Context): Effect.Effect<void, never, 
               additionalProperties: false,
             },
           },
-          agent: { type: "string", description: "Agent to switch the target session to before delivering (the switch persists)" },
-          promptTemplate: { type: "string", description: "Inline prompt template with {{payload}}, {{payload.x}}, {{source}}, {{type}}, {{eventID}} placeholders" },
-          promptTemplateFile: { type: "string", description: "Path to a prompt template file (takes priority over promptTemplate)" },
-          deliverAs: { type: "string", enum: ["synthetic", "prompt"], description: "Deliver as synthetic message or user prompt (default prompt)" },
-          resume: { type: "boolean", description: "Synthetic only: wake the agent loop so the model processes the message (default false = passive)" },
-          delivery: { type: "string", enum: ["queue", "steer"], description: "Inbox delivery mode when deliverAs=prompt (default queue)" },
-          priority: { type: "number", description: "Subscription priority" },
+          agent: { type: "string", description: "Switch the session to this agent before delivery (persists)" },
+          promptTemplate: { type: "string", description: "Prompt text. Placeholders: {{type}} {{source}} {{eventID}} {{payload}} {{payload.<field>}}" },
+          promptTemplateFile: { type: "string", description: "Template file; wins over promptTemplate" },
+          deliverAs: { type: "string", enum: ["synthetic", "prompt"], description: "Default prompt" },
+          resume: { type: "boolean", description: "synthetic only: wake the model (default false)" },
+          delivery: { type: "string", enum: ["queue", "steer"], description: "prompt only (default queue)" },
+          priority: { type: "number" },
         },
         additionalProperties: false,
       },
-      output: {
-        type: "object",
-        properties: { id: { type: "string" } },
-        required: ["id"],
-      },
+      output: { type: "object" },
       execute: (rawInput: unknown, toolCtx: { sessionID: string }) =>
         Effect.promise(async () => {
         const input = rawInput as {
@@ -646,18 +678,14 @@ function registerUnsubscribeTool(ctx: Plugin.Context): Effect.Effect<void, never
     yield* ctx.tool.transform((editor) => {
       editor.add({
         name: "apex_unsubscribe",
-        description: "Remove an event subscription by ID",
+        description: "Remove a subscription by id. Config (static) subscriptions are readonly. Returns {success}.",
         input: {
           type: "object",
-          properties: { id: { type: "string", description: "Subscription ID to remove" } },
+          properties: { id: { type: "string", description: "Subscription id" } },
           required: ["id"],
           additionalProperties: false,
         },
-        output: {
-          type: "object",
-          properties: { success: { type: "boolean" } },
-          required: ["success"],
-        },
+        output: { type: "object" },
         execute: (rawInput: unknown) =>
           Effect.promise(async () => {
             const input = rawInput as { id: string }
@@ -693,15 +721,9 @@ function registerListSubscriptionsTool(
     yield* ctx.tool.transform((editor) => {
       editor.add({
         name: "apex_list_subscriptions",
-        description: "List all event subscriptions. Static subscriptions from config are marked readonly.",
+        description: "List subscriptions. Config ones come first and are readonly.",
         input: { type: "object", properties: {}, additionalProperties: false },
-        output: {
-          type: "object",
-          properties: {
-            subscriptions: { type: "array", items: { type: "object" } },
-          },
-          required: ["subscriptions"],
-        },
+        output: { type: "object" },
         execute: () =>
           Effect.promise(async () => {
             // Las de config (readonly: true) primero, igual que en la entrega.
@@ -845,7 +867,7 @@ export function register(
     })
     if (restored) {
       state.autoBoundSessionID = restored
-      console.log(`[Apex Events] sesión principal restaurada: ${restored}`)
+      console.log(`[Apex Events] primary session restored: ${restored}`)
     } else {
       yield* Effect.promise(() => setAutoBoundSession(ctx, state, null))
     }
@@ -892,7 +914,7 @@ export function register(
     const current = endpoint()
     console.log(
       `[Apex Events] Event system initialized · RPC ${current.baseUrl ?? "(server URL unknown)"} · ` +
-        `tools.run ${eventsConfig.tools.enabled ? `on (agente ${eventsConfig.tools.agent})` : "off"}`,
+        `tools.run ${eventsConfig.tools.enabled ? `on (agent ${eventsConfig.tools.agent})` : "off"}`,
     )
 
     // Finalizer: cleanup when the plugin scope closes

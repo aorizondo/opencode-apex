@@ -11,6 +11,7 @@ const ADV = await import(`${APEX}/core/advisor-session.ts`)
 const { apexConfigSchema } = await import(`${APEX}/core/config.ts`)
 const { DEFAULT_MEMORY_TOOLS } = await import(`${APEX}/core/memory-track.ts`)
 const { Effect } = await import("effect")
+const SS = await import(`${APEX}/core/silent-sentinel.ts`)
 
 let passed = 0
 let failed = 0
@@ -28,7 +29,15 @@ console.log("## Entrega por config")
 check("sin valor: session", F.noteRoute(undefined) === "session")
 check("\"fork\": fork", F.noteRoute("fork") === "fork")
 check("valor desconocido: session", F.noteRoute("x") === "session")
-check("schema: por defecto session", apexConfigSchema.parse({}).advisor?.learn?.deliver === "session", apexConfigSchema.parse({}).advisor?.learn)
+SS.resetSilentSentinel()
+SS.markBridgeProvider("acp-test")
+SS.noteSessionModel("ses_bridge", "acp-test")
+SS.noteSessionModel("ses_other", "openai-test")
+check("ruta efectiva: fork con puente acp → fork", (await F.effectiveRoute(undefined, "fork", "ses_bridge")) === "fork")
+check("ruta efectiva: fork sin puente → session", (await F.effectiveRoute(undefined, "fork", "ses_other")) === "session")
+check("ruta efectiva: fork con sesión desconocida → session", (await F.effectiveRoute(undefined, "fork", "ses_unknown")) === "session")
+check("ruta efectiva: session con puente → session", (await F.effectiveRoute(undefined, "session", "ses_bridge")) === "session")
+check("schema: por defecto fork", apexConfigSchema.parse({}).advisor?.learn?.deliver === "fork", apexConfigSchema.parse({}).advisor?.learn)
 check(
   "schema: acepta fork",
   apexConfigSchema.parse({ advisor: { learn: { deliver: "fork" } } }).advisor?.learn?.deliver === "fork",
@@ -60,7 +69,7 @@ check("nota: encabezado propio en inglés y luego la nota", text.startsWith(F.FO
 check("encabezado: pide solo memoria, no tocar ficheros y zero text", F.FORK_NOTE_HEAD.includes("memory tools") && F.FORK_NOTE_HEAD.includes("touch files") && F.FORK_NOTE_HEAD.includes("zero text"))
 check("encabezado: es una nota de apex (lo lee el filtro de centinela)", F.FORK_NOTE_HEAD.startsWith("Silent note:"))
 const bridgeText = F.forkNoteText("NOTA", true)
-check("raíz del puente: encabezado con U+200B, sin «zero text», con la nota al final", bridgeText.includes("​") && !bridgeText.includes("zero text") && bridgeText.includes("Only for an apex note") && bridgeText.endsWith("\n\nNOTA"), bridgeText)
+check("raíz del puente: encabezado con U+200B, sin «zero text», con la nota al final", bridgeText.includes("​") && !bridgeText.includes("zero text") && bridgeText.includes("Apex notes only") && bridgeText.endsWith("\n\nNOTA"), bridgeText)
 check("raíz normal: la nota no cambia", F.forkNoteText("NOTA", false) === text)
 
 console.log("\n## Permiso dentro de la copia")
@@ -154,7 +163,7 @@ console.log("\n## Flujo con E/S falsa")
     f.calls,
   )
   check("éxito: la nota lleva el encabezado y la nota", f.sent.length === 1 && f.sent[0] === F.forkNoteText("NOTA"), f.sent)
-  check("éxito: el log tiene duración", f.logs.some((l) => /\d+ s\)/.test(l)) && f.logs.some((l) => l.includes("borrada")), f.logs)
+  check("éxito: el log tiene duración", f.logs.some((l) => /\d+ s\)/.test(l)) && f.logs.some((l) => l.includes("deleted")), f.logs)
 }
 {
   const f = fakeIO({ turn: Promise.resolve("failed") })
@@ -204,7 +213,7 @@ console.log("\n## Flujo con E/S falsa")
   } catch {
     threw = true
   }
-  check("DELETE lanza: no lanza y deja el aviso", !threw && out === "succeeded" && f.logs.some((l) => l.includes("NO se pudo borrar")), { threw, out, logs: f.logs })
+  check("DELETE lanza: no lanza y deja el aviso", !threw && out === "succeeded" && f.logs.some((l) => l.includes("could NOT be deleted")), { threw, out, logs: f.logs })
 }
 
 console.log("\n## Fin de turno (versión viva, eventos simulados)")

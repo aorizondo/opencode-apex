@@ -210,12 +210,12 @@ export function renderHintRequest(input: HintRequestInput): string {
   const relatedLines = input.related.map((hit) => {
     const when = hit.active ? "active" : "earlier"
     const shared = hit.shared.length > 0 ? ` · shared: ${hit.shared.join(", ")}` : ""
-    return `- «${hit.title ?? hit.rootID}»${hit.project ? ` (${hit.project})` : ""} · ${when}${shared}`
+    return `- "${hit.title ?? hit.rootID}"${hit.project ? ` (${hit.project})` : ""} · ${when}${shared}`
   })
   const text = [
     `Background review (requestID=${input.requestID}, session ${input.rootID}).`,
     "Usually say NOTHING; no tool call.",
-    "Hint only with a checkable source: apex_advisor_hint (requestID, text short, source).",
+    "Hint only with a checkable source: apex_advisor_hint (requestID, text, source).",
     "Stale card: apex_advisor_card (3-5 lines).",
     input.gateNote ? `Hints: ${input.gateNote}.` : "",
     "",
@@ -300,7 +300,7 @@ export function renderSessionCard(
   groups: readonly (readonly string[])[],
   now: number,
 ): string {
-  const head = `Card ${card.rootID} · «${card.title ?? "untitled"}»${card.project ? ` · project ${card.project}` : ""} · activity ${ago(card.lastActivityAt, now)}`
+  const head = `Card ${card.rootID} · "${card.title ?? "untitled"}"${card.project ? ` · project ${card.project}` : ""} · activity ${ago(card.lastActivityAt, now)}`
   const self = card.rootID === viewer.rootID
   const full = self || sameGroup(viewer.project, card.project, groups) || (viewer.project !== undefined && viewer.project === card.project)
   if (!full) return `${head}\n(resources and summary are shown only within the same project group)`
@@ -370,11 +370,11 @@ function toolsFor(deps: ToolDeps): ToolSpec[] {
     },
     {
       name: HINT_TOOL,
-      description: "Hint the work session of review requestID (advisor only). Source required.",
+      description: "Hint the work session of review requestID (advisor only).",
       properties: {
         requestID: { type: "string", description: "review requestID" },
         text: { type: "string", description: "what to do or where to look" },
-        source: { type: "string", description: "concrete source" },
+        source: { type: "string", description: "required; checkable" },
       },
       required: ["requestID", "text", "source"],
       run: async (input, sessionID) => deps.hint(sessionID, str(input.requestID), input.text, input.source),

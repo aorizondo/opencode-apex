@@ -188,11 +188,11 @@ try {
   console.log("\n## Formulario de aprobación")
 
   const text = await c.pendingText("root_a")
-  check("/learn-pending abre un formulario con lo que está en cola", text.includes("Te pedí aprobar 1") && log.drafts.length === 1)
+  check("/learn-pending abre un formulario con lo que está en cola", text.includes("I asked you to approve 1") && log.drafts.length === 1)
   check("el formulario queda pendiente en la ficha", deps.parcel.read("root_a").forms!.some((f: { kind: string; state: string }) => f.kind === "learn-approval" && f.state === "pending"))
 
   const applied = await c.formAnswered("root_a", "frm_1", { kind: "answered", answer: { approve: [lessonId] } })
-  check("aprobada: se entrega a la sesión de origen", /entregada/.test(applied?.person ?? "") && /delivered to origin/.test(applied?.model ?? "") && log.notes.some(([sid, t]) => sid === "root_a" && t.includes("Usa el puerto 8081")))
+  check("aprobada: se entrega a la sesión de origen", /delivered to origin/.test(applied?.person ?? "") && /delivered to origin/.test(applied?.model ?? "") && log.notes.some(([sid, t]) => sid === "root_a" && t.includes("Usa el puerto 8081")))
   check("la propuesta queda delegada", S.readProposals(dir).find((p: { id: string }) => p.id === lessonId)?.status === "delegated")
   check("contestar dos veces no aplica dos veces", (await c.formAnswered("root_a", "frm_1", { kind: "answered", answer: { approve: [lessonId] } })) === null)
 
@@ -207,7 +207,7 @@ try {
   const skillText = await c.formAnswered("root_a", `frm_${log.drafts.length}`, { kind: "answered", answer: { approve: [skill.id] } })
   const skillPath = join(dir, "skills", "learned-revisar-migraciones", "SKILL.md")
   check("skill aprobada: escrita en el almacén de apex", existsSync(skillPath) && readFileSync(skillPath, "utf8").includes("Paso 2: aplicar."), skillText?.person ?? "")
-  check("skill aprobada: persona en español, modelo en inglés", /creada/.test(skillText?.person ?? "") && /created/.test(skillText?.model ?? ""))
+  check("skill aprobada: persona y modelo en inglés", /created/.test(skillText?.person ?? "") && /created/.test(skillText?.model ?? ""))
   check("skill aprobada: se recargan las skills", log.reloads >= 1)
 
   // Rechazo explícito (no marcar) y cancelación
@@ -222,13 +222,13 @@ try {
     return found
   })()
   const rejectText = await c.formAnswered("root_a", `frm_${log.drafts.length}`, { kind: "answered", answer: {} })
-  check("no marcar = rechazar", /rechazada/.test(rejectText?.person ?? "") && /rejected:/.test(rejectText?.model ?? "") && S.readProposals(dir).find((p: { id: string }) => p.id === other.id)?.status === "rejected")
+  check("no marcar = rechazar", /rejected: /.test(rejectText?.person ?? "") && /rejected:/.test(rejectText?.model ?? "") && S.readProposals(dir).find((p: { id: string }) => p.id === other.id)?.status === "rejected")
 
   await c.fire("root_a")
   await c.propose("adv_1", requestIDOf(log.advisorPrompts.at(-1)![1]), [{ type: "lesson", title: "Otra regla", body: "Regla.", evidence: "«regla»" }])
   const third = S.readProposals(dir).find((p: { title: string }) => p.title === "Otra regla")
   c.stage("lib_1", { proposalID: third.id, action: "discard" })
-  check("descartada por el bibliotecario: no sale en el formulario", /No hay propuestas pendientes/.test(await c.pendingText("root_a")))
+  check("descartada por el bibliotecario: no sale en el formulario", /No proposals waiting/.test(await c.pendingText("root_a")))
 
   // =========================================================================
   console.log("\n## Respuestas raras")
@@ -239,16 +239,16 @@ try {
   c.stage("lib_1", { proposalID: fourth.id, action: "create" })
   await c.pendingText("root_a")
   const openID = `frm_${log.drafts.length}`
-  check("ya hay un formulario abierto: no abre otro", /Ya hay un formulario/.test(await c.pendingText("root_a")))
+  check("ya hay un formulario abierto: no abre otro", /already open/.test(await c.pendingText("root_a")))
   const cancelled = await c.formAnswered("root_a", openID, { kind: "cancelled" })
-  check("cancelado: nada cambia (persona en español)", /No contestaste/.test(cancelled?.person ?? ""))
+  check("cancelado: nada cambia (texto para la persona)", /Not answered/.test(cancelled?.person ?? ""))
   check("cancelado: el modelo lo lee en inglés", /Not answered/.test(cancelled?.model ?? ""))
   check("la propuesta sigue en cola tras cancelar", S.readProposals(dir).find((p: { id: string }) => p.id === fourth.id)?.status === "staged")
   // Tras cancelar, se abre otro formulario; su respuesta con forma inválida no aplica nada.
   await c.pendingText("root_a")
   const invalidID = `frm_${log.drafts.length}`
   const invalid = await c.formAnswered("root_a", invalidID, { kind: "answered", answer: { approve: 5 } })
-  check("respuesta de forma inválida: no aplica (persona en español)", /no es válida/.test(invalid?.person ?? ""))
+  check("respuesta de forma inválida: no aplica (texto para la persona)", /Invalid form answer/.test(invalid?.person ?? ""))
   check("respuesta de forma inválida: el modelo lo lee en inglés", /invalid/.test(invalid?.model ?? ""))
   check("la propuesta sigue en cola tras una respuesta inválida", S.readProposals(dir).find((p: { id: string }) => p.id === fourth.id)?.status === "staged")
 
@@ -256,7 +256,7 @@ try {
   console.log("\n## Vuelta atrás y conciliación")
 
   const rolled = await c.rollback("last")
-  check("vuelta atrás: deshace la última escritura de skill", /borrada|restaurada/.test(rolled) && !existsSync(skillPath))
+  check("vuelta atrás: deshace la última escritura de skill", /deleted|restored/.test(rolled) && !existsSync(skillPath))
   check("la vuelta atrás recarga las skills", log.reloads >= 2)
 
   {
@@ -285,8 +285,8 @@ try {
     const item = S.readProposals(dir).find((p: { title: string }) => p.title === "Regla de servidor")
     c3.stage("lib_1", { proposalID: item.id, action: "create" })
     const shown = c3.show(item.id)
-    check("/learn-show: cuerpo y evidencia completos", shown.includes("Cuerpo visible en el formulario.") && shown.includes("evidencia: «regla»"))
-    check("/learn-show: id desconocido", /No hay ninguna propuesta/.test(c3.show("prop_nope")))
+    check("/learn-show: cuerpo y evidencia completos", shown.includes("Cuerpo visible en el formulario.") && shown.includes("evidence: «regla»"))
+    check("/learn-show: id desconocido", /No proposal with id/.test(c3.show("prop_nope")))
 
     await c3.pendingText("root_a")
     const stamped = (f3["root_a"] ?? []).find((f: { kind: string }) => f.kind === "learn-approval")
@@ -341,7 +341,7 @@ try {
   const dupID = mine().at(-1).id
   ca.stage("lib_1", { proposalID: dupID, action: "create" })
   const dupOut = await ca.approve("root_w", [dupID])
-  check("duplicado: no reescribe la página y lo dice", /ya estaba/.test(dupOut) && wikiWrites().length === 1, dupOut)
+  check("duplicado: no reescribe la página y lo dice", /already there/.test(dupOut) && wikiWrites().length === 1, dupOut)
 
   await proposeWiki([{ type: "preference", title: "Respuestas cortas", body: "Responde corto.", evidence: "dijo «responde corto»" }])
   const shortID = mine().at(-1).id
@@ -352,10 +352,10 @@ try {
   check("segunda preferencia: se añade y la página anterior queda copiada", withShort.includes("Responde corto") && !!lastWrite?.backup && existsSync(lastWrite.backup))
 
   const undo1 = await ca.rollback("last")
-  check("vuelta atrás (last): restaura User sin la última línea", /restaurada/.test(undo1) && !readFileSync(user, "utf8").includes("Responde corto") && readFileSync(user, "utf8").includes("Dry-run primero"), undo1)
+  check("vuelta atrás (last): restaura User sin la última línea", /restored/.test(undo1) && !readFileSync(user, "utf8").includes("Responde corto") && readFileSync(user, "utf8").includes("Dry-run primero"), undo1)
   const undo2 = await ca.rollback("wiki")
-  check("vuelta atrás (wiki): la página era nueva, se borra", /borrada/.test(undo2) && !existsSync(user), undo2)
-  check("nada más que deshacer en la wiki", /no hay escritura de la wiki/.test(await ca.rollback("wiki")))
+  check("vuelta atrás (wiki): la página era nueva, se borra", /deleted/.test(undo2) && !existsSync(user), undo2)
+  check("nada más que deshacer en la wiki", /no wiki write to undo/.test(await ca.rollback("wiki")))
 
   // =========================================================================
   console.log("\n## Consolidación de la wiki")
@@ -374,9 +374,9 @@ try {
   const sentText = cons.log.libPrompts.at(-1) ?? ""
   check("el pase toca: se pide al bibliotecario con el candidato", sent !== null && /requestID=consolidate_/.test(sentText) && sentText.includes("entities/Largo.md · 32 lines (cap 25)"), String(sent))
   check("dentro del intervalo: el temporizador no vuelve a tocar", (await cc.consolidateDue()) === null)
-  check("pase en curso: el forzado no pide otro", /en curso/.test(await cc.consolidateNow()))
+  check("pase en curso: el forzado no pide otro", /already running/.test(await cc.consolidateNow()))
   cc.librarianIdle()
-  check("bibliotecario ocioso: el pase termina y se puede pedir otro", !/en curso/.test(await cc.consolidateNow()))
+  check("bibliotecario ocioso: el pase termina y se puede pedir otro", !/already running/.test(await cc.consolidateNow()))
   check("otro sid: no reescribe", /only the librarian/.test(cc.rewrite("adv_1", { path: "entities/Largo.md", content: "x", reason: "r" })))
   check("ruta fuera de entities/ o índice: rechazada", /only entities\//.test(cc.rewrite("lib_1", { path: "../x.md", content: "x", reason: "r" })) && /only entities\//.test(cc.rewrite("lib_1", { path: "entities/_index.md", content: "x", reason: "r" })))
   check("página inexistente: no se crea", /does not exist/.test(cc.rewrite("lib_1", { path: "entities/Nueva.md", content: "x", reason: "r" })) && !existsSync(join(wc, "entities", "Nueva.md")))
@@ -389,15 +389,15 @@ try {
   const consLedger = S.readLedger(dir).filter((e: { op: string }) => e.op === "consolidate")
   check("registro: op consolidate con la ruta y la copia", consLedger.length === 1 && consLedger[0].path === largoPath && existsSync(consLedger[0].backup))
   const back = await cc.rollback("wiki")
-  check("vuelta atrás: la página vuelve a su versión anterior", /restaurada/.test(back) && readFileSync(largoPath, "utf8") === largo, back)
+  check("vuelta atrás: la página vuelve a su versión anterior", /restored/.test(back) && readFileSync(largoPath, "utf8") === largo, back)
 
   // Sin nada que tocar, no se gasta modelo; con la consolidación apagada, no hace nada.
   const quiet = fake({ wiki: { dir: join(dir, "wiki-vacia"), apply: true }, consolidation: {}, settings: settingsOn })
   const cq = L.createLearnController(quiet.deps)
-  check("wiki limpia: /learn-consolidate lo dice y no pide modelo", /no hay nada que tocar/.test(await cq.consolidateNow()) && quiet.log.libPrompts.length === 0)
+  check("wiki limpia: /learn-consolidate lo dice y no pide modelo", /nothing to change/.test(await cq.consolidateNow()) && quiet.log.libPrompts.length === 0)
   const off = fake({ wiki: { dir: wc, apply: true }, consolidation: {}, settings: { ...settingsOn, consolidate: { ...cfgOn, enabled: false } } })
   const co = L.createLearnController(off.deps)
-  check("consolidación desactivada: no hace nada", /desactivada/.test(await co.consolidateNow()) && (await co.consolidateDue()) === null && off.log.libPrompts.length === 0)
+  check("consolidación desactivada: no hace nada", /is off/.test(await co.consolidateNow()) && (await co.consolidateDue()) === null && off.log.libPrompts.length === 0)
 } finally {
   rmSync(dir, { recursive: true, force: true })
 }

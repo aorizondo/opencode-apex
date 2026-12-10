@@ -41,7 +41,7 @@ export function rewritePlanPath(text: string, home: string, projectDir: string):
   if (from === to) return text
   // Coincide con el directorio y con lo que cuelga de él (`plan/x.md`), no con `planner`.
   const re = new RegExp(`only in:\\s+${escapeRegExp(from)}(?![\\w.-])`, "g")
-  return text.replace(re, () => `in the folder the user names: ${to}, or ${from} by default`)
+  return text.replace(re, () => `in: ${to}, or ${from} by default`)
 }
 
 /**

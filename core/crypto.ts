@@ -147,11 +147,11 @@ function generatePersistedKey(): Buffer {
     writeFileSync(DEFAULT_KEY_FILE, key.toString("base64"), { mode: 0o600 })
     chmodSync(DEFAULT_KEY_FILE, 0o600)
     console.warn(
-      `[apex.redact] No hay clave configurada. Generada clave aleatoria en ${DEFAULT_KEY_FILE}. ` +
-        `Fija "redact.key" en la config (o la env APEX_REDACT_KEY) para una clave estable.`,
+      `[apex.redact] No key configured. Generated random key at ${DEFAULT_KEY_FILE}. ` +
+        `Set "redact.key" in config (or env APEX_REDACT_KEY) for a stable key.`,
     )
   } catch (error) {
-    console.warn(`[apex.redact] No se pudo persistir la clave generada: ${String(error)}`)
+    console.warn(`[apex.redact] Could not persist generated key: ${String(error)}`)
   }
   return key
 }

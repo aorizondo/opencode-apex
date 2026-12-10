@@ -59,24 +59,24 @@ interface Listener {
 export const EVENT_TYPE = {
   name: EVENT_NAME,
   description:
-    "An event that reached this project through apex: a verified webhook (apex_webhook) or an events.ingest call " +
-    "from a script, relay or service. Filter with arguments { source?, type? } (exact match).",
+    "Event reaching this project: verified webhook (apex_webhook) or events.ingest from a script, relay or service. " +
+    "Filter: arguments { source?, type? }, exact match.",
   delivery: ["push"],
   inputSchema: {
     type: "object",
     properties: {
-      source: { type: "string", description: "Only events from this source (github, stripe, the webhook's source...)" },
-      type: { type: "string", description: "Only events of this type (e.g. pull_request.opened)" },
+      source: { type: "string", description: "Exact source (github, stripe, webhook source)" },
+      type: { type: "string", description: "Exact type (e.g. pull_request.opened)" },
     },
     additionalProperties: false,
   },
   payloadSchema: {
     type: "object",
     properties: {
-      id: { type: "string", description: "Event ID (deduplicated by apex)" },
+      id: { type: "string", description: "Dedup ID" },
       source: { type: "string" },
       type: { type: "string" },
-      payload: { type: "object", additionalProperties: true, description: "The event body as received (untrusted data)" },
+      payload: { type: "object", additionalProperties: true, description: "Event body as received (untrusted)" },
       receivedAt: { type: "string", description: "ISO-8601" },
     },
     required: ["id", "source", "payload", "receivedAt"],
@@ -147,9 +147,8 @@ export function createEventsServer(options: { version: string; token: string; ep
       {
         capabilities: { extensions: { [EXTENSION]: {} } } as never,
         instructions:
-          `apex publishes the events that reach this project (verified webhooks, events.ingest) as the "${EVENT_NAME}" ` +
-          `event type. Use it as an automation trigger: { type: "event", server: "apex", event: "${EVENT_NAME}", ` +
-          `args: { source?, type? } }.`,
+          `Project events (verified webhooks, events.ingest) as "${EVENT_NAME}". Trigger: ` +
+          `{ type: "event", server: "apex", event: "${EVENT_NAME}", args: { source?, type? } }.`,
       },
     )
 

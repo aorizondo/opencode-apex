@@ -133,7 +133,7 @@ export async function resolveEndpoint({ cdpUrl = "auto", profileDir: rawProfileD
     try {
       parsed = new URL(cdpUrl)
     } catch {
-      throw new Error(`browser.cdpUrl no es un websocket válido: ${cdpUrl}`)
+      throw new Error(`browser.cdpUrl is not a valid websocket: ${cdpUrl}`)
     }
     return one({
       webSocketDebuggerUrl: parsed.toString(),
@@ -163,13 +163,13 @@ export async function resolveEndpoint({ cdpUrl = "auto", profileDir: rawProfileD
     const actives = await listActive()
     if (actives.length === 0) {
       throw new Error(
-        "Ningún perfil tiene DevToolsActivePort. Activa el debugging remoto en " +
-          "chrome://inspect/#remote-debugging del Chrome que quieras usar.",
+        "No profile has DevToolsActivePort. Enable remote debugging at " +
+          "chrome://inspect/#remote-debugging in the Chrome you want to use.",
       )
     }
     const ordered = [...actives.filter((a) => a.port === 9222), ...actives.filter((a) => a.port !== 9222)]
     const first = ordered[0]
-    if (!first) throw new Error("Ningún perfil tiene DevToolsActivePort.")
+    if (!first) throw new Error("No profile has DevToolsActivePort.")
     return one({
       candidates: ordered.map((a) => ({
         webSocketDebuggerUrl: `ws://127.0.0.1:${a.port}${a.path}`,
@@ -208,9 +208,9 @@ export async function resolveEndpoint({ cdpUrl = "auto", profileDir: rawProfileD
     .catch(() => null)) as { webSocketDebuggerUrl?: string } | null
   if (!version?.webSocketDebuggerUrl) {
     throw new Error(
-      `No hay CDP en ${base}. Si el navegador usa el toggle de ` +
-        `chrome://inspect/#remote-debugging, /json/version da 404 por diseño: ` +
-        `pasa browser.profile o deja browser.cdpUrl en "auto".`,
+      `No CDP at ${base}. If the browser uses the toggle for ` +
+        `chrome://inspect/#remote-debugging, /json/version returns 404 by design: ` +
+        `pass browser.profile or leave browser.cdpUrl as "auto".`,
     )
   }
   return one({

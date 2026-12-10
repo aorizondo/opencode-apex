@@ -101,7 +101,7 @@ export function reviewDue(counts: ReviewCounts, thresholds: ReviewThresholds): b
 /** Aviso de orden con `idle-compact`: la revisión debe correr antes de la compactación. */
 export function idleOrderWarning(learnAfterMinutes: number, idleCompactAfterMinutes?: number): string | undefined {
   if (idleCompactAfterMinutes === undefined || learnAfterMinutes < idleCompactAfterMinutes) return undefined
-  return `advisor.learn.afterIdleMinutes (${learnAfterMinutes}) debe ser menor que idleCompact.afterMinutes (${idleCompactAfterMinutes}): la revisión de aprendizaje tiene que correr antes de compactar`
+  return `advisor.learn.afterIdleMinutes (${learnAfterMinutes}) must be less than idleCompact.afterMinutes (${idleCompactAfterMinutes}): the learning review must run before compaction`
 }
 
 /** Id estable y corto de una propuesta. */
@@ -119,7 +119,7 @@ export function slugify(title: string): string {
     .replace(/^-+|-+$/g, "")
     .slice(0, 48)
     .replace(/-+$/g, "")
-  return slug.length > 0 ? slug : "propuesta"
+  return slug.length > 0 ? slug : "proposal"
 }
 
 /** Nombre de la skill aprendida para un título: prefijo `learned-` (LEARN.md, «Skills aprendidas»). */

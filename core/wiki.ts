@@ -58,10 +58,10 @@ function checkRel(relPath: string): string {
   const parts = rel.split("/")
   const absolute = rel.startsWith("/") || /^[a-zA-Z]:/.test(rel)
   if (absolute || parts.some((part) => part === "" || part === "." || part === "..")) {
-    throw new Error(`ruta fuera de la wiki: «${relPath}»`)
+    throw new Error(`path outside the wiki: "${relPath}"`)
   }
   if (parts.length !== 2 || !(FOLDERS as readonly string[]).includes(parts[0] ?? "") || !parts[1]?.endsWith(".md")) {
-    throw new Error(`solo se escribe en entities/ o log/ (.md): «${relPath}»`)
+    throw new Error(`only entities/ or log/ (.md) can be written: "${relPath}"`)
   }
   return rel
 }
@@ -81,7 +81,7 @@ export function sanitizeName(name: string): string {
     .replace(/^[._-]+|[._-]+$/g, "")
     .slice(0, MAX_NAME)
     .replace(/[._-]+$/g, "")
-  if (!cleaned) throw new Error(`nombre de entidad no válido: «${name}»`)
+  if (!cleaned) throw new Error(`invalid entity name: "${name}"`)
   return cleaned
 }
 
@@ -102,7 +102,7 @@ export function entityPath(dir: string, name: string): string {
 export function appendLog(dir: string, text: string, now: Date = new Date()): string {
   const [first = "", ...rest] = String(text ?? "").trim().split(/\r?\n/)
   const title = first.trim()
-  if (!title) throw new Error("entrada de log vacía")
+  if (!title) throw new Error("empty log entry")
   const body = rest.join("\n").trim()
   const rel = `log/${monthOf(now)}.md`
   const file = join(dir, rel)
@@ -136,9 +136,9 @@ export function upsertEntity(
   now: Date = new Date(),
 ): UpsertResult {
   void now
-  if (!(ENTITY_SECTIONS as readonly string[]).includes(section)) throw new Error(`sección no válida: «${section}»`)
+  if (!(ENTITY_SECTIONS as readonly string[]).includes(section)) throw new Error(`invalid section: "${section}"`)
   const text = String(line ?? "").replace(/\s*[\r\n]+\s*/g, " ").trim().replace(/^-\s+/, "")
-  if (!text) throw new Error("línea vacía")
+  if (!text) throw new Error("empty line")
   const bullet = `- ${text}`
   const rel = entityRelPath(name)
   const file = join(dir, rel)

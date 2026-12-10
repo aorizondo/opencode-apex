@@ -61,9 +61,7 @@ interface IngestedEvent {
 type Args = Record<string, unknown>
 type ToolContext = { sessionID?: string }
 
-const PROVISIONING_HINT =
-  "The device tunnel is being created (first time only, about a minute while its certificate is issued). " +
-  "Call the list action shortly to get the URL."
+const PROVISIONING_HINT = "Device tunnel being created (first time, ~1 min). Call list shortly for the URL."
 
 function str(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined
@@ -76,7 +74,7 @@ function withHint<T extends { url?: string | null; tunnel?: { state?: string; la
     ...result,
     hint:
       state === "error"
-        ? `Tunnel error: ${result.tunnel?.lastError ?? "unknown"}. It retries by itself; check apex_daemon status.`
+        ? `Tunnel error: ${result.tunnel?.lastError ?? "unknown"}. Retries itself; see apex_daemon status.`
         : PROVISIONING_HINT,
   }
 }
@@ -146,7 +144,6 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
             ...(definition.required ? { required: definition.required } : {}),
             additionalProperties: false,
           },
-          output: { type: "object", additionalProperties: true },
           execute: (raw: unknown, toolCtx: ToolContext) =>
             Effect.promise(async () => {
               try {
@@ -158,10 +155,7 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
         } as never)
       })
 
-    const ttl = {
-      type: "number",
-      description: "Minutes until it is removed automatically (omit or 0 = permanent). Use one for anything temporary",
-    }
+    const ttl = { type: "number", description: "Minutes until auto-removal; omit or 0 = permanent" }
     const owner = (args: Args, toolCtx: ToolContext) => ({
       directory,
       sessionID: toolCtx.sessionID ?? null,
@@ -171,17 +165,16 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
     yield* tool({
       name: "apex_tunnel",
       description:
-        "Publish a local port on a public HTTPS URL through OpenTunnel (same device tunnel as OpenCode remote " +
-        "access, own route). open → {id, url}; list; close {id}. Anyone with the URL reaches the port: the app " +
-        "behind it MUST authenticate requests. Never publish the OpenCode server port.",
+        "Publish a local port on a public HTTPS URL via OpenTunnel. Anyone with the URL reaches it: the app must " +
+        "authenticate requests. Never the OpenCode server port. open → {id, url}; list; close {id}.",
       properties: {
         action: { type: "string", enum: ["open", "list", "close"] },
         port: { type: "number", description: "open: local port" },
         host: { type: "string", description: "open: local host (default 127.0.0.1)" },
-        name: { type: "string", description: "open: readable route name (default random, unguessable)" },
-        proxyProtocol: { type: "string", enum: ["v1", "v2"], description: "open: send a PROXY header (only if the app expects it)" },
+        name: { type: "string", description: "open: readable route name (default random)" },
+        proxyProtocol: { type: "string", enum: ["v1", "v2"], description: "open: PROXY header, only if the app expects it" },
         ttlMinutes: ttl,
-        id: { type: "string", description: "close: tunnel id or route name" },
+        id: { type: "string", description: "close: tunnel id or route" },
       },
       required: ["action"],
       run: async (args, toolCtx) => {
@@ -208,25 +201,24 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
     yield* tool({
       name: "apex_webhook",
       description:
-        "Create a public webhook URL that verifies each call (github, stripe, slack, generic hmac or token) and " +
-        "then wakes this project's agents through events.ingest locally (the server password never leaves the " +
-        "machine). Pair it with apex_subscribe (filter source). create → {url, secretFile}; list; delete {id}.",
+        "Public webhook URL that verifies each call, then wakes this project's agents via events.ingest (server " +
+        "password stays local). Pair with apex_subscribe filtering on source. create → {url, secretFile}; list; delete {id}.",
       properties: {
         action: { type: "string", enum: ["create", "list", "delete"] },
-        name: { type: "string", description: "create: unique name (also prefixes event IDs)" },
+        name: { type: "string", description: "create: unique name (prefixes event IDs)" },
         provider: {
           type: "string",
           enum: ["github", "stripe", "slack", "hmac", "token"],
           description:
-            "create: github (X-Hub-Signature-256), stripe (Stripe-Signature, needs its whsec_ secret), slack " +
-            "(signing secret), hmac (HMAC-SHA256 of the body in a header), token (Bearer / X-Apex-Token / ?token=)",
+            "create: github (X-Hub-Signature-256), stripe, slack (signing secret), hmac (HMAC-SHA256 body), " +
+            "token (Bearer, X-Apex-Token, ?token=)",
         },
-        secret: { type: "string", description: "create: secret the sender gives you (stripe, slack). Omit to generate one" },
+        secret: { type: "string", description: "create: sender's secret (stripe whsec_, slack). Omit = generated, never returned" },
         header: { type: "string", description: "create, hmac: signature header (default X-Signature)" },
-        encoding: { type: "string", enum: ["hex", "base64"], description: "create, hmac: signature encoding (default hex)" },
-        source: { type: "string", description: "create: events.ingest source (default the provider)" },
+        encoding: { type: "string", enum: ["hex", "base64"], description: "create, hmac: default hex" },
+        source: { type: "string", description: "create: events.ingest source (default provider)" },
         ttlMinutes: ttl,
-        id: { type: "string", description: "delete: webhook id or name" },
+        id: { type: "string", description: "delete: id or name" },
       },
       required: ["action"],
       run: async (args, toolCtx) => {
@@ -252,8 +244,8 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
           ...hook,
           secretShell: `cat '${hook.secretFile}'`,
           next:
-            `Configure the sender with this URL and the secret read from secretFile at run time (never paste it in ` +
-            `the chat). Then apex_subscribe with filter {field:"source", operator:"equals", value:"${hook.source}"}.`,
+            `Give the sender this url and the secret from secretFile, read at run time (never paste it in chat). ` +
+            `Then apex_subscribe with filter {field:"source", operator:"equals", value:"${hook.source}"}.`,
         })
       },
     })
@@ -261,10 +253,9 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
     yield* tool({
       name: "apex_plan_panel",
       description:
-        "Open this session's plan as a web panel (steps, status, refresh and ping buttons) served by the apex daemon, " +
-        "with no login and no CORS. Returns {url}: public through the device tunnel when it is up, otherwise a local " +
-        "URL that only works on this machine. Anyone with the URL can read the plan: share it with care, and use " +
-        "ttlMinutes for a temporary link. Needs the events module (it reaches the OpenCode server).",
+        "This session's plan as a web panel (steps, status, refresh, ping), served by the daemon, no login. Returns " +
+        "{url}: public via device tunnel if up, else local-only. Anyone with the URL reads the plan: use ttlMinutes " +
+        "for temporary links. Needs the events module.",
       properties: { ttlMinutes: ttl },
       run: async (args, toolCtx) => {
         if (!input.endpoint) throw new Error("the events module is off (modules.events): the panel cannot reach the OpenCode server")
@@ -284,9 +275,9 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
           public: false,
           hint:
             state === "error"
-              ? `Tunnel error: ${panel.tunnel?.lastError ?? "unknown"}. It retries by itself; the local URL works meanwhile.`
-              : "The device tunnel is still being created (first time only, about a minute). Call apex_plan_panel again " +
-                "shortly for the public URL; the local URL works on this machine meanwhile.",
+              ? `Tunnel error: ${panel.tunnel?.lastError ?? "unknown"}. Retries itself; local URL works meanwhile.`
+              : "Device tunnel being created (first time, ~1 min). Call apex_plan_panel again for the public URL; " +
+                "local URL works meanwhile.",
         }
       },
     })
@@ -294,8 +285,8 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
     yield* tool({
       name: "apex_daemon",
       description:
-        "The apex daemon that keeps tunnels and webhooks alive: status (tunnel state, everything it keeps, log " +
-        "file) or stop (the next apex tool call or plugin load starts it again).",
+        "apex daemon (keeps tunnels and webhooks alive). status → tunnel state, kept entries, log path. " +
+        "stop → next apex tool call or plugin load restarts it.",
       properties: {
         action: { type: "string", enum: ["status", "stop"] },
       },

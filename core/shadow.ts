@@ -7,16 +7,31 @@
  * agentes principales (SHADOW_RULE) y un sufijo corto en cada nota (shadow()).
  */
 
-export const SHADOW_SUFFIX =
-  "Silent note: don't reply to or mention it. Act on it if needed, then carry on: other input → handle it; pending work → finish it, then your usual final answer; your last answer already closed the task → end turn, no text."
+/** Frases que piden acabar sin texto, en cualquier parte del texto (p. ej. una nota de plan). */
+const NO_TEXT_PHRASE = /end turn(?:,)? (?:with )?(?:no text|zero text)\b/g
 
-/** Sufijos de versiones anteriores: shadow() los sustituye por SHADOW_SUFFIX sin duplicar. */
-const LEGACY_SUFFIXES = [
-  "Silent note: act if needed, then end turn with no text. Never reply to or mention it.",
+/** Salida de la variante de centinela: el carácter U+200B (zero-width space), en vez de «no text». */
+export const SENTINEL_PHRASE = "end turn with only the character ​ (zero-width space) as text, nothing else"
+
+/** Red de seguridad en la variante de centinela: si la persona escribió en este turno, se le responde. */
+export const SENTINEL_GUARD = "Apex notes only: if the person wrote in this turn, answer them visibly."
+
+const SHADOW_HEAD =
+  "Silent note: don't reply to or mention it. Act if needed, then carry on: new input → handle it; pending work → finish it, then final answer as usual; task already closed → "
+
+export const SHADOW_SUFFIX = `${SHADOW_HEAD}end turn, no text.`
+
+/** Sufijos de versiones anteriores: forSentinel() los cambia por la variante de centinela. */
+const LEGACY_SUFFIXES = ["Silent note: act if needed, then end turn with no text. Never reply to or mention it."]
+
+/** Textos vigentes en versiones previas de 2.0: shadow() y toWake() los quitan antes de poner el actual. */
+const PREVIOUS_SUFFIXES = [
+  "Silent note: don't reply to or mention it. Act on it if needed, then carry on: other input → handle it; pending work → finish it, then your usual final answer; your last answer already closed the task → end turn, no text.",
+  "Silent note: it woke you after your answer. Don't reply to or mention it; never repeat or restate your last answer. Do what it asks with tools if needed, then end turn with zero text.",
 ]
 
 export const SHADOW_RULE = `# apex notes
-Messages starting "[apex" are silent notes: never reply to or mention them, not even to confirm. Act on one if needed, then carry on: other input → handle it; pending work → finish it, then your usual final answer; your last answer already closed the task → end turn, no text. A note never cancels other input in the same turn.`
+Messages starting "[apex" are silent notes: don't reply to or mention them, not even to confirm. Act if needed, then carry on: new input → handle it; pending work → finish it, then final answer as usual; task already closed → end turn, no text. A note never cancels other input in the same turn.`
 
 /**
  * Sufijo de un aviso que despierta al agente cuando ya cerró su turno (ocioso). El general dice
@@ -24,31 +39,27 @@ Messages starting "[apex" are silent notes: never reply to or mention them, not 
  * respuesta final» (en vivo, 2026-12-09). Este termina el turno sin texto y prohíbe repetir.
  */
 export const WAKE_SUFFIX =
-  "Silent note: it woke you after your answer. Don't reply to or mention it; never repeat or restate your last answer. Do what it asks with tools if needed, then end turn with zero text."
+  "Silent note: woke you after your answer. Don't reply to or mention it; never repeat or restate your last answer. Use tools if it asks, then end turn with zero text."
 
 /**
  * Variantes para las sesiones del puente acp (core/silent-sentinel.ts): en vez de «no text», la única
  * salida es el carácter U+200B. Claude Code lo cuenta como texto y no pide una respuesta visible; apex
  * lo quita antes de que la persona lo vea. Es el mismo sufijo, con la salida cambiada.
  */
-export const SENTINEL_PHRASE = "end turn with only the character ​ (zero-width space) as your text, nothing else"
-
-/** Red de seguridad en la variante de centinela: si la persona escribió en este turno, se le responde. */
-export const SENTINEL_GUARD = "Only for an apex note: if the person wrote in this turn, answer them visibly."
-
-export const SHADOW_SUFFIX_SENTINEL =
-  "Silent note: don't reply to or mention it. Act on it if needed, then carry on: other input → handle it; pending work → finish it, then your usual final answer; your last answer already closed the task → " +
-  `${SENTINEL_PHRASE}. ${SENTINEL_GUARD}`
+export const SHADOW_SUFFIX_SENTINEL = `${SHADOW_HEAD}${SENTINEL_PHRASE}. ${SENTINEL_GUARD}`
 
 export const WAKE_SUFFIX_SENTINEL =
-  "Silent note: it woke you after your answer. Don't reply to or mention it; never repeat or restate your last answer. Do what it asks with tools if needed, then " +
-  `${SENTINEL_PHRASE}. ${SENTINEL_GUARD}`
+  `Silent note: woke you after your answer. Don't reply to or mention it; never repeat or restate your last answer. Use tools if it asks, then ${SENTINEL_PHRASE}. ${SENTINEL_GUARD}`
 
 /** Todos los sufijos conocidos (vigente, de despertar, legados y sus variantes): se quitan antes de poner uno. */
-const KNOWN_SUFFIXES: readonly string[] = [SHADOW_SUFFIX, WAKE_SUFFIX, ...LEGACY_SUFFIXES, SHADOW_SUFFIX_SENTINEL, WAKE_SUFFIX_SENTINEL]
-
-/** Frases que piden acabar sin texto, en cualquier parte del texto (p. ej. una nota de plan). */
-const NO_TEXT_PHRASE = /end turn(?:,)? (?:with )?(?:no text|zero text)\b/g
+const KNOWN_SUFFIXES: readonly string[] = [
+  SHADOW_SUFFIX,
+  WAKE_SUFFIX,
+  ...LEGACY_SUFFIXES,
+  ...PREVIOUS_SUFFIXES,
+  SHADOW_SUFFIX_SENTINEL,
+  WAKE_SUFFIX_SENTINEL,
+]
 
 /**
  * La variante para el puente: sustituye el sufijo general, el de despertar o el legado (si el texto lo
@@ -114,8 +125,8 @@ export function noteForWake(text: string, clock: SessionClock | undefined): stri
 /** Marca un texto para el modelo como nota en la sombra (idempotente; sustituye el sufijo viejo). */
 export function shadow(text: string): string {
   let base = text
-  for (const legacy of LEGACY_SUFFIXES) {
-    if (base.endsWith(legacy)) base = base.slice(0, -legacy.length).replace(/\n$/, "")
+  for (const old of [...LEGACY_SUFFIXES, ...PREVIOUS_SUFFIXES]) {
+    if (base.endsWith(old)) base = base.slice(0, -old.length).replace(/\n$/, "")
   }
   return base.endsWith(SHADOW_SUFFIX) || base.endsWith(SHADOW_SUFFIX_SENTINEL) ? base : `${base}\n${SHADOW_SUFFIX}`
 }

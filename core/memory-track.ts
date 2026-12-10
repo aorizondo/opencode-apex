@@ -18,7 +18,7 @@ export const MEMORY_KEY = "memory"
 
 /** Mismos valores que el default de config.learn (core/config.ts). */
 export const DEFAULT_MEMORY_TOOLS: readonly string[] = ["hindsight_*", "*memory*", "*ingest*", "*notes*", "*wiki*"]
-export const DEFAULT_NUDGE: NudgeSettings = { enabled: true, maxTurns: 15, maxToolCalls: 20, cooldownMinutes: 30, hidden: false }
+export const DEFAULT_NUDGE: NudgeSettings = { enabled: true, maxTurns: 20, maxToolCalls: 150, cooldownMinutes: 90, hidden: false }
 
 /** Nombres que dicen «escribir» (solo dentro de las herramientas de memoria). */
 const WRITE_PATTERNS = ["*ingest*", "*write*", "*save*", "*capture*", "*retain*", "*set*"]
@@ -113,16 +113,16 @@ function ordersBlock(orders: readonly string[]): string {
   return clean.length === 0 ? "" : `\nStanding orders:\n${clean.map((order) => `- ${order}`).join("\n")}`
 }
 
-/** Texto del codazo para el modelo (nota en la sombra), con las cifras reales y las órdenes permanentes. */
+/** Nudge text for the model (shadow note), with real counts and standing orders. */
 export function nudgeText(parcel: MemoryParcel, orders: readonly string[] = []): string {
   return shadow(
-    `[apex·memory] ${parcel.turnsSince} turns, ${parcel.toolsSince} tools since last memory write. Check: anything worth saving? (lesson / procedure / preference / entity)${ordersBlock(orders)}`,
+    `[apex·memory] ${parcel.turnsSince} turns, ${parcel.toolsSince} tools since last memory write. Anything worth saving? (lesson / procedure / preference / entity)${ordersBlock(orders)}`,
   )
 }
 
-/** Copia para la persona (español): qué está pasando, no una orden. */
+/** Copy for the person (kept name `nudgeTextEs` for callers): what is happening, not an order. */
 export function nudgeTextEs(parcel: MemoryParcel): string {
-  return `[apex·memoria] ${parcel.turnsSince} turnos y ${parcel.toolsSince} herramientas sin escribir en memoria: el agente revisa si hay algo que guardar.`
+  return `[apex·memory] ${parcel.turnsSince} turns and ${parcel.toolsSince} tools without a memory write: the agent checks whether anything is worth saving.`
 }
 
 /**
@@ -212,25 +212,25 @@ export function onMemoryWrite(parcel: MemoryParcel, now: number): MemoryParcel {
 export type DumpKind = "before-compact" | "after-compact"
 
 const DUMP_BEFORE =
-  "[apex·memory] Context compacts soon. Save NOW what must survive: lessons, procedures that worked, corrections, user preferences, entities. Use your memory tools."
+  "[apex·memory] Context compacts soon. Save now what must survive: lessons, working procedures, corrections, user preferences, entities. Use memory tools."
 const DUMP_AFTER =
-  "[apex·memory] Context was compacted. If the summary lists 'Pending memory', save those items with your memory tools (skip what is already saved)."
+  "[apex·memory] Context compacted. If the summary lists 'Pending memory', save those items with memory tools (skip saved ones)."
 
 /** Texto del volcado para el modelo (nota en la sombra), con las órdenes permanentes si las hay. */
 export function dumpText(kind: DumpKind, orders: readonly string[] = []): string {
   return shadow((kind === "before-compact" ? DUMP_BEFORE : DUMP_AFTER) + ordersBlock(orders))
 }
 
-/** Copia del volcado para la persona (español). */
+/** Copy of the dump for the person (kept name `dumpTextEs` for callers). */
 export function dumpTextEs(kind: DumpKind): string {
   return kind === "before-compact"
-    ? "[apex·memoria] Se va a compactar el contexto: el agente vuelca a memoria lo importante antes."
-    : "[apex·memoria] Contexto compactado: el agente guardará lo pendiente de memoria en su próximo turno."
+    ? "[apex·memory] Context is about to compact: the agent saves what matters to memory first."
+    : "[apex·memory] Context compacted: the agent saves pending memory items on its next turn."
 }
 
-/** Instrucción que se añade al system del resumen de compactación: deja «Pending memory». */
+/** Added to the compaction summary system prompt: asks for a «Pending memory» section. */
 export function compactionInstruction(): string {
-  return "Add a final section '## Pending memory': facts worth keeping across sessions not yet saved to memory (lessons, procedures that worked, corrections, user preferences, people/projects). Bullets. Empty if none."
+  return "Final section '## Pending memory': facts worth keeping across sessions, not yet saved (lessons, procedures, corrections, user preferences, people/projects). Bullets; empty if none."
 }
 
 /** De dónde salen las órdenes permanentes de un árbol. Por defecto ninguna. */

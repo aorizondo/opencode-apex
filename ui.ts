@@ -78,24 +78,24 @@ const parcelOf = (value: unknown): UiParcel | undefined => (value && typeof valu
 
 /** Pide el formulario de aprobación de la raíz de `sessionID` y deja la ficha pendiente. */
 async function requestApproval(ctx: Plugin.Context, sessionID: string, formsOn: boolean): Promise<string> {
-  if (!formsOn) return "[apex · plan] Los formularios están desactivados (ui.forms: false). Usa /apex-plan y responde en texto."
+  if (!formsOn) return "[apex · plan] Forms are off (ui.forms: false). Use /apex-plan and answer in text."
   const directory = ctx.location?.directory ?? process.cwd()
   const rootID = await resolveRootSessionID(ctx, sessionID)
   const record = readRecord(rootID)
   const plan = record.plan as PlanState | undefined
-  if (!plan?.active) return "[apex · plan] No hay ninguna lista activa en esta tarea."
+  if (!plan?.active) return "[apex · plan] No active plan in this task."
 
   const open = pendingPlanForms(parcelOf(record.ui))
   if (open.length > 0) {
-    return `[apex · plan] Ya hay un formulario de aprobación sin contestar (${open[0]?.formID}). Contéstalo o cancélalo en la interfaz.`
+    return `[apex · plan] Approval form ${open[0]?.formID} is still unanswered. Answer or cancel it in the UI.`
   }
 
   const built = planApprovalDraft(plan, redact)
-  if (!built) return "[apex · plan] No quedan pasos pendientes que aprobar."
+  if (!built) return "[apex · plan] No pending steps to approve."
 
   const formID = await createForm(serverJson(directory), rootID, built.draft)
   if (!formID) {
-    return "[apex · plan] No pude abrir el formulario (¿servidor de OpenCode no alcanzable?). Usa /apex-plan y sigue en texto."
+    return "[apex · plan] Could not open the form (OpenCode server unreachable?). Use /apex-plan and continue in text."
   }
 
   const form: PendingForm = {
@@ -109,10 +109,10 @@ async function requestApproval(ctx: Plugin.Context, sessionID: string, formsOn: 
     offered: built.offered,
   }
   commitRecord(rootID, (current) => ({ ...current, ui: addForm(parcelOf(current.ui), form) }))
-  return `[apex · plan] Te pedí aprobar ${built.offered.length} pasos pendientes en un formulario. Si lo cancelas o no lo contestas, el plan queda como está.`
+  return `[apex · plan] Asked you to approve ${built.offered.length} pending steps in a form. If you cancel or ignore it, the plan stays as is.`
 }
 
-/** Dos textos del mismo resultado: `person` (sayHidden, español) y `model` (sintético, inglés). */
+/** Two texts for one result: `person` (sayHidden) and `model` (synthetic). */
 interface Settled {
   person: string
   model: string
@@ -138,9 +138,8 @@ function settle(rootID: string, formID: string, outcome: Outcome, now: number = 
 }
 
 /**
- * Resultado de un formulario: la persona lo ve como mensaje solo-para-la-persona (español) y el agente se
- * despierta con el sintético (`resume: true`, inglés) para relatarlo. Las dos cosas hacen falta: la UI no
- * pinta el texto de un sintético. Best-effort.
+ * Form result: the person sees it as a hidden message; the agent wakes on the synthetic (`resume: true`)
+ * to report it. Both are needed: the UI does not paint a synthetic's text. Best-effort.
  */
 async function say(ctx: Plugin.Context, sessionID: string, text: Settled, description: string): Promise<void> {
   await sayHidden(ctx, sessionID, text.person)
@@ -149,7 +148,7 @@ async function say(ctx: Plugin.Context, sessionID: string, text: Settled, descri
       ctx.session.synthetic({ sessionID: sessionID as never, text: await noteFor(ctx, sessionID, shadow(text.model)), description, resume: true } as never),
     )
   } catch (error) {
-    console.error(`[apex.ui] no se pudo dejar el aviso en la sesión: ${String(error)}`)
+    console.error(`[apex.ui] could not leave the notice in the session: ${String(error)}`)
   }
 }
 
@@ -166,9 +165,9 @@ async function onFormEvent(ctx: Plugin.Context, event: unknown): Promise<void> {
     const outcome: Outcome =
       e.type === "form.replied" ? { kind: "answered", answer: e.data?.answer } : { kind: "cancelled" }
     const text = settle(sessionID, formID, outcome)
-    if (text) await say(ctx, sessionID, text, "apex · plan: aprobación")
+    if (text) await say(ctx, sessionID, text, "apex · plan: approval")
   } catch (error) {
-    console.error(`[apex.ui] fallo procesando un formulario, se ignora: ${String(error)}`)
+    console.error(`[apex.ui] failed processing a form, ignored: ${String(error)}`)
   }
 }
 
@@ -185,9 +184,9 @@ async function reconcilePending(ctx: Plugin.Context): Promise<void> {
         const outcome: Outcome =
           action.action === "answered" ? { kind: "answered", answer: action.answer as Answer } : { kind: "cancelled" }
         const text = settle(form.rootID, form.formID, outcome)
-        if (text) await say(ctx, form.rootID, text, "apex · plan: aprobación")
+        if (text) await say(ctx, form.rootID, text, "apex · plan: approval")
       } catch (error) {
-        console.error(`[apex.ui] no se pudo conciliar el formulario ${form.formID}: ${String(error)}`)
+        console.error(`[apex.ui] could not reconcile form ${form.formID}: ${String(error)}`)
       }
     }
   }
@@ -205,7 +204,7 @@ export function register(
     yield* ctx.command.transform((editor) => {
       editor.add({
         name: "apex-plan-approve",
-        description: "Pide aprobar los pasos pendientes del plan con un formulario (desmarca los que no quieras)",
+        description: "Ask to approve the plan's pending steps in a form (uncheck any you don't want)",
         execute: (input) =>
           Effect.gen(function* () {
             const sessionID = String(input.sessionID)
@@ -218,7 +217,7 @@ export function register(
             yield* Effect.promise(() => sayHidden(ctx, sessionID, appendPanelLine(text, url)))
           }).pipe(
             Effect.catchCause((cause) =>
-              Effect.sync(() => console.error(`[apex.ui] /apex-plan-approve falló: ${String(cause)}`)),
+              Effect.sync(() => console.error(`[apex.ui] /apex-plan-approve failed: ${String(cause)}`)),
             ),
           ),
       })
@@ -239,14 +238,14 @@ export function register(
       "plan.get": (input: { sessionID?: string }) =>
         Effect.promise(async () => {
           const sid = String(input?.sessionID ?? "")
-          if (!sid) return { error: "falta sessionID" }
+          if (!sid) return { error: "missing sessionID" }
           const rootID = await resolveRootSessionID(ctx, sid)
           return { rootID, plan: readRecord(rootID).plan ?? null }
         }),
       "plan.view": (input: { sessionID?: string }) =>
         Effect.promise(async () => {
           const sid = String(input?.sessionID ?? "")
-          if (!sid) return { error: "falta sessionID" }
+          if (!sid) return { error: "missing sessionID" }
           const rootID = await resolveRootSessionID(ctx, sid)
           const plan = planFromRecord(readRecord(rootID))
           return { rootID, plan: planView(plan, Date.now(), planDetailInfo(plan)) }
@@ -254,14 +253,14 @@ export function register(
       "plan.detail": (input: { sessionID?: string }) =>
         Effect.promise(async () => {
           const sid = String(input?.sessionID ?? "")
-          if (!sid) return { error: "falta sessionID" }
+          if (!sid) return { error: "missing sessionID" }
           const rootID = await resolveRootSessionID(ctx, sid)
           return readPlanDetail(planFromRecord(readRecord(rootID)))
         }),
       "forms.pending": (input: { sessionID?: string }) =>
         Effect.promise(async () => {
           const sid = String(input?.sessionID ?? "")
-          if (!sid) return { error: "falta sessionID" }
+          if (!sid) return { error: "missing sessionID" }
           const rootID = await resolveRootSessionID(ctx, sid)
           return { rootID, forms: pendingForms(parcelOf(readRecord(rootID).ui)) }
         }),
@@ -276,6 +275,6 @@ export function register(
     })
     yield* Effect.addFinalizer(() => Effect.sync(offPlan))
 
-    yield* Effect.logInfo(`[apex.ui] activo (forms=${formsOn})`)
+    yield* Effect.logInfo(`[apex.ui] active (forms=${formsOn})`)
   }) as Effect.Effect<void, never, Scope.Scope>
 }

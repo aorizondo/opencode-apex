@@ -70,7 +70,7 @@ export function createFakeSecret(
   const path = join(dir, `secret-${now}-${randomBytes(4).toString("hex")}.env`)
   writeFileSync(
     path,
-    `# Secreto FALSO de la demostración de apex (/apex-tour, paso 2). Se borra al terminar.\n` +
+    `# FAKE secret for the apex demo (/apex-tour, step 2). Removed when done.\n` +
       `APEX_TOUR_FAKE_TOKEN=${token}\n`,
     { mode: 0o600 },
   )
@@ -99,7 +99,7 @@ export function removeFakeSecret(dir: string, path: string): boolean {
 export function webhookDemoBody(now: number = Date.now(), nonce: string = randomUUID()): string {
   return JSON.stringify({
     type: "apex.tour.demo",
-    text: "Demostración del tour de apex: este mensaje llegó firmado por un webhook verificado.",
+    text: "apex tour demo: this message arrived signed by a verified webhook.",
     ts: now,
     nonce,
   })

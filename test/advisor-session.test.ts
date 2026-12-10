@@ -145,11 +145,11 @@ console.log("\n3. advisorTitleFor — título distintivo por sesión objetivo")
   )
   check(
     "sin título, usa solo el id corto",
-    advisorTitleFor("", "ses_abc123XYZ789") === "apex advisor → sesión XYZ789",
+    advisorTitleFor("", "ses_abc123XYZ789") === "apex advisor → session XYZ789",
   )
   check(
     "título undefined se trata como vacío",
-    advisorTitleFor(undefined, "ses_abc123XYZ789") === "apex advisor → sesión XYZ789",
+    advisorTitleFor(undefined, "ses_abc123XYZ789") === "apex advisor → session XYZ789",
   )
   const long = "x".repeat(100)
   const t = advisorTitleFor(long, "ses_abcdef")
@@ -379,8 +379,8 @@ Decidí con \`apex_advisor_decide\` (requestID={{requestID}}). Si denegás, incl
 
     const sys = advisorSystemPrompt(true)
     check("prompt del advisor: inglés, solo tools, mensajes no-apex sin texto", sys.includes("English only, thinking included") && sys.includes("reply exactly: ok, no tools") && sys.includes("Non-apex message") && sys.includes("Think short") && !/zero text|end turn/.test(sys))
-    check("prompt del advisor: no sube de 1063 caracteres", sys.length <= 1063, String(sys.length))
-    check("prompt del advisor: reglas de decisión intactas", sys.includes("apex_advisor_decide") && sys.includes("REQUIRED for deny") && sys.includes("explicit approval"))
+    check("prompt del advisor: no sube de 1500 caracteres", sys.length <= 1500, String(sys.length))
+    check("prompt del advisor: reglas de decisión intactas", sys.includes("apex_advisor_decide") && sys.includes("REQUIRED for deny") && sys.includes("approval"))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

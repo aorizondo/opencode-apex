@@ -73,7 +73,7 @@ export function readStats(file: string): StatsFile {
     const raw = JSON.parse(readFileSync(file, "utf8")) as Partial<StatsFile>
     return { version: 1, days: raw.days && typeof raw.days === "object" ? raw.days : {} }
   } catch (error) {
-    console.error(`[apex.grants] no se pudo leer ${file}, se ignora: ${String(error)}`)
+    console.error(`[apex.grants] could not read ${file}, ignored: ${String(error)}`)
     return { version: 1, days: {} }
   }
 }
@@ -160,11 +160,11 @@ export function advisorShare(c: DayCounts): number {
 }
 
 /**
- * Tabla de los últimos `days` días de un proyecto, en español. El último porcentaje es lo que no llegó
- * a la persona: (perfil + grants + advisor) / (perfil + grants + no cubiertos).
+ * Table of the last `days` days of a project. The last percentage is what did not reach
+ * the person: (profile + grants + advisor) / (profile + grants + uncovered).
  */
 export function renderStats(stats: StatsFile, key: string, now: number = Date.now(), days = 7): string {
-  const header = ["día", "perfil", "grants", "advisor", "tú", "una vez", "siempre", "rechazar", "no llegó a ti"]
+  const header = ["day", "profile", "grants", "advisor", "you", "once", "always", "reject", "not reached you"]
   const rows: string[][] = []
   const total = emptyCounts()
   for (let back = 0; back < days; back++) {
@@ -182,8 +182,8 @@ export function renderStats(stats: StatsFile, key: string, now: number = Date.no
   const widths = header.map((_, i) => Math.max(...all.map((row) => (row[i] ?? "").length)))
   const line = (row: string[]) => row.map((cell, i) => (i === 0 ? cell.padEnd(widths[i] ?? 0) : cell.padStart(widths[i] ?? 0))).join("  ")
   return [
-    `[apex · grants] Peticiones de los últimos ${days} días en este proyecto:`,
+    `[apex · grants] Requests of the last ${days} days in this project:`,
     ...all.map(line),
-    "perfil y grants: resueltas sin preguntar. advisor: no cubiertas que resolvió el advisor sin llegar a ti. «tú»: peticiones que te llegaron.",
+    "profile and grants: resolved without asking. advisor: uncovered requests the advisor resolved without reaching you. 'you': requests that reached you.",
   ].join("\n")
 }

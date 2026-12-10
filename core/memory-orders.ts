@@ -78,7 +78,7 @@ function loadLenient(dir: string): MemoryOrder[] {
   try {
     return loadStrict(dir)
   } catch (error) {
-    console.error(`[apex.memory] no se pudo leer las órdenes en ${dir}, se ignoran: ${String(error)}`)
+    console.error(`[apex.memory] could not read the orders in ${dir}, ignored: ${String(error)}`)
     return []
   }
 }
@@ -87,11 +87,11 @@ function loadLenient(dir: string): MemoryOrder[] {
 export function addOrder(dir: string, draft: OrderDraft, now: number = Date.now()): MemoryOrder {
   const topic = clean(draft.topic)
   const instruction = clean(draft.instruction)
-  if (!topic) throw new Error("topic obligatorio")
-  if (!instruction) throw new Error("instruction obligatoria")
-  if (!ORDER_SCOPES.includes(draft.scope)) throw new Error(`scope no válido: «${draft.scope}»`)
-  if (draft.scope === "session" && !draft.rootID) throw new Error("scope session necesita rootID")
-  if (draft.scope === "project" && !draft.project) throw new Error("scope project necesita project")
+  if (!topic) throw new Error("topic required")
+  if (!instruction) throw new Error("instruction required")
+  if (!ORDER_SCOPES.includes(draft.scope)) throw new Error(`invalid scope: "${draft.scope}"`)
+  if (draft.scope === "session" && !draft.rootID) throw new Error("scope session needs rootID")
+  if (draft.scope === "project" && !draft.project) throw new Error("scope project needs project")
   const order: MemoryOrder = {
     id: randomUUID().slice(0, 8),
     topic,

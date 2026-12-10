@@ -129,7 +129,7 @@ export function withFileLock<T>(file: string, run: () => T, waitMs = 15_000, sta
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") break
       if (removeStaleLock(lock, staleMs) === "retry") continue
       if (Date.now() >= deadline) {
-        console.error(`[apex.registry] no se consiguió el bloqueo de ${rootID} en ${waitMs} ms; se escribe sin él`)
+        console.error(`[apex.registry] could not get the lock on ${rootID} within ${waitMs} ms; writing without it`)
         break
       }
       sleepSync(2 + Math.floor(Math.random() * 6))

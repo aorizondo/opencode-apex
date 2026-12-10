@@ -52,12 +52,12 @@ const ICON: Record<PlanStepStatus, string> = {
 }
 
 const STATUS_LABEL: Record<PlanStepStatus, string> = {
-  pending: "pendiente",
-  "in-progress": "en curso",
-  delivered: "entregado",
-  blocked: "bloqueado",
-  failed: "fallido",
-  skipped: "saltado",
+  pending: "pending",
+  "in-progress": "in progress",
+  delivered: "delivered",
+  blocked: "blocked",
+  failed: "failed",
+  skipped: "skipped",
 }
 
 /** Guía del árbol de un paso: una columna por nivel de sangría (`columns`) y el codo del propio paso (`last`). */
@@ -85,11 +85,11 @@ async function requestView(session: MountedSession, location: NonNullable<Mounte
  * sesión de subagente o con comandos de shell en curso: entonces el texto va al prompt como texto plano.
  */
 function citeStep(ctx: Context, view: PlanView, step: PlanViewStep): void {
-  const head = `[plan v${view.version} · paso ${step.id}] ${step.title}`
+  const head = `[plan v${view.version} · step ${step.id}] ${step.title}`
   const text = step.note ? `${head}\n${step.note}` : head
   const composer = ctx.screen.current()?.composer
   if (!composer) {
-    ctx.toast.show({ title: "Abre una sesión primero" })
+    ctx.toast.show({ title: "Open a session first" })
     return
   }
   if (composer.quotable()) {
@@ -194,8 +194,8 @@ function StepRow(props: {
   )
   const durationTip = () => {
     const start = props.step.startedAt
-    if (start === undefined) return "sin empezar"
-    const end = props.step.finishedAt === undefined ? "en curso" : hora(props.step.finishedAt)
+    if (start === undefined) return "not started"
+    const end = props.step.finishedAt === undefined ? "in progress" : hora(props.step.finishedAt)
     return `Inicio ${hora(start)} · Fin ${end}`
   }
 
@@ -233,7 +233,7 @@ function StepRow(props: {
           </Show>
         </div>
         <Show when={props.step.waitingOn?.length}>
-          <div class="apex-plan-waiting">espera a {props.step.waitingOn?.join(", ")}</div>
+          <div class="apex-plan-waiting">waits on {props.step.waitingOn?.join(", ")}</div>
         </Show>
         <Show when={props.step.dependsOn?.length || props.step.dependents?.length}>
           <div class="apex-plan-chips">
@@ -252,7 +252,7 @@ function StepRow(props: {
                 onMouseEnter={() => props.setFocus(props.step.dependents ?? [])}
                 onMouseLeave={() => props.setFocus(related(props.step))}
               >
-                bloquea a {props.step.dependents?.join(", ")}
+                blocks {props.step.dependents?.join(", ")}
               </span>
             </Show>
           </div>
@@ -270,7 +270,7 @@ function StepRow(props: {
           icon="outline-quote"
           onClick={() => citeStep(props.ctx, props.view, props.step)}
         >
-          Citar
+          Quote
         </ui.Button>
       </div>
     </div>
@@ -310,8 +310,8 @@ function PlanBody(props: { ctx: Context; session: MountedSession; view: PlanView
         </div>
         <div class="apex-plan-meta">
           <span>
-            tiempo total <Elapsed from={props.view.createdAt} to={props.view.closedAt} clock={props.clock} />
-            {props.view.closedAt !== undefined ? " (cerrado)" : ""}
+            total time <Elapsed from={props.view.createdAt} to={props.view.closedAt} clock={props.clock} />
+            {props.view.closedAt !== undefined ? " (closed)" : ""}
           </span>
           <Show when={props.view.progress.current}>
             {(current) => (
@@ -330,7 +330,7 @@ function PlanBody(props: { ctx: Context; session: MountedSession; view: PlanView
                 icon="file-document"
                 onClick={() => props.ctx.links.open({ href: detail().path, session: props.session, exact: true })}
               >
-                Plan detallado
+                Plan detail
               </ui.Button>
             </div>
           )}
@@ -405,7 +405,7 @@ function PlanPanel(props: { session: MountedSession; ctx: Context }) {
     } catch (error) {
       if (mine !== requestSeq) return
       const message = (error as { message?: string } | undefined)?.message ?? String(error)
-      setNotice(`no se pudo leer el plan: ${message}`)
+      setNotice(`could not read plan: ${message}`)
     }
   }
 
@@ -466,9 +466,9 @@ function PlanPanel(props: { session: MountedSession; ctx: Context }) {
   // La vista se pinta solo si es de la sesión que se ve.
   const visiblePlan = () => (shownKey() === props.session.key ? store.view : null)
   const fallbackText = () => {
-    if (!props.session.location) return "esperando al servidor…"
-    if (shownKey() === props.session.key) return "esta sesión no tiene plan de apex"
-    return "cargando plan…"
+    if (!props.session.location) return "waiting for server…"
+    if (shownKey() === props.session.key) return "this session has no apex plan"
+    return "loading plan…"
   }
 
   return (
@@ -476,7 +476,7 @@ function PlanPanel(props: { session: MountedSession; ctx: Context }) {
       <div class="apex-plan-top">
         <span>apex · plan</span>
         <ui.Button size="small" variant="ghost" icon="refresh" onClick={() => void refresh()}>
-          Actualizar
+          Refresh
         </ui.Button>
       </div>
       {/* Un fallo de refresco es un aviso: si hay vista, se queda y el aviso va pequeño encima. */}
@@ -507,14 +507,14 @@ export default Plugin.define({
     ctx.add(Command, {
       id: "plan",
       title: "apex: plan",
-      description: "Abre el plan de apex de la sesión",
+      description: "Open this session's apex plan",
       group: "apex",
-      keywords: "plan pasos apex",
+      keywords: "plan steps apex",
       slash: { name: "plan" },
       run: () => {
         const session = ctx.sessions.current()
         if (!session) {
-          ctx.toast.show({ title: "Abre una sesión primero" })
+          ctx.toast.show({ title: "Open a session first" })
           return
         }
         ctx.layout.open(`${ctx.id}:${PLAN_TAB.id}`, session)

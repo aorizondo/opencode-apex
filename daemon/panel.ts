@@ -66,7 +66,7 @@ export function verifyPanelToken(secret: string, token: string, now: number = Da
 
 // El cliente va en comillas simples y sin barras invertidas: esta plantilla es TypeScript.
 const PAGE = `<!doctype html>
-<html lang="es">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -83,9 +83,9 @@ button:hover{background:#23404d} pre{background:#1a1a1a;padding:.8rem;border-rad
 </head>
 <body>
 <h1 id="goal">apex · plan</h1>
-<div class="meta" id="meta">cargando…</div>
+<div class="meta" id="meta">loading…</div>
 <table id="steps"></table>
-<p><button id="refresh">↻ Actualizar</button> <button id="ping">ping</button></p>
+<p><button id="refresh">↻ Refresh</button> <button id="ping">ping</button></p>
 <pre id="out"></pre>
 <script>
 var BASE = __BASE__;
@@ -113,14 +113,14 @@ function load() {
   rpc('apex-ui', 'plan.get', {}).then(function (output) {
     var plan = output && output.plan;
     if (!plan) {
-      meta.textContent = 'sin plan activo';
+      meta.textContent = 'no active plan';
       document.getElementById('steps').innerHTML = '';
       return;
     }
     var steps = plan.steps || [];
     var done = steps.filter(function (s) { return s.status === 'delivered'; }).length;
     document.getElementById('goal').textContent = 'Plan: ' + plan.goal;
-    meta.textContent = 'versión ' + plan.version + ' · ' + done + '/' + steps.length + ' entregados · ' + (plan.active ? 'activo' : 'cerrado');
+    meta.textContent = 'version ' + plan.version + ' · ' + done + '/' + steps.length + ' delivered · ' + (plan.active ? 'active' : 'closed');
     document.getElementById('steps').innerHTML = steps.map(function (s) {
       var note = s.note ? '<div class="n">' + esc(s.note) + '</div>' : '';
       return '<tr><td class="m">' + (MARK[s.status] || '☐') + '</td><td>' + esc(s.title) + note +

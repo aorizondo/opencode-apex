@@ -133,13 +133,12 @@ check("plan cerrado sin pasos abiertos tras el update: sigue cerrado", stillClos
 
 const p4 = patchStep(patchStep(p3, 2, { status: "blocked", note: "user" }, t0 + 4), 4, { status: "delivered" }, t0 + 5)
 const rendered = renderPlan(p4)
-check("render lleva objetivo y versión", rendered.startsWith("[apex · plan v2] Objetivo: migrar la base"))
+check("render lleva objetivo y versión", rendered.startsWith("[apex · plan v2] Goal: migrar la base"))
 check("render marca bloqueado", rendered.includes("⏸ 2 Migrar el esquema (fixer) · user"))
 check("render marca entregado", rendered.includes("✓ 4 Desplegar (build)"))
 check("render marca saltado", rendered.includes("– 1 Leer la configuración (explore)"))
 
 check("summarize con bloqueado", summarizeUnfinished(p4) === "unfinished steps: 2 (blocked: user)")
-check("summarize en español para la persona", summarizeUnfinished(p4, "es") === "pasos sin terminar: 2 (bloqueado: user)", summarizeUnfinished(p4, "es"))
 const done = applyUpdate(p4, { set: [{ id: 2, status: "delivered" }] }, t0 + 6)
 check("summarize sin pendientes → null", summarizeUnfinished(done) === null)
 check("fingerprint cambia con el estado", planFingerprint(p4) !== planFingerprint(done))
@@ -196,7 +195,7 @@ check("markdown: título con la primera línea del objetivo", md.startsWith("# P
 check("markdown: paso entregado con [x] y especialista", md.includes("- [x] 1. Leer la configuración _(explore)_ <!-- step: 1 -->"), md)
 check("markdown: paso en curso con [/]", md.includes("- [/] 2. Migrar el esquema _(fixer)_ <!-- step: 2 -->"), md)
 check("markdown: paso pendiente con [ ] y ancla estable", md.includes("- [ ] 3. Verificar _(explore)_ <!-- step: 3 -->"), md)
-check("markdown: sección de comentarios tras los pasos", md.includes("## Comentarios") && md.indexOf("## Comentarios") > md.indexOf("## Pasos"), md)
+check("markdown: sección de comentarios tras los pasos", md.includes("## Comments") && md.indexOf("## Comments") > md.indexOf("## Steps"), md)
 check("markdown: saltado con [~] y bloqueado con [!] + nota", (() => {
   const text = renderPlanMarkdown(p4)
   return text.includes("- [~] 1. Leer la configuración _(explore)_ <!-- step: 1 -->") &&
@@ -295,12 +294,12 @@ const summary = listed[0]
 check("resumen: goal completo (renderPlanList lo recorta)", summary.goal === "Primera línea del objetivo\nDetalle que no sale", summary)
 
 const listText = renderPlanList(listed, "ses_planb0002222bbbb")
-check("lista: cabecera con el total", listText.startsWith("[apex · planes] 3 plan(es)"), listText)
-check("lista: línea numerada con últimos 8, progreso y estado", listText.includes("1. 1111aaaa · activo · 1/3 entregados · v1 · Primera línea del objetivo"), listText)
-check("lista: marca la sesión actual", listText.includes("2. 2222bbbb · cerrado · 1/1 entregados · v1 · Cerrado · esta sesión"), listText)
-check("lista: nombre de proyecto si lo hay", listText.includes("3. 4444dddd · cerrado · 1/1 entregados · v1 · Cerrado · apex"), listText)
+check("lista: cabecera con el total", listText.startsWith("[apex · plans] 3 plan(s)"), listText)
+check("lista: línea numerada con últimos 8, progreso y estado", listText.includes("1. 1111aaaa · active · 1/3 delivered · v1 · Primera línea del objetivo"), listText)
+check("lista: marca la sesión actual", listText.includes("2. 2222bbbb · closed · 1/1 delivered · v1 · Cerrado · this session"), listText)
+check("lista: nombre de proyecto si lo hay", listText.includes("3. 4444dddd · closed · 1/1 delivered · v1 · Cerrado · apex"), listText)
 check("lista: objetivo largo se recorta con …", renderPlanList([{ ...summary, goal: "x".repeat(80) }]).includes("x".repeat(59) + "…"))
-check("lista vacía", renderPlanList([]).includes("No hay ningún plan"))
+check("lista vacía", renderPlanList([]).includes("No plan registered"))
 
 check("matchPlan por últimos 8", matchPlan(listed, "1111aaaa") === listed[0])
 check("matchPlan por ID completo", matchPlan(listed, "ses_planb0002222bbbb") === listed[1])
@@ -314,22 +313,22 @@ check("argumento de /apex-plan: tras el nombre del comando", planCommandArgument
 check("argumento de /apex-plan: vacío", planCommandArgument({ text: "/apex-plan" }) === "")
 check("argumento de /apex-plan: sin texto → vacío", planCommandArgument(undefined) === "" && planCommandArgument({}) === "")
 
-check("otros planes: cuenta los que no son el actual", otherPlansLine(listed, "ses_planb0002222bbbb") === "Otros planes: 2 (usa /apex-plan list)")
+check("otros planes: cuenta los que no son el actual", otherPlansLine(listed, "ses_planb0002222bbbb") === "Other plans: 2 (use /apex-plan list)")
 check("otros planes: ninguno → null", otherPlansLine([listed[0]], listed[0].rootID) === null)
 
 const loadFrom = (table: Record<string, unknown>) => (id: string) => table[id]
 const table = { ses_plana0001111aaaa: doneOne, ses_planb0002222bbbb: closedSum }
 check("comando sin argumento: plan de la sesión + aviso de otros", (() => {
   const text = planCommandText({ rootID: "ses_plana0001111aaaa", argument: "", plans: listed, load: loadFrom(table) })
-  return text.startsWith("[apex · plan v1] Objetivo: Primera línea") && text.endsWith("Otros planes: 2 (usa /apex-plan list)")
+  return text.startsWith("[apex · plan v1] Goal: Primera línea") && text.endsWith("Other plans: 2 (use /apex-plan list)")
 })())
 check("comando sin argumento y sin plan: mensaje propio + aviso", (() => {
   const text = planCommandText({ rootID: "ses_nadie", argument: "", plans: listed, load: loadFrom({}) })
-  return text.startsWith("[apex · plan] No hay ninguna lista registrada en esta tarea.") && text.includes("Otros planes: 3")
+  return text.startsWith("[apex · plan] No plan registered in this task.") && text.includes("Other plans: 3")
 })())
 check("comando 'list' → lista de la máquina", planCommandText({ rootID: "ses_nadie", argument: "LIST", plans: listed, load: loadFrom({}) }) === renderPlanList(listed, "ses_nadie"))
-check("comando con ID → renderPlan de ese plan", planCommandText({ rootID: "ses_nadie", argument: "2222bbbb", plans: listed, load: loadFrom(table) }).startsWith("[apex · plan v1] Objetivo: Cerrado"))
-check("comando con ID inexistente → aviso", planCommandText({ rootID: "ses_nadie", argument: "nopeNOPE", plans: listed, load: loadFrom(table) }).includes("No hay ningún plan con ID"))
+check("comando con ID → renderPlan de ese plan", planCommandText({ rootID: "ses_nadie", argument: "2222bbbb", plans: listed, load: loadFrom(table) }).startsWith("[apex · plan v1] Goal: Cerrado"))
+check("comando con ID inexistente → aviso", planCommandText({ rootID: "ses_nadie", argument: "nopeNOPE", plans: listed, load: loadFrom(table) }).includes("No plan with ID"))
 
 // --- enlace al panel (/apex-plan, /apex-plan-approve) -------------------------
 
@@ -381,23 +380,23 @@ const orderTree = orderedSteps(tree).map((x: { step: { id: number }; depth: numb
 check("orden de vista: hijos tras su padre, con profundidad", orderTree === "1:0,2:1,3:2,4:0", orderTree)
 
 const treeLines = renderPlan(tree).split("\n")
-check("render: hijos con sangría por nivel", treeLines[2] === "  · 2 Hijo · espera a: 3" && treeLines[3] === "    · 3 Nieto", treeLines)
-check("render: 'espera a' en pasos que esperan", treeLines[1] === "· 1 Raíz · espera a: 2" && treeLines[4] === "· 4 Suelto · espera a: 2", treeLines)
-check("render: línea 'Listos' al final", treeLines[treeLines.length - 1] === "Listos: 3", treeLines)
+check("render: hijos con sangría por nivel", treeLines[2] === "  · 2 Hijo · waits on: 3" && treeLines[3] === "    · 3 Nieto", treeLines)
+check("render: 'espera a' en pasos que esperan", treeLines[1] === "· 1 Raíz · waits on: 2" && treeLines[4] === "· 4 Suelto · waits on: 2", treeLines)
+check("render: línea 'Listos' al final", treeLines[treeLines.length - 1] === "Ready: 3", treeLines)
 const treeMd = renderPlanMarkdown(tree).split("\n")
-check("markdown: hijos con sangría y 'espera a'", treeMd.includes("  - [ ] 2. Hijo — espera a: 3 <!-- step: 2 -->") && treeMd.includes("    - [ ] 3. Nieto <!-- step: 3 -->"), treeMd)
-check("markdown: línea 'Listos'", treeMd.includes("Listos: 3"))
+check("markdown: hijos con sangría y 'espera a'", treeMd.includes("  - [ ] 2. Hijo — waits on: 3 <!-- step: 2 -->") && treeMd.includes("    - [ ] 3. Nieto <!-- step: 3 -->"), treeMd)
+check("markdown: línea 'Listos'", treeMd.includes("Ready: 3"))
 const treeHtml = renderPlanHtml(tree)
-check("HTML: sangría y 'espera a'", treeHtml.includes("&nbsp;&nbsp;&nbsp;&nbsp;Hijo") && treeHtml.includes("espera a: 3"))
+check("HTML: sangría y 'espera a'", treeHtml.includes("&nbsp;&nbsp;&nbsp;&nbsp;Hijo") && treeHtml.includes("waits on: 3"))
 
 // Regresión: un plan plano (sin parent ni dependsOn) se ve exactamente igual que antes.
 const flat = createPlan({ goal: "g", steps: [{ title: "a" }, { title: "b" }] }, t0)
-check("regresión: render plano exacto", renderPlan(flat) === "[apex · plan v1] Objetivo: g\n· 1 a\n· 2 b", renderPlan(flat))
+check("regresión: render plano exacto", renderPlan(flat) === "[apex · plan v1] Goal: g\n· 1 a\n· 2 b", renderPlan(flat))
 const modelTree = renderPlanForModel(tree).split("\n")
 check("render del modelo: en inglés, con sangría y 'waits on'", modelTree[0] === "[apex · plan v" + tree.version + "] Goal: " + tree.goal && modelTree[2] === "  · 2 Hijo · waits on: 3" && modelTree[3] === "    · 3 Nieto", modelTree)
 check("render del modelo: 'Ready' al final, sin texto en español", modelTree[modelTree.length - 1] === "Ready: 3" && !renderPlanForModel(tree).includes("Objetivo"), modelTree)
 check("render del modelo plano: igual que el de persona salvo idioma", renderPlanForModel(flat) === "[apex · plan v1] Goal: g\n· 1 a\n· 2 b", renderPlanForModel(flat))
-check("regresión: markdown plano sin sangría ni 'Listos'", renderPlanMarkdown(flat).includes("- [ ] 1. a <!-- step: 1 -->") && !renderPlanMarkdown(flat).includes("Listos"))
+check("regresión: markdown plano sin sangría ni 'Listos'", renderPlanMarkdown(flat).includes("- [ ] 1. a <!-- step: 1 -->") && !renderPlanMarkdown(flat).includes("Ready"))
 check("regresión: sin dependencias, todos los pendientes están listos", JSON.stringify(readySteps(flat)) === "[1,2]")
 check("regresión: sin 'parent' ni 'dependsOn' en los pasos", flat.steps.every((s: object) => !("parent" in s) && !("dependsOn" in s)))
 
@@ -419,9 +418,9 @@ check("quitar un paso borra las dependencias que lo nombraban", removedDep.steps
 check("freno off: deja pasar aunque espere", delegationVerdict("off", 4, [3, 5]).action === "pass")
 check("freno sin esperas: deja pasar", delegationVerdict("block", 4, []).action === "pass")
 const block = delegationVerdict("block", 4, [3, 5])
-check("freno block: texto del bloqueo", block.action === "block" && block.text === "[apex · plan] step 4 waits on: 3, 5 (not finished)", block)
+check("freno block: texto del bloqueo", block.action === "block" && block.text === "[apex · plan] step 4 waits on: 3, 5 (unfinished)", block)
 const warn = delegationVerdict("warn", 4, [3])
-check("freno warn: avisa y no bloquea", warn.action === "warn" && warn.text.startsWith("[apex · plan] step 4 waits on: 3 (not finished)"), warn)
+check("freno warn: avisa y no bloquea", warn.action === "warn" && warn.text.startsWith("[apex · plan] step 4 waits on: 3 (unfinished)"), warn)
 
 // Config: por defecto avisa
 const defaults = apexConfigSchema.parse({})
@@ -515,15 +514,15 @@ check("config plan.dependencies por defecto: warn", defaults.plan.dependencies =
   check("detalle: más de 200 KB se rechaza al escribir", tooBig)
 
   const noPlan = tm.readPlanDetail(undefined)
-  check("plan.detail sin plan: error claro", typeof noPlan.error === "string" && noPlan.error.includes("no hay plan"), noPlan)
+  check("plan.detail sin plan: error claro", typeof noPlan.error === "string" && noPlan.error.includes("no plan in this task"), noPlan)
   const noDetail = tm.readPlanDetail(base)
-  check("plan.detail sin detalle: error claro", typeof noDetail.error === "string" && noDetail.error.includes("no tiene detalle"), noDetail)
+  check("plan.detail sin detalle: error claro", typeof noDetail.error === "string" && noDetail.error.includes("has no detail"), noDetail)
   const missing = tm.readPlanDetail({ ...base, detailPath: join(dir, "nope.md") })
   check("plan.detail con fichero que falta: error", typeof missing.error === "string", missing)
   const bigPath = join(dir, "big.md")
   writeFileSync(bigPath, "x".repeat(tm.DETAIL_MAX_BYTES + 1))
   const bigRead = tm.readPlanDetail({ ...base, detailPath: bigPath })
-  check("plan.detail con más de 200 KB en disco: error", typeof bigRead.error === "string" && bigRead.error.includes("tope"), bigRead)
+  check("plan.detail con más de 200 KB en disco: error", typeof bigRead.error === "string" && bigRead.error.includes("limit"), bigRead)
   check("planDetailInfo sin fichero: undefined", tm.planDetailInfo(base) === undefined && tm.planDetailInfo({ ...base, detailPath: join(dir, "nope.md") }) === undefined)
 
   // `source` legible: sirve de detalle sin copiarlo; uno que no es fichero no cuenta.

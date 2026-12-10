@@ -888,7 +888,7 @@ console.log("contador por nivel")
   const text = statsMod.renderStats({ version: 1, days: { "2026-12-09": { K: c } } }, "K", NOW, 7)
   check("render: advisor = no cubiertas − llegaron a la persona", statsMod.advisorShare(c) === 6)
   check("render: porcentaje que no llegó a ti (9 de 13)", text.includes("69%"))
-  check("render: cabecera en español", text.includes("no llegó a ti") && text.includes("tú"))
+  check("render: English header", text.includes("not reached you") && text.includes("you"))
   check("resumen: una petición no cubierta se marca y se recupera una vez", (statsMod.markUncovered("kk", NOW), statsMod.takeUncovered("kk", NOW)) === true && statsMod.takeUncovered("kk", NOW) === false)
 }
 

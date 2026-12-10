@@ -22,7 +22,7 @@ import type { Scope } from "effect"
 import { idleMillis } from "./core/advisor-session.js"
 import { isForeignEvent } from "./events.js"
 import { currentMemoryOrders, dumpState, markPredumped, dumpText, isDumping, dumpTextEs } from "./core/memory-track.js"
-import { deliverViaFork, liveForkIO, noteRoute, settleForkTurn } from "./core/memory-fork.js"
+import { deliverViaFork, effectiveRoute, liveForkIO, settleForkTurn } from "./core/memory-fork.js"
 import { countStat } from "./core/tour-stats.js"
 
 export interface IdleCompactConfig {
@@ -110,14 +110,14 @@ export function createIdleCompactor(deps: IdleCompactorDeps) {
     try {
       const deadline = new Promise<void>((resolve) => {
         handle = deps.setTimer(() => {
-          deps.log(`${sessionID} volcado sin terminar tras ${Math.round(ms / 1000)} s: se compacta igual`)
+          deps.log(`${sessionID} dump not finished after ${Math.round(ms / 1000)} s: compacting anyway`)
           resolve()
         }, ms)
       })
       await Promise.race([
         Promise.resolve()
           .then(() => dump(sessionID))
-          .catch((error) => deps.log(`${sessionID} volcado fallido: ${String(error)}`)),
+          .catch((error) => deps.log(`${sessionID} dump failed: ${String(error)}`)),
         deadline,
       ])
     } finally {
@@ -130,19 +130,19 @@ export function createIdleCompactor(deps: IdleCompactorDeps) {
     timers.delete(sessionID)
     try {
       const info = await deps.getSession(sessionID)
-      if (!info) return deps.log(`${sessionID} omitida: la sesión ya no existe`)
-      if (info.parentID != null) return deps.log(`${sessionID} omitida: subagente`)
-      if (info.time?.archived != null) return deps.log(`${sessionID} omitida: archivada`)
+      if (!info) return deps.log(`${sessionID} skipped: session no longer exists`)
+      if (info.parentID != null) return deps.log(`${sessionID} skipped: subagent`)
+      if (info.time?.archived != null) return deps.log(`${sessionID} skipped: archived`)
       const idleAt = idleMillis(info.time?.idle)
       if (idleAt !== undefined && deps.now() - idleAt < deps.afterMs - IDLE_TOLERANCE_MS)
-        return deps.log(`${sessionID} omitida: hubo actividad (inactiva desde hace ${Math.round((deps.now() - idleAt) / 1000)} s)`)
-      if (compacted.has(sessionID)) return deps.log(`${sessionID} omitida: ya compactada desde el último turno`)
+        return deps.log(`${sessionID} skipped: there was activity (idle for ${Math.round((deps.now() - idleAt) / 1000)} s)`)
+      if (compacted.has(sessionID)) return deps.log(`${sessionID} skipped: already compacted since last turn`)
       if (deps.minContextTokens !== undefined) {
         // Sin recuento (no hay mensaje completado o no se pudo leer) se compacta igual, como sin mínimo.
         const tokens = deps.contextTokens ? await deps.contextTokens(sessionID) : undefined
-        if (tokens === undefined) deps.log(`${sessionID} contexto sin recuento: se compacta igual`)
+        if (tokens === undefined) deps.log(`${sessionID} context not counted: compacting anyway`)
         else if (tokens < deps.minContextTokens)
-          return deps.log(`${sessionID} omitida: contexto de ${tokens} tokens (< ${deps.minContextTokens})`)
+          return deps.log(`${sessionID} skipped: context of ${tokens} tokens (< ${deps.minContextTokens})`)
       }
       compacted.add(sessionID)
       if (deps.beforeCompact) await dumpFirst(sessionID, deps.beforeCompact)
@@ -155,10 +155,10 @@ export function createIdleCompactor(deps: IdleCompactorDeps) {
         dumpState().predumped.delete(sessionID)
         throw error
       }
-      deps.log(`${sessionID} compactada tras ${Math.round(deps.afterMs / 1000)} s de inactividad`)
+      deps.log(`${sessionID} compacted after ${Math.round(deps.afterMs / 1000)} s idle`)
     } catch (error) {
       compacted.delete(sessionID)
-      deps.log(`${sessionID} error compactando: ${String(error)}`)
+      deps.log(`${sessionID} compaction error: ${String(error)}`)
     }
   }
 
@@ -166,9 +166,9 @@ export function createIdleCompactor(deps: IdleCompactorDeps) {
     /** La sesión pasó a inactiva: arma (o rearma) el temporizador, una vez por periodo. */
     arm(sessionID: string) {
       cancel(sessionID)
-      if (compacted.has(sessionID)) return deps.log(`${sessionID} omitida: ya compactada desde el último turno`)
+      if (compacted.has(sessionID)) return deps.log(`${sessionID} skipped: already compacted since last turn`)
       timers.set(sessionID, deps.setTimer(() => void fire(sessionID), deps.afterMs))
-      deps.log(`${sessionID} armada: compacta en ${Math.round(deps.afterMs / 1000)} s si sigue inactiva`)
+      deps.log(`${sessionID} armed: compacts in ${Math.round(deps.afterMs / 1000)} s if still idle`)
     },
     /** Actividad nueva (prompt, ejecución): cancela y permite una compactación futura. */
     activity(sessionID: string) {
@@ -230,9 +230,9 @@ export function register(ctx: Plugin.Context, config: IdleCompactConfig = {}): E
   return Effect.gen(function* () {
     const afterMinutes = config.afterMinutes ?? DEFAULT_AFTER_MINUTES
     const dump = config.beforeCompact?.enabled ? config.beforeCompact : undefined
-    const forkMode = noteRoute(config.deliver) === "fork"
+    const deliverMode = config.deliver
     const dumpAndWait = async (sessionID: string) => {
-      if (forkMode) {
+      if ((await effectiveRoute(ctx, deliverMode, sessionID)) === "fork") {
         // Copia desechable: espera a que vuelque antes de compactar (el plazo lo pone dumpFirst); la raíz no despierta.
         // Sin copia en español en la sesión del usuario: el modo fork existe para no tocarla.
         const text = config.dumpPrompt ? config.dumpPrompt(sessionID) : dumpText("before-compact", currentMemoryOrders(sessionID))
@@ -243,11 +243,11 @@ export function register(ctx: Plugin.Context, config: IdleCompactConfig = {}): E
       const done = awaitDumpEnd(sessionID)
       try {
         const text = config.dumpPrompt ? config.dumpPrompt(sessionID) : dumpText("before-compact", currentMemoryOrders(sessionID))
-        // Separado: copia en español para la persona y nota en la sombra para el modelo; `resume`
-        // despierta al agente para que vuelque antes de compactar (única ocasión con la memoria intacta).
+        // Separate: person copy (sayHidden) and shadow note for the model; `resume` wakes the agent
+        // to dump before compacting (the only moment memory is still intact).
         await sayHidden(ctx, sessionID, dumpTextEs("before-compact"))
         await Effect.runPromise(
-          ctx.session.synthetic({ sessionID: sessionID as never, text: await noteFor(ctx, sessionID, text), description: "apex · memoria", resume: true } as never),
+          ctx.session.synthetic({ sessionID: sessionID as never, text: await noteFor(ctx, sessionID, text), description: "apex · memory", resume: true } as never),
         )
         await done
       } finally {
@@ -283,7 +283,7 @@ export function register(ctx: Plugin.Context, config: IdleCompactConfig = {}): E
         try {
           compactor.arm(String(event.sessionID))
         } catch (error) {
-          console.error(`[apex.idle-compact] fallo armando el temporizador: ${String(error)}`)
+          console.error(`[apex.idle-compact] timer arming failed: ${String(error)}`)
         }
       }),
     )
@@ -314,8 +314,8 @@ export function register(ctx: Plugin.Context, config: IdleCompactConfig = {}): E
               // Sin reclamo: cada instancia del directorio cancela o arma su propio temporizador.
               if (isForeignEvent(event as { location?: { directory?: string } | null }, ctx.location.directory)) return
               const type = (event as { type: string }).type
-              if (type === "session.deleted") compactor.drop(sessionID, "sesión borrada")
-              else if (type === "session.archived") compactor.drop(sessionID, "sesión archivada")
+              if (type === "session.deleted") compactor.drop(sessionID, "session deleted")
+              else if (type === "session.archived") compactor.drop(sessionID, "session archived")
               else if (type === "session.compaction.ended") compactor.markCompacted(sessionID)
               else if (type === "session.execution.succeeded" || type === "session.execution.failed") {
                 settleDumpWait(sessionID)
@@ -323,13 +323,13 @@ export function register(ctx: Plugin.Context, config: IdleCompactConfig = {}): E
               }
               else compactor.activity(sessionID)
             } catch (error) {
-              console.error(`[apex.idle-compact] fallo tratando un evento: ${String(error)}`)
+              console.error(`[apex.idle-compact] event handling failed: ${String(error)}`)
             }
           }),
         ),
         Effect.forkScoped,
       )
 
-    yield* Effect.logInfo(`[apex.idle-compact] activo: compacta tras ${afterMinutes} min de inactividad`)
+    yield* Effect.logInfo(`[apex.idle-compact] on: compacts after ${afterMinutes} min idle`)
   })
 }

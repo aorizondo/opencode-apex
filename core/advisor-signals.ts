@@ -187,7 +187,7 @@ export const SIGNAL_LABEL: Record<Signal, string> = {
   "error-repetido": "same tool error twice",
   "error-y-arreglo": "error, then its fix",
   correccion: "user correction",
-  preferencia: "permanent preference (\"siempre\", \"a partir de ahora\")",
+  preferencia: "permanent preference (\"always\", \"from now on\")",
   plan: "plan before implementing",
   "muchas-llamadas": "many calls, no user message",
   "tarea-nueva": "new task or goal change",

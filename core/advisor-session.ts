@@ -152,7 +152,7 @@ async function archiveAdvisorSession(ctx: Plugin.Context, sessionID: string): Pr
   try {
     await Effect.runPromise(ctx.session.update({ sessionID: sessionID as never, archived: true } as never))
   } catch (error) {
-    console.warn(`[apex.advisor] no se pudo archivar la sesión advisor: ${String(error)}`)
+    console.warn(`[apex.advisor] could not archive advisor session: ${String(error)}`)
   }
 }
 
@@ -249,7 +249,7 @@ const MAX_TARGET_TITLE = 60
 export function advisorTitleFor(rootTitle: string | undefined, rootID: string): string {
   const short = rootID.length > 6 ? rootID.slice(-6) : rootID
   const title = (rootTitle ?? "").trim()
-  if (!title) return `apex advisor → sesión ${short}`
+  if (!title) return `apex advisor → session ${short}`
   const clipped = title.length > MAX_TARGET_TITLE ? `${title.slice(0, MAX_TARGET_TITLE - 1)}…` : title
   return `apex advisor → ${clipped} [${short}]`
 }
@@ -287,7 +287,7 @@ export async function ensureAdvisorTitle(
     )
     titleApplied.set(advisorID, desired)
   } catch (error) {
-    console.warn(`[apex.advisor] no se pudo renombrar la sesión advisor: ${String(error)}`)
+    console.warn(`[apex.advisor] could not rename advisor session: ${String(error)}`)
   }
   return desired
 }
@@ -590,7 +590,10 @@ Session: {{sessionID}} · Agent: {{agent}}
 {{enforcement}}
 Decide: \`apex_advisor_decide\` (requestID={{requestID}}). Deny: give a reason.`
 
-/** Plantilla española anterior (con procesos, conversación y actividad). */
+/**
+ * Old Spanish template (processes, conversation, activity). Not used to build requests: only
+ * HISTORICAL_ADVISOR_REQUEST_TEMPLATES holds it, so migrateLegacyTemplate recognises old files.
+ */
 export const LEGACY_ADVISOR_REQUEST_TEMPLATE = `Solicitud de permiso {{requestID}}
 Herramienta: {{action}}
 Recursos: {{resources}}
@@ -667,10 +670,10 @@ export function migrateLegacyTemplate(path: string, content: string): boolean {
   try {
     copyFileSync(path, `${path}.bak`)
     writeFileSync(path, DEFAULT_ADVISOR_REQUEST_TEMPLATE, "utf8")
-    console.info(`[apex.advisor] plantilla migrada al texto en inglés: ${path} (copia en ${path}.bak)`)
+    console.info(`[apex.advisor] template migrated to English text: ${path} (copia en ${path}.bak)`)
     return true
   } catch (error) {
-    console.warn(`[apex.advisor] no se pudo migrar la plantilla ${path}: ${String(error)}`)
+    console.warn(`[apex.advisor] could not migrate template ${path}: ${String(error)}`)
     return false
   }
 }
@@ -999,7 +1002,7 @@ export async function applyAdvisorModel(
     applied.set(sessionID, spec)
     return true
   } catch (error) {
-    console.warn(`[apex.advisor] no se pudo cambiar la sesión advisor a ${spec}: ${String(error)}`)
+    console.warn(`[apex.advisor] could not switch advisor session to ${spec}: ${String(error)}`)
     return false
   }
 }
@@ -1043,7 +1046,7 @@ export async function requestAdvisorDecision(
     )
   } catch (error) {
     pending.delete(requestID)
-    console.warn(`[apex.advisor] no se pudo enviar la petición al advisor: ${String(error)}`)
+    console.warn(`[apex.advisor] could not send request to advisor: ${String(error)}`)
     return null
   }
 
@@ -1053,7 +1056,7 @@ export async function requestAdvisorDecision(
 
   if (decision === null) {
     pending.delete(requestID)
-    console.warn(`[apex.advisor] timeout esperando decisión para ${input.action} (${input.timeoutMs}ms)`)
+    console.warn(`[apex.advisor] timeout waiting for decision on ${input.action} (${input.timeoutMs}ms)`)
   }
   return decision
 }

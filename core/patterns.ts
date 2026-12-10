@@ -393,7 +393,7 @@ export function compilePatterns(
     try {
       patterns.push({ name: `custom-${index}`, regex: new RegExp(source, "g"), confidence: "high", source: "apex" })
     } catch (error) {
-      console.warn(`[apex.redact] Patrón inválido #${index} (${source}): ${String(error)}`)
+      console.warn(`[apex.redact] Invalid pattern #${index} (${source}): ${String(error)}`)
     }
   })
 

@@ -27,7 +27,7 @@ const PROJECT = "/tmp/plan-test-project"
 const planText = (dir: string) =>
   `You are in Plan mode. Discuss the plan with the user directly in the conversation. Do not create or update plan files unless the user explicitly asks you to; when they do, write them only in:\n${dir}/.opencode/plan`
 const bothText = (project: string, home: string) =>
-  `You are in Plan mode. Discuss the plan with the user directly in the conversation. Do not create or update plan files unless the user explicitly asks you to; when they do, write them in the folder the user names: ${project}/.opencode/plan, or ${home}/.opencode/plan by default`
+  `You are in Plan mode. Discuss the plan with the user directly in the conversation. Do not create or update plan files unless the user explicitly asks you to; when they do, write them in: ${project}/.opencode/plan, or ${home}/.opencode/plan by default`
 
 console.log("rewritePlanPath")
 check(

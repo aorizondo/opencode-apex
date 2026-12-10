@@ -150,7 +150,7 @@ export function register(
     const escalate = new Set(options.escalate ?? [])
 
     yield* Effect.logInfo(
-      `[apex.guard] activo · modo=${config.mode} · fallback=${config.fallback} · agentes con reglas: ${
+      `[apex.guard] active · mode=${config.mode} · fallback=${config.fallback} · agents with rules: ${
         Object.keys(config.agents).join(", ") || "(ninguno)"
       }`,
     )
@@ -165,14 +165,14 @@ export function register(
         try {
           aplicar(event as unknown as PermissionEvaluationEvent)
         } catch (error) {
-          console.error(`[apex.guard] fallo evaluando un permiso, se deja como estaba: ${String(error)}`)
+          console.error(`[apex.guard] evaluation failed, left as it was: ${String(error)}`)
         }
       }),
     )
 
     function aplicar(e: PermissionEvaluationEvent): void {
       {
-        const agent = e.agent ?? "(sin agente)"
+        const agent = e.agent ?? "(no agent)"
         const verdict = decide(
           config,
           { agent: e.agent, action: e.action, resources: e.resources, incoming: e.effect, opaque: e.action === "shell" && Boolean(e.metadata?.reason) },
@@ -243,7 +243,7 @@ export function register(
         // que el mismo contenido en JSON anidado.
         output: {
           type: "object",
-          properties: { report: { type: "string", description: "Informe en texto" } },
+          properties: { report: { type: "string", description: "Report as text" } },
           required: ["report"],
           additionalProperties: false,
         },

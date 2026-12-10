@@ -53,7 +53,7 @@ check("al menos una selección (minItems 1)", field?.minItems === 1 && field?.re
 check("todos marcados por defecto", field?.default?.join(",") === "1,2,3", field?.default)
 check("opciones con valor = ID del paso, más «Ninguno»", field?.options.map((o: { value: string }) => o.value).join(",") === "1,2,3,none")
 check("la descripción lleva especialista y ficheros", field?.options[0]?.description === "explore, db/export.sql", field?.options[0])
-check("título con el objetivo", built?.draft.title === "Aprobar el plan: Migrar el esquema de solverius", built?.draft.title)
+check("título con el objetivo", built?.draft.title === "Approve plan: Migrar el esquema de solverius", built?.draft.title)
 
 const onlyDone = samplePlan({
   steps: base.steps.map((step: { status: string }, index: number) => ({ ...step, status: index === 0 ? "delivered" : step.status })),
@@ -65,7 +65,7 @@ const none = forms.planApprovalDraft({ ...base, steps: base.steps.map((s: object
 check("sin pasos pendientes no hay borrador", none === null)
 
 const redacted = forms.planApprovalDraft(base, (text: string) => text.replace(/Migrar/g, "[REDACTADO]"))
-check("el redact pasa por título y etiquetas", redacted?.draft.title.startsWith("Aprobar el plan: [REDACTADO]") === true)
+check("el redact pasa por título y etiquetas", redacted?.draft.title.startsWith("Approve plan: [REDACTADO]") === true)
 
 const long = forms.planApprovalDraft({ ...base, goal: "x".repeat(300) })
 check("el título se recorta", (long?.draft.title.length ?? 0) <= 120)
@@ -161,8 +161,8 @@ check("respuesta válida: aplicada con keep y skip", applies.kind === "applied" 
 check("respuesta inválida", forms.interpret({ kind: "answered", answer: { steps: [] } }, [1], planOk).kind === "invalid")
 check("plan cerrado: no cambia nada", forms.interpret({ kind: "answered", answer: { steps: ["1"] } }, [1], { ...planOk, active: false }).kind === "inactive")
 check("cancelado", forms.interpret({ kind: "cancelled" }, [1], planOk).kind === "cancelled")
-check("texto de aplicado", forms.settlementText(applies).includes("Aprobados 2 de 3 pasos"))
-check("texto de cancelado", forms.settlementText({ kind: "cancelled" }).includes("No contestaste"))
+check("texto de aplicado", forms.settlementText(applies).includes("Approved 2 of 3 pending steps"))
+check("texto de cancelado", forms.settlementText({ kind: "cancelled" }).includes("not answered"))
 check("texto del modelo de aplicado: inglés, con saltados", forms.settlementModelText(applies) === "[apex · plan] Approved 2 of 3 pending steps. Skipped: 3. Continue with the approved ones.", forms.settlementModelText(applies))
 check("texto del modelo de cancelado: inglés", forms.settlementModelText({ kind: "cancelled" }).includes("not answered") && !forms.settlementModelText({ kind: "cancelled" }).includes("contestaste"))
 check("texto del modelo de inválido: inglés", forms.settlementModelText({ kind: "invalid" }).includes("invalid"))
@@ -232,8 +232,8 @@ check("definición RPC de ui con `events`", typeof UI_RPC_DEFINITION.events === 
   check("plan: «Ninguno» salta todos", JSON.stringify(none) === JSON.stringify({ keep: [], skip: [1, 2, 3] }))
   const wins = F.parseApproval({ steps: [F.NONE_OPTION_VALUE, "2"] }, [1, 2, 3])
   check("plan: «Ninguno» gana sobre lo demás", wins?.keep.length === 0)
-  check("plan: texto para la persona con todo saltado", F.settlementText({ kind: "applied", keep: [], skip: [1, 2] }).includes("Saltados los 2"))
-  check("plan: texto para el modelo con todo saltado", F.settlementModelText({ kind: "applied", keep: [], skip: [1, 2] }).includes("Run none"))
+  check("plan: texto para la persona con todo saltado", F.settlementText({ kind: "applied", keep: [], skip: [1, 2] }).includes("Skipped all 2 pending steps"))
+  check("plan: texto para el modelo con todo saltado", F.settlementModelText({ kind: "applied", keep: [], skip: [1, 2] }).includes("Nothing runs"))
   const learn = F.learnApprovalDraft([{ id: "prop_1", type: "lesson", title: "t", body: "b", evidence: "e", flags: [] }])
   const lf = learn?.draft.fields[0] as { options: { value: string }[] }
   check("aprendizaje: el formulario ofrece «Ninguna»", lf.options.some((o) => o.value === F.NONE_OPTION_VALUE))

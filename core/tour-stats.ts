@@ -29,13 +29,13 @@ export const SEEN_CAP = 5000
 
 /** Etiquetas de las cifras, en el orden en que se muestran. */
 export const STAT_LABELS: Record<string, string> = {
-  redact: "Redact: secretos distintos ocultados al modelo y restauraciones para herramientas",
-  cred: "Cred: secretos del .kdbx vigilados",
-  advisor: "Advisor: permisos resueltos sin preguntar",
-  swarm: "Swarm: tareas delegadas por rol",
-  idleCompact: "Idle compact: sesiones compactadas antes de que caducara la caché",
-  guard: "Guard: llamadas frenadas o permitidas por regla",
-  events: "Events: eventos recibidos por events.ingest",
+  redact: "Redact: distinct secrets hidden from the model, and restores for tools",
+  cred: "Cred: .kdbx secrets watched",
+  advisor: "Advisor: permissions resolved without asking",
+  swarm: "Swarm: tasks delegated by role",
+  idleCompact: "Idle compact: sessions compacted before the cache expired",
+  guard: "Guard: calls blocked or allowed by rule",
+  events: "Events: events received by events.ingest",
 }
 
 export function statsFile(base: string = stateDirectory()): string {

@@ -702,7 +702,7 @@ export function readGrantFile(file: string): GrantStore & { project?: string } {
     const grants = Array.isArray(raw.grants) ? raw.grants.filter(isGrant) : []
     return { ...(typeof raw.project === "string" ? { project: raw.project } : {}), grants }
   } catch (error) {
-    console.error(`[apex.grants] no se pudo leer ${file}, se ignora: ${String(error)}`)
+    console.error(`[apex.grants] could not read ${file}, ignored: ${String(error)}`)
     return { grants: [] }
   }
 }
@@ -721,7 +721,7 @@ export function updateGrantFile(
 ): GrantStore | undefined {
   const release = acquireLock(file, waitMs)
   if (!release) {
-    console.warn(`[apex.grants] bloqueo ocupado en ${file}; no se escribe`)
+    console.warn(`[apex.grants] store busy at ${file}; not written`)
     return undefined
   }
   try {
@@ -906,7 +906,7 @@ export interface AllowEntry {
 
 /**
  * Valida la lista `grants.allow` de la configuración con las reglas de siempre: acción concedible,
- * sin comodín suelto, y el patrón debe ser exactamente lo que apex derivaría para él (nada destructivo,
+ * sin bare wildcard, y el patrón debe ser exactamente lo que apex derivaría para él (nada destructivo,
  * sensible ni fuera de la lista). Las válidas salen como grants de origen usuario, sin caducidad.
  */
 export function validateAllowList(
@@ -917,9 +917,9 @@ export function validateAllowList(
   const rejected: { entry: AllowEntry; reason: string }[] = []
   entries.forEach((entry, index) => {
     const reject = (reason: string) => rejected.push({ entry, reason })
-    if (!GRANTABLE.has(entry.action)) return reject("acción no concedible")
+    if (!GRANTABLE.has(entry.action)) return reject("action not grantable")
     const pattern = entry.pattern.trim()
-    if (pattern === "" || pattern === "*") return reject("comodín suelto")
+    if (pattern === "" || pattern === "*") return reject("bare wildcard")
     let ok: boolean
     if (entry.action === "shell" && pattern.endsWith(" *")) {
       const base = pattern.slice(0, -2)
@@ -933,7 +933,7 @@ export function validateAllowList(
     } else {
       ok = !pattern.includes("*") && derivePattern(entry.action, pattern, paths) === pattern
     }
-    if (!ok) return reject("no es una regla que apex concedería (destructiva, sensible o fuera de la lista)")
+    if (!ok) return reject("not a rule apex would grant (destructive, sensitive or off the list)")
     valid.push({ id: `allow:${index}`, action: entry.action, pattern, source: "user", createdAt: 0, lastUsedAt: 0, expiresAt: NO_EXPIRY, hits: 0 })
   })
   return { valid, rejected }
@@ -1028,9 +1028,9 @@ export function profileAllows(event: EvaluationEvent, paths: GrantPaths, opts: {
  * «Siempre» de OpenCode: ¿la regla guardada es peligrosa, es decir, apex no la concedería tal cual?
  * Solo se miran shell y external_directory; el resto (MCP, ficheros, webfetch, task…) es elección
  * explícita de la persona y se conserva.
- *   - shell: un comodín suelto, o lo que apex derivaría no es la misma regla (`rm *`, `sed *`,
+ *   - shell: un bare wildcard, o lo que apex derivaría no es la misma regla (`rm *`, `sed *`,
  *     `sort *`…). `<cmd> *` se compara con `<cmd> x`.
- *   - external_directory: un comodín suelto, una carpeta que no apex derivaría (`/*`, `/workspace/*`),
+ *   - external_directory: un bare wildcard, una carpeta que no apex derivaría (`/*`, `/workspace/*`),
  *     o una carpeta que contiene o es la sesión (`/workspace/x` guardado como `/workspace/*`).
  */
 export function isDangerousSavedRule(action: string, resource: string, paths: GrantPaths): boolean {
@@ -1151,7 +1151,7 @@ export async function evaluateWithGrants(
   const grants = liveGrants(store.grants, now, opts.ttlDays)
   const used = grants.length > 0 ? applyGrantsToEvent(event, grants, paths) : undefined
   if (used) {
-    pluginLog("info", `[apex.grants] ${event.action} permitido por grant (${used.map((g) => g.pattern).join(", ")})`)
+    pluginLog("info", `[apex.grants] ${event.action} allowed by grant (${used.map((g) => g.pattern).join(", ")})`)
     bump(statsPath, session.key, "grants", now)
     // Un acierto solo escribe si el último uso tiene más de una hora: no hay un lock por petición.
     const stale = new Set(used.filter((g) => now - g.lastUsedAt > TOUCH_WRITE_MS).map((g) => g.id))
@@ -1163,7 +1163,7 @@ export async function evaluateWithGrants(
   // 2) Perfil seguro: lo que apex permite de serie. No se guarda como grant.
   if (opts.profile.enabled && profileAllows(event, paths, { tests: opts.profile.tests === true, allow: opts.profile.allow })) {
     event.effect = "allow"
-    pluginLog("info", `[apex.grants] ${event.action} permitido por perfil (${event.resources.join(", ")})`)
+    pluginLog("info", `[apex.grants] ${event.action} allowed by profile (${event.resources.join(", ")})`)
     bump(statsPath, session.key, "profile", now)
     return
   }
@@ -1284,8 +1284,8 @@ export async function handlePermissionEvent(
   if (grants) {
     const file = grantsFile(session.key, opts.base)
     const saved = mutateGrantFile(file, session.key, (list, now) => addGrants(list, grants, now, { ttlDays: opts.ttlDays, maxPerProject: opts.maxPerProject }))
-    const how = reply === "always" ? "siempre" : "una vez"
-    if (saved) pluginLog("info", `[apex.grants] concedido por la persona (${how}): ${grants.map((g) => `${g.action} ${g.pattern}`).join("; ")}`)
+    const how = reply === "always" ? "always" : "once"
+    if (saved) pluginLog("info", `[apex.grants] granted by the person (${how}): ${grants.map((g) => `${g.action} ${g.pattern}`).join("; ")}`)
   }
   if (reply === "always" && !asked.blocked && asked.save.length > 0 && opts.onAlways) {
     // Sin esperar: la limpieza reintenta y espera a que OpenCode guarde las reglas; no retrasa el bus.
@@ -1301,7 +1301,7 @@ export async function handlePermissionEvent(
           paths,
         }),
       )
-      .catch((error: unknown) => pluginLog("warn", `[apex.grants] limpieza de «siempre» fallida: ${String(error)}`))
+      .catch((error: unknown) => pluginLog("warn", `[apex.grants] cleanup of 'always' failed: ${String(error)}`))
   }
 }
 
@@ -1325,9 +1325,9 @@ export async function recordAdvisorGrant(
     const saved = mutateGrantFile(grantsFile(session.key), session.key, (list, now) =>
       addGrants(list, grants, now, { ttlDays: config.ttlDays, maxPerProject: config.maxPerProject }),
     )
-    if (saved) pluginLog("info", `[apex.grants] concedido por el advisor: ${grants.map((g) => `${g.action} ${g.pattern}`).join("; ")}`)
+    if (saved) pluginLog("info", `[apex.grants] granted by advisor: ${grants.map((g) => `${g.action} ${g.pattern}`).join("; ")}`)
   } catch (error) {
-    console.error(`[apex.grants] no se pudo registrar el grant del advisor: ${String(error)}`)
+    console.error(`[apex.grants] could not record advisor grant: ${String(error)}`)
   }
 }
 
@@ -1338,18 +1338,18 @@ export async function recordAdvisorGrant(
 function renderGrantList(grants: readonly Grant[], now: number, ttlDays: number): string {
   const live = liveGrants(grants, now, ttlDays)
   if (live.length === 0) {
-    return "[apex · grants] No hay permisos recordados en este proyecto. Se crean cuando concedes «una vez» a una petición o el advisor permite una."
+    return "[apex · grants] No remembered permissions in this project. They are created when you grant 'once' to a request or the advisor allows one."
   }
   const rows = live.map((g) => {
-    const until = g.expiresAt >= NO_EXPIRY ? "nunca" : new Date(g.expiresAt).toISOString().slice(0, 10)
-    const origin = g.source === "user" ? "persona" : "advisor"
-    return `  ${g.id.slice(0, 8)}  ${g.action.padEnd(18)} ${g.pattern}  [${origin}] usos ${g.hits} · caduca ${until}`
+    const until = g.expiresAt >= NO_EXPIRY ? "never" : new Date(g.expiresAt).toISOString().slice(0, 10)
+    const origin = g.source === "user" ? "person" : "advisor"
+    return `  ${g.id.slice(0, 8)}  ${g.action.padEnd(18)} ${g.pattern}  [${origin}] uses ${g.hits} · expires ${until}`
   })
   return [
-    `[apex · grants] Permisos recordados en este proyecto (${live.length}):`,
+    `[apex · grants] Remembered permissions in this project (${live.length}):`,
     ...rows,
     "",
-    "Revocar: /apex-grants revoke <id>. Borrar todos: /apex-grants clear.",
+    "Revoke: /apex-grants revoke <id>. Delete all: /apex-grants clear.",
   ].join("\n")
 }
 
@@ -1377,15 +1377,15 @@ async function grantsCommand(ctx: Plugin.Context, input: { sessionID?: unknown; 
     const removed = outcome.removed
     reply =
       saved === undefined
-        ? "[apex · grants] El almacén está ocupado; vuelve a intentarlo."
+        ? "[apex · grants] The store is busy; try again."
         : removed
-          ? `[apex · grants] Revocado: ${removed.action} ${removed.pattern}. La próxima petición volverá a preguntar.`
-          : "[apex · grants] No hay un grant con ese id (o el prefijo no es único). Lista los ids con /apex-grants."
+          ? `[apex · grants] Revoked: ${removed.action} ${removed.pattern}. The next request will ask again.`
+          : "[apex · grants] No grant with that id (or the prefix is not unique). List ids with /apex-grants."
   } else if (sub === "clear") {
     // Borra los grants del proyecto y también las definiciones de tests anotadas (de todas las raíces): el perfil vuelve a aprobar los tests.
     const before = liveGrants(readGrantFile(file).grants, now, config.ttlDays).length
     const saved = updateGrantFile(file, session.key, () => ({ grants: [] }), now)
-    reply = saved === undefined ? "[apex · grants] El almacén está ocupado; vuelve a intentarlo." : `[apex · grants] Eliminados ${before} permisos recordados de este proyecto.`
+    reply = saved === undefined ? "[apex · grants] The store is busy; try again." : `[apex · grants] Deleted ${before} remembered permissions of this project.`
   } else if (sub === "stats") {
     const statsPath = statsFile(grantsDirectory(base))
     flushStats(statsPath, now, { force: true })
@@ -1393,7 +1393,7 @@ async function grantsCommand(ctx: Plugin.Context, input: { sessionID?: unknown; 
   } else if (sub === "list") {
     reply = renderGrantList(readGrantFile(file).grants, now, config.ttlDays)
   } else {
-    reply = "[apex · grants] Uso: /apex-grants (listar) · /apex-grants revoke <id> · /apex-grants clear · /apex-grants stats"
+    reply = "[apex · grants] Usage: /apex-grants (list) · /apex-grants revoke <id> · /apex-grants clear · /apex-grants stats"
   }
   await sayHidden(ctx, sessionID, reply)
 }
@@ -1434,7 +1434,7 @@ function alwaysHandler(ctx: Plugin.Context): NonNullable<BusOptions["onAlways"]>
   const server = serverRequest(ctx)
   return async (info) => {
     if (!info.projectID) {
-      pluginLog("warn", "[apex.grants] «siempre» sin projectID: no se limpian las reglas guardadas")
+      pluginLog("warn", "[apex.grants] 'always' without projectID: saved rules not cleaned")
       return
     }
     const result = await cleanupAlwaysRules({
@@ -1446,11 +1446,11 @@ function alwaysHandler(ctx: Plugin.Context): NonNullable<BusOptions["onAlways"]>
       isDangerous: (action, resource) => isDangerousSavedRule(action, resource, info.paths),
       wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     })
-    pluginLog("info", `[apex.grants] «siempre» (${info.action}): quitadas ${result.removed.length}, conservadas ${result.kept.length}`)
+    pluginLog("info", `[apex.grants] 'always' (${info.action}): removed ${result.removed.length}, kept ${result.kept.length}`)
     if (result.removed.length === 0) return
     const narrow = [...new Set(info.resources.map((r) => derivePattern(info.action, r, info.paths)).filter((p): p is string => p !== undefined))]
-    const kept = narrow.length > 0 ? `apex guardó «${narrow.join("», «")}» de forma segura y ` : ""
-    await sayHidden(ctx, info.sessionID, `[apex · grants] ${kept}quitó la regla amplia «${result.removed.join("», «")}» que había guardado OpenCode.`)
+    const kept = narrow.length > 0 ? `apex safely saved '${narrow.join("', '")}' and ` : ""
+    await sayHidden(ctx, info.sessionID, `[apex · grants] ${kept}removed the broad rule '${result.removed.join("', '")}' that OpenCode had saved.`)
   }
 }
 
@@ -1468,7 +1468,7 @@ export function registerGrants(
     // La lista de la configuración se valida con las reglas de siempre; lo que no pasa se avisa y se ignora.
     const allow = validateAllowList(config.allow, paths)
     for (const { entry, reason } of allow.rejected) {
-      pluginLog("warn", `[apex.grants] regla de grants.allow ignorada (${entry.action} ${entry.pattern}): ${reason}`)
+      pluginLog("warn", `[apex.grants] grants.allow rule ignored (${entry.action} ${entry.pattern}): ${reason}`)
     }
     const busOptions: BusOptions = {
       directory,
@@ -1489,7 +1489,7 @@ export function registerGrants(
       ...(options.base ? { base: options.base } : {}),
     }
     yield* Effect.logInfo(
-      `[apex.grants] activo · persona=${config.fromUser} · advisor=${config.fromAdvisor} · perfil=${config.profile} · caducidad=${config.ttlDays > 0 ? `${config.ttlDays} días` : "sin caducidad"} · tope=${config.maxPerProject} por proyecto · archivos=${FILE_GRANT_SCOPE}`,
+      `[apex.grants] active · person=${config.fromUser} · advisor=${config.fromAdvisor} · profile=${config.profile} · expiry=${config.ttlDays > 0 ? `${config.ttlDays} days` : "no expiry"} · limit=${config.maxPerProject} per project · files=${FILE_GRANT_SCOPE}`,
     )
     // El contador se vuelca al cerrar el plugin (si no se consigue el bloqueo, se queda pendiente).
     yield* Effect.addFinalizer(() =>
@@ -1509,7 +1509,7 @@ export function registerGrants(
             async (sessionID) => (await memoryForkRoot(ctx, sessionID)) !== undefined,
           )
         } catch (error) {
-          console.error(`[apex.grants] fallo evaluando un permiso, se deja como estaba: ${String(error)}`)
+          console.error(`[apex.grants] evaluation failed, left as it was: ${String(error)}`)
         }
       }),
     )
@@ -1524,7 +1524,7 @@ export function registerGrants(
             handleSessionMoved(bus)
             await handlePermissionEvent(bus, busOptions)
           } catch (error) {
-            console.error(`[apex.grants] no se pudo procesar un evento: ${String(error)}`)
+            console.error(`[apex.grants] could not process an event: ${String(error)}`)
           }
         }),
       ),
@@ -1534,13 +1534,13 @@ export function registerGrants(
     yield* ctx.command.transform((editor) => {
       editor.add({
         name: "apex-grants",
-        description: "Lista, revoca o borra los permisos que apex recuerda, y muestra el contador (/apex-grants [revoke <id> | clear | stats])",
+        description: "Lists, revokes or deletes the permissions apex remembers, and shows the counter (/apex-grants [revoke <id> | clear | stats])",
         execute: (input) =>
           Effect.promise(async () => {
             try {
               await grantsCommand(ctx, input as never, config, options.base)
             } catch (error) {
-              console.error(`[apex.grants] /apex-grants falló: ${String(error)}`)
+              console.error(`[apex.grants] /apex-grants failed: ${String(error)}`)
             }
           }),
       })

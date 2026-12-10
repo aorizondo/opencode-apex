@@ -60,7 +60,7 @@ export function registerTempAccess(ctx: Plugin.Context): Effect.Effect<void, nev
         try {
           applyTempAccess(event as unknown as PermissionEvaluationEvent, dir)
         } catch (error) {
-          console.error(`[apex.tempAccess] fallo evaluando un permiso, se deja como estaba: ${String(error)}`)
+          console.error(`[apex.tempAccess] evaluation failed, left as it was: ${String(error)}`)
         }
       }),
     )

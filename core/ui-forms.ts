@@ -118,17 +118,17 @@ export function planApprovalDraft(
 
   return {
     draft: {
-      title: truncate(`Aprobar el plan: ${redact(plan.goal)}`, 120),
+      title: truncate(`Approve plan: ${redact(plan.goal)}`, 120),
       fields: [
         {
           key: PLAN_STEPS_KEY,
           type: "multiselect",
-          title: "Pasos a ejecutar",
+          title: "Steps to run",
           description:
-            "Desmarca los pasos que no quieras: quedan saltados; los demás siguen igual. Para saltar todos, marca solo «Ninguno».",
+            "Uncheck steps to skip them; the rest run as planned. To skip all, check only None.",
           required: true,
           minItems: 1,
-          options: [...options, { value: NONE_OPTION_VALUE, label: "Ninguno (saltar todos)" }],
+          options: [...options, { value: NONE_OPTION_VALUE, label: "None (skip all)" }],
           default: options.map((option) => option.value),
         },
       ],
@@ -169,32 +169,13 @@ export function applyApproval(plan: PlanState, skip: number[], now: number = Dat
   return changed ? { ...plan, steps, version: plan.version + 1, updatedAt: now } : plan
 }
 
-/** Texto que queda en la sesión al resolver un formulario (sintético sin reanudar). */
+/** Text for a resolved form: the person sees it (sayHidden), the model gets it (synthetic, resume). */
 export function settlementText(settlement: Settlement): string {
   switch (settlement.kind) {
     case "applied": {
       const kept = settlement.keep.length
       const total = kept + settlement.skip.length
-      if (kept === 0) return `[apex · plan] Saltados los ${total} pasos pendientes (${settlement.skip.join(", ")}). No se ejecuta ninguno.`
-      const skipped = settlement.skip.length > 0 ? ` Saltados: ${settlement.skip.join(", ")}.` : ""
-      return `[apex · plan] Aprobados ${kept} de ${total} pasos pendientes.${skipped} Sigue con los aprobados.`
-    }
-    case "invalid":
-      return "[apex · plan] La respuesta del formulario no es válida; el plan sigue como estaba (/apex-plan)."
-    case "inactive":
-      return "[apex · plan] El plan ya no está activo; la respuesta no cambia nada."
-    case "cancelled":
-      return "[apex · plan] No contestaste al formulario de aprobación; el plan sigue como estaba (/apex-plan)."
-  }
-}
-
-/** Lo que lee el modelo al resolver un formulario (sintético con resume): inglés escueto. La persona ve settlementText. */
-export function settlementModelText(settlement: Settlement): string {
-  switch (settlement.kind) {
-    case "applied": {
-      const kept = settlement.keep.length
-      const total = kept + settlement.skip.length
-      if (kept === 0) return `[apex · plan] All ${total} pending steps skipped (${settlement.skip.join(", ")}). Run none.`
+      if (kept === 0) return `[apex · plan] Skipped all ${total} pending steps (${settlement.skip.join(", ")}). Nothing runs.`
       const skipped = settlement.skip.length > 0 ? ` Skipped: ${settlement.skip.join(", ")}.` : ""
       return `[apex · plan] Approved ${kept} of ${total} pending steps.${skipped} Continue with the approved ones.`
     }
@@ -203,9 +184,12 @@ export function settlementModelText(settlement: Settlement): string {
     case "inactive":
       return "[apex · plan] Plan no longer active; answer changed nothing."
     case "cancelled":
-      return "[apex · plan] Approval form not answered; plan unchanged."
+      return "[apex · plan] Approval form not answered; plan unchanged (/apex-plan)."
   }
 }
+
+/** Same text for the model. */
+export const settlementModelText = settlementText
 
 /** Los formularios de la ficha que siguen sin contestar. */
 export function pendingForms(parcel: UiParcel | undefined): PendingForm[] {
@@ -309,30 +293,30 @@ export function learnApprovalDraft(
 ): { draft: FormDraft; offered: string[] } | null {
   if (offers.length === 0) return null
   const options: FormOption[] = offers.map((offer) => {
-    const action = offer.action ? `${offer.action}${offer.target ? ` → ${offer.target}` : ""}` : "sin decidir"
+    const action = offer.action ? `${offer.action}${offer.target ? ` → ${offer.target}` : ""}` : "no decision"
     const warnings = offer.flags.length > 0 ? ` · ⚠ ${offer.flags.join(", ")}` : ""
     return {
       value: offer.id,
       label: truncate(`[${offer.type}] ${redact(offer.title)}`, 120),
       // El cuerpo va en la descripción: la persona aprueba lo que lee, no solo el título (oracle, 3).
       description: truncate(
-        `${action} · ${offer.body ? `${truncate(redact(offer.body), 240)} · ` : ""}evidencia: ${truncate(redact(offer.evidence), 120)}${warnings}`,
+        `${action} · ${offer.body ? `${truncate(redact(offer.body), 240)} · ` : ""}evidence: ${truncate(redact(offer.evidence), 120)}${warnings}`,
         400,
       ),
     }
   })
   return {
     draft: {
-      title: truncate(`Aprendizaje: ${offers.length} propuesta(s) para aprobar`, 120),
+      title: truncate(`Learning: ${offers.length} proposal(s) to approve`, 120),
       fields: [
         {
           key: LEARN_APPROVE_KEY,
           type: "multiselect",
-          title: "Aprobar",
+          title: "Approve",
           description:
-            "Marca las que quieras guardar; las que no marques se rechazan. Para rechazar todas, marca solo «Ninguna». Nada se escribe sin aprobarlo aquí.",
+            "Check the ones to keep; unchecked ones are rejected. To reject all, check only None. Nothing is written without approval here.",
           required: false,
-          options: [...options, { value: NONE_OPTION_VALUE, label: "Ninguna (rechazar todas)" }],
+          options: [...options, { value: NONE_OPTION_VALUE, label: "None (reject all)" }],
         },
       ],
     },

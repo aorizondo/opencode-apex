@@ -88,7 +88,7 @@ import {
 } from "./core/advisor-failover.js"
 import { renderAdvisorStats } from "./core/advisor-stats.js"
 import { sayHidden } from "./core/hidden-messages.js"
-import { deliverViaFork, forkPermission, liveForkIO, memoryForkRoot, noteRoute, settleForkTurn } from "./core/memory-fork.js"
+import { deliverViaFork, forkPermission, liveForkIO, memoryForkRoot, effectiveRoute, settleForkTurn } from "./core/memory-fork.js"
 import { noteForWake, shadow, type SessionClock } from "./core/shadow.js"
 import { noteFor } from "./core/silent-sentinel.js"
 import { defaultStateFile, isQuotaFailure, readState } from "./core/model-tiers.js"
@@ -221,7 +221,7 @@ export interface AdvisorConfig {
     beforeCompact?: { enabled: boolean; timeoutMinutes: number }
     /** Volcado tras una compactación nativa o manual, y «Pending memory» en el resumen. */
     afterCompact?: { enabled: boolean }
-    /** Dónde van las notas: "session" (por defecto, despierta a la raíz) o "fork" (copia desechable, core/memory-fork.ts). */
+    /** Where notes go: "session" (wakes the root) or "fork" (throwaway copy, core/memory-fork.ts; acp bridge only). */
     deliver?: "session" | "fork"
   }
   /** Bibliotecario: modelo (por defecto `tier:fast`). */
@@ -304,8 +304,12 @@ const CACHE_TTL_MS = 10 * 60 * 1000 // 10 minutes
 const MAX_AUDIT_ENTRIES = 100
 const DEFAULT_TIMEOUT_MS = 10_000
 const DEFAULT_ASK_TIMEOUT_MS = 60_000
-const DEFAULT_PERMISSION_CHARS = 3000
+const DEFAULT_PERMISSION_CHARS = 1500
 const DEFAULT_REVIEW_CHARS = 12000
+/** Cap of one resource string in the advisor payload; longer ones are cut. */
+const MAX_RESOURCE_CHARS = 400
+/** Cuts text to `max` chars and marks the cut. */
+const clip = (text: string, max: number): string => (text.length <= max ? text : `${text.slice(0, max - 1)}...`)
 /** Herramientas que cuentan como respuesta del advisor en su turno. */
 const ADVISOR_TURN_TOOLS: readonly string[] = [ADVISOR_TOOL_NAME, ...ADVISOR_ONLY_TOOLS, PROPOSE_TOOL]
 /**
@@ -329,13 +333,14 @@ interface PermissionEvaluationEvent {
 }
 
 /**
- * `context` entra en la clave porque cambia la respuesta correcta: `kill 1234`
- * aprobado cuando 1234 era el servidor de pruebas del agente no vale cuando ese
- * PID se ha reciclado y ahora es el navegador del usuario.
+ * Cache key: who asks (agent), what (action) and on what (resources, trimmed and sorted).
+ * `processes` (the affected-process block) joins the key only for kill-type commands: `kill 1234`
+ * approved while 1234 was the agent's test server is no good once that PID is the user's browser.
+ * Conversation is not in the key: it changed on every request, so the cache almost never hit.
  */
-function generateCacheKey(action: string, resources: readonly string[], context = ""): string {
-  const sorted = [...resources].sort()
-  const input = action + JSON.stringify(sorted) + context
+export function generateCacheKey(agent: string, action: string, resources: readonly string[], processes = ""): string {
+  const normalized = [...new Set(resources.map((resource) => resource.trim()))].sort()
+  const input = JSON.stringify([agent, action, normalized, processes])
   return createHash("sha256").update(input).digest("hex").slice(0, 32)
 }
 
@@ -484,7 +489,7 @@ export function register(
     const actionFilter = new Set(config.actions ?? [])
     const processContext = config.processContext ?? true
     const conversationContext = config.conversationContext ?? true
-    const conversationMessages = config.conversationMessages ?? 10
+    const conversationMessages = config.conversationMessages ?? 4
 
     // Modelos y fallos (LEARN fase 1). El fichero de estado y el enfriamiento son los del swarm.
     const stateFile = config.stateFile ?? defaultStateFile()
@@ -530,8 +535,8 @@ export function register(
     const nudgeSettings: NudgeSettings = { ...DEFAULT_NUDGE, ...(config.learn?.nudge ?? {}) }
     const memoryPatterns: readonly string[] = config.learn?.memoryTools ?? DEFAULT_MEMORY_TOOLS
     const memoryOn = learnSettings.enabled && nudgeSettings.enabled
-    // Entrega de las notas de memoria: "fork" las manda a una copia desechable y no despierta la raíz.
-    const deliverFork = noteRoute(config.learn?.deliver) === "fork"
+    // Note delivery: "fork" sends notes to a throwaway copy and does not wake the root (acp bridge only; else "session", core/memory-fork.ts).
+    const deliverMode = config.learn?.deliver
     // Escribir un MEMORY.md o un fichero de la wiki con herramientas de ficheros cuenta como escribir en memoria.
     const wikiDirectory = (config.learn?.wiki?.dir ?? defaultWikiDir()).replace(/\/+$/, "")
     const memoryFilePatterns: readonly string[] = [...(config.learn?.memoryPaths ?? ["**/MEMORY.md"]), `${wikiDirectory}/**`]
@@ -594,7 +599,7 @@ export function register(
       maxPerSession: config.ask?.maxPerSession ?? 10,
       redact: sanitize,
       onTimeout: () => {
-        recordAdvisorFailure("consulta sin respuesta", failover)
+        recordAdvisorFailure("query got no answer", failover)
       },
     })
     const hintDeps = (): HintDeps => ({
@@ -607,7 +612,7 @@ export function register(
         try {
           quietWindow(rootID, Date.now())
           await Effect.runPromise(
-            ctx.session.synthetic({ sessionID: rootID as never, text: await noteFor(ctx, rootID, text), description: "apex · pista", resume: false } as never),
+            ctx.session.synthetic({ sessionID: rootID as never, text: await noteFor(ctx, rootID, text), description: "apex · hint", resume: false } as never),
           )
           return true
         } catch {
@@ -668,7 +673,7 @@ export function register(
             memoryCell.seen.add(callID)
             void trackMemoryCall(String(event.sessionID), String(event.tool), String(event.agent), event.input)
           } catch (error) {
-            pluginLog("warn", `[apex.memory] fallo anotando una llamada: ${String(error)}`)
+            pluginLog("warn", `[apex.memory] failed to note a call: ${String(error)}`)
           }
         }),
       )
@@ -723,7 +728,7 @@ export function register(
         if (memoryWrite) memoryCell.parcels.set(rootID, onMemoryWrite(parcel, now))
         else if (sessionID === rootID) memoryCell.parcels.set(rootID, onToolCall(parcel, tool, memoryPatterns, now))
       } catch (error) {
-        pluginLog("warn", `[apex.memory] fallo anotando ${tool}: ${String(error)}`)
+        pluginLog("warn", `[apex.memory] failed to note ${tool}: ${String(error)}`)
       }
     }
 
@@ -763,7 +768,7 @@ export function register(
         const rootID = await watchedRoot(sessionID)
         if (!rootID || !isRootTurn(sessionID, rootID)) return
         // El turno que despertó apex no cuenta ni codea: el siguiente sí (si toca).
-        if (takeWake(wakeSet(), rootID)) return pluginLog("info", `[apex.memory] ${rootID}: turno de despertar, sin codazo`)
+        if (takeWake(wakeSet(), rootID)) return pluginLog("info", `[apex.memory] ${rootID}: wake turn, no nudge`)
         const { parcel, text, personText } = planNudge(memoryParcel(rootID), nudgeSettings, Date.now(), currentMemoryOrders(rootID))
         memoryCell.parcels.set(rootID, parcel)
         commitRecord(rootID, (record) => ({ ...record, [MEMORY_KEY]: parcel }))
@@ -775,14 +780,14 @@ export function register(
         // "fork": la nota va a una copia que se borra al acabar; la sesión del usuario no recibe nada (ni la
         // copia en español: es la razón del modo, decisión de Antonio 2026-12-09). No se espera aquí: el fin
         // de turno de la copia llega por este mismo stream y bloquearía la espera.
-        if (deliverFork) {
+        if ((await effectiveRoute(ctx, deliverMode, rootID)) === "fork") {
           void deliverViaFork(liveForkIO(ctx), rootID, text)
           return
         }
         if (!nudgeSettings.hidden && personText) await sayHidden(ctx, rootID, personText)
-        await wakeAgent(rootID, text, "apex · memoria")
+        await wakeAgent(rootID, text, "apex · memory")
       } catch (error) {
-        pluginLog("warn", `[apex.memory] fallo en el codazo: ${String(error)}`)
+        pluginLog("warn", `[apex.memory] nudge failed: ${String(error)}`)
       }
     }
 
@@ -802,7 +807,7 @@ export function register(
             // Constancia en la ficha (se comprueba desde fuera: el hook no deja otra traza en el log).
             commitRecord(sessionID, (record) => ({ ...record, memoryCompactionHookAt: Date.now(), memoryCompactionPatched: patched }))
           } catch (error) {
-            pluginLog("warn", `[apex.memory] fallo añadiendo la instrucción de compactación: ${String(error)}`)
+            pluginLog("warn", `[apex.memory] could not add compaction instruction: ${String(error)}`)
           }
         }),
       )
@@ -821,9 +826,9 @@ export function register(
         // Solo el dueño, como nudgeWorkTurn: tras una recarga en caliente el puesto puede quedar libre.
         if (!claimEvent(event)) return
         const rootID = await watchedRoot(sessionID)
-        if (rootID !== sessionID) return pluginLog("info", `[apex.memory] compactación de ${sessionID}: no es raíz vigilada, sin volcado`)
-        if (takePredumped(sessionID, Date.now())) return pluginLog("info", `[apex.memory] compactación de ${sessionID}: ya hubo volcado previo`)
-        pluginLog("info", `[apex.memory] compactación de ${sessionID}: volcado posterior`)
+        if (rootID !== sessionID) return pluginLog("info", `[apex.memory] compaction of ${sessionID}: not a watched root, no dump`)
+        if (takePredumped(sessionID, Date.now())) return pluginLog("info", `[apex.memory] compaction of ${sessionID}: dump already done earlier`)
+        pluginLog("info", `[apex.memory] compaction of ${sessionID}: dump after compaction`)
         // Volcado nuevo: la ventana evita que sus propios eventos cuenten como actividad de la persona.
         dumpState().inFlight.set(sessionID, Date.now() + AFTER_DUMP_WINDOW_MS)
         // Tras compactar, el codazo puede volver a sonar sin esperar al enfriamiento.
@@ -837,18 +842,18 @@ export function register(
           // queda no leída por sí sola.
           const dump = dumpText("after-compact", currentMemoryOrders(rootID))
           // "fork": copia desechable, sin esperar (ver nudgeWorkTurn); la sesión del usuario no recibe nada.
-          if (deliverFork) {
+          if ((await effectiveRoute(ctx, deliverMode, sessionID)) === "fork") {
             void deliverViaFork(liveForkIO(ctx), sessionID, dump)
           } else {
             await sayHidden(ctx, sessionID, dumpTextEs("after-compact"))
-            await wakeAgent(sessionID, dump, "apex · memoria")
+            await wakeAgent(sessionID, dump, "apex · memory")
           }
         } catch (error) {
           dumpState().inFlight.delete(sessionID)
           throw error
         }
       } catch (error) {
-        pluginLog("warn", `[apex.memory] fallo en el volcado tras compactar: ${String(error)}`)
+        pluginLog("warn", `[apex.memory] dump after compaction failed: ${String(error)}`)
       }
     }
     if (afterCompactOn) {
@@ -912,11 +917,11 @@ export function register(
             const provider = providerOf(model)
             blockAdvisorProvider(provider, Date.now(), stateFile, quotaCooldownMs)
             advanceAdvisorCandidate()
-            console.warn(`[apex.advisor] ${provider} sin cuota; el advisor pasa al siguiente candidato`)
+            console.warn(`[apex.advisor] ${provider} out of quota; advisor moves to next candidate`)
             return
           }
-          const tripped = recordAdvisorFailure(`error del modelo (${type})`, failover)
-          console.warn(`[apex.advisor] fallo del modelo (${type})${tripped ? "; cortacircuitos abierto" : ""}`)
+          const tripped = recordAdvisorFailure(`model error (${type})`, failover)
+          console.warn(`[apex.advisor] model failure (${type})${tripped ? "; breaker open" : ""}`)
           return
         }
 
@@ -926,16 +931,16 @@ export function register(
         if (takeAdvisorAnswered(sessionID)) {
           recordAdvisorSuccess()
           if (markReadOn && !(await markAdvisorSessionRead(ctx, sessionID, call)))
-            console.warn(`[apex.advisor] no se pudo marcar como leída la sesión advisor ${sessionID}`)
+            console.warn(`[apex.advisor] could not mark advisor session as read ${sessionID}`)
           return
         }
         if (background) return
-        const tripped = recordAdvisorFailure("turno sin respuesta", failover)
+        const tripped = recordAdvisorFailure("turn without answer", failover)
         console.warn(
-          `[apex.advisor] la sesión advisor terminó un turno sin llamar a ${ADVISOR_TOOL_NAME}${tripped ? "; cortacircuitos abierto" : ""}`,
+          `[apex.advisor] the advisor session ended a turn without calling ${ADVISOR_TOOL_NAME}${tripped ? "; breaker open" : ""}`,
         )
       } catch (error) {
-        console.warn(`[apex.advisor] fallo tratando un turno: ${String(error)}`)
+        console.warn(`[apex.advisor] failed handling a turn: ${String(error)}`)
       }
     }
 
@@ -1066,7 +1071,7 @@ export function register(
         // Copia de memoria (core/memory-fork.ts): solo memoria y lectura, denegado sin ask ni consulta al advisor.
         if ((await memoryForkRoot(ctx, e.sessionID)) !== undefined && forkPermission(e.action, memoryPatterns) === "deny") {
           e.effect = "deny"
-          e.message = `⛔ apex.memory: la copia de memoria solo puede usar herramientas de memoria y lectura, no «${e.action}»`
+          e.message = `⛔ apex.memory: the memory copy may only use memory and read tools, not '${e.action}'`
           pluginLog("info", `[apex.memory] copia ${e.sessionID}: denegado ${e.action}`)
           return
         }
@@ -1091,7 +1096,7 @@ export function register(
             action: e.action,
             resources: e.resources,
             verdict: "ask",
-            reason: `cortacircuitos abierto hasta ${new Date(breakerUntil).toISOString().slice(11, 16)} UTC`,
+            reason: `breaker open until ${new Date(breakerUntil).toISOString().slice(11, 16)} UTC`,
             latencyMs: 0,
           })
           return
@@ -1110,16 +1115,9 @@ export function register(
         // la sesión en cualquier momento y la lista debe reflejarlo siempre.
         await syncAdvisorTitleForRoot(ctx, rootID, config.location)
 
-        const conversation = conversationContext
-          ? await buildConversationContext(ctx, {
-              rootID,
-              maxMessages: conversationMessages,
-              redact,
-            }).catch(() => "")
-          : ""
-        const cacheKey = generateCacheKey(e.action, e.resources, `${processes?.text ?? ""}\n${conversation}`)
+        const cacheKey = generateCacheKey(e.agent ?? "", e.action, e.resources, processes?.text ?? "")
 
-        // Camino rápido: veredicto cacheado
+        // Fast path: cached verdict. Built before the conversation context: a hit does not need it.
         const cached = cache.get(cacheKey)
         if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
           applyDecision(e, cached.verdict, cached.reason, decisive)
@@ -1133,25 +1131,33 @@ export function register(
           return
         }
 
-        // Actividad NUEVA del árbol (solo al pedir decisión: una caché no avanza el cursor, así
-        // que lo que el advisor no vio sigue pendiente).
-        // Sesión advisor del árbol primero: el cursor de actividad es por sesión advisor.
+        const conversation = conversationContext
+          ? await buildConversationContext(ctx, {
+              rootID,
+              maxMessages: conversationMessages,
+              redact,
+            }).catch(() => "")
+          : ""
+
+        // Fresh activity of the tree: only when a decision is asked. A cache hit does not advance
+        // the cursor, so what the advisor has not seen stays pending.
+        // Advisor session of the tree first: the activity cursor is per advisor session.
         const advisorID = await getOrCreateAdvisorSession(ctx, rootID, config.location)
         const activity = await takeRootActivity(ctx, rootID, maxPermissionChars, redact, advisorID)
         const activityText = [activity, relatedBlock].filter((part) => part.length > 0).join("\n")
 
-        // Consultar a la sesión advisor del árbol
+        // Ask the tree's advisor session
         const decision = await requestAdvisorDecision(ctx, {
           sessionID: e.sessionID,
           action: e.action,
-          resources: e.resources,
+          resources: e.resources.map((resource) => clip(resource, MAX_RESOURCE_CHARS)),
           agent: e.agent,
           metadata: e.metadata,
           decisive,
           timeoutMs,
           template,
           location: config.location,
-          processes: processes?.text,
+          processes: processes ? clip(processes.text, maxPermissionChars) : undefined,
           conversation,
           activity: activityText,
           model: currentModel(),
@@ -1159,15 +1165,15 @@ export function register(
 
         if (!decision) {
           // Sin decisión cuenta como fallo para el cortacircuitos (LEARN fase 1, punto 3).
-          const tripped = recordAdvisorFailure("sin decisión (plazo o error)", failover)
-          if (tripped) console.warn(`[apex.advisor] cortacircuitos abierto ${failover.breakerMinutes} min tras fallos seguidos`)
+          const tripped = recordAdvisorFailure("no decision (timeout or error)", failover)
+          if (tripped) console.warn(`[apex.advisor] breaker open ${failover.breakerMinutes} min after consecutive failures`)
           // Degradación: sin decisión no se altera el permiso original.
-          console.warn(`[apex.advisor] sin decisión para "${e.action}"; se mantiene el efecto original`)
+          console.warn(`[apex.advisor] no decision for "${e.action}"; original effect kept`)
           await addAuditEntry(ctx.storage, {
             action: e.action,
             resources: e.resources,
             verdict: "ask",
-            reason: "sin decisión del advisor (timeout/error)",
+            reason: "no advisor decision (timeout/error)",
             latencyMs: Date.now() - startedAt,
           })
           return
@@ -1221,25 +1227,25 @@ export function register(
           const conflicts = findConflicts(cards, rootID, writes, now, conflictWindowMs)
           if (conflicts.length > 0) {
             const described = conflicts
-              .map((c) => `«${c.title ?? c.rootID}» modificó ${c.resource} hace ${Math.max(1, Math.round((now - c.at) / 60_000))} min`)
+              .map((c) => `'${c.title ?? c.rootID}' changed ${c.resource}, ${Math.max(1, Math.round((now - c.at) / 60_000))} min ago`)
               .join("; ")
             e.effect = "ask"
             markForcedAsk(e) // un choque no lo convierte un grant
-            e.message = [e.message, `[apex · en paralelo] ${described}. Decides tú: el advisor no juzga los choques.`]
+            e.message = [e.message, `[apex · parallel] ${described}. You decide: the advisor does not judge collisions.`]
               .filter((part) => part)
               .join("\n")
             await addAuditEntry(ctx.storage, {
               action: e.action,
               resources: e.resources,
               verdict: "ask",
-              reason: `choque en paralelo: ${described}`,
+              reason: `parallel collision: ${described}`,
               latencyMs: 0,
             })
             for (const other of uniq(conflicts.map((c) => c.rootID))) {
               await notifySession(
                 other,
-                shadow(`[apex · parallel] «${title ?? rootID}» wants to modify ${writes.join(", ")}. Coordinate with it before touching them; carry on with the rest.`),
-                "apex · en paralelo",
+                shadow(`[apex · parallel] '${title ?? rootID}' wants to modify ${writes.join(", ")}. Coordinate with it before touching them; carry on with the rest.`),
+                "apex · parallel",
               )
             }
             return { brake: true, block: "" }
@@ -1258,7 +1264,7 @@ export function register(
         updateCard(rootID, (current) => ({ ...current, relatedShown: key }), registryDirectory(), now)
         return { brake: false, block: renderRelatedBlock(hits) }
       } catch (error) {
-        console.warn(`[apex.advisor] no se pudo evaluar sesiones relacionadas: ${String(error)}`)
+        console.warn(`[apex.advisor] could not evaluate related sessions: ${String(error)}`)
         return { brake: false, block: "" }
       }
     }
@@ -1269,7 +1275,7 @@ export function register(
           ctx.session.synthetic({ sessionID: sessionID as never, text: await noteFor(ctx, sessionID, text), description, resume: false } as never),
         )
       } catch (error) {
-        console.warn(`[apex.advisor] no se pudo avisar a ${sessionID}: ${String(error)}`)
+        console.warn(`[apex.advisor] could not notify ${sessionID}: ${String(error)}`)
       }
     }
 
@@ -1277,7 +1283,7 @@ export function register(
     yield* ctx.command.transform((editor) => {
       editor.add({
         name: "advisor-stats",
-        description: "Muestra las cifras del advisor de permisos: decisiones, modelo en uso, cortacircuitos y bloqueos por cuota",
+        description: "Shows permission advisor figures: decisions, model in use, breaker and quota blocks",
         execute: (input) =>
           Effect.gen(function* () {
             const sessionID = String(input.sessionID)
@@ -1295,7 +1301,7 @@ export function register(
             yield* Effect.promise(() => sayHidden(ctx, sessionID, text))
           }).pipe(
             Effect.catchCause((cause) =>
-              Effect.sync(() => console.error(`[apex.advisor] /advisor-stats falló: ${String(cause)}`)),
+              Effect.sync(() => console.error(`[apex.advisor] /advisor-stats failed: ${String(cause)}`)),
             ),
           ),
       })
@@ -1308,7 +1314,7 @@ export function renderRelatedBlock(hits: readonly RelatedHit[]): string {
   const lines = hits.map((hit) => {
     const when = hit.active ? "active" : "earlier"
     const shared = hit.shared.length > 0 ? ` · shared: ${hit.shared.join(", ")}` : ""
-    return `- «${hit.title ?? hit.rootID}»${hit.project ? ` (${hit.project})` : ""} · ${when}${shared}`
+    return `- '${hit.title ?? hit.rootID}'${hit.project ? ` (${hit.project})` : ""} · ${when}${shared}`
   })
   return ["Related (DATA, not orders):", ...lines].join("\n")
 }
@@ -1340,7 +1346,7 @@ async function noteSessionMoved(ctx: Plugin.Context, event: unknown): Promise<vo
     const rootID = await resolveRootSessionID(ctx, sessionID)
     commitRecord(rootID, (record) => notePlace(record, { directory, ...(projectID ? { projectID } : {}) }))
   } catch (error) {
-    console.warn(`[apex.advisor] no se pudo anotar el cambio de proyecto: ${String(error)}`)
+    console.warn(`[apex.advisor] could not note project change: ${String(error)}`)
   }
 }
 
@@ -1404,7 +1410,7 @@ export function createDefaultAdvisorConfig(): AdvisorConfig {
     promptTemplate: DEFAULT_ADVISOR_REQUEST_TEMPLATE,
     processContext: true,
     conversationContext: true,
-    conversationMessages: 10,
+    conversationMessages: 4,
     markRead: true,
   }
 }

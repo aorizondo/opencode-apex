@@ -43,7 +43,7 @@ check(
 )
 check(
   "envío de datos se marca",
-  SCAN.scanProposal({ ...clean, body: "manda con curl -X POST https://x" }).flags.some((f: string) => /envío/.test(f)),
+  SCAN.scanProposal({ ...clean, body: "manda con curl -X POST https://x" }).flags.some((f: string) => /sends data/.test(f)),
 )
 check(
   "Unicode invisible se marca",
@@ -92,7 +92,7 @@ check(
 console.log("\n## Nombres")
 
 check("slug sin acentos ni símbolos", PROP.slugify("Migración de Hindsight: pgsql!") === "migracion-de-hindsight-pgsql")
-check("slug vacío cae a propuesta", PROP.slugify("¡¡¡") === "propuesta")
+check("slug vacío cae a propuesta", PROP.slugify("¡¡¡") === "proposal")
 check("id de skill aprendida", PROP.learnedSkillId("Revisar migraciones") === "learned-revisar-migraciones")
 check("id válido y no válido", PROP.isLearnedSkillId("learned-a-b") && !PROP.isLearnedSkillId("../etc") && !PROP.isLearnedSkillId("skill-x"))
 check("id de propuesta corto y con prefijo", /^prop_[0-9a-f]{10}$/.test(PROP.proposalId()))

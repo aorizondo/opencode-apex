@@ -203,6 +203,44 @@ console.log("\nPlantillas de prompt")
   const out = renderPromptTemplate(DEFAULT_EVENT_PROMPT_TEMPLATE, event)
   check("{{payload}} se sustituye por el JSON del payload", out.includes('{"host":"x","n":2}') && !out.includes("{{payload}}"))
   check("{{payload.x}} sigue funcionando", renderPromptTemplate("h={{payload.host}} n={{payload.n}}", event) === "h=x n=2")
+
+  // Payload cap: small stays inline; big keeps a head and writes the full JSON to a 0600 file.
+  const { mkdtempSync, readFileSync, statSync } = await import("node:fs")
+  const { join } = await import("node:path")
+  const { tmpdir } = await import("node:os")
+  const { INLINE_PAYLOAD_CAP, inlinePayloadJson } = await import(`${APEX}/events.ts`)
+  const dir = mkdtempSync(join(tmpdir(), "apex-payload-"))
+  check("payload pequeño va en línea", inlinePayloadJson(event, dir) === '{"host":"x","n":2}')
+  const big = { ...event, eventID: "evt/../big 1", payload: { blob: "y".repeat(INLINE_PAYLOAD_CAP * 2) } }
+  const inline = inlinePayloadJson(big, dir)
+  const file = inline.match(/full payload: (.+)\]$/)?.[1] ?? ""
+  check("payload grande: cabecera + ruta", inline.startsWith('{"blob":"yyy') && inline.length < INLINE_PAYLOAD_CAP && file.length > 0)
+  check("payload grande: fichero con el JSON completo", file.startsWith(dir) && readFileSync(file, "utf8") === JSON.stringify(big.payload))
+  check("payload grande: fichero 0600", (statSync(file).mode & 0o777) === 0o600)
+  // Pruning: >7 days goes; then at most N (oldest first); a missing dir never throws.
+  const { prunePayloadDirectory, PAYLOAD_MAX_AGE_MS } = await import(`${APEX}/events.ts`)
+  const { writeFileSync, utimesSync, existsSync, readdirSync } = await import("node:fs")
+  const pdir = mkdtempSync(join(tmpdir(), "apex-prune-"))
+  const now = Date.now()
+  writeFileSync(join(pdir, "stale.json"), "x"); utimesSync(join(pdir, "stale.json"), (now - PAYLOAD_MAX_AGE_MS - 60_000) / 1000, (now - PAYLOAD_MAX_AGE_MS - 60_000) / 1000)
+  for (let i = 0; i < 205; i++) {
+    const name = join(pdir, `e${String(i).padStart(3, "0")}.json`)
+    writeFileSync(name, "x")
+    const t = (now - (205 - i) * 1000) / 1000 // e000 oldest
+    utimesSync(name, t, t)
+  }
+  writeFileSync(join(pdir, "notes.txt"), "keep me")
+  prunePayloadDirectory(pdir, now, PAYLOAD_MAX_AGE_MS, 200)
+  const left = readdirSync(pdir).filter((n) => n.endsWith(".json")).sort()
+  check("prune: >7 días se borra", !existsSync(join(pdir, "stale.json")))
+  check("prune: máximo 200, se van los más viejos", left.length === 200 && left[0] === "e005.json" && left.at(-1) === "e204.json")
+  check("prune: solo toca .json", existsSync(join(pdir, "notes.txt")))
+  let threw = false
+  try { prunePayloadDirectory(join(pdir, "missing"), now) } catch { threw = true }
+  check("prune: directorio inexistente no lanza", !threw)
+
+  const prompt = renderPromptTemplate(DEFAULT_EVENT_PROMPT_TEMPLATE, big, dir)
+  check("plantilla por defecto usa la misma cabecera", prompt.includes(inline.slice(0, 64)) && prompt.includes("Payload: "))
 }
 
 console.log("\nCompatibilidad con OpenCode")

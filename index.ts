@@ -148,7 +148,7 @@ export default Plugin.define({
         }),
       ).pipe(
         Effect.catch((error) =>
-          Effect.logWarning(`[apex] configuración inválida, usando defaults: ${String(error)}`).pipe(
+          Effect.logWarning(`[apex] invalid configuration, using defaults: ${String(error)}`).pipe(
             Effect.andThen(
               Effect.promise(() =>
                 loadApexConfig({ projectDir, home, options: undefined }).catch(() => ({

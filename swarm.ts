@@ -325,7 +325,7 @@ export function applyRolePolicy(
   if (verdict.effect === "deny") event.message = `⛔ apex.swarm: ${denyMessage(event.agent, verdict)}`
   recordDecision({
     at: Date.now(),
-    agent: event.agent ?? "(sin agente)",
+    agent: event.agent ?? "(no agent)",
     action: event.action,
     resources,
     incoming: before,
@@ -424,7 +424,7 @@ export function register(
         try {
           applyRolePolicy(event as unknown as PermissionEvent, policies, policyOptions)
         } catch (error) {
-          console.error(`[apex.swarm] fallo evaluando un permiso, se deja como estaba: ${String(error)}`)
+          console.error(`[apex.swarm] permission evaluation failed, left as it was: ${String(error)}`)
         }
       }),
     )
@@ -449,7 +449,7 @@ export function register(
     /** Como `save`, pero un fallo se registra y se sigue con `fallback` (lo que hay en memoria). */
     const persist = (change: (disk: SwarmState) => SwarmState, fallback: SwarmState) =>
       save(change).pipe(
-        Effect.catch((error) => Effect.logWarning(`[apex.swarm] no se pudo guardar ${stateFile}: ${error}`).pipe(Effect.as(fallback))),
+        Effect.catch((error) => Effect.logWarning(`[apex.swarm] could not save ${stateFile}: ${error}`).pipe(Effect.as(fallback))),
       )
 
     /** Como `save`, pero el fallo vuelve como dato: la tool lo dice en su informe y no aplica nada. */
@@ -490,15 +490,15 @@ export function register(
       quotaMoves = moves
       const nextQuota = quotaNote(pending, moves, config.fallbackProviders ?? [])
       for (const role of roles)
-        if (!next[role.id]) yield* Effect.logWarning(`[apex.swarm] ningún candidato de ${role.id} está libre (blocked or not in the catalog); se queda el modelo de la sesión`)
+        if (!next[role.id]) yield* Effect.logWarning(`[apex.swarm] no free candidate for ${role.id} (blocked or not in the catalog); session model kept`)
       const changed = JSON.stringify(next) !== JSON.stringify(models) || nextNote !== note || nextQuota !== quota
       if (!changed) return
       if (JSON.stringify(next) !== JSON.stringify(models))
         yield* Effect.logInfo(`[apex.swarm] modelos: ${roles.map((role) => `${role.id}=${formatModel(next[role.id] ?? null)}`).join(" ")}`)
       if (nextNote && nextNote !== note)
-        yield* Effect.logInfo(`[apex.swarm] mantenimiento pendiente: ${assessment.degraded.length} niveles degradados, ${assessment.fresh.length} modelos nuevos`)
+        yield* Effect.logInfo(`[apex.swarm] maintenance pending: ${assessment.degraded.length} degraded tiers, ${assessment.fresh.length} new models`)
       if (nextQuota && nextQuota !== quota)
-        yield* Effect.logInfo(`[apex.swarm] failover por cuota: ${Object.keys(live).join(", ")} fuera; ${moves.length} roles cambian de modelo`)
+        yield* Effect.logInfo(`[apex.swarm] quota failover: ${Object.keys(live).join(", ")} out; ${moves.length} roles change model`)
       models = next
       note = nextNote
       quota = nextQuota
@@ -526,14 +526,14 @@ export function register(
         yield* Effect.sleep(attempt === 0 ? "2 seconds" : "5 seconds")
         if (yield* loadCatalog) return yield* apply
       }
-      yield* Effect.logWarning("[apex.swarm] no se pudo leer el catálogo de modelos; se usa el primer candidato de cada nivel")
+      yield* Effect.logWarning("[apex.swarm] could not read the model catalog; using the first candidate of each tier")
     })
     yield* Effect.forkScoped(boot)
     yield* ctx.event.subscribe({ types: ["model.updated"] } as never).pipe(
       Stream.runForEach(() =>
         Effect.gen(function* () {
           if (yield* loadCatalog) yield* refresh
-        }).pipe(Effect.catch((error) => Effect.logWarning(`[apex.swarm] fallo revisando el catálogo: ${String(error)}`))),
+        }).pipe(Effect.catch((error) => Effect.logWarning(`[apex.swarm] catalog check failed: ${String(error)}`))),
       ),
       Effect.forkScoped,
     )
@@ -557,7 +557,7 @@ export function register(
         if (!role || session.parentID != null || session.time?.archived != null) return
         const last = resumedAt.get(sessionID)
         if (last !== undefined && Date.now() - last < RESUME_COOLDOWN_MS) {
-          yield* Effect.logInfo(`[apex.swarm] ${sessionID} ya se reanudó hace menos de 10 min; no se vuelve a reanudar`)
+          yield* Effect.logInfo(`[apex.swarm] ${sessionID} already resumed less than 10 min ago; not resumed again`)
           return
         }
         const configured = yield* ctx.model.default().pipe(
@@ -570,7 +570,7 @@ export function register(
         const own = models[role.id]
         const target = own && !liveBlocks(learned.blocked)[own.providerID] ? own : fallback
         if (!target) {
-          yield* Effect.logWarning(`[apex.swarm] ${sessionID} (${role.id}) falló por cuota y no hay modelo al que reanudar (${providerID} bloqueado); se queda como está`)
+          yield* Effect.logWarning(`[apex.swarm] ${sessionID} (${role.id}) failed on quota and no model to resume on (${providerID} blocked); left as is`)
           return
         }
         resumedAt.set(sessionID, Date.now())
@@ -595,19 +595,19 @@ export function register(
         const info = yield* ctx.session.get({ sessionID: event.data.sessionID as never })
         const providerID = info.model?.providerID ?? (info.agent ? models[info.agent]?.providerID : undefined)
         if (!providerID) {
-          yield* Effect.logWarning(`[apex.swarm] fallo por cuota en ${event.data.sessionID} sin proveedor conocido`)
+          yield* Effect.logWarning(`[apex.swarm] quota failure in ${event.data.sessionID} with no known provider`)
           return
         }
         const until = Date.now() + cooldownMs
         yield* serial(
           Effect.gen(function* () {
             learned = yield* persist((disk) => withBlock(disk, providerID, until), withBlock(learned, providerID, until))
-            yield* Effect.logWarning(`[apex.swarm] ${providerID} sin cuota; fuera del enjambre hasta ${utcTime(learned.blocked?.[providerID] ?? until)} UTC`)
+            yield* Effect.logWarning(`[apex.swarm] ${providerID} out of quota; out of the swarm until ${utcTime(learned.blocked?.[providerID] ?? until)} UTC`)
             yield* applyNow
           }),
         )
         if (config.resumeOnQuota ?? true) yield* resumeRoot(event.data.sessionID, info, providerID)
-      }).pipe(Effect.catchCause(logFailure("fallo tratando un error de sesión")))
+      }).pipe(Effect.catchCause(logFailure("failed handling a session error")))
 
     // Un fallo lo trata la instancia de su directorio, una sola vez por proceso (core/event-claim.ts).
     yield* ctx.event.subscribe({ types: ["session.execution.failed"] } as never).pipe(
@@ -624,7 +624,7 @@ export function register(
     const expiry = Effect.gen(function* () {
       yield* Effect.sleep("1 minute")
       yield* refresh
-    }).pipe(Effect.catchCause(logFailure("fallo revisando las cuotas")), Effect.forever)
+    }).pipe(Effect.catchCause(logFailure("quota check failed")), Effect.forever)
     yield* Effect.forkScoped(expiry)
 
     // --- Tool: estado y guardado de los niveles -------------------------------------
@@ -782,7 +782,7 @@ export function register(
                   if ("error" in outcome) return { report: notSaved(outcome.error) }
                   learned = outcome.state
                   yield* applyNow
-                  yield* Effect.logInfo(`[apex.swarm] ${provider} vuelve a la rotación`)
+                  yield* Effect.logInfo(`[apex.swarm] ${provider} back in rotation`)
                   const changes = changesFrom(before)
                   return { report: `Unblocked ${provider}. ${changes.length ? `Changes:\n${changes.join("\n")}` : "No agent changed model."}` }
                 }),

@@ -238,7 +238,7 @@ export function register(
     yield* ctx.command.transform((editor) => {
       editor.add({
         name: "apex-tour",
-        description: "Tour de apex: qué ha hecho por ti, demostraciones en vivo y novedades. Opcional: `/apex-tour redact`.",
+        description: "apex tour: what it did for you, live demos, what's new. Optional: `/apex-tour redact`.",
         execute: (input) =>
           Effect.gen(function* () {
             const sessionID = String(input.sessionID)
@@ -261,11 +261,11 @@ export function register(
               resume: true,
             } as never)
           }).pipe(
-            Effect.catchCause((cause) => Effect.sync(() => console.error(`[apex.tour] /apex-tour falló: ${String(cause)}`))),
+            Effect.catchCause((cause) => Effect.sync(() => console.error(`[apex.tour] /apex-tour failed: ${String(cause)}`))),
           ),
       })
     })
 
-    yield* Effect.logInfo(`[apex.tour] activo (aviso=${config.notice ?? true}, versión=${deps.version})`)
+    yield* Effect.logInfo(`[apex.tour] active (notice=${config.notice ?? true}, version=${deps.version})`)
   })
 }

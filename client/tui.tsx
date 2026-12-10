@@ -153,9 +153,9 @@ export default Plugin.define({
     /** Copia la cita del paso (texto pegable en el prompt) por OSC 52 del renderer. */
     function cite(view: PlanView, step: PlanViewStep | undefined): void {
       if (!step) return
-      const text = `[plan v${view.version} · paso ${step.id}] ${step.title}`
+      const text = `[plan v${view.version} · step ${step.id}] ${step.title}`
       if (ctx.renderer.copyToClipboardOSC52(text)) {
-        ctx.ui.toast.show({ message: `Copiado: paso ${step.id} — pégalo en el prompt`, variant: "success" })
+        ctx.ui.toast.show({ message: `Copied: step ${step.id} — paste it in the prompt`, variant: "success" })
       } else {
         ctx.ui.toast.show({ message: `No pude copiar. Texto: ${text}`, variant: "warning" })
       }
@@ -167,19 +167,19 @@ export default Plugin.define({
      */
     async function openDetail(rootID: string, view: PlanView): Promise<void> {
       if (!view.detail) {
-        ctx.ui.toast.show({ message: "Este plan no tiene plan detallado", variant: "info" })
+        ctx.ui.toast.show({ message: "This plan has no detail file", variant: "info" })
         return
       }
       let detail: PlanDetail
       try {
         const out = (await apex()["plan.detail"]({ sessionID: rootID }, { location: ctx.location })) as PlanDetail | { error: string }
         if ("error" in out) {
-          ctx.ui.toast.show({ message: `no se pudo leer el plan detallado: ${out.error}`, variant: "warning" })
+          ctx.ui.toast.show({ message: `could not read plan detail: ${out.error}`, variant: "warning" })
           return
         }
         detail = out
       } catch (error) {
-        ctx.ui.toast.show({ message: `no se pudo leer el plan detallado: ${errorText(error)}`, variant: "warning" })
+        ctx.ui.toast.show({ message: `could not read plan detail: ${errorText(error)}`, variant: "warning" })
         return
       }
 
@@ -196,17 +196,17 @@ export default Plugin.define({
           await ctx.renderer.resume()
         }
         if (result.error) {
-          ctx.ui.toast.show({ message: `no se pudo abrir el editor: ${result.error.message}`, variant: "warning" })
+          ctx.ui.toast.show({ message: `could not open editor: ${result.error.message}`, variant: "warning" })
         } else if (result.status !== 0 && result.status !== null) {
-          ctx.ui.toast.show({ message: `el editor terminó con código ${result.status}`, variant: "warning" })
+          ctx.ui.toast.show({ message: `editor exited with code ${result.status}`, variant: "warning" })
         } else if (!pager) {
           ctx.ui.toast.show({
-            message: "Plan detallado: copia de solo lectura, los cambios no vuelven al plan",
+            message: "Plan detail: read-only copy; changes do not go back to the plan",
             variant: "info",
           })
         }
       } catch (error) {
-        ctx.ui.toast.show({ message: `no se pudo abrir el editor: ${errorText(error)}`, variant: "warning" })
+        ctx.ui.toast.show({ message: `could not open editor: ${errorText(error)}`, variant: "warning" })
       } finally {
         rmSync(dir, { recursive: true, force: true })
       }
@@ -397,13 +397,13 @@ export default Plugin.define({
         mode: "global",
         enabled: () => props.focused,
         commands: [
-          { bind: "up", title: "Paso anterior", run: () => move(-1) },
-          { bind: "k", title: "Paso anterior", run: () => move(-1) },
-          { bind: "down", title: "Paso siguiente", run: () => move(1) },
-          { bind: "j", title: "Paso siguiente", run: () => move(1) },
+          { bind: "up", title: "Previous step", run: () => move(-1) },
+          { bind: "k", title: "Previous step", run: () => move(-1) },
+          { bind: "down", title: "Next step", run: () => move(1) },
+          { bind: "j", title: "Next step", run: () => move(1) },
           {
             bind: "c",
-            title: "Citar paso",
+            title: "Quote step",
             run: () => {
               const v = view()
               const step = steps().find((candidate) => candidate.id === cursorId())
@@ -412,14 +412,14 @@ export default Plugin.define({
           },
           {
             bind: "d",
-            title: "Plan detallado",
+            title: "Plan detail",
             run: () => {
               const v = view()
               if (v) void openDetail(root(), v)
             },
           },
-          { bind: "f", title: "Pantalla completa", run: () => props.toggleFullscreen() },
-          { bind: "escape", title: "Cerrar panel", run: () => props.close() },
+          { bind: "f", title: "Fullscreen", run: () => props.toggleFullscreen() },
+          { bind: "escape", title: "Close panel", run: () => props.close() },
         ],
       }))
 
@@ -434,7 +434,7 @@ export default Plugin.define({
         <box flexDirection="column" flexGrow={1} minHeight={0} paddingLeft={1} paddingRight={1}>
           <Show
             when={view()}
-            fallback={<text fg={ctx.theme.text.muted}>{loaded() ? "Esta sesión no tiene plan" : "cargando plan…"}</text>}
+            fallback={<text fg={ctx.theme.text.muted}>{loaded() ? "This session has no plan" : "loading plan…"}</text>}
           >
             <box flexDirection="column" flexGrow={1} minHeight={0}>
               <box flexDirection="column" flexShrink={0}>
@@ -444,7 +444,7 @@ export default Plugin.define({
                 <text fg={ctx.theme.text.base}>{view()?.goal ?? ""}</text>
                 <box flexDirection="row">
                   <text fg={ctx.theme.text.muted}>
-                    {`${progressBar(view()?.progress.done ?? 0, view()?.progress.total ?? 0)} ${view()?.progress.done ?? 0}/${view()?.progress.total ?? 0} hechos`}
+                    {`${progressBar(view()?.progress.done ?? 0, view()?.progress.total ?? 0)} ${view()?.progress.done ?? 0}/${view()?.progress.total ?? 0} done`}
                   </text>
                   <text fg={ctx.theme.text.muted}>{` · ${formatDuration(totalMs())}`}</text>
                 </box>
@@ -462,7 +462,7 @@ export default Plugin.define({
                 </box>
               </scrollbox>
               <text fg={ctx.theme.text.muted} flexShrink={0} paddingTop={1}>
-                ↑↓ paso · c citar · d detalle · f pantalla completa · Esc cerrar
+                ↑↓ step · c quote · d detail · f fullscreen · Esc close
               </text>
             </box>
           </Show>
@@ -502,7 +502,7 @@ export default Plugin.define({
               return
             }
             if (ctx.ui.router.current().type !== "session" || !ctx.ui.panel.open("apex.plan")) {
-              ctx.ui.toast.show({ message: "Abre una sesión primero", variant: "info" })
+              ctx.ui.toast.show({ message: "Open a session first", variant: "info" })
             }
           },
         },

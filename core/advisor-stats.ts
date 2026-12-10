@@ -31,7 +31,9 @@ export interface StatsInput {
 }
 
 /** Motivo con que el advisor.ts anota una evaluación saltada por el cortacircuitos. */
-export const BREAKER_SKIP_PREFIX = "cortacircuitos"
+export const BREAKER_SKIP_PREFIX = "breaker open"
+/** Prefix of audit entries written before the English text; still counted. */
+const LEGACY_BREAKER_SKIP_PREFIX = "cortacircuitos"
 /** Sufijo con que se anota un veredicto servido desde la caché. */
 export const CACHED_SUFFIX = " (cached)"
 
@@ -57,7 +59,7 @@ export function countAudit(audit: readonly StatsEntry[]): StatsCounts {
   let latencySum = 0
   let latencyN = 0
   for (const entry of audit) {
-    if (entry.reason.startsWith(BREAKER_SKIP_PREFIX)) {
+    if (entry.reason.startsWith(BREAKER_SKIP_PREFIX) || entry.reason.startsWith(LEGACY_BREAKER_SKIP_PREFIX)) {
       skippedByBreaker++
       continue
     }
@@ -89,28 +91,28 @@ export function renderAdvisorStats(input: StatsInput): string {
   const decisions = counts.allow + counts.deny
   const lines: string[] = []
 
-  lines.push(`[apex · advisor] últimas ${counts.total} evaluaciones (máximo ${max} en el registro)`)
+  lines.push(`[apex · advisor] last ${counts.total} evaluations (max ${max} in the log)`)
   lines.push(
-    `decisiones: ${decisions} (allow ${counts.allow} · deny ${counts.deny}) · desde caché: ${counts.cached}` +
-      (counts.averageLatencyMs !== undefined ? ` · latencia media: ${counts.averageLatencyMs} ms` : ""),
+    `decisions: ${decisions} (allow ${counts.allow} · deny ${counts.deny}) · from cache: ${counts.cached}` +
+      (counts.averageLatencyMs !== undefined ? ` · average latency: ${counts.averageLatencyMs} ms` : ""),
   )
-  lines.push(`sin decisión (plazo o error): ${counts.noDecision} · saltadas por cortacircuitos: ${counts.skippedByBreaker}`)
+  lines.push(`no decision (timeout or error): ${counts.noDecision} · skipped by breaker: ${counts.skippedByBreaker}`)
 
   const f = input.failover
-  const model = f.model ?? "(modelo por defecto de OpenCode)"
-  lines.push(`modelo en uso: ${model} · candidato ${f.candidate}`)
+  const model = f.model ?? "(OpenCode default model)"
+  lines.push(`model in use: ${model} · candidate ${f.candidate}`)
 
   const open = input.breakerUntil !== undefined && input.breakerUntil > input.now
   lines.push(
-    `fallos seguidos: ${f.failures} · cortacircuitos: ${open ? `abierto hasta ${utc(input.breakerUntil!)}` : "cerrado"} · veces abierto: ${f.trips}`,
+    `consecutive failures: ${f.failures} · breaker: ${open ? `open until ${utc(input.breakerUntil!)}` : "closed"} · times opened: ${f.trips}`,
   )
-  if (f.lastFailure) lines.push(`último fallo: ${f.lastFailure}${f.lastFailureAt ? ` (${utc(f.lastFailureAt)})` : ""}`)
+  if (f.lastFailure) lines.push(`last failure: ${f.lastFailure}${f.lastFailureAt ? ` (${utc(f.lastFailureAt)})` : ""}`)
 
   const blocked = Object.entries(input.blocked).filter(([, until]) => until > input.now)
   lines.push(
     blocked.length > 0
-      ? `bloqueos por cuota: ${blocked.map(([provider, until]) => `${provider} hasta ${utc(until)}`).join(" · ")}`
-      : "bloqueos por cuota: ninguno",
+      ? `quota blocks: ${blocked.map(([provider, until]) => `${provider} until ${utc(until)}`).join(" · ")}`
+      : "quota blocks: none",
   )
 
   return lines.join("\n")

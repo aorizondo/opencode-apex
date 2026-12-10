@@ -86,10 +86,10 @@ console.log("\n3. Se omiten")
   for (const id of ["sub", "arch", "busy", "gone"]) h.compactor.arm(id)
   await h.advance(60_000)
   check("ni subagente, ni archivada, ni con actividad, ni borrada", h.compacted.length === 0, h.logs)
-  check("cada decisión deja una línea", ["subagente", "archivada", "actividad", "ya no existe"].every((w) => h.logs.some((l: string) => l.includes(w))), h.logs)
+  check("cada decisión deja una línea", ["subagent", "archived", "activity", "no longer exists"].every((w) => h.logs.some((l: string) => l.includes(w))), h.logs)
   const d = harness({ a: idleSession(1_000_000) })
   d.compactor.arm("a")
-  d.compactor.drop("a", "sesión borrada")
+  d.compactor.drop("a", "session deleted")
   await d.advance(120_000)
   check("borrada cancela", d.compacted.length === 0)
   const m = harness({ a: idleSession(1_000_000) })
@@ -110,8 +110,8 @@ console.log("\n4. Tokens y errores")
   for (const id of ["a", "b", "c"]) h.compactor.arm(id)
   await h.advance(60_000)
   check("contexto pequeño se omite; grande y sin recuento compactan", [...h.compacted].sort().join() === "b,c", h.compacted)
-  check("el contexto pequeño deja una línea con sus tokens", h.logs.some((l: string) => l.includes("contexto de 100 tokens")), h.logs)
-  check("sin recuento se registra y compacta igual", h.logs.some((l: string) => l.includes("sin recuento")), h.logs)
+  check("el contexto pequeño deja una línea con sus tokens", h.logs.some((l: string) => l.includes("context of 100 tokens")), h.logs)
+  check("sin recuento se registra y compacta igual", h.logs.some((l: string) => l.includes("context not counted")), h.logs)
 }
 {
   // Sin minContextTokens no se consulta el contexto.
@@ -137,7 +137,7 @@ console.log("\n4. Tokens y errores")
   const e = harness({ a: idleSession(1_000_000) }, { compact: async () => { throw new Error("boom") } })
   e.compactor.arm("a")
   await e.advance(60_000)
-  check("un error no se propaga y se registra", e.logs.some((l: string) => l.includes("error compactando")), e.logs)
+  check("un error no se propaga y se registra", e.logs.some((l: string) => l.includes("compaction error")), e.logs)
 }
 
 console.log("\n5. Config")
@@ -188,7 +188,7 @@ dumpState().predumped.clear()
   check("antes del plazo: sigue esperando", compactedAt.length === 0)
   await h.advance(2_000)
   check("vencido el plazo: compacta igual", compactedAt.join() === "a", compactedAt)
-  check("el plazo vencido se registra", h.logs.some((l: string) => l.includes("sin terminar")), h.logs)
+  check("el plazo vencido se registra", h.logs.some((l: string) => l.includes("not finished")), h.logs)
 }
 {
   // Sin beforeCompact: compacta al vencer el temporizador, como antes.
@@ -263,7 +263,7 @@ dumpState().predumped.clear()
   h.compactor.arm("a")
   await h.advance(60_000)
   check("un volcado fallido no impide compactar", h.compacted.join() === "a", h.compacted)
-  check("el fallo del volcado se registra", h.logs.some((l: string) => l.includes("volcado fallido")), h.logs)
+  check("el fallo del volcado se registra", h.logs.some((l: string) => l.includes("dump failed")), h.logs)
 }
 
 console.log("\n7. Espera del volcado: el fin lo trata otra instancia")

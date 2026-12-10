@@ -81,7 +81,7 @@ export function register(
     try {
       wikiBootstrap(options.wikiDir)
     } catch (error) {
-      console.error(`[apex.memory] no se pudo preparar la wiki ${options.wikiDir}: ${String(error)}`)
+      console.error(`[apex.memory] could not prepare wiki ${options.wikiDir}: ${String(error)}`)
     }
     const redact = options.redact
     const dir = options.wikiDir
@@ -91,17 +91,16 @@ export function register(
       editor.add({
         name: "apex_memory_save",
         description:
-          "Save memory. store=log: dated lesson, procedure that worked, correction, trap. " +
-          "store=entity: person, project, service; user profile and preferences go to entity User. One fact per call, " +
-          "section facts | prefers | avoid | links, entity = name. " +
-          "Search first (apex_memory_search). Never secrets, tokens, keys or passwords.",
+          "Save to memory. store=log: dated lesson, working procedure, correction, trap. " +
+          "store=entity: person, project, service; user profile and preferences go to entity User. One fact per call. " +
+          "Search first (apex_memory_search). Never secrets.",
         input: {
           type: "object",
           properties: {
             store: { type: "string", enum: ["log", "entity"] },
             text: { type: "string", description: "One line. Log: first line = title, rest = detail." },
             entity: { type: "string", description: "Entity name, store=entity only" },
-            section: { type: "string", enum: [...ENTITY_SECTIONS], description: `store=entity only: ${SECTION_LIST}. Default facts` },
+            section: { type: "string", enum: [...ENTITY_SECTIONS], description: `store=entity only. Default facts. One of ${SECTION_LIST}` },
           },
           required: ["store", "text"],
           additionalProperties: false,
@@ -149,7 +148,7 @@ export function register(
       editor.add({
         name: "apex_memory_search",
         description:
-          "Search memory wiki (entities and log) by words, case-insensitive; all words must be in the page. " +
+          "Search the memory wiki (entities and log): case-insensitive words, all must match the page. " +
           "Use at task start and before apex_memory_save, to update instead of duplicating.",
         input: {
           type: "object",
@@ -188,17 +187,16 @@ export function register(
       editor.add({
         name: "apex_memory_order",
         description:
-          "Standing memory order, kept across sessions. Use when the user says «when you find X, save it» " +
-          "or «keep a log of working procedures». action add | list | remove. scope: session (this session tree), " +
-          "project (this project, default), global. Remove by id from list.",
+          "Standing memory order, kept across sessions. Use when the user says e.g. \"when you find X, save it\". " +
+          "action: add | list | remove. scope: session (this session tree), project (default), global. remove: id from list.",
         input: {
           type: "object",
           properties: {
             action: { type: "string", enum: ["add", "list", "remove"] },
             topic: { type: "string", description: "What to watch, short. add only" },
             instruction: { type: "string", description: "What to do when it shows up. add only" },
-            scope: { type: "string", enum: [...ORDER_SCOPES], description: "add only. Default project" },
-            id: { type: "string", description: "Order id, remove only" },
+            scope: { type: "string", enum: [...ORDER_SCOPES], description: "Default project" },
+            id: { type: "string", description: "remove only" },
           },
           required: ["action"],
           additionalProperties: false,

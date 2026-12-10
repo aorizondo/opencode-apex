@@ -76,7 +76,7 @@ function warnUnkeyedOnce(scope: string): void {
   const bag = globalThis as Record<symbol, boolean | undefined>
   if (bag[UNKEYED_WARNED_KEY]) return
   bag[UNKEYED_WARNED_KEY] = true
-  pluginLog("warn", `[apex.events] evento sin id ni creación/secuencia (${scope}): se trata en cada instancia, sin reparto`)
+  pluginLog("warn", `[apex.events] event without id, creation or sequence (${scope}): handled in each instance, no sharing`)
 }
 
 /**

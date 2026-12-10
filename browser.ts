@@ -508,7 +508,7 @@ export function register(ctx: Plugin.Context, config: BrowserConfigShape): Effec
                   target.cdpUrl = nextUrl || "auto"
                   target.profile = nextProfile
                   yield* Effect.logInfo(
-                    `[apex.browser] destino → ${target.profile || target.cdpUrl} · esta sesión se reengancha`,
+                    `[apex.browser] destino → ${target.profile || target.cdpUrl} · this session reattaches`,
                   )
                 }
               }
@@ -554,7 +554,7 @@ export function register(ctx: Plugin.Context, config: BrowserConfigShape): Effec
                   target.cdpUrl = nextUrl || "auto"
                   target.profile = nextProfile
                   yield* Effect.logInfo(
-                    `[apex.browser] destino → ${target.profile || target.cdpUrl} · esta sesión se reengancha`,
+                    `[apex.browser] destino → ${target.profile || target.cdpUrl} · this session reattaches`,
                   )
                 }
               }

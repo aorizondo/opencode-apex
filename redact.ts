@@ -68,7 +68,7 @@ export function compileRedactConfig(config: RedactConfig): CompiledRedact {
     try {
       return [new RegExp(source)]
     } catch (error) {
-      console.warn(`[apex.redact] allowlist inválida (${source}): ${String(error)}`)
+      console.warn(`[apex.redact] invalid allowlist (${source}): ${String(error)}`)
       return []
     }
   })
@@ -86,7 +86,7 @@ export function compileRedactConfig(config: RedactConfig): CompiledRedact {
     key,
     mode: config.mode,
     onFinding: ({ pattern, stage, fingerprint }) => {
-      console.debug(`[apex.redact] secreto detectado (patrón=${pattern}, stage=${stage ?? "?"})`)
+      console.debug(`[apex.redact] secret detected (pattern=${pattern}, stage=${stage ?? "?"})`)
       if (fingerprint) countDistinctStat("redact", "hidden", fingerprint)
     },
   })

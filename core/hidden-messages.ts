@@ -45,13 +45,13 @@ export function registerHiddenMessages(ctx: Plugin.Context): Effect.Effect<void,
         Effect.sync(() => dropHidden(event.messages)).pipe(
           Effect.flatMap((removed) =>
             removed > 0
-              ? Effect.logInfo(`[apex.hidden] ${removed} mensaje(s) solo-para-la-persona filtrados de ${hook}`)
+              ? Effect.logInfo(`[apex.hidden] ${removed} person-only message(s) filtered from ${hook}`)
               : Effect.void,
           ),
         ),
       )
     }
-    yield* Effect.logInfo("[apex.hidden] filtro de mensajes solo-para-la-persona activo")
+    yield* Effect.logInfo("[apex.hidden] person-only message filter active")
   })
 }
 
@@ -72,6 +72,6 @@ export async function sayHidden(ctx: Plugin.Context, sessionID: string, text: st
       } as never),
     )
   } catch (error) {
-    console.error(`[apex.hidden] no se pudo dejar el mensaje en la sesión: ${String(error)}`)
+    console.error(`[apex.hidden] could not leave the message in the session: ${String(error)}`)
   }
 }

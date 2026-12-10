@@ -98,7 +98,7 @@ export function readProposals(dir: string): StoredProposal[] {
     const raw = JSON.parse(readFileSync(file, "utf8")) as unknown
     return Array.isArray(raw) ? (raw as StoredProposal[]) : []
   } catch (error) {
-    console.error(`[apex.learn] no se pudo leer ${file}, se ignora: ${String(error)}`)
+    console.error(`[apex.learn] could not read ${file}, ignored: ${String(error)}`)
     return []
   }
 }
@@ -150,7 +150,7 @@ export function readLedger(dir: string): LedgerEntry[] {
       const entry = JSON.parse(line) as LedgerEntry
       if (typeof entry === "object" && entry !== null && typeof entry.op === "string") entries.push(entry)
     } catch {
-      console.error(`[apex.learn] línea corrupta en ${file}, se salta`)
+      console.error(`[apex.learn] corrupt line in ${file}, skipped`)
     }
   }
   return entries
@@ -173,7 +173,7 @@ export function writeLearnedSkill(
   skill: { readonly proposalID: string; readonly id: string; readonly description: string; readonly body: string },
   now: number = Date.now(),
 ): { created: boolean; backup?: string; path: string } {
-  if (!isLearnedSkillId(skill.id)) throw new Error(`id de skill no válido: ${skill.id}`)
+  if (!isLearnedSkillId(skill.id)) throw new Error(`invalid skill id: ${skill.id}`)
   const path = learnedSkillPath(dir, skill.id)
   const created = !existsSync(path)
   let backup: string | undefined
@@ -241,7 +241,7 @@ export function findUndoable(dir: string, wanted: (key: string) => boolean): Led
  */
 export function rollbackSkill(dir: string, which: string, now: number = Date.now()): { ok: boolean; message: string; skillID?: string } {
   const target = findUndoable(dir, (key) => key.startsWith("skill:") && (which === "last" || key === `skill:${which}`))
-  if (!target?.skillID) return { ok: false, message: `no hay escritura que deshacer (${which})` }
+  if (!target?.skillID) return { ok: false, message: `nothing to undo (${which})` }
   const skillID = target.skillID
   const path = learnedSkillPath(dir, skillID)
   if (target.created) {
@@ -249,10 +249,10 @@ export function rollbackSkill(dir: string, which: string, now: number = Date.now
   } else if (target.backup && existsSync(target.backup)) {
     copyFileSync(target.backup, path)
   } else {
-    return { ok: false, message: `no hay copia para restaurar ${skillID}` }
+    return { ok: false, message: `no copy to restore ${skillID}` }
   }
   appendLedger(dir, { ts: now, op: "skill-rollback", skillID })
-  return { ok: true, skillID, message: target.created ? `${skillID} borrada (era nueva)` : `${skillID} restaurada a su versión anterior` }
+  return { ok: true, skillID, message: target.created ? `${skillID} deleted (was new)` : `${skillID} restored to previous version` }
 }
 
 /**
@@ -262,20 +262,20 @@ export function rollbackSkill(dir: string, which: string, now: number = Date.now
  */
 export function rollbackWiki(dir: string, now: number = Date.now()): { ok: boolean; message: string; path?: string } {
   const target = findUndoable(dir, (key) => key.startsWith("wiki:"))
-  if (!target?.path) return { ok: false, message: "no hay escritura de la wiki que deshacer" }
+  if (!target?.path) return { ok: false, message: "no wiki write to undo" }
   const page = target.path
   const name = basename(page)
   // Solo las páginas de entidades: nunca se borra nada fuera de ahí.
-  if (basename(dirname(page)) !== "entities") return { ok: false, message: `ruta fuera de entities/: ${name}` }
+  if (basename(dirname(page)) !== "entities") return { ok: false, message: `path outside entities/: ${name}` }
   if (target.created) {
     rmSync(page, { force: true })
   } else if (target.backup && existsSync(target.backup)) {
     writeAtomic(page, readFileSync(target.backup, "utf8"))
   } else {
-    return { ok: false, message: `no hay copia para restaurar ${name}` }
+    return { ok: false, message: `no copy to restore ${name}` }
   }
   appendLedger(dir, { ts: now, op: "wiki-rollback", path: page, ...(target.note ? { note: target.note } : {}) })
-  return { ok: true, path: page, message: target.created ? `${name} borrada (era nueva)` : `${name} restaurada a su versión anterior` }
+  return { ok: true, path: page, message: target.created ? `${name} deleted (was new)` : `${name} restored to previous version` }
 }
 
 const CONSOLIDATE_FILE = "consolidate.json"

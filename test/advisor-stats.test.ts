@@ -28,28 +28,28 @@ const audit = [
 ]
 
 // ===========================================================================
-console.log("\n## Conteo")
+console.log("\n## Counts")
 
 const counts = S.countAudit(audit)
 check("total", counts.total === 5)
 check("allow / deny", counts.allow === 2 && counts.deny === 1)
-check("cacheadas", counts.cached === 1)
-check("sin decisión (plazo o error) no cuenta como decisión", counts.noDecision === 1)
-check("saltadas por cortacircuitos", counts.skippedByBreaker === 1)
-check("latencia media de las decisiones", counts.averageLatencyMs === 133, String(counts.averageLatencyMs))
-check("sin decisiones, sin latencia media", S.countAudit([]).averageLatencyMs === undefined)
+check("cached", counts.cached === 1)
+check("no decision (timeout or error) is not a decision", counts.noDecision === 1)
+check("skipped by breaker", counts.skippedByBreaker === 1)
+check("average latency of decisions", counts.averageLatencyMs === 133, String(counts.averageLatencyMs))
+check("no decisions, no average latency", S.countAudit([]).averageLatencyMs === undefined)
 
 // ===========================================================================
-console.log("\n## Texto")
+console.log("\n## Text")
 
 const failover = { failures: 1, openUntil: 0, trips: 2, candidate: 1, model: "opencode/big-pickle", lastFailure: "timeout", lastFailureAt: now }
 const quiet = S.renderAdvisorStats({ audit, failover, blocked: {}, now, maxEntries: 100 })
-check("encabezado con el número de evaluaciones", quiet.includes("últimas 5 evaluaciones (máximo 100"))
-check("decisiones y desde caché", quiet.includes("decisiones: 3 (allow 2 · deny 1) · desde caché: 1"))
-check("modelo en uso", quiet.includes("modelo en uso: opencode/big-pickle · candidato 1"))
-check("cortacircuitos cerrado", quiet.includes("cortacircuitos: cerrado · veces abierto: 2"))
-check("sin bloqueos", quiet.includes("bloqueos por cuota: ninguno"))
-check("último fallo con hora UTC", quiet.includes("último fallo: timeout (12:00 UTC)"))
+check("header with the evaluation count", quiet.includes("last 5 evaluations (max 100"))
+check("decisions and from cache", quiet.includes("decisions: 3 (allow 2 · deny 1) · from cache: 1"))
+check("model in use", quiet.includes("model in use: opencode/big-pickle · candidate 1"))
+check("breaker closed", quiet.includes("breaker: closed · times opened: 2"))
+check("no quota blocks", quiet.includes("quota blocks: none"))
+check("last failure with UTC time", quiet.includes("last failure: timeout (12:00 UTC)"))
 
 const open = S.renderAdvisorStats({
   audit,
@@ -58,11 +58,11 @@ const open = S.renderAdvisorStats({
   breakerUntil: now + 600_000,
   now,
 })
-check("cortacircuitos abierto con su hora", open.includes("cortacircuitos: abierto hasta 12:10 UTC"))
-check("bloqueos vivos listados, los vencidos no", open.includes("bloqueos por cuota: opencode hasta 13:00 UTC") && !open.includes("viejo"))
+check("breaker open with its time", open.includes("breaker: open until 12:10 UTC"))
+check("live quota blocks listed, expired ones not", open.includes("quota blocks: opencode until 13:00 UTC") && !open.includes("viejo"))
 
 const noModel = S.renderAdvisorStats({ audit: [], failover: { failures: 0, openUntil: 0, trips: 0, candidate: 0 }, blocked: {}, now })
-check("sin modelo anotado, lo dice", noModel.includes("(modelo por defecto de OpenCode)"))
+check("no model noted, says so", noModel.includes("(OpenCode default model)"))
 
 // ===========================================================================
 console.log(`\n${passed} pasan, ${failed} fallan`)

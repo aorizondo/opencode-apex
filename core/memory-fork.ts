@@ -1,7 +1,7 @@
 /**
  * Apex learn — entrega de las notas de memoria a una copia desechable (`advisor.learn.deliver: "fork"`).
  *
- * Con `"session"` (por defecto) el codazo y los volcados despiertan a la raíz (advisor.ts, wakeAgent).
+ * With `"session"` the nudge and the dumps wake the root (advisor.ts, wakeAgent).
  * Con `"fork"` la nota va a una HIJA de la raíz, creada al momento y borrada al acabar: la raíz no
  * recibe ningún turno. La hija hereda el historial, así que el prefijo de caché es el mismo; por eso
  * no se cambian ni el agente ni el modelo ni las herramientas, y se restringe el permiso
@@ -28,18 +28,27 @@ export const FORK_METADATA_KEY = "apexMemoryFork"
 export const FORK_TURN_TIMEOUT_MS = 3 * 60_000
 /** Texto que lleva la hija delante de la nota (en inglés: lo lee el modelo). */
 export const FORK_NOTE_HEAD =
-  "Silent note: You are a temporary clone of the session. Only save what is worth keeping with memory tools; do not continue the task or touch files. Then end turn with zero text."
+  "Silent note: temporary clone of the session. Save only what is worth keeping, with memory tools; don't continue the task or touch files. Then end turn with zero text."
 /** Herramientas de lectura que la hija puede usar. */
 export const FORK_READ_TOOLS: readonly string[] = ["read", "glob", "grep", "list"]
 /** Sandbox de OpenCode v2: por él llegan las herramientas de memoria; sus llamadas internas se evalúan aparte. */
 export const FORK_RUNTIME_TOOL = "execute"
 
-/** Dónde van las notas de memoria: a la raíz (`session`, por defecto) o a una copia (`fork`). */
+/** Where memory notes go: the root (`session`) or a throwaway copy (`fork`). */
 export type NoteRoute = "session" | "fork"
 
 /** Pura: solo el valor literal "fork" cambia la entrega; cualquier otra cosa es "session". */
 export function noteRoute(deliver: unknown): NoteRoute {
   return deliver === "fork" ? "fork" : "session"
+}
+
+/**
+ * Effective route for a session: "fork" only when the config asks for it AND the session uses the acp
+ * bridge; any other provider gets "session" (no copy). Never throws.
+ */
+export async function effectiveRoute(ctx: Plugin.Context | undefined, deliver: unknown, sessionID: string): Promise<NoteRoute> {
+  if (noteRoute(deliver) !== "fork") return "session"
+  return (await isBridgeSession(ctx, sessionID)) ? "fork" : "session"
 }
 
 export interface ApiRequest {
@@ -139,34 +148,34 @@ export async function deliverViaFork(
     const body = created.json as { data?: { id?: unknown }; id?: unknown } | undefined
     const id = body?.data?.id ?? body?.id
     if (!created.ok || typeof id !== "string" || id.length === 0) {
-      io.log("warn", `[apex.memory] fork de ${rootID}: no se creó la copia (${elapsed()})`)
+      io.log("warn", `[apex.memory] fork of ${rootID}: copy not created (${elapsed()})`)
       return "error"
     }
     childID = id
-    io.log("info", `[apex.memory] fork de ${rootID} → ${childID} creada (${elapsed()})`)
+    io.log("info", `[apex.memory] fork of ${rootID} → ${childID} created (${elapsed()})`)
 
     const tag = tagRequest(childID, rootID)
     if (!(await io.request(tag.method, tag.path, tag.body)).ok) {
-      io.log("warn", `[apex.memory] ${childID}: no se pudo marcar como copia de ${rootID} (${elapsed()})`)
+      io.log("warn", `[apex.memory] ${childID}: could not mark as copy of ${rootID} (${elapsed()})`)
       return "error"
     }
-    io.log("info", `[apex.memory] ${childID} marcada como copia de ${rootID} (${elapsed()})`)
+    io.log("info", `[apex.memory] ${childID} marked as copy of ${rootID} (${elapsed()})`)
 
     watch = io.watchTurn(childID)
     const bridge = io.isBridge ? await io.isBridge(rootID) : false
     if (!(await io.send(childID, forkNoteText(note, bridge)))) {
-      io.log("warn", `[apex.memory] ${childID}: no se pudo enviar la nota (${elapsed()})`)
+      io.log("warn", `[apex.memory] ${childID}: could not send the note (${elapsed()})`)
       return "error"
     }
-    io.log("info", `[apex.memory] nota enviada a ${childID} (${elapsed()})`)
+    io.log("info", `[apex.memory] note sent to ${childID} (${elapsed()})`)
 
     const outcome = await settleWithin(watch.done, timeoutMs)
-    if (outcome === "succeeded") io.log("info", `[apex.memory] ${childID} terminó su turno (${elapsed()})`)
-    else if (outcome === "timeout") io.log("warn", `[apex.memory] ${childID} sin terminar tras ${Math.round(timeoutMs / 1000)} s`)
-    else io.log("warn", `[apex.memory] ${childID} terminó con fallo (${elapsed()})`)
+    if (outcome === "succeeded") io.log("info", `[apex.memory] ${childID} finished its turn (${elapsed()})`)
+    else if (outcome === "timeout") io.log("warn", `[apex.memory] ${childID} not finished after ${Math.round(timeoutMs / 1000)} s`)
+    else io.log("warn", `[apex.memory] ${childID} finished with failure (${elapsed()})`)
     return outcome
   } catch (error) {
-    io.log("warn", `[apex.memory] fork de ${rootID} falló: ${String(error)}`)
+    io.log("warn", `[apex.memory] fork of ${rootID} failed: ${String(error)}`)
     return "error"
   } finally {
     watch?.cancel()
@@ -176,7 +185,7 @@ export async function deliverViaFork(
         (reply) => reply.ok,
         () => false,
       )
-      io.log(gone ? "info" : "warn", `[apex.memory] ${childID} ${gone ? "borrada" : "NO se pudo borrar"} (${elapsed()})`)
+      io.log(gone ? "info" : "warn", `[apex.memory] ${childID} ${gone ? "deleted" : "could NOT be deleted"} (${elapsed()})`)
     }
   }
 }
@@ -253,7 +262,7 @@ export function liveForkIO(ctx: Plugin.Context): ForkIO {
     },
     send: (childID, text) =>
       Effect.runPromise(
-        ctx.session.synthetic({ sessionID: childID as never, text, description: "apex · memoria", resume: true } as never),
+        ctx.session.synthetic({ sessionID: childID as never, text, description: "apex · memory", resume: true } as never),
       ).then(
         () => true,
         () => false,

@@ -29,8 +29,8 @@ const SENDS_DATA = /\b(curl|wget)\b[^\n]*(\s-d\b|--data|\s-F\b|--upload-file|\s-
  * `flagForModel`: la misma marca en inglés escueto.
  */
 export const FLAG_INVISIBLE = "Unicode invisible"
-export const FLAG_PIPE = "descarga y ejecución (curl | sh)"
-export const FLAG_SENDS = "envío de datos a un host"
+export const FLAG_PIPE = "download and run (curl | sh)"
+export const FLAG_SENDS = "sends data to a host"
 const FLAG_MODEL: Record<string, string> = {
   [FLAG_INVISIBLE]: "invisible Unicode",
   [FLAG_PIPE]: "download+exec (curl | sh)",

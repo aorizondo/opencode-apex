@@ -274,7 +274,7 @@ export function renderLearnRequest(requestID: string, rootID: string, activity: 
     "Propose only grounded items; evidence = quote/concrete step.",
     "- skill: reusable, patch existing first. skill.suggest: non-apex skill edit",
     "- lesson: env/project rule + why",
-    "- preference: only if person said «always»/«from now on»; evidence = quote in quotes",
+    "- preference: only if the person said 'always' or 'from now on'; evidence = their quote",
     "- correction: library belief now false; evidence",
     "Never: env failures, transient errors, one-offs, failed tries as best practice, secrets.",
     `Answer via ${PROPOSE_TOOL}: requestID, proposals (max ${MAX_PROPOSALS_PER_CALL}). None: no call.`,
@@ -286,14 +286,14 @@ export function renderLearnRequest(requestID: string, rootID: string, activity: 
 
 /** Propuesta completa para `/learn-show <id>`: lo que se aprueba, sin recortes (oracle, 3). */
 export function renderProposalText(item: StoredProposal): string {
-  const staged = item.staged ? `${item.staged.action}${item.staged.target ? ` → ${item.staged.target}` : ""}` : "sin decidir"
+  const staged = item.staged ? `${item.staged.action}${item.staged.target ? ` → ${item.staged.target}` : ""}` : "not decided"
   return [
-    `[apex · aprendizaje] ${item.id} · ${item.type} · «${item.title}»`,
-    `estado: ${item.status} · decisión del bibliotecario: ${staged} · confianza: ${item.confidence}`,
-    item.project ? `proyecto: ${item.project}` : "",
-    item.flags.length > 0 ? `avisos del escáner: ${item.flags.join("; ")}` : "",
-    `evidencia: ${item.evidence}`,
-    "cuerpo:",
+    `[apex · learn] ${item.id} · ${item.type} · "${item.title}"`,
+    `status: ${item.status} · librarian decision: ${staged} · confidence: ${item.confidence}`,
+    item.project ? `project: ${item.project}` : "",
+    item.flags.length > 0 ? `scanner flags: ${item.flags.join("; ")}` : "",
+    `evidence: ${item.evidence}`,
+    "body:",
     item.body,
   ]
     .filter((line) => line !== "")
@@ -338,7 +338,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
       const previous = deps.timers.get(rootID)
       if (previous !== undefined) deps.unschedule(previous)
       const handle = deps.schedule(() => {
-        void controller.fire(rootID).catch((error: unknown) => console.error(`[apex.learn] revisión fallida: ${String(error)}`))
+        void controller.fire(rootID).catch((error: unknown) => console.error(`[apex.learn] review failed: ${String(error)}`))
       }, settings.afterIdleMinutes * 60_000)
       deps.timers.set(rootID, handle)
     },
@@ -411,7 +411,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
       if (accepted.length > 0) {
         addProposals(dir, accepted)
         const sent = await deps.promptLibrarian(renderLibrarianRequest(accepted))
-        if (!sent) console.warn("[apex.learn] no se pudo avisar al bibliotecario; las propuestas quedan en cola")
+        if (!sent) console.warn("[apex.learn] could not notify the librarian; proposals stay queued")
       }
       return `proposals queued: ${accepted.length}${notes.length > 0 ? `. ${notes.join("; ")}` : ""}. Then reply exactly: ok.`
     },
@@ -460,7 +460,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
     },
 
     async consolidateNow() {
-      if (!settings.consolidate?.enabled) return "[apex · aprendizaje] La consolidación está desactivada (learn.consolidate.enabled)."
+      if (!settings.consolidate?.enabled) return "[apex · learn] Consolidation is off (learn.consolidate.enabled)."
       return runPass(settings.consolidate)
     },
 
@@ -478,15 +478,15 @@ export function createLearnController(deps: LearnDeps): LearnController {
 
     async pendingText(rootID) {
       const open = pendingLearnForms(deps.parcel.read(rootID))
-      if (open.length > 0) return `[apex · aprendizaje] Ya hay un formulario de aprendizaje sin contestar (${open[0]?.formID}). Contéstalo o cancélalo.`
+      if (open.length > 0) return `[apex · learn] A learning form is already open (${open[0]?.formID}). Answer or cancel it.`
       const staged = all().filter((item) => item.status === "staged").slice(0, FORM_MAX_OFFERS)
-      if (staged.length === 0) return "[apex · aprendizaje] No hay propuestas pendientes de aprobar."
-      const listing = staged.map((item) => `- ${item.id} · ${item.type} · «${item.title}» (${item.staged?.action ?? "?"})`).join("\n")
+      if (staged.length === 0) return "[apex · learn] No proposals waiting for approval."
+      const listing = staged.map((item) => `- ${item.id} · ${item.type} · "${item.title}" (${item.staged?.action ?? "?"})`).join("\n")
       const built = learnApprovalDraft(staged.map(offerOf), deps.redact)
-      if (!built) return "[apex · aprendizaje] No hay propuestas pendientes de aprobar."
+      if (!built) return "[apex · learn] No proposals waiting for approval."
       const formID = await deps.form.create(rootID, built.draft, deps.directory)
       if (!formID) {
-        return `[apex · aprendizaje] No pude abrir el formulario. Propuestas en cola:\n${listing}\nAprueba con /learn-approve <id> o recházalas con /learn-reject <id>.`
+        return `[apex · learn] Could not open the form. Queued proposals:\n${listing}\nApprove with /learn-approve <id> or reject with /learn-reject <id>.`
       }
       deps.parcel.add(rootID, {
         formID,
@@ -498,7 +498,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
         state: "pending",
         offered: built.offered,
       })
-      return `[apex · aprendizaje] Te pedí aprobar ${staged.length} propuesta(s) en un formulario. Lo que no marques se rechaza; nada se escribe sin aprobarlo.\n${listing}`
+      return `[apex · learn] I asked you to approve ${staged.length} proposal(s) in a form. Unchecked ones are rejected; nothing is written without approval.\n${listing}`
     },
 
     async formAnswered(sessionID, formID, outcome) {
@@ -506,14 +506,14 @@ export function createLearnController(deps: LearnDeps): LearnController {
       if (!settled) return null
       if (outcome.kind === "cancelled")
         return {
-          person: "[apex · aprendizaje] No contestaste: las propuestas siguen en cola (/learn-pending).",
-          model: "[apex · aprendizaje] Not answered: proposals stay queued (/learn-pending).",
+          person: "[apex · learn] Not answered: proposals stay queued (/learn-pending).",
+          model: "[apex · learn] Not answered: proposals stay queued (/learn-pending).",
         }
       const parsed = parseLearnApproval(outcome.answer, settled.offered.map(String))
       if (!parsed)
         return {
-          person: "[apex · aprendizaje] La respuesta del formulario no es válida; las propuestas siguen en cola.",
-          model: "[apex · aprendizaje] Form answer invalid; proposals stay queued.",
+          person: "[apex · learn] Invalid form answer; proposals stay queued.",
+          model: "[apex · learn] Form answer invalid; proposals stay queued.",
         }
       return applyDecisions(sessionID, parsed.approve, parsed.reject)
     },
@@ -528,7 +528,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
 
     show(id) {
       const item = all().find((entry) => entry.id === id.trim())
-      if (!item) return `[apex · aprendizaje] No hay ninguna propuesta con id ${id.trim() || "(vacío)"}.`
+      if (!item) return `[apex · learn] No proposal with id ${id.trim() || "(empty)"}.`
       return renderProposalText(item)
     },
 
@@ -537,10 +537,10 @@ export function createLearnController(deps: LearnDeps): LearnController {
       // «wiki», o «last» cuando la escritura más reciente es de la wiki: se deshace la wiki.
       const newest = findUndoable(dir, () => true)
       const wikiFirst = target === "wiki" || (target === "last" && (newest?.op === "wiki" || newest?.op === "consolidate"))
-      if (wikiFirst) return `[apex · aprendizaje] ${rollbackWiki(dir, deps.now()).message}`
+      if (wikiFirst) return `[apex · learn] ${rollbackWiki(dir, deps.now()).message}`
       const result = rollbackSkill(dir, target, deps.now())
       if (result.ok) await deps.reloadSkills()
-      return `[apex · aprendizaje] ${result.message}`
+      return `[apex · learn] ${result.message}`
     },
 
     async reconcile() {
@@ -554,9 +554,9 @@ export function createLearnController(deps: LearnDeps): LearnController {
           const outcome: Outcome = action.action === "answered" ? { kind: "answered", answer: action.answer } : { kind: "cancelled" }
           const text = await controller.formAnswered(rootID, form.formID, outcome)
           // Solo el modelo: `notify` es un sintético sin reanudar. La persona no lo ve (igual que antes).
-          if (text) await deps.notify(rootID, text.model, "apex · aprendizaje")
+          if (text) await deps.notify(rootID, text.model, "apex · learn")
         } catch (error) {
-          console.error(`[apex.learn] no se pudo conciliar ${form.formID}: ${String(error)}`)
+          console.error(`[apex.learn] could not reconcile ${form.formID}: ${String(error)}`)
         }
       }
     },
@@ -571,7 +571,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
       const item = all().find((entry) => entry.id === id)
       if (!item || item.status !== "staged") continue
       patchProposal(dir, id, { status: "rejected" }, now)
-      lines.push({ person: `rechazada: ${item.title}`, model: `rejected: ${item.title}` })
+      lines.push({ person: `rejected: ${item.title}`, model: `rejected: ${item.title}` })
     }
     for (const id of uniq(approve)) {
       const item = all().find((entry) => entry.id === id)
@@ -584,12 +584,12 @@ export function createLearnController(deps: LearnDeps): LearnController {
     if (skillsChanged) await deps.reloadSkills()
     if (lines.length === 0)
       return {
-        person: "[apex · aprendizaje] Nada que aplicar: las propuestas indicadas no están en cola.",
-        model: "[apex · aprendizaje] Nothing to apply: proposals not queued.",
+        person: "[apex · learn] Nothing to apply: the proposals are not queued.",
+        model: "[apex · learn] Nothing to apply: proposals not queued.",
       }
     return {
-      person: `[apex · aprendizaje]\n${lines.map((line) => line.person).join("\n")}`,
-      model: `[apex · aprendizaje]\n${lines.map((line) => line.model).join("\n")}`,
+      person: `[apex · learn]\n${lines.map((line) => line.person).join("\n")}`,
+      model: `[apex · learn]\n${lines.map((line) => line.model).join("\n")}`,
     }
   }
 
@@ -650,7 +650,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
         )
         where.push(
           result.duplicate
-            ? { person: `${result.path} (ya estaba)`, model: `${result.path} (already there)` }
+            ? { person: `${result.path} (already there)`, model: `${result.path} (already there)` }
             : { person: result.path, model: result.path },
         )
       }
@@ -668,7 +668,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
       return {
         status: "staged",
         text: {
-          person: `no se pudo guardar en la wiki (${String(error)}): ${item.title}`,
+          person: `could not save to wiki (${String(error)}): ${item.title}`,
           model: `could not save to wiki (${String(error)}): ${item.title}`,
         },
       }
@@ -679,21 +679,21 @@ export function createLearnController(deps: LearnDeps): LearnController {
   async function runPass(cfg: ConsolidateSettings): Promise<string> {
     const now = deps.now()
     const active = cell.active
-    if (active && now - active.at <= REQUEST_TTL_MS) return "[apex · aprendizaje] Ya hay un pase de consolidación en curso."
+    if (active && now - active.at <= REQUEST_TTL_MS) return "[apex · learn] A consolidation pass is already running."
     const candidates = consolidationCandidates(wiki.dir, cfg.maxLinesPerPage)
     if (candidates.length === 0) {
       markPass(now)
-      return "[apex · aprendizaje] Consolidación: la wiki está limpia; no hay nada que tocar (no gasté modelo)."
+      return "[apex · learn] Consolidation: wiki is clean; nothing to change (no model used)."
     }
     const requestID = `consolidate_${randomUUID()}`
     cell.active = { requestID, at: now, maxLines: cfg.maxLinesPerPage }
     const sent = await deps.promptLibrarian(renderConsolidationRequest(requestID, candidates, cfg.maxLinesPerPage))
     if (!sent) {
       cell.active = undefined
-      return "[apex · aprendizaje] No pude avisar al bibliotecario; la consolidación queda para la próxima vez."
+      return "[apex · learn] Could not notify the librarian; consolidation waits for next time."
     }
     markPass(now)
-    return `[apex · aprendizaje] Pase de consolidación pedido al bibliotecario: ${candidates.length} candidato(s).`
+    return `[apex · learn] Consolidation pass sent to the librarian: ${candidates.length} candidate(s).`
   }
 
   /** Una propuesta aprobada: skills al almacén de apex; lo demás, a la wiki o a la sesión de origen. */
@@ -706,7 +706,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
         status: "applied",
         skill: true,
         text: {
-          person: `skill ${id} ${written.created ? "creada" : "actualizada (copia anterior guardada)"}: ${item.title}`,
+          person: `skill ${id} ${written.created ? "created" : "updated (previous copy saved)"}: ${item.title}`,
           model: `skill ${id} ${written.created ? "created" : "updated (previous copy saved)"}: ${item.title}`,
         },
       }
@@ -716,7 +716,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
       return {
         status: "applied",
         text: {
-          person: `sugerencia guardada (no se edita ninguna skill curada): ${item.title}`,
+          person: `suggestion saved (no curated skill edited): ${item.title}`,
           model: `suggestion saved (no curated skill edited): ${item.title}`,
         },
       }
@@ -726,13 +726,13 @@ export function createLearnController(deps: LearnDeps): LearnController {
     }
     const where = item.staged?.target ? ` Place: ${item.staged.target}.` : ""
     // Solo el modelo (sintético sin reanudar): la persona ve el texto de `person` abajo.
-    const text = `[apex · aprendizaje aprobado] (${item.type}) ${item.title}\n${item.body}\nEvidence: ${item.evidence}\nSave in your library with your tools.${where} Do not duplicate if already there.`
-    await deps.notify(item.rootID, text, "apex · aprendizaje")
+    const text = `[apex · learn approved] (${item.type}) ${item.title}\n${item.body}\nEvidence: ${item.evidence}\nSave in your library with your tools.${where} Skip if already there.`
+    await deps.notify(item.rootID, text, "apex · learn")
     appendLedger(dir, { ts: now, op: "delegate", proposalID: item.id, note: item.title })
     return {
       status: "delegated",
       text: {
-        person: `entregada a la sesión de origen (la guardas tú): ${item.title}`,
+        person: `delivered to origin session (you save it): ${item.title}`,
         model: `delivered to origin session (you save it): ${item.title}`,
       },
     }
@@ -837,7 +837,7 @@ export function registerLearn(
         await sayHidden(ctx, sessionID, text.person)
         await Effect.runPromise(
           ctx.session.synthetic({ sessionID: sessionID as never, text: await noteFor(ctx, sessionID, shadow(text.model)), description, resume: true } as never),
-        ).catch((error: unknown) => console.error(`[apex.learn] aviso no entregado: ${String(error)}`))
+        ).catch((error: unknown) => console.error(`[apex.learn] notice not delivered: ${String(error)}`))
       })
 
     yield* ctx.command.transform((editor) => {
@@ -851,24 +851,24 @@ export function registerLearn(
               const rootID = yield* Effect.promise(() => resolveRootSessionID(ctx, sessionID))
               const text = yield* Effect.promise(() => body(rootID, argumentOf(input.prompt)))
               yield* say(sessionID, text)
-            }).pipe(Effect.catchCause((cause) => Effect.sync(() => console.error(`[apex.learn] ${name} falló: ${String(cause)}`)))),
+            }).pipe(Effect.catchCause((cause) => Effect.sync(() => console.error(`[apex.learn] ${name} failed: ${String(cause)}`)))),
         })
-      run("learn-pending", "Pide aprobar las propuestas de aprendizaje en cola con un formulario", (rootID) => controller.pendingText(rootID))
-      run("learn-approve", "Aprueba una propuesta de aprendizaje por su id (/learn-pending las lista)", (rootID, arg) =>
+      run("learn-pending", "Ask to approve queued learning proposals with a form", (rootID) => controller.pendingText(rootID))
+      run("learn-approve", "Approve a learning proposal by id (/learn-pending lists them)", (rootID, arg) =>
         controller.approve(rootID, arg.split(/\s+/).filter(Boolean)),
       )
-      run("learn-reject", "Rechaza una propuesta de aprendizaje por su id", (rootID, arg) =>
+      run("learn-reject", "Reject a learning proposal by id", (rootID, arg) =>
         controller.reject(rootID, arg.split(/\s+/).filter(Boolean)),
       )
-      run("learn-rollback", "Deshace la última escritura de una skill aprendida o de la wiki (id, wiki o last)", (_rootID, arg) => controller.rollback(arg))
-      run("learn-show", "Muestra una propuesta completa (cuerpo, evidencia, avisos) por su id", async (_rootID, arg) => controller.show(arg))
-      run("learn-consolidate", "Fuerza un pase de consolidación de la wiki (si no hay candidatos, no gasta modelo)", () => controller.consolidateNow())
+      run("learn-rollback", "Undo the last write of a learned skill or of the wiki (id, wiki or last)", (_rootID, arg) => controller.rollback(arg))
+      run("learn-show", "Show a full proposal (body, evidence, flags) by id", async (_rootID, arg) => controller.show(arg))
+      run("learn-consolidate", "Force a wiki consolidation pass (no candidates means no model use)", () => controller.consolidateNow())
     })
 
     // Pase de consolidación: el temporizador mira cada hora y solo actúa si toca (intervalo cumplido
     // y cambios en la wiki). Se para al cerrar el ámbito del plugin.
     const consolidateTimer = setInterval(() => {
-      void controller.consolidateDue().catch((error: unknown) => console.error(`[apex.learn] consolidación fallida: ${String(error)}`))
+      void controller.consolidateDue().catch((error: unknown) => console.error(`[apex.learn] consolidation failed: ${String(error)}`))
     }, CONSOLIDATE_TICK_MS)
     ;(consolidateTimer as { unref?: () => void }).unref?.()
     yield* Effect.addFinalizer(() => Effect.sync(() => clearInterval(consolidateTimer)))
@@ -879,7 +879,7 @@ export function registerLearn(
         try {
           if (isLibrarianSession(String(event.sessionID))) controller.librarianIdle()
         } catch (error) {
-          console.error(`[apex.learn] fallo cerrando el pase de consolidación: ${String(error)}`)
+          console.error(`[apex.learn] consolidation pass close failed: ${String(error)}`)
         }
       }),
     )
@@ -897,7 +897,7 @@ export function registerLearn(
           const outcome: Outcome =
             e.type === "form.replied" ? { kind: "answered", answer: e.data?.answer } : { kind: "cancelled" }
           const text = await controller.formAnswered(sessionID, formID, outcome)
-          if (text) await Effect.runPromise(sayForm(sessionID, text, "apex · aprendizaje"))
+          if (text) await Effect.runPromise(sayForm(sessionID, text, "apex · learn"))
         }),
       ),
       Effect.forkScoped,
@@ -974,7 +974,7 @@ export function liveLearnDeps(
         )
         return true
       } catch (error) {
-        console.warn(`[apex.learn] no se pudo avisar al bibliotecario: ${String(error)}`)
+        console.warn(`[apex.learn] could not notify the librarian: ${String(error)}`)
         return false
       }
     },
@@ -983,10 +983,10 @@ export function liveLearnDeps(
     notify: async (sessionID, text, description) => {
       await Effect.runPromise(
         ctx.session.synthetic({ sessionID: sessionID as never, text: await noteFor(ctx, sessionID, shadow(text)), description, resume: false } as never),
-      ).catch((error: unknown) => console.error(`[apex.learn] aviso no entregado: ${String(error)}`))
+      ).catch((error: unknown) => console.error(`[apex.learn] notice not delivered: ${String(error)}`))
     },
     reloadSkills: async () => {
-      await Effect.runPromise(ctx.skill.reload()).catch((error: unknown) => console.warn(`[apex.learn] no se recargaron las skills: ${String(error)}`))
+      await Effect.runPromise(ctx.skill.reload()).catch((error: unknown) => console.warn(`[apex.learn] skills not reloaded: ${String(error)}`))
     },
     redact: helpers.redact,
     parcel: {

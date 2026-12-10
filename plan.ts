@@ -344,9 +344,9 @@ export function delegationVerdict(
   waitingOn: number[],
 ): { action: "pass" } | { action: "warn" | "block"; text: string } {
   if (mode === "off" || waitingOn.length === 0) return { action: "pass" }
-  const base = `[apex · plan] step ${step} waits on: ${waitingOn.join(", ")} (not finished)`
+  const base = `[apex · plan] step ${step} waits on: ${waitingOn.join(", ")} (unfinished)`
   if (mode === "block") return { action: "block", text: base }
-  return { action: "warn", text: shadow(`${base}. Delegating anyway (plan.dependencies = warn): check the order.`) }
+  return { action: "warn", text: shadow(`${base}. Delegating anyway; check order.`) }
 }
 
 export interface PlanUpdate {
@@ -444,45 +444,24 @@ const ICONS: Record<StepStatus, string> = {
   skipped: "–",
 }
 
-/** Hay algún paso con padre o dependencias: solo entonces las vistas añaden sangría y «Listos». */
+/** Some step has a parent or dependencies: only then do views add indentation and «Ready». */
 const hasTree = (plan: PlanState): boolean => plan.steps.some((step) => step.parent !== undefined || (step.dependsOn?.length ?? 0) > 0)
 
-/** «· espera a: 3, 5» para un paso pendiente que espera a otros; vacío si no espera. */
+/** «· waits on: 3, 5» for a pending step that waits on others; empty otherwise. */
 const waitSuffix = (plan: PlanState, step: PlanStep): string => {
   if (step.status !== "pending") return ""
   const waiting = stepWaitingOn(plan, step.id)
-  return waiting.length ? ` · espera a: ${waiting.join(", ")}` : ""
+  return waiting.length ? ` · waits on: ${waiting.join(", ")}` : ""
 }
 
-/** El bloque que ve la persona (y, en fase 2, el modelo). Formato de PLAN.md. */
+/** The plan as text: /apex-plan, the person's view and `apex_plan_get.rendered` (model). */
 export function renderPlan(plan: PlanState): string {
-  const lines = [`[apex · plan v${plan.version}] Objetivo: ${plan.goal}`]
-  for (const { step, depth } of orderedSteps(plan)) {
-    const who = step.specialist ? ` (${step.specialist})` : ""
-    const child = step.childSessionID ? ` · ${step.childSessionID}` : ""
-    const note = step.note ? ` · ${step.note}` : ""
-    const indent = "  ".repeat(depth)
-    lines.push(
-      `${indent}${ICONS[step.status]} ${step.id} ${step.title}${who}${step.status === "in-progress" ? child : note ? note : ""}${waitSuffix(plan, step)}`,
-    )
-  }
-  if (hasTree(plan)) {
-    const ready = readySteps(plan)
-    if (ready.length) lines.push(`Listos: ${ready.join(", ")}`)
-  }
-  return lines.join("\n")
-}
-
-/** Lo que lee el modelo (`apex_plan_get.rendered`): mismo formato que renderPlan, en inglés. */
-export function renderPlanForModel(plan: PlanState): string {
   const lines = [`[apex · plan v${plan.version}] Goal: ${plan.goal}`]
   for (const { step, depth } of orderedSteps(plan)) {
     const who = step.specialist ? ` (${step.specialist})` : ""
     const child = step.childSessionID ? ` · ${step.childSessionID}` : ""
     const note = step.note ? ` · ${step.note}` : ""
-    const open = step.status === "pending" ? stepWaitingOn(plan, step.id) : []
-    const waiting = open.length ? ` · waits on: ${open.join(", ")}` : ""
-    lines.push(`${"  ".repeat(depth)}${ICONS[step.status]} ${step.id} ${step.title}${who}${step.status === "in-progress" ? child : note}${waiting}`)
+    lines.push(`${"  ".repeat(depth)}${ICONS[step.status]} ${step.id} ${step.title}${who}${step.status === "in-progress" ? child : note}${waitSuffix(plan, step)}`)
   }
   if (hasTree(plan)) {
     const ready = readySteps(plan)
@@ -490,6 +469,9 @@ export function renderPlanForModel(plan: PlanState): string {
   }
   return lines.join("\n")
 }
+
+/** Same text for the model. */
+export const renderPlanForModel = renderPlan
 
 /** Marca de cada estado en la lista de Markdown (`- [x]`, `- [/]`…). */
 const MARKS: Record<StepStatus, string> = {
@@ -515,11 +497,11 @@ export function renderPlanMarkdown(plan: PlanState): string {
   const lines = [
     `# Plan: ${goalLine}`,
     "",
-    `- Versión: ${plan.version}`,
-    `- Estado: ${plan.active ? "activo" : "cerrado"}`,
-    `- Entregados: ${delivered}/${plan.steps.length}`,
+    `- Version: ${plan.version}`,
+    `- Status: ${plan.active ? "active" : "closed"}`,
+    `- Delivered: ${delivered}/${plan.steps.length}`,
     "",
-    "## Pasos",
+    "## Steps",
     "",
   ]
   for (const { step, depth } of orderedSteps(plan)) {
@@ -530,28 +512,24 @@ export function renderPlanMarkdown(plan: PlanState): string {
   }
   if (hasTree(plan)) {
     const ready = readySteps(plan)
-    if (ready.length) lines.push("", `Listos: ${ready.join(", ")}`)
+    if (ready.length) lines.push("", `Ready: ${ready.join(", ")}`)
   }
   lines.push(
     "",
-    "## Comentarios",
+    "## Comments",
     "",
-    "_Escribe aquí tus comentarios sobre el plan; apex los vigilará más adelante._",
+    "_Write your comments on the plan here; apex watches them later._",
     "",
   )
   return lines.join("\n")
 }
 
-/**
- * «unfinished steps: 3 (blocked: user), 4» para el modelo (por defecto), o «pasos sin terminar: 3 (bloqueado: user), 4»
- * para la persona (`lang` "es"). Null si no queda nada.
- */
-export function summarizeUnfinished(plan: PlanState, lang: "en" | "es" = "en"): string | null {
+/** "unfinished steps: 3 (blocked: user), 4" for the person and the model. Null if nothing is left. */
+export function summarizeUnfinished(plan: PlanState): string | null {
   const open = plan.steps.filter((step) => step.status === "pending" || step.status === "in-progress" || step.status === "blocked")
   if (open.length === 0) return null
-  const blocked = lang === "es" ? "bloqueado" : "blocked"
-  const parts = open.map((step) => (step.status === "blocked" ? `${step.id} (${blocked}: ${step.note ?? "?"})` : String(step.id)))
-  return `${lang === "es" ? "pasos sin terminar" : "unfinished steps"}: ${parts.join(", ")}`
+  const parts = open.map((step) => (step.status === "blocked" ? `${step.id} (blocked: ${step.note ?? "?"})` : String(step.id)))
+  return `unfinished steps: ${parts.join(", ")}`
 }
 
 /**
@@ -660,15 +638,15 @@ export function planDetailInfo(plan: PlanState | undefined): PlanViewDetail | un
 
 /** Lo que devuelve `plan.detail`: el Markdown y su hora, o un error que dice qué falta. */
 export function readPlanDetail(plan: PlanState | undefined): PlanDetail | { error: string } {
-  if (!plan) return { error: "no hay plan en esta tarea" }
-  if (!plan.detailPath) return { error: "el plan no tiene detalle: pásalo con `detail` en apex_plan_set o apex_plan_update" }
+  if (!plan) return { error: "no plan in this task" }
+  if (!plan.detailPath) return { error: "plan has no detail; pass `detail` to apex_plan_set or apex_plan_update" }
   try {
     const stat = statSync(plan.detailPath)
-    if (!stat.isFile()) return { error: `el detalle no es un fichero: ${plan.detailPath}` }
-    if (stat.size > DETAIL_MAX_BYTES) return { error: `el detalle pesa ${stat.size} bytes; el tope es ${DETAIL_MAX_BYTES}` }
+    if (!stat.isFile()) return { error: `detail is not a file: ${plan.detailPath}` }
+    if (stat.size > DETAIL_MAX_BYTES) return { error: `detail is ${stat.size} bytes; limit is ${DETAIL_MAX_BYTES}` }
     return { path: plan.detailPath, markdown: readFileSync(plan.detailPath, "utf8"), updatedAt: stat.mtimeMs }
   } catch {
-    return { error: `no se puede leer el detalle: ${plan.detailPath}` }
+    return { error: `cannot read detail: ${plan.detailPath}` }
   }
 }
 
@@ -783,16 +761,16 @@ export function listPlans(dir?: string): PlanSummary[] {
 
 const shortGoal = (goal: string, max = 60): string => (goal.length > max ? `${goal.slice(0, max - 1)}…` : goal)
 
-/** Lista numerada para `/apex-plan list`: objetivo recortado, progreso, activo/cerrado y últimos 8 del root. */
+/** Numbered list for `/apex-plan list`: trimmed goal, progress, active/closed, last 8 chars of root ID. */
 export function renderPlanList(plans: PlanSummary[], current?: string): string {
-  if (plans.length === 0) return "[apex · planes] No hay ningún plan registrado en esta máquina."
-  const lines = [`[apex · planes] ${plans.length} plan(es). Para ver uno: /apex-plan <últimos 8 del ID>.`]
+  if (plans.length === 0) return "[apex · plans] No plan registered on this machine."
+  const lines = [`[apex · plans] ${plans.length} plan(s). To view one: /apex-plan <last 8 of ID>.`]
   plans.forEach((plan, index) => {
     const where = plan.directory ? ` · ${basename(plan.directory)}` : ""
-    const mine = plan.rootID === current ? " · esta sesión" : ""
-    const state = plan.active ? "activo" : "cerrado"
+    const mine = plan.rootID === current ? " · this session" : ""
+    const state = plan.active ? "active" : "closed"
     lines.push(
-      `${index + 1}. ${plan.rootID.slice(-8)} · ${state} · ${plan.entregados}/${plan.total} entregados · v${plan.version} · ${shortGoal(oneLine(plan.goal.split("\n").find((line) => line.trim().length > 0) ?? plan.goal))}${where}${mine}`,
+      `${index + 1}. ${plan.rootID.slice(-8)} · ${state} · ${plan.entregados}/${plan.total} delivered · v${plan.version} · ${shortGoal(oneLine(plan.goal.split("\n").find((line) => line.trim().length > 0) ?? plan.goal))}${where}${mine}`,
     )
   })
   return lines.join("\n")
@@ -820,7 +798,7 @@ export function planCommandArgument(prompt: unknown): string {
 /** Aviso al final de `/apex-plan` sin argumento: cuántos otros planes hay. Null si no hay ninguno. */
 export function otherPlansLine(plans: PlanSummary[], current: string): string | null {
   const others = plans.filter((plan) => plan.rootID !== current).length
-  return others > 0 ? `Otros planes: ${others} (usa /apex-plan list)` : null
+  return others > 0 ? `Other plans: ${others} (use /apex-plan list)` : null
 }
 
 /**
@@ -837,13 +815,13 @@ export function planCommandText(args: {
   if (argument.toLowerCase() === "list") return renderPlanList(plans, rootID)
   if (argument) {
     const found = matchPlan(plans, argument)
-    if (found === "ambiguous") return `[apex · plan] «${argument}» coincide con varios planes; usa más caracteres (/apex-plan list).`
-    if (!found) return `[apex · plan] No hay ningún plan con ID «${argument}». Mira /apex-plan list.`
+    if (found === "ambiguous") return `[apex · plan] "${argument}" matches several plans; use more characters (/apex-plan list).`
+    if (!found) return `[apex · plan] No plan with ID "${argument}". See /apex-plan list.`
     const plan = load(found.rootID)
-    return plan ? renderPlan(plan) : `[apex · plan] El plan «${argument}» ya no se puede leer.`
+    return plan ? renderPlan(plan) : `[apex · plan] Plan "${argument}" can no longer be read.`
   }
   const plan = load(rootID)
-  const base = plan ? renderPlan(plan) : "[apex · plan] No hay ninguna lista registrada en esta tarea."
+  const base = plan ? renderPlan(plan) : "[apex · plan] No plan registered in this task."
   const other = otherPlansLine(plans, rootID)
   return other ? `${base}\n${other}` : base
 }
@@ -903,16 +881,16 @@ export function renderPlanHtml(plan: PlanState): string {
   const ready = hasTree(plan) ? readySteps(plan) : []
   return [
     "<!doctype html>",
-    '<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
+    '<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
     "<title>apex · plan</title>",
     "<style>body{font:15px/1.6 system-ui;max-width:700px;margin:2rem auto;padding:0 1rem;background:#111;color:#ddd}" +
       "h1{font-size:1.15rem}table{border-collapse:collapse;width:100%}td{padding:.4rem .6rem;border-top:1px solid #333;vertical-align:top}" +
       ".n{color:#999;font-size:.85rem}</style>",
     "</head><body>",
     `<h1>${goal}</h1>`,
-    `<p class="n">Versión ${plan.version} · ${plan.active ? "activo" : "cerrado"} · ${delivered}/${plan.steps.length} entregados</p>`,
+    `<p class="n">Version ${plan.version} · ${plan.active ? "active" : "closed"} · ${delivered}/${plan.steps.length} delivered</p>`,
     `<table>${rows.join("")}</table>`,
-    ...(ready.length ? [`<p class="n">Listos: ${ready.join(", ")}</p>`] : []),
+    ...(ready.length ? [`<p class="n">Ready: ${ready.join(", ")}</p>`] : []),
     "</body></html>",
   ].join("\n")
 }
@@ -968,11 +946,11 @@ async function artifactLink(directory: string, rootID: string, plan: PlanState):
   const reply = patched && patched.status !== 404 ? patched : await artifactCall(directory, "POST", "/api/experimental/artifacts", body)
   if (!reply) return null
   if (reply.status === 403) {
-    console.info("[apex.plan] artefactos desactivados en OpenCode (experimental.artifacts): /apex-plan sin enlace al panel")
+    console.info("[apex.plan] artifacts disabled in OpenCode (experimental.artifacts): /apex-plan without panel link")
     return null
   }
   if (reply.status >= 300) {
-    console.warn(`[apex.plan] artefacto del plan: HTTP ${reply.status}, sin enlace al panel`)
+    console.warn(`[apex.plan] plan artifact: HTTP ${reply.status}, no panel link`)
     return null
   }
   const data = (reply.body as { data?: { id?: unknown; url?: unknown } } | undefined)?.data
@@ -1008,7 +986,7 @@ export async function planPanelLink(options: PanelOptions, rootID: string, plan:
     }
     return await artifactLink(options.directory, rootID, plan)
   } catch (error) {
-    console.error(`[apex.plan] sin enlace al panel, el comando sigue: ${String((error as Error)?.message ?? error)}`)
+    console.error(`[apex.plan] no panel link, command continues: ${String((error as Error)?.message ?? error)}`)
     return null
   }
 }
@@ -1070,7 +1048,7 @@ export const commitPlan = (
       try {
         listener(rootID, out)
       } catch (error) {
-        console.error(`[apex.plan] oyente de commit falló: ${String(error)}`)
+        console.error(`[apex.plan] commit listener failed: ${String(error)}`)
       }
     }
   }
@@ -1116,7 +1094,7 @@ export function register(
         else pendingPlanFile.set(rootID, file)
         pluginLog("info", `[apex.plan] ${rootID}: detail follows the plan file Plan wrote (${file})`)
       } catch (error) {
-        console.error(`[apex.plan] no se pudo seguir el fichero de Plan, se ignora: ${String(error)}`)
+        console.error(`[apex.plan] could not follow Plan's file, ignored: ${String(error)}`)
       }
     }
     if (config.projectDir !== false) {
@@ -1128,8 +1106,8 @@ export function register(
       editor.add({
         name: "apex_plan_set",
         description:
-          "Register the approved plan ONCE (a finished plan is replaced); apex updates statuses from `[step N]` delegations. Changes: apex_plan_update. " +
-          "parent/dependsOn = positions 1..n in steps. detail = optional Markdown file with the design and per-step notes.",
+          "Register the plan ONCE (a finished plan is replaced). apex updates statuses from `[step N]` delegations. Changes: apex_plan_update. " +
+          "parent/dependsOn: positions 1..n in steps.",
         input: {
           type: "object",
           properties: {
@@ -1141,22 +1119,18 @@ export function register(
                 type: "object",
                 properties: {
                   title: { type: "string" },
-                  specialist: { type: "string", description: "explore | researcher | fixer | oracle | git-ops | observer | build" },
+                  specialist: { type: "string", description: "explore|researcher|fixer|oracle|git-ops|observer|build" },
                   files: { type: "array", items: { type: "string" } },
-                  group: { type: "string", description: "Same group may run in parallel" },
+                  group: { type: "string", description: "Same group runs in parallel" },
                   parent: { type: "integer", description: "Parent position; done when children done" },
-                  dependsOn: {
-                    type: "array",
-                    items: { type: "integer" },
-                    description: "Positions (1..n) that must finish first",
-                  },
+                  dependsOn: { type: "array", items: { type: "integer" }, description: "Positions that must finish first" },
                 },
                 required: ["title"],
                 additionalProperties: false,
               },
             },
             source: { type: "string", description: "Plan file or approved-message ref" },
-            detail: { type: "string", description: "Markdown: design, why, per-step notes; kept beside the plan" },
+            detail: { type: "string", description: "Markdown: design and notes; saved beside the plan" },
           },
           required: ["goal", "steps"],
           additionalProperties: false,
@@ -1208,7 +1182,7 @@ export function register(
         name: "apex_plan_update",
         description:
           "Change plan: add/remove/retitle/skip steps, fix status, rewrite goal. Only for CHANGES or exceptions; apex sets " +
-          "normal statuses. parent/dependsOn: existing IDs or new steps of this add (IDs from lastID+1). detail replaces the detail file. Reply: added.",
+          "normal statuses. parent/dependsOn: existing IDs or new steps of this add (IDs from lastID+1). Output: added IDs.",
         input: {
           type: "object",
           properties: {
@@ -1230,7 +1204,7 @@ export function register(
                 additionalProperties: false,
               },
             },
-            detail: { type: "string", description: "Markdown that replaces the plan's detail file" },
+            detail: { type: "string", description: "Markdown; replaces the detail file" },
             add: {
               type: "array",
               items: {
@@ -1239,8 +1213,8 @@ export function register(
                   title: { type: "string" },
                   specialist: { type: "string" },
                   after: { type: "integer", description: "Insert after ID; omit = append" },
-                  parent: { type: "integer", description: "Parent ID (existing or new in this add)" },
-                  dependsOn: { type: "array", items: { type: "integer" }, description: "IDs that must finish first" },
+                  parent: { type: "integer" },
+                  dependsOn: { type: "array", items: { type: "integer" } },
                 },
                 required: ["title"],
                 additionalProperties: false,
@@ -1289,7 +1263,7 @@ export function register(
       editor.add({
         name: "apex_plan_get",
         description:
-          "This task's plan as apex keeps it. `ready`: steps startable now. Each step's `waitingOn`: unfinished steps blocking it.",
+          "This task's plan. `ready`: steps startable now. Each step's `waitingOn`: unfinished steps blocking it.",
         input: { type: "object", properties: {}, additionalProperties: false },
         output: {
           type: "object",
@@ -1327,14 +1301,13 @@ export function register(
       editor.add({
         name: "apex_plan_show",
         description:
-          "Write this plan to .opencode/apex/plans/*.md, return its path. Then SHOW that file to the person in the panel " +
-          "(shown file); quoting the path is not enough.",
+          "Write plan to .opencode/apex/plans/*.md; return path. Then SHOW that file to the person in the panel; quoting the path is not enough.",
         input: {
           type: "object",
           properties: {
             rootID: {
               type: "string",
-              description: "Plan ID (last 8 chars or full); omit for this session",
+              description: "Plan ID (last 8 chars or full); omit = this session",
             },
           },
           additionalProperties: false,
@@ -1357,8 +1330,8 @@ export function register(
             let rootID = await root(String(context.sessionID))
             if (requested) {
               const found = matchPlan(listPlans(), requested)
-              if (found === "ambiguous") return { output: { shown: false, reason: `«${requested}» matches several plans; use more characters` } }
-              if (!found) return { output: { shown: false, reason: `no plan with ID «${requested}»` } }
+              if (found === "ambiguous") return { output: { shown: false, reason: `"${requested}" matches several plans; use more characters` } }
+              if (!found) return { output: { shown: false, reason: `no plan with ID "${requested}"` } }
               rootID = found.rootID
             }
             const plan = readPlan(rootID)
@@ -1420,12 +1393,12 @@ export function register(
               ctx.session.synthetic({
                 sessionID: caller as never,
                 text: await noteFor(ctx, caller, verdict.text),
-                description: "apex · plan: dependencias",
+                description: "apex · plan: dependencies",
                 resume: false,
               } as never),
             )
           } catch (error) {
-            console.error(`[apex.plan] no se pudo avisar de dependencias pendientes: ${String(error)}`)
+            console.error(`[apex.plan] could not warn about pending dependencies: ${String(error)}`)
           }
         }
 
@@ -1435,7 +1408,7 @@ export function register(
         commitPlan(rootID, (p) => (p ? patchStep(p, step, { status: "in-progress", note: undefined }) : p))
         return undefined
       } catch (error) {
-        console.error(`[apex.plan] fallo leyendo una delegación, se ignora: ${String(error)}`)
+        console.error(`[apex.plan] failed reading a delegation, ignored: ${String(error)}`)
         return undefined
       }
     }
@@ -1528,7 +1501,7 @@ export function register(
               }
             }
           } catch (error) {
-            console.error(`[apex.plan] fallo procesando un evento, se ignora: ${String(error)}`)
+            console.error(`[apex.plan] failed processing an event, ignored: ${String(error)}`)
           }
         }),
       ),
@@ -1541,7 +1514,7 @@ export function register(
       editor.add({
         name: "apex-plan",
         description:
-          "Muestra la lista del plan de esta tarea. Con `list`, los planes de la máquina; con un ID (últimos 8 de /apex-plan list), ese plan",
+          "Show this task's plan. With `list`, the machine's plans; with an ID (last 8 from /apex-plan list), that plan",
         execute: (input) =>
           Effect.gen(function* () {
             const sessionID = String(input.sessionID)
@@ -1558,7 +1531,7 @@ export function register(
             yield* Effect.promise(() => sayHidden(ctx, sessionID, appendPanelLine(text, url)))
           }).pipe(
             Effect.catchCause((cause) =>
-              Effect.sync(() => console.error(`[apex.plan] /apex-plan falló: ${String(cause)}`)),
+              Effect.sync(() => console.error(`[apex.plan] /apex-plan failed: ${String(cause)}`)),
             ),
           ),
       })
@@ -1591,9 +1564,9 @@ export function register(
             // Se avisa solo si hay un paso abierto que aún no se avisó (nuevo, añadido o reabierto).
             if (freshOpenIDs(plan).length === 0) return
             commitPlan(sid, (p) => (p ? { ...p, noticedOpen: openStepIDs(p) } : p))
-            // Dos textos: la persona lo ve en el chat (español, mensaje oculto); el modelo, en inglés, por el
-            // sintético con resume: true, que es lo que despierta la ejecución (mismo orden que ui.ts say()).
-            await sayHidden(ctx, sid, `[apex · plan] ${summarizeUnfinished(plan, "es")}. Sigue con ellos o di por qué paras.`)
+            // Two texts: the person sees the hidden message; the model gets the synthetic with resume: true,
+            // which wakes the run (same order as ui.ts say()).
+            await sayHidden(ctx, sid, `[apex · plan] ${summarizeUnfinished(plan)}. Continue them or say why you stop.`)
             await Effect.runPromise(
               ctx.session.synthetic({
                 sessionID: sid as never,
@@ -1601,22 +1574,22 @@ export function register(
                   ctx,
                   sid,
                   shadow(
-                    `[apex · plan] ${unfinished}. Continue them, or mark them (apex_plan_update). Stopping on purpose: already said why → end turn, no text; else say why in one line.`,
+                    `[apex · plan] ${unfinished}. Continue, or mark them (apex_plan_update). Stopping on purpose: if already said why, end with no text; else say why in one line.`,
                   ),
                 ),
-                description: "apex · plan: pasos sin terminar",
+                description: "apex · plan: unfinished steps",
                 resume: true,
               } as never),
             )
           } catch (error) {
-            console.error(`[apex.plan] fallo en la nota de cierre, se ignora: ${String(error)}`)
+            console.error(`[apex.plan] close note failed, ignored: ${String(error)}`)
           }
         }),
       )
     }
 
     yield* Effect.logInfo(
-      `[apex.plan] activo (minSteps=${config.minSteps ?? 3}, closeCheck=${config.closeCheck ?? true}, dependencies=${dependencyMode}, dueño del bus=${state.owner === token})`,
+      `[apex.plan] active (minSteps=${config.minSteps ?? 3}, closeCheck=${config.closeCheck ?? true}, dependencies=${dependencyMode}, bus owner=${state.owner === token})`,
     )
   })
 }

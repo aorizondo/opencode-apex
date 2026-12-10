@@ -145,7 +145,7 @@ export function readState(file: string, now = Date.now()): SwarmState {
       ...(handled.length > 0 ? { handled } : {}),
     }
   } catch (error) {
-    console.error(`[apex.swarm] no se pudo leer ${file}, se ignora: ${String(error)}`)
+    console.error(`[apex.swarm] could not read ${file}, ignored: ${String(error)}`)
     return { tiers: {}, known: [] }
   }
 }
