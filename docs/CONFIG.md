@@ -93,7 +93,7 @@ Each module has exactly one switch, under `modules`:
 | `idleCompact` | **off** (compacts idle top-level sessions, see [Idle compact](#idle-compact)) |
 | `plan` | **off** (task list kept by code from the swarm's delegations, see [Plan](#plan)) |
 | `ui` | **off** (text, the `apex-ui` RPC namespace and OpenCode forms for decisions, see [UI](#ui)) |
-| `swarm` | **on** since 2.0.0; `false` turns it off (build as orchestrator plus specialist subagents with model tiers, see [SWARM.md](SWARM.md)) |
+| `swarm` | **on** since 1.6.0; `false` turns it off (build as orchestrator plus specialist subagents with model tiers, see [SWARM.md](SWARM.md)) |
 | `events` | on |
 | `advisor` | on |
 | `guard` | **off** (it can block the agent if its rules are wrong, so you opt in) |

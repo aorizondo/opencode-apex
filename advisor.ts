@@ -467,7 +467,7 @@ export function register(
     if (!config.enabled) return
     const grantsOptions = options.grants?.enabled && options.grants.fromAdvisor ? options.grants : undefined
 
-    // Por defecto true desde 2.0.0 (LEARN.md, «Valores por defecto»); `decisive: false` solo anota.
+    // Por defecto true desde 1.6.0 (LEARN.md, «Valores por defecto»); `decisive: false` solo anota.
     const decisive = config.decisive ?? true
     const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS
     // Plantilla: fichero (relativo, con creación por defecto) > inline > default

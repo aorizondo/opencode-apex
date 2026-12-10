@@ -617,7 +617,7 @@ console.log("\n6. Niveles compartidos (core/model-tiers.ts) y valores por defect
     committed,
   )
   const defaults = apexConfigSchema.parse({})
-  check("advisor.decisive viene a true por defecto (2.0.0)", defaults.advisor.decisive === true)
+  check("advisor.decisive viene a true por defecto (1.6.0)", defaults.advisor.decisive === true)
   check("advisor.decisive: false sigue siendo válido", apexConfigSchema.parse({ advisor: { decisive: false } }).advisor.decisive === false)
 }
 

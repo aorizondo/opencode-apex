@@ -5,7 +5,7 @@ team of subagents. Each agent gets a model tier and an effort level that fit its
 orchestrator, cheap and fast models for searching, the strongest model for planning and review.
 
 ```jsonc
-"modules": { "swarm": true }   // on by default since 2.0.0; false turns it off
+"modules": { "swarm": true }   // on by default since 1.6.0; false turns it off
 ```
 
 ## The team

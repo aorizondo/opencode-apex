@@ -102,7 +102,7 @@ the original permission is left untouched: you get the normal prompt.
 
 | `decisive` | Effect on the permission | Message |
 | --- | --- | --- |
-| `true` (default since 2.0.0) | the advisor's `allow` / `deny` replaces the effect. A `deny` blocks the call | the deny reason |
+| `true` (default since 1.6.0) | the advisor's `allow` / `deny` replaces the effect. A `deny` blocks the call | the deny reason |
 | `false` | the effect is **not** changed: you still get the prompt | `⚖ apex.advisor: <decision> — <reason>` is added to it |
 
 ## Configuration
@@ -124,7 +124,7 @@ The advisor module is **on by default** (`modules.advisor`). Set `"advisor": fal
     "enabled": true, "minIntervalMinutes": 15, "maxPerSession": 5, "manyCallsThreshold": 12
   },
   "ask": { "timeoutMs": 60000 },    // apex_advisor_ask: how long a work agent waits for the advisor
-  "decisive": true,                 // default true since 2.0.0; false = only advise, never change the effect
+  "decisive": true,                 // default true since 1.6.0; false = only advise, never change the effect
   "evaluate": "ask-only",           // "ask-only" | "all" (every tool call — much slower)
   "timeoutMs": 10000,               // wait this long for an answer, then leave the permission as it was
   "actions": [],                    // tool names to judge; empty = all
@@ -159,7 +159,7 @@ The advisor module is **on by default** (`modules.advisor`). Set `"advisor": fal
 - a list, tried in order: `["opencode-go/deepseek-v4.1-flash", "tier:fast"]`.
 
 The first candidate whose provider is not blocked by a quota failure is used. Unset means
-OpenCode's default model, as before 2.0.0.
+OpenCode's default model.
 
 Failures are counted per advisor, not per session. What counts as a failure:
 

@@ -458,7 +458,7 @@ const advisorConfigSchema = z.object({
   promptTemplate: z.string().optional(),
   promptTemplateFile: z.string().optional(),
   actions: z.array(z.string()).default(() => []),
-  // Por defecto true desde 2.0.0: el advisor resuelve los `ask` (LEARN.md, «Valores por defecto»).
+  // Por defecto true desde 1.6.0: el advisor resuelve los `ask` (LEARN.md, «Valores por defecto»).
   decisive: z.boolean().default(true),
   evaluate: z.enum(["ask-only", "all"]).default("ask-only"),
   timeoutMs: z.number().int().positive().default(10000),
@@ -687,7 +687,7 @@ export const apexConfigSchema = z.object({
       extras: z.boolean().optional(),
       // Desactivado por defecto: envía agents.<x>.request (headers/body), que OpenCode 2.x ignora.
       agentRequest: z.boolean().optional(),
-      // Activado por defecto desde 2.0.0 (index.ts): build orquestador + subagentes con modelo por nivel (swarm.ts). `false` lo apaga.
+      // Activado por defecto desde 1.6.0 (index.ts): build orquestador + subagentes con modelo por nivel (swarm.ts). `false` lo apaga.
       swarm: z.boolean().optional(),
       // Desactivado por defecto: compacta las sesiones raíz tras `idleCompact.afterMinutes` inactivas.
       idleCompact: z.boolean().optional(),

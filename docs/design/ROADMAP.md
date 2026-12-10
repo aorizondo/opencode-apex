@@ -4,20 +4,37 @@ Estado: **diseño, sin código** (2026-12-08). Consolida las fases 0 que estaban
 en `LEARN.md`, `PLAN.md`, `TOUR.md` y `UI.md`, y fija el orden entre fases. Los cuatro
 documentos remiten aquí.
 
-## Alcance de la 2.0.0 (provisional, revisión 2026-12-08)
+## Entregado en 1.6.0 (2026-12-10)
 
-Decisión registrada: todo el diseño sale junto como **2.0.0**, con el tour. Reparto
-provisional, pendiente de que Antonio lo confirme:
+Se publica ya como 1.x, con lo que está implementado en esta versión:
 
-| Entra en 2.0.0 | Puede esperar a una 2.x |
+- `LEARN.md` fases 1–3 (base, pistas, consulta, sesiones relacionadas, choques, fork, aprendizaje y bibliotecario).
+- `PLAN.md` fase 1 (lista, `[step N]`, `/apex-plan`).
+- `UI.md` fases 1–2 parciales: `/apex-plan-approve`, RPC `apex-ui` y formulario de `/learn-pending`.
+- `TOUR.md`: tour, demostraciones, aviso y contadores de redact, cred, idle-compact, guard y events.
+- Defaults: `modules.swarm: true` y `advisor.decisive: true` (entregados en 1.6.0, no en 2.0.0).
+
+## 2.0.0 (entrega completa)
+
+Lo que falta para que 2.0.0 sea una entrega completa y limpia. Nada de ello está en 1.6.0:
+
+- `PLAN.md` fase 2 (`plan.recite` y medición) y fase 3 (el advisor usa el plan).
+- `TOUR.md`: contadores de advisor y swarm, y el formulario del paso 8.
+- `UI.md` fase 2: formularios de cortacircuitos y choque, y notas de una línea por paso.
+- Veredictos de fase 0 pendientes: ⏳ 12, 13, 16, 21 y 22.
+
+## Alcance de la 2.0.0 (provisional, revisión 2026-12-10)
+
+Reparto de lo que queda, pendiente de que Antonio lo confirme:
+
+| Pendiente para 2.0.0 (entrega completa) | Puede esperar a una 2.x |
 |---|---|
-| `LEARN.md` fases 1–3 (base, pistas/consulta/relacionadas, aprendizaje) | `LEARN.md` fase 4 (pasada nocturna, `/learn promote`) |
-| `PLAN.md` fases 1–2 (base y recitado con medición) y 3 | — |
-| `TOUR.md` fases 1–3 (cifras, tour, README) | — |
-| `UI.md` fases 1–2 (texto + RPC, formularios) | `UI.md` fases 3–4 (parte TUI y parte de la app de escritorio) |
-| Defaults: `modules.swarm: true`, `advisor.decisive: true` | — |
+| `PLAN.md` fases 2 (recitado y medición) y 3 (el advisor usa el plan) | `LEARN.md` fase 4 (pasada nocturna, `/learn promote`) |
+| `TOUR.md`: contadores de advisor y swarm, formulario del paso 8 | `UI.md` fases 3–4 (parte TUI y parte de la app de escritorio) |
+| `UI.md` fase 2: formularios de cortacircuitos y choque, notas de una línea por paso | — |
+| Veredictos de fase 0 ⏳ 12, 13, 16, 21, 22 | — |
 
-Nada de la columna derecha rompe ni cambia defaults: puede publicarse después sin
+Lo de la columna derecha no rompe ni cambia defaults: puede publicarse después sin
 mayor de versión.
 
 ## Dependencias entre fases

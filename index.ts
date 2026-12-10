@@ -213,7 +213,7 @@ export default Plugin.define({
       // ANTES del guard: el guard es la config explícita del usuario y debe decir la última
       // palabra sobre lo que el enjambre endurece o suelta. Y antes del advisor, que solo
       // juzga lo que siga en "ask".
-      // Activado por defecto desde 2.0.0; `"modules": { "swarm": false }` lo apaga.
+      // Activado por defecto desde 1.6.0; `"modules": { "swarm": false }` lo apaga.
       const swarmOn = validatedConfig.modules?.swarm ?? true
       const planOn = validatedConfig.modules?.plan ?? false
       if (swarmOn) {

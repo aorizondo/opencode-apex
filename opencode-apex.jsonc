@@ -310,7 +310,7 @@
   // Vocabulary: approve = "allow"; deny = "deny" + reason.
   // model:      the advisor's model (fast/cheap; it runs with full context)
   // decisive:   true = its decision is applied to the permission · false = advisory only
-  //             (default true since 2.0.0)
+  //             (default true since 1.6.0)
   // evaluate:   "ask-only" (default) only when your rules did not decide ·
   //             "all" consults it on EVERY tool call
   // timeoutMs:  no decision in time → the permission is left as it was (never blocks)

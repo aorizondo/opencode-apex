@@ -71,7 +71,7 @@ every step can be skipped; `/apex-tour <step>` teaches one step.
    a form the agent never sees, and that the agent can use it through a proxy. Do not
    ask for a real secret in chat.
 
-7. **What changed** (update mode only). apex 2.0: the swarm is on by default with
+7. **What changed** (update mode only). apex 1.6.0: the swarm is on by default with
    `autoAllow` (harmless actions run without asking); the advisor gives hints and
    `decisive` is on. To go back: `"modules": { "swarm": false }`. Explain the model
    failure messages if the person asks.

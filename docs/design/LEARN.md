@@ -238,7 +238,7 @@ por esa ruta antes de fiarse del modelo de coste.
 
 ### Medición
 
-`/advisor stats`: activaciones por tipo, tokens por activación, lecturas de caché,
+`/advisor-stats`: activaciones por tipo, tokens por activación, lecturas de caché,
 recortes, pistas dadas, consultas, propuestas enviadas y aceptadas por el bibliotecario,
 y el estado de los modelos (ver «Fallos de modelo»).
 
@@ -362,8 +362,8 @@ Para saber más, el agente de trabajo usa `apex_session_card(id)` (devuelve la f
 - **Sesiones anteriores al registro**: sin ficha. Se pueden rellenar con una pasada única
   o quedarse solo con el título, que `session.list` ya permite buscar.
 - **Falsos choques**: dos sesiones que editan el mismo fichero a propósito (una revisa lo
-  de la otra). La pregunta `apex_conflict` la contesta la persona al momento, la ventana
-  es corta y una regla `apex_conflict: allow` la silencia del todo.
+  de la otra). El choque es un `ask` que `considerRelated` (advisor.ts) deja a la persona
+  al momento, sin consultar al advisor; la ventana es corta (`related.conflictWindowMinutes`).
 
 ## Sesiones movidas de proyecto
 
@@ -660,7 +660,7 @@ Forma en la configuración de opencode (V2, **comprobada en el banco de fase 0 e
    `takeAdvisorAnswered` ya lo distingue y solo deja la sesión sin leer), cuenta como fallo
    del modelo para el cortacircuitos. Varios seguidos con el mismo modelo → siguiente
    candidato.
-5. **Visibilidad**: `/advisor stats` muestra el modelo en uso por papel, los fallos por
+5. **Visibilidad**: `/advisor-stats` muestra el modelo en uso por papel, los fallos por
    tipo, los bloqueos activos y si el cortacircuitos está abierto.
 
 Ante un error de cuota, pistas y aprendizaje se aplazan hasta que acabe el enfriamiento en
@@ -678,11 +678,11 @@ y si no hay, a la persona.
 
 Antonio quiere que `modules.swarm` venga activado por defecto (decisión del 2026-12-08).
 
-`advisor.decisive` pasa a **`true`** (hoy `false` en `core/config.ts` y `advisor.ts`;
-decisión del 2026-12-08, en la revisión de este diseño): el advisor resuelve los `ask`
-en vez de solo anotar la decisión. Sin esto, el paso 3 del tour y la cifra «permisos
-resueltos sin preguntar» no tendrían nada que enseñar. CHANGELOG en «Changed» con cómo
-volver atrás (`"advisor": { "decisive": false }`).
+`advisor.decisive` pasa a **`true`** (entregado en 1.6.0; antes `false` en `core/config.ts`
+y `advisor.ts`; decisión del 2026-12-08, en la revisión de este diseño): el advisor resuelve
+los `ask` en vez de solo anotar la decisión. Sin esto, el paso 3 del tour y la cifra
+«permisos resueltos sin preguntar» no tendrían nada que enseñar. La nota de actualización
+de 1.6.0 en CHANGELOG dice cómo volver atrás (`"advisor": { "decisive": false }`).
 
 Dónde está hoy el `false`:
 
@@ -727,11 +727,11 @@ Para publicarlo:
    permisos del agente configurables; `core/model-tiers.ts` y fallos de modelo
    (candidatos, bloqueos, cortacircuitos, turno sin respuesta); `modules.swarm` y
    `advisor.decisive` activados por defecto; techo de contexto (compactación nativa);
-   `/advisor stats`. Tests con dependencias inyectadas, como `test/idle-compact.test.ts`.
+   `/advisor-stats`. Tests con dependencias inyectadas, como `test/idle-compact.test.ts`.
 2. **Pistas, consulta y sesiones relacionadas**: activación por tarea nueva y señales,
    `apex_advisor_hint`, `apex_advisor_ask`/`answer`, límites anti-ruido; fichas con huella
    y resumen (`apex_advisor_card`, `apex_session_card`), choques en paralelo
-   (`apex_conflict` en `execute.before`), bifurcaciones (hook `fork`), temas paralelos y
+   (`ask` desde `considerRelated`, advisor.ts), bifurcaciones (hook `fork`), temas paralelos y
    antecedentes.
 3. **Aprendizaje**: activación por inactividad, `apex_advisor_propose`, escáner,
    bibliotecario, skills aprendidas, registro y rollback.
@@ -790,9 +790,8 @@ Para publicarlo:
   OpenCode 2.4.3. Decisiones de Antonio: `advisor.decisive` a `true` por defecto y
   aprobación del bibliotecario por `/learn pending`. Correcciones: recolector con un solo
   dueño por proceso (el bus es global y hay una instancia por location), prioridad de los
-  permisos sobre el trabajo de fondo en la sesión advisor, freno de choques con
-  `apex_conflict` por `permission.assert` en `execute.before` (el evento de permiso no
-  trae los argumentos; **provisional**), los choques nunca los re-decide el advisor,
+  permisos sobre el trabajo de fondo en la sesión advisor, freno de choques como
+  `ask` en `considerRelated` (advisor.ts), no como herramienta `apex_conflict` (implementado en 1.6.0), los choques nunca los re-decide el advisor,
   techo de contexto con la compactación nativa (persiste), reglas del guard para la
   biblioteca y el bibliotecario, bifurcaciones a la fase 2 (hook `fork`), sesión del tour
   excluida de la vigilancia, y fase 0 común en `docs/design/ROADMAP.md`.

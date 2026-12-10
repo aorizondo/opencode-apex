@@ -5,6 +5,10 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [1.6.0] — 2026-12-10
+
+**Upgrade note.** Defaults changed: `modules.swarm` and `advisor.decisive` are now on. Set them to `false` to keep 1.5 behaviour. Deferred to 2.0.0: PLAN phases 2–3, the TOUR counters for advisor and swarm and the step-8 config form, UI 2 breaker and clash forms with one-line step notes, and the ROADMAP fase-0 verdicts 12, 13, 16, 21 and 22.
+
 ### Changed
 
 - Plan mode files can go in the project: the `plan` agent may `edit` `.opencode/plan/*` of the project (relative and absolute resource forms), its Plan-mode text names that folder as well as HOME's, and the plan board follows the `.md` Plan writes in either (`core/plan-path.ts`, `plan.projectDir`, on by default).
@@ -55,8 +59,7 @@ All notable changes to `opencode-apex`. Format based on
   (multiselect) with the pending steps of the root's plan; unticked steps become `skipped`. Answers and cancellations are
   applied once, kept in the machine registry, and reconciled with the server at startup (`session.form` events are
   ephemeral). Read-only RPC namespace `apex-ui` (`plan.get`, `forms.pending`). `ui.forms: false` answers in text only.
-  Not yet: one-line step notes, the `/learn pending` and clash/breaker forms (they wait for LEARN 2–3), the TUI and
-  desktop parts (UI 3–4), and the `apex-ui` methods under `/api/rpc/apex/`.
+  Not yet: one-line step notes, the clash and breaker forms, and the TUI and desktop parts (UI 3–4).
 - **Tour** (`/apex-tour`, skill `apex-tour`, see `docs/design/TOUR.md`): a guided walk through apex in your own
   environment. Live demos with a fake secret (`apex_tour_fake_secret`, redaction) and a no-op tool whose permission
   goes to the advisor (`apex_tour_probe`). Optional `/apex-tour <step>`. A one-line notice after installing or updating,

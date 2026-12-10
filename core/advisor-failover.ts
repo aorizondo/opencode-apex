@@ -48,7 +48,7 @@ export const ADVISOR_QUOTA_COOLDOWN_MS = 60 * 60_000
  * Expande la configuración de `advisor.model` en candidatos "proveedor/modelo[#variante]",
  * en orden y sin repetir. `tier:<nivel>` usa los candidatos del nivel (lo aprendido, luego
  * los de fábrica). Un nivel desconocido se descarta. Sin configuración, lista vacía: el
- * advisor usa el modelo por defecto de OpenCode, como antes de 2.0.0.
+ * advisor usa el modelo por defecto de OpenCode.
  */
 export function advisorCandidates(spec: string | readonly string[] | undefined, learned?: SwarmState | null): string[] {
   if (spec === undefined) return []

@@ -1,6 +1,6 @@
 /**
  * Apex Swarm: build como orquestador y un equipo de subagentes, cada uno con su modelo y
- * su esfuerzo. Activado por defecto desde 2.0.0 (`modules.swarm`; `false` lo apaga).
+ * su esfuerzo. Activado por defecto desde 1.6.0 (`modules.swarm`; `false` lo apaga).
  * Los niveles, el estado común y los bloqueos viven en core/model-tiers.ts.
  *
  * - Agentes: build (orquestador), plan, y los subagentes explore, researcher, fixer,
