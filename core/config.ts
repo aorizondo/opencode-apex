@@ -169,6 +169,7 @@ export interface ApexConfig {
   browser: z.infer<typeof browserConfigSchema>
   swarm: z.infer<typeof swarmConfigSchema>
   idleCompact: z.infer<typeof idleCompactConfigSchema>
+  notes?: z.infer<typeof notesConfigSchema>
   plan: z.infer<typeof planConfigSchema>
   tour: z.infer<typeof tourConfigSchema>
   ui: z.infer<typeof uiConfigSchema>
@@ -558,6 +559,12 @@ const planConfigSchema = z.object({
   projectDir: z.boolean().default(true),
 })
 
+// Apex notes (core/notes.ts, core/ephemeral-notes.ts): a wake note's turn leaves the model context once done.
+const notesConfigSchema = z.object({
+  // true: the note and its turn are out of the context after they end (memory is already saved). false: 1.6.0 behaviour.
+  ephemeral: z.boolean().default(true),
+})
+
 const idleCompactConfigSchema = z.object({
   // Acepta fracciones (0.5 = 30 s). Con la caché de prompt de 1 h, 50 deja margen.
   afterMinutes: z.number().positive().default(50),
@@ -673,6 +680,7 @@ export const apexConfigSchema = z.object({
   grants: grantsConfigSchema.default(() => grantsConfigSchema.parse({})),
   swarm: swarmConfigSchema.default(() => swarmConfigSchema.parse({})),
   idleCompact: idleCompactConfigSchema.default(() => idleCompactConfigSchema.parse({})),
+  notes: notesConfigSchema.default(() => notesConfigSchema.parse({})),
   plan: planConfigSchema.default(() => planConfigSchema.parse({})),
   tour: tourConfigSchema.default(() => tourConfigSchema.parse({})),
   ui: uiConfigSchema.default(() => uiConfigSchema.parse({})),

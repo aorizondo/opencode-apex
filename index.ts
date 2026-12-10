@@ -46,6 +46,7 @@ import { register as registerBrowser, createDefaultBrowserConfig, type BrowserCo
 import { registerCentralRpc } from "./core/rpc.js"
 import { registerSkills } from "./core/skills.js"
 import { registerHiddenMessages } from "./core/hidden-messages.js"
+import { registerEphemeralNotes } from "./core/ephemeral-notes.js"
 import { compatibilityWarnings } from "./core/compat.js"
 import { registerTempAccess } from "./core/temp-access.js"
 import { registerGrants } from "./core/grants.js"
@@ -355,6 +356,12 @@ export default Plugin.define({
 
       // Filtro de mensajes solo-para-la-persona (experimental, core/hidden-messages.ts).
       yield* registerHiddenMessages(ctx)
+
+      // Wake notes leave the context once their turn ends (core/ephemeral-notes.ts; `notes.ephemeral`).
+      // Registered after redact: this filter only removes messages.
+      if (validatedConfig.notes?.ephemeral !== false) {
+        yield* registerEphemeralNotes(ctx, validatedConfig.advisor?.learn?.memoryTools ?? [])
+      }
 
       // --- Skills que viajan con el paquete (callbacks, webhooks, tools.run) ---
       if (events) yield* registerSkills(ctx)

@@ -22,7 +22,8 @@ import { Effect } from "effect"
 import { pluginLog } from "./plugin-log.js"
 import { noteFor } from "./silent-sentinel.js"
 import { quietWindow } from "./memory-track.js"
-import { noteForWake, shadow, stripKnownSuffixes, type SessionClock } from "./shadow.js"
+import { noteForWake, shadow, stripKnownSuffixes, WAKE_SUFFIX, type SessionClock } from "./shadow.js"
+import { APEX_EPHEMERAL_META } from "./apex-prompts.js"
 
 export type NoteMode = "now" | "next-turn" | "idle"
 
@@ -97,11 +98,22 @@ function clearTimer(entry: Pending): void {
   entry.timer = undefined
 }
 
-/** Admits a synthetic message into the session: with `resume` it wakes the agent. */
-async function admit(ctx: Plugin.Context, sessionID: string, body: string, description: string, resume: boolean): Promise<void> {
+/**
+ * Admits a synthetic message into the session: with `resume` it wakes the agent. `ephemeral` marks a
+ * wake note whose turn leaves the model context once done (APEX_EPHEMERAL_META, core/ephemeral-notes.ts).
+ */
+async function admit(
+  ctx: Plugin.Context,
+  sessionID: string,
+  body: string,
+  description: string,
+  resume: boolean,
+  ephemeral = false,
+): Promise<void> {
   quietWindow(sessionID, Date.now())
   const text = await noteFor(ctx, sessionID, body)
-  await Effect.runPromise(ctx.session.synthetic({ sessionID: sessionID as never, text, description, resume } as never))
+  const metadata = ephemeral ? { [APEX_EPHEMERAL_META]: true } : undefined
+  await Effect.runPromise(ctx.session.synthetic({ sessionID: sessionID as never, text, description, resume, metadata } as never))
 }
 
 /** Sends a note according to its mode. `now` resolves once admitted; `next-turn` and `idle` only queue it. */
@@ -109,7 +121,8 @@ export async function sendNote(ctx: Plugin.Context, sessionID: string, req: Note
   const c = cell()
   if (req.mode === "now") {
     const body = req.clock ? noteForWake(req.text, req.clock) : shadow(req.text)
-    return admit(ctx, sessionID, body, req.description ?? `apex · ${req.kind}`, true)
+    // Only the wake form (idle session) is ephemeral; a note sent mid-task keeps its turn in the context.
+    return admit(ctx, sessionID, body, req.description ?? `apex · ${req.kind}`, true, body.endsWith(WAKE_SUFFIX))
   }
   if (req.mode === "next-turn") {
     put(c.next, ctx, sessionID, req.kind, noteOf(req))
@@ -162,7 +175,7 @@ export async function flushIdle(sessionID: string): Promise<void> {
   try {
     // Shadow wording, not the wake suffix: a merged note may ask for work (plan steps), so the
     // agent finishes pending work and answers as usual; with nothing to do it ends silently.
-    await admit(ctx, sessionID, shadow(batchText(notes)), batchDescription(notes), true)
+    await admit(ctx, sessionID, shadow(batchText(notes)), batchDescription(notes), true, true)
   } catch (error) {
     for (const [kind, note] of notes) put(c.next, ctx, sessionID, kind, note)
     pluginLog("warn", `[apex.notes] idle wake failed, notes kept for next turn: ${String(error)}`)

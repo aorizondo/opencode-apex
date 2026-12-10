@@ -19,6 +19,12 @@ import { join } from "node:path"
 export const APEX_PROMPTS_FILE = "apex-prompts.json"
 /** Metadata key set on every prompt apex delivers into a session (the model never receives it). */
 export const APEX_DELIVERED_META = "apexDelivered"
+/**
+ * Metadata key on a synthetic note that wakes the agent in `idle` mode, or with the wake suffix
+ * (core/notes.ts). core/ephemeral-notes.ts leaves that note and its turn out of the model context once
+ * the turn is over. Notes meant to stay (`next-turn`, the pre-compaction dump) do not carry it.
+ */
+export const APEX_EPHEMERAL_META = "apexEphemeral"
 export const APEX_PROMPTS_CAP = 500
 export const APEX_PROMPTS_TTL_MS = 7 * 24 * 60 * 60_000
 /** Clock skew allowed between the delivery record and the message time. */
