@@ -276,6 +276,24 @@ console.log("ignoredFrom: a project file's sensitive value is listed even when n
   check("a free key has no ignoredFrom", free.ignoredFrom === undefined)
 }
 
+console.log("get: each row carries what the page needs to draw and check its control")
+{
+  const c = makeCase()
+  writeJson(join(c.globalDir, "opencode.json"), entry({ advisor: { learn: { autoApply: true } } }))
+  const view = (await c.settings.get({ scope: "global" })) as any
+  const schema = (await c.settings.schema()) as any
+  const auto = view.entries.find((e: any) => e.path === "advisor.learn.autoApply")
+  check("an enum row lists its values (autoApply: off, quoted, wiki)", JSON.stringify(auto?.values) === JSON.stringify(["off", "quoted", "wiki"]), auto)
+  check("a legacy boolean shows the value it loads as (true → quoted)", auto?.value === "quoted" && auto?.origin !== "default", auto)
+  const bounded = schema.entries.find((e: any) => e.type === "number" && e.min !== undefined && e.max !== undefined)
+  const row = view.entries.find((e: any) => e.path === bounded?.path)
+  check("a bounded number row keeps min and max", bounded !== undefined && row?.min === bounded.min && row?.max === bounded.max, { bounded, row })
+  check(
+    "every row carries its schema description",
+    view.entries.every((e: any) => typeof e.description === "string" && e.description.length > 0 && e.description === schema.entries.find((s: any) => s.path === e.path)?.description),
+  )
+}
+
 console.log("secret check: only header values, environment values and named leaves must be references")
 {
   const c = makeCase()

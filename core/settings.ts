@@ -33,7 +33,7 @@ import {
   systemConfigDir,
   type ApexConfigEntry,
 } from "./config.js"
-import { isSecretSettingPath, settingEntry, settingsSchemaEntries, type SettingEntry } from "./settings-schema.js"
+import { displayValue, isSecretSettingPath, settingEntry, settingsSchemaEntries, type SettingEntry } from "./settings-schema.js"
 import { isReferenceText } from "./settings-reference.js"
 import { apexOptionsOfText, commitEdit, locateApexEntry, planEdit, readConfigText, sha256, SettingsWriteError } from "./settings-jsonc.js"
 
@@ -70,11 +70,19 @@ export interface SettingsEntryView {
   readonly path: string
   readonly section: string
   readonly type: SettingEntry["type"]
+  /** From the schema, so the page draws and checks the control from this row alone (enum values, number bounds). */
+  readonly values?: readonly string[]
+  readonly min?: number
+  readonly max?: number
+  readonly description: string
   readonly sensitive: boolean
   readonly secret: boolean
   readonly requiresRestart: boolean
   readonly default: unknown
-  /** Raw value as written in the file (never resolved). `<redacted>` for secrets. */
+  /**
+   * Raw value as written in the file (never resolved). `<redacted>` for secrets. An enum key written as a
+   * legacy boolean shows the value it loads as (`advisor.learn.autoApply`: `true` → `quoted`).
+   */
   readonly value: unknown
   readonly redacted?: true
   /** The value is a URL whose query string (and password) was removed from `value`. */
@@ -739,11 +747,21 @@ export function createSettings(deps: SettingsDeps): SettingsService {
           path: setting.path,
           section: setting.section,
           type: setting.type,
+          ...(setting.values ? { values: setting.values } : {}),
+          ...(setting.min !== undefined ? { min: setting.min } : {}),
+          ...(setting.max !== undefined ? { max: setting.max } : {}),
+          description: setting.description,
           sensitive: setting.sensitive,
           secret,
           requiresRestart: setting.requiresRestart,
           default: setting.default,
-          value: secret ? secretSummary(setting.path, hit?.value) : scrubbed ? scrubbed.value : hit ? hit.value : setting.default,
+          value: secret
+            ? secretSummary(setting.path, hit?.value)
+            : scrubbed
+              ? scrubbed.value
+              : hit
+                ? displayValue(setting.path, hit.value)
+                : setting.default,
           ...(secret ? { redacted: true as const } : {}),
           ...(scrubbed?.stripped ? { queryStripped: true as const } : {}),
           origin: hit ? hit.layer.origin : "default",

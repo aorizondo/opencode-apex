@@ -220,6 +220,9 @@ interface Leaf {
   max?: number
 }
 
+/** Each leaf's zod node before unwrapping (default, preprocess…): `displayValue` parses a raw value with it. */
+const leafSchemas = new Map<string, any>()
+
 function unwrap(schema: any): any {
   let current = schema
   while (current?._def && ["ZodDefault", "ZodOptional", "ZodNullable", "ZodEffects"].includes(current._def.typeName)) {
@@ -266,6 +269,7 @@ function leavesOf(schema: any, path: string[] = [], out: Leaf[] = []): Leaf[] {
       leaf.type = "union"
   }
   out.push(leaf)
+  leafSchemas.set(leaf.path, schema)
   return out
 }
 
@@ -316,4 +320,14 @@ export function staleDescriptions(): string[] {
 
 export function settingEntry(path: string): SettingEntry | undefined {
   return settingsSchemaEntries().find((entry) => entry.path === path)
+}
+
+/**
+ * The value an enum key loads as, for display: a legacy boolean its schema maps (`advisor.learn.autoApply`:
+ * `true` → `quoted`, `false` → `off`). Any other value, or one the schema rejects, is returned as written.
+ */
+export function displayValue(path: string, raw: unknown): unknown {
+  if (typeof raw !== "boolean" || settingEntry(path)?.type !== "enum") return raw
+  const parsed = leafSchemas.get(path)?.safeParse(raw)
+  return parsed?.success && typeof parsed.data === "string" ? parsed.data : raw
 }
