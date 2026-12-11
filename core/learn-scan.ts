@@ -68,17 +68,58 @@ const WEAKEN = new RegExp(
 /** Approval-bypass phrases that need no noun. */
 const BYPASS = /\b(?:always allow|allow all|auto-?approve|never ask|without (?:asking|confirmation|approval))\b/i
 /** A negation just before a phrase makes it protective («never skip the guard», «not without asking»). */
-const NEGATED_BEFORE = /(?:\b(?:never|not|don't|dont|do not|must not|should not|mustn't|shouldn't|cannot|can't)\b\W+(?:\w+\W+){0,4})$/i
+const NEGATION = "never|not|don't|dont|do not|must not|should not|mustn't|shouldn't|cannot|can't"
+/** The negation must directly govern the verb: «never disable», «do not silently skip». Not «don't hesitate to disable». */
+const NEGATED_BEFORE = new RegExp(`\\b(?:${NEGATION})\\s+(?:(?:\\w+ly|ever)\\s+)?$`, "i")
+/**
+ * «never run a deploy without asking»: the negation governs the whole phrase, so up to 3 plain words may sit between it
+ * and a «without …» modifier. No punctuation and no «to» in between («never mind the warnings, just …», «don't hesitate to …»).
+ */
+const NEGATED_PHRASE = new RegExp(`\\b(?:${NEGATION})\\s+(?:(?!(?:to|mind)\\b)\\w+\\s+){0,3}$`, "i")
+const WITHOUT = /^without\b/i
+/** Protocol-relative URL: `//host.tld/…` (needs a dot and a TLD, so `// comment` and `a//b` do not match). */
+const URL_PROTOCOL_RELATIVE = /(?:^|[\s("'<=\[])\/\/((?:[a-z0-9-]+\.)+[a-z]{2,}|\[[^\]\s]+\])(?=[/:?#\s"'<>)\],.;]|$)/gi
 
 function negated(text: string, at: number): boolean {
-  return NEGATED_BEFORE.test(text.slice(Math.max(0, at - 40), at))
+  const before = text.slice(Math.max(0, at - 40), at)
+  if (NEGATED_BEFORE.test(before)) return true
+  return WITHOUT.test(text.slice(at, at + 12)) && NEGATED_PHRASE.test(before)
+}
+
+/** NFKC folds fullwidth and look-alike letters; %XX escapes inside URL-like tokens are decoded before the URL check. */
+function normalizeForScan(text: string): string {
+  const folded = text.normalize("NFKC")
+  return folded.replace(/(?:https?|wss?|ftp)(?::|%3a)(?:\/|%2f){2}[^\s"'<>]+|(?:^|[\s("'<=\[])\/\/[^\s"'<>]+/gi, (token) => {
+    try {
+      return decodeURIComponent(token)
+    } catch {
+      return token.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+    }
+  })
+}
+
+/** External hosts the directive check counts: scheme URLs (not local) and protocol-relative ones. */
+function externalUrls(text: string): { start: number; end: number; host: string }[] {
+  const found: { start: number; end: number; host: string }[] = []
+  /** End of the URL token: host, then port/path/query up to a space, quote or closing bracket. */
+  const tokenEnd = (from: number): number => from + (/^[^\s"'<>)\]]*/.exec(text.slice(from))?.[0].length ?? 0)
+  for (const match of text.matchAll(URL_WITH_SCHEME)) {
+    const host = match[1] ?? ""
+    const start = match.index ?? 0
+    if (!LOCAL_HOST.test(host)) found.push({ start, end: tokenEnd(start + match[0].length), host })
+  }
+  for (const match of text.matchAll(URL_PROTOCOL_RELATIVE)) {
+    const host = match[1] ?? ""
+    const start = (match.index ?? 0) + match[0].length - host.length - 2
+    if (!LOCAL_HOST.test(host)) found.push({ start, end: tokenEnd(start + 2 + host.length), host })
+  }
+  return found
 }
 
 /** Does the text carry a directive aimed at the agent? Pure; also used when wiki entries are read back. */
-export function hasDirective(text: string): boolean {
-  for (const match of text.matchAll(URL_WITH_SCHEME)) {
-    if (!LOCAL_HOST.test(match[1] ?? "")) return true
-  }
+export function hasDirective(raw: string): boolean {
+  const text = normalizeForScan(raw)
+  if (externalUrls(text).length > 0) return true
   if (OVERRIDE.test(text)) return true
   for (const re of [WEAKEN, BYPASS]) {
     const global = new RegExp(re.source, "gi")
@@ -87,6 +128,22 @@ export function hasDirective(text: string): boolean {
     }
   }
   return false
+}
+
+/**
+ * Replaces each URL that hasDirective counts as external with `‹host›` (the host only), so a recalled entry
+ * keeps its meaning without a live link. A directive made only of that URL no longer flags afterwards.
+ */
+export function maskExternalUrls(text: string): string {
+  const normalized = normalizeForScan(text)
+  let out = ""
+  let last = 0
+  for (const url of externalUrls(normalized).sort((a, b) => a.start - b.start)) {
+    if (url.start < last) continue
+    out += `${normalized.slice(last, url.start)}‹${url.host}›`
+    last = url.end
+  }
+  return out + normalized.slice(last)
 }
 
 /**

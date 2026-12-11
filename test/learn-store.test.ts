@@ -166,6 +166,94 @@ try {
     }
   }
 
+  // =========================================================================
+  console.log("\n## Entity rollback by proposal (2.2): later writes on the page survive")
+
+  {
+    const fs = await import("node:fs")
+    const W = await import(`${APEX}/core/wiki.ts`)
+    const store = mkdtempSync(join(tmpdir(), "apex-learn-entrb-"))
+    const wikiDir = mkdtempSync(join(tmpdir(), "apex-wiki-entrb-"))
+    try {
+      // The write path of learn.ts writeEntityPage: backup of the page, upsert, ledger entry with the bullet.
+      let tick = 0
+      const write = (proposalID: string, name: string, text: string) => {
+        const ts = NOW + 100 + tick++
+        const file = join(wikiDir, "entities", `${name}.md`)
+        const existed = existsSync(file)
+        let backup: string | undefined
+        if (existed) {
+          backup = join(store, "backups-test", proposalID, `${name}.md`)
+          fs.mkdirSync(join(backup, ".."), { recursive: true })
+          fs.copyFileSync(file, backup)
+        }
+        const result = W.upsertEntity(wikiDir, name, "facts", text, new Date(ts), "agent")
+        S.appendLedger(store, { ts, op: "wiki", proposalID, path: file, created: !existed, ...(backup ? { backup } : {}), note: text, source: "agent", bullet: result.bullet })
+        return file
+      }
+      const page = write("prop_P1", "Xent", "Uno: primero")
+      write("prop_P2", "Xent", "Dos: segundo")
+      check("setup: both bullets on the page", readFileSync(page, "utf8").includes("- Uno: primero ⟨src:agent⟩") && readFileSync(page, "utf8").includes("- Dos: segundo ⟨src:agent⟩"))
+      const ledgerBefore = S.readLedger(store).length
+
+      const byID = S.rollbackProposal(store, "prop_P1", NOW + 200)
+      const mid = readFileSync(page, "utf8")
+      check("P1 is not the newest write: its bullet goes, P2's stays, the page stays", byID.ok === true && existsSync(page) && !mid.includes("Uno: primero") && mid.includes("- Dos: segundo ⟨src:agent⟩"), `${byID.message}\n${mid}`)
+      check("a copy of the page was kept first", fs.existsSync(join(store, "backups", "entities", String(NOW + 200), "Xent.md")) && readFileSync(join(store, "backups", "entities", String(NOW + 200), "Xent.md"), "utf8").includes("Uno: primero"))
+      const ops = S.readLedger(store).slice(ledgerBefore).map((e: { op: string }) => e.op)
+      check("the ledger records a bullet rollback, not a page rollback", ops.length === 1 && ops[0] === "wiki-bullet-rollback", ops.join(","))
+      const again = S.rollbackProposal(store, "prop_P1", NOW + 201)
+      check("P1 is not undone twice", again.ok === false && /already undone/.test(again.message) && readFileSync(page, "utf8") === mid, again.message)
+
+      const last = S.rollbackLast(store, NOW + 202)
+      const fin = readFileSync(page, "utf8")
+      check("`last` then undoes P2 (not P1 again): neither bullet is left, P1's does not come back", last.ok === true && !fin.includes("Dos: segundo") && !fin.includes("Uno: primero"), `${last.message}\n${fin}`)
+      check("nothing more to undo", S.rollbackLast(store, NOW + 203).ok === false && S.rollbackWiki(store, NOW + 204).ok === false)
+
+      // P1 is the newest write on its page: the page is restored as before (created → deleted).
+      const solo = write("prop_S1", "Solo", "Unico: texto")
+      const soloRb = S.rollbackProposal(store, "prop_S1", NOW + 210)
+      check("newest write on its page: the page is deleted (was new)", soloRb.ok === true && !existsSync(solo) && /deleted/.test(soloRb.message), soloRb.message)
+      const base = write("prop_B1", "Base", "Uno: base")
+      write("prop_B2", "Base", "Dos: sobre base")
+      const b2 = S.rollbackProposal(store, "prop_B2", NOW + 211)
+      check("newest write on an existing page: restored to the previous copy", b2.ok === true && /restored/.test(b2.message) && readFileSync(base, "utf8").includes("Uno: base") && !readFileSync(base, "utf8").includes("Dos: sobre base"), b2.message)
+
+      // The bullet is gone (edited by hand): say so, change nothing.
+      const hand = write("prop_H1", "Mano", "Uno: a mano")
+      write("prop_H2", "Mano", "Dos: a mano")
+      writeFileSync(hand, readFileSync(hand, "utf8").replace("- Uno: a mano ⟨src:agent⟩\n", ""))
+      const handBefore = readFileSync(hand, "utf8")
+      const ledgerHand = S.readLedger(store).length
+      const byHand = S.rollbackProposal(store, "prop_H1", NOW + 212)
+      check("bullet not on the page: by hand, nothing changed", byHand.ok === false && /by hand/.test(byHand.message) && readFileSync(hand, "utf8") === handBefore && S.readLedger(store).length === ledgerHand, byHand.message)
+    } finally {
+      rmSync(store, { recursive: true, force: true })
+      rmSync(wikiDir, { recursive: true, force: true })
+    }
+  }
+
+  // =========================================================================
+  console.log("\n## Rollback message: skipped pre-2.2 entries are capped at 5")
+
+  {
+    const W = await import(`${APEX}/core/wiki.ts`)
+    const store = mkdtempSync(join(tmpdir(), "apex-learn-skipcap-"))
+    const wikiDir = mkdtempSync(join(tmpdir(), "apex-wiki-skipcap-"))
+    try {
+      const logFile = join(wikiDir, "log", "2026-12.md")
+      for (let n = 1; n <= 8; n++) {
+        W.appendLog(wikiDir, `Vieja ${n}\nsin origen`, new Date(2026, 11, 8, 9, n))
+        S.appendLedger(store, { ts: NOW + n, op: "wiki-log", proposalID: `prop_old${n}`, path: logFile, note: `Vieja ${n}` })
+      }
+      const res = S.rollbackWiki(store, NOW + 50)
+      check("8 pre-2.2 entries: first 5 listed, then «… +3 more»", res.ok === false && (res.message.match(/predates 2\.2/g) ?? []).length === 5 && res.message.endsWith("… +3 more"), res.message)
+    } finally {
+      rmSync(store, { recursive: true, force: true })
+      rmSync(wikiDir, { recursive: true, force: true })
+    }
+  }
+
   check("directorio por defecto bajo apex/learn", S.learnDirectory("/x").endsWith("apex/learn") || S.learnDirectory("/x").endsWith("apex\\learn"))
 } finally {
   rmSync(dir, { recursive: true, force: true })

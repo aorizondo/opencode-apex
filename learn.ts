@@ -696,7 +696,11 @@ export function createLearnController(deps: LearnDeps): LearnController {
     },
 
     async approve(rootID, ids) {
-      return (await applyDecisions(rootID, expandAll(ids), [])).person
+      const { ids: chosen, skipped } = expandApprove(ids)
+      const person = (await applyDecisions(rootID, chosen, [])).person
+      return skipped > 0
+        ? `${person}\n[apex · learn] ${skipped} staged proposal${skipped === 1 ? "" : "s"} skipped by "all" (flagged or type skill): approve ${skipped === 1 ? "it" : "them"} with an explicit id.`
+        : person
     },
 
     async reject(rootID, ids) {
@@ -750,6 +754,14 @@ export function createLearnController(deps: LearnDeps): LearnController {
   function expandAll(ids: readonly string[]): readonly string[] {
     if (!ids.some((id) => id.toLowerCase() === "all")) return ids
     return all().filter((item) => item.status === "staged").map((item) => item.id)
+  }
+
+  /** `/learn-approve all`: staged proposals without scanner flags and not of type `skill`; the rest need their id. */
+  function expandApprove(ids: readonly string[]): { ids: readonly string[]; skipped: number } {
+    if (!ids.some((id) => id.toLowerCase() === "all")) return { ids, skipped: 0 }
+    const staged = all().filter((item) => item.status === "staged")
+    const safe = staged.filter((item) => item.flags.length === 0 && item.type !== "skill")
+    return { ids: safe.map((item) => item.id), skipped: staged.length - safe.length }
   }
 
   /** Aplica aprobaciones y rechazos. Solo las propuestas que siguen `staged` cambian. */
@@ -818,6 +830,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
       ...(backup ? { backup: join(wiki.dir, backup) } : {}),
       note: item.title,
       source,
+      bullet: result.bullet,
     })
     return result
   }
