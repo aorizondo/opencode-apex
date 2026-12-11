@@ -1,27 +1,27 @@
 /**
  * Apex Extras: servidores MCP que apex añade a la config de OpenCode (`ctx.mcp.transform`).
  *
- * - `credentialUse` → servidor `credential-use` (credential-use-mcp): altas, cambios y bajas de
- *   credenciales por formulario o página (el modelo nunca ve el secreto) y proxies HTTP locales
- *   que inyectan la autenticación tras la aprobación del usuario. Usa el KDBX de `cred.kdbx`,
- *   así que lo que guarda es lo mismo que apex redacta. "auto": activo cuando `cred.kdbx` lo está.
  * - `astGrep` → servidor `ast-grep` (ast-grep-edit-mcp): búsqueda y reescritura estructural.
  * - `mcp.<nombre>` → cualquier otro servidor, con la forma de una entrada de `mcp.servers` de opencode.json.
  *
+ * 2.1: el servidor `credential-use` ya NO se inyecta: apex gestiona las credenciales (cred.ts,
+ * apex_cred_*). `extras.credentialUse` se acepta por compatibilidad y solo produce avisos. Si la
+ * configuración MCP de OpenCode todavía tiene un servidor `credential-use`, apex no escribe el KDBX
+ * (dos escritores se pisarían): core/cred-migrate.ts lo marca aquí.
+ *
  * Un servidor con el mismo nombre en la config del usuario manda: apex no lo toca.
- * La contraseña del KDBX nunca se copia a la config: se pasa el NOMBRE de la variable o del
- * fichero que la contiene (los servidores locales heredan el entorno de OpenCode).
  */
 
 import { Effect } from "effect"
 import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import type { CredConfig, ExtrasConfig } from "./core/config.js"
+import { CREDENTIAL_USE_SERVER, markCredentialUseSeen } from "./core/cred-migrate.js"
 import { expandHome } from "./cred.js"
 
 export type { ExtrasConfig }
 
-export const CREDENTIAL_USE_SERVER = "credential-use"
+export { CREDENTIAL_USE_SERVER }
 export const AST_GREP_SERVER = "ast-grep"
 /** npx puede tener que descargar el paquete la primera vez: más margen que los 30 s por defecto. */
 const NPX_STARTUP_MS = 120_000
@@ -41,24 +41,9 @@ export function planExtras(extras: ExtrasConfig, cred: (CredConfig & { enabled?:
 
   const credentialUse = extras.credentialUse
   if (credentialUse.enabled === true || (credentialUse.enabled === "auto" && kdbx)) {
-    if (!kdbx) {
-      warnings.push(
-        `extras.credentialUse is on but cred.kdbx is not: apex will not redact the secrets it stores (point cred.kdbx at the same file)`,
-      )
-    }
-    servers[CREDENTIAL_USE_SERVER] = {
-      type: "local",
-      command: ["npx", "-y", credentialUse.package],
-      environment: {
-        ...(kdbx && cred ? credentialUseKdbxEnv(kdbx, cred.minLength, warnings) : {}),
-        CREDUSE_SECRET_INPUT: credentialUse.secretInput,
-        CREDUSE_URL_ACCESS: credentialUse.urlAccess,
-        CREDUSE_APPROVAL_MINUTES: String(credentialUse.approvalMinutes),
-        CREDUSE_APPROVAL_USES: String(credentialUse.approvalUses),
-        ...credentialUse.environment,
-      },
-      timeout: { startup: NPX_STARTUP_MS },
-    }
+    warnings.push(
+      "extras.credentialUse is no longer used: apex manages the credential file itself (cred.kdbx, apex_cred_* tools). Remove the setting",
+    )
   }
 
   const astGrep = extras.astGrep
@@ -78,26 +63,12 @@ export function planExtras(extras: ExtrasConfig, cred: (CredConfig & { enabled?:
     if (servers[name]) warnings.push(`extras.mcp.${name} replaces the preset with the same name`)
     servers[name] = { ...config } as McpServerConfig
   }
+  if (extras.mcp[CREDENTIAL_USE_SERVER]) {
+    warnings.push(
+      `extras.mcp.${CREDENTIAL_USE_SERVER} is configured: apex refuses to write the credential file while it is (credential-use would overwrite it). Remove that entry`,
+    )
+  }
   return { servers, warnings }
-}
-
-/** cred.kdbx → variables CREDUSE_* (la contraseña, por referencia: variable o fichero). */
-function credentialUseKdbxEnv(kdbx: CredConfig["kdbx"], minLength: number, warnings: string[]): Record<string, string> {
-  const env: Record<string, string> = {
-    CREDUSE_KDBX_PATH: expandHome(kdbx.path),
-    CREDUSE_KDBX_GROUP: kdbx.group,
-    CREDUSE_KDBX_CREATE: String(kdbx.createIfMissing),
-    CREDUSE_MIN_SECRET_LENGTH: String(minLength),
-  }
-  const password = kdbx.password.trim()
-  if (password.startsWith("env:")) env.CREDUSE_KDBX_PASSWORD_ENV = password.slice(4).trim()
-  else if (password.startsWith("file:")) env.CREDUSE_KDBX_PASSWORD_FILE = expandHome(password.slice(5).trim())
-  else if (password) {
-    env.CREDUSE_KDBX_PASSWORD = password
-    warnings.push(`cred.kdbx.password is a literal: prefer "env:VAR" or "file:/path" so it stays out of the MCP config`)
-  }
-  if (kdbx.keyFile) env.CREDUSE_KDBX_KEYFILE = expandHome(kdbx.keyFile)
-  return env
 }
 
 export function register(
@@ -108,17 +79,19 @@ export function register(
     const plan = planExtras(input.extras, input.cred)
     for (const warning of plan.warnings) console.warn(`[apex.extras] ${warning}`)
     const names = Object.keys(plan.servers)
-    if (names.length === 0) return
 
     // OpenCode < 2.1 no deja a los plugins tocar la config MCP.
     const mcp = (ctx as { mcp?: Plugin.Context["mcp"] }).mcp
     if (!mcp?.transform) {
-      console.warn(`[apex.extras] this OpenCode has no ctx.mcp.transform: ${names.join(", ")} not added`)
+      if (names.length > 0) console.warn(`[apex.extras] this OpenCode has no ctx.mcp.transform: ${names.join(", ")} not added`)
       return
     }
+    // Aunque no haya nada que añadir, la transformación mira si OpenCode trae un credential-use (bloquea escrituras).
 
     const shadowed = new Set<string>()
     yield* mcp.transform((editor) => {
+      // Una entrada credential-use en la configuración de OpenCode: apex no escribe el KDBX (cred-migrate.ts).
+      if (editor.get(CREDENTIAL_USE_SERVER)) markCredentialUseSeen()
       for (const [name, config] of Object.entries(plan.servers)) {
         // El servidor que el usuario configuró a mano con ese nombre manda.
         if (editor.get(name)) {

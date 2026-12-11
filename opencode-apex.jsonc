@@ -137,18 +137,21 @@
   // cred — every secret of this KeePass file is redacted by exact value
   // (read only; reloaded when it changes). docs/CRED.md
   // --------------------------------------------------------------------------
+  // apex is the only writer of this file (docs/CRED.md): apex_cred_* tools, redaction of its secrets.
   "cred": {
     "minLength": 6,
+    // Group for new entries (credential-use format: title = name, apex:kind field)
+    "group": "credential-use",
+    // Minutes and optional request count of a proxy approval the person grants
+    "approval": { "minutes": 15, "uses": 0 },
     "kdbx": {
       "enabled": false,
       "path": "~/.config/opencode/apex-creds.kdbx",
-      // env:VAR | file:/path | literal
+      // env:VAR | file:/path | literal (prefer a reference: a literal stays in this file)
       "password": "env:APEX_CRED_KDBX_PASSWORD",
       "keyFile": "",
       "watch": true,
-      // Passed to credential-use-mcp (extras): apex never writes the file
-      "createIfMissing": true,
-      "group": "apex"
+      "createIfMissing": true
     }
   },
 
@@ -157,20 +160,8 @@
   // opencode.json wins. docs/EXTRAS.md
   // --------------------------------------------------------------------------
   "extras": {
-    // credential-use-mcp on the cred.kdbx file: the agent manages credentials and
-    // you approve each step in a prefilled form; secrets you type never reach the
-    // model; authenticating proxies you approve. "auto" = on with cred.kdbx.
-    "credentialUse": {
-      "enabled": "auto",
-      "package": "credential-use-mcp@0",
-      // form | url (the other one is the fallback)
-      "secretInput": "form",
-      // loopback | opentunnel | both
-      "urlAccess": "loopback",
-      "approvalMinutes": 15,
-      "approvalUses": 0,
-      "environment": {}
-    },
+    // 2.1: credential-use-mcp is gone (apex manages cred.kdbx). Leave "credentialUse" out.
+    // Remove any "credential-use" entry from your MCP config: apex refuses to write while it is there.
     // ast-grep-edit-mcp: structural search/rewrite (needs the ast-grep binary)
     "astGrep": {
       "enabled": false,

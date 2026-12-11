@@ -3,9 +3,9 @@
  *
  * Modules:
  * - redact: Secret detection (regex), encryption-based redaction, restore on tool input
- * - cred: redacts the secrets stored in a KDBX (read only; managed by credential-use-mcp)
- * - extras: injects MCP servers into OpenCode's config (credential-use-mcp, ast-grep-edit-mcp,
- *   any other)
+ * - cred: apex manages the credential KDBX (single writer; apex_cred_* tools, headless capture,
+ *   redaction of its secrets, credentials.changed)
+ * - extras: injects MCP servers into OpenCode's config (ast-grep-edit-mcp, any other)
  * - agentRequest: (opt-in) sends agents.<name>.request headers/body, which OpenCode 2.x ignores
  * - swarm: (opt-in) build as orchestrator plus specialist subagents, each with its model tier
  * - events: RPC event ingestion (callbacks/webhooks), subscriptions, delivery, tools.run
@@ -24,7 +24,9 @@
 import { Plugin } from "@opencode/plugin/effect"
 import { Effect, Stream } from "effect"
 import { homedir } from "node:os"
+import { existsSync } from "node:fs"
 import { loadApexConfig, loadConfig, type ApexConfig } from "./core/config.js"
+import { mapCredentialUse } from "./core/cred-migrate.js"
 import { emit as busEmit } from "./core/bus.js"
 import { register as registerRedact, createDefaultRedactConfig, type RedactConfig } from "./redact.js"
 import { register as registerCred, createDefaultCredConfig, type CredConfig } from "./cred.js"
@@ -200,13 +202,21 @@ export default Plugin.define({
         yield* registerRedact(ctx, moduleConfigs.redact)
       }
 
-      // Suma los literales del KDBX al motor de redacción vía el singleton de core/cred.ts
-      // (getActiveCredStore). Solo lectura: los gestiona credential-use-mcp (extras).
+      // apex es el único escritor del KDBX de credenciales (cred.ts): altas, cambios, proxies y redacción de
+      // sus literales. Migración desde credential-use (core/cred-migrate.ts). Puertos de UI y proxy: Build los conecta.
       if (moduleConfigs.cred.enabled) {
-        yield* registerCred(ctx, moduleConfigs.cred)
+        yield* registerCred(ctx, moduleConfigs.cred, {
+          credentialUse: mapCredentialUse(
+            {
+              extrasCredentialUse: validatedConfig.extras.credentialUse,
+              mcpEntry: validatedConfig.extras.mcp?.["credential-use"] as { environment?: Record<string, string> } | undefined,
+            },
+            existsSync,
+          ),
+        })
       }
 
-      // Servidores MCP en la config de OpenCode (credential-use-mcp con el mismo KDBX, ast-grep…).
+      // Servidores MCP en la config de OpenCode (ast-grep, cualquier otro declarado en extras.mcp).
       if (validatedConfig.modules?.extras ?? true) {
         yield* registerExtras(ctx, { extras: validatedConfig.extras, cred: moduleConfigs.cred })
       }

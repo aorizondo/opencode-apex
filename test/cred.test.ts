@@ -172,22 +172,23 @@ console.log("\n6. KDBX: nada del fichero se queda sin redactar")
 // ===========================================================================
 
 {
+  const { CredFile } = await import(`${APEX}/core/cred-store.ts`)
   const { openKdbxStore } = await import(`${APEX}/core/kdbx.ts`)
   const { syncKdbxToStore } = await import(`${APEX}/cred.ts`)
-  const { mkdtempSync, rmSync } = await import("node:fs")
+  const { mkdtempSync, rmSync, readFileSync, writeFileSync } = await import("node:fs")
   const { tmpdir } = await import("node:os")
   const { join } = await import("node:path")
-  const kdbxweb = await import("kdbxweb")
+  const kdbxweb = (await import(`${APEX}/core/kdbx.ts`)).loadKdbxweb()
   const dir = mkdtempSync(join(tmpdir(), "apex-kdbx-"))
   try {
     const path = join(dir, "t.kdbx")
-    const kdbx = await openKdbxStore({ path, password: "master-pass", createIfMissing: true, group: "apex" })
-    kdbx.set({ name: "srv", username: "antonio", password: "qweasd123", url: "ssh://server.example.com:22022", notes: "", fields: { token: "tok_abcdef123456" }, protectedFields: ["token"], kind: "ssh" })
-    await kdbx.save()
+    const file = new CredFile({ path, password: "master-pass", createIfMissing: true, group: "apex", watch: false })
+    await file.write((kdbx: any) => {
+      kdbx.set({ name: "srv", username: "antonio", password: "qweasd123", url: "ssh://server.example.com:22022", notes: "", fields: { token: "tok_abcdef123456" }, protectedFields: ["token"], kind: "ssh" })
+    })
 
     // Otra app añade dos entradas: una con el MISMO título y otra sin título.
     const creds = new kdbxweb.Credentials(kdbxweb.ProtectedValue.fromString("master-pass"), null)
-    const { readFileSync, writeFileSync } = await import("node:fs")
     const raw = readFileSync(path)
     const db = await kdbxweb.Kdbx.load(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer, creds)
     for (const [title, pw] of [["srv", "duplicate-secret-1"], ["", "untitled-secret-2"]]) {
@@ -197,9 +198,8 @@ console.log("\n6. KDBX: nada del fichero se queda sin redactar")
     }
     writeFileSync(path, Buffer.from(await db.save()))
 
-    await kdbx.reload()
     const store = createCredStore({ key: KEY, minLength: 6 })
-    syncKdbxToStore(kdbx, store)
+    await file.read((kdbx: any) => syncKdbxToStore(kdbx, store))
     check("tres entradas, tres nombres", store.list().length === 3, store.list().join(","))
     const engine = createRedactEngine({ patterns: () => store.patterns(), allowlist: [], prefix: "[SECRET:", suffix: "]", key: KEY, mode: "strict" })
     const red = engine.redactText("qweasd123 tok_abcdef123456 duplicate-secret-1 untitled-secret-2", "test")
@@ -208,30 +208,39 @@ console.log("\n6. KDBX: nada del fichero se queda sin redactar")
     check("título duplicado: también redactado", !red.includes("duplicate-secret-1"))
     check("sin título: también redactado", !red.includes("untitled-secret-2"))
     check("el kind sobrevive al fichero", store.entries().some((e: any) => e.kind === "ssh" && e.password === "qweasd123"))
-    check("contraseña errónea no abre", await openKdbxStore({ path, password: "wrong" }).then(() => false, () => true))
+    const wrong = new CredFile({ path, password: "wrong", createIfMissing: false, group: "apex", watch: false })
+    check("contraseña errónea no abre", await wrong.read(() => true).then(() => false, () => true))
+    void openKdbxStore
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 }
 
 // ===========================================================================
-console.log("\n7. Módulo cred (1.0): KDBX en solo lectura, recargado al cambiar")
+console.log("\n7. Módulo cred (2.1): apex escribe el KDBX; cambios externos se recargan")
 // ===========================================================================
 
 {
   const { register } = await import(`${APEX}/cred.ts`)
   const { openKdbxStore } = await import(`${APEX}/core/kdbx.ts`)
-  const { existsSync, mkdtempSync, rmSync } = await import("node:fs")
+  const { existsSync, mkdtempSync, rmSync, writeFileSync } = await import("node:fs")
   const { tmpdir } = await import("node:os")
   const { join } = await import("node:path")
   const dir = mkdtempSync(join(tmpdir(), "apex-cred-ro-"))
   const path = join(dir, "c.kdbx")
   process.env.APEX_TEST_KDBX_PW = "master-pass-ro"
-  const ctx: any = { storage: { get: () => Effect.succeed({}), set: () => Effect.void } }
+  const ctx: any = {
+    storage: { get: () => Effect.succeed({}), set: () => Effect.void },
+    session: { hook: () => Effect.void },
+    tool: { transform: () => Effect.void },
+    location: { directory: dir },
+  }
   const config = {
     enabled: true,
     minLength: 6,
-    kdbx: { enabled: true, path, password: "env:APEX_TEST_KDBX_PW", keyFile: "", createIfMissing: true, watch: true, group: "apex" },
+    group: "apex",
+    approval: { minutes: 15, uses: 0 },
+    kdbx: { enabled: true, path, password: "env:APEX_TEST_KDBX_PW", keyFile: "", createIfMissing: true, watch: true },
   }
   const engine = createRedactEngine({ patterns: () => getActiveCredStore()?.patterns() ?? [], allowlist: [], prefix: "[SECRET:", suffix: "]", key: KEY, mode: "strict" })
   const redacts = (secret: string) => !engine.redactText(`x ${secret} y`, "test").includes(secret)
@@ -242,21 +251,22 @@ console.log("\n7. Módulo cred (1.0): KDBX en solo lectura, recargado al cambiar
   try {
     await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       yield* (register(ctx, config) as Effect.Effect<void, never, Scope.Scope>)
-      check("sin fichero: apex no lo crea", !existsSync(path))
+      check("sin fichero: apex no lo crea al arrancar", !existsSync(path))
       check("sin fichero: índice activo y vacío", getActiveCredStore() !== null && getActiveCredStore()!.list().length === 0)
 
-      // credential-use-mcp (u otra app) crea el fichero con una credencial.
-      const writer: any = yield* Effect.promise(() => openKdbxStore({ path, password: "master-pass-ro", createIfMissing: true, group: "apex" }))
-      writer.set({ name: "api", username: "", password: "first-secret-123", url: "https://api.example.com", notes: "", fields: {}, protectedFields: [], kind: "http-bearer" })
-      yield* Effect.promise(() => writer.save())
+      // Otra app crea el fichero con una credencial (sin pasar por apex).
+      const other: any = yield* Effect.promise(() => openKdbxStore({ path, password: "master-pass-ro", createIfMissing: true, group: "apex" }))
+      other.set({ name: "api", username: "", password: "first-secret-123", url: "https://api.example.com", notes: "", fields: {}, protectedFields: [], kind: "http-bearer" })
+      writeFileSync(path, Buffer.from((yield* Effect.promise(() => other.bytes())) as Buffer))
       check("el fichero que aparece se carga", yield* Effect.promise(() => until(() => getActiveCredStore()!.list().includes("api"))))
       check("su secreto se redacta", redacts("first-secret-123"))
 
-      writer.set({ name: "db", username: "u", password: "second-secret-456", url: "", notes: "", fields: {}, protectedFields: [], kind: "database" })
-      writer.remove("api")
-      yield* Effect.promise(() => writer.save())
+      const later: any = yield* Effect.promise(() => openKdbxStore({ path, password: "master-pass-ro", createIfMissing: false, group: "apex" }))
+      later.set({ name: "db", username: "u", password: "second-secret-456", url: "", notes: "", fields: {}, protectedFields: [], kind: "database" })
+      later.remove("api")
+      writeFileSync(path, Buffer.from((yield* Effect.promise(() => later.bytes())) as Buffer))
       check("los cambios se recargan", yield* Effect.promise(() => until(() => getActiveCredStore()!.list().join() === "db")), getActiveCredStore()!.list().join())
-      check("el secreto nuevo se redacta y el borrado ya no", redacts("second-secret-456") && !redacts("first-secret-123"))
+      check("el secreto nuevo se redacta y el borrado ya no (M5: sigue redactado)", redacts("second-secret-456") && redacts("first-secret-123"))
     })))
     check("al descargar el plugin el índice deja de estar activo", getActiveCredStore() === null)
   } finally {
@@ -272,7 +282,7 @@ console.log("\n7. Módulo cred (1.0): KDBX en solo lectura, recargado al cambiar
   legacy.set("old", "legacy-secret-789")
   const ctx: any = { storage: { get: () => Effect.succeed(legacy.serialize()), set: () => Effect.die("read only") } }
   await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
-    yield* (register(ctx, { enabled: true, minLength: 6, kdbx: { enabled: false } }) as Effect.Effect<void, never, Scope.Scope>)
+    yield* (register(ctx, { enabled: true, minLength: 6, group: "credential-use", approval: { minutes: 15, uses: 0 }, kdbx: { enabled: false } } as any) as Effect.Effect<void, never, Scope.Scope>)
     check("secretos heredados de ctx.storage: siguen en el índice", getActiveCredStore()?.list().includes("old") === true)
   })))
 }

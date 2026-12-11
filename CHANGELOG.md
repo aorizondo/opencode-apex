@@ -15,6 +15,21 @@ All notable changes to `opencode-apex`. Format based on
 - Hidden apex agents (`apex-librarian`, `apex-advisor`): apex resolves every `ask` they get (allow if on its allowlist, else deny), with each decision logged. Works with `modules.guard` off. See [docs/AGENTS.md](docs/AGENTS.md).
 - Toolset mode per hidden agent: `strip` by default; `zen-safe` (no native tool denied in config, every native tool an `ask` that the hook decides) when the effective model is a free OpenCode Zen model.
 
+### Credentials are managed by apex (2.1)
+- apex is the only writer of the credential KDBX. The `credential-use` MCP server is no longer injected (`extras.ts`). Tools: `apex_cred_list`, `apex_cred_add`, `apex_cred_edit`, `apex_cred_remove`, `apex_cred_show`, `apex_cred_reveal`, `apex_cred_proxy_open`, `apex_cred_proxy_list`, `apex_cred_proxy_close`. Semantics follow credential-use: the person types or checks secrets in a form, approves each reveal, removal and proxy write, and sees secrets through `apex_cred_show` without the model receiving them.
+- Store (`core/cred-store.ts`): opened per operation; one queue per real path; a cross-process lock file `<file>.apex-lock` (stale after 30 s); the file hash is compared before the rename (a conflict reopens and reapplies once, else fails without writing); temporary file 0600, fsync, rename; recycle bin off. The file format is credential-use's: title = name, `apex:kind`, protected fields, group `cred.group` (default `credential-use`).
+- Watcher (400 ms debounce) reloads redaction after external edits and emits `credentials.changed` on the apex bus with public metadata only.
+- Headless capture: a person's prompt `name=[secret:value]` (escapes `\]` and `\\`) stores a NEW entry and rewrites the prompt and its metadata to `name=[secret:name]`. Apex-delivered prompts, automations and prompts with agent, file or skill mentions are never captured; a malformed marker or a failed write refuses the prompt.
+- Redaction parity: encoded variants add hex (lower and upper), base64url with and without padding, and base64 unpadded; encoded forms shorter than 4 characters are skipped. A revealed value is redacted at any length; a value removed or replaced stays redacted for the life of the process.
+- XML hardening: kdbxweb is bundled with `@xmldom/xmldom` 0.8 (≥ 0.8.15) into `dist/kdbxweb.cjs` (`scripts/build-kdbx.mjs`, run by `npm run build` and `npm test`). No global `DOMParser`/`XMLSerializer` is set. The bundled version is checked at load.
+- Config: `cred.group`, `cred.approval.{minutes,uses}`; `cred.kdbx.group` moved to `cred.group` (old keys ignored). `extras.credentialUse` is accepted and only warns.
+- Migration: apex maps credential-use's KDBX path (default `~/.config/credential-use/credentials.kdbx`) and its password reference (`CREDUSE_KDBX_PASSWORD_ENV` / `_FILE`) only when `cred.kdbx.path` is the apex default and that file exists; a literal password is never copied; the file is never created by migration. apex refuses to write while a `credential-use` MCP entry is configured.
+- Skill `apex-credentials` replaces credential-use's skill; `docs/CRED.md` rewritten; [docs/MIGRATION-2.1.md](docs/MIGRATION-2.1.md).
+
+### Security
+- Reveal, show, remove and proxy-write approvals are the person's only (no AI advisor, no durable grant). Titles, descriptions and reasons sent to the UI go through apex's redaction engine and the stored literals first.
+- Editing the URL, kind, name or secret of a credential, or removing it, revokes its proxies.
+
 ## [2.0.0] — 2026-12-10
 
 **Upgrade note.** Defaults changed: `modules.plan` is on, events from config subscriptions are silent notes

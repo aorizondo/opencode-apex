@@ -1,18 +1,27 @@
 /**
- * Apex Cred — integración KDBX (KeePass 2.x).
+ * Apex Cred — integración KDBX (KeePass 2.x) del lado del servidor.
  *
- * Permite usar un fichero .kdbx como almacén de credenciales:
- *  - interoperable con KeePassXC / KeePass / otras apps;
- *  - todos los valores secretos se extraen para la redacción del contexto;
- *  - el agente puede referenciar credenciales por nombre sin ver el secreto.
+ * - Una operación abre el fichero, trabaja sobre el árbol en memoria y devuelve los bytes; quien
+ *   escribe es core/cred-store.ts (cerrojo, hash, fsync y renombrado). Aquí no hay E/S de escritura.
+ * - kdbxweb se carga desde `dist/kdbxweb.cjs` (scripts/build-kdbx.mjs): ese bundle lleva
+ *   @xmldom/xmldom 0.8 (>= 0.8.15) y NO escribe globales (DOMParser/XMLSerializer). Al cargar se
+ *   comprueba la versión de xmldom que trae el bundle.
+ * - Formato compatible con credential-use: título = nombre, campo `apex:kind`, campos
+ *   personalizados protegidos, grupo `cred.group` (por defecto `credential-use`).
  *
- * KDBX4 usa Argon2; configuramos kdbxweb con hash-wasm (WASM puro, sin addon nativo).
+ * KDBX4 usa Argon2; kdbxweb usa hash-wasm (WASM puro, sin addon nativo).
  */
 
 import { argon2d, argon2id } from "hash-wasm"
-import * as kdbxweb from "kdbxweb"
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
-import { dirname } from "node:path"
+import { createHash } from "node:crypto"
+import { existsSync, readFileSync } from "node:fs"
+import { createRequire } from "node:module"
+
+/** La forma de kdbxweb con el número de versión de xmldom que trae el bundle. */
+type KdbxwebModule = typeof import("kdbxweb") & { readonly XMLDOM_VERSION: string }
+
+/** Mínimo de @xmldom/xmldom que se acepta (la línea parcheada 0.8). */
+export const XMLDOM_MIN_VERSION = "0.8.15"
 
 export interface KdbxEntryRecord {
   /** Nombre estable en apex (título de la entrada). */
@@ -25,9 +34,9 @@ export interface KdbxEntryRecord {
   fields: Record<string, string>
   /** Nombres de campos personalizados protegidos/secreto. */
   protectedFields: string[]
-  /** Tipo lógico opcional: ssh, http-bearer, http-basic, api-key, generic... */
+  /** Tipo lógico: ssh, http-bearer, http-basic, api-key, generic... */
   kind: string
-  /** UUID de la entrada KDBX (hex), si viene del fichero. */
+  /** UUID de la entrada KDBX (hex). Identidad estable: sobrevive a los renombrados. */
   uuid?: string
   /** Grupo dentro del KDBX. */
   group?: string
@@ -35,58 +44,94 @@ export interface KdbxEntryRecord {
 
 export interface KdbxStore {
   readonly path: string
+  /** sha256 (hex) de los bytes del fichero al abrirlo; "" si el fichero se crea en esta operación. */
+  readonly hash: string
   readonly entries: () => KdbxEntryRecord[]
   readonly get: (name: string) => KdbxEntryRecord | undefined
+  readonly find: (uuid: string) => KdbxEntryRecord | undefined
+  /** Crea o actualiza: por uuid si el registro lo trae, si no por nombre. */
   readonly set: (entry: KdbxEntryRecord) => void
   readonly remove: (name: string) => boolean
-  readonly save: () => Promise<void>
-  readonly reload: () => Promise<void>
+  /** Bytes del fichero tal como quedaría tras las modificaciones (no escribe nada). */
+  readonly bytes: () => Promise<Buffer>
   /** Todos los valores secretos (para redacción). */
   readonly secretValues: () => string[]
-  readonly close: () => void
 }
 
+let loaded: KdbxwebModule | null = null
 let argon2Ready = false
 
-function ensureArgon2(): void {
-  if (argon2Ready) return
-  kdbxweb.CryptoEngine.setArgon2Impl(
-    async (password, salt, memory, iterations, length, parallelism, type, version) => {
-      const hash = await (type === kdbxweb.CryptoEngine.Argon2TypeArgon2d ? argon2d : argon2id)({
-        password: new Uint8Array(password),
-        salt: new Uint8Array(salt),
-        parallelism,
-        iterations,
-        memorySize: memory,
-        hashLength: length,
-        outputType: "binary",
-        version,
-      })
-      return hash.buffer.slice(hash.byteOffset, hash.byteOffset + hash.byteLength) as ArrayBuffer
-    },
-  )
-  argon2Ready = true
+/** Carga kdbxweb desde el bundle y comprueba la versión de xmldom que lleva. Sin globales. */
+export function loadKdbxweb(): KdbxwebModule {
+  if (loaded) return loaded
+  const requireHere = createRequire(import.meta.url)
+  let mod: KdbxwebModule
+  try {
+    mod = requireHere("../dist/kdbxweb.cjs") as KdbxwebModule
+  } catch (error) {
+    throw new Error(`apex cred: the KDBX bundle is missing (dist/kdbxweb.cjs, run "npm run build"): ${String((error as Error)?.message ?? error)}`)
+  }
+  if (!atLeast(mod.XMLDOM_VERSION, XMLDOM_MIN_VERSION)) {
+    throw new Error(`apex cred: bundled @xmldom/xmldom ${mod.XMLDOM_VERSION} is older than ${XMLDOM_MIN_VERSION}; rebuild the package`)
+  }
+  if (!argon2Ready) {
+    mod.CryptoEngine.setArgon2Impl(
+      async (password, salt, memory, iterations, length, parallelism, type, version) => {
+        const hash = await (type === mod.CryptoEngine.Argon2TypeArgon2d ? argon2d : argon2id)({
+          password: new Uint8Array(password),
+          salt: new Uint8Array(salt),
+          parallelism,
+          iterations,
+          memorySize: memory,
+          hashLength: length,
+          outputType: "binary",
+          version,
+        })
+        return hash.buffer.slice(hash.byteOffset, hash.byteOffset + hash.byteLength) as ArrayBuffer
+      },
+    )
+    argon2Ready = true
+  }
+  loaded = mod
+  return mod
+}
+
+/** Versión de xmldom que carga el módulo (para el arranque y los tests). */
+export function xmldomVersion(): string {
+  return loadKdbxweb().XMLDOM_VERSION
+}
+
+function atLeast(version: string, minimum: string): boolean {
+  const a = version.split(".").map((part) => Number.parseInt(part, 10) || 0)
+  const b = minimum.split(".").map((part) => Number.parseInt(part, 10) || 0)
+  for (let i = 0; i < 3; i++) {
+    if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0)
+  }
+  return true
 }
 
 function toArrayBuffer(buf: Buffer | Uint8Array): ArrayBuffer {
   return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer
 }
 
-function readField(entry: kdbxweb.KdbxEntry, key: string): string {
+export function sha256Hex(data: Buffer | Uint8Array): string {
+  return createHash("sha256").update(data).digest("hex")
+}
+
+function readField(kdbxweb: KdbxwebModule, entry: { fields: Map<string, unknown> }, key: string): string {
   const v = entry.fields.get(key)
   if (v == null) return ""
   if (v instanceof kdbxweb.ProtectedValue) return v.getText()
   return String(v)
 }
 
-function isProtected(entry: kdbxweb.KdbxEntry, key: string): boolean {
-  const v = entry.fields.get(key)
-  return v instanceof kdbxweb.ProtectedValue
-}
-
 const STANDARD_FIELDS = new Set(["Title", "UserName", "Password", "URL", "Notes", "otp", "TOTP Seed", "TOTP Settings"])
 
-function entryToRecord(entry: kdbxweb.KdbxEntry, group?: string): KdbxEntryRecord {
+type KdbxEntry = InstanceType<KdbxwebModule["KdbxEntry"]>
+type KdbxGroup = InstanceType<KdbxwebModule["KdbxGroup"]>
+type Kdbx = InstanceType<KdbxwebModule["Kdbx"]>
+
+function entryToRecord(kdbxweb: KdbxwebModule, entry: KdbxEntry, group?: string): KdbxEntryRecord {
   const fields: Record<string, string> = {}
   const protectedFields: string[] = []
   for (const [k, v] of entry.fields.entries()) {
@@ -99,7 +144,7 @@ function entryToRecord(entry: kdbxweb.KdbxEntry, group?: string): KdbxEntryRecor
     }
   }
   const kind = fields["apex:kind"] ?? ""
-  // No exponer apex:kind como campo custom normal si lo tratamos como metadata interna
+  // apex:kind es metadata interna: no se expone como campo normal.
   const cleanFields: Record<string, string> = {}
   const cleanProtected: string[] = []
   for (const [k, v] of Object.entries(fields)) {
@@ -107,13 +152,12 @@ function entryToRecord(entry: kdbxweb.KdbxEntry, group?: string): KdbxEntryRecor
     cleanFields[k] = v
     if (protectedFields.includes(k)) cleanProtected.push(k)
   }
-
   return {
-    name: readField(entry, "Title"),
-    username: readField(entry, "UserName"),
-    password: readField(entry, "Password"),
-    url: readField(entry, "URL"),
-    notes: readField(entry, "Notes"),
+    name: readField(kdbxweb, entry, "Title"),
+    username: readField(kdbxweb, entry, "UserName"),
+    password: readField(kdbxweb, entry, "Password"),
+    url: readField(kdbxweb, entry, "URL"),
+    notes: readField(kdbxweb, entry, "Notes"),
     fields: cleanFields,
     protectedFields: cleanProtected,
     kind,
@@ -122,52 +166,43 @@ function entryToRecord(entry: kdbxweb.KdbxEntry, group?: string): KdbxEntryRecor
   }
 }
 
-function applyRecordToEntry(entry: kdbxweb.KdbxEntry, record: KdbxEntryRecord): void {
+function applyRecordToEntry(kdbxweb: KdbxwebModule, entry: KdbxEntry, record: KdbxEntryRecord): void {
   entry.fields.set("Title", record.name)
   entry.fields.set("UserName", record.username ?? "")
   entry.fields.set("Password", kdbxweb.ProtectedValue.fromString(record.password ?? ""))
   entry.fields.set("URL", record.url ?? "")
   entry.fields.set("Notes", record.notes ?? "")
 
-  // Eliminar campos custom antiguos no estándar que ya no están
+  // Quita los campos personalizados que ya no están (apex:kind se gestiona aparte).
   for (const k of [...entry.fields.keys()]) {
-    if (STANDARD_FIELDS.has(k)) continue
-    if (k === "apex:kind") continue
+    if (STANDARD_FIELDS.has(k) || k === "apex:kind") continue
     if (!(k in (record.fields ?? {}))) entry.fields.delete(k)
   }
-
   for (const [k, v] of Object.entries(record.fields ?? {})) {
     if (STANDARD_FIELDS.has(k) || k === "apex:kind") continue
     const protect = (record.protectedFields ?? []).includes(k)
     entry.fields.set(k, protect ? kdbxweb.ProtectedValue.fromString(v) : v)
   }
-
-  if (record.kind) {
-    entry.fields.set("apex:kind", record.kind)
-  } else {
-    entry.fields.delete("apex:kind")
-  }
-
+  if (record.kind) entry.fields.set("apex:kind", record.kind)
+  else entry.fields.delete("apex:kind")
   entry.times.update()
 }
 
-function collectEntries(group: kdbxweb.KdbxGroup, path: string[] = []): KdbxEntryRecord[] {
+function collectEntries(kdbxweb: KdbxwebModule, group: KdbxGroup, path: string[] = []): KdbxEntryRecord[] {
   const currentPath = group.name ? [...path, group.name] : path
   const out: KdbxEntryRecord[] = []
-  for (const entry of group.entries) {
-    out.push(entryToRecord(entry, currentPath.join("/")))
-  }
-  for (const sub of group.groups) {
-    out.push(...collectEntries(sub, currentPath))
-  }
+  for (const entry of group.entries) out.push(entryToRecord(kdbxweb, entry, currentPath.join("/")))
+  for (const sub of group.groups) out.push(...collectEntries(kdbxweb, sub, currentPath))
   return out
 }
 
-function findEntry(db: kdbxweb.Kdbx, name: string): { entry: kdbxweb.KdbxEntry; group: kdbxweb.KdbxGroup } | null {
-  const walk = (group: kdbxweb.KdbxGroup): { entry: kdbxweb.KdbxEntry; group: kdbxweb.KdbxGroup } | null => {
-    for (const entry of group.entries) {
-      if (readField(entry, "Title") === name) return { entry, group }
-    }
+function findEntry(
+  kdbxweb: KdbxwebModule,
+  db: Kdbx,
+  match: (entry: KdbxEntry) => boolean,
+): { entry: KdbxEntry; group: KdbxGroup } | null {
+  const walk = (group: KdbxGroup): { entry: KdbxEntry; group: KdbxGroup } | null => {
+    for (const entry of group.entries) if (match(entry)) return { entry, group }
     for (const sub of group.groups) {
       const found = walk(sub)
       if (found) return found
@@ -184,95 +219,81 @@ function findEntry(db: kdbxweb.Kdbx, name: string): { entry: kdbxweb.KdbxEntry; 
 export interface OpenKdbxOptions {
   path: string
   password?: string
-  keyFile?: string | Uint8Array | ArrayBuffer
+  keyFile?: string
+  /** Sin fichero: crea una base vacía en memoria (la escribe quien llama). */
   createIfMissing?: boolean
-  /** Nombre de DB al crear. */
   dbName?: string
-  /** Grupo donde se crean entradas nuevas. */
+  /** Grupo donde se crean entradas nuevas (se crea si no existe). */
   group?: string
 }
 
-function makeCredentials(password?: string, keyFile?: string | Uint8Array | ArrayBuffer): kdbxweb.Credentials {
+function makeCredentials(kdbxweb: KdbxwebModule, password?: string, keyFile?: string): InstanceType<KdbxwebModule["Credentials"]> {
   let keyFileBuf: ArrayBuffer | null = null
-  if (keyFile) {
-    if (typeof keyFile === "string") {
-      const raw = readFileSync(keyFile)
-      keyFileBuf = toArrayBuffer(raw)
-    } else if (keyFile instanceof ArrayBuffer) {
-      keyFileBuf = keyFile
-    } else {
-      keyFileBuf = toArrayBuffer(keyFile)
-    }
-  }
+  if (keyFile) keyFileBuf = toArrayBuffer(readFileSync(keyFile))
   const pw = password ? kdbxweb.ProtectedValue.fromString(password) : null
   return new kdbxweb.Credentials(pw, keyFileBuf)
 }
 
+/** Abre (o crea en memoria) el KDBX. Cada operación lo abre de nuevo: otra app puede haberlo escrito. */
 export async function openKdbxStore(options: OpenKdbxOptions): Promise<KdbxStore> {
-  ensureArgon2()
+  const kdbxweb = loadKdbxweb()
   const { path } = options
-  const credentials = makeCredentials(options.password, options.keyFile)
+  const credentials = makeCredentials(kdbxweb, options.password, options.keyFile)
 
-  let db: kdbxweb.Kdbx
+  let db: Kdbx
+  let hash = ""
   if (existsSync(path)) {
     const raw = readFileSync(path)
+    hash = sha256Hex(raw)
     db = await kdbxweb.Kdbx.load(toArrayBuffer(raw), credentials)
   } else {
     if (!options.createIfMissing) throw new Error(`KDBX no existe: ${path}`)
-    mkdirSync(dirname(path), { recursive: true })
-    db = kdbxweb.Kdbx.create(credentials, options.dbName ?? "apex-creds")
-    db.meta.recycleBinEnabled = false
-    const data = await db.save()
-    writeAtomic(path, Buffer.from(data))
+    db = kdbxweb.Kdbx.create(credentials, options.dbName ?? "credentials")
   }
   // Almacén gestionado por apex: sin papelera, los borrados son reales.
   db.meta.recycleBinEnabled = false
 
-  const save = async (): Promise<void> => {
-    const data = await db.save()
-    writeAtomic(path, Buffer.from(data))
-  }
-
-  const reload = async (): Promise<void> => {
-    const raw = readFileSync(path)
-    db = await kdbxweb.Kdbx.load(toArrayBuffer(raw), credentials)
-    db.meta.recycleBinEnabled = false
-  }
-
   const entries = (): KdbxEntryRecord[] => {
     const recycle = db.meta.recycleBinUuid
-    return db.groups
-      .filter((g) => !(recycle && g.uuid.equals(recycle)))
-      .flatMap((g) => collectEntries(g))
+    return db.groups.filter((g) => !(recycle && g.uuid.equals(recycle))).flatMap((g) => collectEntries(kdbxweb, g))
   }
 
   const get = (name: string): KdbxEntryRecord | undefined => entries().find((e) => e.name === name)
 
-  const resolveGroup = (): kdbxweb.KdbxGroup => {
+  const find = (uuid: string): KdbxEntryRecord | undefined => entries().find((e) => e.uuid === uuid)
+
+  const resolveGroup = (): KdbxGroup => {
     const wanted = options.group?.trim()
     if (!wanted) return db.getDefaultGroup()
-    const walk = (g: kdbxweb.KdbxGroup): kdbxweb.KdbxGroup | null => {
+    const walk = (g: KdbxGroup): KdbxGroup | null => {
       if (g.name === wanted) return g
-      for (const sub of g.groups) { const f = walk(sub); if (f) return f }
+      for (const sub of g.groups) {
+        const f = walk(sub)
+        if (f) return f
+      }
       return null
     }
-    for (const g of db.groups) { const f = walk(g); if (f) return f }
+    for (const g of db.groups) {
+      const f = walk(g)
+      if (f) return f
+    }
     return db.createGroup(db.getDefaultGroup(), wanted)
   }
 
   const set = (record: KdbxEntryRecord): void => {
-    const found = findEntry(db, record.name)
+    const found = record.uuid
+      ? findEntry(kdbxweb, db, (entry) => entry.uuid.toString() === record.uuid)
+      : findEntry(kdbxweb, db, (entry) => readField(kdbxweb, entry, "Title") === record.name)
     if (found) {
-      applyRecordToEntry(found.entry, record)
+      applyRecordToEntry(kdbxweb, found.entry, record)
       return
     }
-    const group = resolveGroup()
-    const entry = db.createEntry(group)
-    applyRecordToEntry(entry, record)
+    const entry = db.createEntry(resolveGroup())
+    applyRecordToEntry(kdbxweb, entry, record)
   }
 
   const remove = (name: string): boolean => {
-    const found = findEntry(db, name)
+    const found = findEntry(kdbxweb, db, (entry) => readField(kdbxweb, entry, "Title") === name)
     if (!found) return false
     db.remove(found.entry)
     return true
@@ -280,11 +301,10 @@ export async function openKdbxStore(options: OpenKdbxOptions): Promise<KdbxStore
 
   const secretValues = (): string[] => {
     const vals: string[] = []
-    const walk = (group: kdbxweb.KdbxGroup): void => {
+    const walk = (group: KdbxGroup): void => {
       for (const entry of group.entries) {
         for (const [k, v] of entry.fields.entries()) {
           if (!(v instanceof kdbxweb.ProtectedValue)) continue
-          // Username/URL/Notes no son secretos aunque estén protegidos en algún caso raro
           if (k === "Title") continue
           const text = v.getText()
           if (text) vals.push(text)
@@ -296,21 +316,9 @@ export async function openKdbxStore(options: OpenKdbxOptions): Promise<KdbxStore
     return vals
   }
 
-  const close = (): void => {
-    // kdbxweb no tiene close explícito; soltar referencia
-    // @ts-expect-error - permitir GC
-    db = undefined
-  }
+  const bytes = async (): Promise<Buffer> => Buffer.from(await db.save())
 
-  return { path, entries, get, set, remove, save, reload, secretValues, close }
-}
-
-function writeAtomic(path: string, data: Buffer): void {
-  mkdirSync(dirname(path), { recursive: true })
-  const tmp = `${path}.tmp.${process.pid}.${Date.now()}`
-  // 0600: el fichero está cifrado, pero no hay motivo para que otros usuarios lo lean.
-  writeFileSync(tmp, data, { mode: 0o600 })
-  renameSync(tmp, path)
+  return { path, hash, entries, get, find, set, remove, bytes, secretValues }
 }
 
 /** Heurística simple para detectar tipo de credencial. */
@@ -327,7 +335,7 @@ export function inferKind(record: Partial<KdbxEntryRecord>): string {
   return "generic"
 }
 
-/** Extrae info no secreta para mostrar al agente. */
+/** Metadatos no secretos: lo único que el modelo puede ver de una entrada. */
 export function publicMeta(record: KdbxEntryRecord): Record<string, unknown> {
   const kind = inferKind(record)
   const meta: Record<string, unknown> = {
@@ -339,14 +347,13 @@ export function publicMeta(record: KdbxEntryRecord): Record<string, unknown> {
   if (record.url) {
     try {
       const u = new URL(record.url)
+      // Sin query ni credenciales: ahí suelen viajar tokens.
       meta.url = `${u.protocol}//${u.host}${u.pathname}`
-      if (u.username) meta.urlUsername = u.username
-      if (u.port) meta.port = u.port
       meta.host = u.hostname
       meta.protocol = u.protocol.replace(/:$/, "")
+      if (u.port) meta.port = u.port
     } catch {
-      // URL no parseable (puede ser ssh://user@host:port sin formato estándar)
-      meta.url = record.url.replace(/:\/\/([^:@/]+):([^@/]+)@/, "://$1:***@")
+      meta.url = record.url.replace(/:\/\/[^@/\s]*@/, "://***@").replace(/[?#].*$/, "")
     }
   }
   if (record.username) meta.username = record.username
@@ -356,19 +363,4 @@ export function publicMeta(record: KdbxEntryRecord): Record<string, unknown> {
   if (secretFields.length > 0) meta.secretFields = secretFields
   if (record.group) meta.group = record.group
   return meta
-}
-
-/** Parsea una URI tipo ssh://user:pass@host:port/path en record parcial. */
-export function parseCredentialUri(uri: string): Partial<KdbxEntryRecord> {
-  // ssh://user:pass@host:22
-  const m = uri.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(?:([^:@/]*)(?::([^@/]*))?@)?([^/:?#]+)(?::(\d+))?(.*)$/)
-  if (!m) return { url: uri }
-  const [, scheme, user, pass, host, port, rest] = m
-  const rec: Partial<KdbxEntryRecord> = {
-    kind: scheme === "ssh" ? "ssh" : scheme === "https" || scheme === "http" ? "http" : scheme,
-    username: user ? decodeURIComponent(user) : "",
-    password: pass ? decodeURIComponent(pass) : "",
-    url: port ? `${scheme}://${host}:${port}${rest ?? ""}` : `${scheme}://${host}${rest ?? ""}`,
-  }
-  return rec
 }

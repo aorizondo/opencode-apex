@@ -1,46 +1,53 @@
 /**
- * Apex Cred (1.0): redacción de las credenciales guardadas, en solo lectura.
+ * Apex Cred (2.1): apex gestiona las credenciales. Es el ÚNICO escritor del .kdbx (credential-use-mcp
+ * sale del paquete: extras.ts ya no lo inyecta).
  *
- * Desde 1.0 la gestión de credenciales vive en el MCP `credential-use-mcp` (formularios para
- * altas y cambios, proxies autenticados con aprobación, eventos); apex lo inyecta con el
- * módulo `extras`. Aquí solo queda lo que necesita el proceso de OpenCode: conocer el LITERAL
- * de cada secreto para que `redact` lo tape si aparece en un mensaje o una salida.
- *
- * - Fuente: el mismo .kdbx (`cred.kdbx`), abierto en solo lectura y recargado cuando cambia
- *   en disco. Se compara fecha/tamaño/inodo del fichero: Bun, al vigilar el directorio, solo
- *   informa del nombre del temporal con el que se guarda (no del .kdbx).
- * - Sin KDBX: lo que quedara de `/cred` (< 1.0) en `ctx.storage["apex:cred"]`, también en solo
- *   lectura, para no dejar de redactarlo.
+ * - Almacén: core/cred-store.ts (cerrojo entre procesos, hash antes de renombrar, fsync, 0600).
+ * - Índice de redacción: core/cred.ts. Cada cambio del fichero (escritura propia o externa) reconstruye
+ *   el índice y emite `credentials.changed` en el bus de apex (solo metadatos públicos).
+ * - Herramientas `apex_cred_*` (core/cred-tools.ts) y captura sin interfaz en el hook `prompt`
+ *   (core/cred-capture.ts). La interfaz (formularios, panel, aprobaciones) y los proxies llegan por
+ *   los puertos `CredUiPort` y `CredProxyPort`; sin ellos, las herramientas fallan con "not wired".
+ * - Sin `cred.kdbx.enabled`, solo se redacta lo que quedó en `ctx.storage["apex:cred"]` (1.x).
  */
 
 import { Effect } from "effect"
 import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
-import { readFileSync, statSync, watch as fsWatch, type FSWatcher } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { dirname } from "node:path"
 import { resolveKey } from "./core/crypto.js"
-import { createCredStore, getActiveCredStore, secretValuesOf, setActiveCredStore, type CredEntry, type CredStore } from "./core/cred.js"
-import { inferKind, openKdbxStore, type KdbxStore } from "./core/kdbx.js"
+import { createCredStore, getActiveCredStore, getCredRedactor, secretValuesOf, setActiveCredStore, type CredEntry, type CredStore } from "./core/cred.js"
+import { CredFile, type CredChange } from "./core/cred-store.js"
+import { credentialUseWriteRefusal, type CredentialUseMapping } from "./core/cred-migrate.js"
+import { registerCredCapture } from "./core/cred-capture.js"
+import { credToolSpecs, type CredProxyPort, type CredUiPort } from "./core/cred-tools.js"
+import { inferKind, type KdbxEntryRecord, type KdbxStore } from "./core/kdbx.js"
+import { emit as busEmit } from "./core/bus.js"
 import type { CredConfig } from "./core/config.js"
 import { gaugeStat } from "./core/tour-stats.js"
 
 export type { CredConfig }
 
 const STORAGE_KEY = "apex:cred"
+/** Ruta por defecto de apex (sin migración). */
+const DEFAULT_KDBX_PATH = "~/.config/opencode/apex-creds.kdbx"
 
-export function createDefaultCredConfig(): CredConfig & { enabled: boolean } {
+export type CredConfigInput = CredConfig & { enabled: boolean }
+
+export function createDefaultCredConfig(): CredConfigInput {
   return {
     enabled: true,
     minLength: 6,
+    group: "credential-use",
+    approval: { minutes: 15, uses: 0 },
     kdbx: {
       enabled: false,
-      path: "~/.config/opencode/apex-creds.kdbx",
+      path: DEFAULT_KDBX_PATH,
       password: "env:APEX_CRED_KDBX_PASSWORD",
       keyFile: "",
       createIfMissing: true,
       watch: true,
-      group: "apex",
     },
   }
 }
@@ -64,7 +71,7 @@ export function resolveSecretSpec(spec: string | undefined): string | undefined 
   return raw
 }
 
-function credEntryFromKdbx(rec: ReturnType<KdbxStore["entries"]>[number]): CredEntry {
+function credEntryFromKdbx(rec: KdbxEntryRecord): CredEntry {
   return {
     name: rec.name,
     value: rec.password || undefined,
@@ -75,16 +82,17 @@ function credEntryFromKdbx(rec: ReturnType<KdbxStore["entries"]>[number]): CredE
     kind: rec.kind || inferKind(rec),
     fields: { ...(rec.fields ?? {}) },
     protectedFields: [...(rec.protectedFields ?? [])],
+    uuid: rec.uuid,
   }
 }
 
 /**
- * Vuelca el KDBX al índice en memoria. Todo secreto del fichero tiene que acabar en el índice
- * (es lo que se redacta), así que dos entradas con el mismo título, o sin título, NO se pisan:
- * reciben un nombre único.
+ * Pone el índice al día con el KDBX. Un nombre que ya no está, o cuyo secreto cambió, retira sus
+ * valores antiguos (siguen redactados: M5). Dos entradas con el mismo título reciben nombres únicos
+ * para que ninguna secreto quede sin indexar. Devuelve cuántas entradas quedaron indexadas.
  */
-export function syncKdbxToStore(kdbx: KdbxStore, store: CredStore): void {
-  for (const name of store.list()) store.remove(name)
+export function syncKdbxToStore(kdbx: KdbxStore, store: CredStore): number {
+  const wanted = new Map<string, CredEntry>()
   const used = new Set<string>()
   for (const rec of kdbx.entries()) {
     const entry = credEntryFromKdbx(rec)
@@ -93,33 +101,121 @@ export function syncKdbxToStore(kdbx: KdbxStore, store: CredStore): void {
     let name = base
     for (let n = 2; used.has(name); n++) name = `${base}#${n}`
     used.add(name)
+    wanted.set(name, { ...entry, name })
+  }
+  for (const name of store.list()) if (!wanted.has(name)) store.remove(name)
+  for (const [name, entry] of wanted) {
     try {
-      store.setEntry({ ...entry, name })
+      store.setEntry(entry)
     } catch {
-      // todos sus secretos son más cortos que minLength: no se indexa
+      // Todos sus secretos son más cortos que minLength: no se indexa (y lo anterior queda retirado).
+      store.remove(name)
     }
   }
+  return wanted.size
 }
 
-function fileStamp(path: string): string | null {
-  try {
-    const stat = statSync(path)
-    return `${stat.mtimeMs}:${stat.size}:${stat.ino}`
-  } catch {
-    return null
+/** Puertos sin implementar: las herramientas fallan con un mensaje claro en vez de improvisar. */
+export const UNWIRED_UI: CredUiPort = {
+  requestEntry: async () => {
+    throw new Error("UI not wired: the credential form is not available in this build")
+  },
+  showValues: async () => {
+    throw new Error("UI not wired: showing secrets to the person is not available in this build")
+  },
+  askApproval: async () => {
+    throw new Error("UI not wired: the person cannot be asked for approval in this build (nothing was allowed)")
+  },
+}
+
+export const UNWIRED_PROXY: CredProxyPort = {
+  open: async () => {
+    throw new Error("proxy not wired: local credential proxies are not available in this build")
+  },
+  list: async () => {
+    throw new Error("proxy not wired: local credential proxies are not available in this build")
+  },
+  close: async () => {
+    throw new Error("proxy not wired: local credential proxies are not available in this build")
+  },
+  revoke: async () => ({ closed: 0 }),
+}
+
+export interface CredOptions {
+  /** Puertos de interfaz y proxy (los implementan s3-ui y s3-proxy; Build los conecta). */
+  readonly ui?: CredUiPort
+  readonly proxy?: CredProxyPort
+  /** Migración desde credential-use (core/cred-migrate.ts); undefined si no hay nada que mapear. */
+  readonly credentialUse?: CredentialUseMapping
+}
+
+/** Ruta, contraseña y opciones del fichero, con la migración de credential-use si aplica (M6). */
+export function fileConfigOf(config: CredConfigInput, mapping?: CredentialUseMapping) {
+  let path = expandHome(config.kdbx.path)
+  let password = resolveSecretSpec(config.kdbx.password)
+  let keyFile = config.kdbx.keyFile ? expandHome(config.kdbx.keyFile) : ""
+  let createIfMissing = config.kdbx.createIfMissing
+  // Con la ruta por defecto de apex, la de credential-use manda si su fichero existe. Nunca se crea.
+  if (mapping?.path && config.kdbx.path === DEFAULT_KDBX_PATH && existsSync(mapping.path)) {
+    path = mapping.path
+    password = password ?? resolveSecretSpec(mapping.password)
+    keyFile = keyFile || (mapping.keyFile ?? "")
+    createIfMissing = false
+    console.info("[apex.cred] using the KDBX of credential-use (migrated): cred.kdbx.path can set it explicitly")
+  }
+  if (!password && !keyFile) console.warn("[apex.cred] cred.kdbx enabled but its password/keyFile does not resolve: the credential file cannot be opened")
+  return {
+    path,
+    password: password ?? "",
+    keyFile: keyFile || undefined,
+    createIfMissing,
+    group: config.group,
+    watch: config.kdbx.watch,
+    writeGuard: credentialUseWriteRefusal,
   }
 }
 
-export function register(ctx: Plugin.Context, config: CredConfig & { enabled?: boolean }): Effect.Effect<void, never, Scope.Scope> {
+export function register(ctx: Plugin.Context, config: CredConfigInput, options: CredOptions = {}): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     if (!config.enabled) return
     const store = createCredStore({ key: resolveKey("").key, minLength: config.minLength })
-    const source = config.kdbx?.enabled ? kdbxSource(config.kdbx, store) : null
+    const file = config.kdbx?.enabled ? new CredFile(fileConfigOf(config, options.credentialUse)) : null
 
-    if (source) {
-      yield* Effect.promise(() => source.load())
+    if (file) {
+      // Primera carga del índice; un fallo (fichero ausente, contraseña mal) deja el índice vacío y avisa.
+      yield* Effect.promise(async () => {
+        try {
+          const count = await file.read((kdbx) => syncKdbxToStore(kdbx, store))
+          gaugeStat("cred", "watched", count)
+        } catch (error) {
+          console.warn(`[apex.cred] cannot read the credential file ${file.path}: ${String((error as Error)?.message ?? error)}`)
+        }
+      })
+      // Cada cambio (escritura propia o externa): índice al día y aviso en el bus, sin valores.
+      file.onChange((changes) => {
+        void file
+          .read((kdbx) => syncKdbxToStore(kdbx, store))
+          .catch((error) => console.warn(`[apex.cred] could not refresh the index: ${String((error as Error)?.message ?? error)}`))
+        emitChanges(changes)
+      })
+      file.watchFile()
+      yield* registerCredCapture(ctx, { store, file, minLength: config.minLength })
+      const directory = ctx.location?.directory ?? process.cwd()
+      const tools = credToolSpecs({
+        store,
+        file,
+        ui: options.ui ?? UNWIRED_UI,
+        proxy: options.proxy ?? UNWIRED_PROXY,
+        directory,
+        minLength: config.minLength,
+        approval: config.approval,
+        redact: (text: string) => getCredRedactor()?.(text) ?? text,
+      })
+      yield* ctx.tool.transform((editor) => {
+        for (const spec of tools) editor.add(spec as never)
+      })
     } else {
-      // Secretos de /cred (< 1.0) sin KDBX: se siguen redactando.
+      // Secretos de /cred (< 1.0) sin KDBX: se siguen redactando, en solo lectura.
       const persisted = yield* ctx.storage.get(STORAGE_KEY)
       if (persisted && typeof persisted === "object") store.load(persisted as Record<string, string>)
     }
@@ -127,69 +223,17 @@ export function register(ctx: Plugin.Context, config: CredConfig & { enabled?: b
     setActiveCredStore(store)
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
-        source?.close()
+        file?.close()
         if (getActiveCredStore() === store) setActiveCredStore(null)
       }),
     )
   })
 }
 
-/**
- * El .kdbx abierto en solo lectura (nunca se crea ni se guarda desde apex) y, con `watch`,
- * recargado cuando cambia. Si aún no existe (lo crea credential-use-mcp con su primera alta),
- * se abre en cuanto aparezca.
- */
-function kdbxSource(config: CredConfig["kdbx"], store: CredStore): { load(): Promise<void>; close(): void } {
-  const path = expandHome(config.path)
-  const password = resolveSecretSpec(config.password)
-  const keyFile = config.keyFile ? expandHome(config.keyFile) : undefined
-  let kdbx: KdbxStore | null = null
-  let stamp: string | null = null
-  let watcher: FSWatcher | null = null
-  let timer: ReturnType<typeof setTimeout> | null = null
-  let closed = false
-
-  const load = async (): Promise<void> => {
-    if (!password && !keyFile) return
-    const now = fileStamp(path)
-    if (now === null || now === stamp) return
-    stamp = now
-    try {
-      if (kdbx) await kdbx.reload()
-      else kdbx = await openKdbxStore({ path, password, keyFile, createIfMissing: false })
-      if (!closed) {
-        syncKdbxToStore(kdbx, store)
-        gaugeStat("cred", "watched", Array.from(kdbx.entries()).length)
-      }
-    } catch (error) {
-      // Guardado a medias o contraseña cambiada: se conserva el último índice válido.
-      console.warn(`[apex.cred] cannot read the KDBX ${path}, keeping the last good index: ${String(error)}`)
-    }
-  }
-
-  if (!password && !keyFile) {
-    console.warn("[apex.cred] KDBX enabled but its password/keyFile does not resolve; nothing to redact from it")
-  } else if (config.watch) {
-    try {
-      // Se vigila el DIRECTORIO: los guardados escriben un temporal y renombran.
-      watcher = fsWatch(dirname(path), () => {
-        if (timer) clearTimeout(timer)
-        timer = setTimeout(() => void load(), 400)
-      })
-      watcher.on("error", (error) => console.warn(`[apex.cred] KDBX watcher error: ${String(error)}`))
-    } catch (error) {
-      console.warn(`[apex.cred] cannot watch the KDBX directory: ${String(error)}`)
-    }
-  }
-
-  return {
-    load,
-    close: () => {
-      closed = true
-      if (timer) clearTimeout(timer)
-      watcher?.close()
-      kdbx?.close()
-      kdbx = null
-    },
-  }
+function emitChanges(changes: CredChange[]): void {
+  void busEmit(
+    "credentials.changed",
+    { changes: changes.map((change) => ({ action: change.action, name: change.name, source: change.source, ...(change.credential ? { credential: change.credential } : {}) })) },
+    "apex",
+  ).catch(() => undefined)
 }

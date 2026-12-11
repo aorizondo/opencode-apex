@@ -23,7 +23,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { compilePatterns, DEFAULT_BUNDLES, type PatternDefinition } from "./core/patterns.js"
 import { createRedactEngine, type RedactEngine } from "./core/redact.js"
 import { resolveKey } from "./core/crypto.js"
-import { getActiveCredStore } from "./core/cred.js"
+import { getActiveCredStore, setCredMarkerSource, setCredRedactor } from "./core/cred.js"
 import type { RedactConfig } from "./core/config.js"
 import { countDistinctStat, countStat } from "./core/tour-stats.js"
 
@@ -107,6 +107,10 @@ export function register(
 
     const { engine, patterns, allowlist } = compileRedactConfig(config)
     const key = resolveKey(config.key).key
+    // Marcadores que reveal (apex_cred_reveal) construye con la misma clave, prefijo y sufijo que este motor.
+    setCredMarkerSource({ key, prefix: config.prefix, suffix: config.suffix })
+    // Texto que apex envía a la UI (títulos, motivos de cred.*) pasa por este mismo motor.
+    setCredRedactor((text) => engine.redactText(text, "cred"))
 
     // Motores precompilados para el RPC (evita recompilar y re-resolver la clave
     // en cada llamada).

@@ -95,7 +95,7 @@ export interface EventsToolsConfig {
 }
 
 export interface CredKdbxConfig {
-  /** Redactar los secretos de este .kdbx (el de credential-use-mcp; interoperable con KeePassXC). */
+  /** apex guarda y redacta los secretos de este .kdbx (interoperable con KeePassXC). */
   enabled: boolean
   /** Ruta al .kdbx. Soporta ~. */
   path: string
@@ -103,17 +103,25 @@ export interface CredKdbxConfig {
   password: string
   /** Fichero de clave opcional. */
   keyFile: string
-  /** Que credential-use-mcp (extras) cree el .kdbx si no existe; apex nunca lo escribe. */
+  /** Crear el .kdbx en la primera alta (nunca la migración desde credential-use). */
   createIfMissing: boolean
-  /** Recargar cuando el fichero cambie en disco (interop con apps externas). */
+  /** Avisar de los cambios hechos fuera (KeePassXC, otro proceso). */
   watch: boolean
-  /** Grupo KDBX donde credential-use-mcp (extras) guarda las entradas nuevas. */
-  group: string
+}
+
+export interface CredApprovalConfig {
+  /** Minutos de una aprobación de proxy por tiempo (reveal y show siempre son de una vez). */
+  minutes: number
+  /** Peticiones de una aprobación por número (0: sin límite de peticiones). */
+  uses: number
 }
 
 export interface CredConfig {
-  /** Secretos más cortos no se redactan (ver core/cred.ts). */
+  /** Secretos más cortos no se redactan del fichero (ver core/cred.ts). */
   minLength: number
+  /** Grupo KDBX donde apex guarda las entradas nuevas (formato de credential-use). */
+  group: string
+  approval: CredApprovalConfig
   kdbx: CredKdbxConfig
 }
 
@@ -209,7 +217,6 @@ const DEFAULT_CRED_KDBX = {
   keyFile: "",
   createIfMissing: true,
   watch: true,
-  group: "apex",
 }
 
 const credKdbxConfigSchema = z.object({
@@ -219,19 +226,25 @@ const credKdbxConfigSchema = z.object({
   keyFile: z.string().default(DEFAULT_CRED_KDBX.keyFile),
   createIfMissing: z.boolean().default(DEFAULT_CRED_KDBX.createIfMissing),
   watch: z.boolean().default(DEFAULT_CRED_KDBX.watch),
-  group: z.string().default(DEFAULT_CRED_KDBX.group),
 })
 
 const credConfigSchema = z.object({
   minLength: z.number().int().positive().default(6),
+  group: z.string().min(1).default("credential-use"),
+  approval: z
+    .object({
+      minutes: z.number().int().positive().default(15),
+      uses: z.number().int().nonnegative().default(0),
+    })
+    .default(() => ({ minutes: 15, uses: 0 })),
   kdbx: credKdbxConfigSchema.default(() => ({ ...DEFAULT_CRED_KDBX })),
 })
 
 const envRecordSchema = z.record(z.string(), z.string())
 
 const extrasConfigSchema = z.object({
-  // credential-use-mcp: altas/cambios de credenciales por formulario y proxies autenticados
-  // con aprobación. "auto": activo cuando cred.kdbx lo está (mismo fichero).
+  // 2.1: apex absorbió credential-use-mcp (cred.*, apex_cred_*). Estas claves se aceptan para no romper
+  // configs antiguas, pero ya no inyectan nada: extras.ts avisa y migra la ruta y la contraseña (core/cred-migrate.ts).
   credentialUse: z
     .object({
       enabled: z.union([z.boolean(), z.literal("auto")]).default("auto"),
@@ -658,7 +671,7 @@ const agentPromptSchema = z.object({
 
 export const apexConfigSchema = z.object({
   redact: redactConfigSchema.default(() => ({ mode: "strict" as const, patterns: [], bundles: [...DEFAULT_BUNDLES], minConfidence: "medium" as const, allowlist: [], prefix: "[SECRET:", suffix: "]", key: "", restore: { toolInput: true } })),
-  cred: credConfigSchema.default(() => ({ minLength: 6, kdbx: { ...DEFAULT_CRED_KDBX } })),
+  cred: credConfigSchema.default(() => credConfigSchema.parse({})),
   extras: extrasConfigSchema.default(() => extrasConfigSchema.parse({})),
   events: eventsConfigSchema.default(() => ({ routing: "all" as const, subscriptions: [], server: {}, tools: defaultEventsTools() })),
   advisor: advisorConfigSchema.default(() => ({

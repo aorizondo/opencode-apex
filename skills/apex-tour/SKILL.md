@@ -67,9 +67,9 @@ every step can be skipped; `/apex-tour <step>` teaches one step.
    - Say what arrived when the event wakes you. Then clean up: `apex_unsubscribe` for that
      subscription and `apex_webhook` `{action: "delete", id}`.
 
-6. **Credentials (if credential-use is installed).** Explain that a secret can be typed in
-   a form the agent never sees, and that the agent can use it through a proxy. Do not
-   ask for a real secret in chat.
+6. **Credentials (if `cred.kdbx.enabled` is on).** Explain that a secret can be typed in
+   a form the agent never sees, and that the agent can use it through a proxy
+   (`apex_cred_*`, skill apex-credentials). Do not ask for a real secret in chat.
 
 7. **What changed** (update mode only). Give the top changes of 2.0 in at most 5 short
    lines, then point to `docs/MIGRATION-2.0.md` in the apex package:

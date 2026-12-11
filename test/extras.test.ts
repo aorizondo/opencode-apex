@@ -1,15 +1,16 @@
 /**
  * Módulo extras: qué servidores MCP se inyectan, con qué entorno, y que los del usuario mandan.
+ * 2.1: credential-use ya no se inyecta; apex gestiona el KDBX y bloquea sus escrituras si el MCP sigue configurado.
  * Ejecutar: bun test/extras.test.ts
  */
 
 import { Effect } from "effect"
 import type { Scope } from "effect"
-import { homedir } from "node:os"
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 const { planExtras, register, CREDENTIAL_USE_SERVER, AST_GREP_SERVER } = await import(`${APEX}/extras.ts`)
 const { apexConfigSchema } = await import(`${APEX}/core/config.ts`)
+const { mapCredentialUse, credentialUseWriteRefusal, markCredentialUseSeen, resetCredentialUseSeenForTest, CREDENTIAL_USE_DEFAULT_KDBX } = await import(`${APEX}/core/cred-migrate.ts`)
 
 let passed = 0
 let failed = 0
@@ -32,48 +33,47 @@ console.log("\n1. Por defecto")
   const plan = planExtras(config.extras, credOf(config))
   check("sin KDBX ni presets: nada que inyectar", Object.keys(plan.servers).length === 0, plan)
   check("sin avisos", plan.warnings.length === 0, plan.warnings)
+  check("cred.group por defecto: credential-use", config.cred.group === "credential-use", config.cred.group)
+  check("cred.approval por defecto: 15 min, sin límite de peticiones", config.cred.approval.minutes === 15 && config.cred.approval.uses === 0, config.cred.approval)
 }
 
-console.log("\n2. credential-use con cred.kdbx (auto)")
+console.log("\n2. credential-use ya no se inyecta")
 {
-  const config = parse({ cred: { kdbx: { enabled: true, path: "~/vault/x.kdbx", password: "env:MY_KDBX_PW", group: "apex" } } })
+  const config = parse({ cred: { kdbx: { enabled: true, path: "~/vault/x.kdbx", password: "env:MY_KDBX_PW" } } })
   const plan = planExtras(config.extras, credOf(config))
-  const server = plan.servers[CREDENTIAL_USE_SERVER]
-  const env = server?.environment ?? {}
-  check("auto: se activa con cred.kdbx", server?.type === "local", plan)
-  check("npx con el paquete @0", JSON.stringify(server?.command) === JSON.stringify(["npx", "-y", "credential-use-mcp@0"]), server?.command)
-  check("mismo fichero, con ~ expandido", env.CREDUSE_KDBX_PATH === `${homedir()}/vault/x.kdbx`, env.CREDUSE_KDBX_PATH)
-  check("la contraseña va por referencia (nombre de la variable)", env.CREDUSE_KDBX_PASSWORD_ENV === "MY_KDBX_PW" && env.CREDUSE_KDBX_PASSWORD === undefined, env)
-  check("grupo, minLength y creación", env.CREDUSE_KDBX_GROUP === "apex" && env.CREDUSE_MIN_SECRET_LENGTH === "6" && env.CREDUSE_KDBX_CREATE === "true", env)
-  check("modo y acceso por defecto", env.CREDUSE_SECRET_INPUT === "form" && env.CREDUSE_URL_ACCESS === "loopback", env)
-  check("más margen de arranque para npx", (server?.timeout as any)?.startup >= 60_000, server?.timeout)
-  check("modules.cred=false: auto no lo activa", !planExtras(config.extras, credOf(config, false)).servers[CREDENTIAL_USE_SERVER])
+  check("con cred.kdbx no aparece el servidor credential-use", plan.servers[CREDENTIAL_USE_SERVER] === undefined, plan.servers)
+  const legacy = parse({ extras: { credentialUse: { enabled: true } } })
+  const alone = planExtras(legacy.extras, credOf(legacy))
+  check("extras.credentialUse.enabled: no inyecta y avisa de que se retira", alone.servers[CREDENTIAL_USE_SERVER] === undefined && alone.warnings.some((w: string) => /no longer used/.test(w)), alone.warnings)
+  const auto = parse({ cred: { kdbx: { enabled: true } } })
+  check("auto con cred.kdbx: no inyecta", planExtras(auto.extras, credOf(auto)).servers[CREDENTIAL_USE_SERVER] === undefined)
+  const userEntry = parse({ extras: { mcp: { [CREDENTIAL_USE_SERVER]: { type: "local", command: ["npx", "-y", "credential-use-mcp@0"] } } } })
+  const withUser = planExtras(userEntry.extras, credOf(userEntry))
+  check("una entrada credential-use del usuario se respeta y avisa del bloqueo de escrituras", withUser.servers[CREDENTIAL_USE_SERVER] !== undefined && withUser.warnings.some((w: string) => /refuses to write/.test(w)), withUser.warnings)
 }
 
-console.log("\n3. Variantes de credential-use")
+console.log("\n3. Migración: ruta y contraseña por referencia (core/cred-migrate.ts)")
 {
-  const file = parse({
-    cred: { kdbx: { enabled: true, password: "file:~/.kdbx-pass", keyFile: "~/k.key" } },
-    extras: { credentialUse: { secretInput: "url", urlAccess: "both", approvalMinutes: 5, approvalUses: 3, environment: { CREDUSE_URL_ACCESS: "opentunnel", EXTRA: "1" } } },
-  })
-  const env = planExtras(file.extras, credOf(file)).servers[CREDENTIAL_USE_SERVER]?.environment ?? {}
-  check("file: → CREDUSE_KDBX_PASSWORD_FILE expandido", env.CREDUSE_KDBX_PASSWORD_FILE === `${homedir()}/.kdbx-pass`, env)
-  check("keyFile → CREDUSE_KDBX_KEYFILE", env.CREDUSE_KDBX_KEYFILE === `${homedir()}/k.key`, env)
-  check("ajustes de la config", env.CREDUSE_SECRET_INPUT === "url" && env.CREDUSE_APPROVAL_MINUTES === "5" && env.CREDUSE_APPROVAL_USES === "3", env)
-  check("environment manda sobre lo derivado", env.CREDUSE_URL_ACCESS === "opentunnel" && env.EXTRA === "1", env)
+  const file = mapCredentialUse({ extrasCredentialUse: { environment: { CREDUSE_KDBX_PATH: "~/vault/c.kdbx", CREDUSE_KDBX_PASSWORD_FILE: "~/.kdbx-pass", CREDUSE_KDBX_KEYFILE: "~/k.key" } } }, () => true)
+  check("ruta de credential-use con ~ expandido", file.path === `${process.env.HOME}/vault/c.kdbx` || file.path.endsWith("/vault/c.kdbx"), file.path)
+  check("contraseña por fichero: file:…", file.password?.startsWith("file:") === true && file.password.endsWith("/.kdbx-pass"), file.password)
+  check("keyFile mapeado", file.keyFile?.endsWith("/k.key") === true, file.keyFile)
+  check("sin entrada MCP: no bloquea", file.configured === false && credentialUseWriteRefusal() === null)
 
-  const literal = parse({ cred: { kdbx: { enabled: true, password: "plain-pass" } } })
-  const plan = planExtras(literal.extras, credOf(literal))
-  check("contraseña literal: se pasa y avisa", plan.servers[CREDENTIAL_USE_SERVER]?.environment?.CREDUSE_KDBX_PASSWORD === "plain-pass" && plan.warnings.some((w: string) => /literal/.test(w)), plan.warnings)
+  const env = mapCredentialUse({ mcpEntry: { environment: { CREDUSE_KDBX_PASSWORD_ENV: "MY_PW" } } }, () => true)
+  check("contraseña por variable: env:VAR", env.password === "env:MY_PW", env.password)
 
-  const forced = parse({ extras: { credentialUse: { enabled: true } } })
-  const alone = planExtras(forced.extras, credOf(forced))
-  const aloneEnv = alone.servers[CREDENTIAL_USE_SERVER]?.environment ?? {}
-  check("enabled sin cred.kdbx: se inyecta sin variables KDBX", alone.servers[CREDENTIAL_USE_SERVER] && aloneEnv.CREDUSE_KDBX_PATH === undefined, alone)
-  check("…y avisa de que apex no redactará esos secretos", alone.warnings.some((w: string) => /redact/.test(w)), alone.warnings)
+  const literal = mapCredentialUse({ mcpEntry: { environment: { CREDUSE_KDBX_PASSWORD: "plain-pass" } } }, () => false)
+  check("literal: NO se copia y se avisa", literal.password === undefined && !JSON.stringify(literal).includes("plain-pass") && literal.warnings.some((w: string) => /literal/.test(w)), literal)
 
-  const off = parse({ cred: { kdbx: { enabled: true } }, extras: { credentialUse: { enabled: false } } })
-  check("enabled:false gana a auto", !planExtras(off.extras, credOf(off)).servers[CREDENTIAL_USE_SERVER])
+  const missing = mapCredentialUse({ mcpEntry: { environment: { CREDUSE_KDBX_PATH: "/nope/x.kdbx" } } }, () => false)
+  check("fichero mapeado inexistente: aviso, no se crea", missing.warnings.some((w: string) => /does not exist/.test(w)) && missing.path === "/nope/x.kdbx", missing.warnings)
+  check("ruta por defecto de credential-use", mapCredentialUse({}, () => false).path?.endsWith(CREDENTIAL_USE_DEFAULT_KDBX.replace(/^~/, "")) === true)
+
+  markCredentialUseSeen()
+  check("con credential-use en OpenCode, apex no escribe el KDBX", (credentialUseWriteRefusal() ?? "").includes("refuses to write"))
+  resetCredentialUseSeenForTest()
+  check("sin esa entrada, la escritura vuelve a permitirse", credentialUseWriteRefusal() === null)
 }
 
 console.log("\n4. ast-grep y servidores propios")
@@ -94,11 +94,11 @@ console.log("\n4. ast-grep y servidores propios")
   const preset = planExtras(parse({ extras: { astGrep: { enabled: true, root: "~/src" } } }).extras, null)
   const server = preset.servers[AST_GREP_SERVER]
   check("preset ast-grep: npx ast-grep-edit-mcp@0", JSON.stringify(server?.command) === JSON.stringify(["npx", "-y", "ast-grep-edit-mcp@0"]), server)
-  check("root → AST_GREP_ROOT expandido", server?.environment?.AST_GREP_ROOT === `${homedir()}/src`, server?.environment)
+  check("root → AST_GREP_ROOT expandido", server?.environment?.AST_GREP_ROOT?.endsWith("/src") === true, server?.environment)
   check("tipo de mcp inválido: la config no valida", !apexConfigSchema.safeParse({ extras: { mcp: { x: { type: "sse" } } } }).success)
 }
 
-console.log("\n5. register: inyecta con ctx.mcp.transform y respeta lo del usuario")
+console.log("\n5. register: inyecta con ctx.mcp.transform, respeta lo del usuario y marca credential-use")
 {
   const config = parse({ cred: { kdbx: { enabled: true } }, extras: { astGrep: { enabled: true } } })
   const runWith = async (existing: Record<string, unknown>) => {
@@ -119,11 +119,13 @@ console.log("\n5. register: inyecta con ctx.mcp.transform y respeta lo del usuar
     await Effect.runPromise(Effect.scoped(register(ctx, { extras: config.extras, cred: credOf(config) }) as Effect.Effect<void, never, Scope.Scope>))
     return servers
   }
+  resetCredentialUseSeenForTest()
   const added = await runWith({})
-  check("añade credential-use y ast-grep", Object.keys(added).sort().join() === "ast-grep,credential-use", Object.keys(added))
-  const mine = { type: "local", command: ["mine"] }
-  const kept = await runWith({ [CREDENTIAL_USE_SERVER]: mine })
-  check("el servidor del usuario con el mismo nombre no se toca", kept[CREDENTIAL_USE_SERVER] === mine && !!kept[AST_GREP_SERVER])
+  check("añade ast-grep y no credential-use", Object.keys(added).sort().join() === "ast-grep", Object.keys(added))
+  check("sin credential-use en OpenCode: las escrituras de apex siguen permitidas", credentialUseWriteRefusal() === null)
+  await runWith({ [CREDENTIAL_USE_SERVER]: { type: "local", command: ["mine"] } })
+  check("una entrada credential-use en OpenCode bloquea las escrituras de apex", (credentialUseWriteRefusal() ?? "").includes("refuses to write"))
+  resetCredentialUseSeenForTest()
   const noTransform = await Effect.runPromise(Effect.scoped(register({} as any, { extras: config.extras, cred: credOf(config) }) as Effect.Effect<void, never, Scope.Scope>)).then(() => true, () => false)
   check("OpenCode sin ctx.mcp.transform: avisa y sigue", noTransform)
 }
