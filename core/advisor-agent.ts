@@ -13,6 +13,9 @@ import { createHash } from "node:crypto"
 import { Effect } from "effect"
 import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
+import { composeAgentPrompt, type AgentPromptOptions } from "./agent-prompt.js"
+import { nativeAsks } from "./native-tools.js"
+import { currentToolsetMode, registerHiddenSpec, type ToolsetMode } from "./hidden-agent.js"
 
 /** Huella corta (sha256, 12 hex) de un prompt: cambia con su texto. */
 export function promptFingerprint(text: string): string {
@@ -79,12 +82,17 @@ No other tool; no free text for decisions.`
  */
 export function ensureAdvisorAgent(
   ctx: Plugin.Context,
-  options: { model?: string; system?: string; decisive: boolean },
+  options: { model?: string; system?: string; decisive: boolean } & AgentPromptOptions,
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
+    const scope = yield* Effect.scope
     const model = parseModelRef(options.model)
     // Prompt efectivo: el que se escribe en el agente y del que depende la huella de sus sesiones.
-    const system = options.system ?? advisorSystemPrompt(options.decisive)
+    // `agents.apex-advisor.prompt` pisa a `advisor.system`; `promptAppend` va al final (core/agent-prompt.ts).
+    const system = composeAgentPrompt(options.system ?? advisorSystemPrompt(options.decisive), {
+      prompt: options.prompt,
+      promptAppend: options.promptAppend,
+    })
     recordAdvisorPrompt(system)
 
     yield* ctx.agent.transform((editor) => {
@@ -108,15 +116,37 @@ export function ensureAdvisorAgent(
         // toda herramienta que invoque vuelve a pasar por estos permisos.
         // Fase 2 (LEARN.md, «Pistas», «Consulta», «Sesiones relacionadas»): las tres herramientas
         // que el advisor usa en background (respuesta a consultas, pistas, resumen de ficha).
-        agent.permissions = [
-          { action: "*", resource: "*", effect: "deny" },
-          { action: "execute", resource: "*", effect: "allow" },
-          { action: ADVISOR_TOOL_NAME, resource: "*", effect: "allow" },
-          ...ADVISOR_EXTRA_TOOLS.map((action) => ({ action, resource: "*", effect: "allow" })),
-        ] as never
+        agent.permissions = advisorPermissions(currentToolsetMode(ADVISOR_AGENT_ID)) as never
       })
     })
+    // Hook de sus `ask` (core/hidden-agent.ts): allowlist = execute y sus herramientas de decisión.
+    registerHiddenSpec({
+      agentID: ADVISOR_AGENT_ID,
+      allow: [
+        { action: "execute" },
+        { action: ADVISOR_TOOL_NAME },
+        ...ADVISOR_EXTRA_TOOLS.map((action) => ({ action })),
+      ],
+      rules: (mode) => advisorPermissions(mode),
+      recordPrompt: recordAdvisorPrompt,
+      scope,
+    })
   })
+}
+
+/**
+ * Permisos del advisor. Toolset = la herramienta de decisión y `execute`; el resto denegado.
+ * En `zen-safe` (modelo gratis de Zen, core/hidden-agent.ts) cada herramienta nativa queda como `ask`
+ * después del `*` deny: ninguna nativa se deniega en config, y el hook decide.
+ */
+export function advisorPermissions(mode: ToolsetMode = "strip"): { action: string; resource: string; effect: "allow" | "deny" | "ask" }[] {
+  return [
+    { action: "*", resource: "*", effect: "deny" },
+    ...(mode === "zen-safe" ? nativeAsks() : []),
+    { action: "execute", resource: "*", effect: "allow" },
+    { action: ADVISOR_TOOL_NAME, resource: "*", effect: "allow" },
+    ...ADVISOR_EXTRA_TOOLS.map((action) => ({ action, resource: "*", effect: "allow" as const })),
+  ]
 }
 
 /** "providerID/modelID" → Model.Ref. Devuelve null si el formato no es válido. */

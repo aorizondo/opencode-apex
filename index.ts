@@ -222,6 +222,7 @@ export default Plugin.define({
       if (swarmOn) {
         yield* registerSwarm(ctx, {
           config: validatedConfig.swarm ?? {},
+          prompts: validatedConfig.agents,
           modules: {
             events: moduleConfigs.events.enabled,
             endpoints: validatedConfig.modules?.endpoints ?? true,
@@ -329,7 +330,7 @@ export default Plugin.define({
           (validatedConfig.modules?.ui ?? false)
             ? { clash: validatedConfig.ui.forms && validatedConfig.ui.clashForm, breaker: validatedConfig.ui.forms && validatedConfig.ui.breakerForm }
             : undefined
-        yield* registerAdvisor(ctx, moduleConfigs.advisor, { grants: grantsConfig, forms: uiForms, plan: planOn })
+        yield* registerAdvisor(ctx, moduleConfigs.advisor, { grants: grantsConfig, forms: uiForms, plan: planOn, prompts: validatedConfig.agents })
         // Memoria administrada por el agente (apexlearn): tools de la wiki y órdenes permanentes.
         if (moduleConfigs.advisor.learn?.enabled ?? true) {
           yield* registerMemory(ctx, { wikiDir: moduleConfigs.advisor.learn?.wiki?.dir ?? defaultWikiDir() })

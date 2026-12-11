@@ -59,6 +59,8 @@ import {
   type Tier,
 } from "./core/model-tiers.js"
 import { loadPackagedSkills } from "./core/skills.js"
+import { composeAgentPrompt } from "./core/agent-prompt.js"
+import type { AgentPromptConfig } from "./core/config.js"
 import { ADVICE_TOOL, decideRole, denyMessage, rolePolicies } from "./core/swarm-policy.js"
 import { recordDecision } from "./guard.js"
 import { ruleLabel, type GuardEffect } from "./core/guard.js"
@@ -378,7 +380,12 @@ interface ExecutionFailed {
 
 export function register(
   ctx: Plugin.Context,
-  options: { config: SwarmConfig; modules: { events: boolean; endpoints: boolean; guard: boolean; advisor: boolean; plan?: boolean } },
+  // `prompts`: `agents.<id>` de la config de apex; `promptAppend` va después de `swarm.house` (core/agent-prompt.ts).
+  options: {
+    config: SwarmConfig
+    modules: { events: boolean; endpoints: boolean; guard: boolean; advisor: boolean; plan?: boolean }
+    prompts?: Record<string, AgentPromptConfig>
+  },
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     const { config } = options
@@ -438,7 +445,12 @@ export function register(
           agent.name = role.name as never
           agent.mode = role.mode
           agent.hidden = false
-          agent.system = role.mode === "primary" && extra ? `${role.system}\n\n${extra}` : role.system
+          // Prompt de apex por rol: `prompt` reemplaza role.system; tras él, las reglas extra (solo primarios)
+          // y al final `promptAppend`. El `system` nativo de OpenCode gana sobre todo esto (core/agent-prompt.ts).
+          const own = options.prompts?.[role.id]
+          const head = composeAgentPrompt(role.system, { prompt: own?.prompt })
+          const withExtra = role.mode === "primary" && extra ? `${head}\n\n${extra}` : head
+          agent.system = composeAgentPrompt(withExtra, { promptAppend: own?.promptAppend })
           const description = ROLE_DESCRIPTIONS[role.id]
           if (description) agent.description = description
           const model = models[role.id]

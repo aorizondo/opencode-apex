@@ -174,8 +174,13 @@ export interface ApexConfig {
   plan: z.infer<typeof planConfigSchema>
   tour: z.infer<typeof tourConfigSchema>
   ui: z.infer<typeof uiConfigSchema>
+  /** Prompt por agente de apex (`agents.<id>`): `prompt` reemplaza y `promptAppend` añade al final. */
+  agents: Record<string, AgentPromptConfig>
   modules: Record<string, boolean>
 }
+
+/** `agents.<id>` de la config de apex: prompt de reemplazo y texto de cola. Ver core/agent-prompt.ts. */
+export type AgentPromptConfig = { prompt?: string; promptAppend?: string }
 
 // ============================================================================
 // Esquema Zod (Standard Schema compatible)
@@ -647,6 +652,11 @@ const uiConfigSchema = z.object({
   panel: panelConfigSchema.default(() => panelConfigSchema.parse({})),
 })
 
+const agentPromptSchema = z.object({
+  prompt: z.string().optional(),
+  promptAppend: z.string().optional(),
+})
+
 export const apexConfigSchema = z.object({
   redact: redactConfigSchema.default(() => ({ mode: "strict" as const, patterns: [], bundles: [...DEFAULT_BUNDLES], minConfidence: "medium" as const, allowlist: [], prefix: "[SECRET:", suffix: "]", key: "", restore: { toolInput: true } })),
   cred: credConfigSchema.default(() => ({ minLength: 6, kdbx: { ...DEFAULT_CRED_KDBX } })),
@@ -702,6 +712,7 @@ export const apexConfigSchema = z.object({
   plan: planConfigSchema.default(() => planConfigSchema.parse({})),
   tour: tourConfigSchema.default(() => tourConfigSchema.parse({})),
   ui: uiConfigSchema.default(() => uiConfigSchema.parse({})),
+  agents: z.record(z.string(), agentPromptSchema).default(() => ({})),
   browser: browserConfigSchema.default(() => ({
     mode: "auto" as const,
     cdpUrl: "auto",

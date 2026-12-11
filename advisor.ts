@@ -24,9 +24,10 @@ import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { homedir } from "node:os"
 import { ADVISOR_AGENT_ID, ADVISOR_TOOL_NAME, ensureAdvisorAgent } from "./core/advisor-agent.js"
+import { registerHiddenAgentAsks } from "./core/hidden-agent.js"
 import { recordAdvisorGrant } from "./core/grants.js"
 import { markForcedAsk } from "./core/forced-ask.js"
-import type { GrantsConfig } from "./core/config.js"
+import type { AgentPromptConfig, GrantsConfig } from "./core/config.js"
 import { createLearnController, defaultLearnState, liveLearnDeps, registerLearn, type LearnController, type LearnSettings } from "./learn.js"
 import { idleOrderWarning } from "./core/learn-proposals.js"
 import { claimForInstance } from "./core/event-claim.js"
@@ -479,10 +480,13 @@ export function register(
   config: AdvisorConfig,
   // Permisos dinámicos (core/grants.ts): un allow del advisor puede recordarse como grant.
   // `plan`: modules.plan is on. Off, the advisor never reads the registry for a root's plan.
-  options: { grants?: GrantsConfig; forms?: AdvisorFormsOptions; plan?: boolean } = {},
+  // `prompts`: `agents.<id>` de la config de apex (prompt y promptAppend por agente).
+  options: { grants?: GrantsConfig; forms?: AdvisorFormsOptions; plan?: boolean; prompts?: Record<string, AgentPromptConfig> } = {},
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     if (!config.enabled) return
+    // Antes que nada del advisor: los `ask` de los agentes ocultos de apex los resuelve apex (core/hidden-agent.ts).
+    yield* registerHiddenAgentAsks(ctx)
     const planOn = options.plan ?? false
     const grantsOptions = options.grants?.enabled && options.grants.fromAdvisor ? options.grants : undefined
     // Formularios de choque y cortacircuitos (docs/design/UI.md, fase 2). Sin ui.ts (modules.ui) no se crean.
@@ -612,11 +616,18 @@ export function register(
         ...(librarianModel ? { librarianModel } : {}),
         ...(config.learn?.wiki?.dir ? { wikiDir: config.learn.wiki.dir } : {}),
         ...(config.librarian?.nightly ? { nightly: config.librarian.nightly } : {}),
+        prompt: options.prompts?.["apex-librarian"],
       })
     }
 
     // 1. Agente advisor dedicado (upsert)
-    yield* ensureAdvisorAgent(ctx, { model: startModel, system: config.system, decisive })
+    yield* ensureAdvisorAgent(ctx, {
+      model: startModel,
+      system: config.system,
+      decisive,
+      prompt: options.prompts?.[ADVISOR_AGENT_ID]?.prompt,
+      promptAppend: options.prompts?.[ADVISOR_AGENT_ID]?.promptAppend,
+    })
 
     // 2. Herramientas del advisor (decisión, respuesta, pista, resumen) y de los agentes de trabajo
     yield* registerAdvisorTool(ctx)

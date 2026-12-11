@@ -126,6 +126,7 @@ import {
   type RewriteInput,
   type StageInput,
 } from "./core/learn-librarian.js"
+import type { AgentPromptConfig } from "./core/config.js"
 import {
   isAdvisorSession,
   isUnwatchedSession,
@@ -946,12 +947,14 @@ function argumentOf(prompt: unknown): string {
 export function registerLearn(
   ctx: Plugin.Context,
   controller: LearnController,
-  options: { readonly librarianModel?: string; readonly wikiDir?: string; readonly nightly?: string } = {},
+  options: { readonly librarianModel?: string; readonly wikiDir?: string; readonly nightly?: string; readonly prompt?: AgentPromptConfig } = {},
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     yield* ensureLibrarianAgent(ctx, {
       ...(options.librarianModel ? { model: options.librarianModel } : {}),
       ...(options.wikiDir ? { wikiDir: options.wikiDir } : {}),
+      ...(options.prompt?.prompt ? { prompt: options.prompt.prompt } : {}),
+      ...(options.prompt?.promptAppend ? { promptAppend: options.prompt.promptAppend } : {}),
     })
     yield* registerLibrarianTool(ctx, (sessionID, input) => controller.stage(sessionID, input))
     yield* registerLibrarianRewriteTool(ctx, (sessionID, input) => controller.rewrite(sessionID, input))

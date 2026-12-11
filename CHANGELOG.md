@@ -3,6 +3,17 @@
 All notable changes to `opencode-apex`. Format based on
 [Keep a Changelog](https://keepachangelog.com/); versioning follows [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- `agents.<id>` in `opencode-apex.jsonc`: `prompt` replaces apex's default prompt of `apex-librarian`, `apex-advisor` and the swarm roles; `promptAppend` adds text at the end. Native `agents.<id>.system` still wins. See [docs/AGENTS.md](docs/AGENTS.md).
+
+### Changed
+- `apex-librarian` prompt no longer says «Memory tools of other kinds: never» (permissions already govern it).
+- Librarian and advisor session rotation follows the EFFECTIVE system prompt (read with `ctx.agent.get`), so a native `agents.<id>.system` edit rotates the session too.
+- Hidden apex agents (`apex-librarian`, `apex-advisor`): apex resolves every `ask` they get (allow if on its allowlist, else deny), with each decision logged. Works with `modules.guard` off. See [docs/AGENTS.md](docs/AGENTS.md).
+- Toolset mode per hidden agent: `strip` by default; `zen-safe` (no native tool denied in config, every native tool an `ask` that the hook decides) when the effective model is a free OpenCode Zen model.
+
 ## [2.0.0] — 2026-12-10
 
 **Upgrade note.** Defaults changed: `modules.plan` is on, events from config subscriptions are silent notes

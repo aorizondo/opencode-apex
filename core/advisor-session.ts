@@ -22,6 +22,7 @@ import { randomUUID } from "node:crypto"
 import { Effect } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { ADVISOR_AGENT_ID, advisorPromptFingerprint } from "./advisor-agent.js"
+import { syncHiddenAgent } from "./hidden-agent.js"
 import { pluginLog } from "./plugin-log.js"
 import { closeRequest, REQUEST_CLOSE } from "./closing.js"
 import { noteAdvisorModel } from "./advisor-failover.js"
@@ -456,6 +457,8 @@ async function getOrCreateAdvisorSessionOnce(
   rootID: string,
   location?: string,
 ): Promise<string> {
+  // Prompt y modo EFECTIVOS, después del merge nativo: rotan la clave y la sesión (core/hidden-agent.ts).
+  await Effect.runPromise(syncHiddenAgent(ctx, ADVISOR_AGENT_ID)).catch(() => undefined)
   const directory = advisorDirectory(location)
   const fingerprint = advisorPromptFingerprint()
   const cacheKey = sessionKey(rootID, directory)
