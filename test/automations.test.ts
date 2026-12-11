@@ -1,7 +1,9 @@
 /**
- * Puente con automations: el servidor MCP Events (daemon/mcp.ts) en proceso, con el
- * cliente MCP oficial en 2026-07-28, y luego el daemon de verdad (/v1/mcp, /v1/events).
- * Como endpoints.test.ts, el túnel apunta a una API inalcanzable: nunca toca el real.
+ * Servidor MCP Events del daemon (daemon/mcp.ts) en proceso, con el cliente MCP oficial en
+ * 2026-07-28, y luego el daemon de verdad (/v1/mcp, /v1/events). Desde 2.1 OpenCode no usa
+ * esta ruta para las automations (lo sirve mcp/apex-events.ts por stdio, ver mcp-feed.test.ts);
+ * se prueba aquí mientras el daemon la conserva. Como endpoints.test.ts, el túnel apunta a
+ * una API inalcanzable: nunca toca el real.
  */
 
 import { mkdtempSync, readFileSync } from "node:fs"
@@ -13,7 +15,15 @@ import { z } from "zod"
 process.env.APEX_MCP_HEARTBEAT_MS = "200"
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 const { createEventsServer, mcpPath, EVENT_NAME } = await import(`${APEX}/daemon/mcp.ts`)
-const { mcpConfig } = await import(`${APEX}/endpoints.ts`)
+/** Entrada remota del daemon (la que OpenCode usaba hasta 2.1; ya no la registra el plugin). */
+const mcpConfig = (info: { port: number; token: string }, directory: string) => ({
+  type: "remote" as const,
+  url: `http://127.0.0.1:${info.port}${mcpPath(directory)}`,
+  headers: { authorization: `Bearer ${info.token}` },
+  oauth: false as const,
+  codemode: false,
+  protocol: "2026-07-28" as const,
+})
 const { daemonPaths } = await import(`${APEX}/daemon/shared.ts`)
 const { ensureDaemon } = await import(`${APEX}/core/daemon-client.ts`)
 
@@ -142,7 +152,7 @@ console.log("piezas")
 {
   const config = mcpConfig({ port: 4321, token: "abc" }, DIR)
   check(
-    "mcpConfig: remote, 2026-07-28, sin oauth ni codemode, URL del proyecto",
+    "entrada remota del daemon: 2026-07-28, sin oauth ni codemode, URL del proyecto",
     config.type === "remote" &&
       config.protocol === "2026-07-28" &&
       config.oauth === false &&

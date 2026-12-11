@@ -11,12 +11,13 @@
  * para procesos externos de larga duración.
  */
 
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import { emit as busEmit } from "./bus.js"
-import type { EventsHandles, IngestInput } from "../events.js"
+import type { EventsHandles, IngestInput, IngestOutput } from "../events.js"
 import type { ServerEndpoint } from "./server-endpoint.js"
 import type { ToolsRunInput } from "./tools-run.js"
 import { redactHandler } from "../redact.js"
+import { redactEvents, type EventItem } from "./event-privacy.js"
 
 const ANY = { type: "object", additionalProperties: true } as const
 
@@ -65,9 +66,24 @@ export const APEX_RPC_DEFINITION = {
     },
     /** Dónde y cómo llamar a este servidor (lo mismo que la tool apex_callback_endpoint). */
     "server.info": { input: ANY, output: ANY },
+    /**
+     * `{ events: [{ id, type, data }] }` → `{ events: [{ id, data, truncated }] }`: suelta, redacta y acota
+     * lo que el servidor MCP `apex` (mcp/) reenvía a las automations. Solo lo llama esa child, en su proyecto.
+     */
+    redact: {
+      input: {
+        type: "object",
+        properties: { events: { type: "array", items: { type: "object", additionalProperties: true } } },
+        required: ["events"],
+        additionalProperties: true,
+      },
+      output: ANY,
+    },
   },
   events: {
     "config.changed": { schema: ANY },
+    /** Un events.ingest aceptado: lo sirve el feed de OpenCode como `rpc.apex.ingested` (mcp/apex-events.ts). */
+    ingested: { schema: Schema.Record(Schema.String, Schema.Unknown) },
   },
 } as const
 
@@ -91,7 +107,7 @@ export function registerCentralRpc(
     const eventsOff = "the events module is disabled (modules.events=false)"
     const endpoint = (): ServerEndpoint | null => events?.endpoint() ?? null
 
-    yield* ctx.rpc.register(APEX_RPC_DEFINITION as never, {
+    const apexRpc = yield* ctx.rpc.register(APEX_RPC_DEFINITION as never, {
       ping: (rpcInput: { payload?: string }) =>
         Effect.succeed({ pong: rpcInput?.payload ?? "pong", timestamp: Date.now() }),
       status: () =>
@@ -116,8 +132,22 @@ export function registerCentralRpc(
                 delivered: [],
                 error: error instanceof Error ? error.message : String(error),
               })),
+            ).pipe(
+              // Un evento nuevo (no duplicado) va también al feed de OpenCode, para las automations del servidor MCP `apex`.
+              Effect.tap((output: IngestOutput) =>
+                output.accepted && output.duplicate !== true && !output.error
+                  ? announceIngested(output.eventID, rpcInput)
+                  : Effect.void,
+              ),
             )
           : Effect.succeed({ accepted: false, eventID: "", delivered: [], error: eventsOff }),
+      // Redacción para el servidor MCP `apex` (mcp/events-core.ts): el motor vive aquí, en el proceso.
+      redact: (rpcInput: { events?: EventItem[] }) =>
+        Effect.sync(() =>
+          redactHandler
+            ? { events: redactEvents(rpcInput?.events ?? [], (text) => redactHandler!({ text }).redacted) }
+            : { events: [], error: "the redact module is off (modules.redact): events are not delivered" },
+        ),
       "tools.run": (rpcInput: ToolsRunInput) =>
         events
           ? Effect.promise(() => events.toolsRun(rpcInput))
@@ -126,5 +156,11 @@ export function registerCentralRpc(
 
     // Emit a config.changed event on the bus for subscribers
     busEmit("config.changed", { modules }, "apex-rpc")
+
+    const announceIngested = (eventID: string, input: IngestInput) =>
+      (apexRpc.events.emit as unknown as (name: string, data: Record<string, unknown>) => Effect.Effect<unknown, unknown>)(
+        "ingested",
+        { id: eventID, source: input.source, ...(input.type ? { type: input.type } : {}), payload: input.payload, receivedAt: new Date().toISOString() },
+      ).pipe(Effect.catch(() => Effect.void))
   }) as Effect.Effect<void, never, import("effect").Scope.Scope>
 }

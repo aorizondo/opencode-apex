@@ -3,25 +3,24 @@
  * través del daemon de apex (daemon/main.ts):
  *
  * - apex_tunnel:  un puerto local en una ruta del túnel OpenTunnel (open/list/close, TTL)
- * - apex_webhook: un webhook con firma verificada que despierta al agente (create/list/delete)
+ * - apex_webhook: OBSOLETO (2.1): un webhook con firma verificada; usar apex_callback_create
  * - apex_daemon:  estado y parada del daemon
- * - servidor MCP `apex` (automations): registra en OpenCode el servidor MCP Events del
- *   daemon y le reenvía cada events.ingest aceptado, para triggers
- *   `{ type: "event", server: "apex", event: "apex.event" }`
+ * - servidor MCP `apex` (automations): entrada `local` que OpenCode lanza por stdio
+ *   (mcp/apex-events.ts). Sirve los eventos del bus de OpenCode, los events.ingest y los
+ *   callbacks como triggers `{ type: "event", server: "apex", event: ... }`. No usa puerto.
  *
  * El trabajo lo hace el daemon (un proceso por usuario, fuera del plugin, que OpenCode
- * descarga tras 60 min). Aquí solo se habla con él y se le dice cómo llegar al servidor
- * de este proyecto para los events.ingest de los webhooks.
+ * descarga tras 60 min). Aquí solo se habla con él.
  */
 
+import { fileURLToPath } from "node:url"
 import { Effect } from "effect"
 import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
-import { subscribe } from "./core/bus.js"
-import { mcpPath } from "./daemon/mcp.js"
-import { daemonPaths, type McpInfo } from "./daemon/shared.js"
+import { daemonPaths } from "./daemon/shared.js"
 import { ensureDaemon, hasRegistryEntries, serverTarget, type DaemonClient } from "./core/daemon-client.js"
 import type { ServerEndpoint } from "./core/server-endpoint.js"
+import { DEPRECATED_TOOL, deprecated, EVENTS_DEPRECATION, EVENTS_DEPRECATION_KEY } from "./core/deprecation.js"
 
 interface EndpointsInput {
   readonly version: string
@@ -33,32 +32,38 @@ interface EndpointsInput {
 
 /** Nombre del servidor MCP en OpenCode (el `server` de los triggers de automations). */
 export const MCP_SERVER = "apex"
-const PING_MS = Number(process.env.APEX_MCP_PING_MS ?? 60_000)
-/** Sondeo mientras el daemon no corre: solo lee su estado (sin modelo), para no perder el arranque. */
-const IDLE_PING_MS = Number(process.env.APEX_MCP_IDLE_PING_MS ?? 5_000)
 const NOT_RUNNING = "apex daemon is not running"
+/** Script del servidor MCP `apex` (stdio): OpenCode lo lanza con el binario que ejecuta el plugin. */
+export const EVENTS_SCRIPT = fileURLToPath(new URL("./mcp/apex-events.ts", import.meta.url))
 
-/** Entrada MCP de OpenCode para el servidor Events del daemon, solo para este proyecto. */
-export function mcpConfig(info: McpInfo, directory: string) {
-  return {
-    type: "remote" as const,
-    url: `http://127.0.0.1:${info.port}${mcpPath(directory)}`,
-    headers: { authorization: `Bearer ${info.token}` },
-    oauth: false as const,
-    // Sin tools: nada que pasar por Code Mode (y así no se añade ?codemode=false a la URL).
-    codemode: false,
-    // Events solo existe en 2026-07-28; sin "auto" no hay sondeo legacy que el daemon rechace.
-    protocol: "2026-07-28" as const,
+/**
+ * Entrada `local` de OpenCode para el servidor `apex`. El entorno lleva la REFERENCIA al password
+ * (nombre de variable o fichero+campo, como core/server-endpoint.ts), nunca su valor.
+ */
+export function mcpEntry(input: {
+  readonly directory: string
+  readonly home: string
+  readonly endpoint: ServerEndpoint
+  readonly execPath?: string
+  readonly script?: string
+}) {
+  const environment: Record<string, string> = {
+    BUN_BE_BUN: "1",
+    APEX_DIRECTORY: input.directory,
+    APEX_HOME: input.home,
   }
-}
-
-/** Lo que el bus de apex lleva en `apex:event` (lo emite events.ts al aceptar un ingest). */
-interface IngestedEvent {
-  eventID: string
-  source: string
-  type?: string
-  payload: Record<string, unknown>
-  location: string
+  if (input.endpoint.baseUrl) environment.APEX_SERVER_URL = input.endpoint.baseUrl
+  const password = input.endpoint.auth.password
+  if (password?.kind === "env" && password.env) environment.APEX_SERVER_PASSWORD_ENV = password.env
+  if (password?.kind === "file" && password.file) {
+    environment.APEX_SERVER_PASSWORD_FILE = password.file
+    environment.APEX_SERVER_PASSWORD_FIELD = password.field ?? "password"
+  }
+  return {
+    type: "local" as const,
+    command: [input.execPath ?? process.execPath, input.script ?? EVENTS_SCRIPT],
+    environment,
+  }
 }
 
 type Args = Record<string, unknown>
@@ -128,7 +133,7 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
       )
     }
 
-    if (input.automations) yield* registerAutomationsBridge(ctx, daemon)
+    if (input.automations) yield* registerAutomationsBridge(ctx, () => endpointOf(input))
 
     const tool = (definition: {
       name: string
@@ -205,7 +210,8 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
       name: "apex_webhook",
       description:
         "Public webhook URL that verifies each call, then delivers it via events.ingest to this project's subscriptions " +
-        "(wakes only prompt/resume ones; server password stays local). Pair with apex_subscribe filtering on source. create → {url, secretFile}; list; delete {id}.",
+        "(wakes only prompt/resume ones; server password stays local). Pair with apex_subscribe filtering on source. create → {url, secretFile}; list; delete {id}. " +
+        DEPRECATED_TOOL,
       properties: {
         action: { type: "string", enum: ["create", "list", "delete"] },
         name: { type: "string", description: "create: unique name (prefixes event IDs)" },
@@ -225,6 +231,7 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
       },
       required: ["action"],
       run: async (args, toolCtx) => {
+        deprecated(EVENTS_DEPRECATION_KEY, EVENTS_DEPRECATION)
         const client = await daemon()
         if (args.action === "list") return { webhooks: (await client.request<{ webhooks: unknown[] }>("GET", "/v1/state")).webhooks }
         if (args.action === "delete") return client.request("DELETE", `/v1/webhooks/${encodeURIComponent(String(args.id ?? ""))}`)
@@ -307,19 +314,19 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
   })
 }
 
+/** Dirección del servidor de OpenCode para el servidor MCP `apex` (null si el módulo events está apagado). */
+function endpointOf(input: EndpointsInput): ServerEndpoint {
+  if (!input.endpoint) throw new Error("the events module is off (modules.events): no OpenCode server for the apex MCP")
+  return input.endpoint()
+}
+
 /**
- * Puente con automations: el servidor MCP Events del daemon entra en la config MCP de
- * OpenCode como `apex` (URL de este proyecto), y cada events.ingest aceptado aquí se le
- * reenvía. La entrada necesita puerto y token del daemon, así que solo existe mientras el
- * daemon corre (OpenCode comprueba el tipo de evento al crear la automation). El daemon no se
- * lanza por el puente: lo arranca el primer uso real (apex_tunnel, apex_webhook, apex_daemon
- * o un events.ingest). Un sondeo lee su estado (sin spawn), añade la entrada en cuanto aparece
- * y recarga la MCP si el daemon cambió de puerto o token.
+ * Servidor MCP `apex` para las automations: entrada `local` en la config MCP de OpenCode que
+ * lanza mcp/apex-events.ts por stdio. No hay puerto ni recarga: el proceso lee el daemon al
+ * conectar. Con workspace no se registra (stdio arrancaría dentro del workspace y los watchers
+ * de automations no existen allí). Una entrada `apex` puesta a mano en la config manda.
  */
-function registerAutomationsBridge(
-  ctx: Plugin.Context,
-  daemon: (spawn?: boolean) => Promise<DaemonClient>,
-): Effect.Effect<void, never, Scope.Scope> {
+export function registerAutomationsBridge(ctx: Plugin.Context, endpoint: () => ServerEndpoint): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     const directory = ctx.location.directory
     const warn = (what: string, error: unknown) =>
@@ -330,50 +337,22 @@ function registerAutomationsBridge(
       warn("MCP bridge off", "this OpenCode has no ctx.mcp.transform")
       return
     }
+    if (!shouldRegisterMcp(ctx.location)) return
 
-    // Sin spawn: "not running" es el estado normal hasta el primer uso, no un aviso.
-    const fetchInfo = () =>
-      daemon(false)
-        .then((client) => client.request<McpInfo>("GET", "/v1/mcp"))
-        .catch((error) => {
-          if ((error as Error)?.message !== NOT_RUNNING) warn("daemon", error)
-          return null
-        })
-    let info = yield* Effect.promise(fetchInfo)
     let shadowed = false
-
     yield* mcp.transform((editor) => {
-      if (!info) return
       // Un `apex` puesto a mano en la config del usuario manda.
       if (editor.get(MCP_SERVER)) {
         if (!shadowed) warn("MCP bridge off", `an MCP server named "${MCP_SERVER}" is already configured`)
         shadowed = true
         return
       }
-      editor.set(MCP_SERVER, mcpConfig(info, directory) as never)
+      editor.set(MCP_SERVER, mcpEntry({ directory, home: daemonPaths().home, endpoint: endpoint() }) as never)
     })
-
-    // Reenvío: el bus es de proceso y lo comparten todos los directorios cargados.
-    const forwarding = subscribe<IngestedEvent>("apex:event", (event) => {
-      const ingested = event.payload
-      if (ingested.location !== directory) return
-      void daemon()
-        .then((client) =>
-          client.request("POST", "/v1/events", {
-            directory,
-            event: { id: ingested.eventID, source: ingested.source, type: ingested.type, payload: ingested.payload },
-          }),
-        )
-        .catch((error) => warn("forward event", error))
-    })
-    yield* Effect.addFinalizer(() => Effect.sync(() => forwarding.unsubscribe()))
-
-    yield* Effect.gen(function* () {
-      yield* Effect.sleep(`${info ? PING_MS : IDLE_PING_MS} millis`)
-      const next = yield* Effect.promise(fetchInfo)
-      if (!next || (next.port === info?.port && next.token === info?.token)) return
-      info = next
-      yield* mcp.reload()
-    }).pipe(Effect.forever, Effect.forkScoped)
   })
+}
+
+/** ¿Se registra el servidor `apex` en este directorio? No con workspace (ver registerAutomationsBridge). */
+export function shouldRegisterMcp(location: { workspaceID?: string | null }): boolean {
+  return !location.workspaceID
 }

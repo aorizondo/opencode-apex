@@ -6,9 +6,15 @@ All notable changes to `opencode-apex`. Format based on
 ## [Unreleased]
 
 ### Added
+- Automations get events from a local MCP server named `apex` (stdio, `mcp/apex-events.ts`, no port): `opencode.event` (every OpenCode event of the project, globs with storm guards), `apex.event` (events.ingest), `callback.received` (reference only) and `credentials.changed`. Redacted, capped, and dropped per event type before delivery. See [docs/AUTOMATIONS.md](docs/AUTOMATIONS.md).
+- RPC `apex/redact`: redacts and caps event batches with the in-process engine; used by the `apex` server only.
+- Self-trigger guard: an automation's own turn does not re-trigger `opencode.event` streams (`includeAutomationTurns: true` opts in).
+- Session events without `location` are located with `GET /api/session/:id` (cached); dropped when the lookup fails.
+- `events.ingest` accepted events are published as `rpc.apex.ingested` on the OpenCode feed.
 - `agents.<id>.promptAppend` in `opencode-apex.jsonc` adds text to the END of that agent's system prompt, from a `context` hook, so it also applies after a native `system`. `swarm.house` is delivered the same way to `build` and `plan`. To replace a prompt, use OpenCode's native `agents.<id>.system` (V1 `prompt` is migrated to it). apex's own tool rules stay in its default prompt, so a native replacement drops them. See [docs/AGENTS.md](docs/AGENTS.md).
 
 ### Changed
+- The MCP entry `apex` is a local stdio server (`mcp/apex-events.ts`) instead of a remote URL of the daemon. The plugin no longer polls the daemon or reloads the MCP config. Skipped in workspaces.
 - `apex-librarian` prompt no longer says «Memory tools of other kinds: never» (permissions already govern it).
 - Librarian and advisor session rotation follows the EFFECTIVE system prompt (read with `ctx.agent.get`), so a native `agents.<id>.system` edit rotates the session too.
 - Upgrade note: the librarian session rotates ONCE after upgrading from 2.0, because its prompt text lost the line «Memory tools of other kinds: never.». The advisor prompt text is unchanged, so its session is not rotated. Verified live on OpenCode 2.4.5: with no `agents` config, the served `system` of both agents equals byte for byte what apex writes.
@@ -29,6 +35,12 @@ All notable changes to `opencode-apex`. Format based on
 ### Security
 - Reveal, show, remove and proxy-write approvals are the person's only (no AI advisor, no durable grant). Titles, descriptions and reasons sent to the UI go through apex's redaction engine and the stored literals first.
 - Editing the URL, kind, name or secret of a credential, or removing it, revokes its proxies.
+
+### Deprecated
+- Subscription delivery (`apex_subscribe`, `apex_unsubscribe`, `apex_list_subscriptions`), `apex_callback_endpoint`, `apex_set_callback_url` and `apex_webhook`: still work, one warning per process; removal planned for 3.0. Use OpenCode automations with the `apex` MCP events and `apex_callback_create`.
+
+### Removed
+- The daemon's remote MCP entry for automations (`mcpConfig`) and its polling loop. The daemon's `/mcp/` endpoint remains until 3.0.
 
 ## [2.0.0] — 2026-12-10
 
