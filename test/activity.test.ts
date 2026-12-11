@@ -23,7 +23,7 @@ const check = (name: string, ok: boolean, detail = "") => {
 }
 
 const messages = [
-  { id: "m1", type: "user", payload: { text: "arregla el puerto 8080" } },
+  { id: "m1", type: "user", text: "arregla el puerto 8080" },
   {
     id: "m2",
     type: "assistant",
@@ -35,7 +35,7 @@ const messages = [
       { type: "tool", name: "edit", state: { status: "error", input: { file: "a.ts" }, error: { message: "boom\nsegunda línea" } } },
     ],
   },
-  { id: "m3", type: "synthetic", payload: { text: "[apex · aviso]" } },
+  { id: "m3", type: "synthetic", text: "[apex · aviso]" },
 ]
 
 // ===========================================================================

@@ -175,7 +175,7 @@ await Effect.runPromise(
 )
 const build = agents.get("build")
 check("build: prompt de orquestador", build.system.includes("orchestrator") && build.mode === "primary")
-check("build: sección apex según módulos", build.system.includes("apex_subscribe") && !build.system.includes("apex_tunnel") && build.system.includes("apex_guard_report"))
+check("build: sección apex según módulos", build.system.includes("apex_subscribe") && !build.system.includes("apex_tunnel") && !build.system.includes("apex_guard_report"))
 check("build: el texto de casa NO va en el system (va en el hook de cola)", !build.system.includes("HOUSE-EXTRA"))
 check("build: modelo del nivel", same(build.model, { providerID: "claude-acp", id: "claude/haiku", variant: "medium" }), build.model)
 check("roles nuevos creados", ["researcher", "fixer", "oracle", "git-ops"].every((id) => agents.get(id)?.mode === "subagent"))

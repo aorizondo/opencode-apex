@@ -10,6 +10,7 @@
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { stateDirectory } from "./server-endpoint.js"
+import { userMessageText } from "./message-text.js"
 import { withFileLock } from "./registry.js"
 import { redactHandler } from "../redact.js"
 
@@ -306,7 +307,7 @@ export function scrubText(text: string | undefined, max = 300): string | undefin
 }
 
 // ---------------------------------------------------------------------------
-// Child messages (shape of idle-compact.ts: type, tokens, payload.text)
+// Child messages (session.context: type, tokens, text of user messages)
 // ---------------------------------------------------------------------------
 
 const num = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0)
@@ -344,8 +345,8 @@ export function sumTokens(messages: readonly unknown[]): { tokens?: Tokens; turn
 /** Text of the first user message: the child's brief (carries the `[step N]` mark). */
 export function firstUserText(messages: readonly unknown[]): string | undefined {
   for (const message of messages) {
-    const m = message as { type?: unknown; payload?: { text?: unknown } }
-    if (m?.type === "user" && typeof m.payload?.text === "string") return m.payload.text
+    const text = userMessageText(message)
+    if (text !== undefined) return text
   }
   return undefined
 }

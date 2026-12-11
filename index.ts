@@ -25,7 +25,7 @@ import { Plugin } from "@opencode/plugin/effect"
 import { Effect, Stream } from "effect"
 import { homedir } from "node:os"
 import { existsSync } from "node:fs"
-import { loadApexConfig, loadConfig, type ApexConfig } from "./core/config.js"
+import { apexConfigSchema, loadApexConfig, type ApexConfig } from "./core/config.js"
 import { mapCredentialUse } from "./core/cred-migrate.js"
 import { createCredUi } from "./core/cred-ui.js"
 import { credProxyPort } from "./core/cred-proxy-client.js"
@@ -44,7 +44,7 @@ import { register as registerAdvisor, createDefaultAdvisorConfig, type AdvisorCo
 import { registerSilentSentinel } from "./core/silent-sentinel.js"
 import { registerPlanPath } from "./core/plan-path.js"
 import { registerNotes } from "./core/notes.js"
-import { register as registerGuard, createDefaultGuardConfig, type GuardConfigShape } from "./guard.js"
+import { register as registerGuard, createDefaultGuardConfig, reportToolVisible, type GuardConfigShape } from "./guard.js"
 import { mergeGuardAgents } from "./core/guard.js"
 import { learnBlockers } from "./core/learn-librarian.js"
 import { register as registerBrowser, createDefaultBrowserConfig, type BrowserConfigShape } from "./browser.js"
@@ -110,7 +110,8 @@ function getModuleConfigs(userConfig: ApexConfig): ModuleConfigs {
       ...createDefaultGuardConfig(),
       ...userConfig.guard,
       agents: mergeGuardAgents(createDefaultGuardConfig().agents, userConfig.guard?.agents),
-      enabled: userConfig.modules?.guard ?? false,
+      // On by default since 2.0.1, in report mode: it records decisions and changes none. `false` turns it off.
+      enabled: userConfig.modules?.guard ?? true,
     },
     // Obsoleto desde 0.3.0, desactivado por defecto: para usar tu navegador está `browse`
     // de OpenCode (https://opencode.ai/product/browse). Queda para Chromium headless o
@@ -141,13 +142,13 @@ export default Plugin.define({
       // Cifras del tour (core/tour-stats.ts): desde aquí los módulos cuentan en la máquina.
       enableStats()
 
-      // Configuración con JERARQUÍA y dos canales.
-      //   precedencia (menor → mayor): fichero global
-      //   (<config>/opencode/opencode-apex.jsonc) → opciones inline del plugin
-      //   (opencode.json, ya mergeadas local>global por el host) → fichero local
-      //   (<proyecto>/.opencode/opencode-apex.jsonc). Ver docs/CONFIG.md.
+      // Configuration in layers, two channels. Non-sensitive keys: global file
+      // (<config>/opencode/opencode-apex.jsonc) < plugin options (opencode.json, one file wins:
+      // OpenCode does not merge them) < project file (<project>/.opencode/opencode-apex.jsonc).
+      // Sensitive keys (SENSITIVE_CONFIG_PATHS) count only from the global sources. See core/config.ts.
       const home = homedir()
       const projectDir = ctx.location.directory
+      // Never reads the project directory for defaults: a failure falls back to the schema defaults.
       const loaded = yield* Effect.tryPromise(() =>
         loadApexConfig({
           projectDir,
@@ -156,20 +157,18 @@ export default Plugin.define({
         }),
       ).pipe(
         Effect.catch((error) =>
-          Effect.logWarning(`[apex] invalid configuration, using defaults: ${String(error)}`).pipe(
+          Effect.logWarning(`[apex] configuration failed, using schema defaults: ${String(error)}`).pipe(
             Effect.andThen(
-              Effect.promise(() =>
-                loadApexConfig({ projectDir, home, options: undefined }).catch(() => ({
-                  config: undefined as unknown as ApexConfig,
-                  sources: { inline: false, global: false, local: false },
-                  paths: { global: "", local: "" },
-                })),
-              ),
+              Effect.succeed({
+                config: apexConfigSchema.parse({}) as ApexConfig,
+                sources: { inline: false, global: false, local: false },
+                paths: { global: "", local: "" },
+              }),
             ),
           ),
         ),
       )
-      const validatedConfig = loaded.config ?? (yield* Effect.promise(() => loadConfig(`${projectDir}/__apex_defaults__.jsonc`)))
+      const validatedConfig = loaded.config
       yield* Effect.logInfo(
         `[apex] config: inline=${loaded.sources.inline} global=${loaded.sources.global} local=${loaded.sources.local} · global=${loaded.paths.global} · local=${loaded.paths.local}`,
       )
@@ -252,7 +251,8 @@ export default Plugin.define({
           modules: {
             events: moduleConfigs.events.enabled,
             endpoints: validatedConfig.modules?.endpoints ?? true,
-            guard: moduleConfigs.guard.enabled,
+            // The guard line of the apex tools prompt names apex_guard_report: only when that tool is offered.
+            guard: moduleConfigs.guard.enabled && reportToolVisible(moduleConfigs.guard, validatedConfig.guard?.agents ?? {}),
             advisor: moduleConfigs.advisor.enabled,
             plan: planOn,
           },
@@ -304,7 +304,11 @@ export default Plugin.define({
       // delante, lo que él resuelve no llega al advisor; al revés, el advisor
       // aprobaría cosas que el guard iba a prohibir.
       if (moduleConfigs.guard.enabled) {
-        yield* registerGuard(ctx, moduleConfigs.guard, { escalate: swarmOn ? SWARM_SUBAGENTS : [] })
+        yield* registerGuard(ctx, moduleConfigs.guard, {
+          escalate: swarmOn ? SWARM_SUBAGENTS : [],
+          // Only the rules the person wrote decide whether the report tool is offered (see reportToolVisible).
+          userAgents: validatedConfig.guard?.agents ?? {},
+        })
       }
 
       // Después del guard (sus deny se respetan) y antes del advisor (no ve lo ya resuelto).

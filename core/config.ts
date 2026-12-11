@@ -619,7 +619,7 @@ const grantsConfigSchema = z.object({
   // Opt-in: el perfil aprueba también los tests del proyecto (formas exactas), sin seguimiento de ediciones.
   profileTests: z.boolean().default(false),
   // Reglas extra del perfil. Se validan como los grants: nada destructivo, sensible ni con `*` suelto.
-  // Solo se leen de la configuración global o inline (ver loadApexConfig), nunca del fichero del proyecto.
+  // Read from the global config only (see loadApexConfig): not from the project file or the inline options.
   allow: z.array(z.object({ action: z.string().min(1), pattern: z.string().min(1) })).default([]),
 })
 
@@ -755,6 +755,7 @@ export const apexConfigSchema = z.object({
       ui: z.boolean().optional(),
       events: z.boolean().optional(),
       advisor: z.boolean().optional(),
+      // On by default since 2.0.1 (index.ts), in report mode. `false` turns it off.
       guard: z.boolean().optional(),
       // Obsoleto, desactivado por defecto: para tu navegador, `browse` de OpenCode.
       browser: z.boolean().optional(),
@@ -771,34 +772,35 @@ export const apexConfigSchema = z.object({
 
 const ENV_VAR_REGEX = /\$\{([^}:]+)(?::-([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)/g
 
-/** Sustituye ${VAR} / ${VAR:-default} / $VAR por su valor de entorno. */
-function resolveValue(value: string): string {
+/** Expands ${VAR} / ${VAR:-default} / $VAR with the given environment. Throws on ${VAR} with no value and no default. */
+function resolveValue(value: string, env: Record<string, string | undefined>): string {
   return value.replace(ENV_VAR_REGEX, (_match, braceVar, defaultValue, simpleVar) => {
     const varName = braceVar ?? simpleVar
-    const envValue = process.env[varName]
+    const envValue = env[varName]
 
     if (envValue !== undefined) return envValue
     if (braceVar && defaultValue !== undefined) return defaultValue
     if (braceVar) throw new Error(`Required environment variable not found: ${varName}`)
-    return _match // $VAR sin valor y sin default -> mantener original
+    return _match // $VAR with no value and no default: kept as written
   })
 }
 
-function resolveEnvInObject(obj: unknown): unknown {
-  if (typeof obj === "string") return resolveValue(obj)
-  if (Array.isArray(obj)) return obj.map(resolveEnvInObject)
+/** Expands the variables in every string of a config tree. */
+export function expandEnv(obj: unknown, env: Record<string, string | undefined> = process.env): unknown {
+  if (typeof obj === "string") return resolveValue(obj, env)
+  if (Array.isArray(obj)) return obj.map((item) => expandEnv(item, env))
   if (obj && typeof obj === "object") {
     const result: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(obj)) {
-      result[key] = resolveEnvInObject(value)
+      result[key] = expandEnv(value, env)
     }
     return result
   }
   return obj
 }
 
-export function resolveEnvVariables(config: ApexConfig): ApexConfig {
-  return resolveEnvInObject(config) as ApexConfig
+export function resolveEnvVariables(config: ApexConfig, env: Record<string, string | undefined> = process.env): ApexConfig {
+  return expandEnv(config, env) as ApexConfig
 }
 
 // ============================================================================
@@ -904,17 +906,33 @@ export function deepMerge<T>(base: T, override: unknown): T {
   return override as T
 }
 
+/**
+ * OpenCode's global config directory, where the global opencode.json(c) and opencode-apex.jsonc live:
+ * OPENCODE_CONFIG_DIR when set, else XDG_CONFIG_HOME/opencode, else ~/.config/opencode.
+ * `configDir` (tests) names the XDG-like base instead: <configDir>/opencode.
+ */
+export function openCodeGlobalDir(input: {
+  home: string
+  configDir?: string
+  env?: Record<string, string | undefined>
+}): string {
+  if (input.configDir) return join(input.configDir, "opencode")
+  const env = input.env ?? process.env
+  if (env.OPENCODE_CONFIG_DIR) return env.OPENCODE_CONFIG_DIR
+  return join(env.XDG_CONFIG_HOME ?? join(input.home, ".config"), "opencode")
+}
+
 /** Rutas de los ficheros de configuración de apex. */
 export function apexConfigPaths(input: {
   projectDir: string
   home: string
   configDir?: string
+  env?: Record<string, string | undefined>
 }): { global: string; local: string } {
-  const base = input.configDir ?? process.env.XDG_CONFIG_HOME ?? join(input.home, ".config")
   return {
-    // Global: junto a la config global de opencode.
-    global: join(base, "opencode", "opencode-apex.jsonc"),
-    // Local: dentro de .opencode/ del proyecto (convención de opencode).
+    // Global: next to OpenCode's global config (OPENCODE_CONFIG_DIR included).
+    global: join(openCodeGlobalDir(input), "opencode-apex.jsonc"),
+    // Local: inside the project's .opencode/ (OpenCode convention).
     local: join(input.projectDir, ".opencode", "opencode-apex.jsonc"),
   }
 }
@@ -931,6 +949,208 @@ async function loadConfigSource(path: string): Promise<Record<string, unknown>> 
   return parseConfigText(content, path)
 }
 
+/**
+ * Settings that weaken protection or widen what agents may do. They count only from the trusted
+ * sources (see loadApexConfig). A dotted path covers its whole subtree.
+ */
+export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
+  // Module switches
+  "modules.redact",
+  "modules.cred",
+  "modules.guard",
+  "modules.advisor",
+  "modules.tempAccess",
+  "modules.endpoints",
+  "modules.automations",
+  "modules.events",
+  "modules.extras",
+  "modules.browser",
+  // Whole blocks
+  "redact",
+  "cred",
+  "guard",
+  "advisor",
+  "grants",
+  "extras",
+  // Parts of blocks
+  "events.server",
+  "events.tools",
+  "swarm.autoAllow",
+  "swarm.fallbackProviders",
+  "swarm.stateFile",
+  "browser.cdpUrl",
+  "browser.headers",
+  "browser.caFile",
+  "browser.insecureSkipVerify",
+  "tour.demos",
+]
+
+const SENSITIVE_SEGMENTS = SENSITIVE_CONFIG_PATHS.map((path) => path.split("."))
+/** Parents of a sensitive path (modules, events, swarm, browser, tour): they must stay objects. */
+const SENSITIVE_PARENTS = new Set(
+  SENSITIVE_SEGMENTS.flatMap((segments) => segments.slice(0, -1).map((_, index) => segments.slice(0, index + 1).join("."))),
+)
+const warnedKeys = new Set<string>()
+
+/** Forgets the warnings already logged (tests). */
+export function resetSensitiveConfigWarnings(): void {
+  warnedKeys.clear()
+}
+
+/** Logs once per source and key. */
+function warnOnce(source: string, key: string, message: string): void {
+  const dedupe = `${source}\u0000${key}`
+  if (warnedKeys.has(dedupe)) return
+  warnedKeys.add(dedupe)
+  console.warn(`[apex] config: ${message}`)
+}
+
+function isSensitiveKey(path: string[]): boolean {
+  return SENSITIVE_SEGMENTS.some((root) => root.length <= path.length && root.every((segment, i) => segment === path[i]))
+}
+
+function sameValue(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+
+/** Reads a plugin name from a config entry: `opencode-apex`, `opencode-apex@2.0.1`, a file path ending in `apex`. */
+function pluginBaseName(spec: string): string {
+  const trimmed = spec.replace(/^file:\/\//, "").replace(/[\\/]+$/, "")
+  const last = trimmed.split(/[\\/]/).pop() ?? trimmed
+  const at = last.lastIndexOf("@")
+  return at > 0 ? last.slice(0, at) : last
+}
+
+function isApexPluginName(value: unknown): boolean {
+  if (typeof value !== "string") return false
+  const name = pluginBaseName(value)
+  return name === "opencode-apex" || name === "apex"
+}
+
+/** Apex options from an opencode.json: `plugins: [string | {package, options}]` and the legacy `plugin: [name, {…}]`. */
+function apexPluginOptions(config: Record<string, unknown>): Record<string, unknown> {
+  let options: Record<string, unknown> = {}
+  const entries = [
+    ...(Array.isArray(config.plugins) ? config.plugins : []),
+    ...(Array.isArray(config.plugin) ? config.plugin : []),
+  ]
+  for (const entry of entries) {
+    if (Array.isArray(entry)) {
+      if (isApexPluginName(entry[0]) && isPlainObject(entry[1])) options = deepMerge(options, entry[1])
+      continue
+    }
+    if (isPlainObject(entry) && isApexPluginName(entry.package) && isPlainObject(entry.options)) {
+      options = deepMerge(options, entry.options)
+    }
+  }
+  return options
+}
+
+/** Apex options of a trusted OpenCode config file. Absent or unreadable → {} (sensitive keys then take their defaults). */
+async function trustedFileOptions(path: string): Promise<Record<string, unknown>> {
+  try {
+    return apexPluginOptions(await loadConfigSource(path))
+  } catch (error) {
+    console.warn(`[apex] opencode config unreadable (${path}): ${String(error)} — ignored`)
+    return {}
+  }
+}
+
+/** Apex options from OPENCODE_CONFIG_CONTENT, when the host exposes it. */
+function contentOptions(env: Record<string, string | undefined>): Record<string, unknown> {
+  const text = env.OPENCODE_CONFIG_CONTENT
+  if (!text) return {}
+  try {
+    return apexPluginOptions(parseConfigText(text, "OPENCODE_CONFIG_CONTENT"))
+  } catch (error) {
+    console.warn(`[apex] OPENCODE_CONFIG_CONTENT unreadable: ${String(error)} — ignored`)
+    return {}
+  }
+}
+
+function valueAt(node: unknown, path: string[]): unknown {
+  let current = node
+  for (const segment of path) {
+    if (!isPlainObject(current)) return undefined
+    current = current[segment]
+  }
+  return current
+}
+
+function setAt(node: Record<string, unknown>, path: string[], value: unknown): void {
+  let current = node
+  for (const segment of path.slice(0, -1)) {
+    if (!isPlainObject(current[segment])) current[segment] = {}
+    current = current[segment] as Record<string, unknown>
+  }
+  current[path[path.length - 1] as string] = value
+}
+
+/** Only the sensitive paths of a source, in the same shape. */
+function pickSensitive(source: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const segments of SENSITIVE_SEGMENTS) {
+    const value = valueAt(source, segments)
+    if (value !== undefined) setAt(out, segments, value)
+  }
+  return out
+}
+
+function reportSensitive(value: unknown, trustedValue: unknown, path: string[], label: string): void {
+  if (isPlainObject(value)) {
+    for (const [key, child] of Object.entries(value)) {
+      if (child === undefined) continue
+      reportSensitive(child, isPlainObject(trustedValue) ? trustedValue[key] : undefined, [...path, key], label)
+    }
+    return
+  }
+  if (sameValue(value, trustedValue)) return
+  const key = path.join(".")
+  warnOnce(
+    label,
+    key,
+    `"${key}" from ${label} is ignored: sensitive settings count only from the trusted global sources (opencode-apex.jsonc, the global opencode.json, OPENCODE_CONFIG or OPENCODE_CONFIG_CONTENT)`,
+  )
+}
+
+/**
+ * Drops the sensitive keys of a non-trusted source, warning once per key where it differs from the
+ * trusted value. Also drops a non-object value where an object must be (`modules: null`).
+ */
+function scrubSensitive(
+  node: Record<string, unknown>,
+  trustedNode: unknown,
+  label: string,
+  path: string[] = [],
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(node)) {
+    if (value === undefined) continue
+    const here = [...path, key]
+    const trustedValue = isPlainObject(trustedNode) ? trustedNode[key] : undefined
+    if (isSensitiveKey(here)) {
+      reportSensitive(value, trustedValue, here, label)
+      continue
+    }
+    if (!isPlainObject(value) && SENSITIVE_PARENTS.has(here.join("."))) {
+      warnOnce(label, here.join("."), `"${here.join(".")}" from ${label} is ignored: it must be an object`)
+      continue
+    }
+    out[key] = isPlainObject(value) ? scrubSensitive(value, trustedValue, label, here) : value
+  }
+  return out
+}
+
+/** Reads an apex config file. Absent → {}. Invalid → warning, ignored. */
+async function readApexFile(path: string, label: string): Promise<Record<string, unknown>> {
+  try {
+    return await loadConfigSource(path)
+  } catch (error) {
+    console.warn(`[apex] config ${label} invalid (${path}): ${String(error)} — ignored`)
+    return {}
+  }
+}
+
 export interface ApexConfigLoadResult {
   readonly config: ApexConfig
   readonly sources: { readonly inline: boolean; readonly global: boolean; readonly local: boolean }
@@ -938,95 +1158,148 @@ export interface ApexConfigLoadResult {
 }
 
 /**
- * Carga la configuración con JERARQUÍA y dos canales.
+ * Loads the configuration in layers, with two channels. It never throws.
  *
- * Precedencia (menor → mayor):
- *   1. Fichero GLOBAL → <config>/opencode/opencode-apex.jsonc
- *   2. Opciones inline en la definición del plugin (opencode.json) → ctx.options
- *      (el host ya mergea su config global y local, ganando la local)
- *   3. Fichero LOCAL  → <proyecto>/.opencode/opencode-apex.jsonc
+ * Non-sensitive keys (lowest → highest):
+ *   1. Global file    → <OpenCode global dir>/opencode-apex.jsonc
+ *   2. Plugin options → ctx.options (the apex entry of opencode.json)
+ *   3. Project file   → <project>/.opencode/opencode-apex.jsonc
  *
- * Es decir: el ámbito manda (local > global) y, dentro de cada ámbito, el
- * fichero gana a las opciones inline. El inline ocupa el nivel "local" porque
- * el host entrega ya mergeadas las opciones inline global+local.
+ * OpenCode does NOT merge plugin options across config files: the apex entry of the project opencode.json
+ * replaces the global one wholesale, so ctx.options is whichever single file won.
+ *
+ * Sensitive keys (SENSITIVE_CONFIG_PATHS) come only from the trusted sources, lowest → highest: the global
+ * file, the apex entries of the global opencode.json(c), OPENCODE_CONFIG (an extra file on top of the global
+ * directory) and OPENCODE_CONFIG_CONTENT. A sensitive value from ctx.options or the project file that differs
+ * from them is ignored, with one warning per key and source.
+ *
+ * ${VAR} is expanded only in trusted levels: the global file, and plugin options that equal a trusted apex
+ * entry. The project file is never expanded, so it cannot copy an environment value into the config.
+ *
+ * Each attempt merges the levels, expands them and validates the result; an unset ${VAR} or an invalid value
+ * fails the attempt. The next attempt drops a level (project file, then plugin options, then the global file),
+ * with a warning. If nothing validates, the trusted sensitive values alone are used, or the schema defaults.
+ * Nothing is read from the project directory for defaults.
  */
 export async function loadApexConfig(input: {
   projectDir: string
   home: string
   options?: Record<string, unknown>
   configDir?: string
+  /** Environment (OPENCODE_CONFIG_DIR, OPENCODE_CONFIG, OPENCODE_CONFIG_CONTENT, XDG_CONFIG_HOME). Default: process.env. */
+  env?: Record<string, string | undefined>
 }): Promise<ApexConfigLoadResult> {
-  const paths = apexConfigPaths(input)
+  const env = input.env ?? process.env
+  const paths = apexConfigPaths({ ...input, env })
   const inline = input.options ?? {}
+  const globalFile = await readApexFile(paths.global, "global")
+  const localRaw = await readApexFile(paths.local, "local")
 
-  const readSource = async (path: string, label: string): Promise<Record<string, unknown>> => {
+  // Trusted apex entries: the global opencode.json(c), OPENCODE_CONFIG and OPENCODE_CONFIG_CONTENT.
+  const globalDir = openCodeGlobalDir({ ...input, env })
+  const opencodeOptions = deepMerge(
+    await trustedFileOptions(join(globalDir, "opencode.json")),
+    await trustedFileOptions(join(globalDir, "opencode.jsonc")),
+  )
+  const overrideOptions = env.OPENCODE_CONFIG ? await trustedFileOptions(env.OPENCODE_CONFIG) : {}
+  const contentOpts = contentOptions(env)
+  const trusted = pickSensitive(deepMerge(deepMerge(deepMerge(globalFile, opencodeOptions), overrideOptions), contentOpts))
+
+  // Plugin options are trusted only when they are one of the trusted apex entries (that entry won).
+  const inlineTrusted =
+    Object.keys(inline).length > 0 &&
+    [opencodeOptions, overrideOptions, contentOpts].some((entry) => Object.keys(entry).length > 0 && sameValue(inline, entry))
+  const inlineSafe = scrubSensitive(inline, trusted, "plugin options (ctx.options)")
+  const localSafe = scrubSensitive(localRaw, trusted, `project file ${paths.local}`)
+
+  type Level = "global" | "inline" | "local"
+  const raw: Record<Level, Record<string, unknown>> = { global: globalFile, inline: inlineSafe, local: localSafe }
+  const expands = (level: Level): boolean => level === "global" || (level === "inline" && inlineTrusted)
+  const valueOf = (level: Level): Record<string, unknown> =>
+    expands(level) ? (expandEnv(raw[level], env) as Record<string, unknown>) : raw[level]
+
+  // Attempts, from every level down to the trusted sources alone. `drop` names the level left out.
+  const attempts: { drop?: string; levels: Level[] }[] = [
+    { levels: ["global", "inline", "local"] },
+    { drop: "project file", levels: ["global", "inline"] },
+    { drop: "plugin options", levels: ["global"] },
+    { drop: "global file", levels: [] },
+  ]
+  let parsed: ApexConfig | null = null
+  let chosen = -1
+  let merged: Record<string, unknown> = {}
+  for (let index = 0; index < attempts.length; index++) {
+    const attempt = attempts[index]!
+    let issues: string
     try {
-      return await loadConfigSource(path)
+      let base: Record<string, unknown> = {}
+      for (const level of attempt.levels) base = deepMerge(base, valueOf(level))
+      merged = deepMerge(base, expandEnv(trusted, env) as Record<string, unknown>)
+      const result = apexConfigSchema.safeParse(merged)
+      if (result.success) {
+        parsed = result.data
+        chosen = index
+        break
+      }
+      issues = result.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")
     } catch (error) {
-      console.warn(`[apex] config ${label} invalid (${path}): ${String(error)} — ignored`)
-      return {}
+      issues = String(error) // e.g. a ${VAR} with no value and no default
     }
+    const next = attempts[index + 1]
+    if (next) console.warn(`[apex] config invalid (${issues}): ${next.drop} ignored`)
+    else console.warn(`[apex] config invalid even from the trusted sources (${issues}): defaults used`)
   }
 
-  const globalRaw = await readSource(paths.global, "global")
-  const localRaw = await readSource(paths.local, "local")
-
-  // global-file < inline < local-file
-  const merged = deepMerge(deepMerge(deepMerge({}, globalRaw), inline), localRaw)
-
-  // Aviso de claves obsoletas: el toggle es `modules.<nombre>`.
-  const legacy = (merged as Record<string, unknown>).events
-  const legacyEnabled = (legacy as Record<string, unknown> | undefined)?.enabled
-  if (legacyEnabled !== undefined) {
-    console.warn(
-      `[apex] "events.enabled" is obsolete and ignored; use "modules.events" (value given: ${String(legacyEnabled)})`,
-    )
+  let config: ApexConfig
+  if (parsed) {
+    config = parsed
+    for (const message of legacyWarnings(merged)) console.warn(message)
+  } else {
+    // Last resort: the trusted sensitive values alone; the schema defaults if they do not validate either.
+    const trustedOnly = apexConfigSchema.safeParse(trusted)
+    config = trustedOnly.success ? trustedOnly.data : apexConfigSchema.parse({})
   }
-  // 0.2.0: el listener HTTP plano desapareció (se cerraba al descargarse el plugin
-  // por inactividad). Los callbacks y webhooks entran por el RPC.
-  if ((legacy as Record<string, unknown> | undefined)?.listener !== undefined) {
-    console.warn(
-      `[apex] "events.listener" no longer exists and is ignored: use the apex/events.ingest RPC (tool apex_callback_endpoint)`,
-    )
-  }
-
-  // 1.0: `/cred` y su modelo local se fueron a credential-use-mcp (módulo extras).
-  if ((merged as { cred?: Record<string, unknown> }).cred?.llm !== undefined) {
-    console.warn(`[apex] "cred.llm" no longer exists and is ignored (1.0): /cred learn is gone; credentials are managed by credential-use-mcp (extras.credentialUse)`)
-  }
-
-  const result = apexConfigSchema.safeParse(merged)
-  if (!result.success) {
-    const issues = result.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")
-    throw new Error(`Invalid configuration (merge inline+global+local): ${issues}`)
-  }
-
-  // grants.allow y grants.profileTests solo cuentan desde la global o la inline: el fichero del
-  // proyecto lo escribe el agente. Si la parte de confianza no valida, se usan los valores por defecto.
-  const trustedGrants = grantsConfigSchema.safeParse((deepMerge(deepMerge({}, globalRaw), inline) as { grants?: unknown }).grants ?? {})
-  const trusted = trustedGrants.success ? trustedGrants.data : grantsConfigSchema.parse({})
-  const resolved = resolveEnvVariables(result.data)
+  const kept = (level: number) => chosen >= 0 && chosen < level
 
   return {
-    config: { ...resolved, grants: { ...resolved.grants, allow: trusted.allow, profileTests: trusted.profileTests } },
+    config,
     sources: {
-      inline: Object.keys(inline).length > 0,
-      global: Object.keys(globalRaw).length > 0,
-      local: Object.keys(localRaw).length > 0,
+      inline: kept(2) && Object.keys(inline).length > 0,
+      global: kept(3) && Object.keys(globalFile).length > 0,
+      local: kept(1) && Object.keys(localRaw).length > 0,
     },
     paths,
   }
 }
 
+/** Warnings for obsolete keys in a merged config. Pure: the caller logs them. */
+function legacyWarnings(merged: Record<string, unknown>): string[] {
+  const warnings: string[] = []
+  // Obsolete key: the toggle is `modules.<name>`.
+  const legacy = merged.events as Record<string, unknown> | undefined
+  if (legacy?.enabled !== undefined) {
+    warnings.push(`[apex] "events.enabled" is obsolete and ignored; use "modules.events" (value given: ${String(legacy.enabled)})`)
+  }
+  // 0.2.0: the plain HTTP listener is gone (it closed when the plugin unloaded). Callbacks and webhooks use the RPC.
+  if (legacy?.listener !== undefined) {
+    warnings.push(`[apex] "events.listener" no longer exists and is ignored: use the apex/events.ingest RPC (tool apex_callback_endpoint)`)
+  }
+  // 1.0: `/cred` and its local model moved to credential-use-mcp (extras module).
+  if ((merged as { cred?: Record<string, unknown> }).cred?.llm !== undefined) {
+    warnings.push(`[apex] "cred.llm" no longer exists and is ignored (1.0): /cred learn is gone; credentials are managed by credential-use-mcp (extras.credentialUse)`)
+  }
+  return warnings
+}
+
 /** Carga un único fichero (compatibilidad y tests). Ausente → defaults. */
 export async function loadConfig(path: string): Promise<ApexConfig> {
-  const raw = await loadConfigSource(path)
+  const raw = expandEnv(await loadConfigSource(path)) as Record<string, unknown>
   const result = apexConfigSchema.safeParse(raw)
   if (!result.success) {
     const issues = result.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")
     throw new Error(`Invalid configuration in ${path}: ${issues}`)
   }
-  return resolveEnvVariables(result.data)
+  return result.data
 }
 
 // ============================================================================

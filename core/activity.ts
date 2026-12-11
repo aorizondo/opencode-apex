@@ -16,12 +16,17 @@
  * los mensajes de la raíz y guarda el cursor en el registro de la máquina.
  */
 
+import { userMessageText } from "./message-text.js"
+
 /** Forma mínima de un mensaje de `session.context` (ver `@opencode/schema/session-message`). */
 export interface ActivityMessageLike {
   readonly id?: unknown
   readonly type?: unknown
   readonly time?: unknown
   readonly metadata?: unknown
+  /** OpenCode 2.4: user text at the top level. */
+  readonly text?: unknown
+  /** Older servers and inbox items: user text under payload. */
   readonly payload?: { readonly text?: unknown }
   readonly content?: unknown
 }
@@ -133,7 +138,7 @@ export function activityItems(messages: readonly ActivityMessageLike[], redact?:
     const id = typeof message.id === "string" && message.id.length > 0 ? message.id : `#${index}`
     const raw: string[] = []
     if (message.type === "user") {
-      const text = message.payload?.text
+      const text = userMessageText(message)
       if (typeof text === "string" && text.trim().length > 0) {
         const tag = isEvent?.(message, text) ? "[event]" : "[user]"
         raw.push(`${tag} ${clip(text, USER_CLIP)}`)

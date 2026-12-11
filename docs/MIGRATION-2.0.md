@@ -6,6 +6,11 @@ Each change below says how to restore the 1.6.0 behaviour. Keys are in the apex 
 
 ## Breaking and removed
 
+- **Sensitive settings count only from the global config (2.0.1).** Guard, advisor, redact, cred, tempAccess,
+  endpoints, events server and tools, grants, extras and browser connection settings are ignored when they come
+  from the project file (`.opencode/opencode-apex.jsonc`) or the project's `opencode.json` plugin entry, unless
+  they equal the global value. Move them to `<config>/opencode/opencode-apex.jsonc` or to the global `opencode.json`.
+  The full list is `SENSITIVE_CONFIG_PATHS` in `core/config.ts`; a warning names each ignored key.
 - **`apex_advisor_propose` is removed.** The advisor no longer proposes learnings and is not asked for them.
   The librarian extracts learnings from the transcript in one pass (`apex_librarian_learn`). No setting
   restores the tool. Queued proposals from older versions are still decided by the librarian.
@@ -32,6 +37,7 @@ Each change below says how to restore the 1.6.0 behaviour. Keys are in the apex 
 | Key | 1.6.0 | 2.0 | Restore 1.6.0 behaviour |
 | --- | --- | --- | --- |
 | `modules.plan` | `false` | `true` | `"modules": { "plan": false }` |
+| `modules.guard` (2.0.1) | `false` | `true`, report mode: records decisions, changes none | `"modules": { "guard": false }` |
 | `events.subscriptions[].deliverAs` | `"prompt"` | `"synthetic"` | `"deliverAs": "prompt"` per subscription |
 | `advisor.learn.nudge` | 15 turns / 20 tools / 30 min (per 1.6.0 changelog) | off; when on: 60 / 400 / 240 min | `"advisor": { "learn": { "nudge": { "enabled": true, "maxTurns": 15, "maxToolCalls": 20, "cooldownMinutes": 30 } } }` |
 | `advisor.feed.maxPermissionChars` | `3000` | `1500` | `"advisor": { "feed": { "maxPermissionChars": 3000 } }` |

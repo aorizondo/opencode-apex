@@ -24,6 +24,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { ADVISOR_AGENT_ID, advisorPromptFingerprint } from "./advisor-agent.js"
 import { forgetHiddenSession, noteHiddenSessionModel, reconcileToolset, restoreHiddenSessionModel } from "./hidden-agent.js"
 import { pluginLog } from "./plugin-log.js"
+import { userMessageText } from "./message-text.js"
 import { closeRequest, REQUEST_CLOSE } from "./closing.js"
 import { noteAdvisorModel } from "./advisor-failover.js"
 import { activityItems, clip, countAfter, messageTimeMs, NO_NEW_ACTIVITY, takeNewest, type ActivityItem, type ActivityMessageLike, type EventPredicate } from "./activity.js"
@@ -713,9 +714,10 @@ export async function buildProcessContext(
 // Contexto de conversación — imita a un agente con el historial completo
 // ---------------------------------------------------------------------------
 
-/** Forma mínima de un mensaje de usuario (ver `@opencode/schema/session-inbox`). */
+/** Forma mínima de un mensaje de usuario: `text` arriba (OpenCode 2.4), `payload.text` en el inbox y servidores viejos. */
 interface UserMessageLike {
   readonly type: string
+  readonly text?: string
   readonly payload?: { readonly text?: string }
 }
 
@@ -764,8 +766,9 @@ export async function buildConversationContext(
   }
 
   const ordered = messages
-    .filter((m) => m.type === "user" && typeof m.payload?.text === "string" && m.payload.text.trim().length > 0)
-    .map((m) => m.payload!.text!.trim())
+    .map((m) => userMessageText(m))
+    .filter((text): text is string => typeof text === "string" && text.trim().length > 0)
+    .map((text) => text.trim())
     .slice(-input.maxMessages)
   if (ordered.length === 0) return ""
 

@@ -41,6 +41,7 @@ import {
   type GuardEntry,
 } from "./core/guard.js"
 import { countStat } from "./core/tour-stats.js"
+import { sayHidden } from "./core/hidden-messages.js"
 
 export type { GuardConfigShape }
 
@@ -145,10 +146,113 @@ interface PermissionEvaluationEvent {
   message?: string
 }
 
+/** Filters of the report: the tool takes them as input, the command as words (/apex-guard allow build 5). */
+export interface ReportFilter {
+  limit?: number
+  agent?: string
+  effect?: GuardEffect
+}
+
+/** Wording of the report. The tool answers the model in English; the command answers the person in Spanish. */
+export interface ReportLabels {
+  header: (mode: string, fallback: string, recorded: number) => string
+  empty: string
+  summary: string
+  noMatch: string
+  last: (shown: number) => string
+  rule: string
+  reportNote: string
+}
+
+export const REPORT_LABELS_EN: ReportLabels = {
+  header: (mode, fallback, recorded) => `apex.guard · mode=${mode} · fallback=${fallback} · ${recorded} decisions recorded`,
+  empty: "no decisions recorded yet",
+  summary: "summary (allow/deny/ask per agent):",
+  noMatch: "no decisions match the filter",
+  last: (shown) => `last ${shown} (most recent first):`,
+  rule: "rule",
+  reportNote: 'mode "report": the → column shows what WOULD have been applied; the permission was not touched.',
+}
+
+export const REPORT_LABELS_ES: ReportLabels = {
+  header: (mode, fallback, recorded) => `[apex · guard] modo=${mode} · fallback=${fallback} · ${recorded} decisiones anotadas`,
+  empty: "todavía no hay decisiones anotadas",
+  summary: "resumen (permitido/denegado/preguntar por agente):",
+  noMatch: "ninguna decisión coincide con el filtro",
+  last: (shown) => `últimas ${shown} (la más reciente primero):`,
+  rule: "regla",
+  reportNote: 'modo "report": la columna → muestra lo que SE HABRÍA aplicado; el permiso no se tocó.',
+}
+
+/** Words after /apex-guard: a number is the limit, allow|deny|ask the effect, anything else the agent. */
+export function parseReportWords(words: readonly string[]): ReportFilter {
+  const filter: ReportFilter = {}
+  for (const word of words) {
+    if (/^\d+$/.test(word)) filter.limit = Number(word)
+    else if (word === "allow" || word === "deny" || word === "ask") filter.effect = word
+    else if (word.length > 0) filter.agent = word
+  }
+  return filter
+}
+
+/** The report as text: header, per-agent summary, and the most recent decisions. Pure. */
+export function renderGuardReport(config: GuardConfigShape, live: GuardReport, filter: ReportFilter, labels: ReportLabels): string {
+  const limit = Math.max(1, Math.min(filter.limit ?? 40, config.keep))
+  let rows = live.recent(config.keep)
+  if (filter.agent) rows = rows.filter((r) => r.agent === filter.agent)
+  if (filter.effect) rows = rows.filter((r) => r.applied === filter.effect)
+  const shown = rows.slice(0, limit)
+
+  const lineas: string[] = [labels.header(config.mode, config.fallback, live.all().length)]
+  if (live.all().length === 0) {
+    lineas.push("", labels.empty)
+    return lineas.join("\n")
+  }
+
+  const resumen = live.summary()
+  const agentes = Object.keys(resumen).sort()
+  if (agentes.length > 0) {
+    lineas.push("", labels.summary)
+    for (const a of agentes) {
+      const r = resumen[a]!
+      lineas.push(`  ${a.padEnd(20)} allow=${r.allow} deny=${r.deny} ask=${r.ask}`)
+    }
+  }
+
+  if (shown.length === 0) {
+    lineas.push("", labels.noMatch)
+  } else {
+    lineas.push("", labels.last(shown.length))
+    for (const r of shown) {
+      const hora = new Date(r.at).toISOString().slice(11, 19)
+      const flecha = r.incoming === r.applied ? r.applied : `${r.incoming}→${r.applied}`
+      const recursos = r.resources.length > 0 ? ` ${r.resources.slice(0, 2).join(" ")}` : ""
+      const regla = r.rule ? ` · ${labels.rule}: ${r.rule}` : ""
+      const motivo = r.reason && r.applied === "deny" ? ` · ${r.reason}` : ""
+      lineas.push(`  ${hora} ${r.agent} ${r.action}${recursos} → ${flecha}${regla}${motivo}`)
+    }
+  }
+
+  if (config.mode === "report") lineas.push("", labels.reportNote)
+  return lineas.join("\n")
+}
+
+/**
+ * The report tool adds schema tokens to every agent, so it is offered only when the person wrote guard
+ * rules (`userAgents`, the config without the built-in defaults) or the guard enforces. In report mode with
+ * no rules, the report is still recorded; it is read through the tool only once one of those holds.
+ */
+export function reportToolVisible(
+  config: Pick<GuardConfigShape, "mode">,
+  userAgents: Record<string, unknown> | undefined,
+): boolean {
+  return config.mode === "enforce" || Object.keys(userAgents ?? {}).length > 0
+}
+
 export function register(
   ctx: Plugin.Context,
   config: GuardConfigShape & { enabled: boolean },
-  options: { escalate?: readonly string[] } = {},
+  options: { escalate?: readonly string[]; userAgents?: Record<string, unknown> } = {},
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     const projectDir = ctx.location?.directory ?? process.cwd()
@@ -157,6 +261,7 @@ export function register(
     const live = cell(config.keep)
     // Subagentes del enjambre: ante un deny no deben rodearlo, sino pedirlo al orquestador.
     const escalate = new Set(options.escalate ?? [])
+    const reportTool = reportToolVisible(config, options.userAgents ?? config.agents)
 
     yield* Effect.logInfo(
       `[apex.guard] active · mode=${config.mode} · fallback=${config.fallback} · agents with rules: ${
@@ -236,7 +341,7 @@ export function register(
     }
 
     // --- Tool de informe -------------------------------------------------
-    yield* ctx.tool.transform((editor) => {
+    if (reportTool) yield* ctx.tool.transform((editor) => {
       editor.add({
         name: TOOL_NAME,
         description:
@@ -262,50 +367,28 @@ export function register(
           additionalProperties: false,
         },
         execute: (rawInput: unknown) =>
-          Effect.sync(() => {
-            const input = (rawInput ?? {}) as { limit?: number; agent?: string; effect?: GuardEffect }
-            const limit = Math.max(1, Math.min(input.limit ?? 40, config.keep))
-            let rows = live.recent(config.keep)
-            if (input.agent) rows = rows.filter((r) => r.agent === input.agent)
-            if (input.effect) rows = rows.filter((r) => r.applied === input.effect)
-            const shown = rows.slice(0, limit)
+          Effect.sync(() => ({
+            output: { report: renderGuardReport(config, live, (rawInput ?? {}) as ReportFilter, REPORT_LABELS_EN) },
+          })),
+      })
+    })
 
-            const lineas: string[] = [
-              `apex.guard · mode=${config.mode} · fallback=${config.fallback} · ${live.all().length} decisions recorded`,
-            ]
-
-            const resumen = live.summary()
-            const agentes = Object.keys(resumen).sort()
-            if (agentes.length > 0) {
-              lineas.push("", "summary (allow/deny/ask per agent):")
-              for (const a of agentes) {
-                const r = resumen[a]!
-                lineas.push(`  ${a.padEnd(20)} allow=${r.allow} deny=${r.deny} ask=${r.ask}`)
-              }
+    // Person-only readout (sayHidden, core/hidden-messages.ts): no model call and no tool schema. It is registered
+    // with the guard whatever its rules, so a report in report mode is never recorded where nobody can read it.
+    yield* ctx.command.transform((editor) => {
+      editor.add({
+        name: "apex-guard",
+        description: "Shows what the guard recorded (/apex-guard [allow|deny|ask] [agent] [N])",
+        execute: (input) =>
+          Effect.promise(async () => {
+            try {
+              const { sessionID, prompt } = input as { sessionID?: unknown; prompt?: { text?: unknown } }
+              const words = typeof prompt?.text === "string" ? prompt.text.trim().split(/\s+/).slice(1) : []
+              const text = renderGuardReport(config, live, parseReportWords(words), REPORT_LABELS_ES)
+              await sayHidden(ctx, String(sessionID ?? ""), text)
+            } catch (error) {
+              console.error(`[apex.guard] /apex-guard failed: ${String(error)}`)
             }
-
-            if (shown.length === 0) {
-              lineas.push("", "no decisions match the filter")
-            } else {
-              lineas.push("", `last ${shown.length} (most recent first):`)
-              for (const r of shown) {
-                const hora = new Date(r.at).toISOString().slice(11, 19)
-                const flecha = r.incoming === r.applied ? r.applied : `${r.incoming}→${r.applied}`
-                const recursos = r.resources.length > 0 ? ` ${r.resources.slice(0, 2).join(" ")}` : ""
-                const regla = r.rule ? ` · rule: ${r.rule}` : ""
-                const motivo = r.reason && r.applied === "deny" ? ` · ${r.reason}` : ""
-                lineas.push(`  ${hora} ${r.agent} ${r.action}${recursos} → ${flecha}${regla}${motivo}`)
-              }
-            }
-
-            if (config.mode === "report") {
-              lineas.push(
-                "",
-                'mode "report": the → column shows what WOULD have been applied; the permission was not touched.',
-              )
-            }
-
-            return { output: { report: lineas.join("\n") } }
           }),
       })
     })

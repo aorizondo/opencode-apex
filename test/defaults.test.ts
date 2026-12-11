@@ -70,5 +70,23 @@ check("forma de apex_librarian_stage", prompt.includes("tools.apex_librarian_sta
 check("forma de apex_librarian_rewrite", prompt.includes("tools.apex_librarian_rewrite({path, content, reason})"))
 check("prompt dice que no hace falta search()", prompt.includes("no search() discovery"))
 
+// ===========================================================================
+console.log("\n## guard: encendido por defecto, en modo informe (2.0.1)")
+
+const guardOn = indexSource.includes("enabled: userConfig.modules?.guard ?? true")
+check("guard encendido por defecto en index.ts", guardOn)
+const { decide } = await import(`${APEX}/core/guard.ts`)
+const reportNoRules = { mode: "report", fallback: "keep", keep: 500, agents: {} }
+const noRule = decide(reportNoRules, { agent: "build", action: "write", resources: ["/work/repo/x.ts"], incoming: "ask" }, { projectDir: "/work/repo", home: "/home/u" })
+check("modo informe sin reglas: el permiso no cambia (ask → ask, sin regla)", noRule.effect === "ask" && noRule.rule === undefined)
+check("apagado con modules.guard=false", apexConfigSchema.parse({ modules: { guard: false } }).modules.guard === false)
+check("guard.mode por defecto report, fallback keep", apexConfigSchema.parse({}).guard.mode === "report" && apexConfigSchema.parse({}).guard.fallback === "keep")
+const template = readFileSync(join(APEX, "opencode-apex.jsonc"), "utf8")
+check("plantilla opencode-apex.jsonc: guard true", /"guard":\s*true/.test(template) && !/"guard":\s*false/.test(template))
+const guardSource = readFileSync(join(APEX, "guard.ts"), "utf8")
+const perCallLogs = guardSource.match(/console\.log\(/g)?.length ?? 0
+check("guard.ts: un solo console.log, y va tras APEX_GUARD_TRACE", perCallLogs === 1 && /if \(process\.env\.APEX_GUARD_TRACE\)\s*\n\s*console\.log\(/.test(guardSource))
+check("guard.ts: el arranque es un único logInfo", (guardSource.match(/Effect\.logInfo\(/g)?.length ?? 0) === 1)
+
 console.log(`\n${passed} pasan, ${failed} fallan`)
 if (failed > 0) process.exit(1)
