@@ -40,6 +40,7 @@ import { APEX_DELIVERED_META, recordApexPrompt } from "./core/apex-prompts.js"
 import { registryDirectory } from "./core/registry.js"
 import { countStat } from "./core/tour-stats.js"
 import { curlExample, resolveServerEndpoint, stateDirectory, type ServerEndpoint } from "./core/server-endpoint.js"
+import { DEPRECATED_TOOL, deprecated, EVENTS_DEPRECATION, EVENTS_DEPRECATION_KEY } from "./core/deprecation.js"
 import {
   ensureRunnerAgent,
   makeToolsRunner,
@@ -78,6 +79,10 @@ export interface IngestOutput {
   eventID: string
   /** Subscription IDs that received the event */
   delivered: string[]
+  /** true when this eventID was already accepted: nothing new happened */
+  duplicate?: boolean
+  /** Why it was refused (when accepted is false) */
+  error?: string
 }
 
 /** Internal event emitted on bus */
@@ -530,7 +535,7 @@ function registerCallbackEndpointTool(
         description:
           "How external programs reach this OpenCode server: baseUrl, rpc URLs for this project (ingest delivers to subscriptions; wakes only prompt/resume ones, " +
           "agents, toolsRun runs tools), publicUrl/publicRpc for remote senders, auth (Basic; password location only, " +
-          "never the value), curl examples. Call before writing any external script or loop.",
+          "never the value), curl examples. Call before writing any external script or loop. " + DEPRECATED_TOOL,
         input: { type: "object", properties: {}, additionalProperties: false },
         output: { type: "object" },
         execute: () =>
@@ -572,7 +577,7 @@ function registerSetCallbackUrlTool(
         description:
           "Set (or clear with null) the public URL that programs on OTHER machines use to reach this server " +
           "(tunnel or proxy to its base URL). Persisted; shown by apex_callback_endpoint. Precedence: runtime > " +
-          "config > OpenCode remote access (usually unneeded). Returns {publicUrl, baseUrl}.",
+          "config > OpenCode remote access (usually unneeded). Returns {publicUrl, baseUrl}. " + DEPRECATED_TOOL,
         input: {
           type: "object",
           properties: {
@@ -602,7 +607,8 @@ function registerSubscribeTool(ctx: Plugin.Context): Effect.Effect<void, never, 
     editor.add({
       name: "apex_subscribe",
       description:
-        "Subscribe this session to events. Matching events are delivered to it (wakes it). Bound to the calling session. Returns {id}.",
+        "Subscribe this session to events. Matching events are delivered to it (wakes it). Bound to the calling session. Returns {id}. " +
+        DEPRECATED_TOOL,
       input: {
         type: "object",
         properties: {
@@ -686,7 +692,7 @@ function registerUnsubscribeTool(ctx: Plugin.Context): Effect.Effect<void, never
     yield* ctx.tool.transform((editor) => {
       editor.add({
         name: "apex_unsubscribe",
-        description: "Remove a subscription by id. Config (static) subscriptions are readonly. Returns {success}.",
+        description: "Remove a subscription by id. Config (static) subscriptions are readonly. Returns {success}. " + DEPRECATED_TOOL,
         input: {
           type: "object",
           properties: { id: { type: "string", description: "Subscription id" } },
@@ -729,7 +735,7 @@ function registerListSubscriptionsTool(
     yield* ctx.tool.transform((editor) => {
       editor.add({
         name: "apex_list_subscriptions",
-        description: "List subscriptions. Config ones come first and are readonly.",
+        description: "List subscriptions. Config ones come first and are readonly. " + DEPRECATED_TOOL,
         input: { type: "object", properties: {}, additionalProperties: false },
         output: { type: "object" },
         execute: () =>
@@ -769,7 +775,7 @@ async function handleIngest(
   // Deduplication check
   if (isDuplicate(state, eventID)) {
     // Idempotent: return previous result shape with empty delivered
-    return { accepted: true, eventID, delivered: [] }
+    return { accepted: true, eventID, delivered: [], duplicate: true }
   }
 
   // Mark as seen
@@ -897,6 +903,9 @@ export function register(
     yield* registerSubscribeTool(ctx)
     yield* registerUnsubscribeTool(ctx)
     yield* registerListSubscriptionsTool(ctx, staticSubscriptions)
+
+    // Aviso único (core/deprecation.ts): la entrega por este módulo ya no es la vía recomendada.
+    deprecated(EVENTS_DEPRECATION_KEY, EVENTS_DEPRECATION)
 
     // Dirección del servidor: se resuelve en cada consulta (el servicio puede haber
     // reescrito su registro tras un reinicio).

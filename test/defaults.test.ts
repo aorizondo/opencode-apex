@@ -57,9 +57,9 @@ const notStarted = await ensureDaemon({ version: "2.0.0", spawn: false, paths: e
 check("ensureDaemon sin spawn y sin daemon → null (nada arranca)", notStarted === null)
 
 const endpointsSource = readFileSync(join(APEX, "endpoints.ts"), "utf8")
-check("bridge sondea sin spawn (daemon(false))", endpointsSource.includes("daemon(false)"))
+check("el servidor apex es local por stdio (sin puerto ni daemon)", endpointsSource.includes('type: "local" as const'))
 check("al cargar no se fuerza el daemon por automations", !endpointsSource.includes("!input.automations"))
-check("sondeo corto mientras no hay daemon", endpointsSource.includes("info ? PING_MS : IDLE_PING_MS"))
+check("sin sondeo ni recarga de la config MCP (2.1)", !endpointsSource.includes("IDLE_PING_MS") && !endpointsSource.includes("mcp.reload"))
 
 // ===========================================================================
 console.log("\n## bibliotecario: formas de llamada en el prompt")

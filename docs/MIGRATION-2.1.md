@@ -36,3 +36,22 @@ file itself, with the same file format, so the file does not need converting.
   the marker. Prefer `apex_cred_show`.
 - Text typed into a client's own prompt history or draft is outside apex's reach. Prefer the form or panel.
 - Proxies run in the apex daemon; a daemon restart closes them and approvals must be given again.
+
+## Events → automations (change 4)
+
+- Automations get their event sources from the stdio MCP server `apex` that apex registers
+  (no port). Triggers: `{ type: "event", server: "apex", event: "opencode.event" | "apex.event" |
+  "callback.received" | "credentials.changed", args }`. See [AUTOMATIONS.md](AUTOMATIONS.md).
+- Old `apex.event` automations keep working: the same event name and `source`/`type` arguments. An
+  old `<epoch>.<seq>` cursor resumes as truncated.
+- Webhooks: `apex_webhook` still works (deprecated). New endpoints: `apex_callback_create`, which
+  verifies the sender, answers 200 and delivers a reference to `callback.received`. Its body is read
+  with `apex_callback_read`.
+- Subscriptions (`apex_subscribe` and friends) still work (deprecated). Move each to an automation:
+  the filter becomes the trigger `args`, the prompt template becomes the action prompt.
+- Removal is planned for 3.0.
+- The MCP entry is `local` (stdio), not a remote URL. A user entry named `apex` still wins.
+- The run-end event is `session.execution.succeeded`: OpenCode 2.4.5 has no `session.idle`, and
+  `session.step.ended` fires once per model step.
+- An automation's own turn does not re-trigger it (self-trigger guard). `includeAutomationTurns: true`
+  opts in.

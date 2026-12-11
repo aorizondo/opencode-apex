@@ -1,0 +1,630 @@
+/**
+ * Núcleo del servidor MCP `apex` (mcp/apex-events.ts): habla MCP por stdio con la extensión
+ * Events (SEP-3415, protocolo 2026-07-28) y convierte lo que llega en tipos de evento para las
+ * automations de OpenCode:
+ *
+ *   { type: "event", server: "apex", event: "opencode.event", args: { type: "session.idle", sessionID } }
+ *
+ * Tipos: `opencode.event` (todo el bus de OpenCode, filtrado), `apex.event` (events.ingest),
+ * `callback.received` (referencia de un callback, el cuerpo se lee con apex_callback_read) y
+ * `credentials.changed` (solo metadatos públicos).
+ *
+ * Sin I/O propio: el feed de OpenCode, los callbacks del daemon y el RPC de redacción entran
+ * por `ingestOpenCode`, `ingestCallback` y `redact` (inyectados), así que se prueba sin red.
+ *
+ * Reglas de tormenta (automation.ts serializa las ejecuciones, así que un flujo ruidoso se
+ * come la cola):
+ * - un glob nunca casa `*.delta`, `session.tool.progress` ni `pty.*` (solo por nombre exacto);
+ * - no se admite `*` solo; un glob que puede casar `session.*` exige `sessionID`;
+ * - cada stream tiene un cubo de 10 fichas que se rellena a 1/s; lo que sobra se cuenta y
+ *   viaja como `dropped: n` en el siguiente evento de ese stream;
+ * - un evento de sesión sin `location` (session.execution.*, session.usage.updated) se localiza
+ *   con `GET /api/session/:id` (mcp/session-location.ts); sin localizar, se descarta;
+ * - guarda de auto-disparo: mientras un turno lo ha iniciado una automation (mensaje `msg_aut_*` o
+ *   `metadata.automation`), no se entregan los eventos de esa sesión a streams `opencode.event`,
+ *   salvo `includeAutomationTurns: true`. El turno acaba con session.execution.succeeded|failed|interrupted.
+ *
+ * stdout es solo JSON-RPC: los avisos van por `log` (stderr en el proceso real).
+ */
+
+import { dropSecrets, isRecord, RAW_CAP, type RedactedItem } from "../core/event-privacy.js"
+import { createSessionCache, type SessionLocation } from "./session-location.js"
+
+export const EVENT_EXTENSION = "io.modelcontextprotocol/events"
+export const PROTOCOL_VERSION = "2026-07-28"
+const SUBSCRIPTION_ID = "io.modelcontextprotocol/subscriptionId"
+const NOT_FOUND = -32023
+const INVALID_PARAMS = -32602
+const METHOD_NOT_FOUND = -32601
+
+export const BUFFER_SIZE = 500
+export const HEARTBEAT_MS = 15_000
+export const RATE_BURST = 10
+export const RATE_PER_SECOND = 1
+const BATCH_SIZE = 50
+const PENDING_CAP = 500
+/** Prefijos de eventos sin `location` que sí pasan (el resto, sin directorio, se descarta). */
+export const LOCATIONLESS_ALLOWLIST = ["credential.", "integration.updated", "provider.updated"]
+/** Evento RPC de apex que trae un events.ingest aceptado (lo emite core/rpc.ts). */
+export const INGESTED_TYPE = "rpc.apex.ingested"
+/**
+ * Eventos que cierran un turno (la guarda de auto-disparo se levanta aquí). session.step.ended NO cierra
+ * el turno: llega una vez por paso (en la live check, 51 para 50 turnos), y el fin de ejecución llega después.
+ */
+export const TURN_END = new Set(["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"])
+/** Prefijo de los mensajes que crea una automation (`msg_aut_<automationID>_<run>`). */
+export const AUTOMATION_MESSAGE_PREFIX = "msg_aut_"
+const TURN_CAP = 2000
+
+const OBJECT = { type: "object", additionalProperties: true } as const
+
+export const EVENT_TYPES = [
+  {
+    name: "opencode.event",
+    description:
+      "Any OpenCode bus event of this project, native or plugin RPC (rpc.*). Args: type (exact, or glob " +
+      "with *; globs never match *.delta, session.tool.progress, pty.*), sessionID (required for session globs), " +
+      "includeAutomationTurns (boolean, default false: also deliver events of turns an automation started). " +
+      "Data: { type, data, dropped?, truncated? }, redacted; secret-bearing fields dropped.",
+    delivery: ["push"],
+    inputSchema: {
+      type: "object",
+      properties: { type: { type: "string" }, sessionID: { type: "string" }, includeAutomationTurns: { type: "boolean" } },
+      required: ["type"],
+    },
+    payloadSchema: OBJECT,
+  },
+  {
+    name: "callback.received",
+    description:
+      "A callback message arrived (apex_callback_create). Data is a reference only: " +
+      "{ callback, messageID, method, size, receivedAt }. Read the body with apex_callback_read.",
+    delivery: ["push"],
+    inputSchema: { type: "object", properties: { callback: { type: "string" } } },
+    payloadSchema: OBJECT,
+  },
+  {
+    name: "apex.event",
+    description:
+      "Event from events.ingest (verified webhook, relay, script). Args: source, type (exact). " +
+      "Data: { id, source, type?, payload (redacted, untrusted), receivedAt }.",
+    delivery: ["push"],
+    inputSchema: { type: "object", properties: { source: { type: "string" }, type: { type: "string" } } },
+    payloadSchema: OBJECT,
+  },
+  {
+    name: "credentials.changed",
+    description: "A credential was added, updated or switched. Public metadata only: { action, name }.",
+    delivery: ["push"],
+    inputSchema: { type: "object", properties: { action: { type: "string" }, name: { type: "string" } } },
+    payloadSchema: OBJECT,
+  },
+] as const
+
+type EventName = (typeof EVENT_TYPES)[number]["name"]
+const EVENT_NAMES = new Set<string>(EVENT_TYPES.map((event) => event.name))
+
+// ---------------------------------------------------------------------------
+// Reglas puras (exportadas para las pruebas)
+// ---------------------------------------------------------------------------
+
+/** Tipos que un glob nunca casa: solo por nombre exacto. */
+export function excludedFromGlob(type: string): boolean {
+  return type.endsWith(".delta") || type === "session.tool.progress" || type.startsWith("pty.")
+}
+
+function globToRegExp(pattern: string): RegExp {
+  const source = pattern
+    .split("*")
+    .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
+    .join(".*")
+  return new RegExp(`^${source}$`)
+}
+
+/** Exacto si no hay `*`; si lo hay, glob (sin los tipos excluidos). */
+export function typeMatches(pattern: string, type: string): boolean {
+  if (!pattern.includes("*")) return pattern === type
+  if (excludedFromGlob(type)) return false
+  return globToRegExp(pattern).test(type)
+}
+
+export type Checked = { ok: true; value: Record<string, string | boolean> } | { ok: false; error: string }
+
+function plainStrings(args: Record<string, unknown>, keys: readonly string[]): Checked {
+  const unknown = Object.keys(args).filter((key) => !keys.includes(key))
+  if (unknown.length > 0) return { ok: false, error: `Unknown arguments: ${unknown.join(", ")} (use ${keys.join(", ")})` }
+  const value: Record<string, string | boolean> = {}
+  for (const key of keys) {
+    const item = args[key]
+    if (item === undefined) continue
+    if (typeof item !== "string" || item.length === 0) return { ok: false, error: `${key} must be a non-empty string` }
+    value[key] = item
+  }
+  return { ok: true, value }
+}
+
+/** Valida los argumentos de un stream; devuelve los normalizados o el motivo del rechazo. */
+export function checkArgs(name: EventName, args: Record<string, unknown>): Checked {
+  switch (name) {
+    case "opencode.event": {
+      const { includeAutomationTurns, ...rest } = args
+      if (includeAutomationTurns !== undefined && typeof includeAutomationTurns !== "boolean")
+        return { ok: false, error: "includeAutomationTurns must be a boolean" }
+      const checked = plainStrings(rest, ["type", "sessionID"])
+      if (!checked.ok) return checked
+      const type = checked.value.type
+      if (typeof type !== "string") return { ok: false, error: "type is required (exact name or glob)" }
+      if (/^\*+$/.test(type)) return { ok: false, error: "a bare * is refused: name the event type or a prefix glob" }
+      if (type.includes("*")) {
+        const first = type.split(".")[0] ?? ""
+        const sessionGlob = first === "session" || first.includes("*")
+        if (sessionGlob && checked.value.sessionID === undefined)
+          return { ok: false, error: `glob "${type}" can match session events: sessionID is required` }
+      }
+      return { ok: true, value: { ...checked.value, ...(includeAutomationTurns === true ? { includeAutomationTurns: true } : {}) } }
+    }
+    case "callback.received":
+      return plainStrings(args, ["callback"])
+    case "apex.event":
+      return plainStrings(args, ["source", "type"])
+    case "credentials.changed":
+      return plainStrings(args, ["action", "name"])
+  }
+}
+
+/** Un evento de OpenCode es de este proyecto si su `location.directory` es el suyo y no es de un workspace. */
+export function isForProject(event: { type: string; location?: unknown }, directory: string): boolean {
+  const location = event.location
+  if (isRecord(location) && typeof location.directory === "string")
+    return location.directory === directory && (location.workspaceID === undefined || location.workspaceID === "")
+  return LOCATIONLESS_ALLOWLIST.some((prefix) => event.type.startsWith(prefix))
+}
+
+/** Cubo de fichas: `capacity` de ráfaga, `perSecond` de relleno. */
+export class TokenBucket {
+  private tokens: number
+  private last: number
+
+  constructor(
+    private readonly now: () => number,
+    private readonly capacity = RATE_BURST,
+    private readonly perSecond = RATE_PER_SECOND,
+  ) {
+    this.tokens = capacity
+    this.last = now()
+  }
+
+  take(): boolean {
+    const at = this.now()
+    this.tokens = Math.min(this.capacity, this.tokens + ((at - this.last) / 1000) * this.perSecond)
+    this.last = at
+    if (this.tokens < 1) return false
+    this.tokens -= 1
+    return true
+  }
+}
+
+/** Un turno que inició una automation (msg_aut_* o metadata.automation) en el mensaje de usuario que lo abre. */
+export function isAutomationMessage(data: Record<string, unknown>): boolean {
+  const item = isRecord(data.item) ? data.item : {}
+  const ids = [data.inboxID, data.messageID, data.id, item.id]
+  if (ids.some((id) => typeof id === "string" && id.startsWith(AUTOMATION_MESSAGE_PREFIX))) return true
+  return [data.metadata, item.metadata].some((meta) => isRecord(meta) && meta.automation !== undefined && meta.automation !== null)
+}
+
+export type TurnMarker = { readonly sessionID: string; readonly start?: "automation" | "user"; readonly end?: true }
+
+/** Qué dice un evento sobre el turno de su sesión: abre (automation o usuario) o cierra. */
+export function turnMarker(type: string, data: Record<string, unknown>): TurnMarker | null {
+  const sessionID = typeof data.sessionID === "string" ? data.sessionID : null
+  if (!sessionID) return null
+  if (TURN_END.has(type)) return { sessionID, end: true }
+  if (type === "session.inbox.enqueued" && isRecord(data.item) && data.item.type === "user")
+    return { sessionID, start: isAutomationMessage(data) ? "automation" : "user" }
+  return null
+}
+
+function matchesArgs(name: EventName, args: Record<string, string | boolean>, data: Record<string, unknown>): boolean {
+  switch (name) {
+    case "opencode.event":
+      return (
+        typeof data.type === "string" &&
+        typeMatches(String(args.type), data.type) &&
+        (args.sessionID === undefined || (isRecord(data.data) && data.data.sessionID === args.sessionID))
+      )
+    case "apex.event":
+      return (args.source === undefined || data.source === args.source) && (args.type === undefined || data.type === args.type)
+    case "callback.received":
+      return args.callback === undefined || data.callback === args.callback
+    case "credentials.changed":
+      return (args.action === undefined || data.action === args.action) && (args.name === undefined || data.name === args.name)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Servidor
+// ---------------------------------------------------------------------------
+
+export interface RedactRequest {
+  readonly id: string
+  readonly type: string
+  readonly data: unknown
+}
+
+export interface RedactAnswer {
+  readonly events?: readonly RedactedItem[]
+  readonly error?: string
+}
+
+export interface EventsOptions {
+  readonly directory: string
+  /** Marca de arranque del proceso: cursores de otro arranque se tratan como truncados. */
+  readonly epoch?: string
+  /** Escribe un mensaje JSON-RPC en stdout. */
+  readonly send: (message: Record<string, unknown>) => void
+  /** RPC `apex/redact` del servidor de OpenCode (en su proyecto). Fallar = no se entrega nada. */
+  readonly redact: (events: readonly RedactRequest[]) => Promise<RedactAnswer>
+  readonly log?: (message: string) => void
+  readonly now?: () => number
+  readonly bufferSize?: number
+  /** 0 = sin latidos (pruebas). */
+  readonly heartbeatMs?: number
+  /** `GET /api/session/:id` → su location (null si no existe). Sin él, los eventos de sesión sin location se descartan. */
+  readonly lookupSession?: (sessionID: string) => Promise<SessionLocation | null>
+}
+
+export interface EventsServer {
+  /** Un mensaje JSON-RPC del cliente MCP. */
+  readonly handle: (message: Record<string, unknown>) => void
+  /** Un evento crudo del feed de OpenCode (`GET /api/event`). Síncrono: no bloquea el drenaje. */
+  readonly ingestOpenCode: (raw: unknown) => void
+  /** Un callback recibido del daemon (referencia). */
+  readonly ingestCallback: (data: Record<string, unknown>) => void
+  /** El feed se ha cortado: lo siguiente se marca como truncado. */
+  readonly markGap: () => void
+  /** Espera a que se vacíe la cola de redacción (pruebas y cierre). */
+  readonly flush: () => Promise<void>
+  readonly close: () => void
+  /** Contadores de depuración: `unresolved` = eventos de sesión descartados porque no se pudo localizar su sesión. */
+  readonly stats: () => { seq: number; streams: number; pending: number; unresolved: number }
+}
+
+interface Entry {
+  readonly seq: number
+  readonly name: EventName
+  readonly data: Record<string, unknown>
+  readonly at: number
+  /** Evento de un turno que inició una automation: solo para streams con includeAutomationTurns. */
+  readonly automation: boolean
+}
+
+interface Pending {
+  readonly key: string
+  readonly name: "opencode.event" | "apex.event"
+  readonly type: string
+  readonly value: unknown
+  readonly meta: Record<string, unknown>
+  readonly at: number
+  readonly truncated: boolean
+  /** Sesión del evento (`data.sessionID`), para la guarda de turnos. */
+  readonly sessionID?: string
+  /** Evento de sesión sin `location`: hay que localizar su sesión antes de entregarlo. */
+  readonly needsLocation: boolean
+  readonly marker: TurnMarker | null
+}
+
+interface Stream {
+  readonly id: string | number
+  readonly name: EventName
+  readonly args: Record<string, string | boolean>
+  readonly bucket: TokenBucket
+  readonly maxAgeMs?: number
+  dropped: number
+  cursor: number
+}
+
+export function createEvents(options: EventsOptions): EventsServer {
+  const now = options.now ?? (() => Date.now())
+  const epoch = options.epoch ?? String(now())
+  const bufferSize = options.bufferSize ?? BUFFER_SIZE
+  const heartbeatMs = options.heartbeatMs ?? HEARTBEAT_MS
+  const log = options.log ?? (() => undefined)
+  const buffer: Entry[] = []
+  const pending: Pending[] = []
+  const streams = new Map<string, Stream>()
+  const turns = new Map<string, "automation" | "user">()
+  const sessions = options.lookupSession ? createSessionCache({ lookup: options.lookupSession, now }) : null
+  let unresolved = 0
+  let seq = 0
+  let keySeq = 0
+  let gapPending = false
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let flushing: Promise<void> | null = null
+
+  const head = () => `${epoch}.${seq}`
+  const send = options.send
+  const error = (id: string | number, code: number, message: string) => send({ id, error: { code, message } })
+  const reply = (id: string | number, result: Record<string, unknown>) => send({ id, result: { resultType: "complete", ...result } })
+
+  const deliver = (stream: Stream, entry: Entry) => {
+    stream.cursor = entry.seq
+    if (!stream.bucket.take()) {
+      stream.dropped++
+      return
+    }
+    let data = entry.data
+    if (stream.dropped > 0) {
+      data = { ...data, dropped: stream.dropped }
+      stream.dropped = 0
+    }
+    send({
+      method: "notifications/events/event",
+      params: {
+        eventId: `${epoch}.${entry.seq}`,
+        name: entry.name,
+        timestamp: new Date(entry.at).toISOString(),
+        data,
+        cursor: `${epoch}.${entry.seq}`,
+        _meta: { [SUBSCRIPTION_ID]: stream.id },
+      },
+    })
+  }
+
+  const matches = (stream: Stream, entry: Entry): boolean => {
+    if (stream.name !== entry.name) return false
+    if (entry.automation && stream.args.includeAutomationTurns !== true) return false
+    return matchesArgs(entry.name, stream.args, entry.data)
+  }
+
+  const publish = (name: EventName, data: Record<string, unknown>, at = now(), automation = false) => {
+    seq++
+    const entry: Entry = { seq, name, data: gapPending ? { ...data, truncated: true } : data, at, automation }
+    gapPending = false
+    buffer.push(entry)
+    if (buffer.length > bufferSize) buffer.shift()
+    for (const stream of streams.values()) if (matches(stream, entry)) deliver(stream, entry)
+  }
+
+  /** Estado del turno de una sesión tras este evento; true si el turno lo inició una automation. */
+  const applyTurn = (item: Pending): boolean => {
+    const sid = item.sessionID
+    if (!sid) return false
+    if (item.marker?.end) {
+      const wasAutomation = turns.get(sid) === "automation"
+      turns.delete(sid)
+      return wasAutomation
+    }
+    if (item.marker?.start) {
+      turns.delete(sid)
+      if (turns.size >= TURN_CAP) turns.delete(turns.keys().next().value as string)
+      turns.set(sid, item.marker.start)
+    }
+    return turns.get(sid) === "automation"
+  }
+
+  /** ¿La sesión está en este proyecto? Fallo de consulta: no (se cuenta y se descarta). */
+  const belongsHere = async (sessionID: string): Promise<boolean> => {
+    if (!sessions) return false
+    try {
+      const location = await sessions.resolve(sessionID)
+      return location !== null && location.directory === options.directory && !location.workspaceID
+    } catch (caught) {
+      unresolved++
+      log(`session ${sessionID} could not be located, its events are dropped: ${String((caught as Error)?.message ?? caught)}`)
+      return false
+    }
+  }
+
+  const runFlush = async () => {
+    while (pending.length > 0) {
+      const batch = pending.splice(0, BATCH_SIZE)
+      const unknown = [...new Set(batch.filter((item) => item.needsLocation && item.sessionID).map((item) => item.sessionID as string))]
+      const here = new Map<string, boolean>()
+      await Promise.all(unknown.map(async (sid) => here.set(sid, await belongsHere(sid))))
+      // En orden: el estado del turno avanza aunque el evento no se entregue.
+      const kept: Array<{ item: Pending; automation: boolean }> = []
+      for (const item of batch) {
+        const automation = applyTurn(item)
+        if (item.needsLocation && here.get(item.sessionID as string) !== true) continue
+        kept.push({ item, automation })
+      }
+      if (kept.length === 0) continue
+      let answer: RedactAnswer
+      try {
+        answer = await options.redact(kept.map(({ item }) => ({ id: item.key, type: item.type, data: item.value })))
+      } catch (caught) {
+        answer = { error: String((caught as Error)?.message ?? caught) }
+      }
+      if (!Array.isArray(answer.events)) {
+        log(`redaction unavailable, ${kept.length} event(s) not delivered: ${answer.error ?? "no answer"}`)
+        continue
+      }
+      const byKey = new Map(answer.events.map((item) => [item.id, item]))
+      for (const { item, automation } of kept) {
+        const out = byKey.get(item.key)
+        if (!out) continue
+        const truncated = item.truncated || out.truncated
+        const data =
+          item.name === "apex.event"
+            ? { ...item.meta, payload: out.data, ...(truncated ? { truncated: true } : {}) }
+            : { type: item.type, data: out.data, ...(truncated ? { truncated: true } : {}) }
+        publish(item.name, data, item.at, automation)
+      }
+    }
+  }
+
+  const flush = (): Promise<void> => {
+    if (!flushing) flushing = runFlush().finally(() => (flushing = null))
+    return flushing
+  }
+
+  const schedule = () => {
+    if (timer || flushing) return
+    timer = setTimeout(() => {
+      timer = null
+      void flush()
+    }, 0)
+  }
+
+  /** Antes de la cola: se suelta lo que nunca sale y se corta lo que no cabe en el RPC. */
+  const enqueue = (item: Omit<Pending, "key" | "at" | "truncated"> & { readonly value: unknown }) => {
+    let value = item.value
+    let truncated = false
+    if (item.name === "opencode.event" && isRecord(value)) value = dropSecrets(item.type, value)
+    if ((JSON.stringify(value) ?? "").length > RAW_CAP) {
+      value = { dropped: "event over 256 KB" }
+      truncated = true
+    }
+    if (pending.length >= PENDING_CAP) {
+      pending.shift()
+      gapPending = true
+    }
+    pending.push({ ...item, key: `k${++keySeq}`, value, at: now(), truncated })
+    schedule()
+  }
+
+  const streamOpen = (id: string | number, params: Record<string, unknown>) => {
+    const name = params.name
+    if (typeof name !== "string" || !EVENT_NAMES.has(name)) return error(id, NOT_FOUND, `Unknown event type ${String(name)}`)
+    const args = isRecord(params.arguments) ? params.arguments : {}
+    const checked = checkArgs(name as EventName, args)
+    if (!checked.ok) return error(id, INVALID_PARAMS, checked.error)
+
+    const cursor = typeof params.cursor === "string" ? params.cursor : null
+    let truncated = gapPending
+    let backlog: Entry[] = []
+    if (cursor !== null) {
+      // Cursor de otro arranque o ilegible: se sigue desde ahora, avisando del hueco.
+      const [from, at] = cursor.split(".")
+      const after = Number(at)
+      if (from !== epoch || !Number.isInteger(after) || after < 0) truncated = true
+      else {
+        const oldest = buffer[0]?.seq ?? seq + 1
+        truncated = truncated || after < oldest - 1
+        const maxAge = typeof params.maxAgeMs === "number" ? params.maxAgeMs : undefined
+        backlog = buffer.filter((entry) => entry.seq > after && (maxAge === undefined || entry.at >= now() - maxAge))
+      }
+    }
+
+    const stream: Stream = {
+      id,
+      name: name as EventName,
+      args: checked.value,
+      bucket: new TokenBucket(now),
+      dropped: 0,
+      cursor: seq,
+    }
+    streams.set(String(id), stream)
+    send({
+      method: "notifications/events/active",
+      params: {
+        cursor: cursor ?? head(),
+        heartbeatMs,
+        ...(truncated ? { truncated: true } : {}),
+        _meta: { [SUBSCRIPTION_ID]: id },
+      },
+    })
+    for (const entry of backlog) if (matches(stream, entry)) deliver(stream, entry)
+  }
+
+  const handle = (message: Record<string, unknown>) => {
+    if (typeof message.method === "string" && message.id === undefined) {
+      if (message.method === "notifications/cancelled") {
+        const params = isRecord(message.params) ? message.params : {}
+        streams.delete(String(params.requestId))
+      }
+      return
+    }
+    const id = message.id as string | number
+    const params = isRecord(message.params) ? message.params : {}
+    switch (message.method) {
+      case "server/discover":
+        return reply(id, {
+          _meta: { "io.modelcontextprotocol/serverInfo": { name: "apex", version: "2.1" } },
+          supportedVersions: [PROTOCOL_VERSION],
+          capabilities: { extensions: { [EVENT_EXTENSION]: {} } },
+        })
+      case "initialize":
+        return reply(id, {
+          protocolVersion: "2025-11-25",
+          capabilities: { tools: {}, extensions: { [EVENT_EXTENSION]: {} } },
+          serverInfo: { name: "apex", version: "2.1" },
+        })
+      case "ping":
+        return reply(id, {})
+      case "tools/list":
+        return reply(id, { tools: [] })
+      case "events/list":
+        return reply(id, { events: EVENT_TYPES })
+      case "events/stream":
+        return streamOpen(id, params)
+      default:
+        return error(id, METHOD_NOT_FOUND, `Method not found: ${String(message.method)}`)
+    }
+  }
+
+  const heartbeat = heartbeatMs > 0
+    ? setInterval(() => {
+        for (const stream of streams.values())
+          send({ method: "notifications/events/heartbeat", params: { cursor: head(), _meta: { [SUBSCRIPTION_ID]: stream.id } } })
+      }, heartbeatMs)
+    : null
+
+  return {
+    handle,
+    ingestOpenCode: (raw) => {
+      if (!isRecord(raw) || typeof raw.type !== "string") return
+      const type = raw.type
+      const data = isRecord(raw.data) ? raw.data : {}
+      const sessionID = typeof data.sessionID === "string" ? data.sessionID : undefined
+      // Un evento de sesión sin location no pasa por la lista de permitidos: se localiza su sesión.
+      const hasLocation = isRecord(raw.location) && typeof raw.location.directory === "string"
+      const needsLocation = !hasLocation && type.startsWith("session.")
+      if (needsLocation) {
+        if (!sessionID) return
+      } else if (!isForProject({ type, location: raw.location }, options.directory)) return
+      if (type.startsWith("credential.")) {
+        const name = typeof data.name === "string" ? data.name : typeof data.id === "string" ? data.id : null
+        publish("credentials.changed", { action: type.slice("credential.".length), name })
+      }
+      if (type === INGESTED_TYPE) {
+        enqueue({
+          name: "apex.event",
+          type: INGESTED_TYPE,
+          value: data.payload,
+          meta: {
+            id: data.id,
+            source: data.source,
+            ...(typeof data.type === "string" ? { type: data.type } : {}),
+            receivedAt: data.receivedAt,
+          },
+          needsLocation: false,
+          marker: null,
+        })
+      }
+      enqueue({
+        name: "opencode.event",
+        type,
+        value: data,
+        meta: {},
+        ...(sessionID ? { sessionID } : {}),
+        needsLocation,
+        marker: sessionID ? turnMarker(type, data) : null,
+      })
+    },
+    ingestCallback: (data) => {
+      const { callback, messageID, method, size, receivedAt } = data
+      publish("callback.received", { callback, messageID, method, size, receivedAt })
+    },
+    markGap: () => {
+      gapPending = true
+    },
+    flush,
+    close: () => {
+      if (heartbeat) clearInterval(heartbeat)
+      if (timer) clearTimeout(timer)
+      streams.clear()
+    },
+    stats: () => ({ seq, streams: streams.size, pending: pending.length, unresolved }),
+  }
+}

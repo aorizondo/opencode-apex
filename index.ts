@@ -57,6 +57,9 @@ import { registerTempAccess } from "./core/temp-access.js"
 import { registerGrants } from "./core/grants.js"
 import { defaultGrantsConfig } from "./core/config.js"
 import { register as registerEndpoints } from "./endpoints.js"
+// TODO(s4-daemon, at merge): core/callback-tools.ts comes from the daemon lane (apex_callback_create/list/delete/read).
+// Uncomment this import and the registerCallbackTools call below once that file is in the tree.
+// import { registerCallbackTools } from "./core/callback-tools.js"
 import { register as registerTour } from "./tour.js"
 import { register as registerMemory, memoryOrdersFor } from "./memory.js"
 import { setMemoryOrdersProvider } from "./core/memory-track.js"
@@ -369,10 +372,13 @@ export default Plugin.define({
         yield* registerEndpoints(ctx, {
           version: VERSION,
           endpoint: events?.endpoint ?? null,
-          // Servidor MCP `apex` para triggers de automations; se alimenta de events.ingest.
+          // Servidor MCP `apex` (stdio, mcp/apex-events.ts) para triggers de automations: eventos, events.ingest y callbacks.
           automations: events !== null && (validatedConfig.modules?.automations ?? true),
         })
       }
+
+      // TODO(s4-daemon, at merge): tools apex_callback_create/list/delete/read, once core/callback-tools.ts exists.
+      // if (validatedConfig.modules?.endpoints ?? true) yield* registerCallbackTools(ctx, { version: VERSION })
 
       if (moduleConfigs.browser.enabled) {
         yield* Effect.logWarning(

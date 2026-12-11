@@ -1,5 +1,11 @@
 # Apex Events — callbacks, webhooks, subscriptions and `tools.run`
 
+> **Deprecated in 2.1.** Event delivery through subscriptions (`apex_subscribe`, `deliverAs`,
+> `promptTemplate`), `apex_callback_endpoint`, `apex_set_callback_url` and `apex_webhook` still
+> work and log one warning. They are removed in 3.0. Use OpenCode automations with the `apex`
+> MCP server ([AUTOMATIONS.md](AUTOMATIONS.md)) and `apex_callback_create`. See
+> [MIGRATION-2.1.md](MIGRATION-2.1.md).
+
 > **OpenCode V2 only (≥ 2.1).** apex is built on the V2 plugin runtime; it does not load in
 > OpenCode V1.
 
