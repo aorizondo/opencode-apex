@@ -184,6 +184,12 @@ try {
   check("rewrite that strips a tag from a kept bullet: refused", /lost its source tag/.test(W3.droppedSourceTags(old, "# Ana\n## facts\n- A\n- B ⟨src:agent⟩\n") ?? ""))
   check("rewrite with no tag left: refused", /none/.test(W3.droppedSourceTags(old, "# Ana\n## facts\n- A y B\n") ?? ""))
   check("legacy page (no tags): rewrite is free", W3.droppedSourceTags("# Ana\n- A\n", "# Ana\n- A y B\n") === undefined)
+  const lockOld = "# Ana\n## facts\n- A ⟨src:agent⟩\n- B ⟨src:user⟩\n- C\n"
+  check("tag lock: upgrading agent→user on a kept bullet is refused", /changed its source tag/.test(W3.droppedSourceTags(lockOld, "# Ana\n## facts\n- A ⟨src:user⟩\n- B ⟨src:user⟩\n- C\n") ?? ""))
+  check("tag lock: downgrading user→agent is refused too", /changed its source tag/.test(W3.droppedSourceTags(lockOld, "# Ana\n## facts\n- A ⟨src:agent⟩\n- B ⟨src:agent⟩\n- C\n") ?? ""))
+  check("tag lock: a new tag on an untagged bullet is refused", /never had/.test(W3.droppedSourceTags(lockOld, "# Ana\n## facts\n- A ⟨src:agent⟩\n- B ⟨src:user⟩\n- C ⟨src:user⟩\n") ?? ""))
+  check("tag lock: a new tag on a legacy page is refused", /never had/.test(W3.droppedSourceTags("# Ana\n- A\n", "# Ana\n- A ⟨src:user⟩\n") ?? ""))
+  check("tag lock: identical tags and a reorder pass", W3.droppedSourceTags(lockOld, "# Ana\n## facts\n- C\n- B ⟨src:user⟩\n- A ⟨src:agent⟩\n") === undefined)
   check("logHasTitle looks back a month when asked", (() => {
     const w = mkdtempSync(`${tmpdir()}/apex-prev-`)
     W3.appendLog(w, "Del mes pasado\nx", new Date(2026, 10, 20, 9, 0))

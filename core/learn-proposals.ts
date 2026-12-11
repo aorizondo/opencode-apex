@@ -236,7 +236,7 @@ export type AutoVerdict = { readonly write: true; readonly source: WriteSource }
  * 2.2 flag and `quoted` keeps its 2.1 gate). Skills are never written: only skill.suggest, at `wiki`.
  *   - off: nothing.
  *   - quoted: lesson or correction without an entity, quoted from the person (source user).
- *   - wiki: lesson, correction or skill.suggest (entity or not) vouched by the person's quote (user) or by an
+ *   - wiki: everything quoted writes (even with FLAG_DIRECTIVE), plus lesson, correction or skill.suggest (entity or not) vouched by the person's quote (user) or by an
  *     [agent] or [tool] line (source agent|tool, at most AUTO_UNQUOTED_PER_DAY a day); preference only with
  *     the person's quote. An [event] line or no line at all: staged.
  */
@@ -245,15 +245,18 @@ export function autoVerdict(input: AutoVerdictInput): AutoVerdict {
   if (input.level === "off") return no("autoApply off")
   if (!input.redactActive) return no("no redaction engine")
   if (!input.wikiApply) return no("wiki.apply off")
-  const blocking = input.level === "wiki" ? input.flags : input.flags.filter((flag) => flag !== FLAG_DIRECTIVE)
-  if (blocking.length > 0) return no("scanner flag")
   const quoted = quotedFromUser(input.delta, input.evidence, input.title, input.body)
+  // What `quoted` writes (2.1 gate: FLAG_DIRECTIVE does not count). `wiki` covers all of it.
+  const quotedGate = input.flags.filter((flag) => flag !== FLAG_DIRECTIVE).length === 0 && (input.type === "lesson" || input.type === "correction") && !input.hasEntity && quoted
+  if (quotedGate) return { write: true, source: "user" }
   if (input.level === "quoted") {
+    if (input.flags.some((flag) => flag !== FLAG_DIRECTIVE)) return no("scanner flag")
     if (input.type !== "lesson" && input.type !== "correction") return no("type not auto-written at quoted")
     if (input.hasEntity) return no("entity target")
-    return quoted ? { write: true, source: "user" } : no("no quote from the person")
+    return no("no quote from the person")
   }
-  // wiki
+  // wiki: any scanner flag stages, except what quoted already wrote above
+  if (input.flags.length > 0) return no("scanner flag")
   if (input.type === "preference") return quoted ? { write: true, source: "user" } : no("preference needs the person's quote")
   if (input.type !== "lesson" && input.type !== "correction" && input.type !== "skill.suggest") return no("type not auto-written")
   if (quoted) return { write: true, source: "user" }

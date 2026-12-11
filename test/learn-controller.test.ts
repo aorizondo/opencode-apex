@@ -355,11 +355,12 @@ try {
   // 2.2: log entries are undoable too. The approved duplicate wrote its own log entry (no page line), so it goes first.
   const undo2 = await ca.rollback("wiki")
   check("vuelta atrás (wiki): quita la entrada del registro del duplicado", /log entry removed/.test(undo2) && existsSync(user), undo2)
-  let undo3 = ""
-  for (let i = 0; i < 6 && existsSync(user); i++) undo3 = await ca.rollback("wiki")
-  check("vuelta atrás (wiki): la página era nueva, se borra", /deleted/.test(undo3) && !existsSync(user), undo3)
-  let tail = ""
-  for (let i = 0; i < 6 && !/no wiki write to undo/.test(tail); i++) tail = await ca.rollback("wiki")
+  // Exact order of what is left (newest first): the log entry of prop 10, then prop 9 (its log entry and the new User page).
+  const undo3 = await ca.rollback("wiki")
+  check("vuelta atrás (wiki) 3: quita solo la entrada del registro siguiente, la página sigue", /log entry removed/.test(undo3) && !/deleted/.test(undo3) && existsSync(user), undo3)
+  const undo4 = await ca.rollback("wiki")
+  check("vuelta atrás (wiki) 4: la entrada de la propuesta que creó la página y la página (era nueva, se borra)", /log entry removed/.test(undo4) && /User\.md deleted \(was new\)/.test(undo4) && !existsSync(user), undo4)
+  const tail = await ca.rollback("wiki")
   check("nada más que deshacer en la wiki", /no wiki write to undo/.test(tail), tail)
   const logAfter = readdirSync(logDir).map((f) => readFileSync(join(logDir, f), "utf8")).join("\n")
   check("registro: las entradas deshechas ya no están", !logAfter.includes("Puerto 8081") && !logAfter.includes("Dry-run primero"), logAfter)
@@ -725,6 +726,25 @@ try {
     check("reject all: every staged proposal rejected", r.ids.every((id) => statusOf(r.store, id) === "rejected"), r.ids.map((id) => statusOf(r.store, id)).join(","))
     check("reject all: the reply lists what was rejected", /rejected: Bulk/.test(rejected), rejected)
     check("all with nothing staged: nothing applied", /Nothing to apply/.test(await r.c.reject("root_all", ["all"])))
+
+    // 2.2: `approve all` leaves out flagged proposals and type skill (only by explicit id); skill.suggest stays in.
+    const mixStore = join(dir, `store-all-mix-${seedSeq}`)
+    const mixIDs = seedQueued(mixStore, "root_mix", [
+      { type: "lesson", title: "MixPlain", body: "Regla.", evidence: "«regla»" },
+      { type: "lesson", title: "MixFlagged", body: "Regla.", evidence: "«regla»" },
+      { type: "skill", title: "MixSkill", body: "Pasos.", evidence: "«pasos»" },
+      { type: "skill.suggest", title: "MixSuggest", body: "Cambio.", evidence: "«cambio»" },
+    ])
+    S.patchProposal(mixStore, mixIDs[1]!, { flags: ["download and run (curl | sh)"] })
+    const mixFake = fake({ dir: mixStore })
+    const mix = L.createLearnController(mixFake.deps)
+    for (const id of mixIDs) mix.stage("lib_1", { proposalID: id, action: "create", ...(id === mixIDs[3] ? { target: "skill-curada" } : {}) })
+    const mixOut = await mix.approve("root_mix", ["all"])
+    check("approve all: plain lesson and skill.suggest go in", statusOf(mixStore, mixIDs[0]!) !== "staged" && statusOf(mixStore, mixIDs[3]!) !== "staged", mixOut)
+    check("approve all: flagged and skill proposals stay staged", statusOf(mixStore, mixIDs[1]!) === "staged" && statusOf(mixStore, mixIDs[2]!) === "staged", mixOut)
+    check("approve all: the reply says 2 were skipped and need an explicit id", /2 staged proposals skipped/.test(mixOut) && /explicit id/.test(mixOut), mixOut)
+    const byID = await mix.approve("root_mix", [mixIDs[1]!])
+    check("a skipped one is approved by its id", statusOf(mixStore, mixIDs[1]!) !== "staged", byID)
   }
 } finally {
   rmSync(dir, { recursive: true, force: true })

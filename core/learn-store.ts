@@ -55,7 +55,8 @@ export interface StoredProposal {
  * Operaciones del registro. `wiki` y `consolidate` son escrituras de una página de entidad (con
  * copia previa, reversibles); `wiki-log` es una entrada añadida al registro cronológico (desde 2.2 lleva
  * una línea `Source: … · <prop_id>` y se quita con `wiki-log-rollback`; las anteriores, a mano);
- * `wiki-rollback` anula una escritura de entidad de la wiki.
+ * `wiki-rollback` anula una escritura de entidad de la wiki; `wiki-bullet-rollback` (2.2) quita solo la viñeta de una
+ * propuesta cuando otras escrituras posteriores siguen en la misma página: no toca la pila de deshacer de la página.
  */
 export type LedgerOp =
   | "skill-write"
@@ -66,6 +67,7 @@ export type LedgerOp =
   | "wiki-log"
   | "wiki-log-rollback"
   | "wiki-rollback"
+  | "wiki-bullet-rollback"
   | "consolidate"
   | "promote"
 
@@ -82,6 +84,8 @@ export interface LedgerEntry {
   readonly note?: string
   /** Who vouched for the write (user, agent, tool, approved). */
   readonly source?: string
+  /** `wiki` ops: the exact bullet line written to the entity page (a rollback by proposal removes just that line). */
+  readonly bullet?: string
 }
 
 const PROPOSALS_FILE = "proposals.json"
@@ -227,8 +231,15 @@ function undoKey(entry: LedgerEntry): string | undefined {
 export function findUndoable(dir: string, wanted: (key: string, entry: LedgerEntry) => boolean): LedgerEntry | undefined {
   const ledger = readLedger(dir)
   const pendingUndo = new Map<string, number>()
+  // Writes whose bullet was removed on its own (wiki-bullet-rollback): done, and they leave the page's stack alone.
+  const bulletUndone = new Map<string, number>()
   for (let i = ledger.length - 1; i >= 0; i--) {
     const entry = ledger[i]!
+    if (entry.op === "wiki-bullet-rollback" && entry.proposalID && entry.path) {
+      const mark = `${entry.proposalID}\u0000${entry.path}`
+      bulletUndone.set(mark, (bulletUndone.get(mark) ?? 0) + 1)
+      continue
+    }
     const undo = undoKey(entry)
     if (undo) {
       pendingUndo.set(undo, (pendingUndo.get(undo) ?? 0) + 1)
@@ -236,6 +247,14 @@ export function findUndoable(dir: string, wanted: (key: string, entry: LedgerEnt
     }
     const key = writeKey(entry)
     if (!key) continue
+    if (entry.op === "wiki" && entry.proposalID && entry.path) {
+      const mark = `${entry.proposalID}\u0000${entry.path}`
+      const done = bulletUndone.get(mark) ?? 0
+      if (done > 0) {
+        bulletUndone.set(mark, done - 1)
+        continue
+      }
+    }
     const pending = pendingUndo.get(key) ?? 0
     if (pending > 0) {
       pendingUndo.set(key, pending - 1)
@@ -322,16 +341,63 @@ function undoLogEntry(dir: string, target: LedgerEntry, now: number): UndoResult
   return { ok: true, path: file, message: `log entry removed${title} (log/${name}; copy in ${backup})` }
 }
 
-/** Entity page: restores its previous copy, or deletes the page if it was new. Never touches anything outside entities/. */
+/** Same ledger write (a ledger is append-only, so these fields identify an entry). */
+function sameWrite(a: LedgerEntry, b: LedgerEntry): boolean {
+  return a.ts === b.ts && a.op === b.op && a.path === b.path && a.proposalID === b.proposalID && a.backup === b.backup
+}
+
+/**
+ * Removes just the bullet one proposal wrote, when later writes sit on the page after it: the whole-page restore
+ * would erase them. A copy of the page goes to `backups/entities/<ts>/` first. The ledger op it records leaves the
+ * page's undo stack alone. No bullet recorded or not on the page: apex does not guess, the entry is for the person to edit.
+ */
+function undoBullet(dir: string, target: LedgerEntry, now: number): UndoResult {
+  const page = target.path ?? ""
+  const name = basename(page)
+  const title = target.note ? ` "${target.note}"` : ""
+  const byHand = `later writes sit on entities/${name} after this one${title} (${target.proposalID ?? "?"}) and its bullet is ${target.bullet ? "no longer on the page" : "not recorded"}: nothing changed. Edit entities/${name} by hand`
+  if (!target.bullet || !target.proposalID || !existsSync(page)) return { ok: false, unfixable: true, message: byHand }
+  const lines = readFileSync(page, "utf8").split("\n")
+  const at = lines.findIndex((line) => line.trim() === target.bullet)
+  if (at < 0) return { ok: false, unfixable: true, message: byHand }
+  const backup = join(dir, "backups", "entities", String(now), name)
+  mkdirSync(dirname(backup), { recursive: true })
+  copyFileSync(page, backup)
+  lines.splice(at, 1)
+  writeAtomic(page, lines.join("\n"))
+  appendLedger(dir, { ts: now, op: "wiki-bullet-rollback", proposalID: target.proposalID, path: page, bullet: target.bullet, backup, ...(target.note ? { note: target.note } : {}) })
+  return { ok: true, path: page, message: `bullet removed${title} (entities/${name}; later writes kept; copy in ${backup})` }
+}
+
+/**
+ * Bullets removed on their own from this page before `target` was written (their proposals' writes precede it):
+ * they are in `target`'s backup, so restoring it must take them out again.
+ */
+function bulletsRemovedBefore(dir: string, target: LedgerEntry): string[] {
+  const ledger = readLedger(dir)
+  const at = ledger.findIndex((entry) => sameWrite(entry, target))
+  const earlier = new Set(ledger.slice(0, Math.max(0, at)).filter((entry) => entry.op === "wiki" && entry.path === target.path).map((entry) => entry.proposalID))
+  return ledger.flatMap((entry) => (entry.op === "wiki-bullet-rollback" && entry.path === target.path && entry.bullet && earlier.has(entry.proposalID) ? [entry.bullet] : []))
+}
+
+/**
+ * Entity page. When the write is the newest live one on its page: restores the previous copy, or deletes the page if
+ * it was new. When later writes sit on top: removes only that proposal's bullet (undoBullet). Never touches anything
+ * outside entities/.
+ */
 function undoEntityWrite(dir: string, target: LedgerEntry, now: number): UndoResult {
   const page = target.path ?? ""
   const name = basename(page)
   // Solo las páginas de entidades: nunca se borra nada fuera de ahí.
   if (basename(dirname(page)) !== "entities") return { ok: false, message: `path outside entities/: ${name}` }
+  const newest = findUndoable(dir, (key) => key === writeKey(target))
+  if (newest && !sameWrite(newest, target)) return undoBullet(dir, target, now)
   if (target.created) {
     rmSync(page, { force: true })
   } else if (target.backup && existsSync(target.backup)) {
-    writeAtomic(page, readFileSync(target.backup, "utf8"))
+    const gone = new Set(bulletsRemovedBefore(dir, target))
+    const restored = readFileSync(target.backup, "utf8").split("\n").filter((line) => !gone.has(line.trim()))
+    writeAtomic(page, restored.join("\n"))
   } else {
     return { ok: false, message: `no copy to restore ${name}` }
   }
@@ -350,6 +416,11 @@ function undoEntry(dir: string, target: LedgerEntry, now: number): UndoResult {
 }
 
 const isWikiKey = (key: string): boolean => key.startsWith("wiki:") || key.startsWith("log:")
+
+/** Skipped writes (pre-2.2 log entries, bullets to edit by hand) for a message: the first 5, then «… +N more». */
+function skippedText(skipped: readonly string[]): string[] {
+  return skipped.length > 5 ? [...skipped.slice(0, 5), `… +${skipped.length - 5} more`] : [...skipped]
+}
 
 /**
  * Undoes the newest undoable write whose key `accept`s, and the other undoable wiki and log writes of the
@@ -370,7 +441,7 @@ function rollbackNewest(dir: string, now: number, accept: (key: string) => boole
       skipped.push(result.message)
       continue
     }
-    if (!result.ok) return { ...result, message: [result.message, ...skipped].join("; ") }
+    if (!result.ok) return { ...result, message: [result.message, ...skippedText(skipped)].join("; ") }
     first = result
     lines.push(result.message)
     const proposal = target.proposalID
@@ -390,8 +461,8 @@ function rollbackNewest(dir: string, now: number, accept: (key: string) => boole
     }
     break
   }
-  if (!first) return { ok: false, message: skipped.length > 0 ? skipped.join("; ") : empty }
-  return { ...first, message: [...lines, ...skipped].join("; ") }
+  if (!first) return { ok: false, message: skipped.length > 0 ? skippedText(skipped).join("; ") : empty }
+  return { ...first, message: [...lines, ...skippedText(skipped)].join("; ") }
 }
 
 /**
@@ -437,7 +508,7 @@ export function rollbackProposal(dir: string, id: string, now: number = Date.now
     const known = readLedger(dir).some((entry) => entry.proposalID === id)
     return { ok: false, skillChanged, message: known ? `already undone, or not undoable (${id})` : `nothing to undo (${id})` }
   }
-  return { ok: !failed && lines.length > 0, skillChanged, message: [...lines, ...skipped].join("; ") }
+  return { ok: !failed && lines.length > 0, skillChanged, message: [...lines, ...skippedText(skipped)].join("; ") }
 }
 
 const CONSOLIDATE_FILE = "consolidate.json"

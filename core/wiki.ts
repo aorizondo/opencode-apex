@@ -149,12 +149,33 @@ const SOURCE_TAG = / ⟨src:[a-z]+⟩$/
  */
 export function droppedSourceTags(oldText: string, newText: string): string | undefined {
   const bullets = (text: string): string[] => text.replace(/\r\n/g, "\n").split("\n").map((line) => line.trim())
-  const before = bullets(oldText).filter((line) => SOURCE_TAG.test(line))
-  if (before.length === 0) return undefined
+  const oldLines = bullets(oldText)
   const after = bullets(newText)
-  if (!after.some((line) => SOURCE_TAG.test(line))) return "the page had source tags (⟨src:…⟩) and the new content has none: keep them"
-  const lost = before.find((line) => after.includes(line.replace(SOURCE_TAG, "")))
-  return lost ? `a bullet lost its source tag: keep "${lost.slice(0, 80)}" as it is` : undefined
+  const before = oldLines.filter((line) => SOURCE_TAG.test(line))
+  if (before.length > 0) {
+    if (!after.some((line) => SOURCE_TAG.test(line))) return "the page had source tags (⟨src:…⟩) and the new content has none: keep them"
+    const lost = before.find((line) => after.includes(line.replace(SOURCE_TAG, "")))
+    if (lost) return `a bullet lost its source tag: keep "${lost.slice(0, 80)}" as it is`
+  }
+  // Tag lock: a kept bullet keeps its exact tag. A changed tag (agent→user) or a new tag on an untagged bullet is refused.
+  const tagOf = (line: string): string => SOURCE_TAG.exec(line)?.[0] ?? ""
+  const oldTags = new Map<string, Set<string>>()
+  for (const line of oldLines) {
+    if (!line.startsWith("- ")) continue
+    const text = line.replace(SOURCE_TAG, "")
+    oldTags.set(text, (oldTags.get(text) ?? new Set()).add(tagOf(line)))
+  }
+  for (const line of after) {
+    const tag = tagOf(line)
+    if (!line.startsWith("- ") || !tag) continue
+    const known = oldTags.get(line.replace(SOURCE_TAG, ""))
+    if (known && !known.has(tag)) {
+      return known.has("")
+        ? `a bullet got a source tag it never had: remove${tag} from "${line.slice(0, 80)}"`
+        : `a bullet changed its source tag: keep the original on "${line.slice(0, 80)}"`
+    }
+  }
+  return undefined
 }
 
 export interface UpsertResult {
@@ -166,6 +187,8 @@ export interface UpsertResult {
   /** Líneas de la página tras la operación. */
   lines: number
   overCap: boolean
+  /** The exact bullet line written (`- text ⟨src:x⟩`); the ledger keeps it so a rollback can remove just that line. */
+  bullet: string
 }
 
 /**
@@ -206,7 +229,7 @@ export function upsertEntity(
 
   // The duplicate check ignores the source tag: the same text from another source is the same fact.
   if (lines.slice(head + 1, end).some((l) => l.trim().replace(SOURCE_TAG, "") === bullet)) {
-    return { path: rel, created: false, duplicate: true, lines: lines.length, overCap: lines.length > PAGE_LINE_CAP }
+    return { path: rel, created: false, duplicate: true, lines: lines.length, overCap: lines.length > PAGE_LINE_CAP, bullet: tagged }
   }
 
   // Tras la última línea con contenido de la sección (o tras su cabecera si está vacía).
@@ -215,7 +238,7 @@ export function upsertEntity(
   lines.splice(at + 1, 0, tagged)
 
   writeAtomic(file, `${lines.join("\n")}\n`)
-  return { path: rel, created, duplicate: false, lines: lines.length, overCap: lines.length > PAGE_LINE_CAP }
+  return { path: rel, created, duplicate: false, lines: lines.length, overCap: lines.length > PAGE_LINE_CAP, bullet: tagged }
 }
 
 export interface WikiHit {
