@@ -18,14 +18,22 @@ import type { Scope } from "effect"
 /** Roles del enjambre que reciben `swarm.house` como texto de cola. */
 export const HOUSE_ROLES: readonly string[] = ["build", "plan"]
 
+/** One fixed line for build and plan (apex 2.2, B7): present only with wiki recall on, fixed per process. */
+export const WIKI_POINTER = "apex wiki: relevant entries arrive as [apex · recall]; search more with apex_memory_search (Code Mode catalog)"
+
 /**
- * Texto de cola por agente: `swarm.house` (solo build y plan) y luego `agents.<id>.promptAppend`, con
- * una línea en blanco entre ambos. Sin texto, el agente no aparece.
+ * Texto de cola por agente: `swarm.house` (solo build y plan), el puntero a la wiki (build y plan, con recall)
+ * y luego `agents.<id>.promptAppend`, con una línea en blanco entre ellos. Sin texto, el agente no aparece.
  */
-export function agentAppends(agents: Record<string, { promptAppend?: string | undefined }>, house?: string): Record<string, string> {
+export function agentAppends(
+  agents: Record<string, { promptAppend?: string | undefined }>,
+  house?: string,
+  pointer?: string,
+): Record<string, string> {
   const out: Record<string, string> = {}
   for (const id of new Set([...Object.keys(agents), ...HOUSE_ROLES])) {
-    const parts = [HOUSE_ROLES.includes(id) ? house?.trim() : undefined, agents[id]?.promptAppend?.trim()].filter(
+    const isHouse = HOUSE_ROLES.includes(id)
+    const parts = [isHouse ? house?.trim() : undefined, isHouse ? pointer?.trim() : undefined, agents[id]?.promptAppend?.trim()].filter(
       (part): part is string => Boolean(part),
     )
     if (parts.length > 0) out[id] = parts.join("\n\n")

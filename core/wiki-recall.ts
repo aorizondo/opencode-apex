@@ -39,6 +39,8 @@ export interface WikiEntry {
   readonly key: string
   /** Wiki-relative path (`log/2026-12.md`, `entities/User.md`). */
   readonly path: string
+  /** 1-based line of the entry's first line in its page (the `## ` heading or the bullet). */
+  readonly line: number
   readonly kind: RecallKind
   /** Entity page name, for bullets. */
   readonly entity?: string
@@ -159,6 +161,7 @@ export function parseLogEntries(path: string, text: string): WikiEntry[] {
         {
           key: n === 1 ? base : `${base}+${n}`,
           path,
+          line: i + 1,
           kind: "lesson",
           date: `${y}-${mo}-${d}`,
           at: new Date(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi)).getTime(),
@@ -179,8 +182,9 @@ export function parseEntityEntries(path: string, text: string, mtime: number): W
   const entity = path.replace(/^.*\//, "").replace(/\.md$/, "")
   const out: WikiEntry[] = []
   let section = ""
-  for (const raw of text.replace(/\r\n/g, "\n").split("\n")) {
-    const line = raw.trim()
+  const rawLines = text.replace(/\r\n/g, "\n").split("\n")
+  for (let at = 0; at < rawLines.length; at++) {
+    const line = rawLines[at]!.trim()
     if (line.startsWith("## ")) {
       section = line.slice(3).trim().toLowerCase()
       continue
@@ -198,6 +202,7 @@ export function parseEntityEntries(path: string, text: string, mtime: number): W
         {
           key: `b:${shortHash(bullet)}`,
           path,
+          line: at + 1,
           kind: KIND_BY_SECTION[section] ?? "fact",
           entity,
           section,

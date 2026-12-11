@@ -12,7 +12,7 @@
 
 import { shadow } from "./shadow.js"
 import { createHash } from "node:crypto"
-import { jaccard, titleWords } from "./related.js"
+import { jaccard, relatedKey, titleWords, type RelatedHit } from "./related.js"
 import { renderRecall } from "./wiki-recall.js"
 
 export type Signal =
@@ -23,6 +23,8 @@ export type Signal =
   | "plan"
   | "muchas-llamadas"
   | "tarea-nueva"
+  | "choque"
+  | "plan-desvio"
 
 export const HINT_MAX_CHARS = 400
 export const HINT_SOURCE_MAX_CHARS = 200
@@ -191,6 +193,35 @@ export function renderHint(text: string, source: string): string {
   return shadow(renderRecall([], [{ text, source }]))
 }
 
+export interface ReviewTriggers {
+  /** Why the advisor is asked (empty: no review). */
+  readonly signals: Signal[]
+  /** Fingerprint of the clashing sessions, to remember once reviewed. */
+  readonly clashKey?: string
+  /** The plan slip key, to remember once reviewed. */
+  readonly slipKey?: string
+}
+
+/**
+ * Apex 2.2 (B6): the advisor reviews a session only for a clash or duplicated work (an ACTIVE related session
+ * with an overlapping footprint, or on the same plan step) or for a plan slip (AdvisorPlan.slip). Corrections and
+ * preferences are the learning pass's job; errors go to the recall. The same clashing set or slip is not reviewed twice.
+ */
+export function reviewTriggers(input: {
+  readonly related: readonly RelatedHit[]
+  readonly slip?: string
+  readonly seenClash?: string
+  readonly seenSlip?: string
+}): ReviewTriggers {
+  const clashing = input.related.filter((hit) => hit.active && (hit.shared.length > 0 || hit.planTie === "step"))
+  const clashKey = clashing.length > 0 ? relatedKey(clashing) : undefined
+  const slipKey = input.slip
+  const signals: Signal[] = []
+  if (clashKey !== undefined && clashKey !== input.seenClash) signals.push("choque")
+  if (slipKey !== undefined && slipKey !== input.seenSlip) signals.push("plan-desvio")
+  return { signals, ...(clashKey !== undefined ? { clashKey } : {}), ...(slipKey !== undefined ? { slipKey } : {}) }
+}
+
 /** Etiqueta legible de una señal, para la petición al advisor. */
 export const SIGNAL_LABEL: Record<Signal, string> = {
   "error-repetido": "same tool error twice",
@@ -200,6 +231,9 @@ export const SIGNAL_LABEL: Record<Signal, string> = {
   plan: "plan before implementing",
   "muchas-llamadas": "many calls, no user message",
   "tarea-nueva": "new task or goal change",
+  // The only reasons for a review since 2.2 (the rest are the learning pass's job, or B2's error recall).
+  choque: "clash or duplicated work with another active session",
+  "plan-desvio": "plan slip: skipped step, or step delivered out of order",
 }
 
 /**

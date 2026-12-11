@@ -678,6 +678,12 @@ export const ADVISOR_PLAN_MAX_CHARS = 400
 export interface AdvisorPlan {
   readonly goal: string
   readonly step?: { readonly id: number; readonly title: string; readonly specialist?: string; readonly status: StepStatus }
+  /**
+   * Plan slip (apex 2.2, B6): a short key naming the skipped steps (`skipped:3,4`) and, in a plan without
+   * dependencies, the steps delivered ahead of an earlier one still open (`early:5`). Absent when the plan is on track.
+   * It only decides whether the advisor reviews; the key changes when the slip changes.
+   */
+  readonly slip?: string
 }
 
 const capAdvisor = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
@@ -687,8 +693,19 @@ export function advisorPlanOf(plan: PlanState | undefined): AdvisorPlan | undefi
   if (!plan?.active) return undefined
   const steps = orderedSteps(plan).map(({ step }) => step)
   const current = steps.find((step) => step.status === "in-progress") ?? steps.find((step) => step.status === "pending" || step.status === "blocked")
+  const skipped = steps.filter((step) => step.status === "skipped").map((step) => step.id)
+  const early: number[] = []
+  if (!hasTree(plan)) {
+    let open = false
+    for (const step of steps) {
+      if (step.status === "pending" || step.status === "in-progress" || step.status === "blocked") open = true
+      else if (step.status === "delivered" && open) early.push(step.id)
+    }
+  }
+  const slip = [skipped.length > 0 ? `skipped:${skipped.join(",")}` : "", early.length > 0 ? `early:${early.join(",")}` : ""].filter(Boolean).join("|")
   return {
     goal: plan.goal,
+    ...(slip ? { slip } : {}),
     ...(current
       ? { step: { id: current.id, title: current.title, ...(current.specialist ? { specialist: current.specialist } : {}), status: current.status } }
       : {}),

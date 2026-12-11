@@ -158,6 +158,7 @@ export interface AdvisorConfig {
     nudge?: { enabled: boolean; maxTurns: number; maxToolCalls: number; cooldownMinutes: number; hidden: boolean }
     wiki?: { dir?: string; apply: boolean }
     autoApply?: AutoApplyLevel
+    recall?: RecallConfig
     memoryPaths?: string[]
     beforeCompact?: { enabled: boolean; timeoutMinutes: number }
     afterCompact?: { enabled: boolean }
@@ -193,6 +194,19 @@ export interface ApexConfig {
 /** `agents.<id>` de la config de apex: texto que se añade al final del prompt (core/agent-append.ts). */
 /** `advisor.learn.autoApply`: what the learning pass writes without approval (core/learn-proposals.ts has the gates). */
 export type AutoApplyLevel = "off" | "quoted" | "wiki"
+
+/** `advisor.learn.recall`: wiki entries delivered to the agent as one synthetic message per turn (core/wiki-recall-hook.ts). */
+export interface RecallConfig {
+  enabled: boolean
+  /** Items per turn (entries and hints together). */
+  maxItems: number
+  /** Rendered characters per turn. */
+  maxChars: number
+  /** Rendered characters per root session until the next compaction. */
+  maxSessionChars: number
+  /** `root`: only root sessions; `all`: subagent sessions too. */
+  sessions: "root" | "all"
+}
 
 export type AgentPromptConfig = { promptAppend?: string }
 
@@ -405,7 +419,7 @@ const advisorConfigSchema = z.object({
       enabled: z.boolean().default(true),
       minIntervalMinutes: z.number().positive().default(15),
       maxPerSession: z.number().int().positive().default(5),
-      // Llamadas seguidas sin mensaje del usuario a partir de las que se revisa.
+      // Deprecated (2.2): accepted and ignored; the review fires on clashes and plan slips only. Removed in 3.0.
       manyCallsThreshold: z.number().int().positive().default(12),
     })
     .default(() => ({ enabled: true, minIntervalMinutes: 15, maxPerSession: 5, manyCallsThreshold: 12 })),
@@ -439,6 +453,17 @@ const advisorConfigSchema = z.object({
       autoApply: z
         .preprocess((v) => (v === true ? "quoted" : v === false ? "off" : v), z.enum(["off", "quoted", "wiki"]))
         .default("quoted"),
+      // Wiki recall (core/wiki-recall.ts): relevant entries arrive as one synthetic message per turn, no model.
+      // Costs a few tokens per turn (maxChars) and at most maxSessionChars per root until compaction.
+      recall: z
+        .object({
+          enabled: z.boolean().default(true),
+          maxItems: z.number().int().min(0).max(10).default(3),
+          maxChars: z.number().int().min(200).max(4000).default(1200),
+          maxSessionChars: z.number().int().min(200).default(8000),
+          sessions: z.enum(["root", "all"]).default("root"),
+        })
+        .default(() => ({ enabled: true, maxItems: 3, maxChars: 1200, maxSessionChars: 8000, sessions: "root" as const })),
       // Ficheros cuya escritura con las herramientas de ficheros cuenta como escribir en memoria (globs).
       memoryPaths: z.array(z.string()).default(() => ["**/MEMORY.md"]),
       // Antes de que idle-compact compacte: turno forzado para volcar a memoria (espera hasta timeoutMinutes).
@@ -470,6 +495,7 @@ const advisorConfigSchema = z.object({
       nudge: { enabled: false, maxTurns: 60, maxToolCalls: 400, cooldownMinutes: 240, hidden: false },
       wiki: { apply: true },
       autoApply: "quoted" as const,
+      recall: { enabled: true, maxItems: 3, maxChars: 1200, maxSessionChars: 8000, sessions: "root" as const },
       memoryPaths: ["**/MEMORY.md"],
       beforeCompact: { enabled: true, timeoutMinutes: 3 },
       afterCompact: { enabled: true },
@@ -713,6 +739,7 @@ export const apexConfigSchema = z.object({
       nudge: { enabled: false, maxTurns: 60, maxToolCalls: 400, cooldownMinutes: 240, hidden: false },
       wiki: { apply: true },
       autoApply: "quoted" as const,
+      recall: { enabled: true, maxItems: 3, maxChars: 1200, maxSessionChars: 8000, sessions: "root" as const },
       memoryPaths: ["**/MEMORY.md"],
       beforeCompact: { enabled: true, timeoutMinutes: 3 },
       afterCompact: { enabled: true },
@@ -1444,6 +1471,11 @@ function legacyWarnings(merged: Record<string, unknown>): string[] {
   // 1.0: `/cred` and its local model moved to credential-use-mcp (extras module).
   if ((merged as { cred?: Record<string, unknown> }).cred?.llm !== undefined) {
     warnings.push(`[apex] "cred.llm" no longer exists and is ignored (1.0): /cred learn is gone; credentials are managed by apex (cred.*, apex_cred_* tools)`)
+  }
+  // 2.2: the model-based review no longer fires on "many calls"; the key is accepted and ignored (removed in 3.0).
+  const hints = (merged.advisor as { hints?: Record<string, unknown> } | undefined)?.hints
+  if (hints?.manyCallsThreshold !== undefined) {
+    warnings.push(`[apex] "advisor.hints.manyCallsThreshold" is deprecated and ignored (2.2); it will be removed in 3.0`)
   }
   return warnings
 }

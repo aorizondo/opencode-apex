@@ -32,6 +32,7 @@ export const STAT_LABELS: Record<string, string> = {
   redact: "Redact: distinct secrets hidden from the model, and restores for tools",
   cred: "Cred: .kdbx secrets watched",
   advisor: "Advisor: permissions resolved without asking",
+  recall: "Recall: wiki messages delivered to agents (deliveries, entries, chars, empty lookups)",
   swarm: "Swarm: tasks delegated by role",
   idleCompact: "Idle compact: sessions compacted before the cache expired",
   guard: "Guard: calls blocked or allowed by rule",

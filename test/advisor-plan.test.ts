@@ -44,6 +44,16 @@ active = P.patchStep(active, 1, { status: "delivered" }, NOW)
 active = P.patchStep(active, 2, { status: "in-progress" }, NOW)
 
 // ===========================================================================
+console.log("\n## Plan slip (apex 2.2, B6): skipped or out-of-order steps")
+
+check("plan on track: no slip", P.advisorPlanOf(active)?.slip === undefined)
+const skippedPlan = P.patchStep(plan([{ title: "A" }, { title: "B" }, { title: "C" }]), 2, { status: "skipped" }, NOW)
+check("skipped step: slip names it", P.advisorPlanOf(skippedPlan)?.slip === "skipped:2", P.advisorPlanOf(skippedPlan)?.slip)
+const early = P.patchStep(plan([{ title: "A" }, { title: "B" }, { title: "C" }]), 3, { status: "delivered" }, NOW)
+check("step delivered ahead of an open one: slip names it", P.advisorPlanOf(early)?.slip === "early:3", P.advisorPlanOf(early)?.slip)
+check("a closed plan has no view, so no slip", P.advisorPlanOf({ ...early, active: false }) === undefined)
+
+// ===========================================================================
 console.log("\n## Vista del plan: presente y ausente")
 
 check("sin plan: no hay vista", P.advisorPlanOf(undefined) === undefined)

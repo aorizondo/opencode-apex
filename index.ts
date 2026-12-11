@@ -63,7 +63,8 @@ import { register as registerMemory, memoryOrdersFor } from "./memory.js"
 import { setMemoryOrdersProvider } from "./core/memory-track.js"
 import { captureLogContext } from "./core/plugin-log.js"
 import { defaultWikiDir } from "./core/learn-librarian.js"
-import { agentAppends, registerAgentAppend, setAgentAppends } from "./core/agent-append.js"
+import { DEFAULT_RECALL_CONFIG } from "./core/wiki-recall-hook.js"
+import { agentAppends, registerAgentAppend, setAgentAppends, WIKI_POINTER } from "./core/agent-append.js"
 import { enableStats } from "./core/tour-stats.js"
 
 const SWARM_SUBAGENTS = SWARM_ROLES.filter((role) => role.mode === "subagent").map((role) => role.id)
@@ -200,7 +201,9 @@ export default Plugin.define({
       // plan). Se registra ANTES que redact, que así lo redacta como al resto del system, y antes que plan y
       // memoria, que añaden después. Con el swarm apagado no hay house.
       const swarmOn = validatedConfig.modules?.swarm ?? true
-      setAgentAppends(agentAppends(validatedConfig.agents ?? {}, swarmOn ? validatedConfig.swarm?.house : undefined))
+      // The wiki pointer (B7) is one fixed line, present only when recall is on, so the cache prefix holds.
+      const recallOn = moduleConfigs.advisor.enabled && (moduleConfigs.advisor.learn?.enabled ?? true) && (moduleConfigs.advisor.learn?.recall?.enabled ?? true)
+      setAgentAppends(agentAppends(validatedConfig.agents ?? {}, swarmOn ? validatedConfig.swarm?.house : undefined, recallOn ? WIKI_POINTER : undefined))
       yield* registerAgentAppend(ctx)
 
       // --- Feature modules (conditionally enabled) ---
@@ -374,7 +377,11 @@ export default Plugin.define({
         yield* registerAdvisor(ctx, moduleConfigs.advisor, { grants: grantsConfig, forms: uiForms, plan: planOn })
         // Memoria administrada por el agente (apexlearn): tools de la wiki y órdenes permanentes.
         if (moduleConfigs.advisor.learn?.enabled ?? true) {
-          yield* registerMemory(ctx, { wikiDir: moduleConfigs.advisor.learn?.wiki?.dir ?? defaultWikiDir() })
+          yield* registerMemory(ctx, {
+            wikiDir: moduleConfigs.advisor.learn?.wiki?.dir ?? defaultWikiDir(),
+            // Wiki recall (core/wiki-recall-hook.ts): on by default; `advisor.learn.recall.enabled: false` turns it off.
+            recall: moduleConfigs.advisor.learn?.recall ?? DEFAULT_RECALL_CONFIG,
+          })
           setMemoryOrdersProvider(memoryOrdersFor)
         }
       }

@@ -20,6 +20,9 @@ import { defaultWikiDir, wikiBootstrap } from "./core/learn-librarian.js"
 import { ENTITY_SECTIONS, PAGE_LINE_CAP, appendLog, searchWiki, upsertEntity, type EntitySection } from "./core/wiki.js"
 import { addOrder, ORDER_SCOPES, ordersFor, ordersText, removeOrder, type OrderScope } from "./core/memory-orders.js"
 import { redactHandler } from "./redact.js"
+import type { RecallConfig } from "./core/config.js"
+import { registerRecall } from "./core/wiki-recall-hook.js"
+import { renderEntryLine, searchRecall } from "./core/wiki-recall.js"
 
 /** Motor de redacción: devuelve el texto limpio y los hallazgos (como `redactHandler`). */
 export type Redactor = (text: string) => { redacted: string; findings: unknown[] } | undefined
@@ -29,6 +32,8 @@ export interface MemoryOptions {
   wikiDir: string
   /** Motor de redacción; por defecto el del módulo redact. */
   redact?: Redactor
+  /** Wiki recall (`advisor.learn.recall`, core/wiki-recall-hook.ts): registered with the memory tools. Absent: no recall. */
+  recall?: RecallConfig
 }
 
 /** Wiki activa tras `register`; la usa `memoryOrdersFor` (el codazo no recibe opciones). */
@@ -85,6 +90,14 @@ export function register(
     }
     const redact = options.redact
     const dir = options.wikiDir
+    // Recall: the `prompt` hook plus the state the error trigger and the hints share (core/wiki-recall-hook.ts).
+    if (options.recall) {
+      yield* registerRecall(ctx, {
+        wikiDir: dir,
+        config: options.recall,
+        redact: (text) => (redact ? redact(text)?.redacted : redactHandler?.({ text, mode: "strict" })?.redacted),
+      })
+    }
 
     // --- Herramientas -------------------------------------------------------
     yield* ctx.tool.transform((editor) => {
@@ -148,7 +161,7 @@ export function register(
       editor.add({
         name: "apex_memory_search",
         description:
-          "Search the memory wiki (entities and log): case-insensitive words, all must match the page. " +
+          "Search the memory wiki (entities and log): ranked entries that share the words, best first. " +
           "Use at task start and before apex_memory_save, to update instead of duplicating.",
         input: {
           type: "object",
@@ -179,6 +192,13 @@ export function register(
         execute: (rawInput: unknown) =>
           Effect.promise(async () => {
             const query = String((rawInput as { query?: unknown } | undefined)?.query ?? "")
+            // One result per ranked entry (core/wiki-recall.ts); `line` is its first line in the page.
+            const ranked = searchRecall(dir, query)
+            if (ranked.length > 0) {
+              const results = ranked.map(({ entry }) => ({ path: entry.path, line: entry.line, snippet: renderEntryLine(entry, 300) }))
+              return { output: { results, count: results.length } }
+            }
+            // Below the recall threshold (a single word of the body, say): the plain line search still answers.
             const results = searchWiki(dir, query)
             return { output: { results, count: results.length } }
           }),

@@ -28,7 +28,7 @@ import { ADVISOR_AGENT_ID, ADVISOR_TOOL_NAME, ensureAdvisorAgent } from "./core/
 import { hiddenSessionModel, registerHiddenAgentAsks } from "./core/hidden-agent.js"
 import { recordAdvisorGrant } from "./core/grants.js"
 import { markForcedAsk } from "./core/forced-ask.js"
-import type { GrantsConfig } from "./core/config.js"
+import type { GrantsConfig, RecallConfig } from "./core/config.js"
 import { createLearnController, defaultLearnState, liveLearnDeps, registerLearn, type LearnController, type LearnSettings } from "./learn.js"
 import { idleOrderWarning } from "./core/learn-proposals.js"
 import { claimForInstance } from "./core/event-claim.js"
@@ -130,15 +130,16 @@ import {
   type Conflict,
 } from "./core/related.js"
 import {
-  detectSignals,
   hintGate,
   isRootTurn,
   requestAllowed,
+  reviewTriggers,
   topicShift,
   type HintPolicy,
   type Signal,
   HINT_MAX_CHARS,
 } from "./core/advisor-signals.js"
+import { deliverErrorRecall, deliverHint, recallEnabled } from "./core/wiki-recall-hook.js"
 import {
   acceptHint,
   ADVISOR_ONLY_TOOLS,
@@ -148,6 +149,7 @@ import {
   registerAdvisorTools,
   rememberHintRequest,
   renderHintRequest,
+  REVIEW_ACTIVITY_CHARS,
   renderSessionCard,
   resolveAsk,
   validateSummary,
@@ -185,6 +187,7 @@ export interface HintSettings {
   enabled: boolean
   minIntervalMinutes: number
   maxPerSession: number
+  /** Deprecated (2.2): accepted and ignored; removed in 3.0. */
   manyCallsThreshold: number
 }
 
@@ -238,6 +241,8 @@ export interface AdvisorConfig {
     nudge?: Partial<NudgeSettings>
     /** Directorio de la wiki del bibliotecario (core/learn-librarian.ts). */
     wiki?: { dir?: string; apply?: boolean }
+    /** Wiki recall (core/wiki-recall-hook.ts): index.ts registers it with the memory tools. */
+    recall?: RecallConfig
     /** Pase de consolidación de la wiki (learn.ts). */
     consolidate?: { enabled: boolean; everyHours: number; maxLinesPerPage: number }
     /** `/learn-promote`: directorio de destino (por defecto `<configDir>/skills`). */
@@ -685,9 +690,15 @@ export function register(
       stateOf: (rootID) => readCard(rootID).hints,
       policy: hintPolicy,
       now: () => Date.now(),
-      deliver: async (rootID, text) => {
+      deliver: async (rootID, text, hint) => {
         try {
-          await sendNote(ctx, rootID, { kind: "hint", text, mode: "next-turn", description: "apex · hint" })
+          if (hint && recallEnabled()) {
+            // Same channel as the wiki recall (one synthetic message, resume: false): shared seen-set and budgets.
+            const sent = await Effect.runPromise(deliverHint(ctx, rootID, hint))
+            if (!sent.delivered) return false
+          } else {
+            await sendNote(ctx, rootID, { kind: "hint", text, mode: "next-turn", description: "apex · hint" })
+          }
           countStat("advisor", "hints")
           return true
         } catch {
@@ -974,7 +985,7 @@ export function register(
           if (e.type === "session.execution.succeeded") {
             await learnController?.onWorkTurn(sessionID)
             await nudgeWorkTurn(sessionID, event)
-            if (hints.enabled) await reviewWorkTurn(sessionID)
+            if (hints.enabled || recallEnabled()) await reviewWorkTurn(sessionID)
           }
           return
         }
@@ -1023,20 +1034,25 @@ export function register(
       }
     }
 
+    // Last clash set and plan slip a review was requested for, per root: the same ones are not reviewed twice.
+    const reviewedClash = new Map<string, string>()
+    const reviewedSlip = new Map<string, string>()
+
     /**
-     * Revisión de fondo tras un turno de trabajo (LEARN.md, «Momentos de activación»): solo si
-     * no hay permisos pendientes ni cortacircuitos abierto, y solo si el activity nuevo tiene
-     * señales o es otra tarea. Lo que no se revisa sigue en la cola (el cursor no avanza).
+     * Revisión de fondo tras un turno de trabajo (LEARN.md, «Momentos de activación»; apex 2.2, B6). Dos cosas, sin
+     * modelo la primera: (1) el error repetido entrega su recall al momento (deliverErrorRecall); (2) el advisor revisa solo
+     * ante un choque o trabajo duplicado con otra sesión activa, o un desvío del plan. Correcciones y preferencias
+     * son cosa del pase de aprendizaje; los errores, del recall. Sin permisos pendientes ni cortacircuitos abierto.
+     * Lo que no se revisa sigue en la cola (el cursor no avanza).
      */
     async function reviewWorkTurn(sessionID: string): Promise<void> {
-      if (pendingCount() > 0 || advisorBreakerUntil() !== undefined) return
       if (await isUnwatchedSession(ctx, sessionID)) return
       const rootID = await resolveRootSessionID(ctx, sessionID)
       // Las señales salen de los turnos de la raíz: un subagente no dispara revisiones (oracle, 2).
       if (!isRootTurn(sessionID, rootID)) return
-      // El plan cuenta dentro del tope de envío: la actividad se recorta a lo que sobra.
+      // El plan cuenta dentro del tope de envío: la actividad se recorta a lo que sobra y a REVIEW_ACTIVITY_CHARS.
       const planText = planBlockOf(rootID)
-      const sendRoom = Math.max(0, maxSendChars - (planText ? planText.length + 1 : 0))
+      const sendRoom = Math.min(REVIEW_ACTIVITY_CHARS, Math.max(0, maxSendChars - (planText ? planText.length + 1 : 0)))
       // Cursor de la sesión advisor ya conocida (solo caché): si cambió, el cursor no vale.
       const known = knownAdvisorSession(rootID, config.location)
       const peek = await peekRootActivity(ctx, rootID, sendRoom, redact, registryDirectory(), ACTIVITY_CURSOR_KEY, {
@@ -1044,20 +1060,31 @@ export function register(
         windowChars: maxReviewChars,
       })
       if (!peek.fresh) return
-      // Señales y tarea nueva sobre lo nuevo desde el cursor, como antes del tope de envío.
       const signalLines = peek.signalText.split("\n")
       const card = readCard(rootID)
+      // A terse message ("ok", "aplica") is never a topic change and keeps the topic (topicShift).
       const shift = topicShift(signalLines, card.topic)
-      const signals: Signal[] = detectSignals(signalLines, { manyCallsThreshold: hints.manyCallsThreshold })
-      if (shift !== undefined) {
-        updateCard(rootID, (current) => ({ ...current, topic: sanitize(shift).slice(0, 200) }))
-        signals.unshift("tarea-nueva")
-      }
-      if (signals.length === 0) return
+      if (shift !== undefined) updateCard(rootID, (current) => ({ ...current, topic: sanitize(shift).slice(0, 200) }))
+      if (recallEnabled()) await Effect.runPromise(deliverErrorRecall(ctx, rootID, signalLines))
+      if (!hints.enabled) return
+      if (pendingCount() > 0 || advisorBreakerUntil() !== undefined) return
+
+      // Revisión solo con un choque o un desvío del plan: relacionadas antes de la puerta (B6).
+      const now = Date.now()
+      const relatedHits = related.enabled
+        ? findRelated(listCards(), rootID, { resources: [...card.footprint.reads, ...card.footprint.writes.map((w) => w.resource)], title: shift !== undefined ? sanitize(shift).slice(0, 200) : card.topic, project: card.project, plan: card.plan }, relatedOptions(now))
+        : []
+      const trigger = reviewTriggers({
+        related: relatedHits,
+        ...(planOn ? { slip: advisorPlanOfRoot(rootID)?.slip } : {}),
+        seenClash: reviewedClash.get(rootID),
+        seenSlip: reviewedSlip.get(rootID),
+      })
+      if (trigger.signals.length === 0) return
+      const signals = trigger.signals
 
       // Límite sobre las PETICIONES (oracle, 2): cada una cuesta un turno, dé pista o no.
       // Sin petición posible ahora, el cursor no avanza y la actividad sigue en cola.
-      const now = Date.now()
       if (!requestAllowed(card.lastRequestAt, now, hintPolicy.minIntervalMs)) return
       const gate = hintGate(card.hints, "", hintPolicy, now)
       if (!gate.ok) return
@@ -1074,12 +1101,14 @@ export function register(
             })
       if (!toSend.fresh || toSend.cursor === undefined) return
       saveActivityCursor(rootID, toSend.cursor, registryDirectory(), ACTIVITY_CURSOR_KEY, advisorID)
-      const relatedHits = findRelated(listCards(), rootID, { resources: [...card.footprint.reads, ...card.footprint.writes.map((w) => w.resource)], title: card.topic, project: card.project, plan: card.plan }, relatedOptions(now))
+      if (trigger.clashKey !== undefined && signals.includes("choque")) reviewedClash.set(rootID, trigger.clashKey)
+      if (trigger.slipKey !== undefined && signals.includes("plan-desvio")) reviewedSlip.set(rootID, trigger.slipKey)
       const requestID = `hint_${randomUUID()}`
       rememberHintRequest(requestID, rootID, now)
       await applyAdvisorModel(ctx, advisorID, currentModel(), defaultAppliedModels())
       noteBackgroundRequest(advisorID)
       updateCard(rootID, (current) => ({ ...current, lastRequestAt: now }))
+      countStat("advisor", "hintReviews")
       const text = renderHintRequest({
         requestID,
         rootID,

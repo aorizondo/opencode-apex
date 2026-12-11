@@ -359,8 +359,10 @@ are described in [ADVISOR.md](ADVISOR.md#model-choice-and-failover). In short:
   advisor session goes out, most recent first; older items are marked `… +N earlier`. The learning
   pass is not an advisor request: it reads up to `advisor.feed.maxChars` of the new transcript.
 - `advisor.related` (enabled, conflictWindowMinutes, activeWindowMinutes, similarity, maxResults,
-  groups, extractors), `advisor.hints` (enabled, minIntervalMinutes, maxPerSession,
-  manyCallsThreshold) and `advisor.ask.timeoutMs`: see [ADVISOR.md](ADVISOR.md#related-sessions-and-clashes).
+  groups, extractors), `advisor.hints` (enabled, minIntervalMinutes, maxPerSession) and
+  `advisor.ask.timeoutMs`: see [ADVISOR.md](ADVISOR.md#related-sessions-and-clashes). Since 2.2 `advisor.hints`
+  governs a narrower review (a clash with another session, or a plan slip); `hints.manyCallsThreshold` is accepted,
+  ignored and logged once as deprecated (removed in 3.0). See [ADVISOR.md](ADVISOR.md#hints-and-recall).
 - The advisor uses `swarm.quotaCooldownMinutes` and `swarm.stateFile` too, so one quota block
   applies to both.
 - `advisor.learn` (enabled, afterIdleMinutes, minUserTurns, minToolCalls) and
@@ -375,6 +377,12 @@ are described in [ADVISOR.md](ADVISOR.md#model-choice-and-failover). In short:
   at most 10 such writes a day, with the directive warning as an extra gate. Skills are never written
   automatically. The old booleans still work: `true` is `"quoted"`, `false` is `"off"`. Every write records its
   source and `/learn-rollback` undoes it; details in [ADVISOR.md](ADVISOR.md#learning).
+- `advisor.learn.recall` (global configuration only; **on by default, adds tokens**): wiki entries sent to the agent as
+  one synthetic message per turn, with no model call. `enabled` (`true`), `maxItems` (3; 0 to 10; entries and hints
+  together), `maxChars` (1200; 200 to 4000, per turn), `maxSessionChars` (8000, per root session until it is compacted),
+  `sessions` (`"root"` by default; `"all"` also covers subagent sessions). Roughly 300 tokens per turn at the defaults,
+  and nothing when no entry matches. `enabled: false` removes the hook and the one-line pointer in the build and plan
+  prompts. Details: [ADVISOR.md](ADVISOR.md#hints-and-recall).
 - `advisor.learn.nudge` (`enabled: false` by default): the memory nudge. When on, it fires after
   `maxTurns` (60) turns or `maxToolCalls` (400) tool calls without a memory write, at most once per
   `cooldownMinutes` (240). `hidden: true` makes the note model-only.

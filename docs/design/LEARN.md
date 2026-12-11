@@ -100,7 +100,7 @@ session registry (per machine): card per tree → clashes, parallels, background
 | Role | Activated by | Does | Tool | Deadline |
 |---|---|---|---|---|
 | Permissions | Permission in `ask` (or all with `evaluate: "all"`) | allow/deny with a reason, and with `decisive: true` (new default in 2.0.0) the decision is applied | `apex_advisor_decide` (exists) | 10 s |
-| Hints | New task, signal or related session (below) | Searches the library; only if there is something useful with a source, leaves a note in the working session | `apex_advisor_hint` | No rush |
+| Hints | A clash with another active session, or a plan slip (2.2; below) | Reads the activity, the related sessions and the plan (it has no wiki access: wiki content reaches the agent through recall); only with a checkable source, leaves a hint in the working session | `apex_advisor_hint` | No rush |
 | Query | A working agent asks | Answers with its context and the library | `apex_advisor_ask` (used by working agents) + `apex_advisor_answer` | 60 s |
 | Learning | Tree inactivity, before `idle-compact` (if active; off by default) | Pulls out proposals with evidence and sends them to the librarian | `apex_advisor_propose` | No rush |
 
@@ -240,8 +240,23 @@ proposals sent and accepted by the librarian, and model status (see "Model failu
   memory).
 - Short format: what to do or where to look, why, and the source.
 - Limits: `hints.minIntervalMinutes` per session, `hints.maxPerSession`, and never the same hint twice (hash).
-- Delivery: synthetic message at the end of the working session, as `swarm.ts` and `events.ts` already do. It
-  goes at the end, so it does not break that session's cache.
+- Delivery (2.2): the `[apex · recall]` synthetic message (`resume: false`), the same channel as wiki recall, so hints
+  share its per-turn and per-session budget and seen-set. It is stored once at the end of the history, so it does
+  not break that session's cache.
+- Triggers (2.2): only a clash or duplicated work (an active related session with an overlapping footprint or on the
+  same plan step) and a plan slip (a skipped step, or one delivered out of order). Corrections and preferences belong to
+  the learning pass; repeated errors go to the error recall (no model); a short message ("ok", "aplica") is never a
+  new task. Counted: `advisor.hintReviews`.
+
+### Wiki recall (2.2)
+
+Model-free. The `prompt` hook ranks the wiki against the person's message and admits one synthetic message ahead
+of it (`ctx.session.synthetic`, `resume: false`, metadata `apexRecall`), never editing the prompt text: text added to
+the prompt would be stored as the person's message, tagged `[user]` by the activity filter, and a quote check would
+accept wiki text as the person's own word. Roots only; short messages are ranked with the agent's last text; budgets
+`maxItems`, `maxChars` and `maxSessionChars`; entries rescanned (directive warning included) before they are sent and
+framed as DATA with their source. Config: `advisor.learn.recall`. Deferred: the librarian choosing entries on its idle
+pass (revisit if the `recall.empty` counter shows a miss rate above about 30%).
 - Working agents already treat what comes from memory as a hint and not as proof (`KNOWLEDGE_RULES` in
   `swarm-prompts.ts`).
 
