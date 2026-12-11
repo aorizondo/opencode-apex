@@ -155,7 +155,9 @@ console.log("cred-proxy: prefijo, host y origen")
   const prefix = new URL(p.url).pathname.slice(1)
   check("prefijo de 24 bytes en base64url", Buffer.from(prefix, "base64url").length === 24 && prefix.length === 32, prefix)
   check("sin prefijo → 404", (await fetch(`http://127.0.0.1:${port}/echo`)).status === 404)
-  check("prefijo casi igual → 404", (await fetch(`http://127.0.0.1:${port}/${prefix.slice(0, -1)}x/echo`)).status === 404)
+  // Last character swapped for a different one: a fixed "x" equals the real prefix 1 time in 64.
+  const near = `${prefix.slice(0, -1)}${prefix.endsWith("x") ? "y" : "x"}`
+  check("prefijo casi igual → 404", (await fetch(`http://127.0.0.1:${port}/${near}/echo`)).status === 404)
   check("prefijo correcto → 200", (await fetch(`${p.url}/echo`)).status === 200)
   check("Host evil → 403", (await raw(port, `/${prefix}/echo`, "GET", { host: `evil.example:${port}` })).status === 403)
   check("Host con otro puerto → 403", (await raw(port, `/${prefix}/echo`, "GET", { host: "127.0.0.1:1" })).status === 403)
