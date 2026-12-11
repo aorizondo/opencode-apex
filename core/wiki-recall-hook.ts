@@ -58,15 +58,22 @@ interface Cell {
   runtime?: RecallRuntime
   sessions: Map<string, RecallSession>
   roots: Map<string, string>
+  /** Per session id: apex does not watch it (advisor, tour, librarian, memory fork). */
+  unwatched: Map<string, boolean>
   noRedactLogged: boolean
+  timeoutLogged: boolean
 }
 
 const CELL = Symbol.for("apex.recall.v1")
 const SESSION_CAP = 200
+/** Time bound of the whole prompt-hook body: OpenCode runs plugin hooks in series, with no timeout of its own. */
+export const RECALL_HOOK_TIMEOUT_MS = 1500
 
 function cell(): Cell {
   const bag = globalThis as Record<symbol, Cell | undefined>
-  bag[CELL] ??= { sessions: new Map(), roots: new Map(), noRedactLogged: false }
+  bag[CELL] ??= { sessions: new Map(), roots: new Map(), unwatched: new Map(), noRedactLogged: false, timeoutLogged: false }
+  // A cell made by an older plugin instance (hot reload) may lack newer fields.
+  bag[CELL]!.unwatched ??= new Map()
   return bag[CELL]!
 }
 
@@ -79,6 +86,13 @@ export const recallRuntime = (): RecallRuntime | undefined => cell().runtime
 export const recallEnabled = (): boolean => {
   const config = cell().runtime?.config
   return config !== undefined && config.enabled && config.maxItems > 0
+}
+
+/** Can a recall (or a hint through its channel) reach the model now? Enabled, maxItems > 0 and a redaction engine. */
+export const recallDeliverable = (): boolean => {
+  if (!recallEnabled()) return false
+  const redact = cell().runtime?.redact
+  return redact !== undefined && redact("") !== undefined
 }
 
 /** The shared state of a root session (created on first use). Bounded: the oldest are forgotten. */
@@ -105,7 +119,9 @@ export function resetRecallForTest(): void {
   c.runtime = undefined
   c.sessions.clear()
   c.roots.clear()
+  c.unwatched.clear()
   c.noRedactLogged = false
+  c.timeoutLogged = false
 }
 
 // ---------------------------------------------------------------------------
@@ -269,6 +285,16 @@ async function rootOf(ctx: Plugin.Context, sessionID: string): Promise<string> {
   return root
 }
 
+async function unwatched(ctx: Plugin.Context, sessionID: string): Promise<boolean> {
+  const cache = cell().unwatched
+  const known = cache.get(sessionID)
+  if (known !== undefined) return known
+  const value = await isUnwatchedSession(ctx, sessionID)
+  cache.set(sessionID, value)
+  if (cache.size > SESSION_CAP * 5) cache.delete(cache.keys().next().value as string)
+  return value
+}
+
 function safeTopic(rootID: string): string | undefined {
   try {
     return readCard(rootID).topic
@@ -277,7 +303,7 @@ function safeTopic(rootID: string): string | undefined {
   }
 }
 
-function recallForPrompt(ctx: Plugin.Context, event: PromptEvent): Effect.Effect<void> {
+function recallBody(ctx: Plugin.Context, event: PromptEvent): Effect.Effect<void> {
   return Effect.gen(function* () {
     const runtime = cell().runtime
     if (!runtime || !runtime.config.enabled || runtime.config.maxItems <= 0) return
@@ -288,7 +314,7 @@ function recallForPrompt(ctx: Plugin.Context, event: PromptEvent): Effect.Effect
     const rootID = yield* Effect.promise(() => rootOf(ctx, sessionID))
     // Root only by default: subagent sessions get no recall (their briefing comes from the root).
     if (runtime.config.sessions === "root" && rootID !== sessionID) return
-    if (yield* Effect.promise(() => isUnwatchedSession(ctx, sessionID))) return
+    if (yield* Effect.promise(() => unwatched(ctx, sessionID))) return
     let query = text
     if (isTerse(text)) {
       // The agent's last text only ranks existing entries; it is never injected. Read lazily, only on these turns.
@@ -305,6 +331,20 @@ function recallForPrompt(ctx: Plugin.Context, event: PromptEvent): Effect.Effect
       kind: "prompt",
     })
   }).pipe(Effect.catchCause(() => Effect.void))
+}
+
+/** The hook body under a time bound: past it, nothing is delivered and the first timeout of the process is logged. */
+function recallForPrompt(ctx: Plugin.Context, event: PromptEvent): Effect.Effect<void> {
+  return recallBody(ctx, event).pipe(
+    Effect.timeoutOption(RECALL_HOOK_TIMEOUT_MS),
+    Effect.map((done) => {
+      if (done._tag === "None" && !cell().timeoutLogged) {
+        cell().timeoutLogged = true
+        pluginLog("warn", `[apex.recall] prompt hook exceeded ${RECALL_HOOK_TIMEOUT_MS} ms, recall skipped (session ${String(event.sessionID)})`)
+      }
+    }),
+    Effect.catchCause(() => Effect.void),
+  )
 }
 
 /**

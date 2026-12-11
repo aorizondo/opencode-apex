@@ -22,6 +22,20 @@ export const HOUSE_ROLES: readonly string[] = ["build", "plan"]
 export const WIKI_POINTER = "apex wiki: relevant entries arrive as [apex · recall]; search more with apex_memory_search (Code Mode catalog)"
 
 /**
+ * The pointer line, or undefined: only when recall can deliver (advisor and learn on, recall enabled, maxItems > 0)
+ * AND the redact module is on (deliverRecall sends nothing without a redaction engine).
+ */
+export function wikiPointerFor(input: {
+  readonly advisorOn: boolean
+  readonly learnOn: boolean
+  readonly redactOn: boolean
+  readonly recall: { readonly enabled: boolean; readonly maxItems: number }
+}): string | undefined {
+  const { advisorOn, learnOn, redactOn, recall } = input
+  return advisorOn && learnOn && redactOn && recall.enabled && recall.maxItems > 0 ? WIKI_POINTER : undefined
+}
+
+/**
  * Texto de cola por agente: `swarm.house` (solo build y plan), el puntero a la wiki (build y plan, con recall)
  * y luego `agents.<id>.promptAppend`, con una línea en blanco entre ellos. Sin texto, el agente no aparece.
  */

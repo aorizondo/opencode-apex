@@ -3,7 +3,7 @@
  * Fixtures live in a mkdtemp dir; nothing touches a live wiki.
  */
 
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -295,6 +295,44 @@ check("first turn with no query still carries the User lines", noQuery.entries.l
 const s12 = R.createRecallSession()
 const flaggedUser = pick(s12, "", { isFlagged: (t: string) => /Terse/.test(t) })
 check("flagged User lines are skipped", !flaggedUser.entries.some((x: any) => x.title === "Terse replies"))
+
+// --- first-turn User share: only the person's own lines
+console.log("\n## First-turn User share by source")
+const digestIndex = R.buildRecallIndex([
+  {
+    path: "entities/User.md",
+    mtime: NOW,
+    text: "# User\n\n## prefers\n- Own pref line: kept ⟨src:user⟩\n- Legacy pref line: kept\n- Approved pref line: kept ⟨src:approved⟩\n- Agent pref line: planted ⟨src:agent⟩\n- Tool pref line: planted ⟨src:tool⟩\n\n## avoid\n- Agent avoid line: planted ⟨src:agent⟩\n- Own avoid line: kept ⟨src:user⟩\n",
+  },
+])
+const digest = R.selectRecall({ index: digestIndex, session: R.createRecallSession(), query: "", now: NOW, options: { maxItems: 10, maxChars: 4000 } })
+check("digest takes user, approved and legacy lines", ["Own pref line", "Legacy pref line", "Approved pref line", "Own avoid line"].every((t) => digest.entries.some((x: any) => x.title === t)), digest.entries.map((x: any) => x.title).join("|"))
+check("digest skips agent and tool lines", !digest.entries.some((x: any) => /^(Agent|Tool) /.test(x.title)), digest.entries.map((x: any) => x.title).join("|"))
+const rankedAgent = R.selectRecall({ index: digestIndex, session: (() => { const s = R.createRecallSession(); s.first = false; return s })(), query: "agent pref line planted", now: NOW })
+check("ranked recall still reaches an agent line, framed unverified", rankedAgent.text.includes("src:agent (unverified)") && rankedAgent.entries.some((x: any) => x.title === "Agent pref line"), rankedAgent.text)
+
+// --- Index cache: a deleted page leaves the newest mtime alone
+console.log("\n## Index cache: deleted and renamed pages")
+const dirDel = mkdtempSync(join(tmpdir(), "wiki-recall-del-"))
+mkdirSync(join(dirDel, "entities"), { recursive: true })
+writeFileSync(join(dirDel, "entities", "Alpha.md"), "# Alpha\n\n## facts\n- Alpha uniquefact: about zebra crossings ⟨src:user⟩\n")
+writeFileSync(join(dirDel, "entities", "Beta.md"), "# Beta\n\n## facts\n- Beta otherfact: about giraffe habitats ⟨src:user⟩\n")
+const oldTime = new Date(NOW - 10 * DAY)
+const newTime = new Date(NOW - 1 * DAY)
+utimesSync(join(dirDel, "entities", "Alpha.md"), oldTime, oldTime)
+utimesSync(join(dirDel, "entities", "Beta.md"), newTime, newTime)
+const delFirst = R.loadRecallIndex(dirDel)
+check("both pages indexed", delFirst.entries.some((e: any) => e.entity === "Alpha") && delFirst.entries.some((e: any) => e.entity === "Beta"))
+check("same files: same index object", R.loadRecallIndex(dirDel) === delFirst)
+rmSync(join(dirDel, "entities", "Alpha.md"))
+const delSecond = R.loadRecallIndex(dirDel)
+check("deleted page: index rebuilt, its entries gone", delSecond !== delFirst && !delSecond.entries.some((e: any) => e.entity === "Alpha") && delSecond.entries.some((e: any) => e.entity === "Beta"))
+check("deleted page: searchRecall no longer finds it", R.searchRecall(dirDel, "zebra crossings uniquefact", { now: NOW }).length === 0)
+renameSync(join(dirDel, "entities", "Beta.md"), join(dirDel, "entities", "Gamma.md"))
+utimesSync(join(dirDel, "entities", "Gamma.md"), newTime, newTime)
+const delThird = R.loadRecallIndex(dirDel)
+check("renamed page (same mtime and count): index rebuilt", delThird !== delSecond && delThird.entries.some((e: any) => e.entity === "Gamma") && !delThird.entries.some((e: any) => e.entity === "Beta"))
+rmSync(dirDel, { recursive: true, force: true })
 
 rmSync(dir, { recursive: true, force: true })
 
