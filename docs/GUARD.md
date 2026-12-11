@@ -176,7 +176,7 @@ apex ships these rules (`createDefaultGuardConfig`). They are the only ones that
   (checked by start time, command line and parent or session; see [design/PLAN.md](design/PLAN.md)).
 
 A built-in `allow` never lifts a `deny` that came in. A built-in `deny` does lower an incoming `allow`: OpenCode
-adds your global top-level `permission` rules to every agent after apex's own, so a global `shell: allow` or
+adds your global top-level `permissions` rules to every agent after apex's own, so a global `shell: allow` or
 `edit: allow` would otherwise reach the hidden agents, which read model and third-party text. So in `enforce` mode,
 to widen a hidden agent you need a `guard.agents.<id>` allow rule; a native `agents.<id>.permissions` allow or a
 global allow is not enough. Your `guard.agents` rules are added after the built-in ones and win (last match).
