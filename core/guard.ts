@@ -50,8 +50,9 @@ export interface GuardRule {
   readonly effect: GuardEffect
   readonly reason?: string
   /**
-   * Reglas de serie de apex (createDefaultGuardConfig). Solo resuelven `ask`: una regla de serie `allow` nunca
-   * levanta un `deny` de entrada (oracle, 4) y una `deny` nunca baja un `allow` de entrada.
+   * apex built-in rules (createDefaultGuardConfig). A built-in `allow` never lifts an incoming `deny`
+   * (oracle, 4): only the person's config can release what the host forbids. A built-in `deny` still lowers an
+   * incoming `allow` (global permissions reach the hidden agents).
    */
   readonly origin?: "default"
 }
@@ -226,14 +227,12 @@ export function decide(
       return { effect: "allow", incoming: query.incoming, reason: "stop a process this task started", resource: query.resources[0] }
     }
   }
-  // Built-in rules only settle `ask`: a default `allow` never lifts an incoming `deny` (oracle, 4), and a
-  // default `deny` never turns an incoming `allow` into `deny`, so the person's own allows (native
-  // `agents.<id>.permissions`) and a custom wiki dir stay as they came.
+  // A built-in `allow` never lifts an incoming `deny` (oracle, 4). A built-in `deny` DOES lower an incoming `allow`:
+  // OpenCode adds the global permissions to every agent after the plugin's own rules
+  // (config/plugin/agent.ts:70-71), and that `deny` is the only barrier protecting the hidden agents.
   const rules = policyFor(config, query.agent).filter(
     (rule) =>
-      matches(rule.action, query.action) &&
-      !(rule.origin === "default" && rule.effect === "allow" && query.incoming === "deny") &&
-      !(rule.origin === "default" && rule.effect === "deny" && query.incoming === "allow"),
+      matches(rule.action, query.action) && !(rule.origin === "default" && rule.effect === "allow" && query.incoming === "deny"),
   )
   // Sin recursos el permiso sigue siendo evaluable: se trata como "*".
   const resources = query.resources.length > 0 ? query.resources : ["*"]

@@ -170,13 +170,16 @@ apex ships these rules (`createDefaultGuardConfig`). They are the only ones that
 - **`apex-librarian`**: deny everything except `execute`, `apex_librarian_stage`, `apex_librarian_learn` and
   `apex_librarian_rewrite`, plus reading the wiki: `read`, `glob`, `grep`, `list` and `external_directory` under
   the configured wiki folder (`advisor.learn.wiki.dir`, `<state>/apex/wiki` by default). It never writes.
+- **Both hidden agents**: `apex_swarm_advice` is denied (swarm advice is for `build` and `plan`).
 - **Every agent (`*`)**: allow `apex_advisor_ask` and `apex_session_card`, which only ask or read.
 - **Automatic `kill` allow**: a `kill <pid>` is allowed, with no rule, when every PID is a process this task started
   (checked by start time, command line and parent or session; see [design/PLAN.md](design/PLAN.md)).
 
-Built-in rules only settle `ask`. A built-in `allow` never lifts a `deny` that came in, and a built-in `deny` never
-turns an incoming `allow` into a `deny`, so an `allow` you wrote in `agents.<id>.permissions` is left alone. A rule
-you write in `guard.agents` is added after the built-in ones and wins (last match).
+A built-in `allow` never lifts a `deny` that came in. A built-in `deny` does lower an incoming `allow`: OpenCode
+adds your global top-level `permission` rules to every agent after apex's own, so a global `shell: allow` or
+`edit: allow` would otherwise reach the hidden agents, which read model and third-party text. So in `enforce` mode,
+to widen a hidden agent you need a `guard.agents.<id>` allow rule; a native `agents.<id>.permissions` allow or a
+global allow is not enough. Your `guard.agents` rules are added after the built-in ones and win (last match).
 
 ## Order: guard first, then advisor
 

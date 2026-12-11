@@ -58,7 +58,14 @@ Two more apex options exist for the advisor and the swarm, and they replace apex
 ## Permission merge
 
 apex's rules come first. Your native `agents.<id>.permissions` rules are appended after them. OpenCode
-uses the last matching rule, so your rules can override anything apex sets.
+uses the last matching rule, so your rules can override anything apex sets in OpenCode's own rule list.
+
+With the guard in `enforce` mode (the default since 2.1), the hidden agents have one more layer: the guard's
+built-in rules for `apex-advisor` and `apex-librarian` lower an incoming `allow` to `deny` for everything outside
+their small allowlist. OpenCode also adds your GLOBAL top-level `permission` rules to every agent after apex's, so
+a global `shell: allow` or `edit: allow` would otherwise reach these agents. To widen a hidden agent you need a
+`guard.agents.<id>` allow rule (see [GUARD.md](GUARD.md)): a native `agents.<id>.permissions` allow or a global
+allow is not enough while the guard is on.
 
 ## Hidden agents: how an `ask` is decided
 
@@ -73,9 +80,11 @@ decides every `ask` they get (`core/hidden-agent.ts`, `permission.evaluate` hook
 - Anything else → `deny`.
 - Every decision is logged with its reason (`[apex.hidden] …`).
 
-So: `allow` grants, `deny` blocks, and `ask` means "apex decides". A user `allow` reaches the hook as
-`allow` and is left alone. A user `deny` never reaches the hook. The hook works with `modules.guard`
-off. With the guard on, guard rules run first, and the hook only touches what is still `ask`.
+So: `allow` grants, `deny` blocks, and `ask` means "apex decides". With the guard off, a user `allow` reaches
+the hook as `allow` and is left alone. With the guard on (enforce), the guard runs first and its built-in rules
+lower an `allow` that is outside the agent's allowlist to `deny`, so a native or global allow does not widen a
+hidden agent: write a `guard.agents.<id>` allow instead. A user `deny` never reaches the hook. The hook works
+with `modules.guard` off. With the guard on, guard rules run first, and the hook only touches what is still `ask`.
 
 ## Toolset mode: strip or zen-safe
 

@@ -86,6 +86,7 @@ import {
   chooseAdvisorModel,
   handleAdvisorQuotaFailure,
   handleLibrarianQuotaFailure,
+  librarianSessionModel,
   LIBRARIAN_DEFAULT_SPEC,
   DEFAULT_FAILOVER,
   providerOf,
@@ -930,13 +931,22 @@ export function register(
         // Librarian quota failure with the swarm off: nobody else blocks it (swarm.ts owns it when on). One claim of
         // its own, process-wide: the librarian's note is process-scoped too (core/hidden-agent.ts).
         if (e.type === "session.execution.failed" && (config.swarmOn ?? true) === false) {
-          const noted = hiddenSessionModel(LIBRARIAN_AGENT_ID, sessionID)
+          const errorInfo = e.data?.error ?? {}
+          const quotaError = { type: String(errorInfo.type ?? "error"), status: typeof errorInfo.status === "number" ? errorInfo.status : undefined }
+          let noted = hiddenSessionModel(LIBRARIAN_AGENT_ID, sessionID)
+          // The note expires: fall back to the session's own model (session.get), as swarm.ts does. Only for a quota
+          // failure, so other failures cost no lookup.
+          if (!noted && isQuotaFailure(quotaError)) {
+            const info = (await Effect.runPromise(ctx.session.get({ sessionID: sessionID as never })).catch(() => undefined)) as
+              | { agent?: unknown; model?: { providerID?: string; id?: string } | null }
+              | undefined
+            noted = librarianSessionModel(undefined, info, LIBRARIAN_AGENT_ID)
+          }
           if (noted && claimForInstance(event, "advisor.librarianFailed")) {
-            const errorInfo = e.data?.error ?? {}
             const blockedProvider = handleLibrarianQuotaFailure(
               {
                 swarmOn: false,
-                error: { type: String(errorInfo.type ?? "error"), status: typeof errorInfo.status === "number" ? errorInfo.status : undefined },
+                error: quotaError,
                 noted,
               },
               { block: (provider) => blockAdvisorProvider(provider, Date.now(), stateFile, quotaCooldownMs) },

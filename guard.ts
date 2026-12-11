@@ -55,7 +55,6 @@ const ADVISOR_TOOL = "apex_advisor_decide"
  * `wikiDir` is the configured librarian wiki dir (`advisor.learn.wiki.dir`).
  * Sin reglas del usuario, `enforce` solo aplica lo de serie (el advisor y el
  * librarian no escriben) y `fallback: "keep"` deja intacto lo que decida el host.
- * Built-in rules only settle `ask` (core/guard.ts, decide).
  * `apex_guard_report` solo se ofrece cuando el usuario escribe sus propias reglas.
  */
 export function createDefaultGuardConfig(wikiDir: string = defaultWikiDir()): GuardConfigShape & { enabled: boolean } {
@@ -66,8 +65,9 @@ export function createDefaultGuardConfig(wikiDir: string = defaultWikiDir()): Gu
     fallback: "keep",
     keep: 500,
     agents: {
-      // Built-in rules: marked `origin: "default"`, so they only settle `ask`: an `allow` here never lifts an
-      // incoming `deny` and a `deny` never turns an incoming `allow` into `deny` (core/guard.ts decide; oracle, 4).
+      // Reglas de serie: marcadas `origin: "default"`, así que un `allow` de aquí nunca levanta un
+      // `deny` de entrada (guard.ts decide; oracle, 4). Su `deny` sí baja un `allow` de entrada: OpenCode añade
+      // los permisos globales a todos los agentes después de los del plugin (config/plugin/agent.ts:70-71).
       [ADVISOR_AGENT]: [
         { action: "*", effect: "deny", reason: "the advisor only decides; it does not touch the workspace", origin: "default" },
         // Swarm advice is for build and plan only, as for subagents (core/swarm-policy.ts).

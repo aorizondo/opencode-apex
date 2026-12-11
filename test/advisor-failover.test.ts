@@ -230,6 +230,19 @@ console.log("\n## Librarian quota failure: one owner (swarm on → swarm.ts, swa
     F.handleLibrarianQuotaFailure({ swarmOn: false, error: quotaError }, { block }) === undefined && blocked.length === before,
   )
 
+  // The model note expires: the session's own model (session.get) is the fallback, only for the librarian agent.
+  check("librarianSessionModel: valid note wins", F.librarianSessionModel("note/x", { agent: "apex-librarian", model: { providerID: "live", id: "y" } }, "apex-librarian") === "note/x")
+  check("librarianSessionModel: expired note falls back to session.get", F.librarianSessionModel(undefined, { agent: "apex-librarian", model: { providerID: "live", id: "y" } }, "apex-librarian") === "live/y")
+  check("librarianSessionModel: another agent's session is not the librarian's", F.librarianSessionModel(undefined, { agent: "build", model: { providerID: "live", id: "y" } }, "apex-librarian") === undefined)
+  check("librarianSessionModel: no model known", F.librarianSessionModel(undefined, { agent: "apex-librarian" }, "apex-librarian") === undefined && F.librarianSessionModel(undefined, undefined, "apex-librarian") === undefined)
+  const fromInfo = F.librarianSessionModel(undefined, { agent: "apex-librarian", model: { providerID: "live", id: "y" } }, "apex-librarian")
+  const lookedUp: string[] = []
+  check(
+    "swarm off, note expired: the provider from session.get is blocked",
+    F.handleLibrarianQuotaFailure({ swarmOn: false, error: quotaError, noted: fromInfo }, { block: (p: string) => void lookedUp.push(p) }) === "live" && same(lookedUp, ["live"]),
+    lookedUp,
+  )
+
   const { claimForInstance } = await import(`${APEX}/core/event-claim.ts`)
   const event = { id: "evt_librarian_quota_once", type: "session.execution.failed", data: { sessionID: "ses_lib_once", error: quotaError } }
   const once: string[] = []

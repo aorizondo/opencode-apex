@@ -31,30 +31,39 @@ console.log("\n## Advisor: herramientas de fase 2 y 3")
 for (const tool of ["apex_advisor_answer", "apex_advisor_hint", "apex_advisor_card", "apex_advisor_decide"]) {
   check(`apex-advisor puede usar ${tool}`, effectOf("apex-advisor", tool, "ask") === "allow", tool)
 }
-check("apex-advisor no toca el workspace (bash denegado)", effectOf("apex-advisor", "bash", "ask") === "deny")
-check("apex-advisor no edita (edit denegado)", effectOf("apex-advisor", "edit", "ask", ["/proj/a.ts"]) === "deny")
+check("apex-advisor no toca el workspace (bash denegado)", effectOf("apex-advisor", "bash", "allow") === "deny")
+check("apex-advisor no edita (edit denegado)", effectOf("apex-advisor", "edit", "allow", ["/proj/a.ts"]) === "deny")
 
 console.log("\n## Bibliotecario: solo deja su decisión en la cola")
 
 check("apex-librarian puede usar apex_librarian_stage", effectOf("apex-librarian", "apex_librarian_stage", "ask") === "allow")
-check("apex-librarian no escribe en ficheros", effectOf("apex-librarian", "edit", "ask", ["/proj/a.ts"]) === "deny")
+check("apex-librarian no escribe en ficheros", effectOf("apex-librarian", "edit", "allow", ["/proj/a.ts"]) === "deny")
 check("apex-librarian no responde consultas", effectOf("apex-librarian", "apex_advisor_answer", "ask") === "deny")
 check("apex-librarian ejecuta comandos de consulta (execute)", effectOf("apex-librarian", "execute", "ask") === "allow")
-check("apex-librarian no ve swarm advice (deny)", effectOf("apex-librarian", "apex_swarm_advice", "ask") === "deny")
-check("apex-advisor no ve swarm advice (deny)", effectOf("apex-advisor", "apex_swarm_advice", "ask") === "deny")
+check("apex-librarian no ve swarm advice (deny)", effectOf("apex-librarian", "apex_swarm_advice", "allow") === "deny")
+check("apex-advisor no ve swarm advice (deny)", effectOf("apex-advisor", "apex_swarm_advice", "allow") === "deny")
 
-console.log("\n## Reglas de serie: solo resuelven ask (enforce)")
+console.log("\n## Hidden agents: the built-in deny holds against a global allow (enforce)")
 
-// Item 1 (final 2.1 review): a built-in deny never turns an incoming allow into deny.
-check("native librarian read allow stays allow", effectOf("apex-librarian", "read", "allow", ["/elsewhere/notes.md"]) === "allow")
-check("native advisor allow stays allow", effectOf("apex-advisor", "bash", "allow") === "allow")
-check("an incoming ask is still settled by the built-in deny", effectOf("apex-librarian", "read", "ask", ["/elsewhere/notes.md"]) === "deny")
-check("an incoming ask is still settled by the built-in allow", effectOf("apex-librarian", "read", "ask", [`${LIB.defaultWikiDir()}/x.md`]) === "allow")
-check("a read under a custom wiki.dir stays allow", (() => {
+// OpenCode adds the global `permission` allows to every agent after the plugin's rules (config/plugin/agent.ts:70-71),
+// so an incoming `allow` for a hidden agent can be a global `shell: allow` or `edit: allow`: the built-in deny must lower it.
+check("incoming allow for apex-advisor bash ends as deny", effectOf("apex-advisor", "bash", "allow") === "deny")
+check("incoming allow for apex-advisor shell ends as deny", effectOf("apex-advisor", "shell", "allow", ["rm -rf x"]) === "deny")
+check("incoming allow for apex-librarian edit ends as deny", effectOf("apex-librarian", "edit", "allow", ["/proj/a.ts"]) === "deny")
+check("incoming allow for apex-librarian webfetch ends as deny", effectOf("apex-librarian", "webfetch", "allow", ["https://example.com/x"]) === "deny")
+check("incoming allow for apex-librarian read outside the wiki ends as deny", effectOf("apex-librarian", "read", "allow", ["/elsewhere/notes.md"]) === "deny")
+check("an incoming ask is settled by the built-in allow", effectOf("apex-librarian", "read", "ask", [`${LIB.defaultWikiDir()}/x.md`]) === "allow")
+check("a read under a custom wiki.dir is allowed", (() => {
   const custom = G.createDefaultGuardConfig("/srv/my-wiki")
   const at = (incoming: "allow" | "ask", file: string) =>
     CORE.decide(custom, { agent: "apex-librarian", action: "read", resources: [file], incoming, opaque: false }, paths).effect
-  return at("allow", "/srv/my-wiki/entities/X.md") === "allow" && at("ask", "/srv/my-wiki/entities/X.md") === "allow" && at("ask", "/srv/other/x.md") === "deny"
+  return at("allow", "/srv/my-wiki/entities/X.md") === "allow" && at("ask", "/srv/my-wiki/entities/X.md") === "allow" && at("allow", "/srv/other/x.md") === "deny"
+})())
+check("a person's guard.agents allow wins over the built-in deny (rules come after)", (() => {
+  const mine = G.createDefaultGuardConfig()
+  mine.agents = CORE.mergeGuardAgents(mine.agents, { "apex-librarian": [{ action: "read", resource: "/extra/**", effect: "allow" }] })
+  const at = (file: string) => CORE.decide(mine, { agent: "apex-librarian", action: "read", resources: [file], incoming: "allow", opaque: false }, paths).effect
+  return at("/extra/a.md") === "allow" && at("/elsewhere/a.md") === "deny"
 })())
 check("a guard rule written by the person still applies to an incoming allow", (() => {
   const mine = G.createDefaultGuardConfig()

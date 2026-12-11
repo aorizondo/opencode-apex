@@ -193,7 +193,8 @@ check("guard en enforce con los defaults: sin avisos", LIB.learnBlockers(enforce
 const blockedAdvisor = { ...enforce, agents: { ...enforce.agents, "apex-advisor": [{ action: "*", effect: "deny" }] } }
 check("no propose row: a blocked advisor gets no learning warning about proposing", !LIB.learnBlockers(blockedAdvisor).some((w: string) => w.includes("apex_advisor_propose")))
 check("guard en report no bloquea: sin avisos", LIB.learnBlockers({ ...blockedAdvisor, mode: "report" }).length === 0)
-// learnBlockers follows the configured wiki dir (item 1): built-in rules built for it raise no warning, rules for another do.
+// learnBlockers follows the configured wiki dir: built-in rules built for it raise no warning, rules for another do.
+check("learnBlockers: reglas de serie de la wiki por defecto y wiki.dir distinta: avisa de la lectura", LIB.learnBlockers({ ...guardMod.createDefaultGuardConfig(), enabled: true }, "/srv/my-wiki").some((w: string) => w.includes("(read)")))
 check("learnBlockers: wiki.dir configurada con reglas de serie para ella: sin avisos", LIB.learnBlockers({ ...guardMod.createDefaultGuardConfig("/srv/my-wiki"), enabled: true }, "/srv/my-wiki").length === 0)
 check("learnBlockers: wiki.dir configurada pero reglas de la persona que niegan su lectura: avisa", (() => {
   const mine = { ...guardMod.createDefaultGuardConfig("/srv/my-wiki"), enabled: true }
@@ -210,9 +211,8 @@ console.log("\n## Librarian permissions: Code Mode stays, fetch and shell do not
   const wikiRoot = "/w/wiki"
   const fromPermissions = { ...enforce, enabled: true, mode: "enforce", agents: { "apex-librarian": LIB.librarianPermissions({ wikiDir: wikiRoot }) } }
   const fromDefaults = { ...enforce, enabled: true, mode: "enforce" }
-  // `ask` is what the built-in rules settle (they leave an incoming `allow` or `deny` as it came).
   const decideLib = (cfg: unknown, action: string, resources: string[]) =>
-    coreGuard.decide(cfg, { agent: "apex-librarian", action, resources, incoming: "ask", opaque: false }, libPaths).effect as string
+    coreGuard.decide(cfg, { agent: "apex-librarian", action, resources, incoming: "allow", opaque: false }, libPaths).effect as string
   const sources: [string, unknown, string][] = [
     ["librarianPermissions()", fromPermissions, wikiRoot],
     ["createDefaultGuardConfig() librarian", fromDefaults, LIB.defaultWikiDir()],

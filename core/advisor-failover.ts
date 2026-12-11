@@ -258,6 +258,22 @@ export function handleLibrarianQuotaFailure(
   return provider
 }
 
+/**
+ * "provider/model" of a librarian session that failed: its model note while it is valid, else what OpenCode has
+ * for the session (`session.get`, as swarm.ts does) when that session runs the librarian agent. undefined when
+ * neither knows (the session is not the librarian's, or no model).
+ */
+export function librarianSessionModel(
+  noted: string | undefined,
+  info: { readonly agent?: unknown; readonly model?: { readonly providerID?: string; readonly id?: string } | null } | undefined,
+  librarianAgentID: string,
+): string | undefined {
+  if (noted) return noted
+  const providerID = info?.model?.providerID
+  if (!info || String(info.agent ?? "") !== librarianAgentID || !providerID) return undefined
+  return `${providerID}/${info.model?.id ?? ""}`
+}
+
 /** Estado para `/advisor-stats` y los tests. */
 export interface FailoverSnapshot {
   readonly failures: number

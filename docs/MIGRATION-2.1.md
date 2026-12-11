@@ -18,14 +18,16 @@ none. 2.1 starts it in `enforce` mode (`guard.mode` defaults to `"enforce"`).
 - **Rules you wrote under 2.0.1 now take effect.** If you wrote `guard.agents` rules while the default was
   `report`, they were only being recorded. Check them with `/apex-guard` before you upgrade, or keep the old
   behaviour with `"guard": { "mode": "report" }`.
-- **With no rules of your own, only the built-in rules act.** They only settle a permission that would
-  otherwise be asked (`ask`); they never turn an `allow` into a `deny` and never lift a `deny`:
+- **With no rules of your own, only the built-in rules act.** They never lift a `deny`:
   - the `apex-advisor` rules: it may only call `execute` and its own `apex_advisor_*` tools, and nothing else;
   - the `apex-librarian` rules: it may only call `execute` and its `apex_librarian_*` tools, and read the wiki
-    (`advisor.learn.wiki.dir`, `<state>/apex/wiki` by default); it never writes;
+    (`advisor.learn.wiki.dir`, `<state>/apex/wiki` by default, also with a custom dir); it never writes;
+  - both deny `apex_swarm_advice`;
   - the `*` allows of the apex tools every agent may use: `apex_advisor_ask` and `apex_session_card`;
   - an automatic `kill` allow for a task's own processes: only a PID the task started, checked by start time,
     command line and parent or session (see [PLAN.md](design/PLAN.md)).
+- To widen `apex-advisor` or `apex-librarian` while the guard is on, write a `guard.agents.<id>` allow rule: a native
+  `agents.<id>.permissions` allow or a global allow does not reach past the built-in deny (see [AGENTS.md](AGENTS.md)).
 - `fallback: "keep"` is unchanged, so every other decision stays as OpenCode and your config made it.
 - `apex_guard_report` is offered to the model only when you wrote `guard.agents` rules. `/apex-guard` always works.
 
