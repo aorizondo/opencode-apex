@@ -18,9 +18,11 @@
  */
 
 import {
+  asList,
   blockedSet,
   commitState,
   defaultStateFile,
+  isQuotaFailure,
   liveBlocks,
   pickModel,
   readState,
@@ -31,6 +33,30 @@ import {
   type SwarmState,
   type Tier,
 } from "./model-tiers.js"
+
+/** Modelo del bibliotecario sin configurar: el nivel `fast`. */
+export const LIBRARIAN_DEFAULT_SPEC = "tier:fast"
+
+/**
+ * Modelos técnicos que el mantenimiento del enjambre revisa (index.ts): solo los de los módulos encendidos.
+ * Sin advisor no hay advisor.model que revisar; sin aprendizaje no hay bibliotecario.
+ */
+export function technicalSpecs(flags: {
+  readonly advisorOn: boolean
+  readonly learnOn: boolean
+  readonly advisorModel?: string | readonly string[]
+  readonly librarianModel?: string | readonly string[]
+}): { advisor?: string | readonly string[]; librarian?: string | readonly string[] } {
+  return {
+    advisor: flags.advisorOn ? flags.advisorModel : undefined,
+    librarian: flags.advisorOn && flags.learnOn ? (flags.librarianModel ?? LIBRARIAN_DEFAULT_SPEC) : undefined,
+  }
+}
+
+/** ¿La primera entrada de la configuración es un nivel (`tier:X`)? Si no, es un modelo fijado: un cambio de nivel no lo arregla. */
+export function specIsTiered(spec: string | readonly string[] | undefined): boolean {
+  return asList(spec)[0]?.trim().startsWith("tier:") ?? false
+}
 
 export interface FailoverConfig {
   /** Fallos seguidos que abren el cortacircuitos. */
@@ -187,6 +213,32 @@ export function advisorModelInUse(): string | undefined {
 export function providerOf(spec: string): string {
   const slash = spec.indexOf("/")
   return slash > 0 ? spec.slice(0, slash) : spec
+}
+
+export interface AdvisorQuotaDeps {
+  /** Bloquea el proveedor en el fichero común (`blockAdvisorProvider`). */
+  readonly block: (providerID: string) => void
+  /** Pasa al siguiente candidato (`advanceAdvisorCandidate`). */
+  readonly advance: () => void
+}
+
+/**
+ * Fallo de cuota en una sesión del advisor (advisor.ts, `session.execution.failed`). Bloquea el proveedor
+ * del modelo de ESA sesión: su nota (`noted`, la de applyAdvisorModel), o el del advisor en uso (`inUse`)
+ * si no hay nota. Devuelve el proveedor bloqueado; undefined si no es cuota o no hay modelo conocido, y
+ * entonces el llamador lo cuenta como fallo de modelo. Un evento se trata una sola vez: lo garantiza el
+ * reclamo de advisor.turn (core/event-claim.ts), antes de llamar aquí.
+ */
+export function handleAdvisorQuotaFailure(
+  input: { readonly error: { readonly type: string; readonly status?: number }; readonly noted?: string; readonly inUse?: string },
+  deps: AdvisorQuotaDeps,
+): string | undefined {
+  const model = input.noted ?? input.inUse
+  if (!model || !isQuotaFailure(input.error)) return undefined
+  const provider = providerOf(model)
+  deps.block(provider)
+  deps.advance()
+  return provider
 }
 
 /** Estado para `/advisor-stats` y los tests. */

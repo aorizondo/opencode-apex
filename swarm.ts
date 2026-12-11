@@ -63,7 +63,7 @@ import { ADVICE_TOOL, decideRole, denyMessage, rolePolicies } from "./core/swarm
 import { recordDecision } from "./guard.js"
 import { ruleLabel, type GuardEffect } from "./core/guard.js"
 import { claimForInstance } from "./core/event-claim.js"
-import { advisorCandidates, providerOf } from "./core/advisor-failover.js"
+import { advisorCandidates, providerOf, specIsTiered } from "./core/advisor-failover.js"
 import { hiddenSessionModel } from "./core/hidden-agent.js"
 import { ADVISOR_AGENT_ID } from "./core/advisor-agent.js"
 import { sharedTracker } from "./core/metrics-attempts.js"
@@ -174,7 +174,12 @@ const DAY = 86_400_000
 export interface TechnicalList {
   readonly name: "advisor" | "librarian"
   readonly candidates: readonly string[]
+  /** La configuración empieza por un nivel (`tier:X`): un cambio de nivel lo arregla. Si no, es un modelo fijado. */
+  readonly tiered: boolean
 }
+
+/** Clave de configuración de cada lista técnica (para la nota de mantenimiento). */
+const TECHNICAL_KEY: Record<TechnicalList["name"], string> = { advisor: "advisor.model", librarian: "advisor.librarian.model" }
 
 /**
  * Lista técnica degradada: su primer candidato falta en el catálogo o su proveedor está bloqueado
@@ -194,7 +199,7 @@ export interface Assessment {
   /** Niveles cuyo primer candidato ya no está en el catálogo. */
   readonly degraded: ReadonlyArray<{ tier: Tier; lost: string; now: ModelChoice | null }>
   /** Listas técnicas (advisor, bibliotecario) cuyo primer candidato falta en el catálogo o tiene el proveedor bloqueado. */
-  readonly degradedTechnical: ReadonlyArray<{ name: TechnicalList["name"]; lost: string; now: ModelChoice | null }>
+  readonly degradedTechnical: ReadonlyArray<{ name: TechnicalList["name"]; tiered: boolean; lost: string; now: ModelChoice | null }>
   /** Modelos con tools que no estaban en la última revisión (solo si toca revisar). */
   readonly fresh: readonly string[]
   /** Propuestas de niveles desde los datos (METRICS §10), solo en una revisión. Nunca se aplican solas. */
@@ -225,7 +230,7 @@ export function assess(
   })
   const degradedTechnical = technical.flatMap((list) => {
     const lost = technicalDegraded(list, catalog, blocked)
-    return lost ? [{ name: list.name, ...lost }] : []
+    return lost ? [{ name: list.name, tiered: list.tiered, ...lost }] : []
   })
   const reviewDays = config.reviewDays ?? 7
   const due = learned.known.length > 0 && (!learned.lastReview || now - learned.lastReview >= reviewDays * DAY)
@@ -240,14 +245,24 @@ export function maintenanceNote(assessment: Assessment): string {
   const reasons: string[] = []
   for (const d of assessment.degraded)
     reasons.push(`- tier \`${d.tier}\` lost its first choice \`${d.lost}\`; it now runs on \`${formatModel(d.now)}\`.`)
-  for (const d of assessment.degradedTechnical ?? [])
-    reasons.push(`- ${d.name} model lost its first choice \`${d.lost}\`; it now runs on \`${formatModel(d.now)}\`.`)
+  // Un modelo fijado en la configuración no lo arregla un cambio de nivel: se nombra la clave que hay que cambiar.
+  const pinned: string[] = []
+  for (const d of assessment.degradedTechnical ?? []) {
+    if (d.tiered) reasons.push(`- ${d.name} model lost its first choice \`${d.lost}\`; it now runs on \`${formatModel(d.now)}\`.`)
+    else pinned.push(`- ${d.name} model \`${d.lost}\` is pinned in config and degraded; change \`${TECHNICAL_KEY[d.name]}\` in your config (a tier save cannot fix it).`)
+  }
   if (assessment.fresh.length > 0) {
     const shown = assessment.fresh.slice(0, 12).map((ref) => `\`${ref}\``).join(", ")
     const more = assessment.fresh.length > 12 ? ` and ${assessment.fresh.length - 12} more` : ""
     reasons.push(`- new models in the catalog: ${shown}${more}.`)
   }
-  if (reasons.length === 0) return ""
+  if (reasons.length === 0 && pinned.length === 0) return ""
+  if (reasons.length === 0)
+    return `# Swarm model config needs a change
+These pinned models are degraded and no tier change fixes them:
+${pinned.join("\n")}
+Do not save tiers for them. Tell the user the key to change, then continue the task you were doing.`
+  reasons.push(...pinned)
   return `# Swarm model maintenance pending
 The model catalog changed and your team of subagents needs a check:
 ${reasons.join("\n")}
@@ -445,8 +460,8 @@ export function register(
     // Candidatos del advisor y del bibliotecario, calculados en cada apply (mismos niveles que el enjambre).
     let technical: TechnicalList[] = []
     const technicalListsOf = (state: SwarmState): TechnicalList[] => [
-      { name: "advisor", candidates: advisorCandidates(options.technical?.advisor, state, config.tiers) },
-      { name: "librarian", candidates: advisorCandidates(options.technical?.librarian, state, config.tiers) },
+      { name: "advisor", candidates: advisorCandidates(options.technical?.advisor, state, config.tiers), tiered: specIsTiered(options.technical?.advisor) },
+      { name: "librarian", candidates: advisorCandidates(options.technical?.librarian, state, config.tiers), tiered: specIsTiered(options.technical?.librarian) },
     ]
     // Movimientos del último apply: qué roles cambiaron por un bloqueo.
     let quotaMoves: readonly QuotaMove[] = []

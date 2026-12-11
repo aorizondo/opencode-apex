@@ -36,6 +36,7 @@ import { register as registerCred, createDefaultCredConfig, type CredConfig } fr
 import { register as registerExtras, registerCredentialUseGuard } from "./extras.js"
 import { register as registerAgentRequest } from "./agent-request.js"
 import { register as registerSwarm, ROLES as SWARM_ROLES } from "./swarm.js"
+import { technicalSpecs } from "./core/advisor-failover.js"
 import { register as registerIdleCompact } from "./idle-compact.js"
 import { register as registerPlan, type PanelOptions } from "./plan.js"
 import { register as registerUi } from "./ui.js"
@@ -257,8 +258,13 @@ export default Plugin.define({
             advisor: moduleConfigs.advisor.enabled,
             plan: planOn,
           },
-          // Modelos técnicos que el mantenimiento del enjambre también revisa (por defecto, como el advisor y el bibliotecario).
-          technical: { advisor: moduleConfigs.advisor.model, librarian: moduleConfigs.advisor.librarian?.model ?? "tier:fast" },
+          // Modelos técnicos que el mantenimiento revisa: solo los de los módulos encendidos (advisor; bibliotecario con aprendizaje).
+          technical: technicalSpecs({
+            advisorOn: moduleConfigs.advisor.enabled,
+            learnOn: moduleConfigs.advisor.learn?.enabled ?? true,
+            advisorModel: moduleConfigs.advisor.model,
+            librarianModel: moduleConfigs.advisor.librarian?.model,
+          }),
         })
       }
 

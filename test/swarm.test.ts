@@ -373,14 +373,21 @@ check("advisor: su cuota la trata advisor.ts, el enjambre no la bloquea dos vece
 console.log("\n4c. Mantenimiento: advisor y bibliotecario")
 const techLearned = { tiers: {}, known: ["p/b", "p/c"], lastReview: Date.now() }
 const techCat = new Map<string, string[]>([["q/c", []], ["p/b", ["low"]]])
-const techA = assess({ tiers: {} }, techLearned, techCat, [], [], Date.now(), [], [{ name: "librarian", candidates: ["p/gone#low", "q/c"] }])
+const techA = assess({ tiers: {} }, techLearned, techCat, [], [], Date.now(), [], [{ name: "librarian", candidates: ["p/gone#low", "q/c"], tiered: true }])
 check("mantenimiento: bibliotecario con primer candidato fuera del catálogo", techA.degradedTechnical.length === 1 && techA.degradedTechnical[0].name === "librarian" && techA.degradedTechnical[0].lost === "p/gone#low" && techA.degradedTechnical[0].now?.providerID === "q", techA.degradedTechnical)
-const techB = assess({ tiers: {} }, { ...techLearned, blocked: { q: Date.now() + 600_000 } }, techCat, [], [], Date.now(), [], [{ name: "advisor", candidates: ["q/c", "p/b#low"] }])
+const techB = assess({ tiers: {} }, { ...techLearned, blocked: { q: Date.now() + 600_000 } }, techCat, [], [], Date.now(), [], [{ name: "advisor", candidates: ["q/c", "p/b#low"], tiered: true }])
 check("mantenimiento: advisor con proveedor bloqueado es degradado", techB.degradedTechnical.length === 1 && techB.degradedTechnical[0].now?.providerID === "p", techB.degradedTechnical)
-const techC = assess({ tiers: {} }, techLearned, techCat, [], [], Date.now(), [], [{ name: "advisor", candidates: ["q/c"] }])
+const techC = assess({ tiers: {} }, techLearned, techCat, [], [], Date.now(), [], [{ name: "advisor", candidates: ["q/c"], tiered: true }])
 check("mantenimiento: lista sana no se marca", techC.degradedTechnical.length === 0, techC.degradedTechnical)
 const techNote = maintenanceNote(techA)
 check("mantenimiento: la nota nombra al bibliotecario", techNote.includes("librarian model lost its first choice `p/gone#low`") && techNote.includes("Swarm model maintenance pending"), techNote)
+const techPinned = assess({ tiers: {} }, techLearned, techCat, [], [], Date.now(), [], [{ name: "librarian", candidates: ["p/gone#low", "q/c"], tiered: false }])
+const pinnedNote = maintenanceNote(techPinned)
+check("mantenimiento: modelo fijado degradado nombra la clave de config, no un cambio de nivel", pinnedNote.includes("change `advisor.librarian.model`") && pinnedNote.includes("a tier save cannot fix it") && !pinnedNote.includes("apex-swarm-models"), pinnedNote)
+const pinnedAdvisor = maintenanceNote(assess({ tiers: {} }, techLearned, techCat, [], [], Date.now(), [], [{ name: "advisor", candidates: ["p/gone#low"], tiered: false }]))
+check("mantenimiento: advisor fijado nombra advisor.model", pinnedAdvisor.includes("change `advisor.model`"), pinnedAdvisor)
+const mixedNote = maintenanceNote(assess({ tiers: {} }, techLearned, techCat, [], [], Date.now(), [], [{ name: "advisor", candidates: ["p/gone#low"], tiered: false }, { name: "librarian", candidates: ["p/gone2#low", "q/c"], tiered: true }]))
+check("mantenimiento: mezcla con un nivel: sigue la tarea de mantenimiento y nombra la clave fijada", mixedNote.includes("apex-swarm-models") && mixedNote.includes("change `advisor.model`") && mixedNote.includes("librarian model lost its first choice"), mixedNote)
 
 const blockedIn = (file: string): Record<string, number> => JSON.parse(readFileSync(file, "utf8")).blocked ?? {}
 const handledIn = (file: string): string[] => JSON.parse(readFileSync(file, "utf8")).handled ?? []

@@ -83,6 +83,8 @@ import {
   advisorModelInUse,
   blockAdvisorProvider,
   chooseAdvisorModel,
+  handleAdvisorQuotaFailure,
+  LIBRARIAN_DEFAULT_SPEC,
   DEFAULT_FAILOVER,
   providerOf,
   recordAdvisorFailure,
@@ -592,7 +594,7 @@ export function register(
     const memorySkipAgents: readonly string[] = [ADVISOR_AGENT_ID, LIBRARIAN_AGENT_ID, RUNNER_AGENT_ID]
     const idleWarning = idleOrderWarning(learnSettings.afterIdleMinutes, config.idleCompactAfterMinutes)
     if (idleWarning) console.warn(`[apex.advisor] ${idleWarning}`)
-    const librarianSpec = config.librarian?.model ?? "tier:fast"
+    const librarianSpec = config.librarian?.model ?? LIBRARIAN_DEFAULT_SPEC
     const librarianCandidatesNow = (): string[] => advisorCandidates(librarianSpec, readState(stateFile), config.tiers)
     const librarianCandidates = librarianCandidatesNow()
     const librarianModel =
@@ -941,13 +943,20 @@ export function register(
         if (e.type === "session.execution.failed") {
           const error = e.data?.error ?? {}
           const type = String(error.type ?? "error")
-          // El modelo de ESTA sesión (su nota de applyAdvisorModel); el del advisor en uso solo si no hay nota.
-          const model = hiddenSessionModel(ADVISOR_AGENT_ID, sessionID) ?? advisorModelInUse()
-          if (model && isQuotaFailure({ type, status: typeof error.status === "number" ? error.status : undefined })) {
-            const provider = providerOf(model)
-            blockAdvisorProvider(provider, Date.now(), stateFile, quotaCooldownMs)
-            advanceAdvisorCandidate()
-            console.warn(`[apex.advisor] ${provider} out of quota; advisor moves to next candidate`)
+          // El proveedor del modelo de ESTA sesión (su nota de applyAdvisorModel); el del advisor en uso solo sin nota.
+          const blocked = handleAdvisorQuotaFailure(
+            {
+              error: { type, status: typeof error.status === "number" ? error.status : undefined },
+              noted: hiddenSessionModel(ADVISOR_AGENT_ID, sessionID),
+              inUse: advisorModelInUse(),
+            },
+            {
+              block: (provider) => blockAdvisorProvider(provider, Date.now(), stateFile, quotaCooldownMs),
+              advance: advanceAdvisorCandidate,
+            },
+          )
+          if (blocked) {
+            console.warn(`[apex.advisor] ${blocked} out of quota; advisor moves to next candidate`)
             return
           }
           const tripped = recordAdvisorFailure(`model error (${type})`, failover)
