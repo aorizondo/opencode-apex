@@ -51,7 +51,7 @@ In the types of `@opencode/plugin` and `@opencode/client` 2.4.3 and in the docum
 - **There is no free-text body**: the information goes in the title and the descriptions.
 - apex can create them with an HTTP call to its own server, as the advisor already does
   (`serverCall` in `advisor.ts`). It does not need MCP.
-- MCP elicitation (what credential-use uses) most likely draws with this same mechanism; over MCP
+- MCP elicitation (what credential-use used; 2.1 note: apex's credential panels use `cred.request`, see docs/CRED.md) most likely draws with this same mechanism; over MCP
   it needs a call in progress (usually a tool).
 - Being part of the core, they should show in the TUI, the app, the web and with remote servers
   (phase 0).

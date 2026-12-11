@@ -133,8 +133,15 @@ async function acquireLock(lockPath: string, waitMs: number): Promise<() => Prom
   }
 }
 
-/** Escribe el temporal (0600), fsync, renombra y fsync del directorio. */
-async function writeDurable(path: string, data: Buffer): Promise<void> {
+/** El fichero cambió (otra app guardó) justo antes del renombrado: nada se escribió. */
+class ChangedDuringSave extends Error {}
+
+/**
+ * Escribe el temporal (0600), fsync, comprueba `unchanged` JUSTO antes de renombrar y renombra; luego
+ * fsync del directorio. Así un guardado de KeePassXC (temporal + renombrado) entre la apertura y el
+ * renombrado se detecta aunque el fsync haya tardado.
+ */
+async function writeDurable(path: string, data: Buffer, unchanged: () => Promise<boolean>): Promise<void> {
   const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`)
   try {
     const handle = await open(tmp, "wx", 0o600)
@@ -144,6 +151,7 @@ async function writeDurable(path: string, data: Buffer): Promise<void> {
     } finally {
       await handle.close()
     }
+    if (!(await unchanged())) throw new ChangedDuringSave("changed during save")
     await rename(tmp, path)
   } catch (error) {
     await unlink(tmp).catch(() => undefined)
@@ -248,11 +256,13 @@ export class CredFile {
           const before = snapshotOf(kdbx)
           const result = await run(kdbx)
           const data = await kdbx.bytes()
-          if ((await currentHash(real)) !== kdbx.hash) {
+          try {
+            await writeDurable(real, data, async () => (await currentHash(real)) === kdbx.hash)
+          } catch (error) {
+            if (!(error instanceof ChangedDuringSave)) throw error
             if (attempt === 1) continue
             throw new Error("the credential file changed while it was being saved; nothing was written, try again")
           }
-          await writeDurable(real, data)
           const after = snapshotOf(kdbx)
           this.#baseline = after
           this.#stamp = await fileStamp(real)

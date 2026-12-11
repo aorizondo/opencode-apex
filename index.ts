@@ -27,6 +27,9 @@ import { homedir } from "node:os"
 import { existsSync } from "node:fs"
 import { loadApexConfig, loadConfig, type ApexConfig } from "./core/config.js"
 import { mapCredentialUse } from "./core/cred-migrate.js"
+import { createCredUi } from "./core/cred-ui.js"
+import { credProxyPort } from "./core/cred-proxy-client.js"
+import { daemonPaths } from "./daemon/shared.js"
 import { emit as busEmit } from "./core/bus.js"
 import { register as registerRedact, createDefaultRedactConfig, type RedactConfig } from "./redact.js"
 import { register as registerCred, createDefaultCredConfig, type CredConfig } from "./cred.js"
@@ -203,7 +206,9 @@ export default Plugin.define({
       }
 
       // apex es el único escritor del KDBX de credenciales (cred.ts): altas, cambios, proxies y redacción de
-      // sus literales. Migración desde credential-use (core/cred-migrate.ts). Puertos de UI y proxy: Build los conecta.
+      // sus literales. Migración desde credential-use (core/cred-migrate.ts). Puerta de UI (core/cred-ui.ts) y
+      // puerto de proxy (daemon). Sin UI conectada, o con modules.ui apagado, las peticiones se cancelan.
+      const credUi = createCredUi()
       if (moduleConfigs.cred.enabled) {
         yield* registerCred(ctx, moduleConfigs.cred, {
           credentialUse: mapCredentialUse(
@@ -213,6 +218,8 @@ export default Plugin.define({
             },
             existsSync,
           ),
+          ui: credUi.port,
+          proxy: credProxyPort({ version: VERSION, paths: daemonPaths() }),
         })
       }
 
@@ -272,7 +279,7 @@ export default Plugin.define({
 
       // Opt-in: texto, RPC `apex-ui` y formularios de decisión para el plan (ui.ts, docs/design/UI.md).
       if (validatedConfig.modules?.ui ?? false) {
-        yield* registerUi(ctx, validatedConfig.ui ?? {}, panel)
+        yield* registerUi(ctx, validatedConfig.ui ?? {}, panel, credUi)
       }
 
       // Opt-in: compacta las sesiones raíz inactivas antes de que caduque la caché de prompt.

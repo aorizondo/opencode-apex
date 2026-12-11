@@ -7,7 +7,7 @@
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 const { CredFile, realPathOf } = await import(`${APEX}/core/cred-store.ts`)
 const { openKdbxStore, publicMeta } = await import(`${APEX}/core/kdbx.ts`)
-const { mkdtempSync, rmSync, statSync, writeFileSync, existsSync, utimesSync, readFileSync } = await import("node:fs")
+const { mkdtempSync, rmSync, statSync, writeFileSync, existsSync, utimesSync, readFileSync, readdirSync, renameSync } = await import("node:fs")
 const { tmpdir } = await import("node:os")
 const { join } = await import("node:path")
 
@@ -171,6 +171,77 @@ try {
     writeFileSync(join(dir, "events.kdbx"), Buffer.from(await other.bytes()))
     await file.read(() => undefined)
     check("cambio externo: 'updated' con origen file", seen.some((c) => c.action === "updated" && c.name === "ev" && c.source === "file"), seen)
+  }
+
+  // KeePassXC-style safe save: it writes a temporary file and renames it over the database. It is
+  // simulated here (keepassxc-cli is not installed): no KeePassXC process is involved.
+  const keepassSafeSave = async (name: string): Promise<void> => {
+    const other = await openKdbxStore({ path: join(dir, "safe.kdbx"), password: PASS, createIfMissing: false })
+    other.set(entry(name, `${name}-secret-value-1`))
+    const tmp = join(dir, `safe.kdbx.${name}.tmp`)
+    writeFileSync(tmp, Buffer.from(await other.bytes()), { mode: 0o600 })
+    renameSync(tmp, join(dir, "safe.kdbx"))
+  }
+
+  console.log("\n9. Guardado seguro de KeePassXC (temporal + renombrado) entre la apertura y la escritura")
+  {
+    const file = fileAt("safe.kdbx")
+    await file.write((kdbx: any) => kdbx.set(entry("base", "base-secret-000")))
+    let runs = 0
+    await file.write(async (kdbx: any) => {
+      runs++
+      kdbx.set(entry(`apex-${runs}`, `apex-secret-${runs}00`))
+      // KeePassXC saves between apex's open and its rename: the hash no longer matches.
+      if (runs === 1) await keepassSafeSave("keepassxc-added")
+    })
+    check("el guardado seguro se detecta: apex reabre y reaplica una vez", runs === 2, runs)
+    const names = await file.read((kdbx: any) => kdbx.entries().map((e: any) => e.name).sort())
+    check("la entrada de KeePassXC queda", names.includes("keepassxc-added"), names)
+    check("lo de la pasada anulada no se guarda; lo de la reaplicada sí", !names.includes("apex-1") && names.includes("apex-2"), names)
+    check("sin temporales sueltos tras el guardado seguro", !readdirSync(dir).some((f: string) => f.endsWith(".tmp")))
+
+    let failRuns = 0
+    const failure = await file
+      .write(async (kdbx: any) => {
+        failRuns++
+        kdbx.set(entry(`b${failRuns}`, `b-secret-${failRuns}00`))
+        await keepassSafeSave(`kp-${failRuns}`)
+      })
+      .then(() => null, (error: Error) => error.message)
+    check("KeePassXC guarda en cada pasada: falla sin escribir encima", typeof failure === "string" && /changed while it was being saved/.test(failure), failure)
+    check("se intentó dos veces como mucho", failRuns === 2, failRuns)
+    const after = await file.read((kdbx: any) => kdbx.entries().map((e: any) => e.name).sort())
+    check("lo último que guardó KeePassXC queda; nuestras entradas no", after.includes("kp-2") && !after.includes("b2") && !after.includes("b1"), after)
+
+    // The watcher sees the safe save (new inode, new mtime) as an external change with source "file".
+    const watched = fileAt("safe.kdbx", { watch: true })
+    const seen: { action: string; name: string; source: string }[] = []
+    watched.onChange((changes: { action: string; name: string; source: string }[]) => seen.push(...changes))
+    await watched.read(() => undefined)
+    watched.watchFile()
+    await keepassSafeSave("watched-ext")
+    await new Promise((done) => setTimeout(done, 1200))
+    check("watcher: el guardado seguro aparece como cambio externo", seen.some((c) => c.action === "added" && c.name === "watched-ext" && c.source === "file"), seen)
+    watched.close()
+  }
+
+  console.log("\n10. Formato para KeePassXC: KDBX4, Argon2 y fichero clave")
+  {
+    const file = fileAt("kp-format.kdbx")
+    await file.write((kdbx: any) => kdbx.set(entry("fmt", "fmt-secret-value-1")))
+    const raw = readFileSync(join(dir, "kp-format.kdbx"))
+    check("KDBX4 (versión mayor 4 en la cabecera)", raw.readUInt16LE(10) === 4, raw.readUInt16LE(10))
+    const argon2d = Buffer.from("EF636DDF8C29444B91F7A9A403E30A0C", "hex")
+    const argon2id = Buffer.from("9E298B1956DB4773B23DFC3EC6F0A1E6", "hex")
+    check("KDF Argon2 (d o id) en la cabecera", raw.includes(argon2d) || raw.includes(argon2id))
+    const keyPath = join(dir, "kp.key")
+    writeFileSync(keyPath, "keyfile-material-0123456789abcdef")
+    const keyed = new CredFile({ path: join(dir, "keyed.kdbx"), password: PASS, keyFile: keyPath, createIfMissing: true, group: "credential-use", watch: false })
+    await keyed.write((kdbx: any) => kdbx.set(entry("keyed", "keyed-secret-000")))
+    const withKey = await keyed.read((kdbx: any) => kdbx.get("keyed")?.password)
+    check("con fichero clave, se abre y lee", withKey === "keyed-secret-000", withKey)
+    const noKey = await fileAt("keyed.kdbx").read(() => undefined).then(() => null, (error: Error) => error.message)
+    check("sin el fichero clave, no se abre (como KeePassXC)", typeof noKey === "string", noKey)
   }
 } finally {
   rmSync(dir, { recursive: true, force: true })

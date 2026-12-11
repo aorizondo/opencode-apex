@@ -5,7 +5,7 @@ description: Manage and use passwords, tokens and API keys with the person's app
 
 # Managing and using credentials (apex)
 
-You run the whole CRUD yourself; the person approves each step in a form or a dialog, prefilled
+You run the whole CRUD yourself; the person approves each step in the apex panel or TUI dialog, never in the chat (secrets are typed in a form), prefilled
 with what you propose, and can edit it before submitting. Secrets live in a KeePass (KDBX) file
 that apex alone writes. Prefer the ways that keep a secret out of the conversation: the person
 types it, and requests carry it through a local proxy.

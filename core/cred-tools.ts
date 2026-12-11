@@ -161,7 +161,7 @@ function noUi(reason: string | undefined, what: string): Result | null {
   if (reason !== "no-ui") return null
   return {
     ok: false,
-    message: `No Desktop or TUI is connected, so ${what} was not opened. The person must open the Desktop app or the TUI, then ask again.`,
+    message: `No Desktop or TUI is connected, or apex's ui module is off (modules.ui), so ${what} was not opened. The person must open the Desktop app or the TUI with modules.ui on, then ask again.`,
     noUi: true,
   }
 }

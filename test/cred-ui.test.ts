@@ -232,6 +232,21 @@ console.log("\n[aprobación]")
   const answer = await pending
   check("aprobación: answered con la opción y writes", answer.status === "answered" && (answer as { option: string }).option === "once" && (answer as { writes?: boolean }).writes === true)
 }
+{
+  // Owner decision: approvals are answered on every use in the GUI or TUI, never in a native form (chat).
+  const { ui, events, forms } = makeUi(20)
+  const outcome = await ui.port.askApproval({
+    sessionID: "ses_1",
+    directory: DIR,
+    title: "Allow reveal",
+    description: "github · read",
+    options: [{ id: "once", label: "Once" }],
+    timeoutMs: 5000,
+  })
+  check("aprobación sin UI: cancela con motivo no-ui", outcome.status === "cancelled" && outcome.reason === "no-ui", outcome)
+  check("aprobación sin UI: nunca abre formulario (chat)", forms.length === 0)
+  check("aprobación sin UI: la petición no queda pendiente", ui.size() === 0 && events.length === 1)
+}
 
 console.log("\n[máscara de la TUI]")
 {

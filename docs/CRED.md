@@ -43,6 +43,10 @@ the group `cred.group` (default `credential-use`).
 
 Approvals for reveal, show, remove and proxy writes are the person's only. There is no AI advisor
 and no remembered grant for them. Proxy approvals are per request: each `proxy_open` asks again.
+Every one of these is answered in the apex panel (Desktop) or the TUI dialog, never in the chat.
+With no panel or dialog connected they are refused at once (`no-ui`) and the tool tells the model
+the person must open Desktop or the TUI. Only secret entry (`apex_cred_add`, `apex_cred_edit`) falls
+back to a native form, in the web app: that is the accepted risk for typing a secret there.
 
 Title, description and reason texts that reach the UI go through apex's redaction engine and
 through each stored literal first, so a value never appears in the public `cred.request` event.
@@ -79,7 +83,8 @@ The secret goes to the person's form, never into the chat:
 - The agent can propose a secret it already has. It is prefilled for the person to check, and the
   agent still never sees the stored value afterwards.
 
-If no Desktop or TUI is connected, nothing opens: the tools answer that the person must open one.
+If no Desktop or TUI is connected, the entry form is offered as a native form (web app); the
+approvals and the show dialog are not, they are refused (see Tools).
 
 ## Headless capture (API only)
 
@@ -103,10 +108,29 @@ value is never kept in the session. Rules:
 - Each operation opens the file again, because another app may have written it.
 - One queue per real path in the process, plus a lock file `<file>.apex-lock` between processes
   (several OpenCode servers may run apex at once). A lock older than 30 s is treated as abandoned.
-- The file's hash is taken when it is opened and compared just before the write. If it changed, the
+- The file's hash is taken when it is opened. Writes go to a temporary file (mode `0600`) that is
+  flushed to disk; the hash is compared just before the rename. If another app saved in between, the
   operation runs again once on the new content; if it changed again, the write fails and nothing is written.
-- Writes go to a temporary file (mode `0600`), are flushed to disk, then renamed over the file. The
-  recycle bin is off, so a delete is a real delete.
+- The rename replaces the file, as KeePassXC's own safe save does. The watcher sees the new inode and
+  reloads the index. The recycle bin is off, so a delete is a real delete.
+
+## Using KeePassXC
+
+The file is a normal KeePass database. You can keep it open in KeePassXC while apex works on it.
+
+- Format: KDBX4 with an Argon2 key derivation, as KeePassXC writes it. A key file (`cred.kdbx.keyFile`)
+  works as in KeePassXC. A password and key file together work too.
+- **YubiKey challenge-response is not supported by apex.** Use a password, with or without a key file.
+- In KeePassXC, turn on the option to reload the database when it is modified externally. Without it,
+  KeePassXC does not show what apex added until you reopen the file, and a later save from KeePassXC
+  can put its older copy back.
+- apex writes its entries to the group `credential-use` (`cred.group`). The kind is the custom attribute
+  `apex:kind`; protected custom attributes stay protected.
+- apex never overwrites a save made by KeePassXC: if one lands between apex's read and its rename, apex
+  reopens the file and applies the change once. If KeePassXC saves again in that moment too, apex fails
+  and writes nothing: run the tool again.
+- The safe-save case (KeePassXC writes a temporary file and renames it over the database) is covered by
+  `test/cred-store.test.ts`, which simulates it. keepassxc-cli was not run in that test.
 - XML parsing uses `@xmldom/xmldom` 0.8 (≥ 0.8.15), bundled with kdbxweb in `dist/kdbxweb.cjs`
   (`npm run build`). apex sets no global `DOMParser`/`XMLSerializer`.
 
@@ -126,5 +150,5 @@ process: `{ changes: [{ action: "added"|"updated"|"removed", name, source: "tool
 
 ## Migrating from credential-use
 
-See [MIGRATION-2.1.md](MIGRATION-2.1.md). In short: remove the `credential-use` MCP entry (apex refuses
+See [MIGRATION-2.1.md](MIGRATION-2.1.md). For the tools, the proxies and the file format see the sections above. In short: remove the `credential-use` MCP entry (apex refuses
 to write while it is configured), and point `cred.kdbx` at the same file.

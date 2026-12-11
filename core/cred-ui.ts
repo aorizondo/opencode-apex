@@ -8,8 +8,10 @@
  *     token and any prefilled or shown values. First claim wins; later claims get `claimed`.
  *   - `cred.submit` / `cred.cancel` need the token (32 random bytes, constant-time compare, bound
  *     to requestID + directory). The first one consumes it and wipes everything pending.
- *   - No UI claims within `fallbackMs`: entry and approval open a native form. Show refuses
- *     instead (a native form would publish the values, see the fallback note below).
+ *   - No UI claims within `fallbackMs`: entry (add/edit secrets, web app) opens a native form.
+ *     Show and approval refuse instead, with `reason: "no-ui"`: a native form would publish the
+ *     values (show) or put a human-only decision in the session chat (approval). Approvals and show
+ *     are answered only in the GUI panel or the TUI dialog.
  *     Once the form is open, claims are refused; once a claim is granted, no form opens.
  *
  * Pure: no OpenCode imports. Emission and form creation are injected through `attach`.
@@ -30,7 +32,7 @@ export interface CredUiPort {
     name: string
     fields: CredField[]
     timeoutMs: number
-  }): Promise<{ status: "submitted"; values: Record<string, string> } | { status: "cancelled" | "timeout" }>
+  }): Promise<{ status: "submitted"; values: Record<string, string> } | { status: "cancelled" | "timeout"; reason?: "no-ui" }>
   /** Show values to the PERSON only (show tool). `reason: "no-ui"` when no UI claimed it in time. */
   showValues(input: {
     sessionID: string
@@ -39,7 +41,7 @@ export interface CredUiPort {
     reason: string
     ttlMs: number
   }): Promise<{ status: "shown" | "cancelled" | "timeout"; reason?: "no-ui" }>
-  /** Human-only decision (reveal per read, remove confirm, proxy grant). No AI advisor, no durable grant. */
+  /** Human-only decision (reveal per read, remove confirm, proxy grant), asked on every use. No AI advisor, no durable grant, no native form: `reason: "no-ui"` when no GUI or TUI claims it in time. */
   askApproval(input: {
     sessionID: string
     directory: string
@@ -48,7 +50,7 @@ export interface CredUiPort {
     options: { id: string; label: string }[]
     writesCheckbox?: boolean
     timeoutMs: number
-  }): Promise<{ status: "answered"; option: string; writes?: boolean } | { status: "cancelled" | "timeout" }>
+  }): Promise<{ status: "answered"; option: string; writes?: boolean } | { status: "cancelled" | "timeout"; reason?: "no-ui" }>
 }
 
 /** What the server hands the UI channel. No values: the value travels only in the claim reply. */
@@ -189,22 +191,6 @@ function entryDraft(pending: Pending): FormDraft {
   }
 }
 
-function approvalDraft(pending: Pending): FormDraft {
-  return {
-    title: pending.head.title ?? "Approval",
-    fields: [
-      {
-        key: "option",
-        type: "string",
-        title: pending.head.description ?? "Decision",
-        required: true,
-        options: pending.options.map((option) => ({ value: option.id, label: option.label })),
-      },
-      ...(pending.writesCheckbox ? [{ key: "writes", type: "boolean" as const, title: "Allow writes", default: false }] : []),
-    ],
-  }
-}
-
 export function createCredUi(options: CredUiOptions = {}): CredUi {
   const fallbackMs = options.fallbackMs ?? FALLBACK_MS
   const pendings = new Map<string, Pending>()
@@ -246,8 +232,9 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
 
   async function onFallback(pending: Pending): Promise<void> {
     if (pending.settled || pending.claimed || pending.opening || pending.formID !== undefined) return
-    // Show never falls back to a form: a form definition would publish the values. It refuses.
-    if (pending.kind === "show") {
+    // Show and approval never fall back to a form: a form definition would publish the values (show),
+    // and a decision belongs to the GUI or TUI, not the session chat (approval). They refuse.
+    if (pending.kind === "show" || pending.kind === "approve") {
       finish(pending, { status: "cancelled", reason: "no-ui" })
       return
     }
@@ -258,7 +245,7 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
       formID = await deps.openForm({
         sessionID: pending.sessionID,
         directory: pending.directory,
-        draft: pending.kind === "entry" ? entryDraft(pending) : approvalDraft(pending),
+        draft: entryDraft(pending),
       })
     } catch {
       formID = null
@@ -286,9 +273,9 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
         settled: false,
         resolve: resolve as (result: unknown) => void,
       }
-      // Fail closed: nothing to show the person, nothing to store.
+      // Fail closed: nothing to show the person, nothing to store. `no-ui` also when apex's ui module is off.
       if (!deps) {
-        finish(pending, spec.kind === "show" ? { status: "cancelled", reason: "no-ui" } : { status: "cancelled" })
+        finish(pending, { status: "cancelled", reason: "no-ui" })
         return
       }
       pendings.set(pending.requestID, pending)
@@ -421,14 +408,14 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
       const pending = [...pendings.values()].find((item) => item.formID === formID)
       if (!pending) return false
       try {
-        if (pending.kind === "entry") {
-          // The form is consumed by the answer: an invalid one settles as cancelled.
-          const checked = checkEntry(pending.fields, answer)
-          finish(pending, "error" in checked ? { status: "cancelled" } : { status: "submitted", values: checked.values })
-        } else {
-          const checked = checkApproval(pending.options, answer, pending.writesCheckbox)
-          finish(pending, checked ? { status: "answered", option: checked.option, writes: checked.writes } : { status: "cancelled" })
+        // Only entry opens a form (see onFallback): any other pending settles as cancelled.
+        if (pending.kind !== "entry") {
+          finish(pending, { status: "cancelled" })
+          return true
         }
+        // The form is consumed by the answer: an invalid one settles as cancelled.
+        const checked = checkEntry(pending.fields, answer)
+        finish(pending, "error" in checked ? { status: "cancelled" } : { status: "submitted", values: checked.values })
       } catch {
         finish(pending, { status: "cancelled" })
       }
