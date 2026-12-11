@@ -98,34 +98,63 @@ export function entityPath(dir: string, name: string): string {
 /**
  * Añade una entrada al log del mes de `now`: «## YYYY-MM-DD HH:MM · <primera línea>» y el resto debajo.
  * Crea el fichero con cabecera si no existe. Devuelve la ruta relativa (`log/YYYY-MM.md`).
+ * Con `source` («user · prop_x»), la última línea de la entrada es `Source: <source>` (2.2): con ella
+ * `/learn-rollback` encuentra y quita exactamente esa entrada. Las líneas del cuerpo que empiezan por
+ * «## » se escapan para que nadie pueda fingir otra entrada.
  */
-export function appendLog(dir: string, text: string, now: Date = new Date()): string {
+export function appendLog(dir: string, text: string, now: Date = new Date(), source?: string): string {
   const [first = "", ...rest] = String(text ?? "").trim().split(/\r?\n/)
   const title = first.trim()
   if (!title) throw new Error("empty log entry")
-  const body = rest.join("\n").trim()
+  const sourceLine = source?.replace(/\s+/g, " ").trim()
+  const body = (sourceLine ? rest.map((line) => (/^##\s/.test(line) ? `\\${line}` : line)) : rest).join("\n").trim()
   const rel = `log/${monthOf(now)}.md`
   const file = join(dir, rel)
   mkdirSync(dirname(file), { recursive: true })
   const head = existsSync(file) ? "" : `# Log ${monthOf(now)}\n\n`
-  appendFileSync(file, `${head}## ${stamp(now)} · ${title}\n${body ? `${body}\n` : ""}\n`)
+  const lines = [body, sourceLine ? `Source: ${sourceLine}` : ""].filter(Boolean).join("\n")
+  appendFileSync(file, `${head}## ${stamp(now)} · ${title}\n${lines ? `${lines}\n` : ""}\n`)
   return rel
 }
 
 /**
  * Is an entry with this title already in the log of the month of `now`? Compared case-insensitively
- * against the `## <stamp> · <title>` headings that appendLog writes.
+ * against the `## <stamp> · <title>` headings that appendLog writes. `monthsBack` also looks at that many
+ * previous months (the `wiki` level checks the previous one too).
  */
-export function logHasTitle(dir: string, title: string, now: Date = new Date()): boolean {
-  const file = join(dir, "log", `${monthOf(now)}.md`)
-  if (!existsSync(file)) return false
+export function logHasTitle(dir: string, title: string, now: Date = new Date(), monthsBack = 0): boolean {
   const wanted = title.trim().toLowerCase()
-  return readFileSync(file, "utf8")
-    .split("\n")
-    .some((line) => {
-      const at = line.indexOf(" · ")
-      return line.startsWith("## ") && at >= 0 && line.slice(at + 3).trim().toLowerCase() === wanted
-    })
+  for (let back = 0; back <= monthsBack; back++) {
+    const when = new Date(now.getFullYear(), now.getMonth() - back, 1)
+    const file = join(dir, "log", `${monthOf(when)}.md`)
+    if (!existsSync(file)) continue
+    const found = readFileSync(file, "utf8")
+      .split("\n")
+      .some((line) => {
+        const at = line.indexOf(" · ")
+        return line.startsWith("## ") && at >= 0 && line.slice(at + 3).trim().toLowerCase() === wanted
+      })
+    if (found) return true
+  }
+  return false
+}
+
+/** Marca de origen al final de una viñeta de entidad: « ⟨src:user⟩» (2.2). Sin marca = anterior a 2.2. */
+const SOURCE_TAG = / ⟨src:[a-z]+⟩$/
+
+/**
+ * Does a rewrite of an entity page drop source tags that the old page had? Refuses (returns the reason) when a bullet
+ * keeps its text but loses its ` ⟨src:x⟩` tag, or when the old page had tags and the new one has none.
+ * Bullets that were condensed or merged into new text carry no tag of their own: that is allowed while any remain.
+ */
+export function droppedSourceTags(oldText: string, newText: string): string | undefined {
+  const bullets = (text: string): string[] => text.replace(/\r\n/g, "\n").split("\n").map((line) => line.trim())
+  const before = bullets(oldText).filter((line) => SOURCE_TAG.test(line))
+  if (before.length === 0) return undefined
+  const after = bullets(newText)
+  if (!after.some((line) => SOURCE_TAG.test(line))) return "the page had source tags (⟨src:…⟩) and the new content has none: keep them"
+  const lost = before.find((line) => after.includes(line.replace(SOURCE_TAG, "")))
+  return lost ? `a bullet lost its source tag: keep "${lost.slice(0, 80)}" as it is` : undefined
 }
 
 export interface UpsertResult {
@@ -141,7 +170,8 @@ export interface UpsertResult {
 
 /**
  * Crea la página de la entidad si no existe (desde `entityPageTemplate`) y añade `- line` bajo
- * la sección indicada. Si esa línea exacta ya está en la sección, no duplica.
+ * la sección indicada. Si esa línea exacta ya está en la sección, no duplica. Con `source` (user, agent, tool,
+ * approved) la viñeta termina en « ⟨src:<source>⟩».
  * Una página con más de `PAGE_LINE_CAP` líneas se escribe igualmente y se marca `overCap`.
  */
 export function upsertEntity(
@@ -150,12 +180,16 @@ export function upsertEntity(
   section: EntitySection,
   line: string,
   now: Date = new Date(),
+  source?: string,
 ): UpsertResult {
   void now
   if (!(ENTITY_SECTIONS as readonly string[]).includes(section)) throw new Error(`invalid section: "${section}"`)
-  const text = String(line ?? "").replace(/\s*[\r\n]+\s*/g, " ").trim().replace(/^-\s+/, "")
+  // With a source, a forged tag at the end of the text is dropped: the only tag is the one apex writes.
+  const flatText = String(line ?? "").replace(/\s*[\r\n]+\s*/g, " ").trim().replace(/^-\s+/, "")
+  const text = source ? flatText.replace(SOURCE_TAG, "") : flatText
   if (!text) throw new Error("empty line")
   const bullet = `- ${text}`
+  const tagged = source ? `${bullet} ⟨src:${source}⟩` : bullet
   const rel = entityRelPath(name)
   const file = join(dir, rel)
   const created = !existsSync(file)
@@ -170,14 +204,15 @@ export function upsertEntity(
   let end = head + 1
   while (end < lines.length && !lines[end]!.startsWith("## ")) end++
 
-  if (lines.slice(head + 1, end).some((l) => l.trim() === bullet)) {
+  // The duplicate check ignores the source tag: the same text from another source is the same fact.
+  if (lines.slice(head + 1, end).some((l) => l.trim().replace(SOURCE_TAG, "") === bullet)) {
     return { path: rel, created: false, duplicate: true, lines: lines.length, overCap: lines.length > PAGE_LINE_CAP }
   }
 
   // Tras la última línea con contenido de la sección (o tras su cabecera si está vacía).
   let at = head
   for (let i = head + 1; i < end; i++) if (lines[i]!.trim() !== "") at = i
-  lines.splice(at + 1, 0, bullet)
+  lines.splice(at + 1, 0, tagged)
 
   writeAtomic(file, `${lines.join("\n")}\n`)
   return { path: rel, created, duplicate: false, lines: lines.length, overCap: lines.length > PAGE_LINE_CAP }

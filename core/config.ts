@@ -157,6 +157,7 @@ export interface AdvisorConfig {
     memoryTools?: string[]
     nudge?: { enabled: boolean; maxTurns: number; maxToolCalls: number; cooldownMinutes: number; hidden: boolean }
     wiki?: { dir?: string; apply: boolean }
+    autoApply?: AutoApplyLevel
     memoryPaths?: string[]
     beforeCompact?: { enabled: boolean; timeoutMinutes: number }
     afterCompact?: { enabled: boolean }
@@ -190,6 +191,9 @@ export interface ApexConfig {
 }
 
 /** `agents.<id>` de la config de apex: texto que se añade al final del prompt (core/agent-append.ts). */
+/** `advisor.learn.autoApply`: what the learning pass writes without approval (core/learn-proposals.ts has the gates). */
+export type AutoApplyLevel = "off" | "quoted" | "wiki"
+
 export type AgentPromptConfig = { promptAppend?: string }
 
 // ============================================================================
@@ -428,9 +432,13 @@ const advisorConfigSchema = z.object({
       // Wiki de apex (core/wiki.ts): dir por defecto el de core/learn-librarian.ts; apply: lo aprobado
       // (lección, preferencia, corrección) lo escribe apex en la wiki; false: se entrega a la sesión de origen.
       wiki: z.object({ dir: z.string().optional(), apply: z.boolean().default(true) }).default(() => ({ apply: true })),
-      // Learning pass: lessons and corrections without an entity, from the new part, go to the wiki
-      // without approval (no scanner warning). false: everything goes to /learn-pending.
-      autoApply: z.boolean().default(true),
+      // Learning pass, what is written to the wiki without approval (docs/ADVISOR.md, «Auto-written»):
+      //   off: nothing, all to /learn-pending; quoted: lessons/corrections without an entity whose evidence
+      //   quotes the person (today's gate); wiki: also entities and skill.suggest, with evidence from a
+      //   [user], [agent] or [tool] line, no directive flag and a daily cap. Old booleans: true = quoted, false = off.
+      autoApply: z
+        .preprocess((v) => (v === true ? "quoted" : v === false ? "off" : v), z.enum(["off", "quoted", "wiki"]))
+        .default("quoted"),
       // Ficheros cuya escritura con las herramientas de ficheros cuenta como escribir en memoria (globs).
       memoryPaths: z.array(z.string()).default(() => ["**/MEMORY.md"]),
       // Antes de que idle-compact compacte: turno forzado para volcar a memoria (espera hasta timeoutMinutes).
@@ -461,7 +469,7 @@ const advisorConfigSchema = z.object({
       memoryTools: ["hindsight_*", "*memory*", "*ingest*", "*notes*", "*wiki*"],
       nudge: { enabled: false, maxTurns: 60, maxToolCalls: 400, cooldownMinutes: 240, hidden: false },
       wiki: { apply: true },
-      autoApply: true,
+      autoApply: "quoted" as const,
       memoryPaths: ["**/MEMORY.md"],
       beforeCompact: { enabled: true, timeoutMinutes: 3 },
       afterCompact: { enabled: true },
@@ -704,7 +712,7 @@ export const apexConfigSchema = z.object({
       memoryTools: ["hindsight_*", "*memory*", "*ingest*", "*notes*", "*wiki*"],
       nudge: { enabled: false, maxTurns: 60, maxToolCalls: 400, cooldownMinutes: 240, hidden: false },
       wiki: { apply: true },
-      autoApply: true,
+      autoApply: "quoted" as const,
       memoryPaths: ["**/MEMORY.md"],
       beforeCompact: { enabled: true, timeoutMinutes: 3 },
       afterCompact: { enabled: true },

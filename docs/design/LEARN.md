@@ -412,6 +412,10 @@ applicable, and a confidence.
   `<stateDirectory>/learn/ledger.jsonl` (tool, summarized input, result, origin proposal, hash before/after if
   it is a file).
 - Skills: copy before each write and `/learn rollback <id|last>`.
+- Wiki (2.2): `/learn-rollback <prop_id|wiki|last>` also removes a log entry. A log entry ends with
+  `Source: user|agent|tool|approved · <prop_id>` and an entity bullet with ` ⟨src:…⟩`; rollback removes exactly
+  the block that carries the proposal id, after copying the log file to `backups/log/`, and records
+  `wiki-log-rollback` in the ledger. Entries without a Source line (before 2.2) are left to a hand edit.
 - External backends: not always deletable; the rollback is a `correction`.
 
 ### Scanner and untrusted input
@@ -450,7 +454,7 @@ backends (Hindsight via MCP, etc.) remain valid: apex does not replace them.
 | Detection (`core/memory-track.ts`) | Per tree: turns and calls since the last memory write (`memoryTools` by name; `memoryPaths` and the wiki by path with write/edit/patch). No LLM. |
 | Induction (nudge) | On reaching `nudge.maxTurns` or `nudge.maxToolCalls`: a copy in Spanish for the person (unless `nudge.hidden`) and `[apex·memory] N turns, M tools since last memory write…` + active orders to the agent with `resume: true`: it handles it in its turn, silently. That turn does not open another nudge (it sets `wakePending` per root, consumed at the close of the turn, with success or failure). Afterwards, the session is left unread on its own. |
 | Forced before sleeping | idle-compact: a forced dump turn before compacting (`beforeCompact`, waits ≤ 3 min). Native or manual compaction: the summary adds "Pending memory" and then the agent is woken to save it (`afterCompact`, `resume: true`, same guard as the nudge). |
-| Approved → wiki | What the advisor newly proposes still goes through the form. What is approved is written by apex to the wiki by code (prior copy, `/learn-rollback wiki`). `wiki.apply: false` delivers it again to the origin session. |
+| Approved → wiki | What the advisor newly proposes still goes through the form. What is approved is written by apex to the wiki by code (prior copy, `/learn-rollback wiki`). `wiki.apply: false` delivers it again to the origin session. What `learn.autoApply` lets through without the form is `off`, `quoted` (default: lessons and corrections quoting the person) or `wiki` (also entities and `skill.suggest`, vouched by `[user]`, `[agent]` or `[tool]` evidence, no scanner or directive flag, at most 10 unquoted writes a day, source recorded); skills are never auto-written (docs/ADVISOR.md, "Auto-written: the levels"). |
 | Librarian | Only reads the wiki and decides. It writes only during consolidation. |
 | Consolidation | Every `consolidate.everyHours`, and only if the wiki changed: duplicates and long pages go to the librarian, which rewrites them with `apex_librarian_rewrite` (only during the pass, with a copy, reversible) and maintains `entities/User.md` as the profile. `/learn-consolidate` forces it. |
 

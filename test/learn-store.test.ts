@@ -120,6 +120,52 @@ try {
   } finally {
     rmSync(dir2, { recursive: true, force: true })
   }
+  // =========================================================================
+  console.log("\n## Log rollback (2.2): by proposal id, `last`, pre-2.2 entries")
+
+  {
+    const fs = await import("node:fs")
+    const W = await import(`${APEX}/core/wiki.ts`)
+    const store = mkdtempSync(join(tmpdir(), "apex-learn-logrb-"))
+    const wikiDir = mkdtempSync(join(tmpdir(), "apex-wiki-logrb-"))
+    try {
+      const logFile = join(wikiDir, "log", "2026-12.md")
+      // One entry from before 2.2 (no Source line), then three from 2.2.
+      W.appendLog(wikiDir, "Entrada antigua\nSin origen.", new Date(2026, 11, 8, 9, 0))
+      S.appendLedger(store, { ts: NOW, op: "wiki-log", proposalID: "prop_old", path: logFile, note: "Entrada antigua" })
+      for (const [n, src] of [[1, "user"], [2, "agent"], [3, "approved"]] as const) {
+        W.appendLog(wikiDir, `Lección ${n}\ncuerpo ${n}\n## falsa cabecera ${n}\nEvidence: x`, new Date(2026, 11, 8, 10, n), `${src} · prop_${n}`)
+        S.appendLedger(store, { ts: NOW + n, op: "wiki-log", proposalID: `prop_${n}`, path: logFile, note: `Lección ${n}`, source: src })
+      }
+      const full = readFileSync(logFile, "utf8")
+      check("2.2 entry: last line is the Source line", full.includes("Evidence: x\nSource: agent · prop_2\n"), full)
+      check("body line «## …» is escaped, so it cannot fake an entry", full.includes("\\## falsa cabecera 2") && !/^## falsa/m.test(full))
+
+      const byID = S.rollbackProposal(store, "prop_2", NOW + 10)
+      const after = readFileSync(logFile, "utf8")
+      check("by proposal id: exactly that entry is removed", byID.ok === true && !after.includes("Lección 2") && after.includes("Lección 1") && after.includes("Lección 3") && after.includes("Entrada antigua"), byID.message)
+      const copies = fs.existsSync(join(store, "backups", "log")) ? fs.readdirSync(join(store, "backups", "log")) : []
+      check("a copy of the log file is kept in backups/log/ first", copies.length === 1 && readFileSync(join(store, "backups", "log", copies[0]!, "2026-12.md"), "utf8") === full)
+      check("the ledger records the undo", S.readLedger(store).some((e: { op: string; proposalID?: string }) => e.op === "wiki-log-rollback" && e.proposalID === "prop_2"))
+      const twice = S.rollbackProposal(store, "prop_2", NOW + 11)
+      check("the same entry is not undone twice", twice.ok === false && /already undone/.test(twice.message) && readFileSync(logFile, "utf8") === after, twice.message)
+      check("unknown proposal id: nothing to undo", /nothing to undo/.test(S.rollbackProposal(store, "prop_zzz").message))
+
+      const last = S.rollbackLast(store, NOW + 12)
+      check("`last`: the newest undoable log entry (prop_3)", last.ok === true && !readFileSync(logFile, "utf8").includes("Lección 3") && readFileSync(logFile, "utf8").includes("Lección 1"), last.message)
+      const wiki = S.rollbackWiki(store, NOW + 13)
+      check("`wiki`: next one (prop_1)", wiki.ok === true && !readFileSync(logFile, "utf8").includes("Lección 1"), wiki.message)
+      const legacy = S.rollbackWiki(store, NOW + 14)
+      check("pre-2.2 entry: refused, says it predates 2.2 and must be edited by hand in log/", legacy.ok === false && /predates 2\.2/.test(legacy.message) && /by hand/.test(legacy.message) && /log\/2026-12\.md/.test(legacy.message), legacy.message)
+      check("pre-2.2 entry: the file is untouched", readFileSync(logFile, "utf8").includes("Entrada antigua"))
+      check("pre-2.2 entry by id: the same answer, no guess", /predates 2\.2/.test(S.rollbackProposal(store, "prop_old").message))
+      check("a rollback of the log never leaves the wiki log folder", S.readLedger(store).filter((e: { op: string }) => e.op === "wiki-log-rollback").every((e: { path?: string }) => e.path === logFile))
+    } finally {
+      rmSync(store, { recursive: true, force: true })
+      rmSync(wikiDir, { recursive: true, force: true })
+    }
+  }
+
   check("directorio por defecto bajo apex/learn", S.learnDirectory("/x").endsWith("apex/learn") || S.learnDirectory("/x").endsWith("apex\\learn"))
 } finally {
   rmSync(dir, { recursive: true, force: true })

@@ -116,7 +116,11 @@ Learning pass (requestID given):
    Skip: env failures, transient errors, one-offs, failed tries as best practice, secrets.
 2. Duplicate of an existing page or log line: skip. Unsure: grep/read first.
 3. One call ${LIBRARIAN_LEARN_TOOL}: requestID, items (max N from request). Per item: type (lesson|correction|preference|skill|skill.suggest), title, body, evidence (quote or concrete step), action (create|update|discard), target ("log" for log lessons; entity name such as "User"; skill update: learned-... id), note (one line).
-   lesson/correction with target "log" → auto-applied ONLY when evidence is an exact quote (copied words, no paraphrase) from a [user] line of the delta. Anything else, including [event], [agent] and [tool] text, → queued for user approval.
+   Auto-write depends on the level apex runs (you cannot see it); never promise "queued" or "applied". Evidence must be an exact quote (copied words, no paraphrase) from one line of the delta:
+   - off: nothing auto-written, all queued for approval.
+   - quoted: lesson/correction, target "log", quote from a [user] line → written. Anything else queued.
+   - wiki: lesson/correction/skill.suggest (entity or log) with a quote from a [user], [agent] or [tool] line → written; preference only with a [user] quote; [event] text, or text not in the delta → queued. Skills always queued.
+   Written entries keep their ⟨src:…⟩ tags and Source lines.
 4. Queued proposals listed in the request: decide each once with ${LIBRARIAN_STAGE_TOOL}: proposalID, action, target, note.
 5. Nothing to keep: no call.
 
@@ -127,6 +131,7 @@ Consolidation request (maintenance of ${wiki}/entities/):
 - entities/User.md is the user profile. Never invent; only condense what is there.
 - Write each changed page once with ${LIBRARIAN_REWRITE_TOOL}: path, content (full page), reason. Existing pages only.
 - Merged-away duplicate: content "- merged into [[Name]]".
+- Bullets end with ⟨src:user|agent|tool|approved⟩ (provenance). Keep every tag on its bullet; rewrite refuses content that drops them.
 - Nothing to change: no call.
 
 Hard rules:

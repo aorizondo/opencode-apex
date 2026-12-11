@@ -352,9 +352,17 @@ try {
 
   const undo1 = await ca.rollback("last")
   check("vuelta atrás (last): restaura User sin la última línea", /restored/.test(undo1) && !readFileSync(user, "utf8").includes("Responde corto") && readFileSync(user, "utf8").includes("Dry-run primero"), undo1)
+  // 2.2: log entries are undoable too. The approved duplicate wrote its own log entry (no page line), so it goes first.
   const undo2 = await ca.rollback("wiki")
-  check("vuelta atrás (wiki): la página era nueva, se borra", /deleted/.test(undo2) && !existsSync(user), undo2)
-  check("nada más que deshacer en la wiki", /no wiki write to undo/.test(await ca.rollback("wiki")))
+  check("vuelta atrás (wiki): quita la entrada del registro del duplicado", /log entry removed/.test(undo2) && existsSync(user), undo2)
+  let undo3 = ""
+  for (let i = 0; i < 6 && existsSync(user); i++) undo3 = await ca.rollback("wiki")
+  check("vuelta atrás (wiki): la página era nueva, se borra", /deleted/.test(undo3) && !existsSync(user), undo3)
+  let tail = ""
+  for (let i = 0; i < 6 && !/no wiki write to undo/.test(tail); i++) tail = await ca.rollback("wiki")
+  check("nada más que deshacer en la wiki", /no wiki write to undo/.test(tail), tail)
+  const logAfter = readdirSync(logDir).map((f) => readFileSync(join(logDir, f), "utf8")).join("\n")
+  check("registro: las entradas deshechas ya no están", !logAfter.includes("Puerto 8081") && !logAfter.includes("Dry-run primero"), logAfter)
 
   // =========================================================================
   console.log("\n## Consolidación de la wiki")

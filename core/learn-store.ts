@@ -18,7 +18,7 @@ import { basename, dirname, join } from "node:path"
 import { withFileLock } from "./registry.js"
 import { stateDirectory } from "./server-endpoint.js"
 import { parseSkillFile, type PackagedSkill } from "./skills.js"
-import { isLearnedSkillId, type Confidence, type ProposalType } from "./learn-proposals.js"
+import { isLearnedSkillId, type Confidence, type ProposalType, type WriteSource } from "./learn-proposals.js"
 
 export type ProposalStatus = "queued" | "staged" | "approved" | "rejected" | "applied" | "delegated" | "discarded"
 
@@ -47,12 +47,15 @@ export interface StoredProposal {
   readonly error?: string
   /** Learning passes that offered this proposal to the librarian without a decision. */
   readonly offers?: number
+  /** Who vouched for it when it was written (2.2): the daily cap of unquoted auto-writes counts these. */
+  readonly source?: WriteSource
 }
 
 /**
  * Operaciones del registro. `wiki` y `consolidate` son escrituras de una página de entidad (con
- * copia previa, reversibles); `wiki-log` es una línea añadida al registro cronológico (no se
- * deshace: el log solo se añade); `wiki-rollback` anula una escritura de la wiki.
+ * copia previa, reversibles); `wiki-log` es una entrada añadida al registro cronológico (desde 2.2 lleva
+ * una línea `Source: … · <prop_id>` y se quita con `wiki-log-rollback`; las anteriores, a mano);
+ * `wiki-rollback` anula una escritura de entidad de la wiki.
  */
 export type LedgerOp =
   | "skill-write"
@@ -61,6 +64,7 @@ export type LedgerOp =
   | "delegate"
   | "wiki"
   | "wiki-log"
+  | "wiki-log-rollback"
   | "wiki-rollback"
   | "consolidate"
   | "promote"
@@ -76,6 +80,8 @@ export interface LedgerEntry {
   readonly backup?: string
   readonly path?: string
   readonly note?: string
+  /** Who vouched for the write (user, agent, tool, approved). */
+  readonly source?: string
 }
 
 const PROPOSALS_FILE = "proposals.json"
@@ -198,16 +204,18 @@ export function writeLearnedSkill(
   return { created, path, ...(backup ? { backup } : {}) }
 }
 
-/** Clave de la pila de deshacer: `skill:<id>` o `wiki:<ruta absoluta de la página>`. */
+/** Clave de la pila de deshacer: `skill:<id>`, `wiki:<ruta absoluta de la página>` o `log:<prop_id>`. */
 function writeKey(entry: LedgerEntry): string | undefined {
   if (entry.op === "skill-write" && entry.skillID) return `skill:${entry.skillID}`
   if ((entry.op === "wiki" || entry.op === "consolidate") && entry.path) return `wiki:${entry.path}`
+  if (entry.op === "wiki-log" && entry.proposalID) return `log:${entry.proposalID}`
   return undefined
 }
 
 function undoKey(entry: LedgerEntry): string | undefined {
   if (entry.op === "skill-rollback" && entry.skillID) return `skill:${entry.skillID}`
   if (entry.op === "wiki-rollback" && entry.path) return `wiki:${entry.path}`
+  if (entry.op === "wiki-log-rollback" && entry.proposalID) return `log:${entry.proposalID}`
   return undefined
 }
 
@@ -216,7 +224,7 @@ function undoKey(entry: LedgerEntry): string | undefined {
  * anula la escritura más reciente de su clave que aún no esté anulada (pila por clave): dos
  * vueltas seguidas deshacen dos escrituras, no la misma dos veces.
  */
-export function findUndoable(dir: string, wanted: (key: string) => boolean): LedgerEntry | undefined {
+export function findUndoable(dir: string, wanted: (key: string, entry: LedgerEntry) => boolean): LedgerEntry | undefined {
   const ledger = readLedger(dir)
   const pendingUndo = new Map<string, number>()
   for (let i = ledger.length - 1; i >= 0; i--) {
@@ -233,7 +241,7 @@ export function findUndoable(dir: string, wanted: (key: string) => boolean): Led
       pendingUndo.set(key, pending - 1)
       continue
     }
-    if (wanted(key)) return entry
+    if (wanted(key, entry)) return entry
   }
   return undefined
 }
@@ -258,15 +266,65 @@ export function rollbackSkill(dir: string, which: string, now: number = Date.now
   return { ok: true, skillID, message: target.created ? `${skillID} deleted (was new)` : `${skillID} restored to previous version` }
 }
 
+/** Result of an undo. `unfixable`: the write cannot be undone by apex (a pre-2.2 log entry); the loops skip it. */
+interface UndoResult {
+  readonly ok: boolean
+  readonly message: string
+  readonly path?: string
+  readonly skillID?: string
+  readonly unfixable?: boolean
+}
+
+/** Heading that wiki.ts appendLog writes for a log entry (kept in step with it). */
+const LOG_HEADING = /^## \d{4}-\d{2}-\d{2} \d{2}:\d{2} · /
+/** Last line of a 2.2 log entry: who vouched for it and which proposal it came from. */
+const LOG_SOURCE = /^Source: (?:user|agent|tool|approved) · (\S+)$/
+
 /**
- * Deshace la última escritura de la wiki (la más reciente sin deshacer, de entidades): restaura
- * su copia previa, o borra la página si era nueva. Las líneas del registro cronológico no se
- * deshacen (el log solo se añade).
+ * The log entry (heading to the next heading, or to the end) whose last non-empty line is
+ * `Source: … · <id>`. Line indexes in `lines`; undefined if there is none (pre-2.2 entry).
  */
-export function rollbackWiki(dir: string, now: number = Date.now()): { ok: boolean; message: string; path?: string } {
-  const target = findUndoable(dir, (key) => key.startsWith("wiki:"))
-  if (!target?.path) return { ok: false, message: "no wiki write to undo" }
-  const page = target.path
+export function findLogEntry(lines: readonly string[], id: string): { start: number; end: number } | undefined {
+  const heads = lines.flatMap((line, index) => (LOG_HEADING.test(line) ? [index] : []))
+  for (let n = 0; n < heads.length; n++) {
+    const start = heads[n]!
+    const end = heads[n + 1] ?? lines.length
+    let last = end - 1
+    while (last > start && (lines[last] ?? "").trim() === "") last--
+    if (LOG_SOURCE.exec(lines[last] ?? "")?.[1] === id) return { start, end }
+  }
+  return undefined
+}
+
+/**
+ * Removes the log entry of a proposal from its log file: a copy of the whole file goes to
+ * `backups/log/<ts>/` first, then the file is rewritten atomically. Entries from before 2.2 have no Source line:
+ * apex does not guess, it says so and leaves the entry for the person to edit by hand.
+ */
+function undoLogEntry(dir: string, target: LedgerEntry, now: number): UndoResult {
+  const file = target.path
+  const id = target.proposalID
+  const name = file ? basename(file) : "(none)"
+  if (!file || !id) return { ok: false, unfixable: true, message: "log write has no path or proposal id" }
+  if (basename(dirname(file)) !== "log") return { ok: false, unfixable: true, message: `path outside log/: ${name}` }
+  const title = target.note ? ` "${target.note}"` : ""
+  const byHand = `the log entry${title} (${id}) predates 2.2 or is no longer in log/${name}: it has no matching Source line. Edit log/${name} by hand`
+  if (!existsSync(file)) return { ok: false, unfixable: true, message: byHand }
+  const lines = readFileSync(file, "utf8").split("\n")
+  const found = findLogEntry(lines, id)
+  if (!found) return { ok: false, unfixable: true, message: byHand }
+  const backup = join(dir, "backups", "log", String(now), name)
+  mkdirSync(dirname(backup), { recursive: true })
+  copyFileSync(file, backup)
+  lines.splice(found.start, found.end - found.start)
+  writeAtomic(file, lines.join("\n"))
+  appendLedger(dir, { ts: now, op: "wiki-log-rollback", proposalID: id, path: file, backup, ...(target.note ? { note: target.note } : {}) })
+  return { ok: true, path: file, message: `log entry removed${title} (log/${name}; copy in ${backup})` }
+}
+
+/** Entity page: restores its previous copy, or deletes the page if it was new. Never touches anything outside entities/. */
+function undoEntityWrite(dir: string, target: LedgerEntry, now: number): UndoResult {
+  const page = target.path ?? ""
   const name = basename(page)
   // Solo las páginas de entidades: nunca se borra nada fuera de ahí.
   if (basename(dirname(page)) !== "entities") return { ok: false, message: `path outside entities/: ${name}` }
@@ -279,6 +337,107 @@ export function rollbackWiki(dir: string, now: number = Date.now()): { ok: boole
   }
   appendLedger(dir, { ts: now, op: "wiki-rollback", path: page, ...(target.note ? { note: target.note } : {}) })
   return { ok: true, path: page, message: target.created ? `${name} deleted (was new)` : `${name} restored to previous version` }
+}
+
+/** Undo of one ledger write, by kind. The entry must be the newest undoable one of its key. */
+function undoEntry(dir: string, target: LedgerEntry, now: number): UndoResult {
+  if (target.op === "wiki-log") return undoLogEntry(dir, target, now)
+  if (target.op === "skill-write" && target.skillID) {
+    const result = rollbackSkill(dir, target.skillID, now)
+    return { ok: result.ok, message: result.message, ...(result.skillID ? { skillID: result.skillID } : {}) }
+  }
+  return undoEntityWrite(dir, target, now)
+}
+
+const isWikiKey = (key: string): boolean => key.startsWith("wiki:") || key.startsWith("log:")
+
+/**
+ * Undoes the newest undoable write whose key `accept`s, and the other undoable wiki and log writes of the
+ * same proposal (an applied proposal with an entity wrote both). Pre-2.2 log entries cannot be undone by apex:
+ * they are skipped and named in the message. `empty` is the answer when nothing is left to undo.
+ */
+function rollbackNewest(dir: string, now: number, accept: (key: string) => boolean, empty: string): UndoResult {
+  const skipped: string[] = []
+  const blocked = new Set<string>()
+  let first: UndoResult | undefined
+  const lines: string[] = []
+  for (;;) {
+    const target = findUndoable(dir, (key) => accept(key) && !blocked.has(key))
+    if (!target) break
+    const result = undoEntry(dir, target, now)
+    if (result.unfixable) {
+      blocked.add(writeKey(target) ?? "")
+      skipped.push(result.message)
+      continue
+    }
+    if (!result.ok) return { ...result, message: [result.message, ...skipped].join("; ") }
+    first = result
+    lines.push(result.message)
+    const proposal = target.proposalID
+    if (proposal && target.op !== "skill-write") {
+      for (;;) {
+        const sibling = findUndoable(dir, (key, entry) => isWikiKey(key) && entry.proposalID === proposal && !blocked.has(key))
+        if (!sibling) break
+        const more = undoEntry(dir, sibling, now)
+        if (more.unfixable) {
+          blocked.add(writeKey(sibling) ?? "")
+          skipped.push(more.message)
+          continue
+        }
+        lines.push(more.message)
+        if (!more.ok) break
+      }
+    }
+    break
+  }
+  if (!first) return { ok: false, message: skipped.length > 0 ? skipped.join("; ") : empty }
+  return { ...first, message: [...lines, ...skipped].join("; ") }
+}
+
+/**
+ * Deshace la última escritura de la wiki (la más reciente sin deshacer: una página de entidad o, desde 2.2, una
+ * entrada del registro): restaura su copia previa, o borra la página si era nueva, o quita la entrada. Si esa
+ * propuesta escribió también otra cosa en la wiki, se deshace con ella.
+ */
+export function rollbackWiki(dir: string, now: number = Date.now()): { ok: boolean; message: string; path?: string } {
+  const { ok, message, path } = rollbackNewest(dir, now, isWikiKey, "no wiki write to undo")
+  return { ok, message, ...(path ? { path } : {}) }
+}
+
+/** `last`: la escritura más reciente sin deshacer, de skills, entidades o registro. */
+export function rollbackLast(dir: string, now: number = Date.now()): { ok: boolean; message: string; skillID?: string } {
+  const { ok, message, skillID } = rollbackNewest(dir, now, () => true, "nothing to undo (last)")
+  return { ok, message, ...(skillID ? { skillID } : {}) }
+}
+
+/** `<prop_id>`: everything undoable that one proposal wrote (skill, entity page, log entry). */
+export function rollbackProposal(dir: string, id: string, now: number = Date.now()): { ok: boolean; message: string; skillChanged: boolean } {
+  const lines: string[] = []
+  const skipped: string[] = []
+  const blocked = new Set<string>()
+  let skillChanged = false
+  let failed = false
+  for (;;) {
+    const target = findUndoable(dir, (key, entry) => entry.proposalID === id && !blocked.has(key))
+    if (!target) break
+    const result = undoEntry(dir, target, now)
+    if (result.unfixable) {
+      blocked.add(writeKey(target) ?? "")
+      skipped.push(result.message)
+      continue
+    }
+    lines.push(result.message)
+    if (result.skillID) skillChanged = true
+    if (!result.ok) {
+      failed = true
+      break
+    }
+  }
+  if (lines.length === 0 && skipped.length === 0) {
+    const known = readLedger(dir).some((entry) => entry.proposalID === id)
+    return { ok: false, skillChanged, message: known ? `already undone, or not undoable (${id})` : `nothing to undo (${id})` }
+  }
+  return { ok: !failed && lines.length > 0, skillChanged, message: [...lines, ...skipped].join("; ") }
 }
 
 const CONSOLIDATE_FILE = "consolidate.json"

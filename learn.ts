@@ -9,11 +9,12 @@
  *   - Queue: proposals left in `proposals.json` by older versions are offered in passes (at most 5,
  *     oldest first) and decided with `apex_librarian_stage`; one offered in two passes without a
  *     decision goes to `/learn-pending`. The advisor no longer proposes; the librarian only READS the wiki.
- *   - Auto-apply: a lesson or correction without an entity (wiki log), with no scanner warning, whose
- *     evidence is an exact quote from a `[user]` line of its pass, while a redaction engine is active
- *     and its title is not yet in this month's log. With `learn.wiki.apply` and `learn.autoApply` on
- *     (both default on), it is written at once. Everything else (entities, preferences, skills, and
- *     any item that fails a check) goes to `/learn-pending`.
+ *   - Auto-apply (`learn.autoApply`, core/learn-proposals.ts `autoVerdict`), with `learn.wiki.apply` on and a
+ *     redaction engine active: `off` writes nothing; `quoted` (default) writes a lesson or correction without
+ *     an entity whose evidence quotes a `[user]` line of its pass and whose title is not in this month's log;
+ *     `wiki` also writes entities and skill.suggest, vouched by a `[user]`, `[agent]` or `[tool]` line, with no
+ *     scanner flag (FLAG_DIRECTIVE included) and at most AUTO_UNQUOTED_PER_DAY unquoted writes a day. Skills
+ *     are never auto-written. Every write records its source. Everything else goes to `/learn-pending`.
  *   - Approval: `/learn-pending` opens an OpenCode form with what is queued. Only what the person
  *     ticks is saved. Skills are written to apex's store (with a previous copy). With
  *     `learn.wiki.apply`, lesson/correction/preference are written to the wiki (core/wiki.ts:
@@ -23,8 +24,9 @@
  *     (páginas largas, duplicados, páginas contenidas en otra). Solo reescribe páginas de entidades
  *     durante ese pase (`apex_librarian_rewrite`), con copia previa. Mantiene `entities/User.md`.
  *     Solo si pasó el intervalo y la wiki cambió; `/learn-consolidate` lo fuerza.
- *   - Vuelta atrás: `/learn-rollback <id|wiki|last>` deshace la última escritura de una skill o de
- *     una página de la wiki (`last` = la más reciente de las dos).
+ *   - Vuelta atrás: `/learn-rollback <prop_id|skill id|wiki|last>` deshace la última escritura de una skill, de
+ *     una página de la wiki o de una entrada del registro (`last` = la más reciente; `prop_…` = todo lo que
+ *     escribió esa propuesta). Las entradas del registro anteriores a 2.2 se editan a mano.
  *   - Nightly (`librarian.nightly`, cron, off by default): usage and stale/archive marks for learned
  *     skills (code, no model), then the wiki consolidation in a fresh librarian session. Pins:
  *     `/learn-pin`, `/learn-unpin`. Promote a skill out of the store: `/learn-promote <id> [--force]`.
@@ -43,8 +45,9 @@ import { noteFor } from "./core/silent-sentinel.js"
 import { claimForInstance } from "./core/event-claim.js"
 import { isForeignEvent } from "./events.js"
 import { closeRequest, REQUEST_CLOSE } from "./core/closing.js"
-import { logHasTitle } from "./core/wiki.js"
-import { quotedFromUser } from "./core/learn-proposals.js"
+import { droppedSourceTags, logHasTitle } from "./core/wiki.js"
+import { autoVerdict, type WriteSource } from "./core/learn-proposals.js"
+import type { AutoApplyLevel } from "./core/config.js"
 import { randomUUID } from "node:crypto"
 import { Effect, Stream } from "effect"
 import type { Scope } from "effect"
@@ -67,13 +70,14 @@ import {
 import {
   addProposals,
   appendLedger,
-  findUndoable,
   learnDirectory,
   learnedSkillPath,
   loadLearnedSkills,
   patchProposal,
   readConsolidatedAt,
   readProposals,
+  rollbackLast,
+  rollbackProposal,
   rollbackSkill,
   rollbackWiki,
   writeConsolidatedAt,
@@ -140,7 +144,7 @@ import { createForm, currentServer, getForm, serverJson } from "./core/ui-server
 import { sayHidden } from "./core/hidden-messages.js"
 import { APEX_DELIVERED_META } from "./core/apex-prompts.js"
 import { commandArgument } from "./core/command-args.js"
-import { existsSync, rmSync } from "node:fs"
+import { existsSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
 
 /** Clave del cursor de aprendizaje en la ficha de la raíz (separada del cursor del advisor). */
@@ -159,8 +163,8 @@ export interface LearnSettings extends ReviewThresholds {
   readonly enabled: boolean
   /** Pase de consolidación de la wiki (`learn.consolidate`). Sin él, no hay pase. */
   readonly consolidate?: ConsolidateSettings
-  /** `learn.autoApply`: lessons and corrections for the wiki log are written without approval (default on). */
-  readonly autoApply?: boolean
+  /** `learn.autoApply`: what is written without approval (default `quoted`). `true` = quoted, `false` = off (old booleans). */
+  readonly autoApply?: AutoApplyLevel | boolean
 }
 
 /** `learn.consolidate`: pase periódico del bibliotecario sobre la wiki. */
@@ -496,17 +500,36 @@ export function createLearnController(deps: LearnDeps): LearnController {
           discarded++
           continue
         }
+        const level = autoLevel()
+        const verdict = autoVerdict({
+          level,
+          type: v.type,
+          flags: scan.flags,
+          delta: request.delta,
+          evidence: v.evidence,
+          title: v.title,
+          body: v.body,
+          hasEntity: entityNamed(decision.staged.target) !== undefined,
+          redactActive: deps.redactActive,
+          wikiApply: wiki.apply,
+          unquotedToday: unquotedWritesToday(now),
+        })
+        // A title already in the log (this month; at `wiki` also the previous one): at `wiki` it is discarded,
+        // at `quoted` it waits for approval as in 2.1. Only items that write a log entry have a title there.
+        const logs = v.type === "lesson" || v.type === "correction" || v.type === "preference"
+        const duplicate = verdict.write && logs && logHasTitle(wiki.dir, v.title, new Date(now), level === "wiki" ? 1 : 0)
+        if (duplicate && level === "wiki") {
+          addProposals(dir, [{ ...draft, status: "discarded", staged: { action: "discard", note: "duplicate" } }])
+          discarded++
+          continue
+        }
         const decided: StoredProposal = { ...draft, status: "staged", staged: decision.staged }
-        const autoWrite =
-          autoApplicable(v.type, decision.staged.target, scan.flags) &&
-          quotedFromUser(request.delta, v.evidence, v.title, v.body) &&
-          !logHasTitle(wiki.dir, v.title, new Date(now))
-        if (autoWrite) {
+        if (verdict.write && !duplicate) {
           // Crash safety: stored as staged BEFORE the write, then marked applied. Never stored as queued:
           // a later pass would offer it again and could write it twice.
           addProposals(dir, [decided])
-          const outcome = await applyOne(decided, now)
-          patchProposal(dir, decided.id, { status: outcome.status, staged: decision.staged }, now)
+          const outcome = await applyOne(decided, now, verdict.source)
+          patchProposal(dir, decided.id, { status: outcome.status, staged: decision.staged, ...(outcome.status === "applied" ? { source: verdict.source } : {}) }, now)
           if (outcome.status === "applied") applied++
           else queued++
           notes.push(outcome.text.model)
@@ -555,6 +578,9 @@ export function createLearnController(deps: LearnDeps): LearnController {
       if (lineCount > pass.maxLines) return `error: at most ${pass.maxLines} lines per page (it has ${lineCount})`
       const scan = scanProposal({ title: reason, body: content, evidence: reason }, deps.redact)
       if (scan.reject) return `error: scanner rejected: ${scan.reject}`
+      // 2.2: source tags (⟨src:…⟩) are provenance; a rewrite must keep them.
+      const dropped = droppedSourceTags(readFileSync(join(wiki.dir, path), "utf8"), trimmed)
+      if (dropped) return `error: ${dropped}`
       try {
         const result = rewritePage(wiki.dir, path, `${trimmed}\n`, new Date(now))
         appendLedger(dir, {
@@ -685,10 +711,17 @@ export function createLearnController(deps: LearnDeps): LearnController {
 
     async rollback(which) {
       const target = which.trim() || "last"
-      // «wiki», o «last» cuando la escritura más reciente es de la wiki: se deshace la wiki.
-      const newest = findUndoable(dir, () => true)
-      const wikiFirst = target === "wiki" || (target === "last" && (newest?.op === "wiki" || newest?.op === "consolidate"))
-      if (wikiFirst) return `[apex · learn] ${rollbackWiki(dir, deps.now()).message}`
+      if (target === "wiki") return `[apex · learn] ${rollbackWiki(dir, deps.now()).message}`
+      if (target === "last") {
+        const result = rollbackLast(dir, deps.now())
+        if (result.skillID) await deps.reloadSkills()
+        return `[apex · learn] ${result.message}`
+      }
+      if (/^prop_/.test(target)) {
+        const result = rollbackProposal(dir, target, deps.now())
+        if (result.skillChanged) await deps.reloadSkills()
+        return `[apex · learn] ${result.message}`
+      }
       const result = rollbackSkill(dir, target, deps.now())
       if (result.ok) await deps.reloadSkills()
       return `[apex · learn] ${result.message}`
@@ -733,9 +766,9 @@ export function createLearnController(deps: LearnDeps): LearnController {
     for (const id of uniq(approve)) {
       const item = all().find((entry) => entry.id === id)
       if (!item || item.status !== "staged") continue
-      const outcome = await applyOne(item, now)
+      const outcome = await applyOne(item, now, "approved")
       if (outcome.skill) skillsChanged = true
-      patchProposal(dir, id, { status: outcome.status }, now)
+      patchProposal(dir, id, { status: outcome.status, ...(outcome.status === "applied" ? { source: "approved" as const } : {}) }, now)
       lines.push(outcome.text)
     }
     if (skillsChanged) await deps.reloadSkills()
@@ -766,12 +799,12 @@ export function createLearnController(deps: LearnDeps): LearnController {
    * Añade una línea a una página de entidad. Si la página ya existía, guarda su copia antes y lo
    * anota en el registro (`wiki`) para que `/learn-rollback` lo deshaga.
    */
-  function writeEntityPage(name: string, section: EntitySection, line: string, item: StoredProposal, now: number): UpsertResult {
+  function writeEntityPage(name: string, section: EntitySection, line: string, item: StoredProposal, now: number, source: WriteSource): UpsertResult {
     const rel = entityRelPath(name)
     const file = join(wiki.dir, rel)
     const existed = existsSync(file)
     const backup = existed ? backupPage(wiki.dir, rel, new Date(now)) : null
-    const result = upsertEntity(wiki.dir, name, section, line, new Date(now))
+    const result = upsertEntity(wiki.dir, name, section, line, new Date(now), source)
     if (result.duplicate) {
       if (backup) rmSync(join(wiki.dir, backup), { force: true })
       return result
@@ -784,6 +817,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
       created: !existed,
       ...(backup ? { backup: join(wiki.dir, backup) } : {}),
       note: item.title,
+      source,
     })
     return result
   }
@@ -793,7 +827,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
    * a `User` salvo destino explícito; lecciones y correcciones solo si nombran una entidad) y siempre
    * una entrada en el registro cronológico. Si algo falla, la propuesta sigue en cola.
    */
-  function applyWiki(item: StoredProposal, now: number): { status: StoredProposal["status"]; text: LearnText } {
+  function applyWiki(item: StoredProposal, now: number, source: WriteSource): { status: StoredProposal["status"]; text: LearnText } {
     const named = entityNamed(item.staged?.target)
     const where: LearnText[] = []
     try {
@@ -804,6 +838,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
           `${item.title}: ${item.body}`,
           item,
           now,
+          source,
         )
         where.push(
           result.duplicate
@@ -811,8 +846,8 @@ export function createLearnController(deps: LearnDeps): LearnController {
             : { person: result.path, model: result.path },
         )
       }
-      const rel = appendLog(wiki.dir, `${item.title}\n${item.body}\nEvidence: ${item.evidence}`, new Date(now))
-      appendLedger(dir, { ts: now, op: "wiki-log", proposalID: item.id, path: join(wiki.dir, rel), note: item.title })
+      const rel = appendLog(wiki.dir, `${item.title}\n${item.body}\nEvidence: ${item.evidence}`, new Date(now), `${source} · ${item.id}`)
+      appendLedger(dir, { ts: now, op: "wiki-log", proposalID: item.id, path: join(wiki.dir, rel), note: item.title, source })
       where.push({ person: rel, model: rel })
       return {
         status: "applied",
@@ -859,15 +894,20 @@ export function createLearnController(deps: LearnDeps): LearnController {
     return `[apex · learn] Consolidation pass sent to the librarian: ${candidates.length} candidate(s).`
   }
 
+  /** The level in force. Old booleans: `true` or unset = quoted (2.1 behaviour), `false` = off. */
+  function autoLevel(): AutoApplyLevel {
+    const value = settings.autoApply
+    if (value === false) return "off"
+    return value === "off" || value === "wiki" ? value : "quoted"
+  }
+
   /**
-   * Is it written to the wiki without approval? Only lessons and corrections WITHOUT an entity (wiki
-   * log), with no scanner warning, only while a redaction engine is active (without one a secret would
-   * reach the wiki unredacted), and with `learn.wiki.apply` and `learn.autoApply` on (both default on).
+   * Auto-writes of today (local day) vouched by an [agent] or [tool] line, not by the person's quote. Counted from
+   * the stored proposals, so a restart does not reset the cap.
    */
-  function autoApplicable(type: string, target: string | undefined, flags: readonly string[]): boolean {
-    if (!deps.redactActive || !(settings.autoApply ?? true) || !wiki.apply || flags.length > 0) return false
-    if (type !== "lesson" && type !== "correction") return false
-    return entityNamed(target) === undefined
+  function unquotedWritesToday(now: number): number {
+    const today = new Date(now).toDateString()
+    return all().filter((item) => item.status === "applied" && (item.source === "agent" || item.source === "tool") && new Date(item.updatedAt).toDateString() === today).length
   }
 
   /**
@@ -893,7 +933,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
   }
 
   /** Una propuesta aprobada: skills al almacén de apex; lo demás, a la wiki o a la sesión de origen. */
-  async function applyOne(item: StoredProposal, now: number): Promise<{ status: StoredProposal["status"]; text: LearnText; skill?: boolean }> {
+  async function applyOne(item: StoredProposal, now: number, source: WriteSource): Promise<{ status: StoredProposal["status"]; text: LearnText; skill?: boolean }> {
     const action = item.staged?.action
     if (item.type === "skill" && (action === "create" || action === "update")) {
       const id = action === "update" && item.staged?.target ? item.staged.target : learnedSkillId(item.title)
@@ -908,7 +948,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
       }
     }
     if (item.type === "skill.suggest") {
-      writeSuggestion(dir, item.id, slugify(item.title), `# ${item.title}\n\n${item.body}\n\nEvidencia: ${item.evidence}`, now)
+      writeSuggestion(dir, item.id, slugify(item.title), `# ${item.title}\n\n${item.body}\n\nEvidencia: ${item.evidence}\n\nSource: ${source} · ${item.id}`, now)
       return {
         status: "applied",
         text: {
@@ -918,7 +958,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
       }
     }
     if (wiki.apply && (item.type === "lesson" || item.type === "correction" || item.type === "preference")) {
-      return applyWiki(item, now)
+      return applyWiki(item, now, source)
     }
     const where = item.staged?.target ? ` Place: ${item.staged.target}.` : ""
     // Solo el modelo (sintético sin reanudar): la persona ve el texto de `person` abajo.

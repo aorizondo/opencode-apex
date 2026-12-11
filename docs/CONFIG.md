@@ -368,9 +368,13 @@ are described in [ADVISOR.md](ADVISOR.md#model-choice-and-failover). In short:
 - `advisor.librarian.rotateAfterPasses` (20; 0 = never): after this many learning passes the librarian
   gets a fresh session, so its context does not grow without bound. The count is stored with the
   session ID. Rotation never happens during a consolidation pass.
-- `advisor.learn.autoApply` (`true` by default): lessons and corrections with target `log` go to the
-  wiki without approval, when the scanner raises no warning and `advisor.learn.wiki.apply` is on.
-  `false` sends them to `/learn-pending` like everything else.
+- `advisor.learn.autoApply` (`"quoted"` by default; global configuration only): what learning writes to the
+  wiki without approval, when `advisor.learn.wiki.apply` is on and the scanner raises no warning. `"off"`:
+  nothing, everything goes to `/learn-pending`. `"quoted"`: lessons and corrections with target `log` that
+  quote you. `"wiki"` (opt-in): also entities and `skill.suggest`, vouched by an `[agent]` or `[tool]` line too,
+  at most 10 such writes a day, with the directive warning as an extra gate. Skills are never written
+  automatically. The old booleans still work: `true` is `"quoted"`, `false` is `"off"`. Every write records its
+  source and `/learn-rollback` undoes it; details in [ADVISOR.md](ADVISOR.md#learning).
 - `advisor.learn.nudge` (`enabled: false` by default): the memory nudge. When on, it fires after
   `maxTurns` (60) turns or `maxToolCalls` (400) tool calls without a memory write, at most once per
   `cooldownMinutes` (240). `hidden: true` makes the note model-only.

@@ -125,7 +125,7 @@ export function register(
               if (body.found > 0) notes.push(`${body.found} secret(s) redacted before save`)
 
               if (input.store !== "entity") {
-                const path = appendLog(dir, body.text, now)
+                const path = appendLog(dir, body.text, now, "agent · apex_memory_save")
                 return { output: { saved: true, path, note: notes.join("; ") } }
               }
 
@@ -134,7 +134,7 @@ export function register(
               if (name.found > 0) notes.push(`${name.found} secret(s) redacted in entity name`)
               const section = (input.section ?? "facts") as EntitySection
               if (!(ENTITY_SECTIONS as readonly string[]).includes(section)) throw new Error(`section must be ${SECTION_LIST}`)
-              const result = upsertEntity(dir, name.text, section, body.text, now)
+              const result = upsertEntity(dir, name.text, section, body.text, now, "agent")
               if (result.duplicate) notes.push("already in page, nothing written")
               if (result.created) notes.push("new page")
               if (result.overCap) notes.push(`page has ${result.lines} lines, cap ${PAGE_LINE_CAP}: condense it`)

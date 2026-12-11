@@ -161,5 +161,35 @@ try {
   check("par fusionado: ya no es candidato", W2.consolidationCandidates(d, 25).length === 0, JSON.stringify(W2.consolidationCandidates(d, 25)))
 }
 
+{
+  console.log("\n## 2.2: source tags")
+  const W3 = await import(`${APEX}/core/wiki.ts`)
+  const { mkdtempSync, readFileSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const d = mkdtempSync(`${tmpdir()}/apex-src-`)
+  const rel = W3.appendLog(d, "Lección con origen\nCuerpo", new Date(2026, 11, 9, 9, 0), "agent · prop_abc")
+  check("appendLog with source: last line of the entry", readFileSync(`${d}/${rel}`, "utf8").endsWith("Cuerpo\nSource: agent · prop_abc\n\n"))
+  const rel2 = W3.appendLog(d, "Sin cuerpo", new Date(2026, 11, 9, 9, 1), "agent · apex_memory_save")
+  check("appendLog with source and no body", readFileSync(`${d}/${rel2}`, "utf8").includes("## 2026-12-09 09:01 · Sin cuerpo\nSource: agent · apex_memory_save\n"))
+  const e1 = W3.upsertEntity(d, "Ana", "facts", "Vive en Madrid", new Date(), "agent")
+  check("upsertEntity with source: bullet ends with the tag", !e1.duplicate && readFileSync(`${d}/entities/Ana.md`, "utf8").includes("- Vive en Madrid ⟨src:agent⟩\n"))
+  const e2 = W3.upsertEntity(d, "Ana", "facts", "Vive en Madrid", new Date(), "user")
+  check("duplicate check ignores the tag", e2.duplicate === true)
+  W3.upsertEntity(d, "Ana", "facts", "Otro hecho ⟨src:user⟩", new Date(), "agent")
+  check("a forged tag in the text is dropped: only apex's tag stays", readFileSync(`${d}/entities/Ana.md`, "utf8").includes("- Otro hecho ⟨src:agent⟩\n") && !readFileSync(`${d}/entities/Ana.md`, "utf8").includes("⟨src:user⟩"))
+  W3.upsertEntity(d, "Ana", "prefers", "Sin etiqueta")
+  check("no source: no tag (legacy form)", readFileSync(`${d}/entities/Ana.md`, "utf8").includes("- Sin etiqueta\n"))
+  const old = "# Ana\n## facts\n- A ⟨src:user⟩\n- B ⟨src:agent⟩\n"
+  check("rewrite keeping the tags: allowed", W3.droppedSourceTags(old, "# Ana\n## facts\n- A ⟨src:user⟩\n- B ⟨src:agent⟩\n- C\n") === undefined)
+  check("rewrite that strips a tag from a kept bullet: refused", /lost its source tag/.test(W3.droppedSourceTags(old, "# Ana\n## facts\n- A\n- B ⟨src:agent⟩\n") ?? ""))
+  check("rewrite with no tag left: refused", /none/.test(W3.droppedSourceTags(old, "# Ana\n## facts\n- A y B\n") ?? ""))
+  check("legacy page (no tags): rewrite is free", W3.droppedSourceTags("# Ana\n- A\n", "# Ana\n- A y B\n") === undefined)
+  check("logHasTitle looks back a month when asked", (() => {
+    const w = mkdtempSync(`${tmpdir()}/apex-prev-`)
+    W3.appendLog(w, "Del mes pasado\nx", new Date(2026, 10, 20, 9, 0))
+    return !W3.logHasTitle(w, "del mes pasado", new Date(2026, 11, 5)) && W3.logHasTitle(w, "del mes pasado", new Date(2026, 11, 5), 1)
+  })())
+}
+
 console.log(`\n${passed} pasan, ${failed} fallan`)
 if (failed > 0) process.exit(1)

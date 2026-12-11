@@ -582,7 +582,7 @@ export function register(
       minUserTurns: config.learn?.minUserTurns ?? 6,
       minToolCalls: config.learn?.minToolCalls ?? 12,
       ...(config.learn?.consolidate ? { consolidate: config.learn.consolidate } : {}),
-      autoApply: config.learn?.autoApply ?? true,
+      autoApply: config.learn?.autoApply ?? "quoted",
     }
     // Codazo de memoria (core/memory-track.ts): necesita el aprendizaje y su propio interruptor.
     const nudgeSettings: NudgeSettings = { ...DEFAULT_NUDGE, ...(config.learn?.nudge ?? {}) }

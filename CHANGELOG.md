@@ -6,12 +6,18 @@ All notable changes to `opencode-apex`. Format based on
 ## [Unreleased]
 
 ### Added
+- `advisor.learn.autoApply` has levels: `"off"`, `"quoted"` (default, the 2.1 gate) and `"wiki"` (opt-in, global config only). At `wiki`, lessons and corrections with or without an entity, and `skill.suggest`, are written without `/learn-approve` when the evidence is an exact quote from a `[user]`, `[agent]` or `[tool]` line, the scanner raises no warning, and at most 10 writes a day are vouched by agent or tool text instead of you (counted from stored proposals, so a restart does not reset it). A title already in this or the previous month's log is discarded as a duplicate. Skills are never auto-written; an unquoted preference never is. See [docs/ADVISOR.md](docs/ADVISOR.md#learning).
+- A new scanner warning, `FLAG_DIRECTIVE`, for text that reads like an order to the agent: a URL to a non-local host, "ignore previous instructions" wording, or a weakening verb (disable, skip, bypass, always allow…) next to a protection noun (guard, permission, redaction, token…), unless negated. It stages items at the `wiki` level; `quoted` ignores it.
+- Every automatic or approved wiki write records its source: log entries end with `Source: user|agent|tool|approved · prop_…` (`apex_memory_save`: `Source: agent · apex_memory_save`) and entity bullets with ` ⟨src:…⟩`. Consolidation rewrites must keep the tags. Entries without one were written before 2.2.
+- `/learn-rollback` undoes log entries: `last`, `wiki` and `prop_<id>` (everything one proposal wrote). It removes exactly the entry with that Source line after copying the log file to `backups/log/`, and records `wiki-log-rollback` so it is never undone twice. Entries from before 2.2 have no Source line: apex says so and leaves them for a hand edit in `log/`.
 - `/learn-approve all` and `/learn-reject all` approve or reject every staged proposal at once, without the form's 10-proposal cap.
 
 ### Fixed
 - `/learn-*`, `/apex-plan`, `/apex-grants`, `/apex-guard` and `/apex-tour` dropped their first argument: OpenCode 2.4.5 passes only the arguments in the command text, so `/learn-approve <id>` answered "No proposal with id (empty)" and `/learn-promote <id> --force` lost its id. A leading `/<command>` is still dropped, for clients that send the whole line.
 
 ### Changed
+- `advisor.learn.autoApply` accepts `"off" | "quoted" | "wiki"`; `true` still means `quoted` and `false` means `off`. The default behaviour is unchanged. The settings page shows it as a choice.
+- The librarian prompt names what each level auto-writes, so it stops promising "queued" for items that will be written.
 - The agent defaults doc moved to `docs/AGENT-DEFAULTS.md` (it was named `AGENTS.md`), so OpenCode no longer injects it as project instructions. Old links in this changelog point to the new name.
 
 ## [2.1.1] — 2026-12-11

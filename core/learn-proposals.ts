@@ -3,10 +3,12 @@
  *
  * Pure functions: validation of proposal items (also used by the librarian's learning pass), the
  * rule for when an idle tree is due for review, identifiers and skill names, the ordering warning
- * with `idle-compact`, and the quote check that gates auto-applied log items.
+ * with `idle-compact`, and the quote and evidence checks that gate auto-applied items (autoVerdict).
  */
 
 import { randomUUID } from "node:crypto"
+import { FLAG_DIRECTIVE } from "./learn-scan.js"
+import type { AutoApplyLevel } from "./config.js"
 
 export const PROPOSAL_TYPES = ["skill", "skill.suggest", "lesson", "preference", "correction"] as const
 export type ProposalType = (typeof PROPOSAL_TYPES)[number]
@@ -17,6 +19,9 @@ export const MAX_PROPOSALS_PER_CALL = 5
 
 /** Shortest quote (after trimming) that can justify an auto-applied log item. */
 export const QUOTE_MIN = 12
+
+/** `wiki` level: most auto-writes per local day whose evidence is not a quote from the person. */
+export const AUTO_UNQUOTED_PER_DAY = 10
 
 export const TITLE_MAX = 120
 export const BODY_MAX = 1500
@@ -178,4 +183,82 @@ export function quotedFromUser(delta: string, evidence: string, title: string, b
   let shared = 0
   for (const word of contentWords(line)) if (topic.has(word)) shared++
   return shared >= 3
+}
+
+/** Who vouches for a written item: the person's quote, agent or tool output, or a person's approval. */
+export type WriteSource = "user" | "agent" | "tool" | "approved"
+/** Kind of line of the delta that carries a piece of evidence. */
+export type EvidenceSource = "user" | "agent" | "tool" | "event"
+
+const EVIDENCE_PREFIXES: readonly (readonly [EvidenceSource, string])[] = [
+  ["user", "[user] "],
+  ["agent", "[agent] "],
+  ["tool", "[tool] "],
+  ["event", "[event] "],
+]
+
+/**
+ * Where does the evidence appear verbatim in the delta? The first kind that has a line containing it
+ * (order: user, agent, tool, event). `undefined` when it is shorter than QUOTE_MIN or is not in the delta.
+ * It checks the line only, not relevance: for `user`, quotedFromUser is the stricter check.
+ */
+export function evidenceSource(delta: string, evidence: string): EvidenceSource | undefined {
+  const quote = quoteText(evidence)
+  if (quote.length < QUOTE_MIN) return undefined
+  const lines = delta.split("\n").map(flat)
+  for (const [kind, prefix] of EVIDENCE_PREFIXES) {
+    if (lines.some((line) => line.startsWith(prefix) && line.includes(quote))) return kind
+  }
+  return undefined
+}
+
+export interface AutoVerdictInput {
+  readonly level: AutoApplyLevel
+  readonly type: string
+  readonly flags: readonly string[]
+  readonly delta: string
+  readonly evidence: string
+  readonly title: string
+  readonly body: string
+  /** The item names an entity (not just the log). */
+  readonly hasEntity: boolean
+  readonly redactActive: boolean
+  readonly wikiApply: boolean
+  /** Auto-writes today (local day) whose source was agent or tool. */
+  readonly unquotedToday: number
+}
+
+export type AutoVerdict = { readonly write: true; readonly source: WriteSource } | { readonly write: false; readonly reason: string }
+
+/**
+ * May this item be written without approval, and on whose word? Common gates: a redaction engine is
+ * active, `learn.wiki.apply` is on, no scanner flag (at `quoted`, FLAG_DIRECTIVE does not count: it is a
+ * 2.2 flag and `quoted` keeps its 2.1 gate). Skills are never written: only skill.suggest, at `wiki`.
+ *   - off: nothing.
+ *   - quoted: lesson or correction without an entity, quoted from the person (source user).
+ *   - wiki: lesson, correction or skill.suggest (entity or not) vouched by the person's quote (user) or by an
+ *     [agent] or [tool] line (source agent|tool, at most AUTO_UNQUOTED_PER_DAY a day); preference only with
+ *     the person's quote. An [event] line or no line at all: staged.
+ */
+export function autoVerdict(input: AutoVerdictInput): AutoVerdict {
+  const no = (reason: string): AutoVerdict => ({ write: false, reason })
+  if (input.level === "off") return no("autoApply off")
+  if (!input.redactActive) return no("no redaction engine")
+  if (!input.wikiApply) return no("wiki.apply off")
+  const blocking = input.level === "wiki" ? input.flags : input.flags.filter((flag) => flag !== FLAG_DIRECTIVE)
+  if (blocking.length > 0) return no("scanner flag")
+  const quoted = quotedFromUser(input.delta, input.evidence, input.title, input.body)
+  if (input.level === "quoted") {
+    if (input.type !== "lesson" && input.type !== "correction") return no("type not auto-written at quoted")
+    if (input.hasEntity) return no("entity target")
+    return quoted ? { write: true, source: "user" } : no("no quote from the person")
+  }
+  // wiki
+  if (input.type === "preference") return quoted ? { write: true, source: "user" } : no("preference needs the person's quote")
+  if (input.type !== "lesson" && input.type !== "correction" && input.type !== "skill.suggest") return no("type not auto-written")
+  if (quoted) return { write: true, source: "user" }
+  const kind = evidenceSource(input.delta, input.evidence)
+  if (kind !== "agent" && kind !== "tool") return no(kind === undefined ? "evidence not in the delta" : `evidence only on a ${kind} line`)
+  if (input.unquotedToday >= AUTO_UNQUOTED_PER_DAY) return no("daily cap of unquoted auto-writes reached")
+  return { write: true, source: kind }
 }

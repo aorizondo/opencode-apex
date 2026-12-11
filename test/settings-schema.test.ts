@@ -80,5 +80,21 @@ console.log("secrets and restart flags")
   check("plan.minSteps does not require restart", settingEntry("plan.minSteps")?.requiresRestart === false)
 }
 
+console.log("advisor.learn.autoApply: a preprocessed enum shows as an enum control")
+{
+  const entry = settingEntry("advisor.learn.autoApply")
+  check("autoApply is an enum (ZodEffects is unwrapped)", entry?.type === "enum", entry?.type)
+  check("autoApply values: off, quoted, wiki", JSON.stringify(entry?.values) === JSON.stringify(["off", "quoted", "wiki"]), entry?.values)
+  check("autoApply default is quoted", entry?.default === "quoted", entry?.default)
+  check("autoApply stays sensitive (global config only)", entry?.sensitive === true)
+  check("autoApply has a description", (entry?.description ?? "") !== "")
+  const parse = (value: unknown) => apexConfigSchema.parse({ advisor: { learn: { autoApply: value } } }).advisor.learn.autoApply
+  check("old true keeps working: quoted", parse(true) === "quoted", parse(true))
+  check("old false keeps working: off", parse(false) === "off", parse(false))
+  check("wiki is accepted", parse("wiki") === "wiki")
+  check("unset: quoted", apexConfigSchema.parse({}).advisor.learn.autoApply === "quoted")
+  check("an unknown level is refused", !apexConfigSchema.safeParse({ advisor: { learn: { autoApply: "all" } } }).success)
+}
+
 console.log(`\n${passed} ✓ · ${failed} ✗`)
 if (failed > 0) process.exit(1)

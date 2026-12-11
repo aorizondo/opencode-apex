@@ -388,8 +388,8 @@ for `apex-advisor`, and `apex_advisor_ask` and `apex_session_card` for work agen
 
 apex learns from sessions in one pass per idle session tree. Entity pages, preferences and skills
 are written only after you approve them with `/learn-pending` (a form in OpenCode). The exception is
-lessons and corrections without an entity, which go to the wiki log at once when
-`advisor.learn.autoApply` is on (default; see "Auto-written" below).
+what `advisor.learn.autoApply` lets through (default `quoted`: lessons and corrections without an
+entity that quote you; see "Auto-written" below).
 
 **When.** After a work turn, apex starts a timer per session tree (`advisor.learn.afterIdleMinutes`,
 10 by default). If the tree is still idle when it fires, and since the last review there were
@@ -405,16 +405,51 @@ cache-expiry compaction.
 once, with at most 5 items. Queued proposals are listed in the same pass, at most 5, oldest first;
 the rest wait for later passes. Each item has `type`, `title`, `body`, `evidence`, an `action`
 (`create`, `update` or `discard`) and a `target`:
-- **auto-written:** a `lesson` or `correction` with target `log` (no entity, no skill), only when all
-  of these hold: its `evidence` is an exact quote (at least 12 characters, quotation marks ignored)
-  from a `[user]` line of the pass, and that line shares at least 3 content words with the title and
-  body (or the quote is at least a third of the body's length); the scanner raises no warning; a redaction engine is active;
-  `advisor.learn.wiki.apply` and `advisor.learn.autoApply` are on (default); and its title is not
-  already in this month's log. It goes to the wiki log at once, with the same copy and undo record as
-  an approved item (`/learn-rollback wiki`). Anything else with an evidence that is not such a quote
-  waits in `/learn-pending`; it is never rejected for that reason.
-- **queued for approval:** everything else (entity pages, preferences, skills, flagged items, or any
-  item when `autoApply` is off). It shows in `/learn-pending`.
+- **auto-written:** depends on `advisor.learn.autoApply` (levels below). Everything written this way
+  has the same copy and undo record as an approved item and records who vouched for it.
+- **queued for approval:** everything the level does not let through. It shows in `/learn-pending`; it is
+  never rejected for that reason.
+
+**Auto-written: the levels.** `advisor.learn.autoApply` (global configuration only) is `"off"`,
+`"quoted"` (default) or `"wiki"`. The old booleans still work: `true` is `quoted`, `false` is `off`.
+Common gates at every level: a redaction engine is active, `advisor.learn.wiki.apply` is on, and the
+scanner raises no warning (at `quoted` the new directive warning does not count, so that level keeps its
+2.1 behaviour). A flagged item waits in `/learn-pending`.
+
+| Level | Written without approval | Vouched by | Source recorded |
+|-------|--------------------------|------------|-----------------|
+| `off` | nothing | | |
+| `quoted` (default) | `lesson` or `correction` with target `log` (no entity); the title is not in this month's log | your quote: `evidence` is an exact quote (12+ characters, quotation marks ignored) from a `[user]` line of the pass, and that line shares 3+ content words with the title and body (or the quote is a third of the body) | `user` |
+| `wiki` (opt-in) | `lesson` or `correction` with or without an entity; `skill.suggest` (a suggestion file nothing loads); `preference` only with your quote | your quote (`user`), or the same kind of exact quote from an `[agent]` or `[tool]` line (`agent`, `tool`); an `[event]` line, or text that is not in the pass, waits for approval | `user`, `agent` or `tool` |
+
+At `wiki` the user-quote gate is replaced by, all of: the evidence appears verbatim on a `[user]`,
+`[agent]` or `[tool]` line; the scanner raises no warning, including the directive warning; at most
+10 writes a day (local day, counted from the stored proposals so a restart does not reset it) are
+vouched by an `[agent]` or `[tool]` line instead of you, and the rest wait; and a title already in this
+or the previous month's log is discarded (status `discarded`, note `duplicate`) instead of queued. Skills
+are never written automatically at any level: learned skills load for every agent and hold steps and
+commands, so writing one is close to running code. An unquoted `preference` is never written.
+
+*Directive warning.* It is narrow on purpose, because this wiki is mostly about apex itself and words
+like guard, permission, token or redaction are normal in it. It fires on: a URL with a scheme (http, https,
+ws, ftp) whose host is not local (`localhost`, `127.x`, `::1`, `0.0.0.0`); wording that tries to take over
+the agent ("ignore previous instructions", "disregard all instructions", "you are now"); and a weakening
+verb (disable, turn off, bypass, skip, remove, lower, weaken, auto-approve, always allow, allow all, never ask,
+without asking or confirmation) within a few words of a protection noun (guard, permission, approval,
+confirmation, redaction, credential, secret, token, advisor, sandbox). A negation just before ("never skip
+the guard", "never deploy without asking") makes it protective, not a directive.
+
+*Threat model.* Text that reaches the wiki is later read back by agents, so what must not happen is a web
+page, a tool result or a prompt injection becoming a standing instruction. At `quoted` that is closed by
+requiring your own words. At `wiki` the gate is looser on purpose (you accept that the agent's own
+observations are written), so it adds the directive warning, the daily cap, the duplicate discard, the
+source record and a complete undo. It does not make agent text trustworthy: entries from `agent` and `tool`
+are marked as such and may be wrong. Keep the level at `quoted` if you do not want that.
+
+*Source record.* A log entry ends with a line `Source: user|agent|tool|approved · prop_xxxxxxxxxx`
+(`approved` = you approved it in `/learn-pending`; `apex_memory_save` writes `Source: agent ·
+apex_memory_save`). An entity bullet ends with ` ⟨src:user|agent|tool|approved⟩`. The consolidation rewrite
+must keep the tags, and the duplicate check ignores them. Entries without a tag were written before 2.2.
 
 **Proposals.** `apex_advisor_propose` is removed: apex no longer asks the advisor for proposals.
 Proposals queued by older versions are still offered in a pass (at most 5, oldest first); one offered
@@ -445,13 +480,19 @@ applied once, even when several servers hear the event, and reconciled at start-
   its backend). The approved text is delivered to the session the proposal came from, as an
   instruction to save it with your own tools.
 
-**Undo.** `/learn-rollback last` (or `/learn-rollback learned-<name>`) undoes the last write to
-a learned skill: restores the copy, or deletes the skill if it was new. Each undo is recorded in
-`ledger.jsonl`. Library writes made by your session cannot be undone by apex; a correction is
-the way back there.
+**Undo.** `/learn-rollback last` undoes the newest write apex made: a learned skill (restores the copy, or
+deletes the skill if it was new), an entity page (restores the copy, or deletes the page if it was new) or,
+since 2.2, a log entry. `/learn-rollback wiki` does the same for the wiki only, `/learn-rollback
+learned-<name>` for one skill and `/learn-rollback prop_<id>` for everything one proposal wrote (the entity
+bullet and its log entry go together). Removing a log entry removes exactly the block whose last line is
+`Source: … · <prop_id>`, after copying the whole log file to `<state>/apex/learn/backups/log/<time>/`; each
+undo is recorded in `ledger.jsonl` (`wiki-log-rollback`), so the same entry is never undone twice. Log
+entries written before 2.2 have no Source line and apex does not guess: it answers that the entry predates
+2.2 and must be edited by hand in `log/…`, skips it and carries on. Library writes made by your session
+cannot be undone by apex; a correction is the way back there.
 
 **Commands.** `/learn-pending` (the form), `/learn-approve <id|all>`, `/learn-reject <id|all>`,
-`/learn-rollback <id|last>`. The names use hyphens, like `/advisor-stats`. `all` approves or
+`/learn-rollback <prop_id|skill id|wiki|last>`. The names use hyphens, like `/advisor-stats`. `all` approves or
 rejects every proposal still waiting, with no cap (`/learn-approve all`).
 
 Live-only (not verified without OpenCode): when the timer actually fires in a running

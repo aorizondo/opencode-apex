@@ -97,7 +97,7 @@ const DESCRIPTIONS: Record<string, string> = {
   "advisor.learn.nudge.hidden": "Send the memory nudge as a hidden message",
   "advisor.learn.wiki.dir": "Directory of the learned wiki",
   "advisor.learn.wiki.apply": "Apply wiki changes proposed by learning",
-  "advisor.learn.autoApply": "Apply learned changes without asking",
+  "advisor.learn.autoApply": "What learning writes to the wiki without asking: off, quoted (a quote of yours) or wiki (also agent or tool evidence, entities, daily cap)",
   "advisor.learn.memoryPaths": "Memory file globs that learning may edit",
   "advisor.learn.beforeCompact.enabled": "Learn before a session is compacted",
   "advisor.learn.beforeCompact.timeoutMinutes": "Minutes allowed for the pre-compaction learning",
@@ -217,8 +217,9 @@ interface Leaf {
 
 function unwrap(schema: any): any {
   let current = schema
-  while (current?._def && ["ZodDefault", "ZodOptional", "ZodNullable"].includes(current._def.typeName)) {
-    current = current._def.innerType
+  while (current?._def && ["ZodDefault", "ZodOptional", "ZodNullable", "ZodEffects"].includes(current._def.typeName)) {
+    // ZodEffects (z.preprocess) wraps the real schema in `schema`, the others in `innerType`.
+    current = current._def.typeName === "ZodEffects" ? current._def.schema : current._def.innerType
   }
   return current
 }
