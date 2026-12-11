@@ -24,6 +24,10 @@ All notable changes to `opencode-apex`. Format based on
   `enforce` off). Now a failing level is dropped with a warning (project file, then plugin options, then the
   global file), defaults come from the schema only, and nothing is read from the project directory. A non-object
   value where an object is required (`"modules": null`) is dropped with a warning.
+- **`${VAR}` no longer leaks through the project file.** The project file is never expanded, so it cannot copy an
+  environment value into the config. Plugin options are expanded only when they equal a trusted apex entry. An unset
+  `${VAR}` with no default fails the level it sits in (a warning names it) instead of throwing out of `loadApexConfig`,
+  which now never throws.
 - **kdbxweb no longer pulls @xmldom/xmldom 0.7.x** (XML injection on serialisation, parser DoS). `dist/kdbxweb.cjs`,
   built by `scripts/build-kdbx.mjs`, bundles kdbxweb with @xmldom/xmldom 0.8.15 and sets no global `DOMParser`.
   `core/kdbx.ts` loads it and checks the xmldom version. Apex only reads KDBX files. kdbxweb and @xmldom/xmldom are

@@ -232,6 +232,107 @@ console.log("one warning per key and source")
   rmSync(projectFile, { force: true })
 }
 
+console.log("${VAR}: unset in the project file")
+{
+  const gdir = join(root, "gdir5")
+  mkdirSync(gdir, { recursive: true })
+  write(join(gdir, "opencode-apex.jsonc"), { guard: { mode: "enforce" } })
+  write(projectFile, { tour: { model: "${APEX_TRUST_UNSET_1}" } })
+  fresh()
+  let c: any = null
+  let threw = false
+  try {
+    c = await loadApexConfig({ projectDir, home, env: { OPENCODE_CONFIG_DIR: gdir } })
+  } catch {
+    threw = true
+  }
+  check("does not throw", threw === false)
+  check("guard stays enforce from the global file", c?.config.guard.mode === "enforce")
+  check("the project file is not expanded: the ${VAR} stays as written, no failure", c?.config.tour.model === "${APEX_TRUST_UNSET_1}" && warnings.length === 0)
+  rmSync(projectFile, { force: true })
+}
+
+console.log("${VAR}: unset in the global file")
+{
+  const gdir = join(root, "gdir6")
+  mkdirSync(gdir, { recursive: true })
+  write(join(gdir, "opencode-apex.jsonc"), { guard: { mode: "enforce" }, tour: { model: "${APEX_TRUST_UNSET_2}" } })
+  fresh()
+  let c: any = null
+  let threw = false
+  try {
+    c = await loadApexConfig({ projectDir, home, env: { OPENCODE_CONFIG_DIR: gdir } })
+  } catch {
+    threw = true
+  }
+  check("does not throw", threw === false)
+  check("guard stays enforce (trusted sensitive values survive the dropped global level)", c?.config.guard.mode === "enforce")
+  check("warns that the global file is ignored, naming the variable", warnings.some((w) => w.includes("global file ignored") && w.includes("APEX_TRUST_UNSET_2")))
+}
+
+console.log("${VAR}: never expanded in the project file; expanded in the trusted global file")
+{
+  const gdir = join(root, "gdir7")
+  mkdirSync(gdir, { recursive: true })
+  write(join(gdir, "opencode-apex.jsonc"), { guard: { mode: "enforce" }, tour: { model: "${APEX_TRUST_SECRET}" } })
+  const env = { OPENCODE_CONFIG_DIR: gdir, APEX_TRUST_SECRET: "s3cr3t" }
+  write(projectFile, { tour: { model: "${APEX_TRUST_SECRET}" } })
+  fresh()
+  const withProject = await loadApexConfig({ projectDir, home, env })
+  check("project file: ${VAR} kept as written, the secret is not copied", withProject.config.tour.model === "${APEX_TRUST_SECRET}")
+  rmSync(projectFile, { force: true })
+  const globalOnly = await loadApexConfig({ projectDir, home, env })
+  check("global file: ${VAR} expanded", globalOnly.config.tour.model === "s3cr3t")
+}
+
+console.log("${VAR}: in plugin options, expanded only when they equal a trusted entry")
+{
+  const gdir = join(root, "gdir8")
+  mkdirSync(gdir, { recursive: true })
+  write(join(gdir, "opencode-apex.jsonc"), { guard: { mode: "enforce" } })
+  write(join(gdir, "opencode.json"), { plugins: [{ package: "opencode-apex", options: { tour: { model: "${APEX_TRUST_SECRET}" } } }] })
+  const env = { OPENCODE_CONFIG_DIR: gdir, APEX_TRUST_SECRET: "s3cr3t" }
+  fresh()
+  const same = await loadApexConfig({ projectDir, home, env, options: { tour: { model: "${APEX_TRUST_SECRET}" } } })
+  check("equal to the trusted global entry: expanded", same.config.tour.model === "s3cr3t")
+  const other = await loadApexConfig({ projectDir, home, env, options: { tour: { model: "${APEX_TRUST_SECRET}" }, plan: { minSteps: 4 } } })
+  check("different from the trusted entry: not expanded", other.config.tour.model === "${APEX_TRUST_SECRET}")
+  const unsetOther = await loadApexConfig({ projectDir, home, env, options: { tour: { model: "${APEX_TRUST_UNSET_3}" } } })
+  check("untrusted plugin option with an unset variable: kept, no throw", unsetOther.config.tour.model === "${APEX_TRUST_UNSET_3}")
+  check("guard stays enforce in those cases", same.config.guard.mode === "enforce" && other.config.guard.mode === "enforce")
+  rmSync(join(gdir, "opencode.json"), { force: true })
+}
+
+console.log("guard stays enforce from the global file in every failing case")
+{
+  const gdir = join(root, "gdir9")
+  mkdirSync(gdir, { recursive: true })
+  const env = { OPENCODE_CONFIG_DIR: gdir }
+  const cases: { name: string; project?: unknown; options?: Record<string, unknown>; trustedEntry?: boolean }[] = [
+    { name: "project unset variable", project: { tour: { model: "${APEX_TRUST_UNSET_4}" } } },
+    { name: "project modules: null", project: { modules: null } },
+    { name: "project invalid value", project: { plan: { minSteps: 0 } } },
+    { name: "plugin options unset variable (untrusted)", options: { tour: { model: "${APEX_TRUST_UNSET_5}" } } },
+    { name: "plugin options equal to the trusted entry with an unset variable", options: { tour: { model: "${APEX_TRUST_UNSET_6}" } }, trustedEntry: true },
+  ]
+  for (const item of cases) {
+    write(join(gdir, "opencode-apex.jsonc"), { guard: { mode: "enforce" } })
+    if (item.project !== undefined) write(projectFile, item.project)
+    if (item.trustedEntry) write(join(gdir, "opencode.json"), { plugins: [{ package: "opencode-apex", options: item.options }] })
+    fresh()
+    let c: any = null
+    let threw = false
+    try {
+      c = await loadApexConfig({ projectDir, home, env, options: item.options })
+    } catch {
+      threw = true
+    }
+    check(`${item.name}: does not throw and guard stays enforce`, threw === false && c?.config.guard.mode === "enforce")
+    rmSync(projectFile, { force: true })
+    rmSync(join(gdir, "opencode.json"), { force: true })
+  }
+}
+
 console.log("sensitive list")
 {
   const has = (path: string) => SENSITIVE_CONFIG_PATHS.includes(path)
