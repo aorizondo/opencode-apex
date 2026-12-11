@@ -53,6 +53,11 @@ All notable changes to `opencode-apex`. Format based on
 - Skill `apex-credentials` replaces credential-use's skill; `docs/CRED.md` rewritten; [docs/MIGRATION-2.1.md](docs/MIGRATION-2.1.md).
 
 ### Fixed
+- **Advisor and librarian quota failures now fail over like the swarm (#1):**
+  - **They follow `swarm.tiers`.** `advisor.model` and `advisor.librarian.model` with `tier:X` use the same candidates as the swarm: learned, then `swarm.tiers`, then the defaults. Without custom `swarm.tiers` the lists are unchanged.
+  - **A quota failure in the librarian's session blocks its provider.** The provider comes from the session's model, or else from the model the librarian picked for that pass. Advisor sessions are blocked only by the advisor, so a failure is never blocked twice.
+  - **The librarian picks its model before every pass.** Blocked providers are skipped, so a block takes effect without a restart.
+  - **Swarm maintenance covers the advisor and the librarian** when their module is on. `apex_swarm_models status` (TECHNICAL section) and the maintenance note report a list whose first candidate is missing from the catalog or whose provider is blocked. For a pinned model, the note names the config key to change.
 - The upgrade notice no longer goes to the model as a synthetic turn: it is delivered with `sayHidden`, like `/apex-guard`.
 - The `cred.llm` warning names apex credentials (`cred.*`, `apex_cred_*`) instead of credential-use-mcp.
 - `apex_plan_update` `add` keeps the order of items sharing the same `after`.
