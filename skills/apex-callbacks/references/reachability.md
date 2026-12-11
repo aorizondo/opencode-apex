@@ -37,7 +37,7 @@ The tunnel client connects **out** to the provider. The provider gives you a pub
 
 **OpenTunnel (first choice)**: by Anomaly, the makers of OpenCode. No account. TLS ends on your machine, so the relay server cannot read the traffic.
 
-**With apex you do not need the CLI.** `apex_tunnel({action:"open", port})` publishes a port. `apex_webhook` gives a verified webhook URL with no relay code. Both work on Linux, macOS and Windows, live in the apex daemon and accept a TTL (skill `apex-endpoints`). The CLI below is for machines without apex. It ships prebuilt for Linux and macOS.
+**With apex you do not need the CLI.** `apex_tunnel({action:"open", port})` publishes a port. `apex_callback_create({public: true})` gives a verified callback URL with no relay code (`verify: "github"`, `"stripe"`, `"slack"` or `"hmac"` for signed senders). Both work on Linux, macOS and Windows, live in the apex daemon and accept a TTL (skill `apex-endpoints`). The CLI below is for machines without apex. It ships prebuilt for Linux and macOS.
 - Install: `curl -fsSL https://opentunnel.xyz/install | sh`, `brew install anomalyco/tap/opentunnel`, or `npm install -g opentunnel`.
 - Publish the relay:
   ```sh
@@ -93,7 +93,7 @@ On the VPS, a reverse proxy with TLS (Caddy, nginx) forwards `https://hooks.exam
 provider ──webhook──▶ public receiver (VPS container, n8n, serverless function + queue)
                         verifies signature, stores event with an increasing id
 local relay ──outbound SSE / long-poll / queue consumer──▶ receiver   (cursor = last id)
-local relay ──▶ events.ingest
+local relay ──▶ callback URL or events.ingest
 ```
 
 - Nothing is lost while the PC sleeps: events wait at the receiver.
@@ -103,11 +103,11 @@ local relay ──▶ events.ingest
 
 ## Calling OpenCode from another machine (only if you must)
 
-Prefer running the relay next to OpenCode. Only a sender **you control** may call OpenCode itself, for example n8n on your VPS or a script on your phone. Never give the server URL and password to a third party: together they give full control of OpenCode (sessions, shell, files). Third-party webhooks go to a relay (section B).
+Prefer running the relay next to OpenCode. Only a sender **you control** may call OpenCode itself, for example n8n on your VPS or a script on your phone. Never give the server URL and password to a third party: together they give full control of OpenCode (sessions, shell, files). Third-party webhooks go to a callback URL (`apex_callback_create`, public with `public: true`) or to a relay (section B).
 
 **OpenCode's remote access (preferred).** The background service publishes itself through OpenTunnel:
 1. The user runs `opencode service set remote true` or `opencode pair --remote`. It is a change to their machine, so ask first. It works only when OpenCode runs as the background service (`opencode service`), not with `opencode serve` in a terminal.
-2. Call `apex_callback_endpoint`. It finds the URL on its own: `publicUrlSource: "service-remote"`, `publicUrl: https://<secret route>.<id>.opentunnel.xyz`, and the sender uses `publicRpc.*`. Auth is the same Basic `opencode:<password>`: without it the server answers 401.
+2. Call `apex_callback_endpoint`. It finds the URL on its own: `publicUrlSource: "service-remote"`, `publicUrl: https://<secret route>.<id>.opentunnel.xyz`, and the sender uses `publicRpc.*` (`publicRpc.ingest` for events.ingest). Auth is the same Basic `opencode:<password>`: without it the server answers 401.
 3. The sender stores the password as its own secret, for example an n8n credential. It is the password from `auth.password` on this machine. It changes if the service password is reset.
 4. Remote access tells you it is configured, not that it is connected right now. Check with `curl -u … <publicRpc.status>` and expect HTTP 200.
 5. To turn it off: `opencode service set remote false`.
@@ -122,7 +122,7 @@ The tunnel lives in the OpenCode service, not in apex. It keeps working while ap
 ## Securing an inbound relay
 
 - **TLS** at the edge: tunnels and proxies provide it.
-- **Its own secret**: a random token (`openssl rand -hex 24`) in the path or a header, compared in constant time.
+- **Its own secret**: a random token (`openssl rand -hex 24`) in the path or a header, compared in constant time. A callback URL already does this: `verify: "token"`, `hmac`, `github`, `stripe` or `slack`.
 - **The provider's signature**, computed over the raw body before parsing:
   - GitHub: `X-Hub-Signature-256` = `sha256=` + HMAC-SHA256(secret, body).
   - Stripe: `Stripe-Signature`, timestamped.

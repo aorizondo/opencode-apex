@@ -39,6 +39,7 @@ import {
   linkSession,
   newProcesses,
   portsIn,
+  processIdentity,
   processTable,
   recordProcess,
   taskProcesses,
@@ -1495,7 +1496,8 @@ export function register(
       const head = redactText(commandHead(before.command))
       const ports = portsIn(before.command)
       const startedAt = Date.now()
-      for (const proc of found) recordProcess(rootID, { pid: proc.pid, head, sessionID: caller, startedAt, ports })
+      // La huella se toma ya: sin ella (proceso ido o ilegible) el guard nunca deja matar ese PID.
+      for (const proc of found) recordProcess(rootID, { pid: proc.pid, head, sessionID: caller, startedAt, ports, identity: processIdentity(proc.pid) })
       pluginLog("info", `[apex.plan] ${rootID}: ${found.length} background process(es) recorded (${found.map((proc) => proc.pid).join(", ")})`)
     }
 

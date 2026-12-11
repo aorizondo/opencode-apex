@@ -183,6 +183,7 @@ export function register(
       {
         const agent = e.agent ?? "(no agent)"
         // `kill` de un proceso que arrancó esta tarea (core/plan-processes.ts): solo se mira en shell.
+        // ownedPIDs verifica la huella ahora (arranque, línea de comando, sesión, padre): un PID reutilizado no entra.
         const root = e.action === "shell" ? rootOfSession(e.sessionID) : undefined
         const owned = root ? ownedPIDs(root) : new Set<number>()
         const verdict = decide(

@@ -6,7 +6,7 @@
  * silencio (`rpc.unavailable`, `delivered: []`).
  */
 
-import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -171,6 +171,11 @@ console.log("\nSkills del paquete")
   const referenced = [...new Set((callbacks?.content ?? "").match(/references\/[\w-]+\.md/g) ?? [])]
   const base = callbacks ? callbacks.path.replace(/SKILL\.md$/, "") : ""
   check("referencias de la skill existen", referenced.length >= 4 && referenced.every((file) => existsSync(base + file)))
+  // Las referencias describen automations + apex_callback_* (2.1), no suscripciones.
+  const refTexts = referenced.map((file) => (existsSync(base + file) ? readFileSync(base + file, "utf8") : "")).join("\n")
+  check("referencias: callbacks y automations, sin suscripciones como vía de wake",
+    refTexts.includes("apex_callback_create") && refTexts.includes("callback.received") &&
+    refTexts.includes("apex.event") && !/apex_subscribe|subscriptionId|sub_…/.test(refTexts))
 }
 
 console.log("\nConfig")

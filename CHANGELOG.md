@@ -12,8 +12,25 @@ All notable changes to `opencode-apex`. Format based on
 - Session events without `location` are located with `GET /api/session/:id` (cached); dropped when the lookup fails.
 - `events.ingest` accepted events are published as `rpc.apex.ingested` on the OpenCode feed.
 - `agents.<id>.promptAppend` in `opencode-apex.jsonc` adds text to the END of that agent's system prompt, from a `context` hook, so it also applies after a native `system`. `swarm.house` is delivered the same way to `build` and `plan`. To replace a prompt, use OpenCode's native `agents.<id>.system` (V1 `prompt` is migrated to it). apex's own tool rules stay in its default prompt, so a native replacement drops them. See [docs/AGENTS.md](docs/AGENTS.md).
+- Plan: the task list follows what happens without the orchestrator's memory. Drift notes ride the next turn
+  (never wake the model): a subagent call with no `[step N]` is linked to its step when it matches exactly one
+  pending step (said in the note), otherwise it is flagged; subagent calls since the last plan update are flagged
+  with backoff (2, 4, 8…); a plan with no delegation is recalled every `plan.reminderEvery` root turns; a
+  person's message gets a note for steps in progress for 30+ minutes.
+- Plan panel and `apex_plan_get`: each step shows its owner (waiting on you, build, or the subagent with its real
+  state: generating, idle, NEEDS, done) and the header «waiting: you (2) · fixer (step 13)».
+- Plan: a question from Build to the person blocks the step it names until the answer; the time counts as blocked time.
+- Plan: background processes started by a task's shell calls are listed in the panel with a Stop action; closing a
+  step with one still running warns the person and the model. The guard lets a task stop only its own processes.
+  Stop is the RPC `apex-ui` `plan.stopProcess` `{ sessionID, pid }`: only PIDs the task started, no model involved.
+- Plan: a step Build closed without a verification note shows as unverified.
+- Config: `plan.reminderEvery` (integer ≥ 0, default `6`; `0` = never).
 
 ### Changed
+- `plan.recite` defaults to `"after-compaction"` (was `"off"`).
+- Guard kill rule (plan processes): a `kill` of a PID the task owns is auto-allowed only when the PID's start time,
+  its full command line and, when detectable, its parent chain or session match what was recorded. Otherwise the
+  decision falls through to the normal flow. PID reuse and a concurrent identical command never auto-allow.
 - The MCP entry `apex` is a local stdio server (`mcp/apex-events.ts`) instead of a remote URL of the daemon. The plugin no longer polls the daemon or reloads the MCP config. Skipped in workspaces.
 - `apex-librarian` prompt no longer says «Memory tools of other kinds: never» (permissions already govern it).
 - Librarian and advisor session rotation follows the EFFECTIVE system prompt (read with `ctx.agent.get`), so a native `agents.<id>.system` edit rotates the session too.
@@ -31,6 +48,10 @@ All notable changes to `opencode-apex`. Format based on
 - Config: `cred.group`, `cred.approval.{minutes,uses}`; `cred.kdbx.group` moved to `cred.group` (old keys ignored). `extras.credentialUse` is accepted and only warns.
 - Migration: apex maps credential-use's KDBX path (default `~/.config/credential-use/credentials.kdbx`) and its password reference (`CREDUSE_KDBX_PASSWORD_ENV` / `_FILE`) only when `cred.kdbx.path` is the apex default and that file exists; a literal password is never copied; the file is never created by migration. apex refuses to write while a `credential-use` MCP entry is configured.
 - Skill `apex-credentials` replaces credential-use's skill; `docs/CRED.md` rewritten; [docs/MIGRATION-2.1.md](docs/MIGRATION-2.1.md).
+
+### Fixed
+- `apex_plan_update` `add` keeps the order of items sharing the same `after`.
+- Daemon starts at server start when callbacks exist (`hasRegistryEntries` counts `callbacks/index.json`).
 
 ### Security
 - Reveal, show, remove and proxy-write approvals are the person's only (no AI advisor, no durable grant). Titles, descriptions and reasons sent to the UI go through apex's redaction engine and the stored literals first.

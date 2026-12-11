@@ -218,13 +218,15 @@ model spends no turns maintaining it. Design: [docs/design/PLAN.md](design/PLAN.
 
 ```jsonc
 "modules": { "plan": true },
-"plan": { "minSteps": 3, "closeCheck": true, "dependencies": "warn", "recite": "off", "projectDir": true }
+"plan": { "minSteps": 3, "closeCheck": true, "dependencies": "warn", "recite": "after-compaction", "projectDir": true, "reminderEvery": 6 }
 ```
 
-- `recite` (default `"off"`): `"always"` or `"after-compaction"` adds the plan to the end of each model request
+- `recite` (default `"after-compaction"`): `"always"` or `"after-compaction"` adds the plan to the end of each model request
   of the root session, as a block of at most 10 lines (goal, open steps). It is redacted first and never stored
-  in the conversation. `"after-compaction"` adds it only after a compaction, until the plan closes.
+  in the conversation. `"after-compaction"` adds it only after a compaction, until the plan closes. `"off"` turns it off.
   Measurement counters are in `apex-stats.json` (module `plan`).
+- `reminderEvery` (integer ≥ 0, default `6`): a root session with an open plan and no subagent delegation is reminded
+  to update the plan every N root turns; the note rides the next turn, never wakes the model. `0` = never.
 
 - The agent registers the list once with `apex_plan_set` (goal + steps with their specialist). With the swarm on, the
   orchestrator's prompt tells it to.

@@ -215,7 +215,7 @@ export function decide(
   config: GuardConfigShape,
   query: GuardQuery,
   paths: { projectDir: string; home: string },
-  /** PIDs que la tarea arrancó (core/plan-processes.ts): `kill <pid>` de ellos sí se permite. */
+  /** PIDs que la tarea arrancó y que siguen siendo esos procesos (ownedPIDs, core/plan-processes.ts): `kill <pid>` de ellos sí se permite. */
   owned: ReadonlySet<number> = new Set(),
 ): GuardDecision {
   // Un `kill` de un proceso de la propia tarea: el único permiso que el guard levanta sin regla. Solo si

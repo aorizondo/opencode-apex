@@ -3,7 +3,7 @@
 Requirements on every OS:
 - **Relays:** start at boot or login, restart on crash, keep logs.
 - **Watchers:** a scheduler that runs them every N minutes.
-- Run as the **same user as OpenCode**, so the program can read the password record named by `apex_callback_endpoint`.
+- Run as the **same user as OpenCode**, so the program can read the password record named by `apex_callback_endpoint` (and the callback `secretFile` from `apex_callback_create`).
 - Configuration goes in a file or environment file with mode `0600`, never in the unit or command line. Process lists are visible to other users.
 - Tell the user how to see logs, stop it and remove it.
 
@@ -130,4 +130,4 @@ pm2 logs my-relay        pm2 delete my-relay
 
 1. Check it is running (`systemctl --user status`, `launchctl print gui/$(id -u)/<label>`, `Get-ScheduledTask`, `docker ps`, `pm2 ls`).
 2. Reboot or log out and back in, if the user agrees, and check it came back.
-3. Write down for the user: the name, the log location, the stop and remove commands, and the subscription id.
+3. Write down for the user: the name, the log location, the stop and remove commands, and the callback name or automation it feeds.

@@ -86,8 +86,8 @@ the value). It is deprecated with the subscription tools, but it still answers.
 
 Recipes for scripts, cron jobs and relays: `references/relays.md`. Examples: `references/examples.md`.
 Reachability behind NAT: `references/reachability.md`. Running the sender as a service:
-`references/run-anywhere.md`. These reference files still describe the subscription path (deprecated
-in 2.1); read them for the RPC and network details, and use automations for the wake-up.
+`references/run-anywhere.md`. Relays POST to a callback URL (stored until read) or call `events.ingest`
+(an `apex.event` trigger); wake-ups always go through automations.
 
 ## Limits
 

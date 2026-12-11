@@ -1,13 +1,13 @@
 # Copyable examples
 
-All of them take their values from `apex_callback_endpoint`:
-- `INGEST` = `rpc.ingest`;
-- `TOOLS_RUN` = `rpc.toolsRun`;
-- `PASSWORD_FILE` = `auth.password.file`. If `auth.password.kind` is `env`, set `OPENCODE_SERVER_PASSWORD` instead.
+Values come from the tools:
+- `apex_callback_create` → `url` (callback) and `secretFile` (the sender's secret);
+- `apex_callback_endpoint` → `INGEST` = `rpc.ingest`, `TOOLS_RUN` = `rpc.toolsRun`, `PASSWORD_FILE` = `auth.password.file`.
+  If `auth.password.kind` is `env`, set `OPENCODE_SERVER_PASSWORD` instead.
 
 They read the password on every call and never print it. Pick the language the machine already has. The contract is the same everywhere.
 
-## 1. Watcher in sh + curl (Linux, macOS, WSL)
+## 1. Watcher in sh + curl (Linux, macOS, WSL) → events.ingest
 
 Notifies only when a URL goes from up to down, and back:
 
@@ -38,6 +38,8 @@ done
 exit 1
 ```
 
+Automation side: `trigger: { type: "event", server: "apex", event: "apex.event", args: { source: "watch-http" } }`.
+
 **With an OpenCode or MCP tool as the check** (`tools.run`, needs `jq`):
 
 ```sh
@@ -49,10 +51,10 @@ echo "$out" | jq -e '.output.ok' >/dev/null || { echo "could not check: $(echo "
 echo "$out" | jq -r '.output.content'      # the tool's text output: decide here
 ```
 
-## 2. Streaming relay in Python (stdlib only, any OS)
+## 2. Streaming relay in Python (stdlib only, any OS) → events.ingest
 
 It reads an SSE stream and forwards each event.
-- **Resume:** it resumes with `Last-Event-ID` and saves the cursor after each successful ingest.
+- **Resume:** it resumes with `Last-Event-ID` and saves the cursor after each successful delivery.
 - **Reconnect:** it reconnects with backoff.
 - **Other sources:** for a WebSocket, IMAP or polling source, replace `events()` and keep the rest.
 
@@ -84,7 +86,7 @@ def password():
 def ingest(event):
     if DRY_RUN:
         log("dry-run", json.dumps(event)[:300])
-        return {"delivered": []}
+        return {"accepted": True}
     auth = "Basic " + base64.b64encode(f"opencode:{password()}".encode()).decode()
     body = json.dumps({"input": event}).encode()
     for attempt in range(8):                            # OpenCode restarting: wait and retry
@@ -147,8 +149,8 @@ def main():
                 event = to_event(message)
                 if event:
                     out = ingest(event)
-                    log(f"{event['type']} {event['eventID']} delivered={out.get('delivered')}")
-                if message.get("id"):                   # cursor only after a successful ingest
+                    log(f"{event['type']} {event['eventID']} accepted={out.get('accepted')}")
+                if message.get("id"):                   # cursor only after a successful delivery
                     tmp = STATE / "cursor.tmp"
                     tmp.write_text(message["id"])
                     tmp.replace(STATE / "cursor")
@@ -164,7 +166,7 @@ if __name__ == "__main__":
 
 Run it with the four variables, `DRY_RUN=1` first, and keep it alive as in `run-anywhere.md`.
 
-**Calling a tool from Python** (enrich before ingesting):
+**Calling a tool from Python** (enrich before delivering):
 
 ```python
 def run_tool(tools_run_url, tool, tool_input, timeout_ms=60000):
@@ -177,24 +179,23 @@ def run_tool(tools_run_url, tool, tool_input, timeout_ms=60000):
     return (out.get("content"), None) if out.get("ok") else (None, out.get("error"))
 ```
 
-## 3. Webhook relay in Node (≥ 18, no dependencies)
+## 3. Webhook relay in Node (≥ 18, no dependencies) → callback URL
 
-It listens on a local port and checks its own token. If `GITHUB_SECRET` is set, it also checks GitHub's signature. Expose this port, not OpenCode, through a tunnel (`reachability.md`).
+Use it when a provider sends webhooks to a machine you control and the calls must be transformed first. It listens on a local port and forwards each call to the callback URL from `apex_callback_create` (`verify: "token"`), so apex stores it until read. Expose this port, never OpenCode, through a tunnel (`reachability.md`). If you do not need to transform the call, skip the relay: give the provider the callback URL directly.
 
 ```js
-// webhook-relay.mjs — POST http://<host>:<port>/<type>?token=<RELAY_TOKEN> → apex events.ingest
+// webhook-relay.mjs — POST http://<host>:<port>/?token=<RELAY_TOKEN> → callback URL (apex stores it until read)
 import { createServer } from "node:http"
 import { readFileSync } from "node:fs"
 import { createHmac, timingSafeEqual } from "node:crypto"
-const { INGEST, PASSWORD_FILE, RELAY_TOKEN, GITHUB_SECRET, PORT = "8787", HOST = "127.0.0.1", SOURCE = "webhook" } = process.env
-if (!INGEST || !RELAY_TOKEN) throw new Error("INGEST or RELAY_TOKEN missing")
+const { CALLBACK_URL, SECRET_FILE, RELAY_TOKEN, GITHUB_SECRET, PORT = "8787", HOST = "127.0.0.1" } = process.env
+if (!CALLBACK_URL || !SECRET_FILE || !RELAY_TOKEN) throw new Error("CALLBACK_URL, SECRET_FILE or RELAY_TOKEN missing")
 const same = (a, b) => {
   const x = Buffer.from(String(a)), y = Buffer.from(String(b))
   return x.length === y.length && timingSafeEqual(x, y)
 }
-// Read on every request: OpenCode's password changes when it restarts.
-const password = () =>
-  PASSWORD_FILE ? JSON.parse(readFileSync(PASSWORD_FILE, "utf8")).password : process.env.OPENCODE_SERVER_PASSWORD
+// Read on every request: the callback secret is only in its file, never in an environment variable or argument.
+const callbackSecret = () => readFileSync(SECRET_FILE, "utf8").trim()
 createServer(async (req, res) => {
   const url = new URL(req.url, "http://relay")
   if (req.method !== "POST" || !same(url.searchParams.get("token") ?? "", RELAY_TOKEN)) return res.writeHead(401).end()
@@ -205,34 +206,30 @@ createServer(async (req, res) => {
     chunks.push(chunk)
   }
   const raw = Buffer.concat(chunks)
-  const h = req.headers
   // GitHub signs the raw body: X-Hub-Signature-256 = "sha256=" + HMAC-SHA256(secret, body)
-  if (GITHUB_SECRET && !same(h["x-hub-signature-256"] ?? "", "sha256=" + createHmac("sha256", GITHUB_SECRET).update(raw).digest("hex")))
+  if (GITHUB_SECRET && !same(req.headers["x-hub-signature-256"] ?? "", "sha256=" + createHmac("sha256", GITHUB_SECRET).update(raw).digest("hex")))
     return res.writeHead(401).end()
-  let body
-  try { body = JSON.parse(raw.toString("utf8") || "{}") } catch { body = { raw: raw.toString("utf8").slice(0, 10_000) } }
-  const delivery = h["x-github-delivery"] ?? h["idempotency-key"] ?? h["x-request-id"]
-  const input = {
-    source: SOURCE,
-    type: url.pathname.slice(1) || String(h["x-github-event"] ?? h["x-event-type"] ?? "webhook"),
-    ...(delivery ? { eventID: `${SOURCE}:${delivery}` } : {}),
-    payload: { body, headers: { "content-type": h["content-type"], "user-agent": h["user-agent"] } },
-  }
   try {
-    const auth = "Basic " + Buffer.from(`opencode:${password()}`).toString("base64")
-    const r = await fetch(INGEST, { method: "POST", headers: { authorization: auth, "content-type": "application/json" }, body: JSON.stringify({ input }) })
-    res.writeHead(r.ok ? 202 : 502, { "content-type": "application/json" }).end(await r.text())
-  } catch (error) {
-    res.writeHead(502).end(String(error))   // OpenCode stopped: the sender may retry
+    // The callback is created with verify "token" (default): the relay's own call carries the callback secret.
+    // Keep the event type in a header or the body; the callback URL is the only address.
+    const r = await fetch(CALLBACK_URL, {
+      method: "POST",
+      headers: { "x-apex-token": callbackSecret(), "content-type": req.headers["content-type"] ?? "application/json" },
+      body: raw,
+    })
+    res.writeHead(r.ok ? 202 : 502).end()
+  } catch {
+    res.writeHead(502).end()   // apex or the network is down: the sender may retry
   }
 }).listen(Number(PORT), HOST)
 ```
 
-- Generate the token with `openssl rand -hex 24`, or `[guid]::NewGuid()` twice on Windows.
-- Publish the port with `opentunnel route add 8787` (or another tunnel, `reachability.md`). The sender calls `https://<tunnel>/<type>?token=<RELAY_TOKEN>`.
-- GitHub payloads are large. Before shipping, trim `payload.body` to the fields the agent needs.
+- The callback secret is the `secretFile` of `apex_callback_create`; it is never printed. The provider's own secret (GitHub) is passed as `GITHUB_SECRET` from a `0600` config file.
+- Generate the relay token with `openssl rand -hex 24`, or `[guid]::NewGuid()` twice on Windows.
+- Publish the port with `opentunnel route add 8787` (or another tunnel, `reachability.md`). The provider calls `https://<tunnel>/?token=<RELAY_TOKEN>`.
+- GitHub payloads are large. Trim the body to the fields the agent needs before shipping if you can.
 
-## 4. Ingest from PowerShell (Windows PowerShell 5.1 and PowerShell 7)
+## 4. Ingest from PowerShell (Windows PowerShell 5.1 and PowerShell 7) → events.ingest
 
 ```powershell
 $ingest = '<rpc.ingest>'
@@ -245,14 +242,16 @@ $event  = @{ input = @{
 } }
 $reply = Invoke-RestMethod -Method Post -Uri $ingest -Headers @{ Authorization = $auth } `
          -ContentType 'application/json' -Body ($event | ConvertTo-Json -Depth 10)
-"delivered: $($reply.output.delivered -join ', ')"
+"accepted: $($reply.output.accepted)"
 ```
 
 `ConvertTo-Json` cuts nested objects at depth 2 by default: always pass `-Depth`.
 
-## 5. n8n as the receiver (no code)
+## 5. n8n as the sender (no code)
 
-Use a *Webhook* node, then an *HTTP Request* node: `POST <rpc.ingest>` with Basic auth (credential `opencode` + password) and this body:
+Use a *Webhook* node, then an *HTTP Request* node that delivers the call:
+- **To a callback** (apex stores it until read): `POST <callback url>` with header `X-Apex-Token` set from the callback secret, a credential you store in n8n as the sender's own secret. Body: the original payload.
+- **To events.ingest**: `POST <rpc.ingest>` with Basic auth (credential `opencode` + password) and this body:
 
 ```
 {"input":{"source":"github","type":"{{$json.headers['x-github-event']}}","eventID":"github:{{$json.headers['x-github-delivery']}}","payload":{{JSON.stringify($json.body)}}}}

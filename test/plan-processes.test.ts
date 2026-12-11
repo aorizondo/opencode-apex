@@ -24,13 +24,21 @@ const check = (name: string, ok: boolean, detail?: unknown) => {
   }
 }
 
-// /proc falso: <root>/<pid>/cmdline y <root>/<pid>/stat
-const fakeProc = (entries: Record<number, { cmd: string; state?: string }>): string => {
+// /proc falso: <root>/<pid>/cmdline y <root>/<pid>/stat (campos 3..22 reales: estado, ppid, sesión, starttime)
+interface FakeEntry {
+  cmd: string
+  state?: string
+  ppid?: number
+  start?: number
+  sid?: number
+}
+const fakeProc = (entries: Record<number, FakeEntry>): string => {
   const root = mkdtempSync(join(tmpdir(), "apex-fake-proc-"))
-  for (const [pid, { cmd, state = "S" }] of Object.entries(entries)) {
+  for (const [pid, { cmd, state = "S", ppid = 1, start = 1000 + Number(pid), sid = 1 }] of Object.entries(entries)) {
     mkdirSync(join(root, pid), { recursive: true })
     writeFileSync(join(root, pid, "cmdline"), cmd.split(" ").join("\0") + "\0")
-    writeFileSync(join(root, pid, "stat"), `${pid} (${cmd.split(" ")[0]}) ${state} 1 1 1 0 -1`)
+    const fields = [state, ppid, 1, sid, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 0, 1, 0, start]
+    writeFileSync(join(root, pid, "stat"), `${pid} (${cmd.split(" ")[0]}) ${fields.join(" ")}`)
   }
   return root
 }
@@ -58,14 +66,51 @@ console.log("registro por árbol")
 P.resetProcessesForTest()
 P.linkSession("ses_child", "ses_root")
 check("sesión hija ligada a su raíz", P.rootOfSession("ses_child") === "ses_root" && P.rootOfSession("ses_other") === undefined)
-P.recordProcess("ses_root", { pid: 4101, head: "node server.js", sessionID: "ses_child", startedAt: 1, ports: [3000] })
-P.recordProcess("ses_root", { pid: 4100, head: "sleep 47", sessionID: "ses_root", startedAt: 2, ports: [] })
+P.recordProcess("ses_root", { pid: 4101, head: "node server.js", sessionID: "ses_child", startedAt: 1, ports: [3000], identity: P.processIdentity(4101, proc) })
+P.recordProcess("ses_root", { pid: 4100, head: "sleep 47", sessionID: "ses_root", startedAt: 2, ports: [], identity: P.processIdentity(4100, proc) })
 check("registro: lista los vivos de la raíz", P.taskProcesses("ses_root", proc).map((p: { pid: number }) => p.pid).sort().join(",") === "4100,4101", P.taskProcesses("ses_root", proc))
 check("solo el árbol: otra raíz no ve sus PIDs", P.ownedPIDs("ses_other", proc).size === 0)
 check("parar: solo un PID registrado del árbol", P.markStopped("ses_root", 4100) === true && P.markStopped("ses_root", 7777) === false)
 check("parado: sale de los dueños", !P.ownedPIDs("ses_root", proc).has(4100) && P.ownedPIDs("ses_root", proc).has(4101))
 const dead = fakeProc({ 4101: { cmd: "node server.js", state: "Z" } })
 check("muerto: al leer, sale del registro", P.taskProcesses("ses_root", dead).length === 0 && P.taskProcesses("ses_root", dead).length === 0)
+
+console.log("huella: PID reutilizado, otra orden, otra sesión, padre")
+{
+  // El registro se toma de `proc` (4100: "sleep 47", padre 1, sesión 1, arranque 5100).
+  const recordOn = (root: string, sessionID: string, source: string, pid = 4100) => {
+    P.recordProcess(sessionID, { pid, head: "sleep 47", sessionID, startedAt: 1, ports: [], identity: P.processIdentity(pid, source) })
+  }
+  recordOn(proc, "ses_same", proc)
+  check("huella: el mismo proceso sigue siendo del árbol", P.ownedPIDs("ses_same", proc).has(4100))
+
+  const reused = fakeProc({ 4100: { cmd: "sleep 47", start: 7777 } })
+  recordOn(proc, "ses_reuse", proc)
+  check("PID reutilizado (otro arranque): no es del árbol", !P.ownedPIDs("ses_reuse", reused).has(4100))
+  const guardCfg = { mode: "enforce", fallback: "keep", keep: 10, agents: {} } as never
+  const killOf4100 = { agent: "fixer", action: "shell", resources: ["kill 4100"], incoming: "ask", opaque: false } as never
+  check("PID reutilizado: el guard no lo deja matar", G.decide(guardCfg, killOf4100, { projectDir: "/work/app", home: "/home/x" }, P.ownedPIDs("ses_reuse", reused)).effect === "ask")
+
+  const otherCmd = fakeProc({ 4100: { cmd: "sleep 99" } })
+  recordOn(proc, "ses_cmd", proc)
+  check("misma PID, otra orden: no es del árbol", !P.ownedPIDs("ses_cmd", otherCmd).has(4100))
+
+  const otherSession = fakeProc({ 4100: { cmd: "sleep 47", sid: 9 } })
+  recordOn(proc, "ses_sid", proc)
+  check("misma orden en otra sesión de shell: no es del árbol", !P.ownedPIDs("ses_sid", otherSession).has(4100))
+
+  // Misma orden idéntica, padre registrado vivo: si el proceso ya cuelga de otro padre, no casa.
+  const underParent = fakeProc({ 4100: { cmd: "sleep 47", ppid: 4300 }, 4300: { cmd: "bash -c run" } })
+  P.recordProcess("ses_parent", { pid: 4100, head: "sleep 47", sessionID: "ses_parent", startedAt: 1, ports: [], identity: P.processIdentity(4100, underParent) })
+  const moved = fakeProc({ 4100: { cmd: "sleep 47", ppid: 4200 }, 4300: { cmd: "bash -c run" }, 4200: { cmd: "bash -c other" } })
+  check("padre registrado vivo y cadena distinta: no es del árbol", !P.ownedPIDs("ses_parent", moved).has(4100))
+  const orphan = fakeProc({ 4100: { cmd: "sleep 47", ppid: 1 } })
+  check("padre registrado muerto (huérfano): no detectable, sigue siendo del árbol", P.ownedPIDs("ses_parent", orphan).has(4100))
+
+  P.recordProcess("ses_noid", { pid: 4100, head: "sleep 47", sessionID: "ses_noid", startedAt: 1, ports: [] })
+  check("sin huella registrada: nunca es del árbol", P.ownedPIDs("ses_noid", proc).size === 0 && P.taskProcesses("ses_noid", proc).length === 1)
+  check("identidad: arranque y línea de comando", JSON.stringify(P.processIdentity(4100, proc)) === JSON.stringify({ startTime: "5100", cmdline: "sleep 47", ppid: 1, session: 1 }), P.processIdentity(4100, proc))
+}
 
 console.log("kill permitido solo a los PIDs del árbol (guard)")
 const config = { mode: "enforce", fallback: "keep", keep: 10, agents: {} } as never

@@ -173,6 +173,22 @@
     "mcp": {}
   },
 
+  // plan: the task list kept from delegations (docs/design/PLAN.md, `modules.plan`)
+  "plan": {
+    // Recite the open plan in every root request: always | after-compaction | off
+    "recite": "after-compaction",
+    // Root turns with an open plan and no delegation before the plan is recalled (0 = never)
+    "reminderEvery": 6,
+    // Plans also in <project>/.opencode/plan (plan mode permissions and board)
+    "projectDir": true,
+    // Warn when a step is delegated while the steps it waits for are unfinished: warn | block | off
+    "dependencies": "warn",
+    // Note when an idle root session still has unfinished steps
+    "closeCheck": true,
+    // Plans of this many steps or more ask the prompt to register the list
+    "minSteps": 3
+  },
+
   "events": {
     "routing": "all",
     // Everything enters through the server's RPC (POST /api/rpc/apex/<method>,

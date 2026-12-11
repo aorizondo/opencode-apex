@@ -20,6 +20,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { daemonPaths } from "./daemon/shared.js"
 import { ensureDaemon, hasRegistryEntries, serverTarget, type DaemonClient } from "./core/daemon-client.js"
 import type { ServerEndpoint } from "./core/server-endpoint.js"
+import { callbackToolDefinitions } from "./core/callback-tools.js"
 import { DEPRECATED_TOOL, deprecated, EVENTS_DEPRECATION, EVENTS_DEPRECATION_KEY } from "./core/deprecation.js"
 
 interface EndpointsInput {
@@ -311,6 +312,9 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
         return { ...state, log: paths.log, home: paths.home }
       },
     })
+
+    // apex_callback_create/list/delete/read: callbacks de este proyecto (core/callback-tools.ts).
+    for (const def of callbackToolDefinitions({ version: input.version, directory })) yield* tool(def)
   })
 }
 

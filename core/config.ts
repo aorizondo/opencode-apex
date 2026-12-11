@@ -585,9 +585,11 @@ const planConfigSchema = z.object({
   // Al delegar un paso que espera a otros sin terminar: warn avisa y delega, block no delega, off no hace nada.
   dependencies: z.enum(["warn", "block", "off"]).default("warn"),
   // Recitado: bloque del plan al final de cada petición de la raíz (always, after-compaction o off; docs/design/PLAN.md).
-  recite: z.enum(["always", "after-compaction", "off"]).default("off"),
+  recite: z.enum(["always", "after-compaction", "off"]).default("after-compaction"),
   // Modo Plan: los planes van también en <proyecto>/.opencode/plan (permiso, texto y tablero; core/plan-path.ts).
   projectDir: z.boolean().default(true),
+  // Turnos de la raíz con plan abierto y sin delegar tras los que se recuerda el plan (0 = nunca).
+  reminderEvery: z.number().int().min(0).default(6),
 })
 
 // Apex notes (core/notes.ts, core/ephemeral-notes.ts): a wake note's turn leaves the model context once done.

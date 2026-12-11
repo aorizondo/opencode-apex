@@ -9,6 +9,7 @@
 
 import { spawn } from "node:child_process"
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:fs"
+import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { daemonPaths, type DaemonInfo, type DaemonPaths, type ServerTarget } from "../daemon/shared.js"
 import type { ServerEndpoint } from "./server-endpoint.js"
@@ -151,12 +152,23 @@ function client(info: DaemonInfo): DaemonClient {
   return { info, request: (method, path, body) => call(info, method, path, body) }
 }
 
-/** ¿Hay algo que mantener? (sin registro no se lanza nada al cargar el plugin). */
+/** ¿Hay algo que mantener? (sin registro no se lanza nada al cargar el plugin). Callbacks cuentan: su listener vive en el daemon. */
 export function hasRegistryEntries(paths: DaemonPaths = daemonPaths()): boolean {
-  if (!existsSync(paths.registry)) return false
+  const registered = (() => {
+    if (!existsSync(paths.registry)) return false
+    try {
+      const registry = JSON.parse(readFileSync(paths.registry, "utf8")) as Record<string, unknown[] | undefined>
+      return ["tunnels", "webhooks", "panels"].some((key) => (registry[key]?.length ?? 0) > 0)
+    } catch {
+      return false
+    }
+  })()
+  if (registered) return true
+  const callbacksIndex = join(paths.home, "callbacks", "index.json")
+  if (!existsSync(callbacksIndex)) return false
   try {
-    const registry = JSON.parse(readFileSync(paths.registry, "utf8")) as Record<string, unknown[] | undefined>
-    return ["tunnels", "webhooks", "panels"].some((key) => (registry[key]?.length ?? 0) > 0)
+    const index = JSON.parse(readFileSync(callbacksIndex, "utf8")) as { callbacks?: unknown[] }
+    return (index.callbacks?.length ?? 0) > 0
   } catch {
     return false
   }
