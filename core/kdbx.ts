@@ -188,11 +188,15 @@ function applyRecordToEntry(kdbxweb: KdbxwebModule, entry: KdbxEntry, record: Kd
   entry.times.update()
 }
 
-function collectEntries(kdbxweb: KdbxwebModule, group: KdbxGroup, path: string[] = []): KdbxEntryRecord[] {
+/** Un grupo de la papelera de reciclaje (en cualquier nivel): sus entradas no existen para apex (un borrado no devuelve nada). */
+type InBin = (group: KdbxGroup) => boolean
+
+function collectEntries(kdbxweb: KdbxwebModule, group: KdbxGroup, path: string[] = [], inBin: InBin = () => false): KdbxEntryRecord[] {
+  if (inBin(group)) return []
   const currentPath = group.name ? [...path, group.name] : path
   const out: KdbxEntryRecord[] = []
   for (const entry of group.entries) out.push(entryToRecord(kdbxweb, entry, currentPath.join("/")))
-  for (const sub of group.groups) out.push(...collectEntries(kdbxweb, sub, currentPath))
+  for (const sub of group.groups) out.push(...collectEntries(kdbxweb, sub, currentPath, inBin))
   return out
 }
 
@@ -200,8 +204,10 @@ function findEntry(
   kdbxweb: KdbxwebModule,
   db: Kdbx,
   match: (entry: KdbxEntry) => boolean,
+  inBin: InBin = () => false,
 ): { entry: KdbxEntry; group: KdbxGroup } | null {
   const walk = (group: KdbxGroup): { entry: KdbxEntry; group: KdbxGroup } | null => {
+    if (inBin(group)) return null
     for (const entry of group.entries) if (match(entry)) return { entry, group }
     for (const sub of group.groups) {
       const found = walk(sub)
@@ -250,13 +256,14 @@ export async function openKdbxStore(options: OpenKdbxOptions): Promise<KdbxStore
     if (!options.createIfMissing) throw new Error(`KDBX no existe: ${path}`)
     db = kdbxweb.Kdbx.create(credentials, options.dbName ?? "credentials")
   }
-  // Almacén gestionado por apex: sin papelera, los borrados son reales.
-  db.meta.recycleBinEnabled = false
-
-  const entries = (): KdbxEntryRecord[] => {
+  // La papelera es la del usuario: apex no cambia su ajuste. Si está activa, un borrado va a la papelera
+  // (db.remove de kdbxweb) y la entrada deja de existir para apex.
+  const inBin: InBin = (group) => {
     const recycle = db.meta.recycleBinUuid
-    return db.groups.filter((g) => !(recycle && g.uuid.equals(recycle))).flatMap((g) => collectEntries(kdbxweb, g))
+    return !!recycle && group.uuid.equals(recycle)
   }
+
+  const entries = (): KdbxEntryRecord[] => db.groups.flatMap((g) => collectEntries(kdbxweb, g, [], inBin))
 
   const get = (name: string): KdbxEntryRecord | undefined => entries().find((e) => e.name === name)
 
@@ -282,9 +289,11 @@ export async function openKdbxStore(options: OpenKdbxOptions): Promise<KdbxStore
 
   const set = (record: KdbxEntryRecord): void => {
     const found = record.uuid
-      ? findEntry(kdbxweb, db, (entry) => entry.uuid.toString() === record.uuid)
-      : findEntry(kdbxweb, db, (entry) => readField(kdbxweb, entry, "Title") === record.name)
+      ? findEntry(kdbxweb, db, (entry) => entry.uuid.toString() === record.uuid, inBin)
+      : findEntry(kdbxweb, db, (entry) => readField(kdbxweb, entry, "Title") === record.name, inBin)
     if (found) {
+      // Como KeePassXC: la versión anterior queda en el historial de la entrada.
+      found.entry.pushHistory()
       applyRecordToEntry(kdbxweb, found.entry, record)
       return
     }
@@ -293,8 +302,9 @@ export async function openKdbxStore(options: OpenKdbxOptions): Promise<KdbxStore
   }
 
   const remove = (name: string): boolean => {
-    const found = findEntry(kdbxweb, db, (entry) => readField(kdbxweb, entry, "Title") === name)
+    const found = findEntry(kdbxweb, db, (entry) => readField(kdbxweb, entry, "Title") === name, inBin)
     if (!found) return false
+    // Con la papelera activa, kdbxweb la mueve allí; sin ella, la borra.
     db.remove(found.entry)
     return true
   }

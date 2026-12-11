@@ -77,7 +77,26 @@ console.log("\n3. Ida y vuelta con valores difíciles")
     const creds = new kdbxweb.Credentials(kdbxweb.ProtectedValue.fromString("xml-pass"), null)
     const raw = readFileSync(path)
     const loaded = await kdbxweb.Kdbx.load(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer, creds)
-    check("la papelera queda desactivada en el fichero", loaded.meta.recycleBinEnabled === false)
+    {
+      // Una base con la papelera ACTIVA (ajuste del usuario): apex la deja así y los borrados van a la papelera.
+      const binPath = join(dir, "bin.kdbx")
+      const binDb = kdbxweb.Kdbx.create(creds, "credentials")
+      binDb.meta.recycleBinEnabled = true
+      writeFileSync(binPath, Buffer.from(await binDb.save()))
+      const bin = await openKdbxStore({ path: binPath, password: "xml-pass", createIfMissing: false })
+      bin.set({ name: "keep-me", username: "", password: "keep-secret-value-1", url: "", notes: "", fields: {}, protectedFields: [], kind: "generic" })
+      bin.set({ name: "keep-me", username: "", password: "keep-secret-value-2", url: "", notes: "", fields: {}, protectedFields: [], kind: "generic" })
+      bin.remove("keep-me")
+      writeFileSync(binPath, Buffer.from(await bin.bytes()))
+      const binRaw = readFileSync(binPath)
+      const reread = await kdbxweb.Kdbx.load(binRaw.buffer.slice(binRaw.byteOffset, binRaw.byteOffset + binRaw.byteLength) as ArrayBuffer, creds)
+      check("con la papelera del usuario activa, sigue activa", reread.meta.recycleBinEnabled === true, reread.meta.recycleBinEnabled)
+      const binGroup = reread.meta.recycleBinUuid ? reread.getGroup(reread.meta.recycleBinUuid) : undefined
+      check("el borrado va a la papelera (no se pierde del fichero)", (binGroup?.entries.length ?? 0) === 1, binGroup?.entries.length)
+      const reopened = await openKdbxStore({ path: binPath, password: "xml-pass", createIfMissing: false })
+      check("para apex la entrada borrada ya no existe", reopened.get("keep-me") === undefined)
+      check("el historial de KeePassXC conserva la versión anterior (pushHistory al editar)", (binGroup?.entries[0]?.history.length ?? 0) >= 1, binGroup?.entries[0]?.history.length)
+    }
     // Segunda vuelta: escribir lo leído no cambia los valores.
     again.set({ ...back!, notes: "changed" })
     writeFileSync(path, Buffer.from(await again.bytes()))

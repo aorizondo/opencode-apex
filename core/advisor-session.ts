@@ -1069,6 +1069,7 @@ export async function requestAdvisorDecision(
         text,
         delivery: "steer",
         resume: true,
+        metadata: { [APEX_DELIVERED_META]: "advisor" },
       } as never),
     )
   } catch (error) {

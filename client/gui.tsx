@@ -38,8 +38,8 @@ import {
 } from "../rpc-ui.js"
 import css from "./gui.css?inline"
 
-/** Respuesta de `cred.submit` / `cred.cancel`. Nunca lleva valores. */
-type CredAck = { status?: string; error?: string }
+/** Respuesta de `cred.submit` / `cred.cancel`. Solo un show aprobado lleva `items` (con valores), a esta respuesta. */
+type CredAck = { status?: string; error?: string; items?: { name: string; field: string; value: string }[] }
 
 /** Tiempo de vida de lo mostrado (`show`): igual que el TTL del servidor. */
 const CRED_SHOW_TTL_MS = 5 * 60_000
@@ -568,24 +568,17 @@ function CredEntryDialog(props: { ctx: Context; granted: CredClaimGranted; send:
 }
 
 /** Caja de `show`: los valores solo se pintan aquí. Se cierra con el TTL; al cerrar se acusa y se borra. */
-function CredShowDialog(props: { ctx: Context; granted: CredClaimGranted; send: CredSend; done: () => void }) {
+/** Valores de un show ya aprobado (llegan en la respuesta de `cred.submit`). Se cierra sin más llamadas. */
+function CredShowDialog(props: { ctx: Context; granted: CredClaimGranted; items: { name: string; field: string; value: string }[]; done: () => void }) {
   const ui = props.ctx.ui
-  let settled = false
   const timer = setTimeout(() => props.done(), CRED_SHOW_TTL_MS)
-  onCleanup(() => {
-    clearTimeout(timer)
-    if (!settled) {
-      settled = true
-      void props.send("cred.submit").catch(() => undefined)
-    }
-    props.granted.items = undefined
-  })
+  onCleanup(() => clearTimeout(timer))
 
   return (
     <div style={CRED_BOX}>
       <strong>{props.granted.name}</strong>
       <Show when={props.granted.reason}>{(reason) => <p class="apex-plan-muted">{reason()}</p>}</Show>
-      <For each={props.granted.items ?? []}>
+      <For each={props.items}>
         {(item) => (
           <div style={CRED_BOX}>
             <span class="apex-plan-muted">{item.field}</span>
@@ -597,11 +590,7 @@ function CredShowDialog(props: { ctx: Context; granted: CredClaimGranted; send: 
         <ui.Button
           size="small"
           variant="ghost"
-          onClick={() => {
-            settled = true
-            void props.send("cred.submit").catch(() => undefined)
-            props.done()
-          }}
+          onClick={() => props.done()}
         >
           Close
         </ui.Button>
@@ -611,7 +600,14 @@ function CredShowDialog(props: { ctx: Context; granted: CredClaimGranted; send: 
 }
 
 /** Caja de aprobación: opciones del servidor y, si lo pide, una casilla de escrituras (decide la persona). */
-function CredApproveDialog(props: { ctx: Context; granted: CredClaimGranted; send: CredSend; done: () => void }) {
+function CredApproveDialog(props: {
+  ctx: Context
+  granted: CredClaimGranted
+  send: CredSend
+  done: () => void
+  /** Recibe la respuesta del submit (un show aprobado trae ahí sus valores). */
+  onAnswer?: (option: string, ack: CredAck) => void
+}) {
   const ui = props.ctx.ui
   const [writes, setWrites] = createSignal(false)
   let settled = false
@@ -624,7 +620,10 @@ function CredApproveDialog(props: { ctx: Context; granted: CredClaimGranted; sen
   const answer = (option: string) => {
     if (settled) return
     settled = true
-    void props.send("cred.submit", { option, writes: props.granted.writesCheckbox === true && writes() }).catch(() => undefined)
+    void props
+      .send("cred.submit", { option, writes: props.granted.writesCheckbox === true && writes() })
+      .then((ack) => props.onAnswer?.(option, ack))
+      .catch(() => undefined)
     props.done()
   }
 
@@ -674,7 +673,20 @@ async function openCredRequest(ctx: Context, serverID: string, request: CredRequ
   if (granted.kind === "entry") {
     ctx.dialogs.open((dialog) => <CredEntryDialog ctx={ctx} granted={granted} send={send} done={() => dialog.close()} />)
   } else if (granted.kind === "show") {
-    ctx.dialogs.open((dialog) => <CredShowDialog ctx={ctx} granted={granted} send={send} done={() => dialog.close()} />)
+    // Deny first; the values come back only in the reply to the submit that approves "show".
+    ctx.dialogs.open((dialog) => (
+      <CredApproveDialog
+        ctx={ctx}
+        granted={granted}
+        send={send}
+        done={() => dialog.close()}
+        onAnswer={(option, ack) => {
+          if (option === "show" && ack.items) {
+            ctx.dialogs.open((next) => <CredShowDialog ctx={ctx} granted={granted} items={ack.items ?? []} done={() => next.close()} />)
+          }
+        }}
+      />
+    ))
   } else {
     ctx.dialogs.open((dialog) => <CredApproveDialog ctx={ctx} granted={granted} send={send} done={() => dialog.close()} />)
   }

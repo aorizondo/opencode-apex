@@ -23,7 +23,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { compilePatterns, DEFAULT_BUNDLES, type PatternDefinition } from "./core/patterns.js"
 import { createRedactEngine, type RedactEngine } from "./core/redact.js"
 import { resolveKey } from "./core/crypto.js"
-import { getActiveCredStore, setCredMarkerSource, setCredRedactor } from "./core/cred.js"
+import { activeCredPatterns, setCredMarkerSource, setCredRedactor } from "./core/cred.js"
 import type { RedactConfig } from "./core/config.js"
 import { countDistinctStat, countStat } from "./core/tour-stats.js"
 
@@ -79,7 +79,7 @@ export function compileRedactConfig(config: RedactConfig): CompiledRedact {
   // Getter: suma los literales del .kdbx (cred.ts → core/cred.ts) en cada redacción,
   // sin recompilar el motor cuando se da de alta un secreto nuevo.
   const engine = createRedactEngine({
-    patterns: () => [...patterns, ...(getActiveCredStore()?.patterns() ?? [])],
+    patterns: () => [...patterns, ...activeCredPatterns()],
     allowlist,
     prefix: config.prefix,
     suffix: config.suffix,
@@ -114,7 +114,7 @@ export function register(
 
     // Motores precompilados para el RPC (evita recompilar y re-resolver la clave
     // en cada llamada).
-    const rpcPatterns = () => [...patterns, ...(getActiveCredStore()?.patterns() ?? [])]
+    const rpcPatterns = () => [...patterns, ...activeCredPatterns()]
     const rpcEngines = {
       strict: createRedactEngine({
         patterns: rpcPatterns, allowlist, prefix: config.prefix, suffix: config.suffix,

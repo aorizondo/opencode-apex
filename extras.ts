@@ -60,15 +60,30 @@ export function planExtras(extras: ExtrasConfig, cred: (CredConfig & { enabled?:
   }
 
   for (const [name, config] of Object.entries(extras.mcp)) {
+    // Nunca se inyecta credential-use (apex gestiona el KDBX): su entrada solo bloquea las escrituras (M6).
+    if (name === CREDENTIAL_USE_SERVER) {
+      warnings.push(
+        `extras.mcp.${CREDENTIAL_USE_SERVER} is not injected: apex manages the credential file itself, and apex refuses to write it while this entry is configured. Remove that entry`,
+      )
+      continue
+    }
     if (servers[name]) warnings.push(`extras.mcp.${name} replaces the preset with the same name`)
     servers[name] = { ...config } as McpServerConfig
   }
-  if (extras.mcp[CREDENTIAL_USE_SERVER]) {
-    warnings.push(
-      `extras.mcp.${CREDENTIAL_USE_SERVER} is configured: apex refuses to write the credential file while it is (credential-use would overwrite it). Remove that entry`,
-    )
-  }
   return { servers, warnings }
+}
+
+/**
+ * Con el módulo extras apagado: solo mira si OpenCode trae un credential-use (M6). No añade nada.
+ */
+export function registerCredentialUseGuard(ctx: Plugin.Context): Effect.Effect<void, never, Scope.Scope> {
+  return Effect.gen(function* () {
+    const mcp = (ctx as { mcp?: Plugin.Context["mcp"] }).mcp
+    if (!mcp?.transform) return
+    yield* mcp.transform((editor) => {
+      if (editor.get(CREDENTIAL_USE_SERVER)) markCredentialUseSeen()
+    })
+  })
 }
 
 export function register(

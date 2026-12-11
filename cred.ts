@@ -17,8 +17,8 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { resolveKey } from "./core/crypto.js"
-import { createCredStore, getActiveCredStore, getCredRedactor, secretValuesOf, setActiveCredStore, type CredEntry, type CredStore } from "./core/cred.js"
-import { CredFile, type CredChange } from "./core/cred-store.js"
+import { addActiveCredStore, createCredStore, getCredRedactor, removeActiveCredStore, secretValuesOf, type CredEntry, type CredStore } from "./core/cred.js"
+import { CredFile, realPathOf, type CredChange } from "./core/cred-store.js"
 import { credentialUseWriteRefusal, type CredentialUseMapping } from "./core/cred-migrate.js"
 import { registerCredCapture } from "./core/cred-capture.js"
 import { credToolSpecs, type CredProxyPort, type CredUiPort } from "./core/cred-tools.js"
@@ -171,7 +171,8 @@ export function fileConfigOf(config: CredConfigInput, mapping?: CredentialUseMap
     createIfMissing,
     group: config.group,
     watch: config.kdbx.watch,
-    writeGuard: credentialUseWriteRefusal,
+    // M6: aunque extras esté apagado, un credential-use configurado (extras.mcp o la config de OpenCode) bloquea la escritura.
+    writeGuard: () => credentialUseWriteRefusal(mapping),
   }
 }
 
@@ -193,8 +194,12 @@ export function register(ctx: Plugin.Context, config: CredConfigInput, options: 
       })
       // Cada cambio (escritura propia o externa): índice al día y aviso en el bus, sin valores.
       file.onChange((changes) => {
+        // Antes de reindexar: el valor y los datos que tenía cada entrada cambiada o borrada.
+        const previous = new Map<string, CredEntry | undefined>()
+        for (const change of changes) if (change.action !== "added") previous.set(change.name, store.get(change.name))
         void file
           .read((kdbx) => syncKdbxToStore(kdbx, store))
+          .then(() => revokeChangedProxies(previous, store, realPathOf(file.path), options.proxy ?? UNWIRED_PROXY))
           .catch((error) => console.warn(`[apex.cred] could not refresh the index: ${String((error as Error)?.message ?? error)}`))
         emitChanges(changes)
       })
@@ -220,14 +225,40 @@ export function register(ctx: Plugin.Context, config: CredConfigInput, options: 
       if (persisted && typeof persisted === "object") store.load(persisted as Record<string, string>)
     }
 
-    setActiveCredStore(store)
+    // Varias ubicaciones pueden vivir en el mismo proceso: cada una aporta su almacén (H2).
+    addActiveCredStore(store)
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
         file?.close()
-        if (getActiveCredStore() === store) setActiveCredStore(null)
+        removeActiveCredStore(store)
       }),
     )
   })
+}
+
+/**
+ * Un cambio externo (KeePassXC u otra app) que cambia URL, tipo, secreto o nombre de una entrada, o la
+ * borra, revoca sus proxies (review cred.ts:195). Un cambio de nombre llega como borrado del nombre viejo.
+ */
+export async function revokeChangedProxies(
+  previous: Map<string, CredEntry | undefined>,
+  store: CredStore,
+  kdbxRealpath: string,
+  proxy: CredProxyPort,
+): Promise<void> {
+  const revokes: Promise<unknown>[] = []
+  for (const [name, old] of previous) {
+    if (!old?.uuid) continue
+    const now = store.get(name)
+    const changed =
+      !now ||
+      now.url !== old.url ||
+      (now.kind ?? "") !== (old.kind ?? "") ||
+      secretValuesOf(now).join("\0") !== secretValuesOf(old).join("\0")
+    if (!changed) continue
+    revokes.push(proxy.revoke({ kdbxRealpath, entryUuid: old.uuid }).catch(() => undefined))
+  }
+  await Promise.all(revokes)
 }
 
 function emitChanges(changes: CredChange[]): void {

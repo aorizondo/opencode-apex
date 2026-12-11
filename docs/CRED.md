@@ -35,15 +35,17 @@ the group `cred.group` (default `credential-use`).
 | `apex_cred_add` | Adds an entry. The person types the secret, or checks the one the agent proposes. | Person (form) |
 | `apex_cred_edit` | Changes an entry. An empty secret keeps the current one. | Person (form) |
 | `apex_cred_remove` | Deletes an entry and closes its proxies. | Person (approval) |
-| `apex_cred_show` | Shows secrets **to the person** (dialog or local page, 5 minutes). The model gets counts and missing names only. | Person |
-| `apex_cred_reveal` | Gives the model the secret's `[SECRET:…]` marker. **Full disclosure**, see below. | Person, each read |
+| `apex_cred_show` | Shows secrets **to the person** after they approve it (Deny first), in the panel or TUI dialog, 5 minutes. The model gets counts and missing names only. | Person (approval) |
+| `apex_cred_reveal` | Gives the model the secret's `[SECRET:…]` marker. **Full disclosure**, see below. | Person, each read (Deny first) |
 | `apex_cred_proxy_open` | Opens a local proxy that adds the credential's authentication. | Person (approval) |
 | `apex_cred_proxy_list` | Open proxies. The URL is shown only in the session that opened the proxy. | — |
 | `apex_cred_proxy_close` | Closes a proxy by name or id. | — |
 
 Approvals for reveal, show, remove and proxy writes are the person's only. There is no AI advisor
 and no remembered grant for them. Proxy approvals are per request: each `proxy_open` asks again.
-Every one of these is answered in the apex panel (Desktop) or the TUI dialog, never in the chat.
+Every one of these is answered in the apex panel (Desktop) or the TUI dialog, never in the chat, and the first option is always the refusal (Deny or Keep).
+
+Show is an approval too, and nothing leaves before it: the claim for a show request carries the entry names and fields only. The values travel in the reply to the one submit that approves "show", to the UI that approved; a denial or a timeout returns none.
 With no panel or dialog connected they are refused at once (`no-ui`) and the tool tells the model
 the person must open Desktop or the TUI. Only secret entry (`apex_cred_add`, `apex_cred_edit`) falls
 back to a native form, in the web app: that is the accepted risk for typing a secret there.
@@ -57,6 +59,14 @@ through each stored literal first, so a value never appears in the public `cred.
 (a command, a file) hands the real value to that tool, and whatever the tool does with it, the
 model can see. Use it only when a proxy cannot do the job, and prefer `apex_cred_show`, which never
 gives the value to the model.
+
+### What the approvals do not cover
+
+The approvals are a human-in-the-loop boundary against the model acting alone through its tools. They are
+**not** a boundary against a compromised shell: a process running as the same OS user, with access to the
+server's password, can claim a request, submit it, read show values and POST prompts. The control-plane rules
+that would narrow that are postponed by the owner. Do not treat an approval as protection against local code
+running as you.
 
 ## Proxies
 
@@ -102,6 +112,14 @@ value is never kept in the session. Rules:
 - Escapes inside the value: `\]` and `\\`.
 - A malformed `[secret:` refuses the prompt. Prompts with agent, file or skill mentions are refused too.
 - If the file cannot be written, the prompt is refused: the raw text is never stored.
+- Only in the person's root session. A `[secret:` marker in a sub-session is refused: the model writes
+  sub-session prompts, and a credential is the person's to give.
+- Prompts apex sends itself (advisor, librarian, automations, webhooks, tools.run) carry apexDelivered
+  metadata: they are never captured, even when they quote a third party's `name=[secret:…]`.
+- A reference `name=[secret:name]` (the form capture leaves behind) is not a new secret: it is neither stored
+  nor refused.
+- After a capture the new entry reaches the redaction index at once. The value and its encoded forms are
+  removed from the text and from every metadata string.
 
 ## File safety
 
@@ -126,6 +144,11 @@ The file is a normal KeePass database. You can keep it open in KeePassXC while a
   can put its older copy back.
 - apex writes its entries to the group `credential-use` (`cred.group`). The kind is the custom attribute
   `apex:kind`; protected custom attributes stay protected.
+- apex does not change the recycle-bin setting of your file. With the bin on, a removed entry goes to the bin
+  and apex no longer sees it; with the bin off, a removal is final.
+- Each edit keeps the previous version in the entry's history, as KeePassXC does.
+- An edit made in KeePassXC that changes an entry's secret, URL, kind or name (or deletes it) closes that
+  entry's open proxies.
 - apex never overwrites a save made by KeePassXC: if one lands between apex's read and its rename, apex
   reopens the file and applies the change once. If KeePassXC saves again in that moment too, apex fails
   and writes nothing: run the tool again.
@@ -149,6 +172,10 @@ process: `{ changes: [{ action: "added"|"updated"|"removed", name, source: "tool
 `credential` holds public metadata only, never a value.
 
 ## Migrating from credential-use
+
+apex never runs credential-use, even when an entry with that name is in `extras.mcp`: the entry is not
+injected, and apex logs why. While a credential-use entry is configured (in apex's `extras.mcp` or in
+OpenCode's MCP configuration), apex refuses to write the file, whether `modules.extras` is on or off.
 
 See [MIGRATION-2.1.md](MIGRATION-2.1.md). For the tools, the proxies and the file format see the sections above. In short: remove the `credential-use` MCP entry (apex refuses
 to write while it is configured), and point `cred.kdbx` at the same file.

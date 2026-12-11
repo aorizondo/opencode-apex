@@ -66,7 +66,12 @@ export interface CredUiOptions {
   fallbackMs?: number
 }
 
-export type CredReply = { status: "accepted" | "cancelled" | "gone" | "refused" | "invalid" | "error"; error?: string }
+/** Respuesta de `cred.submit` / `cred.cancel`. Solo un show aprobado lleva `items` (con valores), y solo a esa llamada. */
+export type CredReply = {
+  status: "accepted" | "cancelled" | "gone" | "refused" | "invalid" | "error"
+  error?: string
+  items?: { name: string; field: string; value: string }[]
+}
 
 export interface CredUi {
   readonly port: CredUiPort
@@ -223,10 +228,11 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
     if (pending.head.reason) event.reason = pending.head.reason
     if (pending.kind === "entry") event.fields = pending.fields.map(publicField)
     if (pending.kind === "show") event.items = pending.items.map(({ name, field }) => ({ name, field }))
-    if (pending.kind === "approve") {
+    // Deny first in every human decision (show included): the first option is the default in the GUI and TUI.
+    if (pending.kind === "approve" || pending.kind === "show") {
       event.options = pending.options.map((option) => ({ id: option.id, label: option.label }))
-      event.writesCheckbox = pending.writesCheckbox
     }
+    if (pending.kind === "approve") event.writesCheckbox = pending.writesCheckbox
     return event
   }
 
@@ -324,6 +330,10 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
           directory: input.directory,
           head: { name: input.items[0]?.name ?? "", reason: input.reason },
           items: input.items.map((item) => ({ name: item.name, field: item.field, value: item.value })),
+          options: [
+            { id: "deny", label: "Deny" },
+            { id: "show", label: "Show the values" },
+          ],
         },
         Number.isFinite(input.ttlMs) && input.ttlMs > 0 ? input.ttlMs : SHOW_TTL_MS,
       )
@@ -366,7 +376,10 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
         ...(pending.head.reason ? { reason: pending.head.reason } : {}),
       }
       if (pending.kind === "entry") return { ...reply, fields: pending.fields.map((field) => ({ ...publicField(field), ...(field.value !== undefined ? { value: field.value } : {}) })) }
-      if (pending.kind === "show") return { ...reply, items: pending.items.map((item) => ({ ...item })) }
+      // Show: nombres y campos, nunca valores. El valor viaja solo en la respuesta del submit que aprueba.
+      if (pending.kind === "show") {
+        return { ...reply, items: pending.items.map(({ name, field }) => ({ name, field })), options: pending.options.map((option) => ({ ...option })) }
+      }
       return { ...reply, options: pending.options.map((option) => ({ ...option })), writesCheckbox: pending.writesCheckbox }
     },
     submit(input, directory) {
@@ -382,8 +395,16 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
           return { status: "accepted" }
         }
         if (pending.kind === "show") {
+          // Deny first: any option but "show" cancels, and no value leaves.
+          const answer = checkApproval(pending.options, input.fields, false)
+          if (!answer) return { status: "invalid", error: "invalid option" }
+          if (answer.option !== "show") {
+            finish(pending, { status: "cancelled" })
+            return { status: "cancelled" }
+          }
+          const items = pending.items.map((item) => ({ name: item.name, field: item.field, value: item.value }))
           finish(pending, { status: "shown" })
-          return { status: "accepted" }
+          return { status: "accepted", items }
         }
         const answer = checkApproval(pending.options, input.fields, pending.writesCheckbox)
         if (!answer) return { status: "invalid", error: "invalid option" }

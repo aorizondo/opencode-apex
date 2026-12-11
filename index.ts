@@ -33,7 +33,7 @@ import { daemonPaths } from "./daemon/shared.js"
 import { emit as busEmit } from "./core/bus.js"
 import { register as registerRedact, createDefaultRedactConfig, type RedactConfig } from "./redact.js"
 import { register as registerCred, createDefaultCredConfig, type CredConfig } from "./cred.js"
-import { register as registerExtras } from "./extras.js"
+import { register as registerExtras, registerCredentialUseGuard } from "./extras.js"
 import { register as registerAgentRequest } from "./agent-request.js"
 import { register as registerSwarm, ROLES as SWARM_ROLES } from "./swarm.js"
 import { register as registerIdleCompact } from "./idle-compact.js"
@@ -226,6 +226,9 @@ export default Plugin.define({
       // Servidores MCP en la config de OpenCode (ast-grep, cualquier otro declarado en extras.mcp).
       if (validatedConfig.modules?.extras ?? true) {
         yield* registerExtras(ctx, { extras: validatedConfig.extras, cred: moduleConfigs.cred })
+      } else {
+        // Con extras apagado, apex sigue sin escribir si OpenCode trae un credential-use (M6).
+        yield* registerCredentialUseGuard(ctx)
       }
 
       // Opt-in: envía agents.<x>.request (headers/body), que OpenCode 2.x acepta y no envía

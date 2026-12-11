@@ -246,7 +246,7 @@ try {
     const engine = createRedactEngine({ patterns: () => store.patterns(), allowlist: [], prefix: "[SECRET:", suffix: "]", key: KEY, mode: "strict" })
     check("el marcador se restaura en los argumentos de una herramienta", engine.restoreText(shown.marker) === "api-secret-value-1")
     const askedOptions = f.calls.filter((c) => c.port === "ui.askApproval").at(-1)?.input.options.map((o: any) => o.id)
-    check("reveal: solo 'una vez' o 'denegar' (sin concesión duradera)", askedOptions.join() === "once,deny", askedOptions)
+    check("reveal: 'denegar' primero, luego 'una vez' (sin concesión duradera)", askedOptions.join() === "deny,once", askedOptions)
     check("reveal registró el valor para redactarlo (any length)", !engine.redactText("x api-secret-value-1 y", "t").includes("api-secret-value-1"))
     setCredMarkerSource(null)
     const f2 = fakes()

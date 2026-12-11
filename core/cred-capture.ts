@@ -2,14 +2,17 @@
  * Apex Cred — captura sin interfaz (B2): `nombre=[secret:valor]` en un prompt de la persona.
  *
  * Corre en el hook `prompt` (core/src/session/prompt.ts: antes de persistir y de llegar al modelo):
- * - Solo prompts de la PERSONA: sin marca de origen de apex (apexDelivered, apexHidden, metadata
- *   .automation, id `msg_aut_`). Lo que apex entrega (webhooks, automations, tools.run, peticiones
- *   de agente) nunca crea credenciales.
+ * - Solo prompts de la PERSONA, en la sesión RAÍZ (sin parentID): sin marca de origen de apex
+ *   (apexDelivered, apexHidden, metadata.automation, id `msg_aut_`) y sin sub-sesión. Lo que apex entrega
+ *   (webhooks, automations, tools.run, peticiones de agente, prompts al advisor) nunca crea credenciales; un
+ *   `[secret:` en una sub-sesión rechaza el prompt (lo escribe el modelo).
  * - Solo entradas NUEVAS: un nombre que ya existe rechaza el prompt.
  * - Un `[secret:` mal formado rechaza el prompt (falla cerrada: un fallo del hook bloquea la admisión).
  * - Escapes: `\]` y `\\` dentro del valor.
+ * - Una referencia `nombre=[secret:nombre]` (la forma reescrita) no es una captura: no se guarda ni se rechaza.
  * - Prompts con menciones de agente, fichero o skill se rechazan: al reescribir, los desplazamientos cambian.
- * - La reescritura de `text` y de TODA cadena de `metadata` (displayText incluido) pone `nombre=[secret:nombre]`.
+ * - Tras guardar, el almacén de redacción recibe la entrada AL INSTANTE (setEntry, síncrono). Luego el valor,
+ *   y sus formas codificadas, se quita de TODO el texto y de TODA cadena de `metadata` (displayText incluido).
  * - Si el almacén falla, el prompt se rechaza: el texto en claro nunca llega a persistirse.
  */
 
@@ -18,7 +21,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 import type { Scope } from "effect"
 import { APEX_DELIVERED_META, AUTOMATION_META, AUTOMATION_MESSAGE_PREFIX } from "./apex-prompts.js"
 import { HIDDEN_FLAG } from "./hidden-messages.js"
-import type { CredStore } from "./cred.js"
+import { variantsOf, type CredStore } from "./cred.js"
 import type { CredFile } from "./cred-store.js"
 import type { KdbxEntryRecord } from "./kdbx.js"
 
@@ -46,10 +49,12 @@ export function isApexOriginPrompt(event: { messageID?: unknown; metadata?: Reco
 
 /**
  * Busca `nombre=[secret:valor]`. Cualquier `[secret:` que no encaje (sin nombre, sin cierre) lanza
- * `CaptureError`: el prompt se rechaza en vez de guardar a medias.
+ * `CaptureError`: el prompt se rechaza en vez de guardar a medias. Una referencia (`nombre=[secret:nombre]`,
+ * la forma que deja la propia captura) cuenta como marcador válido pero no es una captura.
  */
 export function parseSecretCaptures(text: string): SecretCapture[] {
   const captures: SecretCapture[] = []
+  let markers = 0
   let from = 0
   for (;;) {
     const at = text.indexOf(OPEN, from)
@@ -78,10 +83,12 @@ export function parseSecretCaptures(text: string): SecretCapture[] {
     }
     if (closed < 0) throw new CaptureError(`the [secret: marker of "${name}" is not closed with ]`)
     if (value.length === 0) throw new CaptureError(`the secret of "${name}" is empty`)
-    captures.push({ name, value, raw: text.slice(start, closed + 1), start, end: closed + 1 })
+    markers++
+    // Referencia: `nombre=[secret:nombre]` no es un secreto nuevo (no se guarda, no se rechaza, no se reescribe).
+    if (value !== name) captures.push({ name, value, raw: text.slice(start, closed + 1), start, end: closed + 1 })
     from = closed + 1
   }
-  if (captures.length === 0 && text.includes(OPEN)) throw new CaptureError("malformed [secret: marker")
+  if (markers === 0 && text.includes(OPEN)) throw new CaptureError("malformed [secret: marker")
   const names = new Set<string>()
   for (const capture of captures) {
     if (names.has(capture.name)) throw new CaptureError(`"${capture.name}" is given twice in one prompt`)
@@ -90,7 +97,7 @@ export function parseSecretCaptures(text: string): SecretCapture[] {
   return captures
 }
 
-/** Deja `nombre=[secret:nombre]` donde iba el valor, en el texto. */
+/** Deja `nombre=[secret:nombre]` donde iba el valor, en el texto (posiciones del texto original). */
 export function rewriteText(text: string, captures: readonly SecretCapture[]): string {
   let out = ""
   let last = 0
@@ -101,14 +108,25 @@ export function rewriteText(text: string, captures: readonly SecretCapture[]): s
   return out + text.slice(last)
 }
 
-/** Reemplaza en cada cadena de `value` (recursivo) los trozos crudos y, luego, los valores sueltos. */
+/**
+ * Quita de un texto cada valor capturado y sus formas codificadas (variantsOf: hex, base64, URL…), más
+ * largas primero. Lo que queda es `[secret:nombre]`. Sirve para el texto reescrito y para cada cadena de metadatos.
+ */
+export function replaceValueForms(text: string, captures: readonly SecretCapture[]): string {
+  const forms = captures
+    .flatMap((capture) => variantsOf(capture.value).map((form) => ({ form, name: capture.name })))
+    .sort((a, b) => b.form.length - a.form.length)
+  let out = text
+  for (const { form, name } of forms) out = out.split(form).join(`[secret:${name}]`)
+  return out
+}
+
+/** Reemplaza en cada cadena de `value` (recursivo): primero los trozos crudos, luego los valores y sus formas. */
 export function scrubStrings(value: unknown, captures: readonly SecretCapture[]): unknown {
   if (typeof value === "string") {
     let out = value
     for (const capture of captures) out = out.split(capture.raw).join(`${capture.name}=[secret:${capture.name}]`)
-    const byLength = [...captures].sort((a, b) => b.value.length - a.value.length)
-    for (const capture of byLength) out = out.split(capture.value).join(`[secret:${capture.name}]`)
-    return out
+    return replaceValueForms(out, captures)
   }
   if (Array.isArray(value)) return value.map((item) => scrubStrings(item, captures))
   if (value && typeof value === "object") {
@@ -126,14 +144,15 @@ export interface CaptureDeps {
 /**
  * Procesa un prompt. Devuelve null si no hay nada que capturar; si hay, guarda las entradas
  * nuevas y devuelve el texto y los metadatos reescritos. Lanza `CaptureError` (o un error del
- * almacén) para rechazar el prompt.
+ * almacén) para rechazar el prompt. `root`: si la sesión es raíz (sin parentID).
  */
 export async function captureFromPrompt(
-  input: { text: string; messageID?: unknown; metadata?: Record<string, unknown>; mentions: number },
+  input: { text: string; messageID?: unknown; metadata?: Record<string, unknown>; mentions: number; root: boolean },
   deps: CaptureDeps,
 ): Promise<{ text: string; metadata: Record<string, unknown> | undefined; names: string[] } | null> {
   if (isApexOriginPrompt(input)) return null
   if (!input.text.includes(OPEN)) return null
+  if (!input.root) throw new CaptureError("a credential can only be given in the person's own message, not in a sub-session: the prompt was refused")
   const captures = parseSecretCaptures(input.text)
   if (captures.length === 0) return null
   if (input.mentions > 0) throw new CaptureError("a prompt with agent, file or skill mentions cannot carry a secret; send it without mentions")
@@ -144,6 +163,7 @@ export async function captureFromPrompt(
     }
   }
 
+  const uuids = new Map<string, string | undefined>()
   await deps.file.write((kdbx) => {
     for (const capture of captures) {
       if (kdbx.get(capture.name)) throw new CaptureError(`a credential named "${capture.name}" already exists: the prompt was refused, nothing was stored`)
@@ -160,12 +180,32 @@ export async function captureFromPrompt(
         kind: "generic",
       }
       kdbx.set(record)
+      uuids.set(capture.name, kdbx.get(capture.name)?.uuid)
     }
     return true
   })
-  // El índice de redacción se actualiza con el oyente del fichero (cred.ts), igual que tras cualquier escritura.
+  // Síncrono tras la escritura: desde aquí el valor ya se redacta en todo el proceso (no espera al oyente del fichero).
+  for (const capture of captures) {
+    deps.store.setEntry({
+      name: capture.name,
+      password: capture.value,
+      kind: "generic",
+      uuid: uuids.get(capture.name),
+    })
+  }
   const metadata = input.metadata ? (scrubStrings(input.metadata, captures) as Record<string, unknown>) : undefined
-  return { text: rewriteText(input.text, captures), metadata, names: captures.map((c) => c.name) }
+  return { text: replaceValueForms(rewriteText(input.text, captures), captures), metadata, names: captures.map((c) => c.name) }
+}
+
+/** La sesión es raíz si no tiene padre. Si no se puede saber, no es raíz (falla cerrada). */
+async function isRootSession(ctx: Plugin.Context, sessionID: unknown): Promise<boolean> {
+  if (typeof sessionID !== "string" || !sessionID) return false
+  try {
+    const info = (await Effect.runPromise(ctx.session.get({ sessionID } as never))) as { parentID?: string | null } | undefined
+    return !info?.parentID
+  } catch {
+    return false
+  }
 }
 
 /** Registra el hook `prompt`. Sin KDBX configurado no hace nada (no hay dónde guardar). */
@@ -177,8 +217,10 @@ export function registerCredCapture(ctx: Plugin.Context, deps: { store: CredStor
       Effect.tryPromise({
         try: async () => {
           const mentions = (event.prompt?.agents?.length ?? 0) + (event.prompt?.files?.length ?? 0) + (event.prompt?.skills?.length ?? 0)
+          const text = String(event.prompt?.text ?? "")
+          const root = text.includes(OPEN) ? await isRootSession(ctx, event.sessionID) : true
           const done = await captureFromPrompt(
-            { text: String(event.prompt?.text ?? ""), messageID: event.messageID, metadata: event.metadata, mentions },
+            { text, messageID: event.messageID, metadata: event.metadata, mentions, root },
             { store: deps.store, file, minLength: deps.minLength },
           )
           if (!done) return

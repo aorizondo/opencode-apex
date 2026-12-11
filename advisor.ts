@@ -17,6 +17,7 @@
  * si `decisive` es false, la decisión simplemente no se aplica al permiso.
  */
 
+import { APEX_DELIVERED_META } from "./core/apex-prompts.js"
 import { createHash, randomUUID } from "node:crypto"
 import { pluginLog } from "./core/plugin-log.js"
 import { Effect, Stream } from "effect"
@@ -634,7 +635,14 @@ export function register(
       prompt: async (advisorID, text) => {
         try {
           await Effect.runPromise(
-            ctx.session.prompt({ sessionID: advisorID as never, text, delivery: "steer", resume: true } as never),
+            ctx.session.prompt({
+              sessionID: advisorID as never,
+              text,
+              delivery: "steer",
+              resume: true,
+              // Texto de apex (puede citar la conversación con terceros): nunca se captura como credencial (B2).
+              metadata: { [APEX_DELIVERED_META]: "advisor" },
+            } as never),
           )
           return true
         } catch {
@@ -1024,7 +1032,13 @@ export function register(
         gateNote: `${card.hints.count} of ${hints.maxPerSession} used; max ${HINT_MAX_CHARS} chars each`,
       })
       const sent = await Effect.runPromise(
-        ctx.session.prompt({ sessionID: advisorID as never, text, delivery: "queue", resume: true } as never),
+        ctx.session.prompt({
+          sessionID: advisorID as never,
+          text,
+          delivery: "queue",
+          resume: true,
+          metadata: { [APEX_DELIVERED_META]: "advisor" },
+        } as never),
       ).then(
         () => true,
         () => false,

@@ -9,7 +9,7 @@
  */
 
 import { Effect } from "effect"
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs"
+import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -18,26 +18,35 @@ const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 const { createCredUi } = await import(`${APEX}/core/cred-ui.ts`)
 const { credProxyPort } = await import(`${APEX}/core/cred-proxy-client.ts`)
 const { credToolSpecs } = await import(`${APEX}/core/cred-tools.ts`)
-const { CredFile } = await import(`${APEX}/core/cred-store.ts`)
-const { createCredStore } = await import(`${APEX}/core/cred.ts`)
-const { syncKdbxToStore } = await import(`${APEX}/cred.ts`)
+const { CredFile, realPathOf } = await import(`${APEX}/core/cred-store.ts`)
+const { registerCredCapture } = await import(`${APEX}/core/cred-capture.ts`)
+const { openKdbxStore } = await import(`${APEX}/core/kdbx.ts`)
+const { createCredStore, setCredMarkerSource } = await import(`${APEX}/core/cred.ts`)
+const { syncKdbxToStore, revokeChangedProxies } = await import(`${APEX}/cred.ts`)
 const { daemonPaths } = await import(`${APEX}/daemon/shared.ts`)
 const { ensureDaemon } = await import(`${APEX}/core/daemon-client.ts`)
 
 let passed = 0
 let failed = 0
+/** Results go to the real stdout: console is captured during the scenario (see logs below). */
+const report = (line: string) => process.stdout.write(`${line}\n`)
 const check = (name: string, ok: boolean, detail: unknown = "") => {
   if (ok) {
     passed++
-    console.log(`  ✓ ${name}`)
+    report(`  ✓ ${name}`)
   } else {
     failed++
-    console.log(`  ✗ ${name}${detail === "" ? "" : ` — ${JSON.stringify(detail)}`}`)
+    report(`  ✗ ${name}${detail === "" ? "" : ` — ${JSON.stringify(detail)}`}`)
   }
 }
 
 const SECRET = "e2e-Secret-7Qx-plugin-value"
-const SECRET_B64 = Buffer.from(SECRET).toString("base64")
+/** Every secret of the scenario: none may show up in an event, a log line, a tool output or a file in plain text. */
+const SECRET2 = "e2e-reveal-value-4242"
+const CAPTURED = "captured-root-value-7"
+const CHILD = "child-value-8888"
+const THIRD = "third-party-value-9999"
+const SECRETS = [SECRET, SECRET2, CAPTURED, CHILD, THIRD]
 const SESSION = "ses_e2e"
 const DIR = "/work/e2e-project"
 const VERSION = "2.1.0"
@@ -45,7 +54,7 @@ const VERSION = "2.1.0"
 /** Everything that must never carry the secret: events, logs, tool outputs. */
 const leaks = (value: unknown): boolean => {
   const text = typeof value === "string" ? value : JSON.stringify(value)
-  return text.includes(SECRET) || text.includes(SECRET_B64)
+  return SECRETS.some((secret) => text.includes(secret) || text.includes(Buffer.from(secret).toString("base64")))
 }
 
 // ----------------------------------------------------------------------------
@@ -63,6 +72,9 @@ const restoreConsole = () => Object.assign(console, { log: originals.log, info: 
 
 const emitted: unknown[] = []
 const outputs: unknown[] = []
+/** The UI channel as the approving client sees it: every claim reply and every submit reply. */
+const claims: { kind: string; claimed: unknown }[] = []
+const submitReplies: { kind: string; reply: any }[] = []
 let openFormCalls = 0
 
 // ----------------------------------------------------------------------------
@@ -104,14 +116,16 @@ ui.attach({
 
 function answer(event: { requestID: string; kind: string }): void {
   const claimed = ui.claim({ requestID: event.requestID }, DIR) as { status: string; token?: string; fields?: { key: string; value?: string }[] }
+  claims.push({ kind: event.kind, claimed: JSON.parse(JSON.stringify(claimed)) })
   if (claimed.status !== "granted" || !claimed.token) return
   if (event.kind === "entry") {
     const fields: Record<string, string> = {}
     for (const field of claimed.fields ?? []) fields[field.key] = field.key === "secret" ? (person.entry.secret ?? "") : (person.entry[field.key] ?? "")
-    ui.submit({ requestID: event.requestID, token: claimed.token, fields }, DIR)
+    submitReplies.push({ kind: event.kind, reply: ui.submit({ requestID: event.requestID, token: claimed.token, fields }, DIR) })
     return
   }
-  ui.submit({ requestID: event.requestID, token: claimed.token, fields: { option: person.approvals.shift() ?? "deny", writes: false } }, DIR)
+  const reply = ui.submit({ requestID: event.requestID, token: claimed.token, fields: { option: person.approvals.shift() ?? "deny", writes: false } }, DIR)
+  submitReplies.push({ kind: event.kind, reply })
 }
 
 // ----------------------------------------------------------------------------
@@ -183,7 +197,7 @@ try {
   const body = await reply.text()
   check("GET via proxy: 200", reply.status === 200, reply.status)
   check("GET via proxy: upstream received the injected bearer", upstreamSeen.at(-1)?.auth === `Bearer ${SECRET}` && upstreamSeen.at(-1)?.url === "/v1/echo", upstreamSeen.at(-1))
-  check("GET via proxy: the response to the model is scrubbed", !body.includes(SECRET) && !body.includes(SECRET_B64), body)
+  check("GET via proxy: the response to the model is scrubbed", !leaks(body), body)
 
   const listedBefore = await tool("apex_cred_proxy_list", {})
   check("proxy_list: the proxy is open for this directory", listedBefore.proxies?.length === 1 && listedBefore.proxies[0].name === "e2e-api", listedBefore)
@@ -209,8 +223,95 @@ try {
   const gone = await file.read((kdbx: any) => kdbx.get("e2e-api"))
   check("remove: the KDBX no longer holds the entry", gone === undefined)
 
+  // 7. reveal: one read at a time, the person decides; Deny is the first option.
+  setCredMarkerSource({ key: KEY, prefix: "[SECRET:", suffix: "]" })
+  person.entry = { kind: "http-bearer", secret: SECRET2, url: `${UP}/v1`, username: "", header: "", notes: "" }
+  const addedReveal = await tool("apex_cred_add", { name: "e2e-reveal", kind: "http-bearer", url: `${UP}/v1` })
+  check("reveal setup: add ok", addedReveal.ok === true, addedReveal)
+  person.approvals = ["deny"]
+  const revealDenied = await tool("apex_cred_reveal", { name: "e2e-reveal", reason: "check the flow" })
+  check("reveal: Deny gives no marker and no value", revealDenied.ok === false && revealDenied.denied === true && revealDenied.marker === undefined && !leaks(revealDenied), revealDenied)
+  person.approvals = ["once"]
+  const revealed = await tool("apex_cred_reveal", { name: "e2e-reveal", reason: "check the flow" })
+  check("reveal: approved once → a marker, no plain value", revealed.ok === true && /^\[SECRET:e2e-reveal:/.test(revealed.marker ?? "") && !leaks(revealed), revealed)
+
+  // 8. show: the person decides first (Deny first). The value reaches only the approving UI, never a claim or the model.
+  person.approvals = ["deny"]
+  const showDenied = await tool("apex_cred_show", { items: [{ name: "e2e-reveal" }], reason: "look at it" })
+  check("show: Deny shows nothing and the model output has no value", showDenied.ok === false && !leaks(showDenied), showDenied)
+  person.approvals = ["show"]
+  const showApproved = await tool("apex_cred_show", { items: [{ name: "e2e-reveal" }], reason: "look at it" })
+  check("show: approved → the model gets a count only", showApproved.ok === true && showApproved.count === 1 && !leaks(showApproved), showApproved)
+  const showClaims = claims.filter((claim) => claim.kind === "show")
+  check("show: no claim (before the decision) carries a value", showClaims.length === 2 && !showClaims.some((claim) => leaks(claim.claimed)), showClaims)
+  const showReplies = submitReplies.filter((item) => item.kind === "show")
+  check("show: the value arrives only in the reply to the approving submit", showReplies.length === 2 && showReplies.filter((item) => leaks(item.reply)).length === 1 && showReplies[0]?.reply?.items === undefined, showReplies)
+
+  // 9. No UI connected: the approval is refused at once and the model is told the person must open Desktop or the TUI.
+  const bareUi = createCredUi()
+  const bareSpecs = credToolSpecs({ store, file, ui: bareUi.port, proxy: proxyPort, directory: DIR, minLength: 6, approval: { minutes: 15, uses: 0 }, redact: (text: string) => text })
+  const bareReveal = (await Effect.runPromise(bareSpecs.find((spec: any) => spec.name === "apex_cred_reveal")!.execute({ name: "e2e-reveal", reason: "no ui" }, { sessionID: SESSION }) as any)) as { output: any }
+  outputs.push(bareReveal.output)
+  check("no UI: reveal refused, the model is told to open Desktop or the TUI", bareReveal.output.noUi === true && /Desktop or TUI/.test(bareReveal.output.message) && !leaks(bareReveal.output), bareReveal.output)
+
+  // 10. A second claim on the same request is refused; the first holder cancels and the request closes.
+  const manualEvents: { requestID: string }[] = []
+  const manual = createCredUi({ fallbackMs: 3_000 })
+  manual.attach({ emit: (event: { requestID: string }) => manualEvents.push(event), openForm: async () => null })
+  const manualPending = manual.port.askApproval({
+    sessionID: SESSION,
+    directory: DIR,
+    title: "two claims",
+    description: "one request",
+    options: [{ id: "deny", label: "Deny" }, { id: "once", label: "Once" }],
+    timeoutMs: 5000,
+  })
+  const manualID = manualEvents.at(-1)?.requestID ?? ""
+  const firstClaim = manual.claim({ requestID: manualID }, DIR) as { status: string; token?: string }
+  const secondClaim = manual.claim({ requestID: manualID }, DIR) as { status: string; token?: string }
+  check("claims: the first gets the token, a second one is refused", firstClaim.status === "granted" && secondClaim.status === "claimed" && secondClaim.token === undefined, secondClaim)
+  manual.cancel({ requestID: manualID, token: firstClaim.token }, DIR)
+  check("the request closes when its holder cancels", (await manualPending).status === "cancelled")
+
+  // 11. Capture: the root session's own message stores the credential; a sub-session's prompt and an
+  //     apex-delivered advisor prompt (quoting a third party's marker) do not.
+  const hooks: Array<(event: any) => unknown> = []
+  const hookCtx: any = {
+    session: {
+      hook: (name: string, fn: (event: any) => unknown) => Effect.sync(() => void (name === "prompt" && hooks.push(fn))),
+      get: (input: { sessionID: string }) => Effect.succeed(input.sessionID === "ses_child" ? { parentID: SESSION } : { parentID: null }),
+    },
+  }
+  await Effect.runPromise(registerCredCapture(hookCtx, { store, file, minLength: 6 }) as Effect.Effect<void, never, never>)
+  const rootPrompt: any = { sessionID: SESSION, messageID: "msg_root", prompt: { text: `cap=[secret:${CAPTURED}]`, files: [], agents: [], skills: [] }, metadata: {} }
+  await Effect.runPromise(hooks[0]!(rootPrompt) as Effect.Effect<void, never, never>)
+  const capturedPassword = await file.read((kdbx: any) => kdbx.get("cap")?.password)
+  check("capture: the root session's message stores the credential", capturedPassword === CAPTURED && rootPrompt.prompt.text === "cap=[secret:cap]", rootPrompt.prompt.text)
+  const childPrompt: any = { sessionID: "ses_child", messageID: "msg_child", prompt: { text: `kid=[secret:${CHILD}]`, files: [], agents: [], skills: [] }, metadata: {} }
+  const childExit = await Effect.runPromiseExit(hooks[0]!(childPrompt) as Effect.Effect<void, never, never>)
+  check("capture: a sub-session's prompt is refused and nothing is stored", childExit._tag === "Failure" && (await file.read((kdbx: any) => kdbx.get("kid"))) === undefined)
+  const advisorPrompt: any = { sessionID: SESSION, messageID: "msg_adv", prompt: { text: `context third=[secret:${THIRD}]`, files: [], agents: [], skills: [] }, metadata: { apexDelivered: "advisor" } }
+  const advisorExit = await Effect.runPromiseExit(hooks[0]!(advisorPrompt) as Effect.Effect<void, never, never>)
+  check("capture: an advisor prompt is neither refused nor stored", advisorExit._tag === "Success" && (await file.read((kdbx: any) => kdbx.get("third"))) === undefined && advisorPrompt.prompt.text === `context third=[secret:${THIRD}]`)
+
+  // 12. An external edit (KeePassXC safe save) that changes the URL revokes the entry's open proxy.
+  person.approvals = ["time"]
+  const revealProxy = await tool("apex_cred_proxy_open", { credential: "e2e-reveal" })
+  check("external edit setup: proxy open", revealProxy.ok === true, revealProxy)
+  const previous = new Map([["e2e-reveal", store.get("e2e-reveal")]])
+  const external = await openKdbxStore({ path: kdbxPath, password: "e2e-file-password", createIfMissing: false })
+  const changed = external.get("e2e-reveal")
+  external.set({ ...changed!, url: `${UP}/v3` })
+  const tmpPath = `${kdbxPath}.keepassxc.tmp`
+  writeFileSync(tmpPath, Buffer.from(await external.bytes()), { mode: 0o600 })
+  renameSync(tmpPath, kdbxPath)
+  await file.read((kdbx: any) => syncKdbxToStore(kdbx, store))
+  await revokeChangedProxies(previous, store, realPathOf(kdbxPath), proxyPort)
+  const afterExternal = await tool("apex_cred_proxy_list", {})
+  check("external edit of the URL revokes the open proxy", afterExternal.proxies?.length === 0, afterExternal)
+
   // 6. No secret in any emitted event, captured log line, tool output or file under the temp home.
-  check("events: cred.request emitted for add, proxy approval, edit, remove approval", emitted.length === 4, emitted.length)
+  check("events: one cred.request per UI step (add x2, proxy x2, edit, remove, reveal x2, show x2)", emitted.length === 10, emitted.length)
   check("events: none carries the secret", !emitted.some((event) => leaks(event)), emitted.filter((event) => leaks(event)))
   check("logs: none carries the secret", !logs.some((line) => leaks(line)), logs.filter((line) => leaks(line)))
   check("tool outputs: none carry the secret", !outputs.some((output) => leaks(output)), outputs.filter((output) => leaks(output)))
@@ -233,7 +334,7 @@ function walk(path: string, out: string[] = []): string[] {
 }
 const onDisk = walk(home).filter((path) => {
   try {
-    return readFileSync(path).toString("latin1").includes(SECRET)
+    return leaks(readFileSync(path).toString("latin1"))
   } catch {
     return false
   }

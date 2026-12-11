@@ -142,8 +142,8 @@ export interface CredClaimGranted {
   reason?: string
   /** Campos de entrada; `value` solo si el agente propuso un valor (prellenado para confirmar). */
   fields?: (CredRequestField & { value?: string })[]
-  /** Valores a mostrar (show). */
-  items?: { name: string; field: string; value: string }[]
+  /** Show: qué se pide mostrar (nombres y campos). Nunca valores: el valor llega en la respuesta de `cred.submit` que aprueba. */
+  items?: { name: string; field: string }[]
   options?: { id: string; label: string }[]
   writesCheckbox?: boolean
 }

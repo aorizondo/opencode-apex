@@ -137,6 +137,7 @@ import {
 import { commitRecord, listRecords, readRecord, registryDirectory } from "./core/registry.js"
 import { createForm, currentServer, getForm, serverJson } from "./core/ui-server.js"
 import { sayHidden } from "./core/hidden-messages.js"
+import { APEX_DELIVERED_META } from "./core/apex-prompts.js"
 import { existsSync, rmSync } from "node:fs"
 import { join } from "node:path"
 
@@ -1157,7 +1158,13 @@ export function liveLearnDeps(
           fresh: send.fresh === true,
         })
         await Effect.runPromise(
-          ctx.session.prompt({ sessionID: librarian as never, text, delivery: "queue", resume: true } as never),
+          ctx.session.prompt({
+            sessionID: librarian as never,
+            text,
+            delivery: "queue",
+            resume: true,
+            metadata: { [APEX_DELIVERED_META]: "librarian" },
+          } as never),
         )
         return librarian
       } catch (error) {

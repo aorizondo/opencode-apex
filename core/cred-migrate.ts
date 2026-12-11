@@ -78,16 +78,28 @@ export function markCredentialUseSeen(): void {
   credentialUseSeen = true
 }
 
-/** Motivo para no escribir el KDBX mientras el MCP credential-use esté configurado, o null. */
-export function credentialUseWriteRefusal(): string | null {
-  if (!credentialUseSeen) return null
+/**
+ * Motivo para no escribir el KDBX, o null. Bloquea si hay un credential-use en la config de OpenCode (visto
+ * por extras, o por registerCredentialUseGuard con extras apagado) o uno en la config de apex (`mapping`).
+ */
+export function credentialUseWriteRefusal(mapping?: { configured: boolean }): string | null {
+  if (!credentialUseSeen && !mapping?.configured) return null
+  const where = mapping?.configured ? "in the apex configuration (extras.mcp)" : "in the OpenCode MCP configuration"
+  // Por qué se bloquea, una vez por proceso (el motivo también vuelve en el error de la herramienta).
+  if (!warnedRefusal) {
+    warnedRefusal = true
+    console.warn(`[apex.cred] writes refused: credential-use is configured ${where}; apex never runs it and would not share the file`)
+  }
   return (
-    `apex refuses to write the credential file: an MCP server named "${CREDENTIAL_USE_SERVER}" is configured. ` +
-    "credential-use would overwrite what apex saves (it does not check the file). Remove that entry from your OpenCode MCP configuration, then retry"
+    `apex refuses to write the credential file: an MCP server named "${CREDENTIAL_USE_SERVER}" is configured ${where}. ` +
+    "credential-use would overwrite what apex saves (it does not check the file). Remove that entry from your MCP configuration, then retry"
   )
 }
+
+let warnedRefusal = false
 
 /** Pruebas: deshace el bloqueo. */
 export function resetCredentialUseSeenForTest(): void {
   credentialUseSeen = false
+  warnedRefusal = false
 }

@@ -431,9 +431,10 @@ export function credToolSpecs(deps: CredToolDeps): ToolSpec[] {
           directory: deps.directory,
           title: scrubForUi(deps, `Delete credential "${name}"`),
           description: scrubForUi(deps, `Delete "${name}" (${current.kind || inferKind(current)}) from the credential file? Its open proxies close.`),
+          // Deny/Keep first: the first option is the default in the GUI and TUI.
           options: [
-            { id: "delete", label: "Delete" },
             { id: "keep", label: "Keep" },
+            { id: "delete", label: "Delete" },
           ],
           timeoutMs: approvalMs,
         })
@@ -476,8 +477,8 @@ export function credToolSpecs(deps: CredToolDeps): ToolSpec[] {
           title: scrubForUi(deps, `Reveal "${name}" to the agent`),
           description: scrubForUi(deps, `The agent asks for the secret of "${name}". Its reason: ${reason}\nIt will see the value and can use it as it likes. Approve this one read?`),
           options: [
-            { id: "once", label: "Reveal once" },
             { id: "deny", label: "Deny" },
+            { id: "once", label: "Reveal once" },
           ],
           timeoutMs: approvalMs,
         })

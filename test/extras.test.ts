@@ -49,7 +49,9 @@ console.log("\n2. credential-use ya no se inyecta")
   check("auto con cred.kdbx: no inyecta", planExtras(auto.extras, credOf(auto)).servers[CREDENTIAL_USE_SERVER] === undefined)
   const userEntry = parse({ extras: { mcp: { [CREDENTIAL_USE_SERVER]: { type: "local", command: ["npx", "-y", "credential-use-mcp@0"] } } } })
   const withUser = planExtras(userEntry.extras, credOf(userEntry))
-  check("una entrada credential-use del usuario se respeta y avisa del bloqueo de escrituras", withUser.servers[CREDENTIAL_USE_SERVER] !== undefined && withUser.warnings.some((w: string) => /refuses to write/.test(w)), withUser.warnings)
+  check("una entrada credential-use del usuario NO se inyecta y avisa por qué", withUser.servers[CREDENTIAL_USE_SERVER] === undefined && withUser.warnings.some((w: string) => /is not injected/.test(w)), withUser.warnings)
+  check("M6: con extras apagado, una entrada credential-use en la config de apex bloquea las escrituras", (credentialUseWriteRefusal({ configured: true }) ?? "").includes("refuses to write"))
+  check("M6: sin entrada, la escritura sigue permitida", credentialUseWriteRefusal({ configured: false }) === null)
 }
 
 console.log("\n3. Migración: ruta y contraseña por referencia (core/cred-migrate.ts)")

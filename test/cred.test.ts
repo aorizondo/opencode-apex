@@ -11,7 +11,7 @@ import type { Scope } from "effect"
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 
-const { createCredStore, setActiveCredStore, getActiveCredStore } = await import(`${APEX}/core/cred.ts`)
+const { createCredStore, addActiveCredStore, removeActiveCredStore, activeCredPatterns, getActiveCredStore } = await import(`${APEX}/core/cred.ts`)
 const { createRedactEngine } = await import(`${APEX}/core/redact.ts`)
 
 let passed = 0
@@ -86,15 +86,15 @@ console.log("\n3. Integración con el motor de redacción (patrones en caliente)
     mode: "strict",
   })
 
-  const before = engine.redactText("la contraseña es qweasd123", "test")
-  check("sin alta previa, el literal no se toca", before.includes("qweasd123"))
+  const before = engine.redactText("la contraseña es fresh-literal-77", "test")
+  check("sin alta previa, el literal no se toca", before.includes("fresh-literal-77"))
 
-  store.set("db-pass", "qweasd123")
-  const after = engine.redactText("la contraseña es qweasd123", "test")
-  check("tras /cred set, el MISMO motor ya lo redacta (sin recompilar)", !after.includes("qweasd123") && after.includes("[SECRET:cred-db-pass:"))
+  store.set("db-pass", "fresh-literal-77")
+  const after = engine.redactText("la contraseña es fresh-literal-77", "test")
+  check("tras /cred set, el MISMO motor ya lo redacta (sin recompilar)", !after.includes("fresh-literal-77") && after.includes("[SECRET:cred-db-pass:"))
 
   const restored = engine.restoreText(after)
-  check("restoreText recupera el literal exacto", restored === "la contraseña es qweasd123")
+  check("restoreText recupera el literal exacto", restored === "la contraseña es fresh-literal-77")
 }
 
 {
@@ -122,11 +122,26 @@ console.log("\n4. Singleton activo (cred.ts ↔ redact.ts)")
 
 {
   check("sin registrar, no hay store activo", getActiveCredStore() === null)
-  const store = createCredStore({ key: KEY, minLength: 6 })
-  setActiveCredStore(store)
-  check("tras registrar, getActiveCredStore() lo devuelve", getActiveCredStore() === store)
-  setActiveCredStore(null)
-  check("se puede liberar (cleanup del módulo)", getActiveCredStore() === null)
+  // H2: dos ubicaciones en el mismo proceso. Cerrar una no apaga la redacción de la otra.
+  const storeA = createCredStore({ key: KEY, minLength: 6 })
+  const storeB = createCredStore({ key: KEY, minLength: 6 })
+  storeA.setEntry({ name: "loc-a", password: "loc-a-literal-111", kind: "generic" })
+  storeB.setEntry({ name: "loc-b", password: "loc-b-literal-222", kind: "generic" })
+  addActiveCredStore(storeA)
+  addActiveCredStore(storeB)
+  check("tras registrar, getActiveCredStore() es el último", getActiveCredStore() === storeB)
+  storeA.register("revealed-by-a-333")
+  const engine = createRedactEngine({ patterns: () => activeCredPatterns(), allowlist: [], prefix: "[SECRET:", suffix: "]", key: KEY, mode: "strict" })
+  const redactedBoth = engine.redactText("x loc-a-literal-111 y loc-b-literal-222 z revealed-by-a-333", "test")
+  check("con dos ubicaciones, redactan los literales de ambas y lo revelado", !/loc-a-literal|loc-b-literal|revealed-by-a/.test(redactedBoth), redactedBoth)
+  removeActiveCredStore(storeA)
+  check("al cerrar A, getActiveCredStore() sigue siendo B", getActiveCredStore() === storeB)
+  const afterClose = engine.redactText("loc-a-literal-111 loc-b-literal-222 revealed-by-a-333", "test")
+  check("al cerrar A, B sigue redactado", !afterClose.includes("loc-b-literal-222"), afterClose)
+  check("al cerrar A, su literal sigue redactado (retirado, toda la vida del proceso)", !afterClose.includes("loc-a-literal-111"), afterClose)
+  check("al cerrar A, lo revelado sigue redactado (B5)", !afterClose.includes("revealed-by-a-333"), afterClose)
+  removeActiveCredStore(storeB)
+  check("cerradas ambas: no hay store activo", getActiveCredStore() === null)
 }
 
 // ===========================================================================

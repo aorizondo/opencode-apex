@@ -56,8 +56,12 @@ export interface CredStore {
   readonly entries: () => CredEntry[]
   /** Registra un valor para redactarlo, sea cual sea su longitud (reveal). */
   readonly register: (value: string) => void
-  /** Patrones vivos para `RedactEngineOptions.patterns` (llamar perezosamente). */
+  /** Patrones vivos para `RedactEngineOptions.patterns` (llamar perezosamente): los de este almacén y los del proceso. */
   readonly patterns: () => PatternDefinition[]
+  /** Solo los literales de este almacén (activeCredPatterns suma los del proceso una sola vez). */
+  readonly entryPatterns: () => PatternDefinition[]
+  /** Retira todos los valores de este almacén: siguen redactados toda la vida del proceso. */
+  readonly retireAll: () => void
   /** Payload cifrado por nombre, listo para `ctx.storage.set("apex:cred", …)`. */
   readonly serialize: () => Record<string, string>
   /** Carga un payload cifrado previamente persistido (ignora entradas no descifrables). */
@@ -167,18 +171,53 @@ export function markerFor(label: string, value: string): string | null {
 }
 
 /**
- * Singleton activo, para que `redact.ts` (independiente de `cred.ts`) pueda
- * sumar los literales declarados por el usuario a sus patrones, sin que un
- * módulo dependa del orden de registro del otro.
+ * Almacenes vivos del PROCESO: uno por ubicación con cred.kdbx. Sus literales redactan a la vez; cerrar
+ * una ubicación no apaga la redacción de las demás (H2). `redact.ts` los recoge con `activeCredPatterns()`.
  */
-let activeStore: CredStore | null = null
+const liveStores = new Set<CredStore>()
+let lastStore: CredStore | null = null
+/** Valores revelados y valores retirados: duran toda la vida del proceso, sea cual sea su almacén (B5, M5). */
+const processRevealed = new Set<string>()
+const processRetired = new Set<string>()
 
-export function setActiveCredStore(store: CredStore | null): void {
-  activeStore = store
+export function addActiveCredStore(store: CredStore): void {
+  liveStores.add(store)
+  lastStore = store
 }
 
+/** Cierra un almacén: sus valores siguen redactados toda la vida del proceso (el fichero los conserva). */
+export function removeActiveCredStore(store: CredStore): void {
+  if (!liveStores.delete(store)) return
+  store.retireAll()
+  if (lastStore === store) lastStore = [...liveStores].at(-1) ?? null
+}
+
+/** El almacén añadido más reciente y aún vivo (compatibilidad y pruebas). */
 export function getActiveCredStore(): CredStore | null {
-  return activeStore
+  return lastStore
+}
+
+/** Patrones de redacción del proceso: los literales de cada almacén vivo más los valores revelados y retirados. */
+export function activeCredPatterns(): PatternDefinition[] {
+  return [...liveStores].flatMap((store) => store.entryPatterns()).concat(processValuePatterns())
+}
+
+function patternFor(name: string, value: string): PatternDefinition {
+  const alternatives = variantsOf(value)
+    .map(escapeRegExp)
+    .sort((a, b) => b.length - a.length)
+    .join("|")
+  return { name, regex: new RegExp(alternatives, "g"), confidence: "high" as const, source: "apex" as const }
+}
+
+/** Patrones de los valores revelados y de los retirados del proceso. */
+export function processValuePatterns(): PatternDefinition[] {
+  const patterns: PatternDefinition[] = []
+  let n = 0
+  for (const value of processRevealed) patterns.push(patternFor(`cred:revealed:${++n}`, value))
+  n = 0
+  for (const value of processRetired) patterns.push(patternFor(`cred:retired:${++n}`, value))
+  return patterns
 }
 
 export interface CredStoreOptions {
@@ -190,35 +229,15 @@ export interface CredStoreOptions {
 export function createCredStore(options: CredStoreOptions): CredStore {
   const { key, minLength = 6 } = options
   const entries = new Map<string, CredEntry>()
-  /** Valores de reveal: se redactan sea cual sea su longitud. */
-  const revealed = new Set<string>()
-  /** Valores quitados o reemplazados: redactados toda la vida del proceso (M5). */
-  const retired = new Set<string>()
 
-  const buildPatterns = (): PatternDefinition[] => {
+  const entryPatterns = (): PatternDefinition[] => {
     const patterns: PatternDefinition[] = []
-    const pushValue = (name: string, value: string) => {
-      const alternatives = variantsOf(value)
-        .map(escapeRegExp)
-        .sort((a, b) => b.length - a.length)
-        .join("|")
-      patterns.push({
-        name,
-        regex: new RegExp(alternatives, "g"),
-        confidence: "high" as const,
-        source: "apex" as const,
-      })
-    }
     for (const [name, entry] of entries.entries()) {
       const secrets = secretValuesOf(entry).filter((v) => v.length >= minLength)
       for (let i = 0; i < secrets.length; i++) {
-        pushValue(secrets.length === 1 ? `cred:${name}` : `cred:${name}:${i + 1}`, secrets[i]!)
+        patterns.push(patternFor(secrets.length === 1 ? `cred:${name}` : `cred:${name}:${i + 1}`, secrets[i]!))
       }
     }
-    let n = 0
-    for (const value of revealed) pushValue(`cred:revealed:${++n}`, value)
-    n = 0
-    for (const value of retired) pushValue(`cred:retired:${++n}`, value)
     return patterns
   }
 
@@ -238,9 +257,9 @@ export function createCredStore(options: CredStoreOptions): CredStore {
     return clean
   }
 
-  /** Lo que una entrada deja de usar: sus valores pasan a `retired` (no se olvidan). */
+  /** Lo que una entrada deja de usar: sus valores pasan a los retirados del proceso (no se olvidan). */
   const retireValues = (values: string[], keep: string[]): void => {
-    for (const value of values) if (value && !keep.includes(value)) retired.add(value)
+    for (const value of values) if (value && !keep.includes(value)) processRetired.add(value)
   }
 
   const replaceEntry = (name: string, next: CredEntry): void => {
@@ -283,9 +302,13 @@ export function createCredStore(options: CredStoreOptions): CredStore {
     list: () => [...entries.keys()].sort(),
     entries: () => [...entries.values()].map((e) => normalizeEntry(e)),
     register: (value) => {
-      if (value.length > 0) revealed.add(value)
+      if (value.length > 0) processRevealed.add(value)
     },
-    patterns: buildPatterns,
+    patterns: () => [...entryPatterns(), ...processValuePatterns()],
+    entryPatterns,
+    retireAll: () => {
+      for (const entry of entries.values()) for (const value of secretValuesOf(entry)) if (value.length >= minLength) processRetired.add(value)
+    },
     serialize: () =>
       Object.fromEntries(
         [...entries.entries()].map(([name, entry]) => [name, encryptSecret(JSON.stringify(entry), key)]),

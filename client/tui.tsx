@@ -244,37 +244,24 @@ export default Plugin.define({
       )
     }
 
-    function CredShow(props: { requestID: string; token: string; granted: CredClaimGranted }) {
-      let settled = false
-      // Pasado el TTL, se cierra: el servidor ya lo dio por vencido. Al cerrar se acusa y se borra.
+    /** Valores de un show ya aprobado (llegan en la respuesta de `cred.submit`). Se cierra sin más llamadas. */
+    function CredShow(props: { name: string; reason?: string; items: { name: string; field: string; value: string }[] }) {
+      // Pasado el TTL, se cierra y se olvidan los valores (el servidor ya lo dio por vencido).
       const timer = setTimeout(() => ctx.ui.dialog.clear(), CRED_SHOW_TTL_MS)
-      const acknowledge = () => {
-        if (settled) return
-        settled = true
-        void credCall("cred.submit", props.requestID, props.token).catch(() => undefined)
-      }
-      onCleanup(() => {
-        clearTimeout(timer)
-        acknowledge()
-        props.granted.items = undefined
-      })
+      onCleanup(() => clearTimeout(timer))
       useKeyboard((key) => {
-        if (key.name === "return" || key.name === "escape") {
-          settled = true
-          void credCall("cred.submit", props.requestID, props.token).catch(() => undefined)
-          ctx.ui.dialog.clear()
-        }
+        if (key.name === "return" || key.name === "escape") ctx.ui.dialog.clear()
       })
 
       return (
         <box flexDirection="column" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1}>
           <text fg={ctx.theme.text.base} attributes={TextAttributes.BOLD}>
-            {props.granted.name}
+            {props.name}
           </text>
-          <Show when={props.granted.reason}>
-            <text fg={ctx.theme.text.muted}>{props.granted.reason}</text>
+          <Show when={props.reason}>
+            <text fg={ctx.theme.text.muted}>{props.reason}</text>
           </Show>
-          <For each={props.granted.items ?? []}>
+          <For each={props.items}>
             {(item) => (
               <box flexDirection="column" marginTop={1}>
                 <text fg={ctx.theme.text.muted}>{item.field}</text>
@@ -302,7 +289,18 @@ export default Plugin.define({
         return
       }
       if (granted.kind === "show") {
-        ctx.ui.dialog.show(() => <CredShow requestID={requestID} token={token} granted={granted} />)
+        // Deny first (the server sends it first): Enter or Esc declines. Only "show" gets the values back.
+        const choice = await ctx.ui.dialog.select({
+          title: granted.title ?? "Show secrets",
+          options: (granted.options ?? []).map((item) => ({ title: item.label, value: item.id, description: granted.description })),
+        })
+        if (choice !== "show") {
+          await credCall("cred.cancel", requestID, token).catch(() => undefined)
+          return
+        }
+        const reply = (await credCall("cred.submit", requestID, token, { option: "show" })) as CredAck & { items?: { name: string; field: string; value: string }[] }
+        if (reply.status !== "accepted" || !reply.items) return
+        ctx.ui.dialog.show(() => <CredShow name={granted.name} reason={granted.reason} items={reply.items ?? []} />)
         return
       }
       // Aprobación: opciones del servidor; la elección y las escrituras son de la persona.

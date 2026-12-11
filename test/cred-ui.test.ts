@@ -104,10 +104,25 @@ console.log("\n[eventos sin valores ni token]")
     ttlMs: 5000,
   })
   const showID = shown.events.at(-1)?.requestID ?? ""
-  const reply = shown.ui.claim({ requestID: showID }, DIR) as { items: { value: string }[] }
-  check("show: el valor solo va en la respuesta del claim", reply.items[0]?.value === SECRET && !JSON.stringify(shown.events).includes(SECRET))
-  shown.ui.submit({ requestID: showID, token: (reply as unknown as { token: string }).token }, DIR)
-  check("show: el acuse cierra como shown", (await showing).status === "shown")
+  // H1: show es una aprobación. La reclamación no trae valores; el valor sale solo en la respuesta del submit que aprueba.
+  const showGrant = shown.ui.claim({ requestID: showID }, DIR) as unknown as { token: string; items: { value?: string }[]; options: { id: string }[] }
+  check("show: la reclamación no trae valores", showGrant.items[0]?.value === undefined && !JSON.stringify(showGrant).includes(SECRET), showGrant)
+  check("show: Deny es la primera opción", showGrant.options[0]?.id === "deny", showGrant.options)
+  check("show: el evento no trae valores", !JSON.stringify(shown.events).includes(SECRET))
+  const approved = shown.ui.submit({ requestID: showID, token: showGrant.token, fields: { option: "show" } }, DIR) as unknown as { status: string; items?: { value: string }[] }
+  check("show: el submit que aprueba devuelve los valores", approved.status === "accepted" && approved.items?.[0]?.value === SECRET, approved)
+  const outcome = await showing
+  check("show: el port resuelve shown, sin valores", outcome.status === "shown" && !JSON.stringify(outcome).includes(SECRET), outcome)
+}
+{
+  // Deny first: declining cancels and no value leaves in any reply.
+  const declined = makeUi(1000)
+  const declining = declined.ui.port.showValues({ sessionID: "ses_1", directory: DIR, items: [{ name: "github", field: "token", value: SECRET }], reason: "deny", ttlMs: 5000 })
+  const declinedID = declined.events.at(-1)?.requestID ?? ""
+  const claimed = declined.ui.claim({ requestID: declinedID }, DIR) as unknown as { token: string }
+  const denial = declined.ui.submit({ requestID: declinedID, token: claimed.token, fields: { option: "deny" } }, DIR) as unknown as { status: string; items?: unknown }
+  check("show: Deny no devuelve valores", denial.items === undefined && !JSON.stringify(denial).includes(SECRET), denial)
+  check("show: Deny cancela", (await declining).status === "cancelled")
 }
 
 console.log("\n[fallback nativo]")
@@ -184,8 +199,8 @@ console.log("\n[plazos y limpieza]")
     ttlMs: 30,
   })
   const id = events.at(-1)?.requestID ?? ""
-  const reply = ui.claim({ requestID: id }, DIR) as { items: { value: string }[] }
-  check("show: el valor se mostró al reclamante", reply.items[0]?.value === SECRET)
+  const reply = ui.claim({ requestID: id }, DIR) as { items: { value?: string }[] }
+  check("show: la reclamación no trae valor (ni siquiera a la primera UI)", reply.items[0]?.value === undefined)
   check("show TTL: vence en timeout y se limpia", (await showing).status === "timeout" && ui.size() === 0)
   check("show TTL: un claim tras vencer no devuelve el valor", ui.claim({ requestID: id }, DIR).status === "gone")
 }
