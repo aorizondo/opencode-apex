@@ -33,8 +33,9 @@ OpenCode reads `opencode.json` from two places:
 | `~/.config/opencode/opencode.json` (global) | every project |
 | `<project>/opencode.json` (project) | that project only |
 
-When both exist, OpenCode merges them itself (the project file wins) before the plugin
-sees anything. On first use OpenCode downloads the npm package and its dependencies into
+When both exist, OpenCode does **not** merge their plugin options: the apex entry in the
+project file replaces the global one as a whole, and the plugin gets only that one
+`options` object. On first use OpenCode downloads the npm package and its dependencies into
 its own cache (`~/.cache/opencode/npm/`); you do not run `npm install` yourself.
 
 ## The three places apex reads settings from
@@ -52,22 +53,54 @@ All three are optional. With none of them, apex starts with the defaults.
 
 ### Precedence
 
-From **lowest to highest** priority:
+For **non-sensitive** keys, from **lowest to highest** priority:
 
 | # | Source | Level |
 | - | --- | --- |
 | 1 | Global file `~/.config/opencode/opencode-apex.jsonc` | global file |
-| 2 | Inline `options` in `opencode.json` | inline |
+| 2 | Inline `options` in `opencode.json` (the one OpenCode hands over, see above) | inline |
 | 3 | Local file `<project>/.opencode/opencode-apex.jsonc` | local file |
 
-The idea: **scope wins** (project over global), and **within a scope the file wins over
-the inline options**. The result is that the inline options override the global file
-but are overridden by the local file.
+The idea: the local file wins over everything, and the inline options override the global
+file. apex cannot tell whether an inline option came from the global or the project
+`opencode.json`, so both sit at level 2. If you need the global and project `opencode.json`
+to differ, use the two `opencode-apex.jsonc` files for the parts that matter.
 
-> **Limitation.** OpenCode hands the plugin a single, already-merged `options` object
-> (global `opencode.json` + project `opencode.json`). apex cannot tell which of the two an
-> inline option came from, so all inline options sit at level 2. If you need fine control
-> between global and project settings, use the two `opencode-apex.jsonc` files.
+### Sensitive keys: global sources only
+
+Some keys weaken protection or widen what agents may do. They count **only** from the
+trusted global sources:
+
+1. the global file `~/.config/opencode/opencode-apex.jsonc`;
+2. the apex entry of the global OpenCode config: `$OPENCODE_CONFIG` when set, otherwise
+   `$XDG_CONFIG_HOME/opencode/opencode.json(c)` (or `~/.config/opencode/opencode.json(c)`).
+   Both `plugins: [{ "package", "options" }]` and the legacy `plugin: [name, { … }]` forms count;
+3. `OPENCODE_CONFIG_CONTENT`, when set.
+
+A sensitive value that arrives from the inline options or from the local file, and differs
+from the trusted value (or has none), is **ignored**. apex logs one warning per key and
+source, for example `"guard.mode" from project file … is ignored`. A sensitive value that
+equals the trusted one is accepted silently.
+
+Sensitive paths (`SENSITIVE_CONFIG_PATHS` in `core/config.ts`; a path covers its whole subtree):
+
+| Path | Why |
+| --- | --- |
+| `modules.redact`, `redact` | turns redaction off or changes what is hidden from the model |
+| `modules.cred`, `cred` | turns off the credential store or changes its secrets and minimum length |
+| `modules.guard`, `guard` | turns the guard off or changes its allow, deny and ask rules |
+| `modules.advisor`, `advisor` | turns the permission advisor off or changes its decisions and auto-apply |
+| `modules.tempAccess` | turns off the temp-directory rule |
+| `modules.endpoints`, `modules.automations` | exposes tunnels, webhooks and event automations |
+| `modules.events`, `events.server` | exposes the event and callback endpoint and its public URL |
+| `events.tools` | lets external callers run OpenCode tools (RPC `tools.run`) |
+| `modules.extras`, `extras` | injects MCP servers and their environment into OpenCode |
+| `modules.browser`, `browser.cdpUrl`, `browser.headers`, `browser.caFile`, `browser.insecureSkipVerify` | connects to a browser, with its headers and TLS trust |
+| `grants` | dynamic permissions: pre-approved rules, profile and grant sources |
+| `swarm.autoAllow`, `swarm.fallbackProviders` | auto-allows agent actions and pre-approves replacement providers |
+| `tour.demos` | gates the signed webhook demo that sends a request |
+
+Set these in `<config>/opencode/opencode-apex.jsonc` or in the global `opencode.json`.
 
 ### How sources are merged
 
@@ -105,7 +138,7 @@ Each module has exactly one switch, under `modules`:
 
 `grants` (`core/grants.ts`) makes apex remember what you allow with "once" and what the advisor allows, as narrow grants applied in `permission.evaluate` (ask → allow). Defaults: `{ "enabled": true, "fromUser": true, "fromAdvisor": true, "ttlDays": 14, "maxPerProject": 200, "profile": "safe", "profileTests": false }`. `ttlDays` is sliding (each use extends it); `0` means no expiry. Only `shell`, `external_directory`, `webfetch` and `read`/`edit`/`write`/`patch` can be granted: shell as the exact command or `<cmd> *` for plain read-only commands with simple arguments, external_directory as the project root (never the session directory or a parent of it), file tools as the exact file (`FILE_GRANT_SCOPE` in `core/grants.ts` switches them to the project root), webfetch as the URL's origin, or the exact URL when the host is `localhost`, private, `*.internal` or an IP literal. Destructive commands, commands with quotes, `$`, `*` or shell wrappers, secret-looking names and any other action are never granted; a deny, an `ask` forced by a guard rule or a parallel-session brake, and a command with `metadata.reason` are never turned into allow. "Always" creates the same narrow grants as "once"; then apex removes, in the background, from the rules OpenCode saved in that answer (and that belong to this project) only the `shell` and `external_directory` ones apex would not grant as they are: a bare `*`, a shell pattern apex would derive differently (`rm *`, `sed *`, `sort *`, `find *`, `curl *`…), an `external_directory` folder that apex would not derive (`/*`, `/workspace/*`), or one that contains or is the session directory (`/workspace/x` saved as `/workspace/*` is removed), and tells you which ones it took out. Every other action (MCP, file tools, webfetch, task…) is kept: that is the person's explicit choice. Rules that were not saved by that answer are never touched. Rejecting creates nothing. `/apex-grants` lists them, `/apex-grants revoke <id>` removes one and `/apex-grants clear` removes all for the project; no model tool creates or deletes grants. A folder where writing means running code is never granted, whether as a root, as a covered resource, or under a broader root: Claude Code's config and install (`~/.claude`, `$CLAUDE_CONFIG_DIR`, `~/.local/share/claude`, `~/.local/bin`), autostart and git config, the package managers' and runtimes' homes (npm, bun, cargo, rustup, nvm, deno, pyenv, `~/.local/lib`), the whole cache (also `$XDG_CACHE_HOME`), and the system trees (`/usr`, `/bin`, `/sbin`, `/lib*`, `/opt`, `/boot`, `/var/lib`, `/var/spool/cron`, `/etc`). `/srv` and `/data` are not blocked as a whole.
 
-**Safe profile (`grants.profile`, default `"safe"`; `"off"` disables it).** Before a request reaches the advisor or you, the plugin lets through, without asking: read-only shell (`<cmd> *` with simple arguments, the same classification as the grants) whose path arguments stay inside the project root (relative paths resolve against the session directory; `~`, `$`, `/proc`, `/sys`, `/dev`, `.git` and sensitive folders are refused; `cd` without arguments is refused), and read-only git subcommands only when the repo's `.git/config`, `.gitattributes` or `.git/info/attributes` contain no `fsmonitor`, `external`, `textconv`, `filter.`, `pager` or `command` (case-insensitive). The project's tests are **not** in the default profile: `grants.profileTests: true` (opt-in, default `false`) lets the exact forms `npm test`, `npm run test`, `bun test`, `bun run test`, `pnpm test`, `yarn test`, `pytest`, `go test ./...`, `cargo test` pass without prior approval, with no tracking of edits to test definitions. The profile never covers a command with `metadata.reason`, a forced ask, a sub-agent of the advisor or memory copies, and it does not save what it allows as grants. `grants.allow` extends the profile with `{ "action", "pattern" }` entries, validated with the same rules as the grants (a bare `*`, destructive or sensitive rules, and folders apex would not grant are ignored with a log line; webfetch accepts `https://host/*` for public hosts or an exact URL). `grants.allow` and `grants.profileTests` are read only from the global file and the inline plugin options, never from the project's `.opencode/opencode-apex.jsonc`, which the agent can write. A project-local `opencode.json` is not separated from the inline options: an agent that can write it can already change OpenCode's own permissions, which is outside apex's scope. What reaches the advisor is decided by `advisor.actions`, as before.
+**Safe profile (`grants.profile`, default `"safe"`; `"off"` disables it).** Before a request reaches the advisor or you, the plugin lets through, without asking: read-only shell (`<cmd> *` with simple arguments, the same classification as the grants) whose path arguments stay inside the project root (relative paths resolve against the session directory; `~`, `$`, `/proc`, `/sys`, `/dev`, `.git` and sensitive folders are refused; `cd` without arguments is refused), and read-only git subcommands only when the repo's `.git/config`, `.gitattributes` or `.git/info/attributes` contain no `fsmonitor`, `external`, `textconv`, `filter.`, `pager` or `command` (case-insensitive). The project's tests are **not** in the default profile: `grants.profileTests: true` (opt-in, default `false`) lets the exact forms `npm test`, `npm run test`, `bun test`, `bun run test`, `pnpm test`, `yarn test`, `pytest`, `go test ./...`, `cargo test` pass without prior approval, with no tracking of edits to test definitions. The profile never covers a command with `metadata.reason`, a forced ask, a sub-agent of the advisor or memory copies, and it does not save what it allows as grants. `grants.allow` extends the profile with `{ "action", "pattern" }` entries, validated with the same rules as the grants (a bare `*`, destructive or sensitive rules, and folders apex would not grant are ignored with a log line; webfetch accepts `https://host/*` for public hosts or an exact URL). `grants.allow` and `grants.profileTests` are sensitive keys: they count only from the trusted global sources (see "Sensitive keys" above), never from the inline options or the project's `.opencode/opencode-apex.jsonc`, which the agent can write. A project-local `opencode.json` is not separated from the inline options: an agent that can write it can already change OpenCode's own permissions, which is outside apex's scope. What reaches the advisor is decided by `advisor.actions`, as before.
 
 **Counter (`/apex-grants stats`).** Per project and day (30 days kept): `profile`, `grants`, `advisor` (requests not covered by a grant or the profile that the advisor resolved without reaching you), `you` (requests that reached you), and the answers "once", "always" and "reject" (the labels of the prompt). The last column is the share that never reached you. Counts are flushed at most once a minute, and at shutdown. A flush tries the store lock once and never waits: if it is busy the flush is skipped and the counts stay pending for the next one. A failed attempt also counts as the flush, so it is not retried on every request.
 

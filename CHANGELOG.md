@@ -3,6 +3,25 @@
 All notable changes to `opencode-apex`. Format based on
 [Keep a Changelog](https://keepachangelog.com/); versioning follows [SemVer](https://semver.org/).
 
+## [2.0.1] — 2026-12-11
+
+### Security
+
+- **Project config can no longer weaken apex.** OpenCode does not merge plugin options across config files: the
+  apex entry of a project `opencode.json` replaces the global one, and a project `.opencode/opencode-apex.jsonc`
+  is written by the repository or by the agent. Sensitive settings (`SENSITIVE_CONFIG_PATHS` in `core/config.ts`:
+  module switches for guard, advisor, redact, cred, tempAccess, endpoints, automations, events, extras and browser;
+  the whole blocks `redact`, `cred`, `guard`, `advisor`, `grants`, `extras`; `events.server`, `events.tools`,
+  `swarm.autoAllow`, `swarm.fallbackProviders`, `browser` connection and TLS keys, `tour.demos`) now count only from
+  the global sources: `<config>/opencode/opencode-apex.jsonc`, the apex entry of the global `opencode.json`
+  (`OPENCODE_CONFIG` or the XDG path) and `OPENCODE_CONFIG_CONTENT`. Before, a project file could switch guard or
+  advisor off, and inline `grants.allow` was trusted.
+  **Behaviour change:** a sensitive value from the plugin options or the project file that differs from the global
+  one is ignored, with one warning per key and source. Non-sensitive keys keep their precedence.
+- **kdbxweb no longer pulls @xmldom/xmldom 0.7.x** (XML injection on serialisation, parser DoS). `dist/kdbxweb.cjs`,
+  built by `scripts/build-kdbx.mjs`, bundles kdbxweb with @xmldom/xmldom 0.8.15 and sets no global `DOMParser`.
+  `core/kdbx.ts` loads it and checks the xmldom version. Apex only reads KDBX files.
+
 ## [2.0.0] — 2026-12-10
 
 **Upgrade note.** Defaults changed: `modules.plan` is on, events from config subscriptions are silent notes

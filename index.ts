@@ -62,7 +62,7 @@ import { enableStats } from "./core/tour-stats.js"
 const SWARM_SUBAGENTS = SWARM_ROLES.filter((role) => role.mode === "subagent").map((role) => role.id)
 
 // Plugin version
-const VERSION = "2.0.0"
+const VERSION = "2.0.1"
 
 interface ModuleConfigs {
   redact: RedactConfig & { enabled: boolean }
@@ -135,11 +135,10 @@ export default Plugin.define({
       // Cifras del tour (core/tour-stats.ts): desde aquí los módulos cuentan en la máquina.
       enableStats()
 
-      // Configuración con JERARQUÍA y dos canales.
-      //   precedencia (menor → mayor): fichero global
-      //   (<config>/opencode/opencode-apex.jsonc) → opciones inline del plugin
-      //   (opencode.json, ya mergeadas local>global por el host) → fichero local
-      //   (<proyecto>/.opencode/opencode-apex.jsonc). Ver docs/CONFIG.md.
+      // Configuration in layers, two channels. Non-sensitive keys: global file
+      // (<config>/opencode/opencode-apex.jsonc) < plugin options (opencode.json, one file wins:
+      // OpenCode does not merge them) < project file (<project>/.opencode/opencode-apex.jsonc).
+      // Sensitive keys (SENSITIVE_CONFIG_PATHS) count only from the global sources. See core/config.ts.
       const home = homedir()
       const projectDir = ctx.location.directory
       const loaded = yield* Effect.tryPromise(() =>

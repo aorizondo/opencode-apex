@@ -9,6 +9,7 @@
         "@opencode/plugin": "^2.4.3",
         "@opencode/plugin-browser": "^2.4.3",
         "@opentunnel/client": "^0.7.0",
+        "@xmldom/xmldom": "^0.8.15",
         "hash-wasm": "^4.12.0",
         "jsonc-parser": "^3.3.1",
         "kdbxweb": "^2.1.1",
@@ -23,6 +24,7 @@
         "@opentui/solid": "^0.9.17",
         "babel-preset-solid": "^1.9.19",
         "bun-types": "^1.1.0",
+        "esbuild": "^0.28.2",
         "solid-js": "^1.9.20",
         "typescript": "^5.5.0",
         "vite": "^7.3.8",
@@ -41,6 +43,9 @@
         "solid-js",
       ],
     },
+  },
+  "overrides": {
+    "@xmldom/xmldom": "^0.8.15",
   },
   "packages": {
     "@ai-sdk/provider": ["@ai-sdk/provider@3.0.8", "", { "dependencies": { "json-schema": "^0.4.0" } }, "sha512-oGMAgGoQdBXbZqNG0Ze56CHjDZ1IDYOwGYxYjO5KLSlz5HiNQ9udIXsPZ61VWaHGZ5XW/jyjmr6t2xz2jGVwbQ=="],
@@ -443,7 +448,7 @@
 
     "@types/ws": ["@types/ws@8.18.2", "", { "dependencies": { "@types/node": "*" } }, "sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w=="],
 
-    "@xmldom/xmldom": ["@xmldom/xmldom@0.7.13", "", {}, "sha512-lm2GW5PkosIzccsaZIz7tp8cPADSIlIHWDFTR1N0SzfinhhYgeIQjFMz4rYzanCScr3DqQLeomUDArp6MWKm+g=="],
+    "@xmldom/xmldom": ["@xmldom/xmldom@0.8.15", "", {}, "sha512-/5NV/vDALVFDXgLmfsy9TRCBlKwO2LNBFzpzvb9iIj+jR+eSc6DLYYvVOdivT/jm7MtU6TebYuRmzEOI7w40UA=="],
 
     "abbrev": ["abbrev@4.0.0", "", {}, "sha512-a1wflyaL0tHtJSmLSOVybYhy22vRih4eduhhrkcjgrWGnRfrZtovJ2FRjxuTtkkj47O/baf0R86QU5OuYpz8fA=="],
 

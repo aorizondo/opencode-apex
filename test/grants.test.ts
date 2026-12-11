@@ -710,16 +710,19 @@ console.log("configuración de confianza: allow y profileTests no vienen del pro
     join(projectDir, ".opencode", "opencode-apex.jsonc"),
     JSON.stringify({ grants: { profileTests: true, allow: [{ action: "shell", pattern: "rm *" }] } }),
   )
-  const local = await loadApexConfig({ projectDir, home, configDir })
+  const local = await loadApexConfig({ projectDir, home, configDir, env: {} })
   check("config: profileTests del fichero del proyecto se ignora", local.config.grants.profileTests === false)
   check("config: allow del fichero del proyecto se ignora", local.config.grants.allow.length === 0)
-  const inline = await loadApexConfig({ projectDir, home, configDir, options: { grants: { profileTests: true, allow: [{ action: "shell", pattern: "git status *" }] } } })
-  check("config: profileTests inline sí cuenta", inline.config.grants.profileTests === true)
-  check("config: allow inline sí cuenta", inline.config.grants.allow.some((r: any) => r.pattern === "git status *"))
+  // ctx.options without an equal global value: may come from the project's opencode.json, so it does not count.
+  const inline = await loadApexConfig({ projectDir, home, configDir, env: {}, options: { grants: { profileTests: true, allow: [{ action: "shell", pattern: "git status *" }] } } })
+  check("config: profileTests inline sin fuente global se ignora", inline.config.grants.profileTests === false)
+  check("config: allow inline sin fuente global se ignora", inline.config.grants.allow.length === 0)
   mkdirSync(join(configDir, "opencode"), { recursive: true })
   writeFileSync(join(configDir, "opencode", "opencode-apex.jsonc"), JSON.stringify({ grants: { allow: [{ action: "shell", pattern: "ls *" }] } }))
-  const global = await loadApexConfig({ projectDir, home, configDir })
+  const global = await loadApexConfig({ projectDir, home, configDir, env: {} })
   check("config: allow global sí cuenta", global.config.grants.allow.some((r: any) => r.pattern === "ls *"))
+  const sameInline = await loadApexConfig({ projectDir, home, configDir, env: {}, options: { grants: { allow: [{ action: "shell", pattern: "ls *" }] } } })
+  check("config: allow inline igual a la global sí cuenta", sameInline.config.grants.allow.some((r: any) => r.pattern === "ls *"))
   rmSync(root, { recursive: true, force: true })
 }
 

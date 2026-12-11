@@ -172,12 +172,13 @@ console.log("\n6. KDBX: nada del fichero se queda sin redactar")
 // ===========================================================================
 
 {
-  const { openKdbxStore } = await import(`${APEX}/core/kdbx.ts`)
+  const { openKdbxStore, loadKdbxweb } = await import(`${APEX}/core/kdbx.ts`)
   const { syncKdbxToStore } = await import(`${APEX}/cred.ts`)
   const { mkdtempSync, rmSync } = await import("node:fs")
   const { tmpdir } = await import("node:os")
   const { join } = await import("node:path")
-  const kdbxweb = await import("kdbxweb")
+  // The kdbxweb bundle (dist/kdbxweb.cjs): the instance whose Argon2 hook openKdbxStore sets.
+  const kdbxweb = loadKdbxweb()
   const dir = mkdtempSync(join(tmpdir(), "apex-kdbx-"))
   try {
     const path = join(dir, "t.kdbx")

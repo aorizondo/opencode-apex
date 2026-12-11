@@ -7,12 +7,59 @@
  *  - el agente puede referenciar credenciales por nombre sin ver el secreto.
  *
  * KDBX4 usa Argon2; configuramos kdbxweb con hash-wasm (WASM puro, sin addon nativo).
+ *
+ * kdbxweb is loaded from `dist/kdbxweb.cjs` (scripts/build-kdbx.mjs). That bundle carries
+ * @xmldom/xmldom 0.8 (>= 0.8.15) and writes NO globals (DOMParser/XMLSerializer). The xmldom
+ * version it carries is checked on load.
  */
 
 import { argon2d, argon2id } from "hash-wasm"
-import * as kdbxweb from "kdbxweb"
+import type * as kdbxweb from "kdbxweb"
+import { createRequire } from "node:module"
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { dirname } from "node:path"
+
+/** The kdbxweb typings plus the xmldom version the bundle carries. */
+type KdbxwebModule = typeof kdbxweb & { readonly XMLDOM_VERSION: string }
+
+/** Minimum accepted @xmldom/xmldom (the patched 0.8 line). */
+export const XMLDOM_MIN_VERSION = "0.8.15"
+
+let loaded: KdbxwebModule | null = null
+
+/** Loads kdbxweb from the bundle and checks the xmldom version it carries. Writes no globals. */
+export function loadKdbxweb(): KdbxwebModule {
+  if (loaded) return loaded
+  const requireHere = createRequire(import.meta.url)
+  let mod: KdbxwebModule
+  try {
+    mod = requireHere("../dist/kdbxweb.cjs") as KdbxwebModule
+  } catch (error) {
+    throw new Error(`apex cred: the KDBX bundle is missing (dist/kdbxweb.cjs, run "npm run build"): ${String((error as Error)?.message ?? error)}`)
+  }
+  if (!atLeast(mod.XMLDOM_VERSION, XMLDOM_MIN_VERSION)) {
+    throw new Error(`apex cred: bundled @xmldom/xmldom ${mod.XMLDOM_VERSION} is older than ${XMLDOM_MIN_VERSION}; rebuild the package`)
+  }
+  loaded = mod
+  return mod
+}
+
+/** The xmldom version the loaded module carries (startup and tests). */
+export function xmldomVersion(): string {
+  return loadKdbxweb().XMLDOM_VERSION
+}
+
+function atLeast(version: string, minimum: string): boolean {
+  const a = version.split(".").map((part) => Number.parseInt(part, 10) || 0)
+  const b = minimum.split(".").map((part) => Number.parseInt(part, 10) || 0)
+  for (let i = 0; i < 3; i++) {
+    if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0)
+  }
+  return true
+}
+
+/** kdbxweb from the bundle, for runtime values (classes and constants). */
+const lib = (): KdbxwebModule => loadKdbxweb()
 
 export interface KdbxEntryRecord {
   /** Nombre estable en apex (título de la entrada). */
@@ -50,9 +97,9 @@ let argon2Ready = false
 
 function ensureArgon2(): void {
   if (argon2Ready) return
-  kdbxweb.CryptoEngine.setArgon2Impl(
+  lib().CryptoEngine.setArgon2Impl(
     async (password, salt, memory, iterations, length, parallelism, type, version) => {
-      const hash = await (type === kdbxweb.CryptoEngine.Argon2TypeArgon2d ? argon2d : argon2id)({
+      const hash = await (type === lib().CryptoEngine.Argon2TypeArgon2d ? argon2d : argon2id)({
         password: new Uint8Array(password),
         salt: new Uint8Array(salt),
         parallelism,
@@ -75,13 +122,13 @@ function toArrayBuffer(buf: Buffer | Uint8Array): ArrayBuffer {
 function readField(entry: kdbxweb.KdbxEntry, key: string): string {
   const v = entry.fields.get(key)
   if (v == null) return ""
-  if (v instanceof kdbxweb.ProtectedValue) return v.getText()
+  if (v instanceof lib().ProtectedValue) return v.getText()
   return String(v)
 }
 
 function isProtected(entry: kdbxweb.KdbxEntry, key: string): boolean {
   const v = entry.fields.get(key)
-  return v instanceof kdbxweb.ProtectedValue
+  return v instanceof lib().ProtectedValue
 }
 
 const STANDARD_FIELDS = new Set(["Title", "UserName", "Password", "URL", "Notes", "otp", "TOTP Seed", "TOTP Settings"])
@@ -91,7 +138,7 @@ function entryToRecord(entry: kdbxweb.KdbxEntry, group?: string): KdbxEntryRecor
   const protectedFields: string[] = []
   for (const [k, v] of entry.fields.entries()) {
     if (STANDARD_FIELDS.has(k)) continue
-    if (v instanceof kdbxweb.ProtectedValue) {
+    if (v instanceof lib().ProtectedValue) {
       fields[k] = v.getText()
       protectedFields.push(k)
     } else {
@@ -125,7 +172,7 @@ function entryToRecord(entry: kdbxweb.KdbxEntry, group?: string): KdbxEntryRecor
 function applyRecordToEntry(entry: kdbxweb.KdbxEntry, record: KdbxEntryRecord): void {
   entry.fields.set("Title", record.name)
   entry.fields.set("UserName", record.username ?? "")
-  entry.fields.set("Password", kdbxweb.ProtectedValue.fromString(record.password ?? ""))
+  entry.fields.set("Password", lib().ProtectedValue.fromString(record.password ?? ""))
   entry.fields.set("URL", record.url ?? "")
   entry.fields.set("Notes", record.notes ?? "")
 
@@ -139,7 +186,7 @@ function applyRecordToEntry(entry: kdbxweb.KdbxEntry, record: KdbxEntryRecord): 
   for (const [k, v] of Object.entries(record.fields ?? {})) {
     if (STANDARD_FIELDS.has(k) || k === "apex:kind") continue
     const protect = (record.protectedFields ?? []).includes(k)
-    entry.fields.set(k, protect ? kdbxweb.ProtectedValue.fromString(v) : v)
+    entry.fields.set(k, protect ? lib().ProtectedValue.fromString(v) : v)
   }
 
   if (record.kind) {
@@ -204,8 +251,8 @@ function makeCredentials(password?: string, keyFile?: string | Uint8Array | Arra
       keyFileBuf = toArrayBuffer(keyFile)
     }
   }
-  const pw = password ? kdbxweb.ProtectedValue.fromString(password) : null
-  return new kdbxweb.Credentials(pw, keyFileBuf)
+  const pw = password ? lib().ProtectedValue.fromString(password) : null
+  return new (lib().Credentials)(pw, keyFileBuf)
 }
 
 export async function openKdbxStore(options: OpenKdbxOptions): Promise<KdbxStore> {
@@ -216,11 +263,11 @@ export async function openKdbxStore(options: OpenKdbxOptions): Promise<KdbxStore
   let db: kdbxweb.Kdbx
   if (existsSync(path)) {
     const raw = readFileSync(path)
-    db = await kdbxweb.Kdbx.load(toArrayBuffer(raw), credentials)
+    db = await lib().Kdbx.load(toArrayBuffer(raw), credentials)
   } else {
     if (!options.createIfMissing) throw new Error(`KDBX no existe: ${path}`)
     mkdirSync(dirname(path), { recursive: true })
-    db = kdbxweb.Kdbx.create(credentials, options.dbName ?? "apex-creds")
+    db = lib().Kdbx.create(credentials, options.dbName ?? "apex-creds")
     db.meta.recycleBinEnabled = false
     const data = await db.save()
     writeAtomic(path, Buffer.from(data))
@@ -235,7 +282,7 @@ export async function openKdbxStore(options: OpenKdbxOptions): Promise<KdbxStore
 
   const reload = async (): Promise<void> => {
     const raw = readFileSync(path)
-    db = await kdbxweb.Kdbx.load(toArrayBuffer(raw), credentials)
+    db = await lib().Kdbx.load(toArrayBuffer(raw), credentials)
     db.meta.recycleBinEnabled = false
   }
 
@@ -283,7 +330,7 @@ export async function openKdbxStore(options: OpenKdbxOptions): Promise<KdbxStore
     const walk = (group: kdbxweb.KdbxGroup): void => {
       for (const entry of group.entries) {
         for (const [k, v] of entry.fields.entries()) {
-          if (!(v instanceof kdbxweb.ProtectedValue)) continue
+          if (!(v instanceof lib().ProtectedValue)) continue
           // Username/URL/Notes no son secretos aunque estén protegidos en algún caso raro
           if (k === "Title") continue
           const text = v.getText()
