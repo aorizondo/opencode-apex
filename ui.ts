@@ -69,6 +69,8 @@ import type { CredRequestEvent, PlanUpdatedEvent } from "./rpc-ui.js"
 import { createCredUi, type CredUi } from "./core/cred-ui.js"
 import { redactHandler } from "./redact.js"
 import { sayHidden } from "./core/hidden-messages.js"
+import { createSettingsRpc } from "./core/settings-rpc.js"
+import { homedir } from "node:os"
 
 export interface UiConfig {
   /** Formularios de OpenCode para aprobar pasos. Con false, el comando responde en texto. */
@@ -374,7 +376,21 @@ export function register(
     yield* Effect.forkScoped(Effect.promise(() => reconcilePending(ctx).catch((error: unknown) => console.error(`[apex.ui] ${String(error)}`))))
 
     // --- RPC de solo lectura y evento plan.updated ----------------------------------
+    // Ajustes (core/settings-rpc.ts): el almacén es ctx.storage; los eventos salen por el RPC una vez registrado.
+    let emitSettings: (name: string, data: Record<string, unknown>) => void = () => undefined
+    const settingsRpc = createSettingsRpc({
+      directory,
+      version: "2.0.0",
+      projectDir: directory,
+      home: homedir(),
+      storage: {
+        get: (key) => Effect.runPromise(ctx.storage.get(key as never)) as Promise<unknown>,
+        set: (key, value) => Effect.runPromise(ctx.storage.set(key as never, value as never)).then(() => undefined),
+      },
+      emit: (name, data) => emitSettings(name, data),
+    })
     const apexUi = yield* ctx.rpc.register(UI_RPC_DEFINITION as never, {
+      ...settingsRpc.handlers,
       "plan.get": (input: { sessionID?: string }) =>
         Effect.promise(async () => {
           const sid = String(input?.sessionID ?? "")
@@ -428,6 +444,11 @@ export function register(
       "cred.cancel": (input: { requestID?: unknown; token?: unknown }) =>
         Effect.sync(() => credReply(() => cred.cancel(input ?? {}, directory))),
     } as never)
+
+    emitSettings = (name, data) => {
+      const emitter = apexUi.events.emit as unknown as (name: string, data: Record<string, unknown>) => Effect.Effect<void, unknown>
+      Effect.runFork(emitter(name, data).pipe(Effect.catchCause(() => Effect.void)))
+    }
 
     // Cada commit correcto del plan (plan.ts, commitPlan) sale como `plan.updated`. Solo en vivo: un cliente
     // que llega tarde pide `plan.view`. Un fallo al emitir no toca el commit.

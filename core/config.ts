@@ -7,7 +7,8 @@ import type { GuardConfigShape } from "./guard.js"
 import { DEFAULT_BUNDLES } from "./patterns.js"
 import { readFile } from "fs/promises"
 import { parse as parseJsonc, printParseErrorCode, type ParseError } from "jsonc-parser"
-import { join } from "node:path"
+import { dirname, join, resolve } from "node:path"
+import { existsSync } from "node:fs"
 
 // ============================================================================
 // Tipos de configuración
@@ -949,6 +950,114 @@ async function loadConfigSource(path: string): Promise<Record<string, unknown>> 
   return parseConfigText(content, path)
 }
 
+/** OpenCode's config file names, in the order it reads them within one directory. */
+export const OPENCODE_CONFIG_FILES = ["opencode.json", "opencode.jsonc"] as const
+
+/** Where an apex entry came from. `managed` is the system config directory (read-only for apex). */
+export type ApexEntrySource = "global" | "override" | "project" | "content" | "managed"
+
+/** The apex plugin entry of one OpenCode config source, in precedence order (lowest first). */
+export interface ApexConfigEntry {
+  /** Config file path, or `OPENCODE_CONFIG_CONTENT`. */
+  readonly path: string
+  readonly source: ApexEntrySource
+  /** Trusted sources may set sensitive keys and expand ${VAR}. Project files are never trusted. */
+  readonly trusted: boolean
+  readonly options: Record<string, unknown>
+}
+
+/**
+ * Project directories from the outermost to `projectDir`: up to the git root. Without a git root only
+ * `projectDir` counts (no walk to `/`), and the home directory is never included.
+ */
+export function projectChain(projectDir: string, home?: string): string[] {
+  const start = resolve(projectDir)
+  const chain: string[] = []
+  let dir = start
+  for (let depth = 0; depth < 32; depth++) {
+    if (home && dir === resolve(home)) break
+    chain.unshift(dir)
+    if (existsSync(join(dir, ".git"))) return chain
+    const parent = dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return [start]
+}
+
+/** The system config directory OpenCode reads as managed config (`/etc/opencode` on Linux). */
+export function systemConfigDir(platform: NodeJS.Platform = process.platform, env: Record<string, string | undefined> = process.env): string {
+  if (platform === "darwin") return "/Library/Application Support/opencode"
+  if (platform === "win32") return join(env.ProgramData || "C:\\ProgramData", "opencode")
+  return "/etc/opencode"
+}
+
+/**
+ * Apex entries of every OpenCode config source, lowest → highest precedence:
+ *   global opencode.json(c) → OPENCODE_CONFIG → project chain (<dir>/opencode.json(c), <dir>/.opencode/…)
+ *   → OPENCODE_CONFIG_CONTENT → managed config (system directory, `systemDir: null` skips it).
+ * Only files with an apex entry are returned. Unreadable or invalid files are warned about and skipped.
+ * OpenCode loads one plugin entry per file and never merges them (B1): callers merge these themselves.
+ */
+export async function readApexEntries(input: {
+  projectDir: string
+  home: string
+  configDir?: string
+  env?: Record<string, string | undefined>
+  systemDir?: string | null
+}): Promise<ApexConfigEntry[]> {
+  const env = input.env ?? process.env
+  const out: ApexConfigEntry[] = []
+  const add = async (path: string, source: ApexEntrySource, trusted: boolean) => {
+    let content: string
+    try {
+      content = await readFile(path, "utf-8")
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return
+      console.warn(`[apex] opencode config unreadable (${path}): ${String(error)} — ignored`)
+      return
+    }
+    let config: Record<string, unknown>
+    try {
+      config = parseConfigText(content, path)
+    } catch (error) {
+      console.warn(`[apex] opencode config invalid (${path}): ${String(error)} — ignored`)
+      return
+    }
+    const entries = apexPluginEntries(config)
+    if (entries.length === 0) return
+    out.push({ path, source, trusted, options: entries.reduce<Record<string, unknown>>((acc, e) => deepMerge(acc, e), {}) })
+  }
+  const globalDir = openCodeGlobalDir({ home: input.home, configDir: input.configDir, env })
+  for (const name of OPENCODE_CONFIG_FILES) await add(join(globalDir, name), "global", true)
+  if (env.OPENCODE_CONFIG) await add(env.OPENCODE_CONFIG, "override", true)
+  for (const dir of projectChain(input.projectDir, input.home)) {
+    for (const name of OPENCODE_CONFIG_FILES) await add(join(dir, name), "project", false)
+    for (const name of OPENCODE_CONFIG_FILES) await add(join(dir, ".opencode", name), "project", false)
+  }
+  if (env.OPENCODE_CONFIG_CONTENT) {
+    try {
+      const config = parseConfigText(env.OPENCODE_CONFIG_CONTENT, "OPENCODE_CONFIG_CONTENT")
+      const entries = apexPluginEntries(config)
+      if (entries.length > 0) {
+        out.push({ path: "OPENCODE_CONFIG_CONTENT", source: "content", trusted: true, options: entries.reduce<Record<string, unknown>>((acc, e) => deepMerge(acc, e), {}) })
+      }
+    } catch (error) {
+      console.warn(`[apex] OPENCODE_CONFIG_CONTENT unreadable: ${String(error)} — ignored`)
+    }
+  }
+  if (input.systemDir !== null) {
+    const systemDir = input.systemDir ?? systemConfigDir(undefined, env)
+    for (const name of OPENCODE_CONFIG_FILES) await add(join(systemDir, name), "managed", true)
+  }
+  return out
+}
+
+/** True when a dotted config path is sensitive (SENSITIVE_CONFIG_PATHS, subtree included). */
+export function isSensitiveConfigPath(path: string): boolean {
+  return isSensitiveKey(path.split("."))
+}
+
 /**
  * Settings that weaken protection or widen what agents may do. They count only from the trusted
  * sources (see loadApexConfig). A dotted path covers its whole subtree.
@@ -1021,51 +1130,38 @@ function pluginBaseName(spec: string): string {
   return at > 0 ? last.slice(0, at) : last
 }
 
-function isApexPluginName(value: unknown): boolean {
+/** True for the apex plugin's package names (`opencode-apex`, `apex`, a path or a version of them). */
+export function isApexPluginName(value: unknown): boolean {
   if (typeof value !== "string") return false
   const name = pluginBaseName(value)
   return name === "opencode-apex" || name === "apex"
 }
 
-/** Apex options from an opencode.json: `plugins: [string | {package, options}]` and the legacy `plugin: [name, {…}]`. */
-function apexPluginOptions(config: Record<string, unknown>): Record<string, unknown> {
-  let options: Record<string, unknown> = {}
+/**
+ * Apex plugin entries of an opencode.json, one per entry: `plugins: [string | {package, options}]` and the
+ * legacy `plugin: [name, {…}]`. An entry without options counts as `{}`.
+ */
+export function apexPluginEntries(config: Record<string, unknown>): Record<string, unknown>[] {
+  const found: Record<string, unknown>[] = []
   const entries = [
     ...(Array.isArray(config.plugins) ? config.plugins : []),
     ...(Array.isArray(config.plugin) ? config.plugin : []),
   ]
   for (const entry of entries) {
     if (Array.isArray(entry)) {
-      if (isApexPluginName(entry[0]) && isPlainObject(entry[1])) options = deepMerge(options, entry[1])
+      if (isApexPluginName(entry[0])) found.push(isPlainObject(entry[1]) ? entry[1] : {})
       continue
     }
-    if (isPlainObject(entry) && isApexPluginName(entry.package) && isPlainObject(entry.options)) {
-      options = deepMerge(options, entry.options)
+    if (isPlainObject(entry) && isApexPluginName(entry.package)) {
+      found.push(isPlainObject(entry.options) ? entry.options : {})
     }
   }
-  return options
+  return found
 }
 
-/** Apex options of a trusted OpenCode config file. Absent or unreadable → {} (sensitive keys then take their defaults). */
-async function trustedFileOptions(path: string): Promise<Record<string, unknown>> {
-  try {
-    return apexPluginOptions(await loadConfigSource(path))
-  } catch (error) {
-    console.warn(`[apex] opencode config unreadable (${path}): ${String(error)} — ignored`)
-    return {}
-  }
-}
-
-/** Apex options from OPENCODE_CONFIG_CONTENT, when the host exposes it. */
-function contentOptions(env: Record<string, string | undefined>): Record<string, unknown> {
-  const text = env.OPENCODE_CONFIG_CONTENT
-  if (!text) return {}
-  try {
-    return apexPluginOptions(parseConfigText(text, "OPENCODE_CONFIG_CONTENT"))
-  } catch (error) {
-    console.warn(`[apex] OPENCODE_CONFIG_CONTENT unreadable: ${String(error)} — ignored`)
-    return {}
-  }
+/** Apex options from an opencode.json (every apex entry of the file, merged). */
+function apexPluginOptions(config: Record<string, unknown>): Record<string, unknown> {
+  return apexPluginEntries(config).reduce<Record<string, unknown>>((options, entry) => deepMerge(options, entry), {})
 }
 
 function valueAt(node: unknown, path: string[]): unknown {
@@ -1158,28 +1254,31 @@ export interface ApexConfigLoadResult {
 }
 
 /**
- * Loads the configuration in layers, with two channels. It never throws.
+ * Loads the configuration in layers. It never throws.
  *
- * Non-sensitive keys (lowest → highest):
- *   1. Global file    → <OpenCode global dir>/opencode-apex.jsonc
- *   2. Plugin options → ctx.options (the apex entry of opencode.json)
- *   3. Project file   → <project>/.opencode/opencode-apex.jsonc
+ * Every OpenCode config source is read by apex itself (readApexEntries), lowest → highest precedence:
+ *   1. Global opencode.json(c) apex entry, then OPENCODE_CONFIG
+ *   2. Project apex entries: each parent folder's opencode.json(c) and <dir>/.opencode/, nearest last
+ *   3. OPENCODE_CONFIG_CONTENT, then the managed config (system directory)
+ * OpenCode itself does NOT merge plugin options across files (B1): the apex entry of the project opencode.json
+ * replaces the global one wholesale, and a different package string is a duplicate plugin. ctx.options is used
+ * only when no file has an apex entry.
  *
- * OpenCode does NOT merge plugin options across config files: the apex entry of the project opencode.json
- * replaces the global one wholesale, so ctx.options is whichever single file won.
+ * Deprecated files, still read: <OpenCode global dir>/opencode-apex.jsonc (below the entries) and
+ * <project>/.opencode/opencode-apex.jsonc (above them).
  *
- * Sensitive keys (SENSITIVE_CONFIG_PATHS) come only from the trusted sources, lowest → highest: the global
- * file, the apex entries of the global opencode.json(c), OPENCODE_CONFIG (an extra file on top of the global
- * directory) and OPENCODE_CONFIG_CONTENT. A sensitive value from ctx.options or the project file that differs
- * from them is ignored, with one warning per key and source.
+ * Sensitive keys (SENSITIVE_CONFIG_PATHS) come only from the trusted sources: the global opencode.json(c), the
+ * deprecated global file, OPENCODE_CONFIG, OPENCODE_CONFIG_CONTENT and the managed config. A sensitive value from
+ * a project source is ignored, with one warning per key and source.
  *
- * ${VAR} is expanded only in trusted levels: the global file, and plugin options that equal a trusted apex
- * entry. The project file is never expanded, so it cannot copy an environment value into the config.
+ * ${VAR} is expanded only in trusted layers. Project layers are never expanded, so they cannot copy an
+ * environment value into the config.
  *
- * Each attempt merges the levels, expands them and validates the result; an unset ${VAR} or an invalid value
- * fails the attempt. The next attempt drops a level (project file, then plugin options, then the global file),
- * with a warning. If nothing validates, the trusted sensitive values alone are used, or the schema defaults.
- * Nothing is read from the project directory for defaults.
+ * Each attempt merges the layers, expands them and validates the result; an unset ${VAR} or an invalid value
+ * fails the attempt. The next attempt drops a layer group (the deprecated project file, then untrusted project
+ * entries, then every OpenCode entry, then the deprecated global file), with a warning. If nothing validates, the
+ * trusted sensitive values alone are used, or the schema defaults. Nothing is read from the project directory for
+ * defaults.
  */
 export async function loadApexConfig(input: {
   projectDir: string
@@ -1188,42 +1287,49 @@ export async function loadApexConfig(input: {
   configDir?: string
   /** Environment (OPENCODE_CONFIG_DIR, OPENCODE_CONFIG, OPENCODE_CONFIG_CONTENT, XDG_CONFIG_HOME). Default: process.env. */
   env?: Record<string, string | undefined>
+  /** System config directory (managed config). Default: the platform's; `null` skips it (tests). */
+  systemDir?: string | null
 }): Promise<ApexConfigLoadResult> {
   const env = input.env ?? process.env
   const paths = apexConfigPaths({ ...input, env })
   const inline = input.options ?? {}
   const globalFile = await readApexFile(paths.global, "global")
   const localRaw = await readApexFile(paths.local, "local")
+  if (Object.keys(globalFile).length > 0 || Object.keys(localRaw).length > 0) warnDeprecatedOnce(paths)
 
-  // Trusted apex entries: the global opencode.json(c), OPENCODE_CONFIG and OPENCODE_CONFIG_CONTENT.
-  const globalDir = openCodeGlobalDir({ ...input, env })
-  const opencodeOptions = deepMerge(
-    await trustedFileOptions(join(globalDir, "opencode.json")),
-    await trustedFileOptions(join(globalDir, "opencode.jsonc")),
-  )
-  const overrideOptions = env.OPENCODE_CONFIG ? await trustedFileOptions(env.OPENCODE_CONFIG) : {}
-  const contentOpts = contentOptions(env)
-  const trusted = pickSensitive(deepMerge(deepMerge(deepMerge(globalFile, opencodeOptions), overrideOptions), contentOpts))
+  // The apex entry of every OpenCode config file (B1): OpenCode loads one plugin entry per file and never merges them.
+  const entries = await readApexEntries({ ...input, env })
+  const trustedEntries = entries.filter((entry) => entry.trusted)
 
-  // Plugin options are trusted only when they are one of the trusted apex entries (that entry won).
-  const inlineTrusted =
-    Object.keys(inline).length > 0 &&
-    [opencodeOptions, overrideOptions, contentOpts].some((entry) => Object.keys(entry).length > 0 && sameValue(inline, entry))
-  const inlineSafe = scrubSensitive(inline, trusted, "plugin options (ctx.options)")
-  const localSafe = scrubSensitive(localRaw, trusted, `project file ${paths.local}`)
+  // Trusted apex entries (global opencode.json(c), OPENCODE_CONFIG, OPENCODE_CONFIG_CONTENT, managed) and the
+  // deprecated global file: the only source of sensitive keys.
+  const trusted = pickSensitive(trustedEntries.reduce((acc, entry) => deepMerge(acc, entry.options), globalFile))
 
-  type Level = "global" | "inline" | "local"
-  const raw: Record<Level, Record<string, unknown>> = { global: globalFile, inline: inlineSafe, local: localSafe }
-  const expands = (level: Level): boolean => level === "global" || (level === "inline" && inlineTrusted)
-  const valueOf = (level: Level): Record<string, unknown> =>
-    expands(level) ? (expandEnv(raw[level], env) as Record<string, unknown>) : raw[level]
+  type Layer = { kind: "global" | "entry" | "inline" | "local"; raw: Record<string, unknown>; expand: boolean; untrusted: boolean; label: string }
+  const layers: Layer[] = [{ kind: "global", raw: globalFile, expand: true, untrusted: false, label: paths.global }]
+  for (const entry of entries) {
+    layers.push({
+      kind: "entry",
+      raw: entry.trusted ? entry.options : scrubSensitive(entry.options, trusted, `project file ${entry.path}`),
+      expand: entry.trusted,
+      untrusted: !entry.trusted,
+      label: entry.path,
+    })
+  }
+  // ctx.options: the entry OpenCode loaded. When it equals a file entry apex has already read it; otherwise (a
+  // source apex cannot see) it is an extra untrusted layer on top of the files.
+  if (Object.keys(inline).length > 0 && !entries.some((entry) => sameValue(inline, entry.options))) {
+    layers.push({ kind: "inline", raw: scrubSensitive(inline, trusted, "plugin options (ctx.options)"), expand: false, untrusted: true, label: "plugin options" })
+  }
+  layers.push({ kind: "local", raw: scrubSensitive(localRaw, trusted, `project file ${paths.local}`), expand: false, untrusted: true, label: paths.local })
 
-  // Attempts, from every level down to the trusted sources alone. `drop` names the level left out.
-  const attempts: { drop?: string; levels: Level[] }[] = [
-    { levels: ["global", "inline", "local"] },
-    { drop: "project file", levels: ["global", "inline"] },
-    { drop: "plugin options", levels: ["global"] },
-    { drop: "global file", levels: [] },
+  // Attempts, from every layer down to the trusted sources alone. `drop` names what the attempt leaves out.
+  const attempts: { drop?: string; keep: (layer: Layer) => boolean }[] = [
+    { keep: () => true },
+    { drop: "project file", keep: (layer) => layer.kind !== "local" },
+    { drop: "plugin options", keep: (layer) => !layer.untrusted },
+    { drop: "OpenCode config entries", keep: (layer) => layer.kind === "global" },
+    { drop: "global file", keep: () => false },
   ]
   let parsed: ApexConfig | null = null
   let chosen = -1
@@ -1233,7 +1339,9 @@ export async function loadApexConfig(input: {
     let issues: string
     try {
       let base: Record<string, unknown> = {}
-      for (const level of attempt.levels) base = deepMerge(base, valueOf(level))
+      for (const layer of layers.filter(attempt.keep)) {
+        base = deepMerge(base, layer.expand ? (expandEnv(layer.raw, env) as Record<string, unknown>) : layer.raw)
+      }
       merged = deepMerge(base, expandEnv(trusted, env) as Record<string, unknown>)
       const result = apexConfigSchema.safeParse(merged)
       if (result.success) {
@@ -1259,17 +1367,28 @@ export async function loadApexConfig(input: {
     const trustedOnly = apexConfigSchema.safeParse(trusted)
     config = trustedOnly.success ? trustedOnly.data : apexConfigSchema.parse({})
   }
-  const kept = (level: number) => chosen >= 0 && chosen < level
+  const kept = chosen >= 0 ? layers.filter(attempts[chosen]!.keep) : []
 
   return {
     config,
     sources: {
-      inline: kept(2) && Object.keys(inline).length > 0,
-      global: kept(3) && Object.keys(globalFile).length > 0,
-      local: kept(1) && Object.keys(localRaw).length > 0,
+      inline: kept.some((layer) => (layer.kind === "entry" || layer.kind === "inline") && Object.keys(layer.raw).length > 0),
+      global: kept.some((layer) => layer.kind === "global") && Object.keys(globalFile).length > 0,
+      local: kept.some((layer) => layer.kind === "local") && Object.keys(localRaw).length > 0,
     },
     paths,
   }
+}
+
+let deprecationWarned = false
+
+/** One warning per process when an opencode-apex.jsonc exists (deprecated: settings.migrate moves it). */
+function warnDeprecatedOnce(paths: { global: string; local: string }): void {
+  if (deprecationWarned) return
+  deprecationWarned = true
+  console.warn(
+    `[apex] opencode-apex.jsonc is deprecated (${paths.global}, ${paths.local}): still read; move its options into the apex entry of opencode.json (settings.migrate)`,
+  )
 }
 
 /** Warnings for obsolete keys in a merged config. Pure: the caller logs them. */

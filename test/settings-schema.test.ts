@@ -1,0 +1,79 @@
+/**
+ * Settings schema (core/settings-schema.ts): every zod key has a row, sensitivity comes from
+ * SENSITIVE_CONFIG_PATHS, defaults and enums come from the zod schema, secrets are flagged.
+ * Run: bun test/settings-schema.test.ts
+ */
+import { apexConfigSchema } from "../core/config.js"
+import { settingEntry, settingsSchemaEntries, staleDescriptions, undescribedSettings } from "../core/settings-schema.js"
+
+let passed = 0
+let failed = 0
+const check = (name: string, ok: boolean, detail: unknown = "") => {
+  if (ok) {
+    passed++
+    console.log(`  ✓ ${name}`)
+  } else {
+    failed++
+    console.log(`  ✗ ${name} ${detail === "" ? "" : JSON.stringify(detail)}`)
+  }
+}
+
+/** Independent walk of the zod shape: an object with keys is walked, anything else is a leaf. */
+function zodLeaves(schema: any, prefix: string[] = [], out: string[] = []): string[] {
+  let node = schema
+  while (node?._def && ["ZodDefault", "ZodOptional", "ZodNullable"].includes(node._def.typeName)) node = node._def.innerType
+  if (node?._def?.typeName === "ZodObject" && Object.keys(node.shape).length > 0) {
+    for (const key of Object.keys(node.shape)) zodLeaves(node.shape[key], [...prefix, key], out)
+  } else {
+    out.push(prefix.join("."))
+  }
+  return out
+}
+
+console.log("schema coverage")
+{
+  const expected = zodLeaves(apexConfigSchema).sort()
+  const actual = settingsSchemaEntries().map((entry) => entry.path).sort()
+  check("every zod key has a settings row", JSON.stringify(expected) === JSON.stringify(actual), { missing: expected.filter((p) => !actual.includes(p)) })
+  check("no row without a zod key", actual.every((p) => expected.includes(p)))
+  check("every row has a description", undescribedSettings().length === 0, undescribedSettings())
+  check("no description without a key", staleDescriptions().length === 0, staleDescriptions())
+  check("paths are unique", new Set(actual).size === actual.length)
+}
+
+console.log("types, enums and defaults come from the zod schema")
+{
+  const defaults = apexConfigSchema.parse({})
+  check("guard.mode is an enum", settingEntry("guard.mode")?.type === "enum")
+  check("guard.mode enum values", JSON.stringify(settingEntry("guard.mode")?.values) === JSON.stringify(["enforce", "report"]))
+  check("guard.mode default matches the schema", settingEntry("guard.mode")?.default === defaults.guard.mode)
+  check("plan.minSteps default matches the schema", settingEntry("plan.minSteps")?.default === defaults.plan.minSteps)
+  check("boolean rows are booleans", settingEntry("plan.closeCheck")?.type === "boolean")
+  check("number rows carry their zod bounds when set", settingEntry("advisor.related.similarity")?.type === "number")
+}
+
+console.log("sensitivity is derived from SENSITIVE_CONFIG_PATHS")
+{
+  check("guard.mode sensitive (guard block)", settingEntry("guard.mode")?.sensitive === true)
+  check("advisor.learn.autoApply sensitive (advisor block)", settingEntry("advisor.learn.autoApply")?.sensitive === true)
+  check("grants.allow sensitive (grants block)", settingEntry("grants.allow")?.sensitive === true)
+  check("redact.mode sensitive (redact block)", settingEntry("redact.mode")?.sensitive === true)
+  check("modules.guard sensitive (module switch)", settingEntry("modules.guard")?.sensitive === true)
+  check("swarm.autoAllow sensitive (part of a block)", settingEntry("swarm.autoAllow")?.sensitive === true)
+  check("swarm.tiers.fast not sensitive", settingEntry("swarm.tiers.fast")?.sensitive === false)
+  check("plan.minSteps not sensitive", settingEntry("plan.minSteps")?.sensitive === false)
+  check("agents.* (record) not sensitive", settingEntry("agents")?.sensitive === false)
+}
+
+console.log("secrets and restart flags")
+{
+  check("redact.key is secret", settingEntry("redact.key")?.secret === true)
+  check("cred.kdbx.password is secret", settingEntry("cred.kdbx.password")?.secret === true)
+  check("browser.headers is secret", settingEntry("browser.headers")?.secret === true)
+  check("guard.mode is not secret", settingEntry("guard.mode")?.secret === false)
+  check("modules.plan requires restart", settingEntry("modules.plan")?.requiresRestart === true)
+  check("plan.minSteps does not require restart", settingEntry("plan.minSteps")?.requiresRestart === false)
+}
+
+console.log(`\n${passed} ✓ · ${failed} ✗`)
+if (failed > 0) process.exit(1)
