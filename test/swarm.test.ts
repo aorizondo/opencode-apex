@@ -15,6 +15,7 @@ const { register, parseModel, pickModel, resolveModels, applyRolePolicy, ROLES, 
 const { loadPackagedSkills } = await import(`${APEX}/core/skills.ts`)
 const { rolePolicies } = await import(`${APEX}/core/swarm-policy.ts`)
 const { apexConfigSchema } = await import(`${APEX}/core/config.ts`)
+const { applyLibrarianModel, librarianModelChoice } = await import(`${APEX}/core/learn-librarian.ts`)
 const TMP = mkdtempSync(join(tmpdir(), "apex-swarm-"))
 
 let passed = 0
@@ -225,7 +226,12 @@ const buildSessions = {
 
 // register corre en un fiber que sigue vivo (no en un Effect.scoped que termina), para poder
 // mandarle eventos por las colas de model.updated y session.execution.failed.
-const quotaSwarm = async (config: Record<string, unknown>, file: string, extra: Record<string, unknown> = {}, options: { catalog?: boolean } = {}) => {
+const quotaSwarm = async (
+  config: Record<string, unknown>,
+  file: string,
+  extra: Record<string, unknown> = {},
+  options: { catalog?: boolean; technical?: { advisor?: string | string[]; librarian?: string | string[] } } = {},
+) => {
   const agents = new Map<string, any>([
     ["build", { id: "build", permissions: [] }],
     ["explore", { id: "explore", mode: "subagent", permissions: [] }],
@@ -268,7 +274,7 @@ const quotaSwarm = async (config: Record<string, unknown>, file: string, extra: 
   const fiber = Effect.runFork(
     Effect.scoped(
       Effect.andThen(
-        register(ctx, { config: { ...config, stateFile: file }, modules: { events: true, endpoints: false, guard: false, advisor: true } }) as Effect.Effect<void, never, Scope.Scope>,
+        register(ctx, { config: { ...config, stateFile: file }, modules: { events: true, endpoints: false, guard: false, advisor: true }, technical: options.technical }) as Effect.Effect<void, never, Scope.Scope>,
         Effect.never,
       ),
     ),
@@ -328,6 +334,53 @@ await e.push(e.updated, { type: "model.updated" })
 await e.settle(() => e.explore()?.providerID === "p")
 check("expiry: al vencer vuelve el proveedor y se recargan los agentes", same(e.explore(), { providerID: "p", id: "cheap", variant: "low" }) && e.agents.get("build").instructions === undefined, e.explore())
 check("expiry: el fichero ya no guarda el bloqueo", Object.keys(JSON.parse(readFileSync(expiryFile, "utf8")).blocked ?? {}).length === 0)
+
+console.log("\n4b. Bibliotecario y advisor con cuota")
+// El bibliotecario corre en su sesión con el modelo que le elige cada pase (applyLibrarianModel). Si su
+// sesión falla por cuota, se bloquea el proveedor de ESE modelo (no el del advisor), y el pase siguiente
+// toma el siguiente candidato sin reiniciar.
+const libFile = join(TMP, "librarian.json")
+const libCandidates = ["p/cheap", "claude-acp/claude/haiku"]
+const libSwitches: Array<{ sessionID: string; model: { providerID: string; id: string } }> = []
+const libCtx: any = {
+  agent: { get: () => Effect.succeed(null) },
+  model: { list: () => Effect.succeed({ data: [] }) },
+  session: { switchModel: (input: any) => Effect.sync(() => void libSwitches.push(input)) },
+}
+const libApplied = new Map<string, string>()
+// `blockedIn` se declara más abajo: aquí se lee el fichero directamente.
+const libBlocked = (): Record<string, number> => JSON.parse(readFileSync(libFile, "utf8")).blocked ?? {}
+const lib = await quotaSwarm({ tiers: quotaTiers }, libFile, {
+  ses_lib: { id: "ses_lib", agent: "apex-librarian" },
+  ses_adv: { id: "ses_adv", agent: "apex-advisor", model: { providerID: "advisorprov", id: "x" } },
+}, { technical: { librarian: libCandidates } })
+await lib.settleTool()
+const firstPick = librarianModelChoice(libCandidates, readState(libFile))
+check("bibliotecario: el primer pase elige el primer candidato", firstPick === "p/cheap", firstPick)
+check("bibliotecario: el pase cambia la sesión a ese modelo", (await applyLibrarianModel(libCtx, "ses_lib", firstPick, libApplied)) === true && same(libSwitches.at(-1)?.model, { providerID: "p", id: "cheap" }), libSwitches)
+await lib.push(lib.failed, failure("ses_lib", "provider.quota"))
+await lib.settle(() => libBlocked().p !== undefined)
+check("bibliotecario: cuota en su sesión bloquea su proveedor", libBlocked().p !== undefined && libBlocked()["claude-acp"] === undefined, libBlocked())
+const statusLib: any = await runTool(lib.tool().execute({ action: "status" }))
+check("bibliotecario: el proveedor bloqueado sale en QUOTA de status", statusLib.report.includes("QUOTA") && statusLib.report.includes("p until"), statusLib.report.slice(0, 400))
+const nextPick = librarianModelChoice(libCandidates, readState(libFile))
+check("bibliotecario: el pase siguiente toma el siguiente candidato", nextPick === "claude-acp/claude/haiku", nextPick)
+check("bibliotecario: el cambio llega a la sesión sin reiniciar", (await applyLibrarianModel(libCtx, "ses_lib", nextPick, libApplied)) === true && same(libSwitches.at(-1)?.model, { providerID: "claude-acp", id: "claude/haiku" }), libSwitches.at(-1))
+await lib.push(lib.failed, failure("ses_adv", "provider.quota"))
+await Bun.sleep(100)
+check("advisor: su cuota la trata advisor.ts, el enjambre no la bloquea dos veces", libBlocked()["advisorprov"] === undefined, libBlocked())
+
+console.log("\n4c. Mantenimiento: advisor y bibliotecario")
+const techLearned = { tiers: {}, known: ["p/b", "p/c"], lastReview: Date.now() }
+const techCat = new Map<string, string[]>([["q/c", []], ["p/b", ["low"]]])
+const techA = assess({ tiers: {} }, techLearned, techCat, [], [], Date.now(), [], [{ name: "librarian", candidates: ["p/gone#low", "q/c"] }])
+check("mantenimiento: bibliotecario con primer candidato fuera del catálogo", techA.degradedTechnical.length === 1 && techA.degradedTechnical[0].name === "librarian" && techA.degradedTechnical[0].lost === "p/gone#low" && techA.degradedTechnical[0].now?.providerID === "q", techA.degradedTechnical)
+const techB = assess({ tiers: {} }, { ...techLearned, blocked: { q: Date.now() + 600_000 } }, techCat, [], [], Date.now(), [], [{ name: "advisor", candidates: ["q/c", "p/b#low"] }])
+check("mantenimiento: advisor con proveedor bloqueado es degradado", techB.degradedTechnical.length === 1 && techB.degradedTechnical[0].now?.providerID === "p", techB.degradedTechnical)
+const techC = assess({ tiers: {} }, techLearned, techCat, [], [], Date.now(), [], [{ name: "advisor", candidates: ["q/c"] }])
+check("mantenimiento: lista sana no se marca", techC.degradedTechnical.length === 0, techC.degradedTechnical)
+const techNote = maintenanceNote(techA)
+check("mantenimiento: la nota nombra al bibliotecario", techNote.includes("librarian model lost its first choice `p/gone#low`") && techNote.includes("Swarm model maintenance pending"), techNote)
 
 const blockedIn = (file: string): Record<string, number> => JSON.parse(readFileSync(file, "utf8")).blocked ?? {}
 const handledIn = (file: string): string[] => JSON.parse(readFileSync(file, "utf8")).handled ?? []

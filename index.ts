@@ -99,6 +99,7 @@ function getModuleConfigs(userConfig: ApexConfig): ModuleConfigs {
       enabled: userConfig.modules?.advisor ?? true,
       quotaCooldownMinutes: userConfig.swarm?.quotaCooldownMinutes,
       stateFile: userConfig.swarm?.stateFile,
+      tiers: userConfig.swarm?.tiers,
       // Aviso de orden: la revisión de aprendizaje debe correr antes de idle-compact (LEARN.md).
       idleCompactAfterMinutes: userConfig.modules?.idleCompact ? (userConfig.idleCompact?.afterMinutes ?? 50) : undefined,
     },
@@ -256,6 +257,8 @@ export default Plugin.define({
             advisor: moduleConfigs.advisor.enabled,
             plan: planOn,
           },
+          // Modelos técnicos que el mantenimiento del enjambre también revisa (por defecto, como el advisor y el bibliotecario).
+          technical: { advisor: moduleConfigs.advisor.model, librarian: moduleConfigs.advisor.librarian?.model ?? "tier:fast" },
         })
       }
 

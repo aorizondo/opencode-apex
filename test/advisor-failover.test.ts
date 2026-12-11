@@ -34,8 +34,30 @@ console.log("\n## Candidatos de modelo (advisor.model)")
 check("modelo suelto → él mismo", same(F.advisorCandidates("opencode/big-pickle"), ["opencode/big-pickle"]))
 check("sin configuración → ninguno (modelo por defecto de OpenCode)", F.advisorCandidates(undefined).length === 0)
 check(
-  "tier:fast → candidatos del nivel, en orden",
+  "tier:fast sin swarm.tiers → los de fábrica, en orden",
   same(F.advisorCandidates("tier:fast"), [...new Set(M.DEFAULT_TIERS.fast)]),
+)
+check(
+  "tier:fast sigue swarm.tiers configurado (antes ignoraba la configuración)",
+  same(
+    F.advisorCandidates("tier:fast", null, { fast: ["custom/a#low", "custom/b#low"] }),
+    ["custom/a#low", "custom/b#low", ...M.DEFAULT_TIERS.fast],
+  ),
+)
+check(
+  "tier:fast con swarm.tiers: lo aprendido va primero, luego lo configurado",
+  same(
+    F.advisorCandidates("tier:fast", { tiers: { fast: ["learned/x#low"] }, known: [] }, { fast: "custom/a#low" }).slice(0, 2),
+    ["learned/x#low", "custom/a#low"],
+  ),
+)
+check(
+  "tier:fast con swarm.tiers: el nivel configurado sustituye a un fast de fábrica como primero",
+  F.advisorCandidates("tier:fast", null, { fast: ["custom/a#low"] })[0] === "custom/a#low",
+)
+check(
+  "tier:orchestrator sin configurar sigue de fábrica aunque haya otro nivel configurado",
+  same(F.advisorCandidates("tier:orchestrator", null, { fast: ["custom/a#low"] }), [...new Set(M.DEFAULT_TIERS.orchestrator)]),
 )
 check("nivel desconocido → se descarta", F.advisorCandidates("tier:nope").length === 0)
 check(

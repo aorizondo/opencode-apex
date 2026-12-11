@@ -47,10 +47,14 @@ export const ADVISOR_QUOTA_COOLDOWN_MS = 60 * 60_000
 /**
  * Expande la configuración de `advisor.model` en candidatos "proveedor/modelo[#variante]",
  * en orden y sin repetir. `tier:<nivel>` usa los candidatos del nivel (lo aprendido, luego
- * los de fábrica). Un nivel desconocido se descarta. Sin configuración, lista vacía: el
- * advisor usa el modelo por defecto de OpenCode.
+ * `swarm.tiers`, luego los de fábrica). Un nivel desconocido se descarta. Sin configuración,
+ * lista vacía: el advisor usa el modelo por defecto de OpenCode.
  */
-export function advisorCandidates(spec: string | readonly string[] | undefined, learned?: SwarmState | null): string[] {
+export function advisorCandidates(
+  spec: string | readonly string[] | undefined,
+  learned?: SwarmState | null,
+  tiers?: Partial<Record<Tier, string | readonly string[]>>,
+): string[] {
   if (spec === undefined) return []
   const entries = typeof spec === "string" ? [spec] : [...spec]
   const out: string[] = []
@@ -60,7 +64,8 @@ export function advisorCandidates(spec: string | readonly string[] | undefined, 
     if (raw.startsWith("tier:")) {
       const tier = raw.slice("tier:".length) as Tier
       if (!TIERS.includes(tier)) continue
-      out.push(...tierCandidatesOf(tier, undefined, learned))
+      // Igual que el swarm: lo aprendido, `swarm.tiers` y los de fábrica.
+      out.push(...tierCandidatesOf(tier, tiers, learned))
     } else {
       out.push(raw)
     }

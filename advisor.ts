@@ -25,7 +25,7 @@ import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { homedir } from "node:os"
 import { ADVISOR_AGENT_ID, ADVISOR_TOOL_NAME, ensureAdvisorAgent } from "./core/advisor-agent.js"
-import { registerHiddenAgentAsks } from "./core/hidden-agent.js"
+import { hiddenSessionModel, registerHiddenAgentAsks } from "./core/hidden-agent.js"
 import { recordAdvisorGrant } from "./core/grants.js"
 import { markForcedAsk } from "./core/forced-ask.js"
 import type { GrantsConfig } from "./core/config.js"
@@ -34,7 +34,7 @@ import { idleOrderWarning } from "./core/learn-proposals.js"
 import { claimForInstance } from "./core/event-claim.js"
 import { isForeignEvent } from "./events.js"
 import { compactionInstruction, currentMemoryOrders, DEFAULT_MEMORY_TOOLS, DEFAULT_NUDGE, memoryGates, dumpState, takePredumped, dumpText, isMemoryPath, MEMORY_KEY, onMemoryWrite, onToolCall, parcelOf, planNudge, writtenPaths, type MemoryParcel, type NudgeSettings, dumpTextEs, isMemoryTool, classifyMemoryTool } from "./core/memory-track.js"
-import { defaultWikiDir, LIBRARIAN_AGENT_ID } from "./core/learn-librarian.js"
+import { defaultWikiDir, LIBRARIAN_AGENT_ID, librarianModelChoice } from "./core/learn-librarian.js"
 import { RUNNER_AGENT_ID } from "./core/tools-run.js"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
@@ -95,7 +95,7 @@ import { deliverViaFork, forkPermission, liveForkIO, memoryForkRoot, effectiveRo
 import { shadow } from "./core/shadow.js"
 import { sendNote } from "./core/notes.js"
 import { countStat } from "./core/tour-stats.js"
-import { defaultStateFile, isQuotaFailure, readState } from "./core/model-tiers.js"
+import { defaultStateFile, isQuotaFailure, readState, type Tier } from "./core/model-tiers.js"
 import { commitRecord, notePlace, readRecord, registryDirectory } from "./core/registry.js"
 import { readServerPassword, resolveServerEndpoint } from "./core/server-endpoint.js"
 import { redactHandler } from "./redact.js"
@@ -248,6 +248,8 @@ export interface AdvisorConfig {
   }
   /** Bibliotecario: modelo (por defecto `tier:fast`). */
   librarian?: { model?: string | string[]; location?: string; rotateAfterPasses?: number; nightly?: string }
+  /** `swarm.tiers` (index.ts): los `tier:X` del advisor y del bibliotecario siguen los mismos niveles que el enjambre. */
+  tiers?: Partial<Record<Tier, string | readonly string[]>>
   /** `idleCompact.afterMinutes` si el módulo está activo (index.ts): aviso de orden. */
   idleCompactAfterMinutes?: number
   /**
@@ -517,7 +519,7 @@ export function register(
     const stateFile = config.stateFile ?? defaultStateFile()
     const quotaCooldownMs = (config.quotaCooldownMinutes ?? 60) * 60_000
     const failover: FailoverConfig = { ...DEFAULT_FAILOVER, ...config.failover }
-    const candidates = advisorCandidates(config.model, readState(stateFile))
+    const candidates = advisorCandidates(config.model, readState(stateFile), config.tiers)
     // Tope duro de la actividad NUEVA por petición (`feed.maxActivityChars`): si un tope anterior
     // es menor, manda ese. La ventana de señales (`maxReviewChars`) no se envía entera.
     const activityCap = config.feed?.maxActivityChars ?? DEFAULT_ACTIVITY_CHARS
@@ -590,7 +592,9 @@ export function register(
     const memorySkipAgents: readonly string[] = [ADVISOR_AGENT_ID, LIBRARIAN_AGENT_ID, RUNNER_AGENT_ID]
     const idleWarning = idleOrderWarning(learnSettings.afterIdleMinutes, config.idleCompactAfterMinutes)
     if (idleWarning) console.warn(`[apex.advisor] ${idleWarning}`)
-    const librarianCandidates = advisorCandidates(config.librarian?.model ?? "tier:fast", readState(stateFile))
+    const librarianSpec = config.librarian?.model ?? "tier:fast"
+    const librarianCandidatesNow = (): string[] => advisorCandidates(librarianSpec, readState(stateFile), config.tiers)
+    const librarianCandidates = librarianCandidatesNow()
     const librarianModel =
       librarianCandidates.length > 0
         ? (chooseAdvisorModel(librarianCandidates, readState(stateFile), 0) ?? librarianCandidates[0])
@@ -610,6 +614,12 @@ export function register(
           planLine: planGoalLineOf,
           ...(config.learn?.promote?.dir ? { promoteDir: config.learn.promote.dir } : {}),
           ...(config.librarian?.nightly ? { nightly: config.librarian.nightly } : {}),
+          // Cada pase elige su modelo: un bloqueo por cuota cambia el del bibliotecario sin reiniciar.
+          librarianModel: () => {
+            const learned = readState(stateFile)
+            const list = librarianCandidatesNow()
+            return list.length > 0 ? librarianModelChoice(list, learned) : undefined
+          },
         }),
       )
       yield* registerLearn(ctx, learnController, {
@@ -931,7 +941,8 @@ export function register(
         if (e.type === "session.execution.failed") {
           const error = e.data?.error ?? {}
           const type = String(error.type ?? "error")
-          const model = advisorModelInUse()
+          // El modelo de ESTA sesión (su nota de applyAdvisorModel); el del advisor en uso solo si no hay nota.
+          const model = hiddenSessionModel(ADVISOR_AGENT_ID, sessionID) ?? advisorModelInUse()
           if (model && isQuotaFailure({ type, status: typeof error.status === "number" ? error.status : undefined })) {
             const provider = providerOf(model)
             blockAdvisorProvider(provider, Date.now(), stateFile, quotaCooldownMs)
