@@ -5,6 +5,7 @@
  * credential/callback rows that never carry a value. Run: bun test/settings-page-model.test.ts
  */
 import { settingsSchemaEntries } from "../core/settings-schema.js"
+import { isReferenceText } from "../core/settings.js"
 import {
   appliesNote,
   badgeFor,
@@ -17,10 +18,13 @@ import {
   credRows,
   diffLines,
   draftOf,
+  entryChange,
   errorOf,
   groupOf,
   groupSettings,
   IDLE,
+  isKeyedSecret,
+  isRetryable,
   migrateBannerVisible,
   migrateScopeFor,
   overrideNote,
@@ -29,6 +33,7 @@ import {
   reducePending,
   readOnlyOf,
   searchEntries,
+  secretEntries,
   secretSummary,
   type SettingRow,
 } from "../client/settings-model.js"
@@ -126,6 +131,40 @@ console.log("reference validation")
   check("refused messages carry no value", refused.ok === false && !refused.message.includes("literal-key-material"))
 }
 
+console.log("reference pattern is the backend's own (core/settings-reference.ts)")
+{
+  const samples = [
+    "env:TOKEN", "{env:TOKEN}", "${TOKEN}", "file:/run/secrets/x", "{file:/run/secrets/x}",
+    "Bearer ${TOKEN}", "Basic {env:PASS}", "Token env:T", "Bearer file:/run/t", "Basic file:/a b",
+    "Digest ${X}", "bearer ${X}", "env:TOKEN extra", "${A}${B}", "{env:}", "file:", "Bearer", "hunter2", "Bearer abc123", "{file:/a}{file:/b}",
+  ]
+  const differing = samples.filter((text) => (classifyReference(text).kind === "reference") !== isReferenceText(text))
+  check("client and backend agree on every sample", differing.length === 0, differing)
+  check("Bearer, Basic and Token forms are references", ["Bearer ${T}", "Basic {env:P}", "Token env:T"].every((text) => classifyReference(text).kind === "reference"))
+  check("an unknown scheme is refused", classifyReference("Digest ${X}").kind === "invalid")
+}
+
+console.log("per-value edits of keyed secrets")
+{
+  const summary = {
+    set: true,
+    kind: "literal",
+    entries: [
+      { path: "srv.headers.Authorization", key: ["srv", "headers", "Authorization"], kind: "reference", reference: "Bearer ${T}" },
+      { path: "srv.environment.API_KEY", key: ["srv", "environment", "API_KEY"], kind: "literal" },
+    ],
+  }
+  const entries = secretEntries(summary)
+  check("entries carry the key list, kind and reference (never a value)", entries.length === 2 && entries[0]?.key.join("/") === "srv/headers/Authorization" && entries[0]?.reference === "Bearer ${T}" && entries[1]?.kind === "literal" && entries[1]?.reference === undefined)
+  check("an old-style summary entry without `key` falls back to the path", secretEntries({ entries: [{ path: "Authorization", kind: "reference" }] })[0]?.key[0] === "Authorization")
+  check("a scalar summary has no entries", secretEntries({ set: true, kind: "reference", reference: "env:X" }).length === 0 && secretEntries(undefined).length === 0)
+  check("headers and mcp are keyed secrets, redact.key is not", isKeyedSecret(row("browser.headers")) && isKeyedSecret(row("extras.mcp")) && !isKeyedSecret(row("redact.key")))
+  const change = entryChange("browser.headers", ["Authorization"], "Bearer ${T}")
+  check("a reference becomes a keyed change", change?.path === "browser.headers" && change.key[0] === "Authorization" && change.value === "Bearer ${T}")
+  check("empty text clears that one value (null)", entryChange("browser.headers", ["Authorization"], "  ")?.value === null)
+  check("a literal makes no change", entryChange("browser.headers", ["Authorization"], "Bearer abc123") === undefined)
+}
+
 console.log("draft parsing")
 {
   const number = row("plan.minSteps")
@@ -186,6 +225,19 @@ console.log("pending and confirm")
   const failed = reducePending(reducePending(reducePending(IDLE, { type: "pending", pendingID: "p4", expiresAt: 1 }), { type: "confirm" }), { type: "failed", code: "expired" })
   check("failed keeps the code, not the nonce", failed.phase === "failed" && failed.code === "expired")
   check("dismiss returns to idle", reducePending(failed, { type: "dismiss" }).phase === "idle")
+
+  // Retry: a failure after which the backend still holds the change goes back to review, with the same ID and expiry.
+  const confirming = reducePending(reducePending(IDLE, { type: "pending", pendingID: "p5", expiresAt: 9000 }), { type: "confirm" })
+  for (const code of ["conflict", "locked", "rpc", "unparsable", "no-entry", "create-entry"]) {
+    const back = reducePending(confirming, { type: "failed", code })
+    check(`retryable failure (${code}) returns to review with the same change`, isRetryable(code) && back.phase === "review" && back.pendingID === "p5" && back.expiresAt === 9000 && canConfirm(back, 1000), back)
+  }
+  const again = reducePending(reducePending(confirming, { type: "failed", code: "conflict" }), { type: "confirm" })
+  check("after a retryable failure Confirm works again (confirming)", again.phase === "confirming")
+  for (const code of ["unknown", "expired", "nonce"]) {
+    const final = reducePending(confirming, { type: "failed", code })
+    check(`final failure (${code}) stays failed and cannot be confirmed`, !isRetryable(code) && final.phase === "failed" && !canConfirm(final, 1000))
+  }
   check("cancel from idle does nothing", reducePending(IDLE, { type: "cancel" }).phase === "idle")
 }
 

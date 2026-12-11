@@ -12,11 +12,30 @@ Code: `core/settings.ts` (service), `core/settings-schema.ts` (keys), `core/sett
 
 Settings are the options of the apex plugin entry in OpenCode's config files:
 
-- **Global scope**: the apex entry of the global `opencode.json(c)` (`<OpenCode global dir>`). Created there
-  when no file has one.
-- **Project scope**: the apex entry of the project's own `opencode.json(c)` or `.opencode/opencode.json(c)`.
-  When none has one, a new `<project>/.opencode/opencode.jsonc` is created with the global entry's exact package
-  string (`opencode-apex` by default).
+- **Global scope**: the apex entry of the global `opencode.json(c)` (`<OpenCode global dir>`). When both
+  `opencode.json` and `opencode.jsonc` have one, the write goes to `opencode.jsonc`: the later file, the one the merge
+  reads last. If the global entry lives in `OPENCODE_CONFIG`, the write goes there.
+- **Project scope**: the apex entry of the project's own `opencode.json(c)` or `.opencode/opencode.json(c)` (the
+  last one). When none has one, a new `<project>/.opencode/opencode.jsonc` is created with the package string apex
+  is loaded with (the global entry's; a relative local path such as `./apex` is made absolute from the global
+  config file's folder first).
+
+### Write targets (a write never installs apex)
+
+A settings write never adds an apex plugin entry in a scope apex is not already loaded from, because a new global
+entry would load apex in every project (and a project that loads it by a local path or a pinned version could end up
+as a "Duplicate plugin ID"). For the **global** scope, `settings.get` reports `target` and the write follows it:
+
+| situation | target | `settings.set` / `migrate` |
+| --- | --- | --- |
+| a global `opencode.json(c)` has an apex entry | that file (the later one when both have it) | written |
+| the entry lives in `OPENCODE_CONFIG` | that file | written |
+| apex is loaded only from a project file, `OPENCODE_CONFIG_CONTENT` or managed config | none: `target.refused = { code: "no-entry", message }` | refused with `no-entry`; every row is read-only with the reason. Use the project scope |
+| no source has an apex entry at all | `<global dir>/opencode.json`, `createIfMissing`, `needsCreateOk` | refused with `create-entry` until the call carries `createEntry: true`; the page shows the file and asks for an explicit OK first |
+| a candidate file does not parse | none: `target.refused = { code: "unparsable" }` | refused with `unparsable` |
+
+`createEntry: true` also travels with a pending change: the OK given at `settings.set` / `settings.migrate` is kept in
+the pending record and used by `settings.confirm`.
 
 Each file is edited key by key with jsonc-parser: comments, trailing commas, formatting and other plugins'
 entries are kept. The `plugins` and legacy `plugin` forms are supported: `"pkg"`, `["pkg", {…}]` and
@@ -43,6 +62,10 @@ apex entry of every file itself and merges them, lowest to highest:
 
 `ctx.options` is added as an extra untrusted layer only when no file entry equals it.
 
+A relative local-path entry (`"./vendor/apex"`, `"../apex"`) is resolved from the folder of the config file that holds
+it, as OpenCode does (`config/plugin/source.ts:146`), not from the process's working directory. For
+`OPENCODE_CONFIG_CONTENT` the folder is the project directory.
+
 ### Sensitive keys (B2)
 
 Keys in `SENSITIVE_CONFIG_PATHS` (`core/config.ts`) count only from the trusted sources: 1, 2, 4, 5 and the
@@ -64,7 +87,10 @@ no values here: the page reads them with `settings.get`.
 
 ### `settings.get` `{ scope? }`
 
-→ `{ scope, target: { file, pkg, exists, createIfMissing }, deprecated: { global, local }, watcher, entries[] }`
+→ `{ scope, target: { file, pkg, exists, createIfMissing, needsCreateOk, refused? }, deprecated: { global, local }, watcher, entries[] }`
+
+`target` is the file a write goes to (see "Write targets"). `needsCreateOk` means the first write needs
+`createEntry: true`; `refused` is `{ code: "no-entry" | "unparsable", message }` and makes every row read-only.
 
 `entries[]` adds to the schema row:
 
@@ -74,10 +100,11 @@ no values here: the page reads them with `settings.get`.
 | `origin` | `default`, `opencode.json (global)`, `project opencode.json`, `OPENCODE_CONFIG`, `OPENCODE_CONFIG_CONTENT`, `managed config`, `opencode-apex.jsonc (deprecated)` |
 | `file` | the file the value comes from (absent for defaults) |
 | `overriddenBy` | set when a deprecated file wins over another source: that file's path |
-| `readOnly`, `readOnlyReason` | managed config, `OPENCODE_CONFIG_CONTENT`, sensitive keys in project scope |
-| `ignoredFrom` | project files whose sensitive value was ignored |
+| `readOnly`, `readOnlyReason` | managed config, `OPENCODE_CONFIG_CONTENT`, sensitive keys in project scope, a refused target |
+| `ignoredFrom` | project files whose sensitive value was ignored. Listed also when no trusted source sets the key (the value is then the default) |
+| `queryStripped` | `browser.cdpUrl` and `events.server.*`: `value` has no query string, fragment or password (see "URLs with tokens") |
 
-### `settings.set` `{ scope, changes: [{ path, value }] }`
+### `settings.set` `{ scope, createEntry?, changes: [{ path, key?, value }] }`
 
 → `{ status: "accepted" | "pending", accepted: string[], applies, pending }`
 
@@ -87,8 +114,14 @@ no values here: the page reads them with `settings.get`.
   `changes[]` as `{ path, from, to, sensitive, applies }`. For secret keys `from` and `to` are summaries (never a
   literal). The **nonce is returned only in this reply**. It is stored only as a hash.
 - `value: null` resets the key to its default (the key is removed from the file).
-- Errors: `unknown`, `duplicate`, `empty`, `invalid` (zod issues, no values), `sensitive-project`, `literal-secret`,
-  `unparsable`, `no-entry`, `conflict`, `locked`, `verify`.
+- `key` edits one value of a record secret (`browser.headers`, `extras.mcp`, `extras.credentialUse.environment`,
+  `extras.astGrep.environment`): `{ path: "extras.mcp", key: ["srv", "headers", "Authorization"], value: "Bearer ${T}" }`.
+  Only a secret-capable value can be edited this way (a header value, an environment value, a named secret leaf);
+  `value` is a reference or `null` (removes that value). The rest of the record is kept. A key is 1 to 6 non-empty
+  names, none of `__proto__`, `constructor`, `prototype`.
+- `createEntry: true` is the person's OK to create a first apex entry (see "Write targets").
+- Errors: `unknown`, `duplicate`, `empty`, `invalid` (zod issues, no values; or a bad `key`), `sensitive-project`,
+  `literal-secret`, `unparsable`, `no-entry`, `create-entry`, `conflict`, `locked`, `verify`.
 - `literal-secret`: a secret key was given a literal. The reply lists the paths (`paths`), never the value. Nothing is
   planned, stored or queued.
 
@@ -96,24 +129,41 @@ no values here: the page reads them with `settings.get`.
 
 → `{ status: "accepted", changed: string[], applies }`
 
-The nonce works once: it is consumed before anything is written. It expires after 120 s (`pendingTtlMs`), and
-five wrong nonces drop the pending change. Errors: `unknown` (also after use), `expired`, `nonce`.
+The nonce works once. Of two concurrent confirms exactly one passes (the pending ID is claimed before the first
+await); the other gets `unknown`. It expires after 120 s (`pendingTtlMs`), and five wrong nonces drop the pending
+change. Errors: `unknown` (also after use), `expired`, `nonce`.
+
+The write is planned before the change is consumed. When the plan fails (`conflict`, `unparsable`, `no-entry`,
+`create-entry`, `verify`, `error`), the reply carries that code and the pending change **stays**: fix the cause and
+confirm again with the same nonce. Once the plan passes, the change is consumed and the write runs after the reply
+(a failure there is the `settings.conflict` / `settings.failed` event). The page uses this: a retryable failure turns
+the Confirm button back on; `unknown`, `expired` and `nonce` are final.
 
 ### `settings.cancel` `{ pendingID }`
 
 → `{ status: "cancelled" }` or `{ error, code: "unknown" }`.
 
-### `settings.migrate` `{ scope }`
+### `settings.migrate` `{ scope, createEntry? }`
 
-→ `{ status: "accepted" | "pending", moved: string[], dropped: string[], refused: string[], pending?, note? }`
+→ `{ status: "accepted" | "pending", moved: string[], dropped: string[], refused: string[], skipped: string[], pending?, note? }`
 
-- `global`: `<OpenCode global dir>/opencode-apex.jsonc` moves into the global entry. Sensitive keys go through
-  `pending` and the confirm flow. The old file is renamed to `opencode-apex.jsonc.migrated` after the write (after
-  the confirm, for sensitive keys).
+A migrate never changes the effective config. The old global file is the lowest layer, below every apex entry, and
+the deprecated project file is the highest, above them, so each scope merges differently:
+
+- `global`: `<OpenCode global dir>/opencode-apex.jsonc` moves into the global entry (the write target above). A key
+  that a trusted entry already sets (the target, the other global file, `OPENCODE_CONFIG`,
+  `OPENCODE_CONFIG_CONTENT`, managed config) is **skipped**: its old value was overridden anyway. Objects and lists
+  are compared deep: `agents`, `swarm.agents`, `guard.agents`, `extras.mcp` and `events.subscriptions` are merged
+  item by item, the target winning, and a list the entry already sets is skipped whole. `skipped` has the deep
+  paths (`agents.librarian.promptAppend`); the page shows them. The skipped values stay in the `.migrated` file.
+  Sensitive keys go through `pending` and the confirm flow; the confirm merges them against the files as they are at
+  that moment. The old file is renamed to `opencode-apex.jsonc.migrated` after the write (after the confirm, for
+  sensitive keys).
 - A secret key holding a literal is never moved, stored or written: it is listed in `refused` (paths only), and the
   old file is kept (not renamed) so the person can replace the literal with a reference and migrate again.
-- `project`: `<project>/.opencode/opencode-apex.jsonc` moves into the project entry. Sensitive keys are dropped
-  (`dropped`, with a note). The old file is renamed to `.migrated`.
+- `project`: `<project>/.opencode/opencode-apex.jsonc` moves into the project entry. Its values are deep-merged into
+  what the entry already has (items the entry had are kept; on a shared key the old file's value wins, as it did).
+  Sensitive keys are dropped (`dropped`, with a note). The old file is renamed to `.migrated`.
 - Unknown (obsolete) keys are dropped and listed in `dropped`.
 
 ### Events
@@ -154,17 +204,36 @@ through the confirm flow, and project scope refuses it:
 
 Rules:
 
-- **References only.** A secret key takes a reference, never a literal. Accepted forms: `env:NAME`, `{env:NAME}`,
-  `${NAME}`, `file:PATH`, `{file:PATH}`, optionally after an auth scheme (`Bearer ${TOKEN}`, `Basic {env:PASS}`).
-  Empty string or `null` clears the key. A literal is refused with `literal-secret` (`paths` names the key or header,
-  not the value).
+- **References only.** A secret value takes a reference, never a literal. Accepted forms: `env:NAME`, `{env:NAME}`,
+  `${NAME}`, `file:PATH`, `{file:PATH}`, optionally after an auth scheme: `Bearer `, `Basic ` or `Token `
+  (`Bearer ${TOKEN}`, `Basic {env:PASS}`). The pattern is one module, `core/settings-reference.ts`, used by the backend
+  and by the page. Empty string or `null` clears the key. A literal is refused with `literal-secret` (`paths` names
+  the key, header or variable, not the value).
+- **Only values that can be secret are checked.** In `extras.mcp` and the `*.environment` records these are
+  environment values and header values, and leaves whose name ends in `password`, `token` or `secret`
+  (`oauth.clientSecret`). A command, a `type`, a url without a token, a plain header (`Content-Type`, `Accept`,
+  `User-Agent`, …) and a plain variable (`NODE_ENV`, `*_ENV`, `*_MODE`, `*_LEVEL`, `LOG_*`, `DEBUG*`, `TZ`, `LANG`,
+  `LC_*`, `CI`, `PORT`, `HOME`, `PATH`, `TERM`) are not secrets and may be literal. A literal token in a query
+  parameter of an MCP url is refused.
 - **get** returns a summary: `{ set, kind: "unset" | "reference" | "literal", reference? }` for a scalar key, and
-  `{ set, kind, entries: [{ path, kind, reference? }] }` for an object key (`path` is a key name, such as a header
-  name). The reference text is shown. A literal is reported as `kind: "literal"` and its value is never returned, even
-  when it was written by hand before this rule.
+  `{ set, kind, entries: [{ path, key, kind, reference? }] }` for an object key. `entries` lists the secret-capable
+  values only; `key` is the list of names to pass back in `settings.set` (`["srv", "headers", "Authorization"]`), `path`
+  its dotted form. The reference text is shown. A literal is reported as `kind: "literal"` and its value is never
+  returned, even when it was written by hand before this rule. The page edits these values one by one (save a
+  reference, clear one value, add a header or an environment variable); `extras.mcp` servers are added in
+  `opencode.json`.
 - **No literal reaches storage or events.** A literal is refused before anything is planned, so pending changes hold
   references only, and events carry paths only.
 - Number and boolean leaves inside an object key are not secret-capable and are not checked.
+
+### URLs with tokens
+
+`browser.cdpUrl`, `events.server.url` and `events.server.publicUrl` can carry `?token=…` or `user:password@`. They
+stay ordinary (not `secret`) settings so a plain URL is edited as text, but `settings.get` never returns the query
+string, the fragment or the password: `value` is the URL without them and the row has `queryStripped: true`. The
+diff of a pending change hides them too. A secret query parameter (name containing `token`, `key`, `secret`, `pass`,
+`auth`, `sig` or `credential`) or a password that is a literal is refused with `literal-secret`; a reference
+(`?token=${CDP_TOKEN}`) is accepted.
 - Known limit: a `${NAME}` reference is expanded by the loader in trusted layers only; a reference in a project
   file is not expanded, so the key simply does not resolve there.
 

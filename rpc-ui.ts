@@ -90,14 +90,24 @@ const CRED_REQUEST = {
 /** Ámbito de los ajustes: `global` (opencode.json global) o `project` (el de este proyecto). */
 const SCOPE = { type: STRING, enum: ["global", "project"] }
 
-/** `settings.set`: cambios por ruta (dotted); `value: null` vuelve al valor por defecto. */
+/**
+ * `settings.set`: cambios por ruta (dotted); `value: null` vuelve al valor por defecto. `key` edita un solo valor de
+ * un ajuste tipo registro (una cabecera, una variable de entorno). `createEntry: true` permite crear la primera
+ * entrada de apex cuando ninguna config la tiene.
+ */
 const SETTINGS_SET_INPUT = {
   type: OBJECT,
   properties: {
     scope: SCOPE,
+    createEntry: { type: "boolean" },
     changes: {
       type: "array",
-      items: { type: OBJECT, properties: { path: { type: STRING }, value: {} }, required: ["path"], additionalProperties: false },
+      items: {
+        type: OBJECT,
+        properties: { path: { type: STRING }, key: { type: "array", items: { type: STRING } }, value: {} },
+        required: ["path"],
+        additionalProperties: false,
+      },
     },
   },
   required: ["scope", "changes"],
@@ -155,7 +165,7 @@ export const UI_RPC_DEFINITION = {
     /** `{ pendingID }` → `{ status: cancelled }` o `{ error }`. */
     "settings.cancel": { input: { type: OBJECT, properties: { pendingID: { type: STRING } }, required: ["pendingID"], additionalProperties: true }, output: ANY },
     /** `{ scope }` → `{ status, moved, dropped, pending? }`: migra el opencode-apex.jsonc del ámbito. */
-    "settings.migrate": { input: { type: OBJECT, properties: { scope: SCOPE }, required: ["scope"], additionalProperties: true }, output: ANY },
+    "settings.migrate": { input: { type: OBJECT, properties: { scope: SCOPE, createEntry: { type: "boolean" } }, required: ["scope"], additionalProperties: true }, output: ANY },
     /** `{}` → `{ callbacks }`: callbacks del proyecto (sin secretos). */
     "callbacks.list": { input: ANY, output: ANY },
     /** `{ name, verify?, header?, encoding?, tokenIn?, public?, ttlDays? }` → datos del callback (sin secreto; `secret` se rechaza). */

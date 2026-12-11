@@ -30,8 +30,11 @@ import {
   diffLines,
   draftOf,
   errorOf,
+  entryChange,
   groupSettings,
   IDLE,
+  isKeyedSecret,
+  isRetryable,
   migrateBannerVisible,
   migrateScopeFor,
   overrideNote,
@@ -40,6 +43,7 @@ import {
   reducePending,
   readOnlyOf,
   searchEntries,
+  secretEntries,
   secretSummary,
   type CallbackRow,
   type CredRow,
@@ -121,11 +125,14 @@ function SettingRowView(props: {
   deprecated: DeprecatedFiles | undefined
   state: RowState | undefined
   save: (row: SettingRow, value: unknown) => void
+  /** One value of a keyed secret (a header, an environment variable): a reference, or null to remove it. */
+  saveEntry: (row: SettingRow, key: string[], value: string | null) => void
   migrate: (scope: SettingsScope) => void
   reload: () => void
 }) {
   const ui = props.ctx.ui
   const control = () => controlOf(props.row)
+  const keyed = () => isKeyedSecret(props.row)
   const access = () => readOnlyOf(props.row, props.scope)
   const badge = () => badgeFor(props.row.origin)
   const current = () => props.row.value ?? props.row.default
@@ -138,6 +145,30 @@ function SettingRowView(props: {
     if (!parsed.ok) { setLocal(parsed.message); return }
     setLocal(undefined)
     props.save(props.row, parsed.value)
+  }
+
+  // Keyed secrets (headers, environment, MCP servers): one draft per value, edited and cleared one by one.
+  const [drafts, setDrafts] = createSignal<Record<string, string>>({})
+  const [newName, setNewName] = createSignal("")
+  const [newRef, setNewRef] = createSignal("")
+  const draftFor = (label: string) => drafts()[label] ?? ""
+  const commitEntry = (key: string[], text: string) => {
+    const change = entryChange(props.row.path, key, text)
+    if (!change) { setLocal("references only: env:NAME, {env:NAME}, ${NAME}, file:PATH or {file:PATH}, optionally after Bearer, Basic or Token"); return }
+    setLocal(undefined)
+    props.saveEntry(props.row, change.key, change.value)
+    setDrafts((prev) => ({ ...prev, [key.join(".")]: "" }))
+  }
+  const flatRecord = () => props.row.path !== "extras.mcp"
+  const addEntry = () => {
+    const name = newName().trim()
+    if (name === "") { setLocal("a name is required"); return }
+    const change = entryChange(props.row.path, [name], newRef())
+    if (!change || change.value === null) { setLocal("references only: env:NAME, {env:NAME}, ${NAME}, file:PATH or {file:PATH}, optionally after Bearer, Basic or Token"); return }
+    setLocal(undefined)
+    props.saveEntry(props.row, change.key, change.value)
+    setNewName("")
+    setNewRef("")
   }
 
   return (
@@ -175,7 +206,7 @@ function SettingRowView(props: {
           />
         </Show>
 
-        <Show when={control() === "text" || control() === "list" || control() === "reference"}>
+        <Show when={(control() === "text" || control() === "list" || control() === "reference") && !keyed()}>
           <div style={LINE}>
             <ui.TextInput
               label={props.row.path}
@@ -193,11 +224,52 @@ function SettingRowView(props: {
           </div>
         </Show>
 
+        <Show when={keyed()}>
+          <div style={BOX}>
+            <For each={secretEntries(props.row.value)} fallback={<span class="apex-plan-muted">no secret values set</span>}>
+              {(entry) => (
+                <div style={LINE}>
+                  <code>{entry.label}</code>
+                  <span class="apex-plan-muted">{entry.kind === "literal" ? "literal, replace with a reference" : (entry.reference ?? "reference")}</span>
+                  <ui.TextInput
+                    label={`${props.row.path} ${entry.label}`}
+                    type="text"
+                    value={draftFor(entry.key.join("."))}
+                    placeholder="env:NAME"
+                    disabled={access().readOnly}
+                    onInput={(value) => setDrafts((prev) => ({ ...prev, [entry.key.join(".")]: value }))}
+                    onSubmit={(value) => commitEntry(entry.key, value)}
+                  />
+                  <ui.Button size="small" variant="submit" disabled={access().readOnly} onClick={() => commitEntry(entry.key, draftFor(entry.key.join(".")))}>
+                    Save
+                  </ui.Button>
+                  <ui.Button size="small" variant="ghost" disabled={access().readOnly} onClick={() => props.saveEntry(props.row, entry.key, null)}>
+                    Clear
+                  </ui.Button>
+                </div>
+              )}
+            </For>
+            <Show when={flatRecord()}>
+              <div style={LINE}>
+                <ui.TextInput label={`${props.row.path} name`} type="text" value={newName()} placeholder="name" disabled={access().readOnly} onInput={setNewName} />
+                <ui.TextInput label={`${props.row.path} reference`} type="text" value={newRef()} placeholder="env:NAME" disabled={access().readOnly} onInput={setNewRef} onSubmit={addEntry} />
+                <ui.Button size="small" variant="submit" disabled={access().readOnly} onClick={addEntry}>
+                  Add
+                </ui.Button>
+              </div>
+            </Show>
+          </div>
+        </Show>
+
         <Show when={props.row.secret}>
           <p class="apex-plan-muted">
-            {secretSummary(props.row.value)}. References only: env:NAME, {"{env:NAME}"}, ${"{NAME}"}, file:PATH, {"{file:PATH}"}, or after Bearer or
-            Basic. A literal value is refused.
+            {secretSummary(props.row.value)}. References only: env:NAME, {"{env:NAME}"}, ${"{NAME}"}, file:PATH, {"{file:PATH}"}, or after Bearer, Basic
+            or Token. A literal value is refused. {keyed() && !flatRecord() ? "New MCP servers are added in opencode.json." : ""}
           </p>
+        </Show>
+
+        <Show when={props.row.queryStripped}>
+          <p class="apex-plan-muted">The query string and password of this URL are hidden. Put a token in it as a reference, for example ?token=${"{NAME}"}.</p>
         </Show>
 
         <Show when={overrideNote(props.row)}>
@@ -246,26 +318,31 @@ function ConfirmDialog(props: {
 }) {
   const ui = props.ctx.ui
   const [error, setError] = createSignal<string | undefined>(undefined)
-  let settled = false
+  // `busy` is true only while a request is in flight. A retryable failure clears it, so Confirm can be pressed again.
+  const [busy, setBusy] = createSignal(false)
+  const [final, setFinal] = createSignal(false)
 
   const confirm = async () => {
-    if (settled) return
-    if (!canConfirm(props.state(), Date.now())) { setError("this change expired: change the value again"); return }
-    settled = true
+    if (busy() || final()) return
+    if (!canConfirm(props.state(), Date.now())) { setError("this change expired: change the value again"); setFinal(true); return }
+    setBusy(true)
+    setError(undefined)
     props.send({ type: "confirm" })
     const reply = await props.call("settings.confirm", { pendingID: props.review.pendingID, nonce: props.nonce })
     const err = errorOf(reply)
     if (err) {
       props.send({ type: "failed", code: err.code })
-      return setError(err.message)
+      setError(isRetryable(err.code) ? `${err.message}. Press Confirm to try again, or Cancel.` : `${err.message}. Close this and change the value again.`)
+      setFinal(!isRetryable(err.code))
+      setBusy(false)
+      return
     }
     props.send({ type: "confirmed" })
     props.done()
   }
 
   const cancel = () => {
-    if (settled) return
-    settled = true
+    if (busy()) return
     props.send({ type: "cancel" })
     void props.call("settings.cancel", { pendingID: props.review.pendingID }).catch(() => undefined)
     props.done()
@@ -281,15 +358,37 @@ function ConfirmDialog(props: {
       </p>
       <Show when={error()}>{(message) => <p class="apex-plan-error">{message()}</p>}</Show>
       <div style={LINE}>
-        <ui.Button size="small" variant="submit" disabled={settled && !error()} onClick={() => void confirm()}>
+        <ui.Button size="small" variant="submit" disabled={busy() || final()} onClick={() => void confirm()}>
           Confirm
         </ui.Button>
-        <ui.Button size="small" variant="ghost" onClick={cancel}>
-          Cancel
+        <ui.Button size="small" variant="ghost" disabled={busy()} onClick={cancel}>
+          {final() ? "Close" : "Cancel"}
         </ui.Button>
       </div>
     </div>
   )
+}
+
+interface TargetInfo {
+  readonly file: string
+  readonly pkg: string
+  readonly exists: boolean
+  readonly createIfMissing: boolean
+  readonly needsCreateOk?: boolean
+  readonly refused?: { readonly code: string; readonly message: string }
+}
+
+/** The text after a migrate: what moved, what was dropped or refused, and the keys skipped because a higher source sets them. */
+function migrateNotice(reply: any): string {
+  const count = (list: unknown) => (Array.isArray(list) ? list.length : 0)
+  const skipped = Array.isArray(reply.skipped) ? (reply.skipped as string[]) : []
+  return [
+    `migrated ${count(reply.moved)} keys, dropped ${count(reply.dropped)}`,
+    count(reply.refused) ? `refused ${count(reply.refused)} literal secret(s): replace them with references and migrate again` : "",
+    skipped.length ? `skipped ${skipped.length} key(s) the global config already sets, so their value does not change (${skipped.slice(0, 8).join(", ")}${skipped.length > 8 ? ", …" : ""}); the old values stay in the .migrated file` : "",
+  ]
+    .filter(Boolean)
+    .join("; ")
 }
 
 /** The whole page: scope, one-time migrate banner, setting sections, credentials and callbacks. */
@@ -298,6 +397,9 @@ function ApexSettings(props: { ctx: Context }) {
   const [scope, setScope] = createSignal<SettingsScope>("global")
   const [rows, setRows] = createSignal<SettingRow[]>([])
   const [deprecated, setDeprecated] = createSignal<DeprecatedFiles | undefined>(undefined)
+  const [target, setTarget] = createSignal<TargetInfo | undefined>(undefined)
+  // The person's OK to create a first apex entry (only asked when no config has one).
+  const [allowCreate, setAllowCreate] = createSignal(false)
   const [loadError, setLoadError] = createSignal<string | undefined>(undefined)
   const [notice, setNotice] = createSignal<string | undefined>(undefined)
   const [rowState, setRowState] = createSignal<Record<string, RowState>>({})
@@ -322,6 +424,7 @@ function ApexSettings(props: { ctx: Context }) {
     setLoadError(undefined)
     setRows(reply.entries ?? [])
     setDeprecated(reply.deprecated)
+    setTarget(reply.target)
     const [credReply, callbackReply] = await Promise.all([call("cred.list", {}), call("callbacks.list", {})])
     setCreds(credRows(credReply.entries ?? []))
     setCallbacks(callbackRows(callbackReply.callbacks ?? []))
@@ -360,24 +463,28 @@ function ApexSettings(props: { ctx: Context }) {
     if (!session) { markRow(row.path, { error: "open a project session first" }); return }
     markRow(row.path, { error: undefined, conflict: undefined, note: undefined })
     const call = callerOf(session)
-    handleWrite(row.path, await call("settings.set", { scope: scope(), changes: [{ path: row.path, value }] }), call)
+    handleWrite(row.path, await call("settings.set", { scope: scope(), createEntry: allowCreate(), changes: [{ path: row.path, value }] }), call)
   }
 
-  async function migrate(target: SettingsScope): Promise<void> {
+  /** One value of a keyed secret (a header, an environment variable). The row shows the result. */
+  async function saveEntry(row: SettingRow, key: string[], value: string | null): Promise<void> {
+    const session = routed()
+    if (!session) { markRow(row.path, { error: "open a project session first" }); return }
+    markRow(row.path, { error: undefined, conflict: undefined, note: undefined })
+    const call = callerOf(session)
+    handleWrite(row.path, await call("settings.set", { scope: scope(), createEntry: allowCreate(), changes: [{ path: row.path, key, value }] }), call)
+  }
+
+  async function migrate(migrateScope: SettingsScope): Promise<void> {
     const session = routed()
     if (!session) { setNotice("open a project session first"); return }
     const call = callerOf(session)
-    const reply = await call("settings.migrate", { scope: target })
+    const reply = await call("settings.migrate", { scope: migrateScope, createEntry: allowCreate() })
     const err = errorOf(reply)
     if (err) { setNotice(`migrate: ${err.message}`); return }
     const review = pendingOf(reply)
+    setNotice(migrateNotice(reply))
     if (review) { openConfirm(review, nonceOf(reply), call); return }
-    const refused = Array.isArray(reply.refused) ? reply.refused.length : 0
-    const moved = Array.isArray(reply.moved) ? reply.moved.length : 0
-    const dropped = Array.isArray(reply.dropped) ? reply.dropped.length : 0
-    setNotice(
-      `migrated ${moved} keys, dropped ${dropped}${refused ? `, refused ${refused} literal secret(s): replace them with references and migrate again` : ""}`,
-    )
     void refresh()
   }
 
@@ -441,6 +548,18 @@ function ApexSettings(props: { ctx: Context }) {
             }}
           />
         </ui.SettingsRow>
+        <Show when={target()?.refused}>
+          {(refused) => <p class="apex-plan-error">{refused().message}</p>}
+        </Show>
+        <Show when={target()?.needsCreateOk}>
+          <ui.SettingsRow
+            id="apex-create-entry"
+            title="Create the apex entry"
+            description={`No OpenCode config has an apex entry yet. The first save creates one in ${target()?.file ?? "the config file"} (package ${target()?.pkg ?? "opencode-apex"}). Allow it to save.`}
+          >
+            <ui.Switch label="Create the apex entry" hideLabel checked={allowCreate()} onChange={(checked) => setAllowCreate(checked)} />
+          </ui.SettingsRow>
+        </Show>
       </ui.SettingsSection>
 
       <Show when={migrateBannerVisible(deprecated(), dismissed())}>
@@ -491,8 +610,9 @@ function ApexSettings(props: { ctx: Context }) {
                   scope={scope()}
                   deprecated={deprecated()}
                   state={rowState()[row.path]}
-                  save={(target, value) => void save(target, value)}
-                  migrate={(target) => void migrate(target)}
+                  save={(row, value) => void save(row, value)}
+                  saveEntry={(row, key, value) => void saveEntry(row, key, value)}
+                  migrate={(migrateScope) => void migrate(migrateScope)}
                   reload={() => void refresh()}
                 />
               )}
