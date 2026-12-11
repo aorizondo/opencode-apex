@@ -166,6 +166,22 @@ try {
   check("el plan del agente sigue detectándose", newAll.includes("plan"))
 
   // =========================================================================
+  console.log("\n## Cursor de señales: propio, avanza en cada turno; el de revisión no se toca")
+
+  const cursorRoot = "ses_sigcur"
+  const t1 = [userMsg(nextID(), "migra el banco a pgsql"), toolMsg(nextID(), "bash", { command: "psql" }, "error", "conexion rechazada")]
+  const l1 = await SESSION.takeSignalLines(ctxWith(t1), cursorRoot, 4000, undefined, dir)
+  check("primer turno: las líneas del turno", l1.some((l: string) => l.startsWith("[user] migra el banco")) && l1.some((l: string) => l.includes("conexion rechazada")), JSON.stringify(l1))
+  const l1again = await SESSION.takeSignalLines(ctxWith(t1), cursorRoot, 4000, undefined, dir)
+  check("mismo contexto otra vez: sin líneas (el cursor avanzó)", l1again.length === 0, JSON.stringify(l1again))
+  const t2 = [...t1, userMsg(nextID(), "ahora lanza el despliegue de docker"), toolMsg(nextID(), "bash", { command: "psql" }, "error", "conexion rechazada")]
+  const l2 = await SESSION.takeSignalLines(ctxWith(t2), cursorRoot, 4000, undefined, dir)
+  check("turno siguiente: solo lo nuevo, sin el mensaje viejo", l2.length > 0 && !l2.some((l: string) => l.includes("migra el banco")) && l2.some((l: string) => l.startsWith("[user] ahora lanza")), JSON.stringify(l2))
+  check("topicShift lee el mensaje nuevo, no el más viejo de la ventana", SIGNALS.topicShift(l2, "migra el banco a pgsql")?.includes("ahora lanza el despliegue") === true)
+  check("el mismo error de un turno anterior no se repite en las líneas", !SIGNALS.detectSignals(l2, { manyCallsThreshold: 99 }).includes("error-repetido"))
+  check("el cursor de revisión sigue sin moverse", SESSION.ACTIVITY_CURSOR_KEY !== SESSION.SIGNAL_CURSOR_KEY && (await SESSION.peekRootActivity(ctxWith(t2), cursorRoot, 4000, undefined, dir, ADV, { advisorID: "adv_X" })).previous === undefined)
+
+  // =========================================================================
   console.log("\n## Aprendizaje: solo lo que la sesión advisor no vio")
 
   const lrn = "ses_learn"

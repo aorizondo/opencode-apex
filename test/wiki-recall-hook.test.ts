@@ -79,6 +79,8 @@ const messages: Record<string, unknown[]> = {}
 const synthetic: any[] = []
 const order: string[] = []
 const contextReads: string[] = []
+const hanging = new Set<string>()
+const getCalls: string[] = []
 const events = await Effect.runPromise(Queue.unbounded<any>())
 
 const ctx: any = {
@@ -86,7 +88,11 @@ const ctx: any = {
   tool: { transform: (fn: (editor: any) => void) => Effect.sync(() => fn({ add: (tool: any) => void (tools[tool.name] = tool) })) },
   session: {
     hook: (name: string, fn: Hook) => Effect.sync(() => void (hooks[name] ??= []).push(fn)),
-    get: ({ sessionID }: { sessionID: string }) => (sessions[sessionID] ? Effect.succeed(sessions[sessionID]) : Effect.fail(new Error(`no session ${sessionID}`))),
+    get: ({ sessionID }: { sessionID: string }) => {
+      getCalls.push(sessionID)
+      if (hanging.has(sessionID)) return Effect.never
+      return sessions[sessionID] ? Effect.succeed(sessions[sessionID]) : Effect.fail(new Error(`no session ${sessionID}`))
+    },
     context: ({ sessionID }: { sessionID: string }) =>
       Effect.sync(() => {
         contextReads.push(sessionID)
@@ -284,6 +290,56 @@ check("nothing is delivered without an engine", n1.delivered.length === 0 && n2.
 check("the warning is logged once", warnings.filter((line) => line.includes("no redaction engine")).length === 1, warnings)
 await stop()
 
+console.log("\n## The hook is time-bound (B3)")
+const hangWarnings: string[] = []
+const realWarn2 = console.warn
+console.warn = (...args: unknown[]) => void hangWarnings.push(args.join(" "))
+await start(CONFIGURED)
+hanging.add("ses_hang")
+const hangStart = Date.now()
+const hung = await prompt("ses_hang", "learn promote pin skill")
+const hangMs = Date.now() - hangStart
+check("a session.get that never resolves: the hook returns within the bound", hangMs >= HOOK.RECALL_HOOK_TIMEOUT_MS - 100 && hangMs < HOOK.RECALL_HOOK_TIMEOUT_MS + 1000, hangMs)
+check("the bound is 1500 ms", HOOK.RECALL_HOOK_TIMEOUT_MS === 1500)
+check("a timed-out hook admits nothing", hung.delivered.length === 0)
+hanging.add("ses_hang2")
+await prompt("ses_hang2", "learn promote pin skill")
+console.warn = realWarn2
+const timeoutLines = hangWarnings.filter((line) => line.includes("prompt hook exceeded"))
+check("the timeout is logged once per process, with the session id", timeoutLines.length === 1 && timeoutLines[0]!.includes("ses_hang"), hangWarnings)
+sessions.ses_after = {}
+check("a later normal prompt still delivers", (await prompt("ses_after", "learn promote pin skill")).delivered.length === 1)
+await stop()
+
+console.log("\n## isUnwatchedSession is cached per session id (B3)")
+await start(CONFIGURED)
+sessions.ses_cache = {}
+getCalls.length = 0
+await prompt("ses_cache", "learn promote pin skill")
+const firstCalls = getCalls.filter((id) => id === "ses_cache").length
+await prompt("ses_cache", "sqlite docker deploy migrations")
+await prompt("ses_cache", "learn promote pin skill again please")
+const allCalls = getCalls.filter((id) => id === "ses_cache").length
+check("session.get runs on the first prompt only (root and unwatched lookups cached)", firstCalls >= 1 && allCalls === firstCalls, { firstCalls, allCalls })
+sessions.ses_cache_lib = { metadata: { apexLibrarian: true } }
+check("an unwatched session stays unwatched from the cache", (await prompt("ses_cache_lib", "learn promote pin skill")).delivered.length === 0 && (await prompt("ses_cache_lib", "sqlite docker deploy migrations")).delivered.length === 0)
+await stop()
+
+console.log("\n## recallDeliverable: what the advisor's hint path checks")
+HOOK.resetRecallForTest()
+check("no runtime: not deliverable", HOOK.recallDeliverable() === false)
+HOOK.configureRecall({ wikiDir: WIKI, config: CONFIGURED, redact: (text: string) => text })
+check("engine on, recall on: deliverable", HOOK.recallDeliverable() === true)
+HOOK.configureRecall({ wikiDir: WIKI, config: CONFIGURED, redact: () => undefined })
+check("no redaction engine: not deliverable (hints fall back to sendNote)", HOOK.recallDeliverable() === false)
+HOOK.configureRecall({ wikiDir: WIKI, config: CONFIGURED })
+check("no redact function: not deliverable", HOOK.recallDeliverable() === false)
+HOOK.configureRecall({ wikiDir: WIKI, config: { ...CONFIGURED, maxItems: 0 }, redact: (text: string) => text })
+check("maxItems 0: not deliverable", HOOK.recallDeliverable() === false)
+HOOK.configureRecall({ wikiDir: WIKI, config: { ...CONFIGURED, enabled: false }, redact: (text: string) => text })
+check("recall disabled: not deliverable", HOOK.recallDeliverable() === false)
+HOOK.resetRecallForTest()
+
 console.log("\n## Counters")
 const final = totals()
 check("deliveries, entries and chars are counted", (final.deliveries ?? 0) >= 5 && (final.entries ?? 0) >= 5 && (final.chars ?? 0) > 0, final)
@@ -308,6 +364,11 @@ check("manyCallsThreshold is still accepted", CONFIG.apexConfigSchema.safeParse(
 const withPointer = APPEND.agentAppends({}, "house text", APPEND.WIKI_POINTER)
 check("pointer on build and plan, after the house text", withPointer.build === `house text\n\n${APPEND.WIKI_POINTER}` && withPointer.plan === withPointer.build)
 check("no pointer without recall", APPEND.agentAppends({}, "house text").build === "house text" && APPEND.agentAppends({}).build === undefined)
+const pointerBase = { advisorOn: true, learnOn: true, redactOn: true, recall: { enabled: true, maxItems: 3 } }
+check("pointer when recall can deliver", APPEND.wikiPointerFor(pointerBase) === APPEND.WIKI_POINTER)
+check("no pointer with maxItems 0", APPEND.wikiPointerFor({ ...pointerBase, recall: { enabled: true, maxItems: 0 } }) === undefined)
+check("no pointer with the redact module off", APPEND.wikiPointerFor({ ...pointerBase, redactOn: false }) === undefined)
+check("no pointer with recall disabled, learn off or advisor off", APPEND.wikiPointerFor({ ...pointerBase, recall: { enabled: false, maxItems: 3 } }) === undefined && APPEND.wikiPointerFor({ ...pointerBase, learnOn: false }) === undefined && APPEND.wikiPointerFor({ ...pointerBase, advisorOn: false }) === undefined)
 check("the pointer is one fixed line", !APPEND.WIKI_POINTER.includes("\n") && APPEND.WIKI_POINTER.includes("[apex · recall]") && APPEND.WIKI_POINTER.includes("apex_memory_search"))
 
 console.log("\n## No write to the prompt text in the recall code")
@@ -320,6 +381,8 @@ check("the review counts requests: advisor.hintReviews", advisorSource.includes(
 check("the review is gated by reviewTriggers, after findRelated", advisorSource.indexOf("findRelated(listCards()") < advisorSource.indexOf("reviewTriggers({") && advisorSource.indexOf("reviewTriggers({") < advisorSource.indexOf("getOrCreateAdvisorSession(ctx, rootID, config.location)\n      // Si la sesión"))
 check("the error trigger runs at turn end through the recall channel", advisorSource.includes("deliverErrorRecall(ctx, rootID, signalLines)"))
 check("hints go through the recall channel when it is on", advisorSource.includes("deliverHint(ctx, rootID, hint)"))
+check("hints fall back to sendNote when recall cannot deliver (2.1 path, renderHint text)", advisorSource.includes("hint && recallDeliverable()") && advisorSource.includes('sendNote(ctx, rootID, { kind: "hint", text, mode: "next-turn"'))
+check("the signals read their own cursor, apart from the review cursor", advisorSource.includes("takeSignalLines(ctx, rootID, maxReviewChars, redact)") && advisorSource.indexOf("takeSignalLines(ctx, rootID") < advisorSource.indexOf("peekRootActivity(ctx, rootID, sendRoom"))
 check("manyCallsThreshold no longer drives anything", !advisorSource.includes("hints.manyCallsThreshold") && !advisorSource.includes("detectSignals"))
 check("the review activity is capped (REVIEW_ACTIVITY_CHARS)", advisorSource.includes("Math.min(REVIEW_ACTIVITY_CHARS") && ASK.REVIEW_ACTIVITY_CHARS === 3000)
 

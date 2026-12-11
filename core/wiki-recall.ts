@@ -9,7 +9,7 @@
  *                                          ES+EN stopwords and acknowledgements removed (n8n, ghl, ssh count).
  *   parseLogEntries / parseEntityEntries   split a log page / an entity page into WikiEntry values.
  *   buildRecallIndex(files)                pure index (entries + IDF document frequencies).
- *   loadRecallIndex(dir)                   index of a wiki dir, cached; rebuilt when newestWikiMtime changes.
+ *   loadRecallIndex(dir)                   index of a wiki dir, cached; rebuilt when the newest mtime, the file count or the file names change.
  *   rankEntries(index, query, now, limit)  IDF ranking, title x2, 120-day recency, source weights, threshold.
  *   searchRecall(dir, query, opts)         loadRecallIndex + rankEntries (for apex_memory_search).
  *   isTerse(text)                          fewer than 2 content words once acknowledgements are stripped.
@@ -27,7 +27,6 @@
 import { createHash } from "node:crypto"
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
-import { newestWikiMtime } from "./wiki.js"
 
 export const APEX_RECALL_META = "apexRecall"
 
@@ -251,26 +250,39 @@ function markdownFiles(folder: string): string[] {
   }
 }
 
-const cache = new Map<string, RecallIndex>()
+const cache = new Map<string, { readonly signature: string; readonly index: RecallIndex }>()
 
-/** Index of `<dir>/entities` and `<dir>/log`, cached per dir and rebuilt when the newest mtime changes. */
+/**
+ * Index of `<dir>/entities` and `<dir>/log`, cached per dir. The cache key is the newest mtime plus the file
+ * count and the sorted relative names, so a deleted or renamed page (which leaves the newest mtime alone)
+ * rebuilds the index too. Costs one stat per page per call; texts are read only on a rebuild.
+ */
 export function loadRecallIndex(dir: string): RecallIndex {
-  const mtime = newestWikiMtime(dir)
-  const hit = cache.get(dir)
-  if (hit && hit.mtime === mtime) return hit
-  const files: RecallFile[] = []
+  const listed: { path: string; file: string; mtime: number }[] = []
   for (const folder of ["entities", "log"]) {
     for (const name of markdownFiles(join(dir, folder))) {
       try {
         const file = join(dir, folder, name)
-        files.push({ path: `${folder}/${name}`, text: readFileSync(file, "utf8"), mtime: statSync(file).mtimeMs })
+        listed.push({ path: `${folder}/${name}`, file, mtime: statSync(file).mtimeMs })
       } catch {
-        // unreadable or gone: skipped
+        // gone between the listing and the stat: skipped
       }
     }
   }
+  const mtime = listed.reduce((newest, item) => Math.max(newest, item.mtime), 0)
+  const signature = `${mtime}|${listed.length}|${listed.map((item) => item.path).sort().join(",")}`
+  const hit = cache.get(dir)
+  if (hit && hit.signature === signature) return hit.index
+  const files: RecallFile[] = []
+  for (const item of listed) {
+    try {
+      files.push({ path: item.path, text: readFileSync(item.file, "utf8"), mtime: item.mtime })
+    } catch {
+      // unreadable or gone: skipped
+    }
+  }
   const index = buildRecallIndex(files, mtime)
-  cache.set(dir, index)
+  cache.set(dir, { signature, index })
   return index
 }
 
@@ -432,6 +444,7 @@ function entryContent(entry: WikiEntry, maxContent: number): string {
   return full.length <= maxContent ? full : `${full.slice(0, Math.max(1, maxContent - 1)).trimEnd()}…`
 }
 
+const DIGEST_SOURCES = new Set<RecallSource>(["user", "approved", "legacy"])
 const UNVERIFIED = new Set<RecallSource>(["agent", "tool", "legacy"])
 
 /** One entry line, §B5: `- <date> · <kind> · src:<source>[ (unverified)] — <title>: <body…> (<path>)`. */
@@ -489,7 +502,7 @@ export interface Selection {
 const EMPTY: Selection = { entries: [], hints: [], text: "", chars: 0 }
 
 /**
- * One delivery: hints first, then (first turn of a root) up to half the budget of the User page's prefers
+ * One delivery: hints first, then (first turn of a root) up to half the budget of the User page's prefers (user, approved and untagged lines only)
  * and avoid lines, then the top ranked entries not yet seen. At most `maxItems` items (hints included),
  * `maxChars` rendered chars, and nothing once `maxSessionChars` is reached. Delivered items join the
  * seen-set and the char count. A seen entry is never repeated; a flagged entry is skipped.
@@ -542,7 +555,9 @@ export function selectRecall(input: SelectInput): Selection {
     const half = Math.floor(budget / 2)
     for (const section of ["prefers", "avoid"]) {
       for (const entry of input.index.entries) {
-        if (entry.entity === "User" && entry.section === section) take(entry, half)
+        // Only the person's own lines (user, approved, legacy = untagged): agent/tool lines can reach the User page
+        // through apex_memory_save and must not ride into every root session. Ranked recall still frames them unverified.
+        if (entry.entity === "User" && entry.section === section && DIGEST_SOURCES.has(entry.source)) take(entry, half)
       }
     }
   }

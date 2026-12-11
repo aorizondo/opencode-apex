@@ -64,7 +64,7 @@ import { setMemoryOrdersProvider } from "./core/memory-track.js"
 import { captureLogContext } from "./core/plugin-log.js"
 import { defaultWikiDir } from "./core/learn-librarian.js"
 import { DEFAULT_RECALL_CONFIG } from "./core/wiki-recall-hook.js"
-import { agentAppends, registerAgentAppend, setAgentAppends, WIKI_POINTER } from "./core/agent-append.js"
+import { agentAppends, registerAgentAppend, setAgentAppends, wikiPointerFor } from "./core/agent-append.js"
 import { enableStats } from "./core/tour-stats.js"
 
 const SWARM_SUBAGENTS = SWARM_ROLES.filter((role) => role.mode === "subagent").map((role) => role.id)
@@ -202,8 +202,14 @@ export default Plugin.define({
       // memoria, que añaden después. Con el swarm apagado no hay house.
       const swarmOn = validatedConfig.modules?.swarm ?? true
       // The wiki pointer (B7) is one fixed line, present only when recall is on, so the cache prefix holds.
-      const recallOn = moduleConfigs.advisor.enabled && (moduleConfigs.advisor.learn?.enabled ?? true) && (moduleConfigs.advisor.learn?.recall?.enabled ?? true)
-      setAgentAppends(agentAppends(validatedConfig.agents ?? {}, swarmOn ? validatedConfig.swarm?.house : undefined, recallOn ? WIKI_POINTER : undefined))
+      // Recall delivers only with redaction on and maxItems > 0 (deliverRecall skips otherwise): no pointer then.
+      const recallOn = wikiPointerFor({
+        advisorOn: moduleConfigs.advisor.enabled,
+        learnOn: moduleConfigs.advisor.learn?.enabled ?? true,
+        redactOn: moduleConfigs.redact.enabled,
+        recall: moduleConfigs.advisor.learn?.recall ?? DEFAULT_RECALL_CONFIG,
+      })
+      setAgentAppends(agentAppends(validatedConfig.agents ?? {}, swarmOn ? validatedConfig.swarm?.house : undefined, recallOn))
       yield* registerAgentAppend(ctx)
 
       // --- Feature modules (conditionally enabled) ---

@@ -61,6 +61,7 @@ import {
   defaultAppliedModels,
   ACTIVITY_CURSOR_KEY,
   peekRootActivity,
+  takeSignalLines,
   requestAdvisorDecision,
   resolveRootSessionID,
   saveActivityCursor,
@@ -139,7 +140,7 @@ import {
   type Signal,
   HINT_MAX_CHARS,
 } from "./core/advisor-signals.js"
-import { deliverErrorRecall, deliverHint, recallEnabled } from "./core/wiki-recall-hook.js"
+import { deliverErrorRecall, deliverHint, recallDeliverable, recallEnabled } from "./core/wiki-recall-hook.js"
 import {
   acceptHint,
   ADVISOR_ONLY_TOOLS,
@@ -692,11 +693,12 @@ export function register(
       now: () => Date.now(),
       deliver: async (rootID, text, hint) => {
         try {
-          if (hint && recallEnabled()) {
+          if (hint && recallDeliverable()) {
             // Same channel as the wiki recall (one synthetic message, resume: false): shared seen-set and budgets.
             const sent = await Effect.runPromise(deliverHint(ctx, rootID, hint))
             if (!sent.delivered) return false
           } else {
+            // Recall cannot deliver (off, or no redaction engine): the 2.1 path, the hint as a silent note.
             await sendNote(ctx, rootID, { kind: "hint", text, mode: "next-turn", description: "apex · hint" })
           }
           countStat("advisor", "hints")
@@ -1050,17 +1052,10 @@ export function register(
       const rootID = await resolveRootSessionID(ctx, sessionID)
       // Las señales salen de los turnos de la raíz: un subagente no dispara revisiones (oracle, 2).
       if (!isRootTurn(sessionID, rootID)) return
-      // El plan cuenta dentro del tope de envío: la actividad se recorta a lo que sobra y a REVIEW_ACTIVITY_CHARS.
-      const planText = planBlockOf(rootID)
-      const sendRoom = Math.min(REVIEW_ACTIVITY_CHARS, Math.max(0, maxSendChars - (planText ? planText.length + 1 : 0)))
-      // Cursor de la sesión advisor ya conocida (solo caché): si cambió, el cursor no vale.
-      const known = knownAdvisorSession(rootID, config.location)
-      const peek = await peekRootActivity(ctx, rootID, sendRoom, redact, registryDirectory(), ACTIVITY_CURSOR_KEY, {
-        advisorID: known,
-        windowChars: maxReviewChars,
-      })
-      if (!peek.fresh) return
-      const signalLines = peek.signalText.split("\n")
+      // Signals (topic, repeated error) read their own cursor, moved at every turn end: only this turn's new
+      // activity. The review cursor below moves only when a review is sent.
+      const signalLines = await takeSignalLines(ctx, rootID, maxReviewChars, redact)
+      if (signalLines.length === 0) return
       const card = readCard(rootID)
       // A terse message ("ok", "aplica") is never a topic change and keeps the topic (topicShift).
       const shift = topicShift(signalLines, card.topic)
@@ -1088,6 +1083,17 @@ export function register(
       if (!requestAllowed(card.lastRequestAt, now, hintPolicy.minIntervalMs)) return
       const gate = hintGate(card.hints, "", hintPolicy, now)
       if (!gate.ok) return
+
+      // El plan cuenta dentro del tope de envío: la actividad se recorta a lo que sobra y a REVIEW_ACTIVITY_CHARS.
+      const planText = planBlockOf(rootID)
+      const sendRoom = Math.min(REVIEW_ACTIVITY_CHARS, Math.max(0, maxSendChars - (planText ? planText.length + 1 : 0)))
+      // Cursor de la sesión advisor ya conocida (solo caché): si cambió, el cursor no vale.
+      const known = knownAdvisorSession(rootID, config.location)
+      const peek = await peekRootActivity(ctx, rootID, sendRoom, redact, registryDirectory(), ACTIVITY_CURSOR_KEY, {
+        advisorID: known,
+        windowChars: maxReviewChars,
+      })
+      if (!peek.fresh) return
 
       const advisorID = await getOrCreateAdvisorSession(ctx, rootID, config.location)
       // Si la sesión advisor no era la conocida (recreada, o sin caché aún), el bloque se recalcula
