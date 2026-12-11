@@ -8,6 +8,16 @@ when `modules.ui` is on.
 Code: `core/settings.ts` (service), `core/settings-schema.ts` (keys), `core/settings-jsonc.ts` (file edits),
 `core/config.ts` (`readApexEntries`, `loadApexConfig`).
 
+## Requirements
+
+The page and its RPC need **`modules.ui: true`** in the apex options of `opencode.json` (`modules.ui` is off by
+default), then a restart of OpenCode. The `apex-ui` RPC (`settings.*`, `cred.list`, `callbacks.*`) is registered only
+with that module, while the Desktop app still serves the page. Without it every call fails: the server answers HTTP
+400 with an RpcError, `rpc.unavailable` ("RPC is unavailable: apex-ui", opencode `core/src/rpc.ts:110-112`) or
+`rpc.method_not_found` (`rpc.ts:113-114`). The page recognises both (`isRpcUnavailable`,
+`client/settings-model.ts`) and shows one notice telling the person to turn on `modules.ui` and restart, instead of
+failing on every row.
+
 ## Where settings live
 
 Settings are the options of the apex plugin entry in OpenCode's config files:

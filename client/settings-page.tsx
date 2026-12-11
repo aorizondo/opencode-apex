@@ -33,15 +33,18 @@ import {
   entryChange,
   groupSettings,
   IDLE,
+  isRpcUnavailable,
   isKeyedSecret,
   isRetryable,
   migrateBannerVisible,
+  MODULE_UI_NOTICE,
   migrateScopeFor,
   overrideNote,
   parseDraft,
   pendingOf,
   reducePending,
   readOnlyOf,
+  RPC_UNAVAILABLE_TYPES,
   searchEntries,
   secretEntries,
   secretSummary,
@@ -69,7 +72,12 @@ function callerOf(session: MountedSession): Call {
     try {
       return (await rpc[method]!(input, { location })) ?? {}
     } catch (error) {
-      return { error: error instanceof Error ? error.message : String(error), code: "rpc" }
+      // The client throws `{ type, message }` (not an Error). Keep the type of an unregistered RPC: the page tells the
+      // person to turn on modules.ui instead of failing on every row.
+      const thrown = error as { type?: unknown; message?: unknown } | null
+      const type = typeof thrown?.type === "string" && RPC_UNAVAILABLE_TYPES.includes(thrown.type) ? thrown.type : "rpc"
+      const message = error instanceof Error ? error.message : typeof thrown?.message === "string" ? thrown.message : String(error)
+      return { error: message, code: type }
     }
   }
 }
@@ -419,6 +427,7 @@ function ApexSettings(props: { ctx: Context }) {
     if (!session) { setLoadError("open a project session: the settings are read from its directory"); return }
     const call = callerOf(session)
     const reply = await call("settings.get", { scope: scope() })
+    if (isRpcUnavailable(reply)) { setRows([]); setLoadError(MODULE_UI_NOTICE); return }
     const err = errorOf(reply)
     if (err) { setLoadError(err.message); return }
     setLoadError(undefined)

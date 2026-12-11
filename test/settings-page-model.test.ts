@@ -23,6 +23,8 @@ import {
   groupOf,
   groupSettings,
   IDLE,
+  isRpcUnavailable,
+  MODULE_UI_NOTICE,
   isKeyedSecret,
   isRetryable,
   migrateBannerVisible,
@@ -239,6 +241,14 @@ console.log("pending and confirm")
     check(`final failure (${code}) stays failed and cannot be confirmed`, !isRetryable(code) && final.phase === "failed" && !canConfirm(final, 1000))
   }
   check("cancel from idle does nothing", reducePending(IDLE, { type: "cancel" }).phase === "idle")
+}
+
+console.log("apex-ui RPC not registered (modules.ui off)")
+{
+  check("rpc.unavailable (RPC not registered) is detected", isRpcUnavailable({ error: "RPC is unavailable: apex-ui", code: "rpc.unavailable" }))
+  check("rpc.method_not_found is detected", isRpcUnavailable({ error: "Unknown RPC method: apex-ui.settings.get", code: "rpc.method_not_found" }))
+  check("other errors are not", !isRpcUnavailable({ error: "x", code: "rpc" }) && !isRpcUnavailable({ error: "x", code: "conflict" }) && !isRpcUnavailable({ status: "accepted" }) && !isRpcUnavailable(undefined) && !isRpcUnavailable(null))
+  check("the notice names modules.ui, opencode.json and the restart", MODULE_UI_NOTICE.includes("modules.ui") && MODULE_UI_NOTICE.includes("opencode.json") && MODULE_UI_NOTICE.includes("restart"))
 }
 
 console.log("banner, credentials and callbacks")

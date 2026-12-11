@@ -46,6 +46,8 @@ apex now reads its options from its own entry in `opencode.json`. The separate `
 
 **Settings → apex** edits every apex setting for this computer or for this project. See [SETTINGS.md](SETTINGS.md).
 
+- It needs `modules.ui: true` in the apex options of `opencode.json` (the module is off by default), then a
+  restart of OpenCode. Without it the page shows one notice saying so and nothing else loads.
 - It needs an open session to load.
 - A change applies when OpenCode reloads the plugin, or after a restart when the file watcher is off. The page
   says which one.

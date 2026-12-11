@@ -1,0 +1,141 @@
+/**
+ * Regression: the apex-ui RPC handlers are registered the way OpenCode runs them. OpenCode treats each handler's return
+ * value as an Effect, so a handler that returns a Promise dies with `Fiber.runLoop: Not a valid effect: [object Promise]`
+ * (HTTP 500). This test calls ui.ts `register` with a fake `ctx.rpc.register` that runs every handler with
+ * `Effect.runPromise(handler(input))`, and checks every method of UI_RPC_DEFINITION returns an Effect and resolves.
+ * Also: a rejecting handler becomes a fixed reply and logs only the method and the error name.
+ * Run: bun test/ui-rpc-register.test.ts
+ */
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { Effect, Stream } from "effect"
+
+const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
+const ui = await import(`${APEX}/ui.ts`)
+const { UI_RPC_DEFINITION } = await import(`${APEX}/rpc-ui.ts`)
+
+const originalError = console.error
+let passed = 0
+let failed = 0
+const check = (name: string, ok: boolean, detail?: unknown) => {
+  if (ok) {
+    passed++
+    console.log(`  ✓ ${name}`)
+  } else {
+    failed++
+    originalError(`  ✗ ${name}`, detail ?? "")
+  }
+}
+
+const dir = mkdtempSync(join(tmpdir(), "apex-ui-rpc-"))
+const originalWarn = console.warn
+console.warn = () => undefined
+console.error = () => undefined
+
+// A fake plugin context: only what register() touches. rpc.register captures the handlers.
+const storage = new Map<string, unknown>()
+let captured: Record<string, (input: unknown) => unknown> | null = null
+const ctx: any = {
+  location: { directory: dir },
+  command: { transform: () => Effect.void },
+  event: { subscribe: () => Effect.succeed(Stream.empty) },
+  storage: {
+    get: (key: string) => Effect.sync(() => storage.get(key)),
+    set: (key: string, value: unknown) => Effect.sync(() => void storage.set(key, value)),
+  },
+  session: new Proxy({}, { get: () => () => Effect.never }),
+  rpc: {
+    register: (_definition: unknown, handlers: Record<string, (input: unknown) => unknown>) =>
+      Effect.sync(() => {
+        captured = handlers
+        return { dispose: Effect.void, events: { emit: () => Effect.void } }
+      }),
+  },
+}
+
+console.log("\n[register]")
+const stop = Effect.runPromise(Effect.scoped(Effect.andThen(ui.register(ctx, {}), Effect.never)))
+stop.catch(() => undefined)
+await new Promise((resolve) => setTimeout(resolve, 200))
+check("register captured the apex-ui handlers", captured !== null)
+
+const methods = Object.keys((UI_RPC_DEFINITION as any).methods) as string[]
+const handlers = captured as unknown as Record<string, (input: unknown) => unknown>
+check("every method of UI_RPC_DEFINITION has a handler", methods.every((m) => typeof handlers?.[m] === "function"), methods.filter((m) => typeof handlers?.[m] !== "function"))
+
+// Inputs that make each method answer quickly without a daemon or a session.
+const INPUTS: Record<string, unknown> = {
+  "settings.get": { scope: "global" },
+  "settings.set": { scope: "global", changes: [] },
+  "settings.confirm": { pendingID: "none", nonce: "none" },
+  "settings.cancel": { pendingID: "none" },
+  "settings.migrate": { scope: "project" },
+  "callbacks.delete": {},
+  "callbacks.create": {},
+}
+
+console.log("\n[each method returns an Effect and resolves]")
+for (const method of methods) {
+  const handler = handlers?.[method]
+  if (!handler) continue
+  let returned: unknown
+  try {
+    returned = handler(INPUTS[method] ?? {})
+  } catch (error) {
+    check(`${method}: calling the handler does not throw`, false, String(error))
+    continue
+  }
+  const isEffect = Effect.isEffect(returned)
+  check(`${method}: returns an Effect (not a Promise)`, isEffect && !(returned instanceof Promise))
+  if (!isEffect) continue
+  // Methods that wait on a live session or the daemon are given a short deadline: they must still be valid Effects.
+  const outcome = await Promise.race([
+    Effect.runPromise(returned as Effect.Effect<unknown>).then(
+      (value) => ({ done: true as const, value }),
+      (error) => ({ done: true as const, failed: String(error) }),
+    ),
+    new Promise<{ done: false }>((resolve) => setTimeout(() => resolve({ done: false }), 3000)),
+  ])
+  const slow = !outcome.done
+  const rejected = outcome.done && "failed" in outcome
+  check(`${method}: Effect.runPromise resolves${slow ? " (waits on a session or the daemon: not awaited)" : ""}`, slow || !rejected, outcome)
+}
+
+console.log("\n[settings handlers: real replies through Effect.runPromise]")
+{
+  const run = (method: string, input: unknown) => Effect.runPromise(handlers[method]!(input) as Effect.Effect<any>)
+  const schema = await run("settings.schema", {})
+  check("settings.schema answers with entries", Array.isArray(schema.entries) && schema.entries.length > 100)
+  const get = await run("settings.get", { scope: "global" })
+  check("settings.get answers with target and entries", get.target !== undefined && Array.isArray(get.entries))
+  const empty = await run("settings.set", { scope: "global", changes: [] })
+  check("settings.set answers an error reply, not a defect", empty.code === "empty", empty)
+}
+
+console.log("\n[a rejecting handler becomes a fixed reply]")
+{
+  const logged: string[] = []
+  const wrapped = ui.effectHandlers(
+    {
+      "settings.get": async () => {
+        throw Object.assign(new Error("secret-token-abc123 in /home/x/opencode.json"), { name: "BoomError" })
+      },
+      "settings.set": () => {
+        throw new TypeError("sync throw with secret-token-abc123")
+      },
+    },
+    (line: string) => logged.push(line),
+  )
+  const reply = (await Effect.runPromise(wrapped["settings.get"]!({ scope: "global", secret: "secret-token-abc123" }))) as Record<string, unknown>
+  check("rejection becomes { code: internal, message: settings call failed }", reply.code === "internal" && reply.message === "settings call failed" && reply.error === "settings call failed", reply)
+  check("a synchronous throw is caught too", ((await Effect.runPromise(wrapped["settings.set"]!({}))) as any).code === "internal")
+  check("the log has the method and the error name only", logged.length === 2 && logged[0] === "[apex.ui] settings.get failed (BoomError)" && logged[1] === "[apex.ui] settings.set failed (TypeError)", logged)
+  check("neither the reply nor the log carries the message or the input", !JSON.stringify([reply, logged]).includes("secret-token-abc123") && !JSON.stringify([reply, logged]).includes("/home/x"))
+}
+
+console.warn = originalWarn
+console.error = originalError
+rmSync(dir, { recursive: true, force: true })
+console.log(`\n${passed} ok, ${failed} fallos`)
+process.exit(failed > 0 ? 1 : 0)

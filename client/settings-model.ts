@@ -275,6 +275,25 @@ export function appliesNote(applies: string | undefined): string {
   return ""
 }
 
+/**
+ * The Desktop client throws `{ type, message }` for a failed RPC. An RPC the plugin did not register answers
+ * `rpc.unavailable` (opencode core/src/rpc.ts:110-112, `Rpc.call`), an unknown method `rpc.method_not_found`
+ * (rpc.ts:113-114); the server maps both to an RpcError (HTTP 400, server/src/handlers/rpc.ts) and the client
+ * throws `{ type, message }` (client/src/promise/rpc.ts:115-118). The apex-ui RPC is registered only with `modules.ui`.
+ */
+export const RPC_UNAVAILABLE_TYPES: readonly string[] = ["rpc.unavailable", "rpc.method_not_found"]
+
+/** True when a reply from the page's RPC caller says the apex-ui RPC is not registered. */
+export function isRpcUnavailable(reply: unknown): boolean {
+  if (!reply || typeof reply !== "object") return false
+  const code = (reply as { code?: unknown }).code
+  return typeof code === "string" && RPC_UNAVAILABLE_TYPES.includes(code)
+}
+
+/** The one notice the page shows instead of failing on every row when the RPC is not registered. */
+export const MODULE_UI_NOTICE =
+  "The apex settings need the ui module. Turn it on by setting modules.ui to true in the apex options of opencode.json, then restart OpenCode."
+
 /** Row-level error from an RPC reply, or undefined when the reply is not an error. */
 export function errorOf(reply: unknown): { message: string; code: string; conflict: boolean } | undefined {
   if (!reply || typeof reply !== "object") return undefined

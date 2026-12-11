@@ -55,7 +55,7 @@ All notable changes to `opencode-apex`. Format based on
 - Skill `apex-credentials` replaces credential-use's skill; `docs/CRED.md` rewritten; [docs/MIGRATION-2.1.md](docs/MIGRATION-2.1.md).
 
 ### Settings page (2.1)
-- **Desktop: Settings → apex.** Every apex setting, grouped by area, editable for this computer or this project. Each setting has:
+- **Desktop: Settings → apex.** Every apex setting, grouped by area, editable for this computer or this project. Needs `modules.ui: true` in the apex options (off by default) and a restart; without it the page shows a notice that says so. Each setting has:
   - a badge for where its value comes from;
   - when a deprecated `opencode-apex.jsonc` wins, «overridden by <file>» with a «move to opencode.json» action;
   - when it is read-only, the reason.

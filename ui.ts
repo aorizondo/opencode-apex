@@ -73,6 +73,32 @@ import { createSettingsRpc } from "./core/settings-rpc.js"
 import { APEX_VERSION } from "./core/version.js"
 import { homedir } from "node:os"
 
+/**
+ * OpenCode runs each RPC handler's return value as an Effect. The settings handlers (core/settings-rpc.ts) are
+ * `async` functions that return a Promise, so each one is wrapped here. A rejection becomes a fixed reply, not a
+ * defect (HTTP 500): only the method name and the error's `name` are logged, never its message or the input, which can
+ * carry config values.
+ */
+export function effectHandlers(
+  handlers: Record<string, (input: any) => Promise<Record<string, unknown>>>,
+  log: (line: string) => void = (line) => console.warn(line),
+): Record<string, (input: any) => Effect.Effect<Record<string, unknown>>> {
+  return Object.fromEntries(
+    Object.entries(handlers).map(([method, handler]) => [
+      method,
+      (input: any) =>
+        Effect.promise(() =>
+          Promise.resolve()
+            .then(() => handler(input))
+            .catch((error: unknown) => {
+              log(`[apex.ui] ${method} failed (${error instanceof Error ? error.name : typeof error})`)
+              return { error: "settings call failed", message: "settings call failed", code: "internal" } as Record<string, unknown>
+            }),
+        ),
+    ]),
+  )
+}
+
 export interface UiConfig {
   /** Formularios de OpenCode para aprobar pasos. Con false, el comando responde en texto. */
   forms?: boolean
@@ -391,7 +417,7 @@ export function register(
       emit: (name, data) => emitSettings(name, data),
     })
     const apexUi = yield* ctx.rpc.register(UI_RPC_DEFINITION as never, {
-      ...settingsRpc.handlers,
+      ...effectHandlers(settingsRpc.handlers),
       "plan.get": (input: { sessionID?: string }) =>
         Effect.promise(async () => {
           const sid = String(input?.sessionID ?? "")
