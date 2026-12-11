@@ -379,9 +379,11 @@ against your message and, if something matches, admits ONE synthetic message **a
   `apex_memory_search` returns the stored text. Agent and tool entries are shown as `(unverified)`.
 - Index: recall reads the wiki through an index keyed on the newest file time, the number of files and their names, so a
   page that is deleted or renamed drops out of recall at once. The User page's first-turn share takes only user,
-  approved and untagged lines (a line an agent saved through `apex_memory_save` never rides into every session).
-- Time bound: the `prompt` hook is bounded at 1500 ms. If the wiki read or a session lookup runs over, that prompt gets no
-  recall (the person's message goes through untouched) and the first time it happens in a process is logged.
+  approved and untagged lines. A line an agent saves through `apex_memory_save` from 2.2 on is tagged `agent` and does
+  not ride into every session; older saves have no tag and still do.
+- Time bound: the `prompt` hook is bounded at 1500 ms. If a session lookup runs over, that prompt gets no recall (the
+  person's message goes through untouched) and the first time it happens in a process is logged. The wiki index is read
+  synchronously, so the bound does not cover a slow disk.
 - The build and plan agents carry one fixed line saying that entries arrive as `[apex · recall]` and that
   `apex_memory_search` finds more, only when recall can deliver (enabled, `maxItems` above 0 and the redact module on);
   without it there is no line. `apex_memory_search` now returns ranked entries (one result per entry; `line` is the
@@ -474,7 +476,8 @@ scanner raises no warning (at `quoted` the new directive warning does not count,
 | `wiki` (opt-in) | `lesson` or `correction` with or without an entity; `skill.suggest` (a suggestion file nothing loads); `preference` only with your quote | your quote (`user`), or the same kind of exact quote from an `[agent]` or `[tool]` line (`agent`, `tool`); an `[event]` line, or text that is not in the pass, waits for approval | `user`, `agent` or `tool` |
 
 `wiki` writes everything `quoted` would write, too (an item with your quote and no entity is not held back by the
-`wiki` gates). At `wiki` the user-quote gate is replaced by, all of: the evidence appears verbatim on a `[user]`,
+`wiki` gates), except a title already in last month's log: `quoted` writes it, `wiki` discards it as a duplicate.
+At `wiki` the user-quote gate is replaced by, all of: the evidence appears verbatim on a `[user]`,
 `[agent]` or `[tool]` line; the scanner raises no warning, including the directive warning; at most
 10 writes a day (local day, counted from the stored proposals so a restart does not reset it) are
 vouched by an `[agent]` or `[tool]` line instead of you, and the rest wait; and a title already in this

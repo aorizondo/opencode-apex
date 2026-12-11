@@ -256,7 +256,7 @@ the prompt would be stored as the person's message, tagged `[user]` by the activ
 accept wiki text as the person's own word. Roots only; short messages are ranked with the agent's last text; budgets
 `maxItems`, `maxChars` and `maxSessionChars`; entries rescanned (directive warning included) before they are sent and
 framed as DATA with their source; an entry whose only warning is an external URL is sent with the URL masked to its
-host unless it names a secret or has override wording. Config: `advisor.learn.recall`. Deferred: the librarian choosing entries on its idle
+host unless it names a secret or the masked text still reads as an order (override or weakening wording). Config: `advisor.learn.recall`. Deferred: the librarian choosing entries on its idle
 pass (revisit if the `recall.empty` counter shows a miss rate above about 30%).
 - Working agents already treat what comes from memory as a hint and not as proof (`KNOWLEDGE_RULES` in
   `swarm-prompts.ts`).

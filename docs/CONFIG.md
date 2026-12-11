@@ -387,7 +387,8 @@ are described in [ADVISOR.md](ADVISOR.md#model-choice-and-failover). In short:
   and nothing when no entry matches. `enabled: false` removes the hook and the one-line pointer in the build and plan
   prompts; the pointer is also left out when recall cannot deliver (`maxItems: 0` or the redact module off). An entry
   whose only scanner warning is an external URL is sent with the URL replaced by its host (`‹host›`) unless it names a
-  secret or carries override wording. The prompt hook is bounded at 1500 ms: a recall that times out is skipped for
+  secret or the masked text still reads as an order (override or weakening wording). The prompt hook is bounded at
+  1500 ms: a recall that times out is skipped for
   that prompt. Details: [ADVISOR.md](ADVISOR.md#hints-and-recall).
 - `advisor.learn.nudge` (`enabled: false` by default): the memory nudge. When on, it fires after
   `maxTurns` (60) turns or `maxToolCalls` (400) tool calls without a memory write, at most once per
