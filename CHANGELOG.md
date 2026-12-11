@@ -5,6 +5,8 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.1.0] — 2026-12-11
+
 ### Added
 - Automations get events from a local MCP server named `apex` (stdio, `mcp/apex-events.ts`, no port): `opencode.event` (every OpenCode event of the project, globs with storm guards), `apex.event` (events.ingest), `callback.received` (reference only) and `credentials.changed`. Redacted, capped, and dropped per event type before delivery. See [docs/AUTOMATIONS.md](docs/AUTOMATIONS.md).
 - RPC `apex/redact`: redacts and caps event batches with the in-process engine; used by the `apex` server only.
