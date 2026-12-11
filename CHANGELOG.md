@@ -71,7 +71,7 @@ All notable changes to `opencode-apex`. Format based on
   - They accept only references: `env:NAME`, `{env:NAME}`, `${NAME}`, `file:PATH`, `{file:PATH}`, optionally after `Bearer `, `Basic ` or `Token `. A literal is refused.
   - Only values that can hold a secret are checked: environment values, header values and named secret leaves. Commands, urls without a token, plain headers (`Content-Type`) and plain variables (`NODE_ENV`) may be literal.
   - The page edits headers, environment variables and MCP secret values one by one (`settings.set` with `key`).
-- **Tokens in URLs are never returned.** `settings.get` drops the query string and password of `browser.cdpUrl` and `events.server.*`. A literal token in those URLs is refused; a `${NAME}` reference is accepted.
+- **Tokens in URLs are never returned.** `settings.get` drops the query string and everything before the last `@` (user and password) of `browser.cdpUrl` and `events.server.*`. A literal token or userinfo in those URLs is refused, even a plain username (`http://user@host`); a `${NAME}` reference is accepted.
 - **Settings writes never install apex.**
   - A global write goes to the global entry: in `opencode.jsonc` when both global files have one, or in `OPENCODE_CONFIG`.
   - If apex is loaded only from a project file, `OPENCODE_CONFIG_CONTENT` or the managed config, a global write is refused (`no-entry`) and the page says why.
