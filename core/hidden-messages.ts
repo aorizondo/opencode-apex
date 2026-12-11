@@ -182,6 +182,8 @@ interface HiddenCell {
   readonly results: Map<string, StripResult | null>
   /** Checkpoint ids already logged in this process. */
   readonly logged: Set<string>
+  /** Strip steps that already warned in this process. */
+  warned: Set<string>
 }
 
 const CELL = Symbol.for("apex.hidden.checkpoint.v1")
@@ -191,7 +193,9 @@ const RESULTS_CAP = 200
 
 function cell(): HiddenCell {
   const bag = globalThis as Record<symbol, HiddenCell | undefined>
-  bag[CELL] ??= { seen: new Map(), results: new Map(), logged: new Set() }
+  bag[CELL] ??= { seen: new Map(), results: new Map(), logged: new Set(), warned: new Set() }
+  // A cell made by an older plugin instance (hot reload) may lack newer fields.
+  bag[CELL]!.warned ??= new Set()
   return bag[CELL]!
 }
 
@@ -298,26 +302,81 @@ export function stripCheckpoints(
   return logs
 }
 
-/** Registra el filtro del contexto. Inofensivo si nadie marca mensajes. */
-export function registerHiddenMessages(ctx: Plugin.Context): Effect.Effect<void, never, Scope.Scope> {
+type HookEvent = { sessionID?: unknown; messages: Array<RequestMessage> }
+
+/**
+ * The checkpoint strip of one hook call: harvest the person-only hashes, then strip the checkpoints. Each step runs
+ * in its own try/catch: a hook that throws ends the request in OpenCode, so a failure here falls back to the 2.2.0
+ * behaviour (nothing stripped) with one warning per step per process. Never throws.
+ */
+function checkpointStep(event: HookEvent): { readonly logs: string[]; readonly warnings: string[] } {
+  const sessionID = typeof event.sessionID === "string" ? event.sessionID : undefined
+  const warnings: string[] = []
+  if (!sessionID) return { logs: [], warnings }
+  const attempt = <T,>(step: string, run: () => T, fallback: T): T => {
+    try {
+      return run()
+    } catch (error) {
+      const state = cell()
+      if (!state.warned.has(step)) {
+        state.warned.add(step)
+        const reason = error instanceof Error ? error.message : String(error)
+        warnings.push(`[apex.hidden] ${step} failed, person-only copies may reach the model as in 2.2.0: ${reason.slice(0, 200)}`)
+      }
+      return fallback
+    }
+  }
+  // Before dropHidden: the hash of each person-only message, for the checkpoint that keeps it later.
+  attempt("harvest", () => harvestHidden(sessionID, event.messages), undefined)
+  const logs = attempt("checkpoint strip", () => stripCheckpoints(sessionID, event.messages), [] as string[])
+  return { logs, warnings }
+}
+
+const logAll = (logs: readonly string[], warnings: readonly string[]) =>
+  Effect.gen(function* () {
+    // console.* no llega a opencode.log en modo servicio: usar Effect.log*.
+    for (const line of warnings) yield* Effect.logWarning(line)
+    for (const line of logs) yield* Effect.logInfo(line)
+  })
+
+/**
+ * The checkpoint strip alone, as a `context` hook. index.ts registers it BEFORE redact: redact rewrites every string
+ * of the request and encrypts each secret with a random IV, so the checkpoint text and `metadata.recent` stop being
+ * identical and the strip would find nothing. `registerHiddenMessages` then runs with `contextStrip: false`.
+ */
+export function registerHiddenCheckpoint(ctx: Plugin.Context): Effect.Effect<void, never, Scope.Scope> {
+  return Effect.gen(function* () {
+    yield* ctx.session.hook("context", (event: HookEvent) =>
+      Effect.sync(() => checkpointStep(event)).pipe(Effect.flatMap(({ logs, warnings }) => logAll(logs, warnings))),
+    )
+  })
+}
+
+/**
+ * Registra el filtro del contexto. Inofensivo si nadie marca mensajes. `contextStrip: false` when
+ * `registerHiddenCheckpoint` runs earlier for the `context` hook (it must not strip twice).
+ */
+export function registerHiddenMessages(
+  ctx: Plugin.Context,
+  options: { readonly contextStrip?: boolean } = {},
+): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     // `compaction`, `generate` y `title` también llevan `messages` (extienden
     // SessionContext/SessionRequest): sin filtrarlos, el texto oculto se colaría
     // en un resumen de compactación o en el título de la sesión.
     for (const hook of ["context", "compaction", "generate", "title"] as const) {
-      yield* ctx.session.hook(hook, (event: { sessionID?: unknown; messages: Array<RequestMessage> }) =>
+      const strip = hook !== "context" || options.contextStrip !== false
+      yield* ctx.session.hook(hook, (event: HookEvent) =>
         Effect.sync(() => {
-          const sessionID = typeof event.sessionID === "string" ? event.sessionID : undefined
-          // Before dropHidden: the hash of each person-only message, for the checkpoint that keeps it later.
-          if (sessionID) harvestHidden(sessionID, event.messages)
+          const step = strip ? checkpointStep(event) : { logs: [], warnings: [] }
+          // Always runs, whatever the strip did.
           const removed = dropHidden(event.messages)
-          return { removed, logs: sessionID ? stripCheckpoints(sessionID, event.messages) : [] }
+          return { removed, ...step }
         }).pipe(
-          // console.* no llega a opencode.log en modo servicio: usar Effect.log*.
-          Effect.flatMap(({ removed, logs }) =>
+          Effect.flatMap(({ removed, logs, warnings }) =>
             Effect.gen(function* () {
               if (removed > 0) yield* Effect.logInfo(`[apex.hidden] ${removed} person-only message(s) filtered from ${hook}`)
-              for (const line of logs) yield* Effect.logInfo(line)
+              yield* logAll(logs, warnings)
             }),
           ),
         ),

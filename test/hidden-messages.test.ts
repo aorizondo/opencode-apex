@@ -2,14 +2,14 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Effect } from "effect"
+import { Effect, Logger } from "effect"
 
 // The registry (apex-prompts.json, apex-checkpoints.json) lives under the state dir: fixed before the modules load.
 const TMP = mkdtempSync(join(tmpdir(), "apex-hidden-"))
 process.env.XDG_STATE_HOME = join(TMP, "state")
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
-const { dropHidden, HIDDEN_FLAG, sayHidden, registerHiddenMessages, stripCheckpoints, splitRecentEntries, CHECKPOINTS_FILE } = await import(
+const { dropHidden, HIDDEN_FLAG, sayHidden, registerHiddenMessages, registerHiddenCheckpoint, stripCheckpoints, splitRecentEntries, CHECKPOINTS_FILE } = await import(
   `${APEX}/core/hidden-messages.ts`
 )
 const { recordApexPrompt, APEX_PROMPTS_FILE } = await import(`${APEX}/core/apex-prompts.ts`)
@@ -314,6 +314,101 @@ const SES = "ses_a"
   const entries = splitRecentEntries(text)
   check("the recent text splits only at a blank line followed by an entry header", entries.length === 4 && entries[0] === user("a\n\nb") && entries[2] === tool, JSON.stringify(entries))
   check("joining the entries gives the text back", entries.join("\n\n") === text)
+}
+
+// --- With redact (index.ts order) ---------------------------------------------------------------------
+
+console.log("\n## checkpoint with redact on: the strip runs before redact rewrites the request")
+
+const { register: registerRedact, createDefaultRedactConfig } = await import(`${APEX}/redact.ts`)
+const SECRET = "AKIAIOSFODNN7EXAMPLE"
+
+/** A fake ctx that keeps every hook, in registration order, as OpenCode runs them. */
+const orderedHooks: Record<string, Hook[]> = {}
+const orderedCtx: any = {
+  session: {
+    hook: (name: string, fn: Hook) => Effect.sync(() => void (orderedHooks[name] ??= []).push(fn)),
+    prompt: (input: unknown) => Effect.sync(() => void posted.push(input)),
+  },
+  tool: { hook: () => Effect.void },
+}
+/** Runs the hooks of one name in registration order and returns the log lines they wrote. */
+const fireOrdered = async (name: string, event: any, hooksOf: Record<string, Hook[]> = orderedHooks) => {
+  const lines: string[] = []
+  const capture = Logger.layer([Logger.make(({ message, logLevel }) => void lines.push(`${logLevel}: ${[message].flat().join(" ")}`))])
+  for (const hook of hooksOf[name] ?? []) await Effect.runPromise(hook(event).pipe(Effect.provide(capture)))
+  return { event, lines }
+}
+// index.ts order: the checkpoint strip, then redact, then the person-only filter without its own context strip.
+await Effect.runPromise(Effect.scoped(registerHiddenCheckpoint(orderedCtx) as any))
+await Effect.runPromise(Effect.scoped(registerRedact(orderedCtx, createDefaultRedactConfig()) as any))
+await Effect.runPromise(Effect.scoped(registerHiddenMessages(orderedCtx, { contextStrip: false }) as any))
+
+{
+  resetState()
+  await sayHidden(ctx, SES, NOTE)
+  const real = `la clave es ${SECRET}, sigue`
+  const recent = recentOf(user(real), user(NOTE), assistant("hecho"), synthetic(NOTE))
+  const { event, lines } = await fireOrdered("context", { sessionID: SES, system: [], tools: {}, messages: [checkpoint("msg_r1", recent)] })
+  const out = event.messages[0]
+  check("redact on: the hidden [User] entry is gone from the content", !textOf(out).includes(user(NOTE)), textOf(out))
+  check("redact on: …and from metadata.recent", !String(out.metadata.recent).includes(user(NOTE)), out.metadata.recent)
+  check("redact on: the person entry stays, redacted", textOf(out).includes("[User]: la clave es ") && !textOf(out).includes(SECRET) && String(out.metadata.recent).includes("[User]: la clave es ") && !String(out.metadata.recent).includes(SECRET), textOf(out))
+  check("redact on: the [Synthetic context] copy stays", textOf(out).includes(synthetic(NOTE)))
+  check(
+    "redact on: the log line fires, once (no second strip in context)",
+    lines.filter((line) => line.includes("[apex.hidden] checkpoint msg_r1: removed 1 person-only entries")).length === 1,
+    lines,
+  )
+}
+
+{
+  // The strip runs even when redact is off.
+  const only: Record<string, Hook[]> = {}
+  const bare: any = { session: { hook: (name: string, fn: Hook) => Effect.sync(() => void (only[name] ??= []).push(fn)) } }
+  await Effect.runPromise(Effect.scoped(registerHiddenCheckpoint(bare) as any))
+  await Effect.runPromise(Effect.scoped(registerHiddenMessages(bare, { contextStrip: false }) as any))
+  resetState()
+  await sayHidden(ctx, SES, NOTE)
+  const { event } = await fireOrdered("context", { sessionID: SES, messages: [checkpoint("msg_r2", recentOf(user(NOTE), user(REAL)))] }, only)
+  check("without redact the early hook still strips", event.messages[0].metadata.recent === user(REAL))
+}
+
+console.log("\n## the strip fails safe")
+
+{
+  resetState()
+  await sayHidden(ctx, SES, NOTE)
+  const boom = checkpoint("msg_f1", recentOf(user(NOTE), user(REAL)))
+  // Reading `recent` throws; dropHidden only reads the hidden flag, so it can still run.
+  const metadata: any = { keepID: "msg_keep" }
+  Object.defineProperty(metadata, "recent", {
+    get() {
+      throw new Error("boom")
+    },
+    enumerable: true,
+  })
+  ;(boom as any).metadata = metadata
+  // No redact here: it would read the throwing getter itself.
+  const failing: Record<string, Hook[]> = {}
+  const failCtx: any = { session: { hook: (name: string, fn: Hook) => Effect.sync(() => void (failing[name] ??= []).push(fn)) } }
+  await Effect.runPromise(Effect.scoped(registerHiddenCheckpoint(failCtx) as any))
+  await Effect.runPromise(Effect.scoped(registerHiddenMessages(failCtx, { contextStrip: false }) as any))
+  const hiddenMessage = { id: "msg_hf", role: "user", content: [{ type: "text", text: "nota" }], metadata: { [HIDDEN_FLAG]: true } }
+  const messages = [hiddenMessage, boom]
+  let threw = false
+  let first = { event: { messages } as any, lines: [] as string[] }
+  try {
+    first = await fireOrdered("context", { sessionID: SES, system: [], tools: {}, messages }, failing)
+  } catch {
+    threw = true
+  }
+  const warnings = first.lines.filter((line) => line.startsWith("Warn") && line.includes("[apex.hidden] checkpoint strip failed"))
+  check("a throwing strip does not end the hook", !threw)
+  check("dropHidden still runs when the strip throws", !first.event.messages.some((m: any) => m.id === "msg_hf"), first.event.messages.map((m: any) => m.id))
+  check("one warning is logged", warnings.length === 1, first.lines)
+  const second = await fireOrdered("context", { sessionID: SES, system: [], tools: {}, messages: [boom] }, failing)
+  check("…and only one per process", !second.lines.some((line) => line.includes("strip failed")), second.lines)
 }
 
 rmSync(TMP, { recursive: true, force: true })

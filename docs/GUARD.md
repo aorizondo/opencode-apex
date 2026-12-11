@@ -218,9 +218,10 @@ possible.
 
 **For the person: `/apex-guard [allow|deny|ask] [agent] [N]`.** It shows the report in Spanish as a person-only
 message (the same channel as the other apex command replies). A number is the limit, `allow`/`deny`/`ask` filter by
-the applied effect, any other word is an agent name. The command costs no model call and the model never sees the
+the applied effect, any other word is an agent name. The command costs no model call and the model does not see the
 reply, not even in the text OpenCode keeps of the last messages after a compaction: since 2.2.1 apex removes those
-copies from the checkpoint (the stored session is not changed; see CHANGELOG 2.2.1 for the limits). It is registered
+copies from the checkpoint the agent and the compaction, generate and title requests carry (the stored session is not
+changed; two OpenCode paths still read them from storage, see CHANGELOG 2.2.1 for the limits). It is registered
 with the guard whatever its rules.
 
 **For the model: the tool `apex_guard_report`.** It returns the same decisions in English. It is registered only when

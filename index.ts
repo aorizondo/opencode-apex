@@ -51,7 +51,7 @@ import { learnBlockers } from "./core/learn-librarian.js"
 import { register as registerBrowser, createDefaultBrowserConfig, type BrowserConfigShape } from "./browser.js"
 import { registerCentralRpc } from "./core/rpc.js"
 import { registerSkills } from "./core/skills.js"
-import { registerHiddenMessages } from "./core/hidden-messages.js"
+import { registerHiddenCheckpoint, registerHiddenMessages } from "./core/hidden-messages.js"
 import { registerEphemeralNotes } from "./core/ephemeral-notes.js"
 import { compatibilityWarnings } from "./core/compat.js"
 import { registerTempAccess } from "./core/temp-access.js"
@@ -211,6 +211,10 @@ export default Plugin.define({
       })
       setAgentAppends(agentAppends(validatedConfig.agents ?? {}, swarmOn ? validatedConfig.swarm?.house : undefined, recallOn))
       yield* registerAgentAppend(ctx)
+
+      // Person-only copies leave the checkpoint text of the request BEFORE redact rewrites it (core/hidden-messages.ts).
+      // Not tied to modules.redact: it only removes entries.
+      yield* registerHiddenCheckpoint(ctx)
 
       // --- Feature modules (conditionally enabled) ---
       if (moduleConfigs.redact.enabled) {
@@ -417,7 +421,8 @@ export default Plugin.define({
       })
 
       // Filtro de mensajes solo-para-la-persona (experimental, core/hidden-messages.ts).
-      yield* registerHiddenMessages(ctx)
+      // `context` strips earlier (registerHiddenCheckpoint, above redact); here dropHidden keeps its place.
+      yield* registerHiddenMessages(ctx, { contextStrip: false })
 
       // Wake notes leave the context once their turn ends (core/ephemeral-notes.ts; `notes.ephemeral`).
       // Registered after redact: this filter only removes messages.
