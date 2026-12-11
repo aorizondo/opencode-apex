@@ -362,7 +362,8 @@ are described in [ADVISOR.md](ADVISOR.md#model-choice-and-failover). In short:
   groups, extractors), `advisor.hints` (enabled, minIntervalMinutes, maxPerSession) and
   `advisor.ask.timeoutMs`: see [ADVISOR.md](ADVISOR.md#related-sessions-and-clashes). Since 2.2 `advisor.hints`
   governs a narrower review (a clash with another session, or a plan slip); `hints.manyCallsThreshold` is accepted,
-  ignored and logged once as deprecated (removed in 3.0). See [ADVISOR.md](ADVISOR.md#hints-and-recall).
+  ignored and logged once as deprecated (removed in 3.0). Hints arrive as `[apex · recall]`; when recall cannot
+  deliver they go out as 2.1 silent notes. See [ADVISOR.md](ADVISOR.md#hints-and-recall).
 - The advisor uses `swarm.quotaCooldownMinutes` and `swarm.stateFile` too, so one quota block
   applies to both.
 - `advisor.learn` (enabled, afterIdleMinutes, minUserTurns, minToolCalls) and
@@ -374,15 +375,20 @@ are described in [ADVISOR.md](ADVISOR.md#model-choice-and-failover). In short:
   wiki without approval, when `advisor.learn.wiki.apply` is on and the scanner raises no warning. `"off"`:
   nothing, everything goes to `/learn-pending`. `"quoted"`: lessons and corrections with target `log` that
   quote you. `"wiki"` (opt-in): also entities and `skill.suggest`, vouched by an `[agent]` or `[tool]` line too,
-  at most 10 such writes a day, with the directive warning as an extra gate. Skills are never written
-  automatically. The old booleans still work: `true` is `"quoted"`, `false` is `"off"`. Every write records its
-  source and `/learn-rollback` undoes it; details in [ADVISOR.md](ADVISOR.md#learning).
+  at most 10 such writes a day, with the directive warning as an extra gate; it also writes everything `"quoted"`
+  would. Skills are never written automatically. The old booleans still work: `true` is `"quoted"`, `false` is
+  `"off"`; the settings page shows a legacy boolean as the level it loads as. Every write records its source and
+  `/learn-rollback` undoes it (when later writes sit on an entity page, only that proposal's bullet is removed);
+  details in [ADVISOR.md](ADVISOR.md#learning).
 - `advisor.learn.recall` (global configuration only; **on by default, adds tokens**): wiki entries sent to the agent as
   one synthetic message per turn, with no model call. `enabled` (`true`), `maxItems` (3; 0 to 10; entries and hints
   together), `maxChars` (1200; 200 to 4000, per turn), `maxSessionChars` (8000, per root session until it is compacted),
   `sessions` (`"root"` by default; `"all"` also covers subagent sessions). Roughly 300 tokens per turn at the defaults,
   and nothing when no entry matches. `enabled: false` removes the hook and the one-line pointer in the build and plan
-  prompts. Details: [ADVISOR.md](ADVISOR.md#hints-and-recall).
+  prompts; the pointer is also left out when recall cannot deliver (`maxItems: 0` or the redact module off). An entry
+  whose only scanner warning is an external URL is sent with the URL replaced by its host (`‹host›`) unless it names a
+  secret or carries override wording. The prompt hook is bounded at 1500 ms: a recall that times out is skipped for
+  that prompt. Details: [ADVISOR.md](ADVISOR.md#hints-and-recall).
 - `advisor.learn.nudge` (`enabled: false` by default): the memory nudge. When on, it fires after
   `maxTurns` (60) turns or `maxToolCalls` (400) tool calls without a memory write, at most once per
   `cooldownMinutes` (240). `hidden: true` makes the note model-only.

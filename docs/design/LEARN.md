@@ -255,7 +255,8 @@ of it (`ctx.session.synthetic`, `resume: false`, metadata `apexRecall`), never e
 the prompt would be stored as the person's message, tagged `[user]` by the activity filter, and a quote check would
 accept wiki text as the person's own word. Roots only; short messages are ranked with the agent's last text; budgets
 `maxItems`, `maxChars` and `maxSessionChars`; entries rescanned (directive warning included) before they are sent and
-framed as DATA with their source. Config: `advisor.learn.recall`. Deferred: the librarian choosing entries on its idle
+framed as DATA with their source; an entry whose only warning is an external URL is sent with the URL masked to its
+host unless it names a secret or has override wording. Config: `advisor.learn.recall`. Deferred: the librarian choosing entries on its idle
 pass (revisit if the `recall.empty` counter shows a miss rate above about 30%).
 - Working agents already treat what comes from memory as a hint and not as proof (`KNOWLEDGE_RULES` in
   `swarm-prompts.ts`).
@@ -430,7 +431,9 @@ applicable, and a confidence.
 - Wiki (2.2): `/learn-rollback <prop_id|wiki|last>` also removes a log entry. A log entry ends with
   `Source: user|agent|tool|approved · <prop_id>` and an entity bullet with ` ⟨src:…⟩`; rollback removes exactly
   the block that carries the proposal id, after copying the log file to `backups/log/`, and records
-  `wiki-log-rollback` in the ledger. Entries without a Source line (before 2.2) are left to a hand edit.
+  `wiki-log-rollback` in the ledger. When later writes sit on an entity page, only that proposal's bullet is removed
+  (page copied first, ledger op `wiki-bullet-rollback`). Entries without a Source line or a recorded bullet (before
+  2.2) are left to a hand edit.
 - External backends: not always deletable; the rollback is a `correction`.
 
 ### Scanner and untrusted input

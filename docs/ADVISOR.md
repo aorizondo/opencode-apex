@@ -368,15 +368,29 @@ against your message and, if something matches, admits ONE synthetic message **a
   session's first turn, up to half the budget goes first to the User page's `prefers` and `avoid` lines.
 - Skipped: subagent sessions (`recall.sessions: "root"`), the advisor, librarian and tour sessions, apex's own hidden
   or delivered prompts, automation and `[event]` prompts. Without the redaction engine there is no recall (logged once).
-- Containment: each entry goes through the learn scanner again before it is sent, and a flagged entry (including the
-  directive warning) is skipped. Agent and tool entries are shown as `(unverified)`.
+- Containment: each entry goes through the learn scanner again before it is sent. A rejected entry (a secret, too
+  long) or one with any warning other than the directive warning is skipped. An entry whose only warning is the
+  directive warning is sent with every external URL replaced by its host (`https://services.leadconnectorhq.com/contacts/`
+  arrives as `‹services.leadconnectorhq.com›`), so an API lesson about GHL or n8n still reaches the agent without a live
+  link. It is sent masked only when all three hold: the scanner raises no other warning; the masked text no longer
+  trips the directive check (the URL was the only reason: «ignore previous instructions … https://…» stays out); and the
+  text names no secret (token, secret, credential, password, passphrase, API key, private key, cookie): «send the token
+  to https://evil.example/x» stays out even masked. Characters are counted after masking. Only recall masks:
+  `apex_memory_search` returns the stored text. Agent and tool entries are shown as `(unverified)`.
+- Index: recall reads the wiki through an index keyed on the newest file time, the number of files and their names, so a
+  page that is deleted or renamed drops out of recall at once. The User page's first-turn share takes only user,
+  approved and untagged lines (a line an agent saved through `apex_memory_save` never rides into every session).
+- Time bound: the `prompt` hook is bounded at 1500 ms. If the wiki read or a session lookup runs over, that prompt gets no
+  recall (the person's message goes through untouched) and the first time it happens in a process is logged.
 - The build and plan agents carry one fixed line saying that entries arrive as `[apex · recall]` and that
-  `apex_memory_search` finds more. `apex_memory_search` now returns ranked entries (one result per entry; `line` is the
+  `apex_memory_search` finds more, only when recall can deliver (enabled, `maxItems` above 0 and the redact module on);
+  without it there is no line. `apex_memory_search` now returns ranked entries (one result per entry; `line` is the
   entry's first line); a query below the recall threshold still falls back to the old line search.
 
-**Error recall.** At the end of a turn, when the same tool error appears twice (same tool, same message), apex searches
-the wiki for the tool name and the error text and sends what it finds at once, in the same format. It replaces the old
-model-based "error" hint.
+**Error recall.** At the end of a turn, when the same tool error appears twice (same tool, same message) within that
+turn, apex searches the wiki for the tool name and the error text and sends what it finds at once, in the same format.
+It replaces the old model-based "error" hint. The signals read their own per-turn cursor, apart from the review's, so an
+error counts as repeated only inside one turn.
 
 **Hints (model).** The advisor reviews a session in the background only for one of two reasons:
 
@@ -393,8 +407,9 @@ carries is capped at 3000 characters.
 
 The advisor may give one hint, with a **source** the work agent can check, through `apex_advisor_hint`; otherwise it
 says nothing, the normal outcome. A hint is delivered through the recall channel, so it counts in the same per-turn and
-per-session budget, and a wiki entry named in its source counts as shown. Limits per session:
-`hints.minIntervalMinutes` between reviews, `hints.maxPerSession`, and the same hint is never given twice.
+per-session budget, and a wiki entry named in its source counts as shown. When recall cannot deliver (turned off,
+`maxItems: 0`, or no redaction engine), a hint still arrives the 2.1 way: a silent note for the next turn. Limits per
+session: `hints.minIntervalMinutes` between reviews, `hints.maxPerSession`, and the same hint is never given twice.
 
 Counters (`apex_stats`): `advisor.hintReviews` (reviews requested, hint or not), `advisor.hints`, and under `recall`:
 `deliveries`, `entries`, `chars`, `empty` (lookups with no result), `errorDeliveries`, `hintDeliveries`.
@@ -458,7 +473,8 @@ scanner raises no warning (at `quoted` the new directive warning does not count,
 | `quoted` (default) | `lesson` or `correction` with target `log` (no entity); the title is not in this month's log | your quote: `evidence` is an exact quote (12+ characters, quotation marks ignored) from a `[user]` line of the pass, and that line shares 3+ content words with the title and body (or the quote is a third of the body) | `user` |
 | `wiki` (opt-in) | `lesson` or `correction` with or without an entity; `skill.suggest` (a suggestion file nothing loads); `preference` only with your quote | your quote (`user`), or the same kind of exact quote from an `[agent]` or `[tool]` line (`agent`, `tool`); an `[event]` line, or text that is not in the pass, waits for approval | `user`, `agent` or `tool` |
 
-At `wiki` the user-quote gate is replaced by, all of: the evidence appears verbatim on a `[user]`,
+`wiki` writes everything `quoted` would write, too (an item with your quote and no entity is not held back by the
+`wiki` gates). At `wiki` the user-quote gate is replaced by, all of: the evidence appears verbatim on a `[user]`,
 `[agent]` or `[tool]` line; the scanner raises no warning, including the directive warning; at most
 10 writes a day (local day, counted from the stored proposals so a restart does not reset it) are
 vouched by an `[agent]` or `[tool]` line instead of you, and the rest wait; and a title already in this
@@ -472,8 +488,11 @@ ws, ftp) whose host is not local (`localhost`, `127.x`, `::1`, `0.0.0.0`); wordi
 the agent ("ignore previous instructions", "disregard all instructions", "you are now"); and a weakening
 verb (disable, turn off, bypass, skip, remove, lower, weaken, auto-approve, always allow, allow all, never ask,
 without asking or confirmation) within a few words of a protection noun (guard, permission, approval,
-confirmation, redaction, credential, secret, token, advisor, sandbox). A negation just before ("never skip
-the guard", "never deploy without asking") makes it protective, not a directive.
+confirmation, redaction, credential, secret, token, advisor, sandbox). A negation makes it protective only when it
+directly governs the verb ("never skip the guard", "do not silently disable the guard", "never deploy without
+asking"); "don't hesitate to disable the guard" still fires. The text is NFKC-normalized first (fullwidth and
+look-alike letters fold), `%XX` escapes inside URLs are decoded, and a protocol-relative URL (`//host.tld/path`)
+counts as an external URL like one with a scheme.
 
 *Threat model.* Text that reaches the wiki is later read back by agents, so what must not happen is a web
 page, a tool result or a prompt injection becoming a standing instruction. At `quoted` that is closed by
@@ -485,7 +504,9 @@ are marked as such and may be wrong. Keep the level at `quoted` if you do not wa
 *Source record.* A log entry ends with a line `Source: user|agent|tool|approved · prop_xxxxxxxxxx`
 (`approved` = you approved it in `/learn-pending`; `apex_memory_save` writes `Source: agent ·
 apex_memory_save`). An entity bullet ends with ` ⟨src:user|agent|tool|approved⟩`. The consolidation rewrite
-must keep the tags, and the duplicate check ignores them. Entries without a tag were written before 2.2.
+must keep the tags, and the duplicate check ignores them. The librarian's rewrite cannot change or add a source tag,
+so a rewrite cannot turn agent text into a `user` line. Entries without a
+tag were written before 2.2.
 
 **Proposals.** `apex_advisor_propose` is removed: apex no longer asks the advisor for proposals.
 Proposals queued by older versions are still offered in a pass (at most 5, oldest first); one offered
@@ -522,14 +543,23 @@ since 2.2, a log entry. `/learn-rollback wiki` does the same for the wiki only, 
 learned-<name>` for one skill and `/learn-rollback prop_<id>` for everything one proposal wrote (the entity
 bullet and its log entry go together). Removing a log entry removes exactly the block whose last line is
 `Source: … · <prop_id>`, after copying the whole log file to `<state>/apex/learn/backups/log/<time>/`; each
-undo is recorded in `ledger.jsonl` (`wiki-log-rollback`), so the same entry is never undone twice. Log
-entries written before 2.2 have no Source line and apex does not guess: it answers that the entry predates
-2.2 and must be edited by hand in `log/…`, skips it and carries on. Library writes made by your session
+undo is recorded in `ledger.jsonl` (`wiki-log-rollback`), so the same entry is never undone twice.
+
+When later writes sit on the same entity page, `prop_<id>` removes only that proposal's bullet: the page is copied to
+`<state>/apex/learn/backups/entities/<time>/` first, the later writes stay, and the ledger records
+`wiki-bullet-rollback`. If the bullet is no longer on the page, nothing changes and the reply says to edit the page by
+hand.
+
+Limits: log entries written before 2.2 have no Source line, and ledger entries from before 2.2 have no recorded
+bullet. For those apex does not guess: it answers that the entry must be removed by hand (in `log/…` or
+`entities/…`), skips it and carries on; a reply lists at most 5 skipped entries. Library writes made by your session
 cannot be undone by apex; a correction is the way back there.
 
 **Commands.** `/learn-pending` (the form), `/learn-approve <id|all>`, `/learn-reject <id|all>`,
 `/learn-rollback <prop_id|skill id|wiki|last>`. The names use hyphens, like `/advisor-stats`. `all` approves or
-rejects every proposal still waiting, with no cap (`/learn-approve all`).
+rejects every proposal still waiting, with no cap (`/learn-reject all`). `/learn-approve all` skips flagged proposals
+and skill proposals, and says how many it skipped: approve those with their id, after reading them in `/learn-show`.
+`/learn-reject all` rejects everything.
 
 Live-only (not verified without OpenCode): when the timer actually fires in a running
 session; how the form looks in the TUI and the app; whether command arguments reach the

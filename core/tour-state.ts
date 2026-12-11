@@ -118,6 +118,15 @@ const VERSION_NEWS: ReadonlyArray<{ readonly version: string; readonly lines: re
       "`apex_subscribe` and `apex_webhook` are deprecated: use OpenCode automations, and `apex_callback_create` for incoming callbacks",
     ],
   },
+  {
+    version: "2.2.0",
+    lines: [
+      "`advisor.learn.autoApply` has levels: `\"off\"`, `\"quoted\"` (default, as before) and `\"wiki\"` (opt-in); skills are never auto-written",
+      "wiki recall is on by default: matching entries arrive as one `[apex · recall]` message, at most 1200 characters a turn, nothing when no entry matches",
+      "`/learn-rollback <id>` removes what one proposal wrote, even when later writes sit on the page",
+      "`/learn-approve all` and `/learn-reject all` decide every staged proposal at once (approve skips flagged and skill ones)",
+    ],
+  },
 ]
 
 /** The 2.0 default changes, shown once to whoever upgrades from before 2.0.0 (docs/MIGRATION-2.0.md). */
