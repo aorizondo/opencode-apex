@@ -57,6 +57,7 @@ import { register as registerMemory, memoryOrdersFor } from "./memory.js"
 import { setMemoryOrdersProvider } from "./core/memory-track.js"
 import { captureLogContext } from "./core/plugin-log.js"
 import { defaultWikiDir } from "./core/learn-librarian.js"
+import { agentAppends, registerAgentAppend, setAgentAppends } from "./core/agent-append.js"
 import { enableStats } from "./core/tour-stats.js"
 
 const SWARM_SUBAGENTS = SWARM_ROLES.filter((role) => role.mode === "subagent").map((role) => role.id)
@@ -187,6 +188,13 @@ export default Plugin.define({
         Effect.forkScoped,
       )
 
+      // Texto de cola por agente (core/agent-append.ts): `agents.<id>.promptAppend` y `swarm.house` (build y
+      // plan). Se registra ANTES que redact, que así lo redacta como al resto del system, y antes que plan y
+      // memoria, que añaden después. Con el swarm apagado no hay house.
+      const swarmOn = validatedConfig.modules?.swarm ?? true
+      setAgentAppends(agentAppends(validatedConfig.agents ?? {}, swarmOn ? validatedConfig.swarm?.house : undefined))
+      yield* registerAgentAppend(ctx)
+
       // --- Feature modules (conditionally enabled) ---
       if (moduleConfigs.redact.enabled) {
         yield* registerRedact(ctx, moduleConfigs.redact)
@@ -216,13 +224,11 @@ export default Plugin.define({
       // palabra sobre lo que el enjambre endurece o suelta. Y antes del advisor, que solo
       // juzga lo que siga en "ask".
       // Activado por defecto desde 1.6.0; `"modules": { "swarm": false }` lo apaga.
-      const swarmOn = validatedConfig.modules?.swarm ?? true
       // On by default since 2.0; `"modules": { "plan": false }` turns it off.
       const planOn = validatedConfig.modules?.plan ?? true
       if (swarmOn) {
         yield* registerSwarm(ctx, {
           config: validatedConfig.swarm ?? {},
-          prompts: validatedConfig.agents,
           modules: {
             events: moduleConfigs.events.enabled,
             endpoints: validatedConfig.modules?.endpoints ?? true,
@@ -330,7 +336,7 @@ export default Plugin.define({
           (validatedConfig.modules?.ui ?? false)
             ? { clash: validatedConfig.ui.forms && validatedConfig.ui.clashForm, breaker: validatedConfig.ui.forms && validatedConfig.ui.breakerForm }
             : undefined
-        yield* registerAdvisor(ctx, moduleConfigs.advisor, { grants: grantsConfig, forms: uiForms, plan: planOn, prompts: validatedConfig.agents })
+        yield* registerAdvisor(ctx, moduleConfigs.advisor, { grants: grantsConfig, forms: uiForms, plan: planOn })
         // Memoria administrada por el agente (apexlearn): tools de la wiki y órdenes permanentes.
         if (moduleConfigs.advisor.learn?.enabled ?? true) {
           yield* registerMemory(ctx, { wikiDir: moduleConfigs.advisor.learn?.wiki?.dir ?? defaultWikiDir() })

@@ -59,8 +59,6 @@ import {
   type Tier,
 } from "./core/model-tiers.js"
 import { loadPackagedSkills } from "./core/skills.js"
-import { composeAgentPrompt } from "./core/agent-prompt.js"
-import type { AgentPromptConfig } from "./core/config.js"
 import { ADVICE_TOOL, decideRole, denyMessage, rolePolicies } from "./core/swarm-policy.js"
 import { recordDecision } from "./guard.js"
 import { ruleLabel, type GuardEffect } from "./core/guard.js"
@@ -100,7 +98,7 @@ export const SKILL_ID = "apex-swarm-models"
 export interface SwarmConfig {
   readonly tiers?: Partial<Record<Tier, string | readonly string[]>>
   readonly agents?: Record<string, { readonly model?: string | readonly string[]; readonly disabled?: boolean }>
-  /** Texto extra que se añade al final del prompt de build y plan. */
+  /** Texto de casa: se añade al final de build y plan desde el hook de cola (core/agent-append.ts). */
   readonly house?: string
   /** Días mínimos entre revisiones por modelos nuevos (por defecto 7). */
   readonly reviewDays?: number
@@ -379,26 +377,19 @@ interface ExecutionFailed {
 }
 
 /**
- * Prompt efectivo de un rol del enjambre: `prompt` de apex (o el del rol), las reglas extra solo en
- * primarios (`swarm.house` incluido) y, al final, `promptAppend`. Puro, para test sin contexto.
+ * Prompt de apex de un rol del enjambre: su texto y, solo en primarios, las reglas extra (herramientas y
+ * PLAN_LIST_RULES). `swarm.house` y `promptAppend` no van aquí: los añade el hook de cola
+ * (core/agent-append.ts), también sobre un `system` nativo. Puro, para test sin contexto.
  */
-export function composeRoleSystem(
-  role: { readonly system: string; readonly mode: string },
-  extra: string,
-  own: AgentPromptConfig | undefined,
-): string {
-  const head = composeAgentPrompt(role.system, { prompt: own?.prompt })
-  const withExtra = role.mode === "primary" && extra ? `${head}\n\n${extra}` : head
-  return composeAgentPrompt(withExtra, { promptAppend: own?.promptAppend })
+export function composeRoleSystem(role: { readonly system: string; readonly mode: string }, extra: string): string {
+  return role.mode === "primary" && extra ? `${role.system}\n\n${extra}` : role.system
 }
 
 export function register(
   ctx: Plugin.Context,
-  // `prompts`: `agents.<id>` de la config de apex; `promptAppend` va después de `swarm.house` (core/agent-prompt.ts).
   options: {
     config: SwarmConfig
     modules: { events: boolean; endpoints: boolean; guard: boolean; advisor: boolean; plan?: boolean }
-    prompts?: Record<string, AgentPromptConfig>
   },
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
@@ -406,7 +397,7 @@ export function register(
     const roles = ROLES.filter((role) => !config.agents?.[role.id]?.disabled)
     const usedTiers = [...new Set(roles.map((role) => role.tier))]
     const tools = apexToolsSection(options.modules)
-    const extra = [tools, options.modules.plan ? PLAN_LIST_RULES : "", config.house?.trim() ?? ""].filter(Boolean).join("\n\n")
+    const extra = [tools, options.modules.plan ? PLAN_LIST_RULES : "", ].filter(Boolean).join("\n\n")
     const stateFile = config.stateFile ?? defaultStateFile()
     let learned = readState(stateFile)
     let catalog: Catalog | null = null
@@ -459,9 +450,8 @@ export function register(
           agent.name = role.name as never
           agent.mode = role.mode
           agent.hidden = false
-          // Prompt de apex por rol: `prompt` reemplaza role.system; tras él, las reglas extra (solo primarios)
-          // y al final `promptAppend`. El `system` nativo de OpenCode gana sobre todo esto (core/agent-prompt.ts).
-          agent.system = composeRoleSystem(role, extra, options.prompts?.[role.id])
+          // Las reglas de herramientas van en el prompt de apex; `swarm.house` y `promptAppend` en el hook de cola.
+          agent.system = composeRoleSystem(role, extra)
           const description = ROLE_DESCRIPTIONS[role.id]
           if (description) agent.description = description
           const model = models[role.id]

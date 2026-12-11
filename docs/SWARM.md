@@ -1,6 +1,6 @@
 # Swarm — build as an orchestrator, specialists on the right models
 
-Each role's prompt can be replaced (`agents.<role>.prompt`) or extended (`agents.<role>.promptAppend`, after `swarm.house`). See [AGENTS.md](AGENTS.md).
+Each role's prompt can be replaced with the native `agents.<role>.system` or extended with `agents.<role>.promptAppend`. See [AGENTS.md](AGENTS.md).
 
 With `modules.swarm` on, apex turns `build` into an orchestrator that delegates by default, and defines a small
 team of subagents. Each agent gets a model tier and an effort level that fit its job: a mid model for the
@@ -246,7 +246,7 @@ and a provider blocked by quota. It works the other way too, to lower the effort
   their report with `Worth recording:` so `build` records what was verified.
 - `build` also gets a short section on apex's own tools, listing only the modules that are on: events,
   endpoints, guard.
-- `swarm.house` appends your own text to the end of the `build` and `plan` prompts.
+- `swarm.house` appends your own text to the end of the `build` and `plan` prompts, from apex's context hook, so it survives a native `system` replacement.
 
 A definition of the same agent in your OpenCode config is applied after apex's and wins. Remove your own `build`,
 `plan` and `explore` prompts when you turn this on, or keep them on purpose.

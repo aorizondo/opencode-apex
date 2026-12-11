@@ -27,7 +27,7 @@ import { ADVISOR_AGENT_ID, ADVISOR_TOOL_NAME, ensureAdvisorAgent } from "./core/
 import { registerHiddenAgentAsks } from "./core/hidden-agent.js"
 import { recordAdvisorGrant } from "./core/grants.js"
 import { markForcedAsk } from "./core/forced-ask.js"
-import type { AgentPromptConfig, GrantsConfig } from "./core/config.js"
+import type { GrantsConfig } from "./core/config.js"
 import { createLearnController, defaultLearnState, liveLearnDeps, registerLearn, type LearnController, type LearnSettings } from "./learn.js"
 import { idleOrderWarning } from "./core/learn-proposals.js"
 import { claimForInstance } from "./core/event-claim.js"
@@ -480,8 +480,7 @@ export function register(
   config: AdvisorConfig,
   // Permisos dinámicos (core/grants.ts): un allow del advisor puede recordarse como grant.
   // `plan`: modules.plan is on. Off, the advisor never reads the registry for a root's plan.
-  // `prompts`: `agents.<id>` de la config de apex (prompt y promptAppend por agente).
-  options: { grants?: GrantsConfig; forms?: AdvisorFormsOptions; plan?: boolean; prompts?: Record<string, AgentPromptConfig> } = {},
+  options: { grants?: GrantsConfig; forms?: AdvisorFormsOptions; plan?: boolean } = {},
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     if (!config.enabled) return
@@ -616,7 +615,6 @@ export function register(
         ...(librarianModel ? { librarianModel } : {}),
         ...(config.learn?.wiki?.dir ? { wikiDir: config.learn.wiki.dir } : {}),
         ...(config.librarian?.nightly ? { nightly: config.librarian.nightly } : {}),
-        prompt: options.prompts?.["apex-librarian"],
       })
     }
 
@@ -625,8 +623,6 @@ export function register(
       model: startModel,
       system: config.system,
       decisive,
-      prompt: options.prompts?.[ADVISOR_AGENT_ID]?.prompt,
-      promptAppend: options.prompts?.[ADVISOR_AGENT_ID]?.promptAppend,
     })
 
     // 2. Herramientas del advisor (decisión, respuesta, pista, resumen) y de los agentes de trabajo

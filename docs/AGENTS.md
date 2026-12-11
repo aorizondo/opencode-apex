@@ -5,32 +5,55 @@ the swarm roles (`build`, `plan`, `explore`, …) and an internal deny-all runne
 and permissions ship as optimal defaults. You keep control: replace the prompt, append to it, or add
 permission rules. Nothing is locked.
 
-## Prompt precedence (per agent)
+## Replace a prompt: OpenCode's `system`
 
-1. Native `agents.<id>.system` in opencode.json. OpenCode applies it after apex's hook, so it always wins.
-2. apex `agents.<id>.prompt` in `opencode-apex.jsonc`, if not empty. It replaces apex's default prompt.
-3. apex's default prompt.
-4. apex `agents.<id>.promptAppend`, added at the end with a blank line.
+Replacing an agent's prompt is OpenCode's job. In `opencode.json`, set the agent's native `system`:
+
+```jsonc
+// opencode.json
+"agents": {
+  "build": { "system": "Your complete build prompt. apex's rules are not added." }
+}
+```
+
+OpenCode V1's `prompt` is still accepted: OpenCode migrates it to `system`. A native `system` replaces the
+prompt apex wrote for that agent, so apex's own rules for it (for example the tool rules and the plan list
+rules of `build` and `plan`) go with it. That is user control.
+
+## Append to a prompt: apex's `promptAppend`
+
+Appending is apex's job, and it works with or without a native `system`. In `opencode-apex.jsonc`:
 
 ```jsonc
 // opencode-apex.jsonc
 "agents": {
   "apex-librarian": { "promptAppend": "Extra house rule for the wiki." },
-  "apex-advisor": { "prompt": "Full replacement advisor prompt." },
+  "apex-advisor": { "promptAppend": "Answer in English." },
   "build": { "promptAppend": "Always answer in English." }
 }
 ```
 
-Unknown keys inside `agents.<id>` are dropped. Only `prompt` and `promptAppend` are read. Swarm roles:
-`promptAppend` goes after `swarm.house` (`composeRoleSystem` in `swarm.ts`).
+apex adds the text as its own system part, at the END of the agent's system parts, from a `context` hook
+(also `compaction` and `generate`). It is applied AFTER any `system`, so it survives a native replacement.
+The text is fixed for the life of the process, so the prompt cache prefix stays the same from request to
+request. Unknown keys inside `agents.<id>` are dropped. Only `promptAppend` is read.
+
+Two more apex options exist for the advisor and the swarm, and they replace apex's own default prompt:
+`advisor.system` (advisor) is the existing advisor replacement and stays as it was.
+
+## Swarm house text
+
+`swarm.house` is your house text. apex adds it as an append to `build` and `plan`, after any native
+`system`, so it survives a replacement. For `build` and `plan` the order is: `swarm.house`, then
+`agents.<id>.promptAppend`, each separated by a blank line. Subagents get no house text.
 
 ## Per agent
 
-| Agent | Default prompt does | Replace / append | Permissions |
+| Agent | Default prompt does | Replace | Append |
 |---|---|---|---|
-| `apex-librarian` | Decides learning proposals: create, update, discard. Read-only on the wiki. | `agents.apex-librarian.prompt` / `.promptAppend` | apex base first, then your native rules. |
-| `apex-advisor` | Judges permission requests of other sessions: allow or deny. | `agents.apex-advisor.prompt` / `.promptAppend`. `advisor.system` still works and is replaced by `prompt`. | Same. |
-| swarm roles | Role instructions per agent (`build` and `plan` also get the tool rules and `swarm.house`). | `agents.<role>.prompt` / `.promptAppend`. `promptAppend` goes after `swarm.house`. | Same. |
+| `apex-librarian` | Decides learning proposals: create, update, discard. Read-only on the wiki. | native `agents.apex-librarian.system` | `agents.apex-librarian.promptAppend` |
+| `apex-advisor` | Judges permission requests of other sessions: allow or deny. | native `agents.apex-advisor.system` (or `advisor.system`) | `agents.apex-advisor.promptAppend` |
+| swarm roles | Role instructions. `build` and `plan` also get apex's tool rules and plan list rules. | native `agents.<role>.system` | `agents.<role>.promptAppend`, after `swarm.house` for `build` and `plan` |
 
 ## Permission merge
 
@@ -77,6 +100,7 @@ The mode follows the model the hidden session ACTUALLY runs on:
 
 A mode change rewrites the agent's permissions and calls `ctx.agent.reload()`, once per plugin instance.
 No change, no reload. A Zen model with no known price, or a model outside the catalog, stays in `strip`.
+An empty or failed model catalog is not cached, so the next reconcile reads it again.
 
 Cost of `zen-safe`: it puts the native tool schemas back in the toolset. Measured on OpenCode 2.4.5: the 28
 native tools come to about 28k characters of tool schema and description (roughly 7k tokens, chars/4).
@@ -87,12 +111,11 @@ when OpenCode stops listing one of them.
 ## Reading the effective agent once
 
 On the first session ensure of each instance, apex reads the agent with `ctx.agent.get` (after the native
-merge): the effective `system` (its prompt fingerprint) and `model` (its toolset mode), plus the model
-catalog. Later ensures use that cached result, so the hot path makes no calls. A native edit is seen when
-the server restarts, as with any opencode.json change.
+merge): the effective `system` and `model`, plus the model catalog. Later ensures use that cached result, so
+the hot path makes no calls. A native edit is seen when the server restarts, as with any opencode.json change.
 
-Measured on OpenCode 2.4.5 without any `agents` config: `ctx.agent.get("apex-librarian").system` is apex's
-composed prompt. See the CHANGELOG for the one-time session rotation this causes on upgrade.
+Measured on OpenCode 2.4.5 without any `agents` config: `ctx.agent.get("apex-librarian").system` equals byte
+for byte what apex writes. See the CHANGELOG for the one-time session rotation this causes on upgrade.
 
 ## Model pinning
 
@@ -102,8 +125,9 @@ choice. This is deliberate user control.
 
 ## Session rotation
 
-The librarian and advisor sessions rotate when the EFFECTIVE system prompt changes (see the reading above).
-The fingerprint is a short hash of that text. A native `agents.<id>.system` edit rotates them at restart.
+The librarian and advisor sessions rotate when the effective prompt changes. The effective prompt is the
+`system` (native or apex's) followed by the `promptAppend` text, so an edit to either rotates the session.
+A native `agents.<id>.system` edit rotates them at restart.
 
 ## Not yet done
 

@@ -107,7 +107,7 @@ the original permission is left untouched: you get the normal prompt.
 
 ## Configuration
 
-The advisor's prompt can be replaced (`agents.apex-advisor.prompt`) or extended (`promptAppend`). See [AGENTS.md](AGENTS.md).
+The advisor's prompt can be replaced with OpenCode's native `agents.apex-advisor.system` or extended with `agents.apex-advisor.promptAppend`. See [AGENTS.md](AGENTS.md).
 
 The advisor module is **on by default** (`modules.advisor`). Set `"advisor": false` in
 `modules` to turn it off. The values below are the defaults, except `model`:

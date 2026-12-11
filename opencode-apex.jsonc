@@ -350,12 +350,11 @@
     "promptTemplate": "Request {{requestID}}\nTool: {{action}}\nResources: {{resources}}\nSession: {{sessionID}} ({{agent}})\n{{enforcement}}\nDecide with apex_advisor_decide."
   },
 
-  // Prompts of apex's own agents (apex-librarian, apex-advisor, swarm roles). Defaults are optimal;
-  // you keep control. `prompt` replaces apex's default prompt; `promptAppend` is added at the end.
-  // A native `agents.<id>.system` in opencode.json still wins over both. See docs/AGENTS.md.
+  // Text added to the END of apex's own agents' prompts (apex-librarian, apex-advisor, swarm roles).
+  // It survives a native `agents.<id>.system` replacement, which you set in opencode.json (that is the
+  // replace path). `swarm.house` is appended the same way to build and plan. See docs/AGENTS.md.
   // "agents": {
-  //   "apex-librarian": { "promptAppend": "Never file entities under the personal wiki root." },
-  //   "apex-advisor": { "prompt": "Your own full advisor prompt." }
+  //   "apex-librarian": { "promptAppend": "Never file entities under the personal wiki root." }
   // }
   "agents": {}
 

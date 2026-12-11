@@ -27,6 +27,7 @@ import { pluginLog } from "./plugin-log.js"
 import { nativeDrift } from "./native-tools.js"
 import { isForcedAsk } from "./forced-ask.js"
 import { singleFlight } from "./single-flight.js"
+import { effectivePrompt } from "./agent-append.js"
 
 export type ToolsetMode = "strip" | "zen-safe"
 
@@ -256,7 +257,8 @@ async function loadOnce(ctx: Plugin.Context, agentID: string): Promise<Loaded | 
     if (!got || !spec) return null
     const data = got.data as { system?: unknown; model?: { providerID: string; id: string } }
     const system = typeof data.system === "string" && data.system.length > 0 ? data.system : undefined
-    if (system !== undefined) spec.recordPrompt(system)
+    // La huella es del prompt EFECTIVO: el system (nativo o de apex) más el texto de cola.
+    if (system !== undefined) spec.recordPrompt(effectivePrompt(agentID, system))
     const listed = await Effect.runPromise(ctx.model.list().pipe(Effect.catch(() => Effect.succeed(null))))
     // Catálogo vacío o fallido: no se cachea (sin él, un modelo Zen gratis se leería como de pago). Se reintenta.
     if (!listed || listed.data.length === 0) return null

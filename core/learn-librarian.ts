@@ -17,7 +17,7 @@ import { singleFlight } from "./single-flight.js"
 import { ensureMemoryOptOut } from "./memory-optout.js"
 import { closeRequest, REQUEST_CLOSE } from "./closing.js"
 import { promptFingerprint } from "./advisor-agent.js"
-import { composeAgentPrompt, type AgentPromptOptions } from "./agent-prompt.js"
+import { effectivePrompt } from "./agent-append.js"
 import { currentToolsetMode, markToolsetApplied, registerHiddenSpec, reconcileToolset, type HiddenAllow, type ToolsetMode } from "./hidden-agent.js"
 import { nativeAsks } from "./native-tools.js"
 import { pluginLog } from "./plugin-log.js"
@@ -247,13 +247,13 @@ export function librarianPromptFingerprint(): string {
 /** Define (upsert) el agente oculto del bibliotecario. */
 export function ensureLibrarianAgent(
   ctx: Plugin.Context,
-  options: { model?: string; wikiDir?: string } & AgentPromptOptions,
+  options: { model?: string; wikiDir?: string },
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     const wiki: LibrarianWikiOptions = { wikiDir: options.wikiDir ?? defaultWikiDir() }
-    // `agents.apex-librarian`: prompt reemplaza el de apex y promptAppend va al final (core/agent-prompt.ts).
-    const system = composeAgentPrompt(librarianSystemPrompt(wiki), { prompt: options.prompt, promptAppend: options.promptAppend })
-    recordLibrarianPrompt(system)
+    // Prompt de apex; el `system` nativo lo reemplaza y `agents.apex-librarian.promptAppend` va en un hook (core/agent-append.ts).
+    const system = librarianSystemPrompt(wiki)
+    recordLibrarianPrompt(effectivePrompt(LIBRARIAN_AGENT_ID, system))
     // Best-effort: sin la estructura, el bibliotecario solo no puede escribir; apex sigue cargando.
     try {
       wikiBootstrap(wiki.wikiDir)

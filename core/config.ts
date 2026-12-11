@@ -174,13 +174,13 @@ export interface ApexConfig {
   plan: z.infer<typeof planConfigSchema>
   tour: z.infer<typeof tourConfigSchema>
   ui: z.infer<typeof uiConfigSchema>
-  /** Prompt por agente de apex (`agents.<id>`): `prompt` reemplaza y `promptAppend` añade al final. */
+  /** Texto de cola por agente de apex (`agents.<id>.promptAppend`); el reemplazo es el `system` nativo. */
   agents: Record<string, AgentPromptConfig>
   modules: Record<string, boolean>
 }
 
-/** `agents.<id>` de la config de apex: prompt de reemplazo y texto de cola. Ver core/agent-prompt.ts. */
-export type AgentPromptConfig = { prompt?: string; promptAppend?: string }
+/** `agents.<id>` de la config de apex: texto que se añade al final del prompt (core/agent-append.ts). */
+export type AgentPromptConfig = { promptAppend?: string }
 
 // ============================================================================
 // Esquema Zod (Standard Schema compatible)
@@ -653,7 +653,6 @@ const uiConfigSchema = z.object({
 })
 
 const agentPromptSchema = z.object({
-  prompt: z.string().optional(),
   promptAppend: z.string().optional(),
 })
 

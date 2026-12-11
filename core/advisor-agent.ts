@@ -13,7 +13,7 @@ import { createHash } from "node:crypto"
 import { Effect } from "effect"
 import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
-import { composeAgentPrompt, type AgentPromptOptions } from "./agent-prompt.js"
+import { effectivePrompt } from "./agent-append.js"
 import { nativeAsks } from "./native-tools.js"
 import { currentToolsetMode, markToolsetApplied, registerHiddenSpec, type ToolsetMode } from "./hidden-agent.js"
 
@@ -82,17 +82,15 @@ No other tool; no free text for decisions.`
  */
 export function ensureAdvisorAgent(
   ctx: Plugin.Context,
-  options: { model?: string; system?: string; decisive: boolean } & AgentPromptOptions,
+  options: { model?: string; system?: string; decisive: boolean },
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     const model = parseModelRef(options.model)
-    // Prompt efectivo: el que se escribe en el agente y del que depende la huella de sus sesiones.
-    // `agents.apex-advisor.prompt` pisa a `advisor.system`; `promptAppend` va al final (core/agent-prompt.ts).
-    const system = composeAgentPrompt(options.system ?? advisorSystemPrompt(options.decisive), {
-      prompt: options.prompt,
-      promptAppend: options.promptAppend,
-    })
-    recordAdvisorPrompt(system)
+    // Prompt de apex (`advisor.system` o el por defecto). El `system` nativo lo reemplaza en OpenCode; el texto
+    // de cola (`agents.apex-advisor.promptAppend`) va en un hook `context` (core/agent-append.ts). La huella es
+    // del efectivo: sistema + cola.
+    const system = options.system ?? advisorSystemPrompt(options.decisive)
+    recordAdvisorPrompt(effectivePrompt(ADVISOR_AGENT_ID, system))
 
     yield* ctx.agent.transform((editor) => {
       editor.update(ADVISOR_AGENT_ID, (agent) => {

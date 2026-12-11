@@ -6,7 +6,7 @@ All notable changes to `opencode-apex`. Format based on
 ## [Unreleased]
 
 ### Added
-- `agents.<id>` in `opencode-apex.jsonc`: `prompt` replaces apex's default prompt of `apex-librarian`, `apex-advisor` and the swarm roles; `promptAppend` adds text at the end. Native `agents.<id>.system` still wins. See [docs/AGENTS.md](docs/AGENTS.md).
+- `agents.<id>.promptAppend` in `opencode-apex.jsonc` adds text to the END of that agent's system prompt, from a `context` hook, so it also applies after a native `system`. `swarm.house` is delivered the same way to `build` and `plan`. To replace a prompt, use OpenCode's native `agents.<id>.system` (V1 `prompt` is migrated to it). apex's own tool rules stay in its default prompt, so a native replacement drops them. See [docs/AGENTS.md](docs/AGENTS.md).
 
 ### Changed
 - `apex-librarian` prompt no longer says «Memory tools of other kinds: never» (permissions already govern it).
