@@ -13,6 +13,7 @@
 import { shadow } from "./shadow.js"
 import { createHash } from "node:crypto"
 import { jaccard, titleWords } from "./related.js"
+import { renderRecall } from "./wiki-recall.js"
 
 export type Signal =
   | "error-repetido"
@@ -33,7 +34,7 @@ const USER_CORRECTION_RE = /^\[user\] (no\b|eso no\b|te dije\b|te lo dije\b|mal\
 const USER_PREFERENCE_RE = /^\[user\] .*\b(siempre|a partir de ahora|de ahora en adelante|cada vez que)\b/i
 const AGENT_PLAN_RE = /^\[agent\] .*\b(plan|pasos( a seguir)?)\s*:/i
 
-interface ToolRow {
+export interface ToolRow {
   readonly name: string
   readonly status: "error" | "ok" | "other"
   readonly message: string
@@ -115,10 +116,18 @@ export function detectSignals(lines: readonly string[], options: SignalOptions):
  * ficha (o no hay tema todavía). Devuelve el texto del mensaje, o undefined si es la misma tarea.
  */
 export function topicShift(lines: readonly string[], topic: string | undefined): string | undefined {
-  const line = lines.find((entry) => entry.startsWith("[user] "))
-  if (!line) return undefined
-  const text = line.slice("[user] ".length).trim()
-  if (text.length === 0) return undefined
+  // A terse message ("ok", "aplica", "sigue": fewer than 2 title words) is never a topic change and
+  // never rewrites the topic; the first substantive user message decides.
+  let text: string | undefined
+  for (const entry of lines) {
+    if (!entry.startsWith("[user] ")) continue
+    const candidate = entry.slice("[user] ".length).trim()
+    if (titleWords(candidate).size >= 2) {
+      text = candidate
+      break
+    }
+  }
+  if (text === undefined) return undefined
   if (topic === undefined) return text
   return jaccard(titleWords(text), titleWords(topic)) < TOPIC_SHIFT ? text : undefined
 }
@@ -177,9 +186,9 @@ export function validateHint(text: unknown, source: unknown): HintInput {
   return { ok: true, text: body, source: src }
 }
 
-/** Formato de la pista en la sesión de trabajo (ver LEARN.md). */
+/** Hint as delivered to the work session: the shared recall renderer (core/wiki-recall.ts, §B5) in a shadow note. */
 export function renderHint(text: string, source: string): string {
-  return shadow(`[apex · hint] ${text}\nSource: ${source}`)
+  return shadow(renderRecall([], [{ text, source }]))
 }
 
 /** Etiqueta legible de una señal, para la petición al advisor. */
