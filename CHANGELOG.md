@@ -53,6 +53,16 @@ All notable changes to `opencode-apex`. Format based on
 - Skill `apex-credentials` replaces credential-use's skill; `docs/CRED.md` rewritten; [docs/MIGRATION-2.1.md](docs/MIGRATION-2.1.md).
 
 ### Settings page (2.1)
+- **Desktop: Settings → apex.** Every apex setting, grouped by area, editable for this computer or this project. Each setting has:
+  - a badge for where its value comes from;
+  - when a deprecated `opencode-apex.jsonc` wins, «overridden by <file>» with a «move to opencode.json» action;
+  - when it is read-only, the reason.
+  Saving says whether the change applies on reload or needs a restart. A sensitive change opens a confirm dialog with the diff first.
+  - Secret keys take references only; there is no password field.
+  - Credentials are listed with their metadata. Adding, editing and removing one is still asked of the agent, so no value or approval goes through the page.
+  - Callbacks can be listed, created (by name) and deleted.
+  - A banner offers to migrate any `opencode-apex.jsonc`.
+  - Each setting is found by Settings search. The page needs an open session to load.
 - **Settings RPC** (`apex-ui`): `settings.schema`, `settings.get`, `settings.set`, `settings.confirm`, `settings.cancel`, `settings.migrate`. The contract is in [docs/SETTINGS.md](docs/SETTINGS.md).
   - Free keys are written at once.
   - Sensitive keys, the same ones that count only from global config, need a confirm step. The confirm step guards against mistakes; it is not a security boundary.

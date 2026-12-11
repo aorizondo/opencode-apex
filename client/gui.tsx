@@ -24,7 +24,7 @@
 
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
-import { Command, Panel, Plugin, Style } from "@opencode/plugin/gui"
+import { Command, Panel, Plugin, SettingsPage, Style } from "@opencode/plugin/gui"
 import type { Context, IconName, MountedSession, PanelTab } from "@opencode/plugin/gui"
 import {
   UI_RPC_DEFINITION,
@@ -36,6 +36,8 @@ import {
   type PlanViewOutput,
   type PlanViewStep,
 } from "../rpc-ui.js"
+import { apexSettingsPage, loadSettingsSchema } from "./settings-page.js"
+import type { SettingRow } from "./settings-model.js"
 import css from "./gui.css?inline"
 
 /** Respuesta de `cred.submit` / `cred.cancel`. Solo un show aprobado lleva `items` (con valores), a esta respuesta. */
@@ -769,6 +771,15 @@ export default Plugin.define({
       for (const off of credSubs.values()) off()
       credSubs.clear()
     })
+
+    // Ajustes «apex» (Settings): el esquema da las entradas de búsqueda; se carga al tener una sesión enrutada.
+    const [settingsSchema, setSettingsSchema] = createSignal<SettingRow[]>([])
+    createEffect(() => {
+      const session = ctx.sessions.current()
+      if (!session?.location || settingsSchema().length > 0) return
+      void loadSettingsSchema(session, setSettingsSchema).catch(() => undefined)
+    })
+    ctx.add(SettingsPage, apexSettingsPage(ctx, settingsSchema))
 
     // Pestaña «Plan» en la región lateral. Se lista mientras esté abierta en la sesión (la abre el comando).
     ctx.add(Panel, {
