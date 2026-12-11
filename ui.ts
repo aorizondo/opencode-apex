@@ -64,7 +64,8 @@ import {
   type PlanState,
 } from "./plan.js"
 import { UI_RPC_DEFINITION } from "./rpc-ui.js"
-import type { PlanUpdatedEvent } from "./rpc-ui.js"
+import type { CredRequestEvent, PlanUpdatedEvent } from "./rpc-ui.js"
+import { createCredUi, type CredUi } from "./core/cred-ui.js"
 import { redactHandler } from "./redact.js"
 import { sayHidden } from "./core/hidden-messages.js"
 
@@ -84,6 +85,15 @@ export { UI_RPC_DEFINITION }
 const redact = (text: string): string => redactHandler?.({ text, mode: "strict" }).redacted ?? text
 
 const parcelOf = (value: unknown): UiParcel | undefined => (value && typeof value === "object" ? (value as UiParcel) : undefined)
+
+/** Respuesta de una llamada de credenciales. Un fallo sale como error fijo: sin mensaje interno ni valor. */
+function credReply<T>(call: () => T): T | { status: "error"; error: string } {
+  try {
+    return call()
+  } catch {
+    return { status: "error", error: "credential request failed" }
+  }
+}
 
 /** Pide el formulario de aprobación de la raíz de `sessionID` y deja la ficha pendiente. */
 async function requestApproval(ctx: Plugin.Context, sessionID: string, formsOn: boolean): Promise<string> {
@@ -276,12 +286,14 @@ async function applyOutcome(ctx: Plugin.Context, rootID: string, form: PendingFo
 }
 
 /** `form.replied` / `form.cancelled` de un formulario de apex. Los de otros plugins se ignoran. */
-async function onFormEvent(ctx: Plugin.Context, event: unknown): Promise<void> {
+async function onFormEvent(ctx: Plugin.Context, event: unknown, cred: CredUi): Promise<void> {
   try {
     const e = event as { type?: unknown; data?: { id?: unknown; sessionID?: unknown; answer?: unknown } }
     const formID = typeof e.data?.id === "string" ? e.data.id : ""
     const sessionID = typeof e.data?.sessionID === "string" ? e.data.sessionID : ""
     if (!formID || !sessionID) return
+    // Formularios de credenciales (fallback nativo): los resuelve la puerta, nunca apex-ui.
+    if (e.type === "form.replied" ? cred.formReplied(formID, e.data?.answer) : cred.formCancelled(formID)) return
     // Los formularios de apex están en la sesión raíz y en la ficha; lo demás no es nuestro.
     const known = pendingUiForms(parcelOf(readRecord(sessionID).ui)).find((form) => form.formID === formID)
     if (!known) return
@@ -313,13 +325,19 @@ async function reconcilePending(ctx: Plugin.Context): Promise<void> {
   }
 }
 
+/**
+ * `cred`: la puerta de credenciales de este plugin (core/cred-ui.ts). Se crea fuera y se pasa aquí: el
+ * índice la entrega al almacén. Sin él, las peticiones de credenciales se cancelan (cierre por defecto).
+ */
 export function register(
   ctx: Plugin.Context,
   config: UiConfig,
   panel?: PanelOptions,
+  cred: CredUi = createCredUi(),
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     const formsOn = config.forms ?? true
+    const directory = ctx.location?.directory ?? process.cwd()
 
     // --- Comando /apex-plan-approve -----------------------------------------------
     yield* ctx.command.transform((editor) => {
@@ -346,7 +364,7 @@ export function register(
 
     // --- Respuestas de los formularios (un solo dueño no hace falta: settle es idempotente)
     yield* ctx.event.subscribe({ types: ["form.replied", "form.cancelled"] } as never).pipe(
-      Stream.runForEach((event) => Effect.promise(() => onFormEvent(ctx, event))),
+      Stream.runForEach((event) => Effect.promise(() => onFormEvent(ctx, event, cred))),
       Effect.forkScoped,
     )
 
@@ -385,6 +403,13 @@ export function register(
           const rootID = await resolveRootSessionID(ctx, sid)
           return { rootID, forms: pendingForms(parcelOf(readRecord(rootID).ui)) }
         }),
+      // Credenciales: el token y los valores van solo en la respuesta a `cred.claim` (ver core/cred-ui.ts).
+      // Las respuestas son fijas: ningún mensaje de error repite una entrada.
+      "cred.claim": (input: { requestID?: unknown }) => Effect.sync(() => credReply(() => cred.claim(input ?? {}, directory))),
+      "cred.submit": (input: { requestID?: unknown; token?: unknown; fields?: unknown }) =>
+        Effect.sync(() => credReply(() => cred.submit(input ?? {}, directory))),
+      "cred.cancel": (input: { requestID?: unknown; token?: unknown }) =>
+        Effect.sync(() => credReply(() => cred.cancel(input ?? {}, directory))),
     } as never)
 
     // Cada commit correcto del plan (plan.ts, commitPlan) sale como `plan.updated`. Solo en vivo: un cliente
@@ -395,6 +420,15 @@ export function register(
       Effect.runFork(emit("plan.updated", data).pipe(Effect.catchCause(() => Effect.void)))
     })
     yield* Effect.addFinalizer(() => Effect.sync(offPlan))
+
+    // `cred.request`: solo metadatos (CredRequestEvent). El formulario nativo se crea en la sesión de la petición.
+    const emitCred = apexUi.events.emit as unknown as (name: "cred.request", data: CredRequestEvent) => Effect.Effect<void, unknown>
+    cred.attach({
+      emit: (event) => {
+        Effect.runFork(emitCred("cred.request", event).pipe(Effect.catchCause(() => Effect.void)))
+      },
+      openForm: (input) => createForm(serverJson(input.directory), input.sessionID, input.draft),
+    })
 
     yield* Effect.logInfo(`[apex.ui] active (forms=${formsOn})`)
   }) as Effect.Effect<void, never, Scope.Scope>
