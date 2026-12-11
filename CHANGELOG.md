@@ -67,16 +67,35 @@ All notable changes to `opencode-apex`. Format based on
   - Free keys are written at once.
   - Sensitive keys, the same ones that count only from global config, need a confirm step. The confirm step guards against mistakes; it is not a security boundary.
   - A change applies when OpenCode reloads the plugin. If its file watcher is off, it applies after a restart.
-- **Secret-valued keys** (`redact.key`, `cred.kdbx.password`, `browser.headers`, `extras.mcp`, `*.environment`) are never returned, and accept only references: `env:NAME`, `{env:NAME}`, `{file:path}`.
+- **Secret-valued keys** (`redact.key`, `cred.kdbx.password`, `browser.headers`, `extras.mcp`, `*.environment`) are never returned. Only whether each value is set, and its reference text, comes back.
+  - They accept only references: `env:NAME`, `{env:NAME}`, `${NAME}`, `file:PATH`, `{file:PATH}`, optionally after `Bearer `, `Basic ` or `Token `. A literal is refused.
+  - Only values that can hold a secret are checked: environment values, header values and named secret leaves. Commands, urls without a token, plain headers (`Content-Type`) and plain variables (`NODE_ENV`) may be literal.
+  - The page edits headers, environment variables and MCP secret values one by one (`settings.set` with `key`).
+- **Tokens in URLs are never returned.** `settings.get` drops the query string and password of `browser.cdpUrl` and `events.server.*`. A literal token in those URLs is refused; a `${NAME}` reference is accepted.
+- **Settings writes never install apex.**
+  - A global write goes to the global entry: in `opencode.jsonc` when both global files have one, or in `OPENCODE_CONFIG`.
+  - If apex is loaded only from a project file, `OPENCODE_CONFIG_CONTENT` or the managed config, a global write is refused (`no-entry`) and the page says why.
+  - A first entry is created only when no config has one, and only after you allow it on the page (`createEntry`).
+- **Migrating keeps your effective config.**
+  - `settings.migrate` of the old global `opencode-apex.jsonc` skips keys that the global entry, `OPENCODE_CONFIG`, the inline config or the managed config already sets.
+  - It merges `agents`, `swarm.agents`, `guard.agents`, `extras.mcp` and `events.subscriptions` item by item, with the entry winning.
+  - It returns the skipped keys (`skipped`), and the page shows them.
+  - A project migrate deep-merges into the project entry instead of replacing its objects.
 - **Config writes**:
   - keep comments and formatting;
   - take a lock, and refuse to write when the file changed in the meantime;
+  - recover a stale lock after 30 s;
   - keep one 0600 backup;
   - never write a file that does not parse.
+  - A confirm whose write cannot be planned keeps the pending change, so the page can retry it. Of two concurrent confirms, exactly one passes.
 - **RPCs for callbacks** (list, create, delete) and credentials (list). No secret values go through them.
 - **apex reads its entry from every OpenCode config file and merges them.** OpenCode itself never merges plugin options, so a project entry used to replace the global options wholesale.
   - Order, lowest first: the global `opencode.json(c)`, `OPENCODE_CONFIG`, every parent folder's `opencode.json(c)`, then the `.opencode/` folders (the same walk OpenCode does), `OPENCODE_CONFIG_CONTENT`, the managed config.
+  - Relative local-path entries (`./x`) are resolved from the config file's folder, as OpenCode does.
   - Sensitive keys still count only from the global sources.
+- **Upgrade notes:**
+  - **A project apex entry no longer replaces the global options.** A key set in the global entry and missing from the project entry now applies in the project too.
+  - **A global local-path entry whose last folder is not `apex` or `opencode-apex` is now recognised as apex** when the folder's `package.json` says `"name": "opencode-apex"`. 2.0.1 ignored that entry's sensitive keys, such as guard and advisor; they apply again now, so check them.
 
 ### Fixed
 - **Advisor and librarian quota failures now fail over like the swarm (#1):**
