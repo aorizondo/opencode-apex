@@ -11,14 +11,20 @@
  *
  * The two-step confirm is UX, not a security boundary (B3): anyone with the server password can call set and
  * confirm. The boundary is the shell permission policy. See docs/SETTINGS.md.
+ *
+ * A settings write never adds an apex plugin entry in a scope apex is not loaded from (see targetOf): a global write
+ * is refused with `no-entry` when apex is loaded only from a project file or OPENCODE_CONFIG_CONTENT, and a first
+ * entry is created only when no source has one and the caller passed `createEntry: true`.
  */
 
 import { randomBytes, timingSafeEqual } from "node:crypto"
+import { parse as parseJsonc, type ParseError } from "jsonc-parser"
 import { rename, stat } from "node:fs/promises"
-import { join } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import {
   apexConfigPaths,
   apexConfigSchema,
+  deepMerge,
   isSensitiveConfigPath,
   OPENCODE_CONFIG_FILES,
   openCodeGlobalDir,
@@ -28,7 +34,10 @@ import {
   type ApexConfigEntry,
 } from "./config.js"
 import { isSecretSettingPath, settingEntry, settingsSchemaEntries, type SettingEntry } from "./settings-schema.js"
-import { commitEdit, locateApexEntry, planEdit, readConfigText, sha256, SettingsWriteError } from "./settings-jsonc.js"
+import { isReferenceText } from "./settings-reference.js"
+import { apexOptionsOfText, commitEdit, locateApexEntry, planEdit, readConfigText, sha256, SettingsWriteError } from "./settings-jsonc.js"
+
+export { isReferenceText }
 
 export type SettingsScope = "global" | "project"
 
@@ -68,6 +77,8 @@ export interface SettingsEntryView {
   /** Raw value as written in the file (never resolved). `<redacted>` for secrets. */
   readonly value: unknown
   readonly redacted?: true
+  /** The value is a URL whose query string (and password) was removed from `value`. */
+  readonly queryStripped?: true
   /** Where the effective value comes from. */
   readonly origin: string
   readonly file?: string
@@ -95,10 +106,16 @@ interface Target {
   readonly file: string
   readonly pkg: string
   readonly createIfMissing: boolean
+  /** A first apex entry would be created and no source has one: the caller must pass `createEntry: true`. */
+  readonly needsCreateOk: boolean
+  /** The scope cannot be written: apex is not loaded from it (`no-entry`), or a candidate file does not parse. */
+  readonly refusal?: { readonly code: "no-entry" | "unparsable"; readonly message: string }
 }
 
 interface PendingChange {
   readonly path: string
+  /** Sub-key inside a record setting (`["srv", "headers", "Authorization"]`): one value of `browser.headers`, `extras.mcp`, … */
+  readonly key?: string[]
   readonly value: unknown
 }
 
@@ -106,9 +123,12 @@ interface Pending {
   readonly id: string
   readonly scope: SettingsScope
   readonly kind: "set" | "migrate"
+  /** For a migrate: the old file's leaves, merged against the files again at confirm time. */
   readonly changes: PendingChange[]
   /** Deprecated files renamed to `.migrated` once the change is written. */
   readonly renameAfter: string[]
+  /** The person allowed creating a first apex entry. */
+  readonly createEntry?: boolean
   readonly nonceHash: string
   readonly expiresAt: number
   attempts: number
@@ -136,6 +156,16 @@ function rawAt(node: unknown, path: string): unknown {
   return current
 }
 
+/** Value at a key list inside a raw value. */
+function valueAtKey(node: unknown, key: readonly string[]): unknown {
+  let current: unknown = node
+  for (const segment of key) {
+    if (!isPlainObject(current)) return undefined
+    current = current[segment]
+  }
+  return current
+}
+
 /** Leaves of a raw options object: arrays and records are leaves, plain objects are walked. */
 function leavesOf(node: Record<string, unknown>, prefix: string[] = [], out: { path: string; value: unknown }[] = []) {
   for (const [key, value] of Object.entries(node)) {
@@ -154,31 +184,127 @@ function settingsWalkable(path: string): boolean {
   return settingsSchemaEntries().some((entry) => entry.path.startsWith(`${path}.`))
 }
 
-/**
- * Reference forms a secret key may hold instead of a literal: env:NAME, {env:NAME}, ${NAME} (expanded by the
- * loader in trusted layers), file:PATH and {file:PATH}. The reference text is shown; the secret never is.
- */
-const REFERENCE_FORMS: RegExp[] = [/^env:[A-Za-z_][A-Za-z0-9_]*$/, /^\{env:[A-Za-z_][A-Za-z0-9_]*\}$/, /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/, /^file:\S.*$/, /^\{file:[^{}]+\}$/]
+// ---------------------------------------------------------------------------------------------------------------------
+// Secrets. A secret key takes references only (settings-reference.ts). Only the values that can be secret are checked:
+// header values, environment values and a few named leaves. A command, a url without a token or `NODE_ENV` are not.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** Header names that never carry a secret: a literal is fine there. */
+const PLAIN_HEADERS = new Set(["accept", "accept-encoding", "accept-language", "cache-control", "content-length", "content-type", "origin", "referer", "user-agent"])
+/** Environment variable names that never carry a secret (`NODE_ENV`, `LOG_LEVEL`, `TZ`, …). Every other name is checked. */
+const PLAIN_ENV = /^(NODE_ENV|[A-Z0-9_]*_ENV|[A-Z0-9_]*_MODE|[A-Z0-9_]*_LEVEL|LOG_[A-Z0-9_]+|DEBUG(_[A-Z0-9_]+)?|TZ|LANG|LC_[A-Z_]+|CI|NO_COLOR|FORCE_COLOR|PORT|HOME|PATH|TERM)$/i
+/** URL settings that can carry a token in the query: it is never returned and a literal one is refused. */
+const URL_SETTINGS = new Set(["browser.cdpUrl", "events.server.url", "events.server.publicUrl"])
+/** Query parameters that carry a secret. */
+const SECRET_PARAM = /(token|key|secret|pass|auth|sig|credential)/i
 
 export type SecretKind = "unset" | "reference" | "literal"
 
-/** A reference, optionally after an auth scheme (`Bearer ${TOKEN}`, `Basic {env:PASS}`). */
-export function isReferenceText(value: string): boolean {
-  const bare = value.replace(/^(Bearer|Basic|Token) /, "")
-  return REFERENCE_FORMS.some((form) => form.test(bare))
+type Capability = "value" | "url" | "none"
+
+/** Whether the leaf at `leaf` (key names below the setting) of a secret setting can hold a secret. */
+function leafCapability(setting: string, leaf: readonly string[]): Capability {
+  const last = leaf[leaf.length - 1] ?? ""
+  switch (setting) {
+    case "browser.headers":
+      return leaf.length === 1 && PLAIN_HEADERS.has(last.toLowerCase()) ? "none" : "value"
+    case "extras.credentialUse.environment":
+    case "extras.astGrep.environment":
+      return leaf.length === 1 && PLAIN_ENV.test(last) ? "none" : "value"
+    case "extras.mcp": {
+      // <server>.environment.<NAME>, <server>.headers.<Name>, <server>.url and named secret leaves (oauth.clientSecret).
+      const group = leaf[1]
+      if ((group === "environment" || group === "env") && leaf.length === 3) return PLAIN_ENV.test(last) ? "none" : "value"
+      if (group === "headers" && leaf.length === 3) return PLAIN_HEADERS.has(last.toLowerCase()) ? "none" : "value"
+      if (leaf.length === 2 && group === "url") return "url"
+      return /(password|token|secret)$/i.test(last) ? "value" : "none"
+    }
+    default:
+      return "value"
+  }
 }
 
-/** Secret leaves of a raw value: strings only (numbers and booleans are not secret-capable). Paths are key names. */
-export function secretLeaves(value: unknown, prefix: string[] = [], out: { path: string; kind: SecretKind; reference?: string }[] = []) {
+interface UrlParts {
+  readonly query: [string, string][]
+  readonly password?: string
+}
+
+function urlParts(text: string): UrlParts | null {
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) return null
+  const noHash = text.split("#")[0]!
+  const q = noHash.indexOf("?")
+  const query: [string, string][] =
+    q < 0
+      ? []
+      : noHash
+          .slice(q + 1)
+          .split("&")
+          .filter(Boolean)
+          .map((pair): [string, string] => {
+            const eq = pair.indexOf("=")
+            return eq < 0 ? [pair, ""] : [pair.slice(0, eq), pair.slice(eq + 1)]
+          })
+  const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(text)?.[1] ?? ""
+  const at = authority.lastIndexOf("@")
+  const userinfo = at < 0 ? "" : authority.slice(0, at)
+  const colon = userinfo.indexOf(":")
+  return { query, ...(colon >= 0 ? { password: userinfo.slice(colon + 1) } : {}) }
+}
+
+function safeDecode(text: string): string {
+  try {
+    return decodeURIComponent(text)
+  } catch {
+    return text
+  }
+}
+
+/** `literal` when a secret query parameter or the password holds a literal, `reference` when only references, else undefined. */
+function urlKind(text: string): SecretKind | undefined {
+  const parts = urlParts(text)
+  if (!parts) return undefined
+  const values = parts.query.filter(([name, value]) => SECRET_PARAM.test(name) && value !== "").map(([, value]) => safeDecode(value))
+  if (parts.password) values.push(safeDecode(parts.password))
+  if (values.length === 0) return undefined
+  return values.every((value) => isReferenceText(value)) ? "reference" : "literal"
+}
+
+/** A URL without its query, fragment and password: what settings.get may return. */
+export function scrubUrl(value: unknown): { value: unknown; stripped: boolean } {
+  if (typeof value !== "string" || !urlParts(value)) return { value, stripped: false }
+  const bare = value.split("#")[0]!.split("?")[0]!
+  const noPassword = bare.replace(/^([a-z][a-z0-9+.-]*:\/\/[^/@:]*):[^/@]*@/i, "$1@")
+  return { value: noPassword, stripped: noPassword !== value }
+}
+
+interface SecretLeaf {
+  readonly path: string
+  readonly key: string[]
+  readonly kind: SecretKind
+  readonly reference?: string
+}
+
+/**
+ * Secret leaves of a raw value of the secret setting `setting`: strings that can hold a secret (see leafCapability).
+ * `prefix` is the key list the value sits at. Paths are key names, never values.
+ */
+export function secretLeaves(setting: string, value: unknown, prefix: string[] = [], out: SecretLeaf[] = []): SecretLeaf[] {
   if (Array.isArray(value)) {
-    value.forEach((item, index) => secretLeaves(item, [...prefix, String(index)], out))
+    value.forEach((item, index) => secretLeaves(setting, item, [...prefix, String(index)], out))
   } else if (isPlainObject(value)) {
-    for (const [key, item] of Object.entries(value)) secretLeaves(item, [...prefix, key], out)
-  } else if (typeof value === "string") {
-    if (value === "") return out
+    for (const [key, item] of Object.entries(value)) secretLeaves(setting, item, [...prefix, key], out)
+  } else if (typeof value === "string" && value !== "") {
+    const capability = leafCapability(setting, prefix)
+    if (capability === "none") return out
     const path = prefix.join(".")
-    if (isReferenceText(value)) out.push({ path, kind: "reference", reference: value })
-    else out.push({ path, kind: "literal" })
+    if (capability === "url") {
+      const kind = urlKind(value)
+      if (kind) out.push({ path, key: prefix, kind })
+    } else if (isReferenceText(value)) {
+      out.push({ path, key: prefix, kind: "reference", reference: value })
+    } else {
+      out.push({ path, key: prefix, kind: "literal" })
+    }
   }
   return out
 }
@@ -187,34 +313,80 @@ export function secretLeaves(value: unknown, prefix: string[] = [], out: { path:
  * What settings.get may say about a secret key: whether it is set and whether it holds a reference (with its
  * text) or a literal. Never the literal itself.
  */
-export function secretSummary(value: unknown): Record<string, unknown> {
-  const leaves = secretLeaves(value)
+export function secretSummary(setting: string, value: unknown, prefix: string[] = []): Record<string, unknown> {
+  const leaves = secretLeaves(setting, value, prefix)
   const kind: SecretKind = leaves.some((leaf) => leaf.kind === "literal") ? "literal" : leaves.some((leaf) => leaf.kind === "reference") ? "reference" : "unset"
   if (isPlainObject(value) || Array.isArray(value)) {
-    return { set: leaves.length > 0, kind, entries: leaves.map((leaf) => ({ path: leaf.path, kind: leaf.kind, ...(leaf.reference ? { reference: leaf.reference } : {}) })) }
+    return {
+      set: leaves.length > 0,
+      kind,
+      entries: leaves.map((leaf) => ({ path: leaf.path, key: leaf.key, kind: leaf.kind, ...(leaf.reference ? { reference: leaf.reference } : {}) })),
+    }
   }
   const only = leaves[0]
   return { set: leaves.length > 0, kind, ...(only?.reference ? { reference: only.reference } : {}) }
 }
 
-/** Literal leaves of a value for a secret key: their paths (never their values). */
-function literalPaths(path: string, value: unknown): string[] {
-  return secretLeaves(value)
-    .filter((leaf) => leaf.kind === "literal")
-    .map((leaf) => (leaf.path ? `${path}.${leaf.path}` : path))
+/** Literal leaves of a value for a setting (a secret key, or a URL setting with a literal token): their paths, never their values. */
+function literalPaths(path: string, value: unknown, prefix: string[] = []): string[] {
+  if (isSecretSettingPath(path)) {
+    return secretLeaves(path, value, prefix)
+      .filter((leaf) => leaf.kind === "literal")
+      .map((leaf) => (leaf.path ? `${path}.${leaf.path}` : path))
+  }
+  if (URL_SETTINGS.has(path) && typeof value === "string" && urlKind(value) === "literal") return [path]
+  return []
 }
 
+/** The setting a requested path names. Null when it is unknown. */
 function requestedPath(path: unknown): string | null {
   return typeof path === "string" && settingEntry(path) ? path : null
+}
+
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"])
+
+/** A sub-key of a record setting: non-empty names, few, none that touches the prototype. */
+function validKey(key: unknown): string[] | null {
+  if (!Array.isArray(key) || key.length === 0 || key.length > 6) return null
+  if (!key.every((segment) => typeof segment === "string" && segment !== "" && !FORBIDDEN_KEYS.has(segment))) return null
+  return key as string[]
+}
+
+/** `["extras","mcp","srv"]` for the change `{ path: "extras.mcp", key: ["srv"] }`. */
+function editPath(change: { path: string; key?: readonly string[] }): string[] {
+  return [...change.path.split("."), ...(change.key ?? [])]
+}
+
+/**
+ * Drops from `value` every deep key that `shadow` already sets (a scalar, an array or an object where the other
+ * side has something). `skipped` collects the dropped paths. Returns undefined when nothing is left.
+ */
+function pruneShadowed(value: unknown, shadow: unknown, path: string[], skipped: string[]): unknown {
+  if (shadow === undefined) return value
+  if (isPlainObject(value) && isPlainObject(shadow)) {
+    const out: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value)) {
+      const kept = pruneShadowed(item, shadow[key], [...path, key], skipped)
+      if (kept !== undefined) out[key] = kept
+    }
+    return Object.keys(out).length > 0 || Object.keys(value).length === 0 ? out : undefined
+  }
+  skipped.push(path.join("."))
+  return undefined
 }
 
 export interface SettingsService {
   schema(): Promise<Record<string, unknown>>
   get(input: { scope?: SettingsScope }): Promise<Record<string, unknown>>
-  set(input: { scope?: SettingsScope; changes?: { path?: unknown; value?: unknown }[] }): Promise<Record<string, unknown>>
+  set(input: { scope?: SettingsScope; createEntry?: boolean; changes?: { path?: unknown; key?: unknown; value?: unknown }[] }): Promise<Record<string, unknown>>
   confirm(input: { pendingID?: unknown; nonce?: unknown }): Promise<Record<string, unknown>>
   cancel(input: { pendingID?: unknown }): Promise<Record<string, unknown>>
-  migrate(input: { scope?: SettingsScope }): Promise<Record<string, unknown>>
+  migrate(input: { scope?: SettingsScope; createEntry?: boolean }): Promise<Record<string, unknown>>
+}
+
+/** Relative local-path package strings (`./x`) are made absolute from the config file's folder. */
+function absolutePackage(pkg: string, fromDir: string): string {
+  return pkg.startsWith("./") || pkg.startsWith("../") ? resolve(fromDir, pkg) : pkg
 }
 
 export function createSettings(deps: SettingsDeps): SettingsService {
@@ -224,7 +396,10 @@ export function createSettings(deps: SettingsDeps): SettingsService {
   const maxAttempts = deps.maxNonceAttempts ?? MAX_ATTEMPTS
   const schedule = deps.schedule ?? ((job: () => Promise<void>) => void setTimeout(() => void job(), 0))
   const emit = deps.emit ?? (() => undefined)
+  /** Pending IDs already applied (this process). */
   const consumed = new Set<string>()
+  /** Pending IDs a confirm is working on: set before the first await, so two concurrent confirms cannot both pass. */
+  const claimed = new Set<string>()
   const paths = apexConfigPaths({ projectDir: deps.projectDir, home: deps.home, configDir: deps.configDir, env })
   const globalDir = openCodeGlobalDir({ home: deps.home, configDir: deps.configDir, env })
   const watcherEnabled = !(truthy(env.OPENCODE_FILEWATCHER_DISABLE) || truthy(env.OPENCODE_DISABLE_FILEWATCHER))
@@ -278,25 +453,104 @@ export function createSettings(deps: SettingsDeps): SettingsService {
     }
   }
 
-  /** The file a scope writes to. Global: the global apex entry. Project: the project's own apex entry, or a new one. */
+  /** The last apex entry among files, in the order apex merges them (the last one wins), and the first file that does not parse. */
+  async function lastEntryOf(files: string[]): Promise<{ found: { file: string; pkg: string } | null; broken: string | null }> {
+    let found: { file: string; pkg: string } | null = null
+    let broken: string | null = null
+    for (const file of files) {
+      const text = await readConfigText(file)
+      const errors: ParseError[] = []
+      parseJsonc(text, errors, { allowTrailingComma: true, disallowComments: false })
+      if (text.trim() !== "" && errors.length > 0) {
+        broken ??= file
+        continue
+      }
+      const location = locateApexEntry(text, dirname(file))
+      if (location) found = { file, pkg: location.pkg }
+    }
+    return { found, broken }
+  }
+
+  const brokenRefusal = (file: string, fallback: Target): Target => ({
+    ...fallback,
+    createIfMissing: false,
+    needsCreateOk: false,
+    refusal: { code: "unparsable", message: `${file} does not parse: fix it before changing settings` },
+  })
+
+  /**
+   * The file a scope writes to. A write never adds an apex entry in a scope apex is not loaded from.
+   *
+   * Global: the global apex entry. When opencode.json and opencode.jsonc both have one, the later file (jsonc), the
+   * one the merge reads last. Else the apex entry of OPENCODE_CONFIG. Else, when another source has an entry (a
+   * project file, OPENCODE_CONFIG_CONTENT, managed config), a refusal `no-entry`. A new global entry is planned only
+   * when no source has one, and needs the person's OK (`needsCreateOk`).
+   *
+   * Project: the project's own apex entry (the last file), or a new `.opencode/opencode.jsonc` with the package string
+   * apex is loaded with (a relative path made absolute).
+   */
   async function targetOf(scope: SettingsScope): Promise<Target> {
     if (scope === "global") {
-      for (const name of OPENCODE_CONFIG_FILES) {
-        const file = join(globalDir, name)
-        const location = locateApexEntry(await readConfigText(file))
-        if (location) return { file, pkg: location.pkg, createIfMissing: false }
+      const own = await lastEntryOf(OPENCODE_CONFIG_FILES.map((name) => join(globalDir, name)))
+      if (own.broken) return brokenRefusal(own.broken, { file: own.broken, pkg: "opencode-apex", createIfMissing: false, needsCreateOk: false })
+      if (own.found) return { file: own.found.file, pkg: own.found.pkg, createIfMissing: false, needsCreateOk: false }
+      if (env.OPENCODE_CONFIG) {
+        const override = await lastEntryOf([env.OPENCODE_CONFIG])
+        if (override.broken) return brokenRefusal(override.broken, { file: override.broken, pkg: "opencode-apex", createIfMissing: false, needsCreateOk: false })
+        if (override.found) return { file: override.found.file, pkg: override.found.pkg, createIfMissing: false, needsCreateOk: false }
       }
-      return { file: join(globalDir, "opencode.json"), pkg: "opencode-apex", createIfMissing: true }
+      const elsewhere = await readEntries()
+      const file = join(globalDir, "opencode.json")
+      if (elsewhere.length > 0) {
+        const where = elsewhere.map((entry) => (entry.source === "content" ? "OPENCODE_CONFIG_CONTENT" : entry.path)).join(", ")
+        return {
+          file,
+          pkg: "opencode-apex",
+          createIfMissing: false,
+          needsCreateOk: false,
+          refusal: {
+            code: "no-entry",
+            message: `apex is not loaded from the global config (it is loaded from ${where}): a global write would install it for every project. Edit that source, or use the project scope`,
+          },
+        }
+      }
+      return { file, pkg: "opencode-apex", createIfMissing: true, needsCreateOk: true }
     }
-    const own = [join(deps.projectDir, "opencode.json"), join(deps.projectDir, "opencode.jsonc"), join(deps.projectDir, ".opencode", "opencode.json"), join(deps.projectDir, ".opencode", "opencode.jsonc")]
-    let found: Target | null = null
-    for (const file of own) {
-      const location = locateApexEntry(await readConfigText(file))
-      if (location) found = { file, pkg: location.pkg, createIfMissing: false }
-    }
-    if (found) return found
+    const own = await lastEntryOf([
+      join(deps.projectDir, "opencode.json"),
+      join(deps.projectDir, "opencode.jsonc"),
+      join(deps.projectDir, ".opencode", "opencode.json"),
+      join(deps.projectDir, ".opencode", "opencode.jsonc"),
+    ])
+    if (own.broken) return brokenRefusal(own.broken, { file: own.broken, pkg: "opencode-apex", createIfMissing: false, needsCreateOk: false })
+    if (own.found) return { file: own.found.file, pkg: own.found.pkg, createIfMissing: false, needsCreateOk: false }
+    const newFile = join(deps.projectDir, ".opencode", "opencode.jsonc")
+    // The package string apex is loaded with: the global entry, OPENCODE_CONFIG, else the nearest other file.
     const global = await targetOf("global")
-    return { file: join(deps.projectDir, ".opencode", "opencode.jsonc"), pkg: global.pkg, createIfMissing: true }
+    if (!global.refusal && !global.createIfMissing) return { file: newFile, pkg: absolutePackage(global.pkg, dirname(global.file)), createIfMissing: true, needsCreateOk: false }
+    for (const entry of (await readEntries()).reverse()) {
+      if (entry.path === "OPENCODE_CONFIG_CONTENT") continue
+      const location = locateApexEntry(await readConfigText(entry.path), dirname(entry.path))
+      if (location) return { file: newFile, pkg: absolutePackage(location.pkg, dirname(entry.path)), createIfMissing: true, needsCreateOk: false }
+    }
+    if (env.OPENCODE_CONFIG_CONTENT) {
+      const location = locateApexEntry(env.OPENCODE_CONFIG_CONTENT, resolve(deps.projectDir))
+      if (location) return { file: newFile, pkg: absolutePackage(location.pkg, resolve(deps.projectDir)), createIfMissing: true, needsCreateOk: false }
+    }
+    return { file: newFile, pkg: "opencode-apex", createIfMissing: true, needsCreateOk: true }
+  }
+
+  /** The refusal reply for a target, or null when the write may go ahead. */
+  function targetProblem(target: Target, createEntry: boolean): Record<string, unknown> | null {
+    if (target.refusal) return { error: target.refusal.message, code: target.refusal.code }
+    if (target.needsCreateOk && !createEntry) {
+      return {
+        error: `no config file has an apex entry yet: allow creating one in ${target.file} (createEntry) and try again`,
+        code: "create-entry",
+        target: { file: target.file, pkg: target.pkg },
+      }
+    }
+    return null
   }
 
   /** Plans the edit of a target file: the new text and the hash of the text it was made from. */
@@ -306,6 +560,7 @@ export function createSettings(deps: SettingsDeps): SettingsService {
       changes,
       pluginPackage: target.pkg,
       createIfMissing: target.createIfMissing,
+      baseDir: dirname(target.file),
       validate: (options) => {
         const result = apexConfigSchema.safeParse(options)
         if (!result.success) throw new Error(result.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; "))
@@ -377,10 +632,18 @@ export function createSettings(deps: SettingsDeps): SettingsService {
       const setting = settingEntry(change.path)!
       const secret = isSecretSettingPath(change.path)
       const current = effective(all, change.path, setting.sensitive)
+      const currentValue = change.key ? valueAtKey(current?.value, change.key) : current?.value
+      const prefix = change.key ?? []
+      const show = (value: unknown, fallback: unknown) => {
+        if (secret) return secretSummary(change.path, value, prefix)
+        if (URL_SETTINGS.has(change.path)) return scrubUrl(value === undefined ? fallback : value).value
+        return value === undefined ? fallback : value
+      }
       return {
         path: change.path,
-        from: secret ? secretSummary(current ? current.value : undefined) : (current ? current.value : setting.default),
-        to: secret ? secretSummary(change.value) : change.value,
+        ...(change.key ? { key: change.key } : {}),
+        from: show(currentValue, change.key ? undefined : setting.default),
+        to: show(change.value, undefined),
         sensitive: setting.sensitive,
         applies: appliesTo([change.path]),
       }
@@ -388,19 +651,52 @@ export function createSettings(deps: SettingsDeps): SettingsService {
   }
 
   /** Winning raw value of a path. Sensitive paths count only from trusted layers. */
-  function effective(all: Layer[], path: string, sensitive: boolean): { value: unknown; layer: Layer; ignored: Layer[] } | null {
+  function effective(all: Layer[], path: string, sensitive: boolean): { value: unknown; layer: Layer } | null {
     let winner: { value: unknown; layer: Layer } | null = null
-    const ignored: Layer[] = []
     for (const layer of all) {
       const value = rawAt(layer.raw, path)
       if (value === undefined) continue
-      if (sensitive && !layer.trusted) {
-        ignored.push(layer)
-        continue
-      }
+      if (sensitive && !layer.trusted) continue
       winner = { value, layer }
     }
-    return winner ? { ...winner, ignored } : null
+    return winner
+  }
+
+  /** Project files that set a sensitive path: their value is ignored. Listed whether or not a trusted layer wins. */
+  function ignoredOf(all: Layer[], path: string): string[] {
+    return all.filter((layer) => layer.project && !layer.trusted && rawAt(layer.raw, path) !== undefined).map((layer) => layer.file)
+  }
+
+  /**
+   * What a migrate writes, per leaf of the old file, against the files as they are now.
+   *
+   * Global: the old file sits below every apex entry, so a key that a trusted entry already sets (the target, a
+   * lower file, OPENCODE_CONFIG, OPENCODE_CONFIG_CONTENT or managed config) is skipped, objects are deep-merged and
+   * the target wins. The effective config does not change. Project: the old file sits above the project entry, so
+   * its values are deep-merged into the target's own with the old value winning, as before.
+   */
+  async function migrationChanges(scope: SettingsScope, target: Target, leaves: { path: string; value: unknown }[]): Promise<{ changes: PendingChange[]; skipped: string[] }> {
+    const all = await layers()
+    const options = apexOptionsOfText(await readConfigText(target.file), dirname(target.file))
+    const skipped: string[] = []
+    const changes: PendingChange[] = []
+    for (const leaf of leaves) {
+      const own = rawAt(options, leaf.path)
+      if (scope === "project") {
+        changes.push({ path: leaf.path, value: own === undefined ? leaf.value : deepMerge(own, leaf.value) })
+        continue
+      }
+      let shadow: unknown
+      for (const layer of all) {
+        if (layer.deprecated || !layer.trusted) continue
+        const value = rawAt(layer.raw, leaf.path)
+        if (value !== undefined) shadow = shadow === undefined ? value : deepMerge(shadow, value)
+      }
+      const kept = pruneShadowed(leaf.value, shadow, leaf.path.split("."), skipped)
+      if (kept === undefined) continue
+      changes.push({ path: leaf.path, value: own === undefined ? kept : deepMerge(kept, own) })
+    }
+    return { changes, skipped }
   }
 
   return {
@@ -421,11 +717,12 @@ export function createSettings(deps: SettingsDeps): SettingsService {
         const hit = effective(all, setting.path, setting.sensitive)
         const secret = setting.secret
         const readOnlyScope = setting.sensitive && scope === "project"
-        const readOnly = Boolean(hit?.layer.readOnly) || readOnlyScope
-        const readOnlyReason = hit?.layer.readOnlyReason ?? (readOnlyScope ? "sensitive: global scope only" : undefined)
+        const readOnly = Boolean(hit?.layer.readOnly) || readOnlyScope || target.refusal !== undefined
+        const readOnlyReason = hit?.layer.readOnlyReason ?? (readOnlyScope ? "sensitive: global scope only" : target.refusal?.message)
         const winnerDeprecated = hit?.layer.deprecated === true
         const others = all.filter((layer) => !layer.deprecated && rawAt(layer.raw, setting.path) !== undefined)
-        const ignoredFrom = hit?.ignored.filter((layer) => layer.project).map((layer) => layer.file)
+        const ignoredFrom = setting.sensitive ? ignoredOf(all, setting.path) : []
+        const scrubbed = URL_SETTINGS.has(setting.path) ? scrubUrl(hit ? hit.value : setting.default) : null
         const view: SettingsEntryView = {
           path: setting.path,
           section: setting.section,
@@ -434,20 +731,28 @@ export function createSettings(deps: SettingsDeps): SettingsService {
           secret,
           requiresRestart: setting.requiresRestart,
           default: setting.default,
-          value: secret ? secretSummary(hit?.value) : hit ? hit.value : setting.default,
+          value: secret ? secretSummary(setting.path, hit?.value) : scrubbed ? scrubbed.value : hit ? hit.value : setting.default,
           ...(secret ? { redacted: true as const } : {}),
+          ...(scrubbed?.stripped ? { queryStripped: true as const } : {}),
           origin: hit ? hit.layer.origin : "default",
           ...(hit && hit.layer.file ? { file: hit.layer.file } : {}),
           ...(winnerDeprecated && others.length > 0 ? { overriddenBy: hit!.layer.file } : {}),
           readOnly,
           ...(readOnlyReason && readOnly ? { readOnlyReason } : {}),
-          ...(ignoredFrom && ignoredFrom.length > 0 ? { ignoredFrom } : {}),
+          ...(ignoredFrom.length > 0 ? { ignoredFrom } : {}),
         }
         return view
       })
       return {
         scope,
-        target: { file: target.file, pkg: target.pkg, exists: await exists(target.file), createIfMissing: target.createIfMissing },
+        target: {
+          file: target.file,
+          pkg: target.pkg,
+          exists: await exists(target.file),
+          createIfMissing: target.createIfMissing,
+          needsCreateOk: target.needsCreateOk,
+          ...(target.refusal ? { refused: target.refusal } : {}),
+        },
         deprecated: { global: (await readFileObject(paths.global)) ? paths.global : null, local: (await readFileObject(paths.local)) ? paths.local : null },
         watcher: { enabled: watcherEnabled, applies: watcherEnabled ? "reload" : "restart" },
         entries,
@@ -463,16 +768,27 @@ export function createSettings(deps: SettingsDeps): SettingsService {
       for (const change of list) {
         const path = requestedPath(change?.path)
         if (!path) return { error: `unknown setting: ${String(change?.path)}`, code: "unknown" }
-        if (seen.has(path)) return { error: `duplicate setting: ${path}`, code: "duplicate" }
-        seen.add(path)
-        changes.push({ path, value: change.value === null ? undefined : change.value })
+        let key: string[] | undefined
+        if (change.key !== undefined) {
+          // One value of a record setting (a header, an environment variable): only secret-capable leaves.
+          const checked = validKey(change.key)
+          if (!checked || settingEntry(path)!.type !== "record" || !isSecretSettingPath(path) || leafCapability(path, checked) === "none") {
+            return { error: `${path}: a key edit takes the name of a secret value (a header or an environment variable)`, code: "invalid" }
+          }
+          if (change.value !== null && change.value !== undefined && typeof change.value !== "string") return { error: `${path}: a key edit takes a reference or null`, code: "invalid" }
+          key = checked
+        }
+        const id = [path, ...(key ?? [])].join("\u0000")
+        if (seen.has(id)) return { error: `duplicate setting: ${path}`, code: "duplicate" }
+        seen.add(id)
+        changes.push({ path, ...(key ? { key } : {}), value: change.value === null ? undefined : change.value })
       }
       const sensitive = changes.filter((change) => settingEntry(change.path)!.sensitive)
       const free = changes.filter((change) => !settingEntry(change.path)!.sensitive)
       if (scope === "project" && sensitive.length > 0) {
         return { error: "sensitive settings are global-only: change them in the global scope", code: "sensitive-project", paths: sensitive.map((change) => change.path) }
       }
-      const literal = changes.flatMap((change) => (isSecretSettingPath(change.path) ? literalPaths(change.path, change.value) : []))
+      const literal = changes.flatMap((change) => literalPaths(change.path, change.value, change.key ?? []))
       if (literal.length > 0) {
         return {
           error: "secret keys take references only (env:NAME, {env:NAME}, ${NAME}, file:PATH, {file:PATH}): literal secrets are refused",
@@ -481,12 +797,15 @@ export function createSettings(deps: SettingsDeps): SettingsService {
         }
       }
       const target = await targetOf(scope)
+      const problem = targetProblem(target, input?.createEntry === true)
+      if (problem) return problem
+      const edit = (change: PendingChange) => ({ path: editPath(change), value: change.value })
       let write: { file: string; expectedHash: string; after: string } | null = null
       try {
-        if (free.length > 0) write = await planFor(target, free.map((change) => ({ path: change.path.split("."), value: change.value })))
+        if (free.length > 0) write = await planFor(target, free.map(edit))
         if (sensitive.length > 0) {
           // Plan once now so an invalid value is refused before a nonce is issued.
-          await planFor(target, sensitive.map((change) => ({ path: change.path.split("."), value: change.value })))
+          await planFor(target, sensitive.map(edit))
         }
       } catch (error) {
         const code = error instanceof SettingsWriteError ? error.code : "error"
@@ -494,7 +813,7 @@ export function createSettings(deps: SettingsDeps): SettingsService {
       }
       let pending: Record<string, unknown> | null = null
       if (sensitive.length > 0) {
-        const created = await createPending({ scope, kind: "set", changes: sensitive, renameAfter: [] })
+        const created = await createPending({ scope, kind: "set", changes: sensitive, renameAfter: [], createEntry: input?.createEntry === true })
         pending = {
           pendingID: created.id,
           nonce: created.nonce,
@@ -516,34 +835,48 @@ export function createSettings(deps: SettingsDeps): SettingsService {
       const id = typeof input?.pendingID === "string" ? input.pendingID : ""
       const nonce = typeof input?.nonce === "string" ? input.nonce : ""
       if (!id || !nonce) return { error: "missing pendingID or nonce", code: "missing" }
-      if (consumed.has(id)) return { error: "unknown or already used pending change", code: "unknown" }
-      const state = await loadState()
-      const pending = state.pending[id]
-      if (!pending) return { error: "unknown or already used pending change", code: "unknown" }
-      if (pending.expiresAt <= now()) {
+      // Claimed before the first await: of two concurrent confirms exactly one gets past this line.
+      if (consumed.has(id) || claimed.has(id)) return { error: "unknown or already used pending change", code: "unknown" }
+      claimed.add(id)
+      try {
+        const state = await loadState()
+        const pending = state.pending[id]
+        if (!pending) return { error: "unknown or already used pending change", code: "unknown" }
+        if (pending.expiresAt <= now()) {
+          delete state.pending[id]
+          await saveState(state)
+          return { error: "pending change expired", code: "expired" }
+        }
+        if (!sameNonce(nonce, pending.nonceHash)) {
+          pending.attempts += 1
+          if (pending.attempts >= maxAttempts) delete state.pending[id]
+          await saveState(state)
+          return { error: "wrong nonce", code: "nonce" }
+        }
+        // The write is planned first: a plan that fails (conflict, unparsable file, refused target) leaves the pending
+        // change in place, so the person can retry. Nothing is written here; the write runs after the reply.
+        let write: { file: string; expectedHash: string; after: string } | null = null
+        let changes = pending.changes
+        try {
+          const target = await targetOf(pending.scope)
+          const problem = targetProblem(target, pending.createEntry === true)
+          if (problem) return problem
+          if (pending.kind === "migrate") changes = (await migrationChanges(pending.scope, target, pending.changes.map((change) => ({ path: change.path, value: change.value })))).changes
+          if (changes.length > 0) write = await planFor(target, changes.map((change) => ({ path: editPath(change), value: change.value })))
+        } catch (error) {
+          const code = error instanceof SettingsWriteError ? error.code : "error"
+          return { error: error instanceof Error ? error.message : String(error), code }
+        }
+        // Single use: consumed before anything is written.
+        consumed.add(id)
         delete state.pending[id]
         await saveState(state)
-        return { error: "pending change expired", code: "expired" }
+        const changed = [...new Set(changes.map((change) => change.path))]
+        scheduleWrite(pending.scope, changed, write ? [write] : [], pending.renameAfter)
+        return { status: "accepted", changed, applies: appliesTo(changed) }
+      } finally {
+        claimed.delete(id)
       }
-      if (!sameNonce(nonce, pending.nonceHash)) {
-        pending.attempts += 1
-        if (pending.attempts >= maxAttempts) delete state.pending[id]
-        await saveState(state)
-        return { error: "wrong nonce", code: "nonce" }
-      }
-      // Single use: consumed before anything is written.
-      delete state.pending[id]
-      consumed.add(id)
-      await saveState(state)
-      try {
-        const target = await targetOf(pending.scope)
-        const write = await planFor(target, pending.changes.map((change) => ({ path: change.path.split("."), value: change.value })))
-        scheduleWrite(pending.scope, pending.changes.map((change) => change.path), [write], pending.renameAfter)
-      } catch (error) {
-        const code = error instanceof SettingsWriteError ? error.code : "error"
-        return { error: error instanceof Error ? error.message : String(error), code }
-      }
-      return { status: "accepted", changed: pending.changes.map((change) => change.path), applies: appliesTo(pending.changes.map((change) => change.path)) }
     },
 
     async cancel(input) {
@@ -558,7 +891,7 @@ export function createSettings(deps: SettingsDeps): SettingsService {
     async migrate(input) {
       const scope: SettingsScope = input?.scope === "project" ? "project" : "global"
       const source = scope === "global" ? paths.global : paths.local
-      if (!(await exists(source))) return { status: "accepted", moved: [], dropped: [], refused: [], note: "nothing to migrate" }
+      if (!(await exists(source))) return { status: "accepted", moved: [], dropped: [], refused: [], skipped: [], note: "nothing to migrate" }
       let raw: Record<string, unknown>
       try {
         raw = parseConfigText(await readConfigText(source), source)
@@ -570,38 +903,59 @@ export function createSettings(deps: SettingsDeps): SettingsService {
       const unknown = leaves.filter((leaf) => !settingEntry(leaf.path))
       const known = leaves.filter((leaf) => settingEntry(leaf.path))
       // A secret key with a literal is refused: nothing of it is written or stored, and the old file stays.
-      const hasLiteral = (leaf: { path: string; value: unknown }) => isSecretSettingPath(leaf.path) && literalPaths(leaf.path, leaf.value).length > 0
+      const hasLiteral = (leaf: { path: string; value: unknown }) => literalPaths(leaf.path, leaf.value).length > 0
       const refused = known.filter(hasLiteral).flatMap((leaf) => literalPaths(leaf.path, leaf.value))
       const sensitive = known.filter((leaf) => isSensitiveConfigPath(leaf.path) && !hasLiteral(leaf))
       const free = known.filter((leaf) => !isSensitiveConfigPath(leaf.path))
       const keepSource = refused.length > 0
       const refusedNote = keepSource ? "literal secrets were not moved: replace them with a reference (env:NAME, {env:NAME}, file:PATH) and migrate again" : undefined
       const target = await targetOf(scope)
+      const problem = targetProblem(target, input?.createEntry === true)
+      if (problem) return problem
       try {
-        const freeChanges = free.map((leaf) => ({ path: leaf.path.split("."), value: leaf.value }))
-        const write = freeChanges.length > 0 ? await planFor(target, freeChanges) : null
+        const freeResolved = await migrationChanges(scope, target, free)
+        const write = freeResolved.changes.length > 0 ? await planFor(target, freeResolved.changes.map((change) => ({ path: editPath(change), value: change.value }))) : null
         const dropped = unknown.map((leaf) => leaf.path)
+        const movedFree = freeResolved.changes.map((change) => change.path)
+        const skippedNote = (skipped: string[]) => (skipped.length > 0 ? "keys the global config already sets were skipped (their old value was overridden anyway; it stays in the .migrated file)" : undefined)
         // Project scope drops sensitive keys with a notice; global scope moves them through the confirm flow.
         if (scope === "project") {
           if (sensitive.length > 0) dropped.push(...sensitive.map((leaf) => leaf.path))
-          scheduleWrite(scope, free.map((leaf) => leaf.path), write ? [write] : [], keepSource ? [] : [source])
+          scheduleWrite(scope, movedFree, write ? [write] : [], keepSource ? [] : [source])
           return {
             status: "accepted",
-            moved: free.map((leaf) => leaf.path),
+            moved: movedFree,
             dropped,
             refused,
+            skipped: [],
             note: [sensitive.length > 0 ? "sensitive keys are global-only and were dropped: set them in the global scope" : undefined, refusedNote].filter(Boolean).join("; ") || undefined,
           }
         }
         let pending: Record<string, unknown> | null = null
-        if (sensitive.length > 0) {
-          const changes = sensitive.map((leaf) => ({ path: leaf.path, value: leaf.value }))
-          await planFor(target, changes.map((change) => ({ path: change.path.split("."), value: change.value })))
-          const created = await createPending({ scope, kind: "migrate", changes, renameAfter: keepSource ? [] : [source] })
-          pending = { pendingID: created.id, nonce: created.nonce, expiresAt: created.expiresAt, changes: await diffOf(changes) }
+        const sensitiveResolved = await migrationChanges(scope, target, sensitive)
+        const skipped = [...freeResolved.skipped, ...sensitiveResolved.skipped]
+        if (sensitiveResolved.changes.length > 0) {
+          await planFor(target, sensitiveResolved.changes.map((change) => ({ path: editPath(change), value: change.value })))
+          // The pending change keeps the old file's leaves: confirm merges them against the files again.
+          const created = await createPending({
+            scope,
+            kind: "migrate",
+            changes: sensitive.map((leaf) => ({ path: leaf.path, value: leaf.value })),
+            renameAfter: keepSource ? [] : [source],
+            createEntry: input?.createEntry === true,
+          })
+          pending = { pendingID: created.id, nonce: created.nonce, expiresAt: created.expiresAt, changes: await diffOf(sensitiveResolved.changes) }
         }
-        scheduleWrite(scope, free.map((leaf) => leaf.path), write ? [write] : [], pending || keepSource ? [] : [source])
-        return { status: pending ? "pending" : "accepted", moved: free.map((leaf) => leaf.path), dropped, refused, note: refusedNote, pending }
+        scheduleWrite(scope, movedFree, write ? [write] : [], pending || keepSource ? [] : [source])
+        return {
+          status: pending ? "pending" : "accepted",
+          moved: movedFree,
+          dropped,
+          refused,
+          skipped,
+          note: [skippedNote(skipped), refusedNote].filter(Boolean).join("; ") || undefined,
+          pending,
+        }
       } catch (error) {
         const code = error instanceof SettingsWriteError ? error.code : "error"
         return { error: error instanceof Error ? error.message : String(error), code }
@@ -609,4 +963,3 @@ export function createSettings(deps: SettingsDeps): SettingsService {
     },
   }
 }
-

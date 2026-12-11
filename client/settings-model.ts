@@ -5,6 +5,8 @@
  * never in this state. Tests: test/settings-page-model.test.ts.
  */
 
+import { isReferenceText } from "../core/settings-reference.js"
+
 export type SettingsScope = "global" | "project"
 
 /** Structural copy of the fields the page reads from settings.schema and settings.get (core/settings*.ts). */
@@ -27,6 +29,8 @@ export interface SettingRow {
   readonly readOnly?: boolean
   readonly readOnlyReason?: string
   readonly ignoredFrom?: readonly string[]
+  /** The value is a URL whose query string was removed by the backend. */
+  readonly queryStripped?: boolean
 }
 
 export const GROUPS = [
@@ -145,22 +149,20 @@ export function draftOf(row: Pick<SettingRow, "value" | "default" | "secret">): 
   return String(value)
 }
 
-const NAME = "[A-Za-z_][A-Za-z0-9_]*"
-const REFERENCE = new RegExp(`^(?:[A-Za-z]+ )?(?:env:${NAME}|\\{env:${NAME}\\}|\\$\\{${NAME}\\}|file:[^\\s{}]+|\\{file:[^\\s{}]+\\})$`)
-
 export type ReferenceCheck = { kind: "clear" } | { kind: "reference" } | { kind: "invalid"; message: string }
 
 /**
  * Secret keys take references only: env:NAME, {env:NAME}, ${NAME}, file:PATH, {file:PATH}, optionally after an
- * auth scheme (`Bearer ${TOKEN}`). Empty clears the key. Anything else is a literal and is refused here too.
+ * auth scheme (`Bearer `, `Basic `, `Token `). Empty clears the key. Anything else is a literal and is refused here
+ * too. The pattern is the backend's own (core/settings-reference.ts).
  */
 export function classifyReference(text: string): ReferenceCheck {
   const trimmed = text.trim()
   if (trimmed === "") return { kind: "clear" }
-  if (REFERENCE.test(trimmed)) return { kind: "reference" }
+  if (isReferenceText(trimmed)) return { kind: "reference" }
   return {
     kind: "invalid",
-    message: "references only: env:NAME, {env:NAME}, ${NAME}, file:PATH or {file:PATH}, optionally after a scheme such as Bearer",
+    message: "references only: env:NAME, {env:NAME}, ${NAME}, file:PATH or {file:PATH}, optionally after Bearer, Basic or Token",
   }
 }
 
@@ -231,6 +233,41 @@ export function secretSummary(value: unknown): string {
   return "not set"
 }
 
+export interface SecretEntry {
+  /** Key names below the setting, as settings.set takes them (`["Authorization"]`, `["srv", "headers", "X-Key"]`). */
+  readonly key: string[]
+  readonly label: string
+  readonly kind: "reference" | "literal"
+  readonly reference?: string
+}
+
+/** The editable secret values of an object secret key (headers, environment, MCP servers), from its summary. Never a value. */
+export function secretEntries(value: unknown): SecretEntry[] {
+  if (!value || typeof value !== "object") return []
+  const entries = (value as { entries?: unknown }).entries
+  if (!Array.isArray(entries)) return []
+  return entries
+    .filter((entry): entry is { path: string; key?: unknown; kind: string; reference?: string } => typeof entry === "object" && entry !== null && typeof (entry as { path?: unknown }).path === "string")
+    .map((entry) => ({
+      key: Array.isArray(entry.key) ? entry.key.map(String) : entry.path.split("."),
+      label: entry.path,
+      kind: entry.kind === "literal" ? ("literal" as const) : ("reference" as const),
+      ...(typeof entry.reference === "string" ? { reference: entry.reference } : {}),
+    }))
+}
+
+/** True when the secret key holds several values the page edits one by one (an object summary). */
+export function isKeyedSecret(row: Pick<SettingRow, "secret" | "type">): boolean {
+  return row.secret && row.type === "record"
+}
+
+/** A `settings.set` change for one value of a keyed secret: a reference, or null to remove it. Null when the text is not a reference. */
+export function entryChange(path: string, key: readonly string[], text: string): { path: string; key: string[]; value: string | null } | undefined {
+  const check = classifyReference(text)
+  if (check.kind === "invalid") return undefined
+  return { path, key: [...key], value: check.kind === "clear" ? null : text.trim() }
+}
+
 /** Text for the result of settings.set / confirm / migrate: where the change takes effect. */
 export function appliesNote(applies: string | undefined): string {
   if (applies === "reload") return "applies on reload"
@@ -290,6 +327,16 @@ export interface PendingState {
   readonly code?: string
 }
 
+/**
+ * Failures after which the backend still holds the pending change (it plans the write before it consumes the
+ * change), so Confirm can be pressed again. Anything else (unknown, expired, nonce) is final: change the value again.
+ */
+const RETRYABLE_CODES = new Set(["conflict", "locked", "verify", "unparsable", "no-entry", "create-entry", "error", "rpc", "location"])
+
+export function isRetryable(code: string): boolean {
+  return RETRYABLE_CODES.has(code)
+}
+
 export type PendingEvent =
   | { type: "pending"; pendingID: string; expiresAt: number }
   | { type: "confirm" }
@@ -302,7 +349,8 @@ export const IDLE: PendingState = { phase: "idle" }
 
 /**
  * Pending/confirm state machine. idle → review (pending from set or migrate) → confirming (confirm pressed) →
- * accepted; review → cancelled (settings.cancel); review or confirming → failed (expired, nonce, unknown, conflict).
+ * accepted; review → cancelled (settings.cancel); review or confirming → failed (expired, nonce, unknown), or back to
+ * review when the failure is retryable (conflict, locked, a transport error: the backend kept the change).
  * A pending reply never moves a confirming change.
  */
 export function reducePending(state: PendingState, event: PendingEvent): PendingState {
@@ -316,7 +364,11 @@ export function reducePending(state: PendingState, event: PendingEvent): Pending
     case "cancel":
       return state.phase === "review" ? { phase: "cancelled", pendingID: state.pendingID } : state
     case "failed":
-      return state.phase === "review" || state.phase === "confirming" ? { phase: "failed", code: event.code } : state
+      if (state.phase !== "review" && state.phase !== "confirming") return state
+      // A retryable failure goes back to review with the same pending change; a final one stays failed.
+      return isRetryable(event.code)
+        ? { phase: "review", pendingID: state.pendingID, expiresAt: state.expiresAt, code: event.code }
+        : { phase: "failed", code: event.code }
     case "dismiss":
       return IDLE
   }

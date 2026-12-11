@@ -36,6 +36,8 @@ export interface EditJob {
   /** Package string for a new apex entry (used only when createIfMissing). */
   readonly pluginPackage: string
   readonly createIfMissing: boolean
+  /** Folder of the config file: relative local-path entries (`./x`) count from it. */
+  readonly baseDir?: string
   /** Throws when the resulting options are not valid apex config (zod). */
   readonly validate: (options: Record<string, unknown>) => void
 }
@@ -105,7 +107,7 @@ export interface ApexEntryLocation {
  * Location of the apex entry in a file: the last apex entry of `plugins`, else of the legacy `plugin` array.
  * Null when the file has none.
  */
-export function locateApexEntry(text: string): ApexEntryLocation | null {
+export function locateApexEntry(text: string, baseDir?: string): ApexEntryLocation | null {
   const root = parseTree(text, [], PARSE_OPTIONS)
   if (!root) return null
   for (const list of ["plugins", "plugin"] as const) {
@@ -114,7 +116,7 @@ export function locateApexEntry(text: string): ApexEntryLocation | null {
     for (let index = array.children.length - 1; index >= 0; index--) {
       const child = array.children[index]!
       const pkg = packageOf(child)
-      if (pkg === undefined || !isApexPluginName(pkg)) continue
+      if (pkg === undefined || !isApexPluginName(pkg, baseDir)) continue
       const form = child.type === "string" ? "string" : child.type === "array" ? "array" : "object"
       return { list, index, form, pkg }
     }
@@ -123,21 +125,21 @@ export function locateApexEntry(text: string): ApexEntryLocation | null {
 }
 
 /** Options of the apex entries of a text, merged the way apex loads them. {} when there is no entry. */
-export function apexOptionsOfText(text: string): Record<string, unknown> {
+export function apexOptionsOfText(text: string, baseDir?: string): Record<string, unknown> {
   const config = (parseJsonc(text, [], PARSE_OPTIONS) ?? {}) as Record<string, unknown>
-  return apexPluginEntries(config).reduce<Record<string, unknown>>((acc, entry) => deepMerge(acc, entry), {})
+  return apexPluginEntries(config, baseDir).reduce<Record<string, unknown>>((acc, entry) => deepMerge(acc, entry), {})
 }
 
 /** The config with every apex entry removed: what must stay byte-for-byte equal in meaning after an edit. */
-function withoutApexEntries(config: Record<string, unknown>): Record<string, unknown> {
+function withoutApexEntries(config: Record<string, unknown>, baseDir?: string): Record<string, unknown> {
   const copy = clone(config)
   for (const key of ["plugins", "plugin"] as const) {
     const list = copy[key]
     if (!Array.isArray(list)) continue
     const rest = list.filter((item) => {
-      if (typeof item === "string") return !isApexPluginName(item)
-      if (Array.isArray(item)) return !isApexPluginName(item[0])
-      if (isPlainObject(item)) return !isApexPluginName(item.package)
+      if (typeof item === "string") return !isApexPluginName(item, baseDir)
+      if (Array.isArray(item)) return !isApexPluginName(item[0], baseDir)
+      if (isPlainObject(item)) return !isApexPluginName(item.package, baseDir)
       return true
     })
     if (rest.length > 0) copy[key] = rest
@@ -175,12 +177,12 @@ export function planEdit(before: string, job: EditJob): string {
   }
   const nodeAt = (path: JSONPath) => findNodeAtLocation(parseTree(text, [], PARSE_OPTIONS)!, path)
 
-  let location = locateApexEntry(text)
+  let location = locateApexEntry(text, job.baseDir)
   if (!location) {
     if (!job.createIfMissing) throw new SettingsWriteError("no-entry", "no apex entry in this file")
     if (!nodeAt(["plugins"])) set(["plugins"], [])
     set(["plugins", -1], { package: job.pluginPackage, options: {} })
-    location = locateApexEntry(text)!
+    location = locateApexEntry(text, job.baseDir)!
   }
 
   // Each form gets an options object: an object entry's `options`, an array entry's second item, or a bare
@@ -209,12 +211,12 @@ export function planEdit(before: string, job: EditJob): string {
   if (parseErrors(text).length > 0) throw new SettingsWriteError("verify", "edited config does not parse: not written")
   const beforeConfig = (parseJsonc(source, [], PARSE_OPTIONS) ?? {}) as Record<string, unknown>
   const afterConfig = (parseJsonc(text, [], PARSE_OPTIONS) ?? {}) as Record<string, unknown>
-  if (canonical(withoutApexEntries(beforeConfig)) !== canonical(withoutApexEntries(afterConfig))) {
+  if (canonical(withoutApexEntries(beforeConfig, job.baseDir)) !== canonical(withoutApexEntries(afterConfig, job.baseDir))) {
     throw new SettingsWriteError("verify", "edit changed content outside the apex entry: not written")
   }
-  const expected = clone(apexOptionsOfText(source))
+  const expected = clone(apexOptionsOfText(source, job.baseDir))
   for (const change of job.changes) setPath(expected, change.path, change.value)
-  const options = apexOptionsOfText(text)
+  const options = apexOptionsOfText(text, job.baseDir)
   if (canonical(options) !== canonical(expected)) throw new SettingsWriteError("verify", "edited options differ from the request: not written")
   try {
     job.validate(options)
@@ -238,7 +240,10 @@ export async function readConfigText(file: string): Promise<string> {
   }
 }
 
-/** Exclusive lock next to the file (`wx`), a few short retries, removed in `finally`. */
+/** A lock older than this is a crashed write: it is removed (same rule as the credential store, core/cred-store.ts). */
+const LOCK_STALE_MS = 30_000
+
+/** Exclusive lock next to the file (`wx`), a few short retries, a stale lock recovered, removed in `finally`. */
 async function withLock<T>(path: string, run: () => Promise<T>): Promise<T> {
   const lock = `${path}.apex.lock`
   let acquired = false
@@ -248,6 +253,17 @@ async function withLock<T>(path: string, run: () => Promise<T>): Promise<T> {
       acquired = true
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+      try {
+        if (Date.now() - (await stat(lock)).mtimeMs > LOCK_STALE_MS) {
+          await rm(lock, { force: true })
+          attempt--
+          continue
+        }
+      } catch {
+        // The lock vanished between the open and the stat: try again.
+        attempt--
+        continue
+      }
       await new Promise((resolve) => setTimeout(resolve, 25))
     }
   }

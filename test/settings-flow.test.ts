@@ -66,7 +66,9 @@ const quiet = () => {
 console.log("free keys: accepted at once, written after the reply")
 {
   const settings = createSettings(deps())
-  const reply = (await settings.set({ scope: "global", changes: [{ path: "plan.minSteps", value: 6 }] })) as any
+  const refusedFirst = (await settings.set({ scope: "global", changes: [{ path: "plan.minSteps", value: 6 }] })) as any
+  check("no apex entry anywhere: the first write needs the person's OK (create-entry)", refusedFirst.code === "create-entry" && !existsSync(globalFile), refusedFirst)
+  const reply = (await settings.set({ scope: "global", createEntry: true, changes: [{ path: "plan.minSteps", value: 6 }] })) as any
   check("status accepted, no pending", reply.status === "accepted" && reply.pending === null, reply)
   check("applies on reload (watcher on by default)", reply.applies === "reload")
   check("not written before the deferred job runs", !existsSync(globalFile))
@@ -188,7 +190,7 @@ console.log("migrate: global opencode-apex.jsonc -> global entry (sensitive thro
 {
   writeFileSync(
     join(globalDir, "opencode-apex.jsonc"),
-    `// old file\n{ "plan": { "minSteps": 8 }, "guard": { "mode": "enforce" }, "obsoleteKey": 1 }\n`,
+    `// old file\n{ "plan": { "minSteps": 8 }, "guard": { "fallback": "deny" }, "obsoleteKey": 1 }\n`,
   )
   const settings = createSettings(deps())
   const reply = (await settings.migrate({ scope: "global" })) as any
@@ -199,7 +201,8 @@ console.log("migrate: global opencode-apex.jsonc -> global entry (sensitive thro
   check("old file kept until the pending change is confirmed", existsSync(join(globalDir, "opencode-apex.jsonc")))
   await settings.confirm({ pendingID: reply.pending.pendingID, nonce: reply.pending.nonce })
   await flush()
-  check("sensitive key moved after confirm", readGlobal().plugins[0].options.guard.mode === "enforce")
+  check("sensitive key moved after confirm", readGlobal().plugins[0].options.guard.fallback === "deny")
+  check("a key the entry already sets is not touched by the migrate", readGlobal().plugins[0].options.guard.mode === "enforce")
   check("old global file renamed to .migrated", !existsSync(join(globalDir, "opencode-apex.jsonc")) && existsSync(join(globalDir, "opencode-apex.jsonc.migrated")))
 }
 
@@ -220,11 +223,11 @@ console.log("migrate: local opencode-apex.jsonc -> project entry, sensitive keys
 
 console.log("migrate: a literal secret is refused, never stored, and the old file is kept")
 {
-  writeFileSync(join(globalDir, "opencode-apex.jsonc"), `{ "plan": { "minSteps": 3 }, "cred": { "kdbx": { "password": "legacy-literal-pw" } } }`)
+  writeFileSync(join(globalDir, "opencode-apex.jsonc"), `{ "tour": { "model": "from-old" }, "cred": { "kdbx": { "password": "legacy-literal-pw" } } }`)
   const settings = createSettings(deps())
   const reply = (await settings.migrate({ scope: "global" })) as any
   check("literal password refused, listed by path", reply.refused?.includes("cred.kdbx.password") && reply.status === "accepted", reply)
-  check("free key still moved", reply.moved.includes("plan.minSteps"))
+  check("free key still moved", reply.moved.includes("tour.model"), reply)
   check("the literal is not in the reply or in storage", !JSON.stringify(reply).includes("legacy-literal-pw") && !JSON.stringify([...storage.entries()]).includes("legacy-literal-pw"))
   await flush()
   check("the literal is not written into opencode.json", !readFileSync(globalFile, "utf-8").includes("legacy-literal-pw"))

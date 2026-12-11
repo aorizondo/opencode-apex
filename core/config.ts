@@ -1026,7 +1026,7 @@ export async function readApexEntries(input: {
       console.warn(`[apex] opencode config invalid (${path}): ${String(error)} — ignored`)
       return
     }
-    const entries = apexPluginEntries(config)
+    const entries = apexPluginEntries(config, dirname(path))
     if (entries.length === 0) return
     out.push({ path, source, trusted, options: entries.reduce<Record<string, unknown>>((acc, e) => deepMerge(acc, e), {}) })
   }
@@ -1051,7 +1051,7 @@ export async function readApexEntries(input: {
   if (env.OPENCODE_CONFIG_CONTENT) {
     try {
       const config = parseConfigText(env.OPENCODE_CONFIG_CONTENT, "OPENCODE_CONFIG_CONTENT")
-      const entries = apexPluginEntries(config)
+      const entries = apexPluginEntries(config, resolve(input.projectDir))
       if (entries.length > 0) {
         out.push({ path: "OPENCODE_CONFIG_CONTENT", source: "content", trusted: true, options: entries.reduce<Record<string, unknown>>((acc, e) => deepMerge(acc, e), {}) })
       }
@@ -1143,21 +1143,22 @@ function pluginBaseName(spec: string): string {
 }
 
 /** True for the apex plugin's package names (`opencode-apex`, `apex`, a path or a version of them). */
-export function isApexPluginName(value: unknown): boolean {
+export function isApexPluginName(value: unknown, baseDir?: string): boolean {
   if (typeof value !== "string") return false
   const name = pluginBaseName(value)
   if (name === "opencode-apex" || name === "apex") return true
-  return isApexPackageDirectory(value)
+  return isApexPackageDirectory(value, baseDir)
 }
 
 /**
  * A local-path plugin entry (a directory, not named apex) counts when its package.json says `opencode-apex`:
  * OpenCode loads such a directory under its own name, so without this apex would not see its own entry.
  */
-function isApexPackageDirectory(spec: string): boolean {
+function isApexPackageDirectory(spec: string, baseDir?: string): boolean {
   if (!(spec.startsWith("file://") || spec.startsWith("/") || spec.startsWith("./") || spec.startsWith("../"))) return false
   try {
-    const dir = spec.startsWith("file://") ? fileURLToPath(spec) : resolve(spec)
+    // `./x` and `../x` count from the config file's folder, as OpenCode resolves them (config/plugin/source.ts:146).
+    const dir = spec.startsWith("file://") ? fileURLToPath(spec) : baseDir ? resolve(baseDir, spec) : resolve(spec)
     const manifest = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { name?: unknown }
     return manifest.name === "opencode-apex"
   } catch {
@@ -1167,9 +1168,10 @@ function isApexPackageDirectory(spec: string): boolean {
 
 /**
  * Apex plugin entries of an opencode.json, one per entry: `plugins: [string | {package, options}]` and the
- * legacy `plugin: [name, {…}]`. An entry without options counts as `{}`.
+ * legacy `plugin: [name, {…}]`. An entry without options counts as `{}`. `baseDir` is the folder of the config
+ * file: relative local-path entries are resolved from it.
  */
-export function apexPluginEntries(config: Record<string, unknown>): Record<string, unknown>[] {
+export function apexPluginEntries(config: Record<string, unknown>, baseDir?: string): Record<string, unknown>[] {
   const found: Record<string, unknown>[] = []
   const entries = [
     ...(Array.isArray(config.plugins) ? config.plugins : []),
@@ -1177,10 +1179,10 @@ export function apexPluginEntries(config: Record<string, unknown>): Record<strin
   ]
   for (const entry of entries) {
     if (Array.isArray(entry)) {
-      if (isApexPluginName(entry[0])) found.push(isPlainObject(entry[1]) ? entry[1] : {})
+      if (isApexPluginName(entry[0], baseDir)) found.push(isPlainObject(entry[1]) ? entry[1] : {})
       continue
     }
-    if (isPlainObject(entry) && isApexPluginName(entry.package)) {
+    if (isPlainObject(entry) && isApexPluginName(entry.package, baseDir)) {
       found.push(isPlainObject(entry.options) ? entry.options : {})
     }
   }

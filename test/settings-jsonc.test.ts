@@ -3,7 +3,7 @@
  * unparsable files are refused; lock and hash conflicts; symlinks; mode; the 0600 backup.
  * Temp dirs only. Run: bun test/settings-jsonc.test.ts
  */
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { parse } from "jsonc-parser"
@@ -135,6 +135,22 @@ console.log("commitEdit: hash conflict, lock, symlink, mode, backup")
   check("lock held elsewhere: locked error", locked)
   check("the foreign lock file is left alone", existsSync(`${file}.apex.lock`))
   rmSync(`${file}.apex.lock`, { force: true })
+
+  // A lock left by a crashed write (older than 30 s, the credential store's rule) is recovered, not a permanent `locked`.
+  writeFileSync(`${file}.apex.lock`, "crashed")
+  const old = new Date(Date.now() - 60_000)
+  utimesSync(`${file}.apex.lock`, old, old)
+  let recovered = true
+  try {
+    await commitEdit(file, sha256(current), planned)
+  } catch {
+    recovered = false
+  }
+  check("stale lock (60 s old) is recovered and the write goes through", recovered && readFileSync(file, "utf-8") === planned)
+  check("the recovered lock is removed afterwards", !existsSync(`${file}.apex.lock`))
+  // Put the file back for the normal write below.
+  writeFileSync(file, current)
+  chmodSync(file, 0o640)
 
   // Normal write: mode kept, backup 0600 with the old text, no lock or temp file left behind.
   await commitEdit(file, sha256(current), planned)
