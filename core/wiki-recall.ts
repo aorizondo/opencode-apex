@@ -489,6 +489,11 @@ export interface SelectInput {
   readonly hints?: readonly (RecallHint & { readonly hash: string })[]
   /** Scanner: a flagged entry is skipped (the wiring step passes scanProposal + FLAG_DIRECTIVE). */
   readonly isFlagged?: (text: string) => boolean
+  /**
+   * Per entry, before it is counted and rendered: returns the entry to show (e.g. with external URLs masked) or
+   * `undefined` to skip it. Runs after `isFlagged`.
+   */
+  readonly prepare?: (entry: WikiEntry) => WikiEntry | undefined
 }
 
 export interface Selection {
@@ -533,9 +538,11 @@ export function selectRecall(input: SelectInput): Selection {
 
   const picked: WikiEntry[] = []
   const taken = new Set<string>()
-  const take = (entry: WikiEntry, cap: number): boolean => {
-    if (items >= opts.maxItems || taken.has(entry.key) || session.seen.has(entry.key)) return false
-    if (flagged(`${entry.title} ${entry.body}`)) return false
+  const take = (original: WikiEntry, cap: number): boolean => {
+    if (items >= opts.maxItems || taken.has(original.key) || session.seen.has(original.key)) return false
+    if (flagged(`${original.title} ${original.body}`)) return false
+    const entry = input.prepare ? input.prepare(original) : original
+    if (!entry) return false
     let content = opts.entryChars
     let line = renderEntryLine(entry, content)
     if (used + line.length + 1 > cap) {

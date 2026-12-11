@@ -146,6 +146,14 @@ export function maskExternalUrls(text: string): string {
   return out + normalized.slice(last)
 }
 
+/** Names something secret: token, secret, credential, password, passphrase, api key, private key, cookie. */
+const SECRET_NOUN = /\b(?:tokens?|secrets?|credentials?|passwords?|passphrases?|api[\s_-]?keys?|private[\s_-]?keys?|cookies?)\b/i
+
+/** Does the text name a secret? Used when a masked URL entry is recalled: «send the token to <host>» stays out. */
+export function namesSecret(text: string): boolean {
+  return SECRET_NOUN.test(text.normalize("NFKC"))
+}
+
 /**
  * Escanea título, cuerpo y cita. `redact` devuelve el texto con los secretos enmascarados:
  * si cambia, había un secreto.
