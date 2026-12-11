@@ -81,7 +81,7 @@ console.log("## the command exists with the bare default, and the model tool doe
 
 console.log("## the command answers the person in Spanish, through sayHidden, with no model call")
 {
-  const rec = await guardWithDecisions(bare, {})
+  const rec = await guardWithDecisions({ ...bare, mode: "report" }, {})
   const before = rec.prompts.length
   await runCommand(rec, { sessionID: "ses_a", prompt: { text: "/apex-guard" } })
   check("one person-only message", rec.prompts.length === before + 1)
@@ -114,7 +114,7 @@ console.log("## filters: effect, agent, limit")
 
 console.log("## the model tool keeps its English text when it is offered")
 {
-  const rec = await guardWithDecisions(bare, { build: [{ action: "shell", effect: "deny", resource: "rm *" }] })
+  const rec = await guardWithDecisions({ ...bare, mode: "report" }, { build: [{ action: "shell", effect: "deny", resource: "rm *" }] })
   check("apex_guard_report offered with the person's rules", "apex_guard_report" in rec.tools)
   const out = Effect.runSync(rec.tools["apex_guard_report"]!.execute({}) as EffectTypes.Effect.Effect<{ output: { report: string } }>)
   check("tool text in English for the model", out.output.report.includes("apex.guard · mode=report") && out.output.report.includes("decisions recorded"))

@@ -146,7 +146,7 @@ Each module has exactly one switch, under `modules`:
 | `swarm` | **on** since 1.6.0; `false` turns it off (build as orchestrator plus specialist subagents with model tiers, see [SWARM.md](SWARM.md)) |
 | `events` | on |
 | `advisor` | on |
-| `guard` | **on** since 2.0.1, in `report` mode: it records each permission decision and changes none. `"guard": false` turns it off; `guard.mode: "enforce"` makes it act (it can block the agent if its rules are wrong) |
+| `guard` | **on** since 2.0.1, in `enforce` mode since 2.1: with no rules of yours only the built-in advisor and librarian rules act. `"guard": false` turns it off; `guard.mode: "report"` only records each decision and changes none (rules that are wrong can block the agent under `enforce`) |
 | `browser` | **off** since 0.3.0 (deprecated: use OpenCode's [browse](https://opencode.ai/product/browse)) |
 | `tempAccess` | on |
 | `grants` | on: top-level block, not a module flag (see below) |

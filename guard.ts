@@ -50,17 +50,16 @@ const ADVISOR_AGENT = "apex-advisor"
 const ADVISOR_TOOL = "apex_advisor_decide"
 
 /**
- * Defaults: nada prohibido salvo lo del advisor, y en modo informe.
+ * Defaults: nada prohibido salvo lo del advisor, y en modo enforce (2.1).
  *
- * Arrancar en `report` es deliberado: un guard recién configurado que empiece
- * denegando rompe la sesión antes de que nadie haya visto una sola regla en
- * acción. Se mira el informe, se ajustan las reglas y entonces se pasa a
- * `enforce`.
+ * Sin reglas del usuario, `enforce` solo aplica lo de serie (el advisor y el
+ * librarian no escriben) y `fallback: "keep"` deja intacto lo que decida el host.
+ * `apex_guard_report` solo se ofrece cuando el usuario escribe sus propias reglas.
  */
 export function createDefaultGuardConfig(): GuardConfigShape & { enabled: boolean } {
   return {
     enabled: false,
-    mode: "report",
+    mode: "enforce",
     fallback: "keep",
     keep: 500,
     agents: {
@@ -239,14 +238,11 @@ export function renderGuardReport(config: GuardConfigShape, live: GuardReport, f
 
 /**
  * The report tool adds schema tokens to every agent, so it is offered only when the person wrote guard
- * rules (`userAgents`, the config without the built-in defaults) or the guard enforces. In report mode with
- * no rules, the report is still recorded; it is read through the tool only once one of those holds.
+ * rules (`userAgents`, the config without the built-in defaults). Without them the report is still
+ * recorded; the person reads it with /apex-guard.
  */
-export function reportToolVisible(
-  config: Pick<GuardConfigShape, "mode">,
-  userAgents: Record<string, unknown> | undefined,
-): boolean {
-  return config.mode === "enforce" || Object.keys(userAgents ?? {}).length > 0
+export function reportToolVisible(userAgents: Record<string, unknown> | undefined): boolean {
+  return Object.keys(userAgents ?? {}).length > 0
 }
 
 export function register(
@@ -261,7 +257,7 @@ export function register(
     const live = cell(config.keep)
     // Subagentes del enjambre: ante un deny no deben rodearlo, sino pedirlo al orquestador.
     const escalate = new Set(options.escalate ?? [])
-    const reportTool = reportToolVisible(config, options.userAgents ?? config.agents)
+    const reportTool = reportToolVisible(options.userAgents ?? config.agents)
 
     yield* Effect.logInfo(
       `[apex.guard] active · mode=${config.mode} · fallback=${config.fallback} · agents with rules: ${

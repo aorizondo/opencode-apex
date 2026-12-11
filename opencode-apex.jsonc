@@ -52,7 +52,7 @@
     // RPC event ingestion: callbacks, webhooks, subscriptions (see "events" below)
     "events": true,
     "advisor": true,
-    // On by default since 2.0.1: report mode records each decision and changes none (guard.mode "enforce" acts)
+    // On by default since 2.0.1. guard.mode defaults to "enforce" since 2.1: with no rules of yours only the built-in advisor/librarian rules act
     "guard": true,
     // Deprecated: use OpenCode's browse for your browser (docs/BROWSER.md)
     "browser": false,

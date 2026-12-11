@@ -96,19 +96,68 @@ export function tourStep(requested: string): string {
   return STEP_ALIASES.get(requested) ?? requested
 }
 
-/** Texto del aviso, según sea instalación o actualización (docs/design/TOUR.md). */
-export function noticeText(kind: NoticeKind, version: string): string {
-  if (kind === "install") {
-    return "apex is active. `/apex-tour` shows you in 3 minutes what it does in your setup."
+/** News of a version since 2.0.1, 3-5 lines each, written from CHANGELOG.md. Keep in version order. */
+const VERSION_NEWS: ReadonlyArray<{ readonly version: string; readonly lines: readonly string[] }> = [
+  {
+    version: "2.0.1",
+    lines: [
+      "guard is on by default, in report mode: it records decisions and changes none (`\"modules\": { \"guard\": false }` turns it off)",
+      "`/apex-guard` shows the guard report to you, in Spanish, with no model call",
+      "project config can no longer switch guard, advisor or cred off: sensitive keys count only from the global file",
+      "an invalid project file is dropped with a warning instead of replacing the whole config",
+      "advisor and learning see your messages again on OpenCode 2.4",
+    ],
+  },
+  {
+    version: "2.1.0",
+    lines: [
+      "credentials are managed by apex (`apex_cred_*` tools); the credential-use MCP server is gone (docs/MIGRATION-2.1.md)",
+      "automations get events from the local `apex` MCP server: `opencode.event`, `apex.event`, `credentials.changed`",
+      "plan: drift notes ride the next turn, and the panel shows each step's owner",
+      "guard starts in enforce mode; with no rules of yours only the built-in advisor and librarian rules act",
+      "subscriptions and callbacks (`apex_subscribe`, `apex_webhook`) are deprecated: use OpenCode automations",
+    ],
+  },
+]
+
+/** The 2.0 default changes, shown once to whoever upgrades from before 2.0.0 (docs/MIGRATION-2.0.md). */
+const LEGACY_2_0_LINES = [
+  "plan is on: `\"modules\": { \"plan\": false }` turns it off",
+  "config event subscriptions are silent notes: `\"deliverAs\": \"prompt\"` wakes the agent",
+  "the daemon starts on first use, not at load",
+  "the memory nudge is off; the dump before compacting is the main save path",
+  "lessons go to the wiki without approval when clean: `\"advisor\": { \"learn\": { \"autoApply\": false } }` restores approval",
+]
+
+/** Compares dotted numeric versions: negative when a is older than b. */
+export function compareVersions(a: string, b: string): number {
+  const pa = a.split(".").map((part) => Number.parseInt(part, 10) || 0)
+  const pb = b.split(".").map((part) => Number.parseInt(part, 10) || 0)
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0)
+    if (diff !== 0) return diff
   }
-  // The top default changes of this version, with the way back; the full list is in docs/MIGRATION-2.0.md.
-  return (
-    `apex ${version} changed some defaults (docs/MIGRATION-2.0.md):\n` +
-    "- plan is on: `\"modules\": { \"plan\": false }` turns it off\n" +
-    "- config event subscriptions are silent notes: `\"deliverAs\": \"prompt\"` wakes the agent\n" +
-    "- the daemon starts on first use, not at load\n" +
-    "- the memory nudge is off; the dump before compacting is the main save path\n" +
-    "- lessons go to the wiki without approval when clean: `\"advisor\": { \"learn\": { \"autoApply\": false } }` restores approval\n" +
-    "`/apex-tour news` (1 min)."
-  )
+  return 0
+}
+
+/**
+ * Texto del aviso, según sea instalación o actualización (docs/design/TOUR.md). An upgrade shows the news of every
+ * version after `previous` up to `version`; with no known `previous` it shows all of them.
+ * The text starts with "[apex · tour]" so the person can tell it from their own messages (core/hidden-messages.ts).
+ */
+export function noticeText(kind: NoticeKind, version: string, previous: string = "0.0.0"): string {
+  if (kind === "install") {
+    return "[apex · tour] apex is active. `/apex-tour` shows you in 3 minutes what it does in your setup."
+  }
+  const blocks: string[] = []
+  if (compareVersions(previous, "2.0.0") < 0 && compareVersions(version, "2.0.0") >= 0) {
+    blocks.push(["apex 2.0.0 changed some defaults (docs/MIGRATION-2.0.md):", ...LEGACY_2_0_LINES.map((line) => `- ${line}`)].join("\n"))
+  }
+  for (const entry of VERSION_NEWS) {
+    if (compareVersions(previous, entry.version) < 0 && compareVersions(entry.version, version) <= 0) {
+      blocks.push([`apex ${entry.version} news (CHANGELOG.md):`, ...entry.lines.map((line) => `- ${line}`)].join("\n"))
+    }
+  }
+  if (blocks.length === 0) blocks.push(`apex ${version} is installed; the changes are in CHANGELOG.md.`)
+  return `[apex · tour] ${blocks.join("\n")}\n\`/apex-tour news\` (1 min).`
 }

@@ -17,6 +17,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { dirname } from "node:path"
 import { readStats, statsFile, statsReport } from "./core/tour-stats.js"
 import { requestTourConfig } from "./ui.js"
+import { sayHidden } from "./core/hidden-messages.js"
 import {
   claimNotice,
   isNoticeSession,
@@ -245,18 +246,13 @@ export function register(
               () => undefined,
             )) as { parentID?: string; agent?: string; metadata?: Record<string, unknown> } | undefined
             if (!isNoticeSession(info, excluded)) return
-            const kind = noticeKind(readTourState(stateFile), deps.version)
+            const previous = readTourState(stateFile)
+            const kind = noticeKind(previous, deps.version)
             if (!kind) return
             if (!claimNotice(dirname(stateFile), deps.version)) return
             writeTourState(stateFile, { version: deps.version })
-            await Effect.runPromise(
-              ctx.session.synthetic({
-                sessionID: sid as never,
-                text: noticeText(kind, deps.version),
-                description: "apex · tour",
-                resume: false,
-              } as never),
-            )
+            // Person-only: never a model turn (core/hidden-messages.ts). A synthetic would reach the model.
+            await sayHidden(ctx, sid, noticeText(kind, deps.version, previous?.version))
           } catch (error) {
             console.error(`[apex.tour] fallo en el aviso, se ignora: ${String(error)}`)
           }

@@ -53,12 +53,12 @@ const fresh = () => {
 
 console.log("sensitive keys: the project file cannot change them")
 {
-  write(projectFile, { modules: { guard: false, advisor: false }, guard: { mode: "enforce" } })
+  write(projectFile, { modules: { guard: false, advisor: false }, guard: { mode: "report" } })
   fresh()
   const c = await load()
   check("project: modules.guard=false is ignored", c.config.modules.guard !== false)
   check("project: modules.advisor=false is ignored", c.config.modules.advisor !== false)
-  check("project: guard.mode=enforce is ignored (default report)", c.config.guard.mode === "report")
+  check("project: guard.mode=report is ignored (default enforce)", c.config.guard.mode === "enforce")
   check("project: one warning per key, naming the file", warned("modules.guard") === 1 && warnings.some((w) => w.includes("project file")))
   rmSync(projectFile, { force: true })
 }
@@ -207,14 +207,14 @@ console.log("defaults-file trick: nothing is read from the project directory")
 {
   const empty = join(root, "empty-global")
   mkdirSync(empty, { recursive: true })
-  write(join(projectDir, "__apex_defaults__.jsonc"), { guard: { mode: "enforce" } })
+  write(join(projectDir, "__apex_defaults__.jsonc"), { guard: { mode: "report" } })
   write(projectFile, { plan: { minSteps: 0 } })
   fresh()
   const c = await loadApexConfig({ projectDir, home, env: { OPENCODE_CONFIG_DIR: empty } })
-  check("no global guard: the project defaults file does not turn guard enforce", c.config.guard.mode === "report")
+  check("no global guard: the project defaults file does not turn guard report", c.config.guard.mode === "enforce")
   const source = readFileSync(join(APEX, "index.ts"), "utf8")
   check("index.ts no longer loads __apex_defaults__", !source.includes("__apex_defaults__"))
-  check("schema defaults: guard.mode report", apexConfigSchema.parse({}).guard.mode === "report")
+  check("schema defaults: guard.mode enforce", apexConfigSchema.parse({}).guard.mode === "enforce")
   rmSync(projectFile, { force: true })
   rmSync(join(projectDir, "__apex_defaults__.jsonc"), { force: true })
 }

@@ -1,7 +1,7 @@
 /**
  * The guard's report tool (apex_guard_report) costs schema tokens on every agent, so it is offered only when
- * the person wrote guard rules or the guard enforces (guard.ts reportToolVisible). With the bare default
- * (report mode, no rules) no tool schema goes to the model; the report is still recorded.
+ * the person wrote guard rules (guard.ts reportToolVisible). With the bare default (enforce, no person rules)
+ * no tool schema goes to the model; the report is still recorded.
  * Run: bun test/guard-report-tool.test.ts
  */
 
@@ -44,19 +44,19 @@ const bare = { ...createDefaultGuardConfig(), enabled: true }
 
 console.log("## reportToolVisible")
 {
-  check("report mode, no rules: hidden", reportToolVisible({ mode: "report" }, {}) === false)
-  check("report mode, rules written by the person: shown", reportToolVisible({ mode: "report" }, { build: [{ action: "shell", effect: "deny" }] }) === true)
-  check("enforce, no rules: shown", reportToolVisible({ mode: "enforce" }, {}) === true)
+  check("no person rules: hidden", reportToolVisible({}) === false)
+  check("rules written by the person: shown", reportToolVisible({ build: [{ action: "shell", effect: "deny" }] }) === true)
+  check("default mode is enforce, still hidden with no person rules", createDefaultGuardConfig().mode === "enforce" && reportToolVisible({}) === false)
 }
 
 console.log("## registration")
 {
-  check("bare default (report, no person rules): the tool is not registered", (await offersReportTool(bare, {})) === false)
+  check("bare default (enforce, no person rules): the tool is not registered", (await offersReportTool(bare, {})) === false)
   check(
     "person's rules: the tool is registered",
     (await offersReportTool(bare, { build: [{ action: "shell", effect: "deny", resource: "rm *" }] })) === true,
   )
-  check("enforce with no person rules: the tool is registered", (await offersReportTool({ ...bare, mode: "enforce" }, {})) === true)
+  check("report mode with no person rules: the tool is not registered", (await offersReportTool({ ...bare, mode: "report" }, {})) === false)
   check("no userAgents given (direct caller): falls back to the config's agents, shown", (await offersReportTool(bare)) === true)
 }
 

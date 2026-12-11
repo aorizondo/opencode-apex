@@ -515,9 +515,8 @@ const guardRuleSchema = z.object({
 })
 
 const guardConfigSchema = z.object({
-  // Arranca en "report": un guard que empieza denegando rompe la sesión antes
-  // de que nadie haya visto una regla en acción.
-  mode: z.enum(["enforce", "report"]).default("report"),
+  // Arranca en "enforce": sin reglas del usuario solo aplica lo de serie (advisor y librarian no escriben).
+  mode: z.enum(["enforce", "report"]).default("enforce"),
   // "keep" = no tocar lo que decidió el host. Ver GuardFallback.
   fallback: z.enum(["allow", "deny", "ask", "keep"]).default("keep"),
   keep: z.number().int().positive().default(500),
@@ -714,7 +713,7 @@ export const apexConfigSchema = z.object({
     librarian: { model: "tier:fast", rotateAfterPasses: 20 },
   })),
   guard: guardConfigSchema.default(() => ({
-    mode: "report" as const,
+    mode: "enforce" as const,
     fallback: "keep" as const,
     keep: 500,
     agents: {},
@@ -1286,7 +1285,7 @@ function legacyWarnings(merged: Record<string, unknown>): string[] {
   }
   // 1.0: `/cred` and its local model moved to credential-use-mcp (extras module).
   if ((merged as { cred?: Record<string, unknown> }).cred?.llm !== undefined) {
-    warnings.push(`[apex] "cred.llm" no longer exists and is ignored (1.0): /cred learn is gone; credentials are managed by credential-use-mcp (extras.credentialUse)`)
+    warnings.push(`[apex] "cred.llm" no longer exists and is ignored (1.0): /cred learn is gone; credentials are managed by apex (cred.*, apex_cred_* tools)`)
   }
   return warnings
 }

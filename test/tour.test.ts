@@ -7,6 +7,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSy
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+// The person-only delivery writes to the apex state directory: keep it in a sandbox.
+process.env.XDG_STATE_HOME = mkdtempSync(join(tmpdir(), "apex-tour-state-"))
+
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 const stats = await import(`${APEX}/core/tour-stats.ts`)
 const state = await import(`${APEX}/core/tour-state.ts`)
@@ -88,7 +91,7 @@ check(
     return text.includes('"plan": false') && text.includes('"deliverAs": "prompt"') && text.includes('"autoApply": false')
   })(),
 )
-check("aviso de actualización: versión de la app y enlace a la guía", state.noticeText("update", "2.0.0").startsWith("apex 2.0.0 changed") && state.noticeText("update", "2.0.0").includes("docs/MIGRATION-2.0.md"))
+check("aviso de actualización: versión de la app y enlace a la guía", state.noticeText("update", "2.0.0").includes("apex 2.0.0 changed") && state.noticeText("update", "2.0.0").includes("docs/MIGRATION-2.0.md"))
 check("aviso: al menos 5 líneas, sin el texto de 1.6.0", state.noticeText("update", "2.0.0").split("\n").length <= 7 && !state.noticeText("update", "2.0.0").includes("1.6.0"))
 check("misma versión → nada", state.noticeKind(state.readTourState(statePath), "1.5.0") === null)
 writeFileSync(statePath, "[]")
@@ -108,6 +111,33 @@ check("sesión advisor (metadata): no", state.isNoticeSession({ metadata: { apex
 check("sesión del tour (metadata): no", state.isNoticeSession({ metadata: { apexTour: true } }) === false)
 check("texto de instalación", state.noticeText("install").includes("apex is active"))
 check("texto de actualización menciona el plan", state.noticeText("update", "2.0.0").includes('"plan": false'))
+
+console.log("\n[aviso por versión]")
+{
+  const { Effect } = await import("effect")
+  const hidden = await import(`${APEX}/core/hidden-messages.ts`)
+  const update = (version: string, previous?: string) => state.noticeText("update", version, previous)
+  const since201 = update("2.1.0", "2.0.1")
+  check("2.1.0 desde 2.0.1: solo las novedades de 2.1.0", since201.includes("apex 2.1.0 news") && !since201.includes("apex 2.0.1 news") && !since201.includes("changed some defaults"), since201)
+  check("2.1.0 desde 2.0.0: novedades de 2.0.1 y 2.1.0", update("2.1.0", "2.0.0").includes("apex 2.0.1 news") && update("2.1.0", "2.0.0").includes("apex 2.1.0 news"))
+  check("2.0.1 desde 1.6.0: texto de 2.0 y novedades de 2.0.1", update("2.0.1", "1.6.0").includes("changed some defaults") && update("2.0.1", "1.6.0").includes("apex 2.0.1 news"))
+  check("2.0.1 desde 2.0.0: solo novedades de 2.0.1, sin texto de 2.0", update("2.0.1", "2.0.0").includes("apex 2.0.1 news") && !update("2.0.1", "2.0.0").includes("changed some defaults"))
+  check("novedades de 2.1.0: cred, enforce y automatizaciones", since201.includes("apex_cred_") && since201.includes("enforce mode") && since201.includes("MCP server"))
+  check("sin versión previa conocida: todas las novedades", update("2.1.0").includes("apex 2.0.1 news") && update("2.1.0").includes("apex 2.1.0 news") && update("2.1.0").includes("changed some defaults"))
+  check("versión sin novedades: una línea que remite al CHANGELOG", update("2.1.5", "2.1.0") === "[apex · tour] apex 2.1.5 is installed; the changes are in CHANGELOG.md.\n`/apex-tour news` (1 min).")
+  check("el aviso empieza por [apex · tour]", since201.startsWith("[apex · tour] ") && state.noticeText("install", "2.1.0").startsWith("[apex · tour] "))
+  check("compareVersions: 2.0.10 > 2.0.9 y 2.0.0 = 2.0.0", state.compareVersions("2.0.10", "2.0.9") > 0 && state.compareVersions("2.0.0", "2.0.0") === 0)
+
+  const tourSource = readFileSync(join(APEX, "tour.ts"), "utf8")
+  check("tour.ts: el aviso sale por sayHidden, nunca por synthetic", tourSource.includes("sayHidden(ctx, sid, noticeText(") && !tourSource.includes("ctx.session.synthetic({\n                sessionID: sid"))
+
+  const prompts: Array<Record<string, unknown>> = []
+  const fakeCtx = { session: { prompt: (input: Record<string, unknown>) => (prompts.push(input), Effect.succeed(undefined)) } }
+  await hidden.sayHidden(fakeCtx as never, "ses_tour", since201)
+  check("entrega: un prompt con resume:false y la marca oculta", prompts.length === 1 && prompts[0]!.resume === false && (prompts[0]!.metadata as Record<string, unknown>)[hidden.HIDDEN_FLAG] === true)
+  const context = [{ metadata: (prompts[0]!.metadata as Record<string, unknown>) }, { metadata: {} }]
+  check("entrega: el filtro del contexto quita el aviso antes del modelo", hidden.dropHidden(context) === 1 && context.length === 1)
+}
 
 // --- Pasos del comando ------------------------------------------------------
 

@@ -37,6 +37,8 @@ All notable changes to `opencode-apex`. Format based on
 - Upgrade note: the librarian session rotates ONCE after upgrading from 2.0, because its prompt text lost the line «Memory tools of other kinds: never.». The advisor prompt text is unchanged, so its session is not rotated. Verified live on OpenCode 2.4.5: with no `agents` config, the served `system` of both agents equals byte for byte what apex writes.
 - Hidden apex agents (`apex-librarian`, `apex-advisor`): apex resolves every `ask` they get (allow if on its allowlist, else deny), with each decision logged. Works with `modules.guard` off. See [docs/AGENTS.md](docs/AGENTS.md).
 - Toolset mode per hidden agent: `strip` by default; `zen-safe` (no native tool denied in config, every native tool an `ask` that the hook decides) when the effective model is a free OpenCode Zen model.
+- Guard starts in `enforce` mode (`guard.mode` defaults to `"enforce"`). With no rules of yours only the built-in advisor and librarian rules act, and `fallback: "keep"` is unchanged. `apex_guard_report` is offered to the model only with your own `guard.agents` rules, no longer because the mode is `enforce`. See [docs/GUARD.md](docs/GUARD.md).
+- Upgrade notice (tour): version-specific news, 3-5 lines per version (2.0.1 and 2.1.0 entries); an upgrade across several versions shows the news since the previous one. Earlier upgrades keep the 2.0 defaults text. It is person-only (`sayHidden`) and never reaches the model.
 
 ### Credentials are managed by apex (2.1)
 - apex is the only writer of the credential KDBX. The `credential-use` MCP server is no longer injected (`extras.ts`). Tools: `apex_cred_list`, `apex_cred_add`, `apex_cred_edit`, `apex_cred_remove`, `apex_cred_show`, `apex_cred_reveal`, `apex_cred_proxy_open`, `apex_cred_proxy_list`, `apex_cred_proxy_close`. Semantics follow credential-use: the person types or checks secrets in a form, approves each reveal, removal and proxy write, and sees secrets through `apex_cred_show` without the model receiving them.
@@ -50,6 +52,8 @@ All notable changes to `opencode-apex`. Format based on
 - Skill `apex-credentials` replaces credential-use's skill; `docs/CRED.md` rewritten; [docs/MIGRATION-2.1.md](docs/MIGRATION-2.1.md).
 
 ### Fixed
+- The upgrade notice no longer goes to the model as a synthetic turn: it is delivered with `sayHidden`, like `/apex-guard`.
+- The `cred.llm` warning names apex credentials (`cred.*`, `apex_cred_*`) instead of credential-use-mcp.
 - `apex_plan_update` `add` keeps the order of items sharing the same `after`.
 - Daemon starts at server start when callbacks exist (`hasRegistryEntries` counts `callbacks/index.json`).
 

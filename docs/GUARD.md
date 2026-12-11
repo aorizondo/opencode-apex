@@ -5,9 +5,10 @@
 
 The guard lets you say, per agent, which tools and paths are allowed, denied or must be
 asked about, and it keeps a report of every decision. It is **on by default** since 2.0.1
-(`modules.guard`), in `report` mode: it only records what it *would* do, and changes no
-permission. With no rules it records decisions and nothing else. `"modules": { "guard": false }`
-turns it off.
+(`modules.guard`), in `enforce` mode since 2.1. With no rules of your own only the built-in
+advisor and librarian rules act (they do not write), and `fallback: "keep"` leaves every other
+host decision untouched. Write your own rules and read the report before tightening them.
+`"modules": { "guard": false }` turns it off.
 
 ## Background: OpenCode V2 permissions in 30 seconds
 
@@ -76,7 +77,7 @@ So a config `deny` cannot be refined per path, cannot be logged, and cannot be r
 ```jsonc
 "modules": { "guard": true },
 "guard": {
-  "mode": "enforce",        // default "report": record only, never change the permission
+  "mode": "enforce",        // default since 2.1; "report" only records, never changes the permission
   "fallback": "keep",       // default "keep": when no rule matches, leave the permission as it is
   "keep": 500,              // default 500: decisions kept in the in-memory report
   "agents": {
@@ -138,10 +139,8 @@ How rules are matched:
 
 ### `mode`
 
-- `report` (default) records the decision but leaves the permission untouched.
-- `enforce` applies it. Start with `report`, read the report, fix the rules, and only then
-  switch to `enforce`. A freshly written guard that starts denying can break a session
-  before you have seen a single rule in action.
+- `enforce` (default since 2.1) applies the decision. With no rules of your own it applies only the built-in advisor and librarian rules.
+- `report` records the decision but leaves the permission untouched. Use it while you write rules: start with `report`, read the report, fix the rules, and only then switch to `enforce`. A freshly written guard that starts denying can break a session before you have seen a single rule in action.
 
 ### `fallback`
 
@@ -203,8 +202,8 @@ the applied effect, any other word is an agent name. The command costs no model 
 reply. It is registered with the guard whatever its rules.
 
 **For the model: the tool `apex_guard_report`.** It returns the same decisions in English. It is registered only when
-you write guard rules (`guard.agents` in your own config) or set `guard.mode` to `enforce`: with the bare default
-(report mode, no rules) no tool schema goes to the model.
+you write guard rules (`guard.agents` in your own config): with the bare default (enforce, no rules of yours)
+no tool schema goes to the model. The person reads the same report with `/apex-guard`.
 - **Inputs:** `limit` (default 40), `agent` and `effect`, which filters by the applied effect.
 - **Output:** text, not JSON. An object with dynamic keys is rejected by OpenCode's tool
   output validator, and a compact table costs far fewer tokens.

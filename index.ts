@@ -252,7 +252,7 @@ export default Plugin.define({
             events: moduleConfigs.events.enabled,
             endpoints: validatedConfig.modules?.endpoints ?? true,
             // The guard line of the apex tools prompt names apex_guard_report: only when that tool is offered.
-            guard: moduleConfigs.guard.enabled && reportToolVisible(moduleConfigs.guard, validatedConfig.guard?.agents ?? {}),
+            guard: moduleConfigs.guard.enabled && reportToolVisible(validatedConfig.guard?.agents ?? {}),
             advisor: moduleConfigs.advisor.enabled,
             plan: planOn,
           },
