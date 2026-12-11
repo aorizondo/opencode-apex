@@ -13,10 +13,11 @@
  * - el servidor MCP Events (daemon/mcp.ts): lo que entra por `events.ingest` se publica
  *   como evento `apex.event` para los triggers `event` de las automations de OpenCode.
  *
- * Tres listeners en 127.0.0.1: control (token del daemon; nunca se publica), webhooks
- * (lo único que apunta el túnel) y MCP (token propio, puerto estable entre arranques porque
- * la config MCP de OpenCode lo apunta). Separarlos es lo que pide OpenTunnel: lo que solo
- * debe ser local, en un listener que nunca se enruta.
+ * Cuatro listeners en 127.0.0.1: control (token del daemon; nunca se publica), webhooks
+ * (lo que apunta el túnel para webhooks y paneles), callbacks (solo /cb/<id>; lo único que
+ * un túnel publica para callbacks, daemon/callbacks.ts) y MCP (token propio, puerto estable
+ * entre arranques porque la config MCP de OpenCode lo apunta). Separarlos es lo que pide
+ * OpenTunnel: lo que solo debe ser local, en un listener que nunca se enruta.
  */
 
 import {
@@ -52,6 +53,7 @@ import {
 } from "./shared.js"
 import { createEventsServer, type EventsServer } from "./mcp.js"
 import { credRoute, CredProxies } from "./cred-proxy.js"
+import { CallbackError, CallbackStore, openStream, receiveCallback, type CallbackRecord } from "./callbacks.js"
 import { isProtectedPort, registerProtectedPort } from "./ports.js"
 import { panelPage, panelRpc, panelRpcPath, panelToken, PANEL_CSP, verifyPanelToken } from "./panel.js"
 import { parseBody, slackChallenge, toIngest, verify, type Headers } from "./webhooks.js"
@@ -66,6 +68,8 @@ const PROVIDERS: readonly WebhookProvider[] = ["github", "stripe", "slack", "hma
 const log = (...parts: unknown[]) => console.log(new Date().toISOString(), ...parts)
 /** Proxies de credenciales (en memoria: un reinicio del daemon los borra). */
 const credProxies = new CredProxies((message) => log(message))
+/** Callbacks (daemon/callbacks.ts): en disco, por directorio. Se carga al arrancar. */
+const callbacks = new CallbackStore(paths.home, () => Date.now(), (message) => log(message))
 
 // ============================================================================
 // Proceso único
@@ -191,6 +195,8 @@ const tunnel = {
 
 let hooksPort = 0
 let controlPort = 0
+/** Listener de callbacks: solo /cb/<id>. Es el único que un túnel puede publicar para callbacks. */
+let callbacksPort = 0
 
 function routeTable(): Record<string, string | { target: string; proxyProtocol: ProxyProtocol }> {
   const routes: Record<string, string | { target: string; proxyProtocol: ProxyProtocol }> = {}
@@ -200,6 +206,8 @@ function routeTable(): Record<string, string | { target: string; proxyProtocol: 
   for (const hook of registry.webhooks) routes[hook.route] = `127.0.0.1:${hooksPort}`
   // Los paneles del plan también: su página y su proxy viven en el listener de webhooks.
   for (const panel of registry.panels) routes[panel.route] = `127.0.0.1:${hooksPort}`
+  // Callbacks públicos: su ruta apunta al listener de callbacks, nunca al de control.
+  for (const cb of callbacks.all()) if (cb.route) routes[cb.route] = `127.0.0.1:${callbacksPort}`
   return routes
 }
 
@@ -388,12 +396,16 @@ function sweep(): void {
     save()
     void syncRoutes()
   }
+  // Mensajes de callbacks sin leer y caducados (7 días por defecto).
+  callbacks.sweep(now)
   // Los proxies de credenciales caducados fuera; los vivos mantienen el daemon despierto.
   credProxies.sweep(now)
   const empty =
     registry.tunnels.length === 0 &&
     registry.webhooks.length === 0 &&
     registry.panels.length === 0 &&
+    callbacks.count() === 0 &&
+    callbacks.streams() === 0 &&
     credProxies.count() === 0 &&
     (events?.streams() ?? 0) === 0
   idleSince = empty ? (idleSince ?? now) : null
@@ -505,6 +517,103 @@ function newId(prefix: string): string {
   return `${prefix}_${randomToken(6)}`
 }
 
+/** URL local de un callback (solo 127.0.0.1: el listener de callbacks). */
+function localCallbackUrl(id: string): string {
+  return `http://127.0.0.1:${callbacksPort}/cb/${id}`
+}
+
+/** URL pública (su ruta del túnel) si el callback es público y el túnel conoce su nombre. */
+function publicCallbackUrl(cb: CallbackRecord): string | undefined {
+  return cb.route && tunnel.hostname ? `https://${cb.route}.${tunnel.hostname}/cb/${cb.id}` : undefined
+}
+
+function callbackInfo(cb: CallbackRecord) {
+  return {
+    id: cb.id,
+    name: cb.name,
+    verify: cb.verify,
+    url: localCallbackUrl(cb.id),
+    publicUrl: publicCallbackUrl(cb),
+    pending: callbacks.pendingCount(cb.id),
+    dropped: cb.dropped,
+    createdAt: cb.createdAt,
+  }
+}
+
+/**
+ * API de callbacks (control, Bearer). Todo va por directorio: en GET y DELETE en la query,
+ * en POST en el cuerpo. Devuelve false si la ruta no es de callbacks.
+ */
+async function callbackApi(
+  request: IncomingMessage,
+  response: ServerResponse,
+  method: string,
+  url: URL,
+  body: Record<string, unknown>,
+): Promise<boolean> {
+  const path = url.pathname
+  const dirOf = (): string => {
+    const directory = method === "POST" ? body.directory : url.searchParams.get("directory")
+    if (typeof directory !== "string" || directory.length === 0) throw new HttpError(400, "directory is required")
+    return directory
+  }
+
+  if (path === "/v1/callbacks/stream" && method === "GET") {
+    openStream(request, response, callbacks, dirOf(), url.searchParams.get("after"))
+    return true
+  }
+  if (path === "/v1/callbacks/messages" && method === "GET") {
+    const limit = Math.min(Math.max(Number(url.searchParams.get("limit") ?? 20) || 20, 1), 100)
+    const messages = callbacks.messages(dirOf(), {
+      callback: url.searchParams.get("callback") || undefined,
+      messageID: url.searchParams.get("messageID") || undefined,
+      limit,
+    })
+    send(response, 200, { messages })
+    return true
+  }
+  if (path === "/v1/callbacks/ack" && method === "POST") {
+    const ids = body.messageIDs
+    if (!Array.isArray(ids) || ids.length > 1000 || ids.some((id) => typeof id !== "string"))
+      throw new HttpError(400, "messageIDs: an array of up to 1000 message ids")
+    send(response, 200, { acked: callbacks.ack(dirOf(), ids as string[]) })
+    return true
+  }
+  if (path === "/v1/callbacks" && method === "POST") {
+    const cb = callbacks.create({ ...body, directory: dirOf() }, () => pickRoute(undefined))
+    if (cb.route) void syncRoutes()
+    await knownHostname()
+    send(response, 201, {
+      id: cb.id,
+      name: cb.name,
+      url: localCallbackUrl(cb.id),
+      publicUrl: publicCallbackUrl(cb),
+      secretFile: cb.secretFile,
+      verify: cb.verify,
+      tokenIn: cb.tokenIn,
+    })
+    return true
+  }
+  if (path === "/v1/callbacks" && method === "GET") {
+    const directory = dirOf()
+    await knownHostname()
+    send(response, 200, { callbacks: callbacks.list(directory).map(callbackInfo) })
+    return true
+  }
+  if (path.startsWith("/v1/callbacks/") && method === "DELETE") {
+    const cb = callbacks.find(dirOf(), decodeURIComponent(path.slice("/v1/callbacks/".length)))
+    if (!cb) {
+      send(response, 200, { deleted: false })
+      return true
+    }
+    callbacks.remove(cb)
+    if (cb.route) void syncRoutes()
+    send(response, 200, { deleted: true })
+    return true
+  }
+  return false
+}
+
 async function control(request: IncomingMessage, response: ServerResponse, token: string): Promise<void> {
   const url = new URL(request.url ?? "/", "http://127.0.0.1")
   const method = request.method ?? "GET"
@@ -523,8 +632,9 @@ async function control(request: IncomingMessage, response: ServerResponse, token
       version: VERSION,
       pid: process.pid,
       startedAt: info.startedAt,
-      ports: { control: controlPort, hooks: hooksPort, mcp: mcp?.port ?? null },
+      ports: { control: controlPort, hooks: hooksPort, callbacks: callbacksPort, mcp: mcp?.port ?? null },
       mcp: { streams: events?.streams() ?? 0, error: mcpError },
+      callbacks: { count: callbacks.count(), streams: callbacks.streams() },
       proxies: credProxies.count(),
       tunnel: tunnelStatus(),
       tunnels: registry.tunnels.map(publicTunnel),
@@ -575,6 +685,10 @@ async function control(request: IncomingMessage, response: ServerResponse, token
   if (url.pathname.startsWith("/v1/cred/")) {
     const reply = await credRoute(credProxies, method, url.pathname, url.searchParams, body)
     return send(response, reply.status, reply.body)
+  }
+
+  if (url.pathname.startsWith("/v1/callbacks")) {
+    if (await callbackApi(request, response, method, url, body)) return
   }
 
   if (kind === "tunnels") {
@@ -769,7 +883,7 @@ async function hooks(request: IncomingMessage, response: ServerResponse): Promis
 function wrap(handler: (request: IncomingMessage, response: ServerResponse) => Promise<void>) {
   return (request: IncomingMessage, response: ServerResponse) => {
     handler(request, response).catch((error) => {
-      const status = error instanceof HttpError ? error.status : 500
+      const status = error instanceof HttpError || error instanceof CallbackError ? error.status : 500
       if (status === 500) log("request error:", error)
       send(response, status, { error: String((error as Error).message ?? error) })
     })
@@ -790,6 +904,7 @@ function listen(server: Server): Promise<number> {
 let info: DaemonInfo
 let controlServer: Server
 let hooksServer: Server
+let callbacksServer: Server
 let sweeper: ReturnType<typeof setInterval>
 let closing = false
 let mcp: McpInfo | null = null
@@ -851,6 +966,7 @@ async function shutdown(code: number): Promise<never> {
     }
     controlServer?.close()
     hooksServer?.close()
+    callbacksServer?.close()
     await events?.close().catch(() => undefined)
     mcpServer?.stop(true)
     save()
@@ -874,8 +990,17 @@ async function main(): Promise<void> {
   const token = randomToken(24)
   controlServer = createServer(wrap((request, response) => control(request, response, token)))
   hooksServer = createServer(wrap(hooks))
+  // Solo /cb/<id>. Sin registrar como protegido: es el puerto que un túnel puede publicar.
+  callbacksServer = createServer((request, response) => {
+    receiveCallback(callbacks, request, response).catch(() => {
+      if (!response.headersSent) response.writeHead(500)
+      response.end()
+    })
+  })
+  callbacks.load()
   controlPort = await listen(controlServer)
   hooksPort = await listen(hooksServer)
+  callbacksPort = await listen(callbacksServer)
   registerProtectedPort(controlPort, "control")
   registerProtectedPort(hooksPort, "webhooks and panels")
   startMcp()
@@ -883,7 +1008,7 @@ async function main(): Promise<void> {
   writePrivate(paths.info, JSON.stringify(info))
   save()
   log(
-    `apex daemon ${VERSION} pid ${process.pid} · control 127.0.0.1:${controlPort} · hooks 127.0.0.1:${hooksPort} · mcp ${mcp ? `127.0.0.1:${mcp.port}` : "off"}`,
+    `apex daemon ${VERSION} pid ${process.pid} · control 127.0.0.1:${controlPort} · hooks 127.0.0.1:${hooksPort} · callbacks 127.0.0.1:${callbacksPort} · mcp ${mcp ? `127.0.0.1:${mcp.port}` : "off"}`,
   )
 
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => void shutdown(0))
