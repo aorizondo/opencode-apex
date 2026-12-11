@@ -101,6 +101,8 @@ function getModuleConfigs(userConfig: ApexConfig): ModuleConfigs {
       quotaCooldownMinutes: userConfig.swarm?.quotaCooldownMinutes,
       stateFile: userConfig.swarm?.stateFile,
       tiers: userConfig.swarm?.tiers,
+      // With the swarm off, the advisor module blocks a librarian quota failure (one owner per failure).
+      swarmOn: userConfig.modules?.swarm ?? true,
       // Aviso de orden: la revisión de aprendizaje debe correr antes de idle-compact (LEARN.md).
       idleCompactAfterMinutes: userConfig.modules?.idleCompact ? (userConfig.idleCompact?.afterMinutes ?? 50) : undefined,
     },
@@ -109,10 +111,10 @@ function getModuleConfigs(userConfig: ApexConfig): ModuleConfigs {
     // `agents` se mezcla por agente: la config validada siempre trae `agents: {}` y,
     // con un spread plano, borraba las reglas por defecto de apex-advisor.
     guard: {
-      ...createDefaultGuardConfig(),
+      ...createDefaultGuardConfig(userConfig.advisor?.learn?.wiki?.dir),
       ...userConfig.guard,
-      agents: mergeGuardAgents(createDefaultGuardConfig().agents, userConfig.guard?.agents),
-      // On by default since 2.0.1, in report mode: it records decisions and changes none. `false` turns it off.
+      agents: mergeGuardAgents(createDefaultGuardConfig(userConfig.advisor?.learn?.wiki?.dir).agents, userConfig.guard?.agents),
+      // On by default, in enforce mode since 2.1 (report mode records decisions and changes none). `false` turns it off.
       enabled: userConfig.modules?.guard ?? true,
     },
     // Obsoleto desde 0.3.0, desactivado por defecto: para usar tu navegador está `browse`
@@ -180,7 +182,7 @@ export default Plugin.define({
 
       // Aprendizaje que el guard impediría (oracle, 8): se avisa en el log, no se cambia la regla.
       if (moduleConfigs.advisor.enabled && (validatedConfig.advisor?.learn?.enabled ?? true)) {
-        for (const warning of learnBlockers(moduleConfigs.guard)) console.warn(`[apex.learn] ${warning}`)
+        for (const warning of learnBlockers(moduleConfigs.guard, validatedConfig.advisor?.learn?.wiki?.dir ?? defaultWikiDir())) console.warn(`[apex.learn] ${warning}`)
       }
 
       // --- Bus: feed OpenCode events into the apex event buffer ---

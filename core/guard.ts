@@ -50,8 +50,8 @@ export interface GuardRule {
   readonly effect: GuardEffect
   readonly reason?: string
   /**
-   * Reglas de serie de apex (createDefaultGuardConfig). Una regla de serie `allow` nunca levanta un
-   * `deny` de entrada (oracle, 4): solo la configuración de la persona puede soltar lo que el host prohíbe.
+   * Reglas de serie de apex (createDefaultGuardConfig). Solo resuelven `ask`: una regla de serie `allow` nunca
+   * levanta un `deny` de entrada (oracle, 4) y una `deny` nunca baja un `allow` de entrada.
    */
   readonly origin?: "default"
 }
@@ -226,10 +226,14 @@ export function decide(
       return { effect: "allow", incoming: query.incoming, reason: "stop a process this task started", resource: query.resources[0] }
     }
   }
-  // Una regla de serie `allow` no levanta un `deny` de entrada (oracle, 4).
+  // Built-in rules only settle `ask`: a default `allow` never lifts an incoming `deny` (oracle, 4), and a
+  // default `deny` never turns an incoming `allow` into `deny`, so the person's own allows (native
+  // `agents.<id>.permissions`) and a custom wiki dir stay as they came.
   const rules = policyFor(config, query.agent).filter(
     (rule) =>
-      matches(rule.action, query.action) && !(rule.origin === "default" && rule.effect === "allow" && query.incoming === "deny"),
+      matches(rule.action, query.action) &&
+      !(rule.origin === "default" && rule.effect === "allow" && query.incoming === "deny") &&
+      !(rule.origin === "default" && rule.effect === "deny" && query.incoming === "allow"),
   )
   // Sin recursos el permiso sigue siendo evaluable: se trata como "*".
   const resources = query.resources.length > 0 ? query.resources : ["*"]

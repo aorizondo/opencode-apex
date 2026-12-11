@@ -182,8 +182,10 @@ export interface TechnicalList {
 const TECHNICAL_KEY: Record<TechnicalList["name"], string> = { advisor: "advisor.model", librarian: "advisor.librarian.model" }
 
 /**
- * Lista técnica degradada: su primer candidato falta en el catálogo o su proveedor está bloqueado
- * por cuota. Devuelve ese primer candidato y lo que corre ahora; undefined si está sana o vacía.
+ * Lista técnica degradada: su primer candidato falta en el catálogo (la misma prueba que los niveles del
+ * enjambre). Un bloqueo temporal por cuota no cuenta: vence solo y `apex_swarm_models status` ya lo muestra.
+ * `blocked` solo decide lo que corre ahora. Devuelve ese primer candidato y lo que corre ahora; undefined si
+ * está sana o vacía.
  */
 export function technicalDegraded(
   list: TechnicalList,
@@ -191,14 +193,14 @@ export function technicalDegraded(
   blocked: ReadonlySet<string>,
 ): { lost: string; now: ModelChoice | null } | undefined {
   const first = list.candidates.map(parseModel).find((choice) => choice !== null)
-  if (!first || (catalog.has(refOf(first)) && !blocked.has(first.providerID))) return undefined
+  if (!first || catalog.has(refOf(first))) return undefined
   return { lost: formatModel(first), now: pickModel(list.candidates, catalog, blocked) }
 }
 
 export interface Assessment {
   /** Niveles cuyo primer candidato ya no está en el catálogo. */
   readonly degraded: ReadonlyArray<{ tier: Tier; lost: string; now: ModelChoice | null }>
-  /** Listas técnicas (advisor, bibliotecario) cuyo primer candidato falta en el catálogo o tiene el proveedor bloqueado. */
+  /** Listas técnicas (advisor, bibliotecario) cuyo primer candidato falta en el catálogo (un bloqueo por cuota no cuenta). */
   readonly degradedTechnical: ReadonlyArray<{ name: TechnicalList["name"]; tiered: boolean; lost: string; now: ModelChoice | null }>
   /** Modelos con tools que no estaban en la última revisión (solo si toca revisar). */
   readonly fresh: readonly string[]
@@ -814,7 +816,10 @@ export function register(
       lines.push(`fallback providers (replacements without asking): ${(config.fallbackProviders ?? []).join(", ") || "none"}`)
       for (const list of technical.filter((entry) => entry.candidates.length > 0)) {
         const degraded = catalog && technicalDegraded(list, catalog, blockedSet(learned))
-        lines.push(`${list.name} model → ${formatModel(pickModel(list.candidates, catalog, blockedSet(learned)))}${degraded ? " · first choice missing or quota-blocked" : ""}`)
+        // A quota block is not "degraded" (maintenance ignores it) but status still shows it.
+        const firstChoice = list.candidates.map(parseModel).find((choice) => choice !== null)
+        const quotaBlocked = !degraded && firstChoice !== undefined && blockedSet(learned).has(firstChoice.providerID)
+        lines.push(`${list.name} model → ${formatModel(pickModel(list.candidates, catalog, blockedSet(learned)))}${degraded ? " · first choice missing" : quotaBlocked ? " · first choice quota-blocked" : ""}`)
       }
       lines.push("", "TIERS (candidates in order; ✓ in catalog, ✗ missing; → in use):")
       for (const tier of usedTiers) {

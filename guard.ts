@@ -52,19 +52,22 @@ const ADVISOR_TOOL = "apex_advisor_decide"
 /**
  * Defaults: nada prohibido salvo lo del advisor, y en modo enforce (2.1).
  *
+ * `wikiDir` is the configured librarian wiki dir (`advisor.learn.wiki.dir`).
  * Sin reglas del usuario, `enforce` solo aplica lo de serie (el advisor y el
  * librarian no escriben) y `fallback: "keep"` deja intacto lo que decida el host.
+ * Built-in rules only settle `ask` (core/guard.ts, decide).
  * `apex_guard_report` solo se ofrece cuando el usuario escribe sus propias reglas.
  */
-export function createDefaultGuardConfig(): GuardConfigShape & { enabled: boolean } {
+export function createDefaultGuardConfig(wikiDir: string = defaultWikiDir()): GuardConfigShape & { enabled: boolean } {
+  const wikiRoot = wikiDir.replace(/\/+$/, "")
   return {
     enabled: false,
     mode: "enforce",
     fallback: "keep",
     keep: 500,
     agents: {
-      // Reglas de serie: marcadas `origin: "default"`, así que un `allow` de aquí nunca levanta un
-      // `deny` de entrada (guard.ts decide; oracle, 4).
+      // Built-in rules: marked `origin: "default"`, so they only settle `ask`: an `allow` here never lifts an
+      // incoming `deny` and a `deny` never turns an incoming `allow` into `deny` (core/guard.ts decide; oracle, 4).
       [ADVISOR_AGENT]: [
         { action: "*", effect: "deny", reason: "the advisor only decides; it does not touch the workspace", origin: "default" },
         // Swarm advice is for build and plan only, as for subagents (core/swarm-policy.ts).
@@ -85,10 +88,10 @@ export function createDefaultGuardConfig(): GuardConfigShape & { enabled: boolea
         { action: LIBRARIAN_LEARN_TOOL, effect: "allow", origin: "default" },
         // Consolidación de la wiki (learn.ts): solo dentro de un pase vigente, lo comprueba la tool.
         { action: LIBRARIAN_REWRITE_TOOL, effect: "allow", origin: "default" },
-        // Lectura de la wiki por defecto (con otra `learn.wiki.dir`, añade la regla en la config).
+        // Read access to the configured wiki dir (`advisor.learn.wiki.dir`, default `defaultWikiDir()`).
         // La raíz de la wiki y lo que hay debajo: `/**` no casa con la raíz misma.
         ...["read", "glob", "grep", "list", "external_directory"].flatMap((action) =>
-          [`${defaultWikiDir()}/**`, defaultWikiDir()].map((resource) => ({
+          [`${wikiRoot}/**`, wikiRoot].map((resource) => ({
             action,
             resource,
             effect: "allow" as const,

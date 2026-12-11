@@ -85,6 +85,7 @@ import {
   blockAdvisorProvider,
   chooseAdvisorModel,
   handleAdvisorQuotaFailure,
+  handleLibrarianQuotaFailure,
   LIBRARIAN_DEFAULT_SPEC,
   DEFAULT_FAILOVER,
   providerOf,
@@ -261,6 +262,11 @@ export interface AdvisorConfig {
    */
   quotaCooldownMinutes?: number
   stateFile?: string
+  /**
+   * `modules.swarm` (index.ts). With the swarm on, swarm.ts blocks a librarian quota failure; with it off
+   * (`false`) this module does, so each failure has one owner. Default on.
+   */
+  swarmOn?: boolean
   /** System prompt del agente advisor (por defecto el protocolo allow/deny) */
   system?: string
   /** Plantilla de la PETICIÓN al advisor ({{requestID}}, {{action}}, {{resources}}, …) */
@@ -921,6 +927,26 @@ export function register(
         const e = event as { type?: unknown; data?: { sessionID?: unknown; error?: { type?: unknown; status?: unknown } } }
         const sessionID = String(e.data?.sessionID ?? "")
         if (!sessionID) return
+        // Librarian quota failure with the swarm off: nobody else blocks it (swarm.ts owns it when on). One claim of
+        // its own, process-wide: the librarian's note is process-scoped too (core/hidden-agent.ts).
+        if (e.type === "session.execution.failed" && (config.swarmOn ?? true) === false) {
+          const noted = hiddenSessionModel(LIBRARIAN_AGENT_ID, sessionID)
+          if (noted && claimForInstance(event, "advisor.librarianFailed")) {
+            const errorInfo = e.data?.error ?? {}
+            const blockedProvider = handleLibrarianQuotaFailure(
+              {
+                swarmOn: false,
+                error: { type: String(errorInfo.type ?? "error"), status: typeof errorInfo.status === "number" ? errorInfo.status : undefined },
+                noted,
+              },
+              { block: (provider) => blockAdvisorProvider(provider, Date.now(), stateFile, quotaCooldownMs) },
+            )
+            if (blockedProvider) {
+              console.warn(`[apex.advisor] ${blockedProvider} out of quota (librarian); out of rotation until the cooldown ends`)
+              return
+            }
+          }
+        }
         // Un turno se trata una sola vez por proceso (core/event-claim.ts). El turno de una sesión de la
         // persona es de su directorio: las instancias ajenas no lo reclaman. El del advisor es de proceso.
         // También cuenta como turno del advisor el que viene de su directorio, por si el registro se perdió.

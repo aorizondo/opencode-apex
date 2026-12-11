@@ -205,5 +205,41 @@ const quotaError = { type: "provider.quota" }
   }
 }
 
+// ===========================================================================
+console.log("\n## Librarian quota failure: one owner (swarm on → swarm.ts, swarm off → advisor.ts)")
+{
+  const blocked: string[] = []
+  const block = (p: string) => void blocked.push(p)
+  check(
+    "swarm on: advisor.ts leaves it to the swarm",
+    F.handleLibrarianQuotaFailure({ swarmOn: true, error: quotaError, noted: "libp/x" }, { block }) === undefined && blocked.length === 0,
+    blocked,
+  )
+  check(
+    "swarm off: advisor.ts blocks the provider of the librarian session's model",
+    F.handleLibrarianQuotaFailure({ swarmOn: false, error: quotaError, noted: "libp/x" }, { block }) === "libp" && same(blocked, ["libp"]),
+    blocked,
+  )
+  const before = blocked.length
+  check(
+    "swarm off, not a quota failure: nothing blocked",
+    F.handleLibrarianQuotaFailure({ swarmOn: false, error: { type: "provider.rate-limit", status: 429 }, noted: "libp/x" }, { block }) === undefined && blocked.length === before,
+  )
+  check(
+    "swarm off, no model note: nothing blocked",
+    F.handleLibrarianQuotaFailure({ swarmOn: false, error: quotaError }, { block }) === undefined && blocked.length === before,
+  )
+
+  const { claimForInstance } = await import(`${APEX}/core/event-claim.ts`)
+  const event = { id: "evt_librarian_quota_once", type: "session.execution.failed", data: { sessionID: "ses_lib_once", error: quotaError } }
+  const once: string[] = []
+  for (let i = 0; i < 2; i++)
+    if (claimForInstance(event, "advisor.librarianFailed"))
+      F.handleLibrarianQuotaFailure({ swarmOn: false, error: quotaError, noted: "libonce/x" }, { block: (p: string) => void once.push(p) })
+  check("two claims of the same failure: one block", same(once, ["libonce"]), once)
+  // Both claim keys are independent: the librarian claim does not consume the swarm's or the advisor's.
+  check("the swarm and advisor.turn claims stay available", claimForInstance(event, "swarm.failed") && claimForInstance(event, "advisor.turn"))
+}
+
 console.log(`\n${passed} pasan, ${failed} fallan`)
 if (failed > 0) process.exit(1)

@@ -113,9 +113,9 @@ const VERSION_NEWS: ReadonlyArray<{ readonly version: string; readonly lines: re
     lines: [
       "credentials are managed by apex (`apex_cred_*` tools); the credential-use MCP server is gone (docs/MIGRATION-2.1.md)",
       "automations get events from the local `apex` MCP server: `opencode.event`, `apex.event`, `credentials.changed`",
-      "plan: drift notes ride the next turn, and the panel shows each step's owner",
       "guard starts in enforce mode; with no rules of yours only the built-in advisor and librarian rules act",
-      "subscriptions and callbacks (`apex_subscribe`, `apex_webhook`) are deprecated: use OpenCode automations",
+      "Desktop: Settings → apex edits every setting; `opencode-apex.jsonc` is deprecated (docs/MIGRATION-2.1.md)",
+      "`apex_subscribe` and `apex_webhook` are deprecated: use OpenCode automations, and `apex_callback_create` for incoming callbacks",
     ],
   },
 ]

@@ -241,6 +241,23 @@ export function handleAdvisorQuotaFailure(
   return provider
 }
 
+/**
+ * Quota failure in a librarian session (advisor.ts, `session.execution.failed`). One owner per failure: the swarm
+ * (swarm.ts, onExecutionFailed) blocks it when the module is on; with `modules.swarm: false` nobody would, so
+ * advisor.ts does. Blocks the provider of THAT session's model (its note, `applyLibrarianModel`). Returns the
+ * blocked provider; undefined if the swarm owns it, it is not a quota failure or no model is known. The event is
+ * handled once per process: the caller claims `advisor.librarianFailed` (core/event-claim.ts) first.
+ */
+export function handleLibrarianQuotaFailure(
+  input: { readonly swarmOn: boolean; readonly error: { readonly type: string; readonly status?: number }; readonly noted?: string },
+  deps: { readonly block: (providerID: string) => void },
+): string | undefined {
+  if (input.swarmOn || !input.noted || !isQuotaFailure(input.error)) return undefined
+  const provider = providerOf(input.noted)
+  deps.block(provider)
+  return provider
+}
+
 /** Estado para `/advisor-stats` y los tests. */
 export interface FailoverSnapshot {
   readonly failures: number

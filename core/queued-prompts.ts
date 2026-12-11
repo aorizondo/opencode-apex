@@ -64,7 +64,10 @@ export function noteQueuedPrompt(
     if (!text) return
     pruneExpired(now)
     const messageID = typeof event.messageID === "string" ? event.messageID : undefined
-    const list = [...(buffers.get(event.sessionID) ?? []), { messageID, text, at: now }]
+    const current = buffers.get(event.sessionID) ?? []
+    // The hook can fire twice for one message: a messageID that is already buffered is not buffered again.
+    if (messageID !== undefined && current.some((entry) => entry.messageID === messageID)) return
+    const list = [...current, { messageID, text, at: now }]
     while (list.length > queuedLimit) list.shift()
     buffers.set(event.sessionID, list)
   } catch {
@@ -74,8 +77,8 @@ export function noteQueuedPrompt(
 
 /**
  * The queued texts of a root that the context does not show yet, oldest first, at most `max` (the newest).
- * An entry leaves the buffer once its message appears in `session.context`: by message ID when the hook gave
- * one and the context carries IDs, otherwise by text. Expired entries are dropped too.
+ * An entry leaves the buffer once its message appears in `session.context`: when either its message ID (if the
+ * hook gave one) or its text is in the context. Expired entries are dropped too.
  */
 export function takePendingQueued(
   rootID: string,
@@ -86,7 +89,7 @@ export function takePendingQueued(
   const list = buffers.get(rootID) ?? []
   const kept = list.filter((entry) => {
     if (now - entry.at > QUEUED_TTL_MS) return false
-    if (entry.messageID !== undefined && context.hasIDs) return !context.ids.has(entry.messageID)
+    if (entry.messageID !== undefined && context.hasIDs && context.ids.has(entry.messageID)) return false
     return !context.texts.has(entry.text)
   })
   if (kept.length > 0) buffers.set(rootID, kept)

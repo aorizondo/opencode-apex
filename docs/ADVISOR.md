@@ -160,7 +160,11 @@ The advisor module is **on by default** (`modules.advisor`). Set `"advisor": fal
   tier, the same ones the swarm uses: learned, then your `swarm.tiers`, then the defaults
   (`core/model-tiers.ts`). Without `swarm.tiers`, the list is the default one.
 - A quota failure in the advisor's session blocks the provider of the model that session ran on. The
-  librarian picks its model again before every pass, so a block takes effect without a restart.
+  librarian picks its model again before every pass, so a block takes effect without a restart. A quota failure
+  in the librarian's session is blocked by the swarm module; with `modules.swarm: false` the advisor module blocks
+  it, so every failure has one owner. A temporary quota block does not make the advisor or librarian list
+  "degraded" in the swarm maintenance note (only a first candidate missing from the catalog does);
+  `apex_swarm_models status` still shows the blocked providers.
 - a list, tried in order: `["opencode-go/deepseek-v4.1-flash", "tier:fast"]`.
 
 The first candidate whose provider is not blocked by a quota failure is used. Unset means

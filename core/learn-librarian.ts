@@ -584,17 +584,20 @@ export function registerLibrarianRewriteTool(
  * Avisos de lo que el guard impediría al aprendizaje (oracle, 8). Solo cuenta el guard que
  * aplica (`enabled` y `mode: "enforce"`); en `report` no bloquea nada.
  */
-export function learnBlockers(guard: GuardConfigShape & { enabled?: boolean }): string[] {
+export function learnBlockers(guard: GuardConfigShape & { enabled?: boolean }, wikiDir: string = defaultWikiDir()): string[] {
   if (!guard.enabled || guard.mode !== "enforce") return []
   const paths = { projectDir: "/", home: "/" }
-  const needed: [agent: string, tool: string, purpose: string][] = [
-    ["apex-advisor", "apex_advisor_hint", "give hints"],
-    [LIBRARIAN_AGENT_ID, LIBRARIAN_STAGE_TOOL, "queue its decisions"],
-    [LIBRARIAN_AGENT_ID, LIBRARIAN_LEARN_TOOL, "record what it learns"],
-    [LIBRARIAN_AGENT_ID, LIBRARIAN_REWRITE_TOOL, "consolidate the wiki"],
+  const wikiRoot = wikiDir.replace(/\/+$/, "")
+  const needed: [agent: string, tool: string, resource: string, purpose: string][] = [
+    ["apex-advisor", "apex_advisor_hint", "*", "give hints"],
+    [LIBRARIAN_AGENT_ID, LIBRARIAN_STAGE_TOOL, "*", "queue its decisions"],
+    [LIBRARIAN_AGENT_ID, LIBRARIAN_LEARN_TOOL, "*", "record what it learns"],
+    [LIBRARIAN_AGENT_ID, LIBRARIAN_REWRITE_TOOL, "*", "consolidate the wiki"],
+    // Reads under the configured wiki dir (`advisor.learn.wiki.dir`), not only the default one.
+    [LIBRARIAN_AGENT_ID, "read", `${wikiRoot}/index.md`, "read the wiki"],
   ]
-  return needed.flatMap(([agent, tool, purpose]) => {
-    const effect = decide(guard, { agent, action: tool, resources: ["*"], incoming: "allow", opaque: false }, paths).effect
+  return needed.flatMap(([agent, tool, resource, purpose]) => {
+    const effect = decide(guard, { agent, action: tool, resources: [resource], incoming: "allow", opaque: false }, paths).effect
     return effect === "allow" ? [] : [`guard sets ${agent} (${tool}) to ${effect}: learning cannot ${purpose}`]
   })
 }

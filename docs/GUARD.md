@@ -5,8 +5,8 @@
 
 The guard lets you say, per agent, which tools and paths are allowed, denied or must be
 asked about, and it keeps a report of every decision. It is **on by default** since 2.0.1
-(`modules.guard`), in `enforce` mode since 2.1. With no rules of your own only the built-in
-advisor and librarian rules act (they do not write), and `fallback: "keep"` leaves every other
+(`modules.guard`), in `enforce` mode since 2.1. With no rules of your own only the
+[built-in rules](#built-in-rules) act, and `fallback: "keep"` leaves every other
 host decision untouched. Write your own rules and read the report before tightening them.
 `"modules": { "guard": false }` turns it off.
 
@@ -139,7 +139,7 @@ How rules are matched:
 
 ### `mode`
 
-- `enforce` (default since 2.1) applies the decision. With no rules of your own it applies only the built-in advisor and librarian rules.
+- `enforce` (default since 2.1) applies the decision. With no rules of your own it applies only the [built-in rules](#built-in-rules).
 - `report` records the decision but leaves the permission untouched. Use it while you write rules: start with `report`, read the report, fix the rules, and only then switch to `enforce`. A freshly written guard that starts denying can break a session before you have seen a single rule in action.
 
 ### `fallback`
@@ -160,6 +160,23 @@ call to be allowed: a single resource left at `ask` keeps the whole call at `ask
 
 When the guard denies a call in `enforce` mode, the message reads
 `⛔ apex.guard: <reason> [<rule>]`.
+
+## Built-in rules
+
+apex ships these rules (`createDefaultGuardConfig`). They are the only ones that act when you wrote none:
+
+- **`apex-advisor`**: deny everything except `execute` and its own tools (`apex_advisor_decide`, `apex_advisor_answer`,
+  `apex_advisor_hint`, `apex_advisor_card`). It does not touch the workspace.
+- **`apex-librarian`**: deny everything except `execute`, `apex_librarian_stage`, `apex_librarian_learn` and
+  `apex_librarian_rewrite`, plus reading the wiki: `read`, `glob`, `grep`, `list` and `external_directory` under
+  the configured wiki folder (`advisor.learn.wiki.dir`, `<state>/apex/wiki` by default). It never writes.
+- **Every agent (`*`)**: allow `apex_advisor_ask` and `apex_session_card`, which only ask or read.
+- **Automatic `kill` allow**: a `kill <pid>` is allowed, with no rule, when every PID is a process this task started
+  (checked by start time, command line and parent or session; see [design/PLAN.md](design/PLAN.md)).
+
+Built-in rules only settle `ask`. A built-in `allow` never lifts a `deny` that came in, and a built-in `deny` never
+turns an incoming `allow` into a `deny`, so an `allow` you wrote in `agents.<id>.permissions` is left alone. A rule
+you write in `guard.agents` is added after the built-in ones and wins (last match).
 
 ## Order: guard first, then advisor
 

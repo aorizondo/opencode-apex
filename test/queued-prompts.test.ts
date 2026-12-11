@@ -73,6 +73,32 @@ console.log("\n## without message IDs the text matches")
   QUEUED.resetQueuedPrompts(4)
 }
 
+console.log("\n## either the message ID or the text removes the entry")
+{
+  // The context carries IDs, but the admitted message has another ID: the text still matches.
+  QUEUED.noteQueuedPrompt(prompt("ses_root", "msg_q8", "añade un test"))
+  const byText = await block([{ id: "msg_other", type: "user", text: "añade un test" }], "ses_root")
+  check("same text under another ID: shown once, not queued", byText.split("añade un test").length === 2 && !byText.includes("(queued)"), byText)
+  check("the entry is gone afterwards (text)", (await block([], "ses_root")) === "")
+  QUEUED.resetQueuedPrompts(4)
+
+  // The ID matches although the admitted text differs (the host rewrote it): the ID still removes it.
+  QUEUED.noteQueuedPrompt(prompt("ses_root", "msg_q9", "añade un test"))
+  const byID = await block([{ id: "msg_q9", type: "user", text: "añade un test (editado)" }], "ses_root")
+  check("same ID with other text: not shown as queued", !byID.includes("(queued)"), byID)
+  check("the entry is gone afterwards (ID)", (await block([], "ses_root")) === "")
+  QUEUED.resetQueuedPrompts(4)
+}
+
+console.log("\n## a messageID already buffered is skipped")
+{
+  QUEUED.noteQueuedPrompt(prompt("ses_root", "msg_d1", "primera vez"))
+  QUEUED.noteQueuedPrompt(prompt("ses_root", "msg_d1", "primera vez"))
+  const out = await block([], "ses_root")
+  check("a repeated hook for one message shows one queued line", out.split("primera vez").length === 2, out)
+  QUEUED.resetQueuedPrompts(4)
+}
+
 console.log("\n## synthetic and automation prompts are ignored")
 {
   QUEUED.noteQueuedPrompt(prompt("ses_root", "msg_q4", "nota de apex", { apexDelivered: "note" }))

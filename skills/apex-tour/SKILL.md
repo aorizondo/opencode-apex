@@ -71,13 +71,26 @@ every step can be skipped; `/apex-tour <step>` teaches one step.
    a form the agent never sees, and that the agent can use it through a proxy
    (`apex_cred_*`, skill apex-credentials). Do not ask for a real secret in chat.
 
-7. **What changed** (update mode only). Give the top changes of 2.0 in at most 5 short
-   lines, then point to `docs/MIGRATION-2.0.md` in the apex package:
+7. **What changed** (update mode only). Cover the versions the person upgraded across: 2.0 (only if they
+   come from before 2.0.0), 2.0.1 and 2.1. At most 5 short lines per version; the tour's upgrade notice already
+   lists the version news, so add detail only on what they ask. Point to `docs/MIGRATION-2.0.md` and
+   `docs/MIGRATION-2.1.md` in the apex package.
+   2.0:
    - plan is on: `"modules": { "plan": false }` turns it off;
    - config event subscriptions are silent notes: `"deliverAs": "prompt"` (or `resume: true`) wakes the agent;
    - the daemon starts on first use, not at load;
    - the memory nudge is off; the dump before compacting is the main save path;
    - lessons go to the wiki without approval when clean: `"advisor": { "learn": { "autoApply": false } }` restores approval.
+   2.0.1:
+   - guard is on, in report mode (`"modules": { "guard": false }` turns it off); `/apex-guard` shows its report;
+   - project config can no longer switch guard, advisor or cred off: sensitive keys count only from the global file;
+   - an invalid project file is dropped with a warning instead of replacing the whole config.
+   2.1:
+   - credentials are managed by apex (`apex_cred_*`); the credential-use MCP server is gone;
+   - automations get events from the local `apex` MCP server (`opencode.event`, `apex.event`, `credentials.changed`);
+   - guard starts in enforce mode: rules you wrote now apply, `"guard": { "mode": "report" }` restores the old behaviour;
+   - Desktop: Settings → apex edits every setting; `opencode-apex.jsonc` is deprecated, a project apex entry no longer replaces the global options;
+   - `apex_subscribe` and `apex_webhook` are deprecated: use OpenCode automations, and `apex_callback_create` for incoming callbacks.
    Explain the model failure messages if the person asks.
 
 8. **Your configuration.** List the modules that are off, what each would gain, and what
