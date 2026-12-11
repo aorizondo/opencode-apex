@@ -31,7 +31,7 @@ const dir = mkdtempSync(join(tmpdir(), "apex-activation-"))
 interface Msg {
   id: string
   type: string
-  payload?: { text: string }
+  text?: string
   content?: unknown[]
 }
 
@@ -47,7 +47,7 @@ function ctxWith(messages: Msg[], switches: unknown[] = [], failSwitch = false) 
   } as never
 }
 
-const userMsg = (id: string, text: string): Msg => ({ id, type: "user", payload: { text } })
+const userMsg = (id: string, text: string): Msg => ({ id, type: "user", text })
 const agentMsg = (id: string, text: string): Msg => ({ id, type: "assistant", content: [{ type: "text", text }] })
 
 try {

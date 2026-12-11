@@ -101,9 +101,9 @@ check("id de propuesta corto y con prefijo", /^prop_[0-9a-f]{10}$/.test(PROP.pro
 console.log("\n## Conteo desde el cursor")
 
 const items = ACT.activityItems([
-  { id: "m1", type: "user", payload: { text: "uno" } },
+  { id: "m1", type: "user", text: "uno" },
   { id: "m2", type: "assistant", content: [{ type: "tool", name: "read", state: { status: "completed", input: {} } }, { type: "tool", name: "read", state: { status: "completed", input: {} } }] },
-  { id: "m3", type: "user", payload: { text: "dos" } },
+  { id: "m3", type: "user", text: "dos" },
 ])
 const counts = ACT.countAfter(items, "m1")
 check("cuenta lo posterior al cursor", counts.userTurns === 1 && counts.toolCalls === 2, JSON.stringify(counts))

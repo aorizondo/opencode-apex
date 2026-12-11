@@ -71,8 +71,8 @@ try {
 
   P.recordApexPrompt(dir, "ses_e", "aviso del evento", NOW)
   const messages = [
-    { id: "m1", type: "user", time: NOW - 5000, payload: { text: "hola, persona" } },
-    { id: "m2", type: "user", time: NOW, payload: { text: "aviso del evento" } },
+    { id: "m1", type: "user", time: NOW - 5000, text: "hola, persona" },
+    { id: "m2", type: "user", time: NOW, text: "aviso del evento" },
     { id: "m3", type: "assistant", content: [{ type: "text", text: "listo" }] },
   ]
   const isEvent = (message: { time?: unknown }, text: string) => P.isApexDelivered(text, A.messageTimeMs(message.time), P.apexPromptEntries(dir, NOW))
@@ -90,8 +90,8 @@ try {
   const t0 = Date.now()
   P.recordApexPrompt(dir, "ses_root", "aviso del evento", t0)
   const live = [
-    { id: "m1", type: "user", time: t0 - 5000, payload: { text: "hola, persona" } },
-    { id: "m2", type: "user", time: t0 + 1000, payload: { text: "aviso del evento" } },
+    { id: "m1", type: "user", time: t0 - 5000, text: "hola, persona" },
+    { id: "m2", type: "user", time: t0 + 1000, text: "aviso del evento" },
   ]
   const ctx = {
     session: {

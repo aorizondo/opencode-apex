@@ -12,15 +12,34 @@ All notable changes to `opencode-apex`. Format based on
   is written by the repository or by the agent. Sensitive settings (`SENSITIVE_CONFIG_PATHS` in `core/config.ts`:
   module switches for guard, advisor, redact, cred, tempAccess, endpoints, automations, events, extras and browser;
   the whole blocks `redact`, `cred`, `guard`, `advisor`, `grants`, `extras`; `events.server`, `events.tools`,
-  `swarm.autoAllow`, `swarm.fallbackProviders`, `browser` connection and TLS keys, `tour.demos`) now count only from
-  the global sources: `<config>/opencode/opencode-apex.jsonc`, the apex entry of the global `opencode.json`
-  (`OPENCODE_CONFIG` or the XDG path) and `OPENCODE_CONFIG_CONTENT`. Before, a project file could switch guard or
-  advisor off, and inline `grants.allow` was trusted.
-  **Behaviour change:** a sensitive value from the plugin options or the project file that differs from the global
+  `swarm.autoAllow`, `swarm.fallbackProviders`, `swarm.stateFile`, `browser` connection and TLS keys, `tour.demos`)
+  now count only from the trusted sources: the global `opencode-apex.jsonc`, the apex entries of
+  `opencode.json(c)` in the global directory, `OPENCODE_CONFIG` (an extra file) and `OPENCODE_CONFIG_CONTENT`.
+  The global directory is `OPENCODE_CONFIG_DIR`, else `XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`.
+  Before, a project file could switch guard or advisor off, and inline `grants.allow` was trusted.
+  **Behaviour change:** a sensitive value from the plugin options or the project file that differs from the trusted
   one is ignored, with one warning per key and source. Non-sensitive keys keep their precedence.
+- **An invalid project file can no longer replace the config.** It used to throw, and apex then read
+  `<project>/__apex_defaults__.jsonc` as the whole config (or fell back to plain defaults, which turned guard
+  `enforce` off). Now a failing level is dropped with a warning (project file, then plugin options, then the
+  global file), defaults come from the schema only, and nothing is read from the project directory. A non-object
+  value where an object is required (`"modules": null`) is dropped with a warning.
 - **kdbxweb no longer pulls @xmldom/xmldom 0.7.x** (XML injection on serialisation, parser DoS). `dist/kdbxweb.cjs`,
   built by `scripts/build-kdbx.mjs`, bundles kdbxweb with @xmldom/xmldom 0.8.15 and sets no global `DOMParser`.
-  `core/kdbx.ts` loads it and checks the xmldom version. Apex only reads KDBX files.
+  `core/kdbx.ts` loads it and checks the xmldom version. Apex only reads KDBX files. kdbxweb and @xmldom/xmldom are
+  now devDependencies: consumers no longer install them.
+
+### Fixed
+
+- Advisor and learning did not see the person's messages on OpenCode 2.4 (message shape). OpenCode 2.4 returns user
+  text at the top level of `session.context` messages; apex read `payload.text`. Readers now accept both shapes:
+  the advisor conversation, the activity for the advisor and the librarian (`[user]`, `[event]`), and `[step N]`
+  pairing of delegated children.
+
+### Notes
+
+- Unsupported for sensitive keys: `{env:VAR}` and `{file:path}` in the trusted files are not expanded (see
+  docs/CONFIG.md, "Sensitive keys").
 
 ## [2.0.0] — 2026-12-10
 

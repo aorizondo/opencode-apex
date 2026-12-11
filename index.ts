@@ -24,7 +24,7 @@
 import { Plugin } from "@opencode/plugin/effect"
 import { Effect, Stream } from "effect"
 import { homedir } from "node:os"
-import { loadApexConfig, loadConfig, type ApexConfig } from "./core/config.js"
+import { apexConfigSchema, loadApexConfig, type ApexConfig } from "./core/config.js"
 import { emit as busEmit } from "./core/bus.js"
 import { register as registerRedact, createDefaultRedactConfig, type RedactConfig } from "./redact.js"
 import { register as registerCred, createDefaultCredConfig, type CredConfig } from "./cred.js"
@@ -141,6 +141,7 @@ export default Plugin.define({
       // Sensitive keys (SENSITIVE_CONFIG_PATHS) count only from the global sources. See core/config.ts.
       const home = homedir()
       const projectDir = ctx.location.directory
+      // Never reads the project directory for defaults: a failure falls back to the schema defaults.
       const loaded = yield* Effect.tryPromise(() =>
         loadApexConfig({
           projectDir,
@@ -149,20 +150,18 @@ export default Plugin.define({
         }),
       ).pipe(
         Effect.catch((error) =>
-          Effect.logWarning(`[apex] invalid configuration, using defaults: ${String(error)}`).pipe(
+          Effect.logWarning(`[apex] configuration failed, using schema defaults: ${String(error)}`).pipe(
             Effect.andThen(
-              Effect.promise(() =>
-                loadApexConfig({ projectDir, home, options: undefined }).catch(() => ({
-                  config: undefined as unknown as ApexConfig,
-                  sources: { inline: false, global: false, local: false },
-                  paths: { global: "", local: "" },
-                })),
-              ),
+              Effect.succeed({
+                config: apexConfigSchema.parse({}) as ApexConfig,
+                sources: { inline: false, global: false, local: false },
+                paths: { global: "", local: "" },
+              }),
             ),
           ),
         ),
       )
-      const validatedConfig = loaded.config ?? (yield* Effect.promise(() => loadConfig(`${projectDir}/__apex_defaults__.jsonc`)))
+      const validatedConfig = loaded.config
       yield* Effect.logInfo(
         `[apex] config: inline=${loaded.sources.inline} global=${loaded.sources.global} local=${loaded.sources.local} · global=${loaded.paths.global} · local=${loaded.paths.local}`,
       )

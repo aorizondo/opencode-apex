@@ -26,12 +26,17 @@ the `plugins` list:
 }
 ```
 
-OpenCode reads `opencode.json` from two places:
+OpenCode reads `opencode.json` from several places. The ones that matter here:
 
 | File | Applies to |
 | --- | --- |
-| `~/.config/opencode/opencode.json` (global) | every project |
+| `<global dir>/opencode.json` (global) | every project |
 | `<project>/opencode.json` (project) | that project only |
+| `$OPENCODE_CONFIG` (extra file, when set) | added on top of the global directory |
+
+The global directory is `$OPENCODE_CONFIG_DIR` when set, else `$XDG_CONFIG_HOME/opencode`, else
+`~/.config/opencode`. `/etc/opencode` (the system directory) and the per-project overlay under
+the global directory are **not trusted** by apex for sensitive keys.
 
 When both exist, OpenCode does **not** merge their plugin options: the apex entry in the
 project file replaces the global one as a whole, and the plugin gets only that one
@@ -43,8 +48,8 @@ its own cache (`~/.cache/opencode/npm/`); you do not run `npm install` yourself.
 apex accepts its settings through two *channels*:
 
 1. **Its own config files**, named `opencode-apex.jsonc`:
-   - **global**: `~/.config/opencode/opencode-apex.jsonc` (`$XDG_CONFIG_HOME` is
-     honoured: `$XDG_CONFIG_HOME/opencode/opencode-apex.jsonc`);
+   - **global**: `<global dir>/opencode-apex.jsonc`, where the global dir is `$OPENCODE_CONFIG_DIR`,
+     else `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`;
    - **local**: `<project>/.opencode/opencode-apex.jsonc`.
 2. **Inline options**: the `options` object of the apex entry in `opencode.json`
    (example above).
@@ -69,18 +74,29 @@ to differ, use the two `opencode-apex.jsonc` files for the parts that matter.
 ### Sensitive keys: global sources only
 
 Some keys weaken protection or widen what agents may do. They count **only** from the
-trusted global sources:
+trusted sources, lowest to highest:
 
-1. the global file `~/.config/opencode/opencode-apex.jsonc`;
-2. the apex entry of the global OpenCode config: `$OPENCODE_CONFIG` when set, otherwise
-   `$XDG_CONFIG_HOME/opencode/opencode.json(c)` (or `~/.config/opencode/opencode.json(c)`).
-   Both `plugins: [{ "package", "options" }]` and the legacy `plugin: [name, { … }]` forms count;
-3. `OPENCODE_CONFIG_CONTENT`, when set.
+1. the global file `<global dir>/opencode-apex.jsonc`;
+2. the apex entry of `<global dir>/opencode.json(c)`. Both `plugins: [{ "package", "options" }]`
+   and the legacy `plugin: [name, { … }]` forms count;
+3. `$OPENCODE_CONFIG`, when set: an extra file read on top of the global directory. It is
+   trusted, so a value there comes from your environment. Setting it through direnv makes it
+   trusted too: it needs `direnv allow` in that directory, which is your decision;
+4. `OPENCODE_CONFIG_CONTENT`, when set.
 
-A sensitive value that arrives from the inline options or from the local file, and differs
+Sensitive values in these files are read raw. `{env:VAR}` and `{file:path}` are **not
+expanded** in trusted files (unsupported for sensitive keys): the placeholder stays literal,
+so the value differs from what OpenCode would see or fails validation. Use literal values.
+
+A sensitive value that arrives from the inline options or from the project file, and differs
 from the trusted value (or has none), is **ignored**. apex logs one warning per key and
 source, for example `"guard.mode" from project file … is ignored`. A sensitive value that
-equals the trusted one is accepted silently.
+equals the trusted one is accepted silently. A non-object value where an object is required
+(`"modules": null` in the project file) is dropped with a warning.
+
+If a level makes the configuration invalid, apex drops it and loads the rest, warning each time:
+first the project file, then the plugin options, then the global file. With nothing valid left,
+the schema defaults apply. apex never reads defaults from the project directory.
 
 Sensitive paths (`SENSITIVE_CONFIG_PATHS` in `core/config.ts`; a path covers its whole subtree):
 
@@ -98,6 +114,7 @@ Sensitive paths (`SENSITIVE_CONFIG_PATHS` in `core/config.ts`; a path covers its
 | `modules.browser`, `browser.cdpUrl`, `browser.headers`, `browser.caFile`, `browser.insecureSkipVerify` | connects to a browser, with its headers and TLS trust |
 | `grants` | dynamic permissions: pre-approved rules, profile and grant sources |
 | `swarm.autoAllow`, `swarm.fallbackProviders` | auto-allows agent actions and pre-approves replacement providers |
+| `swarm.stateFile` | chooses the file apex writes its swarm and advisor state to |
 | `tour.demos` | gates the signed webhook demo that sends a request |
 
 Set these in `<config>/opencode/opencode-apex.jsonc` or in the global `opencode.json`.

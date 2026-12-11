@@ -130,7 +130,7 @@ await delegate("ses_root", "[step 1] leer la configuración", "explore")
 check("[step 1] en execute.before → en curso", planOf("ses_root").steps[0].status === "in-progress")
 
 sessions.ses_child1 = { parentID: "ses_root", agent: "explore" }
-messages.ses_child1 = [{ type: "user", payload: { text: "[step 1] leer la configuración" } }]
+messages.ses_child1 = [{ type: "user", text: "[step 1] leer la configuración" }]
 await offer("session.execution.started", { sessionID: "ses_child1" })
 check("execution.started enlaza la hija al paso", planOf("ses_root").steps[0].childSessionID === "ses_child1")
 await offer("session.execution.succeeded", { sessionID: "ses_child1" })
@@ -138,14 +138,14 @@ check("execution.succeeded → entregado", planOf("ses_root").steps[0].status ==
 
 await delegate("ses_root", "[step 2] migrar el esquema", "fixer")
 sessions.ses_child2 = { parentID: "ses_root", agent: "fixer" }
-messages.ses_child2 = [{ type: "user", payload: { text: "[step 2] migrar el esquema" } }]
+messages.ses_child2 = [{ type: "user", text: "[step 2] migrar el esquema" }]
 await offer("session.execution.started", { sessionID: "ses_child2" })
 await offer("session.inbox.enqueued", { item: { payload: { text: "ses_child2 informe\nNEEDS\nkind: user\nquestion: ¿borro la tabla vieja?" } } })
 check("NEEDS del informe → bloqueado con su tipo", planOf("ses_root").steps[1].status === "blocked" && planOf("ses_root").steps[1].note === "user", planOf("ses_root").steps[1])
 
 await delegate("ses_root", "[step 3] verificar", "explore")
 sessions.ses_child3 = { parentID: "ses_root", agent: "explore" }
-messages.ses_child3 = [{ type: "user", payload: { text: "[step 3] verificar" } }]
+messages.ses_child3 = [{ type: "user", text: "[step 3] verificar" }]
 await offer("session.execution.started", { sessionID: "ses_child3" })
 await offer("session.execution.failed", { sessionID: "ses_child3", error: { type: "provider" } })
 check("execution.failed → fallido con el tipo", planOf("ses_root").steps[2].status === "failed" && planOf("ses_root").steps[2].note === "provider")

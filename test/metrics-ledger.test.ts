@@ -68,7 +68,7 @@ check("member format", formatRef({ providerID: "p", id: "m", variant: "high" }) 
 // --- Tokens from fake messages -------------------------------------------
 
 const fake = [
-  { type: "user", payload: { text: "[step 2] encargo" } },
+  { type: "user", text: "[step 2] encargo" },
   { type: "assistant", tokens: { input: 100, output: 20, reasoning: 5, cache: { read: 300, write: 40 } }, cost: 0.25 },
   { type: "assistant", tokens: null },
   { type: "assistant", tokens: { input: 50, output: 10, reasoning: 0, cache: { read: 0, write: 0 } }, cost: 0.5 },
@@ -78,7 +78,7 @@ const sums = sumTokens(fake)
 check("sums the completed assistant messages", sums.turns === 2)
 check("sums input, output, reasoning and cache", JSON.stringify(sums.tokens) === JSON.stringify({ input: 150, output: 30, reasoning: 5, cacheRead: 300, cacheWrite: 40 }), sums)
 check("sums the messages' cost", sums.costUSD === 0.75)
-check("no assistant, no tokens", sumTokens([{ type: "user", payload: { text: "hola" } }]).tokens === undefined)
+check("no assistant, no tokens", sumTokens([{ type: "user", text: "hola" }]).tokens === undefined)
 check("first user message", firstUserText(fake) === "[step 2] encargo")
 check("text without a redactor passes as is", scrubText("hola", 300) === "hola")
 

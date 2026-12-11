@@ -38,7 +38,7 @@ const ADV = SESSION.ACTIVITY_CURSOR_KEY
 interface Msg {
   id: string
   type: string
-  payload?: { text: string }
+  text?: string
   content?: unknown[]
 }
 
@@ -50,7 +50,7 @@ function ctxWith(messages: Msg[]) {
   } as never
 }
 
-const userMsg = (id: string, text: string): Msg => ({ id, type: "user", payload: { text } })
+const userMsg = (id: string, text: string): Msg => ({ id, type: "user", text })
 const agentMsg = (id: string, text: string): Msg => ({ id, type: "assistant", content: [{ type: "text", text }] })
 const toolMsg = (id: string, name: string, input: unknown, status = "completed", message?: string): Msg => ({
   id,
@@ -195,7 +195,7 @@ try {
   // =========================================================================
   console.log("\n## Contexto de conversación: últimos N con topes, lo más reciente")
 
-  const conv = (texts: string[]) => texts.map((text, i) => ({ id: `u${i}`, type: "user", payload: { text } }))
+  const conv = (texts: string[]) => texts.map((text, i) => ({ id: `u${i}`, type: "user", text }))
   const ctxConv = (texts: string[]) => ctxWith(conv(texts) as never) as never
   const manyShort = Array.from({ length: 13 }, (_, i) => `consulta ${i} sobre el módulo`)
   const block1 = await SESSION.buildConversationContext(ctxConv(manyShort), { rootID: "r", maxMessages: 10 })
