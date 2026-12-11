@@ -16,13 +16,13 @@ const M = await import(`${APEX}/core/model-tiers.ts`)
 
 let passed = 0
 let failed = 0
-const check = (name: string, ok: boolean, detail = "") => {
+const check = (name: string, ok: boolean, detail: unknown = "") => {
   if (ok) {
     passed++
     console.log(`  ✓ ${name}`)
   } else {
     failed++
-    console.log(`  ✗ ${name}${detail ? ` — ${detail}` : ""}`)
+    console.log(`  ✗ ${name}${detail ? ` — ${typeof detail === "string" ? detail : JSON.stringify(detail)}` : ""}`)
   }
 }
 
@@ -34,8 +34,30 @@ console.log("\n## Candidatos de modelo (advisor.model)")
 check("modelo suelto → él mismo", same(F.advisorCandidates("opencode/big-pickle"), ["opencode/big-pickle"]))
 check("sin configuración → ninguno (modelo por defecto de OpenCode)", F.advisorCandidates(undefined).length === 0)
 check(
-  "tier:fast → candidatos del nivel, en orden",
+  "tier:fast sin swarm.tiers → los de fábrica, en orden",
   same(F.advisorCandidates("tier:fast"), [...new Set(M.DEFAULT_TIERS.fast)]),
+)
+check(
+  "tier:fast sigue swarm.tiers configurado (antes ignoraba la configuración)",
+  same(
+    F.advisorCandidates("tier:fast", null, { fast: ["custom/a#low", "custom/b#low"] }),
+    ["custom/a#low", "custom/b#low", ...M.DEFAULT_TIERS.fast],
+  ),
+)
+check(
+  "tier:fast con swarm.tiers: lo aprendido va primero, luego lo configurado",
+  same(
+    F.advisorCandidates("tier:fast", { tiers: { fast: ["learned/x#low"] }, known: [] }, { fast: "custom/a#low" }).slice(0, 2),
+    ["learned/x#low", "custom/a#low"],
+  ),
+)
+check(
+  "tier:fast con swarm.tiers: el nivel configurado sustituye a un fast de fábrica como primero",
+  F.advisorCandidates("tier:fast", null, { fast: ["custom/a#low"] })[0] === "custom/a#low",
+)
+check(
+  "tier:orchestrator sin configurar sigue de fábrica aunque haya otro nivel configurado",
+  same(F.advisorCandidates("tier:orchestrator", null, { fast: ["custom/a#low"] }), [...new Set(M.DEFAULT_TIERS.orchestrator)]),
 )
 check("nivel desconocido → se descarta", F.advisorCandidates("tier:nope").length === 0)
 check(
@@ -117,5 +139,71 @@ F.noteAdvisorModel("opencode/big-pickle")
 check("modelo en uso anotado", F.advisorModelInUse() === "opencode/big-pickle")
 
 // ===========================================================================
+// ===========================================================================
+console.log("\n## Modelos técnicos del mantenimiento (solo módulos encendidos)")
+
+const off = F.technicalSpecs({ advisorOn: false, learnOn: true, advisorModel: "opencode/a", librarianModel: "tier:fast" })
+check("advisor apagado: ni advisor ni bibliotecario se revisan", off.advisor === undefined && off.librarian === undefined)
+const noLearn = F.technicalSpecs({ advisorOn: true, learnOn: false, advisorModel: "opencode/a" })
+check("aprendizaje apagado: el advisor sí, el bibliotecario no", noLearn.advisor === "opencode/a" && noLearn.librarian === undefined)
+const defaults = F.technicalSpecs({ advisorOn: true, learnOn: true })
+check("sin configurar: el bibliotecario revisa tier:fast, el advisor nada", defaults.librarian === "tier:fast" && defaults.advisor === undefined)
+const custom = F.technicalSpecs({ advisorOn: true, learnOn: true, librarianModel: ["opencode/b", "tier:deep"] })
+check("bibliotecario configurado: su lista", same(custom.librarian, ["opencode/b", "tier:deep"]))
+check(
+  "specIsTiered: solo si la primera entrada es un nivel",
+  F.specIsTiered("tier:fast") && F.specIsTiered(["tier:deep", "x/y"]) && !F.specIsTiered("opencode/a") && !F.specIsTiered(undefined) && !F.specIsTiered(["x/y", "tier:fast"]),
+)
+
+// ===========================================================================
+console.log("\n## Fallo de cuota en una sesión del advisor")
+
+const recorder = () => {
+  const c = { blocked: [] as string[], advanced: 0 }
+  const deps = { block: (p: string) => void c.blocked.push(p), advance: () => void c.advanced++ }
+  return { c, deps }
+}
+const quotaError = { type: "provider.quota" }
+{
+  const { c, deps } = recorder()
+  const got = F.handleAdvisorQuotaFailure({ error: quotaError, noted: "notaprov/x", inUse: "usoprov/y" }, deps)
+  check("con nota: bloquea el proveedor de la nota, no el del advisor en uso", got === "notaprov" && same(c.blocked, ["notaprov"]) && c.advanced === 1, c)
+}
+{
+  const { c, deps } = recorder()
+  const got = F.handleAdvisorQuotaFailure({ error: quotaError, inUse: "usoprov/y" }, deps)
+  check("sin nota: cae al modelo del advisor en uso", got === "usoprov" && same(c.blocked, ["usoprov"]), c)
+}
+{
+  const { c, deps } = recorder()
+  const got = F.handleAdvisorQuotaFailure({ error: quotaError }, deps)
+  check("sin modelo conocido: no bloquea nada", got === undefined && c.blocked.length === 0 && c.advanced === 0, c)
+}
+{
+  const { c, deps } = recorder()
+  const got = F.handleAdvisorQuotaFailure({ error: { type: "provider.rate-limit", status: 429 }, noted: "p/x" }, deps)
+  check("error que no es de cuota: no bloquea (cuenta como fallo de modelo)", got === undefined && c.blocked.length === 0 && c.advanced === 0, c)
+}
+
+// Un fallo llega a dos reclamantes del bus: solo uno lo trata (core/event-claim.ts, advisor.turn).
+{
+  const { claimForInstance } = await import(`${APEX}/core/event-claim.ts`)
+  const { c, deps } = recorder()
+  const event = { id: "evt_advisor_quota_once", type: "session.execution.failed", data: { sessionID: "ses_adv_once", error: quotaError } }
+  for (let i = 0; i < 2; i++)
+    if (claimForInstance(event, "advisor.turn")) F.handleAdvisorQuotaFailure({ error: quotaError, noted: "oncep/x" }, deps)
+  check("dos reclamos del mismo fallo: un solo bloqueo y un solo avance", same(c.blocked, ["oncep"]) && c.advanced === 1, c)
+
+  const file = mkdtempSync(join(tmpdir(), "apex-advquota-"))
+  try {
+    const quotaFile = join(file, "quota.json")
+    const now = Date.now()
+    F.handleAdvisorQuotaFailure({ error: quotaError, noted: "filep/x" }, { block: (p: string) => F.blockAdvisorProvider(p, now, quotaFile), advance: () => {} })
+    check("el bloqueo llega al fichero común, con el enfriamiento del advisor", "filep" in F.advisorBlockedProviders(now, quotaFile))
+  } finally {
+    rmSync(file, { recursive: true, force: true })
+  }
+}
+
 console.log(`\n${passed} pasan, ${failed} fallan`)
 if (failed > 0) process.exit(1)

@@ -63,6 +63,9 @@ import { ADVICE_TOOL, decideRole, denyMessage, rolePolicies } from "./core/swarm
 import { recordDecision } from "./guard.js"
 import { ruleLabel, type GuardEffect } from "./core/guard.js"
 import { claimForInstance } from "./core/event-claim.js"
+import { advisorCandidates, providerOf, specIsTiered } from "./core/advisor-failover.js"
+import { hiddenSessionModel } from "./core/hidden-agent.js"
+import { ADVISOR_AGENT_ID } from "./core/advisor-agent.js"
 import { sharedTracker } from "./core/metrics-attempts.js"
 import { countStat } from "./core/tour-stats.js"
 import { TASK_CLASSES } from "./core/metrics-ledger.js"
@@ -167,9 +170,36 @@ export function resolveModels(
 
 const DAY = 86_400_000
 
+/** Lista de candidatos de un agente técnico de apex (advisor, bibliotecario): no es un rol del enjambre. */
+export interface TechnicalList {
+  readonly name: "advisor" | "librarian"
+  readonly candidates: readonly string[]
+  /** La configuración empieza por un nivel (`tier:X`): un cambio de nivel lo arregla. Si no, es un modelo fijado. */
+  readonly tiered: boolean
+}
+
+/** Clave de configuración de cada lista técnica (para la nota de mantenimiento). */
+const TECHNICAL_KEY: Record<TechnicalList["name"], string> = { advisor: "advisor.model", librarian: "advisor.librarian.model" }
+
+/**
+ * Lista técnica degradada: su primer candidato falta en el catálogo o su proveedor está bloqueado
+ * por cuota. Devuelve ese primer candidato y lo que corre ahora; undefined si está sana o vacía.
+ */
+export function technicalDegraded(
+  list: TechnicalList,
+  catalog: Catalog,
+  blocked: ReadonlySet<string>,
+): { lost: string; now: ModelChoice | null } | undefined {
+  const first = list.candidates.map(parseModel).find((choice) => choice !== null)
+  if (!first || (catalog.has(refOf(first)) && !blocked.has(first.providerID))) return undefined
+  return { lost: formatModel(first), now: pickModel(list.candidates, catalog, blocked) }
+}
+
 export interface Assessment {
   /** Niveles cuyo primer candidato ya no está en el catálogo. */
   readonly degraded: ReadonlyArray<{ tier: Tier; lost: string; now: ModelChoice | null }>
+  /** Listas técnicas (advisor, bibliotecario) cuyo primer candidato falta en el catálogo o tiene el proveedor bloqueado. */
+  readonly degradedTechnical: ReadonlyArray<{ name: TechnicalList["name"]; tiered: boolean; lost: string; now: ModelChoice | null }>
   /** Modelos con tools que no estaban en la última revisión (solo si toca revisar). */
   readonly fresh: readonly string[]
   /** Propuestas de niveles desde los datos (METRICS §10), solo en una revisión. Nunca se aplican solas. */
@@ -190,6 +220,7 @@ export function assess(
   tiers: readonly Tier[],
   now = Date.now(),
   items: readonly Done[] = [],
+  technical: readonly TechnicalList[] = [],
 ): Assessment {
   const blocked = blockedSet(learned, now)
   const degraded = tiers.flatMap((tier) => {
@@ -197,12 +228,16 @@ export function assess(
     if (!first || catalog.has(refOf(first))) return []
     return [{ tier, lost: formatModel(first), now: pickModel(tierCandidates(tier, config, learned), catalog, blocked) }]
   })
+  const degradedTechnical = technical.flatMap((list) => {
+    const lost = technicalDegraded(list, catalog, blocked)
+    return lost ? [{ name: list.name, tiered: list.tiered, ...lost }] : []
+  })
   const reviewDays = config.reviewDays ?? 7
   const due = learned.known.length > 0 && (!learned.lastReview || now - learned.lastReview >= reviewDays * DAY)
   const known = new Set(learned.known)
   const fresh = due ? withTools.filter((ref) => !known.has(ref)) : []
   const proposals = due ? tierProposals(items, tiers.map((tier) => ({ tier, candidates: tierCandidates(tier, config, learned) }))) : []
-  return { degraded, fresh, proposals }
+  return { degraded, degradedTechnical, fresh, proposals }
 }
 
 /** Nota para build; vacía si no hay nada pendiente. */
@@ -210,12 +245,24 @@ export function maintenanceNote(assessment: Assessment): string {
   const reasons: string[] = []
   for (const d of assessment.degraded)
     reasons.push(`- tier \`${d.tier}\` lost its first choice \`${d.lost}\`; it now runs on \`${formatModel(d.now)}\`.`)
+  // Un modelo fijado en la configuración no lo arregla un cambio de nivel: se nombra la clave que hay que cambiar.
+  const pinned: string[] = []
+  for (const d of assessment.degradedTechnical ?? []) {
+    if (d.tiered) reasons.push(`- ${d.name} model lost its first choice \`${d.lost}\`; it now runs on \`${formatModel(d.now)}\`.`)
+    else pinned.push(`- ${d.name} model \`${d.lost}\` is pinned in config and degraded; change \`${TECHNICAL_KEY[d.name]}\` in your config (a tier save cannot fix it).`)
+  }
   if (assessment.fresh.length > 0) {
     const shown = assessment.fresh.slice(0, 12).map((ref) => `\`${ref}\``).join(", ")
     const more = assessment.fresh.length > 12 ? ` and ${assessment.fresh.length - 12} more` : ""
     reasons.push(`- new models in the catalog: ${shown}${more}.`)
   }
-  if (reasons.length === 0) return ""
+  if (reasons.length === 0 && pinned.length === 0) return ""
+  if (reasons.length === 0)
+    return `# Swarm model config needs a change
+These pinned models are degraded and no tier change fixes them:
+${pinned.join("\n")}
+Do not save tiers for them. Tell the user the key to change, then continue the task you were doing.`
+  reasons.push(...pinned)
   return `# Swarm model maintenance pending
 The model catalog changed and your team of subagents needs a check:
 ${reasons.join("\n")}
@@ -390,6 +437,8 @@ export function register(
   options: {
     config: SwarmConfig
     modules: { events: boolean; endpoints: boolean; guard: boolean; advisor: boolean; plan?: boolean }
+    /** `advisor.model` y `advisor.librarian.model` (la configuración cruda): su mantenimiento va con el del enjambre. */
+    technical?: { advisor?: string | readonly string[]; librarian?: string | readonly string[] }
   },
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
@@ -408,6 +457,12 @@ export function register(
     // Propuesta de niveles (METRICS §10): se entrega a build en su próximo turno, sin despertarla.
     let pendingProposal = ""
     let lastProposal = ""
+    // Candidatos del advisor y del bibliotecario, calculados en cada apply (mismos niveles que el enjambre).
+    let technical: TechnicalList[] = []
+    const technicalListsOf = (state: SwarmState): TechnicalList[] => [
+      { name: "advisor", candidates: advisorCandidates(options.technical?.advisor, state, config.tiers), tiered: specIsTiered(options.technical?.advisor) },
+      { name: "librarian", candidates: advisorCandidates(options.technical?.librarian, state, config.tiers), tiered: specIsTiered(options.technical?.librarian) },
+    ]
     // Movimientos del último apply: qué roles cambiaron por un bloqueo.
     let quotaMoves: readonly QuotaMove[] = []
     const affectsTiers = (providerID: string): boolean => quotaMoves.some((move) => move.from?.providerID === providerID)
@@ -554,7 +609,8 @@ export function register(
           ? []
           : [{ role: role.id, from: plain[role.id] ?? null, to: next[role.id] ?? null }],
       )
-      const assessment = assess(config, learned, catalog, cards.filter((card) => card.tools).map((card) => card.ref), usedTiers, Date.now(), ledgerItems())
+      technical = technicalListsOf(learned)
+      const assessment = assess(config, learned, catalog, cards.filter((card) => card.tools).map((card) => card.ref), usedTiers, Date.now(), ledgerItems(), technical)
       const nextNote = maintenanceNote(assessment)
       const proposal = proposalText(assessment.proposals, TOOL_NAME)
       if (proposal && proposal !== lastProposal) {
@@ -693,7 +749,14 @@ export function register(
       Effect.gen(function* () {
         if (!isQuotaFailure(event.data.error)) return
         const info = yield* ctx.session.get({ sessionID: event.data.sessionID as never })
-        const providerID = info.model?.providerID ?? (info.agent ? models[info.agent]?.providerID : undefined)
+        // Las sesiones del advisor las bloquea advisor.ts (su turno, una sola vez): aquí no se cuentan dos veces.
+        if (info.agent === ADVISOR_AGENT_ID) return
+        // Modelo de la sesión: el que OpenCode le tiene (session.get, packages/core/src/session/info.ts:27; el evento
+        // de fallo no lo trae, packages/schema/src/session-event.ts:251). Luego el del rol del enjambre, y por último
+        // la nota del bibliotecario (su modelo elegido en el pase, learn-librarian.ts applyLibrarianModel).
+        const agent = info.agent ? String(info.agent) : undefined
+        const noted = agent ? hiddenSessionModel(agent, event.data.sessionID) : undefined
+        const providerID = info.model?.providerID ?? (agent ? models[agent]?.providerID : undefined) ?? (noted ? providerOf(noted) : undefined)
         if (!providerID) {
           yield* Effect.logWarning(`[apex.swarm] quota failure in ${event.data.sessionID} with no known provider`)
           return
@@ -749,6 +812,10 @@ export function register(
         )
       }
       lines.push(`fallback providers (replacements without asking): ${(config.fallbackProviders ?? []).join(", ") || "none"}`)
+      for (const list of technical.filter((entry) => entry.candidates.length > 0)) {
+        const degraded = catalog && technicalDegraded(list, catalog, blockedSet(learned))
+        lines.push(`${list.name} model → ${formatModel(pickModel(list.candidates, catalog, blockedSet(learned)))}${degraded ? " · first choice missing or quota-blocked" : ""}`)
+      }
       lines.push("", "TIERS (candidates in order; ✓ in catalog, ✗ missing; → in use):")
       for (const tier of usedTiers) {
         const who = roles.filter((role) => role.tier === tier && !asList(config.agents?.[role.id]?.model).length).map((role) => role.id)

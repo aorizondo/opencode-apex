@@ -201,6 +201,12 @@ export function forgetHiddenSession(agentID: string, sessionID: string): void {
   sessionsOf(agentID).delete(sessionID)
 }
 
+/** Modelo "proveedor/modelo" anotado para una sesión oculta, si la nota sigue vigente. */
+export function hiddenSessionModel(agentID: string, sessionID: string, now: number = Date.now()): string | undefined {
+  const note = sessionsOf(agentID).get(sessionID)
+  return note && now - note.at <= HIDDEN_SESSION_TTL_MS ? note.model : undefined
+}
+
 /** Modelos de las notas vigentes; las vencidas se borran aquí. */
 function liveSessionModels(agentID: string, now: number): string[] {
   const map = sessionsOf(agentID)

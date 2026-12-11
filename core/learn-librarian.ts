@@ -18,7 +18,18 @@ import { ensureMemoryOptOut } from "./memory-optout.js"
 import { closeRequest, REQUEST_CLOSE } from "./closing.js"
 import { promptFingerprint } from "./advisor-agent.js"
 import { effectivePrompt } from "./agent-append.js"
-import { currentToolsetMode, markToolsetApplied, registerHiddenSpec, reconcileToolset, type HiddenAllow, type ToolsetMode } from "./hidden-agent.js"
+import {
+  currentToolsetMode,
+  markToolsetApplied,
+  noteHiddenSessionModel,
+  registerHiddenSpec,
+  reconcileToolset,
+  restoreHiddenSessionModel,
+  type HiddenAllow,
+  type ToolsetMode,
+} from "./hidden-agent.js"
+import { chooseAdvisorModel } from "./advisor-failover.js"
+import type { SwarmState } from "./model-tiers.js"
 import { nativeAsks } from "./native-tools.js"
 import { pluginLog } from "./plugin-log.js"
 import { existsSync, mkdirSync, writeFileSync } from "node:fs"
@@ -284,6 +295,50 @@ export function ensureLibrarianAgent(
       recordPrompt: recordLibrarianPrompt,
     })
   })
+}
+
+/** Modelos pedidos por última vez a cada sesión del bibliotecario (ámbito de proceso, como el resto del bibliotecario). */
+const librarianApplied = new Map<string, string>()
+
+/**
+ * Modelo del bibliotecario para el próximo pase: el primer candidato sin proveedor bloqueado por
+ * cuota (`learned`, leído del fichero común en cada pase). Sin candidato libre, el primero de la lista.
+ */
+export function librarianModelChoice(candidates: readonly string[], learned: SwarmState | null | undefined, now?: number): string | undefined {
+  return chooseAdvisorModel(candidates, learned, 0, now) ?? candidates[0]
+}
+
+/**
+ * Pone a la sesión del bibliotecario el modelo indicado antes de un pase. Mismo patrón que
+ * `applyAdvisorModel` (core/advisor-session.ts): anota el modelo, reconcilia el modo de herramientas
+ * (zen-safe si es gratis de Zen) y cambia; si el cambio falla, deshace la nota. `applied` inyectable.
+ */
+export async function applyLibrarianModel(
+  ctx: Plugin.Context,
+  sessionID: string,
+  spec: string,
+  applied: Map<string, string> = librarianApplied,
+): Promise<boolean> {
+  const slash = spec.indexOf("/")
+  if (slash <= 0 || slash === spec.length - 1) return false
+  const previousHidden = noteHiddenSessionModel(LIBRARIAN_AGENT_ID, sessionID, spec)
+  await reconcileToolset(ctx, LIBRARIAN_AGENT_ID)
+  if (applied.get(sessionID) === spec) return true
+  try {
+    await Effect.runPromise(
+      ctx.session.switchModel({
+        sessionID: sessionID as never,
+        model: { providerID: spec.slice(0, slash), id: spec.slice(slash + 1) } as never,
+      }),
+    )
+    applied.set(sessionID, spec)
+    return true
+  } catch (error) {
+    console.warn(`[apex.learn] could not switch librarian session to ${spec}: ${String(error)}`)
+    restoreHiddenSessionModel(LIBRARIAN_AGENT_ID, sessionID, previousHidden)
+    await reconcileToolset(ctx, LIBRARIAN_AGENT_ID)
+    return false
+  }
 }
 
 /**

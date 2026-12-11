@@ -112,6 +112,7 @@ import { scanProposal } from "./core/learn-scan.js"
 import {
   defaultWikiDir,
   ensureLibrarianAgent,
+  applyLibrarianModel,
   getOrCreateLibrarianSession,
   isLibrarianSession,
   LIBRARIAN_LEARN_TOOL,
@@ -1113,6 +1114,8 @@ export function liveLearnDeps(
     readonly nightly?: string
     /** `learn.promote.dir`: destino de `/learn-promote`. Sin valor, `<configDir>/skills`. */
     readonly promoteDir?: string
+    /** Modelo del bibliotecario para ESTE pase (core/learn-librarian.ts): se elige en cada pase, no al cargar. */
+    readonly librarianModel?: () => string | undefined
   },
 ): LearnDeps {
   const directory = ctx.location?.directory ?? process.cwd()
@@ -1157,6 +1160,9 @@ export function liveLearnDeps(
           rotateAllowed: send.rotateAllowed,
           fresh: send.fresh === true,
         })
+        // Antes del pase: el modelo que toca tras los bloqueos por cuota (sin reiniciar).
+        const model = helpers.librarianModel?.()
+        if (model) await applyLibrarianModel(ctx, librarian, model)
         await Effect.runPromise(
           ctx.session.prompt({
             sessionID: librarian as never,

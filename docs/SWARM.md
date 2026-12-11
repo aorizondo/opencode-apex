@@ -99,6 +99,10 @@ out of rotation:
   `provider.model-budget-limit`. `provider.rate-limit` does not block: it is temporary. `provider.model-budget-limit`
   does not block either, even with status 402: it is the spend cap of one model, not of the provider.
 - A failure in any session of any location blocks the provider for the whole swarm, since the state file is shared.
+  The librarian's session is blocked on the provider of its model (the one it picked for that pass); the advisor's
+  session is handled by the advisor. Each failure blocks once.
+- Maintenance also checks the advisor and the librarian candidates (`advisor.model`, `advisor.librarian.model`):
+  a list whose first candidate is missing from the catalog, or whose provider is blocked, is reported as degraded.
 - The provider stays out for `swarm.quotaCooldownMinutes` (60 by default), counted from the last quota error. A
   repeated quota error does not shorten a block that already lasts longer; it can only extend it. Other errors
   (transport, content filters, …) are ignored.
