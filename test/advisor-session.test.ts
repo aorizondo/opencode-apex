@@ -168,6 +168,7 @@ console.log("\n4. ensureAdvisorTitle — renombra la sesión advisor, idempotent
 function mockUpdateCtx() {
   const updates: Array<{ sessionID: string; title?: string }> = []
   const ctx = {
+    agent: { get: () => Effect.fail(new Error("no agent in this stub")) },
     session: {
       update: (input: { sessionID: string; title?: string }) => {
         updates.push(input)
@@ -216,6 +217,7 @@ console.log("\n5. syncAdvisorTitleForRoot — el título sigue al objetivo en ca
   const updates: Array<{ sessionID: string; title?: string }> = []
   const created: unknown[] = []
   const ctx = {
+    agent: { get: () => Effect.fail(new Error("no agent in this stub")) },
     session: {
       get: ({ sessionID }: { sessionID: string }) =>
         Effect.succeed({
@@ -438,6 +440,7 @@ console.log("\nP. Rotación de la sesión advisor y del bibliotecario al cambiar
   // Ctx falso: sin `delete`, así que si la rotación borrara la sesión vieja fallaría.
   const fake = (stored: Record<string, unknown>) =>
     ({
+      agent: { get: () => Effect.fail(new Error("no agent in this stub")) },
       session: {
         get: ({ sessionID }: { sessionID: string }) => (sessions[sessionID] ? Effect.succeed(sessions[sessionID]) : Effect.fail(new Error("no session"))),
         create: (input: { agent?: string; metadata?: Record<string, unknown>; location?: { directory?: string } }) => {

@@ -37,6 +37,7 @@ interface Msg {
 
 function ctxWith(messages: Msg[], switches: unknown[] = [], failSwitch = false) {
   return {
+    agent: { get: () => Effect.fail(new Error("no agent in this stub")) },
     session: {
       context: () => Effect.succeed(messages),
       switchModel: (input: unknown) => {

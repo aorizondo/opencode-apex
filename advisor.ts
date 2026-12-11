@@ -72,6 +72,7 @@ import {
   type ServerCall,
   apexTmpBase,
 } from "./core/advisor-session.js"
+import { registerQueuedPrompts } from "./core/queued-prompts.js"
 import {
   advanceAdvisorCandidate,
   advisorBlockedProviders,
@@ -512,6 +513,8 @@ export function register(
     const processContext = config.processContext ?? true
     const conversationContext = config.conversationContext ?? true
     const conversationMessages = config.conversationMessages ?? 4
+    // Mensajes que la persona envía mientras el agente trabaja (cola del inbox): el advisor los ve (core/queued-prompts.ts).
+    if (conversationContext) yield* registerQueuedPrompts(ctx, conversationMessages)
 
     // Modelos y fallos (LEARN fase 1). El fichero de estado y el enfriamiento son los del swarm.
     const stateFile = config.stateFile ?? defaultStateFile()

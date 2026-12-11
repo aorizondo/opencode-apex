@@ -25,6 +25,7 @@ All notable changes to `opencode-apex`. Format based on
   Stop is the RPC `apex-ui` `plan.stopProcess` `{ sessionID, pid }`: only PIDs the task started, no model involved.
 - Plan: a step Build closed without a verification note shows as unverified.
 - Config: `plan.reminderEvery` (integer ≥ 0, default `6`; `0` = never).
+- Advisor sees the messages you send while the agent works: they wait in the session inbox until the next step, so they are buffered from the `prompt` hook and shown as the newest lines marked `(queued)` until they appear in the context. Bounded by `advisor.conversationMessages`, dropped after 10 minutes; apex notes, automations and secret values are never buffered (`core/queued-prompts.ts`).
 
 ### Changed
 - `plan.recite` defaults to `"after-compaction"` (was `"off"`).

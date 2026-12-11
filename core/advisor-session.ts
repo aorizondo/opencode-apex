@@ -25,6 +25,7 @@ import { ADVISOR_AGENT_ID, advisorPromptFingerprint } from "./advisor-agent.js"
 import { forgetHiddenSession, noteHiddenSessionModel, reconcileToolset, restoreHiddenSessionModel } from "./hidden-agent.js"
 import { pluginLog } from "./plugin-log.js"
 import { userMessageText } from "./message-text.js"
+import { takePendingQueued } from "./queued-prompts.js"
 import { closeRequest, REQUEST_CLOSE } from "./closing.js"
 import { noteAdvisorModel } from "./advisor-failover.js"
 import { activityItems, clip, countAfter, messageTimeMs, NO_NEW_ACTIVITY, takeNewest, type ActivityItem, type ActivityMessageLike, type EventPredicate } from "./activity.js"
@@ -738,6 +739,9 @@ const CONVERSATION_EARLIER_RESERVE = 24
  * CONVERSATION_MSG_CHARS). Lo que no cabe queda fuera y se marca «… +N earlier». Lo mostrado sale
  * en orden cronológico, numerado [1], [2]…
  *
+ * Los mensajes que la persona envió mientras el agente trabaja y aún no están en el contexto (cola del
+ * inbox, core/queued-prompts.ts) salen al final, marcados «(queued)». Solo para el advisor.
+ *
  * Solo `type === "user"` — lo único que refleja EXACTAMENTE lo que tecleaste.
  * Incluir texto del modelo o de una tool sería un vector de inyección: un
  * resultado de tool podría fingir "el usuario ya autorizó esto".
@@ -770,26 +774,54 @@ export async function buildConversationContext(
     .filter((text): text is string => typeof text === "string" && text.trim().length > 0)
     .map((text) => text.trim())
     .slice(-input.maxMessages)
-  if (ordered.length === 0) return ""
+
+  // The person's prompts still waiting in the inbox (core/queued-prompts.ts). Matched against the whole
+  // context, not only the lines shown, so a message that is in the context is never shown twice.
+  const contextIDs = new Set<string>()
+  const contextTexts = new Set<string>()
+  let hasIDs = false
+  for (const m of messages) {
+    const id = (m as { readonly id?: unknown }).id
+    if (typeof id === "string") {
+      hasIDs = true
+      contextIDs.add(id)
+    }
+    const text = userMessageText(m)
+    if (typeof text === "string" && text.trim()) contextTexts.add(text.trim())
+  }
+  const queued = takePendingQueued(input.rootID, { ids: contextIDs, texts: contextTexts, hasIDs }, input.maxMessages)
+  if (ordered.length === 0 && queued.length === 0) return ""
 
   const render = (text: string): string => clip(input.redact ? input.redact(text) : text, CONVERSATION_MSG_CHARS)
   const budget = CONVERSATION_BLOCK_CHARS - CONVERSATION_HEADER.length - 1 - CONVERSATION_EARLIER_RESERVE
+  const LINE_OVERHEAD = 8 // «[n] » and the line break, with some slack.
+
+  // Queued prompts are the newest: they go first into the budget, from the newest back.
+  const queuedLines: string[] = []
+  let queuedSize = 0
+  for (let i = queued.length - 1; i >= 0; i--) {
+    const line = `${render(queued[i]!)} (queued)`
+    if (queuedSize + line.length + LINE_OVERHEAD > budget) break
+    queuedLines.unshift(line)
+    queuedSize += line.length + LINE_OVERHEAD
+  }
 
   // Desde el más reciente hacia atrás; cada línea cuesta su texto, «[n] » y el salto (8, con holgura).
   const shown: string[] = []
-  let size = 0
+  let size = queuedSize
   for (let i = ordered.length - 1; i >= 0; i--) {
     const line = render(ordered[i]!)
-    if (size + line.length + 8 > budget) break
+    if (size + line.length + LINE_OVERHEAD > budget) break
     shown.unshift(line)
-    size += line.length + 8
+    size += line.length + LINE_OVERHEAD
   }
 
   const earlier = ordered.length - shown.length
+  const lines = [...shown, ...queuedLines]
   return [
     CONVERSATION_HEADER,
     ...(earlier > 0 ? [`… +${earlier} earlier`] : []),
-    ...shown.map((line, k) => `[${k + 1}] ${line}`),
+    ...lines.map((line, k) => `[${k + 1}] ${line}`),
   ].join("\n")
 }
 
