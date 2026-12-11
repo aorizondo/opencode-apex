@@ -5,6 +5,11 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.1.1] — 2026-12-11
+
+### Fixed
+- `apex_tunnel`, `apex_webhook`, `apex_plan_panel`, `apex_daemon` and the `apex_callback_*` tools failed on OpenCode 2.4.5 with "Tool result declared output without an output schema". They answered `{ output }` but declared no output schema, which OpenCode rejects. Every tool of that module now declares one. A test checks that no tool apex registers returns `{ output }` without a schema.
+
 ## [2.1.0] — 2026-12-11
 
 ### Added

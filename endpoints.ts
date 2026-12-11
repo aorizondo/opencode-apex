@@ -67,6 +67,9 @@ export function mcpEntry(input: {
   }
 }
 
+/** Output schema of every tool of this module: `execute` always answers `{ output: <object> }`. */
+export const TOOL_OUTPUT_SCHEMA = { type: "object", additionalProperties: true } as const
+
 type Args = Record<string, unknown>
 type ToolContext = { sessionID?: string }
 
@@ -153,6 +156,9 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
             ...(definition.required ? { required: definition.required } : {}),
             additionalProperties: false,
           },
+          // OpenCode rejects a result with `output` when the tool declares no output schema (opencode core/src/tool/runtime.ts:51-52).
+          // The replies differ per tool and per action, so the schema is an open object.
+          output: TOOL_OUTPUT_SCHEMA,
           execute: (raw: unknown, toolCtx: ToolContext) =>
             Effect.promise(async () => {
               try {
