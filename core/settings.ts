@@ -192,7 +192,10 @@ function settingsWalkable(path: string): boolean {
 /** Header names that never carry a secret: a literal is fine there. */
 const PLAIN_HEADERS = new Set(["accept", "accept-encoding", "accept-language", "cache-control", "content-length", "content-type", "origin", "referer", "user-agent"])
 /** Environment variable names that never carry a secret (`NODE_ENV`, `LOG_LEVEL`, `TZ`, …). Every other name is checked. */
-const PLAIN_ENV = /^(NODE_ENV|[A-Z0-9_]*_ENV|[A-Z0-9_]*_MODE|[A-Z0-9_]*_LEVEL|LOG_[A-Z0-9_]+|DEBUG(_[A-Z0-9_]+)?|TZ|LANG|LC_[A-Z_]+|CI|NO_COLOR|FORCE_COLOR|PORT|HOME|PATH|TERM)$/i
+const PLAIN_ENV_NAME = /^(NODE_ENV|[A-Z0-9_]*_ENV|[A-Z0-9_]*_MODE|[A-Z0-9_]*_LEVEL|LOG_[A-Z0-9_]+|DEBUG(_[A-Z0-9_]+)?|TZ|LANG|LC_[A-Z_]+|CI|NO_COLOR|FORCE_COLOR|PORT|HOME|PATH|TERM)$/i
+/** A name that says it holds a secret is never plain, whatever else it matches (`LOG_TOKEN`, `DEBUG_API_KEY`). */
+const SECRET_NAME = /(TOKEN|KEY|SECRET|PASS|AUTH|CRED)/i
+const PLAIN_ENV = { test: (name: string): boolean => PLAIN_ENV_NAME.test(name) && !SECRET_NAME.test(name) }
 /** URL settings that can carry a token in the query: it is never returned and a literal one is refused. */
 const URL_SETTINGS = new Set(["browser.cdpUrl", "events.server.url", "events.server.publicUrl"])
 /** Query parameters that carry a secret. */
@@ -226,7 +229,8 @@ function leafCapability(setting: string, leaf: readonly string[]): Capability {
 
 interface UrlParts {
   readonly query: [string, string][]
-  readonly password?: string
+  /** Everything before the last `@` of the authority (`user`, `user:pass`, `TOKEN`). */
+  readonly userinfo?: string
 }
 
 function urlParts(text: string): UrlParts | null {
@@ -247,8 +251,7 @@ function urlParts(text: string): UrlParts | null {
   const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(text)?.[1] ?? ""
   const at = authority.lastIndexOf("@")
   const userinfo = at < 0 ? "" : authority.slice(0, at)
-  const colon = userinfo.indexOf(":")
-  return { query, ...(colon >= 0 ? { password: userinfo.slice(colon + 1) } : {}) }
+  return { query, ...(userinfo !== "" ? { userinfo } : {}) }
 }
 
 function safeDecode(text: string): string {
@@ -264,17 +267,22 @@ function urlKind(text: string): SecretKind | undefined {
   const parts = urlParts(text)
   if (!parts) return undefined
   const values = parts.query.filter(([name, value]) => SECRET_PARAM.test(name) && value !== "").map(([, value]) => safeDecode(value))
-  if (parts.password) values.push(safeDecode(parts.password))
+  if (parts.userinfo) {
+    // user, user:password or a token used as the username: every non-empty part must be a reference.
+    const colon = parts.userinfo.indexOf(":")
+    const pieces = colon < 0 ? [parts.userinfo] : [parts.userinfo.slice(0, colon), parts.userinfo.slice(colon + 1)]
+    for (const piece of pieces) if (piece !== "") values.push(safeDecode(piece))
+  }
   if (values.length === 0) return undefined
   return values.every((value) => isReferenceText(value)) ? "reference" : "literal"
 }
 
-/** A URL without its query, fragment and password: what settings.get may return. */
+/** A URL without its query, fragment and userinfo (everything before the last `@`): what settings.get may return. */
 export function scrubUrl(value: unknown): { value: unknown; stripped: boolean } {
   if (typeof value !== "string" || !urlParts(value)) return { value, stripped: false }
   const bare = value.split("#")[0]!.split("?")[0]!
-  const noPassword = bare.replace(/^([a-z][a-z0-9+.-]*:\/\/[^/@:]*):[^/@]*@/i, "$1@")
-  return { value: noPassword, stripped: noPassword !== value }
+  const noUserinfo = bare.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/]*@/i, "$1")
+  return { value: noUserinfo, stripped: noUserinfo !== value }
 }
 
 interface SecretLeaf {
@@ -670,9 +678,11 @@ export function createSettings(deps: SettingsDeps): SettingsService {
   /**
    * What a migrate writes, per leaf of the old file, against the files as they are now.
    *
-   * Global: the old file sits below every apex entry, so a key that a trusted entry already sets (the target, a
-   * lower file, OPENCODE_CONFIG, OPENCODE_CONFIG_CONTENT or managed config) is skipped, objects are deep-merged and
-   * the target wins. The effective config does not change. Project: the old file sits above the project entry, so
+   * Global: the old file sits below every apex entry, so a key that a global opencode.json(c) already sets (the target
+   * or the other global file) is skipped, objects are deep-merged and the target wins. OPENCODE_CONFIG,
+   * OPENCODE_CONFIG_CONTENT and managed config are not compared: they are per launch or per machine, and a key they
+   * set must still reach the global entry for other sessions (it is overridden here anyway, so the effective config
+   * of this session does not change). Project: the old file sits above the project entry, so
    * its values are deep-merged into the target's own with the old value winning, as before.
    */
   async function migrationChanges(scope: SettingsScope, target: Target, leaves: { path: string; value: unknown }[]): Promise<{ changes: PendingChange[]; skipped: string[] }> {
@@ -688,7 +698,9 @@ export function createSettings(deps: SettingsDeps): SettingsService {
       }
       let shadow: unknown
       for (const layer of all) {
-        if (layer.deprecated || !layer.trusted) continue
+        // Only the global opencode.json(c) files: OPENCODE_CONFIG, OPENCODE_CONFIG_CONTENT and managed config are
+        // per-launch or per-machine, so a key they set must still reach the global entry for other sessions.
+        if (layer.origin !== "opencode.json (global)") continue
         const value = rawAt(layer.raw, leaf.path)
         if (value !== undefined) shadow = shadow === undefined ? value : deepMerge(shadow, value)
       }
@@ -869,8 +881,11 @@ export function createSettings(deps: SettingsDeps): SettingsService {
         }
         // Single use: consumed before anything is written.
         consumed.add(id)
-        delete state.pending[id]
-        await saveState(state)
+        // Reload just before saving: the target and plan work above awaited, and a pending change created meanwhile
+        // would be overwritten by the older `state`.
+        const fresh = await loadState()
+        delete fresh.pending[id]
+        await saveState(fresh)
         const changed = [...new Set(changes.map((change) => change.path))]
         scheduleWrite(pending.scope, changed, write ? [write] : [], pending.renameAfter)
         return { status: "accepted", changed, applies: appliesTo(changed) }

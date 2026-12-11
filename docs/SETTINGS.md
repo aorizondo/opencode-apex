@@ -151,8 +151,10 @@ A migrate never changes the effective config. The old global file is the lowest 
 the deprecated project file is the highest, above them, so each scope merges differently:
 
 - `global`: `<OpenCode global dir>/opencode-apex.jsonc` moves into the global entry (the write target above). A key
-  that a trusted entry already sets (the target, the other global file, `OPENCODE_CONFIG`,
-  `OPENCODE_CONFIG_CONTENT`, managed config) is **skipped**: its old value was overridden anyway. Objects and lists
+  that a global `opencode.json(c)` already sets (the target or the other global file) is **skipped**: its old value
+  was overridden anyway. Keys set only by `OPENCODE_CONFIG`, `OPENCODE_CONFIG_CONTENT` or managed config are not
+  compared: those sources differ per launch or per machine, so the old value still moves into the global entry and
+  stays available to other sessions. Objects and lists
   are compared deep: `agents`, `swarm.agents`, `guard.agents`, `extras.mcp` and `events.subscriptions` are merged
   item by item, the target winning, and a list the entry already sets is skipped whole. `skipped` has the deep
   paths (`agents.librarian.promptAppend`); the page shows them. The skipped values stay in the `.migrated` file.

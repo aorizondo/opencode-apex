@@ -332,7 +332,7 @@ function ConfirmDialog(props: {
     const err = errorOf(reply)
     if (err) {
       props.send({ type: "failed", code: err.code })
-      setError(isRetryable(err.code) ? `${err.message}. Press Confirm to try again, or Cancel.` : `${err.message}. Close this and change the value again.`)
+      setError(isRetryable(err.code) ? `${err.message}. Press Confirm to try again, or Cancel.` : err.code === "create-entry" ? `${err.message}. Close this, turn on "Create the apex entry" and save again.` : `${err.message}. Close this and change the value again.`)
       setFinal(!isRetryable(err.code))
       setBusy(false)
       return
@@ -544,6 +544,8 @@ function ApexSettings(props: { ctx: Context }) {
             value={scope()}
             onChange={(value) => {
               setScope(value)
+              // The OK to create a first apex entry belongs to one scope's target: ask again after a switch.
+              setAllowCreate(false)
               void refresh()
             }}
           />

@@ -151,7 +151,7 @@ console.log("global migrate: a key set by the lower of two global files is skipp
   check("only the old-only key reached the jsonc", c.readJson(join(c.globalDir, "opencode.jsonc")).plugins[0].options.plan.reminderEvery === 6 && c.readJson(join(c.globalDir, "opencode.jsonc")).plugins[0].options.tour === undefined)
 }
 
-console.log("global migrate: OPENCODE_CONFIG and a higher source count as shadows too")
+console.log("global migrate: OPENCODE_CONFIG does not shadow: its keys still move into the global entry")
 {
   const root = join(base, "override-case")
   const file = join(root, "custom.json")
@@ -163,7 +163,8 @@ console.log("global migrate: OPENCODE_CONFIG and a higher source count as shadow
   const reply = await migrateAll(c, "global")
   const after = await c.load()
   check("effective identical with OPENCODE_CONFIG set", same(before, after) && after.tour.model === "override-model" && after.plan.reminderEvery === 2)
-  check("the key OPENCODE_CONFIG sets is skipped", reply.skipped.includes("tour.model"), reply.skipped)
+  check("the key only OPENCODE_CONFIG sets is not skipped, it moves for other sessions", !reply.skipped.includes("tour.model") && reply.moved.includes("tour.model"), reply)
+  check("it is written into the global entry", c.readJson(join(c.globalDir, "opencode.json")).plugins[0].options.tour.model === "old-model")
 }
 
 console.log("global migrate: a list key (events.subscriptions) is skipped when the entry has one, moved when it has none")

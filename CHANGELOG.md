@@ -77,7 +77,7 @@ All notable changes to `opencode-apex`. Format based on
   - If apex is loaded only from a project file, `OPENCODE_CONFIG_CONTENT` or the managed config, a global write is refused (`no-entry`) and the page says why.
   - A first entry is created only when no config has one, and only after you allow it on the page (`createEntry`).
 - **Migrating keeps your effective config.**
-  - `settings.migrate` of the old global `opencode-apex.jsonc` skips keys that the global entry, `OPENCODE_CONFIG`, the inline config or the managed config already sets.
+  - `settings.migrate` of the old global `opencode-apex.jsonc` skips keys that the global `opencode.json` / `opencode.jsonc` already set. Keys set only by `OPENCODE_CONFIG`, the inline config or the managed config still move, so other sessions keep them.
   - It merges `agents`, `swarm.agents`, `guard.agents`, `extras.mcp` and `events.subscriptions` item by item, with the entry winning.
   - It returns the skipped keys (`skipped`), and the page shows them.
   - A project migrate deep-merges into the project entry instead of replacing its objects.

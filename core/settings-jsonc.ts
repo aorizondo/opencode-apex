@@ -247,6 +247,8 @@ const LOCK_STALE_MS = 30_000
 async function withLock<T>(path: string, run: () => Promise<T>): Promise<T> {
   const lock = `${path}.apex.lock`
   let acquired = false
+  // At most one stale removal per write; every other path waits and counts as an attempt, so the loop always ends.
+  let removedStale = false
   for (let attempt = 0; attempt < 20 && !acquired; attempt++) {
     try {
       await (await open(lock, "wx")).close()
@@ -254,15 +256,20 @@ async function withLock<T>(path: string, run: () => Promise<T>): Promise<T> {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
       try {
-        if (Date.now() - (await stat(lock)).mtimeMs > LOCK_STALE_MS) {
+        if (!removedStale && Date.now() - (await stat(lock)).mtimeMs > LOCK_STALE_MS) {
+          removedStale = true
           await rm(lock, { force: true })
           attempt--
           continue
         }
-      } catch {
-        // The lock vanished between the open and the stat: try again.
-        attempt--
-        continue
+      } catch (inner) {
+        // The lock vanished between the open and the stat: retry without counting. Any other error (a lock that is a
+        // directory, no permission) falls through to the wait and the attempt limit.
+        if ((inner as NodeJS.ErrnoException).code === "ENOENT" && !removedStale) {
+          removedStale = true
+          attempt--
+          continue
+        }
       }
       await new Promise((resolve) => setTimeout(resolve, 25))
     }

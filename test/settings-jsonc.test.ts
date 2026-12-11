@@ -148,6 +148,26 @@ console.log("commitEdit: hash conflict, lock, symlink, mode, backup")
   }
   check("stale lock (60 s old) is recovered and the write goes through", recovered && readFileSync(file, "utf-8") === planned)
   check("the recovered lock is removed afterwards", !existsSync(`${file}.apex.lock`))
+  // A lock path that is a directory (a repo can ship one): rm fails (EISDIR), the write must end `locked`, not spin.
+  const dirLock = `${file}.apex.lock`
+  mkdirSync(dirLock)
+  const timed = async (): Promise<{ code?: string; ms: number }> => {
+    const started = Date.now()
+    try {
+      await commitEdit(file, sha256(current), planned)
+      return { ms: Date.now() - started }
+    } catch (error) {
+      return { code: error instanceof SettingsWriteError ? error.code : String(error), ms: Date.now() - started }
+    }
+  }
+  const fresh = await timed()
+  check("a fresh lock that is a directory: locked, quickly", fresh.code === "locked" && fresh.ms < 5000, fresh)
+  utimesSync(dirLock, old, old)
+  const stale = await Promise.race([timed(), new Promise<{ code: string; ms: number }>((resolve) => setTimeout(() => resolve({ code: "HANG", ms: 10000 }), 10000))])
+  check("a stale lock that is a directory (rm fails): locked, no hang", stale.code === "locked", stale)
+  check("the directory is left alone", existsSync(dirLock))
+  rmSync(dirLock, { recursive: true, force: true })
+  check("the refused attempts changed nothing (the file still holds the earlier recovered write)", readFileSync(file, "utf-8") === planned)
   // Put the file back for the normal write below.
   writeFileSync(file, current)
   chmodSync(file, 0o640)

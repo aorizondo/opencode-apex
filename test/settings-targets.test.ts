@@ -336,6 +336,36 @@ console.log("per-value edits of a keyed secret (browser.headers, extras.mcp, env
   check("no literal in storage or events", !stored.includes("sk-literal"))
 }
 
+console.log("plain environment names: a secret-looking name is never plain")
+{
+  const c = makeCase()
+  writeJson(join(c.globalDir, "opencode.json"), entry({}))
+  for (const name of ["LOG_TOKEN", "DEBUG_API_KEY", "FOO_MODE_SECRET", "AUTH_LEVEL", "DB_PASS_ENV", "CRED_MODE"]) {
+    const reply = (await c.settings.set({ scope: "global", changes: [{ path: "extras.astGrep.environment", value: { [name]: "sk-live-xyz" } }] })) as any
+    check(`${name}: a literal is refused`, reply.code === "literal-secret" && reply.paths[0] === `extras.astGrep.environment.${name}` && !JSON.stringify(reply).includes("sk-live"), reply)
+  }
+  for (const name of ["NODE_ENV", "FOO_MODE", "LOG_LEVEL", "DEBUG", "TZ"]) {
+    const reply = (await c.settings.set({ scope: "global", changes: [{ path: "extras.astGrep.environment", value: { [name]: "x" } }] })) as any
+    check(`${name}: still plain`, reply.status === "pending", reply)
+  }
+  const mcp = (await c.settings.set({ scope: "global", changes: [{ path: "extras.mcp", value: { s: { type: "local", command: ["x"], environment: { LOG_TOKEN: "abc" } } } }] })) as any
+  check("same rule inside extras.mcp", mcp.code === "literal-secret" && mcp.paths[0] === "extras.mcp.s.environment.LOG_TOKEN", mcp)
+}
+
+console.log("a confirm does not overwrite a pending change created while it was planning")
+{
+  const c = makeCase()
+  writeJson(join(c.globalDir, "opencode.json"), entry({}))
+  const a = (await c.settings.set({ scope: "global", changes: [{ path: "guard.mode", value: "report" }] })) as any
+  const [confirmed, b] = (await Promise.all([
+    c.settings.confirm({ pendingID: a.pending.pendingID, nonce: a.pending.nonce }),
+    c.settings.set({ scope: "global", changes: [{ path: "guard.fallback", value: "deny" }] }),
+  ])) as any[]
+  check("both calls answered", confirmed.status === "accepted" && b.status === "pending", { confirmed, b })
+  const second = (await c.settings.confirm({ pendingID: b.pending.pendingID, nonce: b.pending.nonce })) as any
+  check("the pending change created meanwhile is still there", second.status === "accepted", second)
+}
+
 console.log("a global migrate with extras.mcp and no literal secret renames the old file")
 {
   const c = makeCase()
@@ -361,7 +391,7 @@ console.log("URL tokens: browser.cdpUrl and events.server.* never return a query
   const url = view.entries.find((e: any) => e.path === "events.server.url")
   const pub = view.entries.find((e: any) => e.path === "events.server.publicUrl")
   check("cdpUrl: value without the query, flagged queryStripped", cdp.value === "wss://chrome.example.com/devtools" && cdp.queryStripped === true, cdp)
-  check("events.server.url: no query, no password", url.value === "http://user@127.0.0.1:4096/" && url.queryStripped === true, url)
+  check("events.server.url: no query, no userinfo", url.value === "http://127.0.0.1:4096/" && url.queryStripped === true, url)
   check("a URL without a token is returned as it is", pub.value === "https://hooks.example.com" && pub.queryStripped === undefined, pub)
   const everything = JSON.stringify(view)
   check("no token or password anywhere in get", !everything.includes("tok-abc123") && !everything.includes("tok-def456") && !everything.includes("pw-secret"))
@@ -369,6 +399,14 @@ console.log("URL tokens: browser.cdpUrl and events.server.* never return a query
   check("a literal token in a new URL is refused", literal.code === "literal-secret" && literal.paths[0] === "browser.cdpUrl" && !JSON.stringify(literal).includes("tok-new789"), literal)
   const ref = (await c.settings.set({ scope: "global", changes: [{ path: "browser.cdpUrl", value: "wss://x.example.com/?token=${CDP_TOKEN}" }] })) as any
   check("a reference in the query is accepted and the diff hides the query", ref.status === "pending" && !JSON.stringify(ref.pending.changes).includes("CDP_TOKEN") && !JSON.stringify(ref.pending.changes).includes("tok-abc123"), ref)
+  check("a password with an unencoded @ leaks no tail", scrubUrl("https://u:p@ss@host.example/x").value === "https://host.example/x" && !JSON.stringify(scrubUrl("https://u:p@ss@host.example/x")).includes("ss@"))
+  check("a token used as the username is removed", scrubUrl("https://TOKEN123@host.example/").value === "https://host.example/")
+  for (const bad of ["https://TOKEN123@host.example/", "https://u:p@ss@host.example/", "wss://user:pw@host.example/"]) {
+    const refused = (await c.settings.set({ scope: "global", changes: [{ path: "browser.cdpUrl", value: bad }] })) as any
+    check(`literal userinfo refused: ${bad.replace(/\/\/.*@/, "//…@")}`, refused.code === "literal-secret" && !JSON.stringify(refused).includes("TOKEN123") && !JSON.stringify(refused).includes("pw"), refused)
+  }
+  const refUser = (await c.settings.set({ scope: "global", changes: [{ path: "browser.cdpUrl", value: "https://${CDP_USER}:${CDP_PASS}@host.example/" }] })) as any
+  check("userinfo made of references is accepted", refUser.status === "pending", refUser)
   check("scrubUrl leaves non-URLs alone", scrubUrl("auto").value === "auto" && scrubUrl("auto").stripped === false)
 }
 

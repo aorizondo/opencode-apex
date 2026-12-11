@@ -330,8 +330,10 @@ export interface PendingState {
 /**
  * Failures after which the backend still holds the pending change (it plans the write before it consumes the
  * change), so Confirm can be pressed again. Anything else (unknown, expired, nonce) is final: change the value again.
+ * `create-entry` is final too: the pending change keeps the `createEntry` it was made with, so the person turns the
+ * toggle on and saves again.
  */
-const RETRYABLE_CODES = new Set(["conflict", "locked", "verify", "unparsable", "no-entry", "create-entry", "error", "rpc", "location"])
+const RETRYABLE_CODES = new Set(["conflict", "locked", "verify", "unparsable", "no-entry", "error", "rpc", "location"])
 
 export function isRetryable(code: string): boolean {
   return RETRYABLE_CODES.has(code)

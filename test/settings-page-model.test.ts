@@ -228,13 +228,13 @@ console.log("pending and confirm")
 
   // Retry: a failure after which the backend still holds the change goes back to review, with the same ID and expiry.
   const confirming = reducePending(reducePending(IDLE, { type: "pending", pendingID: "p5", expiresAt: 9000 }), { type: "confirm" })
-  for (const code of ["conflict", "locked", "rpc", "unparsable", "no-entry", "create-entry"]) {
+  for (const code of ["conflict", "locked", "rpc", "unparsable", "no-entry"]) {
     const back = reducePending(confirming, { type: "failed", code })
     check(`retryable failure (${code}) returns to review with the same change`, isRetryable(code) && back.phase === "review" && back.pendingID === "p5" && back.expiresAt === 9000 && canConfirm(back, 1000), back)
   }
   const again = reducePending(reducePending(confirming, { type: "failed", code: "conflict" }), { type: "confirm" })
   check("after a retryable failure Confirm works again (confirming)", again.phase === "confirming")
-  for (const code of ["unknown", "expired", "nonce"]) {
+  for (const code of ["unknown", "expired", "nonce", "create-entry"]) {
     const final = reducePending(confirming, { type: "failed", code })
     check(`final failure (${code}) stays failed and cannot be confirmed`, !isRetryable(code) && final.phase === "failed" && !canConfirm(final, 1000))
   }
