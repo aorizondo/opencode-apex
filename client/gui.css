@@ -286,3 +286,28 @@
 .apex-plan-md {
   font-size: 12px;
 }
+
+/* Dueño del paso (cambio 5 de 2.1): la persona en ámbar, build y subagentes en gris. */
+.apex-plan-owner {
+  margin-left: 6px;
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.apex-plan-owner--person {
+  color: #d97706;
+  opacity: 1;
+}
+
+/* Procesos de fondo de la tarea, con su parada. */
+.apex-plan-processes {
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+.apex-plan-process {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}

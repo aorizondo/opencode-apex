@@ -180,7 +180,27 @@ function Elapsed(props: { from: number; to?: number; clock: () => number }) {
   return <>{formatDuration((props.to ?? props.clock()) - props.from)}</>
 }
 
-/** Un paso: guía del árbol, chip de estado, título, duración, dependencias, nota y «Citar». */
+/** Dueño de un paso en una etiqueta: la persona, build, o el subagente con su estado real (generando, ocioso, NEEDS, terminado). */
+function ownerLabel(step: PlanViewStep): string {
+  if (step.owner === "person") return "waiting on you"
+  if (step.owner === "build") return "build"
+  const who = step.specialist ?? "subagent"
+  const state = step.ownerState === "needs" ? "NEEDS" : (step.ownerState ?? "")
+  return state ? `${who} · ${state}` : who
+}
+
+/** Para un proceso de fondo: parar lo que la tarea arrancó (acción de la persona, sin modelo) y volver a pedir la vista. */
+async function stopProcess(session: MountedSession, pid: number, after: () => void): Promise<void> {
+  const location = session.location
+  if (!location) return
+  try {
+    await session.server.client.rpc(UI_RPC_DEFINITION)["plan.stopProcess"]({ sessionID: session.id, pid }, { location })
+  } finally {
+    after()
+  }
+}
+
+/** Un paso: guía del árbol, chip de estado, dueño, título, duración, dependencias, nota y «Citar». */
 function StepRow(props: {
   ctx: Context
   view: PlanView
@@ -235,6 +255,10 @@ function StepRow(props: {
             <span class="apex-plan-id">{props.step.id}</span>
             {props.step.title}
           </span>
+          <span class={`apex-plan-owner apex-plan-owner--${props.step.owner}`}>{ownerLabel(props.step)}</span>
+          <Show when={props.step.unverified}>
+            <span class="apex-plan-chip apex-plan-chip--block">unverified</span>
+          </Show>
           <Show when={running() || props.step.durationMs !== undefined}>
             <ui.Tooltip value={durationTip()}>
               <span class="apex-plan-duration">
@@ -270,6 +294,9 @@ function StepRow(props: {
             </Show>
           </div>
         </Show>
+        <Show when={props.step.question}>
+          <div class="apex-plan-waiting">question: {props.step.question}</div>
+        </Show>
         <Show when={props.step.note}>
           <div class="apex-plan-note">
             <ui.Markdown class="apex-plan-md" text={props.step.note ?? ""} />
@@ -294,7 +321,7 @@ function StepRow(props: {
  * Cuerpo de la pestaña con un plan: cabecera (objetivo, progreso, tiempos, detalle) y el árbol de pasos.
  * `view` es el objeto del store: sus campos se leen donde se pintan, así que un refresco solo toca esos nodos.
  */
-function PlanBody(props: { ctx: Context; session: MountedSession; view: PlanView; clock: () => number }) {
+function PlanBody(props: { ctx: Context; session: MountedSession; view: PlanView; clock: () => number; refresh: () => void }) {
   const [focus, setFocus] = createSignal<readonly number[]>([])
   const guides = createMemo(() => treeGuides(props.view.steps))
   const ui = props.ctx.ui
@@ -334,6 +361,9 @@ function PlanBody(props: { ctx: Context; session: MountedSession; view: PlanView
             )}
           </Show>
         </div>
+        <Show when={props.view.header}>
+          <div class="apex-plan-waiting">{props.view.header}</div>
+        </Show>
         <Show when={props.view.detail}>
           {(detail) => (
             <div class="apex-plan-actions">
@@ -347,6 +377,25 @@ function PlanBody(props: { ctx: Context; session: MountedSession; view: PlanView
               </ui.Button>
             </div>
           )}
+        </Show>
+        <Show when={props.view.processes.length > 0}>
+          <div class="apex-plan-processes">
+            <span class="apex-plan-muted">background processes</span>
+            <For each={props.view.processes}>
+              {(proc) => (
+                <div class="apex-plan-process">
+                  <code>pid {proc.pid}</code>
+                  <span>{proc.head}</span>
+                  <Show when={proc.ports.length > 0}>
+                    <span class="apex-plan-muted">:{proc.ports.join(", :")}</span>
+                  </Show>
+                  <ui.Button size="small" variant="ghost" onClick={() => void stopProcess(props.session, proc.pid, props.refresh)}>
+                    Stop
+                  </ui.Button>
+                </div>
+              )}
+            </For>
+          </div>
         </Show>
       </header>
       <div class="apex-plan-list">
@@ -497,7 +546,7 @@ function PlanPanel(props: { session: MountedSession; ctx: Context }) {
         {(message) => <p class={visiblePlan() ? "apex-plan-notice" : "apex-plan-error"}>{message()}</p>}
       </Show>
       <Show when={visiblePlan()} fallback={<p class="apex-plan-muted">{fallbackText()}</p>}>
-        {(view) => <PlanBody ctx={props.ctx} session={props.session} view={view()} clock={clock} />}
+        {(view) => <PlanBody ctx={props.ctx} session={props.session} view={view()} clock={clock} refresh={() => void refresh()} />}
       </Show>
     </div>
   )

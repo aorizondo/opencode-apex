@@ -415,6 +415,15 @@ export default Plugin.define({
 
     // --- Panel lateral -----------------------------------------------------------------
 
+    /** Dueño de un paso: la persona, build, o el subagente con su estado real (generando, ocioso, NEEDS, terminado). */
+    const ownerLabel = (step: PlanViewStep): string => {
+      if (step.owner === "person") return "waiting on you"
+      if (step.owner === "build") return "build"
+      const who = step.specialist ?? "subagent"
+      const state = step.ownerState === "needs" ? "NEEDS" : (step.ownerState ?? "")
+      return state ? `${who} · ${state}` : who
+    }
+
     /** Color del icono según el estado, con los colores del tema. */
     const statusColor = (status: PlanStepStatus): string => {
       const text = ctx.theme.text
@@ -462,6 +471,14 @@ export default Plugin.define({
             >
               {`${props.step.id}. ${props.step.title}`}
             </text>
+            <text fg={props.step.owner === "person" ? ctx.theme.text.feedback.warning.base : ctx.theme.text.muted} flexShrink={0}>
+              {` · ${ownerLabel(props.step)}`}
+            </text>
+            <Show when={props.step.unverified}>
+              <text fg={ctx.theme.text.feedback.warning.base} flexShrink={0}>
+                {" · unverified"}
+              </text>
+            </Show>
             <Show when={ms() !== undefined}>
               <text fg={ctx.theme.text.muted} flexShrink={0}>
                 {` · ${formatDuration(ms() ?? 0)}`}
@@ -478,6 +495,9 @@ export default Plugin.define({
               </text>
             </Show>
           </box>
+          <Show when={props.step.question}>
+            <text fg={ctx.theme.text.feedback.warning.base}>{`${" ".repeat(4 + prefix().length)}question: ${props.step.question}`}</text>
+          </Show>
           <Show when={props.step.note}>
             <text fg={ctx.theme.text.muted}>{`${" ".repeat(4 + prefix().length)}${props.step.note}`}</text>
           </Show>
@@ -613,6 +633,14 @@ export default Plugin.define({
                   {`Plan v${view()?.version ?? ""}`}
                 </text>
                 <text fg={ctx.theme.text.base}>{view()?.goal ?? ""}</text>
+                <Show when={view()?.header}>
+                  <text fg={ctx.theme.text.feedback.warning.base}>{view()?.header ?? ""}</text>
+                </Show>
+                <Show when={(view()?.processes.length ?? 0) > 0}>
+                  <text fg={ctx.theme.text.muted}>
+                    {`background: ${(view()?.processes ?? []).map((proc) => `pid ${proc.pid} ${proc.head}`).join(" · ")}`}
+                  </text>
+                </Show>
                 <box flexDirection="row">
                   <text fg={ctx.theme.text.muted}>
                     {`${progressBar(view()?.progress.done ?? 0, view()?.progress.total ?? 0)} ${view()?.progress.done ?? 0}/${view()?.progress.total ?? 0} done`}

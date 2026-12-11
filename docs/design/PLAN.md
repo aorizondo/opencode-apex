@@ -268,6 +268,16 @@ This is what OpenCode did not publish when it removed the list.
 - **2026-12-08**: first version. Antonio doubts that removing the task list adds nothing; a list
   attached to the plan is designed, maintained by apex in code, shared by swarm and advisor, with
   measurement before fixing the default value.
+- **2026-12-11 (apex 2.1, change 5)**: the plan follows reality without the orchestrator's memory. Drift notes
+  ride the next turn (`sendNote` next-turn, never an idle wake): **A** a subagent call with no `[step N]` that
+  matches no single pending step by specialist and title word (a unique match is linked and said so); **B** subagent
+  calls since the last plan update, repeated with backoff (2, 4, 8…); **C** an open plan with no delegation at all,
+  every `plan.reminderEvery` root turns (default 6). A stale in-progress step (30 min) rides the person's next message.
+  Each step has an owner (`person` while a question names it, `build`, or `subagent` with its real state: generating,
+  idle, NEEDS, done) and the view has a header («waiting: you (2) · fixer (step 13)»). Background processes started by a
+  task's `shell` calls are recorded per task (`core/plan-processes.ts`); the panel stops them through `plan.stopProcess`
+  and the guard allows `kill <pid>` only for PIDs of the same task. `plan.recite` defaults to `after-compaction`.
+  `add` keeps the order of items sharing `after`. Build-owned steps closed without `verifiedNote` show as unverified.
 - **2026-12-08 (revision)**: ceiling of 10 lines for the recited block and order fixed with redact
   (the block is also redacted); common phase 0 in `docs/design/ROADMAP.md`; 2.0.0 scope marked
   provisional according to the recorded decision.

@@ -533,5 +533,77 @@ check("config plan.dependencies por defecto: warn", defaults.plan.dependencies =
   check("source legible: el detalle es el propio fichero", tm.readPlanDetail({ ...base, detailPath: srcPath }).markdown === "# plan fuente")
 }
 
+// --- Cambio 5 de 2.1: añadir en orden, dueño de cada paso, deriva, no verificado ---
+
+console.log("cambio 5 (plan vivo)")
+{
+  const L = await import(`${APEX}/plan.ts`)
+  const { mapUnmarked, countDelegation, countTurn, planUpdatedDrift, freshDrift, stepOwner, waitingHeader, staleSteps, stepsNamedIn, questionSummary, RECITE_DEFAULT, liveView } = L
+
+  // add: varios con el mismo `after` conservan su orden
+  const base = createPlan({ goal: "Orden", steps: [{ title: "Uno" }, { title: "Dos" }, { title: "Tres" }] }, 1000)
+  const ordered = applyUpdate(base, { add: [{ title: "X", after: 1 }, { title: "Y", after: 1 }, { title: "Z", after: 1 }] }, 1100)
+  check("add: mismo after conserva el orden (X, Y, Z tras el paso 1)", ordered.steps.map((s: { title: string }) => s.title).join(",") === "Uno,X,Y,Z,Dos,Tres", ordered.steps.map((s: { title: string }) => s.title))
+  const mixed = applyUpdate(base, { add: [{ title: "A", after: 2 }, { title: "B" }, { title: "C", after: 2 }] }, 1100)
+  check("add: after distinto y sin after (al final) siguen su sitio", mixed.steps.map((s: { title: string }) => s.title).join(",") === "Uno,Dos,A,C,Tres,B", mixed.steps.map((s: { title: string }) => s.title))
+
+  // Build cierra sin prueba: no verificado; con verifiedNote, verificado
+  const built = patchStep(createPlan({ goal: "Build", steps: [{ title: "Hecho a mano", specialist: "build" }] }, 1000), 1, { status: "delivered" }, 1100)
+  check("build sin verifiedNote: se ve como no verificado", L.planView(built, 1200).steps[0].unverified === true)
+  const verified = applyUpdate(createPlan({ goal: "Build", steps: [{ title: "Hecho a mano" }] }, 1000), { set: [{ id: 1, status: "delivered", verifiedNote: "npm test → 0" }] }, 1100)
+  check("build con verifiedNote: verificado", L.planView(verified, 1200).steps[0].unverified === undefined && verified.steps[0].verifiedNote === "npm test → 0")
+
+  // Dueño de cada paso y cabecera
+  const owners = createPlan({ goal: "Dueños", steps: [{ title: "Leer config", specialist: "explore" }, { title: "Migrar esquema", specialist: "fixer" }, { title: "Propio" }] }, 1000)
+  const sub = patchStep(owners, 1, { status: "in-progress", childSessionID: "ses_c1" }, 1100)
+  check("dueño: sin hija → build", stepOwner(owners.steps[2]).owner === "build")
+  check("dueño: hija generando (estado real del mapa)", JSON.stringify(stepOwner(sub.steps[0], new Map([["ses_c1", "generating"]]))) === JSON.stringify({ owner: "subagent", ownerState: "generating" }))
+  check("dueño: hija ociosa (estado real del mapa)", stepOwner(sub.steps[0], new Map([["ses_c1", "idle"]])).ownerState === "idle")
+  const needs = patchStep(sub, 1, { status: "blocked", note: "user" }, 1200)
+  check("dueño: hija con NEEDS", stepOwner(needs.steps[0]).ownerState === "needs")
+  const asked = patchStep(sub, 3, { status: "blocked", question: "¿desplegar?" }, 1200)
+  check("dueño: pregunta a la persona → person", stepOwner(asked.steps[2]).owner === "person")
+  const view = L.planView(asked, 1300)
+  check("cabecera: lo que espera (persona, subagente, build)", view.header === "waiting: you (1) · explore (step 1)" || view.header === "waiting: you (1)", view.header)
+  check("cabecera vacía sin nadie esperando", L.planView(owners, 1300).header === "")
+  const withBuild = patchStep(owners, 3, { status: "in-progress" }, 1100)
+  check("cabecera: build en curso", L.planView(withBuild, 1300).header === "waiting: build (step 3)", L.planView(withBuild, 1300).header)
+  const live = liveView(sub, "ses_none_root")
+  check("liveView: plan sin procesos → lista vacía", Array.isArray(live.processes) && live.processes.length === 0)
+  check("waitingHeader: pura, sin pasos", waitingHeader([]) === "")
+
+  // Deriva: mapeo sin marca, backoff B, recordatorio C (funciones puras)
+  const drifted = createPlan({ goal: "Deriva", steps: [{ title: "Migrar el esquema de usuarios", specialist: "fixer" }, { title: "Revisar la API", specialist: "oracle" }] }, 1000)
+  check("drift A mapeo: uno pendiente, mismo especialista y palabra del título", mapUnmarked(drifted, "fixer", "Migrar el esquema de usuarios en la base") === 1)
+  check("drift A sin mapeo: especialista distinto", mapUnmarked(drifted, "explore", "Migrar el esquema de usuarios") === undefined)
+  check("drift A sin mapeo: ninguna palabra del título", mapUnmarked(drifted, "fixer", "haz otra cosa") === undefined)
+  const shared = createPlan({ goal: "Dos iguales", steps: [{ title: "Revisar seguridad", specialist: "oracle" }, { title: "Revisar tests", specialist: "oracle" }] }, 1000)
+  check("drift A ambiguo: dos candidatos → no se mapea", mapUnmarked(shared, "oracle", "Revisar algo") === undefined)
+  const drift = freshDrift()
+  const fired = [1, 2, 3, 4, 5, 6, 7, 8].map(() => countDelegation(drift))
+  check("drift B con backoff: avisa en 2, 4, 8", fired.map((on, i) => (on ? i + 1 : 0)).filter(Boolean).join(",") === "2,4,8", fired)
+  planUpdatedDrift(drift)
+  check("drift B: el plan actualizado reinicia la cuenta", countDelegation(drift) === false && drift.delegations === 1)
+  const quiet = freshDrift()
+  const reminders = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(() => countTurn(quiet, 6))
+  check("drift C: cada 6 turnos sin delegar", reminders.map((on, i) => (on ? i + 1 : 0)).filter(Boolean).join(",") === "6,12", reminders)
+  const delegatedOnce = freshDrift()
+  countDelegation(delegatedOnce)
+  check("drift C: si ya delegó, no recuerda", [1, 2, 3, 4, 5, 6].some(() => countTurn(delegatedOnce, 6)) === false)
+  check("drift C: every 0 = nunca", [1, 2, 3, 4, 5, 6, 7].every(() => countTurn(freshDrift(), 0) === false))
+
+  // Mensaje de la persona: pasos en curso viejos
+  const old = patchStep(createPlan({ goal: "Viejo", steps: [{ title: "Uno" }, { title: "Dos" }] }, 1000), 1, { status: "in-progress" }, 1000)
+  check("stale: en curso desde hace más de 30 min", staleSteps(old, 1000 + 31 * 60_000).join(",") === "1")
+  check("stale: reciente no cuenta", staleSteps(old, 1000 + 60_000).length === 0)
+
+  // Pregunta: pasos nombrados y resumen
+  check("pregunta: nombra el paso (step/paso)", stepsNamedIn("¿Ejecutar el paso 2 y el step 9?", old).join(",") === "2", stepsNamedIn("¿Ejecutar el paso 2 y el step 9?", old))
+  check("pregunta: resumen de la tool (question o questions[0])", questionSummary({ questions: [{ question: "¿Sí?" }] }) === "¿Sí?" && questionSummary({ question: "Hola" }) === "Hola")
+
+  // Recitado por defecto
+  check("recitado por defecto: after-compaction", RECITE_DEFAULT === "after-compaction")
+}
+
 console.log(`\n${passed} ok, ${failed} fallos`)
 if (failed > 0) process.exit(1)

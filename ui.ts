@@ -54,15 +54,16 @@ import {
 } from "./core/ui-forms.js"
 import {
   appendPanelLine,
+  liveView,
   onPlanCommitted,
   planDetailInfo,
   planFromRecord,
   planPanelLink,
-  planView,
   readPlanDetail,
   type PanelOptions,
   type PlanState,
 } from "./plan.js"
+import { markStopped, ownedPIDs } from "./core/plan-processes.js"
 import { UI_RPC_DEFINITION } from "./rpc-ui.js"
 import type { CredRequestEvent, PlanUpdatedEvent } from "./rpc-ui.js"
 import { createCredUi, type CredUi } from "./core/cred-ui.js"
@@ -387,7 +388,23 @@ export function register(
           if (!sid) return { error: "missing sessionID" }
           const rootID = await resolveRootSessionID(ctx, sid)
           const plan = planFromRecord(readRecord(rootID))
-          return { rootID, plan: planView(plan, Date.now(), planDetailInfo(plan)) }
+          return { rootID, plan: liveView(plan, rootID, planDetailInfo(plan)) }
+        }),
+      // Parar un proceso de fondo de la tarea: acción de la persona, sin modelo. Solo PIDs del árbol (plan-processes.ts).
+      "plan.stopProcess": (input: { sessionID?: string; pid?: number }) =>
+        Effect.promise(async () => {
+          const sid = String(input?.sessionID ?? "")
+          if (!sid) return { error: "missing sessionID" }
+          const rootID = await resolveRootSessionID(ctx, sid)
+          const pid = Number(input?.pid)
+          if (!Number.isInteger(pid) || !ownedPIDs(rootID).has(pid)) return { error: "not a process of this task" }
+          try {
+            process.kill(pid, "SIGTERM")
+          } catch (error) {
+            return { error: `could not stop pid ${pid}: ${String((error as Error)?.message ?? error)}` }
+          }
+          markStopped(rootID, pid)
+          return { status: "stopped" }
         }),
       "plan.detail": (input: { sessionID?: string }) =>
         Effect.promise(async () => {

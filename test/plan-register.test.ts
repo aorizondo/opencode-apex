@@ -16,9 +16,10 @@ const TMP = mkdtempSync(join(tmpdir(), "apex-plan-register-"))
 process.env.XDG_STATE_HOME = join(TMP, "state")
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
-const { register, reciteBlock, createPlan, patchStep, planFromRecord, RECITE_MAX_LINES } = await import(`${APEX}/plan.ts`)
-const { readRecord } = await import(`${APEX}/core/registry.ts`)
-const { flushIdle } = await import(`${APEX}/core/notes.ts`)
+const { register, reciteBlock, createPlan, patchStep, planFromRecord, RECITE_MAX_LINES, liveView } = await import(`${APEX}/plan.ts`)
+const { readRecord, commitRecord } = await import(`${APEX}/core/registry.ts`)
+const { flushIdle, userTurn } = await import(`${APEX}/core/notes.ts`)
+const { ownedPIDs } = await import(`${APEX}/core/plan-processes.ts`)
 const { register: registerRedact, createDefaultRedactConfig } = await import(`${APEX}/redact.ts`)
 
 let passed = 0
@@ -102,8 +103,8 @@ let fiber = await start({})
 check("herramientas apex_plan_set/update/get/show", ["apex_plan_set", "apex_plan_update", "apex_plan_get", "apex_plan_show"].every((name) => tools[name]))
 check("comando /apex-plan", commands["apex-plan"] !== undefined)
 check("execute.before y execute.after de herramientas", toolHooks["execute.before"]?.length === 1 && toolHooks["execute.after"]?.length === 1)
-check("nota al cerrar (closeCheck por defecto)", hooks["experimental.idle"]?.length === 1)
-check("recite por defecto off: sin hook context", hooks.context === undefined)
+check("nota al cerrar (closeCheck por defecto) y estado de hijas: dos hooks idle", hooks["experimental.idle"]?.length === 2)
+check("recite por defecto after-compaction: hook context registrado", hooks.context?.length === 1)
 await stop(fiber)
 
 // --- [step N] y estados por evento ---------------------------------------------
@@ -253,6 +254,115 @@ const longLines = reciteBlock(long).split("\n")
 check("plan largo: ≤ 10 líneas exactas", longLines.length === RECITE_MAX_LINES, longLines.length)
 check("plan largo: terminados en una línea", longLines[1] === "✓ done: 1, 2, 3, 4, 5, 6, 7, 8, 9", longLines[1])
 check("plan largo: resto de abiertos resumido", longLines.at(-1) === "… 9 more open", longLines.at(-1))
+
+// --- Cambio 5 (2.1): deriva, dueños, preguntas y procesos ------------------------
+
+const lastSynthetic = () => String(synthetic.at(-1)?.text ?? "")
+
+console.log("deriva A y B")
+reset()
+fiber = await start({ reminderEvery: 2 })
+sessions.ses_d = {}
+await call(
+  "apex_plan_set",
+  { goal: "Deriva", steps: [{ title: "Migrar el esquema de usuarios", specialist: "fixer" }, { title: "Revisar la API", specialist: "oracle" }] },
+  "ses_d",
+)
+synthetic.length = 0
+// A mapeable: sin marca, un único paso pendiente con ese especialista y palabra del título → se liga y se dice
+await delegate("ses_d", "Migrar el esquema de usuarios en la base", "fixer")
+check("A mapeable: se liga al paso único", planOf("ses_d").steps[0].status === "in-progress", planOf("ses_d").steps)
+await userTurn(ctx, "ses_d")
+check("A mapeable: la liga se avisa con el siguiente turno, sin despertar", synthetic.length === 1 && lastSynthetic().includes("linked to step 1") && synthetic[0].resume === false, synthetic)
+// A no mapeable: sin candidato → aviso, el plan no cambia
+const statusesBefore = planOf("ses_d").steps.map((s: { status: string }) => s.status).join(",")
+await delegate("ses_d", "mirar los logs del servidor", "explore")
+check("A no mapeable: el plan no cambia", planOf("ses_d").steps.map((s: { status: string }) => s.status).join(",") === statusesBefore)
+await userTurn(ctx, "ses_d")
+check("A no mapeable: aviso con el siguiente turno", lastSynthetic().includes('called with no "[step N]"'), lastSynthetic())
+// Cuenta de delegaciones: #1 ligada, #2 sin candidato (aviso B a 2), #4 (retroceso), #8.
+// Ya se entregó el aviso A de #2 junto con el B de #2: se comprueba en ese mismo envío.
+check("B: a la 2.ª delegación, aviso de actualizar el plan junto al de A", lastSynthetic().includes("2 subagent calls since the last plan update") && lastSynthetic().includes('called with no "[step N]"'), lastSynthetic())
+await delegate("ses_d", "mirar los logs de nuevo", "explore")
+await delegate("ses_d", "mirar los logs otra vez", "explore")
+await userTurn(ctx, "ses_d")
+check("B: la 4.ª con retroceso, aviso de nuevo", lastSynthetic().includes("4 subagent calls since"), lastSynthetic())
+for (let i = 0; i < 3; i++) await delegate("ses_d", `mirar otra vez ${i}`, "explore")
+await userTurn(ctx, "ses_d")
+check("B: entre la 5.ª y la 7.ª no avisa de nuevo", !lastSynthetic().includes("subagent calls since"), lastSynthetic())
+await delegate("ses_d", "mirar la 8.ª", "explore")
+await userTurn(ctx, "ses_d")
+check("B: la 8.ª avisa (siguiente escalón)", lastSynthetic().includes("8 subagent calls since"), lastSynthetic())
+await call("apex_plan_update", { set: [{ id: 2, note: "revisada" }] }, "ses_d")
+await delegate("ses_d", "mirar tras actualizar", "explore")
+await userTurn(ctx, "ses_d")
+check("B: tras actualizar el plan la cuenta vuelve a empezar (1, sin aviso)", !lastSynthetic().includes("subagent calls since"), lastSynthetic())
+
+console.log("persona y dueños")
+// Mensaje de la persona con un paso en curso viejo: el aviso viaja con este turno
+const current = planOf("ses_d")
+commitRecord("ses_d", (record: Record<string, unknown>) => ({
+  ...record,
+  plan: { ...current, steps: current.steps.map((s: { id: number }) => (s.id === 1 ? { ...s, status: "in-progress", updatedAt: Date.now() - 31 * 60_000 } : s)) },
+}))
+synthetic.length = 0
+await fire(hooks.prompt, { sessionID: "ses_d", metadata: {} })
+await Bun.sleep(30) // userTurn se lanza sin esperar (como en core/notes.ts)
+check("persona: el paso viejo viaja con su mensaje", lastSynthetic().includes("in progress for 30+ min") && synthetic.length === 1, synthetic)
+// Estado real de la hija
+sessions.ses_dc = { parentID: "ses_d", agent: "fixer" }
+messages.ses_dc = [{ type: "user", payload: { text: "Migrar el esquema de usuarios en la base" } }]
+await offer("session.execution.started", { sessionID: "ses_dc" })
+const owner1 = liveView(planOf("ses_d"), "ses_d").steps[0]
+check("dueño: subagente generando (estado real de la hija)", owner1.owner === "subagent" && owner1.ownerState === "generating", owner1)
+check("cabecera: lo que espera", liveView(planOf("ses_d"), "ses_d").header === "waiting: fixer (step 1)", liveView(planOf("ses_d"), "ses_d").header)
+await fire(hooks["experimental.idle"], { sessionID: "ses_dc", background: [] })
+check("dueño: hija ociosa al terminar su turno", liveView(planOf("ses_d"), "ses_d").steps[0].ownerState === "idle")
+
+console.log("pregunta a la persona")
+synthetic.length = 0
+await fire(toolHooks["execute.before"], { tool: "question", sessionID: "ses_d", input: { questions: [{ question: "¿Revisamos el paso 2 ahora?" }] } })
+const asked = planOf("ses_d").steps[1]
+check("pregunta: el paso nombrado queda bloqueado por la persona", asked.status === "blocked" && asked.question === "¿Revisamos el paso 2 ahora?", asked)
+check("pregunta: la cabecera la pone en espera de ti", liveView(planOf("ses_d"), "ses_d").header.startsWith("waiting: you (1)"))
+await fire(toolHooks["execute.after"], { tool: "question", sessionID: "ses_d", agent: "build", status: "completed", input: {} })
+const answered = planOf("ses_d").steps[1]
+check("respuesta: vuelve a en curso y pierde la pregunta", answered.status === "in-progress" && answered.question === undefined && answered.blockedMs !== undefined, answered)
+
+console.log("procesos de fondo")
+// Un shell de la hija que deja un proceso vivo: se registra en la raíz y se avisa al cerrar el paso
+await fire(toolHooks["execute.before"], { tool: "shell", sessionID: "ses_dc", input: { command: "sleep 47" } })
+const sleeper = Bun.spawn(["sleep", "47"], { stdio: ["ignore", "ignore", "ignore"] })
+await Bun.sleep(30)
+await fire(toolHooks["execute.after"], { tool: "shell", sessionID: "ses_dc", agent: "fixer", status: "completed", input: { command: "sleep 47" } })
+check("proceso: el de la hija queda registrado en la raíz", ownedPIDs("ses_d").has(sleeper.pid), [...ownedPIDs("ses_d")])
+const procView = liveView(planOf("ses_d"), "ses_d").processes
+check("proceso: la vista lo lista con su paso", procView.some((p: { pid: number; stepID?: number }) => p.pid === sleeper.pid && p.stepID === 1), procView)
+prompts.length = 0
+await offer("session.execution.succeeded", { sessionID: "ses_dc" })
+check("proceso: al cerrar el paso con el proceso vivo, se avisa a la persona", prompts.some((p) => String(p.text).includes("still running")), prompts)
+sleeper.kill()
+await Bun.sleep(30)
+check("proceso: muerto, sale de la vista", !ownedPIDs("ses_d").has(sleeper.pid))
+await stop(fiber)
+
+console.log("C: recordatorio sin delegar")
+reset()
+fiber = await start({ reminderEvery: 2 })
+sessions.ses_c = {}
+await call("apex_plan_set", { goal: "Sin delegar", steps: [{ title: "Uno" }, { title: "Dos" }] }, "ses_c")
+synthetic.length = 0
+await fire(hooks["experimental.idle"], { sessionID: "ses_c", background: [] })
+await userTurn(ctx, "ses_c")
+check("C: un turno no basta", !lastSynthetic().includes("no subagent delegated yet"))
+await fire(hooks["experimental.idle"], { sessionID: "ses_c", background: [] })
+await userTurn(ctx, "ses_c")
+check("C: cada N turnos sin delegar, recordatorio con el siguiente turno", lastSynthetic().includes("no subagent delegated yet") && synthetic.every((s) => s.resume === false), synthetic)
+synthetic.length = 0
+await fire(hooks["experimental.idle"], { sessionID: "ses_c", background: [] })
+await userTurn(ctx, "ses_c")
+check("C: nunca despierta al modelo (sin resume)", synthetic.length === 0 || synthetic.every((s) => s.resume === false), synthetic)
+await stop(fiber)
 
 console.log(`\n${passed} ✓  ${failed} ✗`)
 if (failed > 0) process.exit(1)
