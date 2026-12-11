@@ -27,6 +27,58 @@ const PLAN_UPDATED = {
   additionalProperties: true,
 }
 
+/** `cred.claim`: la UI que reclama la petición. Solo esa respuesta lleva el token (y los valores a mostrar). */
+const CRED_CLAIM_INPUT = {
+  type: OBJECT,
+  properties: { requestID: { type: STRING } },
+  required: ["requestID"],
+  additionalProperties: true,
+}
+
+/** `cred.submit`: el token de la reclamación más los valores (campos sin restricciones: M4, validados en el servidor). */
+const CRED_SUBMIT_INPUT = {
+  type: OBJECT,
+  properties: {
+    requestID: { type: STRING },
+    token: { type: STRING },
+    fields: { type: OBJECT, additionalProperties: true },
+  },
+  required: ["requestID", "token"],
+  additionalProperties: true,
+}
+
+/** `cred.cancel`: como submit, sin valores. Consume el token. */
+const CRED_CANCEL_INPUT = {
+  type: OBJECT,
+  properties: { requestID: { type: STRING }, token: { type: STRING } },
+  required: ["requestID", "token"],
+  additionalProperties: true,
+}
+
+/**
+ * Evento `cred.request`: llega a TODOS los suscriptores del servidor (OpenCode no filtra los `rpc.*`).
+ * Solo metadatos públicos: nunca valores ni token. El valor llega por la respuesta de `cred.claim`.
+ */
+const CRED_REQUEST = {
+  type: OBJECT,
+  properties: {
+    requestID: { type: STRING },
+    sessionID: { type: STRING },
+    kind: { type: STRING, enum: ["entry", "show", "approve"] },
+    mode: { type: STRING, enum: ["add", "edit"] },
+    name: { type: STRING },
+    title: { type: STRING },
+    description: { type: STRING },
+    reason: { type: STRING },
+    fields: { type: "array", items: { type: OBJECT, additionalProperties: true } },
+    items: { type: "array", items: { type: OBJECT, additionalProperties: true } },
+    options: { type: "array", items: { type: OBJECT, additionalProperties: true } },
+    writesCheckbox: { type: "boolean" },
+  },
+  required: ["requestID", "sessionID", "kind", "name"],
+  additionalProperties: false,
+}
+
 /** Definición del namespace `apex-ui` (la registra ui.ts y la consumen las partes gráficas). */
 export const UI_RPC_DEFINITION = {
   id: "apex-ui",
@@ -39,12 +91,65 @@ export const UI_RPC_DEFINITION = {
     "plan.detail": { input: SESSION_INPUT, output: ANY },
     /** `{ sessionID }` → `{ rootID, forms }`: formularios de apex sin contestar. */
     "forms.pending": { input: SESSION_INPUT, output: ANY },
+    /** `{ requestID }` → `{ status: granted, token, ... }` a la primera UI; `claimed`, `fallback` o `gone` al resto. */
+    "cred.claim": { input: CRED_CLAIM_INPUT, output: ANY },
+    /** `{ requestID, token, fields? }` → `{ status: accepted }` o `{ error }` (sin valores). */
+    "cred.submit": { input: CRED_SUBMIT_INPUT, output: ANY },
+    /** `{ requestID, token }` → `{ status: cancelled }` o `{ error }`. */
+    "cred.cancel": { input: CRED_CANCEL_INPUT, output: ANY },
   },
   events: {
     /** Tras cada commit correcto del plan de una raíz: `{ rootID, version }`. Solo en vivo (no se repite). */
     "plan.updated": { schema: PLAN_UPDATED },
+    /** Petición de entrada, confirmación o aprobación de credenciales (solo metadatos; ver CRED_REQUEST). */
+    "cred.request": { schema: CRED_REQUEST },
   },
 }
+
+/** Campo de una petición de entrada, sin valor (el valor prellenado viaja solo en `cred.claim`). */
+export interface CredRequestField {
+  key: string
+  title: string
+  secret: boolean
+  required?: boolean
+}
+
+/** Metadatos públicos de `cred.request`. Sin valores ni token. */
+export interface CredRequestEvent {
+  requestID: string
+  sessionID: string
+  kind: "entry" | "show" | "approve"
+  mode?: "add" | "edit"
+  name: string
+  title?: string
+  description?: string
+  reason?: string
+  fields?: CredRequestField[]
+  items?: { name: string; field: string }[]
+  options?: { id: string; label: string }[]
+  writesCheckbox?: boolean
+}
+
+/** Respuesta de `cred.claim` con éxito: solo para la UI que reclamó. Los valores van aquí y en ningún evento. */
+export interface CredClaimGranted {
+  status: "granted"
+  token: string
+  kind: "entry" | "show" | "approve"
+  mode?: "add" | "edit"
+  name: string
+  title?: string
+  description?: string
+  reason?: string
+  /** Campos de entrada; `value` solo si el agente propuso un valor (prellenado para confirmar). */
+  fields?: (CredRequestField & { value?: string })[]
+  /** Valores a mostrar (show). */
+  items?: { name: string; field: string; value: string }[]
+  options?: { id: string; label: string }[]
+  writesCheckbox?: boolean
+}
+
+/** Respuesta de `cred.claim`: `claimed` (otra UI ya lo tiene), `fallback` (formulario abierto), `gone`. */
+export type CredClaimOutput = CredClaimGranted | { status: "claimed" | "fallback" | "gone" } | { error: string }
 
 export type PlanStepStatus = "pending" | "in-progress" | "delivered" | "blocked" | "failed" | "skipped"
 
@@ -120,4 +225,63 @@ export interface PlanViewOutput {
 export interface PlanUpdatedEvent {
   rootID: string
   version: number
+}
+
+/**
+ * Búfer de la TUI para valores secretos (client/tui.tsx). Funciones puras aquí, en rpc-ui.ts, porque
+ * client/build.mjs solo transforma este fichero y tui.tsx: un import desde core/ quedaría sin compilar.
+ */
+
+export const MASK_CHAR = "•"
+
+/** Subconjunto de KeyEvent de @opentui/core que usa el búfer. */
+export interface MaskKey {
+  readonly name: string
+  readonly sequence?: string
+  readonly ctrl?: boolean
+  readonly meta?: boolean
+  readonly shift?: boolean
+}
+
+export type MaskAction = "edit" | "next" | "prev" | "submit" | "cancel" | "none"
+
+export interface MaskStep {
+  readonly action: MaskAction
+  readonly text: string
+}
+
+/** Lo que se pinta en lugar del valor: un `•` por carácter (código de punto, no bytes). */
+export function maskText(text: string): string {
+  return MASK_CHAR.repeat([...text].length)
+}
+
+const printable = (char: string): boolean => {
+  const code = char.codePointAt(0) ?? 0
+  return code >= 0x20 && code !== 0x7f
+}
+
+/**
+ * Un paso de edición. Devuelve el texto nuevo y la acción: `submit`/`cancel`/`next`/`prev` no cambian
+ * el texto. Teclas con Ctrl/Meta no editan. Un pegado de texto imprimible entra entero.
+ */
+export function stepMask(text: string, key: MaskKey): MaskStep {
+  if (key.ctrl || key.meta) return { action: "none", text }
+  switch (key.name) {
+    case "return":
+    case "enter":
+      return { action: "submit", text }
+    case "escape":
+      return { action: "cancel", text }
+    case "tab":
+      return { action: key.shift ? "prev" : "next", text }
+    case "up":
+      return { action: "prev", text }
+    case "down":
+      return { action: "next", text }
+    case "backspace":
+      return { action: "edit", text: [...text].slice(0, -1).join("") }
+  }
+  const sequence = key.sequence ?? ""
+  if (sequence.length > 0 && [...sequence].every(printable)) return { action: "edit", text: text + sequence }
+  return { action: "none", text }
 }

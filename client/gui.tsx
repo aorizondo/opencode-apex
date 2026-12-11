@@ -28,12 +28,25 @@ import { Command, Panel, Plugin, Style } from "@opencode/plugin/gui"
 import type { Context, IconName, MountedSession, PanelTab } from "@opencode/plugin/gui"
 import {
   UI_RPC_DEFINITION,
+  type CredClaimGranted,
+  type CredClaimOutput,
+  type CredRequestEvent,
   type PlanStepStatus,
   type PlanView,
   type PlanViewOutput,
   type PlanViewStep,
 } from "../rpc-ui.js"
 import css from "./gui.css?inline"
+
+/** Respuesta de `cred.submit` / `cred.cancel`. Nunca lleva valores. */
+type CredAck = { status?: string; error?: string }
+
+/** Tiempo de vida de lo mostrado (`show`): igual que el TTL del servidor. */
+const CRED_SHOW_TTL_MS = 5 * 60_000
+
+/** Estilo en línea de las cajas de credenciales (la hoja del plan no las cubre). */
+const CRED_ACTIONS = { display: "flex", gap: "8px", "flex-wrap": "wrap", "margin-top": "12px" } as const
+const CRED_BOX = { display: "flex", "flex-direction": "column", gap: "10px", padding: "4px 0" } as const
 
 // Pestaña única del panel. Constante: el host la reconoce entre sesiones.
 const PLAN_TAB: PanelTab = { id: "plan", title: "Plan" }
@@ -490,10 +503,211 @@ function PlanPanel(props: { session: MountedSession; ctx: Context }) {
   )
 }
 
+/** Llamada de credenciales ya con el token de la reclamación. Un rechazo se trata como fallo fijo. */
+type CredSend = (method: "cred.submit" | "cred.cancel", fields?: Record<string, unknown>) => Promise<CredAck>
+
+/**
+ * Caja de entrada: campos de contraseña enmascarados (`Ui.TextInput type="password"`). Los valores viven en
+ * señales de esta caja; al cerrar sin enviar se cancela, y al enviar se vacían. Nada va a un evento.
+ */
+function CredEntryDialog(props: { ctx: Context; granted: CredClaimGranted; send: CredSend; done: () => void }) {
+  const ui = props.ctx.ui
+  const fields = props.granted.fields ?? []
+  const [values, setValues] = createSignal<Record<string, string>>(Object.fromEntries(fields.map((field) => [field.key, field.value ?? ""])))
+  const [error, setError] = createSignal<string | undefined>(undefined)
+  let settled = false
+
+  const submit = async () => {
+    if (settled) return
+    try {
+      const ack = await props.send("cred.submit", Object.fromEntries(fields.map((field) => [field.key, values()[field.key] ?? ""])))
+      if (ack.status !== "accepted") return setError(ack.error ?? "not accepted")
+      settled = true
+      setValues({})
+      props.done()
+    } catch {
+      setError("could not send the value")
+    }
+  }
+  onCleanup(() => {
+    if (!settled) {
+      settled = true
+      void props.send("cred.cancel").catch(() => undefined)
+    }
+    setValues({})
+  })
+
+  return (
+    <div style={CRED_BOX}>
+      <strong>
+        {props.granted.mode === "edit" ? "Edit" : "Add"} credential · {props.granted.name}
+      </strong>
+      <For each={fields}>
+        {(field) => (
+          <ui.TextInput
+            label={field.title}
+            type={field.secret ? "password" : "text"}
+            value={values()[field.key] ?? ""}
+            placeholder={field.required ? "required" : undefined}
+            onInput={(text) => setValues((prev) => ({ ...prev, [field.key]: text }))}
+            onSubmit={() => void submit()}
+          />
+        )}
+      </For>
+      <Show when={error()}>{(message) => <p class="apex-plan-error">{message()}</p>}</Show>
+      <div style={CRED_ACTIONS}>
+        <ui.Button size="small" variant="ghost" onClick={() => props.done()}>
+          Cancel
+        </ui.Button>
+        <ui.Button size="small" variant="submit" onClick={() => void submit()}>
+          Save
+        </ui.Button>
+      </div>
+    </div>
+  )
+}
+
+/** Caja de `show`: los valores solo se pintan aquí. Se cierra con el TTL; al cerrar se acusa y se borra. */
+function CredShowDialog(props: { ctx: Context; granted: CredClaimGranted; send: CredSend; done: () => void }) {
+  const ui = props.ctx.ui
+  let settled = false
+  const timer = setTimeout(() => props.done(), CRED_SHOW_TTL_MS)
+  onCleanup(() => {
+    clearTimeout(timer)
+    if (!settled) {
+      settled = true
+      void props.send("cred.submit").catch(() => undefined)
+    }
+    props.granted.items = undefined
+  })
+
+  return (
+    <div style={CRED_BOX}>
+      <strong>{props.granted.name}</strong>
+      <Show when={props.granted.reason}>{(reason) => <p class="apex-plan-muted">{reason()}</p>}</Show>
+      <For each={props.granted.items ?? []}>
+        {(item) => (
+          <div style={CRED_BOX}>
+            <span class="apex-plan-muted">{item.field}</span>
+            <code>{item.value}</code>
+          </div>
+        )}
+      </For>
+      <div style={CRED_ACTIONS}>
+        <ui.Button
+          size="small"
+          variant="ghost"
+          onClick={() => {
+            settled = true
+            void props.send("cred.submit").catch(() => undefined)
+            props.done()
+          }}
+        >
+          Close
+        </ui.Button>
+      </div>
+    </div>
+  )
+}
+
+/** Caja de aprobación: opciones del servidor y, si lo pide, una casilla de escrituras (decide la persona). */
+function CredApproveDialog(props: { ctx: Context; granted: CredClaimGranted; send: CredSend; done: () => void }) {
+  const ui = props.ctx.ui
+  const [writes, setWrites] = createSignal(false)
+  let settled = false
+  onCleanup(() => {
+    if (!settled) {
+      settled = true
+      void props.send("cred.cancel").catch(() => undefined)
+    }
+  })
+  const answer = (option: string) => {
+    if (settled) return
+    settled = true
+    void props.send("cred.submit", { option, writes: props.granted.writesCheckbox === true && writes() }).catch(() => undefined)
+    props.done()
+  }
+
+  return (
+    <div style={CRED_BOX}>
+      <strong>{props.granted.title ?? "Approval"}</strong>
+      <Show when={props.granted.description}>{(text) => <p class="apex-plan-muted">{text()}</p>}</Show>
+      <Show when={props.granted.writesCheckbox}>
+        <label class="apex-plan-muted">
+          <input type="checkbox" checked={writes()} onChange={(event) => setWrites(event.currentTarget.checked)} /> Allow writes
+        </label>
+      </Show>
+      <div style={CRED_ACTIONS}>
+        <For each={props.granted.options ?? []}>
+          {(option) => (
+            <ui.Button size="small" variant="submit" onClick={() => answer(option.id)}>
+              {option.label}
+            </ui.Button>
+          )}
+        </For>
+        <ui.Button size="small" variant="ghost" onClick={() => props.done()}>
+          Cancel
+        </ui.Button>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Reclama una petición `cred.request` en el servidor que la emitió y abre su caja, en la sesión de la petición.
+ * Solo la primera UI la obtiene; las demás reciben `claimed` y no hacen nada.
+ */
+async function openCredRequest(ctx: Context, serverID: string, request: CredRequestEvent): Promise<void> {
+  const session = ctx.sessions.list().find((item) => item.id === request.sessionID && item.server.id === serverID)
+  const server = ctx.servers.get(serverID)
+  const location = session?.location
+  if (!session || !location || !server) return
+  const rpc = server.client.rpc(UI_RPC_DEFINITION)
+  const reply = (await rpc["cred.claim"]({ requestID: request.requestID }, { location })) as CredClaimOutput
+  if (!("status" in reply) || reply.status !== "granted") return
+  const granted = reply
+  const send: CredSend = (method, fields) =>
+    Promise.resolve(
+      rpc[method]({ requestID: request.requestID, token: granted.token, ...(fields ? { fields } : {}) }, { location }),
+    ).then((ack) => ack as CredAck)
+
+  if (granted.kind === "entry") {
+    ctx.dialogs.open((dialog) => <CredEntryDialog ctx={ctx} granted={granted} send={send} done={() => dialog.close()} />)
+  } else if (granted.kind === "show") {
+    ctx.dialogs.open((dialog) => <CredShowDialog ctx={ctx} granted={granted} send={send} done={() => dialog.close()} />)
+  } else {
+    ctx.dialogs.open((dialog) => <CredApproveDialog ctx={ctx} granted={granted} send={send} done={() => dialog.close()} />)
+  }
+}
+
 export default Plugin.define({
   setup(ctx) {
     // Estilos de la pestaña: el host los añade al documento mientras el plugin está activo.
     ctx.add(Style, css)
+
+    // Credenciales: cada servidor conocido escucha `cred.request`. Se sigue la lista de servidores (reactiva).
+    const credSubs = new Map<string, () => void>()
+    createEffect(() => {
+      const ids = new Set(ctx.servers.list())
+      for (const id of ids) {
+        if (credSubs.has(id)) continue
+        const server = ctx.servers.get(id)
+        if (!server) continue
+        const off = server.client.rpc(UI_RPC_DEFINITION).events.on("cred.request", (event) => {
+          void openCredRequest(ctx, id, event.data as unknown as CredRequestEvent).catch(() => undefined)
+        })
+        credSubs.set(id, off as () => void)
+      }
+      for (const [id, off] of credSubs) {
+        if (ids.has(id)) continue
+        off()
+        credSubs.delete(id)
+      }
+    })
+    onCleanup(() => {
+      for (const off of credSubs.values()) off()
+      credSubs.clear()
+    })
 
     // Pestaña «Plan» en la región lateral. Se lista mientras esté abierta en la sesión (la abre el comando).
     ctx.add(Panel, {

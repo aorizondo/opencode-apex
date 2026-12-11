@@ -59,9 +59,27 @@ export interface ChoiceField {
   default?: string
 }
 
+/** Texto libre sin opciones (campo `string`). Sin `default`: nada prellenado en formularios con secretos. */
+export interface TextField {
+  key: string
+  type: "string"
+  title?: string
+  description?: string
+  required?: boolean
+}
+
+/** Casilla sí/no (campo `boolean`). */
+export interface BooleanField {
+  key: string
+  type: "boolean"
+  title?: string
+  description?: string
+  default?: boolean
+}
+
 export interface FormDraft {
   title: string
-  fields: (MultiselectField | ChoiceField)[]
+  fields: (MultiselectField | ChoiceField | TextField | BooleanField)[]
 }
 
 export type FormState = "pending" | "answered" | "cancelled"

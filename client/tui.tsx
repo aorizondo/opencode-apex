@@ -26,6 +26,7 @@ import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Sh
 import { createStore, reconcile } from "solid-js/store"
 import { Plugin } from "@opencode/plugin/tui"
 import { TextAttributes } from "@opentui/core"
+import { useKeyboard } from "@opentui/solid"
 import { spawnSync } from "node:child_process"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -35,10 +36,21 @@ import {
   type PlanDetail,
   type PlanStepStatus,
   type PlanUpdatedEvent,
+  maskText,
+  stepMask,
+  type CredClaimGranted,
+  type CredClaimOutput,
+  type CredRequestEvent,
   type PlanView,
   type PlanViewOutput,
   type PlanViewStep,
 } from "../rpc-ui.js"
+
+/** Respuesta de `cred.submit` / `cred.cancel`. Nunca lleva valores. */
+type CredAck = { status?: string; error?: string }
+
+/** Tiempo de vida de lo mostrado (`show`): igual que el TTL del servidor. */
+const CRED_SHOW_TTL_MS = 5 * 60_000
 
 const ICON: Record<PlanStepStatus, string> = {
   pending: "·",
@@ -148,6 +160,167 @@ export default Plugin.define({
     const unsubscribe: unknown = apex().events.on("plan.updated", (event) => {
       const rootID = (event?.data as Partial<PlanUpdatedEvent> | undefined)?.rootID
       if (rootID && rootID in views) refresh(rootID).catch(() => undefined)
+    })
+
+    // --- Credenciales (core/cred-ui.ts): entrada enmascarada, mostrar y aprobar. El valor llega solo en la
+    // respuesta de `cred.claim` y vive en esta caja; al cerrar se envía el acuse o la cancelación y se borra.
+    /** Llamada de credenciales: un fallo de red sale como error sin cuerpo (nunca con un valor). */
+    const credCall = (
+      method: "cred.submit" | "cred.cancel",
+      requestID: string,
+      token: string,
+      fields?: Record<string, unknown>,
+    ): Promise<CredAck> =>
+      Promise.resolve(apex()[method]({ requestID, token, ...(fields ? { fields } : {}) }, { location: ctx.location })).then(
+        (ack) => ack as CredAck,
+      )
+
+    function CredEntry(props: { requestID: string; token: string; granted: CredClaimGranted }) {
+      const fields = () => props.granted.fields ?? []
+      const [index, setIndex] = createSignal(0)
+      const [texts, setTexts] = createSignal<string[]>(fields().map((field) => field.value ?? ""))
+      const [error, setError] = createSignal<string | undefined>(undefined)
+      let settled = false
+
+      const cancel = () => {
+        if (settled) return
+        settled = true
+        void credCall("cred.cancel", props.requestID, props.token).catch(() => undefined)
+      }
+      const submit = async () => {
+        if (settled) return
+        const values = Object.fromEntries(fields().map((field, i) => [field.key, texts()[i] ?? ""]))
+        try {
+          const ack = await credCall("cred.submit", props.requestID, props.token, values)
+          if (ack.status !== "accepted") return setError(ack.error ?? "not accepted")
+          settled = true
+          ctx.ui.dialog.clear()
+        } catch {
+          setError("could not send the value")
+        }
+      }
+      // Cerrar sin enviar (Esc, clic fuera): se cancela y no queda nada en memoria.
+      onCleanup(() => {
+        cancel()
+        setTexts([])
+      })
+
+      useKeyboard((key) => {
+        const step = stepMask(texts()[index()] ?? "", key)
+        if (step.action === "cancel") return ctx.ui.dialog.clear()
+        if (step.action === "submit") return index() >= fields().length - 1 ? void submit() : setIndex(index() + 1)
+        if (step.action === "next") return setIndex(Math.min(index() + 1, fields().length - 1))
+        if (step.action === "prev") return setIndex(Math.max(index() - 1, 0))
+        if (step.action === "edit") setTexts((prev) => prev.map((text, i) => (i === index() ? step.text : text)))
+      })
+
+      return (
+        <box flexDirection="column" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1}>
+          <text fg={ctx.theme.text.base} attributes={TextAttributes.BOLD}>
+            {props.granted.mode === "edit" ? "Edit" : "Add"} credential · {props.granted.name}
+          </text>
+          <For each={fields()}>
+            {(field, i) => (
+              <box flexDirection="column" marginTop={1}>
+                <text fg={ctx.theme.text.muted}>
+                  {field.title}
+                  {field.required ? " *" : ""}
+                </text>
+                <text fg={i() === index() ? ctx.theme.text.action.primary.focused : ctx.theme.text.base}>
+                  {(field.secret ? maskText(texts()[i()] ?? "") : (texts()[i()] ?? "")) + (i() === index() ? "▏" : "")}
+                </text>
+              </box>
+            )}
+          </For>
+          <Show when={error()}>
+            <text fg={ctx.theme.text.muted} marginTop={1}>
+              {error()}
+            </text>
+          </Show>
+          <text fg={ctx.theme.text.muted} marginTop={1}>
+            tab / ↑↓ next field · enter submit · esc cancel
+          </text>
+        </box>
+      )
+    }
+
+    function CredShow(props: { requestID: string; token: string; granted: CredClaimGranted }) {
+      let settled = false
+      // Pasado el TTL, se cierra: el servidor ya lo dio por vencido. Al cerrar se acusa y se borra.
+      const timer = setTimeout(() => ctx.ui.dialog.clear(), CRED_SHOW_TTL_MS)
+      const acknowledge = () => {
+        if (settled) return
+        settled = true
+        void credCall("cred.submit", props.requestID, props.token).catch(() => undefined)
+      }
+      onCleanup(() => {
+        clearTimeout(timer)
+        acknowledge()
+        props.granted.items = undefined
+      })
+      useKeyboard((key) => {
+        if (key.name === "return" || key.name === "escape") {
+          settled = true
+          void credCall("cred.submit", props.requestID, props.token).catch(() => undefined)
+          ctx.ui.dialog.clear()
+        }
+      })
+
+      return (
+        <box flexDirection="column" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1}>
+          <text fg={ctx.theme.text.base} attributes={TextAttributes.BOLD}>
+            {props.granted.name}
+          </text>
+          <Show when={props.granted.reason}>
+            <text fg={ctx.theme.text.muted}>{props.granted.reason}</text>
+          </Show>
+          <For each={props.granted.items ?? []}>
+            {(item) => (
+              <box flexDirection="column" marginTop={1}>
+                <text fg={ctx.theme.text.muted}>{item.field}</text>
+                <text fg={ctx.theme.text.base}>{item.value}</text>
+              </box>
+            )}
+          </For>
+          <text fg={ctx.theme.text.muted} marginTop={1}>
+            enter or esc to close · hidden after 5 min
+          </text>
+        </box>
+      )
+    }
+
+    /** Reclama la petición y abre su caja. Solo la primera UI la obtiene; las demás reciben `claimed`. */
+    async function openCredRequest(request: CredRequestEvent): Promise<void> {
+      const reply = (await apex()["cred.claim"]({ requestID: request.requestID }, { location: ctx.location })) as CredClaimOutput
+      if (!("status" in reply) || reply.status !== "granted") return
+      const granted = reply
+      const { requestID } = request
+      const { token } = granted
+
+      if (granted.kind === "entry") {
+        ctx.ui.dialog.show(() => <CredEntry requestID={requestID} token={token} granted={granted} />)
+        return
+      }
+      if (granted.kind === "show") {
+        ctx.ui.dialog.show(() => <CredShow requestID={requestID} token={token} granted={granted} />)
+        return
+      }
+      // Aprobación: opciones del servidor; la elección y las escrituras son de la persona.
+      const option = await ctx.ui.dialog.select({
+        title: granted.title ?? "Approval",
+        options: (granted.options ?? []).map((item) => ({ title: item.label, value: item.id, description: granted.description })),
+      })
+      if (!option) {
+        await credCall("cred.cancel", requestID, token).catch(() => undefined)
+        return
+      }
+      const writes = granted.writesCheckbox ? (await ctx.ui.dialog.confirm({ title: "Allow writes?", message: granted.name })) === true : false
+      await credCall("cred.submit", requestID, token, { option, writes }).catch(() => undefined)
+    }
+
+    const offCred: unknown = apex().events.on("cred.request", (event) => {
+      const data = event?.data as Partial<CredRequestEvent> | undefined
+      if (data?.requestID && data.sessionID) openCredRequest(data as CredRequestEvent).catch(() => undefined)
     })
 
     /** Copia la cita del paso (texto pegable en el prompt) por OSC 52 del renderer. */
@@ -513,6 +686,7 @@ export default Plugin.define({
       offFooter()
       offPanel()
       if (typeof unsubscribe === "function") (unsubscribe as () => void)()
+      if (typeof offCred === "function") (offCred as () => void)()
     }
   },
 })
