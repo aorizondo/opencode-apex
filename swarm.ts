@@ -378,6 +378,20 @@ interface ExecutionFailed {
   readonly data: { readonly sessionID: string; readonly error: { readonly type: string; readonly status?: number } }
 }
 
+/**
+ * Prompt efectivo de un rol del enjambre: `prompt` de apex (o el del rol), las reglas extra solo en
+ * primarios (`swarm.house` incluido) y, al final, `promptAppend`. Puro, para test sin contexto.
+ */
+export function composeRoleSystem(
+  role: { readonly system: string; readonly mode: string },
+  extra: string,
+  own: AgentPromptConfig | undefined,
+): string {
+  const head = composeAgentPrompt(role.system, { prompt: own?.prompt })
+  const withExtra = role.mode === "primary" && extra ? `${head}\n\n${extra}` : head
+  return composeAgentPrompt(withExtra, { promptAppend: own?.promptAppend })
+}
+
 export function register(
   ctx: Plugin.Context,
   // `prompts`: `agents.<id>` de la config de apex; `promptAppend` va después de `swarm.house` (core/agent-prompt.ts).
@@ -447,10 +461,7 @@ export function register(
           agent.hidden = false
           // Prompt de apex por rol: `prompt` reemplaza role.system; tras él, las reglas extra (solo primarios)
           // y al final `promptAppend`. El `system` nativo de OpenCode gana sobre todo esto (core/agent-prompt.ts).
-          const own = options.prompts?.[role.id]
-          const head = composeAgentPrompt(role.system, { prompt: own?.prompt })
-          const withExtra = role.mode === "primary" && extra ? `${head}\n\n${extra}` : head
-          agent.system = composeAgentPrompt(withExtra, { promptAppend: own?.promptAppend })
+          agent.system = composeRoleSystem(role, extra, options.prompts?.[role.id])
           const description = ROLE_DESCRIPTIONS[role.id]
           if (description) agent.description = description
           const model = models[role.id]

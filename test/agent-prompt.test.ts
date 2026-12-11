@@ -12,8 +12,6 @@ import { Effect } from "effect"
 
 const TMP = mkdtempSync(join(tmpdir(), "apex-agent-prompt-"))
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
-// Los ensure y el hook necesitan un Scope (el del plugin en producción): aquí, uno efímero.
-const runIn = (effect: unknown): Promise<unknown> => Effect.runPromise(Effect.scoped(effect as never) as never)
 
 const { composeAgentPrompt } = await import(`${APEX}/core/agent-prompt.ts`)
 const { apexConfigSchema } = await import(`${APEX}/core/config.ts`)
@@ -89,7 +87,7 @@ check("la huella vuelve al mismo valor con el mismo prompt", LIB.librarianPrompt
 
 {
   const { ctx, agents } = fakeAgentContext()
-  await runIn(
+  await Effect.runPromise(
     LIB.ensureLibrarianAgent(ctx as never, { wikiDir: TMP, prompt: "LIBRARIAN-OWN", promptAppend: "LIBRARIAN-TAIL" }) as never,
   )
   const system = agents["apex-librarian"]?.system
@@ -99,7 +97,7 @@ check("la huella vuelve al mismo valor con el mismo prompt", LIB.librarianPrompt
 
 {
   const { ctx, agents } = fakeAgentContext()
-  await runIn(LIB.ensureLibrarianAgent(ctx as never, { wikiDir: TMP }) as never)
+  await Effect.runPromise(LIB.ensureLibrarianAgent(ctx as never, { wikiDir: TMP }) as never)
   const system = String(agents["apex-librarian"]?.system ?? "")
   check("sin opciones: el prompt por defecto de apex", system === LIB.librarianSystemPrompt({ wikiDir: TMP }))
 }
@@ -110,21 +108,37 @@ console.log("\n## advisor: prompt por defecto, reemplazo y cola")
 const advisorBase = ADV.advisorSystemPrompt(true)
 {
   const { ctx, agents } = fakeAgentContext()
-  await runIn(ADV.ensureAdvisorAgent(ctx as never, { decisive: true, prompt: "ADVISOR-OWN", promptAppend: "ADVISOR-TAIL" }) as never)
+  await Effect.runPromise(ADV.ensureAdvisorAgent(ctx as never, { decisive: true, prompt: "ADVISOR-OWN", promptAppend: "ADVISOR-TAIL" }) as never)
   check("ensureAdvisorAgent: prompt reemplaza y promptAppend va al final", agents["apex-advisor"]?.system === "ADVISOR-OWN\n\nADVISOR-TAIL")
 }
 {
   const { ctx, agents } = fakeAgentContext()
-  await runIn(ADV.ensureAdvisorAgent(ctx as never, { decisive: true, system: "CONFIG-SYSTEM", prompt: "AGENT-PROMPT" }) as never)
+  await Effect.runPromise(ADV.ensureAdvisorAgent(ctx as never, { decisive: true, system: "CONFIG-SYSTEM", prompt: "AGENT-PROMPT" }) as never)
   check("agents.apex-advisor.prompt gana sobre advisor.system", agents["apex-advisor"]?.system === "AGENT-PROMPT", String(agents["apex-advisor"]?.system))
 }
 {
   const { ctx, agents } = fakeAgentContext()
-  await runIn(ADV.ensureAdvisorAgent(ctx as never, { decisive: true }) as never)
+  await Effect.runPromise(ADV.ensureAdvisorAgent(ctx as never, { decisive: true }) as never)
   check("sin opciones: el prompt por defecto del advisor", agents["apex-advisor"]?.system === advisorBase)
   ADV.recordAdvisorPrompt(composeAgentPrompt(advisorBase, { promptAppend: "Extra." }))
   check("huella del advisor cambia con promptAppend", ADV.advisorPromptFingerprint() !== ADV.promptFingerprint(advisorBase))
 }
+
+// ===========================================================================
+console.log("\n## swarm: prompt por rol (composeRoleSystem, sin contexto)")
+
+const SWARM = await import(`${APEX}/swarm.ts`)
+const primary = { system: "ROLE", mode: "primary" }
+check("primario sin opciones: rol + reglas extra", SWARM.composeRoleSystem(primary, "EXTRA", undefined) === "ROLE\n\nEXTRA")
+check("prompt reemplaza al rol; las reglas extra siguen", SWARM.composeRoleSystem(primary, "EXTRA", { prompt: "OWN" }) === "OWN\n\nEXTRA")
+check(
+  "promptAppend va después de swarm.house (las reglas extra)",
+  SWARM.composeRoleSystem(primary, "HOUSE", { promptAppend: "TAIL" }) === "ROLE\n\nHOUSE\n\nTAIL",
+)
+check(
+  "subagente: sin reglas extra, solo promptAppend al final",
+  SWARM.composeRoleSystem({ system: "SUB", mode: "subagent" }, "HOUSE", { promptAppend: "TAIL" }) === "SUB\n\nTAIL",
+)
 
 console.log(`\n${passed} ✓ ${failed} ✗`)
 process.exit(failed > 0 ? 1 : 0)

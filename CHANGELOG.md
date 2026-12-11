@@ -11,6 +11,7 @@ All notable changes to `opencode-apex`. Format based on
 ### Changed
 - `apex-librarian` prompt no longer says «Memory tools of other kinds: never» (permissions already govern it).
 - Librarian and advisor session rotation follows the EFFECTIVE system prompt (read with `ctx.agent.get`), so a native `agents.<id>.system` edit rotates the session too.
+- Upgrade note: the librarian session rotates ONCE after upgrading from 2.0, because its prompt text lost the line «Memory tools of other kinds: never.». The advisor prompt text is unchanged, so its session is not rotated. Verified live on OpenCode 2.4.5: with no `agents` config, the served `system` of both agents equals byte for byte what apex writes.
 - Hidden apex agents (`apex-librarian`, `apex-advisor`): apex resolves every `ask` they get (allow if on its allowlist, else deny), with each decision logged. Works with `modules.guard` off. See [docs/AGENTS.md](docs/AGENTS.md).
 - Toolset mode per hidden agent: `strip` by default; `zen-safe` (no native tool denied in config, every native tool an `ask` that the hook decides) when the effective model is a free OpenCode Zen model.
 

@@ -1,8 +1,9 @@
 /**
- * Agentes ocultos de apex: el hook resuelve sus `ask` (allowlist → allow, resto → deny; un allow
- * no se toca), el modo de herramientas sale del modelo EFECTIVO (zen-safe solo con un modelo gratis
- * de OpenCode Zen), las reglas zen-safe no deniegan ninguna nativa, y la huella sigue al prompt efectivo.
- * Sin modelos, sin servidor: contexto falso. Ejecutar: bun test/hidden-agent.test.ts
+ * Agentes ocultos de apex: el hook resuelve sus `ask` (allowlist → allow, resto → deny, forzado → deny;
+ * un allow no se toca); el modo de herramientas sigue al modelo de cada sesión (el advisor antes de
+ * `switchModel`; el bibliotecario, el de su agente); dos instancias recargan una vez; la ruta con caché
+ * no lee el agente; la huella sigue al prompt efectivo. Contexto falso, sin servidor.
+ * Ejecutar: bun test/hidden-agent.test.ts
  */
 
 import { mkdtempSync } from "node:fs"
@@ -12,13 +13,13 @@ import { Effect } from "effect"
 
 const TMP = mkdtempSync(join(tmpdir(), "apex-hidden-agent-"))
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
-// Los ensure y el hook necesitan un Scope (el del plugin en producción): aquí, uno efímero.
-const runIn = (effect: unknown): Promise<unknown> => Effect.runPromise(Effect.scoped(effect as never) as never)
 
 const HIDDEN = await import(`${APEX}/core/hidden-agent.ts`)
 const NATIVE = await import(`${APEX}/core/native-tools.ts`)
 const LIB = await import(`${APEX}/core/learn-librarian.ts`)
 const ADV = await import(`${APEX}/core/advisor-agent.ts`)
+const SESSION = await import(`${APEX}/core/advisor-session.ts`)
+const FORCED = await import(`${APEX}/core/forced-ask.ts`)
 
 let passed = 0
 let failed = 0
@@ -32,15 +33,22 @@ const check = (name: string, ok: boolean, detail = "") => {
   }
 }
 
+const FREE = { providerID: "opencode", id: "big-pickle" }
+const PAID = { providerID: "acp", id: "haiku" }
+const LISTED = [
+  { providerID: "opencode", id: "big-pickle", cost: { input: 0, output: 0 } },
+  { providerID: "acp", id: "haiku", cost: { input: 1, output: 5 } },
+]
+
 interface FakeOptions {
   readonly agent?: { system?: string; model?: { providerID: string; id: string } }
   readonly listed?: readonly unknown[]
   readonly tools?: readonly string[]
 }
 
-/** Contexto mínimo: agente (get/transform/reload), catálogo, herramientas y el hook de permisos. */
+/** Contexto mínimo del host: agente (get/transform/reload), catálogo, herramientas, sesión y hook. */
 function fakeHostContext(options: FakeOptions = {}) {
-  const calls = { transform: 0, reload: 0 }
+  const calls = { transform: 0, reload: 0, get: 0, list: 0, switches: [] as { model: unknown; mode: string }[] }
   const agents: Record<string, Record<string, unknown>> = {}
   const hooks: ((event: unknown) => Effect.Effect<void>)[] = []
   const editor = {
@@ -56,7 +64,11 @@ function fakeHostContext(options: FakeOptions = {}) {
   }
   const ctx = {
     agent: {
-      get: () => Effect.succeed({ location: {}, data: { ...(options.agent ?? {}) } }),
+      get: () =>
+        Effect.sync(() => {
+          calls.get++
+          return { location: {}, data: { ...(options.agent ?? {}) } }
+        }),
       transform: (fn: (editor: unknown) => void) =>
         Effect.sync(() => {
           calls.transform++
@@ -67,8 +79,20 @@ function fakeHostContext(options: FakeOptions = {}) {
           calls.reload++
         }),
     },
-    model: { list: () => Effect.succeed({ data: options.listed ?? [] }) },
+    model: {
+      list: () =>
+        Effect.sync(() => {
+          calls.list++
+          return { data: options.listed ?? [] }
+        }),
+    },
     tool: { list: () => Effect.succeed((options.tools ?? []).map((id) => ({ id }))) },
+    session: {
+      switchModel: (input: { model: unknown }) =>
+        Effect.sync(() => {
+          calls.switches.push({ model: input.model, mode: HIDDEN.currentToolsetMode("apex-advisor") })
+        }),
+    },
     permission: {
       hook: (_name: string, fn: (event: unknown) => Effect.Effect<void>) =>
         Effect.sync(() => {
@@ -87,49 +111,38 @@ const outside = "/etc/passwd"
 console.log("\n## hook: asks de agentes ocultos")
 
 {
-  const { ctx, hooks } = fakeHostContext()
-  await runIn(LIB.ensureLibrarianAgent(ctx as never, { wikiDir: wiki.wikiDir }) as never)
-  await runIn(ADV.ensureAdvisorAgent(ctx as never, { decisive: true }) as never)
-  await runIn(HIDDEN.registerHiddenAgentAsks(ctx as never) as never)
+  const { ctx, hooks } = fakeHostContext({ agent: { system: "APEX" } })
+  await Effect.runPromise(LIB.ensureLibrarianAgent(ctx as never, { wikiDir: wiki.wikiDir }) as never)
+  await Effect.runPromise(ADV.ensureAdvisorAgent(ctx as never, { decisive: true }) as never)
+  await Effect.runPromise(HIDDEN.registerHiddenAgentAsks(ctx as never) as never)
   const hook = hooks[0]!
   const run = (event: Record<string, unknown>) => {
     Effect.runSync(hook(event))
     return event
   }
 
-  const readInside = run({ agent: "apex-librarian", action: "read", resources: [inside], effect: "ask" })
-  check("librarian: read dentro de la wiki (ask) → allow", readInside.effect === "allow")
+  check("librarian: read dentro de la wiki (ask) → allow", run({ agent: "apex-librarian", action: "read", resources: [inside], effect: "ask" }).effect === "allow")
+  check("librarian: read fuera de la wiki (ask) → deny", run({ agent: "apex-librarian", action: "read", resources: [outside], effect: "ask" }).effect === "deny")
+  check("librarian: shell (ask) → deny", run({ agent: "apex-librarian", action: "shell", resources: ["ls"], effect: "ask" }).effect === "deny")
+  check("librarian: su herramienta de decisión (ask) → allow", run({ agent: "apex-librarian", action: LIB.LIBRARIAN_STAGE_TOOL, resources: ["*"], effect: "ask" }).effect === "allow")
+  check("advisor: apex_advisor_decide (ask) → allow", run({ agent: "apex-advisor", action: ADV.ADVISOR_TOOL_NAME, resources: ["*"], effect: "ask" }).effect === "allow")
+  check("advisor: shell (ask) → deny", run({ agent: "apex-advisor", action: "shell", resources: ["rm -rf x"], effect: "ask" }).effect === "deny")
+  check("un allow no se toca", run({ agent: "apex-librarian", action: "shell", resources: ["ls"], effect: "allow" }).effect === "allow")
+  check("un deny no se toca", run({ agent: "apex-advisor", action: "read", resources: [inside], effect: "deny" }).effect === "deny")
+  check("otro agente (no oculto de apex): ask intacto", run({ agent: "build", action: "shell", resources: ["ls"], effect: "ask" }).effect === "ask")
+  check("evento sin agente: ask intacto", run({ action: "shell", resources: ["ls"], effect: "ask" }).effect === "ask")
 
-  const readOutside = run({ agent: "apex-librarian", action: "read", resources: [outside], effect: "ask" })
-  check("librarian: read fuera de la wiki (ask) → deny", readOutside.effect === "deny")
-
-  const shell = run({ agent: "apex-librarian", action: "shell", resources: ["ls"], effect: "ask" })
-  check("librarian: shell (ask, no está en su allowlist) → deny", shell.effect === "deny")
-
-  const stage = run({ agent: "apex-librarian", action: LIB.LIBRARIAN_STAGE_TOOL, resources: ["*"], effect: "ask" })
-  check("librarian: su herramienta de decisión (ask) → allow", stage.effect === "allow")
-
-  const advisorDecide = run({ agent: "apex-advisor", action: ADV.ADVISOR_TOOL_NAME, resources: ["*"], effect: "ask" })
-  check("advisor: apex_advisor_decide (ask) → allow", advisorDecide.effect === "allow")
-
-  const advisorShell = run({ agent: "apex-advisor", action: "shell", resources: ["rm -rf x"], effect: "ask" })
-  check("advisor: shell (ask) → deny", advisorShell.effect === "deny")
-
-  const allowLeft = run({ agent: "apex-librarian", action: "shell", resources: ["ls"], effect: "allow" })
-  check("un allow (de apex o del usuario) no se toca", allowLeft.effect === "allow")
-
-  const denyLeft = run({ agent: "apex-advisor", action: "read", resources: [inside], effect: "deny" })
-  check("un deny no se toca", denyLeft.effect === "deny")
-
-  const build = run({ agent: "build", action: "shell", resources: ["ls"], effect: "ask" })
-  check("un agente que no es oculto de apex: ask intacto", build.effect === "ask")
-
-  const noAgent = run({ action: "shell", resources: ["ls"], effect: "ask" })
-  check("evento sin agente: ask intacto", noAgent.effect === "ask")
+  // Un ask forzado por una regla del guard nunca se vuelve allow, ni siquiera si la allowlist lo cubriría.
+  const forcedRead = { agent: "apex-advisor", action: ADV.ADVISOR_TOOL_NAME, resources: ["*"], effect: "ask" }
+  FORCED.markForcedAsk(forcedRead)
+  check("ask forzado por el guard → deny (aunque esté en la allowlist)", run(forcedRead).effect === "deny")
+  const forcedLibrarian = { agent: "apex-librarian", action: "read", resources: [inside], effect: "ask" }
+  FORCED.markForcedAsk(forcedLibrarian)
+  check("ask forzado del bibliotecario → deny", run(forcedLibrarian).effect === "deny")
 }
 
 // ===========================================================================
-console.log("\n## decisión pura")
+console.log("\n## decisión pura y modo por modelo")
 
 {
   const allow = [{ action: "read", resource: (r: string) => r.startsWith("/w/") }, { action: "execute" }]
@@ -137,24 +150,13 @@ console.log("\n## decisión pura")
   check("todos los recursos cumplen → allow", HIDDEN.decideHiddenAsk(allow, "read", ["/w/a", "/w/b"]).effect === "allow")
   check("uno no cumple → deny", HIDDEN.decideHiddenAsk(allow, "read", ["/w/a", "/x"]).effect === "deny")
   check("acción sin predicado → allow", HIDDEN.decideHiddenAsk(allow, "execute", []).effect === "allow")
+  check("modelo gratis de Zen → zen-safe", HIDDEN.toolsetModeFor(FREE, LISTED) === "zen-safe")
+  check("modelo acp de pago → strip", HIDDEN.toolsetModeFor(PAID, LISTED) === "strip")
+  check("acp con coste cero → strip (solo Zen cuenta)", HIDDEN.toolsetModeFor(PAID, [{ ...PAID, cost: { input: 0, output: 0 } }]) === "strip")
+  check("Zen sin precio conocido → strip", HIDDEN.toolsetModeFor({ providerID: "opencode", id: "x" }, [{ providerID: "opencode", id: "x" }]) === "strip")
+  check("sin modelo → strip", HIDDEN.toolsetModeFor(undefined, LISTED) === "strip")
+  check("modelo fuera del catálogo → strip", HIDDEN.toolsetModeFor({ providerID: "opencode", id: "gone" }, LISTED) === "strip")
 }
-
-// ===========================================================================
-console.log("\n## modo de herramientas: modelo efectivo")
-
-const zenFree = [{ providerID: "opencode", id: "big-pickle", cost: { input: 0, output: 0 } }]
-check("modelo gratis de Zen → zen-safe", HIDDEN.toolsetModeFor({ providerID: "opencode", id: "big-pickle" }, zenFree) === "zen-safe")
-check(
-  "modelo acp de pago → strip",
-  HIDDEN.toolsetModeFor({ providerID: "acp", id: "haiku" }, [{ providerID: "acp", id: "haiku", cost: { input: 1, output: 5 } }]) === "strip",
-)
-check(
-  "modelo acp sin coste cero → strip (solo Zen cuenta)",
-  HIDDEN.toolsetModeFor({ providerID: "acp", id: "haiku" }, [{ providerID: "acp", id: "haiku", cost: { input: 0, output: 0 } }]) === "strip",
-)
-check("Zen sin precio conocido → strip", HIDDEN.toolsetModeFor({ providerID: "opencode", id: "x" }, [{ providerID: "opencode", id: "x" }]) === "strip")
-check("sin modelo efectivo → strip", HIDDEN.toolsetModeFor(undefined, zenFree) === "strip")
-check("modelo fuera del catálogo → strip", HIDDEN.toolsetModeFor({ providerID: "opencode", id: "gone" }, zenFree) === "strip")
 
 // ===========================================================================
 console.log("\n## reglas zen-safe: ninguna nativa denegada")
@@ -164,14 +166,14 @@ for (const [name, rules] of [
   ["advisor", ADV.advisorPermissions("zen-safe")],
 ] as const) {
   const native = new Set<string>(NATIVE.NATIVE_TOOLS)
-  const deniedNative = rules.filter((rule: { action: string; effect: string }) => rule.effect === "deny" && native.has(rule.action))
-  check(`${name} zen-safe: ninguna nativa con deny`, deniedNative.length === 0, deniedNative.map((r: { action: string }) => r.action).join(","))
+  const denied = rules.filter((rule: { action: string; effect: string }) => rule.effect === "deny" && native.has(rule.action))
+  check(`${name} zen-safe: ninguna nativa con deny`, denied.length === 0, denied.map((r: { action: string }) => r.action).join(","))
   const asked = new Set(rules.filter((rule: { effect: string }) => rule.effect === "ask").map((rule: { action: string }) => rule.action))
   check(`${name} zen-safe: cada nativa es ask`, NATIVE.NATIVE_TOOLS.every((tool: string) => asked.has(tool)))
-  check(`${name} zen-safe: la base sigue siendo * deny primero`, rules[0].action === "*" && rules[0].effect === "deny")
+  check(`${name} zen-safe: * deny primero`, rules[0].action === "*" && rules[0].effect === "deny")
 }
-check("strip no pone asks", LIB.librarianPermissions(wiki, "strip").every((rule: { effect: string }) => rule.effect !== "ask"))
-check("advisor strip no pone asks", ADV.advisorPermissions("strip").every((rule: { effect: string }) => rule.effect !== "ask"))
+check("bibliotecario strip sin asks", LIB.librarianPermissions(wiki, "strip").every((rule: { effect: string }) => rule.effect !== "ask"))
+check("advisor strip sin asks", ADV.advisorPermissions("strip").every((rule: { effect: string }) => rule.effect !== "ask"))
 
 // ===========================================================================
 console.log("\n## deriva de la lista nativa")
@@ -181,50 +183,108 @@ check("la lista de OpenCode 2.4.5 cabe completa", NATIVE.nativeDrift([...NATIVE.
 check("una nativa que OpenCode ya no lista se marca", NATIVE.nativeDrift(NATIVE.NATIVE_TOOLS.slice(1)).missingFromOpenCode.length === 1)
 
 // ===========================================================================
-console.log("\n## sync: modo y huella según el agente efectivo")
+console.log("\n## huella: prompt EFECTIVO (agente leído tras el merge)")
 
 {
-  // Huella: el prompt efectivo (merge nativo) manda; un cambio de system rota la huella.
-  const first = fakeHostContext({ agent: { system: "NATIVE-LIBRARIAN" }, tools: NATIVE.NATIVE_TOOLS })
-  await runIn(LIB.ensureLibrarianAgent(first.ctx as never, { wikiDir: wiki.wikiDir }) as never)
-  await runIn(HIDDEN.syncHiddenAgent(first.ctx as never, "apex-librarian") as never)
-  check("huella = prompt EFECTIVO (system nativo)", LIB.librarianPromptFingerprint() === ADV.promptFingerprint("NATIVE-LIBRARIAN"))
+  const native = fakeHostContext({ agent: { system: "NATIVE-LIBRARIAN" } })
+  await Effect.runPromise(LIB.ensureLibrarianAgent(native.ctx as never, { wikiDir: wiki.wikiDir }) as never)
+  await HIDDEN.reconcileToolset(native.ctx as never, "apex-librarian")
+  check("huella = system nativo", LIB.librarianPromptFingerprint() === ADV.promptFingerprint("NATIVE-LIBRARIAN"))
 
   const edited = fakeHostContext({ agent: { system: "NATIVE-LIBRARIAN-EDITED" } })
-  await runIn(HIDDEN.syncHiddenAgent(edited.ctx as never, "apex-librarian") as never)
-  check("una edición nativa cambia la huella (y así rota la sesión)", LIB.librarianPromptFingerprint() === ADV.promptFingerprint("NATIVE-LIBRARIAN-EDITED"))
+  await Effect.runPromise(LIB.ensureLibrarianAgent(edited.ctx as never, { wikiDir: wiki.wikiDir }) as never)
+  await HIDDEN.reconcileToolset(edited.ctx as never, "apex-librarian")
+  check("una edición nativa cambia la huella (rota la sesión)", LIB.librarianPromptFingerprint() === ADV.promptFingerprint("NATIVE-LIBRARIAN-EDITED"))
 
-  const noNative = fakeHostContext({ agent: {} })
-  await runIn(HIDDEN.syncHiddenAgent(noNative.ctx as never, "apex-librarian") as never)
-  check("sin system nativo, la huella sigue la de apex (no cambia)", LIB.librarianPromptFingerprint() === ADV.promptFingerprint("NATIVE-LIBRARIAN-EDITED"))
+  // Producción: apex siempre escribe `system`; sin edición nativa, el efectivo es el de apex.
+  const apexDefault = LIB.librarianSystemPrompt({ wikiDir: wiki.wikiDir })
+  const plain = fakeHostContext({ agent: { system: apexDefault } })
+  await Effect.runPromise(LIB.ensureLibrarianAgent(plain.ctx as never, { wikiDir: wiki.wikiDir }) as never)
+  await HIDDEN.reconcileToolset(plain.ctx as never, "apex-librarian")
+  check("sin edición nativa: la huella es la del prompt de apex", LIB.librarianPromptFingerprint() === ADV.promptFingerprint(apexDefault))
 }
 
-{
-  // Modo: strip por defecto; un modelo gratis de Zen lo cambia a zen-safe (un reload) y repetir no recarga.
-  const zen = fakeHostContext({
-    agent: { model: { providerID: "opencode", id: "big-pickle" } },
-    listed: zenFree,
-    tools: NATIVE.NATIVE_TOOLS,
-  })
-  await runIn(ADV.ensureAdvisorAgent(zen.ctx as never, { decisive: true }) as never)
-  await runIn(HIDDEN.syncHiddenAgent(zen.ctx as never, "apex-advisor") as never)
-  check("modelo Zen gratis → modo zen-safe", HIDDEN.currentToolsetMode("apex-advisor") === "zen-safe")
-  check("el cambio de modo llama a reload una vez", zen.calls.reload === 1, `reload=${zen.calls.reload}`)
-  const rules = zen.agents["apex-advisor"]?.permissions as { action: string; effect: string }[] | undefined
-  check("los permisos del agente pasan a zen-safe", rules?.some((rule) => rule.effect === "ask" && rule.action === "read") === true)
-  await runIn(HIDDEN.syncHiddenAgent(zen.ctx as never, "apex-advisor") as never)
-  check("sin cambio de modo: sin reload", zen.calls.reload === 1)
-}
+// ===========================================================================
+console.log("\n## bibliotecario: modo por el modelo de su agente (no cambia de modelo)")
 
 {
-  // Un modelo acp de pago vuelve a strip (un reload más).
-  const acp = fakeHostContext({
-    agent: { model: { providerID: "acp", id: "haiku" } },
-    listed: [{ providerID: "acp", id: "haiku", cost: { input: 1, output: 5 } }],
-  })
-  await runIn(HIDDEN.syncHiddenAgent(acp.ctx as never, "apex-advisor") as never)
-  check("modelo acp de pago → vuelve a strip", HIDDEN.currentToolsetMode("apex-advisor") === "strip")
-  check("la vuelta a strip llama a reload", acp.calls.reload === 1)
+  const lib = fakeHostContext({ agent: { system: "L", model: FREE }, listed: LISTED })
+  await Effect.runPromise(LIB.ensureLibrarianAgent(lib.ctx as never, { wikiDir: wiki.wikiDir }) as never)
+  await HIDDEN.reconcileToolset(lib.ctx as never, "apex-librarian")
+  check("modelo Zen gratis del agente → zen-safe", HIDDEN.currentToolsetMode("apex-librarian") === "zen-safe")
+  check("el cambio llama a reload una vez", lib.calls.reload === 1, `reload=${lib.calls.reload}`)
+  await HIDDEN.reconcileToolset(lib.ctx as never, "apex-librarian")
+  check("repetir sin cambio no recarga", lib.calls.reload === 1)
+}
+
+// ===========================================================================
+console.log("\n## advisor: el modo sigue al modelo de la sesión, antes de switchModel")
+
+{
+  const ctx = fakeHostContext({ agent: { system: "A", model: PAID }, listed: LISTED })
+  await Effect.runPromise(ADV.ensureAdvisorAgent(ctx.ctx as never, { decisive: true }) as never)
+  const applied = new Map<string, string>()
+
+  await SESSION.applyAdvisorModel(ctx.ctx as never, "ses_free", "opencode/big-pickle", applied)
+  const toFree = ctx.calls.switches.at(-1)
+  check("switch a Zen gratis: el modo ya era zen-safe ANTES del cambio", toFree?.mode === "zen-safe", String(toFree?.mode))
+  check("switch a Zen gratis: un reload", ctx.calls.reload === 1, `reload=${ctx.calls.reload}`)
+
+  await SESSION.applyAdvisorModel(ctx.ctx as never, "ses_paid", "acp/haiku", applied)
+  check("otra sesión de pago mientras una gratis corre: sigue zen-safe", HIDDEN.currentToolsetMode("apex-advisor") === "zen-safe")
+
+  await SESSION.applyAdvisorModel(ctx.ctx as never, "ses_free", "acp/haiku", applied)
+  check("la gratis vuelve a pago: ninguna sesión gratis → strip", HIDDEN.currentToolsetMode("apex-advisor") === "strip")
+  check("el vuelco a strip antes del cambio", ctx.calls.switches.at(-1)?.mode === "strip")
+  check("dos recargas en total (ida y vuelta)", ctx.calls.reload === 2, `reload=${ctx.calls.reload}`)
+
+  // Un cambio que falla deshace la nota: la sesión sigue en el modelo anterior.
+  const failing = fakeHostContext({ agent: { system: "A", model: PAID }, listed: LISTED })
+  failing.ctx.session.switchModel = () => Effect.die("switch failed") as never
+  await Effect.runPromise(ADV.ensureAdvisorAgent(failing.ctx as never, { decisive: true }) as never)
+  const ok = await SESSION.applyAdvisorModel(failing.ctx as never, "ses_fail", "opencode/big-pickle", new Map())
+  check("switch fallido → false", ok === false)
+  check("switch fallido → el modo vuelve a strip", HIDDEN.currentToolsetMode("apex-advisor") === "strip")
+}
+
+// ===========================================================================
+console.log("\n## dos instancias: cada una recarga una vez al cambiar de modo")
+
+{
+  const a = fakeHostContext({ agent: { system: "A", model: PAID }, listed: LISTED })
+  const b = fakeHostContext({ agent: { system: "A", model: PAID }, listed: LISTED })
+  await Effect.runPromise(ADV.ensureAdvisorAgent(a.ctx as never, { decisive: true }) as never)
+  await Effect.runPromise(ADV.ensureAdvisorAgent(b.ctx as never, { decisive: true }) as never)
+  HIDDEN.noteHiddenSessionModel("apex-advisor", "ses_two", "opencode/big-pickle")
+  await HIDDEN.reconcileToolset(a.ctx as never, "apex-advisor")
+  await HIDDEN.reconcileToolset(b.ctx as never, "apex-advisor")
+  check("instancia A recarga una vez", a.calls.reload === 1, `A=${a.calls.reload}`)
+  check("instancia B recarga una vez", b.calls.reload === 1, `B=${b.calls.reload}`)
+  await HIDDEN.reconcileToolset(a.ctx as never, "apex-advisor")
+  await HIDDEN.reconcileToolset(b.ctx as never, "apex-advisor")
+  check("sin más cambios no recargan más", a.calls.reload === 1 && b.calls.reload === 1)
+  HIDDEN.restoreHiddenSessionModel("apex-advisor", "ses_two", undefined)
+  await HIDDEN.reconcileToolset(a.ctx as never, "apex-advisor")
+  check("vuelta a strip: A recarga una vez más", a.calls.reload === 2)
+}
+
+// ===========================================================================
+console.log("\n## ruta con caché: sin agent.get ni model.list")
+
+{
+  const ctx = fakeHostContext({ agent: { system: "C", model: PAID }, listed: LISTED })
+  await Effect.runPromise(ADV.ensureAdvisorAgent(ctx.ctx as never, { decisive: true }) as never)
+  await HIDDEN.reconcileToolset(ctx.ctx as never, "apex-advisor")
+  const get = ctx.calls.get
+  const list = ctx.calls.list
+  await HIDDEN.reconcileToolset(ctx.ctx as never, "apex-advisor")
+  check("segunda sincronización: ningún agent.get", ctx.calls.get === get, `${ctx.calls.get - get} calls`)
+  check("segunda sincronización: ningún model.list", ctx.calls.list === list, `${ctx.calls.list - list} calls`)
+  HIDDEN.noteHiddenSessionModel("apex-advisor", "ses_cache", "opencode/big-pickle")
+  await HIDDEN.reconcileToolset(ctx.ctx as never, "apex-advisor")
+  check("cambio de modo: sigue sin agent.get ni model.list", ctx.calls.get === get && ctx.calls.list === list)
+  check("cambio de modo: recarga", ctx.calls.reload >= 1)
+  HIDDEN.restoreHiddenSessionModel("apex-advisor", "ses_cache", undefined)
 }
 
 console.log(`\n${passed} ✓ ${failed} ✗`)

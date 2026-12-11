@@ -18,7 +18,7 @@ import { ensureMemoryOptOut } from "./memory-optout.js"
 import { closeRequest, REQUEST_CLOSE } from "./closing.js"
 import { promptFingerprint } from "./advisor-agent.js"
 import { composeAgentPrompt, type AgentPromptOptions } from "./agent-prompt.js"
-import { currentToolsetMode, registerHiddenSpec, syncHiddenAgent, type HiddenAllow, type ToolsetMode } from "./hidden-agent.js"
+import { currentToolsetMode, markToolsetApplied, registerHiddenSpec, reconcileToolset, type HiddenAllow, type ToolsetMode } from "./hidden-agent.js"
 import { nativeAsks } from "./native-tools.js"
 import { pluginLog } from "./plugin-log.js"
 import { existsSync, mkdirSync, writeFileSync } from "node:fs"
@@ -250,7 +250,6 @@ export function ensureLibrarianAgent(
   options: { model?: string; wikiDir?: string } & AgentPromptOptions,
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
-    const scope = yield* Effect.scope
     const wiki: LibrarianWikiOptions = { wikiDir: options.wikiDir ?? defaultWikiDir() }
     // `agents.apex-librarian`: prompt reemplaza el de apex y promptAppend va al final (core/agent-prompt.ts).
     const system = composeAgentPrompt(librarianSystemPrompt(wiki), { prompt: options.prompt, promptAppend: options.promptAppend })
@@ -274,6 +273,7 @@ export function ensureLibrarianAgent(
         agent.system = system
         if (model) agent.model = model as never
         agent.permissions = librarianPermissions(wiki, currentToolsetMode(LIBRARIAN_AGENT_ID)) as never
+        markToolsetApplied(ctx, LIBRARIAN_AGENT_ID)
       })
     })
     // Hook de sus `ask` y modo de herramientas (core/hidden-agent.ts).
@@ -282,7 +282,6 @@ export function ensureLibrarianAgent(
       allow: librarianAllows(wiki),
       rules: (mode) => librarianPermissions(wiki, mode),
       recordPrompt: recordLibrarianPrompt,
-      scope,
     })
   })
 }
@@ -321,7 +320,7 @@ async function getOrCreateLibrarianSessionOnce(ctx: Plugin.Context, location: st
   // Si la sesión guardada se creó con otra huella de prompt (o no tiene huella, registro
   // antiguo), se ROTA: se crea otra y la vieja no se borra.
   // Prompt y modo EFECTIVOS, después del merge nativo: una edición de agents.apex-librarian.system rota la sesión.
-  await Effect.runPromise(syncHiddenAgent(ctx, LIBRARIAN_AGENT_ID)).catch(() => undefined)
+  await reconcileToolset(ctx, LIBRARIAN_AGENT_ID)
   const fingerprint = librarianPromptFingerprint()
   let previous: string | undefined
   let reason = "prompt changed"

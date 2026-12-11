@@ -15,7 +15,7 @@ import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { composeAgentPrompt, type AgentPromptOptions } from "./agent-prompt.js"
 import { nativeAsks } from "./native-tools.js"
-import { currentToolsetMode, registerHiddenSpec, type ToolsetMode } from "./hidden-agent.js"
+import { currentToolsetMode, markToolsetApplied, registerHiddenSpec, type ToolsetMode } from "./hidden-agent.js"
 
 /** Huella corta (sha256, 12 hex) de un prompt: cambia con su texto. */
 export function promptFingerprint(text: string): string {
@@ -85,7 +85,6 @@ export function ensureAdvisorAgent(
   options: { model?: string; system?: string; decisive: boolean } & AgentPromptOptions,
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
-    const scope = yield* Effect.scope
     const model = parseModelRef(options.model)
     // Prompt efectivo: el que se escribe en el agente y del que depende la huella de sus sesiones.
     // `agents.apex-advisor.prompt` pisa a `advisor.system`; `promptAppend` va al final (core/agent-prompt.ts).
@@ -117,6 +116,7 @@ export function ensureAdvisorAgent(
         // Fase 2 (LEARN.md, «Pistas», «Consulta», «Sesiones relacionadas»): las tres herramientas
         // que el advisor usa en background (respuesta a consultas, pistas, resumen de ficha).
         agent.permissions = advisorPermissions(currentToolsetMode(ADVISOR_AGENT_ID)) as never
+        markToolsetApplied(ctx, ADVISOR_AGENT_ID)
       })
     })
     // Hook de sus `ask` (core/hidden-agent.ts): allowlist = execute y sus herramientas de decisión.
@@ -129,7 +129,6 @@ export function ensureAdvisorAgent(
       ],
       rules: (mode) => advisorPermissions(mode),
       recordPrompt: recordAdvisorPrompt,
-      scope,
     })
   })
 }

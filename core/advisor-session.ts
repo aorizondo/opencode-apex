@@ -22,7 +22,7 @@ import { randomUUID } from "node:crypto"
 import { Effect } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { ADVISOR_AGENT_ID, advisorPromptFingerprint } from "./advisor-agent.js"
-import { syncHiddenAgent } from "./hidden-agent.js"
+import { noteHiddenSessionModel, reconcileToolset, restoreHiddenSessionModel } from "./hidden-agent.js"
 import { pluginLog } from "./plugin-log.js"
 import { closeRequest, REQUEST_CLOSE } from "./closing.js"
 import { noteAdvisorModel } from "./advisor-failover.js"
@@ -458,7 +458,7 @@ async function getOrCreateAdvisorSessionOnce(
   location?: string,
 ): Promise<string> {
   // Prompt y modo EFECTIVOS, después del merge nativo: rotan la clave y la sesión (core/hidden-agent.ts).
-  await Effect.runPromise(syncHiddenAgent(ctx, ADVISOR_AGENT_ID)).catch(() => undefined)
+  await reconcileToolset(ctx, ADVISOR_AGENT_ID)
   const directory = advisorDirectory(location)
   const fingerprint = advisorPromptFingerprint()
   const cacheKey = sessionKey(rootID, directory)
@@ -1003,6 +1003,10 @@ export async function applyAdvisorModel(
   if (slash <= 0 || slash === spec.length - 1) return false
   noteAdvisorModel(spec)
   if (applied.get(sessionID) === spec) return true
+  // El modo de herramientas del advisor sigue al modelo de SUS sesiones: se fija ANTES de cambiar de modelo
+  // (un modelo gratis de Zen necesita zen-safe desde el primer prompt). Si el cambio falla, se deshace.
+  const previousHidden = noteHiddenSessionModel(ADVISOR_AGENT_ID, sessionID, spec)
+  await reconcileToolset(ctx, ADVISOR_AGENT_ID)
   try {
     await Effect.runPromise(
       ctx.session.switchModel({
@@ -1014,6 +1018,8 @@ export async function applyAdvisorModel(
     return true
   } catch (error) {
     console.warn(`[apex.advisor] could not switch advisor session to ${spec}: ${String(error)}`)
+    restoreHiddenSessionModel(ADVISOR_AGENT_ID, sessionID, previousHidden)
+    await reconcileToolset(ctx, ADVISOR_AGENT_ID)
     return false
   }
 }
