@@ -15,6 +15,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto"
 import { isAbsolute } from "node:path"
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
+import { registerProtectedPort, unregisterProtectedPort } from "./ports.js"
 
 const MAX_REQUEST = 20 * 1024 * 1024
 const MAX_RESPONSE = 50 * 1024 * 1024
@@ -79,18 +80,25 @@ export interface OpenInput {
   readonly grant: CredGrant
 }
 
-/** Lo que ve el plugin de un proxy: nunca el secreto. */
-export interface ProxyView {
+/** Metadatos de un proxy: nunca el secreto, y tampoco la URL (con su prefijo). */
+export interface ProxyMeta {
   readonly id: string
   readonly name: string
   readonly origin: string
-  /** Base para el agente: el prefijo del proxy (sin la ruta de la API). */
-  readonly url: string
   readonly writes: boolean
   readonly expiresAt: number | null
   readonly usesLeft: number | null
   readonly requests: number
 }
+
+/** Lo que devuelve open(): la única vez que sale la URL. Nunca el secreto. */
+export interface ProxyView extends ProxyMeta {
+  /** Base para el agente: el prefijo del proxy (sin la ruta de la API). */
+  readonly url: string
+}
+
+/** 405 para CONNECT: el proxy nunca abre túneles. */
+const CONNECT_REFUSED = "HTTP/1.1 405 Method Not Allowed\r\nconnection: close\r\ncontent-length: 0\r\n\r\n"
 
 /** Error con mensaje seguro para el cliente: nunca lleva el cuerpo ni el secreto. */
 export class CredError extends Error {
@@ -138,11 +146,6 @@ export class CredProxies {
     return this.#entries.size
   }
 
-  /** Puertos de todos los proxies vivos: el túnel no los publica nunca. */
-  ports(): number[] {
-    return [...this.#entries.values()].map((entry) => entry.port)
-  }
-
   /** Abre un proxy. Si ya hay uno para la misma clave, lo sustituye: nunca amplía el anterior. */
   async open(input: OpenInput, now = Date.now()): Promise<ProxyView> {
     const key = JSON.stringify([input.kdbxRealpath, input.entryUuid, input.origin, input.directory])
@@ -162,7 +165,10 @@ export class CredProxies {
     } catch {
       throw new CredError(503, "could not open a local listener for the proxy")
     }
+    // CONNECT no tiene `request`: sin este listener Node cerraría el socket sin responder.
+    server.on("connect", (_request: IncomingMessage, socket: { end(data: string): void }) => socket.end(CONNECT_REFUSED))
     server.on("error", () => this.#log("cred proxy listener error"))
+    registerProtectedPort(port, "credential proxy")
     const entry: Entry = {
       id: `px_${randomBytes(4).toString("hex")}`,
       key,
@@ -186,9 +192,12 @@ export class CredProxies {
     return view(entry)
   }
 
-  /** Proxies vivos de este directorio. */
-  list(directory: string, now = Date.now()): ProxyView[] {
-    return [...this.#entries.values()].filter((entry) => entry.directory === directory && liveGrant(entry, now) !== null).map(view)
+  /**
+   * Proxies vivos de este directorio, solo metadatos. El directorio lo pone quien llama, así que
+   * aquí no hay URL: quien la necesita la tiene desde open().
+   */
+  list(directory: string, now = Date.now()): ProxyMeta[] {
+    return [...this.#entries.values()].filter((entry) => entry.directory === directory && liveGrant(entry, now) !== null).map(meta)
   }
 
   /** Cierra en este directorio: por id, por nombre o todos. Nunca toca otro directorio. */
@@ -220,6 +229,7 @@ export class CredProxies {
     for (const entry of [...this.#entries.values()]) {
       if (!predicate(entry)) continue
       this.#entries.delete(entry.id)
+      unregisterProtectedPort(entry.port)
       entry.server.close()
       closed++
     }
@@ -487,17 +497,20 @@ function noApproval(entry: Entry): string {
   return `No valid approval to use "${entry.name}": call proxy_open again so the user can approve it.`
 }
 
-function view(entry: Entry): ProxyView {
+function meta(entry: Entry): ProxyMeta {
   return {
     id: entry.id,
     name: entry.name,
     origin: entry.origin,
-    url: `http://127.0.0.1:${entry.port}/${entry.prefix}`,
     writes: entry.grant.writes,
     expiresAt: entry.grant.expiresAt,
     usesLeft: entry.grant.usesLeft,
     requests: entry.requests,
   }
+}
+
+function view(entry: Entry): ProxyView {
+  return { ...meta(entry), url: `http://127.0.0.1:${entry.port}/${entry.prefix}` }
 }
 
 /** Cabeceras que autentican una petición con esta credencial. */

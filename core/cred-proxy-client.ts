@@ -14,8 +14,17 @@ export type CredAuth = {
   readonly secret: string
 }
 
+/**
+ * Proxies de credenciales. La URL de un proxy (con su prefijo, que autentica el uso) sale
+ * SOLO de open(), una vez. El daemon no la guarda para listarla: list() devuelve metadatos.
+ * El plugin la guarda en memoria, en la sesión que abrió el proxy (proxy_list muestra URLs
+ * solo desde ese mapa). Un reinicio del daemon borra los proxies; la URL deja de servir.
+ *
+ * Motivo: el directorio lo pone quien llama y el token del daemon es legible por el agente,
+ * así que cualquiera podría pedir la URL de otro directorio y usar su permiso.
+ */
 export interface CredProxyPort {
-  /** Una sola llamada entrega secreto y permiso fijo (el daemon no lo amplía nunca). */
+  /** Una sola llamada entrega secreto y permiso fijo (el daemon no lo amplía nunca). Única salida de la URL. */
   open(input: {
     directory: string
     kdbxRealpath: string
@@ -25,9 +34,8 @@ export interface CredProxyPort {
     auth: CredAuth
     grant: { expiresAt?: number; uses?: number; writes: boolean }
   }): Promise<{ id: string; url: string; expiresAt?: number; usesLeft?: number }>
-  list(directory: string): Promise<
-    { id: string; name: string; origin: string; url: string; writes: boolean; expiresAt?: number; usesLeft?: number }[]
-  >
+  /** Solo metadatos: id, nombre, origen, permiso y contadores. Nunca URL ni prefijo. */
+  list(directory: string): Promise<ProxyMeta[]>
   close(input: { directory: string; id?: string; name?: string }): Promise<{ closed: number }>
   /** Al cambiar la URL, el tipo, el nombre o el secreto, o al borrar: cierra en todos los directorios. */
   revoke(input: { kdbxRealpath: string; entryUuid: string }): Promise<{ closed: number }>
@@ -37,14 +45,26 @@ export class CredProxyError extends Error {}
 
 const RESTART_NOTE = "the proxies live in the apex daemon's memory: if it restarted they are gone, call proxy_open again"
 
+/** Metadatos de un proxy tal como los da list(). */
+export interface ProxyMeta {
+  id: string
+  name: string
+  origin: string
+  writes: boolean
+  expiresAt?: number
+  usesLeft?: number
+  requests: number
+}
+
 interface WireProxy {
   id: string
   name: string
   origin: string
-  url: string
+  url?: string
   writes: boolean
   expiresAt: number | null
   usesLeft: number | null
+  requests: number
 }
 
 /** El daemon manda null para "sin límite"; el puerto lo expresa omitiendo el campo. */
@@ -76,12 +96,19 @@ export function credProxyPort(options: { version: string; paths?: DaemonPaths })
 
   return {
     async open(input) {
-      const wire = await call<WireProxy>("POST", "/v1/cred/proxies", input)
+      const wire = await call<WireProxy & { url: string }>("POST", "/v1/cred/proxies", input)
       return { id: wire.id, url: wire.url, ...limits(wire) }
     },
     async list(directory) {
       const reply = await call<{ proxies: WireProxy[] }>("GET", `/v1/cred/proxies?directory=${encodeURIComponent(directory)}`)
-      return reply.proxies.map((wire) => ({ id: wire.id, name: wire.name, origin: wire.origin, url: wire.url, writes: wire.writes, ...limits(wire) }))
+      return reply.proxies.map((wire) => ({
+        id: wire.id,
+        name: wire.name,
+        origin: wire.origin,
+        writes: wire.writes,
+        requests: wire.requests,
+        ...limits(wire),
+      }))
     },
     close(input) {
       return call<{ closed: number }>("POST", "/v1/cred/close", input)

@@ -6,6 +6,7 @@
 
 import { mkdtempSync, rmSync } from "node:fs"
 import { createServer, request as httpRequest } from "node:http"
+import { connect as netConnect } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -253,9 +254,53 @@ console.log("cred-proxy: revocación, list y close por directorio")
   check("tras revocar, los proxies no responden", dropped.every((result) => result.status === "rejected"))
 
   const scoped = await open({ name: "scoped", directory: "/work/s1", grant: { writes: false, uses: 5 } })
-  const id = proxies.list("/work/s1").find((entry: { url: string }) => entry.url === scoped.url)!.id
+  const id = scoped.id
   check("close por id de otro directorio no cierra", proxies.close({ directory: "/work/s2", id }) === 0 && proxies.list("/work/s1").length === 1)
   check("close por id en su directorio cierra", proxies.close({ directory: "/work/s1", id }) === 1)
+
+  // list no da URLs: ni la URL ni el prefijo, solo metadatos.
+  const meta = await open({ name: "meta", directory: "/work/meta", grant: { writes: false, uses: 4 } })
+  const prefix = new URL(meta.url).pathname.slice(1)
+  const listedMeta = proxies.list("/work/meta")
+  check("list: solo metadatos, sin url", listedMeta.length === 1 && !("url" in listedMeta[0]!) && listedMeta[0]!.usesLeft === 4, listedMeta)
+  check("list: no contiene el prefijo", !JSON.stringify(listedMeta).includes(prefix))
+  proxies.closeAll()
+}
+
+console.log("cred-proxy: CONNECT y registro de puertos protegidos")
+{
+  const { isProtectedPort, registerProtectedPort, unregisterProtectedPort } = await import(`${APEX}/daemon/ports.ts`)
+  const p = await open({ name: "connect", directory: "/work/connect", grant: { writes: true, uses: 10 } })
+  const port = portOf(p.url)
+  check("el puerto del proxy está protegido mientras vive", isProtectedPort(port))
+  const reply = await new Promise<string>((resolve, reject) => {
+    const socket = netConnect(port, "127.0.0.1", () => socket.write(`CONNECT 127.0.0.1:${ORIGIN.split(":").pop()} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n`))
+    let data = ""
+    socket.on("data", (chunk: Buffer) => (data += chunk.toString("utf8")))
+    socket.on("end", () => resolve(data))
+    socket.on("close", () => resolve(data))
+    socket.on("error", reject)
+    setTimeout(() => {
+      socket.destroy()
+      resolve(data)
+    }, 2000)
+  })
+  check("CONNECT → 405 aunque haya writes", reply.startsWith("HTTP/1.1 405"), reply.slice(0, 60))
+  check("CONNECT no abre nada hacia el origen", seen.every((entry) => entry.method !== "CONNECT"))
+  proxies.close({ directory: "/work/connect", id: p.id })
+  check("cerrado el proxy, su puerto deja de estar protegido", !isProtectedPort(port))
+
+  registerProtectedPort(61234, "test page")
+  check("página registrada: puerto protegido", isProtectedPort(61234))
+  unregisterProtectedPort(61234)
+  check("página desregistrada: puerto libre", !isProtectedPort(61234))
+  let rangeError = false
+  try {
+    registerProtectedPort(0, "bad")
+  } catch (error) {
+    rangeError = error instanceof RangeError
+  }
+  check("puerto 0 → RangeError", rangeError)
 }
 
 console.log("cred-proxy: límites de tamaño")
@@ -296,7 +341,9 @@ console.log("daemon: API de control, túnel y ninguna ampliación de permisos")
     const proxyPort = portOf(proxyUrl)
     check("open por la API de control → 201", opened.status === 200 && typeof proxyUrl === "string")
     const listed = JSON.stringify(await call("GET", "/v1/cred/proxies?directory=%2Fwork%2Fd"))
+    const daemonPrefix = new URL(proxyUrl).pathname.slice(1)
     check("list no devuelve el secreto", !listed.includes(SECRET) && listed.includes("daemon-api"))
+    check("list no devuelve URL ni prefijo", !listed.includes(daemonPrefix) && !listed.includes('"url"'), listed)
 
     const refusedProxy = await call("POST", "/v1/tunnels", { port: proxyPort })
     check("túnel: un puerto de proxy → 400", refusedProxy.status === 400, refusedProxy)
@@ -304,6 +351,9 @@ console.log("daemon: API de control, túnel y ninguna ampliación de permisos")
     check("túnel: el listener de webhooks → 400", refusedHooks.status === 400, refusedHooks)
     const refusedControl = await call("POST", "/v1/tunnels", { port: ports.control })
     check("túnel: el puerto de control → 400", refusedControl.status === 400, refusedControl)
+    const mcpInfo = (await call("GET", "/v1/mcp")).body as { port?: number }
+    const refusedMcp = await call("POST", "/v1/tunnels", { port: mcpInfo.port })
+    check("túnel: el puerto del MCP de eventos → 400", refusedMcp.status === 400, refusedMcp)
 
     const id = (opened.body as { id: string }).id
     const widen = [
@@ -339,7 +389,7 @@ console.log("daemon: API de control, túnel y ninguna ampliación de permisos")
     const reply = await fetch(`${viaClient.url}/echo`)
     check("cliente: la petición pasa por el proxy", reply.status === 200)
     const clientList = await port.list("/work/client")
-    check("cliente: list ve su proxy y no el secreto", clientList.length === 1 && !JSON.stringify(clientList).includes(SECRET), clientList)
+    check("cliente: list ve su proxy, sin secreto ni url", clientList.length === 1 && !JSON.stringify(clientList).includes(SECRET) && !("url" in clientList[0]), clientList)
     check("cliente: list de otro directorio vacío", (await port.list("/work/other")).length === 0)
     check("cliente: close por id", (await port.close({ directory: "/work/client", id: viaClient.id })).closed === 1)
     const bad = await port.open({ ...base, directory: "", name: "x", grant: { writes: false, uses: 1 } }).catch((error: Error) => error)

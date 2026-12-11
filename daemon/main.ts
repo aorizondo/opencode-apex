@@ -52,6 +52,7 @@ import {
 } from "./shared.js"
 import { createEventsServer, type EventsServer } from "./mcp.js"
 import { credRoute, CredProxies } from "./cred-proxy.js"
+import { isProtectedPort, registerProtectedPort } from "./ports.js"
 import { panelPage, panelRpc, panelRpcPath, panelToken, PANEL_CSP, verifyPanelToken } from "./panel.js"
 import { parseBody, slackChallenge, toIngest, verify, type Headers } from "./webhooks.js"
 
@@ -581,9 +582,9 @@ async function control(request: IncomingMessage, response: ServerResponse, token
       const port = Number(body.port)
       if (!Number.isInteger(port) || port <= 0 || port > 65535) throw new HttpError(400, "port must be 1-65535")
       if (port === controlPort) throw new HttpError(400, "that port is the apex daemon's control port")
-      // Los listeners del daemon, las páginas y cada proxy de credenciales nunca se publican.
-      if (port === hooksPort || port === mcp?.port || credProxies.ports().includes(port))
-        throw new HttpError(400, "that port is an apex daemon listener or a credential proxy: those are never published")
+      // Listeners del daemon, páginas y proxies de credenciales: registrados, nunca se publican.
+      if (isProtectedPort(port))
+        throw new HttpError(400, "that port is an apex daemon listener, page or credential proxy: those are never published")
       const host = typeof body.host === "string" && body.host.length > 0 ? body.host : "127.0.0.1"
       assertNotServerPort(host, port)
       const proxyProtocol = body.proxyProtocol === "v1" || body.proxyProtocol === "v2" ? body.proxyProtocol : undefined
@@ -828,6 +829,7 @@ function startMcp(): void {
       mcpServer = serve(0)
     }
     mcp = { port: mcpServer.port!, token }
+    registerProtectedPort(mcp.port, "mcp events")
     writePrivate(paths.mcp, JSON.stringify(mcp))
   } catch (error) {
     mcpError = `MCP server failed: ${String((error as Error).message ?? error)}`
@@ -874,6 +876,8 @@ async function main(): Promise<void> {
   hooksServer = createServer(wrap(hooks))
   controlPort = await listen(controlServer)
   hooksPort = await listen(hooksServer)
+  registerProtectedPort(controlPort, "control")
+  registerProtectedPort(hooksPort, "webhooks and panels")
   startMcp()
   info = { pid: process.pid, port: controlPort, token, version: VERSION, startedAt: Date.now() }
   writePrivate(paths.info, JSON.stringify(info))
