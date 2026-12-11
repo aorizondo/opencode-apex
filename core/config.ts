@@ -6,9 +6,10 @@ import { z } from "zod"
 import type { GuardConfigShape } from "./guard.js"
 import { DEFAULT_BUNDLES } from "./patterns.js"
 import { readFile } from "fs/promises"
+import { readFileSync } from "node:fs"
+import { fileURLToPath } from "node:url"
 import { parse as parseJsonc, printParseErrorCode, type ParseError } from "jsonc-parser"
 import { dirname, join, resolve } from "node:path"
-import { existsSync } from "node:fs"
 
 // ============================================================================
 // Tipos de configuración
@@ -967,22 +968,22 @@ export interface ApexConfigEntry {
 }
 
 /**
- * Project directories from the outermost to `projectDir`: up to the git root. Without a git root only
- * `projectDir` counts (no walk to `/`), and the home directory is never included.
+ * Project directories OpenCode searches for project config, from the filesystem root down to `projectDir`
+ * (discovery.ts:96: `fs.up` from the location directory, no stop and no git-root check). When `projectDir` is
+ * itself a global config root (the global dir or the system dir), only it counts (discovery.ts:91-95).
  */
-export function projectChain(projectDir: string, home?: string): string[] {
+export function projectChain(projectDir: string, globalRoots: readonly string[] = []): string[] {
   const start = resolve(projectDir)
+  if (globalRoots.some((root) => resolve(root) === start)) return [start]
   const chain: string[] = []
   let dir = start
-  for (let depth = 0; depth < 32; depth++) {
-    if (home && dir === resolve(home)) break
+  for (;;) {
     chain.unshift(dir)
-    if (existsSync(join(dir, ".git"))) return chain
     const parent = dirname(dir)
     if (parent === dir) break
     dir = parent
   }
-  return [start]
+  return chain
 }
 
 /** The system config directory OpenCode reads as managed config (`/etc/opencode` on Linux). */
@@ -993,11 +994,13 @@ export function systemConfigDir(platform: NodeJS.Platform = process.platform, en
 }
 
 /**
- * Apex entries of every OpenCode config source, lowest → highest precedence:
- *   global opencode.json(c) → OPENCODE_CONFIG → project chain (<dir>/opencode.json(c), <dir>/.opencode/…)
- *   → OPENCODE_CONFIG_CONTENT → managed config (system directory, `systemDir: null` skips it).
- * Only files with an apex entry are returned. Unreadable or invalid files are warned about and skipped.
- * OpenCode loads one plugin entry per file and never merges them (B1): callers merge these themselves.
+ * Apex entries of every OpenCode config source, lowest → highest precedence (config.ts:399-408):
+ *   global opencode.json(c) → OPENCODE_CONFIG → project files (every folder root → nearest: opencode.json then
+ *   opencode.jsonc) → project .opencode/ folders (root → nearest, json then jsonc) → OPENCODE_CONFIG_CONTENT
+ *   → managed config (system directory; `systemDir: null` skips it).
+ * Project files are skipped when OPENCODE_CONFIG_PROJECT_DISABLE / OPENCODE_DISABLE_PROJECT_CONFIG is set
+ * (server-process.ts:125). Only files with an apex entry are returned. Unreadable or invalid files are warned
+ * about and skipped. OpenCode loads one plugin entry per file and never merges them (B1): callers merge these.
  */
 export async function readApexEntries(input: {
   projectDir: string
@@ -1029,11 +1032,22 @@ export async function readApexEntries(input: {
     out.push({ path, source, trusted, options: entries.reduce<Record<string, unknown>>((acc, e) => deepMerge(acc, e), {}) })
   }
   const globalDir = openCodeGlobalDir({ home: input.home, configDir: input.configDir, env })
+  const systemDir = input.systemDir === null ? null : (input.systemDir ?? systemConfigDir(undefined, env))
+  const globalFiles = new Set(OPENCODE_CONFIG_FILES.map((name) => resolve(join(globalDir, name))))
   for (const name of OPENCODE_CONFIG_FILES) await add(join(globalDir, name), "global", true)
   if (env.OPENCODE_CONFIG) await add(env.OPENCODE_CONFIG, "override", true)
-  for (const dir of projectChain(input.projectDir, input.home)) {
-    for (const name of OPENCODE_CONFIG_FILES) await add(join(dir, name), "project", false)
-    for (const name of OPENCODE_CONFIG_FILES) await add(join(dir, ".opencode", name), "project", false)
+  const projectOff = /^(1|true|yes|on)$/i.test(env.OPENCODE_CONFIG_PROJECT_DISABLE ?? env.OPENCODE_DISABLE_PROJECT_CONFIG ?? "")
+  if (!projectOff) {
+    const dirs = projectChain(input.projectDir, systemDir ? [globalDir, systemDir] : [globalDir])
+    for (const dir of dirs) {
+      for (const name of OPENCODE_CONFIG_FILES) {
+        const file = join(dir, name)
+        if (!globalFiles.has(resolve(file))) await add(file, "project", false)
+      }
+    }
+    for (const dir of dirs) {
+      for (const name of OPENCODE_CONFIG_FILES) await add(join(dir, ".opencode", name), "project", false)
+    }
   }
   if (env.OPENCODE_CONFIG_CONTENT) {
     try {
@@ -1046,8 +1060,7 @@ export async function readApexEntries(input: {
       console.warn(`[apex] OPENCODE_CONFIG_CONTENT unreadable: ${String(error)} — ignored`)
     }
   }
-  if (input.systemDir !== null) {
-    const systemDir = input.systemDir ?? systemConfigDir(undefined, env)
+  if (systemDir) {
     for (const name of OPENCODE_CONFIG_FILES) await add(join(systemDir, name), "managed", true)
   }
   return out
@@ -1134,7 +1147,23 @@ function pluginBaseName(spec: string): string {
 export function isApexPluginName(value: unknown): boolean {
   if (typeof value !== "string") return false
   const name = pluginBaseName(value)
-  return name === "opencode-apex" || name === "apex"
+  if (name === "opencode-apex" || name === "apex") return true
+  return isApexPackageDirectory(value)
+}
+
+/**
+ * A local-path plugin entry (a directory, not named apex) counts when its package.json says `opencode-apex`:
+ * OpenCode loads such a directory under its own name, so without this apex would not see its own entry.
+ */
+function isApexPackageDirectory(spec: string): boolean {
+  if (!(spec.startsWith("file://") || spec.startsWith("/") || spec.startsWith("./") || spec.startsWith("../"))) return false
+  try {
+    const dir = spec.startsWith("file://") ? fileURLToPath(spec) : resolve(spec)
+    const manifest = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { name?: unknown }
+    return manifest.name === "opencode-apex"
+  } catch {
+    return false
+  }
 }
 
 /**

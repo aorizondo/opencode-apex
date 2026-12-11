@@ -154,6 +154,56 @@ function settingsWalkable(path: string): boolean {
   return settingsSchemaEntries().some((entry) => entry.path.startsWith(`${path}.`))
 }
 
+/**
+ * Reference forms a secret key may hold instead of a literal: env:NAME, {env:NAME}, ${NAME} (expanded by the
+ * loader in trusted layers), file:PATH and {file:PATH}. The reference text is shown; the secret never is.
+ */
+const REFERENCE_FORMS: RegExp[] = [/^env:[A-Za-z_][A-Za-z0-9_]*$/, /^\{env:[A-Za-z_][A-Za-z0-9_]*\}$/, /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/, /^file:\S.*$/, /^\{file:[^{}]+\}$/]
+
+export type SecretKind = "unset" | "reference" | "literal"
+
+/** A reference, optionally after an auth scheme (`Bearer ${TOKEN}`, `Basic {env:PASS}`). */
+export function isReferenceText(value: string): boolean {
+  const bare = value.replace(/^(Bearer|Basic|Token) /, "")
+  return REFERENCE_FORMS.some((form) => form.test(bare))
+}
+
+/** Secret leaves of a raw value: strings only (numbers and booleans are not secret-capable). Paths are key names. */
+export function secretLeaves(value: unknown, prefix: string[] = [], out: { path: string; kind: SecretKind; reference?: string }[] = []) {
+  if (Array.isArray(value)) {
+    value.forEach((item, index) => secretLeaves(item, [...prefix, String(index)], out))
+  } else if (isPlainObject(value)) {
+    for (const [key, item] of Object.entries(value)) secretLeaves(item, [...prefix, key], out)
+  } else if (typeof value === "string") {
+    if (value === "") return out
+    const path = prefix.join(".")
+    if (isReferenceText(value)) out.push({ path, kind: "reference", reference: value })
+    else out.push({ path, kind: "literal" })
+  }
+  return out
+}
+
+/**
+ * What settings.get may say about a secret key: whether it is set and whether it holds a reference (with its
+ * text) or a literal. Never the literal itself.
+ */
+export function secretSummary(value: unknown): Record<string, unknown> {
+  const leaves = secretLeaves(value)
+  const kind: SecretKind = leaves.some((leaf) => leaf.kind === "literal") ? "literal" : leaves.some((leaf) => leaf.kind === "reference") ? "reference" : "unset"
+  if (isPlainObject(value) || Array.isArray(value)) {
+    return { set: leaves.length > 0, kind, entries: leaves.map((leaf) => ({ path: leaf.path, kind: leaf.kind, ...(leaf.reference ? { reference: leaf.reference } : {}) })) }
+  }
+  const only = leaves[0]
+  return { set: leaves.length > 0, kind, ...(only?.reference ? { reference: only.reference } : {}) }
+}
+
+/** Literal leaves of a value for a secret key: their paths (never their values). */
+function literalPaths(path: string, value: unknown): string[] {
+  return secretLeaves(value)
+    .filter((leaf) => leaf.kind === "literal")
+    .map((leaf) => (leaf.path ? `${path}.${leaf.path}` : path))
+}
+
 function requestedPath(path: unknown): string | null {
   return typeof path === "string" && settingEntry(path) ? path : null
 }
@@ -329,8 +379,8 @@ export function createSettings(deps: SettingsDeps): SettingsService {
       const current = effective(all, change.path, setting.sensitive)
       return {
         path: change.path,
-        from: secret ? "<redacted>" : (current ? current.value : setting.default),
-        to: secret ? "<redacted>" : change.value,
+        from: secret ? secretSummary(current ? current.value : undefined) : (current ? current.value : setting.default),
+        to: secret ? secretSummary(change.value) : change.value,
         sensitive: setting.sensitive,
         applies: appliesTo([change.path]),
       }
@@ -384,8 +434,8 @@ export function createSettings(deps: SettingsDeps): SettingsService {
           secret,
           requiresRestart: setting.requiresRestart,
           default: setting.default,
-          value: hit ? (secret ? "<redacted>" : hit.value) : setting.default,
-          ...(secret && hit ? { redacted: true as const } : {}),
+          value: secret ? secretSummary(hit?.value) : hit ? hit.value : setting.default,
+          ...(secret ? { redacted: true as const } : {}),
           origin: hit ? hit.layer.origin : "default",
           ...(hit && hit.layer.file ? { file: hit.layer.file } : {}),
           ...(winnerDeprecated && others.length > 0 ? { overriddenBy: hit!.layer.file } : {}),
@@ -421,6 +471,14 @@ export function createSettings(deps: SettingsDeps): SettingsService {
       const free = changes.filter((change) => !settingEntry(change.path)!.sensitive)
       if (scope === "project" && sensitive.length > 0) {
         return { error: "sensitive settings are global-only: change them in the global scope", code: "sensitive-project", paths: sensitive.map((change) => change.path) }
+      }
+      const literal = changes.flatMap((change) => (isSecretSettingPath(change.path) ? literalPaths(change.path, change.value) : []))
+      if (literal.length > 0) {
+        return {
+          error: "secret keys take references only (env:NAME, {env:NAME}, ${NAME}, file:PATH, {file:PATH}): literal secrets are refused",
+          code: "literal-secret",
+          paths: literal,
+        }
       }
       const target = await targetOf(scope)
       let write: { file: string; expectedHash: string; after: string } | null = null
@@ -500,7 +558,7 @@ export function createSettings(deps: SettingsDeps): SettingsService {
     async migrate(input) {
       const scope: SettingsScope = input?.scope === "project" ? "project" : "global"
       const source = scope === "global" ? paths.global : paths.local
-      if (!(await exists(source))) return { status: "accepted", moved: [], dropped: [], note: "nothing to migrate" }
+      if (!(await exists(source))) return { status: "accepted", moved: [], dropped: [], refused: [], note: "nothing to migrate" }
       let raw: Record<string, unknown>
       try {
         raw = parseConfigText(await readConfigText(source), source)
@@ -511,32 +569,39 @@ export function createSettings(deps: SettingsDeps): SettingsService {
       // Keys apex no longer knows (obsolete names) are dropped, not written.
       const unknown = leaves.filter((leaf) => !settingEntry(leaf.path))
       const known = leaves.filter((leaf) => settingEntry(leaf.path))
-      const sensitive = known.filter((leaf) => isSensitiveConfigPath(leaf.path))
+      // A secret key with a literal is refused: nothing of it is written or stored, and the old file stays.
+      const hasLiteral = (leaf: { path: string; value: unknown }) => isSecretSettingPath(leaf.path) && literalPaths(leaf.path, leaf.value).length > 0
+      const refused = known.filter(hasLiteral).flatMap((leaf) => literalPaths(leaf.path, leaf.value))
+      const sensitive = known.filter((leaf) => isSensitiveConfigPath(leaf.path) && !hasLiteral(leaf))
       const free = known.filter((leaf) => !isSensitiveConfigPath(leaf.path))
+      const keepSource = refused.length > 0
+      const refusedNote = keepSource ? "literal secrets were not moved: replace them with a reference (env:NAME, {env:NAME}, file:PATH) and migrate again" : undefined
       const target = await targetOf(scope)
       try {
         const freeChanges = free.map((leaf) => ({ path: leaf.path.split("."), value: leaf.value }))
+        const write = freeChanges.length > 0 ? await planFor(target, freeChanges) : null
+        const dropped = unknown.map((leaf) => leaf.path)
         // Project scope drops sensitive keys with a notice; global scope moves them through the confirm flow.
         if (scope === "project") {
-          const write = freeChanges.length > 0 ? await planFor(target, freeChanges) : null
-          scheduleWrite(scope, free.map((leaf) => leaf.path), write ? [write] : [], [source])
+          if (sensitive.length > 0) dropped.push(...sensitive.map((leaf) => leaf.path))
+          scheduleWrite(scope, free.map((leaf) => leaf.path), write ? [write] : [], keepSource ? [] : [source])
           return {
             status: "accepted",
             moved: free.map((leaf) => leaf.path),
-            dropped: [...sensitive.map((leaf) => leaf.path), ...unknown.map((leaf) => leaf.path)],
-            note: sensitive.length > 0 ? "sensitive keys are global-only and were dropped: set them in the global scope" : undefined,
+            dropped,
+            refused,
+            note: [sensitive.length > 0 ? "sensitive keys are global-only and were dropped: set them in the global scope" : undefined, refusedNote].filter(Boolean).join("; ") || undefined,
           }
         }
-        const write = freeChanges.length > 0 ? await planFor(target, freeChanges) : null
         let pending: Record<string, unknown> | null = null
         if (sensitive.length > 0) {
           const changes = sensitive.map((leaf) => ({ path: leaf.path, value: leaf.value }))
           await planFor(target, changes.map((change) => ({ path: change.path.split("."), value: change.value })))
-          const created = await createPending({ scope, kind: "migrate", changes, renameAfter: [source] })
+          const created = await createPending({ scope, kind: "migrate", changes, renameAfter: keepSource ? [] : [source] })
           pending = { pendingID: created.id, nonce: created.nonce, expiresAt: created.expiresAt, changes: await diffOf(changes) }
         }
-        scheduleWrite(scope, free.map((leaf) => leaf.path), write ? [write] : [], pending ? [] : [source])
-        return { status: pending ? "pending" : "accepted", moved: free.map((leaf) => leaf.path), dropped: unknown.map((leaf) => leaf.path), pending }
+        scheduleWrite(scope, free.map((leaf) => leaf.path), write ? [write] : [], pending || keepSource ? [] : [source])
+        return { status: pending ? "pending" : "accepted", moved: free.map((leaf) => leaf.path), dropped, refused, note: refusedNote, pending }
       } catch (error) {
         const code = error instanceof SettingsWriteError ? error.code : "error"
         return { error: error instanceof Error ? error.message : String(error), code }

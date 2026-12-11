@@ -70,6 +70,7 @@ import { createCredUi, type CredUi } from "./core/cred-ui.js"
 import { redactHandler } from "./redact.js"
 import { sayHidden } from "./core/hidden-messages.js"
 import { createSettingsRpc } from "./core/settings-rpc.js"
+import { APEX_VERSION } from "./core/version.js"
 import { homedir } from "node:os"
 
 export interface UiConfig {
@@ -380,7 +381,7 @@ export function register(
     let emitSettings: (name: string, data: Record<string, unknown>) => void = () => undefined
     const settingsRpc = createSettingsRpc({
       directory,
-      version: "2.0.0",
+      version: APEX_VERSION,
       projectDir: directory,
       home: homedir(),
       storage: {

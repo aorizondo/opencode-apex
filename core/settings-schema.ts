@@ -201,8 +201,9 @@ const RESTART_BLOCKS = ["modules", "redact", "cred", "extras", "events", "browse
 /** Values never returned by settings.get, whatever the key. */
 const SECRET_PATHS = new Set(["redact.key", "browser.headers", "extras.mcp", "extras.credentialUse.environment", "extras.astGrep.environment"])
 
+/** Secret by name: the last key ends in password, token or secret (not `secretInput`, not `minContextTokens`). */
 export function isSecretSettingPath(path: string): boolean {
-  return SECRET_PATHS.has(path) || /(password|token|secret)/i.test(path)
+  return SECRET_PATHS.has(path) || /(password|token|secret)$/i.test(path.split(".").pop() ?? "")
 }
 
 /** zod leaves: path, zod type name, enum values and number bounds. Objects are walked; records and arrays are leaves. */

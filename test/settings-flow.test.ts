@@ -152,11 +152,36 @@ console.log("project scope: sensitive keys refused, free keys go to the project'
   check("global file untouched by the project write", readGlobal().plugins[0].options.tour?.model !== "p-model")
 }
 
-console.log("reply contract: no value in the RPC reply for secrets, pending diff redacts them")
+console.log("secret keys: references only; a literal is refused before anything is planned, stored or replied")
 {
   const settings = createSettings(deps())
-  const reply = (await settings.set({ scope: "global", changes: [{ path: "cred.kdbx.password", value: "hunter2-secret" }] })) as any
-  check("sensitive secret: diff shows <redacted>", JSON.stringify(reply.pending.changes).includes("<redacted>") && !JSON.stringify(reply.pending.changes).includes("hunter2"), reply.pending.changes)
+  const queued = queue.length
+  const literal = (await settings.set({ scope: "global", changes: [{ path: "cred.kdbx.password", value: "hunter2-literal" }] })) as any
+  check("literal refused with code literal-secret", literal.code === "literal-secret" && literal.paths.includes("cred.kdbx.password"), literal)
+  check("the literal is not in the reply", !JSON.stringify(literal).includes("hunter2"))
+  check("nothing queued or stored for the refusal", queue.length === queued && !JSON.stringify([...storage.entries()]).includes("hunter2"))
+  const header = (await settings.set({ scope: "global", changes: [{ path: "browser.headers", value: { Authorization: "Bearer abc-literal" } }] })) as any
+  check("literal header refused, path names the header only", header.code === "literal-secret" && header.paths[0] === "browser.headers.Authorization" && !JSON.stringify(header).includes("abc-literal"), header)
+  const pendingRef = (await settings.set({ scope: "global", changes: [{ path: "browser.headers", value: { Authorization: "Bearer ${API_TOKEN}" } }] })) as any
+  check("reference (with scheme) is accepted and goes through confirm", pendingRef.status === "pending" && queue.length === queued, pendingRef)
+  check("pending diff shows the reference text", JSON.stringify(pendingRef.pending.changes).includes("${API_TOKEN}"))
+  await settings.confirm({ pendingID: pendingRef.pending.pendingID, nonce: pendingRef.pending.nonce })
+  await flush()
+  check("reference written to the file", readGlobal().plugins[0].options.browser.headers.Authorization === "Bearer ${API_TOKEN}")
+  const view = (await settings.get({ scope: "global" })) as any
+  const row = view.entries.find((entry: any) => entry.path === "browser.headers")
+  check("get: kind reference with the reference text, set true", row.value.kind === "reference" && row.value.set === true && row.value.entries[0].reference === "Bearer ${API_TOKEN}", row.value)
+  check("get: never the literal of a secret key", !JSON.stringify(view).includes("abc-literal"))
+  const storedAll = JSON.stringify([...storage.entries()]) + JSON.stringify(events)
+  check("no literal in storage or events", !storedAll.includes("abc-literal") && !storedAll.includes("hunter2"))
+
+  // A literal that was already in the file (written by hand before this change): get says literal, never shows it.
+  const handWritten = { plugins: [{ package: "opencode-apex", options: { redact: { key: "hex:00112233445566778899aabbccddeeff" }, guard: { mode: "enforce" } } }] }
+  writeFileSync(globalFile, JSON.stringify(handWritten, null, 2))
+  const legacy = (await settings.get({ scope: "global" })) as any
+  const key = legacy.entries.find((entry: any) => entry.path === "redact.key")
+  check("legacy literal: get says kind literal, no value", key.value.kind === "literal" && key.value.set === true && !JSON.stringify(legacy).includes("00112233445566778899"), key.value)
+  check("legacy literal: a diff does not echo it either", !JSON.stringify(await settings.set({ scope: "global", changes: [{ path: "redact.key", value: "env:REDACT_KEY" }] })).includes("00112233445566778899"))
 }
 
 console.log("migrate: global opencode-apex.jsonc -> global entry (sensitive through confirm)")
@@ -191,6 +216,19 @@ console.log("migrate: local opencode-apex.jsonc -> project entry, sensitive keys
   check("guard not written to the project", written.plugins[0].options.guard === undefined)
   check("local file renamed .migrated", existsSync(join(proj, ".opencode", "opencode-apex.jsonc.migrated")) && !existsSync(join(proj, ".opencode", "opencode-apex.jsonc")))
   check("nothing to migrate when no file", ((await settings.migrate({ scope: "project" })) as any).note === "nothing to migrate")
+}
+
+console.log("migrate: a literal secret is refused, never stored, and the old file is kept")
+{
+  writeFileSync(join(globalDir, "opencode-apex.jsonc"), `{ "plan": { "minSteps": 3 }, "cred": { "kdbx": { "password": "legacy-literal-pw" } } }`)
+  const settings = createSettings(deps())
+  const reply = (await settings.migrate({ scope: "global" })) as any
+  check("literal password refused, listed by path", reply.refused?.includes("cred.kdbx.password") && reply.status === "accepted", reply)
+  check("free key still moved", reply.moved.includes("plan.minSteps"))
+  check("the literal is not in the reply or in storage", !JSON.stringify(reply).includes("legacy-literal-pw") && !JSON.stringify([...storage.entries()]).includes("legacy-literal-pw"))
+  await flush()
+  check("the literal is not written into opencode.json", !readFileSync(globalFile, "utf-8").includes("legacy-literal-pw"))
+  check("old file kept (not renamed) so the person can fix it", existsSync(join(globalDir, "opencode-apex.jsonc")))
 }
 
 console.log("RPC contract: every settings/callbacks/cred method is registered and answers")

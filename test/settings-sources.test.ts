@@ -5,7 +5,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { loadApexConfig, resetSensitiveConfigWarnings } from "../core/config.js"
+import { loadApexConfig, readApexEntries, resetSensitiveConfigWarnings } from "../core/config.js"
 import { createSettings } from "../core/settings.js"
 
 let passed = 0
@@ -61,28 +61,54 @@ console.log("B1: project entries merge with the global entry, not replace it")
   check("one warning names the ignored project key", warnings.some((w) => w.includes("guard.mode") && w.includes("ignored")), warnings)
 }
 
-console.log("B1: parent folders and .opencode/ are read; nearest wins")
+console.log("project walk: every ancestor up to the filesystem root, like OpenCode (discovery.ts:96)")
 {
   silent()
   const parent = join(home, "parent")
   mkdirSync(join(parent, "child", ".git"), { recursive: true })
   write(join(parent, "opencode.json"), { plugins: [{ package: "opencode-apex", options: { plan: { minSteps: 2 }, tour: { model: "parent" } } }] })
   write(join(parent, "child", "opencode.json"), { plugins: [{ package: "opencode-apex", options: { plan: { minSteps: 3 } } }] })
-  // child has .git, so the chain is parent-less from child; the parent file is not read: a .git root stops the walk.
   const loaded = await loadApexConfig({ ...base, projectDir: join(parent, "child") })
-  check("nearest project file wins over the global entry", loaded.config.plan.minSteps === 3)
-  check("parent file above the git root is not read", loaded.config.tour.model === "global-model")
-  // Up to the git root: the root's opencode.json is read, the sub-folder's own file is nearest.
-  const gitRoot = join(home, "gr")
-  mkdirSync(join(gitRoot, ".git"), { recursive: true })
-  mkdirSync(join(gitRoot, "sub"), { recursive: true })
-  write(join(gitRoot, "opencode.json"), { plugins: [{ package: "opencode-apex", options: { plan: { minSteps: 2 } } }] })
-  const underRoot = await loadApexConfig({ ...base, projectDir: join(gitRoot, "sub") })
-  check("parent folder up to the git root is read", underRoot.config.plan.minSteps === 2)
+  check("nearest project file wins over the global entry and its ancestors", loaded.config.plan.minSteps === 3)
+  check("a git dir does not stop the walk: ancestor file read", loaded.config.tour.model === "parent")
   const noGit = join(parent, "nogit")
   mkdirSync(noGit, { recursive: true })
   const noGitLoaded = await loadApexConfig({ ...base, projectDir: noGit })
-  check("no git root: only the project dir counts (no walk to /)", noGitLoaded.config.plan.minSteps === 5)
+  check("no git root: ancestors still read (no stop)", noGitLoaded.config.plan.minSteps === 2)
+  const disabled = await loadApexConfig({ ...base, projectDir: join(parent, "child"), env: { OPENCODE_DISABLE_PROJECT_CONFIG: "1" } })
+  check("OPENCODE_DISABLE_PROJECT_CONFIG skips project files", disabled.config.plan.minSteps === 5 && disabled.config.tour.model === "global-model")
+  const atGlobal = await loadApexConfig({ ...base, projectDir: globalDir })
+  check("projectDir equal to the global dir: no walk, global file kept", atGlobal.config.tour.model === "global-model")
+  // OpenCode order (config.ts:399-407): every project file first, then every .opencode folder, root → nearest.
+  mkdirSync(join(parent, ".opencode"), { recursive: true })
+  write(join(parent, ".opencode", "opencode.json"), { plugins: [{ package: "opencode-apex", options: { plan: { minSteps: 4 } } }] })
+  const order = (await readApexEntries({ ...base, projectDir: join(parent, "child") })).map((entry) => entry.path)
+  const at = (file: string) => order.indexOf(file)
+  check(
+    "order: parent file, child file, then parent .opencode",
+    at(join(parent, "opencode.json")) < at(join(parent, "child", "opencode.json")) && at(join(parent, "child", "opencode.json")) < at(join(parent, ".opencode", "opencode.json")),
+    order,
+  )
+  check(".opencode folder overrides the direct project files (loaded later)", (await loadApexConfig({ ...base, projectDir: join(parent, "child") })).config.plan.minSteps === 4)
+  rmSync(join(parent, ".opencode"), { recursive: true, force: true })
+}
+
+console.log("a local-path plugin entry whose package.json is opencode-apex is recognised")
+{
+  silent()
+  const pathDir = join(root, "checkout-named-differently")
+  mkdirSync(pathDir, { recursive: true })
+  write(join(pathDir, "package.json"), { name: "opencode-apex", version: "2.0.0" })
+  const pathProj = join(root, "pathproj")
+  mkdirSync(join(pathProj, ".git"), { recursive: true })
+  write(join(pathProj, "opencode.json"), { plugins: [{ package: pathDir, options: { plan: { minSteps: 12 } } }] })
+  const entries = await readApexEntries({ ...base, projectDir: pathProj })
+  check("path entry counted as an apex entry", entries.some((entry) => entry.options.plan !== undefined && (entry.options.plan as any).minSteps === 12), entries)
+  const other = join(root, "other-plugin")
+  mkdirSync(other, { recursive: true })
+  write(join(other, "package.json"), { name: "some-other", version: "1.0.0" })
+  write(join(pathProj, "opencode.json"), { plugins: [{ package: other, options: { plan: { minSteps: 13 } } }] })
+  check("a path entry of another plugin is not apex", !(await readApexEntries({ ...base, projectDir: pathProj })).some((entry) => (entry.options.plan as any)?.minSteps === 13))
 }
 
 console.log("ctx.options: a fallback layer only when no file entry equals it")
@@ -141,7 +167,7 @@ console.log("origins (settings.get): origin, deprecated override, read-only, red
   })
   const secretView = (await settings.get({ scope: "global" })) as { entries: any[] }
   const headers = secretView.entries.find((entry) => entry.path === "browser.headers")
-  check("secret value is redacted in get", headers?.value === "<redacted>" && headers?.redacted === true, headers)
+  check("secret key: get gives a summary, not the value", headers?.value?.kind === "literal" && headers?.value?.set === true && headers?.redacted === true, headers)
   check("secret never appears in the reply", !JSON.stringify(secretView).includes("abc123"))
   check("raw values: ${VAR} is returned as written", ((await settings.get({ scope: "global" })) as { entries: any[] }).entries.find((e) => e.path === "tour.model")?.value === "global-model")
 }
