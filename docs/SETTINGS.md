@@ -1,0 +1,213 @@
+# apex settings: RPC contract (2.1)
+
+The settings backend for the Desktop settings page. The page is built against this document. All methods are
+in the `apex-ui` namespace (`POST /api/rpc/apex-ui/<method>?location[directory]=<dir>`), registered in
+`rpc-ui.ts` and answered by `core/settings-rpc.ts` (handlers in `ui.ts`). Those handlers are registered only
+when `modules.ui` is on.
+
+Code: `core/settings.ts` (service), `core/settings-schema.ts` (keys), `core/settings-jsonc.ts` (file edits),
+`core/config.ts` (`readApexEntries`, `loadApexConfig`).
+
+## Where settings live
+
+Settings are the options of the apex plugin entry in OpenCode's config files:
+
+- **Global scope**: the apex entry of the global `opencode.json(c)` (`<OpenCode global dir>`). Created there
+  when no file has one.
+- **Project scope**: the apex entry of the project's own `opencode.json(c)` or `.opencode/opencode.json(c)`.
+  When none has one, a new `<project>/.opencode/opencode.jsonc` is created with the global entry's exact package
+  string (`opencode-apex` by default).
+
+Each file is edited key by key with jsonc-parser: comments, trailing commas, formatting and other plugins'
+entries are kept. The `plugins` and legacy `plugin` forms are supported: `"pkg"`, `["pkg", {…}]` and
+`{ "package": "pkg", "options": {…} }`. A bare string becomes an object entry with the same package.
+
+### Precedence (B1)
+
+OpenCode loads one plugin entry per config file and never merges options across files: a project entry with the
+same package string replaces the global one wholesale, and a different string is a duplicate plugin
+(`source.ts:141`, `supervisor.ts:43-49`, `supervisor.ts:88-91`, `supervisor.ts:111`). apex therefore reads the
+apex entry of every file itself and merges them, lowest to highest:
+
+1. `opencode-apex.jsonc` global (deprecated, still read)
+2. global `opencode.json(c)` apex entry, then `OPENCODE_CONFIG`
+3. project files, then project `.opencode/` folders. Both walk from the filesystem root down to the project folder,
+   with no git-root stop (OpenCode `discovery.ts:96`). All `opencode.json(c)` files come first (root → nearest,
+   `opencode.json` before `opencode.jsonc`), then all `.opencode/opencode.json(c)` (root → nearest). They are not
+   interleaved per folder (OpenCode `config.ts:399-407`). `OPENCODE_CONFIG_PROJECT_DISABLE` or
+   `OPENCODE_DISABLE_PROJECT_CONFIG` skips them (`server-process.ts:125`). A project folder that is itself a global
+   config root reads only itself (`discovery.ts:91-95`)
+4. `OPENCODE_CONFIG_CONTENT`
+5. managed config (the system config directory, read-only)
+6. `<project>/.opencode/opencode-apex.jsonc` (deprecated, still read)
+
+`ctx.options` is added as an extra untrusted layer only when no file entry equals it.
+
+### Sensitive keys (B2)
+
+Keys in `SENSITIVE_CONFIG_PATHS` (`core/config.ts`) count only from the trusted sources: 1, 2, 4, 5 and the
+global `opencode.json`. A project file's sensitive value is ignored, with a warning. `settings.get` reports it in
+`ignoredFrom`. Sensitive keys are read-only in project scope.
+
+## Methods
+
+All replies are plain objects. Failures are `{ error: string, code: string }`; nothing throws to the caller.
+Scope is `"global"` (default) or `"project"`.
+
+### `settings.schema` `{}`
+
+→ `{ entries, sections, watcher: { enabled, applies }, files: { global, local } }`
+
+`entries[]`: `{ path, section, type, values?, min?, max?, default, sensitive, secret, requiresRestart, description }`.
+`type` is `boolean | number | string | enum | array | record | union`. `section` is the top-level block. There are
+no values here: the page reads them with `settings.get`.
+
+### `settings.get` `{ scope? }`
+
+→ `{ scope, target: { file, pkg, exists, createIfMissing }, deprecated: { global, local }, watcher, entries[] }`
+
+`entries[]` adds to the schema row:
+
+| field | meaning |
+| --- | --- |
+| `value` | effective raw value as written (`${VAR}`, `{env:}` and `{file:}` are never resolved). For a secret key (`redacted: true`) it is a summary, see "Secret keys" |
+| `origin` | `default`, `opencode.json (global)`, `project opencode.json`, `OPENCODE_CONFIG`, `OPENCODE_CONFIG_CONTENT`, `managed config`, `opencode-apex.jsonc (deprecated)` |
+| `file` | the file the value comes from (absent for defaults) |
+| `overriddenBy` | set when a deprecated file wins over another source: that file's path |
+| `readOnly`, `readOnlyReason` | managed config, `OPENCODE_CONFIG_CONTENT`, sensitive keys in project scope |
+| `ignoredFrom` | project files whose sensitive value was ignored |
+
+### `settings.set` `{ scope, changes: [{ path, value }] }`
+
+→ `{ status: "accepted" | "pending", accepted: string[], applies, pending }`
+
+- Free keys are validated (zod) and written **after the reply** (the write may reload the plugin). An invalid
+  value is refused before anything is queued.
+- Sensitive keys are kept as a pending change. `pending` is `{ pendingID, nonce, expiresAt, changes[] }`, with
+  `changes[]` as `{ path, from, to, sensitive, applies }`. For secret keys `from` and `to` are summaries (never a
+  literal). The **nonce is returned only in this reply**. It is stored only as a hash.
+- `value: null` resets the key to its default (the key is removed from the file).
+- Errors: `unknown`, `duplicate`, `empty`, `invalid` (zod issues, no values), `sensitive-project`, `literal-secret`,
+  `unparsable`, `no-entry`, `conflict`, `locked`, `verify`.
+- `literal-secret`: a secret key was given a literal. The reply lists the paths (`paths`), never the value. Nothing is
+  planned, stored or queued.
+
+### `settings.confirm` `{ pendingID, nonce }`
+
+→ `{ status: "accepted", changed: string[], applies }`
+
+The nonce works once: it is consumed before anything is written. It expires after 120 s (`pendingTtlMs`), and
+five wrong nonces drop the pending change. Errors: `unknown` (also after use), `expired`, `nonce`.
+
+### `settings.cancel` `{ pendingID }`
+
+→ `{ status: "cancelled" }` or `{ error, code: "unknown" }`.
+
+### `settings.migrate` `{ scope }`
+
+→ `{ status: "accepted" | "pending", moved: string[], dropped: string[], refused: string[], pending?, note? }`
+
+- `global`: `<OpenCode global dir>/opencode-apex.jsonc` moves into the global entry. Sensitive keys go through
+  `pending` and the confirm flow. The old file is renamed to `opencode-apex.jsonc.migrated` after the write (after
+  the confirm, for sensitive keys).
+- A secret key holding a literal is never moved, stored or written: it is listed in `refused` (paths only), and the
+  old file is kept (not renamed) so the person can replace the literal with a reference and migrate again.
+- `project`: `<project>/.opencode/opencode-apex.jsonc` moves into the project entry. Sensitive keys are dropped
+  (`dropped`, with a note). The old file is renamed to `.migrated`.
+- Unknown (obsolete) keys are dropped and listed in `dropped`.
+
+### Events
+
+`settings.changed`, `settings.conflict`, `settings.failed` with `{ scope, paths, code? }`. Never values, nonces or
+pending IDs. `conflict` means the file changed between the plan and the write: nothing was written; read it again.
+
+## Applying changes
+
+No in-process hot apply. After a write the reply says `applies: "reload"`: the config watcher reloads apex on save.
+When the watcher is off (`OPENCODE_FILEWATCHER_DISABLE` or `OPENCODE_DISABLE_FILEWATCHER` set; OpenCode
+`server-process.ts:145`, `routes.ts:197`), it says `applies: "restart"`. Keys with `requiresRestart` (the
+`modules`, `redact`, `cred`, `extras`, `events` and `browser` blocks) always say `restart`.
+
+## Writes
+
+- Exclusive lock `<file>.apex.lock` (`wx`, a few short retries, removed afterwards).
+- The content hash of the text the plan was made from must still match, or the write is a `conflict`.
+- The symlink is followed to its real path. The file mode is kept. A new file is created 0600.
+- One backup, `<file>.apex.bak`, mode 0600, the previous text.
+- Temp file in the same directory, then atomic rename. The result is read back and must equal what was written.
+- A file that does not parse is never written. Before writing, the edited file must parse with zero errors, nothing
+  outside the apex entry may change, and the options must validate.
+
+## Secret keys
+
+Keys that can hold a secret are marked `secret: true` in `settings.schema`. Every one is also sensitive, so it goes
+through the confirm flow, and project scope refuses it:
+
+| key | holds |
+| --- | --- |
+| `redact.key` | key material of the redaction vault |
+| `cred.kdbx.password` | KeePassXC master password |
+| `browser.headers` | headers sent to the browser endpoint (e.g. `Authorization`) |
+| `extras.mcp` | extra MCP servers (their env and headers) |
+| `extras.credentialUse.environment` | environment of the credential-use server |
+| `extras.astGrep.environment` | environment of the ast-grep server |
+
+Rules:
+
+- **References only.** A secret key takes a reference, never a literal. Accepted forms: `env:NAME`, `{env:NAME}`,
+  `${NAME}`, `file:PATH`, `{file:PATH}`, optionally after an auth scheme (`Bearer ${TOKEN}`, `Basic {env:PASS}`).
+  Empty string or `null` clears the key. A literal is refused with `literal-secret` (`paths` names the key or header,
+  not the value).
+- **get** returns a summary: `{ set, kind: "unset" | "reference" | "literal", reference? }` for a scalar key, and
+  `{ set, kind, entries: [{ path, kind, reference? }] }` for an object key (`path` is a key name, such as a header
+  name). The reference text is shown. A literal is reported as `kind: "literal"` and its value is never returned, even
+  when it was written by hand before this rule.
+- **No literal reaches storage or events.** A literal is refused before anything is planned, so pending changes hold
+  references only, and events carry paths only.
+- Number and boolean leaves inside an object key are not secret-capable and are not checked.
+- Known limit: a `${NAME}` reference is expanded by the loader in trusted layers only; a reference in a project
+  file is not expanded, so the key simply does not resolve there.
+
+## Credentials and callbacks
+
+These are not settings and their values never pass through `settings.*`.
+
+| method | request | reply |
+| --- | --- | --- |
+| `callbacks.list` | `{}` | `{ callbacks: CallbackInfo[] }` (no secrets) |
+| `callbacks.create` | `{ name, verify?, header?, encoding?, tokenIn?, public?, ttlDays? }` | the daemon's create reply: id, name, url, `secretFile` path. `secret` is refused with `code: "secret"` |
+| `callbacks.delete` | `{ idOrName }` | `{ deleted }` |
+| `cred.list` | `{}` | `{ entries: [publicEntry] }`: name, kind, username, `hasPassword`, URL without query. No values |
+
+### Credential add, edit and remove: existing flows the GUI calls
+
+No `settings.*` method and no RPC of this contract carries a credential value. The existing flows are:
+
+- **Add / edit**: the agent's tools `apex_cred_add` and `apex_cred_edit` (`core/cred-tools.ts:279`, `:336`) call
+  `CredUiPort.requestEntry` (`cred-tools.ts:304`, `:367`), which emits `cred.request` with `kind: "entry"` and
+  `mode: "add" | "edit"` (`core/cred-ui.ts`, `kind` entry). The GUI reacts to the event: `cred.claim {requestID}`
+  returns the token and the prefilled fields; the person types the values; the GUI calls
+  `cred.submit {requestID, token, fields: {<field key>: <value>}}`, or `cred.cancel {requestID, token}`. A native
+  form is the fallback when no GUI claims it (`status: "fallback"`).
+- **Remove**: `apex_cred_remove` (`cred-tools.ts:417`) calls `askApproval`. The GUI gets `cred.request` with
+  `kind: "approve"` and options `keep` (first, default) and `delete`; it answers with
+  `cred.submit {requestID, token, fields: {option: "delete"}}`.
+- **Show / reveal** (not add, edit or remove): `cred.request` `kind: "show"` and `apex_cred_show` (values go to the
+  person's screen only).
+
+Open point: an entry request needs the agent's session (`sessionID`) and exists only while the agent calls one of
+these tools. The settings page cannot start an add or an edit on its own. Either the page asks the person to ask the
+agent, or the GUI lane adds a session-bound start RPC (not in this contract, and it would need its own review).
+
+## Two-step confirm is UX, not a security boundary (B3)
+
+The pending and nonce flow only stops a stray click. Anyone who holds the server password can call `settings.set`
+and `settings.confirm`, and the confirm answer travels over the same RPC. The real boundary is the shell
+permission policy: commands that call the local server or change protected files are asked to the person
+(control-plane rules, change 5b, postponed to a later release). Do not describe the confirm step as protection
+against an agent or another local process.
+
+## Pending changes and reloads
+
+Pending changes live in `ctx.storage` under `apex:settings:pending`, not in memory: a plugin reload (which a
+config save causes) keeps them. The nonce is stored only as a SHA-256 hash.

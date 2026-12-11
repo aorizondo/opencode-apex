@@ -1,0 +1,313 @@
+/**
+ * Settings schema for the Desktop settings page (docs/SETTINGS.md): one entry per zod leaf of apexConfigSchema.
+ * Types, enums, ranges and defaults come from the zod schema; sensitivity comes from SENSITIVE_CONFIG_PATHS
+ * (config.ts). Only the one-line descriptions are written here, and a test asserts every zod key is covered.
+ */
+
+import { apexConfigSchema, isSensitiveConfigPath } from "./config.js"
+
+export type SettingType = "boolean" | "number" | "string" | "enum" | "array" | "record" | "union"
+
+export interface SettingEntry {
+  readonly path: string
+  /** Top-level block: the page's section. */
+  readonly section: string
+  readonly type: SettingType
+  readonly values?: readonly string[]
+  readonly min?: number
+  readonly max?: number
+  readonly default: unknown
+  /** Needs the person's confirmation (settings.set returns `pending`). Global scope only. */
+  readonly sensitive: boolean
+  /** Value is never returned by settings.get (password, token, secret, header or environment). */
+  readonly secret: boolean
+  /** Only effective after the plugin loads again (modules, redaction, credentials, events, browser). */
+  readonly requiresRestart: boolean
+  readonly description: string
+}
+
+const DESCRIPTIONS: Record<string, string> = {
+  "redact.mode": "strict: redact secrets in every message; warn: report them only",
+  "redact.patterns": "Extra regex patterns to redact, on top of the bundles",
+  "redact.bundles": "Built-in pattern bundles to enable",
+  "redact.minConfidence": "Lowest confidence of a pattern that is redacted",
+  "redact.allowlist": "Values never redacted",
+  "redact.prefix": "Text before a redacted value's marker",
+  "redact.suffix": "Text after a redacted value's marker",
+  "redact.key": "Key material of the redaction vault: literal, env:VAR, file:path, hex: or base64: (secret)",
+  "redact.restore.toolInput": "Restore redacted markers in tool input before running the tool",
+  "cred.minLength": "Shortest stored secret that is redacted",
+  "cred.group": "Credential group the store belongs to",
+  "cred.approval.minutes": "Minutes an approved credential proxy stays open",
+  "cred.approval.uses": "Requests an approved credential proxy allows",
+  "cred.kdbx.enabled": "Store credentials in a KeePassXC (KDBX) file",
+  "cred.kdbx.path": "KDBX file path",
+  "cred.kdbx.password": "KDBX master password (secret, never shown)",
+  "cred.kdbx.keyFile": "Key file for the KDBX database",
+  "cred.kdbx.createIfMissing": "Create the KDBX file when it does not exist",
+  "cred.kdbx.watch": "Reload the KDBX file when it changes on disk",
+  "extras.credentialUse.enabled": "Start the credential-use MCP server",
+  "extras.credentialUse.package": "npm package of the credential-use MCP server",
+  "extras.credentialUse.secretInput": "How secrets are entered: form in the UI or a local URL",
+  "extras.credentialUse.urlAccess": "Who can reach the local secret-entry URL",
+  "extras.credentialUse.approvalMinutes": "Minutes a credential approval lasts",
+  "extras.credentialUse.approvalUses": "Uses a credential approval allows",
+  "extras.credentialUse.environment": "Environment for the credential-use server (may hold secrets)",
+  "extras.astGrep.enabled": "Start the ast-grep MCP server",
+  "extras.astGrep.package": "npm package of the ast-grep MCP server",
+  "extras.astGrep.root": "Root directory the ast-grep server searches",
+  "extras.astGrep.environment": "Environment for the ast-grep server (may hold secrets)",
+  "extras.mcp": "Extra MCP servers injected into OpenCode (may hold secrets)",
+  "events.routing": "first: one automation per event; all: every matching automation",
+  "events.subscriptions": "Event subscriptions that wake agents",
+  "events.server.url": "Local URL of the apex events server",
+  "events.server.publicUrl": "Public URL of the events server, for outside senders",
+  "events.tools.enabled": "Expose tools.run to agents",
+  "events.tools.allow": "Tools that tools.run may call",
+  "events.tools.deny": "Tools that tools.run may never call",
+  "events.tools.agent": "Agent that runs tools.run calls",
+  "events.tools.timeoutMs": "Timeout of one tools.run call (ms)",
+  "advisor.model": "Model of the permission advisor (string or fallback list)",
+  "advisor.silentSentinel": "Advisor answers with a silent sentinel instead of a message",
+  "advisor.failover.breakerAfterFailures": "Failures before the advisor model is skipped",
+  "advisor.failover.breakerMinutes": "Minutes a failing advisor model stays skipped",
+  "advisor.feed.maxPermissionChars": "Max characters of the permission request sent to the advisor",
+  "advisor.feed.maxChars": "Max characters of the whole advisor feed",
+  "advisor.feed.maxActivityChars": "Max characters of recent activity sent to the advisor",
+  "advisor.related.enabled": "Find related sessions for the advisor",
+  "advisor.related.conflictWindowMinutes": "Minutes a conflicting session is considered recent",
+  "advisor.related.activeWindowMinutes": "Minutes a related session counts as active",
+  "advisor.related.similarity": "Minimum similarity of related sessions (0 to 1)",
+  "advisor.related.maxResults": "Max related sessions shown",
+  "advisor.related.groups": "Groups of related tools",
+  "advisor.related.extractors": "Extractors that find related items",
+  "advisor.hints.enabled": "Send hints to the agent when it repeats calls",
+  "advisor.hints.minIntervalMinutes": "Minimum minutes between hints",
+  "advisor.hints.maxPerSession": "Max hints per session",
+  "advisor.hints.manyCallsThreshold": "Calls in a row that trigger a hint",
+  "advisor.learn.enabled": "Learn from finished sessions",
+  "advisor.learn.afterIdleMinutes": "Idle minutes before a session is learned from",
+  "advisor.learn.minUserTurns": "Min user turns before a session is learned from",
+  "advisor.learn.minToolCalls": "Min tool calls before a session is learned from",
+  "advisor.learn.memoryTools": "Tool name patterns that write memory",
+  "advisor.learn.nudge.enabled": "Remind the agent to save memory during long sessions",
+  "advisor.learn.nudge.maxTurns": "Turns after which the memory nudge can fire",
+  "advisor.learn.nudge.maxToolCalls": "Tool calls after which the memory nudge can fire",
+  "advisor.learn.nudge.cooldownMinutes": "Minutes between memory nudges",
+  "advisor.learn.nudge.hidden": "Send the memory nudge as a hidden message",
+  "advisor.learn.wiki.dir": "Directory of the learned wiki",
+  "advisor.learn.wiki.apply": "Apply wiki changes proposed by learning",
+  "advisor.learn.autoApply": "Apply learned changes without asking",
+  "advisor.learn.memoryPaths": "Memory file globs that learning may edit",
+  "advisor.learn.beforeCompact.enabled": "Learn before a session is compacted",
+  "advisor.learn.beforeCompact.timeoutMinutes": "Minutes allowed for the pre-compaction learning",
+  "advisor.learn.afterCompact.enabled": "Learn after a session is compacted",
+  "advisor.learn.consolidate.enabled": "Consolidate learned pages on a schedule",
+  "advisor.learn.consolidate.everyHours": "Hours between consolidations",
+  "advisor.learn.consolidate.maxLinesPerPage": "Max lines per consolidated page",
+  "advisor.learn.promote.dir": "Directory where promoted learnings are written",
+  "advisor.learn.deliver": "session: deliver learnings to the session; fork: to a forked session",
+  "advisor.librarian.model": "Model of the learning librarian",
+  "advisor.librarian.location": "Location of the librarian's workspace",
+  "advisor.librarian.rotateAfterPasses": "Passes before the librarian session is rotated",
+  "advisor.librarian.nightly": "Time of the nightly librarian run",
+  "advisor.ask.timeoutMs": "Timeout of an advisor question to the person (ms)",
+  "advisor.ask.maxPerSession": "Max advisor questions per session",
+  "advisor.system": "System prompt of the advisor",
+  "advisor.promptTemplate": "Prompt template of the advisor",
+  "advisor.promptTemplateFile": "File with the advisor prompt template",
+  "advisor.actions": "Actions the advisor may take on permissions",
+  "advisor.decisive": "Advisor gives a decision instead of a suggestion",
+  "advisor.evaluate": "ask-only: evaluate only questions; all: evaluate every permission",
+  "advisor.timeoutMs": "Timeout of one advisor answer (ms)",
+  "advisor.location": "Location of the advisor's workspace",
+  "advisor.processContext": "Include running processes in the advisor context",
+  "advisor.conversationContext": "Include the conversation in the advisor context",
+  "advisor.conversationMessages": "Messages of the conversation sent to the advisor",
+  "advisor.markRead": "Mark advisor notes as read",
+  "guard.mode": "enforce: block what the rules deny; report: log only",
+  "guard.fallback": "Decision when no rule matches: allow, deny, ask or keep",
+  "guard.keep": "Decisions kept in the guard report",
+  "guard.agents": "Guard rules per agent",
+  "grants.enabled": "Remember granted permissions",
+  "grants.fromUser": "Grants created from the person's answers",
+  "grants.fromAdvisor": "Grants created from the advisor's answers",
+  "grants.ttlDays": "Days a grant lasts",
+  "grants.maxPerProject": "Max grants per project",
+  "grants.profile": "safe: built-in safe profile; off: none",
+  "grants.profileTests": "Run the profile tests",
+  "grants.allow": "Permissions granted outright",
+  "swarm.tiers.orchestrator": "Model tier of the orchestrator agent",
+  "swarm.tiers.fast": "Model tier for fast subagents",
+  "swarm.tiers.specialist": "Model tier for specialist subagents",
+  "swarm.tiers.deep": "Model tier for deep subagents",
+  "swarm.tiers.vision": "Model tier for vision subagents",
+  "swarm.agents": "Per-agent swarm settings",
+  "swarm.house": "House style text added to swarm agents",
+  "swarm.reviewDays": "Days before a swarm review is due",
+  "swarm.quotaCooldownMinutes": "Minutes a model stays out after its quota ends",
+  "swarm.fallbackProviders": "Providers used when a model is out of quota",
+  "swarm.resumeOnQuota": "Resume work when the quota comes back",
+  "swarm.autoAllow": "Allow swarm permissions without asking",
+  "swarm.stateFile": "File with the swarm state",
+  "swarm.explore.enabled": "Enable the explore subagent",
+  "swarm.explore.rate": "Share of tasks sent to explore (0 to 1)",
+  "idleCompact.afterMinutes": "Idle minutes before a root session is compacted",
+  "idleCompact.minContextTokens": "Min context tokens before idle compaction runs",
+  "notes.ephemeral": "Send notes that leave no trace in the session",
+  "plan.minSteps": "Min steps a plan needs",
+  "plan.closeCheck": "Check the plan before it closes",
+  "plan.dependencies": "warn, block or off: what to do with unmet step dependencies",
+  "plan.recite": "When the plan is repeated to the agent: always, after compaction or off",
+  "plan.projectDir": "Keep plan files in the project directory",
+  "plan.reminderEvery": "Steps between plan reminders",
+  "tour.notice": "Show the apex tour notice",
+  "tour.model": "Model used by the tour demos",
+  "tour.demos.webhook": "ask: offer the webhook demo; off: never",
+  "tour.demos.cred": "ask: offer the credentials demo; off: never",
+  "ui.forms": "Show decision forms in the UI",
+  "ui.clashForm": "Show a form when two sessions clash",
+  "ui.breakerForm": "Show a form when the advisor breaker opens",
+  "ui.panel.backend": "daemon, artifact or off: where the plan panel is served",
+  "agents": "Prompt and model overrides per agent",
+  "browser.mode": "in-app, external or auto: which browser apex drives",
+  "browser.cdpUrl": "Chrome DevTools URL of an external browser",
+  "browser.profile": "Browser profile to use",
+  "browser.connectTimeoutMs": "Timeout to connect to the browser (ms)",
+  "browser.reconnectSeconds": "Seconds between reconnect attempts",
+  "browser.headers": "Headers sent to the browser endpoint (may hold secrets)",
+  "browser.caFile": "CA certificate file for the browser endpoint",
+  "browser.insecureSkipVerify": "Skip TLS verification of the browser endpoint",
+  "modules.redact": "Module: secret redaction",
+  "modules.cred": "Module: credentials",
+  "modules.extras": "Module: extra MCP servers",
+  "modules.agentRequest": "Module: agent request headers and body",
+  "modules.swarm": "Module: swarm of subagents",
+  "modules.idleCompact": "Module: compact idle sessions",
+  "modules.plan": "Module: plan task list",
+  "modules.ui": "Module: UI forms and the apex-ui RPC",
+  "modules.events": "Module: events, webhooks and callbacks",
+  "modules.advisor": "Module: permission advisor",
+  "modules.guard": "Module: guard meta-permissions",
+  "modules.browser": "Module: browser (deprecated)",
+  "modules.tempAccess": "Module: temp-directory access",
+  "modules.endpoints": "Module: tunnels and webhook endpoints",
+  "modules.automations": "Module: MCP events for OpenCode automations",
+}
+
+/** Blocks whose change needs the plugin to load again (registration or engine built at load). */
+const RESTART_BLOCKS = ["modules", "redact", "cred", "extras", "events", "browser"]
+
+/** Values never returned by settings.get, whatever the key. */
+const SECRET_PATHS = new Set(["redact.key", "browser.headers", "extras.mcp", "extras.credentialUse.environment", "extras.astGrep.environment"])
+
+/** Secret by name: the last key ends in password, token or secret (not `secretInput`, not `minContextTokens`). */
+export function isSecretSettingPath(path: string): boolean {
+  return SECRET_PATHS.has(path) || /(password|token|secret)$/i.test(path.split(".").pop() ?? "")
+}
+
+/** zod leaves: path, zod type name, enum values and number bounds. Objects are walked; records and arrays are leaves. */
+interface Leaf {
+  path: string
+  type: SettingType
+  values?: string[]
+  min?: number
+  max?: number
+}
+
+function unwrap(schema: any): any {
+  let current = schema
+  while (current?._def && ["ZodDefault", "ZodOptional", "ZodNullable"].includes(current._def.typeName)) {
+    current = current._def.innerType
+  }
+  return current
+}
+
+function leavesOf(schema: any, path: string[] = [], out: Leaf[] = []): Leaf[] {
+  const node = unwrap(schema)
+  const typeName: string | undefined = node?._def?.typeName
+  if (typeName === "ZodObject" && Object.keys(node.shape).length > 0) {
+    for (const key of Object.keys(node.shape)) leavesOf(node.shape[key], [...path, key], out)
+    return out
+  }
+  const leaf: Leaf = { path: path.join("."), type: "union" }
+  switch (typeName) {
+    case "ZodBoolean":
+      leaf.type = "boolean"
+      break
+    case "ZodNumber":
+      leaf.type = "number"
+      for (const check of node._def.checks ?? []) {
+        if (check.kind === "min") leaf.min = check.value
+        if (check.kind === "max") leaf.max = check.value
+      }
+      break
+    case "ZodString":
+      leaf.type = "string"
+      break
+    case "ZodEnum":
+      leaf.type = "enum"
+      leaf.values = [...node._def.values]
+      break
+    case "ZodArray":
+      leaf.type = "array"
+      break
+    case "ZodRecord":
+    case "ZodObject":
+      leaf.type = "record"
+      break
+    default:
+      leaf.type = "union"
+  }
+  out.push(leaf)
+  return out
+}
+
+function valueAt(node: unknown, path: string): unknown {
+  let current: any = node
+  for (const segment of path.split(".")) {
+    if (current === null || typeof current !== "object") return undefined
+    current = current[segment]
+  }
+  return current
+}
+
+let cached: SettingEntry[] | null = null
+
+/** Every setting, in schema order. Values are the schema defaults; the page reads effective values with settings.get. */
+export function settingsSchemaEntries(): SettingEntry[] {
+  if (cached) return cached
+  const defaults = apexConfigSchema.parse({})
+  cached = leavesOf(apexConfigSchema).map((leaf) => {
+    const top = leaf.path.split(".")[0]!
+    return {
+      path: leaf.path,
+      section: top,
+      type: leaf.type,
+      ...(leaf.values ? { values: leaf.values } : {}),
+      ...(leaf.min !== undefined ? { min: leaf.min } : {}),
+      ...(leaf.max !== undefined ? { max: leaf.max } : {}),
+      default: valueAt(defaults, leaf.path) ?? null,
+      sensitive: isSensitiveConfigPath(leaf.path),
+      secret: isSecretSettingPath(leaf.path),
+      requiresRestart: RESTART_BLOCKS.includes(top),
+      description: DESCRIPTIONS[leaf.path] ?? "",
+    }
+  })
+  return cached
+}
+
+/** Keys that have no description yet (must be empty: a test asserts it). */
+export function undescribedSettings(): string[] {
+  return settingsSchemaEntries().filter((entry) => entry.description === "").map((entry) => entry.path)
+}
+
+/** Keys in DESCRIPTIONS that no zod leaf has (must be empty: a test asserts it). */
+export function staleDescriptions(): string[] {
+  const known = new Set(settingsSchemaEntries().map((entry) => entry.path))
+  return Object.keys(DESCRIPTIONS).filter((path) => !known.has(path))
+}
+
+export function settingEntry(path: string): SettingEntry | undefined {
+  return settingsSchemaEntries().find((entry) => entry.path === path)
+}

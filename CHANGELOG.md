@@ -52,6 +52,22 @@ All notable changes to `opencode-apex`. Format based on
 - Migration: apex maps credential-use's KDBX path (default `~/.config/credential-use/credentials.kdbx`) and its password reference (`CREDUSE_KDBX_PASSWORD_ENV` / `_FILE`) only when `cred.kdbx.path` is the apex default and that file exists; a literal password is never copied; the file is never created by migration. apex refuses to write while a `credential-use` MCP entry is configured.
 - Skill `apex-credentials` replaces credential-use's skill; `docs/CRED.md` rewritten; [docs/MIGRATION-2.1.md](docs/MIGRATION-2.1.md).
 
+### Settings page (2.1)
+- **Settings RPC** (`apex-ui`): `settings.schema`, `settings.get`, `settings.set`, `settings.confirm`, `settings.cancel`, `settings.migrate`. The contract is in [docs/SETTINGS.md](docs/SETTINGS.md).
+  - Free keys are written at once.
+  - Sensitive keys, the same ones that count only from global config, need a confirm step. The confirm step guards against mistakes; it is not a security boundary.
+  - A change applies when OpenCode reloads the plugin. If its file watcher is off, it applies after a restart.
+- **Secret-valued keys** (`redact.key`, `cred.kdbx.password`, `browser.headers`, `extras.mcp`, `*.environment`) are never returned, and accept only references: `env:NAME`, `{env:NAME}`, `{file:path}`.
+- **Config writes**:
+  - keep comments and formatting;
+  - take a lock, and refuse to write when the file changed in the meantime;
+  - keep one 0600 backup;
+  - never write a file that does not parse.
+- **RPCs for callbacks** (list, create, delete) and credentials (list). No secret values go through them.
+- **apex reads its entry from every OpenCode config file and merges them.** OpenCode itself never merges plugin options, so a project entry used to replace the global options wholesale.
+  - Order, lowest first: the global `opencode.json(c)`, `OPENCODE_CONFIG`, every parent folder's `opencode.json(c)`, then the `.opencode/` folders (the same walk OpenCode does), `OPENCODE_CONFIG_CONTENT`, the managed config.
+  - Sensitive keys still count only from the global sources.
+
 ### Fixed
 - **Advisor and librarian quota failures now fail over like the swarm (#1):**
   - **They follow `swarm.tiers`.** `advisor.model` and `advisor.librarian.model` with `tier:X` use the same candidates as the swarm: learned, then `swarm.tiers`, then the defaults. Without custom `swarm.tiers` the lists are unchanged.
@@ -68,6 +84,7 @@ All notable changes to `opencode-apex`. Format based on
 - Editing the URL, kind, name or secret of a credential, or removing it, revokes its proxies.
 
 ### Deprecated
+- `opencode-apex.jsonc` (global and project): still read, with one warning per process. Keep apex settings in the apex entry of `opencode.json`; `settings.migrate` (or the settings page) moves the file's content there and renames the file to `.migrated`.
 - Subscription delivery (`apex_subscribe`, `apex_unsubscribe`, `apex_list_subscriptions`), `apex_callback_endpoint`, `apex_set_callback_url` and `apex_webhook`: still work, one warning per process; removal planned for 3.0. Use OpenCode automations with the `apex` MCP events and `apex_callback_create`.
 
 ### Removed

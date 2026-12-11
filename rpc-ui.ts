@@ -87,6 +87,43 @@ const CRED_REQUEST = {
   additionalProperties: false,
 }
 
+/** Ámbito de los ajustes: `global` (opencode.json global) o `project` (el de este proyecto). */
+const SCOPE = { type: STRING, enum: ["global", "project"] }
+
+/** `settings.set`: cambios por ruta (dotted); `value: null` vuelve al valor por defecto. */
+const SETTINGS_SET_INPUT = {
+  type: OBJECT,
+  properties: {
+    scope: SCOPE,
+    changes: {
+      type: "array",
+      items: { type: OBJECT, properties: { path: { type: STRING }, value: {} }, required: ["path"], additionalProperties: false },
+    },
+  },
+  required: ["scope", "changes"],
+  additionalProperties: true,
+}
+
+/** `settings.confirm`: el ID del cambio pendiente y el nonce que devolvió `settings.set` (una sola vez). */
+const SETTINGS_CONFIRM_INPUT = {
+  type: OBJECT,
+  properties: { pendingID: { type: STRING }, nonce: { type: STRING } },
+  required: ["pendingID", "nonce"],
+  additionalProperties: true,
+}
+
+/** Evento de ajustes: solo ámbito, rutas y código. Nunca valores, nonces ni IDs pendientes. */
+const SETTINGS_EVENT = {
+  type: OBJECT,
+  properties: {
+    scope: SCOPE,
+    paths: { type: "array", items: { type: STRING } },
+    code: { type: STRING },
+  },
+  required: ["scope", "paths"],
+  additionalProperties: false,
+}
+
 /** Definición del namespace `apex-ui` (la registra ui.ts y la consumen las partes gráficas). */
 export const UI_RPC_DEFINITION = {
   id: "apex-ui",
@@ -107,12 +144,36 @@ export const UI_RPC_DEFINITION = {
     "cred.submit": { input: CRED_SUBMIT_INPUT, output: ANY },
     /** `{ requestID, token }` → `{ status: cancelled }` o `{ error }`. */
     "cred.cancel": { input: CRED_CANCEL_INPUT, output: ANY },
+    /** `{}` → `{ entries, sections, watcher, files }` (ajustes sin valores; docs/SETTINGS.md). */
+    "settings.schema": { input: ANY, output: ANY },
+    /** `{ scope? }` → `{ scope, target, entries }`: valor efectivo, origen y solo lectura por ajuste (texto crudo). */
+    "settings.get": { input: { type: OBJECT, properties: { scope: SCOPE }, additionalProperties: true }, output: ANY },
+    /** `{ scope, changes }` → `{ status: accepted | pending, accepted, pending? }`. Sensibles: `pending` con nonce. */
+    "settings.set": { input: SETTINGS_SET_INPUT, output: ANY },
+    /** `{ pendingID, nonce }` → `{ status: accepted }` o `{ error, code }`. El nonce vale una vez. */
+    "settings.confirm": { input: SETTINGS_CONFIRM_INPUT, output: ANY },
+    /** `{ pendingID }` → `{ status: cancelled }` o `{ error }`. */
+    "settings.cancel": { input: { type: OBJECT, properties: { pendingID: { type: STRING } }, required: ["pendingID"], additionalProperties: true }, output: ANY },
+    /** `{ scope }` → `{ status, moved, dropped, pending? }`: migra el opencode-apex.jsonc del ámbito. */
+    "settings.migrate": { input: { type: OBJECT, properties: { scope: SCOPE }, required: ["scope"], additionalProperties: true }, output: ANY },
+    /** `{}` → `{ callbacks }`: callbacks del proyecto (sin secretos). */
+    "callbacks.list": { input: ANY, output: ANY },
+    /** `{ name, verify?, header?, encoding?, tokenIn?, public?, ttlDays? }` → datos del callback (sin secreto; `secret` se rechaza). */
+    "callbacks.create": { input: { type: OBJECT, properties: { name: { type: STRING } }, required: ["name"], additionalProperties: true }, output: ANY },
+    /** `{ idOrName }` → `{ deleted }`. */
+    "callbacks.delete": { input: { type: OBJECT, properties: { idOrName: { type: STRING } }, required: ["idOrName"], additionalProperties: true }, output: ANY },
+    /** `{}` → `{ entries }`: metadatos de las credenciales (sin valores). Alta, edición y baja van por cred.request. */
+    "cred.list": { input: ANY, output: ANY },
   },
   events: {
     /** Tras cada commit correcto del plan de una raíz: `{ rootID, version }`. Solo en vivo (no se repite). */
     "plan.updated": { schema: PLAN_UPDATED },
     /** Petición de entrada, confirmación o aprobación de credenciales (solo metadatos; ver CRED_REQUEST). */
     "cred.request": { schema: CRED_REQUEST },
+    /** Ajustes escritos (`settings.changed`), conflicto de escritura (`settings.conflict`) o fallo (`settings.failed`). */
+    "settings.changed": { schema: SETTINGS_EVENT },
+    "settings.conflict": { schema: SETTINGS_EVENT },
+    "settings.failed": { schema: SETTINGS_EVENT },
   },
 }
 
