@@ -3,6 +3,12 @@
 All notable changes to `opencode-apex`. Format based on
 [Keep a Changelog](https://keepachangelog.com/); versioning follows [SemVer](https://semver.org/).
 
+## [2.2.1] — 2026-12-11
+
+### Fixed
+- Person-only messages (the replies of apex commands, `apexHidden`) came back to the model after a compaction. OpenCode keeps the last messages of a summary compaction as text inside the checkpoint (`<recent-context>`), rebuilt from the stored messages before any plugin hook runs, so apex's filter never saw them and the model read `[User]: [apex · plan] …` as the person's own word. apex now removes those entries from the checkpoint copy of every request (the `context`, `compaction`, `generate` and `title` hooks), in the text and in `metadata.recent`. An entry goes only when the hash of its text equals the hash of a person-only message apex posted into that session (`sayHidden` now marks its entries `hidden: true` in `apex-prompts.json`; hashes of the hidden messages a request carries are also kept in memory). Each stripped checkpoint is remembered in `apex-checkpoints.json` (hashes only, mode 0600, up to 200 checkpoints for 90 days), so a restart or the 7-day record limit does not bring the entries back. The result is fixed per checkpoint, so the cached prompt prefix holds. The service log shows `[apex.hidden] checkpoint <id>: removed N person-only entries` once per checkpoint. `[Synthetic context]` copies for the model stay.
+  Known limits: person text identical to an apex note in the same session is removed from the checkpoint copy too (the stored session never changes); a checkpoint made before 2.2.1 keeps the copies apex cannot match until the session compacts again; native compaction windows built before apex dropped hidden messages stay as they are.
+
 ## [2.2.0] — 2026-12-11
 
 ### Added

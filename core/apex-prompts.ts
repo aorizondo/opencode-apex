@@ -55,6 +55,11 @@ export interface ApexPromptEntry {
   readonly hash: string
   readonly sessionID: string
   readonly at: number
+  /**
+   * Set by `sayHidden` only: the text was a person-only copy that the model must never read. Entries without it
+   * (event deliveries, older records) are never used to strip text from a compaction checkpoint.
+   */
+  readonly hidden?: true
 }
 
 /** Hash of the text as the activity filter sees it (trimmed, whitespace collapsed). */
@@ -84,12 +89,18 @@ export function apexPromptEntries(dir: string, now: number = Date.now()): ApexPr
 }
 
 /** Records a prompt apex is about to deliver. Best effort: a failed write only loses the label. */
-export function recordApexPrompt(dir: string, sessionID: string, text: string, now: number = Date.now()): void {
+export function recordApexPrompt(
+  dir: string,
+  sessionID: string,
+  text: string,
+  now: number = Date.now(),
+  options: { readonly hidden?: boolean } = {},
+): void {
   try {
     mkdirSync(dir, { recursive: true })
     const file = join(dir, APEX_PROMPTS_FILE)
     const kept = readEntries(file).filter((entry) => now - entry.at <= APEX_PROMPTS_TTL_MS)
-    kept.push({ hash: promptHash(text), sessionID, at: now })
+    kept.push({ hash: promptHash(text), sessionID, at: now, ...(options.hidden ? { hidden: true as const } : {}) })
     // Write to a temporary file and rename, so a reader never sees half a file.
     const tmp = `${file}.${process.pid}.tmp`
     writeFileSync(tmp, JSON.stringify(kept.slice(-APEX_PROMPTS_CAP)))
@@ -97,6 +108,15 @@ export function recordApexPrompt(dir: string, sessionID: string, text: string, n
   } catch (error) {
     console.warn(`[apex.prompts] could not record a delivered prompt: ${String(error)}`)
   }
+}
+
+/** Hashes of the person-only copies (`hidden: true`) apex posted into one session and the record still holds. */
+export function hiddenPromptHashes(dir: string, sessionID: string, now: number = Date.now()): Set<string> {
+  const hashes = new Set<string>()
+  for (const entry of apexPromptEntries(dir, now)) {
+    if (entry.hidden === true && entry.sessionID === sessionID) hashes.add(entry.hash)
+  }
+  return hashes
 }
 
 /** Is this user message one apex delivered? `time` is the message time in ms, when known. */
