@@ -360,7 +360,7 @@
 
   // Text added to the END of apex's own agents' prompts (apex-librarian, apex-advisor, swarm roles).
   // It survives a native `agents.<id>.system` replacement, which you set in opencode.json (that is the
-  // replace path). `swarm.house` is appended the same way to build and plan. See docs/AGENTS.md.
+  // replace path). `swarm.house` is appended the same way to build and plan. See docs/AGENT-DEFAULTS.md.
   // "agents": {
   //   "apex-librarian": { "promptAppend": "Never file entities under the personal wiki root." }
   // }

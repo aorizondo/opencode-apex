@@ -27,7 +27,7 @@ none. 2.1 starts it in `enforce` mode (`guard.mode` defaults to `"enforce"`).
   - an automatic `kill` allow for a task's own processes: only a PID the task started, checked by start time,
     command line and parent or session (see [PLAN.md](design/PLAN.md)).
 - To widen `apex-advisor` or `apex-librarian` while the guard is on, write a `guard.agents.<id>` allow rule: a native
-  `agents.<id>.permissions` allow or a global allow does not reach past the built-in deny (see [AGENTS.md](AGENTS.md)).
+  `agents.<id>.permissions` allow or a global allow does not reach past the built-in deny (see [AGENT-DEFAULTS.md](AGENT-DEFAULTS.md)).
 - `fallback: "keep"` is unchanged, so every other decision stays as OpenCode and your config made it.
 - `apex_guard_report` is offered to the model only when you wrote `guard.agents` rules. `/apex-guard` always works.
 

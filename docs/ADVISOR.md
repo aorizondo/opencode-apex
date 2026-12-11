@@ -107,7 +107,7 @@ the original permission is left untouched: you get the normal prompt.
 
 ## Configuration
 
-The advisor's prompt can be replaced with OpenCode's native `agents.apex-advisor.system` or extended with `agents.apex-advisor.promptAppend`. See [AGENTS.md](AGENTS.md).
+The advisor's prompt can be replaced with OpenCode's native `agents.apex-advisor.system` or extended with `agents.apex-advisor.promptAppend`. See [AGENT-DEFAULTS.md](AGENT-DEFAULTS.md).
 
 The advisor module is **on by default** (`modules.advisor`). Set `"advisor": false` in
 `modules` to turn it off. The values below are the defaults, except `model`:
@@ -450,8 +450,9 @@ a learned skill: restores the copy, or deletes the skill if it was new. Each und
 `ledger.jsonl`. Library writes made by your session cannot be undone by apex; a correction is
 the way back there.
 
-**Commands.** `/learn-pending` (the form), `/learn-approve <id>`, `/learn-reject <id>`,
-`/learn-rollback <id|last>`. The names use hyphens, like `/advisor-stats`.
+**Commands.** `/learn-pending` (the form), `/learn-approve <id|all>`, `/learn-reject <id|all>`,
+`/learn-rollback <id|last>`. The names use hyphens, like `/advisor-stats`. `all` approves or
+rejects every proposal still waiting, with no cap (`/learn-approve all`).
 
 Live-only (not verified without OpenCode): when the timer actually fires in a running
 session; how the form looks in the TUI and the app; whether command arguments reach the

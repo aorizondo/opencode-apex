@@ -42,6 +42,7 @@ import {
 } from "./core/guard.js"
 import { countStat } from "./core/tour-stats.js"
 import { sayHidden } from "./core/hidden-messages.js"
+import { commandArgument } from "./core/command-args.js"
 
 export type { GuardConfigShape }
 
@@ -382,7 +383,7 @@ export function register(
           Effect.promise(async () => {
             try {
               const { sessionID, prompt } = input as { sessionID?: unknown; prompt?: { text?: unknown } }
-              const words = typeof prompt?.text === "string" ? prompt.text.trim().split(/\s+/).slice(1) : []
+              const words = commandArgument(prompt, "apex-guard").split(" ").filter(Boolean)
               const text = renderGuardReport(config, live, parseReportWords(words), REPORT_LABELS_ES)
               await sayHidden(ctx, String(sessionID ?? ""), text)
             } catch (error) {

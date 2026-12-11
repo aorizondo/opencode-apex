@@ -33,6 +33,7 @@
 import { createHash, randomUUID } from "node:crypto"
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { acquireLock, writeAtomic } from "./grants-io.js"
+import { commandArgument } from "./command-args.js"
 import { homedir } from "node:os"
 import { isAbsolute, join, posix } from "node:path"
 import { Effect, Stream } from "effect"
@@ -1355,8 +1356,7 @@ function renderGrantList(grants: readonly Grant[], now: number, ttlDays: number)
 
 async function grantsCommand(ctx: Plugin.Context, input: { sessionID?: unknown; prompt?: unknown }, config: GrantsConfig, base?: string): Promise<void> {
   const sessionID = String(input.sessionID ?? "")
-  const text = (input.prompt as { text?: unknown } | undefined)?.text
-  const words = typeof text === "string" ? text.trim().split(/\s+/).slice(1) : []
+  const words = commandArgument(input.prompt, "apex-grants").split(" ").filter(Boolean)
   const session = await sessionInfoFor(ctx, sessionID)
   const file = grantsFile(session.key, base)
   const now = Date.now()

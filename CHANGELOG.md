@@ -5,6 +5,15 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+### Added
+- `/learn-approve all` and `/learn-reject all` approve or reject every staged proposal at once, without the form's 10-proposal cap.
+
+### Fixed
+- `/learn-*`, `/apex-plan`, `/apex-grants`, `/apex-guard` and `/apex-tour` dropped their first argument: OpenCode 2.4.5 passes only the arguments in the command text, so `/learn-approve <id>` answered "No proposal with id (empty)" and `/learn-promote <id> --force` lost its id. A leading `/<command>` is still dropped, for clients that send the whole line.
+
+### Changed
+- The agent defaults doc moved to `docs/AGENT-DEFAULTS.md` (it was named `AGENTS.md`), so OpenCode no longer injects it as project instructions. Old links in this changelog point to the new name.
+
 ## [2.1.1] — 2026-12-11
 
 ### Fixed
@@ -18,7 +27,7 @@ All notable changes to `opencode-apex`. Format based on
 - Self-trigger guard: an automation's own turn does not re-trigger `opencode.event` streams (`includeAutomationTurns: true` opts in).
 - Session events without `location` are located with `GET /api/session/:id` (cached); dropped when the lookup fails.
 - `events.ingest` accepted events are published as `rpc.apex.ingested` on the OpenCode feed.
-- `agents.<id>.promptAppend` in the apex options of `opencode.json` (the deprecated `opencode-apex.jsonc` is still read) adds text to the END of that agent's system prompt, from a `context` hook, so it also applies after a native `system`. `swarm.house` is delivered the same way to `build` and `plan`. To replace a prompt, use OpenCode's native `agents.<id>.system` (V1 `prompt` is migrated to it). apex's own tool rules stay in its default prompt, so a native replacement drops them. See [docs/AGENTS.md](docs/AGENTS.md).
+- `agents.<id>.promptAppend` in the apex options of `opencode.json` (the deprecated `opencode-apex.jsonc` is still read) adds text to the END of that agent's system prompt, from a `context` hook, so it also applies after a native `system`. `swarm.house` is delivered the same way to `build` and `plan`. To replace a prompt, use OpenCode's native `agents.<id>.system` (V1 `prompt` is migrated to it). apex's own tool rules stay in its default prompt, so a native replacement drops them. See [docs/AGENT-DEFAULTS.md](docs/AGENT-DEFAULTS.md).
 - Plan: the task list follows what happens without the orchestrator's memory. Drift notes ride the next turn
   (never wake the model): a subagent call with no `[step N]` is linked to its step when it matches exactly one
   pending step (said in the note), otherwise it is flagged; subagent calls since the last plan update are flagged
@@ -43,7 +52,7 @@ All notable changes to `opencode-apex`. Format based on
 - `apex-librarian` prompt no longer says «Memory tools of other kinds: never» (permissions already govern it).
 - Librarian and advisor session rotation follows the EFFECTIVE system prompt (read with `ctx.agent.get`), so a native `agents.<id>.system` edit rotates the session too.
 - Upgrade note: the librarian session rotates ONCE after upgrading from 2.0, because its prompt text lost the line «Memory tools of other kinds: never.». The advisor prompt text is unchanged, so its session is not rotated. Verified live on OpenCode 2.4.5: with no `agents` config, the served `system` of both agents equals byte for byte what apex writes.
-- Hidden apex agents (`apex-librarian`, `apex-advisor`): apex resolves every `ask` they get (allow if on its allowlist, else deny), with each decision logged. Works with `modules.guard` off. See [docs/AGENTS.md](docs/AGENTS.md).
+- Hidden apex agents (`apex-librarian`, `apex-advisor`): apex resolves every `ask` they get (allow if on its allowlist, else deny), with each decision logged. Works with `modules.guard` off. See [docs/AGENT-DEFAULTS.md](docs/AGENT-DEFAULTS.md).
 - Toolset mode per hidden agent: `strip` by default; `zen-safe` (no native tool denied in config, every native tool an `ask` that the hook decides) when the effective model is a free OpenCode Zen model.
 - Guard starts in `enforce` mode (`guard.mode` defaults to `"enforce"`). With no rules of yours only the built-in rules act: the `apex-advisor` and `apex-librarian` rules, the `*` allows of `apex_advisor_ask` and `apex_session_card`, and the automatic `kill` allow for a task's own processes. The librarian's built-in read allow follows `advisor.learn.wiki.dir` (a custom wiki dir is readable; `learnBlockers` checks it too). The built-in `deny` still lowers an incoming `allow` for these two agents, so widening one while the guard is on needs a `guard.agents.<id>` allow, not a native or global allow. `fallback: "keep"` is unchanged. `apex_guard_report` is offered to the model only with your own `guard.agents` rules, no longer because the mode is `enforce`. See [docs/GUARD.md](docs/GUARD.md).
 - Upgrade notice (tour): version-specific news, 3-5 lines per version (2.0.1 and 2.1.0 entries); an upgrade across several versions shows the news since the previous one. Earlier upgrades keep the 2.0 defaults text. It is person-only (`sayHidden`) and never reaches the model.

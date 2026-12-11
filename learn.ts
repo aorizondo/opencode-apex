@@ -139,6 +139,7 @@ import { commitRecord, listRecords, readRecord, registryDirectory } from "./core
 import { createForm, currentServer, getForm, serverJson } from "./core/ui-server.js"
 import { sayHidden } from "./core/hidden-messages.js"
 import { APEX_DELIVERED_META } from "./core/apex-prompts.js"
+import { commandArgument } from "./core/command-args.js"
 import { existsSync, rmSync } from "node:fs"
 import { join } from "node:path"
 
@@ -636,7 +637,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
       if (!built) return "[apex · learn] No proposals waiting for approval."
       const formID = await deps.form.create(rootID, built.draft, deps.directory)
       if (!formID) {
-        return `[apex · learn] Could not open the form. Queued proposals:\n${listing}\nApprove with /learn-approve <id> or reject with /learn-reject <id>.`
+        return `[apex · learn] Could not open the form. Queued proposals:\n${listing}\nApprove with /learn-approve <id> (or /learn-approve all) or reject with /learn-reject <id> (or /learn-reject all).`
       }
       deps.parcel.add(rootID, {
         formID,
@@ -669,11 +670,11 @@ export function createLearnController(deps: LearnDeps): LearnController {
     },
 
     async approve(rootID, ids) {
-      return (await applyDecisions(rootID, ids, [])).person
+      return (await applyDecisions(rootID, expandAll(ids), [])).person
     },
 
     async reject(rootID, ids) {
-      return (await applyDecisions(rootID, [], ids)).person
+      return (await applyDecisions(rootID, [], expandAll(ids))).person
     },
 
     show(id) {
@@ -710,6 +711,12 @@ export function createLearnController(deps: LearnDeps): LearnController {
         }
       }
     },
+  }
+
+  /** `all` (any case) means every staged proposal, with no form cap. */
+  function expandAll(ids: readonly string[]): readonly string[] {
+    if (!ids.some((id) => id.toLowerCase() === "all")) return ids
+    return all().filter((item) => item.status === "staged").map((item) => item.id)
   }
 
   /** Aplica aprobaciones y rechazos. Solo las propuestas que siguen `staged` cambian. */
@@ -934,12 +941,6 @@ export function createLearnController(deps: LearnDeps): LearnController {
 // Registro en OpenCode
 // ---------------------------------------------------------------------------
 
-/** Comandos de aprendizaje: `/learn-pending`, `/learn-approve <id>`, `/learn-reject <id>`, `/learn-rollback <id|last>`. */
-function argumentOf(prompt: unknown): string {
-  const text = (prompt as { text?: unknown } | undefined)?.text
-  if (typeof text !== "string") return ""
-  return text.trim().split(/\s+/).slice(1).join(" ")
-}
 
 /**
  * Registra las herramientas, los comandos, la skill de las aprendidas y el seguimiento de los
@@ -1009,15 +1010,15 @@ export function registerLearn(
             Effect.gen(function* () {
               const sessionID = String(input.sessionID)
               const rootID = yield* Effect.promise(() => resolveRootSessionID(ctx, sessionID))
-              const text = yield* Effect.promise(() => body(rootID, argumentOf(input.prompt)))
+              const text = yield* Effect.promise(() => body(rootID, commandArgument(input.prompt, name)))
               yield* say(sessionID, text)
             }).pipe(Effect.catchCause((cause) => Effect.sync(() => console.error(`[apex.learn] ${name} failed: ${String(cause)}`)))),
         })
       run("learn-pending", "Ask to approve queued learning proposals with a form", (rootID) => controller.pendingText(rootID))
-      run("learn-approve", "Approve a learning proposal by id (/learn-pending lists them)", (rootID, arg) =>
+      run("learn-approve", "Approve a learning proposal by id, or `all` (/learn-pending lists them)", (rootID, arg) =>
         controller.approve(rootID, arg.split(/\s+/).filter(Boolean)),
       )
-      run("learn-reject", "Reject a learning proposal by id", (rootID, arg) =>
+      run("learn-reject", "Reject a learning proposal by id, or `all`", (rootID, arg) =>
         controller.reject(rootID, arg.split(/\s+/).filter(Boolean)),
       )
       run("learn-rollback", "Undo the last write of a learned skill or of the wiki (id, wiki or last)", (_rootID, arg) => controller.rollback(arg))

@@ -12,6 +12,7 @@ const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 
 const L = await import(`${APEX}/learn.ts`)
 const S = await import(`${APEX}/core/learn-store.ts`)
+const { commandArgument } = await import(`${APEX}/core/command-args.ts`)
 
 let passed = 0
 let failed = 0
@@ -678,6 +679,44 @@ try {
     await L.createLearnController(up.deps).fire("root_o")
     const sent = S.readProposals(store3).find((p: { id: string }) => p.id === ids3[0])
     check("3: prompt sent: the offer is counted and the proposal is in the pass", sent?.offers === 1 && up.log.libPrompts.at(-1)!.includes("Oferta contada"), JSON.stringify(sent))
+  }
+
+  // =========================================================================
+  console.log("\n## Command arguments and `all`")
+
+  {
+    check("args: only the arguments", commandArgument({ text: "abc def" }, "learn-approve") === "abc def")
+    check("args: leading /<name> is dropped", commandArgument({ text: "/learn-approve abc" }, "learn-approve") === "abc")
+    check("args: another leading token is kept", commandArgument({ text: "/learn-reject abc" }, "learn-approve") === "/learn-reject abc")
+    check("args: id is not dropped as a command name", commandArgument({ text: "prop_1 --force" }, "learn-promote") === "prop_1 --force")
+    check("args: empty", commandArgument({ text: "" }, "learn-approve") === "" && commandArgument({ text: "/learn-approve" }, "learn-approve") === "")
+    check("args: missing text", commandArgument(undefined, "x") === "" && commandArgument({}, "x") === "")
+    check("args: extra spaces collapse", commandArgument({ text: "  /learn-approve   a   b  " }, "learn-approve") === "a b")
+
+    const stageAll = async (count: number) => {
+      const store = join(dir, `store-all-${seedSeq}`)
+      const ids = seedQueued(
+        store,
+        "root_all",
+        Array.from({ length: count }, (_, i) => ({ type: "lesson", title: `Bulk ${seedSeq}-${i}`, body: "Regla.", evidence: "«regla»" })),
+      )
+      const f = fake({ dir: store })
+      const c = L.createLearnController(f.deps)
+      for (const id of ids) c.stage("lib_1", { proposalID: id, action: "create" })
+      return { c, store, ids }
+    }
+    const statusOf = (store: string, id: string) => S.readProposals(store).find((p: { id: string }) => p.id === id)?.status
+
+    const a = await stageAll(12)
+    const approved = await a.c.approve("root_all", ["ALL"])
+    check("approve all: every staged proposal, past the form cap", a.ids.every((id) => statusOf(a.store, id) !== "staged"), a.ids.map((id) => statusOf(a.store, id)).join(","))
+    check("approve all: the reply lists what was applied", approved.split("\n").length >= 13, approved)
+
+    const r = await stageAll(12)
+    const rejected = await r.c.reject("root_all", ["all"])
+    check("reject all: every staged proposal rejected", r.ids.every((id) => statusOf(r.store, id) === "rejected"), r.ids.map((id) => statusOf(r.store, id)).join(","))
+    check("reject all: the reply lists what was rejected", /rejected: Bulk/.test(rejected), rejected)
+    check("all with nothing staged: nothing applied", /Nothing to apply/.test(await r.c.reject("root_all", ["all"])))
   }
 } finally {
   rmSync(dir, { recursive: true, force: true })

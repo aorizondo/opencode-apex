@@ -18,6 +18,7 @@ import { dirname } from "node:path"
 import { readStats, statsFile, statsReport } from "./core/tour-stats.js"
 import { requestTourConfig } from "./ui.js"
 import { sayHidden } from "./core/hidden-messages.js"
+import { commandArgument } from "./core/command-args.js"
 import {
   claimNotice,
   isNoticeSession,
@@ -270,8 +271,7 @@ export function register(
             const sessionID = String(input.sessionID)
             // `prompt` es un objeto PromptInput: el texto va en `prompt.text` (como en learn.ts);
             // String(prompt) daba "[object Object]" y el argumento del paso se perdía.
-            const promptText = (input.prompt as { text?: string } | undefined)?.text ?? ""
-            const requested = promptText.replace(/^\S+\s*/, "").trim().toLowerCase()
+            const requested = commandArgument(input.prompt, "apex-tour").toLowerCase()
             const step = tourStep(requested)
             const state = readTourState(stateFile)
             const mode = !state ? "first-run" : state.version !== deps.version ? "update" : "repeat"

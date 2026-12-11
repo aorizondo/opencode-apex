@@ -21,6 +21,7 @@
  */
 
 import { shadow } from "./core/shadow.js"
+import { commandArgument } from "./core/command-args.js"
 import { noteFor } from "./core/silent-sentinel.js"
 import { Effect, Stream } from "effect"
 import type { Scope } from "effect"
@@ -1098,9 +1099,7 @@ export function matchPlan(plans: PlanSummary[], query: string): PlanSummary | "a
 
 /** Argumento de `/apex-plan`: el texto del input tras el nombre del comando (mismo criterio que learn.ts). */
 export function planCommandArgument(prompt: unknown): string {
-  const text = (prompt as { text?: unknown } | undefined)?.text
-  if (typeof text !== "string") return ""
-  return text.trim().split(/\s+/).slice(1).join(" ")
+  return commandArgument(prompt, "apex-plan")
 }
 
 /** Aviso al final de `/apex-plan` sin argumento: cuántos otros planes hay. Null si no hay ninguno. */

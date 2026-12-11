@@ -1,6 +1,6 @@
 # Swarm — build as an orchestrator, specialists on the right models
 
-Each role's prompt can be replaced with the native `agents.<role>.system` or extended with `agents.<role>.promptAppend`. See [AGENTS.md](AGENTS.md).
+Each role's prompt can be replaced with the native `agents.<role>.system` or extended with `agents.<role>.promptAppend`. See [AGENT-DEFAULTS.md](AGENT-DEFAULTS.md).
 
 With `modules.swarm` on, apex turns `build` into an orchestrator that delegates by default, and defines a small
 team of subagents. Each agent gets a model tier and an effort level that fit its job: a mid model for the
