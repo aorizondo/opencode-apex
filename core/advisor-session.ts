@@ -22,7 +22,7 @@ import { randomUUID } from "node:crypto"
 import { Effect } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { ADVISOR_AGENT_ID, advisorPromptFingerprint } from "./advisor-agent.js"
-import { noteHiddenSessionModel, reconcileToolset, restoreHiddenSessionModel } from "./hidden-agent.js"
+import { forgetHiddenSession, noteHiddenSessionModel, reconcileToolset, restoreHiddenSessionModel } from "./hidden-agent.js"
 import { pluginLog } from "./plugin-log.js"
 import { closeRequest, REQUEST_CLOSE } from "./closing.js"
 import { noteAdvisorModel } from "./advisor-failover.js"
@@ -493,26 +493,29 @@ async function getOrCreateAdvisorSessionOnce(
     const record = readAdvisorRecord(await Effect.runPromise(ctx.storage.get(STORAGE_KEY(rootID))))
     if (record) {
       const stored = record.sessionID
-      const info = (await Effect.runPromise(ctx.session.get({ sessionID: stored as never }))) as
-        | { id?: string; agent?: string; metadata?: Record<string, unknown> }
-        | undefined
+      // Una sesión borrada (get falla) cuenta como no válida: su nota de modelo ya no vale.
+      let info: { id?: string; agent?: string; metadata?: Record<string, unknown> } | undefined
+      try {
+        info = (await Effect.runPromise(ctx.session.get({ sessionID: stored as never }))) as typeof info
+      } catch {
+        info = undefined
+      }
       const storedLocation = info?.metadata?.apexAdvisorLocation
-      if (
-        info?.id &&
-        info.agent === ADVISOR_AGENT_ID &&
-        (storedLocation === undefined || storedLocation === directory)
-      ) {
-        if (record.promptHash === fingerprint) {
-          sessionCache.set(cacheKey, stored)
-          advisorSessions.add(stored)
-          rememberAdvisorRoot(stored, rootID)
-          // Retrofit: sesiones creadas antes de que existiera el archivado.
-          void archiveAdvisorSession(ctx, stored)
-          // Retrofit del título distintivo (sesiones creadas con "apex advisor" fijo).
-          await ensureAdvisorTitle(ctx, stored, rootID, rootTitle)
-          return stored
-        }
+      const valid = Boolean(info?.id && info.agent === ADVISOR_AGENT_ID && (storedLocation === undefined || storedLocation === directory))
+      if (!valid) await forgetAdvisorSession(ctx, stored)
+      else if (record.promptHash === fingerprint) {
+        sessionCache.set(cacheKey, stored)
+        advisorSessions.add(stored)
+        rememberAdvisorRoot(stored, rootID)
+        // Retrofit: sesiones creadas antes de que existiera el archivado.
+        void archiveAdvisorSession(ctx, stored)
+        // Retrofit del título distintivo (sesiones creadas con "apex advisor" fijo).
+        await ensureAdvisorTitle(ctx, stored, rootID, rootTitle)
+        return stored
+      } else {
+        // Rotación por cambio de prompt: la sesión vieja deja de forzar zen-safe y el modo vuelve a lo que toque.
         previous = stored
+        await forgetAdvisorSession(ctx, stored)
       }
     }
   } catch {
@@ -987,6 +990,12 @@ export function defaultAppliedModels(): Map<string, string> {
   return (holder[APPLIED_MODELS_KEY] ??= new Map())
 }
 
+/** Quita la nota de modelo de una sesión advisor que rota, se reemplaza o se borra, y reconcilia el modo. */
+async function forgetAdvisorSession(ctx: Plugin.Context, sessionID: string): Promise<void> {
+  forgetHiddenSession(ADVISOR_AGENT_ID, sessionID)
+  await reconcileToolset(ctx, ADVISOR_AGENT_ID)
+}
+
 /**
  * Pone a la sesión advisor el modelo indicado si no lo tiene ya. Anota el modelo en uso
  * (lo lee el cortacircuitos al ver una cuota). Un fallo de `switchModel` se registra y la
@@ -1002,11 +1011,12 @@ export async function applyAdvisorModel(
   const slash = spec.indexOf("/")
   if (slash <= 0 || slash === spec.length - 1) return false
   noteAdvisorModel(spec)
-  if (applied.get(sessionID) === spec) return true
-  // El modo de herramientas del advisor sigue al modelo de SUS sesiones: se fija ANTES de cambiar de modelo
-  // (un modelo gratis de Zen necesita zen-safe desde el primer prompt). Si el cambio falla, se deshace.
+  // El modo de herramientas sigue al modelo de SUS sesiones. La nota se renueva en CADA petición (no solo al
+  // cambiar de modelo) para que el TTL no venza una sesión en uso; reconciliar sin cambios no cuesta nada.
+  // Un modelo gratis de Zen necesita zen-safe antes del primer prompt; si el cambio falla, se deshace.
   const previousHidden = noteHiddenSessionModel(ADVISOR_AGENT_ID, sessionID, spec)
   await reconcileToolset(ctx, ADVISOR_AGENT_ID)
+  if (applied.get(sessionID) === spec) return true
   try {
     await Effect.runPromise(
       ctx.session.switchModel({

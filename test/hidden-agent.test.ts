@@ -42,7 +42,7 @@ const LISTED = [
 
 interface FakeOptions {
   readonly agent?: { system?: string; model?: { providerID: string; id: string } }
-  readonly listed?: readonly unknown[]
+  listed?: readonly unknown[]
   readonly tools?: readonly string[]
 }
 
@@ -100,7 +100,10 @@ function fakeHostContext(options: FakeOptions = {}) {
         }),
     },
   }
-  return { ctx, calls, agents, hooks }
+  const setListed = (listed: readonly unknown[]) => {
+    options.listed = listed
+  }
+  return { ctx, calls, agents, hooks, setListed }
 }
 
 const wiki = { wikiDir: join(TMP, "wiki") }
@@ -205,6 +208,20 @@ console.log("\n## huella: prompt EFECTIVO (agente leído tras el merge)")
 }
 
 // ===========================================================================
+console.log("\n## catálogo vacío: no se cachea, se reintenta")
+
+{
+  const empty = fakeHostContext({ agent: { system: "E", model: FREE }, listed: [] })
+  await Effect.runPromise(LIB.ensureLibrarianAgent(empty.ctx as never, { wikiDir: wiki.wikiDir }) as never)
+  await HIDDEN.reconcileToolset(empty.ctx as never, "apex-librarian")
+  check("catálogo vacío: no cambia el modo ni recarga", HIDDEN.currentToolsetMode("apex-librarian") === "strip" && empty.calls.reload === 0)
+  empty.setListed(LISTED)
+  await HIDDEN.reconcileToolset(empty.ctx as never, "apex-librarian")
+  check("catálogo llega después: se vuelve a leer y el modo es zen-safe", HIDDEN.currentToolsetMode("apex-librarian") === "zen-safe")
+  check("catálogo llega después: el modelo se leyó otra vez (no quedó en caché vacía)", empty.calls.list === 2, `list=${empty.calls.list}`)
+}
+
+// ===========================================================================
 console.log("\n## bibliotecario: modo por el modelo de su agente (no cambia de modelo)")
 
 {
@@ -212,9 +229,12 @@ console.log("\n## bibliotecario: modo por el modelo de su agente (no cambia de m
   await Effect.runPromise(LIB.ensureLibrarianAgent(lib.ctx as never, { wikiDir: wiki.wikiDir }) as never)
   await HIDDEN.reconcileToolset(lib.ctx as never, "apex-librarian")
   check("modelo Zen gratis del agente → zen-safe", HIDDEN.currentToolsetMode("apex-librarian") === "zen-safe")
-  check("el cambio llama a reload una vez", lib.calls.reload === 1, `reload=${lib.calls.reload}`)
+  // El modo ya era zen-safe al asegurar el agente (su transform lo lee): el permiso escrito coincide, no hay recarga.
+  const written = lib.agents["apex-librarian"]?.permissions as { effect: string }[] | undefined
+  check("el permiso escrito al asegurar ya es zen-safe", written?.some((rule) => rule.effect === "ask") === true)
+  check("sin cambio respecto a lo escrito: sin recarga", lib.calls.reload === 0, `reload=${lib.calls.reload}`)
   await HIDDEN.reconcileToolset(lib.ctx as never, "apex-librarian")
-  check("repetir sin cambio no recarga", lib.calls.reload === 1)
+  check("repetir sin cambio no recarga", lib.calls.reload === 0)
 }
 
 // ===========================================================================
@@ -285,6 +305,86 @@ console.log("\n## ruta con caché: sin agent.get ni model.list")
   check("cambio de modo: sigue sin agent.get ni model.list", ctx.calls.get === get && ctx.calls.list === list)
   check("cambio de modo: recarga", ctx.calls.reload >= 1)
   HIDDEN.restoreHiddenSessionModel("apex-advisor", "ses_cache", undefined)
+}
+
+// ===========================================================================
+console.log("\n## notas de sesión: TTL, olvido, rotación y borrado")
+
+const FREE_SPEC = "opencode/big-pickle"
+{
+  const ctx = fakeHostContext({ agent: { system: "S", model: PAID }, listed: LISTED })
+  await Effect.runPromise(ADV.ensureAdvisorAgent(ctx.ctx as never, { decisive: true }) as never)
+  HIDDEN.noteHiddenSessionModel("apex-advisor", "ses_stale", FREE_SPEC, Date.now() - HIDDEN.HIDDEN_SESSION_TTL_MS - 60_000)
+  await HIDDEN.reconcileToolset(ctx.ctx as never, "apex-advisor")
+  check("nota vencida (más de 30 min): no fuerza zen-safe", HIDDEN.currentToolsetMode("apex-advisor") === "strip")
+
+  HIDDEN.noteHiddenSessionModel("apex-advisor", "ses_fresh", FREE_SPEC)
+  await HIDDEN.reconcileToolset(ctx.ctx as never, "apex-advisor")
+  check("nota fresca gratis: zen-safe", HIDDEN.currentToolsetMode("apex-advisor") === "zen-safe")
+  HIDDEN.forgetHiddenSession("apex-advisor", "ses_fresh")
+  await HIDDEN.reconcileToolset(ctx.ctx as never, "apex-advisor")
+  check("nota olvidada: vuelve a strip (con reconciliación)", HIDDEN.currentToolsetMode("apex-advisor") === "strip")
+}
+
+{
+  // Rotación, sesión borrada y sesión válida, contra el flujo real de getOrCreateAdvisorSession.
+  const { getOrCreateAdvisorSession } = await import(`${APEX}/core/advisor-session.ts`)
+  const { mkdtempSync: mk } = await import("node:fs")
+  const { tmpdir: td } = await import("node:os")
+  const { join: jn } = await import("node:path")
+  const dir = mk(jn(td(), "apex-hidden-sess-"))
+  const host = fakeHostContext({ agent: { system: "R", model: PAID }, listed: LISTED })
+  const sessions: Record<string, { id: string; agent?: string; metadata?: Record<string, unknown> }> = {}
+  const store: Record<string, unknown> = {}
+  let seq = 0
+  const rctx = {
+    ...host.ctx,
+    session: {
+      ...host.ctx.session,
+      get: ({ sessionID }: { sessionID: string }) => (sessions[sessionID] ? Effect.succeed(sessions[sessionID]) : Effect.fail(new Error("gone"))),
+      create: (input: { agent?: string; metadata?: Record<string, unknown> }) => {
+        const id = `ses_h_${++seq}`
+        sessions[id] = { id, agent: input.agent, metadata: input.metadata }
+        return Effect.succeed({ id })
+      },
+    },
+    storage: {
+      get: (key: string) => (key in store ? Effect.succeed(store[key]) : Effect.fail(new Error("none"))),
+      set: (key: string, value: unknown) => {
+        store[key] = value
+        return Effect.succeed(undefined)
+      },
+    },
+  }
+  await Effect.runPromise(ADV.ensureAdvisorAgent(rctx as never, { decisive: true }) as never)
+
+  // Rotación: el registro tiene otra huella → la vieja se olvida y el modo vuelve a strip.
+  sessions["ses_h_old"] = { id: "ses_h_old", agent: "apex-advisor", metadata: { apexAdvisorLocation: dir } }
+  store["apex:advisor:session:ses_rotH"] = { sessionID: "ses_h_old", promptHash: "STALE" }
+  HIDDEN.noteHiddenSessionModel("apex-advisor", "ses_h_old", FREE_SPEC)
+  await HIDDEN.reconcileToolset(rctx as never, "apex-advisor")
+  check("antes de rotar: zen-safe por la sesión vieja", HIDDEN.currentToolsetMode("apex-advisor") === "zen-safe")
+  const fresh = await getOrCreateAdvisorSession(rctx as never, "ses_rotH", dir)
+  check("rotación: sesión nueva", fresh !== "ses_h_old")
+  check("rotación: la nota de la vieja se olvidó y el modo vuelve a strip", HIDDEN.currentToolsetMode("apex-advisor") === "strip")
+
+  // Borrada: el registro apunta a una sesión que ya no existe → se olvida su nota.
+  store["apex:advisor:session:ses_delH"] = { sessionID: "ses_h_gone", promptHash: ADV.advisorPromptFingerprint() }
+  HIDDEN.noteHiddenSessionModel("apex-advisor", "ses_h_gone", FREE_SPEC)
+  await HIDDEN.reconcileToolset(rctx as never, "apex-advisor")
+  check("antes de borrar: zen-safe por la sesión borrada", HIDDEN.currentToolsetMode("apex-advisor") === "zen-safe")
+  await getOrCreateAdvisorSession(rctx as never, "ses_delH", dir)
+  check("sesión borrada: su nota se olvida y el modo vuelve a strip", HIDDEN.currentToolsetMode("apex-advisor") === "strip")
+
+  // Válida con la misma huella: se conserva su nota (no se olvida por reutilizarla).
+  sessions["ses_h_keep"] = { id: "ses_h_keep", agent: "apex-advisor", metadata: { apexAdvisorLocation: dir } }
+  store["apex:advisor:session:ses_keepH"] = { sessionID: "ses_h_keep", promptHash: ADV.advisorPromptFingerprint() }
+  HIDDEN.noteHiddenSessionModel("apex-advisor", "ses_h_keep", FREE_SPEC)
+  await HIDDEN.reconcileToolset(rctx as never, "apex-advisor")
+  const kept = await getOrCreateAdvisorSession(rctx as never, "ses_keepH", dir)
+  check("sesión válida: se reutiliza y conserva su nota", kept === "ses_h_keep" && HIDDEN.currentToolsetMode("apex-advisor") === "zen-safe")
+  HIDDEN.forgetHiddenSession("apex-advisor", "ses_h_keep")
+  await HIDDEN.reconcileToolset(rctx as never, "apex-advisor")
 }
 
 console.log(`\n${passed} ✓ ${failed} ✗`)

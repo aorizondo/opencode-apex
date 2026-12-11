@@ -61,9 +61,21 @@ type Holder = Record<symbol, unknown>
 const holder = (): Holder => globalThis as unknown as Holder
 const specs = (): Map<string, HiddenAgentSpec> => (holder()[SPECS_KEY] ??= new Map()) as Map<string, HiddenAgentSpec>
 const modes = (): Map<string, ToolsetMode> => (holder()[MODES_KEY] ??= new Map()) as Map<string, ToolsetMode>
-/** Por agente: sesión → modelo «proveedor/modelo» con el que se le ha pedido correr. */
-const sessionsOf = (agentID: string): Map<string, string> => {
-  const all = (holder()[SESSIONS_KEY] ??= new Map()) as Map<string, Map<string, string>>
+/**
+ * Nota de una sesión oculta: el modelo «proveedor/modelo» con el que se le ha pedido correr y cuándo
+ * se renovó por última vez. Una nota sin renovar durante `HIDDEN_SESSION_TTL_MS` deja de contar.
+ */
+export interface SessionNote {
+  readonly model: string
+  readonly at: number
+}
+
+/** Backstop: una sesión que no se renueva en 30 min deja de forzar zen-safe (aunque no se borre). */
+export const HIDDEN_SESSION_TTL_MS = 30 * 60_000
+
+/** Por agente: sesión → nota de modelo. */
+const sessionsOf = (agentID: string): Map<string, SessionNote> => {
+  const all = (holder()[SESSIONS_KEY] ??= new Map()) as Map<string, Map<string, SessionNote>>
   let map = all.get(agentID)
   if (!map) all.set(agentID, (map = new Map()))
   return map
@@ -166,20 +178,33 @@ export function parseModelSpec(spec: string): { providerID: string; id: string }
 }
 
 /**
- * El advisor anota el modelo que va a usar una sesión ANTES de `switchModel`. Devuelve el anterior
- * para restaurarlo si el cambio falla (`restoreHiddenSessionModel`).
+ * El advisor anota el modelo que va a usar una sesión ANTES de `switchModel`, y lo renueva en cada
+ * petición (así el TTL no vence una sesión en uso). Devuelve la nota anterior para restaurarla si el
+ * cambio falla (`restoreHiddenSessionModel`).
  */
-export function noteHiddenSessionModel(agentID: string, sessionID: string, model: string): string | undefined {
+export function noteHiddenSessionModel(agentID: string, sessionID: string, model: string, at: number = Date.now()): SessionNote | undefined {
   const map = sessionsOf(agentID)
   const previous = map.get(sessionID)
-  map.set(sessionID, model)
+  map.set(sessionID, { model, at })
   return previous
 }
 
-export function restoreHiddenSessionModel(agentID: string, sessionID: string, previous: string | undefined): void {
+export function restoreHiddenSessionModel(agentID: string, sessionID: string, previous: SessionNote | undefined): void {
   const map = sessionsOf(agentID)
   if (previous === undefined) map.delete(sessionID)
   else map.set(sessionID, previous)
+}
+
+/** Quita la nota de una sesión que rotó, se reemplazó o se borró. Hay que reconciliar después. */
+export function forgetHiddenSession(agentID: string, sessionID: string): void {
+  sessionsOf(agentID).delete(sessionID)
+}
+
+/** Modelos de las notas vigentes; las vencidas se borran aquí. */
+function liveSessionModels(agentID: string, now: number): string[] {
+  const map = sessionsOf(agentID)
+  for (const [sessionID, note] of map) if (now - note.at > HIDDEN_SESSION_TTL_MS) map.delete(sessionID)
+  return [...map.values()].map((note) => note.model)
 }
 
 // ---------------------------------------------------------------------------
@@ -233,7 +258,8 @@ async function loadOnce(ctx: Plugin.Context, agentID: string): Promise<Loaded | 
     const system = typeof data.system === "string" && data.system.length > 0 ? data.system : undefined
     if (system !== undefined) spec.recordPrompt(system)
     const listed = await Effect.runPromise(ctx.model.list().pipe(Effect.catch(() => Effect.succeed(null))))
-    if (!listed) return null
+    // Catálogo vacío o fallido: no se cachea (sin él, un modelo Zen gratis se leería como de pago). Se reintenta.
+    if (!listed || listed.data.length === 0) return null
     if (!holder()[DRIFT_KEY]) {
       holder()[DRIFT_KEY] = true
       const tools = await Effect.runPromise(ctx.tool.list().pipe(Effect.catch(() => Effect.succeed(null))))
@@ -252,7 +278,7 @@ async function loadOnce(ctx: Plugin.Context, agentID: string): Promise<Loaded | 
 
 /** Modo que piden las sesiones que el agente tiene ahora: si hay sesiones del advisor, sus modelos; si no, el del agente. */
 function desiredMode(agentID: string, loaded: Loaded): ToolsetMode {
-  const sessions = [...sessionsOf(agentID).values()]
+  const sessions = liveSessionModels(agentID, Date.now())
   if (sessions.length > 0) {
     return sessions.some((spec) => {
       const parsed = parseModelSpec(spec)

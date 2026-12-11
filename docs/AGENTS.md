@@ -70,6 +70,8 @@ The mode follows the model the hidden session ACTUALLY runs on:
   the requested model BEFORE switching and sets the mode first, so a free Zen model gets `zen-safe`
   before its first prompt. If the switch fails, the record is undone. With several advisor sessions,
   `zen-safe` wins while any of them runs a free Zen model. The mode goes back to `strip` once none does.
+  A session's record is renewed on every request, removed when its advisor session rotates or is deleted
+  (then the mode is reconciled), and dropped after 30 minutes without a request as a backstop.
 - **Librarian.** It never switches model (no fallback in `learn`), so it runs on its agent's effective
   model: the `model` option of apex, or a native `agents.apex-librarian.model`.
 
