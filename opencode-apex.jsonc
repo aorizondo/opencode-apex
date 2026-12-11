@@ -52,7 +52,8 @@
     // RPC event ingestion: callbacks, webhooks, subscriptions (see "events" below)
     "events": true,
     "advisor": true,
-    "guard": false,
+    // On by default since 2.0.1: report mode records each decision and changes none (guard.mode "enforce" acts)
+    "guard": true,
     // Deprecated: use OpenCode's browse for your browser (docs/BROWSER.md)
     "browser": false,
     // external_directory without asking in <tmpdir>/opencode (OpenCode's temp dir)

@@ -79,7 +79,7 @@ apex is one plugin with independent modules. Each one can be switched on or off.
 | **UI** | `/apex-plan-approve` opens an OpenCode form to approve the pending steps of the plan (unticked steps are skipped), answers are applied once and reconciled at startup. Read-only RPC namespace `apex-ui` (`plan.get`, `forms.pending`). Design in `docs/design/UI.md`. | **off** | [docs/CONFIG.md](docs/CONFIG.md#ui) |
 | **Events** | Lets programs outside OpenCode (scripts, cron jobs, webhooks, n8n…) notify an agent. **Subscriptions** decide which session receives what. `tools.run` lets those programs use OpenCode tools. | on | [docs/EVENTS.md](docs/EVENTS.md) |
 | **Advisor** | When a tool call needs permission ("ask"), a small dedicated agent decides `allow` or `deny`, so you aren't asked about every step (`advisor.decisive`, on by default since 1.6.0, lets it resolve the prompt; `false` only annotates it). It sees the recent activity of the session tree (your messages, the agent's final texts, tool calls without outputs), and for `kill`/`pkill` it is told whose process each target is (read from `/proc`). Its model can be a tier or a list of candidates; quota failures and repeated failures move it to the next one, or send permissions straight to you for a while. It also gives background hints with a source, answers the questions of work agents, and asks you (not the advisor) when two sessions would write the same resource at the same time. `/advisor-stats` shows its numbers. In sessions of the ACP bridge, silent notes ask for a single invisible character as the only output (`advisor.silentSentinel`, on). | on | [docs/ADVISOR.md](docs/ADVISOR.md) |
-| **Guard** | Meta-permissions per agent, tool and path, with a report of what was attempted and decided. | **off** | [docs/GUARD.md](docs/GUARD.md) |
+| **Guard** | Meta-permissions per agent, tool and path, with a report of what was attempted and decided. | **on** (report mode) | [docs/GUARD.md](docs/GUARD.md) |
 | **Browser** *(deprecated)* | Serves OpenCode's `browser.*` tools against an **external** Chromium over CDP. Superseded by OpenCode's [browse](https://opencode.ai/product/browse) for your own browser; kept for a headless or remote Chromium and for `browser.*` performance captures. | **off** | [docs/BROWSER.md](docs/BROWSER.md) |
 | **Temp access** | Allows `external_directory` in OpenCode's temporary directory (`<tmpdir>/opencode`, `/tmp/opencode` on Linux) without asking. OpenCode tells the model to use it but no rule approves it. A deny you configure for that path still wins. | on | — |
 | **Grants** | Remembers what you allow once and what the advisor allows, as narrow grants per project (`/apex-grants` lists, revokes or clears them). Folders that could run code (shell and tool configs, package managers, `/etc`…) are never granted. | on (`grants.enabled`) | [docs/CONFIG.md](docs/CONFIG.md) |
@@ -88,7 +88,7 @@ apex is one plugin with independent modules. Each one can be switched on or off.
 Turn modules on or off in `modules`. That is the only switch: there is no `<module>.enabled`.
 
 ```jsonc
-"modules": { "redact": true, "cred": true, "extras": true, "agentRequest": false, "swarm": true, "plan": true, "ui": false, "idleCompact": false, "events": true, "advisor": true, "guard": false, "browser": false, "tempAccess": true, "endpoints": true, "automations": true }
+"modules": { "redact": true, "cred": true, "extras": true, "agentRequest": false, "swarm": true, "plan": true, "ui": false, "idleCompact": false, "events": true, "advisor": true, "guard": true, "browser": false, "tempAccess": true, "endpoints": true, "automations": true }
 ```
 
 ## Requirements
@@ -266,11 +266,13 @@ curl -sS -u "opencode:$PW" -H 'content-type: application/json' \
 | `apex_tunnel` | endpoints | Publishes a local port on an OpenTunnel HTTPS URL: open / list / close, TTL |
 | `apex_daemon` | endpoints | Daemon status and stop |
 | `apex_advisor_decide` | advisor | The advisor agent's only tool: `allow` / `deny` + reason |
-| `apex_guard_report` | guard | Report of what each agent attempted and what was decided |
+| `apex_guard_report` | guard | Report of what each agent attempted and what was decided. Registered only with your own guard rules or `enforce` |
 | `browser_target` | browser (deprecated, off by default) | Chooses which browser serves `browser.*`: `external` (CDP), `in-app` (desktop app) or `auto` |
 
 apex also registers two hidden agents: `apex-advisor` for the Advisor and `apex-runner`, the
 technical session behind `tools.run`.
+
+For you, not the model: `/apex-guard [allow|deny|ask] [agent] [N]` shows the guard report in Spanish, as a person-only message with no model call.
 
 ## RPC reference
 

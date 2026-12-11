@@ -37,6 +37,7 @@ Each change below says how to restore the 1.6.0 behaviour. Keys are in the apex 
 | Key | 1.6.0 | 2.0 | Restore 1.6.0 behaviour |
 | --- | --- | --- | --- |
 | `modules.plan` | `false` | `true` | `"modules": { "plan": false }` |
+| `modules.guard` (2.0.1) | `false` | `true`, report mode: records decisions, changes none | `"modules": { "guard": false }` |
 | `events.subscriptions[].deliverAs` | `"prompt"` | `"synthetic"` | `"deliverAs": "prompt"` per subscription |
 | `advisor.learn.nudge` | 15 turns / 20 tools / 30 min (per 1.6.0 changelog) | off; when on: 60 / 400 / 240 min | `"advisor": { "learn": { "nudge": { "enabled": true, "maxTurns": 15, "maxToolCalls": 20, "cooldownMinutes": 30 } } }` |
 | `advisor.feed.maxPermissionChars` | `3000` | `1500` | `"advisor": { "feed": { "maxPermissionChars": 3000 } }` |

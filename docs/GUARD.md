@@ -4,9 +4,10 @@
 > API.
 
 The guard lets you say, per agent, which tools and paths are allowed, denied or must be
-asked about, and it keeps a report of every decision. It is **off by default**
-(`modules.guard`). When you turn it on, it starts in `report` mode: it only records what it
-*would* do.
+asked about, and it keeps a report of every decision. It is **on by default** since 2.0.1
+(`modules.guard`), in `report` mode: it only records what it *would* do, and changes no
+permission. With no rules it records decisions and nothing else. `"modules": { "guard": false }`
+turns it off.
 
 ## Background: OpenCode V2 permissions in 30 seconds
 
@@ -196,7 +197,14 @@ possible.
 
 ## The report
 
-The tool **`apex_guard_report`** returns the recorded decisions:
+**For the person: `/apex-guard [allow|deny|ask] [agent] [N]`.** It shows the report in Spanish as a person-only
+message (the same channel as the other apex command replies). A number is the limit, `allow`/`deny`/`ask` filter by
+the applied effect, any other word is an agent name. The command costs no model call and the model never sees the
+reply. It is registered with the guard whatever its rules.
+
+**For the model: the tool `apex_guard_report`.** It returns the same decisions in English. It is registered only when
+you write guard rules (`guard.agents` in your own config) or set `guard.mode` to `enforce`: with the bare default
+(report mode, no rules) no tool schema goes to the model.
 - **Inputs:** `limit` (default 40), `agent` and `effect`, which filters by the applied effect.
 - **Output:** text, not JSON. An object with dynamic keys is rejected by OpenCode's tool
   output validator, and a compact table costs far fewer tokens.

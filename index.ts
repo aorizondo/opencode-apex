@@ -39,7 +39,7 @@ import { register as registerAdvisor, createDefaultAdvisorConfig, type AdvisorCo
 import { registerSilentSentinel } from "./core/silent-sentinel.js"
 import { registerPlanPath } from "./core/plan-path.js"
 import { registerNotes } from "./core/notes.js"
-import { register as registerGuard, createDefaultGuardConfig, type GuardConfigShape } from "./guard.js"
+import { register as registerGuard, createDefaultGuardConfig, reportToolVisible, type GuardConfigShape } from "./guard.js"
 import { mergeGuardAgents } from "./core/guard.js"
 import { learnBlockers } from "./core/learn-librarian.js"
 import { register as registerBrowser, createDefaultBrowserConfig, type BrowserConfigShape } from "./browser.js"
@@ -104,7 +104,8 @@ function getModuleConfigs(userConfig: ApexConfig): ModuleConfigs {
       ...createDefaultGuardConfig(),
       ...userConfig.guard,
       agents: mergeGuardAgents(createDefaultGuardConfig().agents, userConfig.guard?.agents),
-      enabled: userConfig.modules?.guard ?? false,
+      // On by default since 2.0.1, in report mode: it records decisions and changes none. `false` turns it off.
+      enabled: userConfig.modules?.guard ?? true,
     },
     // Obsoleto desde 0.3.0, desactivado por defecto: para usar tu navegador está `browse`
     // de OpenCode (https://opencode.ai/product/browse). Queda para Chromium headless o
@@ -223,7 +224,8 @@ export default Plugin.define({
           modules: {
             events: moduleConfigs.events.enabled,
             endpoints: validatedConfig.modules?.endpoints ?? true,
-            guard: moduleConfigs.guard.enabled,
+            // The guard line of the apex tools prompt names apex_guard_report: only when that tool is offered.
+            guard: moduleConfigs.guard.enabled && reportToolVisible(moduleConfigs.guard, validatedConfig.guard?.agents ?? {}),
             advisor: moduleConfigs.advisor.enabled,
             plan: planOn,
           },
@@ -275,7 +277,11 @@ export default Plugin.define({
       // delante, lo que él resuelve no llega al advisor; al revés, el advisor
       // aprobaría cosas que el guard iba a prohibir.
       if (moduleConfigs.guard.enabled) {
-        yield* registerGuard(ctx, moduleConfigs.guard, { escalate: swarmOn ? SWARM_SUBAGENTS : [] })
+        yield* registerGuard(ctx, moduleConfigs.guard, {
+          escalate: swarmOn ? SWARM_SUBAGENTS : [],
+          // Only the rules the person wrote decide whether the report tool is offered (see reportToolVisible).
+          userAgents: validatedConfig.guard?.agents ?? {},
+        })
       }
 
       // Después del guard (sus deny se respetan) y antes del advisor (no ve lo ya resuelto).

@@ -33,6 +33,21 @@ All notable changes to `opencode-apex`. Format based on
   `core/kdbx.ts` loads it and checks the xmldom version. Apex only reads KDBX files. kdbxweb and @xmldom/xmldom are
   now devDependencies: consumers no longer install them.
 
+### Added
+
+- **`/apex-guard [allow|deny|ask] [agent] [N]`**: shows the guard report to the person, in Spanish, as a person-only
+  message (no model call, never sent to the model). It is registered with the guard whatever its rules, so the report
+  of the default report mode can be read. The model tool `apex_guard_report` is offered only with your own guard rules
+  or `enforce`.
+
+### Changed
+
+- **Guard is on by default (report mode).** `modules.guard` defaults to `true` and the guard starts in `report` mode:
+  it records each permission decision in its report and changes none. Its own defaults are unchanged (`mode:
+  "report"`, `fallback: "keep"`). Turn it off with `"modules": { "guard": false }`. Enforcing needs `guard.mode:
+  "enforce"`. The `apex_guard_report` tool is offered only with your own guard rules or `enforce`, so the bare default
+  adds no tool schema to the model.
+
 ### Fixed
 
 - Advisor and learning did not see the person's messages on OpenCode 2.4 (message shape). OpenCode 2.4 returns user

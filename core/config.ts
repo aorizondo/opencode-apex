@@ -730,6 +730,7 @@ export const apexConfigSchema = z.object({
       ui: z.boolean().optional(),
       events: z.boolean().optional(),
       advisor: z.boolean().optional(),
+      // On by default since 2.0.1 (index.ts), in report mode. `false` turns it off.
       guard: z.boolean().optional(),
       // Obsoleto, desactivado por defecto: para tu navegador, `browse` de OpenCode.
       browser: z.boolean().optional(),

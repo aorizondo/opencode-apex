@@ -260,7 +260,8 @@ export function apexToolsSection(modules: { events: boolean; endpoints: boolean;
     lines.push(
       "- Something must be reachable from the Internet (a webhook receiver, a local port to share): `apex_webhook` and `apex_tunnel`, not a tunnel CLI.",
     )
-  if (modules.guard || modules.advisor)
+  // Only when the guard offers its report tool (guard.ts reportToolVisible); the advisor has no such report.
+  if (modules.guard)
     lines.push("- A tool call was blocked and you need to know why: `apex_guard_report`.")
   if (lines.length === 0) return ""
   return `# apex tools
