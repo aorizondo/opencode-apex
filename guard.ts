@@ -30,6 +30,7 @@ import { ADVISOR_EXTRA_TOOLS } from "./core/advisor-agent.js"
 import { ASK_TOOL, SESSION_CARD_TOOL } from "./core/advisor-ask.js"
 import { markForcedAsk } from "./core/forced-ask.js"
 import { ADVICE_TOOL } from "./core/swarm-policy.js"
+import { ownedPIDs, rootOfSession } from "./core/plan-processes.js"
 import { defaultWikiDir, LIBRARIAN_AGENT_ID, LIBRARIAN_LEARN_TOOL, LIBRARIAN_REWRITE_TOOL, LIBRARIAN_STAGE_TOOL } from "./core/learn-librarian.js"
 import {
   decide,
@@ -181,10 +182,14 @@ export function register(
     function aplicar(e: PermissionEvaluationEvent): void {
       {
         const agent = e.agent ?? "(no agent)"
+        // `kill` de un proceso que arrancó esta tarea (core/plan-processes.ts): solo se mira en shell.
+        const root = e.action === "shell" ? rootOfSession(e.sessionID) : undefined
+        const owned = root ? ownedPIDs(root) : new Set<number>()
         const verdict = decide(
           config,
           { agent: e.agent, action: e.action, resources: e.resources, incoming: e.effect, opaque: e.action === "shell" && Boolean(e.metadata?.reason) },
           { projectDir, home },
+          owned,
         )
 
         // En modo informe se anota lo que HABRÍA pasado y no se toca el permiso.

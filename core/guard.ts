@@ -24,6 +24,8 @@
  * para poder probarlo con una tabla de casos.
  */
 
+import { killedPID } from "./plan-processes.js"
+
 export type GuardEffect = "allow" | "deny" | "ask"
 
 /**
@@ -213,7 +215,17 @@ export function decide(
   config: GuardConfigShape,
   query: GuardQuery,
   paths: { projectDir: string; home: string },
+  /** PIDs que la tarea arrancó (core/plan-processes.ts): `kill <pid>` de ellos sí se permite. */
+  owned: ReadonlySet<number> = new Set(),
 ): GuardDecision {
+  // Un `kill` de un proceso de la propia tarea: el único permiso que el guard levanta sin regla. Solo si
+  // TODOS los recursos de la llamada son `kill <pid>` de su árbol; cualquier otra cosa sigue su curso.
+  if (query.action === "shell" && query.resources.length > 0 && owned.size > 0) {
+    const pids = query.resources.map(killedPID)
+    if (pids.every((pid) => pid !== null && owned.has(pid))) {
+      return { effect: "allow", incoming: query.incoming, reason: "stop a process this task started", resource: query.resources[0] }
+    }
+  }
   // Una regla de serie `allow` no levanta un `deny` de entrada (oracle, 4).
   const rules = policyFor(config, query.agent).filter(
     (rule) =>

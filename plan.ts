@@ -31,9 +31,19 @@ import { basename, dirname, isAbsolute, join } from "node:path"
 import { Tool, type Plugin } from "@opencode/plugin/effect"
 import { commitRecord, listRecords, notePlace, readRecord, type RootRecord } from "./core/registry.js"
 import { resolveRootSessionID } from "./core/advisor-session.js"
-import { APEX_RECITE_META } from "./core/apex-prompts.js"
-import { sayHidden } from "./core/hidden-messages.js"
-import { sendNote } from "./core/notes.js"
+import { APEX_DELIVERED_META, APEX_RECITE_META } from "./core/apex-prompts.js"
+import { HIDDEN_FLAG, sayHidden } from "./core/hidden-messages.js"
+import { sendNote, userTurn } from "./core/notes.js"
+import {
+  commandHead,
+  linkSession,
+  newProcesses,
+  portsIn,
+  processTable,
+  recordProcess,
+  taskProcesses,
+  type TaskProcess,
+} from "./core/plan-processes.js"
 import { planFileFromWrite } from "./core/plan-path.js"
 import { pluginLog } from "./core/plugin-log.js"
 import { readServerPassword, resolveServerEndpoint, type ServerEndpoint } from "./core/server-endpoint.js"
@@ -45,7 +55,7 @@ import { planPanelUrl } from "./endpoints.js"
 import { redactHandler } from "./redact.js"
 import { countStat, gaugeStat, statsRecording } from "./core/tour-stats.js"
 import type { PanelBackend } from "./core/config.js"
-import type { PlanDetail, PlanView, PlanViewDetail, PlanViewStep } from "./rpc-ui.js"
+import type { PlanDetail, PlanView, PlanViewDetail, PlanViewProcess, PlanViewStep } from "./rpc-ui.js"
 
 // ---------------------------------------------------------------------------
 // Formas
@@ -75,6 +85,10 @@ export interface PlanStep {
   blockedMs?: number
   /** Since when it is blocked; absent when not blocked. */
   blockedAt?: number
+  /** Question Build put to the person (question tool) about this step: blocked on the person until answered. */
+  question?: string
+  /** done-when command and its result, for a step Build did itself (no subagent, so no attempt ledger). */
+  verifiedNote?: string
   /** Current or last attempt (ID in the attempt ledger, core/metrics-ledger.ts). */
   attemptID?: string
   updatedAt: number
@@ -105,6 +119,15 @@ export type DependencyMode = "warn" | "block" | "off"
 /** Recitado del plan en cada petición (plan.recite en config.ts): siempre, tras compactar o nunca. */
 export type ReciteMode = "always" | "after-compaction" | "off"
 
+/** Recitado por defecto (cambio 5 de 2.1): solo tras compactar. El config.ts de la versión lo fija igual. */
+export const RECITE_DEFAULT: ReciteMode = "after-compaction"
+
+/** Turnos de la raíz sin ninguna delegación tras los que se recuerda actualizar el plan (plan.reminderEvery). 0 = nunca. */
+export const REMINDER_DEFAULT = 6
+
+/** Un paso en curso sin cambios desde hace este tiempo es «viejo» (aviso con el mensaje de la persona). */
+export const STALE_MS = 30 * 60_000
+
 export interface PlanConfig {
   /** Con un plan de estos pasos o más, el agente registra la lista (lo usa el prompt). */
   minSteps?: number
@@ -114,6 +137,8 @@ export interface PlanConfig {
   dependencies?: DependencyMode
   /** Bloque del plan añadido al final de cada petición de la raíz (docs/design/PLAN.md, «Repetir el objetivo»). */
   recite?: ReciteMode
+  /** Turnos de la raíz sin delegar nada, con plan abierto, tras los que se recuerda el plan (0 = nunca). */
+  reminderEvery?: number
   /** Tablero: el `.md` que Plan escribe en `<proyecto>/.opencode/plan` o en la de HOME es el detalle del plan (plan-path.ts). */
   projectDir?: boolean
 }
@@ -381,6 +406,89 @@ export function delegationVerdict(
   return { action: "warn", text: shadow(`${base}. Delegating anyway; check order.`) }
 }
 
+// ---------------------------------------------------------------------------
+// Deriva (cambio 5 de 2.1): avisos que viajan con el siguiente turno, nunca despiertan al modelo
+// ---------------------------------------------------------------------------
+
+/** Cuentas de la raíz para los avisos de deriva (ver register: un registro por raíz, en memoria). */
+export interface DriftState {
+  /** Delegaciones desde la última actualización del plan. */
+  delegations: number
+  /** Cuenta de delegaciones a la que vuelve a avisar: 2, 4, 8… (retroceso). */
+  nextNudge: number
+  /** Turnos de la raíz desde que se registró el plan. */
+  turns: number
+  /** Alguna delegación desde que se registró el plan. */
+  delegated: boolean
+}
+
+export const freshDrift = (): DriftState => ({ delegations: 0, nextNudge: 2, turns: 0, delegated: false })
+
+/** Una delegación más. True cuando toca el aviso B; el umbral se duplica (retroceso mientras dure). */
+export function countDelegation(drift: DriftState): boolean {
+  drift.delegations++
+  drift.delegated = true
+  if (drift.delegations < drift.nextNudge) return false
+  drift.nextNudge *= 2
+  return true
+}
+
+/** El plan se actualizó: se reinicia la cuenta de avisos (no la de «nunca delegó»). */
+export function planUpdatedDrift(drift: DriftState): void {
+  drift.delegations = 0
+  drift.nextNudge = 2
+}
+
+/** Un turno de la raíz con plan abierto. True si toca recordar el plan (aviso C): nunca delegó y cada `every` turnos. */
+export function countTurn(drift: DriftState, every: number): boolean {
+  drift.turns++
+  return every > 0 && !drift.delegated && drift.turns % every === 0
+}
+
+const wordsOf = (text: string): Set<string> => new Set(text.toLowerCase().split(/[^a-z0-9áéíóúüñ]+/).filter((word) => word.length > 3))
+
+/**
+ * Paso al que mapear una delegación sin `[step N]`: exactamente uno pendiente y listo, del mismo
+ * especialista, que comparte alguna palabra del título con el encargo. Si no hay exactamente uno, undefined.
+ */
+export function mapUnmarked(plan: PlanState, agent: string | undefined, brief: string): number | undefined {
+  const ready = new Set(readySteps(plan))
+  const briefWords = wordsOf(brief)
+  const hits = plan.steps.filter(
+    (step) =>
+      ready.has(step.id) &&
+      step.specialist !== undefined &&
+      step.specialist === agent &&
+      [...wordsOf(step.title)].some((word) => briefWords.has(word)),
+  )
+  return hits.length === 1 ? hits[0]!.id : undefined
+}
+
+/** Pasos en curso sin actualizar desde hace `STALE_MS`: se citan al llegar un mensaje de la persona. */
+export function staleSteps(plan: PlanState, now: number): number[] {
+  return plan.steps
+    .filter((step) => step.status === "in-progress" && now - step.updatedAt >= STALE_MS)
+    .map((step) => step.id)
+}
+
+/** Texto de la pregunta de la tool `question` (campo `question` o el primero de `questions`), en una línea. */
+export function questionSummary(input: unknown): string {
+  const raw = input as { question?: unknown; questions?: { question?: unknown }[] } | undefined
+  const text = typeof raw?.question === "string" ? raw.question : typeof raw?.questions?.[0]?.question === "string" ? raw.questions[0].question : ""
+  return oneLine(text).slice(0, 120)
+}
+
+/** Pasos que una pregunta nombra («step 3», «paso 3»), que existan en el plan. */
+export function stepsNamedIn(text: string, plan: PlanState): number[] {
+  const ids = new Set(plan.steps.map((step) => step.id))
+  const out = new Set<number>()
+  for (const match of text.matchAll(/\b(?:step|paso)\s+(\d+)\b/gi)) {
+    const id = Number(match[1])
+    if (ids.has(id)) out.add(id)
+  }
+  return [...out].sort((a, b) => a - b)
+}
+
 export interface PlanUpdate {
   goal?: string
   set?: {
@@ -418,12 +526,14 @@ export function applyUpdate(plan: PlanState, update: PlanUpdate, now: number = D
   let next: PlanState = { ...plan }
   if (typeof update.goal === "string" && update.goal.trim()) next.goal = update.goal.trim()
   for (const patch of update.set ?? []) {
-    // Verification fields go to the attempt ledger (plan.ts, apex_plan_update), not to the step.
-    const { id, parent, dependsOn, verified: _verified, verifiedNote: _verifiedNote, closeNote: _closeNote, ...rest } = patch
+    // Verification fields go to the attempt ledger (plan.ts, apex_plan_update), not to the step. The
+    // done-when note also stays on the step: a step Build did itself has no attempt to hold it.
+    const { id, parent, dependsOn, verified: _verified, verifiedNote, closeNote: _closeNote, ...rest } = patch
     const links: Partial<PlanStep> = {
       // 0 o null quitan el padre (la tool usa 0: un tipo ["integer","null"] lo rechazan algunos proveedores).
       ...(parent !== undefined ? { parent: parent ? parent : undefined } : {}),
       ...(dependsOn !== undefined ? { dependsOn } : {}),
+      ...(verifiedNote ? { verifiedNote } : {}),
     }
     next = patchStep(next, id, { ...rest, ...links }, now)
   }
@@ -445,6 +555,8 @@ export function applyUpdate(plan: PlanState, update: PlanUpdate, now: number = D
       })
     next = { ...next, steps }
   }
+  // Several items with the same `after` keep their order: each goes right after the one added last for it.
+  const lastAfter = new Map<number, number>()
   for (const added of update.add ?? []) {
     const id = Math.max(next.lastID ?? 0, ...next.steps.map((step) => step.id)) + 1
     next = { ...next, lastID: id }
@@ -457,7 +569,9 @@ export function applyUpdate(plan: PlanState, update: PlanUpdate, now: number = D
       status: "pending",
       updatedAt: now,
     }
-    const at = added.after !== undefined ? next.steps.findIndex((s) => s.id === added.after) + 1 : next.steps.length
+    const anchor = added.after !== undefined ? (lastAfter.get(added.after) ?? added.after) : undefined
+    if (added.after !== undefined) lastAfter.set(added.after, id)
+    const at = anchor !== undefined ? next.steps.findIndex((s) => s.id === anchor) + 1 : next.steps.length
     const steps = [...next.steps]
     steps.splice(at <= 0 ? steps.length : at, 0, step)
     next = { ...next, steps }
@@ -662,15 +776,66 @@ export function summarizeUnfinished(plan: PlanState): string | null {
   return `unfinished steps: ${parts.join(", ")}`
 }
 
+// ---------------------------------------------------------------------------
+// Dueño de cada paso y lo que espera el plan (panel, apex_plan_get, `plan.view`)
+// ---------------------------------------------------------------------------
+
+/** Estado real de una sesión hija: generando, o ociosa (su turno terminó). Lo pone el bus (ver register). */
+export type ChildState = "generating" | "idle"
+
+/** Quién tiene el paso: la persona (pregunta), build (lo hace él) o un subagente (con su estado real). */
+export type StepOwner = "person" | "build" | "subagent"
+
+export type OwnerState = "generating" | "idle" | "needs" | "done"
+
+/** Lo vivo que la vista del plan necesita y el registro no guarda: estado de las hijas y procesos. */
+export interface PlanLive {
+  children?: ReadonlyMap<string, ChildState>
+  processes?: readonly { pid: number; head: string; ports: number[]; sessionID: string }[]
+}
+
+/**
+ * Dueño de un paso. Pregunta a la persona → person. Sin sesión hija → build. Con sesión hija: blocked
+ * es NEEDS, terminado es done, y lo demás toma el estado real de la hija (generating o idle).
+ */
+export function stepOwner(step: PlanStep, children: ReadonlyMap<string, ChildState> = new Map()): { owner: StepOwner; ownerState?: OwnerState } {
+  if (step.status === "blocked" && step.question !== undefined) return { owner: "person" }
+  if (step.childSessionID === undefined) return { owner: "build" }
+  if (step.status === "blocked") return { owner: "subagent", ownerState: "needs" }
+  if (isFinished(step.status) || step.status === "failed") return { owner: "subagent", ownerState: "done" }
+  return { owner: "subagent", ownerState: children.get(step.childSessionID) ?? "generating" }
+}
+
+/**
+ * Lo que el plan espera, en una línea: «waiting: you (2) · fixer (step 13) · oracle (step 15)».
+ * Cuenta los pasos en curso o bloqueados. Vacía si no espera a nadie.
+ */
+export function waitingHeader(steps: readonly PlanViewStep[]): string {
+  const parts: string[] = []
+  const people = steps.filter((step) => step.owner === "person").length
+  if (people) parts.push(`you (${people})`)
+  for (const step of steps) {
+    if (step.owner === "person") continue
+    if (step.status !== "in-progress" && step.status !== "blocked") continue
+    if (step.owner === "build") parts.push(`build (step ${step.id})`)
+    else if (step.ownerState !== "done") parts.push(`${step.specialist ?? "subagent"} (step ${step.id})`)
+  }
+  return parts.length ? `waiting: ${parts.join(" · ")}` : ""
+}
+
 /**
  * La lista lista para pintar (`plan.view` del RPC apex-ui y la TUI): pasos en orden de vista con su
  * sangría, lo que espera cada uno, el avance (`done` = terminados, entregados o saltados; `total` = todos) y el primer paso en
  * curso. Null si no hay plan. Función pura.
  */
-export function planView(plan: PlanState | undefined, now: number = Date.now(), detail?: PlanViewDetail): PlanView | null {
+export function planView(plan: PlanState | undefined, now: number = Date.now(), detail?: PlanViewDetail, live: PlanLive = {}): PlanView | null {
   if (!plan) return null
+  const children = live.children ?? new Map<string, ChildState>()
   const steps: PlanViewStep[] = orderedSteps(plan).map(({ step, depth }) => {
     const waitingOn = stepWaitingOn(plan, step.id)
+    const { owner, ownerState } = stepOwner(step, children)
+    // Un paso que Build hizo solo y se cerró sin prueba se ve como no verificado.
+    const unverified = step.status === "delivered" && step.childSessionID === undefined && !step.verifiedNote
     // Dependientes: los que lo tienen en `dependsOn` (todos, terminados o no). Los hijos NO: el padre
     // espera a sus hijos, no al revés, y la relación padre-hijo ya la pinta el árbol.
     const dependents = plan.steps
@@ -682,6 +847,11 @@ export function planView(plan: PlanState | undefined, now: number = Date.now(), 
       title: step.title,
       status: step.status,
       depth,
+      owner,
+      ...(ownerState ? { ownerState } : {}),
+      ...(step.specialist ? { specialist: step.specialist } : {}),
+      ...(step.question !== undefined ? { question: step.question } : {}),
+      ...(unverified ? { unverified: true } : {}),
       ...(step.parent !== undefined ? { parent: step.parent } : {}),
       ...(step.dependsOn?.length ? { dependsOn: [...step.dependsOn] } : {}),
       ...(dependents.length ? { dependents } : {}),
@@ -694,9 +864,16 @@ export function planView(plan: PlanState | undefined, now: number = Date.now(), 
     }
   })
   const current = steps.find((step) => step.status === "in-progress")
+  // Procesos de la tarea: el paso se toma por la sesión hija que los arrancó (si la hay).
+  const processes: PlanViewProcess[] = (live.processes ?? []).map((proc) => {
+    const stepID = plan.steps.find((step) => step.childSessionID === proc.sessionID)?.id
+    return { pid: proc.pid, head: proc.head, ports: proc.ports, ...(stepID !== undefined ? { stepID } : {}) }
+  })
   return {
     version: plan.version,
     goal: plan.goal,
+    header: waitingHeader(steps),
+    processes,
     markdown: renderPlanMarkdown(plan),
     progress: {
       // Terminados = entregados o saltados (isFinished): con un paso saltado el plan llega igual a N/N.
@@ -1129,6 +1306,8 @@ interface PlanProcessState {
   owner?: string
   /** Raíces compactadas desde su último plan cerrado (plan.recite = after-compaction). */
   compacted?: Set<string>
+  /** Estado real de cada sesión hija delegada: generando, o ociosa tras su turno (ver el bus y el idle). */
+  children?: Map<string, ChildState>
 }
 
 // Pending delegations and links live in the attempt ledger (sharedTracker): no longer here.
@@ -1138,6 +1317,24 @@ function processState(): PlanProcessState {
   const bag = globalThis as Record<symbol, PlanProcessState | undefined>
   if (!bag[CELL]) bag[CELL] = {}
   return bag[CELL]
+}
+
+/** Estado real de las hijas delegadas (el mapa vivo: solo lo escribe el bus y el idle de register). */
+const childMap = (): Map<string, ChildState> => (processState().children ??= new Map())
+
+/** Estado real de las hijas delegadas (para `planView` y el dueño de cada paso). */
+export function childStatesOf(): ReadonlyMap<string, ChildState> {
+  return childMap()
+}
+
+/** Los procesos de la tarea en la vista: solo los vivos (core/plan-processes.ts). */
+export function liveProcesses(rootID: string): { pid: number; head: string; ports: number[]; sessionID: string }[] {
+  return taskProcesses(rootID)
+}
+
+/** Vista completa del plan de una raíz, con lo vivo (estado de hijas y procesos). Lo usan `plan.view` y el panel. */
+export function liveView(plan: PlanState | undefined, rootID: string, detail?: PlanViewDetail, now: number = Date.now()): PlanView | null {
+  return planView(plan, now, detail, { children: childStatesOf(), processes: liveProcesses(rootID) })
 }
 
 /** Attempt result from the step's state at close. */
@@ -1274,8 +1471,77 @@ export function register(
         console.error(`[apex.plan] could not follow Plan's file, ignored: ${String(error)}`)
       }
     }
-    if (config.projectDir !== false) {
-      yield* ctx.tool.hook("execute.after", (event) => Effect.promise(() => afterPlanWrite(event)))
+    /** Al terminar una herramienta: el fichero de Plan, los procesos de un `shell` y la respuesta a una pregunta. */
+    const afterTool = async (event: { tool: string; agent: unknown; sessionID: unknown; status: string; input: unknown }): Promise<void> => {
+      try {
+        if (event.tool === "shell") return await afterShell(event)
+        if (event.tool === "question") return await afterQuestion(event)
+      } catch (error) {
+        console.error(`[apex.plan] after-tool bookkeeping failed, ignored: ${String(error)}`)
+      }
+      if (config.projectDir !== false) await afterPlanWrite(event)
+    }
+    yield* ctx.tool.hook("execute.after", (event) => Effect.promise(() => afterTool(event)))
+
+    /** Procesos que la llamada de shell dejó vivos (nuevos y con la cabeza de su comando). */
+    const afterShell = async (event: { sessionID: unknown }): Promise<void> => {
+      const caller = String(event.sessionID)
+      const before = shellBefore.get(caller)
+      shellBefore.delete(caller)
+      if (!before) return
+      const found = newProcesses(before.table, processTable(), before.command)
+      if (found.length === 0) return
+      const rootID = await root(caller)
+      const head = redactText(commandHead(before.command))
+      const ports = portsIn(before.command)
+      const startedAt = Date.now()
+      for (const proc of found) recordProcess(rootID, { pid: proc.pid, head, sessionID: caller, startedAt, ports })
+      pluginLog("info", `[apex.plan] ${rootID}: ${found.length} background process(es) recorded (${found.map((proc) => proc.pid).join(", ")})`)
+    }
+
+    /**
+     * La pregunta de Build ya tiene respuesta (o la persona la cerró): los pasos que esperaban a la persona
+     * vuelven a en curso y pierden la pregunta. El tiempo parado cuenta como `blockedMs` (timed).
+     */
+    const afterQuestion = async (event: { sessionID: unknown }): Promise<void> => {
+      const caller = String(event.sessionID)
+      const rootID = await root(caller)
+      if (caller !== rootID) return
+      const asked = readPlan(rootID)?.steps.filter((step) => step.question !== undefined).map((step) => step.id) ?? []
+      if (asked.length === 0) return
+      commitPlan(rootID, (p) => {
+        let out = p
+        for (const id of asked) out = out ? patchStep(out, id, { status: "in-progress", question: undefined }) : out
+        return out
+      })
+    }
+
+    // --- Deriva y procesos (cambio 5 de 2.1) ----------------------------------
+    // Avisos a la raíz que viajan con su siguiente turno (next-turn): nunca despiertan al modelo.
+    const drifts = new Map<string, DriftState>()
+    const driftOf = (rootID: string): DriftState => {
+      let drift = drifts.get(rootID)
+      if (!drift) drifts.set(rootID, (drift = freshDrift()))
+      return drift
+    }
+    const reminderEvery = config.reminderEvery ?? REMINDER_DEFAULT
+    const queueDrift = (sid: string, kind: string, text: string): void => {
+      void sendNote(ctx, sid, { kind, text, mode: "next-turn", description: "apex · plan: drift" }).catch((error) =>
+        console.error(`[apex.plan] drift note failed, ignored: ${String(error)}`),
+      )
+    }
+    /** Texto sin secretos (títulos de procesos, comandos): el mismo motor que el recitado. */
+    const redactText = (text: string): string => {
+      const redact = deps.redact ?? ((value: string) => redactHandler?.({ text: value })?.redacted)
+      return redact(text) ?? "[redacted]"
+    }
+    /** Foto de la tabla de procesos antes de cada `shell` de la sesión; la diferencia sale al terminar. */
+    const shellBefore = new Map<string, { table: Map<number, string>; command: string }>()
+
+    /** Aviso B: subagentes llamados sin actualizar el plan. Lo pide la cuenta de delegaciones (backoff). */
+    const nudgeText = (plan: PlanState, drift: DriftState): string => {
+      const unverified = plan.steps.filter((step) => step.status === "delivered" && step.childSessionID === undefined && !step.verifiedNote).length
+      return `[apex · plan] ${drift.delegations} subagent calls since the last plan update; ${unverified} delivered step(s) unverified. Update the plan (apex_plan_update) to match what is done.`
     }
 
     // --- Herramientas -------------------------------------------------------
@@ -1351,6 +1617,7 @@ export function register(
               return { output: { registered: false, reason: String((error as Error)?.message ?? error) } }
             }
             const plan = commitPlan(rootID, () => ({ ...createPlan(input), ...(detailPath ? { detailPath } : {}) }))
+            drifts.set(rootID, freshDrift())
             return { output: { registered: true, steps: plan?.steps.length ?? 0, version: plan?.version ?? 1 } }
           }),
       })
@@ -1434,6 +1701,7 @@ export function register(
               }
             }
             const saved = commitPlan(rootID, () => ({ ...next, ...(detailPath ? { detailPath } : {}) }))
+            planUpdatedDrift(driftOf(rootID))
             // Verification and approach of each step: they go to the attempt ledger (METRICS.md §3), not to the plan.
             for (const patch of update.set ?? []) {
               if (patch.verified === undefined && !patch.verifiedNote && !patch.closeNote) continue
@@ -1463,6 +1731,8 @@ export function register(
             goal: { type: "string" },
             steps: { type: "array", items: { type: "object" } },
             ready: { type: "array", items: { type: "integer" } },
+            header: { type: "string", description: "What the plan waits on, e.g. waiting: you (1) · fixer (step 3)" },
+            processes: { type: "array", items: { type: "object" }, description: "Background processes of this task still alive" },
             rendered: { type: "string" },
           },
           required: ["active"],
@@ -1472,7 +1742,9 @@ export function register(
             const rootID = await root(String(context.sessionID))
             const plan = readPlan(rootID)
             if (!plan) return { output: { active: false } }
-            const steps = plan.steps.map((step) => ({ ...step, waitingOn: stepWaitingOn(plan, step.id) }))
+            const children = childStatesOf()
+            const steps = plan.steps.map((step) => ({ ...step, waitingOn: stepWaitingOn(plan, step.id), ...stepOwner(step, children) }))
+            const view = planView(plan, Date.now(), undefined, { children, processes: liveProcesses(rootID) })
             return {
               output: {
                 active: plan.active,
@@ -1481,6 +1753,8 @@ export function register(
                 goal: plan.goal,
                 steps,
                 ready: readySteps(plan),
+                header: view?.header ?? "",
+                processes: view?.processes ?? [],
                 rendered: renderPlanForModel(plan),
               },
             }
@@ -1548,7 +1822,7 @@ export function register(
     // Hook `context` registrado después de redact (index.ts): el bloque pasa también por la
     // redacción (títulos y notas pueden traer secretos). Se añade a `event.messages` sin tocar la
     // conversación: lo anterior no cambia y la caché de prompt sigue valiendo.
-    const reciteMode: ReciteMode = config.recite ?? "off"
+    const reciteMode: ReciteMode = config.recite ?? RECITE_DEFAULT
     const compacted = (state.compacted ??= new Set<string>())
     const reciteTrack = new Map<string, { sent: boolean; read: number; write: number }>()
     const reciteBusy = new Set<string>()
@@ -1637,6 +1911,28 @@ export function register(
      */
     const beforeDelegation = async (event: { tool: string; sessionID: unknown; input: unknown }): Promise<string | undefined> => {
       try {
+        if (event.tool === "shell") {
+          // Procesos de fondo: la foto antes de la orden; la diferencia sale en execute.after (afterShell).
+          const caller = String(event.sessionID)
+          const rootID = await root(caller)
+          linkSession(caller, rootID)
+          shellBefore.set(caller, { table: processTable(), command: String((event.input as { command?: unknown } | undefined)?.command ?? "") })
+          return undefined
+        }
+        if (event.tool === "question") {
+          // Build pregunta a la persona: el paso que la pregunta nombra (o el único que Build tiene en curso)
+          // espera a la persona hasta que contesta (afterQuestion). Solo la raíz pregunta.
+          const caller = String(event.sessionID)
+          const rootID = await root(caller)
+          const plan = readPlan(rootID)
+          if (caller !== rootID || !plan?.active) return undefined
+          const summary = questionSummary(event.input) || "question"
+          const named = stepsNamedIn(summary, plan).filter((id) => !isFinished(plan.steps.find((s) => s.id === id)!.status))
+          const ownOpen = plan.steps.filter((step) => step.status === "in-progress" && step.childSessionID === undefined).map((step) => step.id)
+          const target = named.length ? named : ownOpen.length === 1 ? ownOpen : []
+          for (const id of target) commitPlan(rootID, (p) => (p ? patchStep(p, id, { status: "blocked", question: summary }) : p))
+          return undefined
+        }
         if (event.tool !== "subagent") return undefined
         const input = event.input as { prompt?: string; sessionID?: string; agent?: string } | undefined
         const caller = String(event.sessionID)
@@ -1656,8 +1952,20 @@ export function register(
           return undefined
         }
 
-        const line = parseStepLine(input?.prompt ?? "")
-        if (!line) return undefined
+        const drift = driftOf(rootID)
+        const prompt = input?.prompt ?? ""
+        let line = parseStepLine(prompt)
+        if (!line) {
+          // Sin `[step N]` (drift A): se liga a un paso solo si es inequívoco; si no, se avisa y el plan no se toca.
+          const mapped = mapUnmarked(plan, input?.agent, prompt)
+          if (mapped === undefined) {
+            queueDrift(caller, "plan-drift", `[apex · plan] subagent ${input?.agent ?? "?"} called with no "[step N]" first line and no single pending step matches. Mark the brief "[step N]" or update the plan (apex_plan_update).`)
+            if (countDelegation(drift)) queueDrift(caller, "plan-nudge", nudgeText(plan, drift))
+            return undefined
+          }
+          line = { step: mapped }
+          queueDrift(caller, "plan-link", `[apex · plan] delegation linked to step ${mapped} automatically (no "[step N]" mark). Start briefs with "[step N]".`)
+        }
         const step = line.step
         if (!plan.steps.some((s) => s.id === step)) return undefined
 
@@ -1694,6 +2002,7 @@ export function register(
         countStat("swarm", "attempts")
         countStat("swarm", `role.${role}`)
         commitPlan(rootID, (p) => (p ? patchStep(p, step, { status: "in-progress", note: undefined, attemptID: ref.attemptID }) : p))
+        if (countDelegation(drift)) queueDrift(caller, "plan-nudge", nudgeText(readPlan(rootID) ?? plan, drift))
         return undefined
       } catch (error) {
         console.error(`[apex.plan] failed reading a delegation, ignored: ${String(error)}`)
@@ -1734,6 +2043,7 @@ export function register(
                 })
                 if (!ref) return
                 commitPlan(ref.rootID, (p) => (p ? patchStep(p, ref.stepID, { childSessionID: sid }) : p))
+                childMap().set(sid, "generating")
                 // Exploration (F4, off by default): swarm.ts sets the hook when swarm.explore is on.
                 await runLinkHook({ ref, childSessionID: sid, requested: formatRef(info?.model) })
                 return
@@ -1747,7 +2057,15 @@ export function register(
                     ? patchStep(p, ref.stepID, { status: "delivered" })
                     : p,
                 )
+                childMap().delete(sid)
                 await recordClose(ref, sid, saved)
+                // Procesos que la hija dejó vivos: el paso se cierra igual, pero la persona y el modelo lo saben.
+                const alive = taskProcesses(ref.rootID).filter((proc) => proc.sessionID === sid)
+                if (alive.length > 0) {
+                  const list = alive.map((proc) => `pid ${proc.pid} (${proc.head})`).join("; ")
+                  queueDrift(ref.rootID, "plan-proc", `[apex · plan] step ${ref.stepID} closed with ${alive.length} background process(es) still running: ${list}. Stop them from the panel, or keep them on purpose.`)
+                  await sayHidden(ctx, ref.rootID, `[apex · plan] step ${ref.stepID} closed with ${alive.length} background process(es) still running: ${list}.`)
+                }
                 return
               }
               case "session.execution.failed": {
@@ -1758,6 +2076,7 @@ export function register(
                 const saved = commitPlan(ref.rootID, (p) =>
                   p ? patchStep(p, ref.stepID, { status: "failed", note: error?.type ?? "error" }) : p,
                 )
+                childMap().delete(sid)
                 await recordClose(ref, sid, saved, error?.type ?? "error")
                 return
               }
@@ -1843,6 +2162,52 @@ export function register(
           ),
       })
     })
+
+    // --- Estado de las hijas y deriva C (cambio 5 de 2.1) ---------------------
+    // Una hija que queda ociosa: su turno terminó (estado real del paso en el panel). La raíz con pasos
+    // abiertos y ninguna delegación cuenta sus turnos: cada `reminderEvery`, un recordatorio con su siguiente turno.
+    yield* ctx.session.hook("experimental.idle", (idle) =>
+      Effect.promise(async () => {
+        try {
+          const sid = String(idle.sessionID)
+          let info: { parentID?: string } | undefined
+          try {
+            info = (await Effect.runPromise(ctx.session.get({ sessionID: sid as never }))) as { parentID?: string }
+          } catch {
+            return
+          }
+          if (info?.parentID) {
+            if (sharedTracker().find(sid)) childMap().set(sid, "idle")
+            return
+          }
+          if ((idle.background?.length ?? 0) > 0) return
+          const plan = readPlan(sid)
+          if (!plan?.active || openStepIDs(plan).length === 0) return
+          if (countTurn(driftOf(sid), reminderEvery)) {
+            queueDrift(sid, "plan-reminder", `[apex · plan] ${openStepIDs(plan).length} step(s) open and no subagent delegated yet. Update the plan (apex_plan_update) or delegate the next open step.`)
+          }
+        } catch (error) {
+          console.error(`[apex.plan] idle bookkeeping failed, ignored: ${String(error)}`)
+        }
+      }),
+    )
+
+    // --- Mensaje de la persona con pasos viejos: el aviso viaja con este turno ---
+    yield* ctx.session.hook("prompt", (event) =>
+      Effect.sync(() => {
+        // Mensajes de apex (sayHidden, entregas de eventos) no son la persona: no cuentan.
+        const meta = event.metadata
+        if (meta?.[HIDDEN_FLAG] === true || meta?.[APEX_DELIVERED_META] !== undefined) return
+        const sid = String(event.sessionID)
+        const plan = readPlan(sid)
+        if (!plan?.active) return
+        const stale = staleSteps(plan, Date.now())
+        if (stale.length === 0) return
+        queueDrift(sid, "plan-stale", `[apex · plan] steps ${stale.join(", ")} in progress for 30+ min with no update. Check them, or update the plan (apex_plan_update).`)
+        // Se entrega ya, con este mensaje (sin `resume`): la cola de core/notes.ts la vacía userTurn.
+        void userTurn(ctx, sid).catch((error) => console.error(`[apex.plan] stale note not admitted: ${String(error)}`))
+      }),
+    )
 
     // --- Nota al cerrar: raíz ociosa con pasos sin terminar -------------------
     if (config.closeCheck ?? true) {

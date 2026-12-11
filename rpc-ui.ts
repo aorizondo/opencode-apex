@@ -19,6 +19,14 @@ const SESSION_INPUT = {
   additionalProperties: true,
 }
 
+/** `plan.stopProcess`: la sesión de la tarea y el PID que la persona quiere parar. */
+const STOP_PROCESS_INPUT = {
+  type: OBJECT,
+  properties: { sessionID: { type: STRING }, pid: { type: INTEGER } },
+  required: ["sessionID", "pid"],
+  additionalProperties: true,
+}
+
 /** Cuerpo de `plan.updated`: la raíz cuyo plan cambió y su versión nueva. */
 const PLAN_UPDATED = {
   type: OBJECT,
@@ -89,6 +97,8 @@ export const UI_RPC_DEFINITION = {
     "plan.view": { input: SESSION_INPUT, output: ANY },
     /** `{ sessionID }` → `{ path, markdown, updatedAt }` (el detalle del plan) o `{ error }`. Tope 200 KB. */
     "plan.detail": { input: SESSION_INPUT, output: ANY },
+    /** `{ sessionID, pid }` → `{ status: "stopped" }` o `{ error }`. Solo PIDs de procesos de la tarea; sin modelo. */
+    "plan.stopProcess": { input: STOP_PROCESS_INPUT, output: ANY },
     /** `{ sessionID }` → `{ rootID, forms }`: formularios de apex sin contestar. */
     "forms.pending": { input: SESSION_INPUT, output: ANY },
     /** `{ requestID }` → `{ status: granted, token, ... }` a la primera UI; `claimed`, `fallback` o `gone` al resto. */
@@ -153,12 +163,38 @@ export type CredClaimOutput = CredClaimGranted | { status: "claimed" | "fallback
 
 export type PlanStepStatus = "pending" | "in-progress" | "delivered" | "blocked" | "failed" | "skipped"
 
+/** Quién tiene el paso: la persona (pregunta), build (lo hace él) o un subagente. */
+export type PlanStepOwner = "person" | "build" | "subagent"
+
+/** Estado real del dueño: subagente generando, ocioso, NEEDS o terminado. */
+export type PlanOwnerState = "generating" | "idle" | "needs" | "done"
+
+/** Proceso de fondo de la tarea (lo registra apex al terminar un `shell`): se lista y se puede parar. */
+export interface PlanViewProcess {
+  pid: number
+  /** Cabeza del comando, ya redactada. */
+  head: string
+  /** Puertos que el comando menciona. */
+  ports: number[]
+  /** Paso cuya sesión hija lo arrancó. Ausente si lo arrancó Build. */
+  stepID?: number
+}
+
 /** Un paso en orden de vista: los hijos siguen a su padre y `depth` es la sangría (0 = raíz). */
 export interface PlanViewStep {
   id: number
   title: string
   status: PlanStepStatus
   depth: number
+  /** Dueño del paso (cambio 5 de 2.1): la persona, build o un subagente. */
+  owner: PlanStepOwner
+  /** Estado real cuando el dueño es un subagente. */
+  ownerState?: PlanOwnerState
+  specialist?: string
+  /** Pregunta a la persona que tiene el paso bloqueado. */
+  question?: string
+  /** Paso que Build cerró sin prueba (done-when sin verificar). */
+  unverified?: boolean
   /** Padre (árbol de subpasos), si lo tiene. */
   parent?: number
   /** Todas sus dependencias, terminadas o no. Ausente si no depende de nadie. */
@@ -186,6 +222,10 @@ export interface PlanViewDetail {
 export interface PlanView {
   version: number
   goal: string
+  /** Lo que el plan espera, en una línea («waiting: you (2) · fixer (step 13)»). Vacía si no espera a nadie. */
+  header: string
+  /** Procesos de fondo vivos de la tarea. */
+  processes: PlanViewProcess[]
   /** renderPlanMarkdown: el mismo Markdown que ve la persona en el fichero del plan. */
   markdown: string
   progress: {
