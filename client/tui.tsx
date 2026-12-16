@@ -46,6 +46,9 @@ import {
   type PlanViewStep,
 } from "../rpc-ui.js"
 
+/** Peticiones de credenciales que esta TUI reclamó y aún no ha contestado (para avisar de `cred.settled`). */
+const tuiOpenRequests = new Set<string>()
+
 /** Respuesta de `cred.submit` / `cred.cancel`. Nunca lleva valores. */
 type CredAck = { status?: string; error?: string }
 
@@ -185,6 +188,7 @@ export default Plugin.define({
       const cancel = () => {
         if (settled) return
         settled = true
+        tuiOpenRequests.delete(props.requestID)
         void credCall("cred.cancel", props.requestID, props.token).catch(() => undefined)
       }
       const submit = async () => {
@@ -194,6 +198,7 @@ export default Plugin.define({
           const ack = await credCall("cred.submit", props.requestID, props.token, values)
           if (ack.status !== "accepted") return setError(ack.error ?? "not accepted")
           settled = true
+          tuiOpenRequests.delete(props.requestID)
           ctx.ui.dialog.clear()
         } catch {
           setError("could not send the value")
@@ -283,6 +288,7 @@ export default Plugin.define({
       const granted = reply
       const { requestID } = request
       const { token } = granted
+      tuiOpenRequests.add(requestID)
 
       if (granted.kind === "entry") {
         ctx.ui.dialog.show(() => <CredEntry requestID={requestID} token={token} granted={granted} />)
@@ -294,6 +300,7 @@ export default Plugin.define({
           title: granted.title ?? "Show secrets",
           options: (granted.options ?? []).map((item) => ({ title: item.label, value: item.id, description: granted.description })),
         })
+        tuiOpenRequests.delete(requestID)
         if (choice !== "show") {
           await credCall("cred.cancel", requestID, token).catch(() => undefined)
           return
@@ -308,6 +315,7 @@ export default Plugin.define({
         title: granted.title ?? "Approval",
         options: (granted.options ?? []).map((item) => ({ title: item.label, value: item.id, description: granted.description })),
       })
+      tuiOpenRequests.delete(requestID)
       if (!option) {
         await credCall("cred.cancel", requestID, token).catch(() => undefined)
         return
@@ -319,6 +327,19 @@ export default Plugin.define({
     const offCred: unknown = apex().events.on("cred.request", (event) => {
       const data = event?.data as Partial<CredRequestEvent> | undefined
       if (data?.requestID && data.sessionID) openCredRequest(data as CredRequestEvent).catch(() => undefined)
+    })
+    // `cred.settled`: otra vía (formulario del móvil, GUI) contestó una petición que esta TUI tenía abierta.
+    // Su caja se cierra (`dialog.clear`); si la TUI no la cerrara, su respuesta llega como `gone`.
+    const offSettled: unknown = apex().events.on("cred.settled", (event) => {
+      const requestID = (event?.data as { requestID?: unknown } | undefined)?.requestID
+      if (typeof requestID === "string" && tuiOpenRequests.delete(requestID)) {
+        try {
+          ctx.ui.dialog.clear()
+        } catch {
+          // la caja ya estaba cerrada
+        }
+        ctx.ui.toast.show({ message: "A credential request was answered elsewhere (mobile app or desktop).", variant: "info" })
+      }
     })
 
     /** Copia la cita del paso (texto pegable en el prompt) por OSC 52 del renderer. */
@@ -713,6 +734,7 @@ export default Plugin.define({
       offPanel()
       if (typeof unsubscribe === "function") (unsubscribe as () => void)()
       if (typeof offCred === "function") (offCred as () => void)()
+      if (typeof offSettled === "function") (offSettled as () => void)()
     }
   },
 })

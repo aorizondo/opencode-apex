@@ -25,8 +25,11 @@ import { realPathOf } from "./cred-store.js"
 // Puertos (los declara cada lado; la forma es estructural)
 // ---------------------------------------------------------------------------
 
-/** "no-ui": no Desktop or TUI is connected; nothing was opened, so the person must open one. */
-export type CredNoReason = "no-ui"
+/**
+ * "no-ui": nothing could be opened (no Desktop, TUI or mobile form). "no-tunnel": the mobile page needs an
+ * HTTPS tunnel and none is up (approvals still work with the mobile form).
+ */
+export type CredNoReason = "no-ui" | "no-tunnel"
 
 export type CredField = { key: string; title: string; secret: boolean; value?: string; required?: boolean }
 
@@ -156,12 +159,23 @@ function scrubForUi(deps: CredToolDeps, value: string): string {
   return out
 }
 
-/** Sin UI conectada (`no-ui`): nada se abrió. Se le dice al modelo que la persona debe abrir Desktop o la TUI. */
+/**
+ * Sin UI que conteste (`no-ui`) o sin túnel para la página del móvil (`no-tunnel`): nada se abrió. Se le dice
+ * al modelo lo que la persona debe hacer; el mensaje nunca repite un valor.
+ */
 function noUi(reason: string | undefined, what: string): Result | null {
+  if (reason === "no-tunnel") {
+    return {
+      ok: false,
+      message: `The OpenCode mobile app needs an HTTPS tunnel for ${what}, and none is up (apex_tunnel), so it was not opened. The person can also open the Desktop app or the TUI.`,
+      noUi: true,
+      noTunnel: true,
+    }
+  }
   if (reason !== "no-ui") return null
   return {
     ok: false,
-    message: `No Desktop or TUI is connected, or apex's ui module is off (modules.ui), so ${what} was not opened. The person must open the Desktop app or the TUI with modules.ui on, then ask again.`,
+    message: `No Desktop or TUI is connected and the mobile app did not answer (modules.ui or cred.mobile is off), so ${what} was not opened. The person must open the Desktop app or the TUI, or the OpenCode mobile app, then ask again.`,
     noUi: true,
   }
 }

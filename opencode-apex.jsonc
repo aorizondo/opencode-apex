@@ -145,6 +145,9 @@
     "group": "credential-use",
     // Minutes and optional request count of a proxy approval the person grants
     "approval": { "minutes": 15, "uses": 0 },
+    // OpenCode mobile app: native forms + one-time page (docs/CRED.md, "OpenCode mobile app").
+    // mode "fallback": the phone answers when no desktop/TUI claims within 3 s; "always": next to them.
+    "mobile": { "enabled": true, "mode": "fallback", "showSeconds": 60 },
     "kdbx": {
       "enabled": false,
       "path": "~/.config/opencode/apex-creds.kdbx",

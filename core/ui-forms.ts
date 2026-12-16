@@ -57,6 +57,17 @@ export interface ChoiceField {
   required?: boolean
   options: FormOption[]
   default?: string
+  /** `false`: solo las opciones; la app no deja escribir otro valor. */
+  custom?: boolean
+}
+
+/** Enlace que la app abre en el navegador del teléfono; la app responde `true` al tocarlo. */
+export interface ExternalField {
+  key: string
+  type: "external"
+  url: string
+  title?: string
+  description?: string
 }
 
 /** Texto libre sin opciones (campo `string`). Sin `default`: nada prellenado en formularios con secretos. */
@@ -79,7 +90,9 @@ export interface BooleanField {
 
 export interface FormDraft {
   title: string
-  fields: (MultiselectField | ChoiceField | TextField | BooleanField)[]
+  fields: (MultiselectField | ChoiceField | TextField | BooleanField | ExternalField)[]
+  /** Metadatos extra del formulario (se suman a los de apex; ver ui-server.ts). */
+  metadata?: Record<string, unknown>
 }
 
 export type FormState = "pending" | "answered" | "cancelled"

@@ -15,7 +15,7 @@ export interface ServerReply {
 }
 
 /** Llamada JSON al servidor; null si no hay servidor alcanzable o password. */
-export type ServerJson = (method: "GET" | "POST", path: string, body?: unknown) => Promise<ServerReply | null>
+export type ServerJson = (method: "GET" | "POST" | "DELETE", path: string, body?: unknown) => Promise<ServerReply | null>
 
 /** Cliente para el directorio dado (la dirección y el password se resuelven en cada llamada). */
 export function serverJson(directory: string): ServerJson {
@@ -62,12 +62,21 @@ export const FORM_METADATA = { kind: "question", source: "apex" } as const
 export async function createForm(call: ServerJson, sessionID: string, draft: FormDraft): Promise<string | null> {
   const reply = await call("POST", `/api/session/${encodeURIComponent(sessionID)}/form`, {
     title: draft.title,
-    metadata: FORM_METADATA,
+    metadata: { ...FORM_METADATA, ...(draft.metadata ?? {}) },
     fields: draft.fields,
   })
   if (!reply || reply.status >= 300) return null
   const id = (reply.body as { data?: { id?: unknown } } | undefined)?.data?.id
   return typeof id === "string" && id.startsWith("frm_") ? id : null
+}
+
+/**
+ * Cancela un formulario abierto (session.form.cancel). Se usa cuando otra vía de respuesta gana
+ * (cred-ui.ts, carrera de «always»). true si el servidor lo aceptó.
+ */
+export async function cancelForm(call: ServerJson, sessionID: string, formID: string, message: string): Promise<boolean> {
+  const reply = await call("DELETE", `/api/session/${encodeURIComponent(sessionID)}/form/${encodeURIComponent(formID)}?message=${encodeURIComponent(message)}`)
+  return reply !== null && reply.status < 300
 }
 
 /**

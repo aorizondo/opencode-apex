@@ -41,6 +41,7 @@ export function createDefaultCredConfig(): CredConfigInput {
     minLength: 6,
     group: "credential-use",
     approval: { minutes: 15, uses: 0 },
+    mobile: { enabled: true, mode: "fallback", showSeconds: 60 },
     kdbx: {
       enabled: false,
       path: DEFAULT_KDBX_PATH,

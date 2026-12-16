@@ -53,6 +53,7 @@ import {
 } from "./shared.js"
 import { createEventsServer, type EventsServer } from "./mcp.js"
 import { credRoute, CredProxies } from "./cred-proxy.js"
+import { CredPages, credPagesRoute } from "./cred-pages.js"
 import { CallbackError, CallbackStore, openStream, receiveCallback, type CallbackRecord } from "./callbacks.js"
 import { isProtectedPort, registerProtectedPort } from "./ports.js"
 import { panelPage, panelRpc, panelRpcPath, panelToken, PANEL_CSP, verifyPanelToken } from "./panel.js"
@@ -68,6 +69,8 @@ const PROVIDERS: readonly WebhookProvider[] = ["github", "stripe", "slack", "hma
 const log = (...parts: unknown[]) => console.log(new Date().toISOString(), ...parts)
 /** Proxies de credenciales (en memoria: un reinicio del daemon los borra). */
 const credProxies = new CredProxies((message) => log(message))
+/** Páginas de un solo uso para credenciales desde el móvil (daemon/cred-pages.ts). Solo en memoria. */
+const credPages = new CredPages()
 /** Callbacks (daemon/callbacks.ts): en disco, por directorio. Se carga al arrancar. */
 const callbacks = new CallbackStore(paths.home, () => Date.now(), (message) => log(message))
 
@@ -197,6 +200,8 @@ let hooksPort = 0
 let controlPort = 0
 /** Listener de callbacks: solo /cb/<id>. Es el único que un túnel puede publicar para callbacks. */
 let callbacksPort = 0
+/** Listener de las páginas de credenciales: solo /c/<id>.<secreto>, y solo por la ruta de su página. */
+let credPagesPort = 0
 
 function routeTable(): Record<string, string | { target: string; proxyProtocol: ProxyProtocol }> {
   const routes: Record<string, string | { target: string; proxyProtocol: ProxyProtocol }> = {}
@@ -208,6 +213,8 @@ function routeTable(): Record<string, string | { target: string; proxyProtocol: 
   for (const panel of registry.panels) routes[panel.route] = `127.0.0.1:${hooksPort}`
   // Callbacks públicos: su ruta apunta al listener de callbacks, nunca al de control.
   for (const cb of callbacks.all()) if (cb.route) routes[cb.route] = `127.0.0.1:${callbacksPort}`
+  // Cada página viva tiene su ruta (un host propio); no existe fuera de su vida.
+  for (const route of credPages.routes()) routes[route] = `127.0.0.1:${credPagesPort}`
   return routes
 }
 
@@ -400,6 +407,8 @@ function sweep(): void {
   callbacks.sweep(now)
   // Los proxies de credenciales caducados fuera; los vivos mantienen el daemon despierto.
   credProxies.sweep(now)
+  // Páginas caducadas fuera: su ruta del túnel desaparece con ellas.
+  if (credPages.sweep() > 0) void syncRoutes()
   const empty =
     registry.tunnels.length === 0 &&
     registry.webhooks.length === 0 &&
@@ -407,6 +416,7 @@ function sweep(): void {
     callbacks.count() === 0 &&
     callbacks.streams() === 0 &&
     credProxies.count() === 0 &&
+    credPages.count() === 0 &&
     (events?.streams() ?? 0) === 0
   idleSince = empty ? (idleSince ?? now) : null
   // Inactivo de verdad: nada que mantener y nadie (plugin ni cliente MCP) ha llamado últimamente.
@@ -614,6 +624,26 @@ async function callbackApi(
   return false
 }
 
+/** Control de las páginas de credenciales (core/cred-pages-client.ts): la lógica está en daemon/cred-pages.ts. */
+async function credPagesControl(response: ServerResponse, method: string, pathname: string, body: Record<string, unknown>): Promise<void> {
+  const reply = await credPagesRoute(
+    credPages,
+    {
+      hostname: async () => {
+        await knownHostname()
+        return tunnel.hostname
+      },
+      pickRoute: () => pickRoute(undefined),
+      sync: syncRoutes,
+      connected: () => tunnel.connection !== null,
+    },
+    method,
+    pathname,
+    body,
+  )
+  send(response, reply.status, reply.body)
+}
+
 async function control(request: IncomingMessage, response: ServerResponse, token: string): Promise<void> {
   const url = new URL(request.url ?? "/", "http://127.0.0.1")
   const method = request.method ?? "GET"
@@ -632,10 +662,11 @@ async function control(request: IncomingMessage, response: ServerResponse, token
       version: VERSION,
       pid: process.pid,
       startedAt: info.startedAt,
-      ports: { control: controlPort, hooks: hooksPort, callbacks: callbacksPort, mcp: mcp?.port ?? null },
+      ports: { control: controlPort, hooks: hooksPort, callbacks: callbacksPort, credPages: credPagesPort, mcp: mcp?.port ?? null },
       mcp: { streams: events?.streams() ?? 0, error: mcpError },
       callbacks: { count: callbacks.count(), streams: callbacks.streams() },
       proxies: credProxies.count(),
+      credPages: credPages.count(),
       tunnel: tunnelStatus(),
       tunnels: registry.tunnels.map(publicTunnel),
       webhooks: registry.webhooks.map(publicHook),
@@ -678,6 +709,12 @@ async function control(request: IncomingMessage, response: ServerResponse, token
   if (url.pathname === "/v1/shutdown" && method === "POST") {
     send(response, 200, { ok: true })
     setTimeout(() => void shutdown(0), 50)
+    return
+  }
+
+  // Páginas de credenciales del móvil: el plugin crea, verifica y cierra; la página se sirve por el listener.
+  if (url.pathname === "/v1/credpages" || url.pathname.startsWith("/v1/credpages/")) {
+    await credPagesControl(response, method, url.pathname, body)
     return
   }
 
@@ -905,6 +942,7 @@ let info: DaemonInfo
 let controlServer: Server
 let hooksServer: Server
 let callbacksServer: Server
+let credPagesServer: Server
 let sweeper: ReturnType<typeof setInterval>
 let closing = false
 let mcp: McpInfo | null = null
@@ -958,6 +996,7 @@ async function shutdown(code: number): Promise<never> {
     log("shutting down")
     clearInterval(sweeper)
     credProxies.closeAll()
+    credPages.closeAll()
     try {
       await tunnel.connection?.close()
       await tunnel.client?.dispose()
@@ -967,6 +1006,7 @@ async function shutdown(code: number): Promise<never> {
     controlServer?.close()
     hooksServer?.close()
     callbacksServer?.close()
+    credPagesServer?.close()
     await events?.close().catch(() => undefined)
     mcpServer?.stop(true)
     save()
@@ -1001,6 +1041,15 @@ async function main(): Promise<void> {
   controlPort = await listen(controlServer)
   hooksPort = await listen(hooksServer)
   callbacksPort = await listen(callbacksServer)
+  // Páginas de credenciales: solo /c/<id>.<secreto>, por la ruta de cada página. Protegido: nunca se publica otro puerto.
+  credPagesServer = createServer((request, response) => {
+    credPages.handle(request, response).catch(() => {
+      if (!response.headersSent) response.writeHead(500)
+      response.end()
+    })
+  })
+  credPagesPort = await listen(credPagesServer)
+  registerProtectedPort(credPagesPort, "credential pages")
   registerProtectedPort(controlPort, "control")
   registerProtectedPort(hooksPort, "webhooks and panels")
   startMcp()

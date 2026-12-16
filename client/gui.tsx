@@ -721,27 +721,42 @@ async function openCredRequest(ctx: Context, serverID: string, request: CredRequ
       rpc[method]({ requestID: request.requestID, token: granted.token, ...(fields ? { fields } : {}) }, { location }),
     ).then((ack) => ack as CredAck)
 
+  // Cuando otra vía contesta (formulario del móvil, otra UI): `cred.settled` cierra esta caja. La caja de los
+  // valores de un show no se registra: la aprobación ya se contestó y lo que se muestra no debe cerrarse.
   if (granted.kind === "entry") {
-    ctx.dialogs.open((dialog) => <CredEntryDialog ctx={ctx} granted={granted} send={send} done={() => dialog.close()} />)
+    ctx.dialogs.open((dialog) => {
+      credClosers.set(request.requestID, () => dialog.close())
+      return <CredEntryDialog ctx={ctx} granted={granted} send={send} done={() => dialog.close()} />
+    })
   } else if (granted.kind === "show") {
     // Deny first; the values come back only in the reply to the submit that approves "show".
-    ctx.dialogs.open((dialog) => (
-      <CredApproveDialog
-        ctx={ctx}
-        granted={granted}
-        send={send}
-        done={() => dialog.close()}
-        onAnswer={(option, ack) => {
-          if (option === "show" && ack.items) {
-            ctx.dialogs.open((next) => <CredShowDialog ctx={ctx} granted={granted} items={ack.items ?? []} done={() => next.close()} />)
-          }
-        }}
-      />
-    ))
+    ctx.dialogs.open((dialog) => {
+      credClosers.set(request.requestID, () => dialog.close())
+      return (
+        <CredApproveDialog
+          ctx={ctx}
+          granted={granted}
+          send={send}
+          done={() => dialog.close()}
+          onAnswer={(option, ack) => {
+            credClosers.delete(request.requestID)
+            if (option === "show" && ack.items) {
+              ctx.dialogs.open((next) => <CredShowDialog ctx={ctx} granted={granted} items={ack.items ?? []} done={() => next.close()} />)
+            }
+          }}
+        />
+      )
+    })
   } else {
-    ctx.dialogs.open((dialog) => <CredApproveDialog ctx={ctx} granted={granted} send={send} done={() => dialog.close()} />)
+    ctx.dialogs.open((dialog) => {
+      credClosers.set(request.requestID, () => dialog.close())
+      return <CredApproveDialog ctx={ctx} granted={granted} send={send} done={() => dialog.close()} />
+    })
   }
 }
+
+/** Cajas de credenciales abiertas por requestID: `cred.settled` las cierra. */
+const credClosers = new Map<string, () => void>()
 
 export default Plugin.define({
   setup(ctx) {
@@ -756,10 +771,20 @@ export default Plugin.define({
         if (credSubs.has(id)) continue
         const server = ctx.servers.get(id)
         if (!server) continue
-        const off = server.client.rpc(UI_RPC_DEFINITION).events.on("cred.request", (event) => {
+        const rpcEvents = server.client.rpc(UI_RPC_DEFINITION).events
+        const offRequest = rpcEvents.on("cred.request", (event) => {
           void openCredRequest(ctx, id, event.data as unknown as CredRequestEvent).catch(() => undefined)
         })
-        credSubs.set(id, off as () => void)
+        const offSettled = rpcEvents.on("cred.settled", (event) => {
+          const requestID = (event.data as unknown as { requestID?: unknown }).requestID
+          if (typeof requestID !== "string") return
+          credClosers.get(requestID)?.()
+          credClosers.delete(requestID)
+        })
+        credSubs.set(id, (() => {
+          ;(offRequest as () => void)()
+          ;(offSettled as () => void)()
+        }) as () => void)
       }
       for (const [id, off] of credSubs) {
         if (ids.has(id)) continue

@@ -5,13 +5,13 @@ description: Manage and use passwords, tokens and API keys with the person's app
 
 # Managing and using credentials (apex)
 
-You run the whole CRUD yourself; the person approves each step in the apex panel or TUI dialog, never in the chat (secrets are typed in a form), prefilled
+You run the whole CRUD yourself; the person approves each step in the apex panel, the TUI dialog or the OpenCode mobile app (a native form), never in the chat (secrets are typed in a form or on a one-time page), prefilled
 with what you propose, and can edit it before submitting. Secrets live in a KeePass (KDBX) file
 that apex alone writes. Prefer the ways that keep a secret out of the conversation: the person
 types it, and requests carry it through a local proxy.
 
-If no Desktop app or TUI is connected, the tools say so and nothing opens. Tell the person to open
-one, then ask again.
+If no Desktop app, TUI or mobile app answers, the tools say so and nothing opens. Tell the person to open
+one, then ask again. A `no-tunnel` answer means the mobile page needs a tunnel (`apex_tunnel`); approvals still work.
 
 ## The person must give you a secret
 
@@ -96,7 +96,8 @@ Do not ask the person to write a secret this way; prefer the form.
 
 | Message | Meaning | What to do |
 | --- | --- | --- |
-| "No Desktop or TUI is connected" | Nothing could open for the person | Ask the person to open the Desktop app or the TUI, then retry |
+| "No Desktop or TUI is connected" | Nothing could open for the person | Ask the person to open the Desktop app, the TUI or the OpenCode mobile app, then retry |
+| "needs an HTTPS tunnel" | The mobile page cannot be reached | Ask the person to set up a tunnel (`apex_tunnel`), then retry |
 | "UI not wired" / "proxy not wired" | This build lacks the form or proxy | Tell the person; the add must be done in KeePassXC |
 | "KDBX password does not resolve" | `cred.kdbx.password` is not set or the variable is empty | Tell the person; you cannot fix it |
 | "the credential file is locked" / "changed while it was being saved" | Another process wrote the file | Retry once |

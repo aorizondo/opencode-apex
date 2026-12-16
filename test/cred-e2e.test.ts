@@ -17,6 +17,7 @@ import { join } from "node:path"
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 const { createCredUi } = await import(`${APEX}/core/cred-ui.ts`)
 const { credProxyPort } = await import(`${APEX}/core/cred-proxy-client.ts`)
+const { credPagesPort } = await import(`${APEX}/core/cred-pages-client.ts`)
 const { credToolSpecs } = await import(`${APEX}/core/cred-tools.ts`)
 const { CredFile, realPathOf } = await import(`${APEX}/core/cred-store.ts`)
 const { registerCredCapture } = await import(`${APEX}/core/cred-capture.ts`)
@@ -248,7 +249,8 @@ try {
   check("show: the value arrives only in the reply to the approving submit", showReplies.length === 2 && showReplies.filter((item) => leaks(item.reply)).length === 1 && showReplies[0]?.reply?.items === undefined, showReplies)
 
   // 9. No UI connected: the approval is refused at once and the model is told the person must open Desktop or the TUI.
-  const bareUi = createCredUi()
+  // Mobile off: nothing can answer, so the approval is refused at once (no plain-text form).
+  const bareUi = createCredUi({ mobile: { enabled: false } })
   const bareSpecs = credToolSpecs({ store, file, ui: bareUi.port, proxy: proxyPort, directory: DIR, minLength: 6, approval: { minutes: 15, uses: 0 }, redact: (text: string) => text })
   const bareReveal = (await Effect.runPromise(bareSpecs.find((spec: any) => spec.name === "apex_cred_reveal")!.execute({ name: "e2e-reveal", reason: "no ui" }, { sessionID: SESSION }) as any)) as { output: any }
   outputs.push(bareReveal.output)
@@ -315,6 +317,83 @@ try {
   check("events: none carries the secret", !emitted.some((event) => leaks(event)), emitted.filter((event) => leaks(event)))
   check("logs: none carries the secret", !logs.some((line) => leaks(line)), logs.filter((line) => leaks(line)))
   check("tool outputs: none carry the secret", !outputs.some((output) => leaks(output)), outputs.filter((output) => leaks(output)))
+
+  // 13. Mobile variant: the secret is typed on the one-time page (fake here), the person picks the word in a
+  // native form. The secret must not appear in any event, form draft, form answer, log or tool output.
+  {
+    const mobileEvents: unknown[] = []
+    const drafts: { fields: Record<string, unknown>[] }[] = []
+    const mobileOutputs: unknown[] = []
+    const right = { word: "" }
+    const pageValues: { current: Record<string, string> | null } = { current: null }
+    const mobilePages = {
+      async create(input: { words: string[] }) {
+        right.word = input.words[0] ?? ""
+        return { status: "ok" as const, id: "pg_e2e", url: "https://route.example/c/pg_e2e.secret" }
+      },
+      async verify(_id: string, word: string) {
+        return word === right.word
+      },
+      async take() {
+        return pageValues.current
+      },
+      async deliver() {
+        return true
+      },
+      async status() {
+        return "bound"
+      },
+      async close() {},
+    }
+    const mobileUi = createCredUi({ fallbackMs: 20, pages: mobilePages as never })
+    let formSeq = 0
+    mobileUi.attach({
+      emit: (event: unknown) => mobileEvents.push(JSON.parse(JSON.stringify(event))),
+      emitSettled: () => undefined,
+      openForm: async (input: { draft: { fields: Record<string, unknown>[] } }) => {
+        drafts.push(JSON.parse(JSON.stringify(input.draft)))
+        return `frm_e2e_${++formSeq}`
+      },
+      cancelForm: async () => true,
+    })
+    const mobileSpecs = credToolSpecs({ store, file, ui: mobileUi.port, proxy: proxyPort, directory: DIR, minLength: 6, approval: { minutes: 15, uses: 0 }, redact: (text: string) => text })
+    const addSpec = mobileSpecs.find((spec: any) => spec.name === "apex_cred_add") as any
+    const adding = Effect.runPromise(addSpec.execute({ name: "e2e-mobile", kind: "http-bearer", url: `${UP}/v1` }, { sessionID: SESSION }) as any) as Promise<{ output: any }>
+    for (let i = 0; i < 200 && drafts.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 10))
+    // The page: the person types the secret there (the daemon keeps it; the plugin takes it after the word is verified).
+    pageValues.current = { kind: "http-bearer", secret: SECRET, url: `${UP}/v1`, username: "", header: "", notes: "" }
+    mobileUi.formReplied("frm_e2e_1", { page: true, answer: right.word })
+    const added2 = (await adding).output
+    mobileOutputs.push(added2)
+    outputs.push(added2)
+    check("mobile add: ok through the page and the native form", added2.ok === true && added2.action === "added", added2)
+    check("mobile add: the form has no free-text field", drafts.length === 1 && drafts[0]!.fields.every((field) => field.type !== "string" || (field.options as unknown[])?.length > 0), drafts)
+    const stored2 = await file.read((kdbx: any) => kdbx.get("e2e-mobile"))
+    check("mobile add: the real KDBX holds the secret", stored2?.password === SECRET, stored2 ? { name: stored2.name } : "missing")
+    check("mobile add: no secret in any event", !mobileEvents.some((event) => leaks(event)), mobileEvents.filter((event) => leaks(event)))
+    check("mobile add: no secret in any form draft", !drafts.some((draft) => leaks(draft)))
+    check("mobile add: no secret in any tool output", !mobileOutputs.some((output) => leaks(output)))
+    check("mobile add: no secret in any captured log line", !logs.some((line) => leaks(line)))
+  }
+
+  // 14. The real daemon's control API for mobile pages: no tunnel hostname in this sandbox, so create refuses and
+  // creates nothing; unknown pages answer null / false.
+  {
+    const pagesPort = credPagesPort({ version: VERSION, paths })
+    const created = await pagesPort.create({
+      kind: "entry",
+      title: "Add credential: e2e",
+      words: ["alpha", "bravo", "charlie", "delta"],
+      labels: [],
+      fields: [{ key: "secret", title: "Secret", secret: true, required: true }],
+      showSeconds: 60,
+      ttlMs: 60_000,
+    })
+    check("daemon: without a tunnel hostname, create answers no-tunnel", created.status === "no-tunnel", created)
+    check("daemon: an unknown page has no status and verifies false", (await pagesPort.status("nope")) === null && (await pagesPort.verify("nope", "alpha")) === false)
+    const state = (await daemon.request("GET", "/v1/state")) as { credPages: number; ports: { credPages: number } }
+    check("daemon: no page was left alive and its listener port is up", state.credPages === 0 && state.ports.credPages > 0, state)
+  }
 } finally {
   await daemon.request("POST", "/v1/shutdown", {}).catch(() => undefined)
   await new Promise((resolve) => setTimeout(resolve, 400))

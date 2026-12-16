@@ -8,20 +8,32 @@
  *     token and any prefilled or shown values. First claim wins; later claims get `claimed`.
  *   - `cred.submit` / `cred.cancel` need the token (32 random bytes, constant-time compare, bound
  *     to requestID + directory). The first one consumes it and wipes everything pending.
- *   - No UI claims within `fallbackMs`: entry (add/edit secrets, web app) opens a native form.
- *     Show and approval refuse instead, with `reason: "no-ui"`: a native form would publish the
- *     values (show) or put a human-only decision in the session chat (approval). Approvals and show
- *     are answered only in the GUI panel or the TUI dialog.
- *     Once the form is open, claims are refused; once a claim is granted, no form opens.
  *
- * Pure: no OpenCode imports. Emission and form creation are injected through `attach`.
+ * Mobile channel (OpenCode app, `cred.mobile`; design: docs/CRED.md "OpenCode mobile app"):
+ *   - mode "fallback" (default): no UI claims within `fallbackMs`, the channel opens. mode "always":
+ *     it opens at once, next to the desktop/TUI dialog. The first answer wins.
+ *   - Approvals (remove, reveal, proxy): one native form, refusal first, no default. The answer is an
+ *     option id (and `writes` for proxies).
+ *   - Entry and show: a native form with an external link to a one-time daemon page (daemon/cred-pages.ts)
+ *     and 8 words in random order after Cancel/Deny. The page shows one word, the person picks it, and
+ *     the daemon verifies it. Values never travel through the form: they go page -> daemon -> plugin
+ *     (entry) or plugin -> daemon -> page (show).
+ *   - Every settle cancels the native form still open, closes the page and emits `cred.settled`.
+ *   - `cred.mobile.enabled: false`: approvals and show refuse with `no-ui`, entry too. There is no plain
+ *     text form: a typed secret would become a stored form answer.
+ *
+ * Pure: no OpenCode imports. Emission, forms and pages are injected through `attach`.
  */
 
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
 import type { CredClaimOutput, CredRequestEvent, CredRequestField } from "../rpc-ui.js"
 import type { FormDraft } from "./ui-forms.js"
+import { pickCredWords } from "./cred-words.js"
 
 export type CredField = { key: string; title: string; secret: boolean; value?: string; required?: boolean }
+
+/** "no-ui": nobody can answer (desktop, TUI or mobile). "no-tunnel": the mobile page needs an HTTPS tunnel. */
+export type CredNoReason = "no-ui" | "no-tunnel"
 
 export interface CredUiPort {
   /** Ask the PERSON to type or confirm values. Never returns through the model; values go to the caller only. */
@@ -32,16 +44,16 @@ export interface CredUiPort {
     name: string
     fields: CredField[]
     timeoutMs: number
-  }): Promise<{ status: "submitted"; values: Record<string, string> } | { status: "cancelled" | "timeout"; reason?: "no-ui" }>
-  /** Show values to the PERSON only (show tool). `reason: "no-ui"` when no UI claimed it in time. */
+  }): Promise<{ status: "submitted"; values: Record<string, string> } | { status: "cancelled" | "timeout"; reason?: CredNoReason }>
+  /** Show values to the PERSON only (show tool). `reason` when no UI could answer in time. */
   showValues(input: {
     sessionID: string
     directory: string
     items: { name: string; field: string; value: string }[]
     reason: string
     ttlMs: number
-  }): Promise<{ status: "shown" | "cancelled" | "timeout"; reason?: "no-ui" }>
-  /** Human-only decision (reveal per read, remove confirm, proxy grant), asked on every use. No AI advisor, no durable grant, no native form: `reason: "no-ui"` when no GUI or TUI claims it in time. */
+  }): Promise<{ status: "shown" | "cancelled" | "timeout"; reason?: CredNoReason }>
+  /** Human-only decision (reveal per read, remove confirm, proxy grant), asked on every use. No AI advisor, no durable grant. */
   askApproval(input: {
     sessionID: string
     directory: string
@@ -50,20 +62,67 @@ export interface CredUiPort {
     options: { id: string; label: string }[]
     writesCheckbox?: boolean
     timeoutMs: number
-  }): Promise<{ status: "answered"; option: string; writes?: boolean } | { status: "cancelled" | "timeout"; reason?: "no-ui" }>
+  }): Promise<{ status: "answered"; option: string; writes?: boolean } | { status: "cancelled" | "timeout"; reason?: CredNoReason }>
+}
+
+/** Estado de una página de un solo uso (daemon/cred-pages.ts). `null` en `status`: no existe (caducó o se cerró). */
+export type CredPageStatus = "open" | "bound" | "verified" | "submitted" | "delivered" | "done" | "contested" | "killed" | "closed"
+
+export interface CredPageInput {
+  kind: "entry" | "show"
+  title: string
+  /** Las ocho palabras; el daemon elige cuál muestra la página (solo él la conoce). */
+  words: string[]
+  /** Show: «nombre · campo» de cada valor. Nunca valores. */
+  labels: string[]
+  /** Entry: los campos del formulario. Un `value` solo en los que no son secretos. */
+  fields: { key: string; title: string; secret: boolean; required: boolean; value?: string }[]
+  showSeconds: number
+  ttlMs: number
+}
+
+/** Páginas de un solo uso del daemon, vistas desde el plugin (core/cred-pages-client.ts). */
+export interface CredPagePort {
+  create(input: CredPageInput): Promise<{ status: "ok"; id: string; url: string } | { status: "no-tunnel" | "error" }>
+  /** La palabra elegida en el formulario. Un fallo mata la página (sin reintentos). */
+  verify(id: string, word: string): Promise<boolean>
+  /** Entry: los valores que la página guardó. Se entregan una vez y el daemon los borra. */
+  take(id: string): Promise<Record<string, string> | null>
+  /** Show: entrega los valores a la página (que los pide una vez). */
+  deliver(id: string, items: { name: string; field: string; value: string }[]): Promise<boolean>
+  status(id: string): Promise<CredPageStatus | null>
+  close(id: string): Promise<void>
 }
 
 /** What the server hands the UI channel. No values: the value travels only in the claim reply. */
 export interface CredUiDeps {
   /** Emits `cred.request` on the event stream (every subscriber sees it). */
   emit(event: CredRequestEvent): void
+  /** Emits `cred.settled` with the request ID: the desktop or TUI dialog closes. */
+  emitSettled(requestID: string): void
   /** Opens a native form in the session; returns its ID, or null when it could not be opened. */
   openForm(input: { sessionID: string; directory: string; draft: FormDraft }): Promise<string | null>
+  /** Cancels a native form that is still open (session.form.cancel). Errors are ignored by the caller. */
+  cancelForm(input: { sessionID: string; directory: string; formID: string; message: string }): Promise<unknown>
+  /** Páginas de un solo uso. Sin ellas, entry y show por móvil responden `no-tunnel`. */
+  pages?: CredPagePort
+}
+
+export interface CredMobileOptions {
+  /** false: no hay formularios de credenciales (approvals y show se rechazan con `no-ui`; entry también). */
+  enabled: boolean
+  /** "fallback": el canal móvil se abre si ninguna UI reclama en `fallbackMs`. "always": se abre ya, junto a la UI. */
+  mode: "fallback" | "always"
+  /** Segundos que la página móvil muestra los valores de un show. */
+  showSeconds: number
 }
 
 export interface CredUiOptions {
-  /** How long no UI may claim before the native-form fallback opens. Default 3 s. */
+  /** How long no UI may claim before the mobile channel opens. Default 3 s. */
   fallbackMs?: number
+  mobile?: Partial<CredMobileOptions>
+  /** Páginas de un solo uso del daemon (core/cred-pages-client.ts). Si `attach` trae las suyas, mandan éstas. */
+  pages?: CredPagePort
 }
 
 /** Respuesta de `cred.submit` / `cred.cancel`. Solo un show aprobado lleva `items` (con valores), y solo a esa llamada. */
@@ -86,12 +145,19 @@ export interface CredUi {
   formCancelled(formID: string): boolean
   /** Open requests (tests and diagnostics). */
   size(): number
+  /**
+   * Cancels every open request (plugin unload): each form still open is cancelled, each page closed and
+   * `cred.settled` emitted, and every waiting tool call resolves as cancelled.
+   */
+  closeAll(): void
 }
 
 const FALLBACK_MS = 3_000
 const ENTRY_MS = 10 * 60_000
 const SHOW_TTL_MS = 5 * 60_000
 const MAX_FIELD_LENGTH = 16_384
+const POLL_MS = 1_000
+const SHOW_SECONDS = 60
 
 type Kind = "entry" | "show" | "approve"
 type Option = { id: string; label: string }
@@ -113,17 +179,30 @@ interface Pending {
   readonly kind: Kind
   readonly head: Head
   readonly token: Buffer
+  /** Mobile channel from the start (mode "always"). */
+  readonly always: boolean
+  readonly deadlineAt: number
   /** In-memory payload, wiped on settle. Values live here only until the claim reply or the result. */
   fields: CredField[]
   items: ShowItem[]
   options: Option[]
   writesCheckbox: boolean
+  /** Mobile: the words offered in the form (the daemon knows which one the page shows). */
+  words: string[]
   claimed: boolean
   opening: boolean
   formID?: string
+  /** The form was answered or cancelled by the person: nothing to cancel on settle. */
+  formAnswered: boolean
+  pageID?: string
+  /** A mobile answer is being verified or delivered. */
+  busy: boolean
+  /** Show: the values were delivered to the page; the page fetching them settles the request. */
+  delivered: boolean
   settled: boolean
   fallbackTimer?: ReturnType<typeof setTimeout>
   deadline?: ReturnType<typeof setTimeout>
+  poll?: ReturnType<typeof setInterval>
   resolve: (result: unknown) => void
 }
 
@@ -182,35 +261,109 @@ function checkApproval(options: readonly Option[], given: unknown, writesCheckbo
   return { option, writes }
 }
 
-function entryDraft(pending: Pending): FormDraft {
+/** Título de la entrada, según sea alta o cambio. */
+function entryTitle(pending: Pending): string {
   const verb = pending.head.mode === "edit" ? "Edit" : "Add"
+  return `${verb} credential: ${pending.head.name || "new"}`
+}
+
+/** Formulario móvil de una aprobación: una elección (la negativa primero, sin valor por defecto) y, si se pide, `writes`. */
+function approvalDraft(pending: Pending): FormDraft {
   return {
-    title: `${verb} credential: ${pending.head.name}`,
-    // No prefilled values: a form definition is published on the event stream.
-    fields: pending.fields.map((field) => ({
-      key: field.key,
-      type: "string",
-      title: field.title,
-      required: field.required === true,
-    })),
+    title: pending.head.title ?? "Credential approval",
+    metadata: { apex: "cred", requestID: pending.requestID, kind: "approve" },
+    fields: [
+      {
+        key: "option",
+        type: "string",
+        title: pending.head.title,
+        description: pending.head.description,
+        required: true,
+        custom: false,
+        options: pending.options.map((option) => ({ value: option.id, label: option.label })),
+      },
+      ...(pending.writesCheckbox
+        ? [{ key: "writes", type: "boolean" as const, title: "Allow writes (POST, PUT, PATCH, DELETE)", default: false }]
+        : []),
+    ],
+  }
+}
+
+/**
+ * Formulario móvil de entrada o show: el enlace a la página y la elección de la palabra. La primera opción
+ * es la negativa (Cancel o Deny). Ningún campo de texto libre: la app no envía campos sin opciones.
+ */
+function mobileDraft(pending: Pending, url: string): FormDraft {
+  const refusal = pending.kind === "show" ? { value: "deny", label: "Deny" } : { value: "cancel", label: "Cancel" }
+  return {
+    title: pending.kind === "show" ? "Show credential values" : entryTitle(pending),
+    metadata: { apex: "cred", requestID: pending.requestID, kind: pending.kind },
+    fields: [
+      {
+        key: "page",
+        type: "external",
+        url,
+        title: "Open the page",
+        description: "Opens in your browser. It shows one word: pick that word below.",
+      },
+      {
+        key: "answer",
+        type: "string",
+        title: "Word shown on the page",
+        description: "Pick the word the page shows. Choose Cancel if the page does not show one.",
+        required: true,
+        custom: false,
+        options: [refusal, ...pending.words.map((word) => ({ value: word, label: word }))],
+      },
+    ],
   }
 }
 
 export function createCredUi(options: CredUiOptions = {}): CredUi {
   const fallbackMs = options.fallbackMs ?? FALLBACK_MS
+  const mobile: CredMobileOptions = {
+    enabled: options.mobile?.enabled ?? true,
+    mode: options.mobile?.mode ?? "fallback",
+    showSeconds: options.mobile?.showSeconds ?? SHOW_SECONDS,
+  }
   const pendings = new Map<string, Pending>()
   let deps: CredUiDeps | undefined
+  const pagesOf = (): CredPagePort | undefined => deps?.pages ?? options.pages
 
   function finish(pending: Pending, result: unknown): void {
     if (pending.settled) return
     pending.settled = true
     clearTimeout(pending.fallbackTimer)
     clearTimeout(pending.deadline)
+    if (pending.poll) clearInterval(pending.poll)
     pending.token.fill(0)
     pending.fields = []
     pending.items = []
     pending.options = []
+    pending.words = []
     pendings.delete(pending.requestID)
+    const current = deps
+    if (current) {
+      // Una carrera perdida: el formulario abierto se cancela, la página se cierra y las cajas se cierran.
+      if (pending.formID !== undefined && !pending.formAnswered) {
+        const formID = pending.formID
+        void Promise.resolve()
+          .then(() => current.cancelForm({ sessionID: pending.sessionID, directory: pending.directory, formID, message: "apex: request settled elsewhere" }))
+          .catch(() => undefined)
+      }
+      const pages = pagesOf()
+      if (pending.pageID !== undefined && pages) {
+        const pageID = pending.pageID
+        void Promise.resolve()
+          .then(() => pages.close(pageID))
+          .catch(() => undefined)
+      }
+      try {
+        current.emitSettled(pending.requestID)
+      } catch {
+        // la caja no es imprescindible: el resultado ya está fijado
+      }
+    }
     pending.resolve(result)
   }
 
@@ -236,29 +389,98 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
     return event
   }
 
-  async function onFallback(pending: Pending): Promise<void> {
-    if (pending.settled || pending.claimed || pending.opening || pending.formID !== undefined) return
-    // Show and approval never fall back to a form: a form definition would publish the values (show),
-    // and a decision belongs to the GUI or TUI, not the session chat (approval). They refuse.
-    if (pending.kind === "show" || pending.kind === "approve") {
-      finish(pending, { status: "cancelled", reason: "no-ui" })
+  /** Espera de la página: vigila que siga válida y que los valores de un show se hayan visto. */
+  async function pollMobile(pending: Pending): Promise<void> {
+    const pages = pagesOf()
+    if (pending.settled || pending.busy || pending.pageID === undefined || !pages) return
+    const state = await pages.status(pending.pageID).catch(() => null)
+    if (pending.settled || pending.busy) return
+    // Contestada, cortada por un segundo navegador, muerta o caducada: nadie más puede decidir.
+    if (state === null || state === "contested" || state === "killed" || state === "closed") {
+      finish(pending, { status: "cancelled" })
       return
     }
-    if (!deps) return
+    if (pending.delivered && state === "done") finish(pending, { status: "shown" })
+  }
+
+  /**
+   * El canal móvil no se pudo abrir. Con «always», la caja de escritorio sigue esperando (y sigue el plazo);
+   * en «fallback» nadie más puede contestar, así que la petición se cierra.
+   */
+  function mobileFailed(pending: Pending, reason: CredNoReason): void {
+    pending.opening = false
+    if (!pending.always) finish(pending, { status: "cancelled", reason })
+  }
+
+  /** Abre el canal móvil: un formulario nativo (aprobación, o entrada y show con su página). */
+  async function openMobile(pending: Pending): Promise<void> {
+    if (pending.settled || pending.opening || pending.formID !== undefined || !deps) return
+    const current = deps
+    const pages = pagesOf()
     pending.opening = true
     let formID: string | null = null
     try {
-      formID = await deps.openForm({
-        sessionID: pending.sessionID,
-        directory: pending.directory,
-        draft: entryDraft(pending),
-      })
+      if (pending.kind === "approve") {
+        formID = await current.openForm({ sessionID: pending.sessionID, directory: pending.directory, draft: approvalDraft(pending) })
+      } else {
+        if (!pages) {
+          mobileFailed(pending, "no-tunnel")
+          return
+        }
+        pending.words = pickCredWords()
+        const created = await pages.create({
+          kind: pending.kind,
+          title: pending.kind === "show" ? "Show credential values" : entryTitle(pending),
+          words: pending.words,
+          labels: pending.items.map((item) => `${item.name} · ${item.field}`),
+          fields: pending.fields.map((field) => ({
+            key: field.key,
+            title: field.title,
+            secret: field.secret,
+            required: field.required === true,
+            ...(!field.secret && field.value !== undefined ? { value: field.value } : {}),
+          })),
+          showSeconds: mobile.showSeconds,
+          ttlMs: Math.max(1_000, pending.deadlineAt - Date.now()),
+        })
+        if (created.status !== "ok") {
+          mobileFailed(pending, created.status === "no-tunnel" ? "no-tunnel" : "no-ui")
+          return
+        }
+        pending.pageID = created.id
+        // Respondida o cancelada mientras se creaba la página: se cierra aquí (finish no la conocía).
+        if (pending.settled) {
+          pending.opening = false
+          void Promise.resolve().then(() => pages.close(created.id)).catch(() => undefined)
+          return
+        }
+        formID = await current.openForm({ sessionID: pending.sessionID, directory: pending.directory, draft: mobileDraft(pending, created.url) })
+      }
     } catch {
       formID = null
     }
     pending.opening = false
-    if (pending.settled || pending.claimed) return
-    if (formID) pending.formID = formID
+    if (pending.settled) {
+      // Settled while the form was being created: finish could not cancel it yet.
+      if (formID) void Promise.resolve().then(() => current.cancelForm({ sessionID: pending.sessionID, directory: pending.directory, formID: formID as string, message: "apex: request settled elsewhere" })).catch(() => undefined)
+      return
+    }
+    if (!formID) {
+      mobileFailed(pending, "no-ui")
+      return
+    }
+    pending.formID = formID
+    if (pending.pageID !== undefined) pending.poll = setInterval(() => void pollMobile(pending), POLL_MS)
+  }
+
+  async function onFallback(pending: Pending): Promise<void> {
+    if (pending.settled || pending.claimed || pending.opening || pending.formID !== undefined) return
+    // Mobile off: nothing can answer here, so the request refuses now (no plain-text form).
+    if (!mobile.enabled) {
+      finish(pending, { status: "cancelled", reason: "no-ui" })
+      return
+    }
+    await openMobile(pending)
   }
 
   function start<T>(spec: Spec, deadlineMs: number): Promise<T> {
@@ -270,12 +492,18 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
         kind: spec.kind,
         head: spec.head,
         token: randomBytes(32),
+        always: mobile.enabled && mobile.mode === "always",
+        deadlineAt: Date.now() + deadlineMs,
         fields: spec.fields ?? [],
         items: spec.items ?? [],
         options: spec.options ?? [],
         writesCheckbox: spec.writesCheckbox === true,
+        words: [],
         claimed: false,
         opening: false,
+        formAnswered: false,
+        busy: false,
+        delivered: false,
         settled: false,
         resolve: resolve as (result: unknown) => void,
       }
@@ -292,8 +520,52 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
         return
       }
       pending.deadline = setTimeout(() => finish(pending, { status: "timeout" }), deadlineMs)
-      pending.fallbackTimer = setTimeout(() => void onFallback(pending), fallbackMs)
+      if (pending.always) void openMobile(pending)
+      else pending.fallbackTimer = setTimeout(() => void onFallback(pending), fallbackMs)
     })
+  }
+
+  /** Respuesta del formulario móvil de entrada o show: `page` tocado, palabra verificada y el valor. */
+  async function answerMobile(pending: Pending, answer: unknown): Promise<void> {
+    const pages = pagesOf()
+    const source = (answer && typeof answer === "object" ? answer : {}) as Record<string, unknown>
+    const word = source.answer
+    // Sin tocar el enlace, sin palabra de las ofrecidas, o Cancel/Deny: nada sale.
+    if (!pages || pending.pageID === undefined || source.page !== true || typeof word !== "string" || !pending.words.includes(word)) {
+      finish(pending, { status: "cancelled" })
+      return
+    }
+    const pageID = pending.pageID
+    pending.busy = true
+    try {
+      if (!(await pages.verify(pageID, word))) {
+        finish(pending, { status: "cancelled" })
+        return
+      }
+      // «always»: la caja de escritorio pudo negar mientras se verificaba. Nada se toma ni se entrega ya.
+      if (pending.settled) return
+      if (pending.kind === "entry") {
+        const given = await pages.take(pageID)
+        const checked = given ? checkEntry(pending.fields, given) : { error: "no values" }
+        if ("error" in checked) {
+          finish(pending, { status: "cancelled" })
+          return
+        }
+        finish(pending, { status: "submitted", values: checked.values })
+        return
+      }
+      const items = pending.items.map((item) => ({ name: item.name, field: item.field, value: item.value }))
+      if (!(await pages.deliver(pageID, items))) {
+        finish(pending, { status: "cancelled" })
+        return
+      }
+      // El settle llega cuando la página pide los valores (pollMobile vigila `done`).
+      pending.delivered = true
+    } catch {
+      finish(pending, { status: "cancelled" })
+    } finally {
+      pending.busy = false
+    }
   }
 
   function lookup(requestID: unknown, directory: string): Pending | undefined {
@@ -303,9 +575,13 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
     return pending
   }
 
+  function byForm(formID: string): Pending | undefined {
+    return [...pendings.values()].find((item) => item.formID === formID)
+  }
+
   const port: CredUiPort = {
     requestEntry(input) {
-      return start<{ status: "submitted"; values: Record<string, string> } | { status: "cancelled" | "timeout" }>(
+      return start<{ status: "submitted"; values: Record<string, string> } | { status: "cancelled" | "timeout"; reason?: CredNoReason }>(
         {
           kind: "entry",
           sessionID: input.sessionID,
@@ -323,7 +599,7 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
       )
     },
     showValues(input) {
-      return start<{ status: "shown" | "cancelled" | "timeout"; reason?: "no-ui" }>(
+      return start<{ status: "shown" | "cancelled" | "timeout"; reason?: CredNoReason }>(
         {
           kind: "show",
           sessionID: input.sessionID,
@@ -339,7 +615,7 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
       )
     },
     askApproval(input) {
-      return start<{ status: "answered"; option: string; writes?: boolean } | { status: "cancelled" | "timeout" }>(
+      return start<{ status: "answered"; option: string; writes?: boolean } | { status: "cancelled" | "timeout"; reason?: CredNoReason }>(
         {
           kind: "approve",
           sessionID: input.sessionID,
@@ -361,7 +637,8 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
     claim(input, directory) {
       const pending = lookup(input?.requestID, directory)
       if (!pending) return { status: "gone" }
-      if (pending.formID !== undefined || pending.opening) return { status: "fallback" }
+      // Fallback mode: once the mobile form is open (or opening), the desktop/TUI can no longer claim.
+      if (!pending.always && (pending.formID !== undefined || pending.opening)) return { status: "fallback" }
       if (pending.claimed) return { status: "claimed" }
       pending.claimed = true
       clearTimeout(pending.fallbackTimer)
@@ -386,7 +663,7 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
       try {
         const pending = lookup(input?.requestID, directory)
         if (!pending) return { status: "gone" }
-        if (pending.formID !== undefined || pending.opening) return { status: "refused" }
+        if (!pending.always && (pending.formID !== undefined || pending.opening)) return { status: "refused" }
         if (!pending.claimed || !sameToken(pending.token, input.token)) return { status: "refused" }
         if (pending.kind === "entry") {
           const checked = checkEntry(pending.fields, input.fields)
@@ -426,28 +703,36 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
       }
     },
     formReplied(formID, answer) {
-      const pending = [...pendings.values()].find((item) => item.formID === formID)
+      const pending = byForm(formID)
       if (!pending) return false
+      pending.formAnswered = true
       try {
-        // Only entry opens a form (see onFallback): any other pending settles as cancelled.
-        if (pending.kind !== "entry") {
-          finish(pending, { status: "cancelled" })
+        if (pending.kind === "approve") {
+          // Refusal first: the option answered is the decision (checkApproval rejects anything not offered).
+          const checked = checkApproval(pending.options, answer, pending.writesCheckbox)
+          finish(pending, checked ? { status: "answered", option: checked.option, writes: checked.writes } : { status: "cancelled" })
           return true
         }
-        // The form is consumed by the answer: an invalid one settles as cancelled.
-        const checked = checkEntry(pending.fields, answer)
-        finish(pending, "error" in checked ? { status: "cancelled" } : { status: "submitted", values: checked.values })
+        if (pending.kind === "entry" || pending.kind === "show") {
+          void answerMobile(pending, answer)
+          return true
+        }
+        finish(pending, { status: "cancelled" })
       } catch {
         finish(pending, { status: "cancelled" })
       }
       return true
     },
     formCancelled(formID) {
-      const pending = [...pendings.values()].find((item) => item.formID === formID)
+      const pending = byForm(formID)
       if (!pending) return false
+      pending.formAnswered = true
       finish(pending, { status: "cancelled" })
       return true
     },
     size: () => pendings.size,
+    closeAll() {
+      for (const pending of [...pendings.values()]) finish(pending, { status: "cancelled" })
+    },
   }
 }

@@ -87,6 +87,17 @@ const CRED_REQUEST = {
   additionalProperties: false,
 }
 
+/**
+ * Evento `cred.settled`: la petición ya se resolvió (por el formulario del móvil o por otra UI). Las cajas de
+ * escritorio y TUI que la mostraban se cierran. Solo el ID.
+ */
+const CRED_SETTLED = {
+  type: OBJECT,
+  properties: { requestID: { type: STRING } },
+  required: ["requestID"],
+  additionalProperties: false,
+}
+
 /** Ámbito de los ajustes: `global` (opencode.json global) o `project` (el de este proyecto). */
 const SCOPE = { type: STRING, enum: ["global", "project"] }
 
@@ -180,6 +191,8 @@ export const UI_RPC_DEFINITION = {
     "plan.updated": { schema: PLAN_UPDATED },
     /** Petición de entrada, confirmación o aprobación de credenciales (solo metadatos; ver CRED_REQUEST). */
     "cred.request": { schema: CRED_REQUEST },
+    /** Petición de credenciales ya resuelta (cualquier vía): las cajas abiertas se cierran. Solo `requestID`. */
+    "cred.settled": { schema: CRED_SETTLED },
     /** Ajustes escritos (`settings.changed`), conflicto de escritura (`settings.conflict`) o fallo (`settings.failed`). */
     "settings.changed": { schema: SETTINGS_EVENT },
     "settings.conflict": { schema: SETTINGS_EVENT },

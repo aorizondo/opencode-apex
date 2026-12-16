@@ -5,6 +5,17 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+### Added
+- Mobile support for credential requests (`cred.mobile`, default on): the OpenCode mobile app answers `apex_cred_remove`, `apex_cred_reveal` and `apex_cred_proxy_open` with a native form (refusal first, no default), and `apex_cred_add`, `apex_cred_edit` and `apex_cred_show` with a native form plus a one-time page on the tunnel. The page shows one of eight words the person picks in the form; the daemon verifies it. `cred.mobile.mode` `fallback` (default) or `always`; `cred.mobile.showSeconds`. See [docs/CRED.md](docs/CRED.md#opencode-mobile-app).
+- Daemon: `/v1/credpages` control routes and a credential pages listener (`daemon/cred-pages.ts`), registered as protected. See [docs/ENDPOINTS.md](docs/ENDPOINTS.md).
+
+### Security
+- Removed the plain-text entry fallback: secret entry no longer opens a native form with a free-text field, because a typed secret became a stored form answer (sent in `form.replied`, possibly in push). Without a desktop, TUI or mobile answer, entry is refused with `no-ui`.
+
+### Fixed
+- Native forms opened for a credential request are cancelled (`session.form.cancel`) when the request settles, and the page closes with them.
+- Desktop and TUI dialogs for a credential request close on `cred.settled` when another channel answers first.
+
 ## [2.2.2] — 2026-12-16
 
 ### Docs

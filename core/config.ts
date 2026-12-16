@@ -118,6 +118,15 @@ export interface CredApprovalConfig {
   uses: number
 }
 
+export interface CredMobileConfig {
+  /** Formularios nativos y páginas de un solo uso para la app de OpenCode en el móvil. Off: sin formularios de credenciales. */
+  enabled: boolean
+  /** fallback: el móvil responde si ninguna UI reclama en 3 s. always: se abre ya, junto a la UI (gana la primera respuesta). */
+  mode: "fallback" | "always"
+  /** Segundos que la página móvil muestra los valores de un show. */
+  showSeconds: number
+}
+
 export interface CredConfig {
   /** Secretos más cortos no se redactan del fichero (ver core/cred.ts). */
   minLength: number
@@ -125,6 +134,7 @@ export interface CredConfig {
   group: string
   approval: CredApprovalConfig
   kdbx: CredKdbxConfig
+  mobile: CredMobileConfig
 }
 
 /** Servidores MCP que apex inyecta en la config de OpenCode (módulo `extras`, ver extras.ts). */
@@ -258,6 +268,13 @@ const credConfigSchema = z.object({
     })
     .default(() => ({ minutes: 15, uses: 0 })),
   kdbx: credKdbxConfigSchema.default(() => ({ ...DEFAULT_CRED_KDBX })),
+  mobile: z
+    .object({
+      enabled: z.boolean().default(true),
+      mode: z.enum(["fallback", "always"]).default("fallback"),
+      showSeconds: z.number().int().min(5).max(600).default(60),
+    })
+    .default(() => ({ enabled: true, mode: "fallback" as const, showSeconds: 60 })),
 })
 
 const envRecordSchema = z.record(z.string(), z.string())

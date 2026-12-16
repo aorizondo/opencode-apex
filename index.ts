@@ -29,6 +29,7 @@ import { apexConfigSchema, loadApexConfig, type ApexConfig } from "./core/config
 import { mapCredentialUse } from "./core/cred-migrate.js"
 import { createCredUi } from "./core/cred-ui.js"
 import { credProxyPort } from "./core/cred-proxy-client.js"
+import { credPagesPort } from "./core/cred-pages-client.js"
 import { daemonPaths } from "./daemon/shared.js"
 import { emit as busEmit } from "./core/bus.js"
 import { register as registerRedact, createDefaultRedactConfig, type RedactConfig } from "./redact.js"
@@ -224,7 +225,11 @@ export default Plugin.define({
       // apex es el único escritor del KDBX de credenciales (cred.ts): altas, cambios, proxies y redacción de
       // sus literales. Migración desde credential-use (core/cred-migrate.ts). Puerta de UI (core/cred-ui.ts) y
       // puerto de proxy (daemon). Sin UI conectada, o con modules.ui apagado, las peticiones se cancelan.
-      const credUi = createCredUi()
+      // Canal móvil (cred.mobile): formularios nativos y páginas de un solo uso del daemon (docs/CRED.md).
+      const credUi = createCredUi({
+        mobile: moduleConfigs.cred.mobile,
+        pages: credPagesPort({ version: VERSION, paths: daemonPaths() }),
+      })
       if (moduleConfigs.cred.enabled) {
         yield* registerCred(ctx, moduleConfigs.cred, {
           credentialUse: mapCredentialUse(

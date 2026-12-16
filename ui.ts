@@ -24,7 +24,7 @@ import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { commitRecord, listRecords, readRecord } from "./core/registry.js"
 import { resolveRootSessionID } from "./core/advisor-session.js"
-import { createForm, currentServer, getForm, serverJson } from "./core/ui-server.js"
+import { cancelForm, createForm, currentServer, getForm, serverJson } from "./core/ui-server.js"
 import { advanceAdvisorCandidate, muteAdvisorFor, resetAdvisorBreaker } from "./core/advisor-failover.js"
 import { breakerNotice, clashNotice, parseChoice, type BreakerChoice, type ClashChoice } from "./core/advisor-forms.js"
 import { renderSessionCard } from "./core/advisor-ask.js"
@@ -488,12 +488,20 @@ export function register(
 
     // `cred.request`: solo metadatos (CredRequestEvent). El formulario nativo se crea en la sesión de la petición.
     const emitCred = apexUi.events.emit as unknown as (name: "cred.request", data: CredRequestEvent) => Effect.Effect<void, unknown>
+    const emitCredSettled = apexUi.events.emit as unknown as (name: "cred.settled", data: { requestID: string }) => Effect.Effect<void, unknown>
     cred.attach({
       emit: (event) => {
         Effect.runFork(emitCred("cred.request", event).pipe(Effect.catchCause(() => Effect.void)))
       },
+      // Una petición resuelta (también por el formulario del móvil): las cajas abiertas se cierran.
+      emitSettled: (requestID) => {
+        Effect.runFork(emitCredSettled("cred.settled", { requestID }).pipe(Effect.catchCause(() => Effect.void)))
+      },
       openForm: (input) => createForm(serverJson(input.directory), input.sessionID, input.draft),
+      cancelForm: (input) => cancelForm(serverJson(input.directory), input.sessionID, input.formID, input.message),
     })
+    // Descarga o recarga del plugin: nada queda abierto (formularios, páginas, llamadas de herramienta en espera).
+    yield* Effect.addFinalizer(() => Effect.sync(() => cred.closeAll()))
 
     yield* Effect.logInfo(`[apex.ui] active (forms=${formsOn})`)
   }) as Effect.Effect<void, never, Scope.Scope>
