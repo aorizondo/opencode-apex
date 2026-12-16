@@ -271,6 +271,8 @@ export interface EventsOptions {
   readonly heartbeatMs?: number
   /** `GET /api/session/:id` → su location (null si no existe). Sin él, los eventos de sesión sin location se descartan. */
   readonly lookupSession?: (sessionID: string) => Promise<SessionLocation | null>
+  /** Suscripciones vivas tras cada alta o baja (mcp/idle-streams.ts abre y cierra el feed con ello). */
+  readonly onStreamsChanged?: (count: number) => void
 }
 
 export interface EventsServer {
@@ -490,6 +492,18 @@ export function createEvents(options: EventsOptions): EventsServer {
     const checked = checkArgs(name as EventName, args)
     if (!checked.ok) return error(id, INVALID_PARAMS, checked.error)
 
+    const stream: Stream = {
+      id,
+      name: name as EventName,
+      args: checked.value,
+      bucket: new TokenBucket(now),
+      dropped: 0,
+      cursor: seq,
+    }
+    streams.set(String(id), stream)
+    // Antes de mirar el cursor: si el feed estaba parado, este alta lo reabre y marca el hueco.
+    options.onStreamsChanged?.(streams.size)
+
     const cursor = typeof params.cursor === "string" ? params.cursor : null
     let truncated = gapPending
     let backlog: Entry[] = []
@@ -506,15 +520,6 @@ export function createEvents(options: EventsOptions): EventsServer {
       }
     }
 
-    const stream: Stream = {
-      id,
-      name: name as EventName,
-      args: checked.value,
-      bucket: new TokenBucket(now),
-      dropped: 0,
-      cursor: seq,
-    }
-    streams.set(String(id), stream)
     send({
       method: "notifications/events/active",
       params: {
@@ -531,7 +536,7 @@ export function createEvents(options: EventsOptions): EventsServer {
     if (typeof message.method === "string" && message.id === undefined) {
       if (message.method === "notifications/cancelled") {
         const params = isRecord(message.params) ? message.params : {}
-        streams.delete(String(params.requestId))
+        if (streams.delete(String(params.requestId))) options.onStreamsChanged?.(streams.size)
       }
       return
     }

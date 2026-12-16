@@ -335,6 +335,12 @@ function endpointOf(input: EndpointsInput): ServerEndpoint {
  * lanza mcp/apex-events.ts por stdio. No hay puerto ni recarga: el proceso lee el daemon al
  * conectar. Con workspace no se registra (stdio arrancaría dentro del workspace y los watchers
  * de automations no existen allí). Una entrada `apex` puesta a mano en la config manda.
+ *
+ * Un proceso por carpeta, y sin conexiones sin suscripciones: el feed de OpenCode y los callbacks
+ * se abren con la primera suscripción y se cierran tras la gracia (mcp/idle-streams.ts). No se
+ * agrupan en un servidor compartido: un proceso agrupado no recibe la carpeta del que se suscribe
+ * (events/stream no la trae), y el aislamiento por proyecto depende de APEX_DIRECTORY. OpenCode
+ * solo agrupa servidores locales con un cwd fijo.
  */
 export function registerAutomationsBridge(ctx: Plugin.Context, endpoint: () => ServerEndpoint): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {

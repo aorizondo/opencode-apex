@@ -5,9 +5,15 @@
  * de obsolescencia. Sin red ni OpenCode: el feed y el RPC son funciones inyectadas.
  */
 
+import { mkdtempSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 const { createEvents, checkArgs, typeMatches, excludedFromGlob, isForProject, TokenBucket, EVENT_TYPES, INGESTED_TYPE, turnMarker, isAutomationMessage } =
   await import(`${APEX}/mcp/events-core.ts`)
+const { createIdleStreams, IDLE_GRACE_MS } = await import(`${APEX}/mcp/idle-streams.ts`)
+const { callbackCursor, callbackTarget } = await import(`${APEX}/mcp/feed.ts`)
 const { createSessionCache, locationFromSessionBody, SESSION_CACHE_TTL_MS } = await import(`${APEX}/mcp/session-location.ts`)
 const { dropSecrets, capValue, idsOnly, redactEvents, STRING_CAP } = await import(`${APEX}/core/event-privacy.ts`)
 const { deprecated, resetDeprecations, EVENTS_DEPRECATION_KEY, EVENTS_DEPRECATION } = await import(`${APEX}/core/deprecation.ts`)
@@ -29,7 +35,7 @@ const SUB = "io.modelcontextprotocol/subscriptionId"
 const SECRET = "sk-secret-123"
 const redactText = (text: string) => text.replaceAll(SECRET, "[SECRET:key]")
 
-function harness(options: { down?: boolean; now?: number; lookup?: (sid: string) => Promise<any> } = {}) {
+function harness(options: { down?: boolean; now?: number; lookup?: (sid: string) => Promise<any>; onStreamsChanged?: (count: number) => void } = {}) {
   const out: Array<Record<string, any>> = []
   const logs: string[] = []
   const calls: unknown[] = []
@@ -40,6 +46,7 @@ function harness(options: { down?: boolean; now?: number; lookup?: (sid: string)
     now: () => now,
     heartbeatMs: 0,
     lookupSession: options.lookup,
+    onStreamsChanged: options.onStreamsChanged,
     send: (message: Record<string, any>) => out.push(message),
     log: (message: string) => logs.push(message),
     redact: async (items: unknown[]) => {
@@ -444,6 +451,66 @@ async function main() {
     check("marcador: step.ended no cierra el turno", turnMarker("session.step.ended", { sessionID: "s" }) === null)
     check("marcador: sin sessionID no hay marcador", turnMarker("session.step.ended", {}) === null)
     check("includeAutomationTurns debe ser booleano", !checkArgs("opencode.event", { type: "session.idle", includeAutomationTurns: "yes" }).ok)
+  }
+
+  console.log("\n15. Conexiones solo con suscripciones: arranque, gracia, parada y hueco")
+  {
+    const timers: Array<{ run: () => void; ms: number; cleared: boolean }> = []
+    const starts: AbortSignal[] = []
+    let h: ReturnType<typeof harness>
+    const idle = createIdleStreams({
+      start: (signal: AbortSignal) => starts.push(signal),
+      resumed: () => h.events.markGap(),
+      setTimer: (run: () => void, ms: number) => {
+        const timer = { run, ms, cleared: false }
+        timers.push(timer)
+        return timer
+      },
+      clearTimer: (timer: unknown) => {
+        ;(timer as { cleared: boolean }).cleared = true
+      },
+    })
+    h = harness({ onStreamsChanged: (count: number) => idle.subscriptionsChanged(count) })
+    const cancel = (id: number) => h.events.handle({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id } })
+    const active = () => notifications(h.out, "notifications/events/active").at(-1)
+
+    check("sin suscripciones: ninguna conexión", starts.length === 0 && !idle.running())
+    stream(h.events, 1, "opencode.event", { type: "session.idle", sessionID: "s1" })
+    check("la primera suscripción abre las conexiones", starts.length === 1 && idle.running() && !starts[0]!.aborted)
+    stream(h.events, 2, "callback.received", {})
+    check("una segunda suscripción no abre otra vez", starts.length === 1)
+    cancel(1)
+    check("baja con otra viva: no programa la parada", timers.length === 0 && idle.running())
+    cancel(2)
+    check("sin suscripciones: parada a la gracia", timers.length === 1 && timers[0]!.ms === IDLE_GRACE_MS && idle.running() && !starts[0]!.aborted)
+    timers[0]!.run()
+    check("tras la gracia: se cierran las conexiones", starts[0]!.aborted && !idle.running())
+
+    h.out.length = 0
+    stream(h.events, 3, "opencode.event", { type: "session.idle", sessionID: "s1" }, "E1.0")
+    check("reanudar: se abren otra vez", starts.length === 2 && idle.running())
+    check("reanudar desde un cursor: lleva truncated (hueco)", active()?.params?.truncated === true, active())
+
+    cancel(3)
+    stream(h.events, 4, "opencode.event", { type: "session.idle", sessionID: "s1" })
+    check("alta dentro de la gracia: cancela la parada y reutiliza", timers[1]!.cleared === true && starts.length === 2 && !starts[1]!.aborted)
+    cancel(4)
+    idle.close()
+    check("cierre: aborta y no vuelve a abrir", starts[1]!.aborted && !idle.running())
+    idle.subscriptionsChanged(1)
+    check("tras cerrar, una suscripción no abre", starts.length === 2)
+    h.events.close()
+  }
+  {
+    const cursor = callbackCursor()
+    check("cursor de callbacks vacío al empezar", cursor.after() === null)
+    cursor.observe({ seq: 41, callback: "cb1" })
+    cursor.observe({ callback: "sin-seq" })
+    const home = mkdtempSync(join(tmpdir(), "apex-idle-"))
+    writeFileSync(join(home, "daemon.json"), JSON.stringify({ port: 4321, token: "t" }))
+    // Reinicio del bucle de callbacks: el cursor sigue y la URL pide desde 41.
+    const target = callbackTarget(home, DIR, cursor.after())
+    check("callbacks: el cursor sobrevive y reanuda desde 41", cursor.after() === 41 && target?.url.endsWith("&after=41"), target?.url)
   }
 
   console.log("\n13. Tipos de evento publicados")

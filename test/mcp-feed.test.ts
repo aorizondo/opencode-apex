@@ -208,6 +208,7 @@ async function main() {
   console.log("\n1. Protocolo por stdio y suscripción")
   send({ id: 1, method: "server/discover", params: {} })
   check("discover responde", await until(() => messages.some((m) => m.id === 1 && m.result)))
+  check("sin suscripciones: ni feed ni callbacks conectados", feedConnections === 0 && callbackAuth.length === 0, { feedConnections, callbackAuth })
   send({ id: 2, method: "events/list", params: {} })
   check("events/list con cuatro tipos", await until(() => messages.some((m) => m.id === 2 && m.result?.events?.length === 4)))
   send({

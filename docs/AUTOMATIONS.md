@@ -111,7 +111,8 @@ redaction module is off) are not delivered.
 
 Callback messages stay until read (7 days). A stream delivers new ones from the moment it opens.
 To catch up after a gap or a restart, read them with `apex_callback_read`. The client replays at
-most the last hour. Callback bodies are untrusted: they arrive labelled as data.
+most the last hour. Callback bodies are untrusted: they arrive labelled as data. Callbacks that
+arrive while the server is idle (no subscription, see below) are delivered to the next subscriber.
 
 ## Handshakes (Slack url_verification, Meta hub.challenge)
 
@@ -124,6 +125,14 @@ n8n or a small relay that echoes the challenge and forwards the rest to `apex_ca
 - The server is one child process per OpenCode project, started by OpenCode from the `apex` MCP
   entry that apex writes (`endpoints.ts`, `mcpEntry`). It is not written when the project runs in a
   workspace.
+- The server is idle until an automation subscribes (2.2.2): it holds no connection to the
+  OpenCode event feed or to the daemon's callback stream. The first `events/stream` subscription
+  opens both; they close 5 minutes after the last subscription ends. A trigger that resumes from a
+  cursor across such a pause gets its next event with `truncated: true`, because events from the
+  pause were not read.
+- It is not shared across projects (`pool`): a shared process would not know which project a
+  subscription comes from (OpenCode sends no folder on `events/stream`), and the project filter
+  and privacy rules depend on it. OpenCode only pools local servers with a fixed `cwd` anyway.
 - The server password is never written into the config: the entry holds only the name of the
   variable, or the file and field, where OpenCode keeps it.
 - A user-defined MCP server named `apex` in the OpenCode config wins over apex's entry.

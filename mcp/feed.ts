@@ -117,6 +117,21 @@ export function readDaemonControl(home: string): { port: number; token: string }
   }
 }
 
+/**
+ * Último `seq` de callbacks recibido. Vive fuera del bucle SSE: sobrevive a las reconexiones y a
+ * las paradas de las conexiones (mcp/idle-streams.ts), y el daemon repite desde ahí.
+ */
+export function callbackCursor() {
+  let after: number | null = null
+  return {
+    after: () => after,
+    observe: (frame: unknown) => {
+      if (frame && typeof frame === "object" && typeof (frame as { seq?: unknown }).seq === "number")
+        after = (frame as { seq: number }).seq
+    },
+  }
+}
+
 /** Callbacks: el daemon empuja referencias desde el último `seq` conocido. */
 export function callbackTarget(home: string, directory: string, after: number | null): SseTarget | null {
   const control = readDaemonControl(home)

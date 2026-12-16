@@ -292,13 +292,12 @@ Both paths receive the same events; use whichever fits. An automation trigger:
   it still has (the last 500 events in memory, at most one hour old by default). Events from
   before a daemon restart are gone; the automation is told some may be missing (`truncated`).
 
-How it works: the apex daemon (see [ENDPOINTS.md](ENDPOINTS.md)) serves an MCP server with the
-Events extension (protocol `2026-07-28`) on 127.0.0.1, with its own token and a port that stays
-the same across restarts (`mcp.json`). The plugin registers it as `apex` with
-`{ type: "remote", protocol: "2026-07-28", oauth: false, codemode: false }` and forwards each
-accepted `events.ingest` to it. While apex is loaded the daemon stays up (a ping every minute),
-so automations can always be created. A server you named `apex` yourself takes precedence and
-the bridge stays off. Turn it off with `"modules": { "automations": false }`.
+How it works (since 2.1): apex registers a local stdio MCP server `apex` (`mcp/apex-events.ts`),
+one per project, with the Events extension (protocol `2026-07-28`). It reads accepted
+`events.ingest` calls and callbacks from the apex daemon (see [ENDPOINTS.md](ENDPOINTS.md)). Since
+2.2.2 it stays idle, with no connections, until an automation subscribes. A server you named `apex`
+yourself takes precedence and the bridge stays off. Turn it off with
+`"modules": { "automations": false }`. Details: [AUTOMATIONS.md](AUTOMATIONS.md#deployment-notes).
 
 ## Tools
 
