@@ -3,6 +3,17 @@
 All notable changes to `opencode-apex`. Format based on
 [Keep a Changelog](https://keepachangelog.com/); versioning follows [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+## [2.2.2] — 2026-12-16
+
+### Docs
+- [AUTOMATIONS.md](docs/AUTOMATIONS.md#deployment-notes) describes the idle server and why it is not pooled; the "How it works" of [EVENTS.md](docs/EVENTS.md) no longer describes the 2.0 daemon-served server.
+
+### Changed
+- The events MCP server (`mcp/apex-events.ts`, one per open folder) holds no connections while no automation subscribes. Its OpenCode event feed and daemon callback stream open with the first `events/stream` and close 5 minutes after the last one closes (`mcp/idle-streams.ts`). With N folders open and no automations, the N event-bus readers are gone. Callbacks that arrive while the stream is closed are not lost: the callback cursor survives the restart and the daemon replays from there when a subscription returns. The first event after a restart carries `truncated: true`, because the events of the gap did not pass through the feed.
+- The events server is not pooled across folders on purpose: a shared process gets no caller folder on `events/stream`, and routing and project isolation depend on `APEX_DIRECTORY`. OpenCode pools local servers only with a fixed cwd. See [endpoints.ts](endpoints.ts).
+
 ## [2.2.1] — 2026-12-11
 
 ### Fixed
