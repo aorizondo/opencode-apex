@@ -5,6 +5,8 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.3.0-beta.4] — 2026-12-17
+
 ### Fixed
 - `callback.received` triggers and subscriptions matched only the callback id, so `args.callback: "<name>"` never fired. They now match the id or the name. Messages carry `name`; stored messages without it still match by id.
 
