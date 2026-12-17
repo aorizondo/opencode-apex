@@ -5,6 +5,10 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.3.0-beta.1] — 2026-12-16
+
+Pre-release (`next`). Includes the unreleased 2.3.0-beta.0 (mobile credential requests).
+
 ### Added
 - Mobile support for credential requests (`cred.mobile`, default on): the OpenCode mobile app answers `apex_cred_remove`, `apex_cred_reveal` and `apex_cred_proxy_open` with a native form (refusal first, no default), and `apex_cred_add`, `apex_cred_edit` and `apex_cred_show` with a native form plus a one-time page on the tunnel. The page shows one of eight words the person picks in the form; the daemon verifies it. `cred.mobile.mode` `fallback` (default) or `always`; `cred.mobile.showSeconds`. See [docs/CRED.md](docs/CRED.md#opencode-mobile-app).
 - Daemon: `/v1/credpages` control routes and a credential pages listener (`daemon/cred-pages.ts`), registered as protected. See [docs/ENDPOINTS.md](docs/ENDPOINTS.md).
