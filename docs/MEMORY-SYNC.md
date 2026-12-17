@@ -59,9 +59,13 @@ the loser fetches and merges again (up to 3 times, then waits for the next tick)
 ## Safety
 
 - **Deletion guard**: a cycle that would remove more than 25 % of the remote items or more than 3 pages is not
-  pushed. `/memory-sync status` says so; check the wiki, then run `/memory-sync force`.
+  pushed. You get one note in the next idle session and `/memory-sync status` says so; incoming changes are still
+  applied. Check the wiki, then run `/memory-sync force` if the deletions are intended.
 - **Secrets**: every outgoing file and the incoming `orders.json` go through the redact patterns. A file with a hit is
-  skipped (logged), never pushed or applied.
+  skipped (logged), never pushed or applied. With `modules.redact` off the scan cannot be trusted, so the machine
+  only **pulls** (nothing is pushed); `/memory-sync status` shows `push disabled: redact module off`.
+- **Copies**: before sync overwrites or deletes a local page (or `orders.json`) with an incoming version, the old file
+  is kept in `<wiki>/.history/`. Symlinks in the wiki are never read or pushed.
 - **Incoming files**: only the synced names; plain files only (no symlinks or submodules); 64 KB per file; 2000
   files at most. A name that differs only in case from a local page merges into the local name.
 

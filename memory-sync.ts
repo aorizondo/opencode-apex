@@ -47,6 +47,9 @@ export const WRITE_QUIET_MS = 2 * 60_000
 export const WRITE_TICK_MS = 60_000
 const STARTUP_DELAY_MS = 5_000
 
+/** Shown in `/memory-sync status` and in the state file when the machine only pulls. */
+export const PUSH_DISABLED_NO_REDACT = "redact module off"
+
 const CELL_KEY = Symbol.for("apex.memory-sync.v1")
 
 interface SyncCell {
@@ -56,6 +59,8 @@ interface SyncCell {
   /** Notice for the person, delivered on the next idle root session. */
   notice?: string
   handledMtime: number
+  /** The pull-only warning is logged once per process. */
+  warnedNoRedact?: boolean
 }
 
 function defaultCell(): SyncCell {
@@ -99,9 +104,19 @@ export function createController(
   paths: SyncPaths,
   cell: SyncCell,
   log: (level: "info" | "warn" | "error", text: string) => void,
-  extra: { gitTimeoutMs?: number } = {},
+  extra: { gitTimeoutMs?: number; redactOn?: () => boolean } = {},
 ): SyncController {
   const scan = makeSecretScanner((text) => redactHandler?.({ text, mode: "strict" })?.redacted)
+  // Without the redact engine the outgoing scan only sees [SECRET: markers, so nothing may leave the machine: pull only.
+  const redactOn = extra.redactOn ?? (() => redactHandler != null)
+  const pushDisabled = (): string | undefined => {
+    if (redactOn()) return undefined
+    if (!cell.warnedNoRedact) {
+      cell.warnedNoRedact = true
+      log("warn", "the redact module is off: sync is pull-only (nothing is pushed). Turn modules.redact on to push.")
+    }
+    return PUSH_DISABLED_NO_REDACT
+  }
   const run = (trigger: CycleTrigger, force = false): Promise<CycleResult> => {
     if (cell.running) return Promise.resolve({ status: "skipped", detail: "a sync is already running", added: 0, removed: 0 })
     const seen = newestSyncedMtime(paths.wikiDir)
@@ -112,6 +127,7 @@ export function createController(
         log,
         busy: () => isConsolidationActive(),
         scan,
+        pushDisabled,
         alert: (text) => {
           cell.notice = text
         },
@@ -132,7 +148,7 @@ export function createController(
   }
   return {
     run,
-    status: () => statusText(config, readSyncState(paths.stateDir), Date.now(), cell.running !== undefined),
+    status: () => statusText(config, readSyncState(paths.stateDir), Date.now(), cell.running !== undefined, redactOn() ? "" : PUSH_DISABLED_NO_REDACT),
     writeTick: async (now = Date.now()) => {
       const newest = newestSyncedMtime(paths.wikiDir)
       if (newest <= cell.handledMtime || now - newest < WRITE_QUIET_MS) return undefined

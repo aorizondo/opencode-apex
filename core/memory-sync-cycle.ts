@@ -8,7 +8,8 @@
  * No network call ever runs inside a lock: git runs before the snapshot and after the apply, never within them.
  */
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { randomUUID } from "node:crypto"
+import { copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { scanProposal } from "./learn-scan.js"
 import { ordersFile } from "./memory-orders.js"
@@ -35,7 +36,7 @@ import {
 } from "./memory-sync-git.js"
 import { withFileLock } from "./registry.js"
 import { stateDirectory } from "./server-endpoint.js"
-import { mtimeMs, withWikiLock, writeAtomic } from "./wiki.js"
+import { backupPage, mtimeMs, withWikiLock, writeAtomic } from "./wiki.js"
 
 /** `<state>/apex/memory-sync`: lease, state.json and the bare clone live here. */
 export function memorySyncDirectory(base: string = stateDirectory()): string {
@@ -72,6 +73,8 @@ export interface SyncState {
   lastError?: string
   /** Set while the deletion guard refuses a push; cleared by a good cycle. */
   guard?: { reason: string; at: number }
+  /** Set while this machine only pulls (no way to scan outgoing files for secrets). */
+  pushDisabled?: string
   /** Last good cycle, for `/memory-sync status`. */
   last?: { pushed: boolean; added: number; removed: number; applied: number }
 }
@@ -105,8 +108,13 @@ export interface CycleDeps {
   readonly busy?: () => boolean
   /** Returns a reason when the text holds a secret (outgoing files and incoming orders). */
   readonly scan?: (text: string) => string | undefined
-  /** Called once when the auth fails (the module turns it into a notice for the person). */
+  /** Called once when the auth fails or the deletion guard first trips (the module turns it into a notice for the person). */
   readonly alert?: (text: string) => void
+  /**
+   * A reason when this machine must not push (pull-only): the outgoing secret scan cannot be trusted, e.g. the redact
+   * module is off. Incoming changes are still applied.
+   */
+  readonly pushDisabled?: () => string | undefined
   readonly gitTimeoutMs?: number
   readonly pid?: number
   /** Test seam: called at named points of the cycle (a crash is a throw). */
@@ -129,44 +137,82 @@ function pidAlive(pid: number): boolean {
   }
 }
 
-function readLease(file: string): { pid: number; ts: number } | undefined {
+interface Lease {
+  readonly pid: number
+  readonly ts: number
+  /** Random per acquisition: only the holder refreshes or releases it. */
+  readonly token?: string
+}
+
+function readLease(file: string): Lease | undefined {
   try {
-    const raw = JSON.parse(readFileSync(file, "utf8")) as { pid?: unknown; ts?: unknown }
-    return typeof raw.pid === "number" && typeof raw.ts === "number" ? { pid: raw.pid, ts: raw.ts } : undefined
+    const raw = JSON.parse(readFileSync(file, "utf8")) as { pid?: unknown; ts?: unknown; token?: unknown }
+    if (typeof raw.pid !== "number" || typeof raw.ts !== "number") return undefined
+    return { pid: raw.pid, ts: raw.ts, ...(typeof raw.token === "string" ? { token: raw.token } : {}) }
   } catch {
     return undefined
   }
 }
 
-/** Takes the lease or says it is held (never waits). Stale after 10 min or when its process is gone. */
-export function acquireLease(stateDir: string, now: number, pid: number = process.pid): boolean {
+const leaseAlive = (lease: Lease | undefined, now: number): boolean => lease !== undefined && now - lease.ts < LEASE_STALE_MS && pidAlive(lease.pid)
+
+/**
+ * Takes the lease and returns its token, or undefined when it is held (never waits). Stale after 10 min or when
+ * its process is gone. The lease appears with one atomic step (a hard link of a private temp file, which fails if
+ * the lease exists); a stale one is moved aside, not deleted, so a fresh lease taken in the same instant by
+ * another process is put back instead of destroyed; and the winner re-reads the file and backs off if it is not ours.
+ */
+export function acquireLease(stateDir: string, now: number, pid: number = process.pid): string | undefined {
   mkdirSync(stateDir, { recursive: true })
   const file = leaseFile(stateDir)
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      writeFileSync(file, JSON.stringify({ pid, ts: now }), { flag: "wx" })
-      return true
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
-      const held = readLease(file)
-      if (held && now - held.ts < LEASE_STALE_MS && pidAlive(held.pid)) return false
-      rmSync(file, { force: true })
+  const token = randomUUID()
+  const mine = join(stateDir, `sync.lease.${pid}.${token}.tmp`)
+  writeFileSync(mine, JSON.stringify({ pid, ts: now, token }))
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        linkSync(mine, file)
+        // Another process may have replaced it in between: the lease is ours only if the file says so.
+        return readLease(file)?.token === token ? token : undefined
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+      }
+      if (leaseAlive(readLease(file), now)) return undefined
+      const grave = join(stateDir, `sync.lease.stale-${pid}-${randomUUID()}`)
+      try {
+        renameSync(file, grave)
+      } catch {
+        continue // somebody else removed it first: try to create again
+      }
+      if (leaseAlive(readLease(grave), now)) {
+        // We moved a live lease (it was replaced after our check): give it back and back off.
+        try {
+          linkSync(grave, file)
+        } catch {
+          // the file exists again: that holder is the live one
+        }
+        rmSync(grave, { force: true })
+        return undefined
+      }
+      rmSync(grave, { force: true })
     }
+    return undefined
+  } finally {
+    rmSync(mine, { force: true })
   }
-  return false
 }
 
-function refreshLease(stateDir: string, now: number, pid: number): void {
+function refreshLease(stateDir: string, now: number, pid: number, token: string): void {
   try {
-    writeFileSync(leaseFile(stateDir), JSON.stringify({ pid, ts: now }))
+    if (readLease(leaseFile(stateDir))?.token !== token) return
+    writeAtomic(leaseFile(stateDir), JSON.stringify({ pid, ts: now, token }))
   } catch {
     // best effort: the lease only prevents overlapping cycles
   }
 }
 
-function releaseLease(stateDir: string, pid: number): void {
-  const held = readLease(leaseFile(stateDir))
-  if (held && held.pid !== pid) return
+function releaseLease(stateDir: string, token: string): void {
+  if (readLease(leaseFile(stateDir))?.token !== token) return
   rmSync(leaseFile(stateDir), { force: true })
 }
 
@@ -219,7 +265,7 @@ export function snapshotLocal(wikiDir: string): LocalSnapshot {
       const file = join(wikiDir, rel)
       if (!existsSync(file)) continue
       try {
-        const info = statSync(file)
+        const info = lstatSync(file) // a symlink is not a plain file: never followed
         if (!info.isFile()) {
           frozen.set(rel, "not a plain file")
         } else if (files.size >= INCOMING_MAX_FILES) {
@@ -320,6 +366,8 @@ interface Plan {
   readonly pushed: string | null
   readonly added: number
   readonly removed: number
+  /** Why nothing was pushed although M differs from R: the guard tripped, or this machine is pull-only. */
+  readonly blocked?: { readonly kind: "guard" | "disabled"; readonly reason: string }
 }
 
 /** One sync cycle. Never throws: every failure is a `failed` result and a state update. */
@@ -341,7 +389,8 @@ export async function runCycle(config: SyncConfig, paths: SyncPaths, deps: Cycle
       return skipped(`backing off after ${state.failures} failure(s), next try ${new Date(state.backoffUntil).toISOString()}`)
     }
   }
-  if (!acquireLease(paths.stateDir, now(), pid)) return skipped("another sync is running")
+  const lease = acquireLease(paths.stateDir, now(), pid)
+  if (lease === undefined) return skipped("another sync is running")
 
   const remote: GitRemote = {
     gitDir: join(paths.stateDir, "repo.git"),
@@ -357,7 +406,7 @@ export async function runCycle(config: SyncConfig, paths: SyncPaths, deps: Cycle
     let rejectedPush = false
 
     for (let attempt = 1; attempt <= MAX_PUSH_ATTEMPTS; attempt++) {
-      refreshLease(paths.stateDir, now(), pid)
+      refreshLease(paths.stateDir, now(), pid, lease)
       // Step 1: fetch (clone on first run, reclone when broken).
       const { sha: origin, recloned } = await fetchRemote(remote)
       if (recloned) log("info", "memory sync: bare clone (re)created")
@@ -410,14 +459,15 @@ export async function runCycle(config: SyncConfig, paths: SyncPaths, deps: Cycle
       }
       for (const path of frozen.keys()) merged.delete(path)
 
-      if (!options.force) {
+      // A blocked push (pull-only machine, deletion guard) still applies the incoming changes: M never deletes a
+      // file the remote did not delete or the person did not already delete, and every overwrite keeps a .history copy.
+      let blocked: Plan["blocked"]
+      const disabled = deps.pushDisabled?.()
+      if (disabled) {
+        blocked = { kind: "disabled", reason: disabled }
+      } else if (!options.force) {
         const guard = deletionGuard(remoteFiles, merged)
-        if (!guard.ok) {
-          const reason = `${guard.reason ?? "too many deletions"}; run /memory-sync force to push anyway`
-          writeSyncState(paths.stateDir, { ...state, guard: { reason, at: now() } })
-          log("warn", `memory sync: not pushed, ${reason}`)
-          return { status: "guard", detail: reason, added: 0, removed: 0 }
-        }
+        if (!guard.ok) blocked = { kind: "guard", reason: `${guard.reason ?? "too many deletions"}; run /memory-sync force to push anyway` }
       }
 
       // Step 5: commit and push when M differs from R.
@@ -427,7 +477,7 @@ export async function runCycle(config: SyncConfig, paths: SyncPaths, deps: Cycle
         if (text !== theirs) changes.set(folded.real.get(path) ?? path, text)
       }
       let pushed: string | null = null
-      if (changes.size > 0) {
+      if (changes.size > 0 && !blocked) {
         const message = `sync: ${config.machine} +${result.added} -${result.removed}`
         const commit = await buildCommit(remote, { parent: origin, dir, changes, machine: config.machine, message })
         try {
@@ -444,7 +494,7 @@ export async function runCycle(config: SyncConfig, paths: SyncPaths, deps: Cycle
         await deps.hook?.("after-push")
       }
       rejectedPush = false
-      plan = { merged, noApply, local, commit: pushed ?? origin, pushed, added: result.added, removed: result.removed }
+      plan = { merged, noApply, local, commit: pushed ?? origin, pushed, added: result.added, removed: result.removed, ...(blocked ? { blocked } : {}) }
       break
     }
 
@@ -458,16 +508,30 @@ export async function runCycle(config: SyncConfig, paths: SyncPaths, deps: Cycle
     const applied = applyMerged(paths.wikiDir, plan, (text) => log("warn", `memory sync: ${text}`))
 
     // Step 7: state. A crash between 5 and here is safe: the next cycle merges again against the old base.
+    const guarded = plan.blocked?.kind === "guard" ? plan.blocked : undefined
+    const disabledPush = plan.blocked?.kind === "disabled" ? plan.blocked : undefined
+    const lastOkAt = guarded ? state.lastOkAt : now()
     const next: SyncState = {
       ...(plan.commit ? { lastSyncedCommit: plan.commit } : state.lastSyncedCommit ? { lastSyncedCommit: state.lastSyncedCommit } : {}),
-      lastOkAt: now(),
+      ...(lastOkAt !== undefined ? { lastOkAt } : {}),
       lastAttemptAt: state.lastAttemptAt,
       failures: 0,
       authFailed: false,
+      ...(guarded ? { guard: { reason: guarded.reason, at: state.guard?.at ?? now() } } : {}),
+      ...(disabledPush ? { pushDisabled: disabledPush.reason } : {}),
       last: { pushed: plan.pushed !== null, added: plan.added, removed: plan.removed, applied: applied.count },
     }
     writeSyncState(paths.stateDir, next)
-    const detail = `${plan.pushed ? `pushed +${plan.added} -${plan.removed}` : "nothing to push"}, ${applied.count} local file(s) updated`
+    const updated = `${applied.count} local file(s) updated`
+    if (guarded) {
+      // One notice per trip, like an auth failure: the guard keeps refusing quietly until the person decides.
+      if (!state.guard) deps.alert?.(`memory sync: not pushed, ${guarded.reason}. Incoming changes were applied. Check the wiki, then run /memory-sync force if the deletions are intended.`)
+      log("warn", `memory sync: not pushed, ${guarded.reason}; ${updated}`)
+      return { status: "guard", detail: `${guarded.reason} (${updated} from the remote)`, commit: plan.commit, added: 0, removed: 0, ...(applied.newestMtime > 0 ? { appliedMtime: applied.newestMtime } : {}) }
+    }
+    const detail = disabledPush
+      ? `pull only (push disabled: ${disabledPush.reason}), ${updated}`
+      : `${plan.pushed ? `pushed +${plan.added} -${plan.removed}` : "nothing to push"}, ${updated}`
     log("info", `memory sync: ok, ${detail}`)
     return {
       status: "ok",
@@ -481,7 +545,7 @@ export async function runCycle(config: SyncConfig, paths: SyncPaths, deps: Cycle
   } catch (error) {
     return failCycle(config, paths, deps, state, error)
   } finally {
-    releaseLease(paths.stateDir, pid)
+    releaseLease(paths.stateDir, lease)
   }
 }
 
@@ -523,6 +587,25 @@ function readIfExists(file: string): string | null {
 }
 
 /**
+ * Copy of a local file kept before the sync replaces or deletes it (`<wiki>/.history/<rel>.<stamp>`, the wiki
+ * backup helper; orders.json, which that helper does not cover, gets the same name pattern). Best effort.
+ */
+function keepCopy(wikiDir: string, rel: string, warn: (text: string) => void): void {
+  try {
+    if (rel === "orders.json") {
+      const file = join(wikiDir, rel)
+      if (!existsSync(file)) return
+      mkdirSync(join(wikiDir, ".history"), { recursive: true })
+      copyFileSync(file, join(wikiDir, ".history", `orders.json.${Date.now()}`))
+    } else {
+      backupPage(wikiDir, rel)
+    }
+  } catch (error) {
+    warn(`could not keep a copy of ${rel} before changing it: ${describe(error)}`)
+  }
+}
+
+/**
  * Writes the merged tree into the wiki. Under the wiki lock, for every file with M ≠ L: re-read Lnow and, when it
  * is not L, write merge(L, Lnow, M) instead; delete only when Lnow == L. Orders go through `withFileLock(ordersFile)`
  * and keep the local session and project orders (the merged orders.json is the global-only view).
@@ -548,6 +631,7 @@ function applyMerged(wikiDir: string, plan: Plan, warn: (text: string) => void):
           if (result.orders.length === 0 && current === null) return
           const json = ordersJson(result.orders)
           if (json === current) return
+          if (current !== null) keepCopy(wikiDir, path, warn)
           writeAtomic(file, json)
           wrote(path)
         })
@@ -557,6 +641,7 @@ function applyMerged(wikiDir: string, plan: Plan, warn: (text: string) => void):
       const current = readIfExists(file)
       const merged = current === snap ? target : path.startsWith("entities/") ? mergeEntityPage(snap, current, target) : mergeLogFile(snap, current, target)
       if (merged === current) continue
+      if (current !== null) keepCopy(wikiDir, path, warn)
       if (merged === null) {
         try {
           unlinkSync(file)
@@ -584,12 +669,15 @@ const ago = (at: number | undefined, now: number): string => {
 }
 
 /** Text of `/memory-sync status`. */
-export function statusText(config: SyncConfig, state: SyncState, now: number, running: boolean): string {
+export function statusText(config: SyncConfig, state: SyncState, now: number, running: boolean, pushDisabled?: string): string {
   const lines = [
     `[apex · memory sync] ${running ? "running now" : "idle"} · ${config.machine} ↔ ${config.repo} (${config.branch}:${config.dir})`,
     `last ok: ${ago(state.lastOkAt, now)}${state.last ? ` (${state.last.pushed ? `pushed +${state.last.added} -${state.last.removed}` : "nothing to push"}, ${state.last.applied} local file(s) updated)` : ""}`,
     `every ${config.intervalMinutes} min, and 2 min after the last wiki write`,
   ]
+  // `pushDisabled` is the live answer when the caller knows it ("" = push is available); the saved flag may be old.
+  const disabled = pushDisabled === undefined ? state.pushDisabled : pushDisabled
+  if (disabled) lines.push(`push disabled: ${disabled} (this machine only pulls)`)
   if (state.authFailed) lines.push("AUTH FAILED: fix the git credentials of this machine, then run /memory-sync now")
   if (state.guard) lines.push(`NOT PUSHED (${ago(state.guard.at, now)}): ${state.guard.reason}`)
   if (state.failures > 0) {

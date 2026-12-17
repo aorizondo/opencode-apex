@@ -72,7 +72,7 @@ Git runs through async `spawn` (pattern of core/daemon-client.ts), never `execSy
 
 - One `withWikiLock(dir)` (short, in-process + cross-process) around `upsertEntity`, `appendLog`, `rewritePage`,
   the rollbacks (core/learn-store.ts undo paths) and the sync apply step.
-- Librarian `rewrite` (learn.ts): refuse when the page mtime is newer than the pass start ("page changed, re-read").
+- Librarian `rewrite` (learn.ts): refuse when the page mtime is newer than the pass start ("page changed during this pass; skip it", no retry).
   Sync is deferred while a pass is active.
 - `undoEntityWrite`: when sync touched the page after the backup (mtime newer than the backup), fall back to
   `undoBullet` instead of restoring the whole page.

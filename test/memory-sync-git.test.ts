@@ -220,10 +220,18 @@ try {
     return out
   }
   const remoteFiles = (bare: string): string[] => sh(root, `--git-dir=${bare}`, "ls-tree", "-r", "--name-only", "main").split("\n").sort()
+  const safeFiles = (bare: string): string[] => {
+    try {
+      return remoteFiles(bare)
+    } catch {
+      return [] // empty branch: nothing was ever pushed
+    }
+  }
   const remoteText = (bare: string, rel: string): string => sh(root, `--git-dir=${bare}`, "show", `main:${rel}`)
   const count = (haystack: string | null, needle: string): number => (haystack ?? "").split(needle).length - 1
   const fact = (m: Machine, name: string, line: string) => W.upsertEntity(m.wiki, name, "facts", line, new Date(), "agent")
   const stateOf = (m: Machine) => C.readSyncState(m.state)
+  const readSyncStatus = (ctl: { status(): string }): string => ctl.status()
 
   console.log("\n## cycle: alternating writes converge")
   {
@@ -353,15 +361,22 @@ try {
     await run(A)
     await run(B)
     for (const n of ["P1", "P2", "P3", "P4", "P5"]) rmSync(join(B.wiki, "entities", `${n}.md`))
-    const tripped = await run(B)
+    fact(A, "Q1", "arrives while B is blocked")
+    await run(A)
+    const alerts: string[] = []
+    const tripped = await run(B, "command", { alert: (t: string) => alerts.push(t) })
     check("the guard refuses the push", tripped.status === "guard" && /force/.test(tripped.detail), JSON.stringify(tripped))
-    check("remote untouched", remoteFiles(bare).filter((f) => f.startsWith("wiki/entities/")).length === 6)
+    check("the person is told once, with the way out", alerts.length === 1 && /memory-sync force/.test(alerts[0] ?? "") && /not pushed/.test(alerts[0] ?? ""), JSON.stringify(alerts))
+    check("incoming changes are still applied while the push is blocked", text(B, "entities/Q1.md")?.includes("arrives while B is blocked") === true && /1 local file/.test(tripped.detail), JSON.stringify(tripped))
+    check("the pending deletions stay pending (not resurrected locally)", text(B, "entities/P1.md") === null && text(B, "entities/P6.md") !== null)
+    check("a repeat trip does not notify again", ((await run(B, "command", { alert: (t: string) => alerts.push(t) })).status === "guard") && alerts.length === 1)
+    check("remote untouched by the blocked push", remoteFiles(bare).filter((f) => f.startsWith("wiki/entities/")).length === 7)
     check("local files untouched", text(B, "entities/P6.md") !== null && text(B, "entities/P1.md") === null)
     check("status says /memory-sync force", /memory-sync force/.test(C.statusText(B.config, stateOf(B), Date.now(), false)))
     const still = await run(B, "interval")
     check("an interval cycle keeps refusing", still.status === "guard")
     const forced = await run(B, "command", {}, true)
-    check("force pushes once", forced.status === "ok" && remoteFiles(bare).filter((f) => f.startsWith("wiki/entities/")).length === 1, JSON.stringify(forced))
+    check("force pushes once", forced.status === "ok" && remoteFiles(bare).filter((f) => f.startsWith("wiki/entities/")).length === 2, JSON.stringify(forced))
     check("the guard flag is cleared", stateOf(B).guard === undefined)
     await run(A)
     check("A follows the forced deletion", text(A, "entities/P1.md") === null && text(A, "entities/P6.md") !== null)
@@ -460,6 +475,7 @@ try {
     await run(A)
     const aOrders = JSON.parse(text(A, "orders.json") ?? "[]") as Array<{ id: string; scope: string }>
     check("A receives the new global and still has its local ones", aOrders.length === 4 && aOrders.some((o) => o.id === g2.id) && aOrders.filter((o) => o.scope !== "global").length === 2, JSON.stringify(aOrders))
+    check("an incoming orders.json overwrite keeps a copy in .history", existsSync(join(A.wiki, ".history")) && readdirSync(join(A.wiki, ".history")).some((n) => n.startsWith("orders.json.")))
     check("remote orders never grow a session or project order", (JSON.parse(remoteText(bare, "wiki/orders.json")) as Array<{ scope: string }>).every((o) => o.scope === "global"))
     // removing a global order propagates
     O.removeOrder(B.wiki, g1.id)
@@ -558,7 +574,7 @@ try {
     const { url, bare } = newRemote()
     const A = machine("pc", url)
     const cell = { owner: undefined, running: undefined, handledMtime: 0 } as any
-    const ctl = M.createController(A.config, { wikiDir: A.wiki, stateDir: A.state }, cell, (l: string, t: string) => logs.push(`${l}: ${t}`), { gitTimeoutMs: 30_000 })
+    const ctl = M.createController(A.config, { wikiDir: A.wiki, stateDir: A.state }, cell, (l: string, t: string) => logs.push(`${l}: ${t}`), { gitTimeoutMs: 30_000, redactOn: () => true })
     check("write tick does nothing on an empty wiki", (await ctl.writeTick(Date.now() + 10 * 60_000)) === undefined)
     fact(A, "Ana", "tick fact")
     const newest = C.newestSyncedMtime(A.wiki)
@@ -570,6 +586,76 @@ try {
     check("two runs in one process never overlap", both.filter((r: any) => r.status === "skipped").length >= 1)
     check("status text", /last ok: (just now|\d+ min ago)/.test(ctl.status()))
     check("the result text starts with the apex tag", M.resultText(fired).startsWith("[apex · memory sync] ok"))
+  }
+
+  console.log("\n## cycle: pull-only machine (no way to scan outgoing files)")
+  {
+    const { bare, url } = newRemote()
+    const A = machine("pc", url)
+    const B = machine("srv", url)
+    fact(A, "FromA", "pushed by A")
+    await run(A)
+    fact(B, "Local", "stays on B")
+    const pull = await run(B, "command", { pushDisabled: () => "redact module off" })
+    check("incoming pages are applied", pull.status === "ok" && /pull only/.test(pull.detail) && text(B, "entities/FromA.md")?.includes("pushed by A") === true, JSON.stringify(pull))
+    check("nothing leaves the machine", !remoteFiles(bare).includes("wiki/entities/Local.md") && pull.pushed === undefined)
+    check("state and status say push is disabled", stateOf(B).pushDisabled === "redact module off" && /push disabled: redact module off/.test(C.statusText(B.config, stateOf(B), Date.now(), false)))
+    const back = await run(B)
+    check("with push available again, the local page goes out and the flag clears", back.status === "ok" && remoteFiles(bare).includes("wiki/entities/Local.md") && stateOf(B).pushDisabled === undefined, JSON.stringify(back))
+
+    // the module: redact off → pull only, one warning, status line
+    const M = await import(`${APEX}/memory-sync.ts`)
+    const bare2 = newRemote()
+    const P = machine("pc", bare2.url)
+    fact(P, "OnlyLocal", "never pushed")
+    const warns: string[] = []
+    const cell = { owner: undefined, running: undefined, handledMtime: 0 } as any
+    const ctl = M.createController(P.config, { wikiDir: P.wiki, stateDir: P.state }, cell, (l: string, t: string) => warns.push(`${l}: ${t}`), { gitTimeoutMs: 30_000, redactOn: () => false })
+    const r1 = await ctl.run("command")
+    await ctl.run("command")
+    check("controller with redact off is pull-only", r1.status === "ok" && /pull only/.test(r1.detail) && safeFiles(bare2.bare).length === 0, JSON.stringify(r1))
+    check("the pull-only warning is logged once", warns.filter((w) => /pull-only/.test(w)).length === 1, JSON.stringify(warns))
+    check("status shows push disabled: redact module off", /push disabled: redact module off/.test(ctl.status()))
+    const live = M.createController(P.config, { wikiDir: P.wiki, stateDir: P.state }, { owner: undefined, running: undefined, handledMtime: 0 } as any, () => {}, { gitTimeoutMs: 30_000, redactOn: () => true })
+    check("with the redact engine on, status has no such line and push works", !/push disabled/.test(readSyncStatus(live)) && (await live.run("command")).pushed !== undefined)
+  }
+
+  console.log("\n## cycle: lease takeover, symlinks, copies in .history")
+  {
+    const dirL = join(root, `lease-${++counter}`)
+    const token = C.acquireLease(dirL, Date.now())
+    check("first acquire returns a token", typeof token === "string")
+    check("a second acquire never waits and never takes it", C.acquireLease(dirL, Date.now()) === undefined)
+    check("the lease file carries the holder's token", JSON.parse(readFileSync(join(dirL, "sync.lease"), "utf8")).token === token)
+    const foreign = JSON.stringify({ pid: process.pid, ts: Date.now(), token: "someone-else" })
+    writeFileSync(join(dirL, "sync.lease"), foreign)
+    check("a live foreign lease is left alone", C.acquireLease(dirL, Date.now()) === undefined && readFileSync(join(dirL, "sync.lease"), "utf8") === foreign)
+    writeFileSync(join(dirL, "sync.lease"), JSON.stringify({ pid: process.pid, ts: Date.now() - 11 * 60_000 }))
+    const taken = C.acquireLease(dirL, Date.now())
+    check("a stale lease is replaced and the new token is the file's", typeof taken === "string" && JSON.parse(readFileSync(join(dirL, "sync.lease"), "utf8")).token === taken)
+    check("no temp or grave files are left behind", readdirSync(dirL).every((n) => n === "sync.lease"), readdirSync(dirL).join(","))
+
+    const { bare, url } = newRemote()
+    const A = machine("pc", url)
+    const B = machine("srv", url)
+    fact(A, "Ana", "old fact")
+    fact(A, "Zed", "doomed")
+    for (let i = 0; i < 6; i++) fact(A, `Pad${i}`, `pad ${i}`)
+    await run(A)
+    await run(B)
+    // a symlink in the local wiki is never read or pushed
+    spawnSync("ln", ["-s", "/etc/hostname", join(A.wiki, "entities", "Sym.md")])
+    fact(A, "Ana", "new fact")
+    rmSync(join(A.wiki, "entities", "Zed.md"))
+    const pushedA = await run(A)
+    check("a symlinked page is not pushed", pushedA.status === "ok" && !remoteFiles(bare).includes("wiki/entities/Sym.md") && logs.some((l) => /Sym\.md not synced \(not a plain file\)/.test(l)), JSON.stringify(remoteFiles(bare)))
+    await run(B)
+    const hist = (rel: string) => (existsSync(join(B.wiki, ".history", "entities")) ? readdirSync(join(B.wiki, ".history", "entities")).filter((n) => n.startsWith(rel)) : [])
+    const anaCopies = hist("Ana.md.")
+    const zedCopies = hist("Zed.md.")
+    check("an incoming overwrite keeps the old page in .history", anaCopies.length === 1 && !readFileSync(join(B.wiki, ".history", "entities", anaCopies[0] ?? ""), "utf8").includes("new fact") && readFileSync(join(B.wiki, ".history", "entities", anaCopies[0] ?? ""), "utf8").includes("old fact"))
+    check("an incoming delete keeps the page in .history", text(B, "entities/Zed.md") === null && zedCopies.length === 1 && readFileSync(join(B.wiki, ".history", "entities", zedCopies[0] ?? ""), "utf8").includes("doomed"))
+    check(".history never reaches the remote", remoteFiles(bare).every((f) => !f.includes(".history")))
   }
 
   console.log("\n## helpers")

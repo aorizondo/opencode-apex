@@ -595,10 +595,11 @@ export function createLearnController(deps: LearnDeps): LearnController {
       if (dropped) return `error: ${dropped}`
       try {
         return withWikiLock(wiki.dir, () => {
-          // 2.3: something else (memory sync, the person) changed the page after the pass started: re-read it first.
+          // 2.3: something else (memory sync, the person) changed the page after the pass started: this pass leaves it
+          // alone (a retry would fail the same way, as the pass start does not move). The next pass sees the new page.
           // This pass's own earlier rewrite of the page does not count.
           const since = Math.max(pass.at, pass.touched?.[path] ?? 0)
-          if ((mtimeMs(join(wiki.dir, path)) ?? 0) > since) return "error: page changed since the pass started; re-read it"
+          if ((mtimeMs(join(wiki.dir, path)) ?? 0) > since) return `error: ${path} changed during this pass; skip it (a later pass will see the new version). Do not retry. Then reply exactly: ok.`
           const result = rewritePage(wiki.dir, path, `${trimmed}\n`, new Date(now))
           const writtenAt = mtimeMs(join(wiki.dir, result.path))
           appendLedger(dir, {

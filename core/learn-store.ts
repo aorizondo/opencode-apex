@@ -397,6 +397,9 @@ function bulletsRemovedBefore(dir: string, target: LedgerEntry): string[] {
   return ledger.flatMap((entry) => (entry.op === "wiki-bullet-rollback" && entry.path === target.path && entry.bullet && earlier.has(entry.proposalID) ? [entry.bullet] : []))
 }
 
+/** Slack between a ledger entry's `ts` and the mtime of the write it records, for entries without `writtenAt`. */
+const LEGACY_WRITE_SLACK_MS = 2000
+
 /** The page's mtime right after apex's last write to it (latest ledger entry with `writtenAt`). Undefined before 2.3. */
 function lastApexMtime(dir: string, page: string): number | undefined {
   let found: number | undefined
@@ -418,7 +421,9 @@ function undoEntityWrite(dir: string, target: LedgerEntry, now: number): UndoRes
   if (newest && !sameWrite(newest, target)) return undoBullet(dir, target, now)
   // Something else (memory sync, the person) touched the page after apex's last write to it: a whole-page restore
   // would erase that. Apex's own writes (this undo's included) are recorded with `writtenAt`, so they do not count.
-  const known = lastApexMtime(dir, page)
+  // Pre-2.3 entries have no `writtenAt`: the entry's own timestamp (plus the write's own latency) stands in, but only
+  // when the bullet is recorded, so the fallback has something to remove (otherwise the whole-page restore stays).
+  const known = lastApexMtime(dir, page) ?? (target.bullet ? target.ts + LEGACY_WRITE_SLACK_MS : undefined)
   const touched = mtimeMs(page)
   if (known !== undefined && touched !== undefined && touched > known) return undoBullet(dir, target, now)
   if (target.created) {

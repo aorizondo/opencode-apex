@@ -396,12 +396,12 @@ try {
   utimesSync(largoPath, new Date(NOW - 60_000), new Date(NOW - 60_000))
   const done = cc.rewrite("lib_1", { path: "entities/Largo.md", content: "# Largo\n- resumido: 30 hechos\n", reason: "condensar" })
   check("con pase vigente: reescribe y guarda copia", /rewritten/.test(done) && readFileSync(largoPath, "utf8") === "# Largo\n- resumido: 30 hechos\n", done)
-  // 2.3: something else (memory sync, the person) touches the page after the pass started: refused, re-read first.
+  // 2.3: something else (memory sync, the person) touches the page after the pass started: refused, skipped for this pass (no retry).
   const largoMtime = statSync(largoPath).mtimeMs
   utimesSync(largoPath, new Date(Date.now() + 60_000), new Date(Date.now() + 60_000))
   check(
-    "página tocada tras el inicio del pase: rechazada, hay que releerla",
-    /page changed since the pass started; re-read it/.test(cc.rewrite("lib_1", { path: "entities/Largo.md", content: "# Largo\n- otra\n", reason: "r" })),
+    "página tocada tras el inicio del pase: rechazada, se salta (sin reintento)",
+    /changed during this pass; skip it.*Do not retry/.test(cc.rewrite("lib_1", { path: "entities/Largo.md", content: "# Largo\n- otra\n", reason: "r" })),
   )
   check("la página rechazada no cambia", readFileSync(largoPath, "utf8") === "# Largo\n- resumido: 30 hechos\n")
   const consLedger = S.readLedger(dir).filter((e: { op: string }) => e.op === "consolidate")
