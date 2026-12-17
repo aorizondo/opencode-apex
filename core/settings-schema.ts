@@ -157,6 +157,7 @@ const DESCRIPTIONS: Record<string, string> = {
   "swarm.fallbackProviders": "Providers used when a model is out of quota",
   "swarm.resumeOnQuota": "Resume work when the quota comes back",
   "swarm.autoAllow": "Allow swarm permissions without asking",
+  "swarm.strictLanes": "Strict lanes: oracle without web, git-ops shell limited to git and gh",
   "swarm.stateFile": "File with the swarm state",
   "swarm.explore.enabled": "Enable the explore subagent",
   "swarm.explore.rate": "Share of tasks sent to explore (0 to 1)",

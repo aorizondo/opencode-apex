@@ -8,6 +8,15 @@ All notable changes to `opencode-apex`. Format based on
 ### Added
 - Mobile support for credential requests (`cred.mobile`, default on): the OpenCode mobile app answers `apex_cred_remove`, `apex_cred_reveal` and `apex_cred_proxy_open` with a native form (refusal first, no default), and `apex_cred_add`, `apex_cred_edit` and `apex_cred_show` with a native form plus a one-time page on the tunnel. The page shows one of eight words the person picks in the form; the daemon verifies it. `cred.mobile.mode` `fallback` (default) or `always`; `cred.mobile.showSeconds`. See [docs/CRED.md](docs/CRED.md#opencode-mobile-app).
 - Daemon: `/v1/credpages` control routes and a credential pages listener (`daemon/cred-pages.ts`), registered as protected. See [docs/ENDPOINTS.md](docs/ENDPOINTS.md).
+- `swarm.strictLanes` (default `false`): `oracle` loses the web (external research goes to `researcher`), and the `git-ops` shell is limited to `git`, `gh`, package-registry queries and inspection commands. Destructive git still asks. See [docs/SWARM.md](docs/SWARM.md#permissions).
+
+### Changed
+- Swarm role permissions keep each role in its lane by default, so these rules no longer need `guard.agents` entries in your config:
+  - `plan` does not edit the project: `edit`, `write`, `patch` and `apply_patch` are denied outside `~/.opencode/plan` and, with `plan.projectDir` (default), `<project>/.opencode/plan`. OpenCode's own Plan restriction was undone by a global `edit: allow`, which comes after it.
+  - `observer`, `fixer` and `git-ops` are denied `webfetch` and `websearch` (that is `researcher`'s lane), as `explore` already was.
+  - `fixer` is denied `npm`, `pnpm`, `yarn` and `bun publish` (releases are `git-ops`' lane).
+  - `git-ops` is denied file edits (they asked before; source changes are `fixer`'s lane).
+  If you relied on one of these, allow it again with a `guard.agents` rule: the guard runs after the swarm and has the last word.
 
 ### Security
 - Removed the plain-text entry fallback: secret entry no longer opens a native form with a free-text field, because a typed secret became a stored form answer (sent in `form.replied`, possibly in push). Without a desktop, TUI or mobile answer, entry is refused with `no-ui`.

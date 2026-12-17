@@ -278,6 +278,8 @@ export default Plugin.define({
             advisor: moduleConfigs.advisor.enabled,
             plan: planOn,
           },
+          // Same condition as registerPlanPath below: the plan role may also write in <project>/.opencode/plan.
+          planProjectDir: validatedConfig.plan?.projectDir !== false,
           // Modelos técnicos que el mantenimiento revisa: solo los de los módulos encendidos (advisor; bibliotecario con aprendizaje).
           technical: technicalSpecs({
             advisorOn: moduleConfigs.advisor.enabled,

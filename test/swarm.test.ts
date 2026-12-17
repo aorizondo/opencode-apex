@@ -102,7 +102,7 @@ check("fixer fuera del proyecto: como venga", run(ev("fixer", "edit", "ask", ["/
 check("fixer: varios ficheros, uno fuera → no sube", run(ev("fixer", "edit", "ask", ["/repo/a.ts", "/etc/hosts"])) === "ask")
 check("ningún subagente delega", run(ev("fixer", "subagent", "allow")) === "deny")
 check("subagente no pregunta al usuario", (() => { const e = ev("oracle", "question", "allow"); run(e); return e.effect === "deny" && e.message.includes("NEEDS") })())
-check("git-ops: editar pregunta", run(ev("git-ops", "edit", "allow", ["/repo/x"])) === "ask")
+check("git-ops: no edita (es de fixer)", run(ev("git-ops", "edit", "allow", ["/repo/x"])) === "deny" && run(ev("git-ops", "write", "ask", ["/repo/x"])) === "deny")
 check("nunca rebaja un deny", run(ev("fixer", "edit", "deny", ["/repo/a.ts"])) === "deny")
 check("build delega sin preguntar", run(ev("build", "subagent", "ask")) === "allow")
 check("explore: inspección sin preguntar", run(ev("explore", "shell", "ask", ["git log --oneline -5"])) === "allow")
@@ -123,6 +123,35 @@ check("autoAllow=false: solo endurece", run(ev("explore", "shell", "ask", ["git 
 check("subagentes no tocan los modelos", run(ev("fixer", "apex_swarm_models", "allow")) === "deny")
 check("consulta de enjambre: build y plan sí, subagentes no", run(ev("build", "apex_swarm_advice", "ask")) === "allow" && run(ev("plan", "apex_swarm_advice", "ask")) === "allow" && run(ev("fixer", "apex_swarm_advice", "allow")) === "deny")
 check("agentes ajenos: sin tocar", run(ev("claude-auto", "edit", "ask", ["/repo/a"])) === "ask")
+check("sin web: observer, fixer y git-ops (es de researcher)", ["observer", "fixer", "git-ops"].every((role) => run(ev(role, "webfetch", "allow", ["https://x"])) === "deny" && run(ev(role, "websearch", "ask", ["q"])) === "deny"))
+check("oracle: web sin preguntar por defecto", run(ev("oracle", "webfetch", "ask", ["https://x"])) === "allow")
+check("fixer: publicar es de git-ops", ["npm publish", "pnpm publish --tag next", "bun publish", "yarn npm publish"].every((cmd) => run(ev("fixer", "shell", "allow", [cmd])) === "deny"))
+check("git-ops: shell libre por defecto (como venga)", run(ev("git-ops", "shell", "allow", ["npm version patch"])) === "allow")
+check("plan: no edita el proyecto (con mensaje)", (() => { const e = ev("plan", "edit", "allow", ["/repo/src/a.ts"]); run(e); return e.effect === "deny" && e.message.includes("plan role") })() && run(ev("plan", "write", "allow", ["src/a.ts"])) === "deny")
+check("plan: escribe en sus carpetas de planes", run(ev("plan", "edit", "allow", ["/repo/.opencode/plan/x.md"])) === "allow" && run(ev("plan", "write", "allow", [".opencode/plan/x.md"])) === "allow" && run(ev("plan", "edit", "allow", ["/home/u/.opencode/plan/x.md"])) === "allow")
+check("plan: carpeta del proyecto solo con plan.projectDir", (() => {
+  const off = rolePolicies(PROJ, { planProjectDir: false })
+  const e = ev("plan", "edit", "allow", ["/repo/.opencode/plan/x.md"])
+  applyRolePolicy(e, off, pol)
+  const h = ev("plan", "edit", "allow", ["/home/u/.opencode/plan/x.md"])
+  applyRolePolicy(h, off, pol)
+  return e.effect === "deny" && h.effect === "allow"
+})())
+check("strictLanes: oracle sin web; git-ops solo git, gh, paquetes e inspección", (() => {
+  const strict = rolePolicies(PROJ, { strictLanes: true })
+  const go = (e: any) => (applyRolePolicy(e, strict, pol), e.effect)
+  return (
+    go(ev("oracle", "webfetch", "ask", ["https://x"])) === "deny" &&
+    go(ev("git-ops", "shell", "allow", ["npm version patch"])) === "deny" &&
+    go(ev("git-ops", "shell", "ask", ["git commit -m x"])) === "allow" &&
+    go(ev("git-ops", "shell", "ask", ["gh pr create"])) === "allow" &&
+    go(ev("git-ops", "shell", "ask", ["npm view apex version"])) === "allow" &&
+    go(ev("git-ops", "shell", "ask", ["ls -la"])) === "allow" &&
+    go(ev("git-ops", "shell", "allow", ["git push --force"])) === "ask" &&
+    go(ev("git-ops", "shell", "allow", ["git rebase -i main"])) === "ask"
+  )
+})())
+check("swarm.strictLanes: false por defecto en la config", apexConfigSchema.parse({}).swarm.strictLanes === false && apexConfigSchema.parse({ swarm: { strictLanes: true } }).swarm.strictLanes === true)
 
 console.log("\n3. register con un ctx simulado")
 const agents = new Map<string, any>([

@@ -620,6 +620,8 @@ const swarmConfigSchema = z.object({
   resumeOnQuota: z.boolean().default(true),
   // Sube de "ask" a "allow" lo inocuo de cada rol (inspección, web de researcher, edición de fixer).
   autoAllow: z.boolean().default(true),
+  // Carriles estrictos: oracle sin web y la shell de git-ops solo con git, gh, consultas de paquetes e inspección.
+  strictLanes: z.boolean().default(false),
   // Lo que guarda el orquestador; por defecto <XDG_STATE_HOME>/opencode/apex-swarm.json.
   stateFile: z.string().optional(),
   // Low-risk exploration (METRICS §7, F4): sends a share of `low` delegations to the next candidate. Off by default.
