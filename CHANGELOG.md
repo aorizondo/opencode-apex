@@ -5,9 +5,16 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.3.0-beta.2] — 2026-12-17
+
+Pre-release (`next`).
+
 ### Added
 - Memory sync (`modules.memorySync`, default off): keeps the wiki in a git repo you choose so several machines share one memory. Three-way merge per file type (entity pages by section item, log entries, global orders), pushed without force from a bare clone apex owns, with a deletion guard (> 25 % of items or > 3 pages), a secret scan on outgoing files and incoming orders, backoff up to 4 h and a sticky auth-failure state. Runs at startup, every `memorySync.intervalMinutes` (default 15, min 5), 2 minutes after the last wiki write, and with `/memory-sync now|status|force`. `modules.memorySync` and `memorySync` are sensitive keys. See [docs/MEMORY-SYNC.md](docs/MEMORY-SYNC.md).
 - One wiki lock (`withWikiLock`) around wiki writes, so a rewrite, a rollback and the sync apply cannot drop each other's changes.
+
+### Changed
+- The librarian's `rewrite` skips a page that changed during the pass (no retry), and a rollback of a page that changed after apex wrote it removes only the bullet instead of restoring the whole page.
 
 ## [2.3.0-beta.1] — 2026-12-16
 
