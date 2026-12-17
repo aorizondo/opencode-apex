@@ -5,6 +5,15 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.3.0] — 2026-12-17
+
+Stable release of 2.3.0-beta.1 to 2.3.0-beta.4, with no code changes since beta.4. Highlights, detailed in the beta entries below:
+- Memory sync (`modules.memorySync`, default off): several machines share one wiki through a git repo. See [docs/MEMORY-SYNC.md](docs/MEMORY-SYNC.md).
+- One wiki lock around all wiki writers.
+- Mobile support for credential requests (`cred.mobile`).
+- Swarm roles stay in their lanes by default; `swarm.strictLanes` for tighter limits.
+- `callback.received` matches the callback name as well as the id.
+
 ## [2.3.0-beta.4] — 2026-12-17
 
 ### Fixed
