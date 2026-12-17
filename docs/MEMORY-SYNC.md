@@ -66,7 +66,7 @@ the loser fetches and merges again (up to 3 times, then waits for the next tick)
   only **pulls** (nothing is pushed); `/memory-sync status` shows `push disabled: redact module off`.
 - **Copies**: before sync overwrites or deletes a local page (or `orders.json`) with an incoming version, the old file
   is kept in `<wiki>/.history/`. Symlinks in the wiki are never read or pushed.
-- **Incoming files**: only the synced names; plain files only (no symlinks or submodules); 64 KB per file; 2000
+- **Incoming files**: only the synced names; plain files only (no symlinks or submodules); 64 KB per page and 2 MB per month log; 2000
   files at most. A name that differs only in case from a local page merges into the local name.
 
 ## Failures

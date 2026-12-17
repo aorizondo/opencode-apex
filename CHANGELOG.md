@@ -5,6 +5,13 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.3.0-beta.3] — 2026-12-17
+
+Pre-release (`next`).
+
+### Fixed
+- Memory sync skipped a month log over 64 KB. A month log may now be up to 2 MB; entity pages keep the 64 KB cap.
+
 ## [2.3.0-beta.2] — 2026-12-17
 
 Pre-release (`next`).

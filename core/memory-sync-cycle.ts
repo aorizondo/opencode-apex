@@ -14,8 +14,8 @@ import { join } from "node:path"
 import { scanProposal } from "./learn-scan.js"
 import { ordersFile } from "./memory-orders.js"
 import {
-  INCOMING_MAX_BYTES,
   INCOMING_MAX_FILES,
+  maxBytesFor,
   deletionGuard,
   isSyncedPath,
   mergeEntityPage,
@@ -270,8 +270,8 @@ export function snapshotLocal(wikiDir: string): LocalSnapshot {
           frozen.set(rel, "not a plain file")
         } else if (files.size >= INCOMING_MAX_FILES) {
           frozen.set(rel, `more than ${INCOMING_MAX_FILES} files`)
-        } else if (info.size > INCOMING_MAX_BYTES) {
-          frozen.set(rel, `larger than ${INCOMING_MAX_BYTES} bytes`)
+        } else if (info.size > maxBytesFor(rel)) {
+          frozen.set(rel, `larger than ${maxBytesFor(rel)} bytes`)
         } else {
           files.set(rel, readFileSync(file, "utf8"))
         }

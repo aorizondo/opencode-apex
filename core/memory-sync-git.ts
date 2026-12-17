@@ -14,7 +14,7 @@ import { spawn } from "node:child_process"
 import { existsSync, mkdirSync, rmSync } from "node:fs"
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
-import { checkIncoming, INCOMING_MAX_BYTES, INCOMING_MAX_FILES, isSyncedPath } from "./memory-sync.js"
+import { checkIncoming, INCOMING_MAX_FILES, isSyncedPath, maxBytesFor } from "./memory-sync.js"
 
 export const GIT_TIMEOUT_MS = 60_000
 
@@ -304,8 +304,8 @@ export async function readTree(remote: GitRemote, commit: string | null, dir: st
       rejected.push({ path: entry.path, reason: "not a plain file" })
     } else if (wanted.length >= INCOMING_MAX_FILES) {
       rejected.push({ path: entry.path, reason: `more than ${INCOMING_MAX_FILES} files` })
-    } else if (entry.size > INCOMING_MAX_BYTES) {
-      rejected.push({ path: entry.path, reason: `larger than ${INCOMING_MAX_BYTES} bytes` })
+    } else if (entry.size > maxBytesFor(entry.path)) {
+      rejected.push({ path: entry.path, reason: `larger than ${maxBytesFor(entry.path)} bytes` })
     } else {
       wanted.push(entry)
     }

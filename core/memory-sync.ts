@@ -22,9 +22,15 @@ export type TreeFiles = ReadonlyMap<string, string>
 export const GUARD_MAX_ITEM_FRACTION = 0.25
 export const GUARD_MAX_PAGES = 3
 
-/** Incoming caps: per-file size and file count. */
+/** Incoming caps: per-file size and file count. A month log holds every entry of the month, so it gets more room. */
 export const INCOMING_MAX_BYTES = 64 * 1024
+export const LOG_MAX_BYTES = 2 * 1024 * 1024
 export const INCOMING_MAX_FILES = 2000
+
+/** Size cap for one synced file: LOG_MAX_BYTES for `log/YYYY-MM.md`, INCOMING_MAX_BYTES for the rest. */
+export function maxBytesFor(path: string): number {
+  return path.startsWith("log/") ? LOG_MAX_BYTES : INCOMING_MAX_BYTES
+}
 
 /** Source tag at the end of an entity bullet (wiki.ts writes ` ⟨src:x⟩`). */
 const SOURCE_TAG = / ⟨src:([a-z]+)⟩$/
@@ -439,7 +445,7 @@ export interface IncomingCheck {
 
 /**
  * Incoming name and size checks: only synced paths, at most INCOMING_MAX_FILES files, each at most
- * INCOMING_MAX_BYTES. Files are visited in path order, so the result is deterministic.
+ * maxBytesFor(path). Files are visited in path order, so the result is deterministic.
  */
 export function checkIncoming(files: TreeFiles): IncomingCheck {
   const accepted = new Map<string, string>()
@@ -449,7 +455,7 @@ export function checkIncoming(files: TreeFiles): IncomingCheck {
   for (const [path, text] of entries) {
     if (!isSyncedPath(path)) rejected.push({ path, reason: "not a synced file name" })
     else if (accepted.size >= INCOMING_MAX_FILES) rejected.push({ path, reason: `more than ${INCOMING_MAX_FILES} files` })
-    else if (encoder.encode(text).byteLength > INCOMING_MAX_BYTES) rejected.push({ path, reason: `larger than ${INCOMING_MAX_BYTES} bytes` })
+    else if (encoder.encode(text).byteLength > maxBytesFor(path)) rejected.push({ path, reason: `larger than ${maxBytesFor(path)} bytes` })
     else accepted.set(path, text)
   }
   return { accepted, rejected }

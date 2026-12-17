@@ -79,7 +79,7 @@ Git runs through async `spawn` (pattern of core/daemon-client.ts), never `execSy
 
 ## Incoming safety
 
-Only the synced set; names through `sanitizeName`; plain files only (no symlinks/submodules); per-file cap 64 KB;
+Only the synced set; names through `sanitizeName`; plain files only (no symlinks/submodules); per-file cap 64 KB (2 MB for a month log, which holds the whole month);
 file-count cap 2000. Run the secret scanner (redact patterns) on incoming orders and on everything outgoing; a file
 with a hit is skipped and a warning logged.
 

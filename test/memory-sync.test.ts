@@ -344,6 +344,13 @@ console.log("\n## checkIncoming")
 }
 
 {
+  const big = "## 2026-12-01 10:00 · x\nbody\n".repeat(4000) // about 112 KB: over the entity cap, under the log cap
+  const r = S.checkIncoming(tree({ "log/2026-12.md": big, "entities/Big.md": big }))
+  check("incoming: a month log may exceed 64 KB", r.accepted.has("log/2026-12.md") && !r.accepted.has("entities/Big.md"))
+  check("incoming: a month log over 2 MB is rejected", S.checkIncoming(tree({ "log/2026-12.md": "x".repeat(S.LOG_MAX_BYTES + 1) })).rejected.length === 1)
+}
+
+{
   const many = new Map<string, string>()
   for (let i = 0; i < S.INCOMING_MAX_FILES + 1; i++) many.set(`entities/E${i}.md`, "x")
   const r = S.checkIncoming(many)
