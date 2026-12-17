@@ -75,6 +75,7 @@ apex is one plugin with independent modules. Each one can be switched on or off.
 | **Agent request** | Sends each agent's `request.headers` and `request.body` from OpenCode's config, which OpenCode 2.x accepts but drops ([#49550](https://github.com/anomalyco/opencode/issues/49550)). Leaves out `temperature`/`top_p` for models that take no temperature. Temporary, until OpenCode sends them itself. | **off** | [docs/AGENT-REQUEST.md](docs/AGENT-REQUEST.md) |
 | **Swarm** | Turns `build` into an orchestrator that delegates by default, with six specialist subagents (explore, researcher, fixer, oracle, git-ops, observer). Each agent gets a model tier and an effort level, picked from a candidate list against OpenCode's catalog. Read-only roles are enforced in a permission hook. | **on** since 1.6.0 (`false` turns it off) | [docs/SWARM.md](docs/SWARM.md) |
 | **Idle compact** | Compacts a top-level session after it has been idle for `idleCompact.afterMinutes` (default 50), so the 1 h prompt cache is used right before it expires. Skips subagents, archived and already compacted sessions. Does not warm the cache. | **off** | [docs/CONFIG.md](docs/CONFIG.md#idle-compact) |
+| **Memory sync** | Keeps the wiki (the agent's memory) in a git repo you choose, so a PC and a server share one memory. Three-way merge per file, no force push, deletion guard, secret scan, `/memory-sync now\|status\|force`. | **off** | [docs/MEMORY-SYNC.md](docs/MEMORY-SYNC.md) |
 | **Plan** | A task list attached to a plan, kept up to date by code from the swarm's delegations (`[step N]` marks, child success/failure, `NEEDS`). The agent registers it once with `apex_plan_set`; `/apex-plan` shows it. Costs no model turns to maintain. State lives per root session in a machine-wide registry, so it survives compaction, restarts and moving the session to another project. | **on** since 2.0 (`false` turns it off) | [docs/CONFIG.md](docs/CONFIG.md#plan) |
 | **UI** | `/apex-plan-approve` opens an OpenCode form to approve the pending steps of the plan (unticked steps are skipped), answers are applied once and reconciled at startup. Read-only RPC namespace `apex-ui` (`plan.get`, `forms.pending`). Design in `docs/design/UI.md`. | **off** | [docs/CONFIG.md](docs/CONFIG.md#ui) |
 | **Events** | Lets programs outside OpenCode (scripts, cron jobs, webhooks, n8n…) notify an agent. **Subscriptions** decide which session receives what. `tools.run` lets those programs use OpenCode tools. | on | [docs/EVENTS.md](docs/EVENTS.md) |
@@ -88,7 +89,7 @@ apex is one plugin with independent modules. Each one can be switched on or off.
 Turn modules on or off in `modules`. That is the only switch: there is no `<module>.enabled`.
 
 ```jsonc
-"modules": { "redact": true, "cred": true, "extras": true, "agentRequest": false, "swarm": true, "plan": true, "ui": false, "idleCompact": false, "events": true, "advisor": true, "guard": true, "browser": false, "tempAccess": true, "endpoints": true, "automations": true }
+"modules": { "redact": true, "cred": true, "extras": true, "agentRequest": false, "swarm": true, "plan": true, "ui": false, "idleCompact": false, "memorySync": false, "events": true, "advisor": true, "guard": true, "browser": false, "tempAccess": true, "endpoints": true, "automations": true }
 ```
 
 ## Requirements

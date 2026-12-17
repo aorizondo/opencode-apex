@@ -3,7 +3,7 @@
  * Directorio temporal (inyectable): nada toca el estado de OpenCode.
  */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 
@@ -108,6 +108,55 @@ try {
   check("cola corrupta: vacía, no revienta", S.readProposals(dir).length === 0)
 
   // Regresión (oracle, 9): una línea corrupta del registro no anula la vuelta atrás.
+  // =========================================================================
+  console.log("\n## 2.3: deshacer una escritura de entidad con un cambio posterior ajeno (sync)")
+
+  {
+    const W4 = await import(`${APEX}/core/wiki.ts`)
+    // One wiki write of proposal prop_u1 on top of "Base"; `touch` simulates the sync writing the page afterwards.
+    const scenario = (touch: boolean) => {
+      const store = mkdtempSync(join(tmpdir(), "apex-learn-undo-"))
+      const wiki = mkdtempSync(join(tmpdir(), "apex-wiki-undo-"))
+      const page = join(wiki, "entities", "Ana.md")
+      const when = new Date(2026, 11, 8, 10, 0)
+      W4.upsertEntity(wiki, "Ana", "facts", "Base")
+      const backupRel = W4.backupPage(wiki, "entities/Ana.md", when)
+      const written = W4.upsertEntity(wiki, "Ana", "facts", "Propia", when, "agent")
+      S.appendLedger(store, {
+        ts: NOW,
+        op: "wiki",
+        proposalID: "prop_u1",
+        path: page,
+        created: false,
+        backup: join(wiki, backupRel),
+        note: "Propia",
+        source: "agent",
+        bullet: written.bullet,
+        writtenAt: statSync(page).mtimeMs,
+      })
+      if (touch) {
+        writeFileSync(page, `${readFileSync(page, "utf8")}- Ajena de sync\n`)
+        const future = new Date(Date.now() + 60_000)
+        utimesSync(page, future, future)
+      }
+      const undo = S.rollbackWiki(store, NOW)
+      return { undo, text: readFileSync(page, "utf8") }
+    }
+
+    const touched = scenario(true)
+    check(
+      "página tocada después (sync): quita solo la viñeta de la propuesta",
+      touched.undo.ok === true && /bullet removed/.test(touched.undo.message) && touched.text.includes("- Ajena de sync") && touched.text.includes("- Base") && !touched.text.includes("Propia"),
+      `${touched.undo.message} | ${touched.text}`,
+    )
+    const untouched = scenario(false)
+    check(
+      "página sin cambios ajenos: restaura la copia previa entera (como antes)",
+      untouched.undo.ok === true && /restored/.test(untouched.undo.message) && untouched.text.includes("- Base") && !untouched.text.includes("Propia"),
+      `${untouched.undo.message} | ${untouched.text}`,
+    )
+  }
+
   const dir2 = mkdtempSync(join(tmpdir(), "apex-learn-ledger-"))
   try {
     S.writeLearnedSkill(dir2, { proposalID: "p1", id: "learned-ledger", description: "d", body: "b" }, NOW)

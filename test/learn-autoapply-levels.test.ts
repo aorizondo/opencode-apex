@@ -8,7 +8,7 @@
  * Run: bun test/learn-autoapply-levels.test.ts
  */
 
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 
@@ -413,6 +413,8 @@ try {
     for (let n = 1; n <= 30; n++) W.upsertEntity(wikiDir, "Largo", "facts", `Hecho ${n}`, new Date(NOW), "user")
     const ctl = build(store, wikiDir, "wiki", { consolidation: {}, settings: { enabled: true, afterIdleMinutes: 10, minUserTurns: 6, minToolCalls: 12, consolidate: { enabled: true, everyHours: 24, maxLinesPerPage: 25 } } })
     await ctl.c.consolidateNow()
+    // The page was written before the pass started (NOW is the pass clock): its mtime must not be newer than that.
+    utimesSync(join(wikiDir, "entities", "Largo.md"), new Date(NOW - 60_000), new Date(NOW - 60_000))
     const page = readFileSync(join(wikiDir, "entities", "Largo.md"), "utf8")
     const kept = page.split("\n").slice(0, 16).join("\n")
     const stripped = kept.replace(/ ⟨src:user⟩/g, "")

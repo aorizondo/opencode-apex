@@ -39,6 +39,7 @@ import { register as registerAgentRequest } from "./agent-request.js"
 import { register as registerSwarm, ROLES as SWARM_ROLES } from "./swarm.js"
 import { technicalSpecs } from "./core/advisor-failover.js"
 import { register as registerIdleCompact } from "./idle-compact.js"
+import { register as registerMemorySync } from "./memory-sync.js"
 import { register as registerPlan, type PanelOptions } from "./plan.js"
 import { register as registerUi } from "./ui.js"
 import { register as registerEvents, createDefaultEventsConfig, type EventsConfig } from "./events.js"
@@ -326,6 +327,14 @@ export default Plugin.define({
           ...(validatedConfig.idleCompact ?? {}),
           ...(beforeCompact ? { beforeCompact } : {}),
           ...(deliver ? { deliver } : {}),
+        })
+      }
+
+      // Opt-in: keeps the wiki in a git repo shared with other machines (memory-sync.ts, docs/MEMORY-SYNC.md).
+      if (validatedConfig.modules?.memorySync ?? false) {
+        yield* registerMemorySync(ctx, {
+          ...(validatedConfig.memorySync ?? {}),
+          wikiDir: moduleConfigs.advisor.learn?.wiki?.dir ?? defaultWikiDir(),
         })
       }
 

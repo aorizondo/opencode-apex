@@ -15,6 +15,7 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readF
 import { randomUUID } from "node:crypto"
 import { dirname, join } from "node:path"
 import { entityPageTemplate } from "./learn-librarian.js"
+import { withFileLock } from "./registry.js"
 
 export const ENTITY_SECTIONS = ["facts", "prefers", "avoid", "links"] as const
 export type EntitySection = (typeof ENTITY_SECTIONS)[number]
@@ -50,6 +51,35 @@ export function writeAtomic(file: string, content: string): void {
   const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`
   writeFileSync(tmp, content)
   renameSync(tmp, file)
+}
+
+/** Locks held by this process (keyed by wiki dir). Reentrant: the wrappers below call each other. */
+const heldWikiLocks = new Set<string>()
+
+/**
+ * Runs `fn` under the wiki lock of `dir` (`<dir>/.wiki.lock`, a directory made with mkdir): excludes other
+ * processes (apex instances, the memory sync) and, through `heldWikiLocks`, nested calls in this one. The
+ * critical sections are milliseconds, so the withFileLock rules apply (stale after 10 s; after 15 s it writes
+ * without the lock and logs it). Never put a network call or a model call inside.
+ */
+export function withWikiLock<T>(dir: string, fn: () => T): T {
+  const key = join(dir, ".wiki")
+  if (heldWikiLocks.has(key)) return fn()
+  heldWikiLocks.add(key)
+  try {
+    return withFileLock(key, fn)
+  } finally {
+    heldWikiLocks.delete(key)
+  }
+}
+
+/** Mtime (ms) de un fichero, o undefined si no existe. Sirve para detectar cambios ajenos a apex. */
+export function mtimeMs(file: string): number | undefined {
+  try {
+    return statSync(file).mtimeMs
+  } catch {
+    return undefined
+  }
 }
 
 /** Valida una ruta relativa de la wiki (`entities/X.md` o `log/X.md`) y la devuelve normalizada. */
@@ -103,6 +133,11 @@ export function entityPath(dir: string, name: string): string {
  * «## » se escapan para que nadie pueda fingir otra entrada.
  */
 export function appendLog(dir: string, text: string, now: Date = new Date(), source?: string): string {
+  // Under the wiki lock: an atomic rewrite of the same file (rewritePage, sync) cannot drop this append.
+  return withWikiLock(dir, () => appendLogUnlocked(dir, text, now, source))
+}
+
+function appendLogUnlocked(dir: string, text: string, now: Date, source?: string): string {
   const [first = "", ...rest] = String(text ?? "").trim().split(/\r?\n/)
   const title = first.trim()
   if (!title) throw new Error("empty log entry")
@@ -203,6 +238,17 @@ export function upsertEntity(
   section: EntitySection,
   line: string,
   now: Date = new Date(),
+  source?: string,
+): UpsertResult {
+  return withWikiLock(dir, () => upsertEntityUnlocked(dir, name, section, line, now, source))
+}
+
+function upsertEntityUnlocked(
+  dir: string,
+  name: string,
+  section: EntitySection,
+  line: string,
+  now: Date,
   source?: string,
 ): UpsertResult {
   void now
@@ -315,10 +361,13 @@ export function rewritePage(
   content: string,
   now: Date = new Date(),
 ): { path: string; backup: string | null } {
-  const rel = checkRel(relPath)
-  const backup = backupPage(dir, rel, now)
-  writeAtomic(join(dir, rel), content)
-  return { path: rel, backup }
+  // Copy and write under the wiki lock: the copy is the page the rewrite replaces, so nothing may land between.
+  return withWikiLock(dir, () => {
+    const rel = checkRel(relPath)
+    const backup = backupPage(dir, rel, now)
+    writeAtomic(join(dir, rel), content)
+    return { path: rel, backup }
+  })
 }
 
 /** Mtime más reciente de las páginas y del log (0 si no hay nada). Sirve para saber si la wiki cambió. */
