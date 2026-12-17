@@ -72,6 +72,8 @@ export interface CallbackMessageMeta {
   readonly seq: number
   readonly messageID: string
   readonly callback: string
+  /** Callback name. Absent in messages stored before names were kept. */
+  readonly name?: string
   readonly directory: string
   readonly method: CallbackMethod
   readonly query: Record<string, string>
@@ -412,6 +414,7 @@ export class CallbackStore {
       seq,
       messageID: `msg_${randomToken(8)}`,
       callback: callback.id,
+      name: callback.name,
       directory: callback.directory,
       method: request.method as CallbackMethod,
       query: Object.fromEntries(query),

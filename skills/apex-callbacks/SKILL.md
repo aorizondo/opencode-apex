@@ -47,7 +47,7 @@ return await tools.automation.create({
 
 Triggers (`server: "apex"`):
 
-- `callback.received` (`callback`): reference `{callback, messageID, method, size, receivedAt}`.
+- `callback.received` (`callback`): reference `{callback, name?, messageID, method, size, receivedAt}`.
 - `apex.event` (`source`, `type`): events.ingest from scripts, relays and n8n.
 - `opencode.event` (`type`, `sessionID`, `includeAutomationTurns`): OpenCode events, shaped
   `{type, data}`. The run end is `session.execution.succeeded` (OpenCode 2.4.5 has no `session.idle`);

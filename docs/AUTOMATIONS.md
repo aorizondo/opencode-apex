@@ -39,7 +39,7 @@ return await tools.automation.create({
 | --- | --- | --- |
 | `opencode.event` | `type` (required; exact name or glob), `sessionID` (optional; required for session globs), `includeAutomationTurns` (boolean, default false) | `{ type, data, dropped?, truncated? }` (redacted) |
 | `apex.event` | `source`, `type` (exact) | `{ id, source, type?, payload, receivedAt, truncated? }`. `payload` is untrusted |
-| `callback.received` | `callback` (id or name) | `{ callback, messageID, method, size, receivedAt, dropped? }`. Reference only: read the body with `apex_callback_read` |
+| `callback.received` | `callback` (id or name) | `{ callback, name?, messageID, method, size, receivedAt, dropped? }` (`name` is absent in messages stored before names were kept). Reference only: read the body with `apex_callback_read` |
 | `credentials.changed` | `action`, `name` | `{ action, name }` (public metadata only) |
 
 The shape of `opencode.event` is `{ type, data }`: `type` is the OpenCode event name, and `data`
