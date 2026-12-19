@@ -67,6 +67,7 @@
     "browser",
     "core",
     "docs",
+    "!docs/design/research",
     "canary",
     "scripts/canary.ts",
     "opencode-apex.jsonc",

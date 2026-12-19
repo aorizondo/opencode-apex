@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Shadow Context Token-Efficient - Estado del Arte</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
+            background: #ffffff;
+            color: #1a1a1a;
+            line-height: 1.6;
+        }
+        
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 2rem;
+        }
+        
+        .header {
+            background: linear-gradient(135deg, #1e3a5f 0%, #2d5a87 100%);
+            color: white;
+            padding: 3rem;
+            border-radius: 12px;
+            margin-bottom: 2rem;
+        }
+        
+        .header h1 {
+            font-size: 2.5rem;
+            margin-bottom: 1rem;
+        }
+        
+        .header .subtitle {
+            font-size: 1.2rem;
+            opacity: 0.9;
+        }
+        
+        .header .meta {
+            margin-top: 1.5rem;
+            font-size: 0.9rem;
+            opacity: 0.8;
+        }
+        
+        .section {
+            background: #f8f9fa;
+            border-radius: 12px;
+            padding: 2rem;
+            margin-bottom: 2rem;
+        }
+        
+        .section h2 {
+            color: #1e3a5f;
+            font-size: 1.8rem;
+            margin-bottom: 1rem;
+            padding-bottom: 0.5rem;
+            border-bottom: 3px solid #2d5a87;
+        }
+        
+        .section h3 {
+            color: #2d5a87;
+            font-size: 1.3rem;
+            margin: 1.5rem 0 1rem;
+        }
+        
+        .key-findings {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 1.5rem;
+            margin: 2rem 0;
+        }
+        
+        .finding-card {
+            background: white;
+            border-radius: 10px;
+            padding: 1.5rem;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+            border-left: 4px solid #2d5a87;
+        }
+        
+        .finding-card h4 {
+            color: #1e3a5f;
+            margin-bottom: 0.5rem;
+        }
+        
+        .finding-card p {
+            color: #444;
+            font-size: 0.95rem;
+        }
+        
+        .finding-card .source {
+            margin-top: 1rem;
+            font-size: 0.85rem;
+            color: #666;
+        }
+        
+        .finding-card .source a {
+            color: #2d5a87;
+            text-decoration: none;
+        }
+        
+        .finding-card .source a:hover {
+            text-decoration: underline;
+        }
+        
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 1.5rem 0;
+            background: white;
+            border-radius: 8px;
+            overflow: hidden;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+        }
+        
+        th {
+            background: #1e3a5f;
+            color: white;
+            padding: 1rem;
+            text-align: left;
+        }
+        
+        td {
+            padding: 0.8rem 1rem;
+            border-bottom: 1px solid #eee;
+        }
+        
+        tr:nth-child(even) {
+            background: #f8f9fa;
+        }
+        
+        .architecture {
+            background: white;
+            border-radius: 12px;
+            padding: 2rem;
+            margin: 2rem 0;
+            border: 2px solid #e0e0e0;
+        }
+        
+        .architecture pre {
+            background: #1e3a5f;
+            color: #e0e0e0;
+            padding: 1.5rem;
+            border-radius: 8px;
+            overflow-x: auto;
+            font-size: 0.9rem;
+        }
+        
+        .highlight {
+            background: #fff3cd;
+            padding: 1rem 1.5rem;
+            border-radius: 8px;
+            border-left: 4px solid #ffc107;
+            margin: 1.5rem 0;
+        }
+        
+        .highlight strong {
+            color: #856404;
+        }
+        
+        .badge {
+            display: inline-block;
+            padding: 0.3rem 0.8rem;
+            border-radius: 20px;
+            font-size: 0.8rem;
+            font-weight: 600;
+            margin-right: 0.5rem;
+        }
+        
+        .badge-high { background: #d4edda; color: #155724; }
+        .badge-medium { background: #fff3cd; color: #856404; }
+        
+        .footer {
+            text-align: center;
+            padding: 2rem;
+            color: #666;
+            font-size: 0.9rem;
+        }
+        
+        @media (max-width: 768px) {
+            .container {
+                padding: 1rem;
+            }
+            
+            .header {
+                padding: 2rem;
+            }
+            
+            .header h1 {
+                font-size: 1.8rem;
+            }
+            
+            .key-findings {
+                grid-template-columns: 1fr;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🔍 Shadow Context Token-Efficient</h1>
+            <p class="subtitle">Estado del Arte para Sistemas de Memoria en Agentes IA</p>
+            <div class="meta">
+                <p><strong>Fecha:</strong> 19 de Junio, 2025</p>
+                <p><strong>Fuentes consultadas:</strong> 9+ (Anthropic, Cloudflare, AWS, arXiv, LangChain)</p>
+                <p><strong>Generado por:</strong> BrowserOS Deep Research</p>
+            </div>
+        </div>
+
+        <div class="section">
+            <h2>📋 Resumen Ejecutivo</h2>
+            <p>El estado del arte sobre "shadow context token-efficient" para sistemas de agentes IA converge en varias arquitecturas y técnicas que buscan resolver el problema fundamental: <strong>cómo inyectar trazas de memoria relevantes en el contexto del agente sin consumir todos los tokens disponibles</strong>.</p>
+            
+            <div class="highlight">
+                <strong>Hallazgos clave:</strong>
+                <ol style="margin-top: 0.5rem; margin-left: 1.5rem;">
+                    <li><strong>Context Engineering</strong> es la evolución natural de Prompt Engineering</li>
+                    <li><strong>Agent Memory</strong> como servicio separado del contexto de trabajo</li>
+                    <li><strong>KV Cache optimization</strong> para inferencia eficiente</li>
+                    <li><strong>Extracción inteligente</strong> de memorias durante compactación</li>
+                    <li><strong>Retrieval basado en relevancia</strong> sobre inyección completa</li>
+                </ol>
+            </div>
+        </div>
+
+        <div class="section">
+            <h2>🎯 Hallazgos Clave</h2>
+            
+            <div class="key-findings">
+                <div class="finding-card">
+                    <h4>1. Context Engineering</h4>
+                    <p>El contexto es un recurso finito con rendimientos marginales decrecientes. "Context rot": a medida que aumentan los tokens, disminuye la capacidad de recordar información.</p>
+                    <div class="source">
+                        <span class="badge badge-high">Alta</span>
+                        <a href="https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents" target="_blank">Anthropic</a>
+                    </div>
+                </div>
+                
+                <div class="finding-card">
+                    <h4>2. Agent Memory como Servicio</h4>
+                    <p>Arquitectura con API opinada: <code>ingest</code>, <code>remember</code>, <code>recall</code>. La recuperación no consume espacio de contexto.</p>
+                    <div class="source">
+                        <span class="badge badge-high">Alta</span>
+                        <a href="https://blog.cloudflare.com/introducing-agent-memory/" target="_blank">Cloudflare</a>
+                    </div>
+                </div>
+                
+                <div class="finding-card">
+                    <h4>3. ShadowKV: KV Cache Optimization</h4>
+                    <p>Low-rank key cache + sparse reconstruction. Resultados: 6x lotes más grandes, 3.04x throughput boost en A100.</p>
+                    <div class="source">
+                        <span class="badge badge-high">Alta</span>
+                        <a href="https://arxiv.org/abs/2410.21465" target="_blank">ByteDance (arXiv)</a>
+                    </div>
+                </div>
+                
+                <div class="finding-card">
+                    <h4>4. Contextual Retrieval</h4>
+                    <p>Agregar contexto a chunks ANTES de embedding. Reduce fallos de retrieval en 49-67%.</p>
+                    <div class="source">
+                        <span class="badge badge-high">Alta</span>
+                        <a href="https://www.anthropic.com/news/contextual-retrieval" target="_blank">Anthropic</a>
+                    </div>
+                </div>
+                
+                <div class="finding-card">
+                    <h4>5. Query Decomposition</h4>
+                    <p>Múltiples consultas enfocadas SON MÁS eficientes que un volcado de contexto grande.</p>
+                    <div class="source">
+                        <span class="badge badge-high">Alta</span>
+                        <a href="https://www.langchain.com/blog/deconstructing-rag" target="_blank">LangChain</a>
+                    </div>
+                </div>
+                
+                <div class="finding-card">
+                    <h4>6. Two-Tier Memory Architecture</h4>
+                    <p>Short-term working memory + Long-term intelligent memory con temporal decay automático.</p>
+                    <div class="source">
+                        <span class="badge badge-high">Alta</span>
+                        <a href="https://aws.amazon.com/blogs/machine-learning/amazon-bedrock-agentcore-memory-building-context-aware-agents/" target="_blank">AWS</a>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="section">
+            <h2>⚖️ RAG vs Long Context: Trade-offs</h2>
+            
+            <table>
+                <thead>
+                    <tr>
+                        <th>Aspecto</th>
+                        <th>RAG</th>
+                        <th>Long Context</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td><strong>Velocidad</strong></td>
+                        <td>✅ Rápido (indexación eficiente)</td>
+                        <td>⚠️ Lento (procesa todo)</td>
+                    </tr>
+                    <tr>
+                        <td><strong>Precisión</strong></td>
+                        <td>✅ Alta (inclusión selectiva)</td>
+                        <td>⚠️ Media (context rot)</td>
+                    </tr>
+                    <tr>
+                        <td><strong>Costo</strong></td>
+                        <td>✅ Bajo (solo tokens relevantes)</td>
+                        <td>❌ Alto (todos los tokens)</td>
+                    </tr>
+                    <tr>
+                        <td><strong>Escalabilidad</strong></td>
+                        <td>✅ Ilimitada</td>
+                        <td>⚠️ Limitada por ventana</td>
+                    </tr>
+                    <tr>
+                        <td><strong>Comprensión</strong></td>
+                        <td>⚠️ Fragmentada</td>
+                        <td>✅ Holística</td>
+                    </tr>
+                </tbody>
+            </table>
+            
+            <div class="highlight">
+                <strong>Recomendación:</strong> Enfoque híbrido - Usar RAG para retrieval inicial, pasar contexto recuperado + query a modelo de largo contexto.
+            </div>
+        </div>
+
+        <div class="section">
+            <h2>🏗️ Arquitectura Propuesta</h2>
+            
+            <div class="architecture">
+                <pre>
+┌─────────────────────────────────────────────────────────────────┐
+│                    SHADOW CONTEXT SYSTEM                        │
+├─────────────────────────────────────────────────────────────────┤
+│  1. EXTRACTION PIPELINE                                         │
+│     ┌──────────┐    ┌──────────┐    ┌──────────┐               │
+│     │Conversation│ → │Compressor│ → │ Importance│ → Memory DB │
+│     │  History   │    │          │    │ Scorer   │               │
+│     └──────────┘    └──────────┘    └──────────┘               │
+├─────────────────────────────────────────────────────────────────┤
+│  2. MEMORY STORE                                                │
+│     • Vector embeddings (búsqueda semántica)                   │
+│     • Metadata (timestamps, importance, task_type)             │
+│     • Hierarchical (facts → insights → principles)             │
+├─────────────────────────────────────────────────────────────────┤
+│  3. RETRIEVAL ENGINE                                            │
+│     • Query decomposition (sub-questions)                      │
+│     • Semantic + keyword hybrid search                         │
+│     • Temporal decay scoring                                    │
+│     • Task-relevance filtering                                  │
+├─────────────────────────────────────────────────────────────────┤
+│  4. CONTEXT ASSEMBLER                                           │
+│     • Token budget management                                   │
+│     • Priority-based injection                                  │
+│     • Boundary placement (start/end for critical info)         │
+│     • Format optimization                                       │
+└─────────────────────────────────────────────────────────────────┘</pre>
+            </div>
+            
+            <h3>Estrategias de Token Efficiency</h3>
+            <ol style="margin-left: 1.5rem;">
+                <li><strong>Extracción durante compactación</strong> (como Cloudflare Agent Memory)</li>
+                <li><strong>Importance scoring automático</strong> (como AWS AgentCore)</li>
+                <li><strong>Recuperación selectiva basada en tarea</strong> (como Contextual Retrieval)</li>
+                <li><strong>Compresión jerárquica</strong> (facts → insights → principles)</li>
+                <li><strong>Decaimiento temporal</strong> (memorias antiguas se resumen más)</li>
+                <li><strong>KV Cache optimization</strong> (como ShadowKV para inferencia)</li>
+            </ol>
+        </div>
+
+        <div class="section">
+            <h2>🎯 Recomendaciones para OpenCode</h2>
+            
+            <p>Basado en el estado del arte, el sistema de shadow context para OpenCode debería:</p>
+            
+            <table>
+                <thead>
+                    <tr>
+                        <th>Componente</th>
+                        <th>Implementación</th>
+                        <th>Fuente</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td><strong>Extracción</strong></td>
+                        <td>Durante compactación de contexto, extraer hechos, decisiones, patrones</td>
+                        <td>Cloudflare</td>
+                    </tr>
+                    <tr>
+                        <td><strong>Almacenamiento</strong></td>
+                        <td>Vector DB (Pinecone/Qdrant) + metadata (timestamp, importance, task_type)</td>
+                        <td>AWS AgentCore</td>
+                    </tr>
+                    <tr>
+                        <td><strong>Recuperación</strong></td>
+                        <td>Query decomposition + hybrid search (semantic + keyword)</td>
+                        <td>LangChain</td>
+                    </tr>
+                    <tr>
+                        <td><strong>Scoring</strong></td>
+                        <td>Importance (0-1) × Recency (decay) × Task-relevance</td>
+                        <td>Anthropic</td>
+                    </tr>
+                    <tr>
+                        <td><strong>Inyección</strong></td>
+                        <td>Boundary placement: info crítica al inicio/fin del contexto</td>
+                        <td>Anthropic</td>
+                    </tr>
+                    <tr>
+                        <td><strong>Formato</strong></td>
+                        <td>Híbrido: structured (YAML) para facts, unstructured para insights</td>
+                        <td>Augment Code</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+
+        <div class="section">
+            <h2>📚 Fuentes</h2>
+            
+            <table>
+                <thead>
+                    <tr>
+                        <th>#</th>
+                        <th>Fuente</th>
+                        <th>Organización</th>
+                        <th>Credibilidad</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td>1</td>
+                        <td><a href="https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents" target="_blank">Effective Context Engineering</a></td>
+                        <td>Anthropic</td>
+                        <td><span class="badge badge-high">Alta</span></td>
+                    </tr>
+                    <tr>
+                        <td>2</td>
+                        <td><a href="https://blog.cloudflare.com/introducing-agent-memory/" target="_blank">Introducing Agent Memory</a></td>
+                        <td>Cloudflare</td>
+                        <td><span class="badge badge-high">Alta</span></td>
+                    </tr>
+                    <tr>
+                        <td>3</td>
+                        <td><a href="https://arxiv.org/abs/2410.21465" target="_blank">ShadowKV Paper</a></td>
+                        <td>ByteDance Seed</td>
+                        <td><span class="badge badge-high">Alta</span></td>
+                    </tr>
+                    <tr>
+                        <td>4</td>
+                        <td><a href="https://www.anthropic.com/news/contextual-retrieval" target="_blank">Contextual Retrieval</a></td>
+                        <td>Anthropic</td>
+                        <td><span class="badge badge-high">Alta</span></td>
+                    </tr>
+                    <tr>
+                        <td>5</td>
+                        <td><a href="https://www.langchain.com/blog/deconstructing-rag" target="_blank">Deconstructing RAG</a></td>
+                        <td>LangChain</td>
+                        <td><span class="badge badge-high">Alta</span></td>
+                    </tr>
+                    <tr>
+                        <td>6</td>
+                        <td><a href="https://www.louisbouchard.ai/long-context-vs-rag/" target="_blank">Long Context vs RAG</a></td>
+                        <td>Louis Bouchard</td>
+                        <td><span class="badge badge-medium">Media-Alta</span></td>
+                    </tr>
+                    <tr>
+                        <td>7</td>
+                        <td><a href="https://aws.amazon.com/blogs/machine-learning/amazon-bedrock-agentcore-memory-building-context-aware-agents/" target="_blank">AgentCore Memory</a></td>
+                        <td>AWS</td>
+                        <td><span class="badge badge-high">Alta</span></td>
+                    </tr>
+                    <tr>
+                        <td>8</td>
+                        <td><a href="https://www.augmentcode.com/guides/agent-memory-vs-context-engineering" target="_blank">Agent Memory vs Context Engineering</a></td>
+                        <td>Augment Code</td>
+                        <td><span class="badge badge-medium">Media-Alta</span></td>
+                    </tr>
+                    <tr>
+                        <td>9</td>
+                        <td><a href="https://galileo.ai/blog/context-engineering-for-agents" target="_blank">Context Engineering for Agents</a></td>
+                        <td>Galileo AI</td>
+                        <td><span class="badge badge-medium">Media-Alta</span></td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+
+        <div class="section">
+            <h2>✅ Consensos de la Comunidad</h2>
+            
+            <ul style="margin-left: 1.5rem;">
+                <li><strong>El contexto es finito</strong> - todos los autores coinciden en que hay que curar cuidadosamente</li>
+                <li><strong>Externalizar memoria</strong> - consensus en separar almacenamiento de working context</li>
+                <li><strong>Importance scoring</strong> - Priorización basada en relevancia es esencial</li>
+                <li><strong>Temporal decay</strong> - Información antigua debe resumirse o descartarse</li>
+                <li><strong>Hybrid approaches</strong> - RAG + long context es mejor que cualquiera solo</li>
+            </ul>
+        </div>
+
+        <div class="footer">
+            <p>📊 Generado por BrowserOS Deep Research | 19 de Junio, 2025</p>
+            <p>Los archivos fuente están disponibles en <code>docs/design/research/shadow-context/</code></p>
+        </div>
+    </div>
+</body>
+</html>
