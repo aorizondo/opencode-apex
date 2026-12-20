@@ -96,5 +96,22 @@ console.log("advisor.learn.autoApply: a preprocessed enum shows as an enum contr
   check("an unknown level is refused", !apexConfigSchema.safeParse({ advisor: { learn: { autoApply: "all" } } }).success)
 }
 
+console.log("workbench keys: inert defaults (WORKBENCH.md §3 Phase 0)")
+{
+  const d = apexConfigSchema.parse({})
+  check("workbench is off, supervised", d.workbench.enabled === false && d.workbench.autonomy === "supervised" && d.workbench.unattendedDailyCap === 3)
+  check("voice is off, no engine, system voice", d.voice.enabled === false && d.voice.stt.engine === "none" && d.voice.tts.engine === "system" && d.voice.maxSeconds === 60)
+  check("stuck detection in shadow mode, thresholds set", d.maintenance.stuck.mode === "shadow" && d.maintenance.stuck.busyActMin === 20 && d.maintenance.stuck.maxActionsPerHour === 2)
+  check("recall holdout 0 and embeddings off", d.advisor.learn.recall.holdoutPct === 0 && d.advisor.learn.recall.embeddings.mode === "off")
+  check("embedding model and dimensions", d.advisor.learn.recall.embeddings.model === "embeddinggemma-2-q4" && d.advisor.learn.recall.embeddings.dim === 256)
+  check("quiet agents default", JSON.stringify(d.notifications.quietAgents) === JSON.stringify(["apex-advisor", "apex-librarian"]))
+  check("usage store path auto, rollup 10 min", d.usage.dbPath === "auto" && d.usage.rollupMinutes === 10)
+  check("unattended-capable keys are sensitive", ["maintenance.stuck.mode", "workbench.autonomy", "voice.stt.engine"].every((p) => settingEntry(p)?.sensitive === true))
+  check("credential names are not secret", settingEntry("voice.stt.credential")?.secret === false && settingEntry("advisor.learn.recall.embeddings.credential")?.secret === false)
+  check("maintenance and voice need a restart", settingEntry("maintenance.stuck.mode")?.requiresRestart === true && settingEntry("voice.enabled")?.requiresRestart === true)
+  check("holdoutPct is a number 0 to 100", settingEntry("advisor.learn.recall.holdoutPct")?.type === "number" && settingEntry("advisor.learn.recall.holdoutPct")?.max === 100)
+  check("voice.stt.engine enum", JSON.stringify(settingEntry("voice.stt.engine")?.values) === JSON.stringify(["none", "local-whisper", "deepgram", "openai-realtime"]))
+}
+
 console.log(`\n${passed} ✓ · ${failed} ✗`)
 if (failed > 0) process.exit(1)

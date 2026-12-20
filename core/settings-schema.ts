@@ -106,6 +106,11 @@ const DESCRIPTIONS: Record<string, string> = {
   "advisor.learn.recall.maxChars": "Max characters of recall per turn (200 to 4000)",
   "advisor.learn.recall.maxSessionChars": "Max characters of recall per session until it is compacted",
   "advisor.learn.recall.sessions": "root: recall only in the main session; all: also in subagent sessions",
+  "advisor.learn.recall.holdoutPct": "Share of sessions (0 to 100) held out of recall, to measure its effect; 0 delivers to everyone",
+  "advisor.learn.recall.embeddings.mode": "off: no embeddings; shadow: ranked in the recall ledger only; hybrid: merged with the keyword search",
+  "advisor.learn.recall.embeddings.model": "Embedding model used for recall",
+  "advisor.learn.recall.embeddings.dim": "Dimensions of the recall embeddings",
+  "advisor.learn.recall.embeddings.credential": "Credential that holds the key of a remote embedding model",
   "advisor.learn.memoryPaths": "Memory file globs that learning may edit",
   "advisor.learn.beforeCompact.enabled": "Learn before a session is compacted",
   "advisor.learn.beforeCompact.timeoutMinutes": "Minutes allowed for the pre-compaction learning",
@@ -201,10 +206,32 @@ const DESCRIPTIONS: Record<string, string> = {
   "modules.tempAccess": "Module: temp-directory access",
   "modules.endpoints": "Module: tunnels and webhook endpoints",
   "modules.automations": "Module: MCP events for OpenCode automations",
+  "workbench.enabled": "Turn the workbench on: dashboards, memory manager and proposals",
+  "workbench.autonomy": "manual: view only; supervised: each change asks; unattended: within the ceilings",
+  "workbench.unattendedDailyCap": "Changes applied per day without asking, when autonomy is unattended",
+  "usage.dbPath": "OpenCode database the usage store reads (read-only); auto finds it",
+  "usage.rollupMinutes": "Minutes between usage rollups in the daemon",
+  "maintenance.stuck.mode": "off: no stuck-agent detection; shadow: log only; supervised or unattended: act on the recovery ladder",
+  "maintenance.stuck.busyWarnMin": "Minutes busy with no event before a session is reported as stuck",
+  "maintenance.stuck.busyActMin": "Minutes busy with no event before an interrupt is proposed",
+  "maintenance.stuck.jobSilentMin": "Minutes a background job may stay silent before it is a cancel candidate",
+  "maintenance.stuck.pendingMin": "Minutes a permission or form may wait before the person is told",
+  "maintenance.stuck.drainMax": "Failures in one session that stop it and report (interrupt does not fix them)",
+  "maintenance.stuck.drainWindowMin": "Minutes over which the failures of one session are counted",
+  "maintenance.stuck.mcpRetrySec": "Seconds of MCP retries before a warning",
+  "maintenance.stuck.maxActionsPerHour": "Recovery actions per session per hour",
+  "notifications.quietAgents": "Agents whose sessions stay quiet: no push, no unread note, archived after their pass",
+  "voice.enabled": "Turn voice on: dictation in the composer and read-aloud",
+  "voice.stt.engine": "none: no dictation; local-whisper on this machine; deepgram or openai-realtime: remote, opt-in",
+  "voice.stt.lang": "Dictation language (BCP-47 code, or auto)",
+  "voice.stt.credential": "Credential that holds the key of a remote speech engine",
+  "voice.tts.engine": "system: the operating system voice; none: read-aloud off",
+  "voice.tts.voice": "Voice name for read-aloud, when the engine has several",
+  "voice.maxSeconds": "Longest recording sent to a speech engine, in seconds",
 }
 
 /** Blocks whose change needs the plugin to load again (registration or engine built at load). */
-const RESTART_BLOCKS = ["modules", "redact", "cred", "extras", "events", "browser"]
+const RESTART_BLOCKS = ["modules", "redact", "cred", "extras", "events", "browser", "maintenance", "voice"]
 
 /** Values never returned by settings.get, whatever the key. */
 const SECRET_PATHS = new Set(["redact.key", "browser.headers", "extras.mcp", "extras.credentialUse.environment", "extras.astGrep.environment"])

@@ -70,6 +70,7 @@ import { createCredUi, type CredUi } from "./core/cred-ui.js"
 import { redactHandler } from "./redact.js"
 import { sayHidden } from "./core/hidden-messages.js"
 import { createSettingsRpc } from "./core/settings-rpc.js"
+import { workbenchHandlers } from "./core/workbench-rpc.js"
 import { APEX_VERSION } from "./core/version.js"
 import { homedir } from "node:os"
 
@@ -453,6 +454,18 @@ export function register(
     })
     const apexUi = yield* ctx.rpc.register(UI_RPC_DEFINITION as never, {
       ...effectHandlers(settingsRpc.handlers),
+      // Workbench methods (core/workbench-rpc.ts): stubs answer not-implemented until their lanes land; plan.gantt is real.
+      ...effectHandlers(
+        workbenchHandlers({
+          plan: {
+            view: async (sessionID: string) => {
+              const rootID = await resolveRootSessionID(ctx, sessionID)
+              const plan = planFromRecord(readRecord(rootID))
+              return { rootID, view: liveView(plan, rootID, planDetailInfo(plan)) }
+            },
+          },
+        }),
+      ),
       "plan.get": (input: { sessionID?: string }) =>
         Effect.promise(async () => {
           const sid = String(input?.sessionID ?? "")

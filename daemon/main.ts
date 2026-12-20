@@ -58,6 +58,7 @@ import { CallbackError, CallbackStore, openStream, receiveCallback, type Callbac
 import { isProtectedPort, registerProtectedPort } from "./ports.js"
 import { panelPage, panelRpc, panelRpcPath, panelToken, PANEL_CSP, verifyPanelToken } from "./panel.js"
 import { parseBody, slackChallenge, toIngest, verify, type Headers } from "./webhooks.js"
+import { workbenchRoute } from "./routes.js"
 
 const VERSION = process.env.APEX_DAEMON_VERSION ?? "dev"
 const paths = daemonPaths()
@@ -825,6 +826,10 @@ async function control(request: IncomingMessage, response: ServerResponse, token
     await knownHostname()
     return send(response, live ? 200 : 201, { ...publicPanel(entry), tunnel: tunnelStatus() })
   }
+
+  // Workbench lanes (daemon/routes.ts) own their prefixes; phase 0 owns none, so this falls through to the 404.
+  const routed = await workbenchRoute(method, url.pathname, body)
+  if (routed) return send(response, routed.status, routed.body)
 
   return send(response, 404, { error: `no route ${method} ${url.pathname}` })
 }

@@ -880,6 +880,9 @@ export function planView(plan: PlanState | undefined, now: number = Date.now(), 
       ...(step.finishedAt !== undefined ? { finishedAt: step.finishedAt } : {}),
       // Sin startedAt no hay duración: el paso nunca empezó.
       ...(step.startedAt !== undefined ? { durationMs: (step.finishedAt ?? now) - step.startedAt } : {}),
+      // Espera a la persona (Gantt, W3): total cerrado y comienzo de la espera abierta. Sin tocar el estado del plan.
+      ...(step.blockedMs !== undefined ? { blockedMs: step.blockedMs } : {}),
+      ...(step.blockedAt !== undefined ? { blockedAt: step.blockedAt } : {}),
     }
   })
   const current = steps.find((step) => step.status === "in-progress")
@@ -2044,7 +2047,9 @@ export function register(
             switch (e.type) {
               case "session.execution.started": {
                 const sid = String(e.data?.sessionID ?? "")
-                if (!sid || sharedTracker().find(sid)) return
+                // Hija ya enlazada que vuelve a correr (reanudada tras una interrupción): vuelve a «generando».
+                if (sid && sharedTracker().find(sid)) return void childMap().set(sid, "generating")
+                if (!sid) return
                 // ¿Es la hija de una delegación marcada? (enlace por parentID; el
                 // bus no emite session.created — fase 0)
                 const info = await childInfo(sid)
@@ -2095,6 +2100,13 @@ export function register(
                 )
                 childMap().delete(sid)
                 await recordClose(ref, sid, saved, error?.type ?? "error")
+                return
+              }
+              case "session.execution.interrupted": {
+                // Interrumpida (la persona la paró o apex la reinició): el paso NO se cierra, porque la persona
+                // puede reanudarla. Solo se quita la marca de «generando»: el dueño pasa a ocioso.
+                const sid = String(e.data?.sessionID ?? "")
+                if (sid && sharedTracker().find(sid)) childMap().set(sid, "idle")
                 return
               }
               case "session.compaction.ended": {

@@ -113,6 +113,27 @@ console.log("\n[settings handlers: real replies through Effect.runPromise]")
   check("settings.set answers an error reply, not a defect", empty.code === "empty", empty)
 }
 
+console.log("\n[workbench methods: stubs answer not-implemented, plan.gantt is real]")
+{
+  const run = (method: string, input: unknown) => Effect.runPromise(handlers[method]!(input) as Effect.Effect<any>)
+  const STUBS = [
+    "usage.summary", "usage.models", "usage.tools", "usage.failures", "usage.timeseries", "usage.audit",
+    "maint.stuck", "maint.act", "maint.history",
+    "memory.list", "memory.get", "memory.update", "memory.supersede", "memory.restore", "memory.effect", "memory.label",
+    "memory.embeddings.status", "memory.embeddings.eval",
+    "proposals.list", "proposals.decide", "proposals.revert",
+    "voice.status", "voice.transcribe", "voice.speak",
+  ]
+  check("every workbench stub is a declared method", STUBS.every((m) => methods.includes(m)), STUBS.filter((m) => !methods.includes(m)))
+  for (const method of STUBS) {
+    const reply = await run(method, {})
+    check(`${method}: { error, code: not-implemented }`, reply.code === "not-implemented" && reply.error === "not implemented", reply)
+  }
+  const gantt = await run("plan.gantt", {})
+  check("plan.gantt without sessionID: fixed error reply", gantt.error === "missing sessionID", gantt)
+  check("plan.gantt is declared", methods.includes("plan.gantt"))
+}
+
 console.log("\n[a rejecting handler becomes a fixed reply]")
 {
   const logged: string[] = []

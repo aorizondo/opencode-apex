@@ -41,6 +41,7 @@ import { technicalSpecs } from "./core/advisor-failover.js"
 import { register as registerIdleCompact } from "./idle-compact.js"
 import { register as registerPlan, type PanelOptions } from "./plan.js"
 import { register as registerUi } from "./ui.js"
+import { registerMaintenance } from "./maintenance.js"
 import { register as registerEvents, createDefaultEventsConfig, type EventsConfig } from "./events.js"
 import { register as registerAdvisor, createDefaultAdvisorConfig, type AdvisorConfig } from "./advisor.js"
 import { registerSilentSentinel } from "./core/silent-sentinel.js"
@@ -313,6 +314,9 @@ export default Plugin.define({
       if (validatedConfig.modules?.ui ?? false) {
         yield* registerUi(ctx, validatedConfig.ui ?? {}, panel, credUi)
       }
+
+      // Vigilante de agentes atascados (maintenance.ts, WORKBENCH D7). Con maintenance.stuck.mode "off" no hace nada.
+      yield* registerMaintenance(ctx, validatedConfig.maintenance)
 
       // Opt-in: compacta las sesiones raíz inactivas antes de que caduque la caché de prompt.
       if (validatedConfig.modules?.idleCompact ?? false) {

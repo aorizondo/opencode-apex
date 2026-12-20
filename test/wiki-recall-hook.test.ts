@@ -396,7 +396,7 @@ await stop()
 
 console.log("\n## Config and pointer")
 const parsed = CONFIG.apexConfigSchema.parse({})
-check("recall defaults: on, 3 items, 1200 chars, 8000 per session, root", JSON.stringify(parsed.advisor.learn.recall) === JSON.stringify({ enabled: true, maxItems: 3, maxChars: 1200, maxSessionChars: 8000, sessions: "root" }), parsed.advisor.learn.recall)
+check("recall defaults: on, 3 items, 1200 chars, 8000 per session, root, no holdout, embeddings off", JSON.stringify(parsed.advisor.learn.recall) === JSON.stringify({ enabled: true, maxItems: 3, maxChars: 1200, maxSessionChars: 8000, sessions: "root", holdoutPct: 0, embeddings: { mode: "off", model: "embeddinggemma-2-q4", dim: 256 } }), parsed.advisor.learn.recall)
 check("maxItems above 10 is invalid", !CONFIG.apexConfigSchema.safeParse({ advisor: { learn: { recall: { maxItems: 11 } } } }).success)
 check("maxChars below 200 is invalid", !CONFIG.apexConfigSchema.safeParse({ advisor: { learn: { recall: { maxChars: 100 } } } }).success)
 check("manyCallsThreshold is still accepted", CONFIG.apexConfigSchema.safeParse({ advisor: { hints: { manyCallsThreshold: 5 } } }).success)

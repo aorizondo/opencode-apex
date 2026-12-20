@@ -2,9 +2,9 @@
 # Sin [[page]] ni [[settings]]: el plan y los ajustes siguen en client/ (Desktop 1.x) hasta portarlos.
 
 id = "opencode-apex-cred"
-name = "apex credentials"
+name = "apex"
 version = "2.3.1"
 contract = "1.22"
 entry = "init.ts"
-description = "Dialogs to type, show or approve apex credentials (OpenCode server RPC apex-ui)"
-capabilities = ["server-rpc"]
+description = "apex for Desktop: credential dialogs (OpenCode server RPC apex-ui)"
+capabilities = ["server-rpc", "microphone"]

@@ -1,6 +1,6 @@
-// Compila la parte TUI: client/tui.tsx → dist/tui.js y rpc-ui.ts → dist/rpc-ui.js.
+// Compila la parte TUI: client/tui.tsx → dist/tui.js, client/tui-plan.tsx → dist/tui-plan.js y rpc-ui.ts → dist/rpc-ui.js.
 // Solo transforma (sin bundlear): los imports de @opentui/*, solid-js y @opencode/plugin/tui se quedan tal cual.
-// tui.tsx importa "../rpc-ui.js" desde client/; en dist/ ese módulo está al lado, así que el import se reescribe.
+// Los tui*.tsx importan "../rpc-ui.js" desde client/; en dist/ ese módulo está al lado, así que el import se reescribe.
 // Uso: `npm run build` (o `node client/build.mjs`). Requiere las devDependencies de Babel.
 import { transformFileAsync } from "@babel/core"
 import babelPresetSolid from "babel-preset-solid"
@@ -15,6 +15,7 @@ const out = join(root, "dist")
 
 const jobs = [
   { input: join(here, "tui.tsx"), output: "tui.js", solid: true },
+  { input: join(here, "tui-plan.tsx"), output: "tui-plan.js", solid: true },
   { input: join(root, "rpc-ui.ts"), output: "rpc-ui.js", solid: false },
 ]
 

@@ -189,6 +189,58 @@ export const UI_RPC_DEFINITION = {
     "callbacks.delete": { input: { type: OBJECT, properties: { idOrName: { type: STRING } }, required: ["idOrName"], additionalProperties: true }, output: ANY },
     /** `{}` → `{ entries }`: metadatos de las credenciales (sin valores). Alta, edición y baja van por cred.request. */
     "cred.list": { input: ANY, output: ANY },
+    // --- Workbench (docs/design/WORKBENCH.md §2). Phase 0: every method except plan.gantt answers
+    // `{ error: "not implemented", code: "not-implemented" }` (core/wb-*-rpc.ts). Input shapes are in those files.
+    /** `{ sessionID }` → `{ rootID, t0, t1, ticks, rows }`: Gantt layout of the plan (core/plan-gantt.ts), or `{ error, code: "no-plan" }`. */
+    "plan.gantt": { input: SESSION_INPUT, output: ANY },
+    /** `{ days, projectID? }` → `{ window, freshness, totals }` (usage store, W1). */
+    "usage.summary": { input: ANY, output: ANY },
+    /** `{ days, projectID?, by }` → `{ rows }` (W1). */
+    "usage.models": { input: ANY, output: ANY },
+    /** `{ days, projectID?, agent? }` → `{ rows }` (W1). */
+    "usage.tools": { input: ANY, output: ANY },
+    /** `{ days, by }` → `{ clusters }` (W8). */
+    "usage.failures": { input: ANY, output: ANY },
+    /** `{ metric, days, bucket, by? }` → `{ series }` (W1). */
+    "usage.timeseries": { input: ANY, output: ANY },
+    /** `{ days }` → `{ ledgerAttempts, linkedChildren, orphans, dupes }` (W1). */
+    "usage.audit": { input: ANY, output: ANY },
+    /** `{}` → `{ sessions }`: stuck sessions and their next rung (W5). */
+    "maint.stuck": { input: ANY, output: ANY },
+    /** `{ sessionID, action }` (w) → `{ status }`; ladder actions only (W5). */
+    "maint.act": { input: ANY, output: ANY },
+    /** `{ days }` → `{ rows, shadow }` (W5). */
+    "maint.history": { input: ANY, output: ANY },
+    /** `{ scope, q?, state?, sort? }` → `{ entries }` (W10). */
+    "memory.list": { input: ANY, output: ANY },
+    /** `{ id }` → one memory entry (W10). */
+    "memory.get": { input: ANY, output: ANY },
+    /** `{ id, text }` (w) → `{ status, version }` (W10). */
+    "memory.update": { input: ANY, output: ANY },
+    /** `{ id, by? }` (w) → `{ status, version }` (W10). */
+    "memory.supersede": { input: ANY, output: ANY },
+    /** `{ id, version }` (w) → `{ status, version }` (W10). */
+    "memory.restore": { input: ANY, output: ANY },
+    /** `{ days }` → `{ arms, ci, perEntry }`: recall effect with holdout arm (W10). */
+    "memory.effect": { input: ANY, output: ANY },
+    /** `{ deliveryAt, sessionID, id, relevant }` (w) → `{ status }` (W11). */
+    "memory.label": { input: ANY, output: ANY },
+    /** `{}` → `{ mode, model, indexed, stale }` (W14). */
+    "memory.embeddings.status": { input: ANY, output: ANY },
+    /** `{}` → `{ lexical, hybrid, p95Ms, gate }` (W14). */
+    "memory.embeddings.eval": { input: ANY, output: ANY },
+    /** `{ status?, kind? }` → `{ items }` (W12). */
+    "proposals.list": { input: ANY, output: ANY },
+    /** `{ id, decision }` (w) → `{ status }` (W12). */
+    "proposals.decide": { input: ANY, output: ANY },
+    /** `{ id }` (w) → `{ status }`: restores the snapshot (W12). */
+    "proposals.revert": { input: ANY, output: ANY },
+    /** `{}` → `{ stt, tts, ready }` (V1). */
+    "voice.status": { input: ANY, output: ANY },
+    /** `{ audio, rate, lang? }` (base64 PCM16) → `{ text }` (V1). */
+    "voice.transcribe": { input: ANY, output: ANY },
+    /** `{ text | sessionID+messageID, lang?, voice? }` → `{ audio, engine }`; `audio: null` = use the system voice (V2). */
+    "voice.speak": { input: ANY, output: ANY },
   },
   events: {
     /** Tras cada commit correcto del plan de una raíz: `{ rootID, version }`. Solo en vivo (no se repite). */
@@ -201,6 +253,11 @@ export const UI_RPC_DEFINITION = {
     "settings.changed": { schema: SETTINGS_EVENT },
     "settings.conflict": { schema: SETTINGS_EVENT },
     "settings.failed": { schema: SETTINGS_EVENT },
+    /** Workbench events (docs/design/WORKBENCH.md §2). Declared in phase 0; the lanes that emit them come later. */
+    "usage.updated": { schema: ANY },
+    "maint.alert": { schema: ANY },
+    "memory.updated": { schema: ANY },
+    "proposals.updated": { schema: ANY },
   },
 }
 
@@ -300,6 +357,10 @@ export interface PlanViewStep {
   finishedAt?: number
   /** (finishedAt ?? now) - startedAt. Solo si hay startedAt. */
   durationMs?: number
+  /** Tiempo bloqueado ya cerrado (ms): suma de las esperas a la persona que terminaron. Ausente si nunca estuvo bloqueado. */
+  blockedMs?: number
+  /** Hora (ms) en que empezó la espera abierta (el paso está bloqueado ahora). Ausente si no está bloqueado. */
+  blockedAt?: number
 }
 
 /** Fichero de detalle del plan: ruta y hora de su última escritura. */
