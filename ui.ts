@@ -355,6 +355,41 @@ async function reconcilePending(ctx: Plugin.Context): Promise<void> {
   }
 }
 
+/** Id del push de una petición de credencial: el mismo para enviarlo y para quitarlo. */
+function credNoticeID(requestID: string): string {
+  return `apex-cred:${requestID}`
+}
+
+let pushNoted = false
+
+/** La API de push (experimental) falta o falla: un único aviso en consola; la petición sigue igual. */
+function pushOff(reason: string): void {
+  if (pushNoted) return
+  pushNoted = true
+  console.info(`[apex.ui] phone push off (${reason}); credential requests continue without it`)
+}
+
+/** Push genérico al móvil cuando se abre un formulario de credencial: nada de nombres ni valores (pantalla de bloqueo). */
+async function notifyPhone(ctx: Plugin.Context, input: { requestID: string; sessionID: string }): Promise<void> {
+  const push = ctx.experimental?.push
+  if (!push) return pushOff("no experimental.push")
+  try {
+    await Effect.runPromise(push.send({ id: credNoticeID(input.requestID), sessionID: input.sessionID as never, title: "apex", body: "A credential request is waiting in OpenCode" }))
+  } catch {
+    pushOff("send failed")
+  }
+}
+
+async function clearPhone(ctx: Plugin.Context, requestID: string): Promise<void> {
+  const push = ctx.experimental?.push
+  if (!push) return
+  try {
+    await Effect.runPromise(push.clear([credNoticeID(requestID)]))
+  } catch {
+    pushOff("clear failed")
+  }
+}
+
 /**
  * `cred`: la puerta de credenciales de este plugin (core/cred-ui.ts). Se crea fuera y se pasa aquí: el
  * índice la entrega al almacén. Sin él, las peticiones de credenciales se cancelan (cierre por defecto).
@@ -470,6 +505,8 @@ export function register(
         Effect.sync(() => credReply(() => cred.submit(input ?? {}, directory))),
       "cred.cancel": (input: { requestID?: unknown; token?: unknown }) =>
         Effect.sync(() => credReply(() => cred.cancel(input ?? {}, directory))),
+      "cred.release": (input: { requestID?: unknown; token?: unknown }) =>
+        Effect.sync(() => credReply(() => cred.release(input ?? {}, directory))),
     } as never)
 
     emitSettings = (name, data) => {
@@ -482,7 +519,9 @@ export function register(
     const emit = apexUi.events.emit as unknown as (name: "plan.updated", data: PlanUpdatedEvent) => Effect.Effect<void, unknown>
     const offPlan = onPlanCommitted((rootID, plan) => {
       const data: PlanUpdatedEvent = { rootID, version: plan.version }
-      Effect.runFork(emit("plan.updated", data).pipe(Effect.catchCause(() => Effect.void)))
+      Effect.runFork(
+        emit("plan.updated", data).pipe(Effect.catchCause(() => Effect.void)),
+      )
     })
     yield* Effect.addFinalizer(() => Effect.sync(offPlan))
 
@@ -499,6 +538,8 @@ export function register(
       },
       openForm: (input) => createForm(serverJson(input.directory), input.sessionID, input.draft),
       cancelForm: (input) => cancelForm(serverJson(input.directory), input.sessionID, input.formID, input.message),
+      notify: (input) => notifyPhone(ctx, input),
+      clearNotice: (requestID) => clearPhone(ctx, requestID),
     })
     // Descarga o recarga del plugin: nada queda abierto (formularios, páginas, llamadas de herramienta en espera).
     yield* Effect.addFinalizer(() => Effect.sync(() => cred.closeAll()))

@@ -31,7 +31,7 @@ import { realPathOf } from "./cred-store.js"
  */
 export type CredNoReason = "no-ui" | "no-tunnel"
 
-export type CredField = { key: string; title: string; secret: boolean; value?: string; required?: boolean }
+export type CredField = { key: string; title: string; secret: boolean; value?: string; required?: boolean; minLength?: number; oneOf?: string[] }
 
 export interface CredUiPort {
   /** Pide a la PERSONA que escriba o confirme valores. Nunca vuelven al modelo: solo al que llama. */
@@ -190,7 +190,7 @@ function entryFieldsFor(input: {
   const v = input.values
   return [
     ...(input.askName ? [{ key: "name", title: "Name (github, prod-db…)", secret: false, value: v.name, required: true }] : []),
-    { key: "kind", title: `Kind: ${KINDS.join(", ")}`, secret: false, value: v.kind ?? "http-bearer", required: true },
+    { key: "kind", title: `Kind: ${KINDS.join(", ")}`, secret: false, value: v.kind ?? "http-bearer", required: true, oneOf: [...KINDS] },
     {
       key: "secret",
       title: input.secretOptional
@@ -199,6 +199,7 @@ function entryFieldsFor(input: {
       secret: true,
       value: input.proposedSecret,
       required: !input.secretOptional,
+      minLength: input.minLength,
     },
     { key: "url", title: "URL (https://api.example.com; needed for proxies)", secret: false, value: v.url },
     { key: "username", title: "Username (optional)", secret: false, value: v.username },

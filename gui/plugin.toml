@@ -1,0 +1,10 @@
+# OpenCode Desktop (Psychoscript 2.6.x) plugin: apex credential dialogs (entry, show, approve).
+# Sin [[page]] ni [[settings]]: el plan y los ajustes siguen en client/ (Desktop 1.x) hasta portarlos.
+
+id = "opencode-apex-cred"
+name = "apex credentials"
+version = "2.3.1"
+contract = "1.22"
+entry = "init.ts"
+description = "Dialogs to type, show or approve apex credentials (OpenCode server RPC apex-ui)"
+capabilities = ["server-rpc"]

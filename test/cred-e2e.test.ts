@@ -271,9 +271,9 @@ try {
   const manualID = manualEvents.at(-1)?.requestID ?? ""
   const firstClaim = manual.claim({ requestID: manualID }, DIR) as { status: string; token?: string }
   const secondClaim = manual.claim({ requestID: manualID }, DIR) as { status: string; token?: string }
-  check("claims: the first gets the token, a second one is refused", firstClaim.status === "granted" && secondClaim.status === "claimed" && secondClaim.token === undefined, secondClaim)
-  manual.cancel({ requestID: manualID, token: firstClaim.token }, DIR)
-  check("the request closes when its holder cancels", (await manualPending).status === "cancelled")
+  check("claims: every open UI gets the form (same token, up to MAX_CLAIMS)", firstClaim.status === "granted" && secondClaim.status === "granted" && secondClaim.token === firstClaim.token, secondClaim)
+  manual.cancel({ requestID: manualID, token: secondClaim.token }, DIR)
+  check("the request closes when any claimant cancels (first answer wins)", (await manualPending).status === "cancelled")
 
   // 11. Capture: the root session's own message stores the credential; a sub-session's prompt and an
   //     apex-delivered advisor prompt (quoting a third party's marker) do not.
@@ -318,8 +318,8 @@ try {
   check("logs: none carries the secret", !logs.some((line) => leaks(line)), logs.filter((line) => leaks(line)))
   check("tool outputs: none carry the secret", !outputs.some((output) => leaks(output)), outputs.filter((output) => leaks(output)))
 
-  // 13. Mobile variant: the secret is typed on the one-time page (fake here), the person picks the word in a
-  // native form. The secret must not appear in any event, form draft, form answer, log or tool output.
+  // 13. Mobile variant: the secret is typed on the one-time page (fake here), the person types the 2-digit code
+  // shown there into a native form. The secret must not appear in any event, form draft, form answer, log or tool output.
   {
     const mobileEvents: unknown[] = []
     const drafts: { fields: Record<string, unknown>[] }[] = []
@@ -327,8 +327,8 @@ try {
     const right = { word: "" }
     const pageValues: { current: Record<string, string> | null } = { current: null }
     const mobilePages = {
-      async create(input: { words: string[] }) {
-        right.word = input.words[0] ?? ""
+      async create() {
+        right.word = "48"
         return { status: "ok" as const, id: "pg_e2e", url: "https://route.example/c/pg_e2e.secret" }
       },
       async verify(_id: string, word: string) {
@@ -367,7 +367,7 @@ try {
     mobileOutputs.push(added2)
     outputs.push(added2)
     check("mobile add: ok through the page and the native form", added2.ok === true && added2.action === "added", added2)
-    check("mobile add: the form has no free-text field", drafts.length === 1 && drafts[0]!.fields.every((field) => field.type !== "string" || (field.options as unknown[])?.length > 0), drafts)
+    check("mobile add: the only text field is the 2-digit code (pattern, no options)", drafts.length === 1 && drafts[0]!.fields.every((field) => field.type !== "string" || field.pattern === "^[0-9]{2}$"), drafts)
     const stored2 = await file.read((kdbx: any) => kdbx.get("e2e-mobile"))
     check("mobile add: the real KDBX holds the secret", stored2?.password === SECRET, stored2 ? { name: stored2.name } : "missing")
     check("mobile add: no secret in any event", !mobileEvents.some((event) => leaks(event)), mobileEvents.filter((event) => leaks(event)))
@@ -383,14 +383,13 @@ try {
     const created = await pagesPort.create({
       kind: "entry",
       title: "Add credential: e2e",
-      words: ["alpha", "bravo", "charlie", "delta"],
       labels: [],
       fields: [{ key: "secret", title: "Secret", secret: true, required: true }],
       showSeconds: 60,
       ttlMs: 60_000,
     })
     check("daemon: without a tunnel hostname, create answers no-tunnel", created.status === "no-tunnel", created)
-    check("daemon: an unknown page has no status and verifies false", (await pagesPort.status("nope")) === null && (await pagesPort.verify("nope", "alpha")) === false)
+    check("daemon: an unknown page has no status and verifies false", (await pagesPort.status("nope")) === null && (await pagesPort.verify("nope", "00")) === false)
     const state = (await daemon.request("GET", "/v1/state")) as { credPages: number; ports: { credPages: number } }
     check("daemon: no page was left alive and its listener port is up", state.credPages === 0 && state.ports.credPages > 0, state)
   }

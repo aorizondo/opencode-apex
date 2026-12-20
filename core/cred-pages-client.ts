@@ -3,8 +3,8 @@
  * API de control (`/v1/credpages`). Todo queda en la memoria del daemon: si se reinicia, las páginas
  * desaparecen y la petición se cancela (el fallo sale como cancelación, sin valores).
  *
- * Nada de lo que devuelve aquí pasa a eventos, al formulario ni al registro: la palabra correcta NO está
- * en ninguna respuesta; `verify` solo dice si la elegida coincide.
+ * Nada de lo que devuelve aquí pasa a eventos, al formulario ni al registro: el código correcto NO está
+ * en ninguna respuesta; `verify` solo dice si el escrito coincide.
  */
 
 import type { DaemonPaths } from "../daemon/shared.js"
@@ -28,9 +28,9 @@ export function credPagesPort(options: { version: string; paths?: DaemonPaths })
         return { status: "error" }
       }
     },
-    async verify(id, word) {
+    async verify(id, code) {
       try {
-        const reply = await call<{ ok: boolean }>("POST", `/v1/credpages/${encodeURIComponent(id)}/verify`, { word })
+        const reply = await call<{ ok: boolean }>("POST", `/v1/credpages/${encodeURIComponent(id)}/verify`, { code })
         return reply.ok === true
       } catch {
         return false

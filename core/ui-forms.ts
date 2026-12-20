@@ -77,6 +77,11 @@ export interface TextField {
   title?: string
   description?: string
   required?: boolean
+  placeholder?: string
+  /** Regex que la respuesta debe cumplir; el servidor de OpenCode lo valida al responder. */
+  pattern?: string
+  /** Se envía tal cual a la app; sin `options` no cambia nada. */
+  custom?: boolean
 }
 
 /** Casilla sí/no (campo `boolean`). */

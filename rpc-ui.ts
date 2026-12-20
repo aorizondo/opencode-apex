@@ -72,6 +72,8 @@ const CRED_REQUEST = {
   properties: {
     requestID: { type: STRING },
     sessionID: { type: STRING },
+    /** Carpeta de la sesión: la UI la pasa al reclamar, enviar o cancelar (apex solo acepta la misma). */
+    directory: { type: STRING },
     kind: { type: STRING, enum: ["entry", "show", "approve"] },
     mode: { type: STRING, enum: ["add", "edit"] },
     name: { type: STRING },
@@ -159,12 +161,14 @@ export const UI_RPC_DEFINITION = {
     "plan.stopProcess": { input: STOP_PROCESS_INPUT, output: ANY },
     /** `{ sessionID }` → `{ rootID, forms }`: formularios de apex sin contestar. */
     "forms.pending": { input: SESSION_INPUT, output: ANY },
-    /** `{ requestID }` → `{ status: granted, token, ... }` a la primera UI; `claimed`, `fallback` o `gone` al resto. */
+    /** `{ requestID }` → `{ status: granted, token, ... }` to each of up to 4 UIs (same token); `claimed` after that, `fallback` or `gone`. */
     "cred.claim": { input: CRED_CLAIM_INPUT, output: ANY },
     /** `{ requestID, token, fields? }` → `{ status: accepted }` o `{ error }` (sin valores). */
     "cred.submit": { input: CRED_SUBMIT_INPUT, output: ANY },
     /** `{ requestID, token }` → `{ status: cancelled }` o `{ error }`. */
     "cred.cancel": { input: CRED_CANCEL_INPUT, output: ANY },
+    /** `{ requestID, token }` → `{ status: released }` o `{ error }`. Devuelve la reclamación: no cierra la petición. */
+    "cred.release": { input: CRED_CANCEL_INPUT, output: ANY },
     /** `{}` → `{ entries, sections, watcher, files }` (ajustes sin valores; docs/SETTINGS.md). */
     "settings.schema": { input: ANY, output: ANY },
     /** `{ scope? }` → `{ scope, target, entries }`: valor efectivo, origen y solo lectura por ajuste (texto crudo). */
@@ -212,6 +216,8 @@ export interface CredRequestField {
 export interface CredRequestEvent {
   requestID: string
   sessionID: string
+  /** Carpeta de la sesión (metadato público). */
+  directory?: string
   kind: "entry" | "show" | "approve"
   mode?: "add" | "edit"
   name: string
@@ -242,7 +248,7 @@ export interface CredClaimGranted {
   writesCheckbox?: boolean
 }
 
-/** Respuesta de `cred.claim`: `claimed` (otra UI ya lo tiene), `fallback` (formulario abierto), `gone`. */
+/** Respuesta de `cred.claim`: `claimed` (already 4 UIs hold it), `fallback` (formulario abierto), `gone`. */
 export type CredClaimOutput = CredClaimGranted | { status: "claimed" | "fallback" | "gone" } | { error: string }
 
 export type PlanStepStatus = "pending" | "in-progress" | "delivered" | "blocked" | "failed" | "skipped"

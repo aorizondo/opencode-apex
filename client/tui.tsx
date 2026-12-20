@@ -180,7 +180,8 @@ export default Plugin.define({
 
     function CredEntry(props: { requestID: string; token: string; granted: CredClaimGranted }) {
       const fields = () => props.granted.fields ?? []
-      const [index, setIndex] = createSignal(0)
+      // Start on the first required field that is still empty (usually the secret), else the first field.
+      const [index, setIndex] = createSignal(Math.max(0, fields().findIndex((field) => field.required && (field.value ?? "") === "")))
       const [texts, setTexts] = createSignal<string[]>(fields().map((field) => field.value ?? ""))
       const [error, setError] = createSignal<string | undefined>(undefined)
       let settled = false

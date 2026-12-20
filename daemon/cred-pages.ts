@@ -1,21 +1,31 @@
 /**
  * Páginas de un solo uso para credenciales desde el móvil (core/cred-ui.ts, canal móvil).
  *
- * La página la abre la persona en el navegador del teléfono, por el túnel HTTPS. Muestra UNA de las ocho
- * palabras del formulario (la elige el daemon al crear la página; el plugin nunca la conoce). Según el tipo:
+ * La página la abre la persona en el navegador del teléfono, por el túnel HTTPS. Muestra un código de dos
+ * dígitos (lo genera el daemon al crear la página; el plugin nunca lo conoce). Según el tipo:
  *   - entry: campos enmascarados; «Guardar» deja los valores en la memoria del daemon. El plugin los toma
- *     con `take` solo después de que la persona elija la palabra correcta en el formulario.
- *   - show: el plugin entrega los valores con `deliver` tras la palabra correcta; la página los pide una vez
+ *     con `take` solo después de que la persona escriba el código correcto en el formulario.
+ *   - show: el plugin entrega los valores con `deliver` tras el código correcto; la página los pide una vez
  *     (`/data`) y los borra al cabo de `showSeconds` o al ocultarse.
  *
  * Reglas (docs/CRED.md, «OpenCode mobile app»):
  *   - Ruta `/c/<id>.<secreto>`: el secreto son 32 bytes aleatorios; comparación en tiempo constante. Solo en
  *     memoria: nada se guarda en disco ni en el registro. Caduca con el plazo de la petición.
  *   - La primera GET liga la página a ese navegador (cookie `__Host-`, Secure, HttpOnly, SameSite=Strict).
- *     Otro navegador → 410 y la página pasa a `contested`: el plugin cancela la petición.
+ *   - Mientras no se haya guardado nada (open, bound, o verified sin valores), una GET sin esa cookie o con otra
+ *     vuelve a ligar la página: cookie y CSRF nuevos y un código nuevo, distinto de todos los ya mostrados. Tras
+ *     `PAGE_MAX_REBINDS` de esas, la siguiente GET → 410 y la página pasa a `contested`.
+ *   - Un POST, `status` o `data` con cookie que no es la vigente, mientras no se haya guardado nada: 409
+ *     `reopened`, sin cambiar el estado ni contestar (la página vieja pide usar la última abierta).
+ *   - Ya guardado o entregado: otro navegador → 410 y la página pasa a `contested`: el plugin cancela la petición.
  *   - Cada POST lleva la cookie, el token CSRF y un `Origin` igual al del host.
- *   - Un fallo de palabra, o un segundo navegador, mata la página. Sin reintentos.
- *   - Límites: 20 peticiones por página (sin contar `status`) y 30 por minuto en el listener (todas).
+ *   - Un código mal escrito cuenta como intento; el último (PAGE_MAX_CODE_TRIES) mata la página. Un navegador
+ *     distinto tras guardar, también.
+ *   - Cada código que la página ha mostrado queda usado: una nueva ligadura nunca repite ninguno (hasta seis).
+ *     Una pestaña reabierta recibe 409, vacía su código y deja de sondear `status`.
+ *   - Límites: las peticiones con la cookie vigente tienen cupo propio (20 por página, sin contar `status`; `status`
+ *     aparte, PAGE_STATUS_PER_MINUTE por minuto y página). Las demás (sin la cookie vigente) cuentan en el listener
+ *     (PAGE_LISTENER_PER_MINUTE por minuto, todas). Así un atacante con el enlace no empuja a 429 a la página viva.
  *
  * Sin dependencias del daemon: el listener y las rutas de control (daemon/main.ts) usan esta clase.
  */
@@ -25,9 +35,15 @@ import type { IncomingMessage, ServerResponse } from "node:http"
 
 export const PAGE_COOKIE = "__Host-apex_cred"
 export const PAGE_MAX_REQUESTS = 20
+/** Nuevas aperturas (GET sin la cookie vigente) que una página sin guardar admite; la siguiente contesta. */
+export const PAGE_MAX_REBINDS = 5
 export const PAGE_LISTENER_PER_MINUTE = 30
+/** Consultas `status` por minuto y página con la cookie vigente (la página sondea cada 3 s: 20 por minuto). */
+export const PAGE_STATUS_PER_MINUTE = 30
 /** Peticiones por minuto que no encajan con ninguna página viva (404): aparte, para que un escáner no bloquee una página. */
 export const PAGE_MISSES_PER_MINUTE = 60
+/** Códigos mal escritos que una página admite; el último mata la página. El plugin cuenta lo mismo (core/cred-ui.ts). */
+export const PAGE_MAX_CODE_TRIES = 3
 export const PAGE_BODY_LIMIT = 16_384
 const MINUTE_MS = 60_000
 
@@ -42,12 +58,15 @@ export interface PageField {
   secret: boolean
   required: boolean
   value?: string
+  /** Largo mínimo de un valor no vacío (el plugin pasa la regla de cred.minLength). Se valida al guardar. */
+  minLength?: number
+  /** Valores permitidos (p. ej. los tipos de credencial). Un valor no vacío fuera de la lista se rechaza al guardar. */
+  oneOf?: string[]
 }
 
 export interface PageSpec {
   kind: "entry" | "show"
   title: string
-  words: string[]
   labels: string[]
   fields: PageField[]
   showSeconds: number
@@ -66,17 +85,26 @@ interface Page {
   readonly id: string
   readonly route: string
   readonly secret: Buffer
-  readonly cookie: string
-  readonly csrf: string
+  /** Cookie y CSRF de la ligadura vigente: cambian al volver a ligar una página sin guardar. */
+  cookie: string
+  csrf: string
   readonly kind: "entry" | "show"
   readonly title: string
-  readonly right: string
+  /** Código correcto de la ligadura vigente (dos dígitos, "00"–"99"). Solo lo conoce el daemon. */
+  code: string
+  /** Todos los códigos que la página ha mostrado, en orden. Ninguna ligadura nueva los repite. */
+  readonly issued: string[]
+  /** Consultas `status` recientes con la cookie vigente (ventana de un minuto). */
+  readonly polls: number[]
+  /** Códigos mal escritos hasta ahora. Cuenta para toda la página, no por ligadura. */
+  wrong: number
   readonly labels: readonly string[]
   readonly fields: readonly PageField[]
   readonly showSeconds: number
   readonly expiresAt: number
   state: PageState
   requests: number
+  rebinds: number
   values: Record<string, string> | null
   items: PageItem[] | null
 }
@@ -104,6 +132,22 @@ function sameText(a: string, b: string): boolean {
   return x.length === y.length && timingSafeEqual(x, y)
 }
 
+/** Código de dos dígitos ("00"–"99") del CSPRNG; nunca uno de `exclude` (los que la página ya mostró). */
+function newCode(exclude: readonly string[] = []): string {
+  for (;;) {
+    const code = String(randomInt(100)).padStart(2, "0")
+    if (!exclude.includes(code)) return code
+  }
+}
+
+/** Cupo de un minuto (ventana deslizante): true si cabe la petición, y la anota. */
+function takeSlot(hits: number[], limit: number, now: number): boolean {
+  while (hits.length > 0 && now - (hits[0] as number) >= MINUTE_MS) hits.shift()
+  if (hits.length >= limit) return false
+  hits.push(now)
+  return true
+}
+
 /** Ruta `/c/<id>.<secreto>` con sufijo opcional (`/status`, `/data`, `/save`). */
 const PAGE_PATH = /^\/c\/([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{43})(?:\/(status|data|save))?$/
 
@@ -125,8 +169,8 @@ export function pageHeaders(nonce?: string): Record<string, string> {
   }
 }
 
-/** HTML de la página: la palabra en grande, los campos (entry) o el hueco de los valores (show), y el script. */
-export function renderPage(page: Pick<Page, "kind" | "title" | "right" | "labels" | "fields" | "csrf" | "showSeconds">, nonce: string): string {
+/** HTML de la página: el código en grande, los campos (entry) o el hueco de los valores (show), y el script. */
+export function renderPage(page: Pick<Page, "kind" | "title" | "code" | "labels" | "fields" | "csrf" | "showSeconds">, nonce: string): string {
   const e = escapeHtml
   const inputs = page.fields
     .map((field) => {
@@ -138,10 +182,10 @@ export function renderPage(page: Pick<Page, "kind" | "title" | "right" | "labels
     .join("\n")
   const body =
     page.kind === "entry"
-      ? `<p>Pick this word in the app, after you save:</p>
+      ? `<p>Type this code in the OpenCode app, after you save:</p>
 <div class="fields">${inputs}</div>
 <button type="button" id="save">Save</button>`
-      : `<p>Pick this word in the app to show these values:</p>
+      : `<p>Type this code in the OpenCode app to show the values:</p>
 <dl id="values"></dl>
 <p class="labels">${page.labels.map((label) => e(label)).join("<br>")}</p>`
   return `<!doctype html>
@@ -155,7 +199,7 @@ export function renderPage(page: Pick<Page, "kind" | "title" | "right" | "labels
 <style nonce="${nonce}">
 body{font:16px/1.4 system-ui,sans-serif;margin:0;padding:1.25rem;background:#fff;color:#111}
 h1{font-size:1.1rem;margin:0 0 .75rem}
-.word{font-size:2.6rem;font-weight:700;letter-spacing:.04em;margin:.5rem 0 1rem;word-break:break-all}
+.code{font-size:2.6rem;font-weight:700;letter-spacing:.12em;margin:.5rem 0 1rem;font-variant-numeric:tabular-nums}
 label{display:block;margin:.6rem 0;font-size:.9rem}
 input{display:block;width:100%;box-sizing:border-box;font:inherit;padding:.5rem;margin-top:.25rem}
 button{font:inherit;padding:.6rem 1rem}
@@ -166,7 +210,7 @@ dd code{font-size:1.1rem;word-break:break-all}
 </head>
 <body data-kind="${page.kind}" data-show-seconds="${page.showSeconds}">
 <h1>${e(page.title)}</h1>
-<p class="word" id="word">${e(page.right)}</p>
+<p class="code" id="code">${e(page.code)}</p>
 ${body}
 <p id="status" role="status"></p>
 <script nonce="${nonce}">
@@ -185,10 +229,19 @@ ${body}
     if (values) values.textContent = "";
     if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
   }
+  function hideCode() { document.getElementById("code").textContent = ""; }
+  function stopPolling() { if (poller) { clearInterval(poller); poller = null; } }
   function gone() {
-    if (poller) { clearInterval(poller); poller = null; }
+    stopPolling();
     wipe();
+    hideCode();
     say("This page is closed. Start again in the app.");
+  }
+  function reopened() {
+    stopPolling();
+    wipe();
+    hideCode();
+    say("This page was opened again. Use the page you opened last.");
   }
   if (kind === "entry") {
     var save = document.getElementById("save");
@@ -204,13 +257,16 @@ ${body}
         body: JSON.stringify({ fields: fields })
       }).then(function (res) {
         save.disabled = false;
-        if (res.ok) { wipe(); say("Saved. Now pick the word shown above in the app."); }
+        if (res.ok) { wipe(); say("Saved. Now type the code shown above in the app."); return; }
+        if (res.status === 422) return res.json().then(function (body) { say(body.message); });
+        if (res.status === 409) reopened();
         else say("Not saved. Reload this page and try again.");
       }).catch(function () { save.disabled = false; say("Not saved. Reload this page and try again."); });
     });
   } else {
     var fetchData = function () {
       fetch(base + "/data", { credentials: "same-origin", cache: "no-store" }).then(function (res) {
+        if (res.status === 409) { reopened(); return; }
         if (!res.ok) { gone(); return; }
         return res.json().then(function (body) {
           var list = document.getElementById("values");
@@ -231,17 +287,20 @@ ${body}
       }).catch(function () { gone(); });
     };
     document.addEventListener("visibilitychange", function () { if (document.hidden) wipe(); });
-    poller = setInterval(function () {
-      fetch(base + "/status", { credentials: "same-origin", cache: "no-store" }).then(function (res) {
-        if (res.status === 429) return;
-        if (!res.ok) { gone(); return; }
-        return res.json().then(function (body) {
-          if (body.state === "delivered") { clearInterval(poller); poller = null; fetchData(); }
-          else if (body.state !== "bound" && body.state !== "verified") gone();
-        });
-      }).catch(function () {});
-    }, 3000);
   }
+  // Ambas páginas sondean: una pestaña reabierta (409) o cerrada se entera, vacía su código y deja de sondear.
+  // Un 429 del sondeo se ignora: no cierra la página.
+  poller = setInterval(function () {
+    fetch(base + "/status", { credentials: "same-origin", cache: "no-store" }).then(function (res) {
+      if (res.status === 429) return;
+      if (res.status === 409) { reopened(); return; }
+      if (!res.ok) { gone(); return; }
+      return res.json().then(function (body) {
+        if (kind === "show" && body.state === "delivered") { stopPolling(); fetchData(); }
+        else if (body.state !== "bound" && body.state !== "verified" && body.state !== "submitted") gone();
+      });
+    }).catch(function () {});
+  }, 3000);
 })();
 </script>
 </body>
@@ -301,13 +360,13 @@ export class CredPages {
   }
 
   /**
-   * Crea una página. La palabra correcta se elige aquí, entre las ocho: el plugin no la recibe.
+   * Crea una página. El código correcto se genera aquí: el plugin no lo recibe.
    * Devuelve el ID y la ruta (`/c/<id>.<secreto>`); el host lo pone el daemon con la ruta del túnel.
    */
   create(spec: PageSpec): { id: string; path: string } {
-    if (spec.words.length < 2) throw new RangeError("at least two words")
     const id = randomBytes(12).toString("base64url")
     const secret = randomBytes(32)
+    const code = newCode()
     const page: Page = {
       id,
       route: spec.route,
@@ -316,13 +375,17 @@ export class CredPages {
       csrf: randomBytes(32).toString("base64url"),
       kind: spec.kind,
       title: spec.title,
-      right: spec.words[randomInt(spec.words.length)] as string,
+      code,
+      issued: [code],
+      polls: [],
+      wrong: 0,
       labels: [...spec.labels],
       fields: spec.fields.map((field) => ({ ...field })),
       showSeconds: spec.showSeconds,
       expiresAt: this.#now() + spec.ttlMs,
       state: "open",
       requests: 0,
+      rebinds: 0,
       values: null,
       items: null,
     }
@@ -336,15 +399,19 @@ export class CredPages {
     return page ? page.state : null
   }
 
-  /** La palabra elegida. Falla (y mata la página) si no coincide. Solo tras bind: nadie elige sin ver la página. */
-  verify(id: string, word: string): boolean {
+  /**
+   * El código escrito en el formulario. Un fallo cuenta como intento; el último (PAGE_MAX_CODE_TRIES) mata la
+   * página. Solo tras bind: nadie escribe un código sin ver la página.
+   */
+  verify(id: string, code: string): boolean {
     const page = this.#live(id)
     if (!page || (page.state !== "bound" && page.state !== "submitted")) return false
-    if (sameText(page.right, word)) {
+    if (sameText(page.code, code)) {
       page.state = "verified"
       return true
     }
-    this.#kill(page, "killed")
+    page.wrong++
+    if (page.wrong >= PAGE_MAX_CODE_TRIES) this.#kill(page, "killed")
     return false
   }
 
@@ -358,7 +425,7 @@ export class CredPages {
     return values
   }
 
-  /** Show: entrega los valores a la página tras una palabra correcta. Ella los pide una vez. */
+  /** Show: entrega los valores a la página tras un código correcto. Ella los pide una vez. */
   deliver(id: string, items: PageItem[]): boolean {
     const page = this.#live(id)
     if (!page || page.kind !== "show" || page.state !== "verified") return false
@@ -411,14 +478,8 @@ export class CredPages {
   /** Listener de páginas: HTTP sin dependencias. Toda respuesta trae las cabeceras de seguridad. */
   async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const now = this.#now()
-    // Un cupo por minuto: las peticiones a una página viva (30) y, aparte, las que no encajan (60, todas 404).
-    const slot = (hits: number[], limit: number): boolean => {
-      while (hits.length > 0 && now - (hits[0] as number) >= MINUTE_MS) hits.shift()
-      if (hits.length >= limit) return false
-      hits.push(now)
-      return true
-    }
-    const miss = (): void => (slot(this.#misses, PAGE_MISSES_PER_MINUTE) ? json(response, 404, { error: "not found" }) : json(response, 429, { error: "too many requests" }))
+    // Cupos: las peticiones sin la cookie vigente a una página viva (listener, 30); las que no encajan (60, todas 404).
+    const miss = (): void => (takeSlot(this.#misses, PAGE_MISSES_PER_MINUTE, now) ? json(response, 404, { error: "not found" }) : json(response, 429, { error: "too many requests" }))
 
     const url = new URL(request.url ?? "/", "https://page.invalid")
     const match = PAGE_PATH.exec(url.pathname)
@@ -430,36 +491,43 @@ export class CredPages {
     // Mismo 404 para todo lo que no encaja: ni ID, ni secreto, ni ruta de host. Una página terminal se rechaza
     // antes de comparar el secreto (su copia ya está en ceros).
     if (!page || TERMINAL.includes(page.state) || host.split(".")[0] !== page.route || !secretEquals(page.secret, given)) return miss()
-    if (!slot(this.#hits, PAGE_LISTENER_PER_MINUTE)) return json(response, 429, { error: "too many requests" })
 
     // Una precarga del navegador no liga la página: solo la persona que la abre de verdad.
     const purpose = `${request.headers["sec-purpose"] ?? ""} ${request.headers.purpose ?? ""}`.toLowerCase()
     if (purpose.includes("prefetch") || purpose.includes("prerender")) return json(response, 404, { error: "not found" })
 
-    // Límite por página: el sondeo `status` no cuenta (lo hace la página cada 3 s).
-    if (sub !== "status") {
-      page.requests++
-      if (page.requests > PAGE_MAX_REQUESTS) return json(response, 429, { error: "too many requests" })
-    }
-
+    // Con la cookie vigente, la petición es de la propia página: su cupo (status aparte) y no el del listener.
+    // Sin ella (nuevas aperturas, cookies ajenas, enlace reenviado): cuenta en el listener, y no gasta el cupo de la página.
     const cookie = cookieOf(request)
     const bound = cookie !== undefined && sameText(cookie, page.cookie)
+    if (bound && sub === "status") {
+      if (!takeSlot(page.polls, PAGE_STATUS_PER_MINUTE, now)) return json(response, 429, { error: "too many requests" })
+    } else if (bound) {
+      page.requests++
+      if (page.requests > PAGE_MAX_REQUESTS) return json(response, 429, { error: "too many requests" })
+    } else if (!takeSlot(this.#hits, PAGE_LISTENER_PER_MINUTE, now)) {
+      return json(response, 429, { error: "too many requests" })
+    }
 
     if (sub === "" && method === "GET") {
       if (page.state === "open") {
         page.state = "bound"
-        const nonce = randomBytes(16).toString("base64")
-        const headers = { ...pageHeaders(nonce), "content-type": "text/html; charset=utf-8", "set-cookie": `${PAGE_COOKIE}=${page.cookie}; Path=/; Secure; HttpOnly; SameSite=Strict` }
-        return send(response, 200, headers, renderPage(page, nonce))
+        return this.#serve(page, response, true)
       }
-      if (!bound) return this.#contest(page, response)
-      const nonce = randomBytes(16).toString("base64")
-      return send(response, 200, { ...pageHeaders(nonce), "content-type": "text/html; charset=utf-8" }, renderPage(page, nonce))
+      if (bound) return this.#serve(page, response, false)
+      // Sin cookie vigente y nada guardado: la última apertura gana, con otro código. Pasado el cupo, contest.
+      if (!this.#unsaved(page) || page.rebinds >= PAGE_MAX_REBINDS) return this.#contest(page, response)
+      this.#rebind(page)
+      return this.#serve(page, response, true)
     }
 
-    // Todo lo demás exige la cookie de la primera GET. Antes de esa GET, nada sale.
+    // Todo lo demás exige la cookie de la ligadura vigente. Antes de la primera GET, nada sale.
     if (page.state === "open") return json(response, 404, { error: "not found" })
-    if (!bound) return this.#contest(page, response)
+    if (!bound) {
+      // Una pestaña reabierta antes de guardar: 409, sin contest ni cambio de estado. Ya guardado: contest.
+      if (this.#unsaved(page)) return json(response, 409, { error: "reopened" })
+      return this.#contest(page, response)
+    }
 
     if (sub === "status" && method === "GET") return json(response, 200, { state: page.state })
 
@@ -479,8 +547,18 @@ export class CredPages {
       if (page.kind !== "entry" || (page.state !== "bound" && page.state !== "submitted")) return json(response, 410, { error: "gone" })
       const raw = await readBody(request, PAGE_BODY_LIMIT)
       if (raw === null) return json(response, 413, { error: "too large" })
+      // Durante la lectura del cuerpo la página pudo cerrarse, contestarse, verificarse o volver a ligarse. Se
+      // comprueba otra vez, sin await hasta guardar: lo de antes no se guarda.
+      if (page.state !== "bound" && page.state !== "submitted") return json(response, 410, { error: "gone" })
+      if (cookie === undefined || !sameText(cookie, page.cookie)) {
+        if (this.#unsaved(page)) return json(response, 409, { error: "reopened" })
+        return this.#contest(page, response)
+      }
       const parsed = parseSave(raw, page.fields)
       if (!parsed) return json(response, 400, { error: "invalid fields" })
+      // Regla de campo: se responde sin guardar ni cambiar el estado; la página sigue ligada y la persona corrige.
+      const rule = checkFields(parsed, page.fields)
+      if (rule) return json(response, 422, { error: "invalid", ...rule })
       page.values = parsed
       page.state = "submitted"
       return json(response, 200, { ok: true })
@@ -489,7 +567,29 @@ export class CredPages {
     return json(response, 405, { error: "method not allowed" })
   }
 
-  /** Otro navegador (o ninguno con cookie): la página se corta. La petición se cancela en el plugin. */
+  /** Nada guardado todavía (la página puede volver a ligarse). `verified` cuenta solo si no hay valores. */
+  #unsaved(page: Page): boolean {
+    return page.state === "open" || page.state === "bound" || (page.state === "verified" && page.values === null)
+  }
+
+  /** Nueva ligadura: cookie y CSRF nuevos, código distinto del anterior, y vuelve a `bound` (hay que verificar otra vez). */
+  #rebind(page: Page): void {
+    page.cookie = randomBytes(32).toString("base64url")
+    page.csrf = randomBytes(32).toString("base64url")
+    page.code = newCode(page.issued)
+    page.issued.push(page.code)
+    page.rebinds++
+    page.state = "bound"
+  }
+
+  /** La página HTML; con `withCookie`, también la cookie de la ligadura vigente. */
+  #serve(page: Page, response: ServerResponse, withCookie: boolean): void {
+    const nonce = randomBytes(16).toString("base64")
+    const cookie: Record<string, string> = withCookie ? { "set-cookie": `${PAGE_COOKIE}=${page.cookie}; Path=/; Secure; HttpOnly; SameSite=Strict` } : {}
+    send(response, 200, { ...pageHeaders(nonce), "content-type": "text/html; charset=utf-8", ...cookie }, renderPage(page, nonce))
+  }
+
+  /** Otro navegador (o ninguno con cookie) tras guardar, o sin más aperturas: la página se corta. La petición se cancela en el plugin. */
   #contest(page: Page, response: ServerResponse): void {
     this.#kill(page, "contested")
     json(response, 410, { error: "gone" })
@@ -501,12 +601,11 @@ export function parsePageSpec(body: Record<string, unknown>): Omit<PageSpec, "ro
   const text = (value: unknown, max: number): string | null => (typeof value === "string" && value.length > 0 && value.length <= max ? value : null)
   const kind = body.kind === "entry" || body.kind === "show" ? body.kind : null
   const title = text(body.title, 200)
-  const words = Array.isArray(body.words) ? body.words.map((word) => text(word, 32)) : []
   const labels = Array.isArray(body.labels) ? body.labels.map((label) => text(label, 200)) : []
   const fields = Array.isArray(body.fields) ? body.fields : []
   const showSeconds = Number(body.showSeconds ?? 60)
   const ttlMs = Number(body.ttlMs)
-  if (!kind || !title || words.length < 2 || words.length > 16 || words.some((word) => word === null)) return null
+  if (!kind || !title) return null
   if (labels.some((label) => label === null) || labels.length > 20 || fields.length > 16) return null
   if (!Number.isInteger(showSeconds) || showSeconds < 5 || showSeconds > 600) return null
   if (!Number.isFinite(ttlMs) || ttlMs < 1_000 || ttlMs > 3_600_000) return null
@@ -517,12 +616,23 @@ export function parsePageSpec(body: Record<string, unknown>): Omit<PageSpec, "ro
     const fieldTitle = text(field.title, 200)
     if (!key || !fieldTitle || typeof field.secret !== "boolean" || typeof field.required !== "boolean") return null
     if (field.value !== undefined && (field.secret || typeof field.value !== "string" || field.value.length > 512)) return null
-    parsed.push({ key, title: fieldTitle, secret: field.secret, required: field.required, ...(typeof field.value === "string" ? { value: field.value } : {}) })
+    if (field.minLength !== undefined && (!Number.isInteger(field.minLength) || (field.minLength as number) < 1 || (field.minLength as number) > 512)) return null
+    if (field.oneOf !== undefined && !Array.isArray(field.oneOf)) return null
+    const oneOf = field.oneOf as unknown[] | undefined
+    if (oneOf && (oneOf.length < 1 || oneOf.length > 32 || oneOf.some((item) => typeof item !== "string" || item.length < 1 || item.length > 64))) return null
+    parsed.push({
+      key,
+      title: fieldTitle,
+      secret: field.secret,
+      required: field.required,
+      ...(typeof field.value === "string" ? { value: field.value } : {}),
+      ...(typeof field.minLength === "number" ? { minLength: field.minLength } : {}),
+      ...(oneOf ? { oneOf: oneOf as string[] } : {}),
+    })
   }
   return {
     kind,
     title,
-    words: words as string[],
     labels: labels as string[],
     fields: parsed,
     showSeconds,
@@ -548,8 +658,8 @@ export interface CredPagesReply {
 }
 
 /**
- * Rutas `/v1/credpages` del control del daemon (el token ya se comprobó). La palabra correcta no sale nunca:
- * `verify` responde solo si la elegida coincide. Los valores salen solo en `take` (entry) y entran en `deliver`
+ * Rutas `/v1/credpages` del control del daemon (el token ya se comprobó). El código correcto no sale nunca:
+ * `verify` responde solo si el código coincide. Los valores salen solo en `take` (entry) y entran en `deliver`
  * (show); ninguna respuesta repite un valor. Sin hostname de túnel, `create` responde `no-tunnel` y no crea nada.
  */
 export async function credPagesRoute(
@@ -579,7 +689,7 @@ export async function credPagesRoute(
   const id = decodeURIComponent(parts[3] ?? "")
   const action = parts[4] ?? ""
   if (method === "GET" && id && !action) return { status: 200, body: { state: pages.status(id) } }
-  if (method === "POST" && id && action === "verify") return { status: 200, body: { ok: pages.verify(id, String(body.word ?? "")) } }
+  if (method === "POST" && id && action === "verify") return { status: 200, body: { ok: pages.verify(id, String(body.code ?? "")) } }
   if (method === "POST" && id && action === "take") return { status: 200, body: { values: pages.take(id) } }
   if (method === "POST" && id && action === "deliver") {
     const items = Array.isArray(body.items) ? body.items : []
@@ -616,4 +726,22 @@ export function parseSave(raw: string, fields: readonly PageField[]): Record<str
     values[key] = value
   }
   return values
+}
+
+/**
+ * Reglas de campo al guardar: obligatorio y largo mínimo (un valor vacío que no es obligatorio pasa, p. ej. un
+ * secreto que se deja igual). Devuelve el primer fallo con el texto para la persona; nunca el valor.
+ */
+export function checkFields(values: Record<string, string>, fields: readonly PageField[]): { field: string; message: string } | null {
+  for (const field of fields) {
+    const value = values[field.key] ?? ""
+    if (field.required && value.length === 0) return { field: field.key, message: `${field.title} is required.` }
+    if (field.minLength !== undefined && value.length > 0 && value.length < field.minLength) {
+      return { field: field.key, message: `${field.title} must be at least ${field.minLength} characters.` }
+    }
+    if (field.oneOf !== undefined && value.length > 0 && !field.oneOf.includes(value)) {
+      return { field: field.key, message: `${field.key} must be one of: ${field.oneOf.join(", ")}.` }
+    }
+  }
+  return null
 }
