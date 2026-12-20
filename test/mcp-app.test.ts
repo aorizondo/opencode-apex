@@ -1,0 +1,263 @@
+/**
+ * Vista del plan como MCP App en el servidor MCP `apex` (mcp/apex-events.ts + mcp/plan-app.ts), por stdio,
+ * contra un servidor de OpenCode falso que responde `apex-ui/plan.view`. Cubre: initialize con resources,
+ * tools/list con `_meta.ui`, resources/read (mime, CSP, HTML sin URLs externas), plan_view con la sesión del
+ * cliente y con el argumento de respaldo, texto para clientes sin MCP Apps, errores, Basic auth sin imprimir
+ * el password, y que events/list sigue igual.
+ * Ejecutar: bun test/mcp-app.test.ts
+ */
+
+import { mkdtempSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
+
+let passed = 0
+let failed = 0
+const check = (name: string, ok: boolean, detail?: unknown) => {
+  if (ok) {
+    passed++
+    console.log(`  ✓ ${name}`)
+  } else {
+    failed++
+    console.log(`  ✗ ${name}${detail === undefined ? "" : ` — ${JSON.stringify(detail)}`}`)
+  }
+}
+
+const PASSWORD = "pw-plan-app-test-only"
+const DIR = "/proj/plan"
+const MAIN = "ses_main"
+
+const PLAN = {
+  version: 3,
+  goal: "Ship the plan view",
+  header: "waiting: you (1)",
+  processes: [],
+  markdown: "[apex · plan v3] Goal: Ship the plan view\n✓ 1 Write the spec\n▶ 2 Build the view",
+  progress: { done: 1, total: 2, current: { id: 2, title: "Build the view" } },
+  steps: [
+    { id: 1, title: "Write the spec", status: "delivered", depth: 0, owner: "build", markdown: "must-not-be-here" },
+    { id: 2, title: "Build the view", status: "in-progress", depth: 0, owner: "build" },
+  ],
+  createdAt: 1000,
+  elapsedMs: 5000,
+  now: 6000,
+}
+
+// --- OpenCode falso: solo el RPC apex-ui/plan.view ----------------------------
+const seen: Array<{ path: string; directory: string | null; auth: string | null; body: any }> = []
+const opencode = Bun.serve({
+  port: 0,
+  hostname: "127.0.0.1",
+  async fetch(req) {
+    const url = new URL(req.url)
+    const body: any = req.method === "POST" ? await req.json().catch(() => null) : null
+    seen.push({ path: url.pathname, directory: url.searchParams.get("location[directory]"), auth: req.headers.get("authorization"), body })
+    if (url.pathname !== "/api/rpc/apex-ui/plan.view") return new Response("not found", { status: 404 })
+    const sessionID = body?.input?.sessionID
+    if (sessionID === "ses_500") return new Response("boom", { status: 500 })
+    if (sessionID === "ses_none") return Response.json({ output: { rootID: "ses_none", plan: null } })
+    return Response.json({ output: { rootID: "ses_root", plan: PLAN } })
+  },
+})
+
+// --- El servidor MCP por stdio -----------------------------------------------
+const home = mkdtempSync(join(tmpdir(), "apex-plan-app-"))
+const child = Bun.spawn([process.execPath, join(APEX, "mcp", "apex-events.ts")], {
+  stdin: "pipe",
+  stdout: "pipe",
+  stderr: "pipe",
+  env: {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("OPENCODE_"))),
+    BUN_BE_BUN: "1",
+    APEX_DIRECTORY: DIR,
+    APEX_HOME: home,
+    APEX_SERVER_URL: `http://127.0.0.1:${opencode.port}`,
+    APEX_SERVER_PASSWORD_ENV: "APEX_PLAN_APP_TEST_PASSWORD",
+    APEX_PLAN_APP_TEST_PASSWORD: PASSWORD,
+  },
+})
+
+const messages: Array<Record<string, any>> = []
+const responses = new Map<number, Record<string, any>>()
+const stderr: string[] = []
+;(async () => {
+  const reader = child.stdout.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ""
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    let index
+    while ((index = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, index)
+      buffer = buffer.slice(index + 1)
+      if (!line.trim()) continue
+      const message = JSON.parse(line)
+      messages.push(message)
+      if (message.id !== undefined) responses.set(message.id, message)
+    }
+  }
+})()
+;(async () => {
+  const reader = child.stderr.getReader()
+  const decoder = new TextDecoder()
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    stderr.push(decoder.decode(value))
+  }
+})()
+
+async function until(predicate: () => boolean, timeoutMs = 8000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (predicate()) return true
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  return false
+}
+
+let nextId = 1
+async function call(method: string, params: Record<string, unknown> = {}): Promise<Record<string, any>> {
+  const id = nextId++
+  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`)
+  child.stdin.flush()
+  if (!(await until(() => responses.has(id)))) return { timeout: true }
+  return responses.get(id)!
+}
+const callTool = (name: string, args: Record<string, unknown> = {}, meta?: Record<string, unknown>) =>
+  call("tools/call", { name, arguments: args, ...(meta ? { _meta: meta } : {}) })
+const viaMain = { "ai.opencode/sessionID": MAIN }
+
+async function main() {
+  console.log("\n1. initialize: tools y resources, la extensión Events sigue")
+  {
+    const r = await call("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } })
+    check("capabilities.resources", r.result?.capabilities?.resources !== undefined, r)
+    check("capabilities.tools", r.result?.capabilities?.tools !== undefined)
+    check("extensión Events", r.result?.capabilities?.extensions?.["io.modelcontextprotocol/events"] !== undefined)
+    check("serverInfo apex", r.result?.serverInfo?.name === "apex")
+  }
+
+  console.log("\n1b. server/discover (era moderna, el saludo de OpenCode 2.6.5): mismas capacidades")
+  {
+    const r = await call("server/discover", {})
+    check("discover: capabilities.tools", r.result?.capabilities?.tools !== undefined, r)
+    check("discover: capabilities.resources", r.result?.capabilities?.resources !== undefined)
+    check("discover: extensión Events", r.result?.capabilities?.extensions?.["io.modelcontextprotocol/events"] !== undefined)
+    check("discover: 2026-07-28", Array.isArray(r.result?.supportedVersions) && r.result.supportedVersions.includes("2026-07-28"))
+    // 2026-07-28: sin resultType el SDK de OpenCode rechaza el resultado y el servidor queda "failed".
+    for (const [method, args] of [["server/discover", {}], ["tools/list", {}], ["resources/list", {}], ["resources/read", { uri: "ui://apex/plan" }]] as const) {
+      const listed = await call(method, args)
+      check(`${method}: resultType complete`, listed.result?.resultType === "complete", listed)
+      check(`${method}: ttlMs + cacheScope`, Number.isInteger(listed.result?.ttlMs) && ["public", "private"].includes(listed.result?.cacheScope), listed)
+    }
+    const templates = await call("resources/templates/list", {})
+    check("resources/templates/list vacío", Array.isArray(templates.result?.resourceTemplates) && templates.result.resourceTemplates.length === 0, templates)
+  }
+
+  console.log("\n2. tools/list: plan_view para modelo y vista, plan_refresh solo para la vista")
+  {
+    const tools: Array<Record<string, any>> = (await call("tools/list")).result?.tools ?? []
+    const view = tools.find((t) => t.name === "plan_view")
+    const refresh = tools.find((t) => t.name === "plan_refresh")
+    check("plan_view anunciada", view !== undefined, tools.map((t) => t.name))
+    check("plan_refresh anunciada", refresh !== undefined)
+    check("plan_view: resourceUri ui://apex/plan, model y app", JSON.stringify(view?._meta?.ui) === JSON.stringify({ resourceUri: "ui://apex/plan", visibility: ["model", "app"] }), view?._meta)
+    check("plan_refresh: visibility solo app", JSON.stringify(refresh?._meta?.ui?.visibility) === '["app"]' && refresh?._meta?.ui?.resourceUri === "ui://apex/plan", refresh?._meta)
+    check("ambas con inputSchema de objeto", view?.inputSchema?.type === "object" && refresh?.inputSchema?.type === "object")
+  }
+
+  console.log("\n3. resources/list y resources/read: la vista")
+  {
+    const list = await call("resources/list")
+    const res = list.result?.resources?.[0]
+    check("resources/list: ui://apex/plan con mime", res?.uri === "ui://apex/plan" && res?.mimeType === "text/html;profile=mcp-app", list)
+    const read = await call("resources/read", { uri: "ui://apex/plan" })
+    const part = read.result?.contents?.[0]
+    check("resources/read: mime text/html;profile=mcp-app", part?.mimeType === "text/html;profile=mcp-app", part?.mimeType)
+    check("resources/read: _meta.ui.csp (sin dominios)", JSON.stringify(part?._meta?.ui?.csp) === JSON.stringify({ connectDomains: [], resourceDomains: [], frameDomains: [], baseUriDomains: [] }), part?._meta)
+    const html: string = part?.text ?? ""
+    check("HTML autocontenido", html.startsWith("<!doctype html>") && html.includes("</html>"))
+    check("sin URLs externas ni recursos enlazados", !/https?:\/\//.test(html) && !/<script[^>]+src=/.test(html) && !/<link/.test(html))
+    check("prefers-color-scheme", html.includes("prefers-color-scheme"))
+    // El HTML sale de un template literal: un escape mal puesto ("\n") deja el script sin parsear y la vista en "Loading".
+    const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1] ?? "")
+    const parses = (source: string) => {
+      try {
+        new Function(source)
+        return true
+      } catch {
+        return false
+      }
+    }
+    check("el script de la vista (tal como se sirve) parsea", scripts.length === 1 && scripts.every(parses), scripts.length)
+    for (const token of ["ui/initialize", "ui/notifications/initialized", "ui/notifications/tool-result", "ui/notifications/size-changed", "tools/call", "plan_refresh"]) {
+      check(`puente: ${token}`, html.includes(token))
+    }
+    check("el HTML no pide ni muestra secretos", !/password|secret|token/i.test(html))
+    const other = await call("resources/read", { uri: "ui://apex/other" })
+    check("otro recurso: no encontrado", other.error?.code === -32002, other)
+  }
+
+  console.log("\n4. plan_view con la sesión del cliente (_meta): structuredContent y texto")
+  {
+    const before = seen.length
+    const r = await callTool("plan_view", {}, viaMain)
+    const result = r.result ?? {}
+    check("sin isError", !result.isError, result)
+    check("structuredContent: sessionID y rootID", result.structuredContent?.sessionID === MAIN && result.structuredContent?.rootID === "ses_root", result.structuredContent)
+    check("plan con goal, progress y steps", result.structuredContent?.plan?.goal === PLAN.goal && result.structuredContent?.plan?.progress?.done === 1 && result.structuredContent?.plan?.steps?.length === 2)
+    check("el Markdown no se duplica en structuredContent", result.structuredContent?.plan?.markdown === undefined && result.structuredContent?.plan?.steps?.[0]?.markdown === "must-not-be-here")
+    check("texto: el plan como Markdown", result.content?.[0]?.type === "text" && result.content[0].text === PLAN.markdown, result.content)
+    const last = seen[seen.length - 1]!
+    check("RPC: apex-ui/plan.view con el directorio", seen.length === before + 1 && last.path === "/api/rpc/apex-ui/plan.view" && last.directory === DIR, last)
+    check("RPC: sessionID en el cuerpo", last.body?.input?.sessionID === MAIN, last.body)
+    check("RPC: Basic auth con el password de la referencia", last.auth === `Basic ${Buffer.from(`opencode:${PASSWORD}`).toString("base64")}`)
+  }
+
+  console.log("\n5. Respaldo: argumento sessionID cuando el cliente no manda sesión")
+  {
+    const r = await callTool("plan_view", { sessionID: "ses_args" })
+    check("usa el argumento", r.result?.structuredContent?.sessionID === "ses_args" && seen.at(-1)?.body?.input?.sessionID === "ses_args", r.result)
+    const both = await callTool("plan_view", { sessionID: "ses_args" }, viaMain)
+    check("la sesión del cliente manda sobre el argumento", both.result?.structuredContent?.sessionID === MAIN)
+  }
+
+  console.log("\n6. Sin sesión, sin plan, con error del servidor, plan_refresh")
+  {
+    const before = seen.length
+    const none = await callTool("plan_view", {})
+    check("sin sesión: isError y sin llamar al servidor", none.result?.isError === true && seen.length === before, none.result)
+    const empty = await callTool("plan_view", {}, { "ai.opencode/sessionID": "ses_none" })
+    check("sin plan: texto y plan null", empty.result?.content?.[0]?.text === "No plan for this session." && empty.result?.structuredContent?.plan === null, empty.result)
+    const broken = await callTool("plan_view", {}, { "ai.opencode/sessionID": "ses_500" })
+    check("error del servidor: isError con el código HTTP", broken.result?.isError === true && /HTTP 500/.test(broken.result?.content?.[0]?.text ?? ""), broken.result)
+    const refresh = await callTool("plan_refresh", {}, viaMain)
+    check("plan_refresh devuelve el plan", refresh.result?.structuredContent?.plan?.goal === PLAN.goal && refresh.result?.structuredContent?.sessionID === MAIN, refresh.result)
+    const unknown = await callTool("plan_nope", {}, viaMain)
+    check("herramienta desconocida: -32602", unknown.error?.code === -32602, unknown)
+  }
+
+  console.log("\n7. Regresión: events/list y el secreto fuera del proceso")
+  {
+    const r = await call("events/list")
+    const names = (r.result?.events ?? []).map((e: any) => e.name)
+    check("events/list: los cuatro tipos", ["opencode.event", "callback.received", "apex.event", "credentials.changed"].every((n) => names.includes(n)), names)
+    const output = JSON.stringify(messages) + stderr.join("")
+    check("el password no sale por stdout ni stderr", !output.includes(PASSWORD) && !output.includes(Buffer.from(`opencode:${PASSWORD}`).toString("base64")))
+  }
+
+  child.stdin.end()
+  const exited = await Promise.race([child.exited.then(() => true), new Promise((resolve) => setTimeout(() => resolve(false), 5000))])
+  check("cerrar stdin: el proceso sale", exited === true)
+  if (!exited) child.kill()
+  opencode.stop(true)
+}
+
+await main()
+console.log(`\n${passed} ok, ${failed} fallos`)
+process.exit(failed ? 1 : 0)
