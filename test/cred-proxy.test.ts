@@ -5,7 +5,7 @@
  */
 
 import { mkdtempSync, rmSync } from "node:fs"
-import { createServer, request as httpRequest } from "node:http"
+import { createServer } from "node:http"
 import { connect as netConnect } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -107,16 +107,45 @@ function open(patch: Record<string, unknown> = {}) {
 }
 const portOf = (url: string) => Number(new URL(url).port)
 
-/** Petición cruda: permite Host, método y ruta que fetch no dejaría enviar. */
+/**
+ * Petición cruda: permite Host, método y ruta que fetch no dejaría enviar. Va por un socket: el cliente http de
+ * Bun trata una ruta `//host/...` como URL absoluta y conecta a ese host, así que la petición nunca llega al proxy.
+ */
 function raw(port: number, path: string, method = "GET", headers: Record<string, string> = {}, body?: Buffer) {
   return new Promise<{ status: number; text: string }>((resolve, reject) => {
-    const req = httpRequest({ host: "127.0.0.1", port, path, method, headers }, (response) => {
-      const chunks: Buffer[] = []
-      response.on("data", (chunk: Buffer) => chunks.push(chunk))
-      response.on("end", () => resolve({ status: response.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") }))
+    const sent = Object.keys(headers).map((name) => name.toLowerCase())
+    const lines = [
+      `${method} ${path} HTTP/1.1`,
+      ...(sent.includes("host") ? [] : [`Host: 127.0.0.1:${port}`]),
+      ...Object.entries(headers).map(([name, value]) => `${name}: ${value}`),
+      "Connection: close",
+      ...(body ? [`Content-Length: ${body.length}`] : []),
+    ]
+    const socket = netConnect(port, "127.0.0.1", () => {
+      socket.write(`${lines.join("\r\n")}\r\n\r\n`)
+      if (body) socket.write(body)
     })
-    req.on("error", reject)
-    req.end(body)
+    const chunks: Buffer[] = []
+    let done = false
+    const finish = () => {
+      if (done) return
+      done = true
+      const [head = "", ...rest] = Buffer.concat(chunks).toString("utf8").split("\r\n\r\n")
+      resolve({ status: Number(head.split(" ")[1]), text: rest.join("\r\n\r\n") })
+      socket.destroy()
+    }
+    // Bun no cierra el socket tras una respuesta asíncrona aunque la petición sea Connection: close: la
+    // respuesta se da por completa con su Content-Length, como haría cualquier cliente HTTP.
+    socket.on("data", (chunk: Buffer) => {
+      chunks.push(chunk)
+      const bytes = Buffer.concat(chunks)
+      const split = bytes.indexOf("\r\n\r\n")
+      if (split < 0) return
+      const length = /content-length: *(\d+)/i.exec(bytes.subarray(0, split).toString("latin1"))
+      if (length && bytes.length - (split + 4) >= Number(length[1])) finish()
+    })
+    socket.on("end", finish)
+    socket.on("error", reject)
   })
 }
 
