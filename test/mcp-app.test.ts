@@ -3,7 +3,8 @@
  * contra un servidor de OpenCode falso que responde `apex-ui/plan.view`. Cubre: initialize con resources,
  * tools/list con `_meta.ui`, resources/read (mime, CSP, HTML sin URLs externas), plan_view con la sesión del
  * cliente y con el argumento de respaldo, texto para clientes sin MCP Apps, errores, Basic auth sin imprimir
- * el password, y que events/list sigue igual.
+ * el password, y que events/list sigue igual. Y las vistas: plan_refresh con `views` (filas compactas y geometría
+ * del Gantt desde apex-ui/plan.gantt), el error del Gantt sin tumbar la lista, y que plan_view no cambia.
  * Ejecutar: bun test/mcp-app.test.ts
  */
 
@@ -45,7 +46,22 @@ const PLAN = {
   now: 6000,
 }
 
-// --- OpenCode falso: solo el RPC apex-ui/plan.view ----------------------------
+// Layout que devuelve apex-ui/plan.gantt (core/plan-gantt.ts): un paso entregado y otro en curso con espera aproximada.
+const GANTT = {
+  rootID: "ses_root",
+  t0: 1000,
+  t1: 6000,
+  ticks: [
+    { t: 1000, label: "+0s" },
+    { t: 6000, label: "+5s" },
+  ],
+  rows: [
+    { stepID: 1, label: "#1 Write the spec", status: "delivered", depth: 0, start: 1000, end: 3000, blocked: [] },
+    { stepID: 2, label: "#2 Build the view", status: "in-progress", depth: 0, start: 3000, blocked: [[4000, 6000]], blockedApprox: true, blockedApproxIndex: 0 },
+  ],
+}
+
+// --- OpenCode falso: los RPC apex-ui/plan.view y apex-ui/plan.gantt -------------
 const seen: Array<{ path: string; directory: string | null; auth: string | null; body: any }> = []
 const opencode = Bun.serve({
   port: 0,
@@ -54,8 +70,13 @@ const opencode = Bun.serve({
     const url = new URL(req.url)
     const body: any = req.method === "POST" ? await req.json().catch(() => null) : null
     seen.push({ path: url.pathname, directory: url.searchParams.get("location[directory]"), auth: req.headers.get("authorization"), body })
-    if (url.pathname !== "/api/rpc/apex-ui/plan.view") return new Response("not found", { status: 404 })
     const sessionID = body?.input?.sessionID
+    if (url.pathname === "/api/rpc/apex-ui/plan.gantt") {
+      if (sessionID === "ses_gantt_err") return new Response("boom", { status: 500 })
+      if (sessionID === "ses_none") return Response.json({ output: { error: "this session has no plan", code: "no-plan" } })
+      return Response.json({ output: GANTT })
+    }
+    if (url.pathname !== "/api/rpc/apex-ui/plan.view") return new Response("not found", { status: 404 })
     if (sessionID === "ses_500") return new Response("boom", { status: 500 })
     if (sessionID === "ses_none") return Response.json({ output: { rootID: "ses_none", plan: null } })
     return Response.json({ output: { rootID: "ses_root", plan: PLAN } })
@@ -169,6 +190,7 @@ async function main() {
     check("plan_view: resourceUri ui://apex/plan, model y app", JSON.stringify(view?._meta?.ui) === JSON.stringify({ resourceUri: "ui://apex/plan", visibility: ["model", "app"] }), view?._meta)
     check("plan_refresh: visibility solo app", JSON.stringify(refresh?._meta?.ui?.visibility) === '["app"]' && refresh?._meta?.ui?.resourceUri === "ui://apex/plan", refresh?._meta)
     check("ambas con inputSchema de objeto", view?.inputSchema?.type === "object" && refresh?.inputSchema?.type === "object")
+    check("plan_refresh: argumento views booleano; plan_view sin él", refresh?.inputSchema?.properties?.views?.type === "boolean" && view?.inputSchema?.properties?.views === undefined)
   }
 
   console.log("\n3. resources/list y resources/read: la vista")
@@ -217,6 +239,29 @@ async function main() {
     check("RPC: apex-ui/plan.view con el directorio", seen.length === before + 1 && last.path === "/api/rpc/apex-ui/plan.view" && last.directory === DIR, last)
     check("RPC: sessionID en el cuerpo", last.body?.input?.sessionID === MAIN, last.body)
     check("RPC: Basic auth con el password de la referencia", last.auth === `Basic ${Buffer.from(`opencode:${PASSWORD}`).toString("base64")}`)
+  }
+
+  console.log("\n4b. Vistas: plan_refresh con views (filas compactas y Gantt), plan_view intacto")
+  {
+    const plain = await callTool("plan_view", {}, viaMain)
+    check("plan_view: sin compact ni gantt", plain.result?.structuredContent?.compact === undefined && plain.result?.structuredContent?.gantt === undefined, plain.result?.structuredContent)
+    const plainRefresh = await callTool("plan_refresh", {}, viaMain)
+    check("plan_refresh sin views: sin compact ni gantt", plainRefresh.result?.structuredContent?.compact === undefined && plainRefresh.result?.structuredContent?.gantt === undefined)
+    const before = seen.length
+    const r = await callTool("plan_refresh", { views: true }, viaMain)
+    const sc = r.result?.structuredContent ?? {}
+    check("views: compact con una fila por paso", Array.isArray(sc.compact) && sc.compact.length === 2 && sc.compact[0].text === "1. Write the spec", sc.compact)
+    check("views: fila compacta con dueño y estado", sc.compact?.[1]?.icon === "▶" && sc.compact?.[1]?.detail === "build", sc.compact)
+    check("views: gantt con filas y altura", Array.isArray(sc.gantt?.rows) && sc.gantt.rows.length === 2 && typeof sc.gantt.height === "number", sc.gantt)
+    check("views: barra de run y tramo aproximado de espera", sc.gantt?.rows?.[1]?.bars?.some((b: any) => b.kind === "run") && sc.gantt?.rows?.[1]?.bars?.some((b: any) => b.kind === "blocked" && b.approx === true), sc.gantt?.rows?.[1]?.bars)
+    check("views: sin ganttError", sc.ganttError === undefined)
+    check("views: el texto sigue siendo el Markdown", r.result?.content?.[0]?.text === PLAN.markdown)
+    const ganttCall = seen.slice(before).find((s) => s.path === "/api/rpc/apex-ui/plan.gantt")
+    check("views: RPC plan.gantt con la sesión y el directorio", ganttCall?.body?.input?.sessionID === MAIN && ganttCall?.directory === DIR, ganttCall)
+    const err = await callTool("plan_refresh", { views: true }, { "ai.opencode/sessionID": "ses_gantt_err" })
+    check("gantt caído: la lista sigue y ganttError dice por qué", Array.isArray(err.result?.structuredContent?.compact) && err.result?.structuredContent?.gantt === undefined && /HTTP 500/.test(err.result?.structuredContent?.ganttError ?? ""), err.result?.structuredContent)
+    const none = await callTool("plan_refresh", { views: true }, { "ai.opencode/sessionID": "ses_none" })
+    check("views sin plan: texto y sin vistas", none.result?.content?.[0]?.text === "No plan for this session." && none.result?.structuredContent?.compact === undefined, none.result)
   }
 
   console.log("\n5. Respaldo: argumento sessionID cuando el cliente no manda sesión")

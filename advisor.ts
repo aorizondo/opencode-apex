@@ -35,7 +35,7 @@ import { claimForInstance } from "./core/event-claim.js"
 import { isForeignEvent } from "./events.js"
 import { compactionInstruction, currentMemoryOrders, DEFAULT_MEMORY_TOOLS, DEFAULT_NUDGE, memoryGates, dumpState, takePredumped, dumpText, isMemoryPath, MEMORY_KEY, onMemoryWrite, onToolCall, parcelOf, planNudge, writtenPaths, type MemoryParcel, type NudgeSettings, isMemoryTool, classifyMemoryTool } from "./core/memory-track.js"
 import { defaultWikiDir, isLibrarianSession, LIBRARIAN_AGENT_ID, librarianModelChoice } from "./core/learn-librarian.js"
-import { quietPass, registerQuietPush } from "./core/quiet-sessions.js"
+import { quietPass } from "./core/quiet-sessions.js"
 import { RUNNER_AGENT_ID } from "./core/tools-run.js"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
@@ -933,8 +933,6 @@ export function register(
       Stream.runDrain,
       Effect.forkScoped,
     )
-    // Helper sessions (advisor, librarian) send no phone pushes (core/quiet-sessions.ts).
-    yield* registerQuietPush(ctx)
 
     async function onTurn(event: unknown): Promise<void> {
       try {

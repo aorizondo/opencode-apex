@@ -1,5 +1,5 @@
 /**
- * Settings page view-model (client/settings-model.ts): groups cover every schema row once, search entries use
+ * Settings page view-model (gui/settings-model.ts): groups cover every schema row once, search entries use
  * the row path as id, origin badges, overrides and migrate scope, read-only rules, reference validation, draft
  * parsing, secret summaries, the pending/confirm state machine (no nonce in its state), the one-time banner, and
  * credential/callback rows that never carry a value. Run: bun test/settings-page-model.test.ts
@@ -38,7 +38,7 @@ import {
   secretEntries,
   secretSummary,
   type SettingRow,
-} from "../client/settings-model.js"
+} from "../gui/settings-model.js"
 
 let passed = 0
 let failed = 0

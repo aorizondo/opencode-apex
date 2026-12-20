@@ -16,6 +16,7 @@
 
 import {
   appendLine,
+  briefTemplate,
   LEDGER_VERSION,
   ledgerDirectory,
   mergeAttempts,
@@ -55,6 +56,32 @@ export interface OpenInput {
   briefLen: number
   /** What Build declared in the `[step N]` line. */
   line: StepLine
+  /** The brief itself. Only its template (`briefTpl`) is written; the text never reaches the ledger. */
+  brief?: string
+}
+
+/** Panel fingerprints of a role (METRICS §2). Views: the swarm sets them, `open` writes them. */
+export interface RoleFingerprints {
+  promptHash?: string
+  catalogFP?: string
+}
+
+const FINGERPRINTS = Symbol.for("apex.metrics.fingerprints.v1")
+
+/** Set by the swarm (swarm.ts `register`): the fingerprints of a role, read lazily at each open. Undefined = none. */
+export function setRoleFingerprints(source: ((role: string) => RoleFingerprints) | undefined): void {
+  ;(globalThis as Record<symbol, unknown>)[FINGERPRINTS] = source
+}
+
+function fingerprintsOf(role: string): RoleFingerprints {
+  const source = (globalThis as Record<symbol, ((role: string) => RoleFingerprints) | undefined>)[FINGERPRINTS]
+  if (!source) return {}
+  try {
+    return source(role)
+  } catch (error) {
+    console.error(`[apex.metrics] fingerprints of ${role} unavailable, ignored: ${String(error)}`)
+    return {}
+  }
 }
 
 export interface LinkInput {
@@ -108,6 +135,8 @@ export class AttemptTracker {
     const expectedMin = input.line.expectedMin
     const size = sizeOf(expectedMin)
     const rationale = scrubText(input.line.rationale, 120)
+    const fingerprints = fingerprintsOf(input.role)
+    const briefTpl = briefTemplate(input.brief)
     this.write({
       t: "open",
       v: LEDGER_VERSION,
@@ -125,6 +154,9 @@ export class AttemptTracker {
       ...(rationale ? { rationale } : {}),
       ...(input.line.reviews ? { reviews: input.line.reviews } : {}),
       briefLen: input.briefLen,
+      ...(fingerprints.promptHash ? { promptHash: fingerprints.promptHash } : {}),
+      ...(briefTpl ? { briefTpl } : {}),
+      ...(fingerprints.catalogFP ? { catalogFP: fingerprints.catalogFP } : {}),
     })
     const ref: AttemptRef = { attemptID, rootID: input.rootID, stepID: input.stepID, role: input.role, ...(input.line.risk ? { risk: input.line.risk } : {}) }
     const queue = this.queues.get(input.parentSessionID) ?? []

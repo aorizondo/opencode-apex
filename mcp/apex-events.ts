@@ -23,16 +23,13 @@ import { createIdleStreams } from "./idle-streams.js"
 import { createEvents, EVENT_EXTENSION, PROTOCOL_VERSION, type RedactAnswer, type RedactRequest } from "./events-core.js"
 import { locationFromSessionBody } from "./session-location.js"
 import {
-  fetchPlanView,
   PLAN_REFRESH_TOOL,
   PLAN_RESOURCE_INFO,
   PLAN_TOOL,
   PLAN_TOOLS,
   PLAN_URI,
   planResource,
-  planToolError,
-  planToolResult,
-  sessionFromRequest,
+  planToolCall,
 } from "./plan-app.js"
 
 /** Métodos MCP que contesta este módulo (la vista del plan); el resto va a events.handle. */
@@ -91,12 +88,7 @@ function startEventsServer(env: NodeJS.ProcessEnv = process.env) {
   }
 
   // Protocolo MCP de la vista del plan (initialize con resources, tools/list, resources/read, tools/call).
-  const planCall = async (params: Record<string, unknown>) => {
-    const sessionID = sessionFromRequest(params)
-    if (!sessionID) return planToolError("No session: the client sent none and no sessionID was given.")
-    const result = await fetchPlanView({ baseUrl, directory, headers: authHeaders(env), sessionID })
-    return planToolResult(sessionID, result)
-  }
+  const planCall = (params: Record<string, unknown>) => planToolCall(params, { baseUrl, directory, headers: authHeaders(env) })
   const answerMcp = async (message: Record<string, unknown>) => {
     const id = message.id as string | number
     const params = (message.params && typeof message.params === "object" ? message.params : {}) as Record<string, unknown>

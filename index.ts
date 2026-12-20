@@ -55,6 +55,8 @@ import { registerCentralRpc } from "./core/rpc.js"
 import { registerSkills } from "./core/skills.js"
 import { registerHiddenCheckpoint, registerHiddenMessages } from "./core/hidden-messages.js"
 import { registerEphemeralNotes } from "./core/ephemeral-notes.js"
+import { registerQuietPush } from "./core/quiet-sessions.js"
+import { setVoiceApproval } from "./core/wb-voice-rpc.js"
 import { compatibilityWarnings } from "./core/compat.js"
 import { registerTempAccess } from "./core/temp-access.js"
 import { registerGrants } from "./core/grants.js"
@@ -243,6 +245,8 @@ export default Plugin.define({
           ui: credUi.port,
           proxy: credProxyPort({ version: VERSION, paths: daemonPaths() }),
         })
+        // Dictado (voice.transcribe): cada clip pide aprobación por la misma puerta antes de leer la clave.
+        setVoiceApproval(credUi.port)
       }
 
       // Servidores MCP en la config de OpenCode (ast-grep, cualquier otro declarado en extras.mcp).
@@ -438,6 +442,9 @@ export default Plugin.define({
       if (validatedConfig.notes?.ephemeral !== false) {
         yield* registerEphemeralNotes(ctx, validatedConfig.advisor?.learn?.memoryTools ?? [])
       }
+
+      // Quiet sessions send no phone pushes: apex's helpers and notifications.quietAgents (core/quiet-sessions.ts).
+      yield* registerQuietPush(ctx, validatedConfig.notifications.quietAgents)
 
       // --- Skills que viajan con el paquete (callbacks, webhooks, tools.run) ---
       if (events) yield* registerSkills(ctx)

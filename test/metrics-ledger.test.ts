@@ -24,6 +24,8 @@ const {
   ledgerFile,
   scrubText,
   LINE_MAX_BYTES,
+  fingerprint12,
+  briefTemplate,
 } = await import(`${APEX}/core/metrics-ledger.ts`)
 const { AttemptTracker, STALE_OPEN_MS } = await import(`${APEX}/core/metrics-attempts.ts`)
 const { createPlan, patchStep, timed, wallMinutes } = await import(`${APEX}/plan.ts`)
@@ -221,6 +223,20 @@ writeFileSync(join(X, "ledger-2026-02.jsonl"), `${readFileSync(join(X, "ledger-2
 check("a truncated line does not break reading", readLedger(X).length >= 2)
 
 check("the orphan threshold is 24 h", STALE_OPEN_MS === 24 * 60 * MIN)
+
+// --- Fingerprints (promptHash, briefTpl, catalogFP) -----------------------------
+
+check("fingerprint: 12 hex, stable, different for different text", /^[0-9a-f]{12}$/.test(fingerprint12("prompt")) && fingerprint12("prompt") === fingerprint12("prompt") && fingerprint12("prompt") !== fingerprint12("prompt "))
+const STEP = "[step 3] class=bounded-edit risk=medium min=60 — record what the metrics need"
+check("briefTpl: 12 hex", /^[0-9a-f]{12}$/.test(briefTemplate(STEP) ?? ""))
+check("briefTpl: no brief, no template", briefTemplate(undefined) === undefined && briefTemplate("\n  \n") === undefined)
+check("briefTpl: only the first non-empty line counts", briefTemplate("\n\n[step 3] class=bounded-edit\nthe rest of the brief changes a lot") === briefTemplate("[step 3] class=bounded-edit"))
+check("briefTpl: the step number is dropped", briefTemplate("[step 3] class=bounded-edit") === briefTemplate("[step 17] class=bounded-edit"))
+check("briefTpl: numbers become #, so a count or a line changes nothing", briefTemplate("fix line 42 in a.ts") === briefTemplate("fix line 7 in a.ts"))
+check("briefTpl: the rationale (free text after the dash) is cut", briefTemplate(STEP) === briefTemplate("[step 9] class=bounded-edit risk=medium min=20 -- something else entirely"))
+check("briefTpl: case and spacing are normalised", briefTemplate("Fix   THE bug") === briefTemplate("fix the bug"))
+check("briefTpl: a different class is a different template", briefTemplate("[step 3] class=bounded-edit") !== briefTemplate("[step 3] class=review"))
+check("briefTpl: hyphens inside words do not cut", briefTemplate("[step 1] class=bounded-edit") !== briefTemplate("[step 1] class=bounded"))
 
 console.log(`\n${passed} ok, ${failed} failed`)
 if (failed > 0) process.exit(1)

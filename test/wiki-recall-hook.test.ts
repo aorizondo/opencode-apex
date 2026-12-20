@@ -425,5 +425,56 @@ check("the signals read their own cursor, apart from the review cursor", advisor
 check("manyCallsThreshold no longer drives anything", !advisorSource.includes("hints.manyCallsThreshold") && !advisorSource.includes("detectSignals"))
 check("the review activity is capped (REVIEW_ACTIVITY_CHARS)", advisorSource.includes("Math.min(REVIEW_ACTIVITY_CHARS") && ASK.REVIEW_ACTIVITY_CHARS === 3000)
 
+console.log("\n## Recall ledger and holdout arm (WORKBENCH D8, core/recall-ledger.ts)")
+{
+const RL = await import(`${APEX}/core/recall-ledger.ts`)
+const ledgerLines = (): any[] => RL.readRecallLedger(RL.memoryDirectory())
+await stop()
+await start({ ...CONFIGURED })
+sessions.ses_bi_a = {}
+const plain = await prompt("ses_bi_a", "learn promote pin skill")
+await stop()
+await start({ ...CONFIGURED, holdoutPct: 0 })
+sessions.ses_bi_b = {}
+const zero = await prompt("ses_bi_b", "learn promote pin skill")
+check(
+  "holdout 0: the synthetic message is byte-identical to no key (text, metadata, resume, delivery)",
+  plain.delivered.length === 1 && zero.delivered.length === 1 && JSON.stringify({ ...plain.delivered[0], sessionID: "" }) === JSON.stringify({ ...zero.delivered[0], sessionID: "" }),
+  [plain.delivered, zero.delivered],
+)
+const zeroLine = ledgerLines().filter((line) => line.sessionID === "ses_bi_b").at(-1)
+check("holdout 0: the decision is logged as deliver", zeroLine?.arm === "deliver" && zeroLine.ids.length >= 2, zeroLine)
+
+const beforeHeld = ledgerLines().length
+await stop()
+await start({ ...CONFIGURED, holdoutPct: 100 })
+sessions.ses_h100 = {}
+const held = await prompt("ses_h100", "learn promote pin skill")
+check("holdout 100: nothing is delivered", held.delivered.length === 0, held.delivered.length)
+const heldLine = ledgerLines().slice(beforeHeld).find((line) => line.rootID === "ses_h100")
+check("holdout 100: the selection is logged as holdout, with ids and chars", heldLine?.arm === "holdout" && heldLine.ids.length >= 2 && heldLine.chars > 0 && heldLine.kind === "prompt", heldLine)
+
+// Advisor hints and repeated-error recalls are never held out: they go out under holdout 100 too.
+const hintAccepted = await ASK.acceptHint({ ...hintDeps({ count: 0, hashes: [] }), rootFor: () => "ses_hold_h" }, { requestID: "hint_hold", text: "hold this advice too", source: "log/x.md" })
+const hintLine = ledgerLines().find((line) => line.rootID === "ses_hold_h")
+check("holdout 100: an advisor hint is still delivered", hintAccepted.startsWith("hint delivered") && synthetic.at(-1)?.text.includes("hold this advice too"), hintAccepted)
+check("holdout 100: the hint is logged as kind hint, arm deliver", hintLine?.kind === "hint" && hintLine.arm === "deliver", hintLine)
+const errHeld: any = await Effect.runPromise(HOOK.deliverErrorRecall(ctx, "ses_hold_e", activity))
+const errLine = ledgerLines().find((line) => line.rootID === "ses_hold_e")
+check("holdout 100: a repeated tool error is still delivered", errHeld.delivered === true && synthetic.at(-1)?.text.includes("Docker deploy needs stop-first order"))
+check("holdout 100: the error recall is logged as kind error, arm deliver", errLine?.kind === "error" && errLine.arm === "deliver" && errLine.ids.length >= 1, errLine)
+
+await stop()
+await start({ ...CONFIGURED })
+sessions.ses_e = {}
+await prompt("ses_e", "learn promote pin skill")
+await prompt("ses_e", "zzqxv nothing matches here")
+const emptyLine = ledgerLines().filter((line) => line.sessionID === "ses_e").at(-1)
+check("an empty selection is logged with ids [] and chars 0", emptyLine?.ids.length === 0 && emptyLine.chars === 0 && emptyLine.arm === "deliver", emptyLine)
+const dump = JSON.stringify(ledgerLines())
+check("the recall ledger holds no text: no entry text, no query text", !dump.includes("Learn pass") && !dump.includes("pin skill") && !dump.includes("zzqxv") && !dump.includes("Replies in Spanish"))
+await stop()
+}
+
 console.log(`\n${passed} pasan, ${failed} fallan`)
 if (failed > 0) process.exit(1)

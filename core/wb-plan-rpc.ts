@@ -18,7 +18,7 @@ export function planHandlers(deps: PlanDeps): WbHandlers {
       if (!sessionID) return { error: "missing sessionID" }
       const { rootID, view } = await deps.view(sessionID)
       if (!view) return { error: "this session has no plan", code: "no-plan" }
-      // Closed blocked time per step (plan.ts `blockedMs`). The open span (`blockedAt`) is not drawn yet: W3 decides.
+      // Closed blocked time per step (plan.ts `blockedMs`). The open wait (`blockedAt`) is read from the view by planGantt.
       const blockedMs: Record<number, number> = {}
       for (const step of view.steps) if (step.blockedMs !== undefined) blockedMs[step.id] = step.blockedMs
       return { ...planGantt(view, view.now, { rootID, blockedMs }) }

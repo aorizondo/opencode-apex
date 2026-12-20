@@ -6,9 +6,10 @@
  * - `ganttText(layout, width)`: plain-text renderer for the TUI (`█` run, `░` blocked, `·` idle).
  *
  * Data limits (see plan.ts `timed`):
- * - `PlanViewStep` has no blocked time. plan.ts keeps only the closed total (`blockedMs`) and the open
- *   `blockedAt`. Without a total passed in `opts.blockedMs` there are no blocked segments. With one, a single
- *   segment ending at the step's end (or the plan's end, while open) is drawn and the row gets `blockedApprox`.
+ * - plan.ts keeps the closed blocked total (`blockedMs`) and the open wait (`blockedAt`). The open wait is drawn
+ *   as a real segment from `blockedAt` to the bar's end. The closed total is drawn as one approximated segment
+ *   right before `blockedAt` (or, with no open wait, ending at the step's end, or the plan's end while open),
+ *   and the row gets `blockedApprox`. Without a total in `opts.blockedMs` there is no closed segment.
  * - Reopening a step keeps `startedAt` and clears `finishedAt`: the gap between close and reopen is lost; the
  *   bar runs from the first start to now (open).
  * - Steps that never started have no `startedAt`: their row is kept, without a bar.
@@ -37,8 +38,10 @@ export interface GanttRow {
   /** Blocked segments inside the bar. */
   blocked: GanttSpan[]
   depth: number
-  /** True when the blocked segment is approximated from the total only (no real intervals). */
+  /** True when a blocked segment is approximated from the total only (no real intervals). */
   blockedApprox?: boolean
+  /** Index in `blocked` of the approximated segment. Only with `blockedApprox`. */
+  blockedApproxIndex?: number
 }
 
 export interface GanttLayout {
@@ -95,12 +98,25 @@ function rowOf(step: PlanViewStep, t1: number, blockedMs: number | undefined): G
   row.start = step.startedAt
   if (step.finishedAt !== undefined) row.end = step.finishedAt
   const end = row.end ?? t1
+  const waitAt = step.blockedAt
+  if (waitAt !== undefined && waitAt >= row.start && waitAt < end) {
+    // Open wait: a real segment up to the bar's end. The closed total before it is approximated right before it.
+    const before = Math.min(blockedMs ?? 0, waitAt - row.start)
+    if (before > 0) {
+      row.blocked.push([waitAt - before, waitAt])
+      row.blockedApprox = true
+      row.blockedApproxIndex = 0
+    }
+    row.blocked.push([waitAt, end])
+    return row
+  }
   if (blockedMs !== undefined && blockedMs > 0) {
     // One approximated segment, ending at the step's end (or the plan's end while open), clipped to the bar.
     const length = Math.min(blockedMs, end - row.start)
     if (length > 0) {
       row.blocked.push([end - length, end])
       row.blockedApprox = true
+      row.blockedApproxIndex = 0
     }
   }
   return row
@@ -111,7 +127,7 @@ export function planGantt(view: PlanView, now: number, opts: GanttOptions = {}):
   const starts = view.steps.map((step) => step.startedAt).filter((t): t is number => t !== undefined)
   const t0 = Math.min(view.createdAt, ...starts)
   const t1 = Math.max(view.closedAt ?? now, t0 + 1)
-  const rows = view.steps.map((step) => rowOf(step, t1, opts.blockedMs?.[step.id]))
+  const rows = view.steps.map((step) => rowOf(step, t1, opts.blockedMs?.[step.id] ?? step.blockedMs))
   return { rootID: opts.rootID ?? "", t0, t1, ticks: ticksFor(t0, t1), rows }
 }
 

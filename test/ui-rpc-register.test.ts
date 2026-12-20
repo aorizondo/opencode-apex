@@ -113,16 +113,25 @@ console.log("\n[settings handlers: real replies through Effect.runPromise]")
   check("settings.set answers an error reply, not a defect", empty.code === "empty", empty)
 }
 
-console.log("\n[workbench methods: stubs answer not-implemented, plan.gantt is real]")
+console.log("\n[workbench methods: stubs answer not-implemented; implemented ones answer something else]")
 {
   const run = (method: string, input: unknown) => Effect.runPromise(handlers[method]!(input) as Effect.Effect<any>)
-  const STUBS = [
-    "usage.summary", "usage.models", "usage.tools", "usage.failures", "usage.timeseries", "usage.audit",
+  // Implemented in phase 1 (W1b usage, W5b maintenance, V1b voice): any reply but the stub one.
+  const REAL = [
+    "usage.summary", "usage.models", "usage.tools", "usage.timeseries", "usage.audit",
     "maint.stuck", "maint.act", "maint.history",
+    "voice.status", "voice.transcribe", "voice.speak",
+  ]
+  check("every implemented workbench method is declared", REAL.every((m) => methods.includes(m)), REAL.filter((m) => !methods.includes(m)))
+  for (const method of REAL) {
+    const reply = await run(method, {})
+    check(`${method}: not the not-implemented stub`, typeof reply === "object" && reply !== null && reply.code !== "not-implemented", reply)
+  }
+  const STUBS = [
+    "usage.failures",
     "memory.list", "memory.get", "memory.update", "memory.supersede", "memory.restore", "memory.effect", "memory.label",
     "memory.embeddings.status", "memory.embeddings.eval",
     "proposals.list", "proposals.decide", "proposals.revert",
-    "voice.status", "voice.transcribe", "voice.speak",
   ]
   check("every workbench stub is a declared method", STUBS.every((m) => methods.includes(m)), STUBS.filter((m) => !methods.includes(m)))
   for (const method of STUBS) {

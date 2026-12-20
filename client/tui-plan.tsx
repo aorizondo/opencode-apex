@@ -7,7 +7,8 @@
  *     («← 1, 2» de qué depende, «→ 6» qué depende de él) y el paso en curso resaltado. La cabecera
  *     lleva el avance (█░) y el tiempo total, que corre en vivo.
  *   - Teclas del panel (solo con el foco): ↑↓ / j k mueven el cursor, c cita el paso, d abre el plan
- *     detallado en el editor, f pantalla completa, Esc cierra.
+ *     detallado en el editor, f pantalla completa, g cambia de vista (lista → compacta → Gantt; se guarda en
+ *     el almacén del TUI), Esc cierra.
  *   - El pie del prompt muestra el avance («plan 6/9 · ▶ 7») mientras la raíz tenga pasos abiertos.
  *
  * Refresco sin repintar: la vista vive en un store de solid-js. Cada `plan.updated` se aplica con
@@ -55,6 +56,95 @@ const OPEN: ReadonlySet<PlanStepStatus> = new Set<PlanStepStatus>(["pending", "i
 
 /** Programas que son paginadores: abren el detalle en solo lectura, sin «copia» que avisar. */
 const PAGER_NAMES: ReadonlySet<string> = new Set(["less", "more", "most", "bat", "moar"])
+
+/**
+ * Vistas del panel. Las recorre la tecla g. Copia de core/plan-views.ts (este módulo no puede importar core/:
+ * client/build.mjs solo transforma los ficheros de client/ y rpc-ui.ts). Mantener ambas en sintonía.
+ */
+export const PLAN_MODES = ["list", "compact", "gantt"] as const
+export type PlanMode = (typeof PLAN_MODES)[number]
+
+/** Un valor guardado que no es una vista conocida cae en la lista, la vista de siempre. */
+export function parsePlanMode(value: unknown): PlanMode {
+  return (PLAN_MODES as readonly unknown[]).includes(value) ? (value as PlanMode) : "list"
+}
+
+/** Siguiente vista al pulsar g: lista → compacta → Gantt → lista. */
+export function nextPlanMode(mode: PlanMode): PlanMode {
+  return PLAN_MODES[(PLAN_MODES.indexOf(mode) + 1) % PLAN_MODES.length] ?? "list"
+}
+
+/** Capa del Gantt tal como la devuelve `plan.gantt` (core/plan-gantt.ts, rpc-ui.ts). */
+export interface TuiGanttLayout {
+  rootID: string
+  t0: number
+  t1: number
+  ticks: { t: number; label: string }[]
+  rows: {
+    stepID: number
+    label: string
+    status: PlanStepStatus
+    start?: number
+    end?: number
+    blocked: [number, number][]
+    depth: number
+    blockedApprox?: boolean
+    blockedApproxIndex?: number
+  }[]
+}
+
+/** Una fila por estado, para la columna de etiquetas del Gantt (copia de core/plan-gantt.ts). */
+const GANTT_MARK: Record<PlanStepStatus, string> = {
+  pending: " ",
+  "in-progress": ">",
+  delivered: "✓",
+  blocked: "!",
+  failed: "✗",
+  skipped: "-",
+}
+
+const ganttClip = (text: string, width: number): string =>
+  text.length <= width ? text.padEnd(width) : `${text.slice(0, Math.max(0, width - 1))}…`
+
+/**
+ * Gantt en texto, `width` columnas: columna de etiquetas (~30% del ancho, 8..40) y gráfica; dos líneas de
+ * cabecera (ticks y marcas) y una por fila. █ tramo, ░ bloqueo, · reposo. Copia de ganttText (core/plan-gantt.ts):
+ * este módulo no puede importar core/ (client/build.mjs solo transforma client/ y rpc-ui.ts). Mantener en sintonía.
+ */
+export function tuiGanttText(layout: TuiGanttLayout, width: number): string[] {
+  const labelW = Math.max(8, Math.min(40, Math.floor(width * 0.3)))
+  const cols = Math.max(10, width - labelW - 1)
+  const span = layout.t1 - layout.t0
+  const col = (t: number): number => Math.min(cols, Math.max(0, Math.floor(((t - layout.t0) / span) * cols)))
+  const fill = (cells: string[], a: number, b: number, ch: string): void => {
+    const c0 = Math.min(cols - 1, col(a))
+    const c1 = Math.min(cols, Math.max(c0 + 1, col(b)))
+    for (let c = c0; c < c1; c++) cells[c] = ch
+  }
+  const pad = " ".repeat(labelW + 1)
+  const labels = Array<string>(cols).fill(" ")
+  const marks = Array<string>(cols).fill(" ")
+  let nextFree = 0
+  for (const tick of layout.ticks) {
+    const at = Math.min(col(tick.t), cols - 1)
+    const pos = Math.min(at, cols - tick.label.length)
+    marks[at] = "|"
+    if (pos < nextFree) continue
+    for (let i = 0; i < tick.label.length; i++) labels[pos + i] = tick.label[i]!
+    nextFree = pos + tick.label.length + 1
+  }
+  const lines = [pad + labels.join(""), pad + marks.join("")]
+  for (const row of layout.rows) {
+    const cells = Array<string>(cols).fill("·")
+    if (row.start !== undefined) {
+      fill(cells, row.start, row.end ?? layout.t1, "█")
+      for (const [s, e] of row.blocked) fill(cells, s, e, "░")
+    }
+    const indent = "  ".repeat(Math.min(row.depth, Math.floor(labelW / 4)))
+    lines.push(ganttClip(`${GANTT_MARK[row.status]} ${indent}${row.label}`, labelW) + " " + cells.join(""))
+  }
+  return lines
+}
 
 /** Una entrada del store: la vista y el desfase del reloj (hora del servidor − hora local al recibirla). */
 interface Entry {
@@ -118,6 +208,25 @@ export function setupPlan(ctx: Context): () => void {
 
   // Store por raíz de sesión. `null` = la raíz no tiene plan. Cada respuesta se reconcilia con lo que hay.
   const [views, setViews] = createStore<Record<string, Entry | null>>({})
+
+  // Vista elegida con g: en el almacén del TUI, así sobrevive a reinicios y se sincroniza entre TUIs abiertas.
+  const [saved, saveSaved] = ctx.storage.store<{ view: string }>("apex.plan.view", { initial: { view: "list" } })
+
+  // Capa del Gantt por raíz. `version` es la versión del plan con la que se pidió; si el plan cambia, se repite.
+  const [gantts, setGantts] = createStore<Record<string, { version: number; layout: TuiGanttLayout | null; error?: string }>>({})
+
+  async function loadGantt(rootID: string, version: number): Promise<void> {
+    try {
+      const out = (await apex()["plan.gantt"]({ sessionID: rootID }, { location: ctx.location })) as TuiGanttLayout & { error?: string; code?: string }
+      if (typeof out.error === "string" && out.code !== "no-plan") {
+        setGantts(rootID, { version, layout: null, error: out.error })
+        return
+      }
+      setGantts(rootID, { version, layout: typeof out.error === "string" ? null : out })
+    } catch (error) {
+      setGantts(rootID, { version, layout: null, error: errorText(error) })
+    }
+  }
 
   /** Aplica una vista al store sin repintar lo que no cambia: pasos por id, propiedades por valor. */
   function applyView(rootID: string, view: PlanView | null): void {
@@ -333,9 +442,38 @@ export function setupPlan(ctx: Context): () => void {
     )
   }
 
+  /** Filas del Gantt a partir de la capa pedida por `plan.gantt`; se recalcula con el ancho y la versión. */
+  function GanttLines(props: { width: number; rootID: string; viewVersion: number }) {
+    const lines = createMemo(() => {
+      const got = gantts[props.rootID]
+      if (!got || got.version !== props.viewVersion) return undefined
+      if (!got.layout) return { error: got.error ?? "This plan has no Gantt.", lines: [] as string[] }
+      return { error: undefined, lines: tuiGanttText(got.layout, Math.max(20, props.width - 2)) }
+    })
+    return (
+      <Show
+        when={lines()}
+        fallback={<text fg={ctx.theme.text.muted}>loading Gantt…</text>}
+      >
+        {(got: () => { error: string | undefined; lines: string[] }) => (
+          <Show
+            when={!got().error}
+            fallback={<text fg={ctx.theme.text.feedback.warning.base}>{`could not read the Gantt: ${got().error}`}</text>}
+          >
+            <box flexDirection="column" flexShrink={0}>
+              <For each={got().lines}>{(line) => <text fg={ctx.theme.text.base}>{line}</text>}</For>
+              <text fg={ctx.theme.text.muted}>{`█ run · ░ blocked${got().lines.some((line: string) => line.includes("░")) ? " (approximate)" : ""}`}</text>
+            </box>
+          </Show>
+        )}
+      </Show>
+    )
+  }
+
   function PlanPanel(props: {
     name: string
     sessionID: string
+    width: number
     focused: boolean
     focus: () => void
     close: () => void
@@ -346,6 +484,23 @@ export function setupPlan(ctx: Context): () => void {
     const view = () => entry()?.view
     const loaded = () => root() in views
     const steps = () => view()?.steps ?? []
+    const mode = (): PlanMode => parsePlanMode(saved.view)
+    const cycleMode = (): void => {
+      void saveSaved((draft) => {
+        draft.view = nextPlanMode(mode())
+      })
+    }
+
+    // En vista Gantt, la capa se pide al servidor y se repite cuando cambia la versión del plan.
+    createEffect(() => {
+      if (mode() !== "gantt") return
+      const rootID = root()
+      const v = view()
+      if (!v) return
+      const got = gantts[rootID]
+      if (got && got.version === v.version) return
+      void loadGantt(rootID, v.version)
+    })
 
     // Reloj: una señal de 1 s, leída solo por los textos de duración. Sin plan abierto ni paso en curso, no corre.
     const serverNow = (): number => Date.now() + (entry()?.offset ?? 0)
@@ -395,7 +550,8 @@ export function setupPlan(ctx: Context): () => void {
       const step = list[next]
       if (!step) return
       setCursorID(step.id)
-      scroll?.scrollChildIntoView(`apex-step-${step.id}`)
+      // La vista Gantt no tiene filas con id: solo la lista y la compacta se desplazan al paso.
+      if (mode() !== "gantt") scroll?.scrollChildIntoView(`apex-step-${step.id}`)
     }
 
     createEffect(
@@ -438,6 +594,7 @@ export function setupPlan(ctx: Context): () => void {
           },
         },
         { bind: "f", title: "Fullscreen", run: () => props.toggleFullscreen() },
+        { bind: "g", title: "Cycle view: list, compact, Gantt", run: cycleMode },
         { bind: "escape", title: "Close panel", run: () => props.close() },
       ],
     }))
@@ -483,13 +640,35 @@ export function setupPlan(ctx: Context): () => void {
               paddingTop={1}
             >
               <box flexDirection="column">
-                <For each={steps()}>
-                  {(step) => <StepRow step={step} prefixOf={prefixOf} cursorId={cursorId} stepMs={stepMs} />}
-                </For>
+                <Show when={mode() === "list"}>
+                  <For each={steps()}>
+                    {(step) => <StepRow step={step} prefixOf={prefixOf} cursorId={cursorId} stepMs={stepMs} />}
+                  </For>
+                </Show>
+                <Show when={mode() === "compact"}>
+                  <For each={steps()}>
+                    {(step) => (
+                      <box flexDirection="row" id={`apex-step-${step.id}`} flexShrink={0} paddingLeft={Math.min(step.depth, 6) * 2}>
+                        <text fg={statusColor(step.status)} flexShrink={0}>
+                          {`${cursorId() === step.id ? "›" : " "}${ICON[step.status]} `}
+                        </text>
+                        <text fg={ctx.theme.text.base} attributes={cursorId() === step.id ? TextAttributes.BOLD : TextAttributes.NONE}>
+                          {`${step.id}. ${step.title}`}
+                        </text>
+                        <text fg={ctx.theme.text.muted} flexShrink={0}>
+                          {` · ${ownerLabel(step)}${step.durationMs !== undefined ? ` · ${formatDuration(stepMs(step) ?? 0)}` : ""}`}
+                        </text>
+                      </box>
+                    )}
+                  </For>
+                </Show>
+                <Show when={mode() === "gantt"}>
+                  <GanttLines width={props.width} rootID={root()} viewVersion={view()?.version ?? 0} />
+                </Show>
               </box>
             </scrollbox>
             <text fg={ctx.theme.text.muted} flexShrink={0} paddingTop={1}>
-              ↑↓ step · c quote · d detail · f fullscreen · Esc close
+              {`view: ${mode()} · ↑↓ step · c quote · d detail · f fullscreen · g view · Esc close`}
             </text>
           </box>
         </Show>
@@ -504,6 +683,7 @@ export function setupPlan(ctx: Context): () => void {
         <PlanPanel
           name={panel.name}
           sessionID={panel.sessionID}
+          width={panel.width}
           focused={panel.focused}
           focus={panel.focus}
           close={panel.close}

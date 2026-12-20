@@ -66,9 +66,10 @@ import { claimForInstance } from "./core/event-claim.js"
 import { advisorCandidates, providerOf, specIsTiered } from "./core/advisor-failover.js"
 import { hiddenSessionModel } from "./core/hidden-agent.js"
 import { ADVISOR_AGENT_ID } from "./core/advisor-agent.js"
-import { sharedTracker } from "./core/metrics-attempts.js"
+import { sharedTracker, setRoleFingerprints } from "./core/metrics-attempts.js"
 import { countStat } from "./core/tour-stats.js"
-import { TASK_CLASSES } from "./core/metrics-ledger.js"
+import { TASK_CLASSES, fingerprint12 } from "./core/metrics-ledger.js"
+import { effectivePrompt } from "./core/agent-append.js"
 import { decideExplore, setLinkHook } from "./core/explore.js"
 import { adviceReport, doneList, sharedLedgerCache, swarmCommand, type Done } from "./core/metrics-stats.js"
 import { proposalText, tierProposals } from "./core/metrics-proposals.js"
@@ -434,6 +435,15 @@ export function composeRoleSystem(role: { readonly system: string; readonly mode
   return role.mode === "primary" && extra ? `${role.system}\n\n${extra}` : role.system
 }
 
+/**
+ * `catalogFP` (METRICS §2): fingerprint of the catalog the swarm picked from, as refs with their variants, sorted.
+ * Same catalog, same value; a model or variant added or removed changes it.
+ */
+export function catalogFingerprint(catalog: Catalog): string {
+  const lines = [...catalog].map(([ref, variants]) => `${ref}:${[...variants].sort().join(",")}`).sort()
+  return fingerprint12(lines.join("\n"))
+}
+
 export function register(
   ctx: Plugin.Context,
   options: {
@@ -453,6 +463,16 @@ export function register(
     let learned = readState(stateFile)
     let catalog: Catalog | null = null
     let cards: ModelCard[] = []
+    // Panel fingerprints of each open (METRICS §2): the role's prompt as sent (+ agent-append), and the catalog now.
+    // Read at each open, so a catalog loaded later is picked up and an append edited at runtime changes the hash.
+    setRoleFingerprints((role) => {
+      const found = ROLES.find((item) => item.id === role)
+      if (!found) return {}
+      return {
+        promptHash: fingerprint12(effectivePrompt(found.id, composeRoleSystem(found, extra))),
+        ...(catalog ? { catalogFP: catalogFingerprint(catalog) } : {}),
+      }
+    })
     let models = resolveModels(config, catalog, learned)
     let note = ""
     let quota = ""

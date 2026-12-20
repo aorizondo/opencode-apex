@@ -1,8 +1,11 @@
 /**
  * `usage.*` methods of `apex-ui` (WORKBENCH.md §2, W1 usage store; W8 adds `usage.failures`).
- * Stubs until the daemon usage store lands: each returns a fixed error reply.
+ * The reads go to the apex daemon (daemon/usage.ts) through core/usage-client.ts. Errors come back as `{error, code}`.
  */
+import { getConfig } from "./config.js"
 import type { WbHandlers } from "./workbench-rpc.js"
+import { DEFAULT_USAGE_SETTINGS, usageClient, UsageClientError, type UsageClient, type UsageMethod } from "./usage-client.js"
+import { APEX_VERSION } from "./version.js"
 
 export interface UsageSummaryInput {
   days: number
@@ -37,13 +40,34 @@ export interface UsageAuditInput {
   days: number
 }
 
-export function usageHandlers(): WbHandlers {
+export interface UsageHandlerDeps {
+  /** Replaces the daemon client (tests). */
+  readonly client?: UsageClient
+}
+
+export function usageHandlers(deps: UsageHandlerDeps = {}): WbHandlers {
+  const client =
+    deps.client ??
+    usageClient({
+      version: APEX_VERSION,
+      settings: () => getConfig()?.usage ?? DEFAULT_USAGE_SETTINGS,
+    })
+
+  const read = (method: UsageMethod) => async (input: object) => {
+    try {
+      return await client.call(method, input as Record<string, unknown>)
+    } catch (error) {
+      if (error instanceof UsageClientError) return { error: error.message, code: error.code }
+      return { error: "usage store failed", code: "internal" }
+    }
+  }
+
   return {
-    "usage.summary": async (_input: UsageSummaryInput) => ({ error: "not implemented", code: "not-implemented" }),
-    "usage.models": async (_input: UsageModelsInput) => ({ error: "not implemented", code: "not-implemented" }),
-    "usage.tools": async (_input: UsageToolsInput) => ({ error: "not implemented", code: "not-implemented" }),
+    "usage.summary": read("summary") satisfies (input: UsageSummaryInput) => Promise<Record<string, unknown>>,
+    "usage.models": read("models") satisfies (input: UsageModelsInput) => Promise<Record<string, unknown>>,
+    "usage.tools": read("tools") satisfies (input: UsageToolsInput) => Promise<Record<string, unknown>>,
     "usage.failures": async (_input: UsageFailuresInput) => ({ error: "not implemented", code: "not-implemented" }),
-    "usage.timeseries": async (_input: UsageTimeseriesInput) => ({ error: "not implemented", code: "not-implemented" }),
-    "usage.audit": async (_input: UsageAuditInput) => ({ error: "not implemented", code: "not-implemented" }),
+    "usage.timeseries": read("timeseries") satisfies (input: UsageTimeseriesInput) => Promise<Record<string, unknown>>,
+    "usage.audit": read("audit") satisfies (input: UsageAuditInput) => Promise<Record<string, unknown>>,
   }
 }

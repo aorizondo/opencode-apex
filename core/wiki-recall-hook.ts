@@ -6,6 +6,9 @@
  *   - `deliverRecall`: the same delivery for the error trigger (advisor.ts) and for the advisor's hints, so the
  *     seen-set and the budgets are common per root session.
  *   - `session.compaction.ended`: clears that state (entries and the User share may show again).
+ *   - Every decision is logged to `apex/memory/recall-AAAA-MM.jsonl` (core/recall-ledger.ts). With
+ *     `advisor.learn.recall.holdoutPct` > 0, the holdout arm (a share of roots, by hash of the root ID) is selected
+ *     and logged but never sent. It applies to the person's prompts only: error and hint deliveries are never held out.
  *
  * NEVER writes the prompt text or the person's message parts: the recall is a separate synthetic message.
  * Text added to the prompt would be stored as the person's message, tagged `[user]` by core/activity.ts, and
@@ -32,14 +35,17 @@ import {
   isTerse,
   loadRecallIndex,
   markHintShown,
+  rankEntries,
   resetRecallSession,
   selectRecall,
   type ErrorRow,
   type RecallHint,
+  type RecallIndex,
   type RecallSession,
   type Selection,
   type WikiEntry,
 } from "./wiki-recall.js"
+import { appendRecall, armOf, queryHash } from "./recall-ledger.js"
 import type { RecallConfig } from "./config.js"
 
 export const DEFAULT_RECALL_CONFIG: RecallConfig = { enabled: true, maxItems: 3, maxChars: 1200, maxSessionChars: 8000, sessions: "root" }
@@ -168,6 +174,16 @@ function preparedBy(redact: (text: string) => string | undefined): (entry: WikiE
   }
 }
 
+/** Best lexical score of the query over the index (the ledger's `topScore`). Read-only; 0 on any failure. */
+function topScoreOf(index: RecallIndex, query: string, now: number): number {
+  try {
+    const score = rankEntries(index, query, now, 1)[0]?.score ?? 0
+    return Math.round(score * 1000) / 1000
+  } catch {
+    return 0
+  }
+}
+
 /**
  * One delivery into `rootKey`'s state: select, redact, admit as a synthetic message (never `resume`).
  * Nothing worth sending = no message and no tokens. Counters: recall.deliveries / entries / chars / empty,
@@ -187,21 +203,42 @@ export function deliverRecall(ctx: Plugin.Context, sessionID: string, rootKey: s
       return NOTHING
     }
     const session = recallSessionOf(rootKey)
+    const now = (runtime.now ?? Date.now)()
+    const started = performance.now()
     const index = loadRecallIndex(runtime.wikiDir)
     const selection: Selection = selectRecall({
       index,
       session,
       query: input.query ?? "",
-      now: (runtime.now ?? Date.now)(),
+      now,
       options: { maxItems: runtime.config.maxItems, maxChars: runtime.config.maxChars, maxSessionChars: runtime.config.maxSessionChars },
       ...(input.hints ? { hints: input.hints } : {}),
       prepare: preparedBy(redact),
     })
+    const latencyMs = Math.round(performance.now() - started)
+    // Redacted once, before the arm check, so the holdout arm logs the length the deliver arm would send.
+    const text = selection.text === "" ? "" : (redact(selection.text) ?? "")
+    // Every decision is logged (ids, counts, hashes; never text). The holdout applies to the person's prompts only:
+    // error and hint deliveries (advisor) are always sent, so the holdout never changes advisor behaviour.
+    const arm = input.kind === "prompt" ? armOf(rootKey, runtime.config.holdoutPct ?? 0) : "deliver"
+    appendRecall({
+      at: now,
+      sessionID,
+      rootID: rootKey,
+      kind: input.kind,
+      arm,
+      ids: selection.entries.map((entry) => entry.key),
+      chars: text.length,
+      queryHash: queryHash(input.query ?? ""),
+      topScore: topScoreOf(index, input.query ?? "", now),
+      latencyMs,
+      ranker: "lexical",
+    })
+    if (arm === "holdout") return NOTHING
     if (selection.text === "") {
       if (input.kind !== "hint") countStat("recall", "empty")
       return NOTHING
     }
-    const text = redact(selection.text) ?? ""
     if (text === "") return NOTHING
     // A wiki entry named in a hint's source counts as shown (B4).
     for (const hint of input.hints ?? []) {

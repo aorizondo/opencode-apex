@@ -2017,6 +2017,7 @@ export function register(
           role,
           briefLen: (input?.prompt ?? "").length,
           line,
+          brief: input?.prompt ?? "",
         })
         // Tour («Swarm»): tareas delegadas en total y por rol.
         countStat("swarm", "attempts")

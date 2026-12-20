@@ -20,6 +20,7 @@ import {
   type CredRequestEvent,
 } from "../rpc-ui.js"
 import { setupPlan } from "./tui-plan.js"
+import { setupSettings } from "./tui-settings.js"
 
 /** Peticiones de credenciales que esta TUI reclamó y aún no ha contestado (para avisar de `cred.settled`). */
 const tuiOpenRequests = new Set<string>()
@@ -35,6 +36,7 @@ export default Plugin.define({
   setup(ctx) {
     const apex = () => ctx.client.rpc(UI_RPC_DEFINITION)
     const cleanupPlan = setupPlan(ctx)
+    const cleanupSettings = setupSettings(ctx)
 
     // --- Credenciales (core/cred-ui.ts): entrada enmascarada, mostrar y aprobar. El valor llega solo en la
     // respuesta de `cred.claim` y vive en esta caja; al cerrar se envía el acuse o la cancelación y se borra.
@@ -216,6 +218,7 @@ export default Plugin.define({
 
     return () => {
       cleanupPlan()
+      cleanupSettings()
       if (typeof offCred === "function") (offCred as () => void)()
       if (typeof offSettled === "function") (offSettled as () => void)()
     }

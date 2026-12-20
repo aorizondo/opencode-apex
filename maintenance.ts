@@ -1,18 +1,565 @@
 /**
- * Stuck-agent watcher (WORKBENCH.md D7, §2 "Stuck rules and remediation ladder"). Registered from index.ts.
+ * Stuck-agent watcher (WORKBENCH.md D7, §2 "Stuck rules and remediation ladder", §3 W5). Registered from index.ts.
  *
- * Phase 0: a registration stub. With `maintenance.stuck.mode: "off"` it does nothing. Otherwise it logs once that
- * the watcher is not built yet. W5b subscribes to the bus here, backfills recent execution events from the session
- * log on start, and runs the pure rules in core/stuck-rules.ts.
+ * One watcher per server process: `engage` keeps the last one registered and stops the previous one (a hot reload
+ * replaces the old code; a second plugin instance in the same server takes over). Every TICK_MS the watcher folds
+ * the plugin events and the session API into evidence (core/stuck-rules.ts), runs the rules, and records each
+ * decision in the maintenance ledger (core/maint-ledger.ts). By mode:
+ *   shadow      records what it would do ("shadow" rows). Nothing else: no action, no alert, no visible text.
+ *   supervised  rung 6 is reported (maint.alert, plugin log). Rungs 1-3 are recorded as "pending" for the person.
+ *   unattended  rungs 1-3 run (nudge, interrupt, job.cancel quiet). Rung 6 is reported. Rungs 4-5 never run.
+ * The nudge is a synthetic without description (invisible to the person; core/notes.ts). Nothing here answers a
+ * permission or a form, and nothing creates a chat message except the nudge.
  */
-import { Effect, type Scope } from "effect"
+
+import { Effect, Stream, type Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import type { ApexConfig } from "./core/config.js"
+import { emit as busEmit } from "./core/bus.js"
+import { pluginLog } from "./core/plugin-log.js"
+import { noteFor } from "./core/silent-sentinel.js"
+import { readServerPassword, resolveServerEndpoint, SERVER_USERNAME } from "./core/server-endpoint.js"
+import { appendEntry, entryOf, readEntries, type MaintEntry } from "./core/maint-ledger.js"
+import {
+  detect,
+  foldSessions,
+  resolveOptions,
+  RUNG_ACTION,
+  type Detection,
+  type PendingHuman,
+  type Rung,
+  type SessionEvidence,
+  type StuckEvent,
+  type StuckOptions,
+} from "./core/stuck-rules.js"
+import {
+  historyFrom,
+  maintStateDir,
+  publishMaintAlert,
+  setMaintProvider,
+  type MaintActInput,
+  type MaintProvider,
+} from "./core/wb-maint-rpc.js"
 
-export function registerMaintenance(_ctx: Plugin.Context, config: ApexConfig["maintenance"]): Effect.Effect<void, never, Scope.Scope> {
-  return Effect.sync(() => {
-    if (config.stuck.mode === "off") return
-    const label = config.stuck.mode === "shadow" ? "shadow mode" : `${config.stuck.mode} mode`
-    console.info(`maintenance: ${label}, watcher not implemented yet`)
+const MIN = 60_000
+const HOUR = 60 * MIN
+/** How often the rules run. The thresholds are minutes, so 30 s is fine-grained enough for maint.act too. */
+export const TICK_MS = 30_000
+/** Events kept in memory, and the backfill window. The longest rule window is the drain window (30 min). */
+const WINDOW_MS = 6 * HOUR
+/** A decision already recorded for the same key is not recorded again within this time. */
+const DEDUPE_MS = HOUR
+const BACKFILL_SESSIONS = 100
+const MAX_EVENTS = 50_000
+const SERVER_TIMEOUT_MS = 10_000
+
+const NUDGE_TEXT =
+  "The last turn has been silent for a while. If you are waiting on something, say what in one line; otherwise carry on with the task."
+
+/** Events the rules read. Names as in OpenCode 2.6.6 (WORKBENCH.md §2; stuck-rules.ts header). */
+const WATCHED = /^(session\.(execution|step|text|reasoning|tool)\.|permission\.(asked|replied)$|form\.(created|replied|cancelled)$)/
+
+const ACTION_RUNG: Record<string, Rung> = { nudge: 1, interrupt: 2, "job-cancel": 3, report: 6 }
+
+/** A session as the session API lists it. */
+export interface SessionRow {
+  id: string
+  parentID?: string
+  agent: string
+  /** `time.busy` is set: the session API says it is working. */
+  busy: boolean
+  updated?: number
+}
+
+/** Everything the watcher touches. `liveDeps` wires the real plugin; the test wires fakes. */
+export interface WatcherDeps {
+  options: StuckOptions
+  now(): number
+  listSessions(): Promise<SessionRow[]>
+  permissionsOf(sessionID: string): Promise<Array<{ id: string; created?: number }>>
+  formsOf(sessionID: string): Promise<Array<{ id: string }>>
+  /** OpenCode HTTP API with the server password: session log, running jobs, job cancel. */
+  server(path: string, method: "GET" | "POST"): Promise<unknown>
+  /** Rung 1: a synthetic without description, `resume: false`. */
+  nudge(sessionID: string): Promise<void>
+  /** Rung 2: `session.interrupt` with `resume: true`. */
+  interrupt(sessionID: string): Promise<void>
+  ledgerDir: string
+  schedule(run: () => void, ms: number): () => void
+  log(level: "info" | "warn", text: string): void
+  /** Rung 6 alert: the bus event and the GUI sink. The log line is written by the watcher. */
+  alert(payload: Record<string, unknown>): void
+}
+
+export interface Watcher {
+  readonly provider: MaintProvider
+  /** A plugin event (`{type, data}`). Anything the rules do not read is ignored. */
+  ingest(raw: unknown): void
+  /** Backfills from the session log, runs one check, and starts the timer. Logs one line. */
+  start(): Promise<void>
+  /** One check: evidence, rules, ledger, and the actions the mode allows. */
+  tick(): Promise<void>
+  stop(): void
+}
+
+interface RunningJob {
+  id: string
+  sessionID: string
+  childSessionID?: string
+  startedAt: number
+}
+
+interface Snapshot {
+  at: number
+  detections: Detection[]
+  evidence: Map<string, SessionEvidence>
+  jobs: Map<string, string[]>
+}
+
+const str = (v: unknown): string | undefined => (typeof v === "string" && v.length > 0 ? v : undefined)
+const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined)
+/** Milliseconds of a time as the session API may return it: a number, a Date, or an Effect DateTime. */
+function millis(v: unknown): number | undefined {
+  if (typeof v === "number" && Number.isFinite(v)) return v
+  if (v instanceof Date) return v.getTime()
+  const ms = (v as { epochMilliseconds?: unknown } | null | undefined)?.epochMilliseconds
+  return typeof ms === "number" ? ms : undefined
+}
+const message = (error: unknown): string => String((error as Error)?.message ?? error)
+const listOf = (v: unknown): unknown[] =>
+  Array.isArray(v) ? v : Array.isArray((v as { data?: unknown } | undefined)?.data) ? ((v as { data: unknown[] }).data) : []
+
+async function safe<T>(run: () => Promise<T>, fallback: T): Promise<T> {
+  try {
+    return await run()
+  } catch {
+    return fallback
+  }
+}
+
+/** One plugin event as the rules read it, or undefined. */
+export function toStuckEvent(type: unknown, data: unknown, at: number): StuckEvent | undefined {
+  if (typeof type !== "string" || !WATCHED.test(type)) return undefined
+  const d = (data ?? {}) as Record<string, unknown>
+  const sessionID = str(d.sessionID)
+  if (!sessionID) return undefined
+  const id = str(d.callID) ?? str(d.requestID) ?? str(d.formID) ?? str(d.id)
+  const tool = str(d.tool) ?? str(d.name)
+  const timeoutMs = num(d.timeoutMs)
+  const reason = str(d.reason)
+  return {
+    type,
+    at,
+    sessionID,
+    ...(id ? { id } : {}),
+    ...(tool ? { tool } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(reason ? { reason } : {}),
+  }
+}
+
+const keyOf = (e: StuckEvent): string => `${e.type}|${e.at}|${e.sessionID}|${e.id ?? ""}`
+
+function rowsOf(out: unknown): SessionRow[] {
+  const rows: SessionRow[] = []
+  for (const item of listOf(out)) {
+    const s = item as { id?: unknown; parentID?: unknown; agent?: unknown; time?: { busy?: unknown; updated?: unknown } }
+    const id = str(s.id)
+    if (!id) continue
+    const parentID = str(s.parentID)
+    const updated = millis(s.time?.updated)
+    rows.push({
+      id,
+      ...(parentID ? { parentID } : {}),
+      agent: str(s.agent) ?? "",
+      busy: s.time?.busy !== undefined && s.time?.busy !== null,
+      ...(updated !== undefined ? { updated } : {}),
+    })
+  }
+  return rows
+}
+
+function jobsOf(out: unknown, now: number): RunningJob[] {
+  const jobs: RunningJob[] = []
+  for (const item of listOf(out)) {
+    const j = item as { id?: unknown; sessionID?: unknown; childSessionID?: unknown; status?: unknown; time?: { started?: unknown } }
+    const id = str(j.id)
+    const sessionID = str(j.sessionID)
+    if (!id || !sessionID || j.status !== "running") continue
+    const childSessionID = str(j.childSessionID)
+    jobs.push({ id, sessionID, ...(childSessionID ? { childSessionID } : {}), startedAt: millis(j.time?.started) ?? now })
+  }
+  return jobs
+}
+
+/** The root of a session: follow parentID while the parent is known (or named). */
+function rootOf(id: string, rows: Map<string, SessionRow>): string {
+  let current = id
+  for (let hops = 0; hops < 32; hops++) {
+    const parent = rows.get(current)?.parentID
+    if (!parent) return current
+    current = parent
+  }
+  return current
+}
+
+function bareEvidence(sessionID: string, rootID: string, agent: string): SessionEvidence {
+  return { sessionID, rootID, agent, marked: false, pending: [], runningTools: [], childJobs: [], drainFailures: [], mcp: [] }
+}
+
+/** What a mode does with one detection. Rungs 4 and 5 always wait for the person. */
+function resultOf(d: Detection, mode: StuckOptions["mode"]): string {
+  if (d.rung === 4 || d.rung === 5) return "pending"
+  if (!d.wouldAct) return "suppressed"
+  if (d.act) return "ok"
+  return mode === "shadow" ? "shadow" : "pending"
+}
+
+export function createWatcher(deps: WatcherDeps): Watcher {
+  const o = deps.options
+  let events: StuckEvent[] = []
+  let known = new Set<string>()
+  const firstSeen = new Map<string, number>()
+  const reported = new Map<string, number>()
+  const warned = new Set<string>()
+  let last: Snapshot | undefined
+  let started = false
+  let stopped = false
+  let ticking = false
+  let cancelTimer: (() => void) | undefined
+
+  const warnOnce = (key: string, text: string) => {
+    if (warned.has(key)) return
+    warned.add(key)
+    deps.log("warn", text)
+  }
+
+  const remember = (event: StuckEvent) => {
+    const key = keyOf(event)
+    if (known.has(key)) return
+    known.add(key)
+    events.push(event)
+    if (events.length > MAX_EVENTS) {
+      events = events.slice(-MAX_EVENTS)
+      known = new Set(events.map(keyOf))
+    }
+  }
+
+  const prune = (now: number) => {
+    const cutoff = now - WINDOW_MS
+    if (!events.some((e) => e.at < cutoff)) return
+    events = events.filter((e) => e.at >= cutoff)
+    known = new Set(events.map(keyOf))
+  }
+
+  const sinceOf = (id: string, created: number | undefined, now: number): number => {
+    if (!firstSeen.has(id)) firstSeen.set(id, created ?? now)
+    return firstSeen.get(id) ?? now
+  }
+
+  const record = (entry: MaintEntry) => {
+    try {
+      appendEntry(deps.ledgerDir, entry)
+    } catch (error) {
+      warnOnce("ledger", `[apex.maintenance] ledger write failed: ${message(error)}`)
+    }
+  }
+
+  const perform = async (sessionID: string, rung: Rung, target?: string): Promise<void> => {
+    if (rung === 1) return deps.nudge(sessionID)
+    if (rung === 2) return deps.interrupt(sessionID)
+    if (rung === 3) {
+      if (!target) throw new Error("no job to cancel")
+      await deps.server(`/api/experimental/job/${encodeURIComponent(target)}/cancel?quiet=true`, "POST")
+      return
+    }
+    throw new Error(`rung ${rung} is not a ladder action`)
+  }
+
+  const reportTo = (sessionID: string, rootID: string, agent: string, signal: string, rung: Rung, reason: string, now: number, extra: { sinceMs?: number; target?: string } = {}) => {
+    deps.alert({ at: now, sessionID, rootID, agent, signal, rung, reason, ...(extra.sinceMs !== undefined ? { sinceMs: extra.sinceMs } : {}), ...(extra.target !== undefined ? { target: extra.target } : {}) })
+    deps.log("warn", `[apex.maintenance] ${signal} on ${sessionID}: ${reason}`)
+  }
+
+  const handle = async (d: Detection, now: number) => {
+    const key = [d.sessionID, d.signal, d.rung, d.target ?? "", d.wouldAct, d.act].join("|")
+    const at = reported.get(key)
+    if (at !== undefined && now - at < DEDUPE_MS) return
+    reported.set(key, now)
+    let result = resultOf(d, o.mode)
+    if (d.act) {
+      try {
+        if (d.rung === 6) reportTo(d.sessionID, d.rootID, d.agent, d.signal, 6, d.reason, now, { sinceMs: d.sinceMs, ...(d.target !== undefined ? { target: d.target } : {}) })
+        else {
+          await perform(d.sessionID, d.rung, d.target)
+          deps.log("info", `[apex.maintenance] ${RUNG_ACTION[d.rung]} on ${d.sessionID} (${d.signal}): ${d.reason}`)
+        }
+        result = "ok"
+      } catch (error) {
+        result = `error: ${message(error)}`
+      }
+    }
+    record(entryOf(d, o.mode, result, now))
+  }
+
+  const backfill = async () => {
+    const now = deps.now()
+    const rows = await deps.listSessions()
+    const recent = rows.filter((r) => r.busy || (r.updated !== undefined && now - r.updated < WINDOW_MS)).slice(0, BACKFILL_SESSIONS)
+    for (const row of recent) {
+      const log = await safe<unknown>(() => deps.server(`/api/experimental/session/${encodeURIComponent(row.id)}/log`, "GET"), undefined)
+      for (const item of listOf(log)) {
+        const rec = item as { type?: unknown; created?: unknown; data?: unknown }
+        const at = num(rec.created)
+        if (at === undefined || at < now - WINDOW_MS) continue
+        const event = toStuckEvent(rec.type, rec.data, at)
+        if (event) remember(event)
+      }
+    }
+  }
+
+  const tick = async () => {
+    if (stopped || ticking) return
+    ticking = true
+    try {
+      const now = deps.now()
+      prune(now)
+      for (const key of [...reported.keys()]) if (now - (reported.get(key) ?? 0) >= DEDUPE_MS) reported.delete(key)
+      const rows = await deps.listSessions()
+      const info = new Map(rows.map((r) => [r.id, r] as const))
+      const marks: Record<string, boolean> = {}
+      for (const r of rows) if (r.busy) marks[r.id] = true
+      // Pending permissions and forms come from the API for busy sessions: the snapshot is the truth, the events are not.
+      const pending = new Map<string, PendingHuman[]>()
+      const present = new Set<string>()
+      for (const id of Object.keys(marks)) {
+        const items: PendingHuman[] = []
+        for (const p of await safe(() => deps.permissionsOf(id), [])) items.push({ kind: "permission", id: p.id, since: sinceOf(p.id, p.created, now) })
+        for (const f of await safe(() => deps.formsOf(id), [])) items.push({ kind: "form", id: f.id, since: sinceOf(f.id, undefined, now) })
+        for (const item of items) present.add(item.id)
+        pending.set(id, items)
+      }
+      for (const id of [...firstSeen.keys()]) if (!present.has(id)) firstSeen.delete(id)
+      const jobs = jobsOf(await safe<unknown>(() => deps.server("/api/experimental/job?status=running", "GET"), undefined), now)
+
+      const evidence = foldSessions(events, marks)
+      const byID = new Map(evidence.map((s) => [s.sessionID, s] as const))
+      for (const s of evidence) {
+        s.rootID = rootOf(s.sessionID, info)
+        s.agent = info.get(s.sessionID)?.agent || s.agent
+        s.pending = pending.get(s.sessionID) ?? []
+        // The session API is the authority on "busy": a start with no terminal, in a session it calls idle, is not a running turn.
+        if (!s.marked) s.busySince = undefined
+      }
+      const jobMap = new Map<string, string[]>()
+      for (const job of jobs) {
+        let parent = byID.get(job.sessionID)
+        if (!parent) {
+          parent = bareEvidence(job.sessionID, rootOf(job.sessionID, info), info.get(job.sessionID)?.agent ?? "")
+          evidence.push(parent)
+          byID.set(parent.sessionID, parent)
+        }
+        const child = job.childSessionID
+        const lastChild = child ? byID.get(child)?.lastActivityAt : undefined
+        parent.childJobs.push({
+          jobID: job.id,
+          ...(child ? { childSessionID: child } : {}),
+          startedAt: job.startedAt,
+          ...(lastChild !== undefined ? { lastChildActivityAt: lastChild } : {}),
+        })
+        jobMap.set(job.sessionID, [...(jobMap.get(job.sessionID) ?? []), job.id])
+      }
+
+      const detections = detect({ sessions: evidence, actions: readEntries(deps.ledgerDir) }, o, now)
+      last = { at: now, detections, evidence: byID, jobs: jobMap }
+      for (const d of detections) await handle(d, now)
+    } catch (error) {
+      warnOnce("tick", `[apex.maintenance] check failed: ${message(error)}`)
+    } finally {
+      ticking = false
+    }
+  }
+
+  const act = async ({ sessionID, action }: MaintActInput): Promise<Record<string, unknown>> => {
+    const snap = last
+    if (!snap) return { error: "the watcher has not checked yet", code: "not-ready" }
+    const ev = snap.evidence.get(sessionID)
+    if (!ev) return { error: "the watcher does not see this session", code: "unknown-session" }
+    const signal = snap.detections.find((d) => d.sessionID === sessionID)?.signal
+    if (!signal) return { error: "nothing is stuck on this session now", code: "not-detected" }
+    const rung = ACTION_RUNG[action]
+    if (rung === undefined) return { error: `unknown action ${action}`, code: "invalid-input" }
+    const now = deps.now()
+    if (rung <= 3) {
+      // The same limits as the rules: executed ladder rows of this session, per hour and per cooldown.
+      const ladder = readEntries(deps.ledgerDir).filter(
+        (e) => e.sessionID === sessionID && e.wouldAct && e.rung <= 3 && (e.result === "ok" || e.result === "shadow"),
+      )
+      if (ladder.filter((e) => now - e.at < HOUR).length >= o.maxActionsPerHour)
+        return { error: `rate limit: ${o.maxActionsPerHour} ladder actions per hour on this session`, code: "rate-limited" }
+      if (ladder.some((e) => now - e.at < o.cooldownMin * MIN)) return { error: "cooldown after the last ladder action", code: "cooldown" }
+    }
+    const target = rung === 3 ? snap.jobs.get(sessionID)?.[0] : undefined
+    if (rung === 3 && !target) return { error: "no running child job on this session", code: "no-target" }
+    const base: MaintEntry = {
+      at: now,
+      sessionID,
+      rootID: ev.rootID,
+      agent: ev.agent,
+      signal,
+      rung,
+      action: RUNG_ACTION[rung],
+      mode: "manual",
+      wouldAct: true,
+      result: "ok",
+      ...(target !== undefined ? { target } : {}),
+    }
+    if (rung === 6) {
+      reportTo(sessionID, ev.rootID, ev.agent, signal, 6, "reported by the person (maint.act)", now, target !== undefined ? { target } : {})
+      record(base)
+      return { status: "ok", action, rung, signal }
+    }
+    try {
+      await perform(sessionID, rung, target)
+    } catch (error) {
+      record({ ...base, result: `error: ${message(error)}` })
+      return { error: message(error), code: "action-failed" }
+    }
+    deps.log("info", `[apex.maintenance] ${RUNG_ACTION[rung]} on ${sessionID} by the person (maint.act)`)
+    record(base)
+    return { status: "ok", action, rung, signal, ...(target !== undefined ? { target } : {}) }
+  }
+
+  const provider: MaintProvider = {
+    stuck: () => ({
+      mode: o.mode,
+      at: last?.at ?? null,
+      sessions: (last?.detections ?? []).map((d) => ({
+        sessionID: d.sessionID,
+        rootID: d.rootID,
+        agent: d.agent,
+        signal: d.signal,
+        sinceMs: d.sinceMs,
+        rung: d.rung,
+        next: d.next,
+        auto: d.act,
+        wouldAct: d.wouldAct,
+        reason: d.reason,
+        ...(d.target !== undefined ? { target: d.target } : {}),
+      })),
+    }),
+    act: (input) => act(input),
+    history: (days) => historyFrom(deps.ledgerDir, days, deps.now()),
+  }
+
+  return {
+    provider,
+    ingest(raw: unknown) {
+      if (stopped) return
+      const r = (raw ?? {}) as { type?: unknown; data?: unknown }
+      const event = toStuckEvent(r.type, r.data, deps.now())
+      if (event) remember(event)
+    },
+    async start() {
+      if (started || stopped) return
+      started = true
+      deps.log("info", `[apex.maintenance] ${o.mode} mode: stuck-agent watcher started`)
+      try {
+        await backfill()
+      } catch (error) {
+        warnOnce("backfill", `[apex.maintenance] session log backfill failed, live events only: ${message(error)}`)
+      }
+      await tick()
+      if (!stopped) cancelTimer = deps.schedule(() => void tick(), TICK_MS)
+    },
+    tick,
+    stop() {
+      stopped = true
+      cancelTimer?.()
+      cancelTimer = undefined
+    },
+  }
+}
+
+const OWNER = Symbol.for("apex.maintenance.owner.v1")
+
+interface OwnerCell {
+  watcher: Watcher
+}
+
+/**
+ * Makes `watcher` the one watcher of this server process. Any previous owner stops first, so only one ever runs.
+ * Returns the release function: it stops the watcher only while it is still the owner.
+ */
+export function engage(watcher: Watcher): () => void {
+  const bag = globalThis as unknown as Record<symbol, OwnerCell | undefined>
+  bag[OWNER]?.watcher.stop()
+  bag[OWNER] = { watcher }
+  setMaintProvider(watcher.provider)
+  return () => {
+    if (bag[OWNER]?.watcher !== watcher) return
+    watcher.stop()
+    bag[OWNER] = undefined
+    setMaintProvider(undefined)
+  }
+}
+
+/** The OpenCode HTTP API: Basic auth with the server password, as mcp/apex-events.ts does. */
+async function serverCall(directory: string, path: string, method: "GET" | "POST"): Promise<unknown> {
+  const endpoint = resolveServerEndpoint({ directory })
+  if (!endpoint.baseUrl) throw new Error("OpenCode server URL unknown")
+  const password = readServerPassword(endpoint.auth.password)
+  const headers: Record<string, string> = password
+    ? { authorization: `Basic ${Buffer.from(`${SERVER_USERNAME}:${password}`).toString("base64")}` }
+    : {}
+  const response = await fetch(`${endpoint.baseUrl}${path}`, { method, headers, signal: AbortSignal.timeout(SERVER_TIMEOUT_MS) })
+  if (!response.ok) throw new Error(`HTTP ${response.status} on ${path}`)
+  const text = await response.text()
+  return text.length > 0 ? JSON.parse(text) : undefined
+}
+
+function liveDeps(ctx: Plugin.Context, options: StuckOptions): WatcherDeps {
+  const directory = ctx.location.directory
+  return {
+    options,
+    now: () => Date.now(),
+    listSessions: async () => rowsOf(await Effect.runPromise(ctx.session.list({ limit: 200, order: "desc" } as never) as never)),
+    permissionsOf: async (sessionID) => listOf(await Effect.runPromise(ctx.permission.list({ sessionID } as never) as never)) as Array<{ id: string; created?: number }>,
+    formsOf: async (sessionID) => listOf(await Effect.runPromise(ctx.session.form.list({ sessionID } as never) as never)) as Array<{ id: string }>,
+    server: (path, method) => serverCall(directory, path, method),
+    nudge: async (sessionID) => {
+      const text = await noteFor(ctx, sessionID, NUDGE_TEXT)
+      await Effect.runPromise(ctx.session.synthetic({ sessionID, text, resume: false } as never) as never)
+    },
+    interrupt: async (sessionID) => {
+      await Effect.runPromise(ctx.session.interrupt({ sessionID, resume: true } as never) as never)
+    },
+    ledgerDir: maintStateDir(),
+    schedule: (run, ms) => {
+      const handle = setInterval(run, ms)
+      ;(handle as { unref?: () => void }).unref?.()
+      return () => clearInterval(handle)
+    },
+    log: (level, text) => pluginLog(level, text),
+    alert: (payload) => {
+      void busEmit("maint.alert", payload, "maintenance")
+      publishMaintAlert(payload)
+    },
+  }
+}
+
+export function registerMaintenance(ctx: Plugin.Context, config: ApexConfig["maintenance"]): Effect.Effect<void, never, Scope.Scope> {
+  return Effect.gen(function* () {
+    const options = resolveOptions(config.stuck)
+    if (options.mode === "off") return
+    const watcher = createWatcher(liveDeps(ctx, options))
+    const release = engage(watcher)
+    yield* ctx.event.subscribe().pipe(
+      Stream.tap((event) => Effect.sync(() => watcher.ingest(event))),
+      Stream.runDrain,
+      Effect.forkScoped,
+    )
+    yield* Effect.addFinalizer(() => Effect.sync(release))
+    void watcher.start()
   })
 }

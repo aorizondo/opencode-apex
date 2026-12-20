@@ -1,11 +1,14 @@
-// Compila la parte TUI: client/tui.tsx → dist/tui.js, client/tui-plan.tsx → dist/tui-plan.js y rpc-ui.ts → dist/rpc-ui.js.
+// Compila la parte TUI: client/tui.tsx → dist/tui.js, client/tui-plan.tsx → dist/tui-plan.js, client/tui-settings.tsx →
+// dist/tui-settings.js, gui/settings-model.ts → dist/settings-model.js y rpc-ui.ts → dist/rpc-ui.js.
 // Solo transforma (sin bundlear): los imports de @opentui/*, solid-js y @opencode/plugin/tui se quedan tal cual.
-// Los tui*.tsx importan "../rpc-ui.js" desde client/; en dist/ ese módulo está al lado, así que el import se reescribe.
+// Los módulos de fuera de dist/ (rpc-ui.ts, gui/settings-model.ts) se importan con "../…" desde client/; en dist/ están
+// al lado, así que cada import se reescribe a "./…". La comprobación es por fichero: si un fichero importa un "../"
+// que no está en la tabla, el build falla.
 // Uso: `npm run build` (o `node client/build.mjs`). Requiere las devDependencies de Babel.
 import { transformFileAsync } from "@babel/core"
 import babelPresetSolid from "babel-preset-solid"
 import presetTypeScript from "@babel/preset-typescript"
-import { mkdir, writeFile } from "node:fs/promises"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -13,9 +16,17 @@ const here = dirname(fileURLToPath(import.meta.url))
 const root = join(here, "..")
 const out = join(root, "dist")
 
+/** Imports que salen de dist/ en el fuente y dónde quedan en el build (ambos ficheros están en dist/). */
+const SIBLINGS = {
+  "../rpc-ui.js": "./rpc-ui.js",
+  "../gui/settings-model.js": "./settings-model.js",
+}
+
 const jobs = [
   { input: join(here, "tui.tsx"), output: "tui.js", solid: true },
   { input: join(here, "tui-plan.tsx"), output: "tui-plan.js", solid: true },
+  { input: join(here, "tui-settings.tsx"), output: "tui-settings.js", solid: true },
+  { input: join(root, "gui", "settings-model.ts"), output: "settings-model.js", solid: false },
   { input: join(root, "rpc-ui.ts"), output: "rpc-ui.js", solid: false },
 ]
 
@@ -30,12 +41,15 @@ for (const job of jobs) {
   const result = await transformFileAsync(job.input, { babelrc: false, configFile: false, presets, sourceMaps: false })
   if (!result?.code) throw new Error(`babel no devolvió código para ${job.input}`)
 
+  // Por fichero: cada import de la tabla que el fuente usa se reescribe, y ningún "../" queda sin reescribir.
+  const source = await readFile(job.input, "utf8")
   let code = result.code
-  if (job.solid) {
-    const before = code
-    code = code.replace(/from "\.\.\/rpc-ui\.js"/g, 'from "./rpc-ui.js"')
-    if (code === before) throw new Error("no se encontró el import de rpc-ui en tui.tsx")
+  for (const [from, to] of Object.entries(SIBLINGS)) {
+    if (!source.includes(`"${from}"`) && !source.includes(`'${from}'`)) continue
+    code = code.split(`"${from}"`).join(`"${to}"`).split(`'${from}'`).join(`'${to}'`)
   }
+  const climbing = [...code.matchAll(/from\s+["']\.\.\/[^"']*["']/g)].map((match) => match[0])
+  if (climbing.length > 0) throw new Error(`${job.output}: import sin reescribir fuera de dist/: ${climbing.join(", ")}`)
 
   const file = join(out, job.output)
   await writeFile(file, code + "\n", "utf8")

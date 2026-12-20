@@ -7,6 +7,7 @@
  * The plugin writes through `AttemptTracker` (metrics-attempts.ts).
  */
 
+import { createHash } from "node:crypto"
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { stateDirectory } from "./server-endpoint.js"
@@ -63,7 +64,10 @@ export interface AttemptOpen {
   rationale?: string
   reviews?: number
   briefLen: number
-  /** Panel segments (METRICS.md §2): views, not part of the member. Not written by the plugin yet. */
+  /**
+   * Panel segments (METRICS.md §2): views, not part of the member. Written at open: `promptHash` (role prompt +
+   * agent-append, `fingerprint12`), `briefTpl` (`briefTemplate`), `catalogFP` (`catalogFingerprint`, swarm.ts).
+   */
   promptHash?: string
   catalogFP?: string
   briefTpl?: string
@@ -304,6 +308,32 @@ export function scrubText(text: string | undefined, max = 300): string | undefin
   if (text === undefined) return undefined
   const clipped = text.slice(0, max)
   return redactHandler ? redactHandler({ text: clipped, mode: "strict" }).redacted : clipped
+}
+
+// ---------------------------------------------------------------------------
+// Fingerprints (panel segments, METRICS.md §2)
+// ---------------------------------------------------------------------------
+
+/** sha256 in hex, first 12 chars. Stable for the same text; the ledger stores this, never the text. */
+export const fingerprint12 = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex").slice(0, 12)
+
+/**
+ * `briefTpl`: the template of a brief, so briefs of the same template group together. Hash (`fingerprint12`) of
+ * the brief's first non-empty line, normalised in this order:
+ *   1. trim; 2. drop the `[step N]` mark; 3. cut the free text: everything from the first ` — `, ` -- ` or ` - `
+ *      (the rationale of the step line, as `parseStepLine` cuts it); 4. lowercase; 5. every run of digits → `#`;
+ *   6. runs of whitespace → one space.
+ * Undefined when the brief has no non-empty line. Only the template is kept, never the text.
+ */
+export function briefTemplate(brief: string | undefined): string | undefined {
+  const first = String(brief ?? "")
+    .split("\n")
+    .find((line) => line.trim().length > 0)
+  if (first === undefined) return undefined
+  const noMark = first.trim().replace(/^\[step\s+\d+\]/i, "")
+  const cut = noMark.search(/\s(?:—|--|-)\s/)
+  const head = cut < 0 ? noMark : noMark.slice(0, cut)
+  return fingerprint12(head.toLowerCase().replace(/\d+/g, "#").replace(/\s+/g, " ").trim())
 }
 
 // ---------------------------------------------------------------------------

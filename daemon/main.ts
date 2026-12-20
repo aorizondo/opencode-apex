@@ -59,6 +59,7 @@ import { isProtectedPort, registerProtectedPort } from "./ports.js"
 import { panelPage, panelRpc, panelRpcPath, panelToken, PANEL_CSP, verifyPanelToken } from "./panel.js"
 import { parseBody, slackChallenge, toIngest, verify, type Headers } from "./webhooks.js"
 import { workbenchRoute } from "./routes.js"
+import { startUsageStore } from "./usage.js"
 
 const VERSION = process.env.APEX_DAEMON_VERSION ?? "dev"
 const paths = daemonPaths()
@@ -1077,6 +1078,7 @@ async function main(): Promise<void> {
   })
   if (Object.keys(routeTable()).length > 0) void syncRoutes()
   sweeper = setInterval(sweep, SWEEP_MS)
+  startUsageStore()
 }
 
 void main()

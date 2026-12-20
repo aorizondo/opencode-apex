@@ -1,13 +1,34 @@
 /**
- * View-model of the apex settings page (client/settings-page.tsx). Pure: no DOM, no Solid, no RPC. It turns the
- * rows of `settings.get` / `settings.schema` (docs/SETTINGS.md) into groups, search entries, badges, read-only
- * states, drafts and the pending/confirm state machine. The page holds the nonce only in its confirm dialog,
- * never in this state. Tests: test/settings-page-model.test.ts.
+ * View-model of the apex settings, shared by the Desktop page (gui/settings.ts) and the TUI page (client/tui-settings.tsx).
+ * Pure: no DOM, no Solid, no RPC, no imports. It turns the rows of `settings.get` / `settings.schema` (docs/SETTINGS.md)
+ * into groups, search entries, badges, read-only states, drafts, the TUI list and the pending/confirm state machine.
+ * The pages hold the nonce only in their confirm flow, never in this state. Tests: test/settings-page-model.test.ts,
+ * test/wb-settings-tui.test.ts.
+ *
+ * Desktop loads gui/ raw, so this file cannot import from core/ or client/. The reference forms below are a copy of
+ * core/settings-reference.ts; test/wb-settings-tui.test.ts checks that both agree.
  */
 
-import { isReferenceText } from "../core/settings-reference.js"
-
 export type SettingsScope = "global" | "project"
+
+const REFERENCE_NAME = "[A-Za-z_][A-Za-z0-9_]*"
+
+/** Reference forms (copy of core/settings-reference.ts). */
+const REFERENCE_FORMS: readonly RegExp[] = [
+  new RegExp(`^env:${REFERENCE_NAME}$`),
+  new RegExp(`^\\{env:${REFERENCE_NAME}\\}$`),
+  new RegExp(`^\\$\\{${REFERENCE_NAME}\\}$`),
+  /^file:\S.*$/,
+  /^\{file:[^{}]+\}$/,
+]
+
+const REFERENCE_SCHEME = /^(Bearer|Basic|Token) /
+
+/** True for a reference, optionally after an auth scheme (`Bearer ${TOKEN}`, `Basic {env:PASS}`). */
+export function isReferenceText(value: string): boolean {
+  const bare = value.replace(REFERENCE_SCHEME, "")
+  return REFERENCE_FORMS.some((form) => form.test(bare))
+}
 
 /** Structural copy of the fields the page reads from settings.schema and settings.get (core/settings*.ts). */
 export interface SettingRow {
@@ -154,7 +175,7 @@ export type ReferenceCheck = { kind: "clear" } | { kind: "reference" } | { kind:
 /**
  * Secret keys take references only: env:NAME, {env:NAME}, ${NAME}, file:PATH, {file:PATH}, optionally after an
  * auth scheme (`Bearer `, `Basic `, `Token `). Empty clears the key. Anything else is a literal and is refused here
- * too. The pattern is the backend's own (core/settings-reference.ts).
+ * too. The pattern is the backend's own (core/settings-reference.ts, copied above).
  */
 export function classifyReference(text: string): ReferenceCheck {
   const trimmed = text.trim()
@@ -461,4 +482,160 @@ export function callbackNameProblem(name: string): string | undefined {
 /** Body of callbacks.create from the form: name only (the form has no secret or other fields). */
 export function callbackCreateInput(name: string): { name: string } {
   return { name: name.trim() }
+}
+
+// --- Shared by both pages: the TUI list, how a key is edited, and what a write reply means --------------------------
+
+/** One line of the TUI list: a group heading, or a key. */
+export type ListItem = { readonly kind: "group"; readonly id: GroupId; readonly title: string } | { readonly kind: "row"; readonly row: SettingRow }
+
+const groupTitleOf = (row: Pick<SettingRow, "path" | "section">): string => GROUPS.find((group) => group.id === groupOf(row))?.title ?? ""
+
+/** Keys whose path, description, group, section, type or choices contain every word of the query (case-insensitive). */
+export function filterRows<T extends SettingRow>(rows: readonly T[], query: string): T[] {
+  const words = query.toLowerCase().split(/\s+/).filter((word) => word !== "")
+  if (words.length === 0) return [...rows]
+  return rows.filter((row) => {
+    const text = [row.path, row.description, groupTitleOf(row), row.section, row.type, ...(row.values ?? [])].join(" ").toLowerCase()
+    return words.every((word) => text.includes(word))
+  })
+}
+
+/** Group headings and keys in display order, after the filter. Empty groups are left out. */
+export function listItems(rows: readonly SettingRow[], query: string): ListItem[] {
+  return groupSettings(filterRows(rows, query)).flatMap((group): ListItem[] => [
+    { kind: "group", id: group.id, title: group.title },
+    ...group.rows.map((row): ListItem => ({ kind: "row", row })),
+  ])
+}
+
+/**
+ * The key under the cursor after moving `delta` keys (headings are skipped), clamped at both ends. With `delta` 0 it
+ * keeps `current` when it is still listed, else takes the first key. Undefined when no key is listed.
+ */
+export function moveCursor(items: readonly ListItem[], current: string | undefined, delta: number): string | undefined {
+  const keys = items.flatMap((item) => (item.kind === "row" ? [item.row.path] : []))
+  if (keys.length === 0) return undefined
+  const at = current === undefined ? -1 : keys.indexOf(current)
+  if (at < 0) return keys[delta < 0 ? keys.length - 1 : 0]
+  return keys[Math.min(keys.length - 1, Math.max(0, at + delta))]
+}
+
+/** The value a key shows now: its effective value, or its default. A secret shows its summary, never a value. */
+export function shownValue(row: Pick<SettingRow, "value" | "default" | "secret">): string {
+  return row.secret ? secretSummary(row.value) : draftOf(row)
+}
+
+/** One line for a key in the TUI list: path, shown value, where it is set, and the read-only and restart marks. */
+export function rowLine(row: SettingRow): string {
+  const marks = [badgeFor(row.origin).label, row.readOnly ? "read-only" : "", row.requiresRestart ? "restart" : ""]
+  return [row.path, `= ${shownValue(row) || "(empty)"}`, ...marks.filter((mark) => mark !== "")].join("  ")
+}
+
+export interface ChoiceOption {
+  readonly title: string
+  readonly value: unknown
+}
+
+/** How a page edits a key: not at all (read-only), a choice (boolean, enum), a text draft, or the entries of a keyed secret. */
+export type EditKind =
+  | { readonly kind: "readonly"; readonly reason: string }
+  | { readonly kind: "choice"; readonly options: readonly ChoiceOption[] }
+  | { readonly kind: "text"; readonly title: string; readonly placeholder: string; readonly value: string }
+  | { readonly kind: "keyed"; readonly entries: readonly SecretEntry[] }
+
+/** What the text of a key takes, in words. */
+export function placeholderOf(row: Pick<SettingRow, "type" | "min" | "max" | "secret">): string {
+  if (row.secret) return "env:NAME, {env:NAME}, ${NAME}, file:PATH or {file:PATH}; empty removes it"
+  if (row.type === "number") {
+    const bounds = [row.min !== undefined ? `min ${row.min}` : "", row.max !== undefined ? `max ${row.max}` : ""].filter((part) => part !== "")
+    return bounds.length > 0 ? bounds.join(", ") : "a number"
+  }
+  if (row.type === "array") return "comma-separated values, or a JSON array"
+  if (row.type === "record") return "a JSON object"
+  if (row.type === "union") return "text, or a JSON value"
+  return "text; empty restores the default"
+}
+
+/** How a key is edited. Read-only keys say why. Booleans and enums are choices; a keyed secret edits one entry at a time. */
+export function editKindOf(row: SettingRow, scope: SettingsScope): EditKind {
+  const access = readOnlyOf(row, scope)
+  if (access.readOnly) return { kind: "readonly", reason: access.reason ?? "read-only" }
+  if (isKeyedSecret(row)) return { kind: "keyed", entries: secretEntries(row.value) }
+  if (row.type === "boolean") {
+    return {
+      kind: "choice",
+      options: [
+        { title: "on", value: true },
+        { title: "off", value: false },
+        { title: "default", value: null },
+      ],
+    }
+  }
+  if (row.type === "enum") return { kind: "choice", options: [...(row.values ?? []).map((value) => ({ title: value, value })), { title: "default", value: null }] }
+  return { kind: "text", title: row.path, placeholder: placeholderOf(row), value: row.secret ? "" : draftOf(row) }
+}
+
+/** A `settings.set` change for a key, or the reason the text is refused. Empty text resets the key (value null). */
+export type ChangeDraft =
+  | { readonly ok: true; readonly change: { readonly path: string; readonly key?: string[]; readonly value: unknown } }
+  | { readonly ok: false; readonly message: string }
+
+/** The change for text typed into a key, parsed as the key's type. Secret keys take references only. */
+export function changeFor(row: SettingRow, text: string): ChangeDraft {
+  const parsed = parseDraft(row, text)
+  return parsed.ok ? { ok: true, change: { path: row.path, value: parsed.value } } : { ok: false, message: parsed.message }
+}
+
+/** The change for one value of a keyed secret: a reference, or empty to remove it. */
+export function keyedChangeFor(path: string, key: readonly string[], text: string): ChangeDraft {
+  if (key.length === 0 || key.some((part) => part.trim() === "")) return { ok: false, message: "a name is required" }
+  const check = classifyReference(text)
+  if (check.kind === "invalid") return { ok: false, message: check.message }
+  return { ok: true, change: { path, key: key.map((part) => part.trim()), value: check.kind === "clear" ? null : text.trim() } }
+}
+
+/** The restart note: a key that needs a restart (the schema), else the reply's `applies` ("restart" or "reload"). */
+export function restartNoteOf(applies: unknown, requiresRestart = false): string {
+  return requiresRestart ? appliesNote("restart") : appliesNote(typeof applies === "string" ? applies : undefined)
+}
+
+/** Whether any of these keys needs a restart, by the schema's requiresRestart. */
+export function restartNeededFor(rows: readonly Pick<SettingRow, "path" | "requiresRestart">[], paths: readonly string[]): boolean {
+  return paths.some((path) => rows.some((row) => row.path === path && row.requiresRestart))
+}
+
+/** The nonce of a sensitive change's reply. Only the page's confirm flow reads it; it is never page state. */
+export function nonceOf(reply: unknown): string | undefined {
+  if (!reply || typeof reply !== "object") return undefined
+  const pending = (reply as { pending?: unknown }).pending
+  if (!pending || typeof pending !== "object") return undefined
+  const nonce = (pending as { nonce?: unknown }).nonce
+  return typeof nonce === "string" && nonce !== "" ? nonce : undefined
+}
+
+export type WriteOutcome =
+  | { readonly kind: "done"; readonly message: string }
+  | { readonly kind: "review"; readonly pendingID: string; readonly expiresAt: number; readonly lines: string[]; readonly paths: string[] }
+  | { readonly kind: "error"; readonly message: string; readonly code: string }
+
+/**
+ * What a settings reply means for a page: a finished write (with its restart note), a sensitive change to confirm (its
+ * lines and keys, never the nonce), or a failure (message and code, never a value). Also the answer of settings.confirm.
+ */
+export function outcomeOf(reply: unknown, restartNeeded: boolean): WriteOutcome {
+  const failure = errorOf(reply)
+  if (failure) return { kind: "error", message: failure.message, code: failure.code }
+  const pending = pendingOf(reply)
+  if (pending) {
+    return {
+      kind: "review",
+      pendingID: pending.pendingID,
+      expiresAt: pending.expiresAt,
+      lines: diffLines(pending.changes),
+      paths: pending.changes.map((change) => change.path),
+    }
+  }
+  const note = restartNoteOf((reply as { applies?: unknown } | null | undefined)?.applies, restartNeeded)
+  return { kind: "done", message: note ? `saved · ${note}` : "saved" }
 }

@@ -17,7 +17,7 @@
  */
 
 import { Database } from "bun:sqlite"
-import { mkdirSync } from "node:fs"
+import { existsSync, mkdirSync } from "node:fs"
 import { dirname } from "node:path"
 import { doneList } from "./metrics-stats.js"
 import { mergeAttempts, readLedger, type BaselineLine } from "./metrics-ledger.js"
@@ -491,6 +491,21 @@ function syncAttempts(db: Database, dims: Map<string, Dim>, ledgerDir: string, n
       if (d) report.counted++
     }
   })()
+}
+
+/** Epoch ms of the last completed rollup of this DB, or null when there is none (no file, or never completed). */
+export function rolledAt(rollupDb: string): number | null {
+  if (!existsSync(rollupDb)) return null
+  let db: Database | null = null
+  try {
+    db = new Database(rollupDb, { readonly: true })
+    const row = db.query("SELECT value FROM meta WHERE key = 'rolled_at'").get() as { value: string } | null
+    return row ? Number(row.value) : null
+  } catch {
+    return null // no meta table yet, or not a rollup
+  } finally {
+    db?.close()
+  }
 }
 
 /**
