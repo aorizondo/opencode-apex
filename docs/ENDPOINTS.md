@@ -50,7 +50,7 @@ They live in `<XDG_STATE_HOME or ~/.local/state>/opencode-apex/` on every OS. `A
 | `secrets/<hook>.secret` (0600) | each webhook's secret, for configuring the sender without pasting it |
 | `daemon.log` | daemon log |
 
-Cred pages (`daemon/cred-pages.ts`) are not in any file: their IDs, secrets, words and typed values live in the daemon's memory only, and a daemon restart ends them.
+Cred pages (`daemon/cred-pages.ts`) are not in any file: their IDs, secrets, one-time codes and typed values live in the daemon's memory only, and a daemon restart ends them.
 
 ## Security
 
@@ -60,7 +60,7 @@ Cred pages (`daemon/cred-pages.ts`) are not in any file: their IDs, secrets, wor
 - Webhook secrets are never returned by the tools, only `secretFile`.
 - The MCP Events listener is loopback only, needs its own token (in OpenCode's MCP config and `mcp.json`, 0600) and serves only the `2026-07-28` protocol. It exposes no tools: it only streams events already accepted by `events.ingest`.
 - Publishing the OpenCode server's own port is refused. Use OpenCode remote access (`opencode service set remote true`), which has its own password.
-- Cred pages (`daemon/cred-pages.ts`) are served only over the tunnel's HTTPS, never on a localhost URL. The path secret (32 random bytes) is compared in constant time and lives only in memory. The first GET binds the page to that browser (`__Host-` cookie); another browser gets 410 and cancels the request. Every POST needs that cookie, a CSRF token and a matching `Origin`. The listener answers 429 above 30 requests a minute and each page above 20 requests (status polls aside).
+- Cred pages (`daemon/cred-pages.ts`) are served only over the tunnel's HTTPS, never on a localhost URL. The path secret (32 random bytes) is compared in constant time and lives only in memory. The first GET binds the page to that browser (`__Host-` cookie). Until the values are saved, a GET from a new browser rebinds the page (new cookie and code, at most 5 rebinds); a stale tab gets 409 "reopened". After saving, another browser cannot take the page over. Every POST needs that cookie, a CSRF token and a matching `Origin`. The listener answers 429 above 30 requests a minute and each page above 20 requests (status polls aside).
 - The control API routes `/v1/credpages` create, verify, take, deliver, close and status a page; the plugin calls them (core/cred-pages-client.ts). Without a tunnel hostname, `create` answers `no-tunnel` and creates nothing.
 
 ## Network

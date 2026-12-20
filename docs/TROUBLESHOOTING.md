@@ -179,6 +179,14 @@ apex merges three sources. Each one overrides the previous:
 - Config is read when the plugin loads: after editing, restart OpenCode or wait for the
   directory to reload.
 
+## A credential request does not show up
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| The Desktop card is missing after apex's `gui/` files changed | The plugin's trust is a hash of its files; a changed plugin is not trusted yet | Reload, then approve the plugin in Settings › Extensions › Plugins. See [CRED.md](CRED.md#desktop-card). |
+| The tool answers `no-ui` | `cred.mobile.enabled` is `false` and no Desktop or TUI claimed the request | Turn it on, or open the Desktop app or the TUI. |
+| The tool answers `no-tunnel` | Entry and show need the tunnel for the one-time page | Run `apex_tunnel` once. Approvals still work with the phone form. |
+
 ## The browser tools say "No desktop browser is connected"
 
 To let agents use your own browser, install OpenCode's

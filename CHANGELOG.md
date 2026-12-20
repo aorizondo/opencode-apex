@@ -6,15 +6,20 @@ All notable changes to `opencode-apex`. Format based on
 ## [Unreleased]
 
 ### Added
-- Mobile support for credential requests (`cred.mobile`, default on): the OpenCode mobile app answers `apex_cred_remove`, `apex_cred_reveal` and `apex_cred_proxy_open` with a native form (refusal first, no default), and `apex_cred_add`, `apex_cred_edit` and `apex_cred_show` with a native form plus a one-time page on the tunnel. The page shows one of eight words the person picks in the form; the daemon verifies it. `cred.mobile.mode` `fallback` (default) or `always`; `cred.mobile.showSeconds`. See [docs/CRED.md](docs/CRED.md#opencode-mobile-app).
+- Mobile support for credential requests (`cred.mobile`, default on): the OpenCode mobile app answers `apex_cred_remove`, `apex_cred_reveal` and `apex_cred_proxy_open` with a native form (refusal first, no default), and `apex_cred_add`, `apex_cred_edit` and `apex_cred_show` with a native form plus a one-time page on the tunnel. The page shows a 2-digit code (`00` to `99`) the person types in the form; the daemon verifies it. `cred.mobile.mode` `fallback` (default) or `always`; `cred.mobile.showSeconds`. See [docs/CRED.md](docs/CRED.md#opencode-mobile-app).
 - Daemon: `/v1/credpages` control routes and a credential pages listener (`daemon/cred-pages.ts`), registered as protected. See [docs/ENDPOINTS.md](docs/ENDPOINTS.md).
+- Desktop credential card: an inline card above the composer (`gui/init.ts`, slot `composer.before`) replaces the dialog. Its trust is a hash of its files: after a `gui/` change, Reload and approve the plugin in Settings › Extensions › Plugins. See [gui/README.md](gui/README.md).
+- Several UIs per credential request: up to 4 (Desktop, TUI) claim the same request (`MAX_CLAIMS`); the first submit or cancel settles it, from any of them or from the phone, and the others close.
+- Submit-time validation in every UI and on the phone page (`422`): allowed kinds, required fields and a secret of at least 6 characters. A failed check keeps the form open with a field message.
+- Phone page: a wrong code reopens the form; 3 tries in total. Until the values are saved, a new browser can rebind the page (at most 5 rebinds). A generic push notice ("A credential request is waiting in OpenCode", no names) is cleared when the request settles.
+- `plan_view` MCP App (`ui://apex/plan`) on the apex MCP server, with a Refresh button (`plan_refresh`): rendered on the Desktop app and on Android (with the `mcp_apps` flag); text elsewhere. The server speaks MCP protocol `2026-07-28` (`server/discover`). See [README.md](README.md#mcp-app-plan_view).
 
 ### Security
-- Removed the plain-text entry fallback: secret entry no longer opens a native form with a free-text field, because a typed secret became a stored form answer (sent in `form.replied`, possibly in push). Without a desktop, TUI or mobile answer, entry is refused with `no-ui`.
+- Removed the plain-text entry fallback: secret entry no longer opens a native form with a free-text field, because a typed secret became a stored form answer (sent in `form.replied`, possibly in push). Without a desktop, TUI or mobile answer, entry is refused with `no-ui`, or with `no-tunnel` when the phone page cannot be made.
 
 ### Fixed
 - Native forms opened for a credential request are cancelled (`session.form.cancel`) when the request settles, and the page closes with them.
-- Desktop and TUI dialogs for a credential request close on `cred.settled` when another channel answers first.
+- The Desktop card and the TUI dialog for a credential request close on `cred.settled` when another channel answers first.
 
 ## [2.2.2] — 2026-12-16
 

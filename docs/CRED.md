@@ -35,10 +35,10 @@ the group `cred.group` (default `credential-use`).
 | Tool | What it does | Who decides |
 | --- | --- | --- |
 | `apex_cred_list` | Names, kinds, hosts and usernames. Never a secret. | — |
-| `apex_cred_add` | Adds an entry. The person types the secret (desktop form, TUI dialog, or the mobile app's page), or checks the one the agent proposes. | Person (form) |
+| `apex_cred_add` | Adds an entry. The person types the secret (Desktop card, TUI dialog, or the mobile app's page), or checks the one the agent proposes. | Person (form) |
 | `apex_cred_edit` | Changes an entry. An empty secret keeps the current one. | Person (form) |
 | `apex_cred_remove` | Deletes an entry and closes its proxies. | Person (approval) |
-| `apex_cred_show` | Shows secrets **to the person** after they approve it (Deny first), in the panel, the TUI dialog or the mobile app's page, 5 minutes. The model gets counts and missing names only. | Person (approval) |
+| `apex_cred_show` | Shows secrets **to the person** after they approve it (Deny first), in the Desktop card, the TUI dialog or the mobile app's page, 5 minutes. The model gets counts and missing names only. | Person (approval) |
 | `apex_cred_reveal` | Gives the model the secret's `[SECRET:…]` marker. **Full disclosure**, see below. | Person, each read (Deny first) |
 | `apex_cred_proxy_open` | Opens a local proxy that adds the credential's authentication. | Person (approval) |
 | `apex_cred_proxy_list` | Open proxies. The URL is shown only in the session that opened the proxy. | — |
@@ -46,10 +46,10 @@ the group `cred.group` (default `credential-use`).
 
 Approvals for reveal, show, remove and proxy writes are the person's only. There is no AI advisor
 and no remembered grant for them. Proxy approvals are per request: each `proxy_open` asks again.
-Every one of these is answered in the apex panel (Desktop), the TUI dialog, or the OpenCode mobile app
+Every one of these is answered in the Desktop card, the TUI dialog, or the OpenCode mobile app
 (a native form, see below), never in the chat, and the first option is always the refusal (Deny or Keep).
 
-Show is an approval too, and nothing leaves before it: the claim for a show request carries the entry names and fields only. The values travel in the reply to the one submit that approves "show", to the UI that approved; a denial or a timeout returns none. On the phone, the values go to the one-time page only after the person picks the right word (see "OpenCode mobile app").
+Show is an approval too, and nothing leaves before it: the claim for a show request carries the entry names and fields only. The values travel in the reply to the one submit that approves "show", to the UI that approved; a denial or a timeout returns none. On the phone, the values go to the one-time page only after the person types the right code (see "OpenCode mobile app").
 With `cred.mobile` on, the phone form opens when no Desktop or TUI claims the request (3 s), and then waits
 for the person until the request's timeout. They are refused at once (`no-ui`) only when `cred.mobile.enabled` is
 `false`, or when the phone channel cannot open (for entry and show, no tunnel: `no-tunnel`). The tool then tells the
@@ -90,11 +90,31 @@ authentication, so the model never handles the secret:
 Editing a credential's URL, kind, name or secret, or removing it, closes its proxies (in every
 directory). Proxies are keyed by the file's real path, the entry's uuid, the origin and the directory.
 
+## Which client answers
+
+Each credential request goes to every UI that can answer it, up to 4 at once (`MAX_CLAIMS` in `core/cred-ui.ts`).
+The first submit or cancel settles the request, and the other UIs close.
+
+- Desktop (OpenCode Rune): an inline card above the composer, from the GUI plugin in `gui/`.
+- TUI: a dialog.
+- OpenCode mobile app: a native form, plus a one-time page (see "OpenCode mobile app").
+
+`cred.mobile.mode` decides when the phone takes part:
+
+- `fallback` (default): the phone form opens only when no Desktop or TUI claims the request within 3 s.
+- `always`: the phone form opens at once, next to them.
+
+### Desktop card
+
+The card is the GUI plugin in `gui/`. After any change to its files, the person must Reload and approve the
+plugin in Settings › Extensions › Plugins. Its trust is a hash of its files, so a changed plugin is not trusted
+until it is approved again.
+
 ## Adding and changing secrets
 
 The secret goes to the person's form, never into the chat:
 
-- Desktop: the apex panel (secret field, masked).
+- Desktop: the inline card above the composer (masked field).
 - TUI: a masked dialog.
 - OpenCode mobile app: a one-time page on the tunnel, with masked inputs (see "OpenCode mobile app").
 - The agent can propose a secret it already has. It is prefilled for the person to check, and the
@@ -103,6 +123,18 @@ The secret goes to the person's form, never into the chat:
 If no Desktop or TUI claims the request, the entry goes to the OpenCode mobile app (see below) and waits there for
 the person until the timeout. With `cred.mobile.enabled: false`, or when the page cannot be created (no tunnel), it
 is refused at once (`no-ui` / `no-tunnel`).
+
+### Validation
+
+Every UI checks the answer at submit, before it leaves the client:
+
+- `oneOf` fields: the value must be one of the allowed ones (for example `kind` is one of `http-bearer`,
+  `http-basic`, `api-key`, `generic`, `ssh`, `database`).
+- Required fields must be filled. The cursor starts on the first empty required field.
+- The secret has at least 6 characters.
+
+A failed check keeps the form open with a field-level message; the page answers `422`. The final checks in
+`core/cred-tools.ts` stay as a backstop.
 
 ## OpenCode mobile app
 
@@ -113,32 +145,41 @@ The official OpenCode Android (and iOS) app renders native session forms but no 
   required single choice with the refusal first (Deny or Keep), and no default. A proxy form adds a box for
   writes, off by default. The answer is an option id (and `writes`). Nothing is remembered.
 - **Entry and show** (`apex_cred_add`, `apex_cred_edit`, `apex_cred_show`): a native form with two fields.
-  - `page`: a link. The phone opens it in its browser, one-time page on the tunnel (HTTPS only). Tapping it
-    answers the field with `true`.
-  - `answer`: a required single choice. The first option is Cancel (Deny for show), then 8 words in random
-    order. The page shows ONE of those 8 words in large type; the person picks it in the form.
+  - `page`: an external link field. The phone opens it in its browser, one-time page on the tunnel (HTTPS only).
+    Tapping it answers the field with `true`. On Android the field shows "Abrir paso" and a "Completado" toggle.
+  - `code`: the 2-digit one-time code the page shows (`00` to `99`), typed in the form. The server enforces `^[0-9]{2}$`.
+
+  A generic push notification ("A credential request is waiting in OpenCode", no names) is sent when the form
+  opens and cleared when the request settles.
 
 The page is on the daemon (`daemon/cred-pages.ts`), held only in the daemon's memory, with a route of its own
-that exists only while the page lives. Its path carries a 32-byte random secret. It binds to the first browser
-that opens it; another browser cancels the request. The right word is chosen by the daemon: the plugin never
-receives it, and it checks only the word the person picked. A wrong or missing word, a `page` answer that is not
-`true`, a second browser, or the deadline cancels the request, with no value and no retry.
+that exists only while the page lives. Its path carries a 32-byte random secret. The daemon chooses the code:
+the plugin never receives it, and it checks only the code the person typed. A blind guess succeeds 3 times in 100,
+and only clients signed in to this OpenCode server can answer the form, so the code only proves the person looks at the same page.
 
-- **Entry:** the page has masked inputs and a Save button. Values stay in the daemon. After the right word is
+- **Binding:** the first browser that opens the page binds it. Until the values are saved, opening the link from
+  a new browser rebinds the page (new cookie and new code; at most 5 rebinds). A rebind invalidates every earlier
+  code: the page never shows a code it has shown before. A stale tab gets `409 reopened`, blanks its code and stops
+  polling. After saving, another browser cannot take the page over.
+- **Tries:** a wrong code reopens the form on the same page. There are 3 tries in total; the third wrong code
+  cancels the request and closes the page.
+- A `page` answer that is not `true`, or the deadline, cancels the request, with no value and no retry.
+
+- **Entry:** the page has masked inputs and a Save button. Values stay in the daemon. After the right code is
   verified, the plugin takes them once, and the daemon wipes them.
-- **Show:** after the right word, the plugin delivers the values to the daemon. The page fetches them once and
-  clears them after `cred.mobile.showSeconds`, or when the tab is hidden. The response asks the browser to clear
-  its storage.
+- **Show:** the code is the approval for delivering the values to that page. After it is verified, the plugin
+  delivers the values to the daemon. The page fetches them once and clears them after
+  `cred.mobile.showSeconds`, or when the tab is hidden. The response asks the browser to clear its storage.
 
 A secret the agent proposed is not prefilled on the phone: the person types it on the page. Non-secret proposals (name, URL, kind) are prefilled there.
 
-Rules the design keeps: no form field of free text (the app does not send one without options); no value,
-word or token in an event, in a form draft or answer, in the registry, or in a log; apex never answers a form
+Rules the design keeps: the code field takes only the two digits (`^[0-9]{2}$`, checked by the server); no value,
+code or token in an event, in a form draft or answer, in the registry, or in a log; apex never answers a form
 itself. Every settle cancels the native form that is still open (`session.form.cancel`), closes the page and
-emits `cred.settled`, so the desktop or TUI dialog closes too (a TUI selection menu cannot be closed by the
+emits `cred.settled`, so the Desktop card and the TUI dialog close too (a TUI selection menu cannot be closed by the
 plugin: its answer comes back as `gone`).
 
-`cred.mobile.mode: "always"` opens the phone form at once, next to the desktop or TUI dialog. Without a tunnel,
+`cred.mobile.mode: "always"` opens the phone form at once, next to the Desktop card or TUI dialog. Without a tunnel,
 entry and show say `no-tunnel` (run `apex_tunnel` once; approvals still work with the phone form).
 
 TLS ends on this machine: the tunnel is an OpenTunnel device tunnel whose certificate is issued to this device on
@@ -146,8 +187,8 @@ first use (see [ENDPOINTS.md](ENDPOINTS.md)), so the relay forwards encrypted by
 
 Limits: the page takes 20 requests (status polls not counted); the listener answers 429 above 30 requests a minute.
 The page URL, with its secret, is in the session form: anyone who can read the session's forms (OpenCode's
-own API, push text) could open the page first. The first browser to open it wins, and the form is cancelled
-when the request settles; a stolen URL before the person opens it is the accepted risk of this channel.
+own API) could open the page first. The first browser to open it holds the page until the values are saved
+(see Binding above), and the form is cancelled when the request settles; a stolen URL before the person opens it is the accepted risk of this channel.
 
 ## Headless capture (API only)
 

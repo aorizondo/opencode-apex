@@ -268,8 +268,8 @@ No `settings.*` method and no RPC of this contract carries a credential value. T
   `CredUiPort.requestEntry` (`cred-tools.ts:304`, `:367`), which emits `cred.request` with `kind: "entry"` and
   `mode: "add" | "edit"` (`core/cred-ui.ts`, `kind` entry). The GUI reacts to the event: `cred.claim {requestID}`
   returns the token and the prefilled fields; the person types the values; the GUI calls
-  `cred.submit {requestID, token, fields: {<field key>: <value>}}`, or `cred.cancel {requestID, token}`. A native
-  form is the fallback when no GUI claims it (`status: "fallback"`).
+  `cred.submit {requestID, token, fields: {<field key>: <value>}}`, or `cred.cancel {requestID, token}`. The mobile
+  form answers when no UI claims it (`status: "fallback"`, see [CRED.md](CRED.md#which-client-answers)).
 - **Remove**: `apex_cred_remove` (`cred-tools.ts:417`) calls `askApproval`. The GUI gets `cred.request` with
   `kind: "approve"` and options `keep` (first, default) and `delete`; it answers with
   `cred.submit {requestID, token, fields: {option: "delete"}}`.
