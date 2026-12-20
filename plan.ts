@@ -1544,7 +1544,7 @@ export function register(
     }
     const reminderEvery = config.reminderEvery ?? REMINDER_DEFAULT
     const queueDrift = (sid: string, kind: string, text: string): void => {
-      void sendNote(ctx, sid, { kind, text, mode: "next-turn", description: "apex · plan: drift" }).catch((error) =>
+      void sendNote(ctx, sid, { kind, text, mode: "next-turn" }).catch((error) =>
         console.error(`[apex.plan] drift note failed, ignored: ${String(error)}`),
       )
     }
@@ -1996,7 +1996,6 @@ export function register(
               ctx.session.synthetic({
                 sessionID: caller as never,
                 text: await noteFor(ctx, caller, verdict.text),
-                description: "apex · plan: dependencies",
                 resume: false,
               } as never),
             )
@@ -2081,8 +2080,8 @@ export function register(
                 const alive = taskProcesses(ref.rootID).filter((proc) => proc.sessionID === sid)
                 if (alive.length > 0) {
                   const list = alive.map((proc) => `pid ${proc.pid} (${proc.head})`).join("; ")
+                  // Model only: automatic status, no person bubble. It enters with the root's next turn.
                   queueDrift(ref.rootID, "plan-proc", `[apex · plan] step ${ref.stepID} closed with ${alive.length} background process(es) still running: ${list}. Stop them from the panel, or keep them on purpose.`)
-                  await sayHidden(ctx, ref.rootID, `[apex · plan] step ${ref.stepID} closed with ${alive.length} background process(es) still running: ${list}.`)
                 }
                 return
               }
@@ -2254,16 +2253,13 @@ export function register(
             // Se avisa solo si hay un paso abierto que aún no se avisó (nuevo, añadido o reabierto).
             if (freshOpenIDs(plan).length === 0) return
             commitPlan(sid, (p) => (p ? { ...p, noticedOpen: openStepIDs(p) } : p))
-            // Two texts: the person sees the hidden message; the model gets the note through sendNote in
-            // idle mode (core/notes.ts), which merges it with the other idle notes of the session into one wake.
-            // sendNote first: the sayHidden prompt goes through the prompt hook, and it must not clear the idle note.
+            // Model only (no person bubble: automatic reminder). Idle mode (core/notes.ts): merged with the other idle
+            // notes of the session into one wake.
             await sendNote(ctx, sid, {
               kind: "plan",
               text: `[apex · plan] ${unfinished}. Continue, or mark them (apex_plan_update). Stopping on purpose: if already said why, end with no text; else say why in one line.`,
               mode: "idle",
-              description: "apex · plan: unfinished steps",
             })
-            await sayHidden(ctx, sid, `[apex · plan] ${summarizeUnfinished(plan)}. Continue them or say why you stop.`)
           } catch (error) {
             console.error(`[apex.plan] close note failed, ignored: ${String(error)}`)
           }

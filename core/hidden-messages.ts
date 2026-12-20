@@ -390,6 +390,9 @@ export function registerHiddenMessages(
  * Deja una respuesta de comando para la persona, sin despertar al agente: un prompt con
  * `resume: false` y la marca `HIDDEN_FLAG`. La UI lo pinta como burbuja de usuario, así que
  * el texto debe empezar por "[apex · …]" para distinguirlo de lo que escribe la persona.
+ * Solo para respuestas a algo que la persona pidió (un comando, una respuesta a su formulario).
+ * El estado automático (avisos, recuerdos, pasos pendientes) NO va aquí: llega al modelo por
+ * core/notes.ts o por un sintético sin descripción, y la persona no ve burbuja.
  * Best-effort, como `say()` de ui.ts: un fallo se registra y no para el comando.
  */
 export async function sayHidden(ctx: Plugin.Context, sessionID: string, text: string): Promise<void> {

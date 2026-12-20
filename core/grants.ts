@@ -1448,9 +1448,8 @@ function alwaysHandler(ctx: Plugin.Context): NonNullable<BusOptions["onAlways"]>
     })
     pluginLog("info", `[apex.grants] 'always' (${info.action}): removed ${result.removed.length}, kept ${result.kept.length}`)
     if (result.removed.length === 0) return
-    const narrow = [...new Set(info.resources.map((r) => derivePattern(info.action, r, info.paths)).filter((p): p is string => p !== undefined))]
-    const kept = narrow.length > 0 ? `apex safely saved '${narrow.join("', '")}' and ` : ""
-    await sayHidden(ctx, info.sessionID, `[apex · grants] ${kept}removed the broad rule '${result.removed.join("', '")}' that OpenCode had saved.`)
+    // Automatic cleanup, not a reply to the person: no bubble. The broad rule goes to the plugin log only.
+    pluginLog("info", `[apex.grants] removed the broad saved rule '${result.removed.join("', '")}'`)
   }
 }
 

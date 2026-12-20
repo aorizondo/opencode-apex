@@ -210,7 +210,6 @@ export function deliverRecall(ctx: Plugin.Context, sessionID: string, rootKey: s
     yield* ctx.session.synthetic({
       sessionID: sessionID as never,
       text,
-      description: "apex · wiki",
       metadata: { [APEX_RECALL_META]: true, ids: selection.entries.map((entry) => entry.key) },
       ...(input.delivery ? { delivery: input.delivery } : {}),
       resume: false,

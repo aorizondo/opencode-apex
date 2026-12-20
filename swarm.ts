@@ -688,7 +688,7 @@ export function register(
           if (info?.parentID != null || String(info?.agent) !== "build") return
           const text = pendingProposal
           pendingProposal = ""
-          await sendNote(ctx, sid, { kind: "swarm-proposal", text, mode: "next-turn", description: "apex · swarm: tier proposal" })
+          await sendNote(ctx, sid, { kind: "swarm-proposal", text, mode: "next-turn" })
         } catch (error) {
           console.error(`[apex.swarm] tier proposal not delivered, ignored: ${String(error)}`)
         }
@@ -741,7 +741,6 @@ export function register(
         yield* ctx.session.synthetic({
           sessionID: sessionID as never,
           text,
-          description: "apex swarm: quota failover",
           resume: true,
         } as never)
         yield* Effect.logInfo(`[apex.swarm] ${sessionID} reanudada en ${formatModel(target)}`)

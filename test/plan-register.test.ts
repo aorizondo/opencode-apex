@@ -165,10 +165,10 @@ await call("apex_plan_set", { goal: "Revisar", steps: [{ title: "Uno" }, { title
 prompts.length = 0
 synthetic.length = 0
 await fire(hooks["experimental.idle"], { sessionID: "ses_idle", background: [] })
-check("idle: aviso oculto a la persona", prompts.length === 1 && String(prompts[0].text).includes("unfinished steps: 1, 2"), prompts)
+check("idle: ninguna burbuja para la persona (recordatorio automático)", prompts.length === 0, prompts)
 check("idle: la nota espera en core/notes.ts (sin despertar)", synthetic.length === 0, synthetic)
 await flushIdle("ses_idle")
-check("idle: una sola nota con resume al vaciar la cola", synthetic.length === 1 && synthetic[0].resume === true && synthetic[0].description === "apex · plan: unfinished steps", synthetic)
+check("idle: una sola nota con resume al vaciar la cola", synthetic.length === 1 && synthetic[0].resume === true && synthetic[0].description === undefined && String(synthetic[0].text).includes("unfinished steps: 1, 2"), synthetic)
 await fire(hooks["experimental.idle"], { sessionID: "ses_idle", background: [] })
 await flushIdle("ses_idle")
 check("idle sin cambios: no vuelve a avisar", synthetic.length === 1)
@@ -340,7 +340,7 @@ const procView = liveView(planOf("ses_d"), "ses_d").processes
 check("proceso: la vista lo lista con su paso", procView.some((p: { pid: number; stepID?: number }) => p.pid === sleeper.pid && p.stepID === 1), procView)
 prompts.length = 0
 await offer("session.execution.succeeded", { sessionID: "ses_dc" })
-check("proceso: al cerrar el paso con el proceso vivo, se avisa a la persona", prompts.some((p) => String(p.text).includes("still running")), prompts)
+check("proceso: al cerrar el paso con el proceso vivo, ninguna burbuja (aviso automático)", !prompts.some((p) => String(p.text).includes("still running")), prompts)
 sleeper.kill()
 await Bun.sleep(30)
 check("proceso: muerto, sale de la vista", !ownedPIDs("ses_d").has(sleeper.pid))

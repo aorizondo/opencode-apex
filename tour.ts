@@ -17,7 +17,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { dirname } from "node:path"
 import { readStats, statsFile, statsReport } from "./core/tour-stats.js"
 import { requestTourConfig } from "./ui.js"
-import { sayHidden } from "./core/hidden-messages.js"
+import { pluginLog } from "./core/plugin-log.js"
 import { commandArgument } from "./core/command-args.js"
 import {
   claimNotice,
@@ -252,8 +252,9 @@ export function register(
             if (!kind) return
             if (!claimNotice(dirname(stateFile), deps.version)) return
             writeTourState(stateFile, { version: deps.version })
-            // Person-only: never a model turn (core/hidden-messages.ts). A synthetic would reach the model.
-            await sayHidden(ctx, sid, noticeText(kind, deps.version, previous?.version))
+            // Automatic status, not a reply to the person: no bubble and no model turn. The notice is not shown again
+            // (state written above); `/apex-tour` gives the same content on request.
+            pluginLog("info", `[apex.tour] ${kind} notice for ${deps.version} not shown (automatic, no bubble)`)
           } catch (error) {
             console.error(`[apex.tour] fallo en el aviso, se ignora: ${String(error)}`)
           }
@@ -283,7 +284,6 @@ export function register(
                 `[apex · tour] Load the skill \`apex-tour\` and follow its script. ` +
                 `Mode: ${mode}. Requested step: ${step || "all"}. apex ${deps.version}. ` +
                 `Start with apex_stats for the figures. Answer in the person's language.`,
-              description: "apex · tour",
               resume: true,
             } as never)
           }).pipe(

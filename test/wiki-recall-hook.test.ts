@@ -188,7 +188,7 @@ check("it is admitted before the person's message (admitted inside the hook, bef
 check("header + entry + provenance", m1?.text.startsWith("[apex · recall]") && m1.text.includes("Learn pass must promote") && m1.text.includes("src:user"), m1?.text)
 check("User prefers share on the first turn", m1?.text.includes("Replies in Spanish"), m1?.text)
 check("metadata APEX_RECALL_META with ids", m1?.metadata?.[R.APEX_RECALL_META] === true && Array.isArray(m1?.metadata?.ids) && m1.metadata.ids.length >= 2, m1?.metadata)
-check("resume: false, description, delivery of the prompt", m1?.resume === false && m1?.description === "apex · wiki" && m1?.delivery === "steer")
+check("resume: false, no description, delivery of the prompt", m1?.resume === false && m1?.description === undefined && m1?.delivery === "steer")
 check("the prompt text is never edited", t1.event.prompt.text === "learn promote pin skill")
 check("a queued prompt keeps its delivery", (await prompt("ses_r1", "sqlite docker deploy migrations", { delivery: "queue" })).delivered[0]?.delivery === "queue")
 check("context is not read on a normal message", contextReads.length === 0)
@@ -246,7 +246,7 @@ check("lastAssistantText reads the 2.4.5 shape", HOOK.lastAssistantText(messages
 console.log("\n## The recall message is never the person's word")
 const history = [
   { id: "u1", type: "user", text: "learn promote pin skill", files: [], agents: [], skills: [], metadata: {} },
-  { id: "s1", type: "synthetic", text: m1.text, description: "apex · wiki", metadata: m1.metadata },
+  { id: "s1", type: "synthetic", text: m1.text, metadata: m1.metadata },
   { id: "a1", type: "assistant", content: [{ type: "text", text: "Done." }] },
 ]
 const lines = ACTIVITY.activityItems(history).flatMap((item: any) => item.lines)

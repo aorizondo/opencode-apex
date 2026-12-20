@@ -153,8 +153,9 @@ console.log("\n## now: wakes when admitted")
 {
   N.resetNotesForTest()
   const a = fakeCtx()
-  await N.sendNote(a.ctx, SID, { kind: "memory", text: "ya", mode: "now", description: "apex · memory" })
+  await N.sendNote(a.ctx, SID, { kind: "memory", text: "ya", mode: "now" })
   check("resume:true when admitted", a.calls.length === 1 && a.calls[0].resume === true, a.calls)
+  check("no description: Desktop and the TUI paint nothing", a.calls[0]?.description === undefined, a.calls[0])
 }
 
 console.log("\n## Pre-compaction dump: the wait stays open")
@@ -166,7 +167,7 @@ console.log("\n## Pre-compaction dump: the wait stays open")
   done.then(() => {
     seen.resolved = true
   })
-  await N.sendNote(a.ctx, SID, { kind: "memory", text: MEM.dumpText("before-compact"), mode: "now", description: "apex · memory" })
+  await N.sendNote(a.ctx, SID, { kind: "memory", text: MEM.dumpText("before-compact"), mode: "now" })
   await Promise.resolve()
   check("after admission, the wait stays open", seen.resolved === false && a.calls[0]?.resume === true, a.calls.length)
   IC.settleDumpWait(SID)
@@ -179,8 +180,8 @@ console.log("\n## After-compaction dump and nudge: no wake")
 {
   N.resetNotesForTest()
   const a = fakeCtx()
-  await N.sendNote(a.ctx, SID, { kind: "memory", text: MEM.dumpText("after-compact"), mode: "next-turn", description: "apex · memory" })
-  await N.sendNote(a.ctx, SID, { kind: "memory", text: MEM.nudgeText({ turnsSince: 20, toolsSince: 3 }), mode: "next-turn", description: "apex · memory" })
+  await N.sendNote(a.ctx, SID, { kind: "memory", text: MEM.dumpText("after-compact"), mode: "next-turn" })
+  await N.sendNote(a.ctx, SID, { kind: "memory", text: MEM.nudgeText({ turnsSince: 20, toolsSince: 3 }), mode: "next-turn" })
   await N.userTurn(a.ctx, SID)
   check("neither wakes", wakes(a.calls).length === 0 && a.calls.length === 1, a.calls.length)
   check("for kind memory the last one wins (the nudge)", a.calls[0]?.text.includes("turns") && !a.calls[0]?.text.includes("Pending memory"), a.calls[0]?.text)
@@ -191,10 +192,10 @@ console.log("\n## Call paths (source code)")
 {
   const advisor = readFileSync(`${APEX}/advisor.ts`, "utf8")
   const idle = readFileSync(`${APEX}/idle-compact.ts`, "utf8")
-  check("nudge: next-turn", advisor.includes(`{ kind: "memory", text, mode: "next-turn", description: "apex · memory" }`))
-  check("after-compaction dump: next-turn, no wakeAgent", advisor.includes(`{ kind: "memory", text: dump, mode: "next-turn", description: "apex · memory" }`) && !advisor.includes("wakeAgent"))
-  check("hint and parallel note: next-turn", advisor.includes(`mode: "next-turn", description: "apex · hint"`) && advisor.includes(`kind: "parallel", text, mode: "next-turn"`))
-  check("pre-compaction dump: now, and awaited (await done)", idle.includes(`{ kind: "memory", text, mode: "now", description: "apex · memory" }`) && idle.includes("await done"))
+  check("nudge: next-turn, no description", advisor.includes(`{ kind: "memory", text, mode: "next-turn" }`))
+  check("after-compaction dump: next-turn, no wakeAgent, no bubble", advisor.includes(`{ kind: "memory", text: dump, mode: "next-turn" }`) && !advisor.includes("wakeAgent") && !advisor.includes("dumpTextEs(\"after-compact\")"))
+  check("hint and parallel note: next-turn", advisor.includes(`{ kind: "hint", text, mode: "next-turn" }`) && advisor.includes(`kind: "parallel", text, mode: "next-turn"`))
+  check("pre-compaction dump: now, awaited (await done), no bubble", idle.includes(`{ kind: "memory", text, mode: "now" }`) && idle.includes("await done") && !idle.includes("sayHidden"))
 }
 
 console.log("\n## Hook registration: once per instance, and a single wake")
@@ -223,7 +224,7 @@ console.log("\n## Plan + memory: a single wake, even if the plan queues after th
   Effect.runSync(N.registerNotes(h.ctx))
   h.fire("experimental.idle", { sessionID: SID })
   check("idle with no notes: does not arm", live().length === 0)
-  await N.sendNote(h.ctx, SID, { kind: "plan", text: "[apex · plan] 2 steps open", mode: "idle", description: "apex · plan: unfinished steps" })
+  await N.sendNote(h.ctx, SID, { kind: "plan", text: "[apex · plan] 2 steps open", mode: "idle" })
   check("the plan queues after the idle hook: arms", live().length === 1)
   await N.sendNote(h.ctx, SID, { kind: "memory", text: "guarda X", mode: "idle" })
   check("memory joins without re-arming", live().length === 1)
@@ -232,7 +233,7 @@ console.log("\n## Plan + memory: a single wake, even if the plan queues after th
   check("one message with resume", h.calls.length === 1 && wakes(h.calls).length === 1, h.calls.length)
   check("carries the plan and memory as lines", text.includes("- plan: [apex · plan] 2 steps open") && text.includes("- memory: guarda X"), text)
   check("one shadow suffix", text.split(SH.SHADOW_SUFFIX).length === 2 && !text.includes(SH.WAKE_SUFFIX), text)
-  check("merged message description: apex · notes", h.calls[0]?.description === "apex · notes", h.calls[0]?.description)
+  check("merged message: no description", h.calls[0]?.description === undefined, h.calls[0]?.description)
   restoreTimers()
   N.resetNotesForTest()
 }
@@ -320,7 +321,7 @@ console.log("\n## Registration paths (source code)")
   check("registerNotes is called once, from index.ts", index.split("registerNotes(ctx)").length === 2 && !advisor.includes("registerNotes("))
   check("registerNotes: with plan or advisor", index.includes("if (planOn || moduleConfigs.advisor.enabled)"))
   check("plan close: sendNote in idle mode", plan.includes(`kind: "plan"`) && plan.includes(`mode: "idle"`) && !plan.includes("sessionID: sid as never,\n                text: await noteFor("))
-  check("plan close: sendNote runs before sayHidden", plan.indexOf("await sendNote(ctx, sid, {") > 0 && plan.indexOf("await sendNote(ctx, sid, {") < plan.indexOf("await sayHidden(ctx, sid,"))
+  check("plan close: no person bubble for the reminder", !plan.includes("await sayHidden(ctx, sid,"))
 }
 
 console.log(`\n${passed} ✓ · ${failed} ✗`)

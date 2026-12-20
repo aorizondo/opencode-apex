@@ -36,8 +36,6 @@ export interface NoteRequest {
   readonly mode: NoteMode
   /** `now` only: the session clock to pick the suffix (noteForWake). Without it, the general one (shadow). */
   readonly clock?: SessionClock
-  /** Description of the synthetic message. Defaults to `apex · <kind>`. */
-  readonly description?: string
 }
 
 /** Wait after the session goes idle before sending the `idle` wake. */
@@ -48,7 +46,6 @@ const EPHEMERAL_KINDS = new Set(["memory", "hint"])
 
 interface Note {
   readonly text: string
-  readonly description: string
 }
 
 interface Pending {
@@ -84,7 +81,7 @@ function put(map: Map<string, Pending>, ctx: Plugin.Context, sessionID: string, 
 }
 
 function noteOf(req: NoteRequest): Note {
-  return { text: stripKnownSuffixes(req.text).trim(), description: req.description ?? `apex · ${req.kind}` }
+  return { text: stripKnownSuffixes(req.text).trim() }
 }
 
 /** Text of several notes: one line per kind. A single note as is (no header). */
@@ -92,12 +89,6 @@ function batchText(notes: ReadonlyMap<string, Note>): string {
   const entries = [...notes.entries()]
   if (entries.length === 1) return entries[0]![1].text
   return `[apex] notes:\n${entries.map(([kind, note]) => `- ${kind}: ${note.text}`).join("\n")}`
-}
-
-/** Description of the message that joins the notes: the note's own if there is only one. */
-function batchDescription(notes: ReadonlyMap<string, Note>): string {
-  if (notes.size === 1) return [...notes.values()][0]!.description
-  return "apex · notes"
 }
 
 function clearTimer(entry: Pending): void {
@@ -108,19 +99,13 @@ function clearTimer(entry: Pending): void {
 /**
  * Admits a synthetic message into the session: with `resume` it wakes the agent. `ephemeral` marks a
  * wake note whose turn leaves the model context once done (APEX_EPHEMERAL_META, core/ephemeral-notes.ts).
+ * No description: the model reads the text, and Desktop and the TUI paint nothing for it.
  */
-async function admit(
-  ctx: Plugin.Context,
-  sessionID: string,
-  body: string,
-  description: string,
-  resume: boolean,
-  ephemeral = false,
-): Promise<void> {
+async function admit(ctx: Plugin.Context, sessionID: string, body: string, resume: boolean, ephemeral = false): Promise<void> {
   quietWindow(sessionID, Date.now())
   const text = await noteFor(ctx, sessionID, body)
   const metadata = ephemeral ? { [APEX_EPHEMERAL_META]: true } : undefined
-  await Effect.runPromise(ctx.session.synthetic({ sessionID: sessionID as never, text, description, resume, metadata } as never))
+  await Effect.runPromise(ctx.session.synthetic({ sessionID: sessionID as never, text, resume, metadata } as never))
 }
 
 /** Sends a note according to its mode. `now` resolves once admitted; `next-turn` and `idle` only queue it. */
@@ -129,7 +114,7 @@ export async function sendNote(ctx: Plugin.Context, sessionID: string, req: Note
   if (req.mode === "now") {
     const body = req.clock ? noteForWake(req.text, req.clock) : shadow(req.text)
     // Only the wake form (idle session) is ephemeral; a note sent mid-task keeps its turn in the context.
-    return admit(ctx, sessionID, body, req.description ?? `apex · ${req.kind}`, true, body.endsWith(WAKE_SUFFIX))
+    return admit(ctx, sessionID, body, true, body.endsWith(WAKE_SUFFIX))
   }
   if (req.mode === "next-turn") {
     put(c.next, ctx, sessionID, req.kind, noteOf(req))
@@ -189,7 +174,7 @@ export async function flushIdle(sessionID: string): Promise<void> {
   try {
     // Shadow wording, not the wake suffix: a merged note may ask for work (plan steps), so the
     // agent finishes pending work and answers as usual; with nothing to do it ends silently.
-    await admit(ctx, sessionID, shadow(batchText(notes)), batchDescription(notes), true, ephemeral)
+    await admit(ctx, sessionID, shadow(batchText(notes)), true, ephemeral)
   } catch (error) {
     for (const [kind, note] of notes) put(c.next, ctx, sessionID, kind, note)
     pluginLog("warn", `[apex.notes] idle wake failed, notes kept for next turn: ${String(error)}`)
@@ -215,7 +200,7 @@ export async function userTurn(ctx: Plugin.Context, sessionID: string): Promise<
   c.next.delete(sessionID)
   if (entry.notes.size === 0) return
   try {
-    await admit(ctx, sessionID, shadow(batchText(entry.notes)), batchDescription(entry.notes), false)
+    await admit(ctx, sessionID, shadow(batchText(entry.notes)), false)
   } catch (error) {
     pluginLog("warn", `[apex.notes] next-turn notes not admitted: ${String(error)}`)
   }

@@ -33,8 +33,9 @@ import { createLearnController, defaultLearnState, liveLearnDeps, registerLearn,
 import { idleOrderWarning } from "./core/learn-proposals.js"
 import { claimForInstance } from "./core/event-claim.js"
 import { isForeignEvent } from "./events.js"
-import { compactionInstruction, currentMemoryOrders, DEFAULT_MEMORY_TOOLS, DEFAULT_NUDGE, memoryGates, dumpState, takePredumped, dumpText, isMemoryPath, MEMORY_KEY, onMemoryWrite, onToolCall, parcelOf, planNudge, writtenPaths, type MemoryParcel, type NudgeSettings, dumpTextEs, isMemoryTool, classifyMemoryTool } from "./core/memory-track.js"
-import { defaultWikiDir, LIBRARIAN_AGENT_ID, librarianModelChoice } from "./core/learn-librarian.js"
+import { compactionInstruction, currentMemoryOrders, DEFAULT_MEMORY_TOOLS, DEFAULT_NUDGE, memoryGates, dumpState, takePredumped, dumpText, isMemoryPath, MEMORY_KEY, onMemoryWrite, onToolCall, parcelOf, planNudge, writtenPaths, type MemoryParcel, type NudgeSettings, isMemoryTool, classifyMemoryTool } from "./core/memory-track.js"
+import { defaultWikiDir, isLibrarianSession, LIBRARIAN_AGENT_ID, librarianModelChoice } from "./core/learn-librarian.js"
+import { quietPass, registerQuietPush } from "./core/quiet-sessions.js"
 import { RUNNER_AGENT_ID } from "./core/tools-run.js"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
@@ -52,7 +53,6 @@ import {
   isAdvisorSession,
   knownAdvisorSession,
   isUnwatchedSession,
-  markAdvisorSessionRead,
   migrateLegacyTemplate,
   noteAdvisorAnswered,
   noteBackgroundRequest,
@@ -699,7 +699,7 @@ export function register(
             if (!sent.delivered) return false
           } else {
             // Recall cannot deliver (off, or no redaction engine): the 2.1 path, the hint as a silent note.
-            await sendNote(ctx, rootID, { kind: "hint", text, mode: "next-turn", description: "apex · hint" })
+            await sendNote(ctx, rootID, { kind: "hint", text, mode: "next-turn" })
           }
           countStat("advisor", "hints")
           return true
@@ -831,13 +831,12 @@ export function register(
       try {
         const rootID = await watchedRoot(sessionID)
         if (!rootID || !isRootTurn(sessionID, rootID)) return
-        const { parcel, text, personText } = planNudge(memoryParcel(rootID), nudgeSettings, Date.now(), currentMemoryOrders(rootID))
+        const { parcel, text } = planNudge(memoryParcel(rootID), nudgeSettings, Date.now(), currentMemoryOrders(rootID))
         memoryCell.parcels.set(rootID, parcel)
         commitRecord(rootID, (record) => ({ ...record, [MEMORY_KEY]: parcel }))
         if (!text) return
-        // Separado (decisión de Antonio): la persona ve la copia en español (salvo `nudge.hidden`) y el
-        // agent gets the note in English, in the shadow. No wake: the note waits for the person's next turn
-        // (core/notes.ts, next-turn mode).
+        // Solo el modelo: el recuerdo es estado automático, sin burbuja para la persona. No wake: the note waits
+        // for the person's next turn (core/notes.ts, next-turn mode).
         // "fork": la nota va a una copia que se borra al acabar; la sesión del usuario no recibe nada (ni la
         // copia en español: es la razón del modo, decisión de Antonio 2026-12-09). No se espera aquí: el fin
         // de turno de la copia llega por este mismo stream y bloquearía la espera.
@@ -845,8 +844,7 @@ export function register(
           void deliverViaFork(liveForkIO(ctx), rootID, text)
           return
         }
-        if (!nudgeSettings.hidden && personText) await sayHidden(ctx, rootID, personText)
-        await sendNote(ctx, rootID, { kind: "memory", text, mode: "next-turn", description: "apex · memory" })
+        await sendNote(ctx, rootID, { kind: "memory", text, mode: "next-turn" })
       } catch (error) {
         pluginLog("warn", `[apex.memory] nudge failed: ${String(error)}`)
       }
@@ -904,8 +902,8 @@ export function register(
           dumpState().inFlight.set(sessionID, Date.now() + AFTER_DUMP_WINDOW_MS)
           void deliverViaFork(liveForkIO(ctx), sessionID, dump)
         } else {
-          await sayHidden(ctx, sessionID, dumpTextEs("after-compact"))
-          await sendNote(ctx, sessionID, { kind: "memory", text: dump, mode: "next-turn", description: "apex · memory" })
+          // Solo el modelo (sin burbuja: estado automático). La cola de la nota entra con el próximo mensaje.
+          await sendNote(ctx, sessionID, { kind: "memory", text: dump, mode: "next-turn" })
         }
       } catch (error) {
         pluginLog("warn", `[apex.memory] dump after compaction failed: ${String(error)}`)
@@ -930,17 +928,21 @@ export function register(
     )
     const call = serverCall(ctx)
     const markReadOn = config.markRead ?? true
-    yield* ctx.event.subscribe({ types: ["session.execution.succeeded", "session.execution.failed"] } as never).pipe(
+    yield* ctx.event.subscribe({ types: ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"] } as never).pipe(
       Stream.mapEffect((event) => Effect.promise(() => onTurn(event))),
       Stream.runDrain,
       Effect.forkScoped,
     )
+    // Helper sessions (advisor, librarian) send no phone pushes (core/quiet-sessions.ts).
+    yield* registerQuietPush(ctx)
 
     async function onTurn(event: unknown): Promise<void> {
       try {
         const e = event as { type?: unknown; data?: { sessionID?: unknown; error?: { type?: unknown; status?: unknown } } }
         const sessionID = String(e.data?.sessionID ?? "")
         if (!sessionID) return
+        // A librarian pass ended (any outcome): read and archived, so it neither shows as unread nor notifies.
+        if (isLibrarianSession(sessionID)) await quietPass(ctx, sessionID, call, markReadOn)
         // Librarian quota failure with the swarm off: nobody else blocks it (swarm.ts owns it when on). One claim of
         // its own, process-wide: the librarian's note is process-scoped too (core/hidden-agent.ts).
         if (e.type === "session.execution.failed" && (config.swarmOn ?? true) === false) {
@@ -978,8 +980,8 @@ export function register(
         if (!claimForInstance(event, "advisor.turn", { skip: !advisorTurn && isForeignEvent(event as { location?: { directory?: string } | null }, ctx.location.directory) })) return
         if (!advisorTurn) {
           // Trabajo de una sesión de la persona: al cerrar un turno, revisión de fondo si hay señales.
-          // Fin de un volcado de apex (si lo hubo): ya no protege la sesión de la actividad.
-          if (e.type === "session.execution.succeeded" || e.type === "session.execution.failed") dumpState().inFlight.delete(sessionID)
+          // Fin de un volcado de apex (si lo hubo), también si quedó interrumpido: ya no protege la sesión de la actividad.
+          dumpState().inFlight.delete(sessionID)
           // Fin de una copia de memoria (core/memory-fork.ts): resuelve su espera. La copia no es trabajo de la
           // persona: ni aprendizaje, ni codazo, ni pistas (su escritura de memoria ya contó para la raíz).
           settleForkTurn(sessionID, String(e.type))
@@ -992,6 +994,15 @@ export function register(
           return
         }
 
+        const endAdvisorPass = () => quietPass(ctx, sessionID, call, markReadOn)
+        if (e.type === "session.execution.interrupted") {
+          // Interrupted: no answer and no model failure, so no breaker count. Its markers are cleared here, so the
+          // next turn does not inherit them.
+          if (takeAdvisorAnswered(sessionID)) recordAdvisorSuccess()
+          takeBackgroundRequest(sessionID)
+          await endAdvisorPass()
+          return
+        }
         if (e.type === "session.execution.failed") {
           const error = e.data?.error ?? {}
           const type = String(error.type ?? "error")
@@ -1009,28 +1020,33 @@ export function register(
           )
           if (blocked) {
             console.warn(`[apex.advisor] ${blocked} out of quota; advisor moves to next candidate`)
+            await endAdvisorPass()
             return
           }
           const tripped = recordAdvisorFailure(`model error (${type})`, failover)
           if (tripped) countStat("advisor", "breakerOpens")
           console.warn(`[apex.advisor] model failure (${type})${tripped ? "; breaker open" : ""}`)
+          await endAdvisorPass()
           return
         }
 
-        // Turno de la sesión advisor terminado. Una petición de fondo (pista, consulta de
-        // respuesta opcional) puede acabar sin herramienta sin ser un fallo.
+        // Turno de la sesión advisor terminado (cualquier resultado): leído y archivado al acabar (quietPass).
+        // Una petición de fondo (pista, consulta de respuesta opcional) puede acabar sin herramienta sin ser un fallo.
         const background = takeBackgroundRequest(sessionID)
         if (takeAdvisorAnswered(sessionID)) {
           recordAdvisorSuccess()
-          if (markReadOn && !(await markAdvisorSessionRead(ctx, sessionID, call)))
-            console.warn(`[apex.advisor] could not mark advisor session as read ${sessionID}`)
+          await endAdvisorPass()
           return
         }
-        if (background) return
+        if (background) {
+          await endAdvisorPass()
+          return
+        }
         const tripped = recordAdvisorFailure("turn without answer", failover)
         console.warn(
           `[apex.advisor] the advisor session ended a turn without calling ${ADVISOR_TOOL_NAME}${tripped ? "; breaker open" : ""}`,
         )
+        await endAdvisorPass()
       } catch (error) {
         console.warn(`[apex.advisor] failed handling a turn: ${String(error)}`)
       }
@@ -1400,7 +1416,6 @@ export function register(
               await notifySession(
                 other,
                 shadow(`[apex · parallel] '${title ?? rootID}' wants to modify ${writes.join(", ")}. Coordinate with it before touching them; carry on with the rest.`),
-                "apex · parallel",
               )
             }
             // Sin esperar el formulario: el permiso ya está en `ask` (offerClash no lanza).
@@ -1491,9 +1506,9 @@ export function register(
       }
     }
 
-    async function notifySession(sessionID: string, text: string, description: string): Promise<void> {
+    async function notifySession(sessionID: string, text: string): Promise<void> {
       try {
-        await sendNote(ctx, sessionID, { kind: "parallel", text, mode: "next-turn", description })
+        await sendNote(ctx, sessionID, { kind: "parallel", text, mode: "next-turn" })
       } catch (error) {
         console.warn(`[apex.advisor] could not notify ${sessionID}: ${String(error)}`)
       }

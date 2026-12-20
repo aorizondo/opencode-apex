@@ -207,9 +207,12 @@ function waiters(): Map<string, Resolver> {
   return bag[WAIT_CELL]!
 }
 
-/** Fin de ejecución de una sesión: resuelve la espera de su copia, si la hay. Idempotente. */
+/**
+ * Fin de ejecución de una sesión: resuelve la espera de su copia, si la hay. Idempotente. An interrupted copy
+ * resolves as failed: its dump did not finish, and the wait must not stay open.
+ */
 export function settleForkTurn(sessionID: string, type: string): void {
-  if (type !== "session.execution.succeeded" && type !== "session.execution.failed") return
+  if (type !== "session.execution.succeeded" && type !== "session.execution.failed" && type !== "session.execution.interrupted") return
   const resolve = waiters().get(sessionID)
   if (!resolve) return
   waiters().delete(sessionID)
@@ -262,7 +265,7 @@ export function liveForkIO(ctx: Plugin.Context): ForkIO {
     },
     send: (childID, text) =>
       Effect.runPromise(
-        ctx.session.synthetic({ sessionID: childID as never, text, description: "apex · memory", resume: true } as never),
+        ctx.session.synthetic({ sessionID: childID as never, text, resume: true } as never),
       ).then(
         () => true,
         () => false,

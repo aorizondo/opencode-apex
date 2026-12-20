@@ -443,7 +443,6 @@ async function deliverToSubscription(
         ctx.session.synthetic({
           sessionID: targetSession as never,
           text: promptText,
-          description: `apex event: ${event.type ?? event.source}`,
           delivery: subscription.delivery,
           resume: subscription.resume ?? DEFAULT_RESUME,
         } as never),

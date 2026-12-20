@@ -219,14 +219,14 @@ function settle(rootID: string, formID: string, outcome: Outcome, now: number = 
 }
 
 /**
- * Form result: the person sees it as a hidden message; the agent wakes on the synthetic (`resume: true`)
- * to report it. Both are needed: the UI does not paint a synthetic's text. Best-effort.
+ * Form result: the person sees it as a hidden message (their own answer's reply); the agent wakes on the synthetic
+ * (`resume: true`) to report it. Both are needed: the UI does not paint a synthetic's text. Best-effort.
  */
-async function say(ctx: Plugin.Context, sessionID: string, text: Settled, description: string): Promise<void> {
+async function say(ctx: Plugin.Context, sessionID: string, text: Settled): Promise<void> {
   await sayHidden(ctx, sessionID, text.person)
   try {
     await Effect.runPromise(
-      ctx.session.synthetic({ sessionID: sessionID as never, text: await noteFor(ctx, sessionID, shadow(text.model)), description, resume: true } as never),
+      ctx.session.synthetic({ sessionID: sessionID as never, text: await noteFor(ctx, sessionID, shadow(text.model)), resume: true } as never),
     )
   } catch (error) {
     console.error(`[apex.ui] could not leave the notice in the session: ${String(error)}`)
@@ -261,7 +261,7 @@ async function settleAdvisor(ctx: Plugin.Context, rootID: string, form: PendingF
       const card = choice === "card" ? cardOf(String(settled.offered[0] ?? ""), rootID) : ""
       const notice = clashNotice(choice, settled.detail ?? "the same resources", card)
       await sayHidden(ctx, rootID, notice.person)
-      if (choice !== "card") await sendNote(ctx, rootID, { kind: "parallel", text: notice.model, mode: "next-turn", description: "apex · parallel" })
+      if (choice !== "card") await sendNote(ctx, rootID, { kind: "parallel", text: notice.model, mode: "next-turn" })
       return
     }
     const choice = parseChoice<BreakerChoice>(outcome.answer, ["wait", "next", "off"])
@@ -274,7 +274,7 @@ async function settleAdvisor(ctx: Plugin.Context, rootID: string, form: PendingF
     if (choice === "off") muteAdvisorFor(rootID)
     const notice = breakerNotice(choice, settled.detail ?? "later")
     await sayHidden(ctx, rootID, notice.person)
-    await sendNote(ctx, rootID, { kind: "advisor", text: notice.model, mode: "next-turn", description: "apex · advisor" })
+    await sendNote(ctx, rootID, { kind: "advisor", text: notice.model, mode: "next-turn" })
   } catch (error) {
     console.error(`[apex.ui] failed applying an advisor form, ignored: ${String(error)}`)
   }
@@ -301,7 +301,7 @@ async function settleTourConfig(ctx: Plugin.Context, rootID: string, form: Pendi
     if (!choice) return
     const notice = tourConfigNotice(choice, known)
     await sayHidden(ctx, rootID, notice.person)
-    await sendNote(ctx, rootID, { kind: "tour", text: notice.model, mode: "next-turn", description: "apex · tour" })
+    await sendNote(ctx, rootID, { kind: "tour", text: notice.model, mode: "next-turn" })
   } catch (error) {
     console.error(`[apex.ui] failed applying the tour form, ignored: ${String(error)}`)
   }
@@ -312,7 +312,7 @@ async function applyOutcome(ctx: Plugin.Context, rootID: string, form: PendingFo
   if (form.kind === TOUR_CONFIG_KIND) return settleTourConfig(ctx, rootID, form, outcome)
   if (form.kind !== PLAN_APPROVAL_KIND) return settleAdvisor(ctx, rootID, form, outcome)
   const text = settle(rootID, form.formID, outcome)
-  if (text) await say(ctx, rootID, text, "apex · plan: approval")
+  if (text) await say(ctx, rootID, text)
 }
 
 /** `form.replied` / `form.cancelled` de un formulario de apex. Los de otros plugins se ignoran. */
