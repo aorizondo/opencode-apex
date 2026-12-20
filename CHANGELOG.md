@@ -14,12 +14,18 @@ All notable changes to `opencode-apex`. Format based on
 - Phone page: a wrong code reopens the form; 3 tries in total. Until the values are saved, a new browser can rebind the page (at most 5 rebinds). A generic push notice ("A credential request is waiting in OpenCode", no names) is cleared when the request settles.
 - `plan_view` MCP App (`ui://apex/plan`) on the apex MCP server, with a Refresh button (`plan_refresh`): rendered on the Desktop app and on Android (with the `mcp_apps` flag); text elsewhere. The server speaks MCP protocol `2026-07-28` (`server/discover`). See [README.md](README.md#mcp-app-plan_view).
 
+### Changed
+- Automatic apex messages no longer show as user bubbles in Desktop or the TUI. Notes for the model (the memory nudge and dumps, plan reminders, parallel-session notices, hints, wiki recall, event and quota-failover notes) are description-less synthetic messages: the model reads them, the person sees nothing. Replies to commands you type (`/apex-plan`, `/learn-*`, `/advisor-stats`, `/apex-guard`) stay visible.
+- The tour's first-run notice and the notice that apex removed a broad saved rule (`/apex-grants`) go to the plugin log only (`[apex.tour]`, `[apex.grants]`). Unfinished-step and background-process reminders no longer send a copy to you; the model still gets them.
+- Advisor and librarian sessions send no phone pushes, except for a form or permission that needs you. Each of their passes ends with the session marked read and archived (`advisor.markRead`, default `true`), whatever the result. Before, only an answered advisor turn was marked read.
+
 ### Security
 - Removed the plain-text entry fallback: secret entry no longer opens a native form with a free-text field, because a typed secret became a stored form answer (sent in `form.replied`, possibly in push). Without a desktop, TUI or mobile answer, entry is refused with `no-ui`, or with `no-tunnel` when the phone page cannot be made.
 
 ### Fixed
 - Native forms opened for a credential request are cancelled (`session.form.cancel`) when the request settles, and the page closes with them.
 - The Desktop card and the TUI dialog for a credential request close on `cred.settled` when another channel answers first.
+- An interrupted turn (`session.execution.interrupted`) now clears the advisor's in-flight markers, the idle-compact dump wait and the memory copy's wait, so the next turn does not inherit them. An interrupted advisor turn counts neither as an answer nor as a model failure.
 
 ## [2.2.2] — 2026-12-16
 
