@@ -185,7 +185,7 @@ entry and show say `no-tunnel` (run `apex_tunnel` once; approvals still work wit
 TLS ends on this machine: the tunnel is an OpenTunnel device tunnel whose certificate is issued to this device on
 first use (see [ENDPOINTS.md](ENDPOINTS.md)), so the relay forwards encrypted bytes and does not see typed secrets.
 
-Limits: the page takes 20 requests (status polls not counted); the listener answers 429 above 30 requests a minute.
+Limits: the bound browser gets 30 status polls a minute and at most 20 other requests per page. Requests without the current cookie share the listener's 30 a minute, so they cannot push the live page into 429.
 The page URL, with its secret, is in the session form: anyone who can read the session's forms (OpenCode's
 own API) could open the page first. The first browser to open it holds the page until the values are saved
 (see Binding above), and the form is cancelled when the request settles; a stolen URL before the person opens it is the accepted risk of this channel.
