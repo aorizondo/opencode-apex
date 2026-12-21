@@ -84,7 +84,11 @@ function fakePages(mode: "ok" | "no-tunnel" = "ok") {
 }
 
 /** Canal de prueba: guarda lo que se emite, los formularios que se abren y los cierres. */
-function makeUi(fallbackMs: number, formID: string | null = "frm_test", options: { mobile?: Record<string, unknown>; pages?: ReturnType<typeof fakePages> | null } = {}) {
+function makeUi(
+  fallbackMs: number,
+  formID: string | null = "frm_test",
+  options: { mobile?: Record<string, unknown>; pages?: ReturnType<typeof fakePages> | null; viewers?: (sessionID: string, now: number) => unknown[] } = {},
+) {
   const events: { requestID: string; directory?: string }[] = []
   const settled: string[] = []
   const forms: { draft: Draft }[] = []
@@ -102,6 +106,7 @@ function makeUi(fallbackMs: number, formID: string | null = "frm_test", options:
       cancelled.push({ formID: input.formID, message: input.message })
       return true
     },
+    viewers: options.viewers as never,
   })
   return { ui, events, forms, settled, cancelled, pages }
 }
@@ -785,6 +790,143 @@ console.log("\n[cred.release: devolver la reclamación sin cerrar la petición]"
   check("(r7) mobile off: soltar no cancela la petición ni abre nada", ui.size() === 1 && forms.length === 0)
   check("(r7) sin reclamación, cancelar con el token soltado: refused", ui.cancel({ requestID: id, token: granted.token }, DIR).status === "refused")
   check("(r7) la petición sigue viva hasta el plazo", (await pending).status === "timeout")
+}
+
+console.log("\n[presencia: cuándo sale el canal móvil según las UI de la sesión]")
+{
+  // Ninguna UI ha reportado la sesión («desconocido»): el formulario sale tras el plazo, y una UI aún puede reclamar.
+  const { ui, events, forms } = makeUi(20, "frm_none", { pages: fakePages(), viewers: () => [] })
+  const pending = ui.port.requestEntry(entryInput([{ key: "token", title: "Token", secret: true, required: true }]))
+  const id = events.at(-1)?.requestID ?? ""
+  await wait(5)
+  check("sin reporte de la sesión: el formulario móvil no sale antes del plazo", forms.length === 0, forms.length)
+  await wait(60)
+  check("sin reporte de la sesión: el formulario sale tras el plazo", forms.length === 1, forms.length)
+  const granted = ui.claim({ requestID: id }, DIR)
+  check("sin reporte de la sesión: una UI aún puede reclamar con el formulario abierto", granted.status === "granted")
+  check("sin reporte de la sesión: la UI contesta y gana", ui.submit({ requestID: id, token: granted.token, fields: { token: "abc" } }, DIR).status === "accepted" && (await pending).status === "submitted")
+}
+{
+  // UI con el foco en la sesión: nada antes del plazo; puede reclamar y contestar.
+  const focused = () => [{ focused: true, activeAt: Date.now(), fresh: true }]
+  const { ui, events, forms, settled } = makeUi(60, "frm_focus", { pages: fakePages(), viewers: focused })
+  const pending = ui.port.requestEntry(entryInput([{ key: "token", title: "Token", secret: true, required: true }]))
+  const id = events.at(-1)?.requestID ?? ""
+  await wait(20)
+  check("UI con el foco: no sale el formulario antes del plazo", forms.length === 0, forms.length)
+  const granted = ui.claim({ requestID: id }, DIR)
+  check("UI con el foco: puede reclamar y contestar", granted.status === "granted" && ui.submit({ requestID: id, token: granted.token, fields: { token: "abc" } }, DIR).status === "accepted")
+  check("UI con el foco: la petición se entrega", (await pending).status === "submitted" && settled.includes(id))
+}
+{
+  // UI con el foco que no contesta: el formulario sale tras el plazo, como antes.
+  const focused = () => [{ focused: true, activeAt: Date.now(), fresh: true }]
+  const { ui, forms } = makeUi(60, "frm_focus2", { pages: fakePages(), viewers: focused })
+  void ui.port.requestEntry(entryInput([{ key: "token", title: "Token", secret: true, required: true }]))
+  await wait(20)
+  check("UI con el foco sin respuesta: el formulario aún no sale", forms.length === 0)
+  await wait(120)
+  check("UI con el foco sin respuesta: el formulario sale tras el plazo", forms.length === 1, forms.length)
+}
+{
+  // Solo UI caducadas: el formulario sale ya, y una UI que vuelva aún puede reclamar (la primera respuesta gana).
+  const stale = () => [{ focused: false, activeAt: 0, fresh: false }]
+  const { ui, events, forms, cancelled } = makeUi(60_000, "frm_stale", { pages: fakePages(), viewers: stale })
+  const pending = ui.port.requestEntry(entryInput([{ key: "token", title: "Token", secret: true, required: true }]))
+  const id = events.at(-1)?.requestID ?? ""
+  await wait(30)
+  check("solo UI caducadas: el formulario móvil sale ya", forms.length === 1, forms.length)
+  const granted = ui.claim({ requestID: id }, DIR)
+  check("solo UI caducadas: una UI aún puede reclamar con el formulario abierto", granted.status === "granted")
+  check("solo UI caducadas: la UI contesta y gana", ui.submit({ requestID: id, token: granted.token, fields: { token: "abc" } }, DIR).status === "accepted")
+  check("solo UI caducadas: el formulario abierto se cancela", (await pending).status === "submitted" && cancelled.some((c) => c.formID === "frm_stale"))
+}
+{
+  // UI sin foco y sin actividad en RECENT_MS (2 min): cuenta como caducada, sale ya.
+  const idle = () => [{ focused: false, activeAt: Date.now() - 3 * 60_000, fresh: true }]
+  const { ui, events, forms } = makeUi(60_000, "frm_idle", { pages: fakePages(), viewers: idle })
+  void ui.port.requestEntry(entryInput([{ key: "token", title: "Token", secret: true, required: true }]))
+  const id = events.at(-1)?.requestID ?? ""
+  await wait(30)
+  check("UI sin foco e inactiva: el formulario móvil sale ya", forms.length === 1, forms.length)
+  check("UI sin foco e inactiva: puede reclamar", ui.claim({ requestID: id }, DIR).status === "granted")
+}
+{
+  // UI sin foco pero con actividad reciente: cuenta como en uso, respeta el plazo.
+  const recent = () => [{ focused: false, activeAt: Date.now() - 10_000, fresh: true }]
+  const { ui, forms } = makeUi(60_000, "frm_recent", { pages: fakePages(), viewers: recent })
+  void ui.port.requestEntry(entryInput([{ key: "token", title: "Token", secret: true, required: true }]))
+  await wait(30)
+  check("UI sin foco con actividad reciente: no sale antes del plazo", forms.length === 0, forms.length)
+}
+{
+  // Sin reportes y una UI reclama y suelta: al soltar, el formulario móvil vuelve a salir tras el plazo.
+  const { ui, events, forms, pages } = makeUi(20, "frm_release", { pages: fakePages(), viewers: () => [] })
+  const pending = ui.port.requestEntry(entryInput([{ key: "token", title: "Token", secret: true, required: true }]))
+  const id = events.at(-1)?.requestID ?? ""
+  const granted = ui.claim({ requestID: id }, DIR)
+  check("sin reportes, reclamar y soltar: la UI reclama", granted.status === "granted")
+  check("sin reportes, reclamar y soltar: suelta", ui.release({ requestID: id, token: granted.token }, DIR).status === "released")
+  await wait(60)
+  check("sin reportes, reclamar y soltar: el formulario móvil sale", forms.length === 1, forms.length)
+  pages!.setValues({ token: "abc" })
+  ui.formReplied("frm_release", { page: true, answer: pages!.right })
+  const answered = await pending
+  check("sin reportes, reclamar y soltar: se contesta por el móvil", answered.status === "submitted", answered)
+}
+{
+  // Sin reportes y sin túnel (presencia conectada): no hay canal, así que la petición acaba en no-tunnel pronto, no al plazo.
+  const { ui, events } = makeUi(20, null, { pages: fakePages("no-tunnel"), viewers: () => [] })
+  const started = Date.now()
+  const pending = ui.port.requestEntry(entryInput([{ key: "token", title: "Token", secret: true, required: true }], 5000))
+  const id = events.at(-1)?.requestID ?? ""
+  const result = (await pending) as { status: string; reason?: string }
+  const elapsed = Date.now() - started
+  check("sin reportes y sin túnel: acaba en no-tunnel", result.status === "cancelled" && result.reason === "no-tunnel", result)
+  check("sin reportes y sin túnel: acaba pronto, no al plazo", elapsed < 1000, elapsed)
+  check("sin reportes y sin túnel: ya no se puede reclamar", ui.claim({ requestID: id }, DIR).status === "gone")
+}
+{
+  // Edición por móvil: un campo vacío marcado keepWhenEmpty conserva su valor; el resto, vacío tal cual.
+  const fields = [
+    { key: "token", title: "Token", secret: true, required: true },
+    { key: "url", title: "URL", secret: false, value: "https://old.example", keepWhenEmpty: true },
+    { key: "notes", title: "Notes", secret: false, value: "old notes" },
+  ]
+  const { ui, events, pages } = makeUi(20, "frm_keep", { pages: fakePages() })
+  const pending = ui.port.requestEntry({ sessionID: "ses_1", directory: DIR, kind: "edit", name: "github", fields, timeoutMs: 5000 } as never)
+  await wait(60)
+  pages!.setValues({ token: "abc", url: "", notes: "" })
+  ui.formReplied("frm_keep", { page: true, answer: pages!.right })
+  const mobile = (await pending) as { status: string; values?: Record<string, string> }
+  check("edición por móvil: el campo vacío keepWhenEmpty conserva su valor", mobile.status === "submitted" && mobile.values?.url === "https://old.example", mobile)
+  check("edición por móvil: un campo sin keepWhenEmpty se queda vacío", mobile.values?.notes === "", mobile)
+
+  const direct = ui.port.requestEntry({ sessionID: "ses_1", directory: DIR, kind: "edit", name: "github", fields, timeoutMs: 5000 } as never)
+  const id = events.at(-1)?.requestID ?? ""
+  const granted = ui.claim({ requestID: id }, DIR)
+  ui.submit({ requestID: id, token: granted.token, fields: { token: "abc", url: "", notes: "" } }, DIR)
+  const gui = (await direct) as { status: string; values?: Record<string, string> }
+  check("la UI de escritorio no usa keepWhenEmpty: lo vacío sale vacío", gui.status === "submitted" && gui.values?.url === "", gui)
+}
+
+console.log("\n[campos de elección (oneOf): la reclamación los trae, y el valor se valida]")
+{
+  const KIND_OPTIONS = ["http-bearer", "http-basic", "api-key", "generic", "ssh", "database"]
+  const { ui, events } = makeUi(1000, null, { mobile: { enabled: false } })
+  const kindField = { key: "kind", title: "Kind", secret: false, required: true, value: "api-key", oneOf: KIND_OPTIONS }
+  const pending = ui.port.requestEntry(entryInput([kindField, { key: "token", title: "Token", secret: true, required: true }]))
+  const id = events.at(-1)?.requestID ?? ""
+  const granted = ui.claim({ requestID: id }, DIR) as { token: string; fields: { key: string; oneOf?: string[]; value?: string }[] }
+  check("la reclamación trae oneOf del campo kind", JSON.stringify(granted.fields?.[0]?.oneOf) === JSON.stringify(KIND_OPTIONS), granted.fields?.[0])
+  check("el campo sin oneOf no lo trae", granted.fields?.[1]?.oneOf === undefined, granted.fields?.[1])
+  const eventFields = (events.at(-1) as { fields?: { oneOf?: string[] }[] } | undefined)?.fields
+  check("el evento también trae oneOf", JSON.stringify(eventFields?.[0]?.oneOf) === JSON.stringify(KIND_OPTIONS), eventFields)
+  const bad = await ui.submit({ requestID: id, token: granted.token, fields: { kind: "bearer", token: SECRET } }, DIR)
+  check("un valor fuera de oneOf: invalid y el campo nombrado", bad.status === "invalid" && String((bad as { error?: string }).error ?? "").startsWith("kind"), bad)
+  const good = await ui.submit({ requestID: id, token: granted.token, fields: { kind: "ssh", token: SECRET } }, DIR)
+  check("un valor de oneOf: accepted", good.status === "accepted", good)
+  void pending
 }
 
 console.log("\n[máscara de la TUI]")

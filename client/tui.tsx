@@ -30,6 +30,8 @@ type CredAck = { status?: string; error?: string }
 
 /** Tiempo de vida de lo mostrado (`show`): igual que el TTL del servidor. */
 const CRED_SHOW_TTL_MS = 5 * 60_000
+/** Presencia (core/ui-presence.ts): reenvío cada tanto, aunque no cambie la sesión. El servidor guarda 45 s. */
+const PRESENCE_EVERY_MS = 20_000
 
 export default Plugin.define({
   id: "apex-tui-plan",
@@ -55,7 +57,10 @@ export default Plugin.define({
       const fields = () => props.granted.fields ?? []
       // Start on the first required field that is still empty (usually the secret), else the first field.
       const [index, setIndex] = createSignal(Math.max(0, fields().findIndex((field) => field.required && (field.value ?? "") === "")))
-      const [texts, setTexts] = createSignal<string[]>(fields().map((field) => field.value ?? ""))
+      // A choice field (`oneOf`) starts on its proposed value when allowed, else on the first option.
+      const [texts, setTexts] = createSignal<string[]>(
+        fields().map((field) => (field.oneOf ? (field.oneOf.includes(field.value ?? "") ? (field.value ?? "") : (field.oneOf[0] ?? "")) : (field.value ?? ""))),
+      )
       const [error, setError] = createSignal<string | undefined>(undefined)
       let settled = false
 
@@ -85,12 +90,20 @@ export default Plugin.define({
       })
 
       useKeyboard((key) => {
+        const current = fields()[index()]
+        // A choice field: left/right move through its options; typed text never changes it.
+        if (current?.oneOf && (key.name === "left" || key.name === "right")) {
+          const options = current.oneOf
+          const at = Math.max(0, options.indexOf(texts()[index()] ?? ""))
+          const next = (at + (key.name === "right" ? 1 : options.length - 1)) % options.length
+          return setTexts((prev) => prev.map((text, i) => (i === index() ? (options[next] ?? text) : text)))
+        }
         const step = stepMask(texts()[index()] ?? "", key)
         if (step.action === "cancel") return ctx.ui.dialog.clear()
         if (step.action === "submit") return index() >= fields().length - 1 ? void submit() : setIndex(index() + 1)
         if (step.action === "next") return setIndex(Math.min(index() + 1, fields().length - 1))
         if (step.action === "prev") return setIndex(Math.max(index() - 1, 0))
-        if (step.action === "edit") setTexts((prev) => prev.map((text, i) => (i === index() ? step.text : text)))
+        if (step.action === "edit" && !current?.oneOf) setTexts((prev) => prev.map((text, i) => (i === index() ? step.text : text)))
       })
 
       return (
@@ -106,7 +119,9 @@ export default Plugin.define({
                   {field.required ? " *" : ""}
                 </text>
                 <text fg={i() === index() ? ctx.theme.text.action.primary.focused : ctx.theme.text.base}>
-                  {(field.secret ? maskText(texts()[i()] ?? "") : (texts()[i()] ?? "")) + (i() === index() ? "▏" : "")}
+                  {field.oneOf
+                    ? `‹ ${texts()[i()] ?? ""} ›${i() === index() ? "  (←/→ to choose)" : ""}`
+                    : (field.secret ? maskText(texts()[i()] ?? "") : (texts()[i()] ?? "")) + (i() === index() ? "▏" : "")}
                 </text>
               </box>
             )}
@@ -117,7 +132,7 @@ export default Plugin.define({
             </text>
           </Show>
           <text fg={ctx.theme.text.muted} marginTop={1}>
-            tab / ↑↓ next field · enter submit · esc cancel
+            tab / ↑↓ next field · ←/→ choose option · enter submit · esc cancel
           </text>
         </box>
       )
@@ -216,7 +231,33 @@ export default Plugin.define({
       }
     })
 
+    // Presencia (core/ui-presence.ts): la TUI dice qué sesión muestra. La API de la TUI no expone el foco de la
+    // terminal, así que se considera en uso mientras muestra una sesión. La ruta se mira cada segundo (sin RPC) y se
+    // envía al cambiar, y en cualquier caso cada PRESENCE_EVERY_MS. Solo metadatos.
+    const presenceInstance = `tui-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+    let presenceSession: string | undefined
+    let presenceSentAt = 0
+    const reportPresence = (force: boolean) => {
+      const route = ctx.ui.router.current()
+      const sessionID = route.type === "session" ? route.sessionID : undefined
+      const now = Date.now()
+      if (!force && sessionID === presenceSession && now - presenceSentAt < PRESENCE_EVERY_MS) return
+      presenceSession = sessionID
+      presenceSentAt = now
+      void Promise.resolve()
+        .then(() =>
+          apex()["ui.presence"](
+            { client: "tui", instance: presenceInstance, ...(sessionID ? { sessionID } : {}), focused: sessionID !== undefined, activeAt: now },
+            { location: ctx.location },
+          ),
+        )
+        .catch(() => undefined)
+    }
+    reportPresence(true)
+    const presenceTimer = setInterval(() => reportPresence(false), 1_000)
+
     return () => {
+      clearInterval(presenceTimer)
       cleanupPlan()
       cleanupSettings()
       if (typeof offCred === "function") (offCred as () => void)()

@@ -121,6 +121,8 @@ console.log("\n[workbench methods: stubs answer not-implemented; implemented one
     "usage.summary", "usage.models", "usage.tools", "usage.timeseries", "usage.audit",
     "maint.stuck", "maint.act", "maint.history",
     "voice.status", "voice.transcribe", "voice.speak",
+    // Presence (core/ui-presence.ts): answers a fixed reply for input that parses; not a stub.
+    "ui.presence",
   ]
   check("every implemented workbench method is declared", REAL.every((m) => methods.includes(m)), REAL.filter((m) => !methods.includes(m)))
   for (const method of REAL) {

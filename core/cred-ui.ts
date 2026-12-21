@@ -12,8 +12,10 @@
  *     wipes everything pending; the others then get `gone`.
  *
  * Mobile channel (OpenCode app, `cred.mobile`; design: docs/CRED.md "OpenCode mobile app"):
- *   - mode "fallback" (default): no UI claims within `fallbackMs`, the channel opens. mode "always":
- *     it opens at once, next to the desktop/TUI dialog. The first answer wins.
+ *   - mode "fallback" (default): the channel opens by the presence of the UIs on the session (core/ui-presence.ts).
+ *     No UI on it: at once. A UI in use (focused, or input within RECENT_MS): after `fallbackMs`, if none claims.
+ *     Only stale or unfocused UIs: at once, and a UI may still claim. Without presence (`viewers` unset): after
+ *     `fallbackMs`. mode "always": it opens at once, next to the desktop/TUI dialog. The first answer wins.
  *   - Approvals (remove, reveal, proxy): one native form, refusal first, no default. The answer is an
  *     option id (and `writes` for proxies).
  *   - Entry and show: a native form with an external link to a one-time daemon page (daemon/cred-pages.ts)
@@ -32,7 +34,20 @@ import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
 import type { CredClaimOutput, CredRequestEvent, CredRequestField } from "../rpc-ui.js"
 import type { FormDraft } from "./ui-forms.js"
 
-export type CredField = { key: string; title: string; secret: boolean; value?: string; required?: boolean; minLength?: number; oneOf?: string[] }
+export type CredField = {
+  key: string
+  title: string
+  secret: boolean
+  value?: string
+  required?: boolean
+  minLength?: number
+  oneOf?: string[]
+  /** Edit: an empty answer from the phone page or the inline view keeps `value` (the current one). */
+  keepWhenEmpty?: boolean
+}
+
+/** Tool metadata update of the running call (OpenCode `ctx.progress`). `mcpApp` publishes the inline view; `{ mcpApp: null }` clears it. */
+export type CredProgress = (update: { mcpApp?: { server: string; resourceUri: string; content: unknown[] } | null }) => Promise<void>
 
 /** "no-ui": nobody can answer (desktop, TUI or mobile). "no-tunnel": the mobile page needs an HTTPS tunnel. */
 export type CredNoReason = "no-ui" | "no-tunnel"
@@ -46,6 +61,8 @@ export interface CredUiPort {
     name: string
     fields: CredField[]
     timeoutMs: number
+    /** Publishes tool metadata while the request waits (inline view). Optional: callers without it get no inline view. */
+    progress?: CredProgress
   }): Promise<{ status: "submitted"; values: Record<string, string> } | { status: "cancelled" | "timeout"; reason?: CredNoReason }>
   /** Show values to the PERSON only (show tool). `reason` when no UI could answer in time. */
   showValues(input: {
@@ -83,7 +100,7 @@ export interface CredPageInput {
 
 /** Páginas de un solo uso del daemon, vistas desde el plugin (core/cred-pages-client.ts). */
 export interface CredPagePort {
-  create(input: CredPageInput): Promise<{ status: "ok"; id: string; url: string } | { status: "no-tunnel" | "error" }>
+  create(input: CredPageInput): Promise<{ status: "ok"; id: string; url: string; viewID?: string } | { status: "no-tunnel" | "error" }>
   /** El código escrito en el formulario. Un fallo cuenta como intento; el último mata la página. */
   verify(id: string, code: string): Promise<boolean>
   /** Entry: los valores que la página guardó. Se entregan una vez y el daemon los borra. */
@@ -110,6 +127,11 @@ export interface CredUiDeps {
   notify?(input: { requestID: string; sessionID: string }): Promise<void>
   /** Quita ese push cuando la petición se resuelve. Solo si `notify` llegó a enviar algo. */
   clearNotice?(requestID: string): Promise<void>
+  /**
+   * Presencia de las UI en una sesión (core/ui-presence.ts): cada instancia que la muestra, con si está en primer plano,
+   * cuándo hubo actividad y si su último reporte es reciente. Sin ella (`undefined`) rige el plazo `fallbackMs`.
+   */
+  viewers?(sessionID: string, now: number): readonly { focused: boolean; activeAt: number; fresh: boolean }[]
 }
 
 export interface CredMobileOptions {
@@ -122,7 +144,7 @@ export interface CredMobileOptions {
 }
 
 export interface CredUiOptions {
-  /** How long no UI may claim before the mobile channel opens. Default 3 s. */
+  /** With a UI in use on the session: how long no UI may claim before the mobile channel opens. Default 3 s. */
   fallbackMs?: number
   mobile?: Partial<CredMobileOptions>
   /** Páginas de un solo uso del daemon (core/cred-pages-client.ts). Si `attach` trae las suyas, mandan éstas. */
@@ -165,6 +187,8 @@ export interface CredUi {
 }
 
 const FALLBACK_MS = 3_000
+/** Una UI con actividad (entrada o foco) en este tiempo cuenta como «en uso» aunque no tenga el foco. */
+const RECENT_MS = 2 * 60_000
 const ENTRY_MS = 10 * 60_000
 const SHOW_TTL_MS = 5 * 60_000
 const MAX_FIELD_LENGTH = 16_384
@@ -196,8 +220,13 @@ interface Pending {
   readonly kind: Kind
   readonly head: Head
   readonly token: Buffer
-  /** Mobile channel from the start (mode "always"). */
-  readonly always: boolean
+  /** Mode "always": the mobile form opens at once and a UI can still claim alongside it. */
+  alwaysMode: boolean
+  /**
+   * Routed to the phone while the session has no UI in use (no reports yet, or only stale or unfocused UIs).
+   * A UI can still claim alongside it. Otherwise the first claim closes the phone channel.
+   */
+  alongside: boolean
   readonly deadlineAt: number
   /** In-memory payload, wiped on settle. Values live here only until the claim reply or the result. */
   fields: CredField[]
@@ -208,6 +237,10 @@ interface Pending {
   wrong: number
   /** Mobile: the page link, to reopen the form on the same page. */
   pageURL?: string
+  /** Tool metadata publisher of the running call (inline view). Absent for callers that did not pass it. */
+  progress?: CredProgress
+  /** The inline view was published for this request: cleared on settle, and the native form says so. */
+  inlineView: boolean
   /** Mobile: the phone notice sent when the form opened; cleared after it on settle. */
   notice?: Promise<void>
   /** UIs that claimed the request (0..MAX_CLAIMS). Every claim gets the same token. */
@@ -237,6 +270,7 @@ interface Spec {
   items?: ShowItem[]
   options?: Option[]
   writesCheckbox?: boolean
+  progress?: CredProgress
 }
 
 const publicField = (field: CredField): CredRequestField => ({
@@ -244,6 +278,7 @@ const publicField = (field: CredField): CredRequestField => ({
   title: field.title,
   secret: field.secret,
   ...(field.required !== undefined ? { required: field.required } : {}),
+  ...(field.oneOf !== undefined ? { oneOf: field.oneOf } : {}),
 })
 
 /** Constant-time check of the token. Only the claimant holds it: the event never carries it. */
@@ -273,6 +308,13 @@ function checkEntry(fields: readonly CredField[], given: unknown): { values: Rec
     values[field.key] = raw
   }
   return { values }
+}
+
+/** Phone and inline answers only: an empty non-secret field marked `keepWhenEmpty` keeps its prefilled value. */
+function keepEmptyValues(fields: readonly CredField[], values: Record<string, string>): void {
+  for (const field of fields) {
+    if (field.keepWhenEmpty === true && !field.secret && field.value !== undefined && values[field.key] === "") values[field.key] = field.value
+  }
 }
 
 /** Validates an approval answer. Null when the option is not one offered. */
@@ -318,10 +360,13 @@ function approvalDraft(pending: Pending): FormDraft {
  * cancelar el formulario cancela la petición. El servidor valida `pattern` al responder.
  */
 function mobileDraft(pending: Pending, url: string): FormDraft {
-  const hint = pending.kind === "show" ? "Open the page first, then type the 2-digit code it shows." : "Save on the page first, then type the 2-digit code it shows."
+  const hint =
+    pending.kind === "show"
+      ? "On your phone: open the page, then type the 2-digit code it shows. On a computer, use the apex card above the composer."
+      : "On your phone: save on the page, then type the 2-digit code it shows. On a computer, use the apex card above the composer."
   const retry = `Wrong code, try again. ${MAX_CODE_TRIES - pending.wrong} attempts left.`
   return {
-    title: pending.kind === "show" ? "Show credential values" : entryTitle(pending),
+    title: pending.kind === "show" ? "Show credential values on your phone" : `${entryTitle(pending)} on your phone`,
     metadata: { apex: "cred", requestID: pending.requestID, kind: pending.kind },
     fields: [
       {
@@ -335,7 +380,7 @@ function mobileDraft(pending: Pending, url: string): FormDraft {
         key: "answer",
         type: "string",
         title: "Code shown on the page",
-        description: pending.wrong > 0 ? retry : hint,
+        description: pending.wrong > 0 ? retry : hint + (pending.inlineView ? " Or use the form above in the conversation." : ""),
         placeholder: "2-digit code",
         required: true,
         custom: true,
@@ -362,6 +407,16 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
     clearTimeout(pending.fallbackTimer)
     clearTimeout(pending.deadline)
     if (pending.poll) clearInterval(pending.poll)
+    // Inline view: clear the published MCP App with the request. Progress metadata merges and no layer deletes a
+    // key; `undefined` vanishes in JSON, so `null` is the clear (Android and Desktop render no view for it). A
+    // completed part keeps only the result's metadata; a failed one keeps this last progress update (2.6.6
+    // publish-stream-event.ts:127-130), so the null also covers the error path.
+    if (pending.inlineView && pending.progress) {
+      const progress = pending.progress
+      void Promise.resolve()
+        .then(() => progress({ mcpApp: null }))
+        .catch(() => undefined)
+    }
     pending.token.fill(0)
     pending.fields = []
     pending.items = []
@@ -440,7 +495,7 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
    */
   function mobileFailed(pending: Pending, reason: CredNoReason): void {
     pending.opening = false
-    if (!pending.always) finish(pending, { status: "cancelled", reason })
+    if (!pending.alwaysMode && pending.claims === 0) finish(pending, { status: "cancelled", reason })
   }
 
   /** Abre el canal móvil: un formulario nativo (aprobación, o entrada y show con su página). */
@@ -480,6 +535,15 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
         }
         pending.pageID = created.id
         pending.pageURL = created.url
+        // Inline view (Android): publish the MCP App while the request waits. The viewID is only in the URI, never logged.
+        if (created.viewID !== undefined && pending.progress && !pending.settled) {
+          pending.inlineView = true
+          const resourceUri = `ui://apex/cred/${created.viewID}`
+          const progress = pending.progress
+          void Promise.resolve()
+            .then(() => progress({ mcpApp: { server: "apex", resourceUri, content: [] } }))
+            .catch(() => undefined)
+        }
         // Respondida o cancelada mientras se creaba la página: se cierra aquí (finish no la conocía).
         if (pending.settled) {
           pending.opening = false
@@ -521,6 +585,35 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
     await openMobile(pending)
   }
 
+  /**
+   * Decide cuándo sale el canal móvil, según las UI que muestran la sesión (core/ui-presence.ts):
+   *   - Ninguna UI ha reportado la sesión (`views` vacío): tras `fallbackMs`, y una UI aún puede reclamar. Es
+   *     «desconocido», no «ausente»: la primera UI puede no haber enviado aún su primer reporte.
+   *   - Una UI en uso (en primer plano, o con actividad en RECENT_MS): tras `fallbackMs`, si nadie reclama.
+   *   - Solo UI caducadas o sin primer plano: ya, y una UI aún puede reclamar (la primera respuesta gana).
+   *   - Sin presencia (`viewers` no conectado): tras `fallbackMs`, como antes.
+   */
+  function route(pending: Pending, now: number): void {
+    if (pending.alwaysMode) {
+      void openMobile(pending)
+      return
+    }
+    const views = deps?.viewers?.(pending.sessionID, now)
+    const arm = () => {
+      pending.fallbackTimer = setTimeout(() => void onFallback(pending), fallbackMs)
+    }
+    if (views === undefined) return arm()
+    if (views.length === 0) {
+      if (mobile.enabled) pending.alongside = true
+      return arm()
+    }
+    if (views.some((view) => view.fresh && (view.focused || now - view.activeAt <= RECENT_MS))) return arm()
+    // Solo UI caducadas o sin primer plano: el canal sale ya, y la UI (si vuelve) aún puede reclamar.
+    if (!mobile.enabled) return arm()
+    pending.alongside = true
+    void openMobile(pending)
+  }
+
   function start<T>(spec: Spec, deadlineMs: number): Promise<T> {
     return new Promise<T>((resolve) => {
       const pending: Pending = {
@@ -530,12 +623,15 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
         kind: spec.kind,
         head: spec.head,
         token: randomBytes(32),
-        always: mobile.enabled && mobile.mode === "always",
+        alwaysMode: mobile.enabled && mobile.mode === "always",
+        alongside: false,
         deadlineAt: Date.now() + deadlineMs,
         fields: spec.fields ?? [],
         items: spec.items ?? [],
         options: spec.options ?? [],
         writesCheckbox: spec.writesCheckbox === true,
+        progress: spec.progress,
+        inlineView: false,
         wrong: 0,
         claims: 0,
         opening: false,
@@ -558,8 +654,7 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
         return
       }
       pending.deadline = setTimeout(() => finish(pending, { status: "timeout" }), deadlineMs)
-      if (pending.always) void openMobile(pending)
-      else pending.fallbackTimer = setTimeout(() => void onFallback(pending), fallbackMs)
+      route(pending, Date.now())
     })
   }
 
@@ -621,6 +716,7 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
           finish(pending, { status: "cancelled" })
           return
         }
+        keepEmptyValues(pending.fields, checked.values)
         finish(pending, { status: "submitted", values: checked.values })
         return
       }
@@ -657,12 +753,14 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
           sessionID: input.sessionID,
           directory: input.directory,
           head: { mode: input.kind, name: input.name },
+          progress: input.progress,
           fields: input.fields.map((field) => ({
             key: field.key,
             title: field.title,
             secret: field.secret,
             ...(field.required !== undefined ? { required: field.required } : {}),
             ...(field.value !== undefined ? { value: field.value } : {}),
+            ...(field.keepWhenEmpty !== undefined ? { keepWhenEmpty: field.keepWhenEmpty } : {}),
             ...(field.minLength !== undefined ? { minLength: field.minLength } : {}),
             ...(field.oneOf !== undefined ? { oneOf: field.oneOf } : {}),
           })),
@@ -710,7 +808,7 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
       const pending = lookup(input?.requestID, directory)
       if (!pending) return { status: "gone" }
       // Fallback mode: once the mobile form is open (or opening), the desktop/TUI can no longer claim.
-      if (!pending.always && (pending.formID !== undefined || pending.opening)) return { status: "fallback" }
+      if (!pending.alwaysMode && !pending.alongside && (pending.formID !== undefined || pending.opening)) return { status: "fallback" }
       if (pending.claims >= MAX_CLAIMS) return { status: "claimed" }
       pending.claims++
       clearTimeout(pending.fallbackTimer)
@@ -736,7 +834,7 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
       try {
         const pending = lookup(input?.requestID, directory)
         if (!pending) return { status: "gone" }
-        if (!pending.always && (pending.formID !== undefined || pending.opening)) return { status: "refused" }
+        if (!pending.alwaysMode && !pending.alongside && (pending.formID !== undefined || pending.opening)) return { status: "refused" }
         if (pending.claims === 0 || !sameToken(pending.token, input.token)) return { status: "refused" }
         if (pending.kind === "entry") {
           const checked = checkEntry(pending.fields, input.fields)
@@ -783,7 +881,7 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
         pending.claims = Math.max(0, pending.claims - 1)
         // Fallback with no claimant left and no form open: the timer starts again, as at request start.
         // Mobile off: nothing to open, so no timer (it would cancel the request).
-        if (pending.claims === 0 && !pending.always && mobile.enabled && pending.formID === undefined && !pending.opening) {
+        if (pending.claims === 0 && mobile.enabled && pending.formID === undefined && !pending.opening) {
           clearTimeout(pending.fallbackTimer)
           pending.fallbackTimer = setTimeout(() => void onFallback(pending), fallbackMs)
         }

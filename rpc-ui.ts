@@ -147,6 +147,21 @@ const SETTINGS_EVENT = {
   additionalProperties: false,
 }
 
+/** Presencia de una UI (core/ui-presence.ts): cliente, instancia, sesión que muestra y si está en primer plano. Sin valores. */
+const PRESENCE_INPUT = {
+  type: OBJECT,
+  properties: {
+    client: { type: STRING, enum: ["desktop", "web", "tui"] },
+    instance: { type: STRING },
+    sessionID: { type: STRING },
+    directory: { type: STRING },
+    focused: { type: "boolean" },
+    activeAt: { type: "number" },
+  },
+  required: ["client", "instance", "focused", "activeAt"],
+  additionalProperties: false,
+}
+
 /** Definición del namespace `apex-ui` (la registra ui.ts y la consumen las partes gráficas). */
 export const UI_RPC_DEFINITION = {
   id: "apex-ui",
@@ -169,6 +184,8 @@ export const UI_RPC_DEFINITION = {
     "cred.cancel": { input: CRED_CANCEL_INPUT, output: ANY },
     /** `{ requestID, token }` → `{ status: released }` o `{ error }`. Devuelve la reclamación: no cierra la petición. */
     "cred.release": { input: CRED_CANCEL_INPUT, output: ANY },
+    /** `{ client, instance, sessionID?, directory?, focused, activeAt }` → `{ status: ok }` o `{ error }`. Presencia de la UI (core/ui-presence.ts): sin valores. */
+    "ui.presence": { input: PRESENCE_INPUT, output: ANY },
     /** `{}` → `{ entries, sections, watcher, files }` (ajustes sin valores; docs/SETTINGS.md). */
     "settings.schema": { input: ANY, output: ANY },
     /** `{ scope? }` → `{ scope, target, entries }`: valor efectivo, origen y solo lectura por ajuste (texto crudo). */
@@ -267,6 +284,8 @@ export interface CredRequestField {
   title: string
   secret: boolean
   required?: boolean
+  /** Campo de elección: solo estos valores (la UI muestra un select, sin texto libre). */
+  oneOf?: string[]
 }
 
 /** Metadatos públicos de `cred.request`. Sin valores ni token. */

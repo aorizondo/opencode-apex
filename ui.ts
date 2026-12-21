@@ -25,6 +25,8 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { commitRecord, listRecords, readRecord } from "./core/registry.js"
 import { resolveRootSessionID } from "./core/advisor-session.js"
 import { cancelForm, createForm, currentServer, getForm, serverJson } from "./core/ui-server.js"
+import { pluginLog } from "./core/plugin-log.js"
+import { createUiPresence, parsePresence } from "./core/ui-presence.js"
 import { advanceAdvisorCandidate, muteAdvisorFor, resetAdvisorBreaker } from "./core/advisor-failover.js"
 import { breakerNotice, clashNotice, parseChoice, type BreakerChoice, type ClashChoice } from "./core/advisor-forms.js"
 import { renderSessionCard } from "./core/advisor-ask.js"
@@ -404,6 +406,10 @@ export function register(
   return Effect.gen(function* () {
     const formsOn = config.forms ?? true
     const directory = ctx.location?.directory ?? process.cwd()
+    // Presencia de las UI (core/ui-presence.ts): decide si el formulario del móvil sale ya o tras el plazo.
+    const presence = createUiPresence({
+      onAttach: (client, instance) => pluginLog("info", `apex ui attached: ${client} (${instance})`),
+    })
 
     // --- Comando /apex-plan-approve -----------------------------------------------
     yield* ctx.command.transform((editor) => {
@@ -520,6 +526,14 @@ export function register(
         Effect.sync(() => credReply(() => cred.cancel(input ?? {}, directory))),
       "cred.release": (input: { requestID?: unknown; token?: unknown }) =>
         Effect.sync(() => credReply(() => cred.release(input ?? {}, directory))),
+      // Presencia de una UI (Desktop, Web, TUI): solo metadatos, sin valores (core/ui-presence.ts).
+      "ui.presence": (input: unknown) =>
+        Effect.sync(() => {
+          const parsed = parsePresence(input)
+          if ("error" in parsed) return { error: parsed.error }
+          presence.report(parsed)
+          return { status: "ok" }
+        }),
     } as never)
 
     emitSettings = (name, data) => {
@@ -553,6 +567,7 @@ export function register(
       cancelForm: (input) => cancelForm(serverJson(input.directory), input.sessionID, input.formID, input.message),
       notify: (input) => notifyPhone(ctx, input),
       clearNotice: (requestID) => clearPhone(ctx, requestID),
+      viewers: (sessionID, now) => presence.viewers(sessionID, now),
     })
     // Descarga o recarga del plugin: nada queda abierto (formularios, páginas, llamadas de herramienta en espera).
     yield* Effect.addFinalizer(() => Effect.sync(() => cred.closeAll()))
