@@ -3,7 +3,7 @@
  * Directorio temporal (inyectable): nada toca el estado de OpenCode.
  */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 
@@ -108,6 +108,68 @@ try {
   check("cola corrupta: vacía, no revienta", S.readProposals(dir).length === 0)
 
   // Regresión (oracle, 9): una línea corrupta del registro no anula la vuelta atrás.
+  // =========================================================================
+  console.log("\n## 2.3: deshacer una escritura de entidad con un cambio posterior ajeno (sync)")
+
+  {
+    const W4 = await import(`${APEX}/core/wiki.ts`)
+    // One wiki write of proposal prop_u1 on top of "Base"; `touch` simulates the sync writing the page afterwards.
+    const scenario = (touch: boolean, legacy = false) => {
+      const store = mkdtempSync(join(tmpdir(), "apex-learn-undo-"))
+      const wiki = mkdtempSync(join(tmpdir(), "apex-wiki-undo-"))
+      const page = join(wiki, "entities", "Ana.md")
+      const when = new Date(2026, 11, 8, 10, 0)
+      W4.upsertEntity(wiki, "Ana", "facts", "Base")
+      const backupRel = W4.backupPage(wiki, "entities/Ana.md", when)
+      const written = W4.upsertEntity(wiki, "Ana", "facts", "Propia", when, "agent")
+      S.appendLedger(store, {
+        ts: legacy ? Date.now() : NOW,
+        op: "wiki",
+        proposalID: "prop_u1",
+        path: page,
+        created: false,
+        backup: join(wiki, backupRel),
+        note: "Propia",
+        source: "agent",
+        bullet: written.bullet,
+        ...(legacy ? {} : { writtenAt: statSync(page).mtimeMs }),
+      })
+      if (touch) {
+        writeFileSync(page, `${readFileSync(page, "utf8")}- Ajena de sync\n`)
+        const future = new Date(Date.now() + 60_000)
+        utimesSync(page, future, future)
+      }
+      const undo = S.rollbackWiki(store, NOW)
+      return { undo, text: readFileSync(page, "utf8") }
+    }
+
+    const touched = scenario(true)
+    check(
+      "página tocada después (sync): quita solo la viñeta de la propuesta",
+      touched.undo.ok === true && /bullet removed/.test(touched.undo.message) && touched.text.includes("- Ajena de sync") && touched.text.includes("- Base") && !touched.text.includes("Propia"),
+      `${touched.undo.message} | ${touched.text}`,
+    )
+    const untouched = scenario(false)
+    check(
+      "página sin cambios ajenos: restaura la copia previa entera (como antes)",
+      untouched.undo.ok === true && /restored/.test(untouched.undo.message) && untouched.text.includes("- Base") && !untouched.text.includes("Propia"),
+      `${untouched.undo.message} | ${untouched.text}`,
+    )
+    // Pre-2.3 ledger entries have no writtenAt: the entry's own timestamp tells whether something touched the page since.
+    const legacyTouched = scenario(true, true)
+    check(
+      "entrada anterior a 2.3 (sin writtenAt) con la página tocada después: quita solo la viñeta",
+      legacyTouched.undo.ok === true && /bullet removed/.test(legacyTouched.undo.message) && legacyTouched.text.includes("- Ajena de sync") && legacyTouched.text.includes("- Base") && !legacyTouched.text.includes("Propia"),
+      `${legacyTouched.undo.message} | ${legacyTouched.text}`,
+    )
+    const legacyUntouched = scenario(false, true)
+    check(
+      "entrada anterior a 2.3 con la página sin tocar: restaura la copia entera",
+      legacyUntouched.undo.ok === true && /restored/.test(legacyUntouched.undo.message) && legacyUntouched.text.includes("- Base") && !legacyUntouched.text.includes("Propia"),
+      `${legacyUntouched.undo.message} | ${legacyUntouched.text}`,
+    )
+  }
+
   const dir2 = mkdtempSync(join(tmpdir(), "apex-learn-ledger-"))
   try {
     S.writeLearnedSkill(dir2, { proposalID: "p1", id: "learned-ledger", description: "d", body: "b" }, NOW)
@@ -175,7 +237,7 @@ try {
     const store = mkdtempSync(join(tmpdir(), "apex-learn-entrb-"))
     const wikiDir = mkdtempSync(join(tmpdir(), "apex-wiki-entrb-"))
     try {
-      // The write path of learn.ts writeEntityPage: backup of the page, upsert, ledger entry with the bullet.
+      // The write path of learn.ts writeEntityPage: backup of the page, upsert, ledger entry with the bullet and writtenAt (2.3).
       let tick = 0
       const write = (proposalID: string, name: string, text: string) => {
         const ts = NOW + 100 + tick++
@@ -188,7 +250,7 @@ try {
           fs.copyFileSync(file, backup)
         }
         const result = W.upsertEntity(wikiDir, name, "facts", text, new Date(ts), "agent")
-        S.appendLedger(store, { ts, op: "wiki", proposalID, path: file, created: !existed, ...(backup ? { backup } : {}), note: text, source: "agent", bullet: result.bullet })
+        S.appendLedger(store, { ts, op: "wiki", proposalID, path: file, created: !existed, ...(backup ? { backup } : {}), note: text, source: "agent", bullet: result.bullet, writtenAt: fs.statSync(file).mtimeMs })
         return file
       }
       const page = write("prop_P1", "Xent", "Uno: primero")

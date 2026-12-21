@@ -19,6 +19,7 @@ import { withFileLock } from "./registry.js"
 import { stateDirectory } from "./server-endpoint.js"
 import { parseSkillFile, type PackagedSkill } from "./skills.js"
 import { isLearnedSkillId, type Confidence, type ProposalType, type WriteSource } from "./learn-proposals.js"
+import { mtimeMs, withWikiLock } from "./wiki.js"
 
 export type ProposalStatus = "queued" | "staged" | "approved" | "rejected" | "applied" | "delegated" | "discarded"
 
@@ -86,6 +87,12 @@ export interface LedgerEntry {
   readonly source?: string
   /** `wiki` ops: the exact bullet line written to the entity page (a rollback by proposal removes just that line). */
   readonly bullet?: string
+  /**
+   * Page ops (`wiki`, `consolidate`, `wiki-rollback`, `wiki-bullet-rollback`, 2.3+): the page's mtime (ms) right after
+   * apex wrote it. A later mtime means something else (memory sync, the person) touched the page: the entity undo then
+   * removes only the bullet. Absent before 2.3.
+   */
+  readonly writtenAt?: number
 }
 
 const PROPOSALS_FILE = "proposals.json"
@@ -365,7 +372,17 @@ function undoBullet(dir: string, target: LedgerEntry, now: number): UndoResult {
   copyFileSync(page, backup)
   lines.splice(at, 1)
   writeAtomic(page, lines.join("\n"))
-  appendLedger(dir, { ts: now, op: "wiki-bullet-rollback", proposalID: target.proposalID, path: page, bullet: target.bullet, backup, ...(target.note ? { note: target.note } : {}) })
+  const writtenAt = mtimeMs(page)
+  appendLedger(dir, {
+    ts: now,
+    op: "wiki-bullet-rollback",
+    proposalID: target.proposalID,
+    path: page,
+    bullet: target.bullet,
+    backup,
+    ...(target.note ? { note: target.note } : {}),
+    ...(writtenAt !== undefined ? { writtenAt } : {}),
+  })
   return { ok: true, path: page, message: `bullet removed${title} (entities/${name}; later writes kept; copy in ${backup})` }
 }
 
@@ -380,6 +397,16 @@ function bulletsRemovedBefore(dir: string, target: LedgerEntry): string[] {
   return ledger.flatMap((entry) => (entry.op === "wiki-bullet-rollback" && entry.path === target.path && entry.bullet && earlier.has(entry.proposalID) ? [entry.bullet] : []))
 }
 
+/** Slack between a ledger entry's `ts` and the mtime of the write it records, for entries without `writtenAt`. */
+const LEGACY_WRITE_SLACK_MS = 2000
+
+/** The page's mtime right after apex's last write to it (latest ledger entry with `writtenAt`). Undefined before 2.3. */
+function lastApexMtime(dir: string, page: string): number | undefined {
+  let found: number | undefined
+  for (const entry of readLedger(dir)) if (entry.path === page && entry.writtenAt !== undefined) found = entry.writtenAt
+  return found
+}
+
 /**
  * Entity page. When the write is the newest live one on its page: restores the previous copy, or deletes the page if
  * it was new. When later writes sit on top: removes only that proposal's bullet (undoBullet). Never touches anything
@@ -392,6 +419,13 @@ function undoEntityWrite(dir: string, target: LedgerEntry, now: number): UndoRes
   if (basename(dirname(page)) !== "entities") return { ok: false, message: `path outside entities/: ${name}` }
   const newest = findUndoable(dir, (key) => key === writeKey(target))
   if (newest && !sameWrite(newest, target)) return undoBullet(dir, target, now)
+  // Something else (memory sync, the person) touched the page after apex's last write to it: a whole-page restore
+  // would erase that. Apex's own writes (this undo's included) are recorded with `writtenAt`, so they do not count.
+  // Pre-2.3 entries have no `writtenAt`: the entry's own timestamp (plus the write's own latency) stands in, but only
+  // when the bullet is recorded, so the fallback has something to remove (otherwise the whole-page restore stays).
+  const known = lastApexMtime(dir, page) ?? (target.bullet ? target.ts + LEGACY_WRITE_SLACK_MS : undefined)
+  const touched = mtimeMs(page)
+  if (known !== undefined && touched !== undefined && touched > known) return undoBullet(dir, target, now)
   if (target.created) {
     rmSync(page, { force: true })
   } else if (target.backup && existsSync(target.backup)) {
@@ -401,18 +435,25 @@ function undoEntityWrite(dir: string, target: LedgerEntry, now: number): UndoRes
   } else {
     return { ok: false, message: `no copy to restore ${name}` }
   }
-  appendLedger(dir, { ts: now, op: "wiki-rollback", path: page, ...(target.note ? { note: target.note } : {}) })
+  const writtenAt = mtimeMs(page)
+  appendLedger(dir, { ts: now, op: "wiki-rollback", path: page, ...(target.note ? { note: target.note } : {}), ...(writtenAt !== undefined ? { writtenAt } : {}) })
   return { ok: true, path: page, message: target.created ? `${name} deleted (was new)` : `${name} restored to previous version` }
 }
 
 /** Undo of one ledger write, by kind. The entry must be the newest undoable one of its key. */
 function undoEntry(dir: string, target: LedgerEntry, now: number): UndoResult {
-  if (target.op === "wiki-log") return undoLogEntry(dir, target, now)
+  if (target.op === "wiki-log") return undoUnderWikiLock(target, () => undoLogEntry(dir, target, now))
   if (target.op === "skill-write" && target.skillID) {
     const result = rollbackSkill(dir, target.skillID, now)
     return { ok: result.ok, message: result.message, ...(result.skillID ? { skillID: result.skillID } : {}) }
   }
-  return undoEntityWrite(dir, target, now)
+  return undoUnderWikiLock(target, () => undoEntityWrite(dir, target, now))
+}
+
+/** Wiki undos run under the wiki lock (core/wiki.ts): the page read and the page write are one step. */
+function undoUnderWikiLock(target: LedgerEntry, run: () => UndoResult): UndoResult {
+  // `path` is <wiki>/entities/X.md or <wiki>/log/YYYY-MM.md: two levels up is the wiki dir.
+  return target.path ? withWikiLock(dirname(dirname(target.path)), run) : run()
 }
 
 const isWikiKey = (key: string): boolean => key.startsWith("wiki:") || key.startsWith("log:")

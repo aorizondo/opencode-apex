@@ -90,10 +90,12 @@ import {
   backupPage,
   consolidationCandidates,
   entityRelPath,
+  mtimeMs,
   newestWikiMtime,
   rewritePage,
   shouldConsolidate,
   upsertEntity,
+  withWikiLock,
   type EntitySection,
   type UpsertResult,
 } from "./core/wiki.js"
@@ -196,6 +198,8 @@ export interface ConsolidatePass {
   readonly maxLines: number
   /** The librarian session that received the pass: only its going idle ends the pass. */
   readonly sessionID?: string
+  /** 2.3: page (`entities/X.md`) → mtime right after this pass's own rewrite. A later rewrite of it is checked against that too. */
+  touched?: Record<string, number>
 }
 
 /** Estado del pase de consolidación en este proceso: último pase y el pase en vuelo. */
@@ -327,6 +331,14 @@ export function defaultConsolidateCell(): ConsolidateCell {
   const holder = globalThis as Record<symbol, ConsolidateCell | undefined>
   holder[CONSOLIDATE_KEY] ??= {}
   return holder[CONSOLIDATE_KEY]!
+}
+
+/**
+ * Is a consolidation pass in flight in this process (not expired)? The memory sync skips its cycle while it is
+ * (docs/design/MEMORY-SYNC.md, step 0). Process-local: a pass running in another process is not seen here.
+ */
+export function isConsolidationActive(now: number = Date.now(), cell: ConsolidateCell = defaultConsolidateCell()): boolean {
+  return cell.active !== undefined && now - cell.active.at <= REQUEST_TTL_MS
 }
 
 /**
@@ -583,15 +595,25 @@ export function createLearnController(deps: LearnDeps): LearnController {
       const dropped = droppedSourceTags(readFileSync(join(wiki.dir, path), "utf8"), trimmed)
       if (dropped) return `error: ${dropped}`
       try {
-        const result = rewritePage(wiki.dir, path, `${trimmed}\n`, new Date(now))
-        appendLedger(dir, {
-          ts: now,
-          op: "consolidate",
-          path: join(wiki.dir, result.path),
-          ...(result.backup ? { backup: join(wiki.dir, result.backup) } : {}),
-          note: reason,
+        return withWikiLock(wiki.dir, () => {
+          // 2.3: something else (memory sync, the person) changed the page after the pass started: this pass leaves it
+          // alone (a retry would fail the same way, as the pass start does not move). The next pass sees the new page.
+          // This pass's own earlier rewrite of the page does not count.
+          const since = Math.max(pass.at, pass.touched?.[path] ?? 0)
+          if ((mtimeMs(join(wiki.dir, path)) ?? 0) > since) return `error: ${path} changed during this pass; skip it (a later pass will see the new version). Do not retry. Then reply exactly: ok.`
+          const result = rewritePage(wiki.dir, path, `${trimmed}\n`, new Date(now))
+          const writtenAt = mtimeMs(join(wiki.dir, result.path))
+          appendLedger(dir, {
+            ts: now,
+            op: "consolidate",
+            path: join(wiki.dir, result.path),
+            ...(result.backup ? { backup: join(wiki.dir, result.backup) } : {}),
+            note: reason,
+            ...(writtenAt !== undefined ? { writtenAt } : {}),
+          })
+          pass.touched = { ...pass.touched, [path]: writtenAt ?? now }
+          return `page ${result.path} rewritten (previous copy: ${result.backup ?? "none"}). Then reply exactly: ok.`
         })
-        return `page ${result.path} rewritten (previous copy: ${result.backup ?? "none"}). Then reply exactly: ok.`
       } catch (error) {
         return `error: could not rewrite ${path}: ${String(error)}`
       }
@@ -815,25 +837,30 @@ export function createLearnController(deps: LearnDeps): LearnController {
   function writeEntityPage(name: string, section: EntitySection, line: string, item: StoredProposal, now: number, source: WriteSource): UpsertResult {
     const rel = entityRelPath(name)
     const file = join(wiki.dir, rel)
-    const existed = existsSync(file)
-    const backup = existed ? backupPage(wiki.dir, rel, new Date(now)) : null
-    const result = upsertEntity(wiki.dir, name, section, line, new Date(now), source)
-    if (result.duplicate) {
-      if (backup) rmSync(join(wiki.dir, backup), { force: true })
+    // Copy, write and the mtime read happen under the wiki lock (the sync must not touch the page in between).
+    return withWikiLock(wiki.dir, () => {
+      const existed = existsSync(file)
+      const backup = existed ? backupPage(wiki.dir, rel, new Date(now)) : null
+      const result = upsertEntity(wiki.dir, name, section, line, new Date(now), source)
+      if (result.duplicate) {
+        if (backup) rmSync(join(wiki.dir, backup), { force: true })
+        return result
+      }
+      const writtenAt = mtimeMs(file)
+      appendLedger(dir, {
+        ts: now,
+        op: "wiki",
+        proposalID: item.id,
+        path: file,
+        created: !existed,
+        ...(backup ? { backup: join(wiki.dir, backup) } : {}),
+        note: item.title,
+        source,
+        bullet: result.bullet,
+        ...(writtenAt !== undefined ? { writtenAt } : {}),
+      })
       return result
-    }
-    appendLedger(dir, {
-      ts: now,
-      op: "wiki",
-      proposalID: item.id,
-      path: file,
-      created: !existed,
-      ...(backup ? { backup: join(wiki.dir, backup) } : {}),
-      note: item.title,
-      source,
-      bullet: result.bullet,
     })
-    return result
   }
 
   /**

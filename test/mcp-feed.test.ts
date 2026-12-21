@@ -131,7 +131,7 @@ const daemon = Bun.serve({
     await callbacksReleased
     return sse(
       [
-        frame({ seq: 41, callback: "cb1", messageID: "m1", method: "POST", size: 4, receivedAt: "2026-12-11T00:00:00Z" }),
+        frame({ seq: 41, callback: "cb_1", name: "hooks", messageID: "m1", method: "POST", size: 4, receivedAt: "2026-12-11T00:00:00Z" }),
       ],
       true,
     )
@@ -237,12 +237,13 @@ async function main() {
   check("el evento tras reconectar lleva truncated", await until(() => delivered("opencode.event").some((p) => p.data.truncated === true)), delivered("opencode.event"))
 
   console.log("\n4. Callbacks: solo referencia, con el token del daemon")
-  send({ id: 7, method: "events/stream", params: { name: "callback.received", arguments: { callback: "cb1" }, cursor: null } })
+  send({ id: 7, method: "events/stream", params: { name: "callback.received", arguments: { callback: "hooks" }, cursor: null } })
   await new Promise((resolve) => setTimeout(resolve, 300))
   releaseCallbacks()
   check("callback.received llega como referencia", await until(() => delivered("callback.received").some((p) => p.data.messageID === "m1")), delivered("callback.received"))
   const ref = delivered("callback.received")[0]
-  check("solo {callback, messageID, method, size, receivedAt}", ref !== undefined && Object.keys(ref.data).sort().join() === "callback,messageID,method,receivedAt,size", ref?.data)
+  check("por nombre: casa el callback llamado hooks", ref?.data.callback === "cb_1" && ref?.data.name === "hooks", ref?.data)
+  check("solo {callback, name, messageID, method, size, receivedAt}", ref !== undefined && Object.keys(ref.data).sort().join() === "callback,messageID,method,name,receivedAt,size", ref?.data)
   check("el daemon recibe el Bearer del daemon.json", callbackAuth.some((h) => h === "Bearer daemon-token-test"), callbackAuth.slice(0, 2))
 
   console.log("\n5. Salida: al cerrar stdin el proceso termina con 0")

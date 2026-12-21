@@ -175,13 +175,13 @@ The hook works both ways:
 | Role | Without asking | Denied (asks the orchestrator instead) |
 | --- | --- | --- |
 | `build` | read, glob, grep, skills, todos, `subagent`, `apex_swarm_models`, inspection commands, project checks | — (force-push, `reset --hard`, `clean`, `rebase`… go back to **ask** even if your config allows them) |
-| `plan` | read, glob, grep, skills, todos, `subagent`, inspection commands | — |
+| `plan` | read, glob, grep, skills, todos, `subagent`, inspection commands | edits outside its plan folders (`~/.opencode/plan` and, with `plan.projectDir`, `<project>/.opencode/plan`) |
 | `explore` | read, glob, grep, skills, inspection commands | edits, other shell commands, redirections, web (that is `researcher`'s lane) |
 | `researcher` | as `explore`, plus web and package-registry queries (`npm view`, `pip show`…) | edits, other shell commands |
-| `observer` | as `explore` | edits, other shell commands, redirections |
-| `oracle` | as `explore`, plus web and project checks (tests, typecheck, lint) | edits, other shell commands (`sed -i` included) |
-| `fixer` | edits inside the project, inspection commands, project checks | git that changes the repository (`commit`, `push`, `checkout`…: that is `git-ops`' lane) |
-| `git-ops` | inspection commands, read-only `gh` (`pr view`, `run list`, `pr checks`…) | — (editing files and destructive git **ask**) |
+| `observer` | as `explore` | edits, other shell commands, redirections, web |
+| `oracle` | as `explore`, plus web and project checks (tests, typecheck, lint) | edits, other shell commands (`sed -i` included); web with `strictLanes` |
+| `fixer` | edits inside the project, inspection commands, project checks | git that changes the repository (`commit`, `push`, `checkout`…) and publishing (`npm publish`…): that is `git-ops`' lane; web |
+| `git-ops` | inspection commands, read-only `gh` (`pr view`, `run list`, `pr checks`…) | file edits (`fixer`'s lane), web; with `strictLanes`, any shell command other than `git`, `gh`, package-registry queries and inspection (destructive git **asks**) |
 
 Every subagent is denied `subagent` (no nesting), `question` (it does not ask the user directly) and
 `apex_swarm_models`. Inspection commands are read-only ones such as `git log/show/diff/blame/status`, `rg`, `grep`,
@@ -194,6 +194,14 @@ decisions also show up in `apex_guard_report`, with the rule labelled `swarm: �
 
 ```jsonc
 "swarm": { "autoAllow": false }   // only tighten, never lift
+```
+
+`swarm.strictLanes` (default `false`) tightens two lanes further: `oracle` loses the web, so external research goes
+through `researcher`, and the `git-ops` shell is limited to `git`, `gh`, package-registry queries and inspection
+commands. Force-push, `reset --hard`, `clean`, `rebase` and the other destructive git commands still ask.
+
+```jsonc
+"swarm": { "strictLanes": true }
 ```
 
 ## When a subagent needs something

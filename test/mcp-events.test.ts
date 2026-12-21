@@ -199,6 +199,30 @@ async function main() {
     h.events.close()
   }
 
+  console.log("\n6b. callback.received por id o por nombre (id y nombre distintos)")
+  {
+    const ingest = (events: { ingestCallback: (data: Record<string, unknown>) => void }) => {
+      events.ingestCallback({ callback: "cb_1", name: "hooks", messageID: "m2", method: "POST", size: 1, receivedAt: "t" })
+      events.ingestCallback({ callback: "cb_2", name: "other", messageID: "m3", method: "POST", size: 1, receivedAt: "t" })
+      events.ingestCallback({ callback: "cb_1", messageID: "m4", method: "POST", size: 1, receivedAt: "t" })
+    }
+    const messageIDs = (out: Array<Record<string, any>>) =>
+      delivered(out).filter((p) => p.name === "callback.received").map((p) => p.data.messageID).join()
+    for (const [id, arg, expected] of [
+      [33, "cb_1", "m2,m4"],
+      [34, "hooks", "m2"],
+      [35, "other", "m3"],
+      [36, "nadie", ""],
+    ] as const) {
+      const h = harness()
+      stream(h.events, id, "callback.received", { callback: arg })
+      ingest(h.events)
+      await h.events.flush()
+      check(`callback=${arg} entrega ${expected || "nada"} (mensajes sin nombre casan por id)`, messageIDs(h.out) === expected, messageIDs(h.out))
+      h.events.close()
+    }
+  }
+
   console.log("\n7. Redacción no disponible: no se entrega nada")
   {
     const h = harness({ down: true })

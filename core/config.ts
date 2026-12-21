@@ -192,6 +192,7 @@ export interface ApexConfig {
   browser: z.infer<typeof browserConfigSchema>
   swarm: z.infer<typeof swarmConfigSchema>
   idleCompact: z.infer<typeof idleCompactConfigSchema>
+  memorySync: z.infer<typeof memorySyncConfigSchema>
   notes?: z.infer<typeof notesConfigSchema>
   plan: z.infer<typeof planConfigSchema>
   tour: z.infer<typeof tourConfigSchema>
@@ -643,6 +644,8 @@ const swarmConfigSchema = z.object({
   resumeOnQuota: z.boolean().default(true),
   // Sube de "ask" a "allow" lo inocuo de cada rol (inspección, web de researcher, edición de fixer).
   autoAllow: z.boolean().default(true),
+  // Carriles estrictos: oracle sin web y la shell de git-ops solo con git, gh, consultas de paquetes e inspección.
+  strictLanes: z.boolean().default(false),
   // Lo que guarda el orquestador; por defecto <XDG_STATE_HOME>/opencode/apex-swarm.json.
   stateFile: z.string().optional(),
   // Low-risk exploration (METRICS §7, F4): sends a share of `low` delegations to the next candidate. Off by default.
@@ -678,6 +681,41 @@ const idleCompactConfigSchema = z.object({
   afterMinutes: z.number().positive().default(50),
   // Tamaño del contexto del último mensaje completado (entrada + caché + salida); sin recuento, compacta igual.
   minContextTokens: z.number().int().nonnegative().optional(),
+})
+
+// Memory sync (memory-sync.ts, docs/MEMORY-SYNC.md): keeps the wiki in a git repo the person chooses.
+// Only regex checks here (the settings page reads the zod shape); credentials in a URL never pass.
+const SYNC_HOST = "[A-Za-z0-9][A-Za-z0-9.-]*|\\[[0-9A-Fa-f:.]+\\]"
+const SYNC_REPO_PATTERNS: readonly RegExp[] = [
+  // https://host[:port]/path, no user, no token
+  new RegExp(`^https://(?:${SYNC_HOST})(?::\\d+)?/\\S+$`),
+  // ssh://[user@]host[:port]/path (a user is fine, a password is not)
+  new RegExp(`^ssh://(?:[A-Za-z0-9._-]+@)?(?:${SYNC_HOST})(?::\\d+)?/\\S+$`),
+  // file:///path (tests, local mirrors)
+  /^file:\/\/[^\s@]*\/\S+$/,
+  // scp style: git@host:owner/repo.git
+  new RegExp(`^[A-Za-z0-9][A-Za-z0-9._-]*@(?:${SYNC_HOST}):\\S+$`),
+]
+
+/** Why a `memorySync.repo` value is refused, or undefined when it is allowed. */
+export function memorySyncRepoError(repo: string): string | undefined {
+  if (/[\s\u0000-\u001f]/.test(repo)) return "must not contain spaces or control characters"
+  if (/^[a-z][a-z0-9+.-]*:\/\/[^/]*:[^/@]*@/i.test(repo) || /^https:\/\/[^/]*@/i.test(repo)) return "must not carry credentials (user:password or token in the URL): use the machine's own git credentials"
+  return SYNC_REPO_PATTERNS.some((pattern) => pattern.test(repo)) ? undefined : "must be git@host:path, ssh://…, https://… (no credentials) or file://…"
+}
+
+const memorySyncConfigSchema = z.object({
+  // Required when modules.memorySync is on (checked when the module loads).
+  repo: z
+    .string()
+    .refine((value) => memorySyncRepoError(value) === undefined, { message: "memorySync.repo: git@host:path, ssh://…, https://… without credentials, or file://…" })
+    .optional(),
+  branch: z.string().regex(/^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._/-]*$/, "branch name").default("main"),
+  // Subdirectory of the repo that holds the wiki: relative, no `..`.
+  dir: z.string().regex(/^(?![A-Za-z]:)(?!\/)(?!(?:.*\/)?\.\.(?:\/|$))[^\\\s]+$/, "relative path without ..").default("wiki"),
+  intervalMinutes: z.number().min(5).default(15),
+  // Name of this machine in commits (`apex-sync <apex@machine>`); default os.hostname().
+  machine: z.string().min(1).max(64).optional(),
 })
 
 // Permisos dinámicos (core/grants.ts). ttlDays 0 = sin caducidad; la caducidad es deslizante.
@@ -862,6 +900,7 @@ export const apexConfigSchema = z.object({
   grants: grantsConfigSchema.default(() => grantsConfigSchema.parse({})),
   swarm: swarmConfigSchema.default(() => swarmConfigSchema.parse({})),
   idleCompact: idleCompactConfigSchema.default(() => idleCompactConfigSchema.parse({})),
+  memorySync: memorySyncConfigSchema.default(() => memorySyncConfigSchema.parse({})),
   notes: notesConfigSchema.default(() => notesConfigSchema.parse({})),
   plan: planConfigSchema.default(() => planConfigSchema.parse({})),
   tour: tourConfigSchema.default(() => tourConfigSchema.parse({})),
@@ -894,6 +933,8 @@ export const apexConfigSchema = z.object({
       swarm: z.boolean().optional(),
       // Desactivado por defecto: compacta las sesiones raíz tras `idleCompact.afterMinutes` inactivas.
       idleCompact: z.boolean().optional(),
+      // Off by default: syncs the wiki with a git repo (`memorySync`, docs/MEMORY-SYNC.md). Sensitive.
+      memorySync: z.boolean().optional(),
       // Activado por defecto desde 2.0 (index.ts): lista de tareas del plan, mantenida por apex (plan.ts). `false` lo apaga.
       plan: z.boolean().optional(),
       // Desactivado por defecto: texto, RPC `apex-ui` y formularios de decisión (ui.ts, docs/design/UI.md).
@@ -1230,6 +1271,8 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   "modules.events",
   "modules.extras",
   "modules.browser",
+  // Memory leaves the machine and synced orders become standing instructions everywhere (docs/MEMORY-SYNC.md)
+  "modules.memorySync",
   // Whole blocks
   "redact",
   "cred",
@@ -1237,6 +1280,7 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   "advisor",
   "grants",
   "extras",
+  "memorySync",
   // Parts of blocks
   "events.server",
   "events.tools",

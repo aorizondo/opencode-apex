@@ -39,6 +39,7 @@ import { register as registerAgentRequest } from "./agent-request.js"
 import { register as registerSwarm, ROLES as SWARM_ROLES } from "./swarm.js"
 import { technicalSpecs } from "./core/advisor-failover.js"
 import { register as registerIdleCompact } from "./idle-compact.js"
+import { register as registerMemorySync } from "./memory-sync.js"
 import { register as registerPlan, type PanelOptions } from "./plan.js"
 import { register as registerUi } from "./ui.js"
 import { registerMaintenance } from "./maintenance.js"
@@ -74,7 +75,7 @@ import { enableStats } from "./core/tour-stats.js"
 const SWARM_SUBAGENTS = SWARM_ROLES.filter((role) => role.mode === "subagent").map((role) => role.id)
 
 // Plugin version
-const VERSION = "2.3.1"
+const VERSION = "2.3.2"
 
 interface ModuleConfigs {
   redact: RedactConfig & { enabled: boolean }
@@ -283,6 +284,8 @@ export default Plugin.define({
             advisor: moduleConfigs.advisor.enabled,
             plan: planOn,
           },
+          // Same condition as registerPlanPath below: the plan role may also write in <project>/.opencode/plan.
+          planProjectDir: validatedConfig.plan?.projectDir !== false,
           // Modelos técnicos que el mantenimiento revisa: solo los de los módulos encendidos (advisor; bibliotecario con aprendizaje).
           technical: technicalSpecs({
             advisorOn: moduleConfigs.advisor.enabled,
@@ -332,6 +335,14 @@ export default Plugin.define({
           ...(validatedConfig.idleCompact ?? {}),
           ...(beforeCompact ? { beforeCompact } : {}),
           ...(deliver ? { deliver } : {}),
+        })
+      }
+
+      // Opt-in: keeps the wiki in a git repo shared with other machines (memory-sync.ts, docs/MEMORY-SYNC.md).
+      if (validatedConfig.modules?.memorySync ?? false) {
+        yield* registerMemorySync(ctx, {
+          ...(validatedConfig.memorySync ?? {}),
+          wikiDir: moduleConfigs.advisor.learn?.wiki?.dir ?? defaultWikiDir(),
         })
       }
 

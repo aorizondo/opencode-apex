@@ -131,7 +131,7 @@ Set these in `<config>/opencode/opencode-apex.jsonc` or in the global `opencode.
 Each module has exactly one switch, under `modules`:
 
 ```jsonc
-"modules": { "redact": true, "cred": true, "extras": true, "agentRequest": false, "swarm": true, "idleCompact": false, "events": true, "advisor": true, "guard": true, "browser": false, "tempAccess": true, "endpoints": true, "automations": true }
+"modules": { "redact": true, "cred": true, "extras": true, "agentRequest": false, "swarm": true, "idleCompact": false, "memorySync": false, "events": true, "advisor": true, "guard": true, "browser": false, "tempAccess": true, "endpoints": true, "automations": true }
 ```
 
 | Module | Default when the key is omitted |
@@ -141,6 +141,7 @@ Each module has exactly one switch, under `modules`:
 | `extras` | on (adds nothing unless a preset is on or `extras.mcp` has entries, see [EXTRAS.md](EXTRAS.md)) |
 | `agentRequest` | **off** (sends `agents.<x>.request` headers and body, which OpenCode 2.x drops, see [AGENT-REQUEST.md](AGENT-REQUEST.md)) |
 | `idleCompact` | **off** (compacts idle top-level sessions, see [Idle compact](#idle-compact)) |
+| `memorySync` | **off** (keeps the wiki in a git repo shared with other machines; needs `memorySync.repo`, sensitive key, see [MEMORY-SYNC.md](MEMORY-SYNC.md)) |
 | `plan` | **on** since 2.0; `false` turns it off (task list kept by code from the swarm's delegations, see [Plan](#plan)) |
 | `ui` | **off** (text, the `apex-ui` RPC namespace and OpenCode forms for decisions, see [UI](#ui)) |
 | `swarm` | **on** since 1.6.0; `false` turns it off (build as orchestrator plus specialist subagents with model tiers, see [SWARM.md](SWARM.md)) |
@@ -159,7 +160,7 @@ Each module has exactly one switch, under `modules`:
 
 **Counter (`/apex-grants stats`).** Per project and day (30 days kept): `profile`, `grants`, `advisor` (requests not covered by a grant or the profile that the advisor resolved without reaching you), `you` (requests that reached you), and the answers "once", "always" and "reject" (the labels of the prompt). The last column is the share that never reached you. Counts are flushed at most once a minute, and at shutdown. A flush tries the store lock once and never waits: if it is busy the flush is skipped and the counts stay pending for the next one. A failed attempt also counts as the flush, so it is not retried on every request.
 
-The swarm's options are in [SWARM.md](SWARM.md). Three of them concern quota: `swarm.quotaCooldownMinutes` (default 60) sets how long a provider that ran out of quota or balance stays out of the swarm; `swarm.fallbackProviders` (default `[]`) lists the providers `build` may pick as replacements without asking; `swarm.resumeOnQuota` (default `true`) resumes the root `build` or `plan` session on its new model when its provider runs out. `swarm.autoAllow` (default `true`) lets each role's policy lift harmless calls from `ask` to `allow`; set it to `false` to only tighten (see [SWARM.md § Permissions](SWARM.md#permissions)). `swarm.explore` (`{ "enabled": false, "rate": 0.05 }`) sends a share of `low` delegations to the next candidate model, to measure it; off by default. Case cards and the `/apex-swarm stats` figures cost no model tokens.
+The swarm's options are in [SWARM.md](SWARM.md). Three of them concern quota: `swarm.quotaCooldownMinutes` (default 60) sets how long a provider that ran out of quota or balance stays out of the swarm; `swarm.fallbackProviders` (default `[]`) lists the providers `build` may pick as replacements without asking; `swarm.resumeOnQuota` (default `true`) resumes the root `build` or `plan` session on its new model when its provider runs out. `swarm.autoAllow` (default `true`) lets each role's policy lift harmless calls from `ask` to `allow`; set it to `false` to only tighten (see [SWARM.md § Permissions](SWARM.md#permissions)). `swarm.strictLanes` (default `false`) takes the web from `oracle` and limits the `git-ops` shell to `git`, `gh`, package-registry queries and inspection. `swarm.explore` (`{ "enabled": false, "rate": 0.05 }`) sends a share of `low` delegations to the next candidate model, to measure it; off by default. Case cards and the `/apex-swarm stats` figures cost no model tokens.
 
 There is no `<module>.enabled` key. A legacy `events.enabled` is ignored and logs a
 warning. So does `events.listener`: the HTTP listener was removed in 0.2.0, see

@@ -5,6 +5,60 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.3.2] — 2026-12-20
+
+Hotfix. 2.3.1 was published to npm by hand, without the 2.3.0 changes and without a release. This version contains everything in 2.3.0 plus the 2.3.1 GUI change.
+
+### Changed
+- The GUI is migrated from `.cjs` to `plugin.toml` for OpenCode 2.6.3 and later.
+
+### Included from 2.3.0
+- Memory sync (`modules.memorySync`, default off): several machines share one wiki through a git repo. See [docs/MEMORY-SYNC.md](docs/MEMORY-SYNC.md).
+- One wiki lock around all wiki writers.
+- Mobile support for credential requests (`cred.mobile`).
+- Swarm roles stay in their lanes by default; `swarm.strictLanes` for tighter limits.
+- `callback.received` matches the callback name as well as the id.
+
+## [2.3.1] — 2026-12-17
+
+GUI migration from `.cjs` to `plugin.toml` for OpenCode 2.6.3. Published to npm by hand, without the 2.3.0 changes and without a GitHub Release. Use 2.3.2.
+
+## [2.3.0] — 2026-12-17
+
+Stable release of 2.3.0-beta.1 to 2.3.0-beta.4, with no code changes since beta.4. Highlights, detailed in the beta entries below:
+- Memory sync (`modules.memorySync`, default off): several machines share one wiki through a git repo. See [docs/MEMORY-SYNC.md](docs/MEMORY-SYNC.md).
+- One wiki lock around all wiki writers.
+- Mobile support for credential requests (`cred.mobile`).
+- Swarm roles stay in their lanes by default; `swarm.strictLanes` for tighter limits.
+- `callback.received` matches the callback name as well as the id.
+
+## [2.3.0-beta.4] — 2026-12-17
+
+### Fixed
+- `callback.received` triggers and subscriptions matched only the callback id, so `args.callback: "<name>"` never fired. They now match the id or the name. Messages carry `name`; stored messages without it still match by id.
+
+## [2.3.0-beta.3] — 2026-12-17
+
+Pre-release (`next`).
+
+### Fixed
+- Memory sync skipped a month log over 64 KB. A month log may now be up to 2 MB; entity pages keep the 64 KB cap.
+
+## [2.3.0-beta.2] — 2026-12-17
+
+Pre-release (`next`).
+
+### Added
+- Memory sync (`modules.memorySync`, default off): keeps the wiki in a git repo you choose so several machines share one memory. Three-way merge per file type (entity pages by section item, log entries, global orders), pushed without force from a bare clone apex owns, with a deletion guard (> 25 % of items or > 3 pages), a secret scan on outgoing files and incoming orders, backoff up to 4 h and a sticky auth-failure state. Runs at startup, every `memorySync.intervalMinutes` (default 15, min 5), 2 minutes after the last wiki write, and with `/memory-sync now|status|force`. `modules.memorySync` and `memorySync` are sensitive keys. See [docs/MEMORY-SYNC.md](docs/MEMORY-SYNC.md).
+- One wiki lock (`withWikiLock`) around wiki writes, so a rewrite, a rollback and the sync apply cannot drop each other's changes.
+
+### Changed
+- The librarian's `rewrite` skips a page that changed during the pass (no retry), and a rollback of a page that changed after apex wrote it removes only the bullet instead of restoring the whole page.
+
+## [2.3.0-beta.1] — 2026-12-16
+
+Pre-release (`next`). Includes the unreleased 2.3.0-beta.0 (mobile credential requests).
+
 ### Added
 - Mobile support for credential requests (`cred.mobile`, default on): the OpenCode mobile app answers `apex_cred_remove`, `apex_cred_reveal` and `apex_cred_proxy_open` with a native form (refusal first, no default), and `apex_cred_add`, `apex_cred_edit` and `apex_cred_show` with a native form plus a one-time page on the tunnel. The page shows a 2-digit code (`00` to `99`) the person types in the form; the daemon verifies it. `cred.mobile.mode` `fallback` (default) or `always`; `cred.mobile.showSeconds`. See [docs/CRED.md](docs/CRED.md#opencode-mobile-app).
 - Inline credential view on Android: the credential request's tool card shows the form as an MCP App (`ui://apex/cred/<viewID>`) while it runs. The native form, with the page link and the code, still opens, so other clients are unchanged. Save goes to `/i/<id>/save` with a per-page token in the POST body; the code is returned only in that response. See [docs/CRED.md](docs/CRED.md#inline-view-android).
@@ -21,6 +75,15 @@ All notable changes to `opencode-apex`. Format based on
 - Automatic apex messages no longer show as user bubbles in Desktop or the TUI. Notes for the model (the memory nudge and dumps, plan reminders, parallel-session notices, hints, wiki recall, event and quota-failover notes) are description-less synthetic messages: the model reads them, the person sees nothing. Replies to commands you type (`/apex-plan`, `/learn-*`, `/advisor-stats`, `/apex-guard`) stay visible.
 - The tour's first-run notice and the notice that apex removed a broad saved rule (`/apex-grants`) go to the plugin log only (`[apex.tour]`, `[apex.grants]`). Unfinished-step and background-process reminders no longer send a copy to you; the model still gets them.
 - Advisor and librarian sessions send no phone pushes, except for a form or permission that needs you. Each of their passes ends with the session marked read and archived (`advisor.markRead`, default `true`), whatever the result. Before, only an answered advisor turn was marked read.
+- `swarm.strictLanes` (default `false`): `oracle` loses the web (external research goes to `researcher`), and the `git-ops` shell is limited to `git`, `gh`, package-registry queries and inspection commands. Destructive git still asks. See [docs/SWARM.md](docs/SWARM.md#permissions).
+
+### Changed
+- Swarm role permissions keep each role in its lane by default, so these rules no longer need `guard.agents` entries in your config:
+  - `plan` does not edit the project: `edit`, `write`, `patch` and `apply_patch` are denied outside `~/.opencode/plan` and, with `plan.projectDir` (default), `<project>/.opencode/plan`. OpenCode's own Plan restriction was undone by a global `edit: allow`, which comes after it.
+  - `observer`, `fixer` and `git-ops` are denied `webfetch` and `websearch` (that is `researcher`'s lane), as `explore` already was.
+  - `fixer` is denied `npm`, `pnpm`, `yarn` and `bun publish` (releases are `git-ops`' lane).
+  - `git-ops` is denied file edits (they asked before; source changes are `fixer`'s lane).
+  If you relied on one of these, allow it again with a `guard.agents` rule: the guard runs after the swarm and has the last word.
 
 ### Security
 - Removed the plain-text entry fallback: secret entry no longer opens a native form with a free-text field, because a typed secret became a stored form answer (sent in `form.replied`, possibly in push). Without a desktop, TUI or mobile answer, entry is refused with `no-ui`, or with `no-tunnel` when the phone page cannot be made.

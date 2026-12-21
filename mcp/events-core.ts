@@ -77,8 +77,8 @@ export const EVENT_TYPES = [
   {
     name: "callback.received",
     description:
-      "A callback message arrived (apex_callback_create). Data is a reference only: " +
-      "{ callback, messageID, method, size, receivedAt }. Read the body with apex_callback_read.",
+      "A callback message arrived (apex_callback_create). Args: callback (id or name). Data is a reference only: " +
+      "{ callback, name?, messageID, method, size, receivedAt }. Read the body with apex_callback_read.",
     delivery: ["push"],
     inputSchema: { type: "object", properties: { callback: { type: "string" } } },
     payloadSchema: OBJECT,
@@ -235,7 +235,7 @@ function matchesArgs(name: EventName, args: Record<string, string | boolean>, da
     case "apex.event":
       return (args.source === undefined || data.source === args.source) && (args.type === undefined || data.type === args.type)
     case "callback.received":
-      return args.callback === undefined || data.callback === args.callback
+      return args.callback === undefined || data.callback === args.callback || data.name === args.callback
     case "credentials.changed":
       return (args.action === undefined || data.action === args.action) && (args.name === undefined || data.name === args.name)
   }
@@ -618,8 +618,15 @@ export function createEvents(options: EventsOptions): EventsServer {
       })
     },
     ingestCallback: (data) => {
-      const { callback, messageID, method, size, receivedAt } = data
-      publish("callback.received", { callback, messageID, method, size, receivedAt })
+      const { callback, name, messageID, method, size, receivedAt } = data
+      publish("callback.received", {
+        callback,
+        ...(typeof name === "string" && name.length > 0 ? { name } : {}),
+        messageID,
+        method,
+        size,
+        receivedAt,
+      })
     },
     markGap: () => {
       gapPending = true

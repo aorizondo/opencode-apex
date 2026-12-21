@@ -116,6 +116,8 @@ export interface SwarmConfig {
   readonly stateFile?: string
   /** Subir de `ask` a `allow` lo inocuo de cada rol (por defecto sí). Con false el hook solo endurece. */
   readonly autoAllow?: boolean
+  /** Carriles estrictos (por defecto no): oracle sin web y la shell de git-ops solo con git, gh, consultas de paquetes e inspección. */
+  readonly strictLanes?: boolean
   /** Low-risk exploration (METRICS §7, F4). Off by default. */
   readonly explore?: { readonly enabled?: boolean; readonly rate?: number }
 }
@@ -449,6 +451,8 @@ export function register(
   options: {
     config: SwarmConfig
     modules: { events: boolean; endpoints: boolean; guard: boolean; advisor: boolean; plan?: boolean }
+    /** `plan.projectDir`: el rol plan también escribe en `<proyecto>/.opencode/plan` (por defecto sí). */
+    planProjectDir?: boolean
     /** `advisor.model` y `advisor.librarian.model` (la configuración cruda): su mantenimiento va con el del enjambre. */
     technical?: { advisor?: string | readonly string[]; librarian?: string | readonly string[] }
   },
@@ -552,7 +556,7 @@ export function register(
 
     // Solo los roles activos: uno desactivado vuelve a lo que diga OpenCode.
     const projectDir = ctx.location?.directory ?? process.cwd()
-    const allPolicies = rolePolicies(projectDir)
+    const allPolicies = rolePolicies(projectDir, { planProjectDir: options.planProjectDir ?? true, strictLanes: config.strictLanes ?? false })
     const policies = Object.fromEntries(roles.map((role) => [role.id, allPolicies[role.id] ?? []]))
     const policyOptions = { projectDir, home: homedir(), autoAllow: config.autoAllow ?? true }
     // Envuelto como en guard.ts: un fallo aquí no debe cortar los hooks de detrás.

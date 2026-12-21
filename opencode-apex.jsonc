@@ -31,7 +31,7 @@
   // Modules: turn each one on or off.
   // SINGLE SWITCH: it lives ONLY here — there is no <module>.enabled.
   // An omitted key means the module's default: all ON except agentRequest, guard,
-  // browser, ui and idleCompact (OFF).
+  // browser, ui, idleCompact and memorySync (OFF).
   // --------------------------------------------------------------------------
   "modules": {
     "redact": true,
@@ -49,6 +49,8 @@
     "ui": false,
     // Compacts idle root sessions after idleCompact.afterMinutes
     "idleCompact": false,
+    // Keeps the wiki in a git repo shared with other machines; needs "memorySync.repo" (docs/MEMORY-SYNC.md)
+    "memorySync": false,
     // RPC event ingestion: callbacks, webhooks, subscriptions (see "events" below)
     "events": true,
     "advisor": true,
@@ -63,6 +65,20 @@
     // `apex` MCP server (MCP Events): events.ingest as a trigger for OpenCode automations
     "automations": true
   },
+
+  // --------------------------------------------------------------------------
+  // memorySync — share the wiki (agent memory) with other machines through a git repo.
+  // Needs modules.memorySync: true. Sensitive: read only from the GLOBAL file.
+  // Auth is the machine's own git setup (ssh keys, credential helper); never put a token in the URL.
+  // Run consolidation (/learn-consolidate) on ONE machine only. Docs: docs/MEMORY-SYNC.md
+  //
+  // "memorySync": {
+  //   "repo": "git@github.com:you/apex-memory.git",  // required; git@…, ssh://…, https://… (no credentials), file://…
+  //   "branch": "main",
+  //   "dir": "wiki",             // folder of the repo that holds the wiki; relative, no ..
+  //   "intervalMinutes": 15,     // minimum 5; it also runs 2 min after the last wiki write
+  //   "machine": "pc"            // name in commits; default: hostname (set it in Docker)
+  // },
 
 
   // --------------------------------------------------------------------------

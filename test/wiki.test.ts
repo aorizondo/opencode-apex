@@ -197,5 +197,72 @@ try {
   })())
 }
 
+{
+  console.log("\n## 2.3: withWikiLock (entre procesos)")
+  const LW = await import(`${APEX}/core/wiki.ts`)
+  const ld = mkdtempSync(join(tmpdir(), "apex-wiki-lock-"))
+  try {
+    const started = Date.now()
+    const nested = LW.withWikiLock(ld, () => LW.withWikiLock(ld, () => LW.upsertEntity(ld, "Anidada", "facts", "Sin espera doble", new Date(), "agent").created))
+    check("bloqueo reentrante: la sección anidada no espera", nested === true && Date.now() - started < 5_000, String(Date.now() - started))
+    check("el bloqueo se suelta al salir", !existsSync(join(ld, ".wiki.lock")))
+
+    // Varios procesos a la vez: cada upsert lee, cambia y escribe la misma página. Sin bloqueo se pierden líneas.
+    const PROCS = 3
+    const PER = 30
+    const upsertCode = `(async () => { const W = await import(${JSON.stringify(`${APEX}/core/wiki.ts`)}); for (let i = 0; i < ${PER}; i++) W.upsertEntity(${JSON.stringify(ld)}, "Carrera", "facts", "Linea " + process.env.PROC + "-" + i, new Date(), "agent") })()`
+    // Every child gets a hard timeout: a hang is killed and fails the check instead of blocking the suite.
+    const CHILD_TIMEOUT_MS = 30_000
+    const runChild = async (child: { exited: Promise<number>; kill(): void }) => {
+      let killed = false
+      const killer = setTimeout(() => {
+        killed = true
+        child.kill()
+      }, CHILD_TIMEOUT_MS)
+      const code = await child.exited
+      clearTimeout(killer)
+      return { code, killed }
+    }
+    const children = Array.from({ length: PROCS }, (_, p) =>
+      Bun.spawn([process.execPath, "-e", upsertCode], { env: { ...process.env, PROC: String(p) }, stdout: "ignore", stderr: "pipe" }),
+    )
+    const results = await Promise.all(children.map(runChild))
+    const carrera = readFileSync(join(ld, "entities", "Carrera.md"), "utf8")
+    const written = carrera.split("\n").filter((line) => line.startsWith("- Linea ")).length
+    check("procesos concurrentes con upsert: ninguna línea se pierde", results.every((r) => r.code === 0 && !r.killed) && written === PROCS * PER, `codes=${results.map((r) => r.code)} written=${written}`)
+
+    // Cross-process append vs. locked rewrite. Both sides pause 1-5 ms between lock acquisitions so neither starves the other.
+    const CHILD = 30
+    const PARENT = 30
+    const seed = LW.appendLog(ld, "Semilla", new Date(2026, 11, 9, 9, 0))
+    const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+    const jitter = () => 1 + Math.floor(Math.random() * 5)
+    const appendCode = `(async () => { const W = await import(${JSON.stringify(`${APEX}/core/wiki.ts`)}); const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); for (let i = 0; i < ${CHILD}; i++) { W.appendLog(${JSON.stringify(ld)}, "Hija " + i, new Date(2026, 11, 9, 10, 0)); pause(1 + Math.floor(Math.random() * 5)) } })()`
+    const appender = Bun.spawn([process.execPath, "-e", appendCode], { stdout: "ignore", stderr: "pipe" })
+    const appending = runChild(appender)
+    let rewrites = 0
+    for (let i = 0; i < PARENT; i++) {
+      LW.withWikiLock(ld, () => LW.rewritePage(ld, seed, readFileSync(join(ld, seed), "utf8"), new Date(2026, 11, 9, 11, 0)))
+      rewrites++
+      await pause(jitter())
+    }
+    const appended = await appending
+    const hijas = (readFileSync(join(ld, seed), "utf8").match(/· Hija \d+$/gm) ?? []).length
+    check("append entre procesos con reescrituras por el bloqueo: ninguna entrada se pierde", appended.code === 0 && !appended.killed && hijas === CHILD && rewrites === PARENT, `exit=${appended.code} killed=${appended.killed} hijas=${hijas} rewrites=${rewrites}`)
+
+    // In-process: appends and locked rewrites alternate; no append is lost.
+    const IN = 30
+    const inRel = LW.appendLog(ld, "Semilla interna", new Date(2026, 10, 9, 9, 0))
+    for (let i = 0; i < IN; i++) {
+      LW.appendLog(ld, "Interna " + i, new Date(2026, 10, 9, 10, 0))
+      LW.withWikiLock(ld, () => LW.rewritePage(ld, inRel, readFileSync(join(ld, inRel), "utf8"), new Date(2026, 10, 9, 11, 0)))
+    }
+    const interna = (readFileSync(join(ld, inRel), "utf8").match(/· Interna \d+$/gm) ?? []).length
+    check("alternancia en proceso (append y reescritura por el bloqueo): ninguna entrada se pierde", interna === IN, `interna=${interna}`)
+  } finally {
+    rmSync(ld, { recursive: true, force: true })
+  }
+}
+
 console.log(`\n${passed} pasan, ${failed} fallan`)
 if (failed > 0) process.exit(1)

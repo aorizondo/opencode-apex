@@ -48,6 +48,8 @@ const GIT_DESTRUCTIVE: readonly string[] = [
 ]
 /** Git que cambia el repositorio: es trabajo de git-ops. */
 const GIT_WRITE: readonly string[] = ["git add*", "git commit*", "git push*", "git pull*", "git merge*", "git rebase*", "git reset*", "git checkout*", "git switch*", "git stash*", "git tag *", "git branch -*", "git cherry-pick*", "git revert*", "git clean*", "git restore*"]
+/** Publicar un paquete: es trabajo de git-ops (releases), como los commits. */
+const PUBLISH_SHELL: readonly string[] = ["npm publish*", "pnpm publish*", "yarn publish*", "yarn npm publish*", "bun publish*"]
 
 const EDIT_ACTIONS = ["edit", "write", "patch", "apply_patch"]
 const WEB_ACTIONS = ["webfetch", "websearch"]
@@ -101,13 +103,27 @@ function readOnly(role: string, extraShell: readonly string[] = []): GuardRule[]
   ]
 }
 
+export interface RolePolicyOptions {
+  /** Plan también escribe en `<proyecto>/.opencode/plan` (`plan.projectDir` con el módulo plan activo). Por defecto sí. */
+  readonly planProjectDir?: boolean
+  /** `swarm.strictLanes`: oracle sin web y la shell de git-ops solo con git, gh, consultas de paquetes e inspección. */
+  readonly strictLanes?: boolean
+}
+
 /**
  * Políticas por rol. `projectDir` acota a fixer: editar dentro del proyecto sube a `allow`;
  * fuera, se queda como venga (normalmente `ask`).
  */
-export function rolePolicies(projectDir: string): RolePolicies {
+export function rolePolicies(projectDir: string, options: RolePolicyOptions = {}): RolePolicies {
   const inside = `${projectDir.replace(/\/+$/, "")}/*`
   const offLane = (lane: string) => `That belongs to ${lane}. ${ESCALATE}`
+  const noWeb = WEB_ACTIONS.map((action) => rule(action, "deny", undefined, offLane("researcher (external docs and libraries)")))
+  // Plan no toca el proyecto: OpenCode le deja escribir solo en su carpeta de planes, pero un `edit: allow` global va
+  // después y lo anula, como en build y los subagentes. El `deny` amplio primero y las carpetas de planes detrás.
+  // `decide` expande `~` con HOME y lo relativo con el proyecto (core/guard.ts, expandResource).
+  const planDirs = ["~/.opencode/plan/*", ...((options.planProjectDir ?? true) ? [".opencode/plan/*"] : [])]
+  const planWhy = `The plan role does not change the project: discuss the plan in the conversation and write it only in a plan folder (.opencode/plan). Implementation belongs to build and fixer.`
+  const strict = options.strictLanes ?? false
   return {
     build: [
       ...allowAll(COMMON_ALLOW),
@@ -118,26 +134,39 @@ export function rolePolicies(projectDir: string): RolePolicies {
       ...shell(CHECK_SHELL, "allow"),
       ...shell(GIT_DESTRUCTIVE, "ask"),
     ],
-    plan: [...allowAll(COMMON_ALLOW), rule("subagent", "allow"), rule(ADVICE_TOOL, "allow"), ...shell(INSPECT_SHELL, "allow")],
-    explore: [
-      ...subagentBase(),
-      ...readOnly("explore"),
-      ...WEB_ACTIONS.map((action) => rule(action, "deny", undefined, offLane("researcher (external docs and libraries)"))),
+    plan: [
+      ...allowAll(COMMON_ALLOW),
+      rule("subagent", "allow"),
+      rule(ADVICE_TOOL, "allow"),
+      ...shell(INSPECT_SHELL, "allow"),
+      ...EDIT_ACTIONS.map((action) => rule(action, "deny", undefined, planWhy)),
+      ...EDIT_ACTIONS.flatMap((action) => planDirs.map((dir) => rule(action, "allow", dir))),
     ],
+    explore: [...subagentBase(), ...readOnly("explore"), ...noWeb],
     researcher: [...subagentBase(), ...readOnly("researcher", PACKAGE_INFO_SHELL), ...allowAll(WEB_ACTIONS)],
-    observer: [...subagentBase(), ...readOnly("observer")],
-    oracle: [...subagentBase(), ...readOnly("oracle", CHECK_SHELL), ...allowAll(WEB_ACTIONS)],
+    observer: [...subagentBase(), ...readOnly("observer"), ...noWeb],
+    oracle: [...subagentBase(), ...readOnly("oracle", CHECK_SHELL), ...(strict ? noWeb : allowAll(WEB_ACTIONS))],
     fixer: [
       ...subagentBase(),
       ...EDIT_ACTIONS.map((action) => rule(action, "allow", inside)),
       ...shell(INSPECT_SHELL, "allow"),
       ...shell(CHECK_SHELL, "allow"),
       ...shell(GIT_WRITE, "deny", offLane("git-ops (commits, branches, history)")),
+      ...shell(PUBLISH_SHELL, "deny", offLane("git-ops (releases and publishing)")),
       ...shell(["git status*", "git log*", "git show*", "git diff*", "git blame*"], "allow"),
+      ...noWeb,
     ],
     "git-ops": [
       ...subagentBase(),
-      ...EDIT_ACTIONS.map((action) => rule(action, "ask")),
+      ...EDIT_ACTIONS.map((action) => rule(action, "deny", undefined, offLane("fixer (source changes)"))),
+      ...noWeb,
+      ...(strict
+        ? [
+            rule("shell", "deny", undefined, `The git-ops role only runs git, gh, package-registry queries and inspection commands. ${ESCALATE}`),
+            ...shell(["git *", "gh *"], "allow"),
+            ...shell(PACKAGE_INFO_SHELL, "allow"),
+          ]
+        : []),
       ...shell(INSPECT_SHELL, "allow"),
       ...shell(GH_READ_SHELL, "allow"),
       ...shell(GIT_DESTRUCTIVE, "ask"),

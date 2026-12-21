@@ -162,11 +162,17 @@ const DESCRIPTIONS: Record<string, string> = {
   "swarm.fallbackProviders": "Providers used when a model is out of quota",
   "swarm.resumeOnQuota": "Resume work when the quota comes back",
   "swarm.autoAllow": "Allow swarm permissions without asking",
+  "swarm.strictLanes": "Strict lanes: oracle without web, git-ops shell limited to git and gh",
   "swarm.stateFile": "File with the swarm state",
   "swarm.explore.enabled": "Enable the explore subagent",
   "swarm.explore.rate": "Share of tasks sent to explore (0 to 1)",
   "idleCompact.afterMinutes": "Idle minutes before a root session is compacted",
   "idleCompact.minContextTokens": "Min context tokens before idle compaction runs",
+  "memorySync.repo": "Git repo that holds the shared memory (git@, ssh://, https:// without credentials)",
+  "memorySync.branch": "Branch of the memory repo",
+  "memorySync.dir": "Folder of the repo that holds the wiki",
+  "memorySync.intervalMinutes": "Minutes between memory syncs (min 5)",
+  "memorySync.machine": "Name of this machine in sync commits (default: hostname)",
   "notes.ephemeral": "Send notes that leave no trace in the session",
   "plan.minSteps": "Min steps a plan needs",
   "plan.closeCheck": "Check the plan before it closes",
@@ -197,6 +203,7 @@ const DESCRIPTIONS: Record<string, string> = {
   "modules.agentRequest": "Module: agent request headers and body",
   "modules.swarm": "Module: swarm of subagents",
   "modules.idleCompact": "Module: compact idle sessions",
+  "modules.memorySync": "Module: sync the wiki with a git repo",
   "modules.plan": "Module: plan task list",
   "modules.ui": "Module: UI forms and the apex-ui RPC",
   "modules.events": "Module: events, webhooks and callbacks",
@@ -231,7 +238,7 @@ const DESCRIPTIONS: Record<string, string> = {
 }
 
 /** Blocks whose change needs the plugin to load again (registration or engine built at load). */
-const RESTART_BLOCKS = ["modules", "redact", "cred", "extras", "events", "browser", "maintenance", "voice"]
+const RESTART_BLOCKS = ["modules", "redact", "cred", "extras", "events", "browser", "maintenance", "voice", "memorySync"]
 
 /** Values never returned by settings.get, whatever the key. */
 const SECRET_PATHS = new Set(["redact.key", "browser.headers", "extras.mcp", "extras.credentialUse.environment", "extras.astGrep.environment"])

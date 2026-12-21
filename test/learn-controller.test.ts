@@ -4,7 +4,7 @@
  * aprobación, la entrega, la vuelta atrás y la conciliación al arrancar.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 
@@ -392,12 +392,28 @@ try {
   check("más líneas que el tope: rechazada", /at most 25/.test(cc.rewrite("lib_1", { path: "entities/Largo.md", content: tooLong, reason: "r" })))
   check("sin motivo: rechazada", /reason is required/.test(cc.rewrite("lib_1", { path: "entities/Largo.md", content: "# Largo\n- x", reason: "" })))
   check("secreto: rechazada por el escáner", /scanner/.test(cc.rewrite("lib_1", { path: "entities/Largo.md", content: "# Largo\n- [SECRET:db]", reason: "r" })))
+  // The page was written before the pass started (NOW): its mtime must not be newer than that.
+  utimesSync(largoPath, new Date(NOW - 60_000), new Date(NOW - 60_000))
   const done = cc.rewrite("lib_1", { path: "entities/Largo.md", content: "# Largo\n- resumido: 30 hechos\n", reason: "condensar" })
   check("con pase vigente: reescribe y guarda copia", /rewritten/.test(done) && readFileSync(largoPath, "utf8") === "# Largo\n- resumido: 30 hechos\n", done)
+  // 2.3: something else (memory sync, the person) touches the page after the pass started: refused, skipped for this pass (no retry).
+  const largoMtime = statSync(largoPath).mtimeMs
+  utimesSync(largoPath, new Date(Date.now() + 60_000), new Date(Date.now() + 60_000))
+  check(
+    "página tocada tras el inicio del pase: rechazada, se salta (sin reintento)",
+    /changed during this pass; skip it.*Do not retry/.test(cc.rewrite("lib_1", { path: "entities/Largo.md", content: "# Largo\n- otra\n", reason: "r" })),
+  )
+  check("la página rechazada no cambia", readFileSync(largoPath, "utf8") === "# Largo\n- resumido: 30 hechos\n")
   const consLedger = S.readLedger(dir).filter((e: { op: string }) => e.op === "consolidate")
   check("registro: op consolidate con la ruta y la copia", consLedger.length === 1 && consLedger[0].path === largoPath && existsSync(consLedger[0].backup))
+  // Restore the mtime the page had before the simulated touch, so the rollback is the path under test.
+  utimesSync(largoPath, new Date(largoMtime), new Date(largoMtime))
   const back = await cc.rollback("wiki")
   check("vuelta atrás: la página vuelve a su versión anterior", /restored/.test(back) && readFileSync(largoPath, "utf8") === largo, back)
+
+  // 2.3: the memory sync defers while a pass is in flight (process-local flag).
+  const passing = { requestID: "consolidate_x", at: NOW, maxLines: 25 }
+  check("isConsolidationActive: pase vigente, y caduca tras una hora", L.isConsolidationActive(NOW, { active: passing }) && !L.isConsolidationActive(NOW + 2 * 60 * 60_000, { active: passing }) && !L.isConsolidationActive(NOW, {}))
 
   // Sin nada que tocar, no se gasta modelo; con la consolidación apagada, no hace nada.
   const quiet = fake({ wiki: { dir: join(dir, "wiki-vacia"), apply: true }, consolidation: {}, settings: settingsOn })
