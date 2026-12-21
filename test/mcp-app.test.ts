@@ -303,6 +303,31 @@ async function main() {
   opencode.stop(true)
 }
 
+console.log("\n8. Vista de credenciales: select de elección, minLength y escape")
+{
+  const { renderCredView } = await import(`${APEX}/mcp/cred-app.ts`)
+  const KINDS = ["http-bearer", "http-basic", "api-key", "generic", "ssh", "database"]
+  const mint = (fields: any[], title = "Add credential: gh") => ({ pageID: "pg_0123456789abcd", origin: "https://r.example", token: "t".repeat(43), title, fields })
+  const html = renderCredView(
+    mint([
+      { key: "kind", title: "Kind", secret: false, required: true, value: "api-key", oneOf: KINDS },
+      { key: "secret", title: "Secret", secret: true, required: true, minLength: 12 },
+    ]),
+  ) as string
+  const selects = [...html.matchAll(/<select data-field="kind"[^>]*>([\s\S]*?)<\/select>/g)]
+  check("kind es un <select> y no un <input>", selects.length === 1 && !/<input[^>]*data-field="kind"/.test(html), html.slice(0, 200))
+  const options = [...(selects[0]?.[1] ?? "").matchAll(/<option value="([^"]+)"/g)].map((m) => m[1])
+  check("el select trae las seis opciones, en orden", JSON.stringify(options) === JSON.stringify(KINDS), options)
+  check("api-key (el valor propuesto) va seleccionada, y solo ella", /<option value="api-key" selected>/.test(html) && (html.match(/ selected>/g) ?? []).length === 1)
+  check("el secreto lleva data-min-length y el script lo comprueba", /<input type="password"[^>]*data-min-length="12"/.test(html) && html.includes("input[data-min-length]"))
+  const bare = renderCredView(mint([{ key: "kind", title: "Kind", secret: false, required: true, oneOf: KINDS }])) as string
+  check("sin value: la primera opción queda seleccionada", /<option value="http-bearer" selected>/.test(bare))
+  const hostile = renderCredView(
+    mint([{ key: "kind", title: "<script>alert(1)</script>", secret: false, required: true, oneOf: ["<script>x", "ok"] }], "<script>alert(2)</script>"),
+  ) as string
+  check("título y opciones con <script> salen escapados", !hostile.includes("<script>alert(1)") && !hostile.includes("<script>x") && hostile.includes("&lt;script&gt;x"), hostile.slice(0, 300))
+}
+
 await main()
 console.log(`\n${passed} ok, ${failed} fallos`)
 process.exit(failed ? 1 : 0)

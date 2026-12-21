@@ -22,6 +22,7 @@ import { callbackCursor, callbackTarget, runSse } from "./feed.js"
 import { createIdleStreams } from "./idle-streams.js"
 import { createEvents, EVENT_EXTENSION, PROTOCOL_VERSION, type RedactAnswer, type RedactRequest } from "./events-core.js"
 import { locationFromSessionBody } from "./session-location.js"
+import { credResource, isCredUri } from "./cred-app.js"
 import {
   PLAN_REFRESH_TOOL,
   PLAN_RESOURCE_INFO,
@@ -114,6 +115,8 @@ function startEventsServer(env: NodeJS.ProcessEnv = process.env) {
         case "resources/templates/list":
           return cacheable({ resourceTemplates: [] })
         case "resources/read":
+          // Vistas de credenciales (ui://apex/cred/<viewID>): no van en resources/list ni en templates/list.
+          if (isCredUri(params.uri)) return cacheable(await credResource(params.uri, home))
           if (params.uri !== PLAN_URI) return send({ id, error: { code: -32002, message: `Resource not found: ${String(params.uri)}` } })
           return cacheable(planResource())
         case "tools/call":

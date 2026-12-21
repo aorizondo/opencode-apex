@@ -45,6 +45,15 @@ export const PAGE_MISSES_PER_MINUTE = 60
 /** Códigos mal escritos que una página admite; el último mata la página. El plugin cuenta lo mismo (core/cred-ui.ts). */
 export const PAGE_MAX_CODE_TRIES = 3
 export const PAGE_BODY_LIMIT = 16_384
+/**
+ * Vistas inline (Android, `mint`) que una página admite en total; la siguiente contesta `cap` (429 en la vista:
+ * «usa el formulario»). Cupo propio: no gasta PAGE_MAX_REBINDS.
+ */
+export const PAGE_INLINE_MINTS = 30
+/** Tokens inline vivos por página (una vista y un re-render en vuelo). Un mint nuevo expulsa al más viejo: 409 `reopened`. */
+export const PAGE_INLINE_TOKENS = 3
+/** Tokens inline inválidos por minuto y página: cupo propio, no comparte el del listener (`/c/`). */
+export const PAGE_INLINE_BAD_PER_MINUTE = 20
 const MINUTE_MS = 60_000
 
 export type PageState = "open" | "bound" | "verified" | "submitted" | "delivered" | "done" | "contested" | "killed" | "closed"
@@ -83,8 +92,20 @@ export interface PageItem {
 
 interface Page {
   readonly id: string
+  /** Identificador de la vista inline (128 bits): lo lleva `ui://apex/cred/<viewID>`; no da ninguna capacidad. */
+  readonly viewID: string
   readonly route: string
   readonly secret: Buffer
+  /** Ya se minteó una vista inline: al cerrarse, queda una lápida (pageID + ruta) para que `status` conteste 410. */
+  minted: boolean
+  /** Tokens inline vivos (32 bytes cada uno; solo en el cuerpo POST), del más viejo al más nuevo. Máximo PAGE_INLINE_TOKENS. */
+  inlineTokens: Buffer[]
+  /** Tokens expulsados por un mint posterior: contestan 409 `reopened`, como las ligaduras de cookie. */
+  inlineRetired: Buffer[]
+  inlineMints: number
+  inlineRequests: number
+  /** Tokens inline inválidos recientes (ventana de un minuto). */
+  readonly inlineBad: number[]
   /** Cookie y CSRF de la ligadura vigente: cambian al volver a ligar una página sin guardar. */
   cookie: string
   csrf: string
@@ -118,12 +139,26 @@ function wipe(page: Page): void {
   page.values = null
   page.items = null
   page.secret.fill(0)
+  // Tokens de la vista inline: a cero, también los anteriores.
+  for (const token of page.inlineTokens) token.fill(0)
+  page.inlineTokens = []
+  for (const token of page.inlineRetired) token.fill(0)
+  page.inlineRetired = []
 }
 
 function secretEquals(expected: Buffer, given: string): boolean {
   if (given.length !== 43) return false
   const raw = Buffer.from(given, "base64url")
   return raw.length === expected.length && timingSafeEqual(raw, expected)
+}
+
+/** Índice del token que coincide, o -1. Compara con todos (sin salir al primero): el tiempo no depende de la posición. */
+function matchIndex(tokens: readonly Buffer[], given: string): number {
+  let found = -1
+  tokens.forEach((token, index) => {
+    if (secretEquals(token, given)) found = index
+  })
+  return found
 }
 
 function sameText(a: string, b: string): boolean {
@@ -150,6 +185,10 @@ function takeSlot(hits: number[], limit: number, now: number): boolean {
 
 /** Ruta `/c/<id>.<secreto>` con sufijo opcional (`/status`, `/data`, `/save`). */
 const PAGE_PATH = /^\/c\/([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{43})(?:\/(status|data|save))?$/
+/** Ruta de la vista inline: `/i/<pageID>/save` o `/i/<pageID>/status`. Sin cookie; el token va en el cuerpo. */
+const INLINE_PATH = /^\/i\/([A-Za-z0-9_-]{16})\/(status|save)$/
+/** Cabeceras CORS de /i/: la vista corre con Origin `null` (iframe sandbox); sin credenciales. */
+const INLINE_CORS = { "access-control-allow-origin": "null", vary: "Origin" }
 
 export function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] ?? char)
@@ -175,6 +214,13 @@ export function renderPage(page: Pick<Page, "kind" | "title" | "code" | "labels"
   const inputs = page.fields
     .map((field) => {
       const attrs = `name="${e(field.key)}" data-field="${e(field.key)}" autocomplete="off" autocapitalize="off" spellcheck="false"${field.required ? " required" : ""}`
+      if (field.oneOf) {
+        // Valores permitidos: un desplegable con todos; el valor por defecto va seleccionado. El servidor vuelve a validar.
+        const current = field.value ?? ""
+        const empty = field.required ? "" : `<option value=""${current === "" ? " selected" : ""}></option>`
+        const options = field.oneOf.map((option) => `<option value="${e(option)}"${option === current ? " selected" : ""}>${e(option)}</option>`).join("")
+        return `<label>${e(field.title)}<select ${attrs}>${empty}${options}</select></label>`
+      }
       return field.secret
         ? `<label>${e(field.title)}<input type="password" ${attrs}></label>`
         : `<label>${e(field.title)}<input type="text" ${attrs} value="${e(field.value ?? "")}"></label>`
@@ -340,8 +386,20 @@ function cookieOf(request: IncomingMessage): string | undefined {
   return undefined
 }
 
+/** Token de la vista inline del cuerpo JSON (`{ token }`); null si falta o no es texto. */
+function inlineTokenOf(raw: string): string | null {
+  try {
+    const body = JSON.parse(raw) as { token?: unknown } | null
+    return typeof body?.token === "string" ? body.token : null
+  } catch {
+    return null
+  }
+}
+
 export class CredPages {
   readonly #pages = new Map<string, Page>()
+  /** Lápidas de páginas cerradas que tuvieron vista inline: pageID → ruta y plazo. Sin secretos. */
+  readonly #tombs = new Map<string, { route: string; expiresAt: number }>()
   readonly #hits: number[] = []
   readonly #misses: number[] = []
   readonly #now: () => number
@@ -354,21 +412,29 @@ export class CredPages {
     return this.#pages.size
   }
 
-  /** Rutas (host) que el túnel debe publicar mientras haya páginas vivas. */
+  /** Rutas (host) que el túnel debe publicar mientras haya páginas vivas o lápidas de vistas inline. */
   routes(): string[] {
-    return [...this.#pages.values()].map((page) => page.route)
+    return [...this.#pages.values()].map((page) => page.route).concat([...this.#tombs.values()].map((tomb) => tomb.route))
   }
 
   /**
    * Crea una página. El código correcto se genera aquí: el plugin no lo recibe.
    * Devuelve el ID y la ruta (`/c/<id>.<secreto>`); el host lo pone el daemon con la ruta del túnel.
    */
-  create(spec: PageSpec): { id: string; path: string } {
+  create(spec: PageSpec): { id: string; path: string; viewID: string } {
     const id = randomBytes(12).toString("base64url")
+    const viewID = randomBytes(16).toString("base64url")
     const secret = randomBytes(32)
     const code = newCode()
     const page: Page = {
       id,
+      viewID,
+      minted: false,
+      inlineTokens: [],
+      inlineRetired: [],
+      inlineMints: 0,
+      inlineRequests: 0,
+      inlineBad: [],
       route: spec.route,
       secret,
       cookie: randomBytes(32).toString("base64url"),
@@ -390,7 +456,39 @@ export class CredPages {
       items: null,
     }
     this.#pages.set(id, page)
-    return { id, path: `/c/${id}.${secret.toString("base64url")}` }
+    return { id, path: `/c/${id}.${secret.toString("base64url")}`, viewID }
+  }
+
+  /**
+   * Vista inline (Android): mint de un token nuevo para la página, por `viewID`. No cambia la ligadura ni el código y
+   * no gasta PAGE_MAX_REBINDS: tiene su propio cupo (PAGE_INLINE_MINTS). Hasta PAGE_INLINE_TOKENS tokens vivos; el mint
+   * que pasa de ahí expulsa al más viejo, que contesta 409 `reopened`. Solo mientras no se haya guardado nada.
+   */
+  mint(viewID: string): { status: "ok"; id: string; route: string; token: string; title: string; fields: PageField[] } | { status: "not-found" | "saved" | "cap" | "not-entry" } {
+    const page = [...this.#pages.values()].find((candidate) => sameText(candidate.viewID, viewID))
+    const live = page ? this.#live(page.id) : undefined
+    if (!live || TERMINAL.includes(live.state)) return { status: "not-found" }
+    if (live.kind !== "entry") return { status: "not-entry" }
+    // Lo mismo que el guardado inline (409 `saved`): solo `open` o `bound`. Un `verified` sin valores no admite vista.
+    if (live.state !== "open" && live.state !== "bound") return { status: "saved" }
+    if (live.inlineMints >= PAGE_INLINE_MINTS) return { status: "cap" }
+    const token = randomBytes(32)
+    live.inlineTokens.push(token)
+    while (live.inlineTokens.length > PAGE_INLINE_TOKENS) live.inlineRetired.push(live.inlineTokens.shift() as Buffer)
+    live.inlineMints++
+    live.minted = true
+    return {
+      status: "ok",
+      id: live.id,
+      route: live.route,
+      token: token.toString("base64url"),
+      title: live.title,
+      // Solo metadatos: los valores (incluido un prefijo de campo) no salen por la vista. Excepción: la opción
+      // propuesta de un campo de elección no secreto (p. ej. Kind), si está en la lista, para preseleccionarla.
+      fields: live.fields.map(({ value, ...field }) =>
+        !field.secret && field.oneOf !== undefined && value !== undefined && field.oneOf.includes(value) ? { ...field, value } : { ...field },
+      ),
+    }
   }
 
   /** Estado de una página, o null si no existe (cerrada, caducada o nunca creada). */
@@ -441,10 +539,12 @@ export class CredPages {
     this.#pages.delete(id)
     wipe(page)
     page.state = "closed"
+    // Con vista inline, la lápida (pageID + ruta, sin secretos) deja que `status` conteste 410 hasta el plazo.
+    if (page.minted) this.#tombs.set(id, { route: page.route, expiresAt: page.expiresAt })
     return true
   }
 
-  /** Quita las caducadas. Devuelve cuántas quitó (el daemon actualiza las rutas si hubo alguna). */
+  /** Quita las caducadas (páginas y lápidas). Devuelve cuántas páginas quitó (el daemon actualiza las rutas si hubo alguna). */
   sweep(): number {
     const now = this.#now()
     let removed = 0
@@ -453,6 +553,7 @@ export class CredPages {
       this.close(page.id)
       removed++
     }
+    for (const [id, tomb] of [...this.#tombs]) if (tomb.expiresAt <= now) this.#tombs.delete(id)
     return removed
   }
 
@@ -482,8 +583,10 @@ export class CredPages {
     const miss = (): void => (takeSlot(this.#misses, PAGE_MISSES_PER_MINUTE, now) ? json(response, 404, { error: "not found" }) : json(response, 429, { error: "too many requests" }))
 
     const url = new URL(request.url ?? "/", "https://page.invalid")
-    const match = PAGE_PATH.exec(url.pathname)
     const method = request.method ?? "GET"
+    const inline = INLINE_PATH.exec(url.pathname)
+    if (inline) return this.#inline(request, response, inline[1] ?? "", inline[2] ?? "", method, now)
+    const match = PAGE_PATH.exec(url.pathname)
     if (!match) return miss()
     const [, id = "", given = "", sub = ""] = match
     const page = this.#live(id)
@@ -565,6 +668,70 @@ export class CredPages {
     }
 
     return json(response, 405, { error: "method not allowed" })
+  }
+
+  /** Solo para pruebas: ¿la página conserva algún token de vista inline? (tras cerrar, ninguno). */
+  inlineTokenHeld(id: string): boolean {
+    return (this.#pages.get(id)?.inlineTokens.length ?? 0) > 0
+  }
+
+  /**
+   * Vista inline (Android): `POST /i/<pageID>/save|status` sin cookie. El token va en el cuerpo (text/plain: petición
+   * simple, sin preflight). Origin debe ser `null` (iframe sandbox). Un token válido tiene cupo propio; sin token
+   * válido, la petición cuenta en el listener. El código correcto solo sale en la respuesta de `save`.
+   */
+  async #inline(request: IncomingMessage, response: ServerResponse, id: string, sub: string, method: string, now: number): Promise<void> {
+    const miss = (): void =>
+      takeSlot(this.#misses, PAGE_MISSES_PER_MINUTE, now)
+        ? json(response, 404, { error: "not found" }, INLINE_CORS)
+        : json(response, 429, { error: "too many requests" }, INLINE_CORS)
+    if (method === "OPTIONS") return json(response, 405, { error: "method not allowed" }, INLINE_CORS)
+    if (request.headers.origin !== "null") return json(response, 403, { error: "origin" }, INLINE_CORS)
+    if (method !== "POST") return json(response, 405, { error: "method not allowed" }, INLINE_CORS)
+    if (!String(request.headers["content-type"] ?? "").startsWith("text/plain")) return json(response, 415, { error: "text/plain only" }, INLINE_CORS)
+    const raw = await readBody(request, PAGE_BODY_LIMIT)
+    if (raw === null) return json(response, 413, { error: "too large" }, INLINE_CORS)
+    const token = inlineTokenOf(raw)
+
+    const page = this.#live(id)
+    if (!page) {
+      // Página cerrada con vista inline: la lápida contesta 410 a `status` hasta su plazo (sin secretos que proteger).
+      const tomb = this.#tombs.get(id)
+      if (tomb && sub === "status" && tomb.expiresAt > now) return json(response, 410, { error: "gone" }, INLINE_CORS)
+      return miss()
+    }
+    const host = (request.headers.host ?? "").split(":")[0] ?? ""
+    if (host.split(".")[0] !== page.route) return miss()
+    // Página terminal (contestada, cortada, cerrada o hecha): 410, sin más comparaciones (sus tokens ya están a cero).
+    if (TERMINAL.includes(page.state)) return json(response, 410, { error: "gone" }, INLINE_CORS)
+
+    // Cualquier token vivo vale (status y guardado); se compara con todos, sin salir antes.
+    const valid = token !== null && matchIndex(page.inlineTokens, token) >= 0
+    if (!valid) {
+      // Cupo propio de la página: un token inválido no gasta el del listener (`/c/`).
+      if (!takeSlot(page.inlineBad, PAGE_INLINE_BAD_PER_MINUTE, now)) return json(response, 429, { error: "too many requests" }, INLINE_CORS)
+      if (token !== null && matchIndex(page.inlineRetired, token) >= 0) return json(response, 409, { error: "reopened" }, INLINE_CORS)
+      return json(response, 404, { error: "not found" }, INLINE_CORS)
+    }
+
+    if (sub === "status") {
+      if (!takeSlot(page.polls, PAGE_STATUS_PER_MINUTE, now)) return json(response, 429, { error: "too many requests" }, INLINE_CORS)
+      return json(response, 200, { state: page.state }, INLINE_CORS)
+    }
+
+    page.inlineRequests++
+    if (page.inlineRequests > PAGE_MAX_REQUESTS) return json(response, 429, { error: "too many requests" }, INLINE_CORS)
+    if (page.kind !== "entry") return json(response, 410, { error: "gone" }, INLINE_CORS)
+    // Un solo guardado: después de `open`/`bound` la página ya tiene valores (o están verificados): 409.
+    if (page.state !== "open" && page.state !== "bound") return json(response, 409, { error: "saved" }, INLINE_CORS)
+    const parsed = parseSave(raw, page.fields)
+    if (!parsed) return json(response, 400, { error: "invalid fields" }, INLINE_CORS)
+    // Regla de campo: se responde sin guardar; la vista muestra el mensaje y la persona corrige.
+    const rule = checkFields(parsed, page.fields)
+    if (rule) return json(response, 422, { error: "invalid", ...rule }, INLINE_CORS)
+    page.values = parsed
+    page.state = "submitted"
+    return json(response, 200, { ok: true, code: page.code }, INLINE_CORS)
   }
 
   /** Nada guardado todavía (la página puede volver a ligarse). `verified` cuenta solo si no hay valores. */
@@ -684,6 +851,19 @@ export async function credPagesRoute(
       return { status: 200, body: { status: "no-tunnel" } }
     }
     return { status: 201, body: { status: "ok", id: page.id, url: `https://${route}.${hostname}${page.path}` } }
+  }
+  if (pathname === "/v1/credpages/mint" && method === "POST") {
+    const viewID = typeof body.viewID === "string" && body.viewID.length > 0 && body.viewID.length <= 64 ? body.viewID : null
+    if (!viewID) return { status: 400, body: { error: "invalid viewID" } }
+    const hostname = await env.hostname()
+    if (!hostname) return { status: 200, body: { status: "no-tunnel" } }
+    const minted = pages.mint(viewID)
+    if (minted.status !== "ok") return { status: 200, body: { status: minted.status } }
+    // Metadatos y token de la vista; nunca valores ni el código (la vista pide los campos y el código sale al guardar).
+    return {
+      status: 200,
+      body: { status: "ok", pageID: minted.id, origin: `https://${minted.route}.${hostname}`, token: minted.token, title: minted.title, fields: minted.fields },
+    }
   }
   const parts = pathname.split("/")
   const id = decodeURIComponent(parts[3] ?? "")

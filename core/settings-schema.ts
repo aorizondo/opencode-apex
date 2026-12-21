@@ -41,7 +41,7 @@ const DESCRIPTIONS: Record<string, string> = {
   "cred.approval.minutes": "Minutes an approved credential proxy stays open",
   "cred.approval.uses": "Requests an approved credential proxy allows",
   "cred.mobile.enabled": "Credential forms and one-time page in the OpenCode mobile app",
-  "cred.mobile.mode": "When the mobile app answers credential requests: fallback (no desktop/TUI in 3 s) or always",
+  "cred.mobile.mode": "When the mobile app answers credential requests: fallback (at once when only stale or unfocused apex UIs are on the session, else after 3 s without a claim) or always",
   "cred.mobile.showSeconds": "Seconds the mobile page shows secret values",
   "cred.kdbx.enabled": "Store credentials in a KeePassXC (KDBX) file",
   "cred.kdbx.path": "KDBX file path",

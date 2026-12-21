@@ -776,7 +776,7 @@ console.log("\n[nada persiste; el código correcto no sale del daemon]")
   check("el módulo no toca el disco (sin node:fs)", !/from "node:fs"|require\("fs"\)/.test(source))
   const pages = new CredPages()
   const created = pages.create(entrySpec())
-  check("create solo devuelve ID y ruta", Object.keys(created).sort().join(",") === "id,path")
+  check("create solo devuelve ID, ruta y viewID", Object.keys(created).sort().join(",") === "id,path,viewID")
 }
 
 console.log("\n[validación del cuerpo de create]")
@@ -807,6 +807,42 @@ console.log("\n[HTML]")
   check("un 429 del sondeo no cierra la página", /res\.status === 429\) return;/.test(html))
   const pagePoll = html.slice(html.indexOf("poller = setInterval"))
   check("el sondeo acepta submitted (entrada guardada) y no cierra la página", pagePoll.includes('body.state !== "submitted"'))
+}
+
+console.log("\n[desplegable oneOf]")
+{
+  const kinds = ["api-key", "password", "oauth-token"]
+  const html = renderPage(
+    {
+      kind: "entry",
+      title: "t",
+      code: "48",
+      labels: [],
+      fields: [{ key: "kind", title: "Kind", secret: false, required: true, value: "password", oneOf: kinds }],
+      csrf: "tok",
+      showSeconds: 60,
+    },
+    "nonce2",
+  )
+  const select = /<select [^>]*data-field="kind"[^>]*>([\s\S]*?)<\/select>/.exec(html)
+  const options = [...(select?.[1] ?? "").matchAll(/<option value="([^"]*)"( selected)?>/g)]
+  check("oneOf: un select con todas las opciones", select !== null && options.map((o) => o[1]).join(",") === kinds.join(","), options.map((o) => o[1]))
+  check("oneOf: el valor por defecto va seleccionado", options.filter((o) => o[2] !== undefined).map((o) => o[1]).join(",") === "password", options.map((o) => o[0]))
+  check("oneOf: no hay input para el campo", !/<input[^>]*data-field="kind"/.test(html))
+
+  const hostile = renderPage(
+    {
+      kind: "entry",
+      title: "t",
+      code: "48",
+      labels: [],
+      fields: [{ key: "kind", title: "Kind", secret: false, required: false, oneOf: ["<script>alert(1)</script>"] }],
+      csrf: "tok",
+      showSeconds: 60,
+    },
+    "nonce3",
+  )
+  check("oneOf: una opción con <script> se escapa", !hostile.includes("<script>alert(1)</script>") && hostile.includes('<option value="&lt;script&gt;alert(1)&lt;/script&gt;">'))
 }
 
 

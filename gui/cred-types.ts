@@ -13,6 +13,8 @@ export interface CredRequestField {
   title: string
   secret: boolean
   required?: boolean
+  /** Campo de elección: solo estos valores (select). */
+  oneOf?: string[]
 }
 
 /** Evento `cred.request`: solo metadatos públicos. Nunca valores ni token. */

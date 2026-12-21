@@ -25,7 +25,7 @@
 import plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
 import { CRED_REQUEST_EVENT, CRED_SETTLED_EVENT, RPC_ID } from "./cred-types"
-import type { CredClaimGranted, CredReply } from "./cred-types"
+import type { CredClaimGranted, CredReply, CredRequestField } from "./cred-types"
 
 /** One host editor per input field. A request with more fields than this is cancelled by the server. */
 const MAX_FIELDS = 8
@@ -90,6 +90,8 @@ export function attachCred(ctx: WindowCtx): void {
   let claiming: string | undefined
   let claimSettled = false
   let current: Current | undefined
+  /** Chosen option of each `oneOf` field (select), by field index. Cleared with the editors. */
+  let picks: string[] = []
 
   async function call(c: Current, method: "cred.submit" | "cred.cancel", fields?: Obj): Promise<CredReply> {
     c.answered = true
@@ -109,6 +111,7 @@ export function attachCred(ctx: WindowCtx): void {
     if (c.settled) return
     c.settled = true
     for (const editor of editors.slice(0, c.granted.fields?.length ?? 0)) editor.SetText("")
+    picks = []
     c.shown = undefined
     if (current !== c) return
     current = undefined
@@ -124,7 +127,9 @@ export function attachCred(ctx: WindowCtx): void {
 
   async function save(c: Current): Promise<void> {
     if (c.settled) return
-    const fields = Object.fromEntries((c.granted.fields ?? []).map((field, i) => [field.key, editors[i]?.Text() ?? ""]))
+    const fields = Object.fromEntries(
+      (c.granted.fields ?? []).map((field, i) => [field.key, field.oneOf ? (picks[i] ?? "") : (editors[i]?.Text() ?? "")]),
+    )
     const reply = await call(c, "cred.submit", fields)
     if (c.settled) return
     if (reply.status !== "accepted") {
@@ -176,10 +181,13 @@ export function attachCred(ctx: WindowCtx): void {
     if (!isObj(reply) || reply.status !== "granted" || late) return pump()
     current = { ...next, granted: reply as unknown as CredClaimGranted, shown: undefined, writes: false, error: undefined, settled: false, answered: false }
     // Edit: the claim reply carries the current values (prefill); finish() clears them.
-    ;(current.granted.fields ?? []).forEach((field, i) => editors[i]?.SetText(field.value ?? ""))
+    picks = (current.granted.fields ?? []).map((field) => selectedOf(field))
+    ;(current.granted.fields ?? []).forEach((field, i) => {
+      if (!field.oneOf) editors[i]?.SetText(field.value ?? "")
+    })
     changed.Fire()
     // The first required field still empty (usually the secret), else the first field; same as the TUI.
-    const focusAt = (current.granted.fields ?? []).findIndex((field) => field.required && (field.value ?? "") === "")
+    const focusAt = (current.granted.fields ?? []).findIndex((field) => !field.oneOf && field.required && (field.value ?? "") === "")
     if (current.granted.kind === "entry") editors[Math.max(0, focusAt)]?.Focus()
     Toast.Info(`apex: credential request «${current.granted.name}» above the composer`)
   }
@@ -211,9 +219,33 @@ export function attachCred(ctx: WindowCtx): void {
     ])
   }
 
+  /** The option a `oneOf` field starts on: its proposed value when allowed, else the first option. */
+  function selectedOf(field: CredRequestField & { value?: string }): string {
+    const options = field.oneOf ?? []
+    if (options.includes(field.value ?? "")) return field.value ?? ""
+    return options[0] ?? ""
+  }
+
   /** A field without an editor (beyond MAX_FIELDS) is not drawn: the server rejects it as «missing field». */
   function fieldsOf(c: Current) {
     return (c.granted.fields ?? []).flatMap((field, i) => {
+      if (field.oneOf) {
+        // A choice, never free text: a select of the allowed values.
+        return [
+          ui.col({ gap: 4 }, [
+            ui.text(field.required ? `${field.title} *` : field.title, { size: 12, color: "text-weak" }),
+            ui.select({
+              key: `cred-${i}`,
+              value: picks[i] ?? "",
+              options: field.oneOf.map((value) => ({ value, label: value })),
+              onChange: (event) => {
+                picks[i] = event.value ?? picks[i] ?? ""
+                changed.Fire()
+              },
+            }),
+          ]),
+        ]
+      }
       const editor = editors[i]
       if (!editor) return []
       return [

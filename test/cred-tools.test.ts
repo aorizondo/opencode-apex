@@ -171,6 +171,12 @@ try {
     check("el resultado no trae el secreto", !JSON.stringify(added).includes("ghp-new-secret-42"))
     const askedSecretField = f.calls[0]?.input.fields.find((x: any) => x.key === "secret")
     check("el formulario marca el secreto como secreto", askedSecretField?.secret === true)
+    const askedKindField = f.calls[0]?.input.fields.find((x: any) => x.key === "kind")
+    check(
+      "el formulario pide kind como elección: título Kind y las seis opciones",
+      askedKindField?.title === "Kind" && JSON.stringify(askedKindField?.oneOf) === JSON.stringify(["http-bearer", "http-basic", "api-key", "generic", "ssh", "database"]),
+      askedKindField,
+    )
     f.answers.entry = { status: "submitted", values: { name: "short", kind: "generic", secret: "123" } }
     const short = await tools.run("apex_cred_add", { name: "short" })
     check("secreto corto: refusado, nada guardado", !short.ok && /at least 6/.test(short.message), short)
@@ -179,6 +185,7 @@ try {
     check("cancelar el formulario no guarda", !cancelled.ok && cancelled.cancelled === true)
     const proposed = await tools.run("apex_cred_add", { name: "prop", secret: "proposed-secret-9" })
     check("un secreto propuesto va prefilled al formulario", f.calls.at(-1)?.input.fields.find((x: any) => x.key === "secret")?.value === "proposed-secret-9" && !proposed.ok)
+    check("alta: ningún campo usa keepWhenEmpty", !f.calls.at(-1)?.input.fields.some((x: any) => x.keepWhenEmpty !== undefined))
   }
 
   console.log("\n3. Ediciones: URL, nombre y secreto revocan proxies; las notas no")
@@ -208,6 +215,10 @@ try {
     await tools.run("apex_cred_edit", { name: "editme-renamed" })
     check("secreto nuevo: revoca", f.calls.some((c) => c.port === "proxy.revoke"))
     check("el formulario de edición no muestra el secreto actual", !JSON.stringify(f.calls[0]?.input.fields).includes("editme-secret-value-1"))
+    const editFields: any[] = f.calls[0]?.input.fields ?? []
+    const keptFields = editFields.filter((x) => ["url", "username", "header", "notes"].includes(x.key))
+    check("edición: url, usuario, cabecera y notas conservan el valor si llegan vacíos", keptFields.length === 4 && keptFields.every((x) => x.keepWhenEmpty === true), keptFields)
+    check("edición: el secreto y el nombre no usan keepWhenEmpty", editFields.filter((x) => x.key === "secret" || x.key === "name").every((x) => x.keepWhenEmpty === undefined))
   }
 
   console.log("\n4. Borrar: aprobación de la persona; si no, nada")

@@ -21,8 +21,11 @@ export function credPagesPort(options: { version: string; paths?: DaemonPaths })
   return {
     async create(input) {
       try {
-        const reply = await call<{ status: string; id?: string; url?: string }>("POST", "/v1/credpages", input)
-        if (reply.status === "ok" && reply.id && reply.url) return { status: "ok", id: reply.id, url: reply.url }
+        const reply = await call<{ status: string; id?: string; url?: string; viewID?: string }>("POST", "/v1/credpages", input)
+        if (reply.status === "ok" && reply.id && reply.url) {
+          // viewID: inline view (Android). Optional: an older daemon does not send it.
+          return reply.viewID ? { status: "ok", id: reply.id, url: reply.url, viewID: reply.viewID } : { status: "ok", id: reply.id, url: reply.url }
+        }
         return { status: reply.status === "no-tunnel" ? "no-tunnel" : "error" }
       } catch {
         return { status: "error" }
