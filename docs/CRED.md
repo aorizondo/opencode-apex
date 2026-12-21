@@ -36,7 +36,7 @@ the group `cred.group` (default `credential-use`).
 | --- | --- | --- |
 | `apex_cred_list` | Names, kinds, hosts and usernames. Never a secret. | — |
 | `apex_cred_add` | Adds an entry. The person types the secret (Desktop card, TUI dialog, or the mobile app's page), or checks the one the agent proposes. | Person (form) |
-| `apex_cred_edit` | Changes an entry. An empty secret keeps the current one. | Person (form) |
+| `apex_cred_edit` | Changes an entry. An empty secret keeps the current one. On the phone page and the inline view, which do not show the stored values, an empty URL, username, header or notes also keeps the current value; to clear one of them, edit from the Desktop card or the TUI. | Person (form) |
 | `apex_cred_remove` | Deletes an entry and closes its proxies. | Person (approval) |
 | `apex_cred_show` | Shows secrets **to the person** after they approve it (Deny first), in the Desktop card, the TUI dialog or the mobile app's page, 5 minutes. The model gets counts and missing names only. | Person (approval) |
 | `apex_cred_reveal` | Gives the model the secret's `[SECRET:…]` marker. **Full disclosure**, see below. | Person, each read (Deny first) |
@@ -101,8 +101,27 @@ The first submit or cancel settles the request, and the other UIs close.
 
 `cred.mobile.mode` decides when the phone takes part:
 
-- `fallback` (default): the phone form opens only when no Desktop or TUI claims the request within 3 s.
+- `fallback` (default): the phone form opens by what is on screen (see "Routing by presence" below).
 - `always`: the phone form opens at once, next to them.
+
+### Routing by presence
+
+Each Desktop window, Web tab and TUI reports the session it shows to `ui.presence` (`core/ui-presence.ts`), about
+every 20 s and on every route change. Reports live 45 s; the server keeps them 10 min. Only metadata goes in: client,
+instance, session, directory, whether the window is in the foreground, and the last activity time.
+
+In `fallback` mode, a request on session S is routed by the UIs that show S:
+
+- No report for S at all: the phone form opens only after the 3 s rule, and a UI may still claim. "No report" is unknown,
+  not absence: a UI may not have sent its first report yet.
+- A UI in use (in the foreground, or with input or a route change within 2 minutes): the phone form opens only if no
+  UI claims the request within 3 s.
+- Only stale or unfocused UIs (no report within 45 s, or idle for over 2 minutes): the phone form opens at once, and a
+  UI may still claim. The first answer wins.
+- Without presence data (a test harness that does not attach it): the 3 s rule above.
+
+Desktop reports "focused" as "visible": the plugin API has no window-focus signal, only visibility. The TUI treats
+itself as focused while it shows a session, because the TUI plugin API does not expose terminal focus.
 
 ### Desktop card
 
@@ -129,7 +148,7 @@ is refused at once (`no-ui` / `no-tunnel`).
 Every UI checks the answer at submit, before it leaves the client:
 
 - `oneOf` fields: the value must be one of the allowed ones (for example `kind` is one of `http-bearer`,
-  `http-basic`, `api-key`, `generic`, `ssh`, `database`).
+  `http-basic`, `api-key`, `generic`, `ssh`, `database`). The GUI, the TUI and the inline view show them as a select (TUI: ←/→), never as free text.
 - Required fields must be filled. The cursor starts on the first empty required field.
 - The secret has at least 6 characters.
 
@@ -189,6 +208,50 @@ Limits: the bound browser gets 30 status polls a minute and at most 20 other req
 The page URL, with its secret, is in the session form: anyone who can read the session's forms (OpenCode's
 own API) could open the page first. The first browser to open it holds the page until the values are saved
 (see Binding above), and the form is cancelled when the request settles; a stolen URL before the person opens it is the accepted risk of this channel.
+
+## Inline view (Android)
+
+On Android, the credential form can open inside the tool's own card as an MCP App (`ui://apex/cred/<viewID>`),
+so the person types the secret where the request is shown, not on a separate page. The native form still opens
+with the page link and the code, so iOS, the TUI and any client without a renderer keep the same flow. Its text
+adds "or use the form above".
+
+- Renders on Android while the tool runs. Desktop renders MCP Apps only after the tool completes, so Desktop uses
+  the apex card. iOS and the TUI have no renderer and keep the native form.
+- The view gets a token from the daemon's control API when it is read (`POST /v1/credpages/mint`). A mint does not
+  rebind the page and issues no new code. A page keeps up to 3 live inline tokens (`PAGE_INLINE_TOKENS`), so a
+  re-render or a second reader does not close the open view; a fourth mint evicts the oldest, which gets `409`
+  `reopened`. Mints have their own cap of 30 per page (`PAGE_INLINE_MINTS`) and do not use the rebind cap. Invalid
+  inline tokens have their own bucket of 20 a minute per page (`PAGE_INLINE_BAD_PER_MINUTE`), so they cannot rate-limit
+  the `/c/` link. A successful save refuses every later save and mint (`409 saved`, `saved`); `status` keeps answering
+  with the live tokens until the page settles, when all tokens are zeroed. Trade-off: a mint by someone else (for
+  example the model reading the resource) no longer closes the person's view, so it is not a tamper signal; a token
+  still never exposes values or the code. The mint carries no values, except the proposed option of a non-secret
+  choice field (Kind) when it is in the list, so the view preselects it.
+- The view saves with `POST https://<route>.<tunnel>/i/<pageID>/save`, body `{token, fields}`. The token travels in
+  the POST body only, never in the URI, path, query or a header. The daemon answers with the 2-digit code in that
+  response only (never in the HTML). The person types the code in the native form, as before; the first answer wins.
+- The view polls `POST /i/<id>/status` every 3 s. After any settle it gets `410`, clears its inputs and shows
+  "Closed". The final tool metadata has no `mcpApp`. A later read of the resource gets a static "closed" view with
+  an empty CSP.
+- CSP: `connectDomains` is the exact tunnel origin, with no wildcard; `resourceDomains`, `frameDomains` and
+  `baseUriDomains` are empty. The page requests carry `Origin: null` and simple headers only, so no preflight is
+  needed; `OPTIONS` gets `405`. No cookies on `/i/`.
+- The `appCall` from the view never carries a secret: its arguments land in the `permission.asked` bus event
+  (`core/src/tool/mcp.ts:247-253`).
+- Logs never include the token, the `viewID` or the `/i/` path.
+
+Anything that knows the `viewID` can read `ui://apex/cred/<viewID>` through OpenCode's MCP resource API and get a
+token. Each read retires the previous token and uses up the shared rebind quota. Such a caller still cannot finish
+the request: the code typed in the native form is what keeps it from completing.
+
+### Threat: the model can read the resource
+
+OpenCode gives the model `read_mcp_resource`, so anything minted at `resources/read` is reachable by the model.
+That is why the 2-digit code stays. Without it, a model could read the view, save its own value and settle the
+request. With it, a model-made save is visible: the code goes only to the save response, the native form needs it,
+and the person's own save then fails with `409`. The worst a model can do by reading the view is force rebinds
+until the mint cap is used up (a denial of service); it cannot substitute a value or read the secret back.
 
 ## Headless capture (API only)
 
