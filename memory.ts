@@ -21,7 +21,7 @@ import { ENTITY_SECTIONS, PAGE_LINE_CAP, appendLog, searchWiki, upsertEntity, ty
 import { addOrder, ORDER_SCOPES, ordersFor, ordersText, removeOrder, type OrderScope } from "./core/memory-orders.js"
 import { redactHandler } from "./redact.js"
 import type { RecallConfig } from "./core/config.js"
-import { registerRecall } from "./core/wiki-recall-hook.js"
+import { registerRecall, type RecallEmbeddings } from "./core/wiki-recall-hook.js"
 import { renderEntryLine, searchRecall } from "./core/wiki-recall.js"
 
 /** Motor de redacción: devuelve el texto limpio y los hallazgos (como `redactHandler`). */
@@ -34,6 +34,8 @@ export interface MemoryOptions {
   redact?: Redactor
   /** Wiki recall (`advisor.learn.recall`, core/wiki-recall-hook.ts): registered with the memory tools. Absent: no recall. */
   recall?: RecallConfig
+  /** Embeddings of the recall (WORKBENCH D9): the mode, model, daemon client and workbench switch. Absent: lexical only. */
+  recallEmbeddings?: RecallEmbeddings
 }
 
 /** Wiki activa tras `register`; la usa `memoryOrdersFor` (el codazo no recibe opciones). */
@@ -96,6 +98,7 @@ export function register(
         wikiDir: dir,
         config: options.recall,
         redact: (text) => (redact ? redact(text)?.redacted : redactHandler?.({ text, mode: "strict" })?.redacted),
+        ...(options.recallEmbeddings ? { embeddings: options.recallEmbeddings } : {}),
       })
     }
 

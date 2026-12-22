@@ -8,6 +8,7 @@
 import { createHmac } from "node:crypto"
 import { mkdtempSync, readFileSync, statSync } from "node:fs"
 import { createServer, request as httpRequest, type IncomingMessage } from "node:http"
+import { connect as netConnect } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -179,20 +180,25 @@ console.log("callbacks: respuestas, cuerpo, cabeceras, dedupe")
 
   const big = hook("github", { secret: "big-SECRET" })
   const before = store.pendingCount(big.id)
+  // Socket crudo: el cliente http de Bun sustituye Content-Length por chunked al escribir sin end().
   const status = await new Promise<number>((resolve, reject) => {
-    const request = httpRequest(
-      {
-        host: "127.0.0.1",
-        port,
-        method: "POST",
-        path: at(big),
-        headers: { "content-length": String(CALLBACK_MAX_BODY + 1), "x-hub-signature-256": "sha256=x" },
-      },
-      (response) => resolve(response.statusCode ?? 0),
+    const socket = netConnect(port, "127.0.0.1")
+    let head = ""
+    socket.on("connect", () =>
+      // El cuerpo prometido nunca llega: la respuesta no puede esperarlo.
+      socket.write(`POST ${at(big)} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: ${CALLBACK_MAX_BODY + 1}\r\nX-Hub-Signature-256: sha256=x\r\n\r\n0123456789`),
     )
-    request.on("error", () => undefined)
-    request.write("0123456789") // el cuerpo prometido nunca llega: la respuesta no puede esperarlo
-    setTimeout(() => reject(new Error("413 waited for the body")), 3000).unref()
+    socket.on("data", (chunk: Buffer) => {
+      head += chunk.toString("latin1")
+      if (!head.includes("\r\n")) return
+      socket.destroy()
+      resolve(Number(head.split(" ")[1]))
+    })
+    socket.on("error", () => undefined)
+    setTimeout(() => {
+      socket.destroy()
+      reject(new Error("413 waited for the body"))
+    }, 3000).unref()
   })
   check("413 por Content-Length antes de leer el cuerpo", status === 413)
   check("413 no guarda nada", store.pendingCount(big.id) === before)

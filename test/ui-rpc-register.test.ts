@@ -113,6 +113,59 @@ console.log("\n[settings handlers: real replies through Effect.runPromise]")
   check("settings.set answers an error reply, not a defect", empty.code === "empty", empty)
 }
 
+console.log("\n[workbench methods: the switch is off by default, so every method answers disabled; presence stays open]")
+{
+  const run = (method: string, input: unknown) => Effect.runPromise(handlers[method]!(input) as Effect.Effect<any>)
+  // Phase 1 methods (W1 usage, W3 plan.gantt, W5 maintenance, V1 voice) and the phase 0 stubs all sit behind
+  // `workbench.enabled` (core/workbench-rpc.ts). With the default config each answers the disabled reply.
+  const GATED = [
+    "usage.summary", "usage.models", "usage.tools", "usage.timeseries", "usage.audit",
+    "maint.stuck", "maint.act", "maint.review", "maint.history",
+    "voice.status", "voice.transcribe", "voice.speak", "voice.part", "voice.stop", "voice.models",
+    "usage.failures",
+    "memory.list", "memory.get", "memory.update", "memory.supersede", "memory.restore", "memory.effect", "memory.label",
+    "memory.embeddings.status", "memory.embeddings.eval", "memory.embeddings.remove",
+    "proposals.list", "proposals.decide", "proposals.revert",
+    "plan.gantt",
+  ]
+  check("every gated workbench method is declared", GATED.every((m) => methods.includes(m)), GATED.filter((m) => !methods.includes(m)))
+  for (const method of GATED) {
+    const reply = await run(method, {})
+    check(`${method}: disabled while workbench.enabled is off`, reply.code === "disabled" && typeof reply.error === "string", reply)
+  }
+  const status = await run("workbench.status", {})
+  check("workbench.status is declared and answers enabled: false by default", methods.includes("workbench.status") && status.enabled === false, status)
+  // Presence (core/ui-presence.ts): answers a fixed reply for input that parses; not gated.
+  const presence = await run("ui.presence", {})
+  check("ui.presence is not gated", presence?.code !== "disabled", presence)
+}
+
+console.log("\n[cred.pending: declared with directory required, answers the open requests of a directory]")
+{
+  const run = (method: string, input: unknown) => Effect.runPromise(handlers[method]!(input) as Effect.Effect<any>)
+  const declared = (UI_RPC_DEFINITION as any).methods["cred.pending"]
+  check("cred.pending is declared with directory required", methods.includes("cred.pending") && declared?.input?.required?.includes("directory") === true, declared)
+  const none = await run("cred.pending", { directory: dir })
+  check("cred.pending answers requests: [] when nothing is open", Array.isArray(none.requests) && none.requests.length === 0, none)
+  const bare = await run("cred.pending", {})
+  check("cred.pending without a directory answers requests: []", Array.isArray(bare.requests) && bare.requests.length === 0, bare)
+}
+
+console.log("\n[cred.claim and cred.release: optional instance (the presence instance of the claimant)]")
+{
+  const claim = (UI_RPC_DEFINITION as any).methods["cred.claim"]
+  const release = (UI_RPC_DEFINITION as any).methods["cred.release"]
+  check("cred.claim declares instance as an optional string", claim?.input?.properties?.instance?.type === "string" && !claim?.input?.required?.includes("instance"), claim)
+  check("cred.release declares instance as an optional string", release?.input?.properties?.instance?.type === "string" && !release?.input?.required?.includes("instance"), release)
+  check("cred.release still requires requestID and token", JSON.stringify(release?.input?.required) === JSON.stringify(["requestID", "token"]), release?.input?.required)
+}
+
+console.log("\n[no schema uses `pattern`: OpenCode's RPC validator refuses it (rpc.invalid_input), so every call would fail]")
+{
+  const text = JSON.stringify(UI_RPC_DEFINITION)
+  check("no `pattern` keyword in any apex-ui schema", !text.includes('"pattern"'), text.match(/"pattern":"[^"]*"/g))
+}
+
 console.log("\n[a rejecting handler becomes a fixed reply]")
 {
   const logged: string[] = []

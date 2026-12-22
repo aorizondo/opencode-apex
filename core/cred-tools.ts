@@ -31,7 +31,17 @@ import { realPathOf } from "./cred-store.js"
  */
 export type CredNoReason = "no-ui" | "no-tunnel"
 
-export type CredField = { key: string; title: string; secret: boolean; value?: string; required?: boolean }
+export type CredField = {
+  key: string
+  title: string
+  secret: boolean
+  value?: string
+  required?: boolean
+  minLength?: number
+  oneOf?: string[]
+  /** Edit: an empty phone or inline answer keeps `value`. The GUI and TUI do not use it. */
+  keepWhenEmpty?: boolean
+}
 
 export interface CredUiPort {
   /** Pide a la PERSONA que escriba o confirme valores. Nunca vuelven al modelo: solo al que llama. */
@@ -188,9 +198,11 @@ function entryFieldsFor(input: {
   proposedSecret?: string
 }): CredField[] {
   const v = input.values
+  // Edit: the current values are prefilled, so an empty phone or inline answer means "unchanged".
+  const keep = input.secretOptional ? { keepWhenEmpty: true } : {}
   return [
     ...(input.askName ? [{ key: "name", title: "Name (github, prod-db…)", secret: false, value: v.name, required: true }] : []),
-    { key: "kind", title: `Kind: ${KINDS.join(", ")}`, secret: false, value: v.kind ?? "http-bearer", required: true },
+    { key: "kind", title: "Kind", secret: false, value: v.kind ?? "http-bearer", required: true, oneOf: [...KINDS] },
     {
       key: "secret",
       title: input.secretOptional
@@ -199,11 +211,12 @@ function entryFieldsFor(input: {
       secret: true,
       value: input.proposedSecret,
       required: !input.secretOptional,
+      minLength: input.minLength,
     },
-    { key: "url", title: "URL (https://api.example.com; needed for proxies)", secret: false, value: v.url },
-    { key: "username", title: "Username (optional)", secret: false, value: v.username },
-    { key: "header", title: "Header name for API keys (default x-api-key)", secret: false, value: v.header },
-    { key: "notes", title: "Notes (optional)", secret: false, value: v.notes },
+    { key: "url", title: "URL (https://api.example.com; needed for proxies)", secret: false, value: v.url, ...keep },
+    { key: "username", title: "Username (optional)", secret: false, value: v.username, ...keep },
+    { key: "header", title: "Header name for API keys (default x-api-key)", secret: false, value: v.header, ...keep },
+    { key: "notes", title: "Notes (optional)", secret: false, value: v.notes, ...keep },
   ]
 }
 
@@ -603,7 +616,8 @@ export function credToolSpecs(deps: CredToolDeps): ToolSpec[] {
           description: scrubForUi(
             deps,
             `The agent wants to call ${origin} with "${name}" through a local proxy. It asks for ` +
-              `${writes ? "reads and writes (GET, HEAD, OPTIONS, POST, PUT, PATCH, DELETE)" : "reads only (GET, HEAD, OPTIONS)"}. It will not see the secret.`,
+              `${writes ? "reads and writes (GET, HEAD, OPTIONS, POST, PUT, PATCH, DELETE)" : "reads only (GET, HEAD, OPTIONS)"}. It will not see the secret. ` +
+              `A time limit lasts ${deps.approval.minutes} minutes; a request limit allows ${deps.approval.uses > 0 ? deps.approval.uses : 20} requests.`,
           ),
           options: [
             { id: "deny", label: "Deny" },

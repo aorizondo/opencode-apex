@@ -35,10 +35,15 @@ const PLAN_UPDATED = {
   additionalProperties: true,
 }
 
-/** `cred.claim`: la UI que reclama la petición. Solo esa respuesta lleva el token (y los valores a mostrar). */
+/**
+ * `cred.claim`: la UI que reclama la petición. Solo esa respuesta lleva el token (y los valores a mostrar).
+ * `instance` (opcional): la instancia de presencia de la UI (`ui.presence`); sin ella, la reclamación es anónima.
+ */
 const CRED_CLAIM_INPUT = {
   type: OBJECT,
-  properties: { requestID: { type: STRING } },
+  // No `pattern` here: OpenCode's RPC validator refuses schemas with patterns (rpc.invalid_input "Patterns may block
+  // validation and are disabled"). core/cred-ui.ts `validInstance` checks the shape instead.
+  properties: { requestID: { type: STRING }, instance: { type: STRING } },
   required: ["requestID"],
   additionalProperties: true,
 }
@@ -63,6 +68,22 @@ const CRED_CANCEL_INPUT = {
   additionalProperties: true,
 }
 
+/** `cred.release`: como cancel, con la instancia de la UI que devuelve su reclamación (opcional). */
+const CRED_RELEASE_INPUT = {
+  type: OBJECT,
+  properties: { requestID: { type: STRING }, token: { type: STRING }, instance: { type: STRING } },
+  required: ["requestID", "token"],
+  additionalProperties: true,
+}
+
+/** `cred.pending`: la carpeta (y la sesión, si se da) de la ventana que se abre o se recarga. */
+const CRED_PENDING_INPUT = {
+  type: OBJECT,
+  properties: { directory: { type: STRING }, sessionID: { type: STRING } },
+  required: ["directory"],
+  additionalProperties: true,
+}
+
 /**
  * Evento `cred.request`: llega a TODOS los suscriptores del servidor (OpenCode no filtra los `rpc.*`).
  * Solo metadatos públicos: nunca valores ni token. El valor llega por la respuesta de `cred.claim`.
@@ -72,6 +93,8 @@ const CRED_REQUEST = {
   properties: {
     requestID: { type: STRING },
     sessionID: { type: STRING },
+    /** Carpeta de la sesión: la UI la pasa al reclamar, enviar o cancelar (apex solo acepta la misma). */
+    directory: { type: STRING },
     kind: { type: STRING, enum: ["entry", "show", "approve"] },
     mode: { type: STRING, enum: ["add", "edit"] },
     name: { type: STRING },
@@ -145,6 +168,21 @@ const SETTINGS_EVENT = {
   additionalProperties: false,
 }
 
+/** Presencia de una UI (core/ui-presence.ts): cliente, instancia, sesión que muestra y si está en primer plano. Sin valores. */
+const PRESENCE_INPUT = {
+  type: OBJECT,
+  properties: {
+    client: { type: STRING, enum: ["desktop", "web", "tui"] },
+    instance: { type: STRING },
+    sessionID: { type: STRING },
+    directory: { type: STRING },
+    focused: { type: "boolean" },
+    activeAt: { type: "number" },
+  },
+  required: ["client", "instance", "focused", "activeAt"],
+  additionalProperties: false,
+}
+
 /** Definición del namespace `apex-ui` (la registra ui.ts y la consumen las partes gráficas). */
 export const UI_RPC_DEFINITION = {
   id: "apex-ui",
@@ -159,12 +197,18 @@ export const UI_RPC_DEFINITION = {
     "plan.stopProcess": { input: STOP_PROCESS_INPUT, output: ANY },
     /** `{ sessionID }` → `{ rootID, forms }`: formularios de apex sin contestar. */
     "forms.pending": { input: SESSION_INPUT, output: ANY },
-    /** `{ requestID }` → `{ status: granted, token, ... }` a la primera UI; `claimed`, `fallback` o `gone` al resto. */
+    /** `{ requestID }` → `{ status: granted, token, ... }` to each of up to 4 UIs (same token); `claimed` after that, `fallback` or `gone`. */
     "cred.claim": { input: CRED_CLAIM_INPUT, output: ANY },
     /** `{ requestID, token, fields? }` → `{ status: accepted }` o `{ error }` (sin valores). */
     "cred.submit": { input: CRED_SUBMIT_INPUT, output: ANY },
     /** `{ requestID, token }` → `{ status: cancelled }` o `{ error }`. */
     "cred.cancel": { input: CRED_CANCEL_INPUT, output: ANY },
+    /** `{ requestID, token }` → `{ status: released }` o `{ error }`. Devuelve la reclamación: no cierra la petición. */
+    "cred.release": { input: CRED_RELEASE_INPUT, output: ANY },
+    /** `{ directory, sessionID? }` → `{ requests }`: peticiones abiertas (formato de `cred.request`). Sin valores, token, enlace ni código. */
+    "cred.pending": { input: CRED_PENDING_INPUT, output: ANY },
+    /** `{ client, instance, sessionID?, directory?, focused, activeAt }` → `{ status: ok }` o `{ error }`. Presencia de la UI (core/ui-presence.ts): sin valores. */
+    "ui.presence": { input: PRESENCE_INPUT, output: ANY },
     /** `{}` → `{ entries, sections, watcher, files }` (ajustes sin valores; docs/SETTINGS.md). */
     "settings.schema": { input: ANY, output: ANY },
     /** `{ scope? }` → `{ scope, target, entries }`: valor efectivo, origen y solo lectura por ajuste (texto crudo). */
@@ -185,6 +229,71 @@ export const UI_RPC_DEFINITION = {
     "callbacks.delete": { input: { type: OBJECT, properties: { idOrName: { type: STRING } }, required: ["idOrName"], additionalProperties: true }, output: ANY },
     /** `{}` → `{ entries }`: metadatos de las credenciales (sin valores). Alta, edición y baja van por cred.request. */
     "cred.list": { input: ANY, output: ANY },
+    // --- Workbench (docs/design/WORKBENCH.md §2). Phase 0: every method except plan.gantt answers
+    // `{ error: "not implemented", code: "not-implemented" }` (core/wb-*-rpc.ts). Input shapes are in those files.
+    // While `workbench.enabled` is off, every method below answers `{ error, code: "disabled" }` (core/workbench-gate.ts).
+    /** `{}` → `{ enabled }`: the workbench switch. Always answers; the GUI and TUI read it to decide what to show. */
+    "workbench.status": { input: ANY, output: ANY },
+    /** `{ sessionID }` → `{ rootID, t0, t1, ticks, rows }`: Gantt layout of the plan (core/plan-gantt.ts), or `{ error, code: "no-plan" }`. */
+    "plan.gantt": { input: SESSION_INPUT, output: ANY },
+    /** `{ days, projectID? }` → `{ window, freshness, totals }` (usage store, W1). */
+    "usage.summary": { input: ANY, output: ANY },
+    /** `{ days, projectID?, by }` → `{ rows }` (W1). */
+    "usage.models": { input: ANY, output: ANY },
+    /** `{ days, projectID?, agent? }` → `{ rows }` (W1). */
+    "usage.tools": { input: ANY, output: ANY },
+    /** `{ days, by }` → `{ clusters }` (W8). */
+    "usage.failures": { input: ANY, output: ANY },
+    /** `{ metric, days, bucket, by? }` → `{ series }` (W1). */
+    "usage.timeseries": { input: ANY, output: ANY },
+    /** `{ days }` → `{ ledgerAttempts, linkedChildren, orphans, dupes }` (W1). */
+    "usage.audit": { input: ANY, output: ANY },
+    /** `{}` → `{ sessions }`: stuck sessions and their next rung (W5). */
+    "maint.stuck": { input: ANY, output: ANY },
+    /** `{ sessionID, action }` (w) → `{ status }`; ladder actions only (W5). */
+    "maint.act": { input: ANY, output: ANY },
+    /** `{ days }` → `{ rows, shadow }` (W5). */
+    "maint.history": { input: ANY, output: ANY },
+    /** `{ sessionID, verdict, ... }` (w) → `{ status, verdict, reviewOf }`: the person's verdict on a shadow detection (W5). */
+    "maint.review": { input: ANY, output: ANY },
+    /** `{ scope, q?, state?, sort?, limit? }` → `{ entries, total, scopeApplied }` (W10; limit 1..1000, default 100). */
+    "memory.list": { input: ANY, output: ANY },
+    /** `{ id }` → one memory entry (W10). */
+    "memory.get": { input: ANY, output: ANY },
+    /** `{ id, text }` (w) → `{ status, version }` (W10). */
+    "memory.update": { input: ANY, output: ANY },
+    /** `{ id, by? }` (w) → `{ status, version }` (W10). */
+    "memory.supersede": { input: ANY, output: ANY },
+    /** `{ id, version }` (w) → `{ status, version }` (W10). */
+    "memory.restore": { input: ANY, output: ANY },
+    /** `{ days }` → `{ arms, ci, perEntry }`: recall effect with holdout arm (W10). */
+    "memory.effect": { input: ANY, output: ANY },
+    /** `{ deliveryAt, sessionID, id, relevant }` (w) → `{ status }` (W11). */
+    "memory.label": { input: ANY, output: ANY },
+    /** `{}` → `{ mode, model, indexed, stale }` (W14). */
+    "memory.embeddings.status": { input: ANY, output: ANY },
+    /** `{}` → `{ lexical, hybrid, p95Ms, gate }` (W14). */
+    "memory.embeddings.eval": { input: ANY, output: ANY },
+    /** `{}` → `{ removed, runtime }`: deletes the local embeddings runtime; recall stays lexical (W14). */
+    "memory.embeddings.remove": { input: ANY, output: ANY },
+    /** `{ status?, kind? }` → `{ items }` (W12). */
+    "proposals.list": { input: ANY, output: ANY },
+    /** `{ id, decision }` (w) → `{ status }` (W12). */
+    "proposals.decide": { input: ANY, output: ANY },
+    /** `{ id }` (w) → `{ status }`: restores the snapshot (W12). */
+    "proposals.revert": { input: ANY, output: ANY },
+    /** `{}` → `{ stt, tts, ready }` (V1). */
+    "voice.status": { input: ANY, output: ANY },
+    /** `{ audio, rate, lang? }` (base64 PCM16) → `{ text }` (V1). */
+    "voice.transcribe": { input: ANY, output: ANY },
+    /** `{ text, lang?, voice?, sessionID?, directory? }` → `{ engine: "system", text, lang, rate }` (system voice), or `{ engine: "model", readID, parts, lang }` (speech model: parts are fetched with voice.part). Model failures → `{ error, code }`, never the system voice. */
+    "voice.speak": { input: ANY, output: ANY },
+    /** `{ readID, index }` → `{ audio, mime }` (base64, one part of a model read), or `{ error, code }`. The last part ends the read. */
+    "voice.part": { input: ANY, output: ANY },
+    /** `{ readID }` → `{ stopped }`: ends a model read and aborts its requests. */
+    "voice.stop": { input: ANY, output: ANY },
+    /** `{ directory? }` → `{ models: [{ ref: "providerID/modelID", name }] }`: the speech models OpenCode connects (for voice.tts.model). */
+    "voice.models": { input: ANY, output: ANY },
   },
   events: {
     /** Tras cada commit correcto del plan de una raíz: `{ rootID, version }`. Solo en vivo (no se repite). */
@@ -197,6 +306,11 @@ export const UI_RPC_DEFINITION = {
     "settings.changed": { schema: SETTINGS_EVENT },
     "settings.conflict": { schema: SETTINGS_EVENT },
     "settings.failed": { schema: SETTINGS_EVENT },
+    /** Workbench events (docs/design/WORKBENCH.md §2). Declared in phase 0; the lanes that emit them come later. */
+    "usage.updated": { schema: ANY },
+    "maint.alert": { schema: ANY },
+    "memory.updated": { schema: ANY },
+    "proposals.updated": { schema: ANY },
   },
 }
 
@@ -206,12 +320,16 @@ export interface CredRequestField {
   title: string
   secret: boolean
   required?: boolean
+  /** Campo de elección: solo estos valores (la UI muestra un select, sin texto libre). */
+  oneOf?: string[]
 }
 
 /** Metadatos públicos de `cred.request`. Sin valores ni token. */
 export interface CredRequestEvent {
   requestID: string
   sessionID: string
+  /** Carpeta de la sesión (metadato público). */
+  directory?: string
   kind: "entry" | "show" | "approve"
   mode?: "add" | "edit"
   name: string
@@ -240,9 +358,11 @@ export interface CredClaimGranted {
   items?: { name: string; field: string }[]
   options?: { id: string; label: string }[]
   writesCheckbox?: boolean
+  /** Una página o un formulario del móvil sigue abierto: contestar aquí lo cierra («A phone page is also open»). */
+  phoneOpen?: boolean
 }
 
-/** Respuesta de `cred.claim`: `claimed` (otra UI ya lo tiene), `fallback` (formulario abierto), `gone`. */
+/** Respuesta de `cred.claim`: `claimed` (already 4 UIs hold it), `fallback` (no emitido desde 2.4: se concede siempre), `gone`. */
 export type CredClaimOutput = CredClaimGranted | { status: "claimed" | "fallback" | "gone" } | { error: string }
 
 export type PlanStepStatus = "pending" | "in-progress" | "delivered" | "blocked" | "failed" | "skipped"
@@ -294,6 +414,10 @@ export interface PlanViewStep {
   finishedAt?: number
   /** (finishedAt ?? now) - startedAt. Solo si hay startedAt. */
   durationMs?: number
+  /** Tiempo bloqueado ya cerrado (ms): suma de las esperas a la persona que terminaron. Ausente si nunca estuvo bloqueado. */
+  blockedMs?: number
+  /** Hora (ms) en que empezó la espera abierta (el paso está bloqueado ahora). Ausente si no está bloqueado. */
+  blockedAt?: number
 }
 
 /** Fichero de detalle del plan: ruta y hora de su última escritura. */

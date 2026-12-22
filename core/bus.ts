@@ -3,9 +3,6 @@
  * Provides an in-memory event buffer with optional persistence for inter-module communication.
  */
 
-import type { EventDomain } from "@opencode/plugin/promise/event"
-import type { StorageDomain } from "@opencode/plugin/promise/storage"
-
 /**
  * Event envelope for the internal event bus.
  */
@@ -158,35 +155,3 @@ export function clearBuffer(): void {
   eventBuffer.length = 0
 }
 
-/**
- * Register bus module.
- * Sets up event subscription bridge to OpenCode's event system.
- * Returns cleanup function that clears subscriptions and buffer.
- */
-export async function register(
-  ctx: { event: EventDomain; storage: StorageDomain },
-  config: { enabled: boolean },
-): Promise<() => Promise<void>> {
-  if (!config.enabled) {
-    return async () => {}
-  }
-
-  // Bridge OpenCode events to internal bus (optional)
-  // This allows modules to react to OpenCode events via the bus
-  const controller = new AbortController()
-
-  // Subscribe to all OpenCode events and re-emit on internal bus
-  // (In practice, modules would subscribe directly to ctx.event)
-  // This is a stub for the bridge pattern
-  void (async () => {
-    for await (const ev of ctx.event.subscribe({ signal: controller.signal })) {
-      await emit(`opencode.${ev.type}`, ev, "opencode-bridge")
-    }
-  })().catch(() => undefined)
-
-  return async () => {
-    controller.abort()
-    subscribers.clear()
-    clearBuffer()
-  }
-}

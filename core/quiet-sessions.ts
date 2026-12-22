@@ -1,0 +1,94 @@
+/**
+ * Helper sessions (the advisor's and the librarian's) run in their own sessions and directories, and their
+ * turns are not the person's work. They must not show as unread nor send phone pushes, like the title agent.
+ *
+ * - `quietPass`: after every pass (advisor or librarian, any outcome), marks the session read and archives it
+ *   (view + archive, advisor-session.ts `markAdvisorSessionRead`). Only apex's own helper sessions: any other
+ *   session is left alone. Best-effort: never throws.
+ * - `registerQuietPush`: a `push` `send` hook that skips the phone notifications of quiet sessions: apex's helper
+ *   sessions, and the sessions of the agents in `notifications.quietAgents`. Attention notifications (a form or a
+ *   permission that needs the person) still go out. Absent on older OpenCode: no-op.
+ *
+ * Run: bun test/quiet-sessions.test.ts
+ */
+
+import { Effect } from "effect"
+import type { Plugin } from "@opencode/plugin/effect"
+import type { Scope } from "effect"
+import { pluginLog } from "./plugin-log.js"
+import { isAdvisorSession, markAdvisorSessionRead, type ServerCall } from "./advisor-session.js"
+import { isLibrarianSession } from "./learn-librarian.js"
+
+/** The session facts the push hook reads: its metadata and its agent (`Session.Info.agent`, optional). */
+type SessionFacts = { metadata: Record<string, unknown> | undefined; agent: string | undefined }
+
+// Process-wide, bounded: a session's metadata and agent do not change between its pushes. A failed lookup is not cached.
+const FACTS_MAX = 500
+const facts = new Map<string, SessionFacts>()
+
+/** Throws when the session cannot be read. */
+async function sessionFacts(ctx: Plugin.Context, sessionID: string): Promise<SessionFacts> {
+  const known = facts.get(sessionID)
+  if (known) return known
+  const info = (await Effect.runPromise(ctx.session.get({ sessionID: sessionID as never }))) as
+    | { metadata?: Record<string, unknown>; agent?: string }
+    | undefined
+  const value = { metadata: info?.metadata, agent: info?.agent }
+  if (facts.size >= FACTS_MAX) facts.clear()
+  facts.set(sessionID, value)
+  return value
+}
+
+/** Advisor or librarian session: known in this process, or marked in its metadata by another one. Never throws. */
+export async function isHelperSession(ctx: Plugin.Context, sessionID: string): Promise<boolean> {
+  if (isAdvisorSession(sessionID) || isLibrarianSession(sessionID)) return true
+  try {
+    const meta = (await sessionFacts(ctx, sessionID)).metadata
+    return meta?.apexAdvisorFor !== undefined || meta?.apexLibrarian !== undefined
+  } catch {
+    return false
+  }
+}
+
+/** A helper pass ended (any outcome): the session is marked read and archived. `enabled` false: no-op. Never throws. */
+export async function quietPass(ctx: Plugin.Context, sessionID: string, call: ServerCall, enabled = true): Promise<void> {
+  if (!enabled) return
+  try {
+    // Only apex's own helper sessions: a person's session (or one that cannot be read) is never marked or archived.
+    if (!(await isHelperSession(ctx, sessionID))) return
+    if (!(await markAdvisorSessionRead(ctx, sessionID, call))) pluginLog("warn", `[apex.quiet] could not mark helper session read ${sessionID}`)
+  } catch (error) {
+    pluginLog("warn", `[apex.quiet] helper pass cleanup failed: ${String(error)}`)
+  }
+}
+
+/** Quiet for pushes: apex's helper sessions, or a session whose agent is in `quietAgents`. Lookup errors throw. */
+async function isQuietSession(ctx: Plugin.Context, sessionID: string, quietAgents: ReadonlyArray<string>): Promise<boolean> {
+  if (isAdvisorSession(sessionID) || isLibrarianSession(sessionID)) return true
+  const session = await sessionFacts(ctx, sessionID)
+  if (session.metadata?.apexAdvisorFor !== undefined || session.metadata?.apexLibrarian !== undefined) return true
+  return session.agent !== undefined && quietAgents.includes(session.agent)
+}
+
+/**
+ * Registers the push `send` hook. Quiet sessions' non-attention notifications are skipped. Never fails.
+ * A session that cannot be read keeps its notification.
+ */
+export function registerQuietPush(ctx: Plugin.Context, quietAgents: ReadonlyArray<string>): Effect.Effect<void, never, Scope.Scope> {
+  return Effect.gen(function* () {
+    // Older OpenCode has no experimental.push: nothing to skip.
+    const push = (ctx as unknown as { experimental?: { push?: { hook?: unknown } } }).experimental?.push
+    if (typeof push?.hook !== "function") return
+    yield* ctx.experimental.push.hook("send", (event) =>
+      Effect.promise(async () => {
+        // Credential pushes (ui.ts `apex-cred:`) are never skipped: the device probe depends on them going out.
+        if (event.attention || event.id.startsWith("apex-cred:")) return
+        try {
+          if (await isQuietSession(ctx, event.sessionID, quietAgents)) event.skip = true
+        } catch (error) {
+          pluginLog("warn", `[apex.quiet] push check failed, notification kept: ${String(error)}`)
+        }
+      }),
+    )
+  })
+}

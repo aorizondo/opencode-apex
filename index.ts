@@ -32,6 +32,7 @@ import { credProxyPort } from "./core/cred-proxy-client.js"
 import { credPagesPort } from "./core/cred-pages-client.js"
 import { daemonPaths } from "./daemon/shared.js"
 import { emit as busEmit } from "./core/bus.js"
+import { opencodeBusPayload } from "./core/event-privacy.js"
 import { register as registerRedact, createDefaultRedactConfig, type RedactConfig } from "./redact.js"
 import { register as registerCred, createDefaultCredConfig, type CredConfig } from "./cred.js"
 import { register as registerExtras, registerCredentialUseGuard } from "./extras.js"
@@ -42,6 +43,7 @@ import { register as registerIdleCompact } from "./idle-compact.js"
 import { register as registerMemorySync } from "./memory-sync.js"
 import { register as registerPlan, type PanelOptions } from "./plan.js"
 import { register as registerUi } from "./ui.js"
+import { registerMaintenance } from "./maintenance.js"
 import { register as registerEvents, createDefaultEventsConfig, type EventsConfig } from "./events.js"
 import { register as registerAdvisor, createDefaultAdvisorConfig, type AdvisorConfig } from "./advisor.js"
 import { registerSilentSentinel } from "./core/silent-sentinel.js"
@@ -55,6 +57,8 @@ import { registerCentralRpc } from "./core/rpc.js"
 import { registerSkills } from "./core/skills.js"
 import { registerHiddenCheckpoint, registerHiddenMessages } from "./core/hidden-messages.js"
 import { registerEphemeralNotes } from "./core/ephemeral-notes.js"
+import { registerQuietPush } from "./core/quiet-sessions.js"
+import { setVoiceApproval } from "./core/wb-voice-rpc.js"
 import { compatibilityWarnings } from "./core/compat.js"
 import { registerTempAccess } from "./core/temp-access.js"
 import { registerGrants } from "./core/grants.js"
@@ -65,14 +69,18 @@ import { register as registerMemory, memoryOrdersFor } from "./memory.js"
 import { setMemoryOrdersProvider } from "./core/memory-track.js"
 import { captureLogContext } from "./core/plugin-log.js"
 import { defaultWikiDir } from "./core/learn-librarian.js"
-import { DEFAULT_RECALL_CONFIG } from "./core/wiki-recall-hook.js"
+import { DEFAULT_RECALL_CONFIG, setRecallRecording } from "./core/wiki-recall-hook.js"
+import { embedClient } from "./core/embed-client.js"
+import { memoryDirectory } from "./core/recall-ledger.js"
+import { setAttemptRecording } from "./core/metrics-attempts.js"
+import { workbenchInstance, workbenchRecording } from "./core/workbench-gate.js"
 import { agentAppends, registerAgentAppend, setAgentAppends, wikiPointerFor } from "./core/agent-append.js"
 import { enableStats } from "./core/tour-stats.js"
 
 const SWARM_SUBAGENTS = SWARM_ROLES.filter((role) => role.mode === "subagent").map((role) => role.id)
 
 // Plugin version
-const VERSION = "2.3.2"
+const VERSION = "2.4.0"
 
 interface ModuleConfigs {
   redact: RedactConfig & { enabled: boolean }
@@ -180,6 +188,13 @@ export default Plugin.define({
         `[apex] config: inline=${loaded.sources.inline} global=${loaded.sources.global} local=${loaded.sources.local} · global=${loaded.paths.global} · local=${loaded.paths.local}`,
       )
 
+      // The workbench of this instance: its switch and settings come from this loaded config only (never a global).
+      const workbench = workbenchInstance(validatedConfig)
+      // Attempt and recall recording are process-wide: one stable function, set once. It is on while any live instance
+      // has its switch on (core/workbench-gate.ts workbenchRecording), so no instance's close can clear it for the others.
+      setAttemptRecording(workbenchRecording)
+      setRecallRecording(workbenchRecording)
+
       // Get module configs with defaults
       const moduleConfigs = getModuleConfigs(validatedConfig)
 
@@ -192,7 +207,7 @@ export default Plugin.define({
       yield* ctx.event.subscribe().pipe(
         Stream.tap((event) =>
           Effect.sync(() => {
-            busEmit(event.type, (event.data ?? {}) as Record<string, unknown>, "opencode")
+            busEmit(event.type, opencodeBusPayload(event.type, (event.data ?? {}) as Record<string, unknown>), "opencode")
           }),
         ),
         Stream.runDrain,
@@ -219,9 +234,8 @@ export default Plugin.define({
       yield* registerHiddenCheckpoint(ctx)
 
       // --- Feature modules (conditionally enabled) ---
-      if (moduleConfigs.redact.enabled) {
-        yield* registerRedact(ctx, moduleConfigs.redact)
-      }
+      // Always called: with the module off it only sets a lazy redactor for text apex sends out (read-aloud, cred titles).
+      yield* registerRedact(ctx, moduleConfigs.redact)
 
       // apex es el único escritor del KDBX de credenciales (cred.ts): altas, cambios, proxies y redacción de
       // sus literales. Migración desde credential-use (core/cred-migrate.ts). Puerta de UI (core/cred-ui.ts) y
@@ -243,6 +257,8 @@ export default Plugin.define({
           ui: credUi.port,
           proxy: credProxyPort({ version: VERSION, paths: daemonPaths() }),
         })
+        // Dictado (voice.transcribe): cada clip pide aprobación por la misma puerta antes de leer la clave.
+        setVoiceApproval(credUi.port)
       }
 
       // Servidores MCP en la config de OpenCode (ast-grep, cualquier otro declarado en extras.mcp).
@@ -314,8 +330,11 @@ export default Plugin.define({
 
       // Opt-in: texto, RPC `apex-ui` y formularios de decisión para el plan (ui.ts, docs/design/UI.md).
       if (validatedConfig.modules?.ui ?? false) {
-        yield* registerUi(ctx, validatedConfig.ui ?? {}, panel, credUi)
+        yield* registerUi(ctx, validatedConfig.ui ?? {}, panel, credUi, workbench)
       }
+
+      // Vigilante de agentes atascados (maintenance.ts, WORKBENCH D7). Con maintenance.stuck.mode "off" no hace nada.
+      yield* registerMaintenance(ctx, validatedConfig.maintenance, workbench.enabled)
 
       // Opt-in: compacta las sesiones raíz inactivas antes de que caduque la caché de prompt.
       if (validatedConfig.modules?.idleCompact ?? false) {
@@ -407,6 +426,14 @@ export default Plugin.define({
             wikiDir: moduleConfigs.advisor.learn?.wiki?.dir ?? defaultWikiDir(),
             // Wiki recall (core/wiki-recall-hook.ts): on by default; `advisor.learn.recall.enabled: false` turns it off.
             recall: moduleConfigs.advisor.learn?.recall ?? DEFAULT_RECALL_CONFIG,
+            // Recall embeddings (WORKBENCH D9): the daemon client, read per request; nothing is sent while the switch is off.
+            recallEmbeddings: {
+              mode: moduleConfigs.advisor.learn?.recall?.embeddings?.mode ?? "off",
+              model: moduleConfigs.advisor.learn?.recall?.embeddings?.model ?? "multilingual-e5-small",
+              client: embedClient({ version: VERSION, paths: daemonPaths() }),
+              enabled: () => workbench.enabled(),
+              memoryDir: memoryDirectory(),
+            },
           })
           setMemoryOrdersProvider(memoryOrdersFor)
         }
@@ -445,6 +472,9 @@ export default Plugin.define({
       if (validatedConfig.notes?.ephemeral !== false) {
         yield* registerEphemeralNotes(ctx, validatedConfig.advisor?.learn?.memoryTools ?? [])
       }
+
+      // Quiet sessions send no phone pushes: apex's helpers and notifications.quietAgents (core/quiet-sessions.ts).
+      yield* registerQuietPush(ctx, validatedConfig.notifications.quietAgents)
 
       // --- Skills que viajan con el paquete (callbacks, webhooks, tools.run) ---
       if (events) yield* registerSkills(ctx)

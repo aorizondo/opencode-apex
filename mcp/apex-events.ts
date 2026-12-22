@@ -11,6 +11,8 @@
  *   APEX_SERVER_PASSWORD_FILE + APEX_SERVER_PASSWORD_FIELD   o bien: fichero JSON 0600
  *
  * Las conexiones (feed y callbacks) solo existen mientras hay suscripciones (mcp/idle-streams.ts).
+ * Contesta también server/discover, initialize, tools y resources de la vista del plan (mcp/plan-app.ts) y del
+ * workbench (mcp/workbench-app.ts).
  * Solo stdout lleva JSON-RPC; los avisos van a stderr.
  */
 
@@ -19,8 +21,39 @@ import { daemonHome } from "../daemon/shared.js"
 import { readServerPassword, rpcUrl, SERVER_USERNAME, type PasswordSource } from "../core/server-endpoint.js"
 import { callbackCursor, callbackTarget, runSse } from "./feed.js"
 import { createIdleStreams } from "./idle-streams.js"
-import { createEvents, type RedactAnswer, type RedactRequest } from "./events-core.js"
+import { createEvents, EVENT_EXTENSION, PROTOCOL_VERSION, type RedactAnswer, type RedactRequest } from "./events-core.js"
 import { locationFromSessionBody } from "./session-location.js"
+import {
+  PLAN_REFRESH_TOOL,
+  PLAN_RESOURCE_INFO,
+  PLAN_TOOL,
+  PLAN_TOOLS,
+  PLAN_URI,
+  planResource,
+  planToolCall,
+} from "./plan-app.js"
+import {
+  WORKBENCH_REFRESH_TOOL,
+  WORKBENCH_RESOURCE_INFO,
+  WORKBENCH_TOOL,
+  WORKBENCH_TOOLS,
+  WORKBENCH_URI,
+  workbenchResource,
+  workbenchToolCall,
+} from "./workbench-app.js"
+
+/** Métodos MCP que contesta este módulo (la vista del plan); el resto va a events.handle. */
+const MCP_METHODS = new Set([
+  "server/discover",
+  "initialize",
+  "tools/list",
+  "resources/list",
+  "resources/templates/list",
+  "resources/read",
+  "tools/call",
+])
+/** Capacidades anunciadas en los dos saludos: sin `tools`/`resources`, OpenCode no lista nada (tools=0). */
+const CAPABILITIES = { tools: {}, resources: {}, extensions: { [EVENT_EXTENSION]: {} } }
 
 const log = (message: string) => process.stderr.write(`[apex.events] ${message}\n`)
 const send = (message: Record<string, unknown>) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`)
@@ -61,6 +94,51 @@ function startEventsServer(env: NodeJS.ProcessEnv = process.env) {
       return body.output ?? body
     } catch {
       return { error: "redaction RPC answered something that is not JSON" }
+    }
+  }
+
+  // Protocolo MCP de la vista del plan (initialize con resources, tools/list, resources/read, tools/call).
+  const planCall = (params: Record<string, unknown>) => planToolCall(params, { baseUrl, directory, headers: authHeaders(env) })
+  const workbenchCall = () => workbenchToolCall({ baseUrl, directory, headers: authHeaders(env) })
+  const answerMcp = async (message: Record<string, unknown>) => {
+    const id = message.id as string | number
+    const params = (message.params && typeof message.params === "object" ? message.params : {}) as Record<string, unknown>
+    // 2026-07-28 exige `resultType` en cada resultado (el SDK de OpenCode rechaza la lista sin él), como events-core.
+    const ok = (result: object) => send({ id, result: { resultType: "complete", ...result } })
+    // Discover, listas y resources/read son "cacheables" en 2026-07-28: ttlMs y cacheScope obligatorios. 0 = no cachear.
+    const cacheable = (result: object) => ok({ ttlMs: 0, cacheScope: "private", ...result })
+    try {
+      switch (message.method) {
+        // Era moderna (2026-07-28): OpenCode saluda con server/discover, no con initialize.
+        case "server/discover":
+          return cacheable({
+            _meta: { "io.modelcontextprotocol/serverInfo": { name: "apex", version: "2.1" } },
+            supportedVersions: [PROTOCOL_VERSION],
+            capabilities: CAPABILITIES,
+          })
+        case "initialize":
+          return ok({ protocolVersion: "2025-11-25", capabilities: CAPABILITIES, serverInfo: { name: "apex", version: "2.1" } })
+        case "tools/list":
+          return cacheable({ tools: [...PLAN_TOOLS, ...WORKBENCH_TOOLS] })
+        case "resources/list":
+          return cacheable({ resources: [PLAN_RESOURCE_INFO, WORKBENCH_RESOURCE_INFO] })
+        case "resources/templates/list":
+          return cacheable({ resourceTemplates: [] })
+        case "resources/read":
+          if (params.uri === WORKBENCH_URI) return cacheable(workbenchResource())
+          if (params.uri !== PLAN_URI) return send({ id, error: { code: -32002, message: `Resource not found: ${String(params.uri)}` } })
+          return cacheable(planResource())
+        case "tools/call":
+          if (params.name === WORKBENCH_TOOL || params.name === WORKBENCH_REFRESH_TOOL) return ok(await workbenchCall())
+          if (params.name !== PLAN_TOOL && params.name !== PLAN_REFRESH_TOOL)
+            return send({ id, error: { code: -32602, message: `Unknown tool: ${String(params.name)}` } })
+          return ok(await planCall(params))
+        default:
+          return send({ id, error: { code: -32601, message: `Method not found: ${String(message.method)}` } })
+      }
+    } catch (error) {
+      log(`request ${String(message.method)} failed: ${String((error as Error)?.message ?? error)}`)
+      send({ id, error: { code: -32603, message: "Internal error" } })
     }
   }
 
@@ -120,7 +198,12 @@ function startEventsServer(env: NodeJS.ProcessEnv = process.env) {
   lines.on("line", (line) => {
     if (!line.trim()) return
     try {
-      events.handle(JSON.parse(line) as Record<string, unknown>)
+      const message = JSON.parse(line) as Record<string, unknown>
+      if (typeof message.method === "string" && message.id !== undefined && MCP_METHODS.has(message.method)) {
+        void answerMcp(message)
+        return
+      }
+      events.handle(message)
     } catch (error) {
       log(`message not understood: ${String((error as Error)?.message ?? error)}`)
     }

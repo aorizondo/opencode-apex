@@ -1,0 +1,216 @@
+# Workbench (experimental)
+
+The workbench shows what apex sees in your OpenCode data (usage, failures, stuck sessions, memory and proposed
+changes), and lets you act on it. It is **experimental and off by default**. Settings: [CONFIG.md](CONFIG.md#workbench-experimental).
+Design and decisions: [design/WORKBENCH.md](design/WORKBENCH.md).
+
+## Turn it on
+
+```jsonc
+// <global dir>/opencode-apex.jsonc
+{
+  "workbench": { "enabled": true },
+  "voice": { "enabled": true }      // optional: dictation and read-aloud
+}
+```
+
+With `workbench.enabled` off, every workbench call answers `disabled`, the daemon's `/workbench/*` routes answer 404,
+and no usage store, watcher or voice engine starts. Nothing is read from OpenCode's database until the first usage
+request.
+
+Keys that let something act without you (`workbench.autonomy`, the stuck-agent gate and caps, the remote speech
+engines and their credentials, `usage.dbPath`) count only from your global config. A project file cannot raise them.
+
+## Where to see it
+
+| Surface | Opens with | Tabs |
+| --- | --- | --- |
+| Desktop and OpenCode Web (GUI plugin) | the "apex workbench" panel | Models, Tools, Failures, Stuck, Memory, Proposals |
+| TUI | `/apex-workbench` | the same six tabs |
+| Android (MCP App) | `workbench_view` tool | a summary of the last 14 days, with a Refresh button |
+
+The GUI needs a reload and approval of the plugin after an update (see [gui/README.md](../gui/README.md)).
+
+## Models, Tools, Failures
+
+- **Models**: per model and variant (grouped by task class or agent): first-try rate as `k of n` with its 95 % interval,
+  step time, tokens and cost. Read these as evidence, not as a ranking: a few steps give a wide interval.
+- **Tools**: calls, errors and error rate per tool. Policy refusals (apex guard rejections) are counted separately from
+  failures.
+- **Failures** (`usage.failures`): failures grouped by **instruction** (the hash of the instruction text, with the failure
+  rate before and after its last change), by **agent** or by **tool**. A cluster whose rate fell after a change points at
+  that change; a rise points at the change to check first.
+
+## Stuck sessions
+
+The watcher looks at busy sessions with no step or tool event, pending permissions or forms, job children that have gone
+silent, repeated drain failures and MCP retry loops. Its ladder, in order:
+
+1. nudge the session with a short note (synthetic: the person sees nothing);
+2. interrupt it and resume;
+3. cancel a silent child job;
+4. reconnect an MCP server: always the person's decision;
+5. fork or compact a malformed history: always the person's decision;
+6. report to the person (`maint.alert`).
+
+`maintenance.stuck.mode` sets how far it goes:
+
+- `shadow` (default): records what it would do, does nothing else.
+- `supervised`: reports rung 6 and records rungs 1 to 3 as pending for you. The Stuck tab's buttons run them; interrupt
+  and cancel take two presses.
+- `unattended`: runs rungs 1 to 3 alone, but only while the **false-positive gate** is open. The gate counts only
+  detections that you reviewed (the Stuck tab's verdict calls `maint.review`), needs
+  `unattendedMinDetections` reviewed detections (default 50), and allows `unattendedMaxFalsePositives` false positives
+  (default 1) per that many. With no review it stays closed. Rungs 4 and 5 never run unattended.
+
+Shadow mode first, then review, is the intended order: keep it in shadow until its log shows few false positives.
+
+The gate counts only detections of rungs 1 to 3 that apex would have acted on (`wouldAct`). A review names the detection
+it judges (signal, rung and target), and a later review of the same detection replaces the earlier one. A child job
+running inside a tool call is never cancelled while the tool is within its timeout, or when no timeout is known.
+
+## Memory
+
+The Memory tab lists the wiki entries (`memory.list`), with their deliveries, 100 at a time (`limit`, max 1000; "Load more" / `m` in the TUI; `total` counts every match), and lets you:
+
+- **edit** an entry (`memory.update`): the old text is kept as a snapshot;
+- **supersede** an entry (`memory.supersede`): recall never delivers it again;
+- **restore** an earlier version (`memory.restore`).
+
+Each change emits `memory.updated`. `scope: "project"` limits the list to entries delivered in the current project; the
+result carries `scopeApplied`, which says what was actually applied (it is `global` when no project is known).
+
+**Effect** (`memory.effect`) compares the sessions that received an entry with the holdout sessions that did not, over
+the same window: steps to idle, tokens per step, tool error rate and corrections, with intervals. It has a fair
+comparison only when `advisor.learn.recall.holdoutPct` is above 0 (its default is 0, so no holdout arm exists yet).
+**Labels** (`memory.label`) record whether a delivered entry was relevant. Your label beats a judge's label. The labels
+also feed the recall eval (see [Recall embeddings](#recall-embeddings)).
+
+**Revert.** The first change to an entry stores its original text. Later hand edits made outside apex (since the last
+snapshot) are kept when you restore an earlier version, and the restore also accepts the id the entry had before an
+edit. Limit: a hand edit to an entity bullet changes the entry's id with no link to its history.
+
+## Proposals
+
+Changes that apex suggests (memory supersede or merge, route order, prompt or agent-append text, your own files such as
+AGENTS.md and skills, maintenance thresholds) are kept as proposals with their evidence and a diff.
+
+`workbench.autonomy` caps every row:
+
+| Autonomy | What happens |
+| --- | --- |
+| `manual` | viewer only: nothing is applied |
+| `supervised` (default) | you approve each proposal (`proposals.decide`) |
+| `unattended` | a proposal applies alone, within its kind's ceiling and the daily cap |
+
+Ceilings per kind, the highest mode a kind may reach before the autonomy cap:
+
+| Kind | Ceiling | Notes |
+| --- | --- | --- |
+| memory | unattended | within `workbench.unattendedDailyCap` (default 3 a day) |
+| route, prompt | unattended only with canary data and n ≥ 15; otherwise supervised | |
+| user files (AGENTS.md, skills) | supervised | apex drafts; you apply |
+| maintenance | supervised | |
+
+Every apply stores a snapshot, so `proposals.revert` restores the previous state. Each applied change opens a **watch
+window** of `workbench.watchDays` (default 7). The engine that decides and applies runs every 10 minutes.
+
+**Producers.** Only route proposals are produced so far: from the swarm metrics, for the tiers the swarm uses,
+deduplicated, and none for a tier that was rejected or reverted inside its watch window. Without canary data they stay
+supervised. No producer exists yet for memory, learn or prompt proposals, so those kinds only appear when created by hand.
+
+**Watch.** Inside the window, a route change is compared with live attempts from the swarm metrics ledger: the promoted
+model's first-try interval against the displaced model over the same period. Only once the promoted model has 15 closed
+attempts is it judged. When the displaced model has fewer than 15 attempts, the bar is frozen at proposal time instead.
+A regression reverts an unattended apply automatically. A supervised apply is only marked "revert proposed" for you.
+`manual` proposals are produced and watched, and a regression only marks them "revert proposed". Under `manual`, apex
+never applies or reverts anything by itself. Memory, prompt, user-file and maintenance changes have no live check:
+revert them from the Proposals tab when needed.
+
+**Notice.** An unattended apply or automatic revert leaves one quiet note in the newest root session of this project. The
+text is also kept in the proposal's `reason`, so the Proposals tab shows what the person was told. Every change emits
+`proposals.updated`.
+
+## Voice (dictation and read-aloud)
+
+Needs `workbench.enabled` and `voice.enabled`. The voice strip sits in the Desktop composer.
+
+- **Dictation**: push to talk; the text goes into the composer. `voice.stt.engine`: `none` (off), or a remote engine
+  (`deepgram`, or `openai-realtime` for OpenAI batch transcription). Remote engines send the clip to the provider, and
+  the key comes from an apex credential (`voice.stt.credential`). `local-whisper` runs on the daemon; see
+  [Local speech](#local-speech). Clips are capped at 24 s (the daemon's request size); a longer `voice.maxSeconds` is clamped.
+- **Read-aloud**: the **Read aloud** item in an assistant message's menu, or the speaker in the strip. Code blocks are
+  skipped. The default voice is the operating system's (no network). `voice.tts.engine: "model"` reads with a speech
+  model that OpenCode connects (`voice.tts.model`, e.g. `google/gemini-3.8-flash-lite-tts`): OpenCode holds the key,
+  apex never sees it. The text is redacted and cut into **parts** of 250 to 400 characters, on sentence ends. Each part
+  is one request to the provider (see [CONFIG.md](CONFIG.md#read-aloud-with-a-speech-model)). The GUI asks for part 0,
+  plays it, and asks for the next part while the current one plays, so speech starts in seconds and does not wait for
+  the whole reply. **Consent is once per session**: the first read in a session asks (the form names the model and says
+  the text is redacted); later reads in that session do not ask. The consent is kept until the plugin reloads.
+  The speech model detects the language itself: the strip's language is sent only when it is set to Spanish or English,
+  and never to Google. **No system-voice fallback for the model**: if the model does not read (none set, not connected,
+  redaction off, refused, HTTP error, no answer within 60 s for a part), the strip shows the reason and nothing is spoken.
+  Stop ends the read: it stops the playing clip and calls `voice.stop`, which aborts the requests still in flight.
+  A read expires after 10 minutes; at most 8 reads are kept. The settings page takes the model as free text; the RPC
+  `voice.models` lists the speech models OpenCode offers.
+
+## Local speech
+
+`voice.stt.engine: "local-whisper"` runs `whisper-base` (q4, about 138 MiB) in the daemon, in WASM, inside a worker.
+Nothing is installed until you choose the engine: choosing it is the consent, and the plugin sends it for that engine only.
+
+- The runtime and the model install in one background job. A dictation during the install answers `preparing` with the
+  progress; a dictation with nothing installed and no consent answers `runtime-missing`. No request waits for a download.
+- The Desktop strip reads the progress from `/workbench/voice/local-status`.
+- Clips are capped at 24 s, and the clip stays on the machine.
+- Accuracy is limited, above all in Spanish: a probe measured about one word in three wrong on a synthetic Spanish clip
+  (real voices usually do better). For accurate dictation use a remote engine (`deepgram`). A larger local model is
+  planned for a later release.
+
+## Recall embeddings
+
+Wiki recall can rank entries by meaning as well as by words. It is experimental and off by default. The keys are in
+[CONFIG.md](CONFIG.md#recall-embeddings): `advisor.learn.recall.embeddings.mode` (`off`, `shadow`, `hybrid`) and `.model`.
+
+- **Install**: the local model (`multilingual-e5-small`, WASM, 384 dimensions) is installed into `<state>/apex/runtime/`
+  and downloaded only once the mode is not `off`. The runtime is about 138 MiB, the model about 129 MiB. Every file is
+  checked against its pinned size and sha256. The runtime (shared with local Whisper) is installed with
+  `npm ci --ignore-scripts` from a pinned lockfile, so `npm` must be on the daemon's PATH. It was tested with npm 11;
+  Debian's packaged npm 9.2 fails on the lockfile's local stubs (`Invalid comparator: file:./stubs/…`).
+- **Budget**: the semantic query has 300 ms, for the whole call. The query never starts the daemon, so a cold daemon gives
+  the lexical order for that turn. The lexical order is always the fallback.
+- **Shadow**: the semantic ranking is written to the recall ledger next to the lexical one. Nothing changes for the person.
+- **Hybrid**: the two rankings are merged (reciprocal rank fusion) only while the gate passes.
+- **The gate** (`memory.embeddings.eval`) reads the shadow rows and your labels, and it needs all of:
+  - hybrid nDCG@3 at least 10 % above lexical;
+  - p95 of the semantic queries at most 300 ms, timeouts and failures included;
+  - at most 5 % of semantic queries failed or timed out;
+  - at least 50 labelled deliveries;
+  - no rise in stale deliveries (labelled irrelevant entries in the top three).
+  A passed gate is kept for the same model and dimension, for 30 days, and only while the indexed entry count moved by 20 %
+  or less. Any of those changes makes the hybrid order fall back to lexical.
+- **Status and removal**: `memory.embeddings.status` reports the mode, the model and the index state. `memory.embeddings.remove`
+  deletes the local runtime and the downloaded models. The index and the gate file stay. Set `mode` to `"off"` as well,
+  or the next start installs the runtime again.
+- **Labels**: `memory.label` (the Memory tab) is the person's label, and it beats a judge's. `scripts/recall-label.ts`
+  builds a judge pack and is dry-run by default; no judge transport is wired, so it cannot send anything yet.
+  `scripts/recall-eval.ts <cases.jsonl>` runs the same comparison offline on JSONL cases.
+- **Known limits**: the eval measures only deliveries that were shown and labelled; an entry that was never delivered
+  cannot be labelled. A wiki whose index payload is over about 900 KB is not indexed at all: this is logged once, and
+  recall stays lexical.
+
+## Several projects
+
+Each open project reads its own `workbench.enabled` and settings.
+
+- Its stuck-agent watcher sees only its own sessions, and `maint.*` answers for the caller's project.
+- Memory and proposal updates reach every project's UI. Maintenance alerts reach only their own project.
+- The proposals engine runs once per server, from its global store. It runs in the most recently opened project with the
+  switch on, and moves to another such project when that one closes or turns the switch off.
+- The usage rollup runs only while a project with the switch on keeps asking. It stops 30 minutes after the last request.
+
+## Not in this build
+
+- Proposal producers for memory, learn and prompt changes (see [Proposals](#proposals)).
+- A judge transport for `scripts/recall-label.ts`.
+- Remote embeddings: the recall model is local WASM only.

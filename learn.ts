@@ -245,7 +245,8 @@ export interface LearnDeps {
   readonly promptLibrarian: (text: string, send: LibrarianSend) => Promise<string | undefined>
   readonly isAdvisor: (sessionID: string) => boolean
   readonly isLibrarian: (sessionID: string) => boolean
-  readonly notify: (sessionID: string, text: string, description: string) => Promise<void>
+  /** Model-only note: a synthetic without description and without a wake (no person bubble). */
+  readonly notify: (sessionID: string, text: string) => Promise<void>
   readonly reloadSkills: () => Promise<void>
   readonly redact: (text: string) => string
   /** A redaction engine is active. Without one, nothing is auto-applied. */
@@ -764,7 +765,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
           const outcome: Outcome = action.action === "answered" ? { kind: "answered", answer: action.answer } : { kind: "cancelled" }
           const text = await controller.formAnswered(rootID, form.formID, outcome)
           // Solo el modelo: `notify` es un sintético sin reanudar. La persona no lo ve (igual que antes).
-          if (text) await deps.notify(rootID, text.model, "apex · learn")
+          if (text) await deps.notify(rootID, text.model)
         } catch (error) {
           console.error(`[apex.learn] could not reconcile ${form.formID}: ${String(error)}`)
         }
@@ -1003,7 +1004,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
     const where = item.staged?.target ? ` Place: ${item.staged.target}.` : ""
     // Solo el modelo (sintético sin reanudar): la persona ve el texto de `person` abajo.
     const text = `[apex · learn approved] (${item.type}) ${item.title}\n${item.body}\nEvidence: ${item.evidence}\nSave in your library with your tools.${where} Skip if already there.`
-    await deps.notify(item.rootID, text, "apex · learn")
+    await deps.notify(item.rootID, text)
     appendLedger(dir, { ts: now, op: "delegate", proposalID: item.id, note: item.title })
     return {
       status: "delegated",
@@ -1073,11 +1074,11 @@ export function registerLearn(
 
     // Resultado de un formulario: la persona lo ve (mensaje solo-para-la-persona) y el agente se
     // despierta con el sintético (`resume: true`). La UI no pinta el texto de un sintético.
-    const sayForm = (sessionID: string, text: LearnText, description: string) =>
+    const sayForm = (sessionID: string, text: LearnText) =>
       Effect.promise(async () => {
         await sayHidden(ctx, sessionID, text.person)
         await Effect.runPromise(
-          ctx.session.synthetic({ sessionID: sessionID as never, text: await noteFor(ctx, sessionID, shadow(text.model)), description, resume: true } as never),
+          ctx.session.synthetic({ sessionID: sessionID as never, text: await noteFor(ctx, sessionID, shadow(text.model)), resume: true } as never),
         ).catch((error: unknown) => console.error(`[apex.learn] notice not delivered: ${String(error)}`))
       })
 
@@ -1159,7 +1160,7 @@ export function registerLearn(
           const outcome: Outcome =
             e.type === "form.replied" ? { kind: "answered", answer: e.data?.answer } : { kind: "cancelled" }
           const text = await controller.formAnswered(sessionID, formID, outcome)
-          if (text) await Effect.runPromise(sayForm(sessionID, text, "apex · learn"))
+          if (text) await Effect.runPromise(sayForm(sessionID, text))
         }),
       ),
       Effect.forkScoped,
@@ -1261,9 +1262,9 @@ export function liveLearnDeps(
     },
     isAdvisor: isAdvisorSession,
     isLibrarian: isLibrarianSession,
-    notify: async (sessionID, text, description) => {
+    notify: async (sessionID, text) => {
       await Effect.runPromise(
-        ctx.session.synthetic({ sessionID: sessionID as never, text: await noteFor(ctx, sessionID, shadow(text)), description, resume: false } as never),
+        ctx.session.synthetic({ sessionID: sessionID as never, text: await noteFor(ctx, sessionID, shadow(text)), resume: false } as never),
       ).catch((error: unknown) => console.error(`[apex.learn] notice not delivered: ${String(error)}`))
     },
     reloadSkills: async () => {

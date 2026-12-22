@@ -6,6 +6,9 @@
  *   - `deliverRecall`: the same delivery for the error trigger (advisor.ts) and for the advisor's hints, so the
  *     seen-set and the budgets are common per root session.
  *   - `session.compaction.ended`: clears that state (entries and the User share may show again).
+ *   - Every decision is logged to `apex/memory/recall-AAAA-MM.jsonl` (core/recall-ledger.ts). With
+ *     `advisor.learn.recall.holdoutPct` > 0, the holdout arm (a share of roots, by hash of the root ID) is selected
+ *     and logged but never sent. It applies to the person's prompts only: error and hint deliveries are never held out.
  *
  * NEVER writes the prompt text or the person's message parts: the recall is a separate synthetic message.
  * Text added to the prompt would be stored as the person's message, tagged `[user]` by core/activity.ts, and
@@ -32,14 +35,21 @@ import {
   isTerse,
   loadRecallIndex,
   markHintShown,
+  rankEntries,
   resetRecallSession,
   selectRecall,
   type ErrorRow,
   type RecallHint,
+  type RecallIndex,
   type RecallSession,
   type Selection,
   type WikiEntry,
 } from "./wiki-recall.js"
+import { appendRecall, armOf, queryHash } from "./recall-ledger.js"
+import { gateMismatch, hybridRank, RRF_K } from "./recall-hybrid.js"
+import { textHash } from "./embed-index.js"
+import { readEmbedGate, type EmbedClient } from "./embed-client.js"
+
 import type { RecallConfig } from "./config.js"
 
 export const DEFAULT_RECALL_CONFIG: RecallConfig = { enabled: true, maxItems: 3, maxChars: 1200, maxSessionChars: 8000, sessions: "root" }
@@ -53,7 +63,29 @@ export interface RecallRuntime {
   /** Session topic (card.topic) for the short-message query; defaults to the registry card. */
   readonly topicOf?: (rootID: string) => string | undefined
   readonly now?: () => number
+  /** Embeddings (WORKBENCH D9, W14). Absent or mode off: lexical recall only, no daemon call. */
+  readonly embeddings?: RecallEmbeddings
 }
+
+/** One plugin instance's embedding settings: the mode from config, the daemon client and the workbench switch. */
+export interface RecallEmbeddings {
+  readonly mode: "off" | "shadow" | "hybrid"
+  readonly model: string
+  readonly client: EmbedClient
+  /** The workbench switch of this instance. Nothing reaches the daemon while it is off. */
+  readonly enabled: () => boolean
+  /** Directory of the eval gate file (`embed-gate.json`), the recall ledger's directory. */
+  readonly memoryDir: string
+}
+
+/** Daemon budget of the semantic query (WORKBENCH D9): past it the hook falls back to the lexical order. */
+export const EMBED_QUERY_TIMEOUT_MS = 300
+/** Daemon budget of an index update (it may embed many entries). */
+export const EMBED_UPDATE_TIMEOUT_MS = 120_000
+/** Text sent per entry for embedding: the start of `title body` (the model reads a short window). */
+const EMBED_TEXT_CHARS = 600
+/** Largest update body the daemon takes (1 MiB control-port cap, daemon/main.ts): above it the update is skipped. */
+const EMBED_UPDATE_MAX_BYTES = 900_000
 
 interface Cell {
   runtime?: RecallRuntime
@@ -63,6 +95,15 @@ interface Cell {
   unwatched: Map<string, boolean>
   noRedactLogged: boolean
   timeoutLogged: boolean
+  /** Wiki index mtime the daemon index was last updated for (refresh skipped while unchanged). */
+  embedMtime?: number
+  /** Embedding dim the daemon reported on the last update (undefined until one succeeded). */
+  embedDim?: number
+  /** Signature of the entry set last skipped for the body cap: no retry until the set changes. */
+  embedSkipped?: string
+  embedCapLogged: boolean
+  embedRefreshing: boolean
+  embedLogged: boolean
 }
 
 const CELL = Symbol.for("apex.recall.v1")
@@ -72,15 +113,38 @@ export const RECALL_HOOK_TIMEOUT_MS = 1500
 
 function cell(): Cell {
   const bag = globalThis as Record<symbol, Cell | undefined>
-  bag[CELL] ??= { sessions: new Map(), roots: new Map(), unwatched: new Map(), noRedactLogged: false, timeoutLogged: false }
+  bag[CELL] ??= { sessions: new Map(), roots: new Map(), unwatched: new Map(), noRedactLogged: false, timeoutLogged: false, embedRefreshing: false, embedLogged: false, embedCapLogged: false }
   // A cell made by an older plugin instance (hot reload) may lack newer fields.
   bag[CELL]!.unwatched ??= new Map()
+  bag[CELL]!.embedRefreshing ??= false
+  bag[CELL]!.embedLogged ??= false
+  bag[CELL]!.embedCapLogged ??= false
   return bag[CELL]!
 }
 
 /** Sets the runtime the hook, the error trigger and the hints read. Called by `registerRecall`. */
 export function configureRecall(runtime: RecallRuntime | undefined): void {
   cell().runtime = runtime
+}
+
+/**
+ * Whether the holdout arm and the recall ledger are on (the workbench switch, WORKBENCH D8). Process-wide: the plugin
+ * instance that loaded last sets its own switch (index.ts); the release clears it only while that instance still owns it.
+ * Unset: off.
+ */
+const RECALL_RECORDING = Symbol.for("apex.wiki.recall.recording.v1")
+
+export function setRecallRecording(on: () => boolean): () => void {
+  const bag = globalThis as Record<symbol, (() => boolean) | undefined>
+  bag[RECALL_RECORDING] = on
+  return () => {
+    if (bag[RECALL_RECORDING] === on) bag[RECALL_RECORDING] = undefined
+  }
+}
+
+function recallRecording(): boolean {
+  const on = (globalThis as Record<symbol, (() => boolean) | undefined>)[RECALL_RECORDING]
+  return on?.() === true
 }
 
 export const recallRuntime = (): RecallRuntime | undefined => cell().runtime
@@ -123,6 +187,116 @@ export function resetRecallForTest(): void {
   c.unwatched.clear()
   c.noRedactLogged = false
   c.timeoutLogged = false
+  c.embedMtime = undefined
+  c.embedDim = undefined
+  c.embedSkipped = undefined
+  c.embedCapLogged = false
+  c.embedRefreshing = false
+  c.embedLogged = false
+}
+
+/** Forgets the daemon index state: the next refresh sends the whole wiki again (after a runtime removal). */
+export function forgetEmbedIndex(): void {
+  const c = cell()
+  c.embedMtime = undefined
+  c.embedDim = undefined
+  c.embedSkipped = undefined
+}
+
+/** Embedding dim the daemon reported on its last update, or undefined before one succeeded. */
+export const embedDimKnown = (): number | undefined => cell().embedDim
+
+// ---------------------------------------------------------------------------
+// Embeddings (shadow and hybrid)
+// ---------------------------------------------------------------------------
+
+/** The embedding settings when they are on: mode not off and the workbench switch on. Otherwise undefined. */
+function embedOn(): RecallEmbeddings | undefined {
+  const embeddings = cell().runtime?.embeddings
+  if (!embeddings || embeddings.mode === "off" || !embeddings.enabled()) return undefined
+  return embeddings
+}
+
+/** Entries the daemon index holds: every live entry (superseded ones are never indexed). */
+export function indexable(index: RecallIndex): { id: string; text: string }[] {
+  return index.entries
+    .filter((entry) => entry.superseded === undefined)
+    .map((entry) => ({ id: entry.key, text: `${entry.title} ${entry.body}`.slice(0, EMBED_TEXT_CHARS) }))
+}
+
+/**
+ * Keeps the daemon index in step with the wiki: one update per wiki change (the index mtime), never two at once.
+ * Fire and forget: a failure is logged once and the hook keeps using the lexical order.
+ */
+export function refreshEmbedIndex(embeddings: RecallEmbeddings, index: RecallIndex): void {
+  const c = cell()
+  if (c.embedRefreshing || c.embedMtime === index.mtime) return
+  const entries = indexable(index)
+  const body = { consent: true, model: embeddings.model, entries }
+  const payload = JSON.stringify(body)
+  if (payload.length > EMBED_UPDATE_MAX_BYTES) {
+    // Known limit: the daemon update is a full sync (daemon/embed.ts), so it cannot be sent in parts. A wiki over the
+    // cap is not indexed. Logged once, and not sent again until the entry set changes.
+    c.embedMtime = index.mtime
+    const signature = textHash(payload)
+    if (c.embedSkipped === signature) return
+    c.embedSkipped = signature
+    if (!c.embedCapLogged) {
+      c.embedCapLogged = true
+      pluginLog("warn", `[apex.recall] embedding index not updated: ${entries.length} entries are over the daemon body cap (${EMBED_UPDATE_MAX_BYTES} bytes); lexical recall only`)
+    }
+    return
+  }
+  c.embedSkipped = undefined
+  c.embedRefreshing = true
+  embeddings.client
+    .call("update", body, EMBED_UPDATE_TIMEOUT_MS, { spawn: true })
+    .then((reply) => {
+      c.embedMtime = index.mtime
+      if (typeof reply.dim === "number") c.embedDim = reply.dim
+    })
+    .catch((error: unknown) => {
+      if (!c.embedLogged) {
+        c.embedLogged = true
+        pluginLog("warn", `[apex.recall] embedding index update failed, lexical recall only: ${String((error as Error)?.message ?? error)}`)
+      }
+    })
+    .finally(() => {
+      c.embedRefreshing = false
+    })
+}
+
+/**
+ * The semantic ranking of a query (entry keys, best first) and the round trip. On timeout or error: no ids, `ms` at
+ * budget + 1 and `error` set to the code, so the ledger and the eval count the failure (never a silent gap).
+ * The query never starts the daemon (`spawn: false`): a cold daemon gives lexical recall for that turn.
+ */
+export async function semanticRanking(
+  embeddings: RecallEmbeddings,
+  index: RecallIndex,
+  query: string,
+  limit: number,
+): Promise<{ ids: string[]; ms: number; error?: string }> {
+  const started = performance.now()
+  // Only the hash of each entry travels with a query (daemon/embed.ts `query`): never the text.
+  const entries = indexable(index).map((item) => ({ id: item.id, hash: textHash(item.text) }))
+  try {
+    const reply = await embeddings.client.call(
+      "query",
+      { consent: true, model: embeddings.model, query, limit, entries },
+      EMBED_QUERY_TIMEOUT_MS,
+      { spawn: false },
+    )
+    const ids = Array.isArray(reply.ids) ? reply.ids.filter((id): id is string => typeof id === "string") : []
+    return { ids, ms: Math.round(performance.now() - started) }
+  } catch (error) {
+    if (!cell().embedLogged) {
+      cell().embedLogged = true
+      pluginLog("warn", `[apex.recall] semantic query failed, lexical recall used: ${String((error as Error)?.message ?? error)}`)
+    }
+    const code = (error as { code?: unknown } | undefined)?.code
+    return { ids: [], ms: EMBED_QUERY_TIMEOUT_MS + 1, error: typeof code === "string" ? code : "failed" }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -168,6 +342,16 @@ function preparedBy(redact: (text: string) => string | undefined): (entry: WikiE
   }
 }
 
+/** Best lexical score of the query over the index (the ledger's `topScore`). Read-only; 0 on any failure. */
+function topScoreOf(index: RecallIndex, query: string, now: number): number {
+  try {
+    const score = rankEntries(index, query, now, 1)[0]?.score ?? 0
+    return Math.round(score * 1000) / 1000
+  } catch {
+    return 0
+  }
+}
+
 /**
  * One delivery into `rootKey`'s state: select, redact, admit as a synthetic message (never `resume`).
  * Nothing worth sending = no message and no tokens. Counters: recall.deliveries / entries / chars / empty,
@@ -187,21 +371,78 @@ export function deliverRecall(ctx: Plugin.Context, sessionID: string, rootKey: s
       return NOTHING
     }
     const session = recallSessionOf(rootKey)
+    const now = (runtime.now ?? Date.now)()
+    const started = performance.now()
     const index = loadRecallIndex(runtime.wikiDir)
+    const query = input.query ?? ""
+    // Embeddings (shadow / hybrid): the semantic order of this query, with a 300 ms budget. Lexical on any failure.
+    const embeddings = query !== "" ? embedOn() : undefined
+    const limit = runtime.config.maxItems * 4
+    if (embeddings) refreshEmbedIndex(embeddings, index)
+    const semantic = embeddings ? yield* Effect.promise(() => semanticRanking(embeddings, index, query, limit)) : undefined
+    // Hybrid order only while the stored eval gate is usable (WORKBENCH §3): passed, for this model and dim, current.
+    // A failed or timed-out query has no order to merge, so the lexical order is delivered.
+    const hybrid =
+      embeddings?.mode === "hybrid" &&
+      semantic !== undefined &&
+      semantic.error === undefined &&
+      gateMismatch(readEmbedGate(embeddings.memoryDir), now, {
+        model: embeddings.model,
+        dim: embedDimKnown(),
+        indexed: indexable(index).length,
+      }) === undefined
+    const order = hybrid
+      ? hybridRank(
+          rankEntries(index, query, now, limit).map((ranked) => ranked.entry.key),
+          semantic.ids,
+          limit,
+          RRF_K,
+        )
+      : undefined
     const selection: Selection = selectRecall({
       index,
       session,
-      query: input.query ?? "",
-      now: (runtime.now ?? Date.now)(),
+      query,
+      now,
       options: { maxItems: runtime.config.maxItems, maxChars: runtime.config.maxChars, maxSessionChars: runtime.config.maxSessionChars },
       ...(input.hints ? { hints: input.hints } : {}),
       prepare: preparedBy(redact),
+      ...(order ? { order } : {}),
     })
+    const latencyMs = Math.round(performance.now() - started)
+    // Redacted once, before the arm check, so the holdout arm logs the length the deliver arm would send.
+    const text = selection.text === "" ? "" : (redact(selection.text) ?? "")
+    // Every decision is logged (ids, counts, hashes; never text). The holdout applies to the person's prompts only:
+    // error and hint deliveries (advisor) are always sent, so the holdout never changes advisor behaviour.
+    // The holdout and its ledger are the workbench's measurement (WORKBENCH D8, W4): with the switch off, everyone gets
+    // the deliver arm and nothing is written to the recall ledger.
+    const recording = recallRecording()
+    const arm = input.kind === "prompt" && recording ? armOf(rootKey, runtime.config.holdoutPct ?? 0) : "deliver"
+    if (recording)
+      appendRecall({
+        at: now,
+        sessionID,
+        rootID: rootKey,
+        kind: input.kind,
+        arm,
+        ids: selection.entries.map((entry) => entry.key),
+        chars: text.length,
+        queryHash: queryHash(input.query ?? ""),
+        topScore: topScoreOf(index, input.query ?? "", now),
+        latencyMs,
+        ranker: hybrid ? "hybrid" : "lexical",
+        // Shadow ranking: the semantic order is logged whenever it ran, delivered or not. A failure logs its code instead.
+        ...(semantic
+          ? semantic.error === undefined
+            ? { shadowIds: semantic.ids.slice(0, limit), semanticMs: semantic.ms }
+            : { semanticMs: semantic.ms, semanticError: semantic.error }
+          : {}),
+      })
+    if (arm === "holdout") return NOTHING
     if (selection.text === "") {
       if (input.kind !== "hint") countStat("recall", "empty")
       return NOTHING
     }
-    const text = redact(selection.text) ?? ""
     if (text === "") return NOTHING
     // A wiki entry named in a hint's source counts as shown (B4).
     for (const hint of input.hints ?? []) {
@@ -210,7 +451,6 @@ export function deliverRecall(ctx: Plugin.Context, sessionID: string, rootKey: s
     yield* ctx.session.synthetic({
       sessionID: sessionID as never,
       text,
-      description: "apex · wiki",
       metadata: { [APEX_RECALL_META]: true, ids: selection.entries.map((entry) => entry.key) },
       ...(input.delivery ? { delivery: input.delivery } : {}),
       resume: false,
@@ -369,6 +609,9 @@ export function registerRecall(ctx: Plugin.Context, runtime: RecallRuntime) {
   return Effect.gen(function* () {
     configureRecall(runtime)
     if (!runtime.config.enabled) return
+    // At start: the daemon index follows the wiki (one update when its mtime differs from the last one sent).
+    const embeddings = embedOn()
+    if (embeddings) refreshEmbedIndex(embeddings, loadRecallIndex(runtime.wikiDir))
     yield* ctx.session.hook("prompt", (event) => recallForPrompt(ctx, event as unknown as PromptEvent))
     yield* ctx.event.subscribe({ types: ["session.compaction.ended"] } as never).pipe(
       Stream.runForEach((event) =>

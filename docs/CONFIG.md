@@ -104,6 +104,7 @@ Sensitive paths (`SENSITIVE_CONFIG_PATHS` in `core/config.ts`; a path covers its
 | --- | --- |
 | `modules.redact`, `redact` | turns redaction off or changes what is hidden from the model |
 | `modules.cred`, `cred` | turns off the credential store or changes its secrets and minimum length |
+| `cred.mobile.allowTyped` | retired in 2.4: accepted and ignored, with one warning at load (typing a secret on the phone is gone; see [CRED.md](CRED.md#opencode-mobile-app)). The `cred` block stays global-only |
 | `modules.guard`, `guard` | turns the guard off or changes its allow, deny and ask rules |
 | `modules.advisor`, `advisor` | turns the permission advisor off or changes its decisions and auto-apply |
 | `modules.tempAccess` | turns off the temp-directory rule |
@@ -154,7 +155,7 @@ Each module has exactly one switch, under `modules`:
 | `endpoints` | on (the daemon starts only when an `apex_webhook` / `apex_tunnel` tool is used, see [ENDPOINTS.md](ENDPOINTS.md)) |
 | `automations` | on when `events` and `endpoints` are on: adds the MCP server `apex` whose `apex.event` triggers OpenCode automations. The daemon starts on first use, not on load (see [EVENTS.md](EVENTS.md#automations-apexevent-as-a-trigger-opencode--241)) |
 
-`grants` (`core/grants.ts`) makes apex remember what you allow with "once" and what the advisor allows, as narrow grants applied in `permission.evaluate` (ask → allow). Defaults: `{ "enabled": true, "fromUser": true, "fromAdvisor": true, "ttlDays": 14, "maxPerProject": 200, "profile": "safe", "profileTests": false }`. `ttlDays` is sliding (each use extends it); `0` means no expiry. Only `shell`, `external_directory`, `webfetch` and `read`/`edit`/`write`/`patch` can be granted: shell as the exact command or `<cmd> *` for plain read-only commands with simple arguments, external_directory as the project root (never the session directory or a parent of it), file tools as the exact file (`FILE_GRANT_SCOPE` in `core/grants.ts` switches them to the project root), webfetch as the URL's origin, or the exact URL when the host is `localhost`, private, `*.internal` or an IP literal. Destructive commands, commands with quotes, `$`, `*` or shell wrappers, secret-looking names and any other action are never granted; a deny, an `ask` forced by a guard rule or a parallel-session brake, and a command with `metadata.reason` are never turned into allow. "Always" creates the same narrow grants as "once"; then apex removes, in the background, from the rules OpenCode saved in that answer (and that belong to this project) only the `shell` and `external_directory` ones apex would not grant as they are: a bare `*`, a shell pattern apex would derive differently (`rm *`, `sed *`, `sort *`, `find *`, `curl *`…), an `external_directory` folder that apex would not derive (`/*`, `/workspace/*`), or one that contains or is the session directory (`/workspace/x` saved as `/workspace/*` is removed), and tells you which ones it took out. Every other action (MCP, file tools, webfetch, task…) is kept: that is the person's explicit choice. Rules that were not saved by that answer are never touched. Rejecting creates nothing. `/apex-grants` lists them, `/apex-grants revoke <id>` removes one and `/apex-grants clear` removes all for the project; no model tool creates or deletes grants. A folder where writing means running code is never granted, whether as a root, as a covered resource, or under a broader root: Claude Code's config and install (`~/.claude`, `$CLAUDE_CONFIG_DIR`, `~/.local/share/claude`, `~/.local/bin`), autostart and git config, the package managers' and runtimes' homes (npm, bun, cargo, rustup, nvm, deno, pyenv, `~/.local/lib`), the whole cache (also `$XDG_CACHE_HOME`), and the system trees (`/usr`, `/bin`, `/sbin`, `/lib*`, `/opt`, `/boot`, `/var/lib`, `/var/spool/cron`, `/etc`). `/srv` and `/data` are not blocked as a whole.
+`grants` (`core/grants.ts`) makes apex remember what you allow with "once" and what the advisor allows, as narrow grants applied in `permission.evaluate` (ask → allow). Defaults: `{ "enabled": true, "fromUser": true, "fromAdvisor": true, "ttlDays": 14, "maxPerProject": 200, "profile": "safe", "profileTests": false }`. `ttlDays` is sliding (each use extends it); `0` means no expiry. Only `shell`, `external_directory`, `webfetch` and `read`/`edit`/`write`/`patch` can be granted: shell as the exact command or `<cmd> *` for plain read-only commands with simple arguments, external_directory as the project root (never the session directory or a parent of it), file tools as the exact file (`FILE_GRANT_SCOPE` in `core/grants.ts` switches them to the project root), webfetch as the URL's origin, or the exact URL when the host is `localhost`, private, `*.internal` or an IP literal. Destructive commands, commands with quotes, `$`, `*` or shell wrappers, secret-looking names and any other action are never granted; a deny, an `ask` forced by a guard rule or a parallel-session brake, and a command with `metadata.reason` are never turned into allow. "Always" creates the same narrow grants as "once"; then apex removes, in the background, from the rules OpenCode saved in that answer (and that belong to this project) only the `shell` and `external_directory` ones apex would not grant as they are: a bare `*`, a shell pattern apex would derive differently (`rm *`, `sed *`, `sort *`, `find *`, `curl *`…), an `external_directory` folder that apex would not derive (`/*`, `/workspace/*`), or one that contains or is the session directory (`/workspace/x` saved as `/workspace/*` is removed), and logs which ones it took out (plugin log only: no message reaches you). Every other action (MCP, file tools, webfetch, task…) is kept: that is the person's explicit choice. Rules that were not saved by that answer are never touched. Rejecting creates nothing. `/apex-grants` lists them, `/apex-grants revoke <id>` removes one and `/apex-grants clear` removes all for the project; no model tool creates or deletes grants. A folder where writing means running code is never granted, whether as a root, as a covered resource, or under a broader root: Claude Code's config and install (`~/.claude`, `$CLAUDE_CONFIG_DIR`, `~/.local/share/claude`, `~/.local/bin`), autostart and git config, the package managers' and runtimes' homes (npm, bun, cargo, rustup, nvm, deno, pyenv, `~/.local/lib`), the whole cache (also `$XDG_CACHE_HOME`), and the system trees (`/usr`, `/bin`, `/sbin`, `/lib*`, `/opt`, `/boot`, `/var/lib`, `/var/spool/cron`, `/etc`). `/srv` and `/data` are not blocked as a whole.
 
 **Safe profile (`grants.profile`, default `"safe"`; `"off"` disables it).** Before a request reaches the advisor or you, the plugin lets through, without asking: read-only shell (`<cmd> *` with simple arguments, the same classification as the grants) whose path arguments stay inside the project root (relative paths resolve against the session directory; `~`, `$`, `/proc`, `/sys`, `/dev`, `.git` and sensitive folders are refused; `cd` without arguments is refused), and read-only git subcommands only when the repo's `.git/config`, `.gitattributes` or `.git/info/attributes` contain no `fsmonitor`, `external`, `textconv`, `filter.`, `pager` or `command` (case-insensitive). The project's tests are **not** in the default profile: `grants.profileTests: true` (opt-in, default `false`) lets the exact forms `npm test`, `npm run test`, `bun test`, `bun run test`, `pnpm test`, `yarn test`, `pytest`, `go test ./...`, `cargo test` pass without prior approval, with no tracking of edits to test definitions. The profile never covers a command with `metadata.reason`, a forced ask, a sub-agent of the advisor or memory copies, and it does not save what it allows as grants. `grants.allow` extends the profile with `{ "action", "pattern" }` entries, validated with the same rules as the grants (a bare `*`, destructive or sensitive rules, and folders apex would not grant are ignored with a log line; webfetch accepts `https://host/*` for public hosts or an exact URL). `grants.allow` and `grants.profileTests` are sensitive keys: they count only from the trusted global sources (see "Sensitive keys" above), never from the inline options or the project's `.opencode/opencode-apex.jsonc`, which the agent can write. A project-local `opencode.json` is not separated from the inline options: an agent that can write it can already change OpenCode's own permissions, which is outside apex's scope. What reaches the advisor is decided by `advisor.actions`, as before.
 
@@ -168,7 +169,7 @@ warning. So does `events.listener`: the HTTP listener was removed in 0.2.0, see
 
 ## Wake notes
 
-- `notes.ephemeral` (default `true`): a wake note apex sends (`idle` or wake-suffix `now` mode) and its turn leave the model context once the turn is over. Memory notes are already saved by then, and the person still sees them in the session. `false` keeps them in context, as in 1.6.0.
+- `notes.ephemeral` (default `true`): a wake note apex sends (`idle` or wake-suffix `now` mode) and its turn leave the model context once the turn is over. Memory notes are already saved by then. The person does not see them either: they have no description, so Desktop and the TUI paint nothing. `false` keeps them in context, as in 1.6.0.
 
 ## Environment variables
 
@@ -330,8 +331,9 @@ whose permission goes to the advisor.
 "tour": { "notice": true, "demos": { "webhook": "ask", "cred": "ask" }, "model": "tier:fast" }
 ```
 
-- `notice` (default `true`): one line after installing or updating, in the first idle root session. It shows once per
-  machine and version; `false` turns it off. The `/apex-tour` command still works.
+- `notice` (default `true`): after installing or updating, apex writes one line to the plugin log (`[apex.tour]`) in
+  the first idle root session. It logs once per machine and version; no message reaches the session. `false` turns
+  it off. The `/apex-tour` command still works and gives the same news on request.
 - `demos.webhook` (default `"ask"`): `"off"` blocks the webhook demo (`apex_tour_webhook`). With `"ask"` the tour asks
   for consent before creating the 5-minute public URL.
 - `demos.cred`: **inert.** The credentials step is only explained; there is no demo tool.
@@ -393,15 +395,15 @@ are described in [ADVISOR.md](ADVISOR.md#model-choice-and-failover). In short:
   that prompt. Details: [ADVISOR.md](ADVISOR.md#hints-and-recall).
 - `advisor.learn.nudge` (`enabled: false` by default): the memory nudge. When on, it fires after
   `maxTurns` (60) turns or `maxToolCalls` (400) tool calls without a memory write, at most once per
-  `cooldownMinutes` (240). `hidden: true` makes the note model-only.
+  `cooldownMinutes` (240). The note is model-only: the person gets no copy, so `hidden` has no effect since 2026-12-20 (5f8431c).
 - `advisor.librarian.nightly` (unset by default): a 5-field cron (local time) for the nightly pass. It counts
   learned-skill use, marks unused skills `stale` (14 days) or `archived` (30 days; archived skills leave the
   load but stay on disk), skips pinned skills and deletes nothing. Unset: no timer, no model use.
   Pin with `/learn-pin <id>`, unpin with `/learn-unpin <id>`.
 - `advisor.learn.promote.dir` (default `<configDir>/skills`): where `/learn-promote <id> [--force]` copies a
   learned skill. It never overwrites without `--force`; the previous copy goes to `backups/promote-<id>/`.
-- `advisor.learn.deliver`: `"session"` (default) wakes the root session with memory notes (nudge,
-  dumps before and after compacting); `"fork"` sends them to a disposable copy of the root that is
+- `advisor.learn.deliver`: `"session"` (default) delivers memory notes to the root session: the dump
+  before idle-compact wakes it; the nudge and the dump after compacting wait for its next turn. `"fork"` sends them to a disposable copy of the root that is
   deleted when it finishes, so the root gets no extra turn. Design: [LEARN.md](design/LEARN.md) («Delivery of memory notes»).
 
 ## Idle compact
@@ -420,3 +422,71 @@ warm the cache.
 
 The timer starts when the session goes idle and resets on any new activity. It skips subagents, archived and deleted
 sessions and sessions already compacted since their last turn. Each decision is one `[apex.idle-compact]` log line.
+
+## Workbench (experimental)
+
+Everything here is experimental and inert until `workbench.enabled` is `true`. Guide: [WORKBENCH.md](WORKBENCH.md);
+design: [design/WORKBENCH.md](design/WORKBENCH.md).
+
+Keys marked **global config only** are sensitive (`SENSITIVE_CONFIG_PATHS` in `core/config.ts`): they count only from the
+trusted global sources, never from the inline options or the project's `.opencode/opencode-apex.jsonc`. A value there is
+ignored with a warning.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `workbench.enabled` | `false` | The one switch of the workbench. Off: every `usage.*`, `maint.*`, `voice.*` and `plan.gantt` call answers `disabled`, and the daemon's `/workbench/*` routes answer 404. |
+| `workbench.autonomy` | `"supervised"` | **Global config only.** `manual`: view only, nothing is applied. `supervised`: each change waits for the person. `unattended`: changes apply alone within each kind's ceiling (see [WORKBENCH.md](WORKBENCH.md#proposals)). |
+| `workbench.unattendedDailyCap` | `3` | **Global config only.** Unattended applies allowed per day. `0` stops them. |
+| `workbench.watchDays` | `7` | **Global config only.** Days an applied change stays under watch; a regression inside that window reverts it (automatically when unattended, proposed to the person when supervised). |
+| `usage.dbPath` | `"auto"` | **Global config only.** OpenCode database that the daemon opens read-only. `"auto"` uses OpenCode's data directory. |
+| `usage.rollupMinutes` | `10` | Minutes between incremental usage rollups in the daemon. |
+| `maintenance.stuck.mode` | `"shadow"` | **Global config only.** `off`: nothing. `shadow`: logs what it would do, no action. `supervised`: reports rung 6 and records rungs 1 to 3 as pending for the person. `unattended`: runs rungs 1 to 3 alone, only while the gate is open. |
+| `maintenance.stuck.unattendedMinDetections` | `50` | **Global config only.** Reviewed shadow detections needed before the unattended gate can open. |
+| `maintenance.stuck.unattendedMaxFalsePositives` | `1` | **Global config only.** False positives allowed per `unattendedMinDetections` reviewed detections. |
+| `maintenance.stuck.maxActionsPerHour` | `2` | **Global config only.** Ladder actions per session per hour. |
+| `maintenance.stuck.busyWarnMin` / `busyActMin` | `10` / `20` | Minutes busy with no step or tool event before a warning / an interrupt candidate. |
+| `maintenance.stuck.jobSilentMin` | `30` | Minutes a background job may run without a message from its child before a warning. |
+| `maintenance.stuck.pendingMin` | `5` | Minutes a permission or form may stay pending before a notice. Never answered automatically. |
+| `maintenance.stuck.drainMax` / `drainWindowMin` | `3` / `30` | Failures in the window on one session before the watcher stops and reports. |
+| `maintenance.stuck.mcpRetrySec` | `60` | Seconds of MCP retries before a warning. |
+| `voice.enabled` | `false` | Turns the voice strip on (needs `workbench.enabled` too). |
+| `voice.stt.engine` | `"none"` | **Global config only.** `none`: no dictation. `deepgram` or `openai-realtime` (OpenAI batch transcription): remote, opt-in, the clip leaves the machine. `local-whisper`: on the daemon, `whisper-base` q4, installed and downloaded on consent; the clip stays on the machine; accuracy is limited, above all in Spanish. See [WORKBENCH.md](WORKBENCH.md#local-speech). |
+| `voice.stt.credential` | unset | **Global config only.** Name of the apex credential that holds the remote engine's key. The key itself is never in config. |
+| `voice.stt.lang` | `"auto"` | Language hint for dictation. |
+| `voice.tts.engine` | `"system"` | **Global config only.** `system`: the operating system voice, no network. `none`: read-aloud off. `model`: a speech model that OpenCode connects (`voice.tts.model`). The reply's text leaves the machine for that provider (redacted, code blocks removed first). `deepgram` was retired in 2.4: it is read as `system`. |
+| `voice.tts.model` | unset | **Global config only.** Speech model as `providerID/modelID`, e.g. `google/gemini-3.8-flash-lite-tts`. OpenCode holds the provider key (connect the provider there with `/connect`); apex never sees it. Unset, not connected or failing: nothing is read, and the strip says why (no system-voice fallback). The settings page takes free text; RPC `voice.models` lists the speech models OpenCode offers. |
+| `voice.tts.voice` | unset | Voice of the speech model, when it has several (a name such as `Kore`). Unset: the model's default. |
+| `voice.tts.speed` | unset | Speaking speed of the speech model: 1 is normal, above 0. |
+| `voice.tts.instructions` | unset | How the speech model should speak (a tone, an accent), for models that take instructions. Others ignore it. |
+| `voice.tts.rate` | `0.85` | Speaking speed of the system voice, from 0.5 to 2; 1 is the platform's normal speed. Desktop passes it to `Audio.SpeakAsync`. |
+| `voice.tts.credential` | retired (2.4) | Accepted and ignored, with one warning at load. Read-aloud no longer uses apex credentials. |
+| `voice.maxSeconds` | `60` | Longest dictation clip. The daemon's request size caps clips at 24 s, so higher values are clamped. |
+| `notifications.quietAgents` | `["apex-advisor", "apex-librarian"]` | Agents whose sessions send no push and no unread note, and are archived after their pass. |
+
+### Read-aloud with a speech model
+
+With `voice.tts.engine` `model`, read-aloud sends the **reply text** (redacted, code blocks removed) to the provider of `voice.tts.model`. That provider receives the text, not your apex credentials. The text is cut into parts of 250 to 400 characters, one request each. The person is asked once per session (**Allow this session**), the first time they read aloud in it; later reads in that session do not ask, until the plugin reloads. Google's free tier may use the content it receives to improve its products. Use a paid tier, or the system voice, for text you do not want Google to keep.
+
+Free test: connect Google with an AI Studio key in OpenCode (`/connect`), then set, in the global config:
+
+```jsonc
+"voice": { "enabled": true, "tts": { "engine": "model", "model": "google/gemini-3.8-flash-lite-tts" } }
+```
+
+Other speech models OpenCode connects work the same way (`opencode/…`, OpenAI, xAI, OpenRouter). Nothing is read when no model is set, the model is not connected, or a part fails or takes more than 60 s; the strip then shows why. The system voice never reads instead of the model.
+
+### Recall embeddings
+
+Both keys are **global config only** (sensitive): a mode change starts a local model download, so a project file cannot set it.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `advisor.learn.recall.embeddings.mode` | `"off"` | `off`: lexical recall only, no daemon call. `shadow`: the semantic ranking is logged in the recall ledger and never delivered. `hybrid`: the semantic and lexical rankings are merged, only while the eval gate passes for this model. |
+| `advisor.learn.recall.embeddings.model` | `"multilingual-e5-small"` | Local model. The daemon knows only `multilingual-e5-small` (384 dimensions, WASM). Any other name answers `unsupported`, and recall stays lexical. |
+
+- Turning `mode` on is the consent: the plugin sends it with every index and query request while the mode is not `off`.
+- The runtime (transformers.js 3.8.1, WASM) is installed into `<state>/apex/runtime/` with `npm ci --ignore-scripts` from the shipped lockfile, with integrity hashes. About 138 MiB on disk.
+- The model downloads once: `multilingual-e5-small` q8 about 129 MiB, each file checked by size and sha256, with a timeout.
+- Eval gate (`memory.embeddings.eval`): see [WORKBENCH.md](WORKBENCH.md#recall-embeddings). A stored pass counts only for the same model, for 30 days, and while the index changes by 20 % or less.
+- `memory.embeddings.remove` deletes `<state>/apex/runtime/` (the runtime and the downloaded models). It keeps the index and the gate file. Set `mode` back to `"off"` too: while the mode is on, the next plugin start installs and downloads the runtime again.
+- The key `advisor.learn.recall.embeddings.dim` is in the schema (384) but the code does not read it: the dimension comes from the model.

@@ -226,13 +226,13 @@ console.log("flag on the notes sent by core/notes.ts")
   check("idle wake note carries the ephemeral flag", calls.length === 1 && calls[0].metadata?.[AP.APEX_EPHEMERAL_META] === true, calls)
 
   calls.length = 0
-  await N.sendNote(ctx, SID, { kind: "plan", text: "[apex · plan] 1 step open", mode: "idle", description: "apex · plan" })
+  await N.sendNote(ctx, SID, { kind: "plan", text: "[apex · plan] 1 step open", mode: "idle" })
   await N.flushIdle(SID)
   check("idle plan note (visible answer asked) is not ephemeral", calls.length === 1 && calls[0].metadata === undefined, calls)
 
   calls.length = 0
   await N.sendNote(ctx, SID, { kind: "memory", text: "guarda P", mode: "idle" })
-  await N.sendNote(ctx, SID, { kind: "plan", text: "[apex · plan] 1 step open", mode: "idle", description: "apex · plan" })
+  await N.sendNote(ctx, SID, { kind: "plan", text: "[apex · plan] 1 step open", mode: "idle" })
   await N.flushIdle(SID)
   check("idle batch with a plan note is not ephemeral", calls.length === 1 && calls[0].metadata === undefined, calls)
 

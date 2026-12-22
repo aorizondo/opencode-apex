@@ -73,8 +73,9 @@ comes with the person's own figures.
 
 - State in `<stateDirectory>/apex-tour.json`: last version seen, whether the tour was done and
   which steps.
-- In the first root session after installing, or after updating to a version with news, a single
-  line as a synthetic message without resuming the session:
+- In the first root session after installing, or after updating to a version with news, apex writes a
+  single line to the plugin log (`[apex.tour]`): no message reaches the session or the model. The texts
+  below are the notice's content:
   - install: "apex 2.0 is active. `/apex-tour` shows you in 3 minutes what it does in your
     environment."
   - update to 2.0: "apex 2.0: the swarm comes on by default and the advisor gives hints.

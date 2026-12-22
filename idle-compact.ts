@@ -15,13 +15,12 @@
 
 import type { Plugin } from "@opencode/plugin/effect"
 import { pluginLog } from "./core/plugin-log.js"
-import { sayHidden } from "./core/hidden-messages.js"
 import { sendNote } from "./core/notes.js"
 import { Effect, Stream } from "effect"
 import type { Scope } from "effect"
 import { idleMillis } from "./core/advisor-session.js"
 import { isForeignEvent } from "./events.js"
-import { currentMemoryOrders, dumpState, markPredumped, dumpText, isDumping, dumpTextEs } from "./core/memory-track.js"
+import { currentMemoryOrders, dumpState, markPredumped, dumpText, isDumping } from "./core/memory-track.js"
 import { deliverViaFork, effectiveRoute, liveForkIO, settleForkTurn } from "./core/memory-fork.js"
 import { countStat } from "./core/tour-stats.js"
 
@@ -243,10 +242,9 @@ export function register(ctx: Plugin.Context, config: IdleCompactConfig = {}): E
       const done = awaitDumpEnd(sessionID)
       try {
         const text = config.dumpPrompt ? config.dumpPrompt(sessionID) : dumpText("before-compact", currentMemoryOrders(sessionID))
-        // Separate: person copy (sayHidden) and shadow note for the model. `now` mode: wakes the agent
+        // Only the model gets the dump (no person bubble: automatic status). `now` mode: wakes the agent
         // to dump before compacting (the only moment memory is still intact).
-        await sayHidden(ctx, sessionID, dumpTextEs("before-compact"))
-        await sendNote(ctx, sessionID, { kind: "memory", text, mode: "now", description: "apex · memory" })
+        await sendNote(ctx, sessionID, { kind: "memory", text, mode: "now" })
         await done
       } finally {
         clearDumpWait(sessionID)
@@ -300,6 +298,7 @@ export function register(ctx: Plugin.Context, config: IdleCompactConfig = {}): E
           "session.compaction.ended",
           "session.execution.succeeded",
           "session.execution.failed",
+          "session.execution.interrupted",
         ],
       } as never)
       .pipe(
@@ -315,7 +314,8 @@ export function register(ctx: Plugin.Context, config: IdleCompactConfig = {}): E
               if (type === "session.deleted") compactor.drop(sessionID, "session deleted")
               else if (type === "session.archived") compactor.drop(sessionID, "session archived")
               else if (type === "session.compaction.ended") compactor.markCompacted(sessionID)
-              else if (type === "session.execution.succeeded" || type === "session.execution.failed") {
+              else if (type === "session.execution.succeeded" || type === "session.execution.failed" || type === "session.execution.interrupted") {
+                // An interrupted turn ends the wait too: the dump is not coming, so compaction must not wait for it.
                 settleDumpWait(sessionID)
                 settleForkTurn(sessionID, type)
               }

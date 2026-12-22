@@ -132,7 +132,8 @@ console.log("\n[aviso por versión]")
   check("compareVersions: 2.0.10 > 2.0.9 y 2.0.0 = 2.0.0", state.compareVersions("2.0.10", "2.0.9") > 0 && state.compareVersions("2.0.0", "2.0.0") === 0)
 
   const tourSource = readFileSync(join(APEX, "tour.ts"), "utf8")
-  check("tour.ts: el aviso sale por sayHidden, nunca por synthetic", tourSource.includes("sayHidden(ctx, sid, noticeText(") && !tourSource.includes("ctx.session.synthetic({\n                sessionID: sid"))
+  check("tour.ts: el aviso automático no sale ni como burbuja ni como turno (solo registro)", !tourSource.includes("sayHidden(") && !tourSource.includes("ctx.session.synthetic({\n                sessionID: sid") && tourSource.includes("not shown (automatic, no bubble)"))
+  check("tour.ts: ningún sintético lleva descripción", !tourSource.includes(`description: "apex · tour"`))
 
   const prompts: Array<Record<string, unknown>> = []
   const fakeCtx = { session: { prompt: (input: Record<string, unknown>) => (prompts.push(input), Effect.succeed(undefined)) } }

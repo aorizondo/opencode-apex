@@ -880,6 +880,9 @@ export function planView(plan: PlanState | undefined, now: number = Date.now(), 
       ...(step.finishedAt !== undefined ? { finishedAt: step.finishedAt } : {}),
       // Sin startedAt no hay duración: el paso nunca empezó.
       ...(step.startedAt !== undefined ? { durationMs: (step.finishedAt ?? now) - step.startedAt } : {}),
+      // Espera a la persona (Gantt, W3): total cerrado y comienzo de la espera abierta. Sin tocar el estado del plan.
+      ...(step.blockedMs !== undefined ? { blockedMs: step.blockedMs } : {}),
+      ...(step.blockedAt !== undefined ? { blockedAt: step.blockedAt } : {}),
     }
   })
   const current = steps.find((step) => step.status === "in-progress")
@@ -1544,7 +1547,7 @@ export function register(
     }
     const reminderEvery = config.reminderEvery ?? REMINDER_DEFAULT
     const queueDrift = (sid: string, kind: string, text: string): void => {
-      void sendNote(ctx, sid, { kind, text, mode: "next-turn", description: "apex · plan: drift" }).catch((error) =>
+      void sendNote(ctx, sid, { kind, text, mode: "next-turn" }).catch((error) =>
         console.error(`[apex.plan] drift note failed, ignored: ${String(error)}`),
       )
     }
@@ -1996,7 +1999,6 @@ export function register(
               ctx.session.synthetic({
                 sessionID: caller as never,
                 text: await noteFor(ctx, caller, verdict.text),
-                description: "apex · plan: dependencies",
                 resume: false,
               } as never),
             )
@@ -2015,6 +2017,7 @@ export function register(
           role,
           briefLen: (input?.prompt ?? "").length,
           line,
+          brief: input?.prompt ?? "",
         })
         // Tour («Swarm»): tareas delegadas en total y por rol.
         countStat("swarm", "attempts")
@@ -2045,7 +2048,9 @@ export function register(
             switch (e.type) {
               case "session.execution.started": {
                 const sid = String(e.data?.sessionID ?? "")
-                if (!sid || sharedTracker().find(sid)) return
+                // Hija ya enlazada que vuelve a correr (reanudada tras una interrupción): vuelve a «generando».
+                if (sid && sharedTracker().find(sid)) return void childMap().set(sid, "generating")
+                if (!sid) return
                 // ¿Es la hija de una delegación marcada? (enlace por parentID; el
                 // bus no emite session.created — fase 0)
                 const info = await childInfo(sid)
@@ -2081,8 +2086,8 @@ export function register(
                 const alive = taskProcesses(ref.rootID).filter((proc) => proc.sessionID === sid)
                 if (alive.length > 0) {
                   const list = alive.map((proc) => `pid ${proc.pid} (${proc.head})`).join("; ")
+                  // Model only: automatic status, no person bubble. It enters with the root's next turn.
                   queueDrift(ref.rootID, "plan-proc", `[apex · plan] step ${ref.stepID} closed with ${alive.length} background process(es) still running: ${list}. Stop them from the panel, or keep them on purpose.`)
-                  await sayHidden(ctx, ref.rootID, `[apex · plan] step ${ref.stepID} closed with ${alive.length} background process(es) still running: ${list}.`)
                 }
                 return
               }
@@ -2096,6 +2101,13 @@ export function register(
                 )
                 childMap().delete(sid)
                 await recordClose(ref, sid, saved, error?.type ?? "error")
+                return
+              }
+              case "session.execution.interrupted": {
+                // Interrumpida (la persona la paró o apex la reinició): el paso NO se cierra, porque la persona
+                // puede reanudarla. Solo se quita la marca de «generando»: el dueño pasa a ocioso.
+                const sid = String(e.data?.sessionID ?? "")
+                if (sid && sharedTracker().find(sid)) childMap().set(sid, "idle")
                 return
               }
               case "session.compaction.ended": {
@@ -2254,16 +2266,13 @@ export function register(
             // Se avisa solo si hay un paso abierto que aún no se avisó (nuevo, añadido o reabierto).
             if (freshOpenIDs(plan).length === 0) return
             commitPlan(sid, (p) => (p ? { ...p, noticedOpen: openStepIDs(p) } : p))
-            // Two texts: the person sees the hidden message; the model gets the note through sendNote in
-            // idle mode (core/notes.ts), which merges it with the other idle notes of the session into one wake.
-            // sendNote first: the sayHidden prompt goes through the prompt hook, and it must not clear the idle note.
+            // Model only (no person bubble: automatic reminder). Idle mode (core/notes.ts): merged with the other idle
+            // notes of the session into one wake.
             await sendNote(ctx, sid, {
               kind: "plan",
               text: `[apex · plan] ${unfinished}. Continue, or mark them (apex_plan_update). Stopping on purpose: if already said why, end with no text; else say why in one line.`,
               mode: "idle",
-              description: "apex · plan: unfinished steps",
             })
-            await sayHidden(ctx, sid, `[apex · plan] ${summarizeUnfinished(plan)}. Continue them or say why you stop.`)
           } catch (error) {
             console.error(`[apex.plan] close note failed, ignored: ${String(error)}`)
           }

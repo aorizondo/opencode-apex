@@ -44,8 +44,8 @@ quality in what it remembers, even when sessions last days.
 
 - One side session **per tree**: the root session and its subagents share one advisor
   (`resolveRootSessionID`, `getOrCreateAdvisorSession` in `core/advisor-session.ts`).
-- Title follows the root's; the session stays whole as a record; it is marked read when answering
-  (`markRead`).
+- Title follows the root's; the session stays whole as a record; it is marked read and archived after
+  every pass (`markRead`, `core/quiet-sessions.ts`).
 - Round trip with a tool: apex sends the request with a random `requestID` (`req_<uuid>`), leaves a
   pending promise and the advisor answers by calling `apex_advisor_decide`. Deadline of 10 s; with no
   answer, the permission stays as it was.
@@ -470,7 +470,7 @@ backends (Hindsight via MCP, etc.) remain valid: apex does not replace them.
 | `apex_memory_save` / `apex_memory_search` | The working agent saves and searches the wiki without file permissions, with any model. Everything passes through redact. |
 | `apex_memory_order` | Standing orders ("when you find something about X, record it"), per session, project or global, in `orders.json`. |
 | Detection (`core/memory-track.ts`) | Per tree: turns and calls since the last memory write (`memoryTools` by name; `memoryPaths` and the wiki by path with write/edit/patch). No LLM. |
-| Induction (nudge) | On reaching `nudge.maxTurns` or `nudge.maxToolCalls`: a copy in Spanish for the person (unless `nudge.hidden`) and `[apex·memory] N turns, M tools since last memory write…` + active orders to the agent with `resume: true`: it handles it in its turn, silently. That turn does not open another nudge (it sets `wakePending` per root, consumed at the close of the turn, with success or failure). Afterwards, the session is left unread on its own. |
+| Induction (nudge) | On reaching `nudge.maxTurns` or `nudge.maxToolCalls`: `[apex·memory] N turns, M tools since last memory write…` + active orders to the agent with `resume: true`: it handles it in its turn, silently. That turn does not open another nudge (it sets `wakePending` per root, consumed at the close of the turn, with success or failure). Afterwards, the session is left unread on its own. |
 | Forced before sleeping | idle-compact: a forced dump turn before compacting (`beforeCompact`, waits ≤ 3 min). Native or manual compaction: the summary adds "Pending memory" and then the agent is woken to save it (`afterCompact`, `resume: true`, same guard as the nudge). |
 | Approved → wiki | What the advisor newly proposes still goes through the form. What is approved is written by apex to the wiki by code (prior copy, `/learn-rollback wiki`). `wiki.apply: false` delivers it again to the origin session. What `learn.autoApply` lets through without the form is `off`, `quoted` (default: lessons and corrections quoting the person) or `wiki` (also entities and `skill.suggest`, vouched by `[user]`, `[agent]` or `[tool]` evidence, no scanner or directive flag, at most 10 unquoted writes a day, source recorded); skills are never auto-written (docs/ADVISOR.md, "Auto-written: the levels"). |
 | Librarian | Only reads the wiki and decides. It writes only during consolidation. |
@@ -479,7 +479,7 @@ backends (Hindsight via MCP, etc.) remain valid: apex does not replace them.
 **Delivery of memory notes (`advisor.learn.deliver`).** With `"session"` (default) the nudge notes and the dumps
 before and after compacting wake the root. With `"fork"` they go to a disposable copy of the root
 (`core/memory-fork.ts`): `POST /api/session/{id}/fork` → `PATCH` (archived, `metadata.apexMemoryFork` = root) →
-note with `resume: true` → waits for the copy's `succeeded|failed`, at most 3 min → `DELETE`, also if it fails.
+note with `resume: true` → waits for the copy's `succeeded|failed|interrupted`, at most 3 min → `DELETE`, also if it fails.
 The root receives no turn. The copy's memory writes reset the root's counters; its other work is not watched
 (neither learning, nor nudge, nor hints, nor plan). Permission inside the copy: memory (`learn.memoryTools`),
 reading (`read`, `glob`, `grep`, `list`) and the `execute` sandbox; everything else is denied without `ask`. The
@@ -495,9 +495,9 @@ version for the model. apex's automatic notices to the model are **shadow notes*
 may reason, use tools or continue its task, but does not answer or mention them. OpenCode 2.4 does not let a
 plugin hide or delete the model's response, so it is prevented from generating one: a rule in Build's and
 Plan's system prompt, a short suffix on each note, and only the notes that need it open a turn (the dump before
-idle-compact, form approvals, the memory nudge and the dump after compacting, Antonio 2026-12-09); hints and the
-parallel notice wait for the next turn. The notes that wake the agent are the memory ones; the copy for the
-person goes earlier, with `sayHidden`. If the session is idle when it is woken, the note carries `WAKE_SUFFIX`
+idle-compact and form approvals); the memory nudge, the dump after compacting, hints and the parallel notice wait
+for the next turn (`mode: "next-turn"`, advisor.ts). Since 2026-12-20 (5f8431c) automatic notes have no copy for
+the person: they are description-less synthetic messages that only the model reads. If the session is idle when it is woken, the note carries `WAKE_SUFFIX`
 (ends without text and does not repeat the previous answer: live, 2026-12-09, the agent repeated it with the
 general suffix); when running or without data, it carries the general suffix (`noteForWake`, `core/shadow.ts`).
 POST /view is monotonic (`viewed = max(viewed, idle)`): a session already seen cannot be marked unread again from

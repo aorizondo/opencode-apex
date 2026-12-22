@@ -188,7 +188,7 @@ check("it is admitted before the person's message (admitted inside the hook, bef
 check("header + entry + provenance", m1?.text.startsWith("[apex · recall]") && m1.text.includes("Learn pass must promote") && m1.text.includes("src:user"), m1?.text)
 check("User prefers share on the first turn", m1?.text.includes("Replies in Spanish"), m1?.text)
 check("metadata APEX_RECALL_META with ids", m1?.metadata?.[R.APEX_RECALL_META] === true && Array.isArray(m1?.metadata?.ids) && m1.metadata.ids.length >= 2, m1?.metadata)
-check("resume: false, description, delivery of the prompt", m1?.resume === false && m1?.description === "apex · wiki" && m1?.delivery === "steer")
+check("resume: false, no description, delivery of the prompt", m1?.resume === false && m1?.description === undefined && m1?.delivery === "steer")
 check("the prompt text is never edited", t1.event.prompt.text === "learn promote pin skill")
 check("a queued prompt keeps its delivery", (await prompt("ses_r1", "sqlite docker deploy migrations", { delivery: "queue" })).delivered[0]?.delivery === "queue")
 check("context is not read on a normal message", contextReads.length === 0)
@@ -246,7 +246,7 @@ check("lastAssistantText reads the 2.4.5 shape", HOOK.lastAssistantText(messages
 console.log("\n## The recall message is never the person's word")
 const history = [
   { id: "u1", type: "user", text: "learn promote pin skill", files: [], agents: [], skills: [], metadata: {} },
-  { id: "s1", type: "synthetic", text: m1.text, description: "apex · wiki", metadata: m1.metadata },
+  { id: "s1", type: "synthetic", text: m1.text, metadata: m1.metadata },
   { id: "a1", type: "assistant", content: [{ type: "text", text: "Done." }] },
 ]
 const lines = ACTIVITY.activityItems(history).flatMap((item: any) => item.lines)
@@ -396,7 +396,7 @@ await stop()
 
 console.log("\n## Config and pointer")
 const parsed = CONFIG.apexConfigSchema.parse({})
-check("recall defaults: on, 3 items, 1200 chars, 8000 per session, root", JSON.stringify(parsed.advisor.learn.recall) === JSON.stringify({ enabled: true, maxItems: 3, maxChars: 1200, maxSessionChars: 8000, sessions: "root" }), parsed.advisor.learn.recall)
+check("recall defaults: on, 3 items, 1200 chars, 8000 per session, root, no holdout, embeddings off", JSON.stringify(parsed.advisor.learn.recall) === JSON.stringify({ enabled: true, maxItems: 3, maxChars: 1200, maxSessionChars: 8000, sessions: "root", holdoutPct: 0, embeddings: { mode: "off", model: "multilingual-e5-small", dim: 384 } }), parsed.advisor.learn.recall)
 check("maxItems above 10 is invalid", !CONFIG.apexConfigSchema.safeParse({ advisor: { learn: { recall: { maxItems: 11 } } } }).success)
 check("maxChars below 200 is invalid", !CONFIG.apexConfigSchema.safeParse({ advisor: { learn: { recall: { maxChars: 100 } } } }).success)
 check("manyCallsThreshold is still accepted", CONFIG.apexConfigSchema.safeParse({ advisor: { hints: { manyCallsThreshold: 5 } } }).success)
@@ -424,6 +424,61 @@ check("hints fall back to sendNote when recall cannot deliver (2.1 path, renderH
 check("the signals read their own cursor, apart from the review cursor", advisorSource.includes("takeSignalLines(ctx, rootID, maxReviewChars, redact)") && advisorSource.indexOf("takeSignalLines(ctx, rootID") < advisorSource.indexOf("peekRootActivity(ctx, rootID, sendRoom"))
 check("manyCallsThreshold no longer drives anything", !advisorSource.includes("hints.manyCallsThreshold") && !advisorSource.includes("detectSignals"))
 check("the review activity is capped (REVIEW_ACTIVITY_CHARS)", advisorSource.includes("Math.min(REVIEW_ACTIVITY_CHARS") && ASK.REVIEW_ACTIVITY_CHARS === 3000)
+
+console.log("\n## Recall ledger and holdout arm (WORKBENCH D8, core/recall-ledger.ts)")
+{
+const RL = await import(`${APEX}/core/recall-ledger.ts`)
+// The holdout arm and the recall ledger are the workbench's (core/workbench-gate.ts): the switch is on for this block,
+// set the way index.ts sets it for the instance that loaded last.
+const releaseRecording = HOOK.setRecallRecording(() => true)
+const ledgerLines = (): any[] => RL.readRecallLedger(RL.memoryDirectory())
+await stop()
+await start({ ...CONFIGURED })
+sessions.ses_bi_a = {}
+const plain = await prompt("ses_bi_a", "learn promote pin skill")
+await stop()
+await start({ ...CONFIGURED, holdoutPct: 0 })
+sessions.ses_bi_b = {}
+const zero = await prompt("ses_bi_b", "learn promote pin skill")
+check(
+  "holdout 0: the synthetic message is byte-identical to no key (text, metadata, resume, delivery)",
+  plain.delivered.length === 1 && zero.delivered.length === 1 && JSON.stringify({ ...plain.delivered[0], sessionID: "" }) === JSON.stringify({ ...zero.delivered[0], sessionID: "" }),
+  [plain.delivered, zero.delivered],
+)
+const zeroLine = ledgerLines().filter((line) => line.sessionID === "ses_bi_b").at(-1)
+check("holdout 0: the decision is logged as deliver", zeroLine?.arm === "deliver" && zeroLine.ids.length >= 2, zeroLine)
+
+const beforeHeld = ledgerLines().length
+await stop()
+await start({ ...CONFIGURED, holdoutPct: 100 })
+sessions.ses_h100 = {}
+const held = await prompt("ses_h100", "learn promote pin skill")
+check("holdout 100: nothing is delivered", held.delivered.length === 0, held.delivered.length)
+const heldLine = ledgerLines().slice(beforeHeld).find((line) => line.rootID === "ses_h100")
+check("holdout 100: the selection is logged as holdout, with ids and chars", heldLine?.arm === "holdout" && heldLine.ids.length >= 2 && heldLine.chars > 0 && heldLine.kind === "prompt", heldLine)
+
+// Advisor hints and repeated-error recalls are never held out: they go out under holdout 100 too.
+const hintAccepted = await ASK.acceptHint({ ...hintDeps({ count: 0, hashes: [] }), rootFor: () => "ses_hold_h" }, { requestID: "hint_hold", text: "hold this advice too", source: "log/x.md" })
+const hintLine = ledgerLines().find((line) => line.rootID === "ses_hold_h")
+check("holdout 100: an advisor hint is still delivered", hintAccepted.startsWith("hint delivered") && synthetic.at(-1)?.text.includes("hold this advice too"), hintAccepted)
+check("holdout 100: the hint is logged as kind hint, arm deliver", hintLine?.kind === "hint" && hintLine.arm === "deliver", hintLine)
+const errHeld: any = await Effect.runPromise(HOOK.deliverErrorRecall(ctx, "ses_hold_e", activity))
+const errLine = ledgerLines().find((line) => line.rootID === "ses_hold_e")
+check("holdout 100: a repeated tool error is still delivered", errHeld.delivered === true && synthetic.at(-1)?.text.includes("Docker deploy needs stop-first order"))
+check("holdout 100: the error recall is logged as kind error, arm deliver", errLine?.kind === "error" && errLine.arm === "deliver" && errLine.ids.length >= 1, errLine)
+
+await stop()
+await start({ ...CONFIGURED })
+sessions.ses_e = {}
+await prompt("ses_e", "learn promote pin skill")
+await prompt("ses_e", "zzqxv nothing matches here")
+const emptyLine = ledgerLines().filter((line) => line.sessionID === "ses_e").at(-1)
+check("an empty selection is logged with ids [] and chars 0", emptyLine?.ids.length === 0 && emptyLine.chars === 0 && emptyLine.arm === "deliver", emptyLine)
+const dump = JSON.stringify(ledgerLines())
+check("the recall ledger holds no text: no entry text, no query text", !dump.includes("Learn pass") && !dump.includes("pin skill") && !dump.includes("zzqxv") && !dump.includes("Replies in Spanish"))
+await stop()
+releaseRecording()
+}
 
 console.log(`\n${passed} pasan, ${failed} fallan`)
 if (failed > 0) process.exit(1)

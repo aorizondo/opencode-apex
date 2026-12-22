@@ -16,6 +16,7 @@
 
 import {
   appendLine,
+  briefTemplate,
   LEDGER_VERSION,
   ledgerDirectory,
   mergeAttempts,
@@ -34,6 +35,7 @@ import {
 } from "./metrics-ledger.js"
 import { cardFromView } from "./metrics-cards.js"
 import { countStat } from "./tour-stats.js"
+
 
 export interface AttemptRef {
   attemptID: string
@@ -55,6 +57,32 @@ export interface OpenInput {
   briefLen: number
   /** What Build declared in the `[step N]` line. */
   line: StepLine
+  /** The brief itself. Only its template (`briefTpl`) is written; the text never reaches the ledger. */
+  brief?: string
+}
+
+/** Panel fingerprints of a role (METRICS §2). Views: the swarm sets them, `open` writes them. */
+export interface RoleFingerprints {
+  promptHash?: string
+  catalogFP?: string
+}
+
+const FINGERPRINTS = Symbol.for("apex.metrics.fingerprints.v1")
+
+/** Set by the swarm (swarm.ts `register`): the fingerprints of a role, read lazily at each open. Undefined = none. */
+export function setRoleFingerprints(source: ((role: string) => RoleFingerprints) | undefined): void {
+  ;(globalThis as Record<symbol, unknown>)[FINGERPRINTS] = source
+}
+
+function fingerprintsOf(role: string): RoleFingerprints {
+  const source = (globalThis as Record<symbol, ((role: string) => RoleFingerprints) | undefined>)[FINGERPRINTS]
+  if (!source) return {}
+  try {
+    return source(role)
+  } catch (error) {
+    console.error(`[apex.metrics] fingerprints of ${role} unavailable, ignored: ${String(error)}`)
+    return {}
+  }
 }
 
 export interface LinkInput {
@@ -108,6 +136,10 @@ export class AttemptTracker {
     const expectedMin = input.line.expectedMin
     const size = sizeOf(expectedMin)
     const rationale = scrubText(input.line.rationale, 120)
+    // Panel segments (promptHash, briefTpl, catalogFP) are the workbench's recording (WORKBENCH W4): written only when it is on.
+    const recording = attemptRecording()
+    const fingerprints: RoleFingerprints = recording ? fingerprintsOf(input.role) : {}
+    const briefTpl = recording ? briefTemplate(input.brief) : undefined
     this.write({
       t: "open",
       v: LEDGER_VERSION,
@@ -125,6 +157,9 @@ export class AttemptTracker {
       ...(rationale ? { rationale } : {}),
       ...(input.line.reviews ? { reviews: input.line.reviews } : {}),
       briefLen: input.briefLen,
+      ...(fingerprints.promptHash ? { promptHash: fingerprints.promptHash } : {}),
+      ...(briefTpl ? { briefTpl } : {}),
+      ...(fingerprints.catalogFP ? { catalogFP: fingerprints.catalogFP } : {}),
     })
     const ref: AttemptRef = { attemptID, rootID: input.rootID, stepID: input.stepID, role: input.role, ...(input.line.risk ? { risk: input.line.risk } : {}) }
     const queue = this.queues.get(input.parentSessionID) ?? []
@@ -320,4 +355,24 @@ export function sharedTracker(): AttemptTracker {
   const bag = globalThis as Record<symbol, AttemptTracker | undefined>
   if (!bag[CELL]) bag[CELL] = new AttemptTracker(ledgerDirectory())
   return bag[CELL]
+}
+
+/**
+ * Whether the workbench records panel segments (WORKBENCH W4). Process-wide, like the tracker: the plugin instance
+ * that loaded last sets its own switch (index.ts), and its release clears the setting only while it is still the owner.
+ * Unset: off.
+ */
+const RECORDING = Symbol.for("apex.metrics.attempts.recording.v1")
+
+export function setAttemptRecording(on: () => boolean): () => void {
+  const bag = globalThis as Record<symbol, (() => boolean) | undefined>
+  bag[RECORDING] = on
+  return () => {
+    if (bag[RECORDING] === on) bag[RECORDING] = undefined
+  }
+}
+
+function attemptRecording(): boolean {
+  const on = (globalThis as Record<symbol, (() => boolean) | undefined>)[RECORDING]
+  return on?.() === true
 }

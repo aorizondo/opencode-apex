@@ -1,0 +1,47 @@
+/**
+ * apex for OpenCode Desktop (contract 1.22): the thin entry of the window half. Each part of the window lives in
+ * its own module and is attached here:
+ *   - gui/cred.ts: the credential card above the composer (slot `composer.before`); its header has the protocol.
+ *   - gui/presence.ts: reports the session this window shows and whether it is in use (core/ui-presence.ts).
+ *   - gui/settings.ts: the apex settings page (W2).
+ *   - gui/plan-panel.ts: the plan panel with list, compact and Gantt views (W3).
+ *   - gui/voice.ts: the voice strip above the composer (V1).
+ *   - gui/wb-panel.ts: the workbench panel with its tabs (W7, W11, W13; the tab interface is gui/wb-tab.ts).
+ *
+ * Each part attaches on its own: a failure in one is logged and toasted, and the others still attach (the cred card
+ * first). Later lanes add one `guarded(…)` call each. Any edit under gui/ means the
+ * person reloads the plugin and approves it again (gui/README.md).
+ */
+
+import plugin from "@opencode/plugin"
+import { attachCred } from "./cred"
+import { attachPlanPanel } from "./plan-panel"
+import { attachPresence } from "./presence"
+import { attachSettings } from "./settings"
+import { attachVoice } from "./voice"
+import { attachWorkbenchPanel } from "./wb-panel"
+
+type WindowCtx = Parameters<Parameters<typeof plugin.defineWindow>[0]>[0]
+
+/** Attaches one part of the window. A failure is logged to the plugin console and toasted; it never stops the others. */
+function guarded(ctx: WindowCtx, name: string, attach: () => void): void {
+  try {
+    attach()
+  } catch (error) {
+    console.error(`apex: ${name} did not attach: ${error instanceof Error ? error.message : String(error)}`)
+    try {
+      ctx.GetService("Toast").Error(`apex: ${name} is unavailable`, "The rest of apex still works. See the plugin console.")
+    } catch {
+      // no toast: the console line is enough
+    }
+  }
+}
+
+export default plugin.defineWindow((ctx) => {
+  guarded(ctx, "credentials", () => attachCred(ctx))
+  guarded(ctx, "presence", () => attachPresence(ctx))
+  guarded(ctx, "settings", () => attachSettings(ctx))
+  guarded(ctx, "plan panel", () => attachPlanPanel(ctx))
+  guarded(ctx, "voice", () => attachVoice(ctx))
+  guarded(ctx, "workbench", () => attachWorkbenchPanel(ctx))
+})

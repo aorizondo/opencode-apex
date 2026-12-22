@@ -77,6 +77,45 @@ export interface TextField {
   title?: string
   description?: string
   required?: boolean
+  placeholder?: string
+  /** Regex que la respuesta debe cumplir; el servidor de OpenCode lo valida al responder. */
+  pattern?: string
+  maxLength?: number
+  /** Se envía tal cual a la app; sin `options` no cambia nada. */
+  custom?: boolean
+}
+
+/**
+ * Campo de texto con valor prellenado: solo para datos que NO son secretos (el valor actual de una edición).
+ * Los campos secretos usan SecretTextField, que nunca lleva `default`.
+ */
+export interface PrefilledTextField {
+  key: string
+  type: "string"
+  title?: string
+  description?: string
+  required?: boolean
+  default?: string
+  minLength?: number
+  maxLength?: number
+  pattern?: string
+  custom?: boolean
+}
+
+/**
+ * Campo secreto de texto: sin `default` ni `placeholder` (ni el secreto ni una propuesta salen en el formulario).
+ * Sin `minLength` cuando es opcional: el servidor de OpenCode rechaza "" contra `minLength` (form.ts:324).
+ */
+export interface SecretTextField {
+  key: string
+  type: "string"
+  title?: string
+  description?: string
+  required?: boolean
+  minLength?: number
+  maxLength?: number
+  pattern?: string
+  custom?: boolean
 }
 
 /** Casilla sí/no (campo `boolean`). */
@@ -90,7 +129,7 @@ export interface BooleanField {
 
 export interface FormDraft {
   title: string
-  fields: (MultiselectField | ChoiceField | TextField | BooleanField | ExternalField)[]
+  fields: (MultiselectField | ChoiceField | TextField | PrefilledTextField | SecretTextField | BooleanField | ExternalField)[]
   /** Metadatos extra del formulario (se suman a los de apex; ver ui-server.ts). */
   metadata?: Record<string, unknown>
 }

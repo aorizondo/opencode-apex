@@ -25,6 +25,8 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { commitRecord, listRecords, readRecord } from "./core/registry.js"
 import { resolveRootSessionID } from "./core/advisor-session.js"
 import { cancelForm, createForm, currentServer, getForm, serverJson } from "./core/ui-server.js"
+import { pluginLog } from "./core/plugin-log.js"
+import { createUiPresence, parsePresence } from "./core/ui-presence.js"
 import { advanceAdvisorCandidate, muteAdvisorFor, resetAdvisorBreaker } from "./core/advisor-failover.js"
 import { breakerNotice, clashNotice, parseChoice, type BreakerChoice, type ClashChoice } from "./core/advisor-forms.js"
 import { renderSessionCard } from "./core/advisor-ask.js"
@@ -70,7 +72,19 @@ import { createCredUi, type CredUi } from "./core/cred-ui.js"
 import { redactHandler } from "./redact.js"
 import { sayHidden } from "./core/hidden-messages.js"
 import { createSettingsRpc } from "./core/settings-rpc.js"
+import { memoryOpsOf, memoryScope, publishWorkbench, quietNote, routeObserver, setWorkbenchSinks, startProposalsTimer, withSwarmReload, workbenchHandlers, type RouteProducerDep, type WatchObserverDep } from "./core/workbench-rpc.js"
+import { doneList, sharedLedgerCache } from "./core/metrics-stats.js"
 import { APEX_VERSION } from "./core/version.js"
+import { defaultWorkbenchInstance, registerWorkbench, type WorkbenchInstance } from "./core/workbench-gate.js"
+import { defaultAdminDeps, setProjectFilter } from "./core/memory-admin.js"
+import { memoryDirectory } from "./core/recall-ledger.js"
+import { stateDirectory } from "./core/server-endpoint.js"
+import { DEFAULT_USAGE_SETTINGS, usageClient } from "./core/usage-client.js"
+import { memoryAdapter, routeAdapter } from "./core/proposal-apply.js"
+import { workbenchDirectory } from "./core/proposals.js"
+import type { ProposalsDeps } from "./core/wb-proposals-rpc.js"
+import { defaultStateFile, readState } from "./core/model-tiers.js"
+import { reloadSwarmModels, swarmUsedTiers, tierCandidates } from "./swarm.js"
 import { homedir } from "node:os"
 
 /**
@@ -123,6 +137,15 @@ function credReply<T>(call: () => T): T | { status: "error"; error: string } {
   } catch {
     return { status: "error", error: "credential request failed" }
   }
+}
+
+/** `cred.claim` / `cred.release` with one info line: the outcome and the request ID only (never a token or value). */
+function credLogged(method: "claim" | "release", input: { requestID?: unknown } | undefined, call: () => unknown): unknown {
+  const reply = credReply(call)
+  const status = reply !== null && typeof reply === "object" && typeof (reply as { status?: unknown }).status === "string" ? (reply as { status: string }).status : "unknown"
+  const requestID = typeof input?.requestID === "string" ? input.requestID : "none"
+  pluginLog("info", `apex cred ${method}: ${status} request=${requestID}`)
+  return reply
 }
 
 /** Pide el formulario de aprobación de la raíz de `sessionID` y deja la ficha pendiente. */
@@ -219,14 +242,14 @@ function settle(rootID: string, formID: string, outcome: Outcome, now: number = 
 }
 
 /**
- * Form result: the person sees it as a hidden message; the agent wakes on the synthetic (`resume: true`)
- * to report it. Both are needed: the UI does not paint a synthetic's text. Best-effort.
+ * Form result: the person sees it as a hidden message (their own answer's reply); the agent wakes on the synthetic
+ * (`resume: true`) to report it. Both are needed: the UI does not paint a synthetic's text. Best-effort.
  */
-async function say(ctx: Plugin.Context, sessionID: string, text: Settled, description: string): Promise<void> {
+async function say(ctx: Plugin.Context, sessionID: string, text: Settled): Promise<void> {
   await sayHidden(ctx, sessionID, text.person)
   try {
     await Effect.runPromise(
-      ctx.session.synthetic({ sessionID: sessionID as never, text: await noteFor(ctx, sessionID, shadow(text.model)), description, resume: true } as never),
+      ctx.session.synthetic({ sessionID: sessionID as never, text: await noteFor(ctx, sessionID, shadow(text.model)), resume: true } as never),
     )
   } catch (error) {
     console.error(`[apex.ui] could not leave the notice in the session: ${String(error)}`)
@@ -261,7 +284,7 @@ async function settleAdvisor(ctx: Plugin.Context, rootID: string, form: PendingF
       const card = choice === "card" ? cardOf(String(settled.offered[0] ?? ""), rootID) : ""
       const notice = clashNotice(choice, settled.detail ?? "the same resources", card)
       await sayHidden(ctx, rootID, notice.person)
-      if (choice !== "card") await sendNote(ctx, rootID, { kind: "parallel", text: notice.model, mode: "next-turn", description: "apex · parallel" })
+      if (choice !== "card") await sendNote(ctx, rootID, { kind: "parallel", text: notice.model, mode: "next-turn" })
       return
     }
     const choice = parseChoice<BreakerChoice>(outcome.answer, ["wait", "next", "off"])
@@ -274,7 +297,7 @@ async function settleAdvisor(ctx: Plugin.Context, rootID: string, form: PendingF
     if (choice === "off") muteAdvisorFor(rootID)
     const notice = breakerNotice(choice, settled.detail ?? "later")
     await sayHidden(ctx, rootID, notice.person)
-    await sendNote(ctx, rootID, { kind: "advisor", text: notice.model, mode: "next-turn", description: "apex · advisor" })
+    await sendNote(ctx, rootID, { kind: "advisor", text: notice.model, mode: "next-turn" })
   } catch (error) {
     console.error(`[apex.ui] failed applying an advisor form, ignored: ${String(error)}`)
   }
@@ -301,7 +324,7 @@ async function settleTourConfig(ctx: Plugin.Context, rootID: string, form: Pendi
     if (!choice) return
     const notice = tourConfigNotice(choice, known)
     await sayHidden(ctx, rootID, notice.person)
-    await sendNote(ctx, rootID, { kind: "tour", text: notice.model, mode: "next-turn", description: "apex · tour" })
+    await sendNote(ctx, rootID, { kind: "tour", text: notice.model, mode: "next-turn" })
   } catch (error) {
     console.error(`[apex.ui] failed applying the tour form, ignored: ${String(error)}`)
   }
@@ -312,7 +335,7 @@ async function applyOutcome(ctx: Plugin.Context, rootID: string, form: PendingFo
   if (form.kind === TOUR_CONFIG_KIND) return settleTourConfig(ctx, rootID, form, outcome)
   if (form.kind !== PLAN_APPROVAL_KIND) return settleAdvisor(ctx, rootID, form, outcome)
   const text = settle(rootID, form.formID, outcome)
-  if (text) await say(ctx, rootID, text, "apex · plan: approval")
+  if (text) await say(ctx, rootID, text)
 }
 
 /** `form.replied` / `form.cancelled` de un formulario de apex. Los de otros plugins se ignoran. */
@@ -355,6 +378,229 @@ async function reconcilePending(ctx: Plugin.Context): Promise<void> {
   }
 }
 
+/** Prefijo de los ids de push de credenciales: el mismo para enviarlos, sondearlos y quitarlos. */
+const CRED_NOTICE_PREFIX = "apex-cred:"
+
+/**
+ * Id del push del aviso inicial de una petición de credencial: el mismo para enviarlo y para quitarlo. Empieza por el
+ * prefijo (core/quiet-sessions.ts lo deja pasar siempre).
+ */
+function credNoticeID(requestID: string): string {
+  return `${CRED_NOTICE_PREFIX}${requestID}`
+}
+
+/**
+ * Id de cada push del código: uno nuevo por envío, también por reenvío. El Android descarta un push cuyo id ya llegó
+ * con una hora posterior (PushLedger), así que nunca se reutiliza. Sigue empezando por el prefijo.
+ */
+function credCodeID(requestID: string, n: number): string {
+  return `${CRED_NOTICE_PREFIX}${requestID}:code:${n}`
+}
+
+/** Título neutro de la sesión hija que lleva el push del código. Nunca lleva el código. */
+const CODE_CHILD_TITLE = "apex · secure code"
+/** Younger code children may belong to another live apex process on this directory: the sweep leaves them. Longer than any code page's lifetime. */
+const CODE_CHILD_MIN_AGE_MS = 15 * 60_000
+
+/** Lo que ui.ts tiene de una petición: los push enviados, las sesiones hijas de los códigos y los envíos en vuelo. */
+interface CredChannel {
+  codes: number
+  pushes: string[]
+  children: string[]
+  inflight: Set<Promise<boolean>>
+}
+
+const credChannels = new Map<string, CredChannel>()
+
+function channelOf(requestID: string): CredChannel {
+  const found = credChannels.get(requestID)
+  if (found) return found
+  const channel: CredChannel = { codes: 0, pushes: [], children: [], inflight: new Set() }
+  credChannels.set(requestID, channel)
+  return channel
+}
+
+/**
+ * Sonda de dispositivo. `seen` guarda solo los ids que ESTA instancia espera: `notifyPhone` los añade antes de enviar
+ * y los quita al acabar (lo esperado y lo recibido, en un único mapa acotado). El hook `send` (que OpenCode ejecuta
+ * solo cuando hay un dispositivo registrado, packages/core/src/plugin/host.ts) marca como recibido únicamente los ids
+ * esperados: los de otras instancias de apex no entran. Mira solo el id: nunca el texto, nunca registra nada, nunca
+ * pone `skip`.
+ */
+export type CredProbe = Map<string, boolean>
+
+export function registerCredProbe(ctx: Plugin.Context, seen: CredProbe): Effect.Effect<void, never, Scope.Scope> {
+  return Effect.gen(function* () {
+    const push = (ctx as unknown as { experimental?: { push?: { hook?: unknown } } }).experimental?.push
+    if (typeof push?.hook !== "function") return
+    yield* ctx.experimental.push.hook("send", (event) =>
+      Effect.sync(() => {
+        if (seen.has(event.id)) seen.set(event.id, true)
+      }),
+    )
+  })
+}
+
+let pushNoted = false
+
+/** La API de push (experimental) falta o falla: un único aviso en consola; la petición sigue igual. */
+function pushOff(reason: string): void {
+  if (pushNoted) return
+  pushNoted = true
+  console.info(`[apex.ui] phone push off (${reason}); credential requests continue without it`)
+}
+
+/**
+ * Push al móvil de una petición de credencial. El texto lo pone core/cred-ui.ts (el código, o un aviso genérico):
+ * nunca nombres, enlaces ni valores. Devuelve true solo si un dispositivo lo recibió: la sonda es el hook `send`
+ * que registra el bloque de abajo (OpenCode solo ejecuta los hooks de `send` cuando hay un dispositivo registrado,
+ * packages/core/src/plugin/host.ts). Sin API de push, o si `send` falla, no hay dispositivo.
+ */
+/** Envía un push con ese id y dice si un dispositivo lo recibió (la sonda). Nunca lanza. */
+async function sendProbed(
+  push: NonNullable<Plugin.Context["experimental"]>["push"],
+  seen: CredProbe,
+  id: string,
+  sessionID: string,
+  input: { body: string; attention: boolean },
+): Promise<boolean> {
+  // Expected before the send: the hook can only mark ids this instance waits for. Removed in every outcome below.
+  seen.set(id, false)
+  try {
+    await Effect.runPromise(push.send({ id, sessionID: sessionID as never, title: "apex", body: input.body, attention: input.attention }))
+    return seen.get(id) === true
+  } catch {
+    pushOff("send failed")
+    return false
+  } finally {
+    seen.delete(id)
+  }
+}
+
+/** Borra una sesión (la hija de un código). Nunca lanza: el fallo se registra sin valores. */
+async function removeSession(ctx: Plugin.Context, sessionID: string): Promise<boolean> {
+  try {
+    await Effect.runPromise(ctx.session.remove({ sessionID } as never))
+    return true
+  } catch (error) {
+    console.error(`[apex.ui] could not delete a code session: ${String(error)}`)
+    return false
+  }
+}
+
+/**
+ * Sesión hija archivada donde sale el push del código: una nueva por envío (la app Android no muestra un push cuya
+ * sesión está en pantalla). Si no se puede crear o archivar, undefined: el push sale por la sesión de la petición.
+ */
+async function archivedCodeChild(ctx: Plugin.Context, channel: CredChannel, parentID: string): Promise<string | undefined> {
+  let child: string | undefined
+  try {
+    const made = (await Effect.runPromise(ctx.session.create({ parentID, title: CODE_CHILD_TITLE } as never))) as { id?: unknown }
+    if (typeof made?.id !== "string") throw new Error("the new session has no id")
+    child = made.id
+    channel.children.push(child)
+    await Effect.runPromise(ctx.session.update({ sessionID: child, archived: true } as never))
+    return child
+  } catch (error) {
+    console.error(`[apex.ui] code push: no archived session, using the request session: ${String(error)}`)
+    // Una hija creada y no archivada no debe quedar a la vista: se borra ya (si no se puede, la quita el cierre).
+    if (child !== undefined && (await removeSession(ctx, child))) channel.children.splice(channel.children.indexOf(child), 1)
+    return undefined
+  }
+}
+
+/**
+ * Push al móvil de una petición de credencial. El texto lo pone core/cred-ui.ts (el código, o un aviso genérico):
+ * nunca nombres, enlaces ni valores. Devuelve true solo si un dispositivo lo recibió: la sonda es el hook `send`
+ * que registra el bloque de abajo (OpenCode solo ejecuta los hooks de `send` cuando hay un dispositivo registrado,
+ * packages/core/src/plugin/host.ts). Sin API de push, o si `send` falla, no hay dispositivo.
+ *
+ * El aviso inicial sale por la sesión de la petición. Cada código sale con un id nuevo y bajo una sesión hija
+ * archivada (`archivedCodeChild`); si la sesión de la petición ya no existe, sale en silencio.
+ */
+export async function notifyPhone(
+  ctx: Plugin.Context,
+  seen: CredProbe,
+  input: { requestID: string; sessionID: string; body: string; attention: boolean; part?: "code" },
+): Promise<boolean> {
+  const push = ctx.experimental?.push
+  if (!push) {
+    pushOff("no experimental.push")
+    return false
+  }
+  const channel = channelOf(input.requestID)
+  const id = input.part === "code" ? credCodeID(input.requestID, ++channel.codes) : credNoticeID(input.requestID)
+  const work = (async (): Promise<boolean> => {
+    if (input.part !== "code") return sendProbed(push, seen, id, input.sessionID, input)
+    const alive = await Effect.runPromise(ctx.session.get({ sessionID: input.sessionID } as never)).then(() => true, () => false)
+    if (!alive) return false
+    const child = await archivedCodeChild(ctx, channel, input.sessionID)
+    return sendProbed(push, seen, id, child ?? input.sessionID, input)
+  })()
+  channel.inflight.add(work)
+  try {
+    const reached = await work
+    if (reached) channel.pushes.push(id)
+    return reached
+  } finally {
+    channel.inflight.delete(work)
+  }
+}
+
+/**
+ * Quita todos los push de la petición (el aviso y cada código) y borra sus sesiones hijas, tras esperar los envíos en
+ * vuelo. Nunca lanza.
+ */
+export async function clearPhone(ctx: Plugin.Context, requestID: string): Promise<void> {
+  const channel = credChannels.get(requestID)
+  if (!channel) return
+  credChannels.delete(requestID)
+  await Promise.allSettled([...channel.inflight])
+  const push = ctx.experimental?.push
+  if (push && channel.pushes.length > 0) {
+    try {
+      await Effect.runPromise(push.clear(channel.pushes))
+    } catch {
+      pushOff("clear failed")
+    }
+  }
+  for (const child of channel.children) await removeSession(ctx, child)
+}
+
+/**
+ * Arranque: borra las sesiones hijas de códigos que quedaron archivadas (un cierre que no llegó a limpiarlas, o un
+ * proceso que murió). Solo las de este directorio, con el título neutro, con padre y archivadas. Registra cuántas, nunca
+ * valores. Nunca lanza.
+ */
+export async function sweepCodeChildren(ctx: Plugin.Context, directory: string): Promise<{ found: number; removed: number }> {
+  try {
+    const out = await Effect.runPromise(ctx.session.list({ limit: 200, order: "desc", directory, archived: true } as never) as never)
+    const rows = (Array.isArray(out) ? out : Array.isArray((out as { data?: unknown } | undefined)?.data) ? (out as { data: unknown[] }).data : []) as Array<{
+      id?: unknown
+      parentID?: unknown
+      title?: unknown
+      time?: { archived?: unknown; created?: unknown }
+    }>
+    const stale = rows.filter(
+      (row) =>
+        typeof row?.id === "string" &&
+        typeof row.parentID === "string" &&
+        row.parentID !== "" &&
+        row.title === CODE_CHILD_TITLE &&
+        row.time?.archived != null &&
+        typeof row.time?.created === "number" &&
+        Date.now() - row.time.created > CODE_CHILD_MIN_AGE_MS,
+    )
+    let removed = 0
+    for (const row of stale) if (await removeSession(ctx, row.id as string)) removed++
+    pluginLog("info", `[apex.ui] secure code sessions swept at start: found=${stale.length} removed=${removed}`)
+    return { found: stale.length, removed }
+  } catch (error) {
+    pluginLog("warn", `[apex.ui] secure code sessions not swept at start: ${String(error)}`)
+    return { found: 0, removed: 0 }
+  }
+}
+
 /**
  * `cred`: la puerta de credenciales de este plugin (core/cred-ui.ts). Se crea fuera y se pasa aquí: el
  * índice la entrega al almacén. Sin él, las peticiones de credenciales se cancelan (cierre por defecto).
@@ -364,10 +610,16 @@ export function register(
   config: UiConfig,
   panel?: PanelOptions,
   cred: CredUi = createCredUi(),
+  // This plugin instance's workbench view (its loaded config and switch). Unset: the schema defaults, switch off.
+  workbench: WorkbenchInstance = defaultWorkbenchInstance(),
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     const formsOn = config.forms ?? true
     const directory = ctx.location?.directory ?? process.cwd()
+    // Presencia de las UI (core/ui-presence.ts): decide si el formulario del móvil sale ya o tras el plazo.
+    const presence = createUiPresence({
+      onAttach: (client, instance) => pluginLog("info", `apex ui attached: ${client} (${instance})`),
+    })
 
     // --- Comando /apex-plan-approve -----------------------------------------------
     yield* ctx.command.transform((editor) => {
@@ -416,8 +668,71 @@ export function register(
       },
       emit: (name, data) => emitSettings(name, data),
     })
+    // Workbench events (memory.updated, proposals.updated) go out live through emitWb, set once apexUi exists.
+    let emitWb: (name: string, data: Record<string, unknown>) => void = () => undefined
+    // Workbench memory and proposals (WORKBENCH D10, W10, W12): the usage store feeds the project scope and the stats.
+    const memory = memoryScope({
+      client: usageClient({ version: APEX_VERSION, settings: () => workbench.config().usage ?? DEFAULT_USAGE_SETTINGS }),
+      directory,
+      memoryDir: memoryDirectory(stateDirectory()),
+    })
+    setProjectFilter(memory.projectFilter)
+    const proposals: ProposalsDeps & WatchObserverDep & RouteProducerDep = {
+      observe: routeObserver(sharedLedgerCache()),
+      // Route proposals only for the tiers the running swarm uses; nothing while the swarm is off (swarm.ts swarmUsedTiers).
+      routeInput: () => {
+        const used = swarmUsedTiers()
+        if (!used) return undefined
+        const swarm = workbench.config().swarm
+        const learned = readState(defaultStateFile())
+        const { views, baselines } = sharedLedgerCache().get()
+        return {
+          tiers: used.map((tier) => ({ tier, candidates: [...tierCandidates(tier, swarm, learned)] })),
+          items: doneList(views, baselines, Date.now()),
+        }
+      },
+      dir: () => workbenchDirectory(stateDirectory()),
+      autonomy: () => workbench.config().workbench.autonomy ?? "manual",
+      cap: () => workbench.config().workbench.unattendedDailyCap ?? 3,
+      watchDays: () => workbench.config().workbench.watchDays ?? 7,
+      adapters: {
+        memory: memoryAdapter(memoryOpsOf(defaultAdminDeps(stateDirectory()))),
+        route: withSwarmReload(routeAdapter(defaultStateFile()), reloadSwarmModels),
+      },
+      // Every registered GUI emitter gets it (core/workbench-rpc.ts publishWorkbench).
+      emit: (name, payload) => publishWorkbench(name, payload as Record<string, unknown>),
+      // Quiet note: the newest root session of this directory gets it (core/workbench-rpc.ts quietNote); pluginLog always.
+      note: quietNote(
+        {
+          list: (filter) => Effect.runPromise(ctx.session.list(filter as never) as never),
+          synthetic: (input) => Effect.runPromise(ctx.session.synthetic(input as never) as never),
+        },
+        directory,
+      ),
+      now: Date.now,
+    }
     const apexUi = yield* ctx.rpc.register(UI_RPC_DEFINITION as never, {
       ...effectHandlers(settingsRpc.handlers),
+      // Workbench methods (core/workbench-rpc.ts): stubs answer not-implemented until their lanes land; plan.gantt is real.
+      ...effectHandlers(
+        workbenchHandlers(
+          {
+            directory,
+            plan: {
+              view: async (sessionID: string) => {
+                const rootID = await resolveRootSessionID(ctx, sessionID)
+                const plan = planFromRecord(readRecord(rootID))
+                return { rootID, view: liveView(plan, rootID, planDetailInfo(plan)) }
+              },
+            },
+            memory,
+            proposals,
+            usage: () => workbench.config().usage,
+            voice: () => workbench.config().voice,
+          },
+          workbench.enabled,
+        ),
+      ),
       "plan.get": (input: { sessionID?: string }) =>
         Effect.promise(async () => {
           const sid = String(input?.sessionID ?? "")
@@ -465,11 +780,25 @@ export function register(
         }),
       // Credenciales: el token y los valores van solo en la respuesta a `cred.claim` (ver core/cred-ui.ts).
       // Las respuestas son fijas: ningún mensaje de error repite una entrada.
-      "cred.claim": (input: { requestID?: unknown }) => Effect.sync(() => credReply(() => cred.claim(input ?? {}, directory))),
+      "cred.claim": (input: { requestID?: unknown; instance?: unknown }) => Effect.sync(() => credLogged("claim", input, () => cred.claim(input ?? {}, directory))),
       "cred.submit": (input: { requestID?: unknown; token?: unknown; fields?: unknown }) =>
         Effect.sync(() => credReply(() => cred.submit(input ?? {}, directory))),
       "cred.cancel": (input: { requestID?: unknown; token?: unknown }) =>
         Effect.sync(() => credReply(() => cred.cancel(input ?? {}, directory))),
+      "cred.release": (input: { requestID?: unknown; token?: unknown; instance?: unknown }) =>
+        Effect.sync(() => credLogged("release", input, () => cred.release(input ?? {}, directory))),
+      // Peticiones abiertas para una ventana que se abre o recarga: las mismas que el evento, sin valores (core/cred-ui.ts list).
+      // The plugin instance's directory (as cred.claim), so a path the window writes differently cannot hide a request.
+      "cred.pending": (input: { directory?: unknown; sessionID?: unknown }) =>
+        Effect.sync(() => credReply(() => ({ requests: cred.list({ directory, ...(input?.sessionID !== undefined ? { sessionID: input.sessionID } : {}) }) }))),
+      // Presencia de una UI (Desktop, Web, TUI): solo metadatos, sin valores (core/ui-presence.ts).
+      "ui.presence": (input: unknown) =>
+        Effect.sync(() => {
+          const parsed = parsePresence(input)
+          if ("error" in parsed) return { error: parsed.error }
+          presence.report(parsed)
+          return { status: "ok" }
+        }),
     } as never)
 
     emitSettings = (name, data) => {
@@ -477,18 +806,41 @@ export function register(
       Effect.runFork(emitter(name, data).pipe(Effect.catchCause(() => Effect.void)))
     }
 
+    // memory.updated (every write, core/memory-admin.ts) and proposals.updated (core/proposal-apply.ts): live only.
+    emitWb = (name, data) => {
+      const emitter = apexUi.events.emit as unknown as (name: string, data: Record<string, unknown>) => Effect.Effect<void, unknown>
+      Effect.runFork(emitter(name, data).pipe(Effect.catchCause(() => Effect.void)))
+    }
+    // This instance's GUI emitter: memory.updated (every registered emitter) and maint.alert (this directory's
+    // watcher). Removed when the plugin closes (core/workbench-rpc.ts setWorkbenchSinks).
+    const clearWbSinks = setWorkbenchSinks(emitWb, directory)
+    yield* Effect.addFinalizer(() => Effect.sync(clearWbSinks))
+    // The proposals timer: one owner per server, chosen by the registry in core/workbench-gate.ts (the most recent live
+    // instance whose switch is on). This instance registers its start (startProposalsTimer) and its release; the
+    // release hands the timer to the next enabled instance. Passes read the owner's switch.
+    const releaseProposals = registerWorkbench({
+      enabled: workbench.enabled,
+      start: () => startProposalsTimer(proposals, undefined, workbench.enabled),
+    })
+    yield* Effect.addFinalizer(() => Effect.sync(releaseProposals))
+
     // Cada commit correcto del plan (plan.ts, commitPlan) sale como `plan.updated`. Solo en vivo: un cliente
     // que llega tarde pide `plan.view`. Un fallo al emitir no toca el commit.
     const emit = apexUi.events.emit as unknown as (name: "plan.updated", data: PlanUpdatedEvent) => Effect.Effect<void, unknown>
     const offPlan = onPlanCommitted((rootID, plan) => {
       const data: PlanUpdatedEvent = { rootID, version: plan.version }
-      Effect.runFork(emit("plan.updated", data).pipe(Effect.catchCause(() => Effect.void)))
+      Effect.runFork(
+        emit("plan.updated", data).pipe(Effect.catchCause(() => Effect.void)),
+      )
     })
     yield* Effect.addFinalizer(() => Effect.sync(offPlan))
 
     // `cred.request`: solo metadatos (CredRequestEvent). El formulario nativo se crea en la sesión de la petición.
     const emitCred = apexUi.events.emit as unknown as (name: "cred.request", data: CredRequestEvent) => Effect.Effect<void, unknown>
     const emitCredSettled = apexUi.events.emit as unknown as (name: "cred.settled", data: { requestID: string }) => Effect.Effect<void, unknown>
+    // Sonda de dispositivo del push de credenciales (core/cred-ui.ts `notify`): sin dispositivo no hay canal móvil.
+    const seenPush: CredProbe = new Map()
+    yield* registerCredProbe(ctx, seenPush)
     cred.attach({
       emit: (event) => {
         Effect.runFork(emitCred("cred.request", event).pipe(Effect.catchCause(() => Effect.void)))
@@ -499,9 +851,16 @@ export function register(
       },
       openForm: (input) => createForm(serverJson(input.directory), input.sessionID, input.draft),
       cancelForm: (input) => cancelForm(serverJson(input.directory), input.sessionID, input.formID, input.message),
+      notify: (input) => notifyPhone(ctx, seenPush, input),
+      clearNotice: (requestID) => clearPhone(ctx, requestID),
+      viewers: (sessionID, now) => presence.viewers(sessionID, now),
+      isPresent: (instance, now, sessionID) => presence.isPresent(instance, now, sessionID),
     })
-    // Descarga o recarga del plugin: nada queda abierto (formularios, páginas, llamadas de herramienta en espera).
-    yield* Effect.addFinalizer(() => Effect.sync(() => cred.closeAll()))
+    // Arranque: las hijas de códigos que un cierre anterior no llegó a borrar. En segundo plano, como la conciliación.
+    yield* Effect.forkScoped(Effect.promise(() => sweepCodeChildren(ctx, directory)))
+    // Descarga o recarga del plugin: nada queda abierto (formularios, páginas, llamadas de herramienta en espera). Se espera
+    // la limpieza (push, hijas) hasta CLOSE_WAIT_MS (core/cred-ui.ts closeAll).
+    yield* Effect.addFinalizer(() => Effect.promise(() => cred.closeAll()))
 
     yield* Effect.logInfo(`[apex.ui] active (forms=${formsOn})`)
   }) as Effect.Effect<void, never, Scope.Scope>

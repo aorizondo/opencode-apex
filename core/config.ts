@@ -197,6 +197,11 @@ export interface ApexConfig {
   plan: z.infer<typeof planConfigSchema>
   tour: z.infer<typeof tourConfigSchema>
   ui: z.infer<typeof uiConfigSchema>
+  workbench: z.infer<typeof workbenchConfigSchema>
+  usage: z.infer<typeof usageConfigSchema>
+  maintenance: z.infer<typeof maintenanceConfigSchema>
+  notifications: z.infer<typeof notificationsConfigSchema>
+  voice: z.infer<typeof voiceConfigSchema>
   /** Texto de cola por agente de apex (`agents.<id>.promptAppend`); el reemplazo es el `system` nativo. */
   agents: Record<string, AgentPromptConfig>
   modules: Record<string, boolean>
@@ -217,6 +222,10 @@ export interface RecallConfig {
   maxSessionChars: number
   /** `root`: only root sessions; `all`: subagent sessions too. */
   sessions: "root" | "all"
+  /** Share of roots held out of recall (0–100), by hash of the root ID. The holdout arm is logged, not delivered. */
+  holdoutPct?: number
+  /** Embeddings for recall (WORKBENCH D9). Mode off by default. */
+  embeddings?: { mode: "off" | "shadow" | "hybrid"; model: string; dim: number }
 }
 
 export type AgentPromptConfig = { promptAppend?: string }
@@ -274,6 +283,8 @@ const credConfigSchema = z.object({
       enabled: z.boolean().default(true),
       mode: z.enum(["fallback", "always"]).default("fallback"),
       showSeconds: z.number().int().min(5).max(600).default(60),
+      // 2.4: retired. Accepted so old configs still validate; ignored (one warning, legacyWarnings).
+      allowTyped: z.boolean().optional(),
     })
     .default(() => ({ enabled: true, mode: "fallback" as const, showSeconds: 60 })),
 })
@@ -372,6 +383,16 @@ const eventsConfigSchema = z.object({
   subscriptions: z.array(eventSubscriptionSchema).default([]),
   server: eventsServerSchema.default(() => ({})),
   tools: eventsToolsSchema.default(defaultEventsTools),
+})
+
+// Embeddings for wiki recall (WORKBENCH D9): lazy, in the daemon, opt-in. Used only when recall.embeddings.mode is not off.
+// Defined before advisorConfigSchema, which uses it.
+const recallEmbeddingsSchema = z.object({
+  // off: no index. shadow: ranked in the recall ledger only. hybrid: merged with lexical once the eval gate passes.
+  mode: z.enum(["off", "shadow", "hybrid"]).default("off"),
+  // Local WASM model only (embeddinggemma fails on transformers 3.8.1). Remote embeddings are not offered.
+  model: z.string().default("multilingual-e5-small"),
+  dim: z.number().int().positive().default(384),
 })
 
 const advisorConfigSchema = z.object({
@@ -480,6 +501,9 @@ const advisorConfigSchema = z.object({
           maxChars: z.number().int().min(200).max(4000).default(1200),
           maxSessionChars: z.number().int().min(200).default(8000),
           sessions: z.enum(["root", "all"]).default("root"),
+          // Share of roots held out of recall (0–100), by hash of the root ID: the holdout arm is logged, never delivered (WORKBENCH D8).
+          holdoutPct: z.number().min(0).max(100).default(0),
+          embeddings: recallEmbeddingsSchema.default(() => recallEmbeddingsSchema.parse({})),
         })
         .default(() => ({ enabled: true, maxItems: 3, maxChars: 1200, maxSessionChars: 8000, sessions: "root" as const })),
       // Ficheros cuya escritura con las herramientas de ficheros cuenta como escribir en memoria (globs).
@@ -761,6 +785,85 @@ const agentPromptSchema = z.object({
   promptAppend: z.string().optional(),
 })
 
+// Workbench (docs/design/WORKBENCH.md §1 and §3 "Phase 0"). Every key is inert by default: no panel, no watcher,
+// no voice, no embeddings, no holdout. Sensitive keys (SENSITIVE_CONFIG_PATHS) count only from the global sources.
+const workbenchConfigSchema = z.object({
+  // Turns the workbench surfaces on. Off by default; the modules that read it say what they do with it.
+  enabled: z.boolean().default(false),
+  // manual: viewer only. supervised: each change asks the person. unattended: only within the autonomy ceilings (D10).
+  autonomy: z.enum(["manual", "supervised", "unattended"]).default("supervised"),
+  // Changes applied per day without asking, when autonomy is unattended.
+  unattendedDailyCap: z.number().int().nonnegative().default(3),
+  // Days a proposal stays under watch after it is applied: a regression inside the window can revert it (core/proposals.ts).
+  watchDays: z.number().int().positive().default(7),
+})
+
+const usageConfigSchema = z.object({
+  // OpenCode database, opened read-only by the daemon. "auto": the default location of the OpenCode data directory.
+  dbPath: z.string().default("auto"),
+  // Minutes between incremental rollups in the daemon.
+  rollupMinutes: z.number().positive().default(10),
+})
+
+// Stuck-agent detection (maintenance.ts, core/stuck-rules.ts; WORKBENCH D7). Thresholds in minutes unless the key says otherwise.
+const stuckConfigSchema = z.object({
+  // off: nothing. shadow: log what would happen. supervised: act on the ladder with the person. unattended: rungs 1–3 alone.
+  mode: z.enum(["off", "shadow", "supervised", "unattended"]).default("shadow"),
+  busyWarnMin: z.number().positive().default(10),
+  busyActMin: z.number().positive().default(20),
+  jobSilentMin: z.number().positive().default(30),
+  pendingMin: z.number().positive().default(5),
+  drainMax: z.number().int().positive().default(3),
+  drainWindowMin: z.number().positive().default(30),
+  mcpRetrySec: z.number().positive().default(60),
+  maxActionsPerHour: z.number().int().nonnegative().default(2),
+  // unattended: rungs 1–3 act alone only after shadow mode shows enough detections with few false positives.
+  unattendedMinDetections: z.number().int().nonnegative().default(50),
+  unattendedMaxFalsePositives: z.number().int().nonnegative().default(1),
+})
+
+const maintenanceConfigSchema = z.object({
+  stuck: stuckConfigSchema.default(() => stuckConfigSchema.parse({})),
+})
+
+const notificationsConfigSchema = z.object({
+  // Agents whose sessions stay quiet: no push, no unread note, archived after their pass (core/quiet-sessions.ts).
+  quietAgents: z.array(z.string()).default(() => ["apex-advisor", "apex-librarian"]),
+})
+
+const sttConfigSchema = z.object({
+  // none: no dictation. local-whisper: on the daemon, downloaded on consent. deepgram and openai-realtime: remote, opt-in.
+  engine: z.enum(["none", "local-whisper", "deepgram", "openai-realtime"]).default("none"),
+  lang: z.string().default("auto"),
+  // Name of the apex credential that holds the provider key (remote engines). The key itself is never in config.
+  credential: z.string().optional(),
+})
+
+const ttsConfigSchema = z.object({
+  // system: the operating system voice (no network). none: read-aloud off. model: a speech model OpenCode connects
+  // (voice.tts.model); the text leaves the machine. 2.4 retired `deepgram`: read as system (legacyWarnings says so).
+  engine: z.preprocess((value) => (value === "deepgram" ? "system" : value), z.enum(["system", "none", "model"]).default("system")),
+  // providerID/modelID of a speech model connected in OpenCode, e.g. google/gemini-3.8-flash-lite-tts.
+  model: z.string().optional(),
+  // Voice name of the speech model, when it has several. Unset: the model's default.
+  voice: z.string().optional(),
+  // Speaking speed of the speech model, where 1 is normal.
+  speed: z.number().positive().optional(),
+  // How the speech model should speak (a tone, an accent). Models that take no instructions ignore it.
+  instructions: z.string().optional(),
+  // Speaking speed of the system voice, where 1 is the platform's normal speed.
+  rate: z.number().min(0.5).max(2).default(0.85),
+})
+
+const voiceConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  stt: sttConfigSchema.default(() => sttConfigSchema.parse({})),
+  tts: ttsConfigSchema.default(() => ttsConfigSchema.parse({})),
+  // Longest clip sent to a speech engine, in seconds.
+  maxSeconds: z.number().int().positive().max(600).default(60),
+})
+
+
 export const apexConfigSchema = z.object({
   redact: redactConfigSchema.default(() => ({ mode: "strict" as const, patterns: [], bundles: [...DEFAULT_BUNDLES], minConfidence: "medium" as const, allowlist: [], prefix: "[SECRET:", suffix: "]", key: "", restore: { toolInput: true } })),
   cred: credConfigSchema.default(() => credConfigSchema.parse({})),
@@ -818,6 +921,11 @@ export const apexConfigSchema = z.object({
   plan: planConfigSchema.default(() => planConfigSchema.parse({})),
   tour: tourConfigSchema.default(() => tourConfigSchema.parse({})),
   ui: uiConfigSchema.default(() => uiConfigSchema.parse({})),
+  workbench: workbenchConfigSchema.default(() => workbenchConfigSchema.parse({})),
+  usage: usageConfigSchema.default(() => usageConfigSchema.parse({})),
+  maintenance: maintenanceConfigSchema.default(() => maintenanceConfigSchema.parse({})),
+  notifications: notificationsConfigSchema.default(() => notificationsConfigSchema.parse({})),
+  voice: voiceConfigSchema.default(() => voiceConfigSchema.parse({})),
   agents: z.record(z.string(), agentPromptSchema).default(() => ({})),
   browser: browserConfigSchema.default(() => ({
     mode: "auto" as const,
@@ -1200,6 +1308,25 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   "browser.caFile",
   "browser.insecureSkipVerify",
   "tour.demos",
+  // Workbench: unattended actions, their gates and caps, remote speech engines (audio or text leaves the machine),
+  // the credentials they use and the database the usage store opens count only from global sources.
+  "maintenance.stuck.mode",
+  "maintenance.stuck.unattendedMinDetections",
+  "maintenance.stuck.unattendedMaxFalsePositives",
+  "maintenance.stuck.maxActionsPerHour",
+  "workbench.autonomy",
+  "workbench.unattendedDailyCap",
+  "workbench.watchDays",
+  "voice.stt.engine",
+  "voice.stt.credential",
+  // The speech model decides which provider receives the reply's text: global only, like the dictation engine.
+  "voice.tts.engine",
+  "voice.tts.model",
+  "usage.dbPath",
+  // Recall embeddings: a mode change starts a local download (runtime ~138 MB plus a ~130 MB model), so only the
+  // global config may set it.
+  "advisor.learn.recall.embeddings.mode",
+  "advisor.learn.recall.embeddings.model",
 ]
 
 const SENSITIVE_SEGMENTS = SENSITIVE_CONFIG_PATHS.map((path) => path.split("."))
@@ -1537,6 +1664,16 @@ function legacyWarnings(merged: Record<string, unknown>): string[] {
   const hints = (merged.advisor as { hints?: Record<string, unknown> } | undefined)?.hints
   if (hints?.manyCallsThreshold !== undefined) {
     warnings.push(`[apex] "advisor.hints.manyCallsThreshold" is deprecated and ignored (2.2); it will be removed in 3.0`)
+  }
+  // 2.4: typing a secret on the phone is gone (the secret only travels on the secure page). Accepted, ignored.
+  const mobile = (merged.cred as { mobile?: Record<string, unknown> } | undefined)?.mobile
+  if (mobile?.allowTyped !== undefined) {
+    warnings.push(`[apex] "cred.mobile.allowTyped" is retired (2.4) and ignored: the phone only takes secrets on the secure page`)
+  }
+  // 2.4: the Deepgram read-aloud engine and its credential are gone; read-aloud uses the speech models of OpenCode.
+  const tts = (merged.voice as { tts?: Record<string, unknown> } | undefined)?.tts
+  if (tts?.engine === "deepgram" || tts?.credential !== undefined) {
+    warnings.push(`[apex] "voice.tts.engine" deepgram and "voice.tts.credential" are retired (2.4) and ignored: read-aloud uses the system voice; set voice.tts.engine "model" and voice.tts.model to use a speech model`)
   }
   return warnings
 }

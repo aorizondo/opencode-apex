@@ -70,13 +70,13 @@ apex is one plugin with independent modules. Each one can be switched on or off.
 | Module | What it does | Default | Docs |
 | --- | --- | --- | --- |
 | **Redact** | Detects secrets (API keys, tokens, private keys…) in what the agent sees, encrypts them (AES-256-GCM) and replaces them with a readable marker. When the agent passes the marker back to a tool, the real value is restored. 41 bundles / 104 patterns. | on | [docs/REDACT.md](docs/REDACT.md) |
-| **Cred** | Manages your KeePass (`.kdbx`) credential file: the `apex_cred_*` tools add, change, remove and show credentials, each approved by the person (in the panel, the TUI or the OpenCode mobile app), and local proxies add the auth to HTTP calls. Redact masks every stored secret by exact value, reloading when the file changes (KeePassXC compatible). Since 2.1 this replaces [credential-use-mcp](https://github.com/aorizondo/credential-use-mcp) ([migration](docs/MIGRATION-2.1.md)). | on | [docs/CRED.md](docs/CRED.md) |
+| **Cred** | Manages your KeePass (`.kdbx`) credential file: the `apex_cred_*` tools add, change, remove and show credentials, each approved by the person (in the Desktop dialog, the TUI dialog or the OpenCode mobile app; on the phone the person types a 2-digit code from the push on a one-time secure page, so the secret never goes through OpenCode), and local proxies add the auth to HTTP calls. Redact masks every stored secret by exact value, reloading when the file changes (KeePassXC compatible). Since 2.1 this replaces [credential-use-mcp](https://github.com/aorizondo/credential-use-mcp) ([migration](docs/MIGRATION-2.1.md)). | on | [docs/CRED.md](docs/CRED.md) |
 | **Extras** | Adds MCP servers to OpenCode's config: [ast-grep-edit-mcp](https://github.com/aorizondo/ast-grep-edit-mcp) (structural search and rewrite), and any other server. | on (presets: ast-grep off) | [docs/EXTRAS.md](docs/EXTRAS.md) |
 | **Agent request** | Sends each agent's `request.headers` and `request.body` from OpenCode's config, which OpenCode 2.x accepts but drops ([#49550](https://github.com/anomalyco/opencode/issues/49550)). Leaves out `temperature`/`top_p` for models that take no temperature. Temporary, until OpenCode sends them itself. | **off** | [docs/AGENT-REQUEST.md](docs/AGENT-REQUEST.md) |
 | **Swarm** | Turns `build` into an orchestrator that delegates by default, with six specialist subagents (explore, researcher, fixer, oracle, git-ops, observer). Each agent gets a model tier and an effort level, picked from a candidate list against OpenCode's catalog. Read-only roles are enforced in a permission hook. | **on** since 1.6.0 (`false` turns it off) | [docs/SWARM.md](docs/SWARM.md) |
 | **Idle compact** | Compacts a top-level session after it has been idle for `idleCompact.afterMinutes` (default 50), so the 1 h prompt cache is used right before it expires. Skips subagents, archived and already compacted sessions. Does not warm the cache. | **off** | [docs/CONFIG.md](docs/CONFIG.md#idle-compact) |
+| **Plan** | A task list attached to a plan, kept up to date by code from the swarm's delegations (`[step N]` marks, child success/failure, `NEEDS`). The agent registers it once with `apex_plan_set`; `/apex-plan` shows it, and `plan_view` shows it as an MCP App where `mcp_apps` is on (see [MCP App](#mcp-app-plan_view)). Costs no model turns to maintain. State lives per root session in a machine-wide registry, so it survives compaction, restarts and moving the session to another project. | **on** since 2.0 (`false` turns it off) | [docs/CONFIG.md](docs/CONFIG.md#plan) |
 | **Memory sync** | Keeps the wiki (the agent's memory) in a git repo you choose, so a PC and a server share one memory. Three-way merge per file, no force push, deletion guard, secret scan, `/memory-sync now\|status\|force`. | **off** | [docs/MEMORY-SYNC.md](docs/MEMORY-SYNC.md) |
-| **Plan** | A task list attached to a plan, kept up to date by code from the swarm's delegations (`[step N]` marks, child success/failure, `NEEDS`). The agent registers it once with `apex_plan_set`; `/apex-plan` shows it. Costs no model turns to maintain. State lives per root session in a machine-wide registry, so it survives compaction, restarts and moving the session to another project. | **on** since 2.0 (`false` turns it off) | [docs/CONFIG.md](docs/CONFIG.md#plan) |
 | **UI** | `/apex-plan-approve` opens an OpenCode form to approve the pending steps of the plan (unticked steps are skipped), answers are applied once and reconciled at startup. Read-only RPC namespace `apex-ui` (`plan.get`, `forms.pending`). Design in `docs/design/UI.md`. | **off** | [docs/CONFIG.md](docs/CONFIG.md#ui) |
 | **Events** | Lets programs outside OpenCode (scripts, cron jobs, webhooks, n8n…) notify an agent. **Subscriptions** decide which session receives what. `tools.run` lets those programs use OpenCode tools. | on | [docs/EVENTS.md](docs/EVENTS.md) |
 | **Advisor** | When a tool call needs permission ("ask"), a small dedicated agent decides `allow` or `deny`, so you aren't asked about every step (`advisor.decisive`, on by default since 1.6.0, lets it resolve the prompt; `false` only annotates it). It sees the recent activity of the session tree (your messages, the agent's final texts, tool calls without outputs), and for `kill`/`pkill` it is told whose process each target is (read from `/proc`). Its model can be a tier or a list of candidates; quota failures and repeated failures move it to the next one, or send permissions straight to you for a while. It also gives background hints with a source, answers the questions of work agents, and asks you (not the advisor) when two sessions would write the same resource at the same time. `/advisor-stats` shows its numbers. In sessions of the ACP bridge, silent notes ask for a single invisible character as the only output (`advisor.silentSentinel`, on). | on | [docs/ADVISOR.md](docs/ADVISOR.md) |
@@ -154,6 +154,7 @@ apex reads its settings from three places, merged in this order (later wins):
 - Environment variables can be referenced inside values. See [docs/CONFIG.md](docs/CONFIG.md)
   for the exact syntax, every key and its default.
 - [`opencode-apex.jsonc`](opencode-apex.jsonc) is a fully commented template.
+- Experimental: `workbench.enabled` (default `false`) turns on the workbench: usage store, plan list/compact/Gantt views, stuck-agent watcher, recall ledger and voice. Set it to `true` to try them. User guide: [docs/WORKBENCH.md](docs/WORKBENCH.md); design: [docs/design/WORKBENCH.md](docs/design/WORKBENCH.md).
 
 ## Automations: waking an agent from outside
 
@@ -266,6 +267,7 @@ curl -sS -u "opencode:$PW" -H 'content-type: application/json' \
 | `apex_webhook` | endpoints | Verified webhook URL (github, stripe, slack, hmac, token) that calls `events.ingest` locally: create / list / delete, TTL |
 | `apex_tunnel` | endpoints | Publishes a local port on an OpenTunnel HTTPS URL: open / list / close, TTL |
 | `apex_daemon` | endpoints | Daemon status and stop |
+| `plan_view` | MCP server `apex` | Shows the session's plan as an MCP App (`ui://apex/plan`), with a Refresh button that calls the app-only `plan_refresh`. See [MCP App](#mcp-app-plan_view) |
 | `apex_advisor_decide` | advisor | The advisor agent's only tool: `allow` / `deny` + reason |
 | `apex_guard_report` | guard | Report of what each agent attempted and what was decided. Offered only when you wrote your own `guard.agents` rules |
 | `browser_target` | browser (deprecated, off by default) | Chooses which browser serves `browser.*`: `external` (CDP), `in-app` (desktop app) or `auto` |
@@ -325,6 +327,24 @@ Experimental. The desktop app GUI part (`./gui-experimental`, `dist/gui-experime
 The styles are the `client/gui.css` file, imported with `?inline` and added with `ctx.add(Style, css)`. All classes start with `apex-plan-`; the colors are neutral (`currentColor` with opacity) and the status colors are mid-tone, so they read in dark and light themes.
 
 The tab needs the `apex-ui` RPC of the server, so `modules.ui` must be on, as for the TUI part. The GUI only calls `apex-ui` (`plan.view`, `plan.updated`); it does not change the contract in `rpc-ui.ts`.
+
+## MCP App: plan_view
+
+The stdio MCP server `apex` (`mcp/apex-events.ts`, `mcp/plan-app.ts`) exposes `plan_view`. It shows the
+session's apex plan as an MCP App (`ui://apex/plan`) with a Refresh button; Refresh calls `plan_refresh`, a tool
+only the app can call.
+
+- It renders on the OpenCode Desktop app and on Android when the experimental `mcp_apps` flag is on.
+- iOS and the TUI get the plan as text.
+- The server speaks MCP protocol revision `2026-07-28`: it answers `server/discover`, and its results carry
+  `resultType`, `ttlMs` and `cacheScope`.
+
+### MCP App: workbench_view
+
+`workbench_view` (same server, `mcp/workbench-app.ts`, `ui://apex/workbench`) shows the last 14 days of the
+workbench: usage totals, top models and tools, failure clusters and stuck sessions, with a Refresh button
+(`workbench_refresh`, app-only). It renders on Android with `mcp_apps` on; other clients get the summary as text.
+It needs `workbench.enabled`; while it is off the view says how to turn it on.
 
 ## Security notes
 

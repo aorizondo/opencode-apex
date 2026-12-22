@@ -303,6 +303,13 @@ console.log("\n7. Módulo cred (2.1): apex escribe el KDBX; cambios externos se 
   })))
 }
 
+// 2.4: cred.mobile.allowTyped is retired: the defaults do not carry it, and the mobile block keeps its other keys.
+{
+  const { createDefaultCredConfig } = await import(`${APEX}/cred.ts`)
+  const mobile = createDefaultCredConfig().mobile as Record<string, unknown>
+  check("defaults: cred.mobile sin allowTyped (retirada)", mobile.allowTyped === undefined && mobile.enabled === true && mobile.mode === "fallback" && mobile.showSeconds === 60, JSON.stringify(mobile))
+}
+
 // ===========================================================================
 console.log(`\n${passed} pasan, ${failed} fallan`)
 if (failed > 0) process.exit(1)
