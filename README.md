@@ -70,7 +70,7 @@ apex is one plugin with independent modules. Each one can be switched on or off.
 | Module | What it does | Default | Docs |
 | --- | --- | --- | --- |
 | **Redact** | Detects secrets (API keys, tokens, private keys…) in what the agent sees, encrypts them (AES-256-GCM) and replaces them with a readable marker. When the agent passes the marker back to a tool, the real value is restored. 41 bundles / 104 patterns. | on | [docs/REDACT.md](docs/REDACT.md) |
-| **Cred** | Manages your KeePass (`.kdbx`) credential file: the `apex_cred_*` tools add, change, remove and show credentials, each approved by the person (in the Desktop card, the TUI dialog or the OpenCode mobile app), and local proxies add the auth to HTTP calls. Redact masks every stored secret by exact value, reloading when the file changes (KeePassXC compatible). Since 2.1 this replaces [credential-use-mcp](https://github.com/aorizondo/credential-use-mcp) ([migration](docs/MIGRATION-2.1.md)). | on | [docs/CRED.md](docs/CRED.md) |
+| **Cred** | Manages your KeePass (`.kdbx`) credential file: the `apex_cred_*` tools add, change, remove and show credentials, each approved by the person (in the Desktop dialog, the TUI dialog or the OpenCode mobile app; on the phone the person types a 2-digit code from the push on a one-time secure page, so the secret never goes through OpenCode), and local proxies add the auth to HTTP calls. Redact masks every stored secret by exact value, reloading when the file changes (KeePassXC compatible). Since 2.1 this replaces [credential-use-mcp](https://github.com/aorizondo/credential-use-mcp) ([migration](docs/MIGRATION-2.1.md)). | on | [docs/CRED.md](docs/CRED.md) |
 | **Extras** | Adds MCP servers to OpenCode's config: [ast-grep-edit-mcp](https://github.com/aorizondo/ast-grep-edit-mcp) (structural search and rewrite), and any other server. | on (presets: ast-grep off) | [docs/EXTRAS.md](docs/EXTRAS.md) |
 | **Agent request** | Sends each agent's `request.headers` and `request.body` from OpenCode's config, which OpenCode 2.x accepts but drops ([#49550](https://github.com/anomalyco/opencode/issues/49550)). Leaves out `temperature`/`top_p` for models that take no temperature. Temporary, until OpenCode sends them itself. | **off** | [docs/AGENT-REQUEST.md](docs/AGENT-REQUEST.md) |
 | **Swarm** | Turns `build` into an orchestrator that delegates by default, with six specialist subagents (explore, researcher, fixer, oracle, git-ops, observer). Each agent gets a model tier and an effort level, picked from a candidate list against OpenCode's catalog. Read-only roles are enforced in a permission hook. | **on** since 1.6.0 (`false` turns it off) | [docs/SWARM.md](docs/SWARM.md) |
@@ -154,6 +154,7 @@ apex reads its settings from three places, merged in this order (later wins):
 - Environment variables can be referenced inside values. See [docs/CONFIG.md](docs/CONFIG.md)
   for the exact syntax, every key and its default.
 - [`opencode-apex.jsonc`](opencode-apex.jsonc) is a fully commented template.
+- Experimental: `workbench.enabled` (default `false`) turns on the workbench: usage store, plan list/compact/Gantt views, stuck-agent watcher, recall ledger and voice. Set it to `true` to try them. User guide: [docs/WORKBENCH.md](docs/WORKBENCH.md); design: [docs/design/WORKBENCH.md](docs/design/WORKBENCH.md).
 
 ## Automations: waking an agent from outside
 
@@ -337,6 +338,13 @@ only the app can call.
 - iOS and the TUI get the plan as text.
 - The server speaks MCP protocol revision `2026-07-28`: it answers `server/discover`, and its results carry
   `resultType`, `ttlMs` and `cacheScope`.
+
+### MCP App: workbench_view
+
+`workbench_view` (same server, `mcp/workbench-app.ts`, `ui://apex/workbench`) shows the last 14 days of the
+workbench: usage totals, top models and tools, failure clusters and stuck sessions, with a Refresh button
+(`workbench_refresh`, app-only). It renders on Android with `mcp_apps` on; other clients get the summary as text.
+It needs `workbench.enabled`; while it is off the view says how to turn it on.
 
 ## Security notes
 

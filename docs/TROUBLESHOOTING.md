@@ -183,9 +183,16 @@ apex merges three sources. Each one overrides the previous:
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| The Desktop card is missing after apex's `gui/` files changed | The plugin's trust is a hash of its files; a changed plugin is not trusted yet | Reload, then approve the plugin in Settings › Extensions › Plugins. See [CRED.md](CRED.md#desktop-card). |
+| The Desktop dialog is missing after apex's `gui/` files changed | The plugin's trust is a hash of its files; a changed plugin is not trusted yet | Reload, then approve the plugin in Settings › Extensions › Plugins. See [CRED.md](CRED.md#desktop-dialog). |
 | The tool answers `no-ui` | `cred.mobile.enabled` is `false` and no Desktop or TUI claimed the request | Turn it on, or open the Desktop app or the TUI. |
 | The tool answers `no-tunnel` | Entry and show need the tunnel for the one-time page | Run `apex_tunnel` once. Approvals still work with the phone form. |
+| The tool answers `no-ui` for entry or show, and no phone form opened | apex sees no device registered for the push (none, or no push API, or the send failed) | Register the OpenCode mobile app, or answer in the Desktop dialog or the TUI. See [CRED.md](CRED.md#opencode-mobile-app). |
+| The phone form shows a link but the push with the code never arrived | The device is expired or paused, or another plugin's `send` hook skipped the push | Answer at the computer (the Desktop dialog or the TUI takes over), or wait for the request to time out. |
+| The secure page says "This page is closed" after three wrong codes | The third wrong code kills the page and the request is cancelled | Ask again; the new request has a new code and page. |
+| The secure page says "This page is closed" after saving | Not an error: the save went through and the page closes once the plugin has taken the values | Nothing to do. |
+| The page answers `contested` (410) and the request is cancelled | Another browser opened the page link after the first one bound it | Open the link only in the browser that shows the request; ask again for a new page. |
+| No code on the phone | The code push goes out only once the page is open. Each code push goes under its own archived child session (titled `apex · secure code`), so it shows even while the request's session is on screen, the in-app browser included. Tapping the notification opens OpenCode and removes it. If the child session could not be made, the push falls back to the request's session, where an open session hides it | Pull down the notification shade to read the code. Don't tap the notification. Use **Send the code again** on the page (3 at most, 15 s apart). If it still fails, check the apex log for `code push: no archived session`. See [CRED.md](CRED.md#opencode-mobile-app). |
+| Load warning: `"cred.mobile.allowTyped" is retired` | The key is from an older config | Remove it. The key is accepted and ignored. |
 
 ## The browser tools say "No desktop browser is connected"
 

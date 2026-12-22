@@ -207,7 +207,7 @@ New config keys (all inert by default):
 | **W9 TUI workbench** | Router page with tables and sparklines; `/apex-workbench` | `client/tui-workbench.tsx` | TC; `node client/build.mjs` | TUI at 80 and 160 cols |
 | **W10 memory backend** | list/get/update/supersede/restore with snapshots; recall skips superseded, flags stale; `memory.effect` | `core/memory-admin.ts`, `core/memory-effect.ts`, `core/wiki-recall.ts`, `core/wb-memory-rpc.ts`, `test/wb-memory.test.ts` | TW; `bun test/wiki-recall.test.ts`; a superseded entry is never delivered | no |
 | **W11 memory UI** | Memory tab (GUI and TUI): browse, edit, usage global vs project, effect with intervals, relevance labels | `gui/wb-memory.ts`, `client/tui-wb-memory.tsx` | TC | GUI✓ |
-| **V2 voice read-aloud** | "Read aloud" message menu item, strip speaker, remote TTS opt-in; probe daemon-side `pw-record` live partials | `gui/voice.ts`, `daemon/voice.ts`, `core/voice/*` | TW; TC | GUI✓ ES and EN; code blocks skipped |
+| **V2 voice read-aloud** | "Read aloud" message menu item, strip speaker; read-aloud goes through OpenCode speech models (`voice.tts.engine: "model"`, `voice.tts.model`, parts via `voice.part`) or the system voice; Deepgram is STT only; probe daemon-side `pw-record` live partials | `gui/voice.ts`, `daemon/voice.ts`, `core/voice/*` | TW; TC | GUI✓ ES and EN; code blocks skipped |
 
 ### Phase 3: self-improvement, embeddings, unattended
 
