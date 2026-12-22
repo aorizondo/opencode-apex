@@ -43,9 +43,6 @@ export type CredField = {
   keepWhenEmpty?: boolean
 }
 
-/** Tool metadata update of the running call (OpenCode `ctx.progress`); see core/cred-ui.ts CredProgress. */
-export type CredProgress = (update: { mcpApp?: { server: string; resourceUri: string; content: unknown[] } | null }) => Promise<void>
-
 export interface CredUiPort {
   /** Pide a la PERSONA que escriba o confirme valores. Nunca vuelven al modelo: solo al que llama. */
   requestEntry(input: {
@@ -55,8 +52,6 @@ export interface CredUiPort {
     name: string
     fields: CredField[]
     timeoutMs: number
-    /** Publica metadata de la herramienta mientras espera (vista inline). Opcional. */
-    progress?: CredProgress
   }): Promise<{ status: "submitted"; values: Record<string, string> } | { status: "cancelled" | "timeout"; reason?: CredNoReason }>
   /** Muestra valores a la PERSONA (cred_show). */
   showValues(input: {
@@ -116,7 +111,7 @@ export interface ToolSpec {
   readonly description: string
   readonly input: Record<string, unknown>
   readonly output: Record<string, unknown>
-  readonly execute: (raw: unknown, context: { readonly sessionID: string; readonly progress?: CredProgress }) => Effect.Effect<{ output: unknown }>
+  readonly execute: (raw: unknown, context: { readonly sessionID: string }) => Effect.Effect<{ output: unknown }>
 }
 
 const KINDS = ["http-bearer", "http-basic", "api-key", "generic", "ssh", "database"] as const
@@ -345,7 +340,6 @@ export function credToolSpecs(deps: CredToolDeps): ToolSpec[] {
             proposedSecret: proposed,
           }),
           timeoutMs: entryMs,
-          progress: ctx.progress,
         })
         if (asked.status !== "submitted") return noUi(asked.reason, "the form") ?? { ok: false, message: `Not added: ${asked.status}.`, cancelled: true }
         const values = asked.values
@@ -410,7 +404,6 @@ export function credToolSpecs(deps: CredToolDeps): ToolSpec[] {
             proposedSecret: proposed,
           }),
           timeoutMs: entryMs,
-          progress: ctx.progress,
         })
         if (asked.status !== "submitted") return noUi(asked.reason, "the form") ?? { ok: false, message: `Not changed: ${asked.status}.`, cancelled: true }
         const values = asked.values
@@ -623,7 +616,8 @@ export function credToolSpecs(deps: CredToolDeps): ToolSpec[] {
           description: scrubForUi(
             deps,
             `The agent wants to call ${origin} with "${name}" through a local proxy. It asks for ` +
-              `${writes ? "reads and writes (GET, HEAD, OPTIONS, POST, PUT, PATCH, DELETE)" : "reads only (GET, HEAD, OPTIONS)"}. It will not see the secret.`,
+              `${writes ? "reads and writes (GET, HEAD, OPTIONS, POST, PUT, PATCH, DELETE)" : "reads only (GET, HEAD, OPTIONS)"}. It will not see the secret. ` +
+              `A time limit lasts ${deps.approval.minutes} minutes; a request limit allows ${deps.approval.uses > 0 ? deps.approval.uses : 20} requests.`,
           ),
           options: [
             { id: "deny", label: "Deny" },

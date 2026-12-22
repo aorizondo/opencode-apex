@@ -61,7 +61,45 @@ const GANTT = {
   ],
 }
 
-// --- OpenCode falso: los RPC apex-ui/plan.view y apex-ui/plan.gantt -------------
+// Respuestas del workbench (core/usage-query.ts, core/usage-failures.ts, core/wb-maint-rpc.ts).
+const WB_SUMMARY = {
+  window: { days: 14, since: 0, until: 1 },
+  freshness: { watermark: 1, lagMs: 0 },
+  totals: { steps: 61, sessions: 5, tokens: 1234, costUSD: 0.5, toolCalls: 40, toolErrors: 3 },
+}
+const WB_MODELS = {
+  rows: [
+    { model: "m-small", variant: "v1", steps: 10, attempts: 10, firstTry: { k: 9, n: 10, lo: 0.6, hi: 0.99 }, stepMs: { p50: 1000, p95: 2000 }, wallMin: { p50: 1 }, tokens: { avg: 10, total: 100 }, costUSD: 0.1 },
+    { model: "m-big", variant: "", steps: 51, attempts: 52, firstTry: { k: 50, n: 51, lo: 0.9, hi: 1 }, stepMs: { p50: 3000, p95: 9000 }, wallMin: { p50: 2 }, tokens: { avg: 20, total: 1000 }, costUSD: 0.4 },
+  ],
+}
+const WB_TOOLS = {
+  rows: [
+    { tool: "read", calls: 20, errors: 1, policy: 0, errorRate: 0.05, ms: { p50: 5, p95: 9, total: 100 }, classes: { env: 1 } },
+    { tool: "bash", calls: 30, errors: 2, policy: 0, errorRate: 0.06, ms: { p50: 50, p95: 90, total: 900 }, classes: { "tool-misuse": 2 } },
+  ],
+}
+const WB_FAILURES = {
+  by: "tool",
+  days: 14,
+  from: 0,
+  to: 1,
+  calls: 40,
+  failures: 3,
+  policy: 1,
+  aborted: 0,
+  clusters: [{ key: "bash", cls: "tool-misuse", n: 2, agents: ["build"], tools: ["bash"], sample: { sessionID: "ses_x", at: 1, msg60: "exit 2: command not found" } }],
+  ms: 1,
+}
+const WB_STUCK = {
+  mode: "shadow",
+  at: 1,
+  sessions: [{ sessionID: "ses_s1", rootID: "ses_r", agent: "build", signal: "silent", sinceMs: 120000, rung: 1, next: "nudge", auto: false, wouldAct: true }],
+}
+// "on": todo responde; "off": workbench.enabled apagado; "tools-broken": usage.tools falla; "down": HTTP 500.
+const wb = { mode: "on" as "on" | "off" | "tools-broken" | "down" }
+
+// --- OpenCode falso: los RPC apex-ui/plan.view, plan.gantt y el workbench --------
 const seen: Array<{ path: string; directory: string | null; auth: string | null; body: any }> = []
 const opencode = Bun.serve({
   port: 0,
@@ -71,6 +109,16 @@ const opencode = Bun.serve({
     const body: any = req.method === "POST" ? await req.json().catch(() => null) : null
     seen.push({ path: url.pathname, directory: url.searchParams.get("location[directory]"), auth: req.headers.get("authorization"), body })
     const sessionID = body?.input?.sessionID
+    if (url.pathname.startsWith("/api/rpc/apex-ui/usage.") || url.pathname === "/api/rpc/apex-ui/maint.stuck") {
+      if (wb.mode === "down") return new Response("boom", { status: 500 })
+      if (wb.mode === "off") return Response.json({ output: { error: "workbench is off: set workbench.enabled to true", code: "disabled" } })
+      if (url.pathname === "/api/rpc/apex-ui/usage.summary") return Response.json({ output: WB_SUMMARY })
+      if (url.pathname === "/api/rpc/apex-ui/usage.models") return Response.json({ output: WB_MODELS })
+      if (url.pathname === "/api/rpc/apex-ui/usage.tools")
+        return wb.mode === "tools-broken" ? Response.json({ output: { error: "usage store failed", code: "internal" } }) : Response.json({ output: WB_TOOLS })
+      if (url.pathname === "/api/rpc/apex-ui/usage.failures") return Response.json({ output: WB_FAILURES })
+      return Response.json({ output: WB_STUCK })
+    }
     if (url.pathname === "/api/rpc/apex-ui/plan.gantt") {
       if (sessionID === "ses_gantt_err") return new Response("boom", { status: 500 })
       if (sessionID === "ses_none") return Response.json({ output: { error: "this session has no plan", code: "no-plan" } })
@@ -287,6 +335,67 @@ async function main() {
     check("herramienta desconocida: -32602", unknown.error?.code === -32602, unknown)
   }
 
+  console.log("\n6b. Workbench: workbench_view y workbench_refresh (usage, fallos, atascos)")
+  {
+    const tools: Array<Record<string, any>> = (await call("tools/list")).result?.tools ?? []
+    const wview = tools.find((t) => t.name === "workbench_view")
+    const wrefresh = tools.find((t) => t.name === "workbench_refresh")
+    check("workbench_view: resourceUri ui://apex/workbench, model y app", JSON.stringify(wview?._meta?.ui) === JSON.stringify({ resourceUri: "ui://apex/workbench", visibility: ["model", "app"] }), wview?._meta)
+    check("workbench_refresh: visibility solo app", JSON.stringify(wrefresh?._meta?.ui?.visibility) === '["app"]' && wrefresh?._meta?.ui?.resourceUri === "ui://apex/workbench", wrefresh?._meta)
+    check("las herramientas del plan siguen anunciadas", tools.some((t) => t.name === "plan_view") && tools.some((t) => t.name === "plan_refresh"))
+    const list = await call("resources/list")
+    check("resources/list: ui://apex/workbench con mime", list.result?.resources?.some((r: any) => r.uri === "ui://apex/workbench" && r.mimeType === "text/html;profile=mcp-app"), list)
+    const read = await call("resources/read", { uri: "ui://apex/workbench" })
+    const part = read.result?.contents?.[0]
+    check("workbench: mime y CSP sin dominios", part?.mimeType === "text/html;profile=mcp-app" && JSON.stringify(part?._meta?.ui?.csp) === JSON.stringify({ connectDomains: [], resourceDomains: [], frameDomains: [], baseUriDomains: [] }), part?._meta)
+    const html: string = part?.text ?? ""
+    check("workbench: HTML autocontenido, sin red", html.startsWith("<!doctype html>") && html.includes("</html>") && !/https?:\/\//.test(html) && !/<script[^>]+src=/.test(html) && !/<link/.test(html))
+    const wscripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1] ?? "")
+    const wparses = (source: string) => {
+      try {
+        new Function(source)
+        return true
+      } catch {
+        return false
+      }
+    }
+    check("workbench: el script parsea", wscripts.length === 1 && wscripts.every(wparses), wscripts.length)
+    for (const token of ["ui/initialize", "ui/notifications/tool-result", "workbench_refresh"]) check(`workbench puente: ${token}`, html.includes(token))
+    check("workbench: el HTML no pide ni muestra secretos", !/password|secret/i.test(html))
+
+    wb.mode = "on"
+    const view = await callTool("workbench_view", {})
+    const sc = view.result?.structuredContent ?? {}
+    check("workbench: sin isError", !view.result?.isError, view.result)
+    check("totales: pasos, sesiones y coste", sc.totals?.steps === 61 && sc.totals?.sessions === 5 && sc.totals?.costUSD === 0.5, sc.totals)
+    check("modelos: el de más pasos primero, dos filas", sc.models?.[0]?.model === "m-big" && sc.models?.length === 2, sc.models)
+    check("herramientas: la de más llamadas primero", sc.tools?.[0]?.tool === "bash" && sc.tools?.length === 2, sc.tools)
+    check("fallos: contadores y el clúster con su muestra de 60 caracteres", sc.failures?.failures === 3 && sc.failures?.calls === 40 && sc.failures?.clusters?.[0]?.sample?.msg60 === "exit 2: command not found", sc.failures)
+    check("atascos: modo shadow y una sesión", sc.stuck?.mode === "shadow" && sc.stuck?.sessions?.length === 1 && sc.stuck.sessions[0].agent === "build", sc.stuck)
+    check("sin errores de sección", Object.keys(sc.errors ?? {}).length === 0, sc.errors)
+    const text: string = view.result?.content?.[0]?.text ?? ""
+    check("texto para clientes sin MCP Apps: el resumen", text.startsWith("Workbench, last 14 days") && text.includes("Top tools:") && text.includes("Stuck sessions: 1"), text)
+    const models = seen.filter((s) => s.path === "/api/rpc/apex-ui/usage.models").at(-1)
+    check("RPC usage.models: 14 días, por modelo y variante, con el directorio", models?.body?.input?.days === 14 && JSON.stringify(models?.body?.input?.by) === '["model","variant"]' && models?.directory === DIR, models)
+    check("RPC usage.* sin sesión", seen.filter((s) => s.path.startsWith("/api/rpc/apex-ui/usage.")).every((s) => s.body?.input?.sessionID === undefined))
+    const refresh = await callTool("workbench_refresh", {})
+    check("workbench_refresh: la misma vista", refresh.result?.structuredContent?.totals?.steps === 61, refresh.result)
+
+    wb.mode = "off"
+    const off = await callTool("workbench_view", {})
+    check("apagado: sin isError, dice cómo encenderlo", off.result?.isError !== true && off.result?.structuredContent?.disabled === true && /workbench\.enabled/.test(off.result?.content?.[0]?.text ?? ""), off.result)
+
+    wb.mode = "tools-broken"
+    const partial = await callTool("workbench_view", {})
+    const psc = partial.result?.structuredContent ?? {}
+    check("sección caída: las demás siguen y errors dice cuál", psc.totals?.steps === 61 && psc.tools?.length === 0 && psc.errors?.["usage.tools"] === "usage store failed" && partial.result?.isError !== true, psc.errors)
+
+    wb.mode = "down"
+    const down = await callTool("workbench_view", {})
+    check("todo caído: isError con el motivo", down.result?.isError === true && /Could not read the workbench/.test(down.result?.content?.[0]?.text ?? ""), down.result)
+    wb.mode = "on"
+  }
+
   console.log("\n7. Regresión: events/list y el secreto fuera del proceso")
   {
     const r = await call("events/list")
@@ -301,31 +410,6 @@ async function main() {
   check("cerrar stdin: el proceso sale", exited === true)
   if (!exited) child.kill()
   opencode.stop(true)
-}
-
-console.log("\n8. Vista de credenciales: select de elección, minLength y escape")
-{
-  const { renderCredView } = await import(`${APEX}/mcp/cred-app.ts`)
-  const KINDS = ["http-bearer", "http-basic", "api-key", "generic", "ssh", "database"]
-  const mint = (fields: any[], title = "Add credential: gh") => ({ pageID: "pg_0123456789abcd", origin: "https://r.example", token: "t".repeat(43), title, fields })
-  const html = renderCredView(
-    mint([
-      { key: "kind", title: "Kind", secret: false, required: true, value: "api-key", oneOf: KINDS },
-      { key: "secret", title: "Secret", secret: true, required: true, minLength: 12 },
-    ]),
-  ) as string
-  const selects = [...html.matchAll(/<select data-field="kind"[^>]*>([\s\S]*?)<\/select>/g)]
-  check("kind es un <select> y no un <input>", selects.length === 1 && !/<input[^>]*data-field="kind"/.test(html), html.slice(0, 200))
-  const options = [...(selects[0]?.[1] ?? "").matchAll(/<option value="([^"]+)"/g)].map((m) => m[1])
-  check("el select trae las seis opciones, en orden", JSON.stringify(options) === JSON.stringify(KINDS), options)
-  check("api-key (el valor propuesto) va seleccionada, y solo ella", /<option value="api-key" selected>/.test(html) && (html.match(/ selected>/g) ?? []).length === 1)
-  check("el secreto lleva data-min-length y el script lo comprueba", /<input type="password"[^>]*data-min-length="12"/.test(html) && html.includes("input[data-min-length]"))
-  const bare = renderCredView(mint([{ key: "kind", title: "Kind", secret: false, required: true, oneOf: KINDS }])) as string
-  check("sin value: la primera opción queda seleccionada", /<option value="http-bearer" selected>/.test(bare))
-  const hostile = renderCredView(
-    mint([{ key: "kind", title: "<script>alert(1)</script>", secret: false, required: true, oneOf: ["<script>x", "ok"] }], "<script>alert(2)</script>"),
-  ) as string
-  check("título y opciones con <script> salen escapados", !hostile.includes("<script>alert(1)") && !hostile.includes("<script>x") && hostile.includes("&lt;script&gt;x"), hostile.slice(0, 300))
 }
 
 await main()

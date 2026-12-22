@@ -57,6 +57,11 @@ export interface UiPresence {
   viewers(sessionID: string, now?: number): PresenceView[]
   /** Instancias guardadas (diagnóstico y pruebas). */
   size(): number
+  /**
+   * La instancia reportó dentro de PRESENCE_TTL_MS (la misma regla de frescura que `viewers`). Con `sessionID`, además
+   * tiene que mostrar esa sesión. Solo lectura.
+   */
+  isPresent(instance: string, now?: number, sessionID?: string): boolean
 }
 
 interface Entry {
@@ -138,5 +143,10 @@ export function createUiPresence(options: UiPresenceOptions = {}): UiPresence {
       return views
     },
     size: () => entries.size,
+    isPresent(instance, now = Date.now(), sessionID) {
+      const entry = entries.get(instance)
+      if (entry === undefined || now - entry.seenAt > PRESENCE_TTL_MS) return false
+      return sessionID === undefined || entry.report.sessionID === sessionID
+    },
   }
 }

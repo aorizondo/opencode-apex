@@ -324,15 +324,12 @@ try {
     const mobileEvents: unknown[] = []
     const drafts: { fields: Record<string, unknown>[] }[] = []
     const mobileOutputs: unknown[] = []
-    const right = { word: "" }
+    const pushes: { body: string; attention: boolean }[] = []
     const pageValues: { current: Record<string, string> | null } = { current: null }
+    const pageState = { current: "bound" }
     const mobilePages = {
       async create() {
-        right.word = "48"
-        return { status: "ok" as const, id: "pg_e2e", url: "https://route.example/c/pg_e2e.secret" }
-      },
-      async verify(_id: string, word: string) {
-        return word === right.word
+        return { status: "ok" as const, id: "pg_e2e", url: "https://route.example/c/pg_e2e.secret", code: "48" }
       },
       async take() {
         return pageValues.current
@@ -341,7 +338,7 @@ try {
         return true
       },
       async status() {
-        return "bound"
+        return pageState.current
       },
       async close() {},
     }
@@ -355,19 +352,28 @@ try {
         return `frm_e2e_${++formSeq}`
       },
       cancelForm: async () => true,
+      notify: async (input: { body: string; attention: boolean }) => {
+        pushes.push({ body: input.body, attention: input.attention })
+        return true
+      },
     })
     const mobileSpecs = credToolSpecs({ store, file, ui: mobileUi.port, proxy: proxyPort, directory: DIR, minLength: 6, approval: { minutes: 15, uses: 0 }, redact: (text: string) => text })
     const addSpec = mobileSpecs.find((spec: any) => spec.name === "apex_cred_add") as any
     const adding = Effect.runPromise(addSpec.execute({ name: "e2e-mobile", kind: "http-bearer", url: `${UP}/v1` }, { sessionID: SESSION }) as any) as Promise<{ output: any }>
     for (let i = 0; i < 200 && drafts.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 10))
-    // The page: the person types the secret there (the daemon keeps it; the plugin takes it after the word is verified).
+    // The page: the person types the secret there, then types the code from the push and saves. The daemon keeps the
+    // values; the plugin takes them on its next step (once the page reports `submitted`).
+    // The page is bound first (the code push goes out then), and only after that is the form saved.
+    await new Promise((resolve) => setTimeout(resolve, 1100))
     pageValues.current = { kind: "http-bearer", secret: SECRET, url: `${UP}/v1`, username: "", header: "", notes: "" }
-    mobileUi.formReplied("frm_e2e_1", { page: true, answer: right.word })
+    pageState.current = "submitted"
+    await new Promise((resolve) => setTimeout(resolve, 1100))
     const added2 = (await adding).output
     mobileOutputs.push(added2)
     outputs.push(added2)
-    check("mobile add: ok through the page and the native form", added2.ok === true && added2.action === "added", added2)
-    check("mobile add: the only text field is the 2-digit code (pattern, no options)", drafts.length === 1 && drafts[0]!.fields.every((field) => field.type !== "string" || field.pattern === "^[0-9]{2}$"), drafts)
+    check("mobile add: ok through the secure page (code in the push, saved on the page)", added2.ok === true && added2.action === "added", added2)
+    check("mobile add: one form with only the page link, and a push with the code only", drafts.length === 1 && drafts[0]!.fields.length === 1 && drafts[0]!.fields[0]!.type === "external", drafts)
+    check("mobile add: the first push has no code; the code push comes once the page is bound", pushes.length === 2 && pushes[0]!.body === "apex: a credential request is waiting in OpenCode" && pushes[1]!.body === "apex: code 48 for the secure credential page" && pushes[1]!.attention === true, pushes)
     const stored2 = await file.read((kdbx: any) => kdbx.get("e2e-mobile"))
     check("mobile add: the real KDBX holds the secret", stored2?.password === SECRET, stored2 ? { name: stored2.name } : "missing")
     check("mobile add: no secret in any event", !mobileEvents.some((event) => leaks(event)), mobileEvents.filter((event) => leaks(event)))
@@ -389,7 +395,7 @@ try {
       ttlMs: 60_000,
     })
     check("daemon: without a tunnel hostname, create answers no-tunnel", created.status === "no-tunnel", created)
-    check("daemon: an unknown page has no status and verifies false", (await pagesPort.status("nope")) === null && (await pagesPort.verify("nope", "00")) === false)
+    check("daemon: an unknown page has no status and take gives nothing", (await pagesPort.status("nope")) === null && (await pagesPort.take("nope")) === null)
     const state = (await daemon.request("GET", "/v1/state")) as { credPages: number; ports: { credPages: number } }
     check("daemon: no page was left alive and its listener port is up", state.credPages === 0 && state.ports.credPages > 0, state)
   }

@@ -49,6 +49,8 @@ export interface CredClaimGranted {
   items?: { name: string; field: string }[]
   options?: { id: string; label: string }[]
   writesCheckbox?: boolean
+  /** Optional: a phone page or form is also open for this request. The card then says answering here closes it. */
+  phoneOpen?: boolean
 }
 
 export type CredClaimOutput = CredClaimGranted | { status: "claimed" | "fallback" | "gone" } | { error: string }
@@ -58,6 +60,11 @@ export interface CredReply {
   status: "accepted" | "cancelled" | "gone" | "refused" | "invalid" | "error"
   error?: string
   items?: { name: string; field: string; value: string }[]
+}
+
+/** Respuesta de `cred.pending`: las peticiones abiertas de la carpeta (y sesión) dadas, en el formato de `cred.request`. */
+export interface CredPendingOutput {
+  requests: CredRequestEvent[]
 }
 
 /** Evento `cred.settled`: solo el ID. */

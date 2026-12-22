@@ -18,6 +18,12 @@ import { RPC_ID } from "./cred-types"
 
 const REPORT_EVERY_SECONDS = 20
 
+/**
+ * This window's presence instance, chosen when the window loads. The same ID goes with its credential claims
+ * (`cred.claim` `instance`), so the server knows which claim belongs to a window that is still there.
+ */
+export const windowInstance = `window-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+
 type WindowCtx = Parameters<Parameters<typeof plugin.defineWindow>[0]>[0]
 
 /** Attaches the presence reports of this window. Errors are logged by the caller (gui/init.ts). */
@@ -25,7 +31,7 @@ export function attachPresence(ctx: WindowCtx): void {
   const App = ctx.GetService("App")
   const Server = ctx.GetService("Server")
   const client = App.Platform === "web" ? "web" : "desktop"
-  const instance = `${client}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  const instance = windowInstance
   let visible = true
   let activeAt = Date.now()
 
