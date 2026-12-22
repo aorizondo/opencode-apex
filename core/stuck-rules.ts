@@ -5,7 +5,7 @@
  * from plugin events and the session API, reads the ledger, and performs the action that `act` names.
  *
  * Ladder: 1 nudge · 2 interrupt (resume) · 3 job.cancel (quiet) · 4 MCP reconnect · 5 fork/compact · 6 report.
- * Rungs 1–3 and 6 may run unattended; 4 and 5 always wait for the person.
+ * Unattended: rungs 1–3 run only while the shadow ledger passes `shadowGate`; 6 is reported; 4 and 5 always wait.
  *
  * Ledger rows count as done when `wouldAct` is set and `result` is "ok" (executed) or "shadow" (simulated).
  * "pending" (waiting for the person) and errors do not advance the ladder.
@@ -57,6 +57,10 @@ export interface StuckOptions {
   mcpRetrySec: number
   maxActionsPerHour: number
   cooldownMin: number
+  /** unattended: shadow detections needed before rungs 1-3 may act (`shadowGate`). */
+  unattendedMinDetections: number
+  /** unattended: false positives allowed per `unattendedMinDetections` detections. */
+  unattendedMaxFalsePositives: number
 }
 
 export const DEFAULT_STUCK_OPTIONS: StuckOptions = {
@@ -70,6 +74,75 @@ export const DEFAULT_STUCK_OPTIONS: StuckOptions = {
   mcpRetrySec: 60,
   maxActionsPerHour: 2,
   cooldownMin: 10,
+  unattendedMinDetections: 50,
+  unattendedMaxFalsePositives: 1,
+}
+
+/** unattended rung 3 (job.cancel quiet) waits this long in silence, whatever `jobSilentMin` says (WORKBENCH §2). */
+export const UNATTENDED_CANCEL_SILENT_MIN = 30
+
+/** Review verdicts: the person's judgement of one shadow detection (ledger rows with mode `review`). */
+export const TRUE_POSITIVE = "true-positive"
+export const FALSE_POSITIVE = "false-positive"
+export const REVIEW_VERDICTS = [TRUE_POSITIVE, FALSE_POSITIVE] as const
+export const REVIEW_MODE = "review"
+
+/** A ledger row as the gate reads it. A review row has `mode` "review", `reviewOf` = the detection's `at`, and copies the detection's signal, rung and target. */
+export interface GateRow {
+  mode: string
+  result: string
+  sessionID: string
+  at: number
+  signal: string
+  rung: number
+  wouldAct: boolean
+  target?: string
+  reviewOf?: number
+}
+
+/** Identity of one shadow detection: one tick can record several, so `at` alone is not enough. */
+export function detectionKey(sessionID: string, at: number, signal: string, rung: number, target?: string): string {
+  return [sessionID, at, signal, rung, target ?? ""].join("|")
+}
+
+/** The shadow ledger's evidence for unattended rungs 1-3. Only reviewed detections count. */
+export interface ShadowGate {
+  /** Distinct shadow detections in the ledger, reviewed or not. */
+  detections: number
+  /** Shadow detections with a review. A later review of the same detection replaces the earlier one. */
+  reviewed: number
+  /** Reviewed detections whose latest verdict is false-positive. */
+  falsePositives: number
+  /** True when `reviewed >= minReviewed` and `falsePositives * minReviewed <= maxFalsePositives * reviewed`. */
+  open: boolean
+}
+
+export type GateOptions = Partial<Pick<StuckOptions, "unattendedMinDetections" | "unattendedMaxFalsePositives">>
+
+/**
+ * Gate for unattended rungs 1-3. Unreviewed detections do not count, so with no review the gate is closed.
+ * Pure: the caller passes the ledger rows in file order (a later review replaces an earlier one).
+ */
+export function shadowGate(rows: ReadonlyArray<GateRow>, opts: GateOptions = {}): ShadowGate {
+  const minReviewed = opts.unattendedMinDetections ?? DEFAULT_STUCK_OPTIONS.unattendedMinDetections
+  const maxFalsePositives = opts.unattendedMaxFalsePositives ?? DEFAULT_STUCK_OPTIONS.unattendedMaxFalsePositives
+  // Only the detections rungs 1-3 would have acted on count: rungs 4-6, suppressed rows and reports do not open the gate.
+  const verdicts = new Map<string, string>()
+  for (const r of rows)
+    if (r.mode === REVIEW_MODE && r.reviewOf !== undefined) verdicts.set(detectionKey(r.sessionID, r.reviewOf, r.signal, r.rung, r.target), r.result)
+  const detected = new Set<string>()
+  for (const r of rows)
+    if (r.mode === "shadow" && r.wouldAct && r.rung <= 3) detected.add(detectionKey(r.sessionID, r.at, r.signal, r.rung, r.target))
+  let reviewed = 0
+  let falsePositives = 0
+  for (const key of detected) {
+    const verdict = verdicts.get(key)
+    if (verdict === undefined) continue
+    reviewed++
+    if (verdict === FALSE_POSITIVE) falsePositives++
+  }
+  const open = reviewed >= minReviewed && falsePositives * minReviewed <= maxFalsePositives * reviewed
+  return { detections: detected.size, reviewed, falsePositives, open }
 }
 
 /** Missing keys take the defaults. An unknown mode is read as "shadow": it logs and never acts. */
@@ -152,6 +225,8 @@ export interface ActionRecord {
 export interface Snapshot {
   sessions: SessionEvidence[]
   actions: ActionRecord[]
+  /** Required for unattended rungs 1-3: without it the gate is closed. */
+  gate?: ShadowGate
 }
 
 export interface Detection {
@@ -221,6 +296,9 @@ function jobHits(
   for (const job of s.childJobs) {
     // Exclusion: a child waiting for the person is not silent-stuck.
     if (job.childSessionID && byID.get(job.childSessionID)?.pending.length) continue
+    // Exclusion: a child inside a tool with its own timeout (or with no known timeout) is working, not stuck (as busyHits).
+    const child = job.childSessionID ? byID.get(job.childSessionID) : undefined
+    if (child?.runningTools.some((t) => t.timeoutMs === undefined || now - t.startedAt < t.timeoutMs)) continue
     const start = job.lastChildActivityAt ?? job.startedAt
     const silent = now - start
     if (silent < o.jobSilentMin * MIN) continue
@@ -301,7 +379,7 @@ function terminalHits(s: SessionEvidence, acts: ActionRecord[], o: StuckOptions,
 }
 
 /** Decides wouldAct and act for one hit: rate limit, cooldown and the rung policy. */
-function decide(s: SessionEvidence, hit: Hit, acts: ActionRecord[], o: StuckOptions, now: number): Detection {
+function decide(s: SessionEvidence, hit: Hit, acts: ActionRecord[], o: StuckOptions, now: number, gateOpen: boolean): Detection {
   const ladder = acts.filter((a) => executed(a) && a.rung <= 3)
   const hourly = ladder.filter((a) => now - a.at < HOUR).length
   let wouldAct = true
@@ -316,9 +394,12 @@ function decide(s: SessionEvidence, hit: Hit, acts: ActionRecord[], o: StuckOpti
     wouldAct = false
     reason += "; cooldown after the last ladder action"
   }
-  const act =
-    wouldAct &&
-    (o.mode === "unattended" ? hit.rung !== 4 && hit.rung !== 5 : o.mode === "supervised" ? hit.rung === 6 : false)
+  // Unattended: rung 6 is only reported; rungs 1-3 need the shadow gate, and rung 3 also 30 min of silence.
+  const unattendedOk =
+    hit.rung === 6 ||
+    (gateOpen && hit.rung <= 3 && (hit.rung !== 3 || now - hit.start >= UNATTENDED_CANCEL_SILENT_MIN * MIN))
+  if (wouldAct && o.mode === "unattended" && hit.rung <= 3 && !gateOpen) reason += "; unattended gate closed (shadow ledger)"
+  const act = wouldAct && (o.mode === "unattended" ? unattendedOk : o.mode === "supervised" ? hit.rung === 6 : false)
   return {
     sessionID: s.sessionID,
     rootID: s.rootID,
@@ -342,6 +423,7 @@ export function detect(snapshot: Snapshot, opts: Partial<StuckOptions> = {}, now
   const o = resolveOptions(opts)
   if (o.mode === "off") return []
   const byID = new Map(snapshot.sessions.map((s) => [s.sessionID, s] as const))
+  const gateOpen = snapshot.gate?.open === true
   const out: Detection[] = []
   for (const s of snapshot.sessions) {
     const acts = snapshot.actions.filter((a) => a.sessionID === s.sessionID)
@@ -353,7 +435,7 @@ export function detect(snapshot: Snapshot, opts: Partial<StuckOptions> = {}, now
       ...mcpHits(s, o, now),
       ...terminalHits(s, acts, o, now),
     ]
-    for (const hit of hits) out.push(decide(s, hit, acts, o, now))
+    for (const hit of hits) out.push(decide(s, hit, acts, o, now, gateOpen))
   }
   return out
 }

@@ -14,14 +14,24 @@ export interface VoiceTranscribeRequest {
   readonly rate: number
   /** Base64 of pcm16 mono. */
   readonly audio: string
-  /** The provider key, read for this call only. */
-  readonly key: string
+  /** The provider key, read for this call only. Remote engines only: local speech sends none. */
+  readonly key?: string
 }
 
 export type VoiceDaemonReply = { text: string; lang?: string; ms: number; engine: string } | { error: string; code: string }
 
+/** Local speech state as the daemon reports it (daemon/voice.ts). `unknown`: the daemon is not running, so nothing is known. */
+export interface VoiceLocalStatus {
+  readonly state: "not-installed" | "installing" | "ready" | "failed" | "unknown"
+  readonly bytes: number
+  readonly totalBytes: number
+  readonly message: string
+}
+
 export interface VoiceDaemonPort {
   transcribe(request: VoiceTranscribeRequest): Promise<VoiceDaemonReply>
+  /** Local speech install state. Never starts the daemon. */
+  localStatus(): Promise<VoiceLocalStatus>
 }
 
 export function voiceDaemonPort(options: { version: string; paths?: DaemonPaths }): VoiceDaemonPort {
@@ -34,10 +44,28 @@ export function voiceDaemonPort(options: { version: string; paths?: DaemonPaths 
         return { error: "apex daemon did not start", code: "network" }
       }
       if (!daemon) return { error: "apex daemon is not running", code: "network" }
+      // Local speech asks for its install on consent: the plugin sends it for local-whisper only, never otherwise.
+      const consent = request.engine === "local-whisper" ? { consent: true } : {}
       try {
-        return await daemon.request<VoiceDaemonReply>("POST", "/workbench/voice/transcribe", request)
+        // `workbench: true` tells the daemon route the switch is on (daemon/routes.ts); the daemon has no plugin config.
+        return await daemon.request<VoiceDaemonReply>("POST", "/workbench/voice/transcribe", { ...request, ...consent, workbench: true })
       } catch {
         return { error: "apex daemon unreachable", code: "network" }
+      }
+    },
+    async localStatus() {
+      const unknown: VoiceLocalStatus = { state: "unknown", bytes: 0, totalBytes: 0, message: "Local speech status is not available." }
+      let daemon: Awaited<ReturnType<typeof ensureDaemon>>
+      try {
+        daemon = await ensureDaemon({ version: options.version, spawn: false, paths: options.paths })
+      } catch {
+        return unknown
+      }
+      if (!daemon) return unknown
+      try {
+        return await daemon.request<VoiceLocalStatus>("POST", "/workbench/voice/local-status", { workbench: true })
+      } catch {
+        return unknown
       }
     },
   }

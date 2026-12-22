@@ -396,7 +396,7 @@ await stop()
 
 console.log("\n## Config and pointer")
 const parsed = CONFIG.apexConfigSchema.parse({})
-check("recall defaults: on, 3 items, 1200 chars, 8000 per session, root, no holdout, embeddings off", JSON.stringify(parsed.advisor.learn.recall) === JSON.stringify({ enabled: true, maxItems: 3, maxChars: 1200, maxSessionChars: 8000, sessions: "root", holdoutPct: 0, embeddings: { mode: "off", model: "embeddinggemma-2-q4", dim: 256 } }), parsed.advisor.learn.recall)
+check("recall defaults: on, 3 items, 1200 chars, 8000 per session, root, no holdout, embeddings off", JSON.stringify(parsed.advisor.learn.recall) === JSON.stringify({ enabled: true, maxItems: 3, maxChars: 1200, maxSessionChars: 8000, sessions: "root", holdoutPct: 0, embeddings: { mode: "off", model: "multilingual-e5-small", dim: 384 } }), parsed.advisor.learn.recall)
 check("maxItems above 10 is invalid", !CONFIG.apexConfigSchema.safeParse({ advisor: { learn: { recall: { maxItems: 11 } } } }).success)
 check("maxChars below 200 is invalid", !CONFIG.apexConfigSchema.safeParse({ advisor: { learn: { recall: { maxChars: 100 } } } }).success)
 check("manyCallsThreshold is still accepted", CONFIG.apexConfigSchema.safeParse({ advisor: { hints: { manyCallsThreshold: 5 } } }).success)
@@ -428,6 +428,9 @@ check("the review activity is capped (REVIEW_ACTIVITY_CHARS)", advisorSource.inc
 console.log("\n## Recall ledger and holdout arm (WORKBENCH D8, core/recall-ledger.ts)")
 {
 const RL = await import(`${APEX}/core/recall-ledger.ts`)
+// The holdout arm and the recall ledger are the workbench's (core/workbench-gate.ts): the switch is on for this block,
+// set the way index.ts sets it for the instance that loaded last.
+const releaseRecording = HOOK.setRecallRecording(() => true)
 const ledgerLines = (): any[] => RL.readRecallLedger(RL.memoryDirectory())
 await stop()
 await start({ ...CONFIGURED })
@@ -474,6 +477,7 @@ check("an empty selection is logged with ids [] and chars 0", emptyLine?.ids.len
 const dump = JSON.stringify(ledgerLines())
 check("the recall ledger holds no text: no entry text, no query text", !dump.includes("Learn pass") && !dump.includes("pin skill") && !dump.includes("zzqxv") && !dump.includes("Replies in Spanish"))
 await stop()
+releaseRecording()
 }
 
 console.log(`\n${passed} pasan, ${failed} fallan`)

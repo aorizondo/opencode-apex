@@ -52,6 +52,11 @@ export interface WikiEntry {
   readonly title: string
   readonly body: string
   readonly source: RecallSource
+  /**
+   * Set when the entry is superseded (W10, core/memory-admin.ts): the `by` text, "" when no target was given.
+   * rankEntries never returns a superseded entry; the entry stays in the index for memory.list.
+   */
+  readonly superseded?: string
   /** Words of the title (counted double). */
   readonly titleWords: ReadonlySet<string>
   /** All words of the entry, title included. */
@@ -110,6 +115,9 @@ const SOURCES = new Set(["user", "agent", "tool", "approved"])
 const LOG_HEAD_RE = /^## (\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}) · (.*)$/
 const SOURCE_LINE_RE = /^Source:\s*(user|agent|tool|approved)\b/i
 const BULLET_TAG_RE = /\s*⟨src:(user|agent|tool|approved)⟩\s*$/
+/** Supersede mark (W10): `Superseded: <by>` line in a log block; `⟨sup:<by>⟩` (or `⟨sup⟩`) in a bullet, before the src tag. */
+const SUPERSEDED_LINE_RE = /^Superseded:\s*(.*)$/i
+const SUPERSEDED_BULLET_RE = /\s*⟨sup(?::([^⟩]*))?⟩/
 const KIND_BY_SECTION: Record<string, RecallKind> = { facts: "fact", prefers: "prefers", avoid: "avoid", links: "link" }
 
 const isoDate = (ms: number): string => {
@@ -145,9 +153,12 @@ export function parseLogEntries(path: string, text: string): WikiEntry[] {
     const body: string[] = []
     let evidence = ""
     let source: RecallSource = "legacy"
+    let superseded: string | undefined
     for (const line of lines.slice(i + 1, end)) {
       const src = SOURCE_LINE_RE.exec(line.trim())
+      const sup = SUPERSEDED_LINE_RE.exec(line.trim())
       if (src) source = src[1]!.toLowerCase() as RecallSource
+      else if (sup) superseded = sup[1]!.trim()
       else if (/^Evidence:/i.test(line.trim())) evidence = line.trim().slice("Evidence:".length).trim()
       else if (line.trim() !== "") body.push(line.trim())
     }
@@ -167,6 +178,7 @@ export function parseLogEntries(path: string, text: string): WikiEntry[] {
           title: title.trim(),
           body: body.join(" "),
           source,
+          ...(superseded !== undefined ? { superseded } : {}),
         },
         evidence,
       ),
@@ -191,7 +203,11 @@ export function parseEntityEntries(path: string, text: string, mtime: number): W
     if (!line.startsWith("- ")) continue
     const tag = BULLET_TAG_RE.exec(line)
     const source: RecallSource = tag ? (tag[1] as RecallSource) : "legacy"
-    const bullet = (tag ? line.slice(0, tag.index) : line).slice(2).trim()
+    const plain = (tag ? line.slice(0, tag.index) : line).slice(2).trim()
+    // The supersede mark is not part of the key: marking an item keeps its id (and its ledger rows).
+    const sup = SUPERSEDED_BULLET_RE.exec(plain)
+    const superseded = sup ? (sup[1] ?? "").trim() : undefined
+    const bullet = sup ? `${plain.slice(0, sup.index)}${plain.slice(sup.index + sup[0].length)}`.trim() : plain
     if (bullet === "" || /^merged into \[\[[^\]]+\]\]\.?$/i.test(bullet)) continue
     const colon = bullet.indexOf(": ")
     const title = colon > 0 ? bullet.slice(0, colon).trim() : bullet
@@ -210,6 +226,7 @@ export function parseEntityEntries(path: string, text: string, mtime: number): W
           title,
           body,
           source,
+          ...(superseded !== undefined ? { superseded } : {}),
         },
         entity,
       ),
@@ -258,19 +275,21 @@ const cache = new Map<string, { readonly signature: string; readonly index: Reca
  * rebuilds the index too. Costs one stat per page per call; texts are read only on a rebuild.
  */
 export function loadRecallIndex(dir: string): RecallIndex {
-  const listed: { path: string; file: string; mtime: number }[] = []
+  const listed: { path: string; file: string; mtime: number; size: number }[] = []
   for (const folder of ["entities", "log"]) {
     for (const name of markdownFiles(join(dir, folder))) {
       try {
         const file = join(dir, folder, name)
-        listed.push({ path: `${folder}/${name}`, file, mtime: statSync(file).mtimeMs })
+        const stat = statSync(file)
+        listed.push({ path: `${folder}/${name}`, file, mtime: stat.mtimeMs, size: stat.size })
       } catch {
         // gone between the listing and the stat: skipped
       }
     }
   }
   const mtime = listed.reduce((newest, item) => Math.max(newest, item.mtime), 0)
-  const signature = `${mtime}|${listed.length}|${listed.map((item) => item.path).sort().join(",")}`
+  // Size joins the key too: an edit that lands in the same mtime tick still changes the signature.
+  const signature = `${mtime}|${listed.length}|${listed.map((item) => `${item.path}:${item.size}:${item.mtime}`).sort().join(",")}`
   const hit = cache.get(dir)
   if (hit && hit.signature === signature) return hit.index
   const files: RecallFile[] = []
@@ -311,6 +330,7 @@ export function rankEntries(index: RecallIndex, query: string, now: number, limi
   const total = index.entries.length
   const out: RankedEntry[] = []
   for (const entry of index.entries) {
+    if (entry.superseded !== undefined) continue // W10: a superseded entry is never recalled
     const shared: string[] = []
     let inTitle = 0
     let raw = 0
@@ -494,6 +514,11 @@ export interface SelectInput {
    * `undefined` to skip it. Runs after `isFlagged`.
    */
   readonly prepare?: (entry: WikiEntry) => WikiEntry | undefined
+  /**
+   * Ranked entry keys to use instead of the lexical order (hybrid recall, WORKBENCH D9). Unknown and superseded keys
+   * are skipped. Absent = rankEntries(query).
+   */
+  readonly order?: readonly string[]
 }
 
 export interface Selection {
@@ -568,7 +593,10 @@ export function selectRecall(input: SelectInput): Selection {
       }
     }
   }
-  for (const ranked of rankEntries(input.index, input.query, input.now, opts.maxItems * 4)) take(ranked.entry, budget)
+  const ranked: readonly WikiEntry[] = input.order
+    ? orderedEntries(input.index, input.order)
+    : rankEntries(input.index, input.query, input.now, opts.maxItems * 4).map((item) => item.entry)
+  for (const entry of ranked) take(entry, budget)
 
   if (picked.length === 0 && hints.length === 0) return EMPTY
   // Each entry is cut at the size it fit with; re-render with the common cut of the last shrink.
@@ -577,6 +605,17 @@ export function selectRecall(input: SelectInput): Selection {
   for (const hash of hintHashes) session.seen.add(`h:${hash}`)
   session.chars += text.length
   return { entries: picked, hints, text, chars: text.length }
+}
+
+/** Entries for an explicit order: unknown and superseded keys dropped, the order kept. */
+export function orderedEntries(index: RecallIndex, keys: readonly string[]): WikiEntry[] {
+  const byKey = new Map(index.entries.map((entry) => [entry.key, entry] as const))
+  const out: WikiEntry[] = []
+  for (const key of keys) {
+    const entry = byKey.get(key)
+    if (entry && entry.superseded === undefined) out.push(entry)
+  }
+  return out
 }
 
 /** Render, shrinking the entry cut until the message fits `budget` (always fits after `take`). */

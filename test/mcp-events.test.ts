@@ -175,6 +175,19 @@ async function main() {
     h.events.close()
   }
 
+  console.log("\n5b. form.replied con respuesta tipada: sin answer, sin secreto")
+  {
+    const h = harness()
+    stream(h.events, 25, "opencode.event", { type: "form.replied" })
+    h.events.ingestOpenCode({ type: "form.replied", location: { directory: DIR }, data: { formID: "f2", answer: { method: "type", secret: SECRET } } })
+    await h.events.flush()
+    const got = delivered(h.out)
+    const form = got.find((p) => p.data.type === "form.replied")
+    check("form.replied tipado: entregado sin answer", form && form.data.data.answer === undefined && form.data.data.formID === "f2", form)
+    check("form.replied tipado: el secreto no sale ni al RPC", !JSON.stringify(got).includes(SECRET) && !JSON.stringify(h.calls).includes(SECRET))
+    h.events.close()
+  }
+
   console.log("\n6. Redacción de apex.event y de callbacks (solo referencia)")
   {
     const h = harness()

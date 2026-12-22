@@ -10,11 +10,17 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
   DEFAULT_STUCK_OPTIONS,
+  FALSE_POSITIVE,
+  REVIEW_MODE,
+  TRUE_POSITIVE,
   detect,
   foldSessions,
   resolveOptions,
+  shadowGate,
   type Detection,
+  type GateRow,
   type SessionEvidence,
+  type ShadowGate,
   type StuckEvent,
 } from "../core/stuck-rules.js"
 import { appendEntry, entryOf, readEntries, validateEntry, LINE_MAX_BYTES, type MaintEntry } from "../core/maint-ledger.js"
@@ -52,8 +58,12 @@ const act = (sessionID: string, signal: string, rung: number, m: number, result 
   result,
   ...(target !== undefined ? { target } : {}),
 })
-const run = (sessions: SessionEvidence[], actions: Rec[] = [], opts: Partial<typeof DEFAULT_STUCK_OPTIONS> = {}) =>
-  detect({ sessions, actions }, opts, NOW)
+/** A gate that passes: the unattended tests below check the rules, the gate has its own section. */
+const OPEN: ShadowGate = { detections: 50, reviewed: 50, falsePositives: 0, open: true }
+const CLOSED: ShadowGate = { detections: 10, reviewed: 0, falsePositives: 0, open: false }
+/** `gate: null` runs with no gate at all (closed). */
+const run = (sessions: SessionEvidence[], actions: Rec[] = [], opts: Partial<typeof DEFAULT_STUCK_OPTIONS> = {}, gate: ShadowGate | null = OPEN) =>
+  detect({ sessions, actions, gate: gate ?? undefined }, opts, NOW)
 const only = (out: Detection[], signal: string) => out.filter((d) => d.signal === signal)
 const base = (sessionID: string, extra: Partial<SessionEvidence> = {}): SessionEvidence => ({
   sessionID,
@@ -190,6 +200,26 @@ console.log("\n-- job-silent --")
   const waiting = base("ses_w", { pending: [{ kind: "permission", id: "p", since: ago(20) }] })
   const waitingJob = base("ses_jp", { childJobs: [{ jobID: "job_4", childSessionID: "ses_w", startedAt: ago(50) }] })
   check("child waiting for the person: excluded", only(run([waitingJob, waiting]), "job-silent").length === 0)
+
+  // A child inside a legitimate long tool is working, not silent-stuck (unattended rung 3 would cancel a 40 min build).
+  const parentOf = (childID: string, startedMin: number) =>
+    base("ses_jp", { childJobs: [{ jobID: "job_b", childSessionID: childID, startedAt: ago(startedMin) }] })
+  const buildingChild = (timeoutMs: number | undefined) =>
+    base("ses_bd", {
+      runningTools: [{ callID: "b1", tool: "bash", startedAt: ago(40), ...(timeoutMs !== undefined ? { timeoutMs } : {}) }],
+    })
+  check(
+    "child in a 40 min tool inside its 60 min timeout: not stuck",
+    only(run([parentOf("ses_bd", 45), buildingChild(60 * MIN)], [], { mode: "unattended" }), "job-silent").length === 0,
+  )
+  check(
+    "child in a tool with no known timeout: not stuck",
+    only(run([parentOf("ses_bd", 45), buildingChild(undefined)], [], { mode: "unattended" }), "job-silent").length === 0,
+  )
+  const overdue = only(run([parentOf("ses_bd", 45), buildingChild(10 * MIN)], [], { mode: "unattended" }), "job-silent")[0]
+  check("child tool past its 10 min timeout: stuck, rung 3 acts", overdue?.rung === 3 && overdue.act === true, overdue)
+  const idleChild = only(run([parentOf("ses_idle", 45), base("ses_idle")], [], { mode: "unattended" }), "job-silent")[0]
+  check("truly stuck child (no running tool) still detected: rung 3 acts", idleChild?.rung === 3 && idleChild.act === true, idleChild)
 }
 
 console.log("\n-- drain-loop (ses_d88368 pattern: started/failed pairs, malformed history) --")
@@ -343,6 +373,104 @@ console.log("\n-- ledger --")
   writeFileSync(join(dir, "maint", "ledger-2026-12.jsonl"), `${readFileSync(join(dir, "maint", "ledger-2026-12.jsonl"), "utf8")}{"at":`, "utf8")
   check("a truncated tail line is skipped", readEntries(dir).length === 4)
   check("a missing directory reads as empty", readEntries(join(dir, "absent")).length === 0 && !existsSync(join(dir, "absent")))
+}
+
+console.log("\n-- unattended: shadow gate --")
+{
+  // Shadow detections (distinct sessionID+at+signal+rung+target) and their reviews; a review row is mode "review", reviewOf = at.
+  const shadowRow = (at: number, extra: Partial<GateRow> = {}): GateRow => ({
+    mode: "shadow",
+    result: "shadow",
+    sessionID: "ses_g",
+    at,
+    signal: "busy-silent",
+    rung: 1,
+    wouldAct: true,
+    ...extra,
+  })
+  const reviewRow = (of: number, verdict: string, extra: Partial<GateRow> = {}): GateRow => ({
+    mode: REVIEW_MODE,
+    result: verdict,
+    sessionID: "ses_g",
+    at: NOW,
+    reviewOf: of,
+    signal: "busy-silent",
+    rung: 1,
+    wouldAct: false,
+    ...extra,
+  })
+  const gateRows = (reviewed: number, fp: number, unreviewed = 0) => {
+    const rows: GateRow[] = []
+    for (let i = 0; i < reviewed + unreviewed; i++) rows.push(shadowRow(NOW - (i + 1) * 1000))
+    for (let i = 0; i < reviewed; i++) rows.push(reviewRow(NOW - (i + 1) * 1000, i < fp ? FALSE_POSITIVE : TRUE_POSITIVE))
+    return rows
+  }
+  check("gate: 60 unreviewed detections is closed", !shadowGate(gateRows(0, 0, 60)).open)
+  check("gate: 60 unreviewed counts detections, not reviews", shadowGate(gateRows(0, 0, 60)).detections === 60 && shadowGate(gateRows(0, 0, 60)).reviewed === 0)
+  check("gate: 49 reviewed is closed", !shadowGate(gateRows(49, 0)).open)
+  check("gate: 50 reviewed, no false positive, is open", shadowGate(gateRows(50, 0)).open)
+  check("gate: 50 reviewed with 1 false positive is open", shadowGate(gateRows(50, 1)).open)
+  check("gate: 50 reviewed with 2 false positives is closed", !shadowGate(gateRows(50, 2)).open)
+  const replaced: GateRow[] = [
+    shadowRow(NOW - 5000, { sessionID: "ses_r" }),
+    reviewRow(NOW - 5000, FALSE_POSITIVE, { sessionID: "ses_r", at: NOW }),
+    reviewRow(NOW - 5000, TRUE_POSITIVE, { sessionID: "ses_r", at: NOW + 1 }),
+  ]
+  const latest = shadowGate(replaced, { unattendedMinDetections: 1 })
+  check("gate: a second review replaces the first", latest.reviewed === 1 && latest.falsePositives === 0, latest)
+  check("gate: limits are config keys", shadowGate(gateRows(10, 0), { unattendedMinDetections: 10 }).open)
+
+  // Only rows rungs 1-3 would act on count: rungs 4-6, suppressed rows, pending-human and report rows do not open the gate.
+  const deep = (rung: number, extra: Partial<GateRow> = {}) => Array.from({ length: 50 }, (_, i) => shadowRow(NOW - (i + 1) * 1000, { rung, ...extra }))
+  check("gate: rungs 4, 5 and 6 do not count", shadowGate(deep(4)).detections === 0 && shadowGate(deep(5)).detections === 0 && shadowGate(deep(6)).detections === 0)
+  check("gate: suppressed rows (wouldAct false) do not count", shadowGate(deep(1, { wouldAct: false, result: "suppressed" })).detections === 0)
+  check("gate: pending-human reports never open rungs 1-3", !shadowGate(deep(6, { signal: "pending-human" }), { unattendedMinDetections: 1 }).open)
+  check("gate: non-shadow modes do not count", shadowGate(deep(1, { mode: "unattended" })).detections === 0)
+  check("gate: 50 counted rungs 1-3 detections are counted (control)", shadowGate(deep(3, { signal: "job-silent", target: "j" })).detections === 50)
+  // One tick can record several detections at the same `at`: each is its own detection, and a review judges only its own.
+  const tick: GateRow[] = [
+    shadowRow(NOW - 9000),
+    shadowRow(NOW - 9000, { signal: "job-silent", rung: 3, target: "job_1" }),
+    reviewRow(NOW - 9000, FALSE_POSITIVE),
+  ]
+  const tickGate = shadowGate(tick, { unattendedMinDetections: 1 })
+  check("gate: two detections in one tick count as two", tickGate.detections === 2, tickGate)
+  check("gate: a review judges only its own detection of the tick", tickGate.reviewed === 1 && tickGate.falsePositives === 1, tickGate)
+
+  const silent25 = fold([ev("session.execution.started", 25, "ses_gt")])
+  const closed = only(run(silent25, [], { mode: "unattended" }, CLOSED), "busy-silent")[0]
+  check("closed gate: nudge is detected, wouldAct, not acted", closed?.rung === 1 && closed.wouldAct === true && closed.act === false && /gate closed/.test(closed.reason), closed)
+  check("closed gate: missing gate is closed", only(run(silent25, [], { mode: "unattended" }, null), "busy-silent")[0]?.act === false)
+  check("closed gate: supervised unaffected", only(run(silent25, [], { mode: "supervised" }, CLOSED), "busy-silent")[0]?.act === false)
+
+  const act20 = fold([ev("session.execution.started", 21, "ses_gu")])
+  const opened = only(run(act20, [], { mode: "unattended" }), "busy-silent")[0]
+  check("open gate: nudge acts", opened?.rung === 1 && opened.act === true)
+
+  const closedWarn = run(fold([ev("session.execution.started", 12, "ses_gw")]), [], { mode: "unattended" }, CLOSED)
+  check("closed gate: report (rung 6) still reported", only(closedWarn, "busy-silent")[0]?.rung === 6 && only(closedWarn, "busy-silent")[0]?.act === true)
+
+  const sessions = (ago: number) =>
+    [base("ses_jp", { childJobs: [{ jobID: "jp", startedAt: NOW - ago * MIN }] })]
+  const j25 = only(run(sessions(25), [], { mode: "unattended", jobSilentMin: 20 }), "job-silent")[0]
+  check("rung 3 at 25 min silent: not acted, even with jobSilentMin 20", j25?.rung === 3 && j25.act === false, j25)
+  const j40 = only(run(sessions(40), [], { mode: "unattended", jobSilentMin: 20 }), "job-silent")[0]
+  check("rung 3 at 40 min silent with open gate: acts", j40?.rung === 3 && j40.act === true, j40)
+  const j40closed = only(run(sessions(40), [], { mode: "unattended" }, CLOSED), "job-silent")[0]
+  check("rung 3 with closed gate: not acted", j40closed?.act === false)
+
+  const mcp = run([base("ses_mg", { mcp: [{ server: "github", failingSince: NOW - 90_000 }] })], [], { mode: "unattended" })
+  check("rung 4 never acts unattended, gate or not", only(mcp, "mcp-retry")[0]?.act === false)
+  const drain = run([base("ses_dg", { drainFailures: [ago(1), ago(2), ago(3)] })], [], { mode: "unattended" }, CLOSED)
+  check("rung 6 drain report acts with a closed gate", only(drain, "drain-loop")[0]?.act === true)
+  const pendingOut = run([base("ses_pg", { marked: true, busySince: ago(20), pending: [{ kind: "permission", id: "pp", since: ago(8) }] })], [], { mode: "unattended" }, CLOSED)
+  check("rung 6 pending notice acts with a closed gate", only(pendingOut, "pending-human")[0]?.act === true)
+  check("closed gate: no rung 1-3 act anywhere", pendingOut.concat(drain, mcp, closedWarn).every((d) => !(d.act && d.rung <= 3)))
+
+  // An interrupted execution (rung 2 ran, the turn ended `interrupted`) does not re-arm the ladder: the rate limit and cooldown hold.
+  const interruptedNow = fold([ev("session.execution.started", 40, "ses_gi"), ev("session.execution.interrupted", 11, "ses_gi", { reason: "user" })], { ses_gi: true })
+  const afterInterrupt = run(interruptedNow, [act("ses_gi", "busy-silent", 2, 2)], { mode: "unattended" })
+  check("interrupted: rung 2 inside cooldown is not acted", only(afterInterrupt, "busy-after-terminal")[0]?.rung === 6 && !afterInterrupt.some((d) => d.act && d.rung <= 3))
 }
 
 console.log(`\n${passed} ok, ${failed} fallos`)

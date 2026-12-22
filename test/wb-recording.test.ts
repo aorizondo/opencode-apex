@@ -19,6 +19,9 @@ const L = await import(`${APEX}/core/metrics-ledger.ts`)
 const A = await import(`${APEX}/core/metrics-attempts.ts`)
 const RL = await import(`${APEX}/core/recall-ledger.ts`)
 const SWARM = await import(`${APEX}/swarm.ts`)
+// Recording is part of the workbench (core/workbench-gate.ts): the switch is on for this whole file, set the way
+// index.ts sets it for the instance that loaded last.
+A.setAttemptRecording(() => true)
 
 let passed = 0
 let failed = 0

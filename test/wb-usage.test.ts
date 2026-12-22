@@ -271,5 +271,69 @@ check("audit: orphans = no child, and child missing from the rollup", audit.orph
 check("audit: dupes = open twice, child linked to two attempts", audit.dupes.some((d) => d.key === "r2:1:1" && d.kind === "open-twice" && d.n === 2) && audit.dupes.some((d) => d.key === "s3" && d.kind === "child-twice" && d.n === 2), audit.dupes)
 check("query: a missing rollup is a no-rollup error", (() => { try { Q.usageSummary({ rollupDb: join(root, "missing.sqlite"), days: 1 }); return false } catch (e) { return (e as { code?: string }).code === "no-rollup" } })())
 
+// --- 6. statsQuery (daemon worker) on a fixture shaped like OpenCode 2.6.6 -----------------
+
+console.log("stats query")
+const W = (await import(`${APEX}/daemon/usage-worker.ts`)) as typeof import("../daemon/usage-worker")
+const statsPath = join(root, "stats-opencode.db")
+const stats = new Database(statsPath)
+stats.exec(`
+  CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, time_created INTEGER NOT NULL);
+  CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL);
+  CREATE TABLE session_part (message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL, call_id TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (message_id, ordinal));
+`)
+for (const [id, parent] of [["R", null], ["C", "R"], ["G", "C"], ["O", null], ["X", null]] as const) {
+  stats.run("INSERT INTO session_v2 (id, parent_id, time_created) VALUES (?, ?, ?)", [id, parent, T0])
+}
+let msgSeq = 0
+const msg = (session: string, type: string, at: number, data: string) => {
+  msgSeq++
+  stats.run("INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?, ?)", [`sm${msgSeq}`, session, type, msgSeq, at, at, data])
+}
+let partOrd = 0
+const part = (session: string, at: number, data: string) => {
+  partOrd++
+  stats.run("INSERT INTO session_part (message_id, session_id, ordinal, type, call_id, time_created, time_updated, data) VALUES (?, ?, ?, 'tool', ?, ?, ?, ?)", [`pm${partOrd}`, session, 0, `call${partOrd}`, at, at, data])
+}
+const SINCE = NOW - DAY
+const tokens = (input: number, output: number, reasoning: number, read: number, write: number) =>
+  JSON.stringify({ tokens: { input, output, reasoning, cache: { read, write } } })
+// Assistant steps: R 100+50+10+20+5 = 185; C 1+2 = 3; G has only input 7 (missing fields count 0); G also has a row
+// whose data is not JSON (not a step: the rollup skips it too).
+msg("R", "assistant", SINCE + 1, tokens(100, 50, 10, 20, 5))
+msg("C", "assistant", SINCE + 2, tokens(1, 2, 0, 0, 0))
+msg("G", "assistant", SINCE + 3, JSON.stringify({ tokens: { input: 7 } }))
+msg("G", "assistant", SINCE + 4, "{not json")
+msg("O", "assistant", SINCE + 5, tokens(999, 0, 0, 0, 0)) // not requested
+msg("R", "assistant", SINCE - 1000, tokens(999, 0, 0, 0, 0)) // before sinceMs
+// Person messages: R has 2, C has 1 → corrections = 3 - 1 = 2 for R.
+msg("R", "user", SINCE + 6, "{}")
+msg("R", "user", SINCE + 7, "{}")
+msg("C", "user", SINCE + 8, "{}")
+// Tool parts: R completed + error, C completed, G not JSON, R running (not finished), R before sinceMs.
+part("R", SINCE + 1, JSON.stringify({ name: "read", state: { status: "completed" } }))
+part("R", SINCE + 2, JSON.stringify({ name: "edit", state: { status: "error" } }))
+part("C", SINCE + 3, JSON.stringify({ name: "shell", state: { status: "completed" } }))
+part("G", SINCE + 4, "{not json")
+part("R", SINCE + 5, JSON.stringify({ name: "shell", state: { status: "running" } }))
+part("R", SINCE - 1000, JSON.stringify({ name: "shell", state: { status: "error" } }))
+// Root X has only tool calls, no steps: it must not appear. O is not requested.
+part("X", SINCE + 6, JSON.stringify({ name: "read", state: { status: "completed" } }))
+part("O", SINCE + 7, JSON.stringify({ name: "read", state: { status: "error" } }))
+stats.close()
+
+const got = W.statsQuery(statsPath, ["R", "X"], SINCE).stats
+check("stats: only requested roots with steps appear", JSON.stringify(Object.keys(got)) === JSON.stringify(["R"]), Object.keys(got))
+const r = got.R
+check("stats: R steps = assistant rows of R, C and G with valid JSON (not the invalid row, not before since)", r?.steps === 3, r)
+check("stats: R tokens = 185 + 3 + 7", r?.tokens === 195, r)
+check("stats: R tool calls = finished only (read, edit, shell of C); running and old rows excluded", r?.toolCalls === 3, r)
+check("stats: R tool errors = 1", r?.toolErrors === 1, r)
+check("stats: R corrections = person messages after the first", r?.corrections === 2, r)
+check("stats: no since filter returns the pre-window step too", ((): boolean => {
+  const all = W.statsQuery(statsPath, ["R"], 0).stats.R
+  return all?.steps === 4 && all?.tokens === 1194
+})(), W.statsQuery(statsPath, ["R"], 0).stats.R)
+
 console.log(`\n${passed} ok, ${failed} fallos`)
 if (failed > 0) process.exit(1)

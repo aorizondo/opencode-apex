@@ -11,9 +11,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect, Stream } from "effect"
 import { createWatcher, engage, registerMaintenance, toStuckEvent, type SessionRow, type WatcherDeps } from "../maintenance.js"
-import { MAINT_ACTIONS, maintHandlers } from "../core/wb-maint-rpc.js"
-import { readEntries } from "../core/maint-ledger.js"
-import { DEFAULT_STUCK_OPTIONS, resolveOptions, type StuckOptions } from "../core/stuck-rules.js"
+import { historyFrom, MAINT_ACTIONS, maintHandlers, reviewDetection } from "../core/wb-maint-rpc.js"
+import { appendEntry, readEntries, type MaintEntry } from "../core/maint-ledger.js"
+import { DEFAULT_STUCK_OPTIONS, FALSE_POSITIVE, REVIEW_MODE, TRUE_POSITIVE, resolveOptions, shadowGate, type StuckOptions } from "../core/stuck-rules.js"
 
 let passed = 0
 let failed = 0
@@ -41,6 +41,8 @@ interface Fake {
   forms: Record<string, Array<{ id: string }>>
   nudges: string[]
   interrupts: string[]
+  /** What `session.interrupt` answers: `interrupted`. False = nothing was running. */
+  interruptOk: boolean
   cancels: string[]
   calls: string[]
   alerts: Array<Record<string, unknown>>
@@ -49,7 +51,30 @@ interface Fake {
 }
 
 function fakeState(): Fake {
-  return { rows: [], logs: {}, jobs: [], permissions: {}, forms: {}, nudges: [], interrupts: [], cancels: [], calls: [], alerts: [], out: [], listCalls: 0 }
+  return { rows: [], logs: {}, jobs: [], permissions: {}, forms: {}, nudges: [], interrupts: [], interruptOk: true, cancels: [], calls: [], alerts: [], out: [], listCalls: 0 }
+}
+
+/**
+ * Shadow history in the ledger for the unattended gate. `reviewed` shadow detections get a review row (the first
+ * `falsePositives` of them are false positives); `unreviewed` more get none. Session `ses_seed` only.
+ */
+function seedShadow(dir: string, reviewed: number, falsePositives = 0, unreviewed = 0): void {
+  const base = (at: number, mode: string, result: string, reviewOf?: number): MaintEntry => ({
+    at,
+    sessionID: "ses_seed",
+    rootID: "ses_seed",
+    agent: "build",
+    signal: "busy-silent",
+    rung: 1,
+    action: "nudge",
+    mode,
+    wouldAct: mode === "shadow",
+    result,
+    ...(reviewOf !== undefined ? { reviewOf } : {}),
+  })
+  for (let i = 0; i < reviewed + unreviewed; i++) appendEntry(dir, base(BASE - (i + 1) * 1000, "shadow", "shadow"))
+  for (let i = 0; i < reviewed; i++)
+    appendEntry(dir, base(BASE + i, REVIEW_MODE, i < falsePositives ? FALSE_POSITIVE : TRUE_POSITIVE, BASE - (i + 1) * 1000))
 }
 
 /** A busy session that started `startedMin` minutes ago and has said nothing since. */
@@ -84,6 +109,7 @@ function depsOf(f: Fake, options: Partial<StuckOptions>, ledgerDir: string): Wat
     },
     interrupt: async (id) => {
       f.interrupts.push(id)
+      return f.interruptOk
     },
     ledgerDir,
     schedule: () => () => {},
@@ -179,6 +205,7 @@ console.log("\n-- unattended: rungs 1-3 act, the ladder advances --")
   const f = fakeState()
   busy(f, "ses_a", 25)
   const s = open(f, { mode: "unattended" })
+  seedShadow(s.dir, 50)
   await s.watcher.start()
   check("unattended: 25 min silent nudges once", f.nudges.length === 1 && f.nudges[0] === "ses_a", f.nudges)
   check("unattended: the nudge is recorded as ok", rowsIn(s.dir).some((r) => r.rung === 1 && r.result === "ok" && r.mode === "unattended"))
@@ -195,6 +222,7 @@ console.log("\n-- per-hour cap --")
   const f = fakeState()
   busy(f, "ses_a", 25)
   const s = open(f, { mode: "unattended", maxActionsPerHour: 1 })
+  seedShadow(s.dir, 50)
   await s.watcher.start()
   clock = BASE + 15 * MIN
   await s.watcher.tick()
@@ -210,6 +238,7 @@ console.log("\n-- rung 3: quiet job cancel for a silent child job --")
   f.rows.push({ id: "ses_p", agent: "build", busy: false, updated: ago(40) })
   f.jobs = [{ id: "j1", sessionID: "ses_p", childSessionID: "ses_c", kind: "subagent", status: "running", time: { started: ago(40) } }]
   const s = open(f, { mode: "unattended" })
+  seedShadow(s.dir, 50)
   await s.watcher.start()
   check("job silent 40 min: quiet cancel of j1", f.cancels.length === 1 && f.cancels[0] === "/api/experimental/job/j1/cancel?quiet=true", f.cancels)
   check("job silent: recorded as ok with the job as target", rowsIn(s.dir).some((r) => r.signal === "job-silent" && r.rung === 3 && r.result === "ok" && r.target === "j1"))
@@ -306,6 +335,214 @@ console.log("\n-- nothing visible in shadow, with every kind of detection --")
   check("shadow: no alert, no nudge, no interrupt, no cancel", f.alerts.length === 0 && f.nudges.length === 0 && f.interrupts.length === 0 && f.cancels.length === 0)
   check("shadow: no mutating request to the server", f.calls.every((c) => c.startsWith("GET ")), f.calls)
   check("shadow: one info line and nothing else, however many checks", f.out.length === 1 && f.out[0]?.[0] === "info", f.out)
+  s.release()
+}
+
+console.log("\n-- unattended: the shadow gate decides whether rungs 1-3 act --")
+{
+  clock = BASE
+  const f = fakeState()
+  busy(f, "ses_a", 25)
+  const s = open(f, { mode: "unattended" })
+  await s.watcher.start()
+  clock = BASE + 15 * MIN
+  await s.watcher.tick()
+  check("closed gate (no history): nothing acts", f.nudges.length === 0 && f.interrupts.length === 0 && f.cancels.length === 0, f)
+  check("closed gate: the nudge is recorded as gated, not ok", rowsIn(s.dir).some((r) => r.rung === 1 && r.result === "gated" && r.mode === "unattended"), rowsIn(s.dir))
+  const stuck = (await H("maint.stuck", {})) as Answer & { gate: { open: boolean; reviewed: number } }
+  check("maint.stuck reports the gate", stuck.gate?.open === false && stuck.gate?.reviewed === 0, stuck)
+  check("closed gate: maint.stuck says auto false", (stuck as unknown as { sessions: Array<{ auto: boolean; wouldAct: boolean }> }).sessions.every((x) => x.auto === false && x.wouldAct === true))
+  s.release()
+}
+
+{
+  clock = BASE
+  const f = fakeState()
+  busy(f, "ses_a", 25)
+  const s = open(f, { mode: "unattended" })
+  seedShadow(s.dir, 49)
+  await s.watcher.start()
+  check("49 shadow detections: gate closed, no nudge", f.nudges.length === 0, f.nudges)
+  s.release()
+}
+
+{
+  clock = BASE
+  const f = fakeState()
+  busy(f, "ses_a", 25)
+  const s = open(f, { mode: "unattended" })
+  seedShadow(s.dir, 50, 1)
+  await s.watcher.start()
+  check("50 detections + 1 false positive (1 per 50): gate open, nudge runs", f.nudges.length === 1, f.nudges)
+  s.release()
+}
+
+{
+  clock = BASE
+  const f = fakeState()
+  busy(f, "ses_a", 25)
+  const s = open(f, { mode: "unattended" })
+  seedShadow(s.dir, 50, 2)
+  await s.watcher.start()
+  check("50 detections + 2 false positives: gate closed, nothing acts", f.nudges.length === 0, f.nudges)
+  s.release()
+}
+
+{
+  clock = BASE
+  const f = fakeState()
+  busy(f, "ses_a", 25)
+  busy(f, "ses_b", 25)
+  const s = open(f, { mode: "unattended", maxActionsPerHour: 1 })
+  seedShadow(s.dir, 50)
+  await s.watcher.start()
+  check("cap is per session: ses_a and ses_b are each nudged once", f.nudges.length === 2 && f.nudges.includes("ses_a") && f.nudges.includes("ses_b"), f.nudges)
+  s.release()
+}
+
+{
+  clock = BASE
+  const f = fakeState()
+  f.rows.push({ id: "ses_p2", agent: "build", busy: false, updated: ago(25) })
+  f.jobs = [{ id: "j2", sessionID: "ses_p2", childSessionID: "ses_c2", kind: "subagent", status: "running", time: { started: ago(25) } }]
+  const s = open(f, { mode: "unattended", jobSilentMin: 20 })
+  seedShadow(s.dir, 50)
+  await s.watcher.start()
+  check("rung 3 at 25 min silent, jobSilentMin 20: no cancel (30 min rule)", f.cancels.length === 0, f.cancels)
+  check("rung 3 too early is recorded as gated", rowsIn(s.dir).some((r) => r.signal === "job-silent" && r.rung === 3 && r.result === "gated"), rowsIn(s.dir))
+  s.release()
+}
+
+{
+  clock = BASE
+  const f = fakeState()
+  busy(f, "ses_a", 25)
+  f.interruptOk = false
+  const s = open(f, { mode: "unattended" })
+  seedShadow(s.dir, 50)
+  await s.watcher.start()
+  clock = BASE + 15 * MIN
+  await s.watcher.tick()
+  const row = rowsIn(s.dir).find((r) => r.rung === 2)
+  check("interrupted:false: rung 2 is called once and recorded as an error", f.interrupts.length === 1 && row?.result.startsWith("error:") === true, row)
+  check("interrupted:false: not counted as an executed action (only the nudge is)", rowsIn(s.dir).filter((r) => r.sessionID === "ses_a" && r.rung <= 3 && (r.result === "ok" || r.result === "shadow")).length === 1, rowsIn(s.dir))
+  s.release()
+}
+
+console.log("\n-- review: maint.review, the gate reads reviewed detections only --")
+{
+  clock = BASE
+  const f = fakeState()
+  busy(f, "ses_a", 25)
+  const s = open(f, { mode: "unattended" })
+  seedShadow(s.dir, 0, 0, 60)
+  await s.watcher.start()
+  check("60 unreviewed detections: gate closed, nothing acts", f.nudges.length === 0 && f.interrupts.length === 0, f)
+  check("60 unreviewed detections: gate closed in history", historyFrom(s.dir, 7, BASE).gate.open === false && historyFrom(s.dir, 7, BASE).shadow.reviewed === 0)
+  s.release()
+}
+
+{
+  const dir = mkdtempSync(join(tmpdir(), "apex-review-"))
+  const at = BASE - 5000
+  appendEntry(dir, { at, sessionID: "ses_rv", rootID: "ses_rv", agent: "build", signal: "busy-silent", rung: 1, action: "nudge", mode: "shadow", wouldAct: true, result: "shadow" })
+  const first = reviewDetection(dir, { sessionID: "ses_rv", at, verdict: FALSE_POSITIVE }, BASE)
+  check("review: status ok, echoing the detection time", first.status === "ok" && first.reviewOf === at, first)
+  const reviews = readEntries(dir).filter((r) => r.mode === REVIEW_MODE)
+  check("review: a review row is written, linked by reviewOf", reviews.length === 1 && reviews[0]?.reviewOf === at && reviews[0]?.result === FALSE_POSITIVE && reviews[0]?.wouldAct === false, reviews)
+  const second = reviewDetection(dir, { sessionID: "ses_rv", at, verdict: TRUE_POSITIVE }, BASE + 1)
+  check("re-review: status ok, and the latest verdict counts", second.status === "ok" && shadowGate(readEntries(dir), { unattendedMinDetections: 1 }).falsePositives === 0)
+  check("re-review: the first review is kept in the ledger (append-only)", readEntries(dir).filter((r) => r.mode === REVIEW_MODE).length === 2)
+  const unknown = reviewDetection(dir, { sessionID: "ses_nope", at, verdict: FALSE_POSITIVE }, BASE)
+  check("review: an unknown detection answers not-found", unknown.code === "not-found", unknown)
+  const badVerdict = reviewDetection(dir, { sessionID: "ses_rv", at, verdict: "maybe" }, BASE)
+  check("review: a bad verdict is refused", badVerdict.code === "invalid-input", badVerdict)
+  const history = historyFrom(dir, 7, BASE, { unattendedMinDetections: 1 })
+  check("history: reviewed, falsePositiveMarks and gate", history.shadow.reviewed === 1 && history.shadow.falsePositiveMarks === 0 && history.gate.open === true, history.shadow)
+}
+
+{
+  const dir = mkdtempSync(join(tmpdir(), "apex-review-gate-"))
+  seedShadow(dir, 50, 2)
+  check("gate via history: 50 reviewed with 2 false positives is closed", historyFrom(dir, 7, BASE).gate.open === false)
+  const reviewed = (await H("maint.review", { sessionID: "ses_nope", at: 1, verdict: FALSE_POSITIVE })) as Answer
+  check("maint.review handler: unknown detection, not-found (writes nothing)", reviewed.code === "not-found", reviewed)
+}
+
+{
+  // Two detections recorded by one tick: a review must name its own detection, and never judges the other one.
+  const dir = mkdtempSync(join(tmpdir(), "apex-review-tick-"))
+  const at = BASE - 9000
+  const tickRow = (signal: string, rung: number, target?: string): MaintEntry => ({
+    at,
+    sessionID: "ses_tk",
+    rootID: "ses_tk",
+    agent: "build",
+    signal,
+    rung,
+    action: "x",
+    mode: "shadow",
+    wouldAct: true,
+    result: "shadow",
+    ...(target !== undefined ? { target } : {}),
+  })
+  appendEntry(dir, tickRow("busy-silent", 1))
+  appendEntry(dir, tickRow("job-silent", 3, "job_1"))
+  const amb = reviewDetection(dir, { sessionID: "ses_tk", at, verdict: FALSE_POSITIVE }, BASE)
+  check("tick: two detections and no signal: ambiguous, writes nothing", amb.code === "ambiguous" && readEntries(dir).every((r) => r.mode !== REVIEW_MODE), amb)
+  const named = reviewDetection(dir, { sessionID: "ses_tk", at, verdict: FALSE_POSITIVE, signal: "job-silent", rung: 3, target: "job_1" }, BASE)
+  check("tick: naming the detection reviews it", named.status === "ok" && named.signal === "job-silent", named)
+  const reviews = readEntries(dir).filter((r) => r.mode === REVIEW_MODE)
+  check("tick: the review row copies the named detection", reviews.length === 1 && reviews[0]?.target === "job_1" && reviews[0]?.rung === 3, reviews)
+  const gate = shadowGate(readEntries(dir), { unattendedMinDetections: 1 })
+  check("tick: the other detection stays unreviewed", gate.detections === 2 && gate.reviewed === 1 && gate.falsePositives === 1, gate)
+  const absent = reviewDetection(dir, { sessionID: "ses_tk", at, verdict: TRUE_POSITIVE, signal: "drain-loop" }, BASE)
+  check("tick: a named detection that does not exist: not-found", absent.code === "not-found", absent)
+}
+
+console.log("\n-- the bus is server-wide: another directory's events are never evidence --")
+{
+  clock = BASE
+  const f = fakeState()
+  busy(f, "ses_a", 25)
+  const s = open(f, { mode: "shadow" })
+  await s.watcher.start()
+  // Session ses_foreign belongs to another directory: its session list never names it.
+  s.watcher.ingest({ type: "session.execution.started", data: { sessionID: "ses_foreign" } })
+  s.watcher.ingest({ type: "session.tool.called", data: { sessionID: "ses_foreign", callID: "c9", tool: "bash" } })
+  s.watcher.ingest({ type: "permission.asked", data: { sessionID: "ses_foreign", requestID: "p9" } })
+  s.watcher.ingest({ type: "session.execution.started", data: { sessionID: "ses_a" } })
+  clock = BASE + 15 * MIN
+  await s.watcher.tick()
+  check("foreign events: no row names the other directory's session", rowsIn(s.dir).every((r) => r.sessionID !== "ses_foreign"), rowsIn(s.dir))
+  check("foreign events: no alert for it", f.alerts.every((a) => a.sessionID !== "ses_foreign"), f.alerts)
+  check("foreign events: the watcher does not see the session", ((await H("maint.act", { sessionID: "ses_foreign", action: "nudge" })) as Answer).code === "unknown-session")
+  check("own events still count: ses_a has rows", rowsIn(s.dir).some((r) => r.sessionID === "ses_a"))
+  s.release()
+}
+
+console.log("\n-- a session created since the last tick: its first events are kept, then owned --")
+{
+  clock = BASE
+  const f = fakeState()
+  busy(f, "ses_a", 25)
+  const s = open(f, { mode: "shadow" })
+  await s.watcher.start()
+  // ses_new is not in the session list yet (it appears on the next tick): its failures wait, they are not lost.
+  clock = BASE - 8 * MIN
+  s.watcher.ingest({ type: "session.execution.failed", data: { sessionID: "ses_new" } })
+  clock = BASE - 5 * MIN
+  s.watcher.ingest({ type: "session.execution.failed", data: { sessionID: "ses_new" } })
+  clock = BASE - 2 * MIN
+  s.watcher.ingest({ type: "session.execution.failed", data: { sessionID: "ses_new" } })
+  clock = BASE - 1 * MIN
+  s.watcher.ingest({ type: "session.execution.failed", data: { sessionID: "ses_foreign" } })
+  clock = BASE
+  f.rows.push({ id: "ses_new", agent: "build", busy: false, updated: ago(1) })
+  await s.watcher.tick()
+  const row = rowsIn(s.dir).find((r) => r.sessionID === "ses_new" && r.signal === "drain-loop")
+  check("held events: once the session is listed, its three failures give a drain-loop row", row?.rung === 6 && row?.result === "shadow", rowsIn(s.dir))
+  check("held events: a session that never appears in the list stays out", rowsIn(s.dir).every((r) => r.sessionID !== "ses_foreign"))
   s.release()
 }
 

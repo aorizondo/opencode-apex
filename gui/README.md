@@ -3,8 +3,12 @@
 Plugin de apex para OpenCode Desktop 2.6.x (Psychoscript, contrato 1.22, plugin id `opencode-apex-cred`). Dos partes,
 attachadas por `init.ts`:
 
-- **Credenciales** (`cred.ts`, `cred-types.ts`): tarjeta inline encima del compositor (slot `composer.before`):
-  escribir o editar un valor (enmascarado), mostrar valores y aprobar. Habla con el RPC `apex-ui` del servidor
+- **Credenciales** (`cred.ts`, `cred-types.ts`, `cred-model.ts`): la petición se abre sola en un diálogo
+  (`ctx.AddDialog`, `Dialog.Open`) con el mismo formulario; si el host no tiene diálogo o no lo abre, la tarjeta
+  inline encima del compositor (slot `composer.before`) hace de respaldo. Esc, la X del diálogo o un clic fuera
+  lo ocultan y conservan la reclamación (nunca cancelan); la tira «· Open» encima del compositor lo vuelve a abrir.
+  Solo el botón Cancel del diálogo cancela o devuelve la reclamación. Escribir o editar un valor (enmascarado),
+  mostrar valores y aprobar. Habla con el RPC `apex-ui` del servidor
   (`cred.claim`, `cred.submit`, `cred.cancel`, eventos `rpc.apex-ui.cred.request` y `rpc.apex-ui.cred.settled`).
 - **Ajustes** (`settings.ts`, `settings-model.ts`): página «apex» en Settings › Plugins, dirigida por el esquema
   (`settings.schema` / `settings.get`). Buscar claves en Settings encuentra cada clave por su ruta; booleanos y enums

@@ -6,9 +6,10 @@
  *   - gui/settings.ts: the apex settings page (W2).
  *   - gui/plan-panel.ts: the plan panel with list, compact and Gantt views (W3).
  *   - gui/voice.ts: the voice strip above the composer (V1).
+ *   - gui/wb-panel.ts: the workbench panel with its tabs (W7, W11, W13; the tab interface is gui/wb-tab.ts).
  *
  * Each part attaches on its own: a failure in one is logged and toasted, and the others still attach (the cred card
- * first). Later lanes (workbench, memory, proposals) add one `guarded(…)` call each. Any edit under gui/ means the
+ * first). Later lanes add one `guarded(…)` call each. Any edit under gui/ means the
  * person reloads the plugin and approves it again (gui/README.md).
  */
 
@@ -18,6 +19,7 @@ import { attachPlanPanel } from "./plan-panel"
 import { attachPresence } from "./presence"
 import { attachSettings } from "./settings"
 import { attachVoice } from "./voice"
+import { attachWorkbenchPanel } from "./wb-panel"
 
 type WindowCtx = Parameters<Parameters<typeof plugin.defineWindow>[0]>[0]
 
@@ -41,4 +43,5 @@ export default plugin.defineWindow((ctx) => {
   guarded(ctx, "settings", () => attachSettings(ctx))
   guarded(ctx, "plan panel", () => attachPlanPanel(ctx))
   guarded(ctx, "voice", () => attachVoice(ctx))
+  guarded(ctx, "workbench", () => attachWorkbenchPanel(ctx))
 })

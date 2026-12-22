@@ -101,8 +101,9 @@ export function attachSettings(ctx: WindowCtx): void {
   let page: Page | undefined
 
   /** One apex-ui call. A failure is `{ error, code }`, so every caller reads one shape. */
-  async function rpc(method: string, input: Obj = {}): Promise<Obj> {
-    const res = await Server.RpcAsync(RPC_ID, method, input, { directory: App.Route().directory }).catch((e: unknown) => ({
+  async function rpc(method: string, input: Obj | null = {}): Promise<Obj> {
+    // A null input goes as `{}`: the host sends a bare body otherwise, and apex answers rpc.invalid_input.
+    const res = await Server.RpcAsync(RPC_ID, method, input ?? {}, { directory: App.Route().directory }).catch((e: unknown) => ({
       ok: false,
       json: undefined,
       error: e instanceof Error ? e.message : String(e),
@@ -110,7 +111,8 @@ export function attachSettings(ctx: WindowCtx): void {
     const out = outputOf(res)
     if (isObj(out)) return out
     const json = isObj(res.json) ? res.json : {}
-    return { error: str(json.message) ?? res.error ?? "could not reach apex", code: str(json.type) ?? "rpc" }
+    const message = str(json.message) ?? res.error ?? "could not reach apex"
+    return { error: str(json.type) ? `${str(json.type)}: ${message}` : message, code: str(json.type) ?? "rpc" }
   }
 
   async function load(): Promise<void> {

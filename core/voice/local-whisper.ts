@@ -36,6 +36,16 @@ export type WhisperPipeline = (
 /** Loads the pipeline for `model`. Injected by the caller; this module never imports a runtime. */
 export type WhisperLoader = (model: string) => Promise<WhisperPipeline>
 
+/** What the loader needs from the model runtime (daemon/model-runtime.ts, WORKBENCH D9/D11). Injected, never imported here. */
+export interface WhisperRuntime {
+  asr(model: string): Promise<WhisperPipeline>
+}
+
+/** The loader for a runtime: the only path from this engine to a model runtime. Installation is the runtime's job. */
+export function runtimeWhisperLoader(runtime: WhisperRuntime): WhisperLoader {
+  return (model) => runtime.asr(model)
+}
+
 export interface LocalWhisperOptions {
   /** Model id passed to the loader. */
   model: string

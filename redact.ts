@@ -103,7 +103,14 @@ export function register(
   config: RedactConfig & { enabled?: boolean },
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
-    if (!config.enabled) return
+    if (!config.enabled) {
+      // Module off: no hook rewrites messages (that was the cost in large sessions). Text that apex itself sends out
+      // (a reply read aloud by a speech model, credential titles) is still redacted: the engine is compiled on first
+      // use and only runs on that short text.
+      let lazy: RedactEngine | undefined
+      setCredRedactor((text) => (lazy ??= compileRedactConfig(config).engine).redactText(text, "cred"))
+      return
+    }
 
     const { engine, patterns, allowlist } = compileRedactConfig(config)
     const key = resolveKey(config.key).key

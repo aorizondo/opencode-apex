@@ -1,0 +1,384 @@
+/**
+ * W14 recall, shadow and hybrid (WORKBENCH D9): the hook's semantic query with its 300 ms budget and lexical
+ * fallback, the ledger's shadow fields, hybrid order only after a stored pass, the debounced index refresh (superseded
+ * entries never indexed), and the eval join with the < 50 labels rule. Fakes only: no daemon, no runtime, no network.
+ * Run: sh /tmp/opencode/build/t.sh test/wb-recall-hybrid.test.ts
+ */
+
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { Effect } from "effect"
+
+// State (ledger, labels, gate) goes to a temp dir; set before the modules load.
+const TMP = mkdtempSync(join(tmpdir(), "apex-recall-hybrid-"))
+process.env.XDG_STATE_HOME = join(TMP, "state")
+
+const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
+const HOOK = await import(`${APEX}/core/wiki-recall-hook.ts`)
+const R = await import(`${APEX}/core/wiki-recall.ts`)
+const LEDGER = await import(`${APEX}/core/recall-ledger.ts`)
+const EMBED = await import(`${APEX}/core/embed-client.ts`)
+const LABELS = await import(`${APEX}/core/memory-effect.ts`)
+const RPC = await import(`${APEX}/core/wb-memory-rpc.ts`)
+const HYB = await import(`${APEX}/core/recall-hybrid.ts`)
+const CONFIG = await import(`${APEX}/core/config.ts`)
+
+let passed = 0
+let failed = 0
+const check = (name: string, ok: boolean, detail: unknown = "") => {
+  if (ok) {
+    passed++
+    console.log(`  ✓ ${name}`)
+  } else {
+    failed++
+    console.log(`  ✗ ${name} ${detail === "" ? "" : JSON.stringify(detail)}`)
+  }
+}
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// --- Wiki fixture ------------------------------------------------------------------
+
+const WIKI = join(TMP, "wiki")
+mkdirSync(join(WIKI, "log"), { recursive: true })
+mkdirSync(join(WIKI, "entities"), { recursive: true })
+writeFileSync(
+  join(WIKI, "log", "2026-12.md"),
+  `# Log 2026-12
+
+## 2026-12-20 09:00 · Docker deploy needs stop-first order
+Easypanel docker deploy with zeroDowntime breaks sqlite migrations.
+Source: user · prop_aaaaaaaaaa
+
+## 2026-12-19 09:00 · Docker staging notes
+Staging deploy uses the compose profile for the docker host.
+Source: user · prop_bbbbbbbbbb
+`,
+)
+const liveIndex = R.loadRecallIndex(WIKI)
+const keyOf = (title: string): string => liveIndex.entries.find((entry: { title: string }) => entry.title.includes(title)).key
+const KEY_A = keyOf("stop-first")
+const KEY_B = keyOf("staging notes")
+const QUERY = "docker deploy staging"
+
+// --- Fakes -------------------------------------------------------------------------
+
+const CONF = { enabled: true, maxItems: 3, maxChars: 1200, maxSessionChars: 8000, sessions: "root", holdoutPct: 0 }
+const sent: { text: string }[] = []
+const ctx = { session: { synthetic: (input: { text: string }) => Effect.sync(() => void sent.push(input)) } }
+
+const DIM = 384
+const calls: { route: string; body: Record<string, any>; timeoutMs: number; spawn?: boolean }[] = []
+let reply: () => Promise<Record<string, unknown>> = async () => ({ ids: [] })
+const client = {
+  call: async (route: string, body: Record<string, any>, timeoutMs: number, options?: { spawn?: boolean }) => {
+    calls.push({ route, body, timeoutMs, spawn: options?.spawn })
+    if (route === "update") return { embedded: 0, dim: DIM }
+    if (route === "remove") return { removed: true, runtime: { installed: false } }
+    return reply()
+  },
+}
+
+const runtime = (mode: "off" | "shadow" | "hybrid", enabled = true) => ({
+  wikiDir: WIKI,
+  config: CONF,
+  redact: (text: string) => text,
+  embeddings: { mode, model: "multilingual-e5-small", client, enabled: () => enabled, memoryDir: LEDGER.memoryDirectory() },
+})
+
+let root = 0
+/** One prompt delivery into a fresh root (its own seen-set), with the last ledger row it wrote. */
+async function deliver(query: string) {
+  root++
+  const out: { delivered: boolean; entries: number; chars: number } = await Effect.runPromise(
+    HOOK.deliverRecall(ctx as never, `ses_${root}`, `root_${root}`, { query, kind: "prompt" }),
+  )
+  const rows = LEDGER.readRecallLedger()
+  return { out, row: rows[rows.length - 1], text: sent[sent.length - 1]?.text ?? "" }
+}
+
+const INDEXED = HOOK.indexable(liveIndex).length
+/** A stored gate for the current model, dim and index; `over` changes one fact (model, dim, age, cases, index). */
+const gateOf = (gate: "pass" | "fail", over: Record<string, unknown> = {}) => ({
+  cases: 60,
+  lexical: { ndcg3: 0.6, r3: 0.6 },
+  hybrid: { ndcg3: 0.7, r3: 0.7 },
+  p95Ms: 10,
+  staleBefore: 0,
+  staleAfter: 0,
+  gate,
+  reasons: gate === "pass" ? [] : ["fixture"],
+  at: Date.now(),
+  model: "multilingual-e5-small",
+  dim: DIM,
+  indexed: INDEXED,
+  ...over,
+})
+
+const restoreRecording = HOOK.setRecallRecording(() => true)
+
+// ---------------------------------------------------------------------------
+console.log("shadow: lexical delivered, semantic order logged")
+{
+  HOOK.resetRecallForTest()
+  HOOK.configureRecall(runtime("shadow"))
+  reply = async () => ({ ids: [KEY_B, KEY_A] })
+  const s = await deliver(QUERY)
+  check("shadow: the message is delivered", s.out.delivered === true)
+  check("shadow: the ranker is lexical", s.row.ranker === "lexical")
+  check("shadow: the semantic order is logged", JSON.stringify(s.row.shadowIds) === JSON.stringify([KEY_B, KEY_A]), s.row)
+  check("shadow: the round trip is logged", typeof s.row.semanticMs === "number")
+  const query = calls.filter((c) => c.route === "query").at(-1)!
+  check("query: 300 ms budget", query.timeoutMs === 300)
+  check("query: never starts the daemon", query.spawn === false, query)
+  check("query: entries carry hashes, never texts", query.body.entries.length > 0 && query.body.entries.every((e: Record<string, unknown>) => typeof e.hash === "string" && !("text" in e)), query.body.entries)
+}
+
+// ---------------------------------------------------------------------------
+console.log("timeout: lexical fallback")
+{
+  reply = async () => {
+    throw new EMBED.EmbedClientError("embedding request timed out", "timeout")
+  }
+  const t = await deliver(QUERY)
+  check("timeout: lexical message still delivered", t.out.delivered === true)
+  check("timeout: no shadow order, budget + 1 logged with the code", t.row.shadowIds === undefined && t.row.semanticMs === 301 && t.row.semanticError === "timeout" && t.row.ranker === "lexical", t.row)
+
+  reply = async () => {
+    throw new EMBED.EmbedClientError("apex daemon unreachable; its embedding index is not answering", "daemon-unreachable")
+  }
+  const down = await deliver(QUERY)
+  check("daemon error: lexical message still delivered", down.out.delivered === true)
+  check("daemon error: no shadow order, budget + 1 logged with the code", down.row.shadowIds === undefined && down.row.semanticError === "daemon-unreachable" && down.row.ranker === "lexical", down.row)
+}
+
+// ---------------------------------------------------------------------------
+console.log("hybrid: only after a stored pass")
+{
+  HOOK.configureRecall(runtime("hybrid"))
+  reply = async () => ({ ids: [KEY_B, KEY_A] })
+  const memoryDir = LEDGER.memoryDirectory()
+  const none = await deliver(QUERY)
+  check("hybrid without a stored gate: lexical order", none.row.ranker === "lexical" && none.row.shadowIds !== undefined, none.row)
+
+  EMBED.writeEmbedGate(memoryDir, gateOf("fail"))
+  const failed1 = await deliver(QUERY)
+  check("hybrid with a failed gate: lexical order", failed1.row.ranker === "lexical", failed1.row)
+
+  EMBED.writeEmbedGate(memoryDir, gateOf("pass"))
+  const passed1 = await deliver(QUERY)
+  const lexical = R.rankEntries(R.loadRecallIndex(WIKI), QUERY, Date.now(), 12).map((ranked: { entry: { key: string } }) => ranked.entry.key)
+  const expected = HYB.hybridRank(lexical, [KEY_B, KEY_A], 10)
+  check("hybrid after a pass: ranker hybrid", passed1.row.ranker === "hybrid", passed1.row)
+  check("hybrid after a pass: first id follows the RRF order", passed1.row.ids[0] === expected[0], { ids: passed1.row.ids, expected })
+  check("hybrid after a pass: the message follows the same order", passed1.out.delivered === true && passed1.text.length > 0)
+
+  const stored = EMBED.readEmbedGate(memoryDir)
+  check("gate file: readable and pass", stored?.gate === "pass")
+  check("dim: the hook has seen the daemon's dim", HOOK.embedDimKnown() === DIM, HOOK.embedDimKnown())
+
+  // A pass that does not fit the current model, dim, age, labels or index is ignored: lexical order.
+  const ignored: [string, Record<string, unknown>][] = [
+    ["another model", { model: "other-model" }],
+    ["another dim", { dim: 768 }],
+    ["expired", { at: Date.now() - 31 * 86_400_000 }],
+    ["fewer than 50 cases", { cases: 10 }],
+    ["index changed by more than 20 %", { indexed: INDEXED * 3 + 10 }],
+  ]
+  for (const [name, over] of ignored) {
+    EMBED.writeEmbedGate(memoryDir, gateOf("pass", over) as never)
+    const d = await deliver(QUERY)
+    check(`gate ignored: ${name}`, d.row.ranker === "lexical" && d.row.shadowIds !== undefined, d.row)
+  }
+  EMBED.writeEmbedGate(memoryDir, gateOf("pass") as never)
+  const usable = await deliver(QUERY)
+  check("gate usable again: hybrid order", usable.row.ranker === "hybrid", usable.row)
+}
+
+// ---------------------------------------------------------------------------
+console.log("query path: no daemon start, whole call bounded")
+{
+  const seen: boolean[] = []
+  const notRunning = EMBED.embedClient({
+    version: "t",
+    ensure: async (options: { spawn: boolean }) => {
+      seen.push(options.spawn)
+      return null
+    },
+  })
+  const miss = await notRunning.call("query", {}, 300, { spawn: false }).then(
+    () => "ok",
+    (error: { code?: string }) => error.code,
+  )
+  check("query: spawn false reaches the lookup, nothing started, lexical", seen.at(-1) === false && miss === "daemon-not-running", { seen, miss })
+  const defaulted = await notRunning.call("status", {}, 300).then(
+    () => "ok",
+    (error: { code?: string }) => error.code,
+  )
+  check("other routes keep the default: may start the daemon", seen.at(-1) === true && defaulted === "daemon-not-running", { seen, defaulted })
+
+  const hung = EMBED.embedClient({ version: "t", ensure: () => new Promise<never>(() => {}) })
+  const started = Date.now()
+  const hangCode = await hung.call("query", {}, 50, { spawn: false }).then(
+    () => "ok",
+    (error: { code?: string }) => error.code,
+  )
+  check("a daemon lookup that never answers is bounded by the call timeout", hangCode === "timeout" && Date.now() - started < 500, { hangCode, ms: Date.now() - started })
+}
+
+// ---------------------------------------------------------------------------
+console.log("eval: timeouts count in p95 and in the failure rate")
+{
+  const dirTimeouts = join(TMP, "eval-timeouts")
+  for (let i = 0; i < 55; i++) {
+    const sessionID = `t${i}`
+    LEDGER.appendRecall(
+      { at: 3000 + i, sessionID, rootID: sessionID, kind: "prompt", arm: "deliver", ids: ["a", "x"], chars: 10, queryHash: "q", topScore: 1, latencyMs: 1, ranker: "lexical", shadowIds: ["x"], semanticMs: 5 },
+      dirTimeouts,
+    )
+    LABELS.appendLabel(dirTimeouts, { v: 1, at: 1, deliveryAt: 3000 + i, sessionID, id: "x", relevant: true, source: "person" })
+    LABELS.appendLabel(dirTimeouts, { v: 1, at: 1, deliveryAt: 3000 + i, sessionID, id: "a", relevant: false, source: "person" })
+  }
+  for (let i = 0; i < 4; i++) {
+    const sessionID = `to${i}`
+    LEDGER.appendRecall(
+      { at: 4000 + i, sessionID, rootID: sessionID, kind: "prompt", arm: "deliver", ids: ["a"], chars: 10, queryHash: "q", topScore: 1, latencyMs: 1, ranker: "lexical", semanticMs: 301, semanticError: "timeout" },
+      dirTimeouts,
+    )
+  }
+  const withTimeouts = await RPC.memoryHandlers({ memoryDir: dirTimeouts })["memory.embeddings.eval"]({})
+  check("eval: timeouts (budget + 1) raise p95 above 300 ms", withTimeouts.gate === "fail" && withTimeouts.p95Ms === 301, { p95Ms: withTimeouts.p95Ms, reasons: withTimeouts.reasons })
+  check("eval: 4 failures of 59 attempts fail the gate with a reason", withTimeouts.reasons.some((r: string) => r.includes("failed in")), withTimeouts.reasons)
+  check("eval: the gate records the model and the index it ran on", withTimeouts.model === "multilingual-e5-small" && withTimeouts.indexed === INDEXED, withTimeouts)
+
+  const sample = Array.from({ length: 10 }, (_, i) => ({ query: `q${i}`, relevant: ["x"], lexical: ["a", "x"], semantic: ["x"] }))
+  const low = HYB.evaluateCases(sample, 5, { before: 0, after: 0 }, 0.04)
+  const high = HYB.evaluateCases(sample, 5, { before: 0, after: 0 }, 0.06)
+  check("failure rate: 4 % is under the 5 % limit", low.gate === "pass", low.reasons)
+  check("failure rate: 6 % fails the gate", high.gate === "fail" && high.reasons.some((r: string) => r.includes("failed in")), high.reasons)
+}
+
+// ---------------------------------------------------------------------------
+console.log("index update over the body cap: logged once, not resent")
+{
+  HOOK.resetRecallForTest()
+  const embeddings = runtime("shadow").embeddings
+  HOOK.configureRecall(runtime("shadow"))
+  const entries = Array.from({ length: 2000 }, (_, i) => ({ key: `k${i}`, title: `t${i}`, body: "y".repeat(600) }))
+  const big = { entries, df: new Map(), mtime: 9_000_001 }
+  const updatesBefore = calls.filter((c) => c.route === "update").length
+  const warnings: string[] = []
+  const realWarn = console.warn
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map(String).join(" "))
+  }
+  try {
+    HOOK.refreshEmbedIndex(embeddings, big)
+    HOOK.refreshEmbedIndex(embeddings, { ...big, mtime: 9_000_002 })
+    HOOK.refreshEmbedIndex(embeddings, { ...big, mtime: 9_000_003, entries: [...entries, { key: "z", title: "z", body: "z" }] })
+    await sleep(20)
+  } finally {
+    console.warn = realWarn
+  }
+  const sent = calls.filter((c) => c.route === "update").length - updatesBefore
+  check("cap: no update sent over the body cap", sent === 0, sent)
+  check("cap: the warning is logged once for three prompts", warnings.filter((w) => w.includes("body cap")).length === 1, warnings)
+}
+
+// ---------------------------------------------------------------------------
+console.log("memory.embeddings.remove: calls the daemon remove route")
+{
+  const memoryDirRemove = LEDGER.memoryDirectory()
+  HOOK.configureRecall(undefined)
+  const none = await RPC.memoryHandlers({ memoryDir: memoryDirRemove })["memory.embeddings.remove"]({})
+  check("remove: without a runtime, not-configured", none.code === "not-configured", none)
+  HOOK.configureRecall(runtime("shadow"))
+  const out = await RPC.memoryHandlers({ memoryDir: memoryDirRemove })["memory.embeddings.remove"]({})
+  const removeCall = calls.filter((c) => c.route === "remove").at(-1)
+  check("remove: the daemon remove route is called, without starting one", removeCall !== undefined && removeCall.spawn === false, removeCall)
+  check("remove: the reply carries removed and runtime", out.removed === true && out.runtime !== undefined, out)
+}
+
+// ---------------------------------------------------------------------------
+console.log("switch off: no daemon call")
+{
+  HOOK.resetRecallForTest()
+  HOOK.configureRecall(runtime("shadow", false))
+  const before = calls.length
+  const off = await deliver(QUERY)
+  check("switch off: lexical only, nothing sent to the daemon", off.out.delivered === true && calls.length === before && off.row.shadowIds === undefined)
+}
+
+// ---------------------------------------------------------------------------
+console.log("index refresh: superseded entries never indexed, one update per mtime")
+{
+  const index = {
+    entries: [
+      { key: "a", title: "live", body: "entry" },
+      { key: "b", title: "old", body: "entry", superseded: "" },
+    ],
+    df: new Map(),
+    mtime: 7_000_001,
+  }
+  const items = HOOK.indexable(index)
+  check("index: superseded entries are not indexed", items.length === 1 && items[0].id === "a", items)
+
+  HOOK.resetRecallForTest()
+  HOOK.configureRecall(runtime("shadow"))
+  const embeddings = runtime("shadow").embeddings
+  const updatesBefore = calls.filter((c) => c.route === "update").length
+  HOOK.refreshEmbedIndex(embeddings, index)
+  HOOK.refreshEmbedIndex(embeddings, index)
+  await sleep(20)
+  HOOK.refreshEmbedIndex(embeddings, index)
+  await sleep(20)
+  const updates = calls.filter((c) => c.route === "update")
+  check("index: one update per wiki mtime", updates.length - updatesBefore === 1, updates.length - updatesBefore)
+  check("index: the update sends no superseded id", updates.at(-1)!.body.entries.every((e: { id: string }) => e.id !== "b"))
+}
+
+// ---------------------------------------------------------------------------
+console.log("eval: join of shadow rows and labels, < 50 labels fails")
+{
+  const dirFew = join(TMP, "eval-few")
+  for (let i = 0; i < 3; i++) {
+    LEDGER.appendRecall(
+      { at: 1000 + i, sessionID: `s${i}`, rootID: `s${i}`, kind: "prompt", arm: "deliver", ids: ["a", "x"], chars: 10, queryHash: "q", topScore: 1, latencyMs: 1, ranker: "lexical", shadowIds: ["x"], semanticMs: 5 },
+      dirFew,
+    )
+    LABELS.appendLabel(dirFew, { v: 1, at: 1, deliveryAt: 1000 + i, sessionID: `s${i}`, id: "x", relevant: true, source: "person" })
+    LABELS.appendLabel(dirFew, { v: 1, at: 1, deliveryAt: 1000 + i, sessionID: `s${i}`, id: "a", relevant: false, source: "person" })
+  }
+  const few = await RPC.memoryHandlers({ memoryDir: dirFew })["memory.embeddings.eval"]({})
+  check("eval: fewer than 50 labelled deliveries fails with a reason", few.gate === "fail" && few.reasons.some((r: string) => r.includes("fewer than 50")), few.reasons)
+
+  const dirPass = join(TMP, "eval-pass")
+  for (let i = 0; i < 55; i++) {
+    const sessionID = `p${i}`
+    LEDGER.appendRecall(
+      { at: 2000 + i, sessionID, rootID: sessionID, kind: "prompt", arm: "deliver", ids: ["a", "x"], chars: 10, queryHash: "q", topScore: 1, latencyMs: 1, ranker: "lexical", shadowIds: ["x"], semanticMs: 5 },
+      dirPass,
+    )
+    LABELS.appendLabel(dirPass, { v: 1, at: 1, deliveryAt: 2000 + i, sessionID, id: "x", relevant: true, source: "person" })
+    LABELS.appendLabel(dirPass, { v: 1, at: 1, deliveryAt: 2000 + i, sessionID, id: "a", relevant: false, source: "person" })
+    // A judge label saying the other way must lose to the person label.
+    LABELS.appendLabel(dirPass, { v: 1, at: 2, deliveryAt: 2000 + i, sessionID, id: "a", relevant: true, source: "judge" })
+  }
+  const pass = await RPC.memoryHandlers({ memoryDir: dirPass })["memory.embeddings.eval"]({})
+  check("eval: 55 labelled deliveries with a clear hybrid gain pass", pass.gate === "pass" && pass.cases === 55, { gate: pass.gate, reasons: pass.reasons })
+  check("eval: person label beats judge label", pass.lexical.ndcg3 < pass.hybrid.ndcg3 && pass.p95Ms === 5, pass)
+  check("eval: the gate is stored where the hook reads it", EMBED.readEmbedGate(dirPass)?.gate === "pass")
+}
+
+// ---------------------------------------------------------------------------
+console.log("config: embeddings defaults")
+{
+  const defaults = CONFIG.apexConfigSchema.parse({}).advisor.learn.recall.embeddings
+  check("defaults: off, multilingual-e5-small, 384", JSON.stringify(defaults) === JSON.stringify({ mode: "off", model: "multilingual-e5-small", dim: 384 }), defaults)
+  check("sensitive: embeddings mode and model", CONFIG.isSensitiveConfigPath("advisor.learn.recall.embeddings.mode") && CONFIG.isSensitiveConfigPath("advisor.learn.recall.embeddings.model"))
+}
+
+restoreRecording()
+HOOK.resetRecallForTest()
+console.log(`\n${passed} ok, ${failed} failed`)
+if (failed) process.exit(1)

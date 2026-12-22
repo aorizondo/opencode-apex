@@ -32,7 +32,17 @@ export interface RecallLine {
   /** Best lexical score of the query over the index (0 when the query matches nothing). */
   topScore: number
   latencyMs: number
-  ranker: "lexical"
+  /** Which order chose `ids`: lexical, or hybrid (only after the eval gate passed). */
+  ranker: "lexical" | "hybrid"
+  /**
+   * Shadow ranking (WORKBENCH D9): the embedding order of the same query, logged but never delivered. Absent when the
+   * semantic query did not run or timed out. Eval (memory.embeddings.eval) reads only rows that carry it.
+   */
+  shadowIds?: string[]
+  /** Time of the semantic query (daemon round trip), ms. Absent when it did not run. A timeout or failure counts as budget + 1. */
+  semanticMs?: number
+  /** Why the semantic query failed (`timeout`, `daemon-not-running`, ...). Absent on success. Eval counts these as failures. */
+  semanticError?: string
 }
 
 /** `<stateDirectory>/apex/memory` (WORKBENCH §2). */

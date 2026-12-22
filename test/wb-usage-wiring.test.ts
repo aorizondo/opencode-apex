@@ -115,7 +115,9 @@ check("timeseries: 200 and series by model", series?.status === 200 && Array.isA
 const audit = await q("audit", { days: 14 })
 check("audit: 200 and the RPC keys", audit?.status === 200 && keys(audit?.body) === "dupes,ledgerAttempts,linkedChildren,orphans", keys(audit?.body))
 
-check("failures is not answered here (null → 404)", (await store.route("POST", "/workbench/usage/failures", { days: 14, by: "tool" })) === null)
+const fails = await store.route("POST", "/workbench/usage/failures", { days: 14, by: "tool" })
+check("failures: 200 with clusters from the daemon", fails?.status === 200 && Array.isArray((fails?.body as any)?.clusters), fails?.body)
+check("failures: by is required (400 bad-input)", (await store.route("POST", "/workbench/usage/failures", { days: 14 }))?.status === 400)
 check("unknown usage path: null", (await store.route("POST", "/workbench/usage/nope", {})) === null)
 check("other prefix: null", (await store.route("POST", "/workbench/voice/status", {})) === null)
 const get = await store.route("GET", "/workbench/usage/summary", {})
@@ -156,9 +158,24 @@ check("stale rollup (1 ms): the request rolls up first (61 steps)", (stale?.body
 
 console.log("timer")
 const tickPaths = layout("tick", makeSource(join(root, "tick", "opencode.db"), 10, START))
-const ticking = S.createUsageStore({ paths: tickPaths, tickMs: 30 })
-await Bun.sleep(400)
-check("timer: rolls up with no request", W.ensureFresh(tickPaths, 10 * 60_000, Date.now()) === null)
+const ticking = S.createUsageStore({ paths: tickPaths, tickMs: 30, leaseMs: 1000 })
+await Bun.sleep(120)
+check("timer: off with no request (no rollup, not running)", !ticking.running() && !(await Bun.file(tickPaths.rollupDb).exists()))
+const armed = await ticking.route("POST", "/workbench/usage/summary", { days: 14, workbench: true, config: { dbPath: "auto", rollupMinutes: 0.00001 } })
+check("timer: a plugin request with the switch on starts it", armed?.status === 200 && ticking.running())
+const tickWriter = new Database(tickPaths.sourceDb)
+// The timer reads this file every 30 ms: wait for its read lock instead of failing with SQLITE_BUSY.
+tickWriter.run("PRAGMA busy_timeout = 2000")
+tickWriter.run("INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES ('m-tick', 's2', 'assistant', 998, ?, ?, ?)", [
+  NOW - 30_000,
+  NOW - 30_000,
+  JSON.stringify({ agent: "explore", model: HAIKU, time: { created: NOW - 30_000, completed: NOW - 20_000 }, tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } } }),
+])
+tickWriter.close()
+await Bun.sleep(150)
+check("timer: rolls up on its own while the lease runs (11 steps, no request)", Q.usageSummary({ rollupDb: tickPaths.rollupDb, days: 14 }).totals.steps === 11)
+await Bun.sleep(1100)
+check("timer: stops when the lease runs out (no request renewed it)", !ticking.running())
 ticking.stop()
 
 // --- 5. Worker time limit -------------------------------------------------------------
@@ -253,7 +270,7 @@ const expectCode = async (name: string, code: string, run: () => Promise<unknown
   }
 }
 await expectCode("client: daemon's bad-input keeps its code", "bad-input", () => alive.call("summary", { days: 0 }))
-await expectCode("client: no route → no-route", "no-route", () => alive.call("failures" as never, { days: 1 }))
+await expectCode("client: failures without by → bad-input", "bad-input", () => alive.call("failures", { days: 1 }))
 const wrongToken = C.usageClient({ version: V.APEX_VERSION, ensure: async () => ({ info: info(daemonPort, "wrong") }) })
 await expectCode("client: refused token → daemon-error", "daemon-error", () => wrongToken.call("summary", { days: 14 }))
 const slow = C.usageClient({ version: V.APEX_VERSION, ensure: async () => live, timeoutMs: 50 })
@@ -284,7 +301,7 @@ check("usage.timeseries: series from the daemon", Array.isArray(hts.series), hts
 const ha = (await handlers["usage.audit"]!({ days: 14 })) as any
 check("usage.audit: the audit shape from the daemon", keys(ha) === "dupes,ledgerAttempts,linkedChildren,orphans", ha)
 const hf = (await handlers["usage.failures"]!({ days: 14, by: "tool" })) as any
-check("usage.failures: still a stub (not-implemented)", hf.code === "not-implemented", hf)
+check("usage.failures: clusters from the daemon", Array.isArray(hf.clusters) && hf.calls >= 0, hf)
 const hbad = (await handlers["usage.summary"]!({ days: 0 })) as any
 check("handler error: {error, code} with the daemon's code", hbad.code === "bad-input" && typeof hbad.error === "string", hbad)
 const hdown = (await H.usageHandlers({ client: notRunning }) ["usage.summary"]!({ days: 14 })) as any
@@ -298,11 +315,13 @@ const savedState = process.env.XDG_STATE_HOME
 process.env.XDG_DATA_HOME = join(root, "xdg-data")
 process.env.XDG_STATE_HOME = join(root, "xdg-state")
 makeSource(join(root, "xdg-data", "opencode", "opencode.db"), 25, START)
-const viaRoutes = await RT.workbenchRoute("POST", "/workbench/usage/summary", { days: 14 })
+const offRoute = await RT.workbenchRoute("POST", "/workbench/usage/summary", { days: 14 })
+check("workbenchRoute: without workbench:true the route answers 404 and opens no store", offRoute?.status === 404 && !(await Bun.file(join(root, "xdg-state", "opencode", "apex", "usage", "rollup.sqlite")).exists()), offRoute)
+const viaRoutes = await RT.workbenchRoute("POST", "/workbench/usage/summary", { days: 14, workbench: true })
 check("workbenchRoute: usage summary answers 200 from the default layout", viaRoutes?.status === 200 && (viaRoutes.body as any).totals?.steps === 25, viaRoutes)
 const rollupFile = join(root, "xdg-state", "opencode", "apex", "usage", "rollup.sqlite")
 check("default rollup written under <state>/apex/usage", (await Bun.file(rollupFile).exists()) === true, rollupFile)
-check("workbenchRoute: failures stays unanswered (null)", (await RT.workbenchRoute("POST", "/workbench/usage/failures", { days: 14, by: "tool" })) === null)
+check("workbenchRoute: failures answers 200 from the default layout", (await RT.workbenchRoute("POST", "/workbench/usage/failures", { days: 14, by: "tool", workbench: true }))?.status === 200)
 check("workbenchRoute: other lanes untouched by usage", (await RT.workbenchRoute("POST", "/workbench/unknown/x", {})) === null)
 S.stopUsageStore()
 if (savedData === undefined) delete process.env.XDG_DATA_HOME

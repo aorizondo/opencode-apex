@@ -9,7 +9,8 @@
 import { createVoiceHandlers, type VoiceApprovalAnswer, type VoiceDeps, type VoiceTranscribeInput } from "../core/wb-voice-rpc.js"
 import type { VoiceDaemonPort, VoiceDaemonReply, VoiceTranscribeRequest } from "../core/voice-client.js"
 import { bytesToBase64 } from "../core/voice/engine.js"
-import { sttEngineIdOf } from "../core/voice/select.js"
+import { pcmFmt, wavWith, type SpeechBody, type SpeechPort } from "../core/voice/speech.js"
+import { isRemoteStt, sttEngineIdOf } from "../core/voice/select.js"
 import { createVoiceRoute, voiceRoute } from "../daemon/voice.js"
 import { workbenchRoute } from "../daemon/routes.js"
 
@@ -56,11 +57,23 @@ interface Fakes {
   keyReads: number
 }
 
+/** A speech port that answers 200 with a few PCM bytes and lists no models. */
+const okSpeech = (sent: SpeechBody[] = []): SpeechPort => ({
+  async speak(body) {
+    sent.push(body)
+    return { status: 200, bytes: new Uint8Array([1, 0, 2, 0]) }
+  },
+  async models() {
+    return null
+  },
+})
+
 function fakes(opts: {
   config?: Record<string, unknown> | null
   keys?: Record<string, string>
   approval?: VoiceApprovalAnswer
   daemonReply?: VoiceDaemonReply
+  speech?: SpeechPort
 }): Fakes {
   const keys = opts.keys ?? { "dg-cred": DG_KEY, "oa-cred": OA_KEY }
   const daemonCalls: VoiceTranscribeRequest[] = []
@@ -69,6 +82,9 @@ function fakes(opts: {
     async transcribe(request) {
       daemonCalls.push(request)
       return opts.daemonReply ?? { text: TRANSCRIPT, lang: "es", ms: 5, engine: request.engine }
+    },
+    async localStatus() {
+      return { state: "ready", bytes: 0, totalBytes: 0, message: "Local speech is ready." }
     },
   }
   const config = opts.config === undefined ? voiceConfig() : opts.config
@@ -84,6 +100,8 @@ function fakes(opts: {
       return opts.approval ?? "once"
     },
     daemon,
+    redactor: () => (text: string) => text,
+    speech: () => opts.speech ?? okSpeech(),
   }
   return {
     deps,
@@ -101,7 +119,7 @@ function voiceConfig(over: Record<string, unknown> = {}): Record<string, unknown
   return {
     enabled: true,
     stt: { engine: "deepgram", lang: "auto", credential: "dg-cred" },
-    tts: { engine: "system" },
+    tts: { engine: "system", rate: 0.85 },
     maxSeconds: 60,
     ...over,
   }
@@ -115,7 +133,8 @@ console.log("\n## Engine selection from config")
 
 check("select: deepgram → deepgram", sttEngineIdOf("deepgram") === "deepgram")
 check("select: openai-realtime → openai (batch engine)", sttEngineIdOf("openai-realtime") === "openai")
-check("select: none and local-whisper → no remote engine", sttEngineIdOf("none") === undefined && sttEngineIdOf("local-whisper") === undefined)
+check("select: none → no engine", sttEngineIdOf("none") === undefined)
+check("select: local-whisper → local-whisper, not a remote engine", sttEngineIdOf("local-whisper") === "local-whisper" && isRemoteStt("local-whisper") === false)
 
 {
   const f = fakes({ config: voiceConfig({ stt: { engine: "openai-realtime", lang: "auto", credential: "oa-cred" } }) })
@@ -128,9 +147,9 @@ check("select: none and local-whisper → no remote engine", sttEngineIdOf("none
   check("selection: none → unsupported, no daemon call", r.code === "unsupported" && f.daemonCalls.length === 0)
 }
 {
-  const f = fakes({ config: voiceConfig({ stt: { engine: "local-whisper", lang: "auto" } }) })
+  const f = fakes({ config: voiceConfig({ stt: { engine: "local-whisper", lang: "auto" } }), keys: {} })
   const r = await transcribeOf(f)
-  check("selection: local-whisper → unsupported in this lane", r.code === "unsupported" && f.daemonCalls.length === 0)
+  check("local-whisper: goes to the daemon with no key, no approval, no key read", f.daemonCalls[0]?.engine === "local-whisper" && f.daemonCalls[0]?.key === undefined && f.approvals === 0 && f.keyReads === 0 && r.text === TRANSCRIPT)
 }
 
 // ===========================================================================
@@ -225,7 +244,15 @@ console.log("\n## voice.transcribe happy path, secrets and logs")
 }
 {
   const f = fakes({})
-  const broken: VoiceDeps = { ...f.deps, daemon: { transcribe: async () => { throw new Error(`boom ${DG_KEY} ${TRANSCRIPT}`) } } }
+  const broken: VoiceDeps = {
+    ...f.deps,
+    daemon: {
+      transcribe: async () => {
+        throw new Error(`boom ${DG_KEY} ${TRANSCRIPT}`)
+      },
+      localStatus: async () => ({ state: "unknown", bytes: 0, totalBytes: 0, message: "" }),
+    },
+  }
   const { result: r, lines } = await captureLogs(() => createVoiceHandlers(broken)["voice.transcribe"]!({ audio: ONE_SECOND_B64, rate: 16000 }) as Promise<Record<string, unknown>>)
   check("thrown daemon call → fixed provider text, no key or transcript", r.code === "provider" && !sawSecret(JSON.stringify(r)) && lines.every((l) => !sawSecret(l)))
 }
@@ -236,7 +263,17 @@ console.log("\n## voice.speak")
 {
   const f = fakes({})
   const r = await createVoiceHandlers(f.deps)["voice.speak"]!({ text: "hola" })
-  check("speak system voice: {audio:null, engine:system}", JSON.stringify(r) === JSON.stringify({ audio: null, engine: "system" }), JSON.stringify(r))
+  check("speak system voice: {audio:null, engine:system, text, lang, rate}", JSON.stringify(r) === JSON.stringify({ audio: null, engine: "system", text: "hola", lang: "es", rate: 0.85 }), JSON.stringify(r))
+}
+{
+  const f = fakes({ config: voiceConfig({ tts: { engine: "system", rate: 1.2 } }) })
+  const r = await createVoiceHandlers(f.deps)["voice.speak"]!({ text: "hola" })
+  check("speak system voice: the reply carries the configured rate", r.rate === 1.2, JSON.stringify(r))
+}
+{
+  const f = fakes({})
+  const r = await createVoiceHandlers(f.deps)["voice.speak"]!({ text: "Antes\n```ts\nconst SECRET = 1\n```\nDespués" })
+  check("speak system voice: code blocks skipped", r.engine === "system" && r.audio === null && !String(r.text).includes("SECRET") && String(r.text).includes("Antes"), JSON.stringify(r))
 }
 {
   const f = fakes({ config: voiceConfig({ tts: { engine: "none" } }) })
@@ -255,13 +292,272 @@ console.log("\n## voice.speak")
 }
 
 // ===========================================================================
+console.log("\n## voice.speak with a speech model (voice.tts.engine model): reads, parts, errors")
+
+const SPOKEN = "SPOKEN-SECRET"
+const MODEL = "opencode/kokoro-82m"
+/** apex's redactor stand-in marks SPOKEN; the speech port is injected. */
+function speakDeps(f: Fakes, over: { redactor?: () => ((text: string) => string) | null; speech?: (directory: string) => SpeechPort; readTtlMs?: number } = {}): VoiceDeps {
+  return {
+    ...f.deps,
+    redactor: over.redactor ?? (() => (text: string) => text.split(SPOKEN).join("[SECRET:spoken]")),
+    speech: over.speech ?? f.deps.speech,
+    speechTimeoutMs: 20,
+    readTtlMs: over.readTtlMs,
+  }
+}
+/** A speech port that answers each request with the next reply (the last one repeats); "never" never answers. */
+function replying(replies: Array<{ status: number; bytes: Uint8Array } | null | "never">, sent: SpeechBody[] = []): SpeechPort {
+  let n = 0
+  return {
+    async speak(body) {
+      sent.push(body)
+      const next = replies[Math.min(n++, replies.length - 1)]
+      if (next === "never") return new Promise(() => {})
+      return next ?? null
+    },
+    async models() {
+      return null
+    },
+  }
+}
+/** The header fields a WAV reply is checked by. */
+function wavFields(bytes: Uint8Array) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  return {
+    riff: String.fromCharCode(...bytes.subarray(0, 4)),
+    channels: view.getUint16(22, true),
+    rate: view.getUint32(24, true),
+    bits: view.getUint16(34, true),
+    dataSize: view.getUint32(40, true),
+    length: bytes.byteLength,
+  }
+}
+const decoded = (b64: string): Uint8Array => new Uint8Array(Buffer.from(b64, "base64"))
+const LONG = Array.from({ length: 60 }, (_, i) => `Frase número ${i} con algo de texto.`).join(" ")
+const modelConfig = (tts: Record<string, unknown>) => voiceConfig({ tts: { engine: "model", rate: 0.85, ...tts } })
+type Reply = Record<string, unknown>
+/** The speak reply, then every part in order: what the GUI does for a model read. */
+async function readAll(handlers: ReturnType<typeof createVoiceHandlers>, input: Record<string, unknown>): Promise<{ speak: Reply; parts: Reply[] }> {
+  const speak = (await handlers["voice.speak"]!(input)) as Reply
+  const parts: Reply[] = []
+  for (let index = 0; index < Number(speak.parts ?? 0); index++) parts.push((await handlers["voice.part"]!({ readID: speak.readID, index })) as Reply)
+  return { speak, parts }
+}
+
+{
+  const sent: SpeechBody[] = []
+  const f = fakes({ config: modelConfig({ model: MODEL }) })
+  const { speak, parts } = await readAll(createVoiceHandlers(speakDeps(f, { speech: () => okSpeech(sent) })), { text: `Hola ${SPOKEN}\n\`\`\`\nconst x = 1\n\`\`\`` })
+  check("model speak: reply is {engine, readID, parts, lang}, no text, no audio", speak.engine === "model" && typeof speak.readID === "string" && speak.parts === 1 && speak.lang === "es" && !("text" in speak) && !("audio" in speak), JSON.stringify(speak))
+  check("model speak: provider gets the redacted text, no code block", sent.length === 1 && sent[0]!.text === "Hola [SECRET:spoken]" && !JSON.stringify(sent).includes("const x"), JSON.stringify(sent))
+  check("model part: reply has audio and mime", typeof parts[0]?.audio === "string" && parts[0]?.mime === "audio/wav", JSON.stringify(parts[0]))
+  check("model speak: nothing of the redacted text in the speak reply", !JSON.stringify(speak).includes("Hola"))
+}
+{
+  const sent: SpeechBody[] = []
+  const f = fakes({ config: modelConfig({ model: MODEL }), approval: "denied" })
+  const r = await createVoiceHandlers(speakDeps(f, { speech: () => okSpeech(sent) }))["voice.speak"]!({ text: "hola" })
+  check("model speak: refused approval → denied, no read, nothing sent", r.code === "denied" && r.readID === undefined && sent.length === 0, JSON.stringify(r))
+}
+{
+  const sent: SpeechBody[] = []
+  const f = fakes({ config: modelConfig({ model: MODEL }) })
+  const r = await createVoiceHandlers(speakDeps(f, { redactor: () => null, speech: () => okSpeech(sent) }))["voice.speak"]!({ text: "hola" })
+  check("model speak: without apex redaction → error, no system voice, nothing sent", typeof r.error === "string" && /redaction is off/.test(String(r.error)) && r.engine === undefined && sent.length === 0, JSON.stringify(r))
+}
+{
+  const sent: SpeechBody[] = []
+  const none = await createVoiceHandlers(speakDeps(fakes({ config: modelConfig({}) }), { speech: () => okSpeech(sent) }))["voice.speak"]!({ text: "hola" })
+  const bad = await createVoiceHandlers(speakDeps(fakes({ config: modelConfig({ model: "google" }) }), { speech: () => okSpeech(sent) }))["voice.speak"]!({ text: "hola" })
+  check("model speak: no model set → error, nothing sent", none.code === "no-model" && /No speech model is set/.test(String(none.error)) && none.engine === undefined && sent.length === 0, JSON.stringify(none))
+  check("model speak: malformed model → error, nothing sent", bad.code === "bad-model" && /providerID\/modelID/.test(String(bad.error)) && bad.engine === undefined && sent.length === 0, JSON.stringify(bad))
+}
+{
+  const f = fakes({ config: modelConfig({ model: MODEL }) })
+  const handlers = createVoiceHandlers(speakDeps(f, { speech: () => replying([{ status: 500, bytes: new TextEncoder().encode(`echo ${SPOKEN}`) }]) }))
+  const { result: parts, lines } = await captureLogs(async () => readAll(handlers, { text: `Dice ${SPOKEN}` }))
+  const part = parts.parts[0]!
+  check("model HTTP error: the part is an error, no system voice", typeof part.error === "string" && /did not read the text/.test(String(part.error)) && part.audio === undefined && part.engine === undefined, JSON.stringify(part))
+  check("model HTTP error: log has the status and the model ref, never the text", lines.some((l) => l.includes("HTTP 500") && l.includes(MODEL)) && lines.every((l) => !l.includes(SPOKEN)), lines.join(" | "))
+}
+{
+  const f = fakes({ config: modelConfig({ model: MODEL }) })
+  const { parts } = await readAll(createVoiceHandlers(speakDeps(f, { speech: () => replying([null]) })), { text: "hola" })
+  check("model: OpenCode not reachable → part error, no system voice", /not reachable/.test(String(parts[0]?.error)) && parts[0]?.audio === undefined, JSON.stringify(parts[0]))
+}
+{
+  const f = fakes({ config: modelConfig({ model: MODEL }) })
+  const { result: parts, lines } = await captureLogs(() => readAll(createVoiceHandlers(speakDeps(f, { speech: () => replying(["never"]) })), { text: "hola" }))
+  check("model timeout: the part errors at the timeout, no system voice", /did not answer in time/.test(String(parts.parts[0]?.error)), JSON.stringify(parts.parts[0]))
+  check("model timeout: logged with the model ref", lines.some((l) => l.includes("timed out") && l.includes(MODEL)))
+}
+{
+  const sent: SpeechBody[] = []
+  const f = fakes({ config: modelConfig({ model: "google/gemini-3.8-flash-lite-tts", voice: "Kore", speed: 1.1, instructions: "calm" }) })
+  await readAll(createVoiceHandlers(speakDeps(f, { speech: () => okSpeech(sent) })), { text: "Hola mundo", lang: "es" })
+  check(
+    "google body: model, voice, speed, instructions; no format, no language even when es is asked",
+    JSON.stringify(sent[0]) === JSON.stringify({ model: { providerID: "google", id: "gemini-3.8-flash-lite-tts" }, text: "Hola mundo", voice: "Kore", speed: 1.1, instructions: "calm" }),
+    JSON.stringify(sent[0]),
+  )
+}
+{
+  const explicit: SpeechBody[] = []
+  const auto: SpeechBody[] = []
+  const f = fakes({ config: modelConfig({ model: MODEL }) })
+  await readAll(createVoiceHandlers(speakDeps(f, { speech: () => okSpeech(explicit) })), { text: "Hola mundo", lang: "es-ES" })
+  await readAll(createVoiceHandlers(speakDeps(f, { speech: () => okSpeech(auto) })), { text: "Hola mundo", lang: "auto" })
+  check("other provider body: format wav and the explicit language", JSON.stringify(explicit[0]) === JSON.stringify({ model: { providerID: "opencode", id: "kokoro-82m" }, text: "Hola mundo", format: "wav", language: "es" }), JSON.stringify(explicit[0]))
+  check("other provider body: auto sends no language", auto[0]?.format === "wav" && auto[0]?.language === undefined && !("language" in (auto[0] ?? {})), JSON.stringify(auto[0]))
+}
+{
+  const f = fakes({ config: modelConfig({ model: "google/gemini-3.8-flash-lite-tts" }) })
+  const { parts } = await readAll(createVoiceHandlers(speakDeps(f, { speech: () => replying([{ status: 200, bytes: new Uint8Array([1, 0, 2, 0]) }]) })), { text: "hola" })
+  const fields = wavFields(decoded(String(parts[0]?.audio)))
+  check("PCM → WAV: Google's raw PCM is wrapped as 24 kHz mono 16-bit", parts[0]?.mime === "audio/wav" && fields.riff === "RIFF" && fields.rate === 24000 && fields.channels === 1 && fields.bits === 16 && fields.dataSize === 4 && fields.length === 48, JSON.stringify(fields))
+}
+{
+  const wav = wavWith(pcmFmt(16000), new Uint8Array([9, 0, 8, 0, 7, 0, 6, 0]))
+  const f = fakes({ config: modelConfig({ model: MODEL }) })
+  const { parts } = await readAll(createVoiceHandlers(speakDeps(f, { speech: () => replying([{ status: 200, bytes: wav }]) })), { text: "hola" })
+  check("WAV passthrough: the provider's WAV is returned as it came", parts[0]?.mime === "audio/wav" && Buffer.from(String(parts[0]?.audio), "base64").equals(Buffer.from(wav)))
+}
+{
+  const f = fakes({ config: modelConfig({ model: "google/gemini-3.8-flash-lite-tts" }) })
+  const sent: SpeechBody[] = []
+  const { speak, parts } = await readAll(createVoiceHandlers(speakDeps(f, { speech: () => replying([{ status: 200, bytes: new Uint8Array(4).fill(1) }], sent) })), { text: LONG })
+  const joinedText = sent.map((body) => body.text).join(" ").replace(/\s+/g, " ")
+  check("parts: long text is several requests, one per part, the whole text in order", sent.length > 1 && speak.parts === sent.length && joinedText === LONG.replace(/\s+/g, " "), `${sent.length} requests`)
+  check("parts: every part is its own playable WAV", parts.length === sent.length && parts.every((p) => wavFields(decoded(String(p.audio))).dataSize === 4 && p.mime === "audio/wav"))
+}
+{
+  const f = fakes({ config: modelConfig({ model: MODEL }) })
+  const mp3 = new Uint8Array([0x49, 0x44, 0x33, 0, 0, 0, 0, 0, 0, 0])
+  const wav = wavWith(pcmFmt(24000), new Uint8Array(4))
+  let n = 0
+  const mixed: SpeechPort = {
+    async speak() {
+      return { status: 200, bytes: n++ % 2 === 0 ? mp3 : wav }
+    },
+    async models() {
+      return null
+    },
+  }
+  const { parts } = await readAll(createVoiceHandlers(speakDeps(f, { speech: () => mixed })), { text: LONG })
+  check("mixed formats: each part plays with its own MIME (no joining needed)", parts.length > 1 && parts[0]?.mime === "audio/mpeg" && parts[1]?.mime === "audio/wav", JSON.stringify(parts.slice(0, 2).map((p) => p.mime)))
+}
+{
+  const f = fakes({ config: modelConfig({ model: MODEL }) })
+  const mp3 = new Uint8Array([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0, 1])
+  const { parts } = await readAll(createVoiceHandlers(speakDeps(f, { speech: () => replying([{ status: 200, bytes: mp3 }]) })), { text: "hola" })
+  check("MP3 reply: kept as audio/mpeg", parts[0]?.mime === "audio/mpeg")
+}
+{
+  // Consent: asked on the first read of a session; later reads of that session do not ask; another session does.
+  const f = fakes({ config: modelConfig({ model: MODEL }) })
+  const handlers = createVoiceHandlers(speakDeps(f, { speech: () => okSpeech() }))
+  await handlers["voice.speak"]!({ text: "uno", sessionID: "ses_a", directory: "/p" })
+  await handlers["voice.speak"]!({ text: "dos", sessionID: "ses_a", directory: "/p" })
+  check("consent: a second read in the same session is not asked again", f.approvals === 1, `asked ${f.approvals} times`)
+  await handlers["voice.speak"]!({ text: "tres", sessionID: "ses_b", directory: "/p" })
+  check("consent: another session is asked", f.approvals === 2, `asked ${f.approvals} times`)
+}
+{
+  // Consent is per session and speech model: the same session with another model asks again.
+  let model = MODEL
+  const f = fakes({ config: modelConfig({ model: MODEL }) })
+  const handlers = createVoiceHandlers({ ...speakDeps(f, { speech: () => okSpeech() }), config: () => modelConfig({ model }) as never })
+  await handlers["voice.speak"]!({ text: "uno", sessionID: "ses_m", directory: "/p" })
+  await handlers["voice.speak"]!({ text: "dos", sessionID: "ses_m", directory: "/p" })
+  check("consent model: same session and model is asked once", f.approvals === 1, `asked ${f.approvals} times`)
+  model = "other/speech-model"
+  await handlers["voice.speak"]!({ text: "tres", sessionID: "ses_m", directory: "/p" })
+  check("consent model: a new speech model in the same session asks again", f.approvals === 2, `asked ${f.approvals} times`)
+}
+{
+  // Consent asked per session is also what the approval text names: the model, and redacted text.
+  const asked: Array<{ sessionID: string; purpose?: string; model?: string }> = []
+  const f = fakes({ config: modelConfig({ model: MODEL }) })
+  const deps = speakDeps(f, { speech: () => okSpeech() })
+  const handlers = createVoiceHandlers({ ...deps, approve: async (request) => (asked.push({ sessionID: request.sessionID, purpose: request.purpose, model: request.model }), "once") })
+  await handlers["voice.speak"]!({ text: "hola", sessionID: "ses_x", directory: "/p" })
+  check("consent: asked as read-aloud, naming the model", asked[0]?.purpose === "read-aloud" && asked[0]?.model === MODEL && asked[0]?.sessionID === "ses_x", JSON.stringify(asked))
+}
+{
+  // Prefetch: two asks for the same part share one generation.
+  const sent: SpeechBody[] = []
+  const f = fakes({ config: modelConfig({ model: MODEL }) })
+  const handlers = createVoiceHandlers(speakDeps(f, { speech: () => okSpeech(sent) }))
+  const speak = (await handlers["voice.speak"]!({ text: LONG })) as Reply
+  const [first, second] = await Promise.all([handlers["voice.part"]!({ readID: speak.readID, index: 0 }), handlers["voice.part"]!({ readID: speak.readID, index: 0 })])
+  check("store: a part asked twice while in flight is generated once", sent.length === 1 && JSON.stringify(first) === JSON.stringify(second))
+  await handlers["voice.part"]!({ readID: speak.readID, index: 0 })
+  check("store: a part is not kept once served (its audio is large): asked again, generated again", sent.length === 2, `${sent.length} requests`)
+}
+{
+  // Store: TTL expiry frees the read.
+  const f = fakes({ config: modelConfig({ model: MODEL }) })
+  const handlers = createVoiceHandlers(speakDeps(f, { speech: () => okSpeech(), readTtlMs: 30 }))
+  const speak = (await handlers["voice.speak"]!({ text: "Hola mundo." })) as Reply
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  const late = (await handlers["voice.part"]!({ readID: speak.readID, index: 0 })) as Reply
+  check("store: a read past its TTL is gone", late.code === "gone" && late.error === "the read has ended", JSON.stringify(late))
+}
+{
+  // Store: the cap keeps the newest reads; the oldest is gone.
+  const f = fakes({ config: modelConfig({ model: MODEL }) })
+  const handlers = createVoiceHandlers(speakDeps(f, { speech: () => okSpeech() }))
+  const ids: string[] = []
+  for (let i = 0; i < 9; i++) ids.push(String(((await handlers["voice.speak"]!({ text: `Hola ${i}.`, sessionID: `ses_${i}` })) as Reply).readID))
+  const oldest = (await handlers["voice.part"]!({ readID: ids[0], index: 0 })) as Reply
+  const newest = (await handlers["voice.part"]!({ readID: ids[8], index: 0 })) as Reply
+  check("store: the ninth read ends the oldest; the newest still plays", oldest.code === "gone" && newest.audio !== undefined, JSON.stringify(oldest))
+}
+{
+  // Store: the last part frees the read.
+  const f = fakes({ config: modelConfig({ model: MODEL }) })
+  const handlers = createVoiceHandlers(speakDeps(f, { speech: () => okSpeech() }))
+  const { speak, parts } = await readAll(handlers, { text: "Hola mundo." })
+  const again = (await handlers["voice.part"]!({ readID: speak.readID, index: 0 })) as Reply
+  check("store: the last part ends the read", parts.length === 1 && parts[0]?.audio !== undefined && again.code === "gone")
+}
+{
+  // Store: voice.stop ends the read and aborts its request in flight.
+  const signals: AbortSignal[] = []
+  const hanging: SpeechPort = {
+    async speak(_body, signal) {
+      signals.push(signal)
+      return new Promise(() => {})
+    },
+    async models() {
+      return null
+    },
+  }
+  const f = fakes({ config: modelConfig({ model: MODEL }) })
+  const handlers = createVoiceHandlers(speakDeps(f, { speech: () => hanging }))
+  const speak = (await handlers["voice.speak"]!({ text: "Hola mundo." })) as Reply
+  const pending = handlers["voice.part"]!({ readID: speak.readID, index: 0 })
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  const stopped = (await handlers["voice.stop"]!({ readID: speak.readID })) as Reply
+  check("stop: answers stopped true and the request in flight is aborted", stopped.stopped === true && signals[0]?.aborted === true)
+  const part = (await pending) as Reply
+  check("stop: the part asked before the stop answers an error, not audio", typeof part.error === "string" && part.audio === undefined)
+  const late = (await handlers["voice.part"]!({ readID: speak.readID, index: 1 })) as Reply
+  check("stop: a part asked after the stop is gone", late.code === "gone")
+  check("stop: a second stop of the same read answers stopped false", ((await handlers["voice.stop"]!({ readID: speak.readID })) as Reply).stopped === false)
+}
+
+// ===========================================================================
 console.log("\n## Daemon route")
 
 {
   const r = await voiceRoute("POST", "/workbench/voice/nope", {})
   check("route: unknown voice path → null", r === null)
   check("route: GET on transcribe → null", (await voiceRoute("GET", "/workbench/voice/transcribe", {})) === null)
-  const viaWb = await workbenchRoute("POST", "/workbench/voice/transcribe", {})
+  const offWb = await workbenchRoute("POST", "/workbench/voice/transcribe", {})
+  check("route: without workbench:true the voice lane answers 404", offWb?.status === 404)
+  const viaWb = await workbenchRoute("POST", "/workbench/voice/transcribe", { workbench: true })
   check("route: workbenchRoute sends /workbench/voice/ to the voice lane", viaWb !== null && viaWb.status === 200)
   check("route: other workbench lanes keep their own paths", (await workbenchRoute("POST", "/workbench/embed/x", {})) === null)
 }
@@ -270,8 +566,10 @@ console.log("\n## Daemon route")
   check("route: missing key → no-key reply, status 200", r?.status === 200 && (r.body as Record<string, unknown>).code === "no-key")
 }
 {
-  const r = await voiceRoute("POST", "/workbench/voice/transcribe", { engine: "local-whisper", key: DG_KEY, audio: ONE_SECOND_B64, rate: 16000 })
+  const r = await voiceRoute("POST", "/workbench/voice/transcribe", { engine: "whisper-xyz", key: DG_KEY, audio: ONE_SECOND_B64, rate: 16000 })
   check("route: unknown engine → unsupported", (r?.body as Record<string, unknown>)?.code === "unsupported")
+  const local = await voiceRoute("POST", "/workbench/voice/transcribe", { engine: "local-whisper", audio: ONE_SECOND_B64, rate: 16000 })
+  check("route: local-whisper without consent and no runtime → runtime-missing, no install", (local?.body as Record<string, unknown>)?.code === "runtime-missing")
 }
 {
   const r = await voiceRoute("POST", "/workbench/voice/transcribe", { engine: "deepgram", key: DG_KEY, audio: "A".repeat(1_100_000), rate: 16000 })

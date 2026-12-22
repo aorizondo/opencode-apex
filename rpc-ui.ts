@@ -35,10 +35,15 @@ const PLAN_UPDATED = {
   additionalProperties: true,
 }
 
-/** `cred.claim`: la UI que reclama la petición. Solo esa respuesta lleva el token (y los valores a mostrar). */
+/**
+ * `cred.claim`: la UI que reclama la petición. Solo esa respuesta lleva el token (y los valores a mostrar).
+ * `instance` (opcional): la instancia de presencia de la UI (`ui.presence`); sin ella, la reclamación es anónima.
+ */
 const CRED_CLAIM_INPUT = {
   type: OBJECT,
-  properties: { requestID: { type: STRING } },
+  // No `pattern` here: OpenCode's RPC validator refuses schemas with patterns (rpc.invalid_input "Patterns may block
+  // validation and are disabled"). core/cred-ui.ts `validInstance` checks the shape instead.
+  properties: { requestID: { type: STRING }, instance: { type: STRING } },
   required: ["requestID"],
   additionalProperties: true,
 }
@@ -60,6 +65,22 @@ const CRED_CANCEL_INPUT = {
   type: OBJECT,
   properties: { requestID: { type: STRING }, token: { type: STRING } },
   required: ["requestID", "token"],
+  additionalProperties: true,
+}
+
+/** `cred.release`: como cancel, con la instancia de la UI que devuelve su reclamación (opcional). */
+const CRED_RELEASE_INPUT = {
+  type: OBJECT,
+  properties: { requestID: { type: STRING }, token: { type: STRING }, instance: { type: STRING } },
+  required: ["requestID", "token"],
+  additionalProperties: true,
+}
+
+/** `cred.pending`: la carpeta (y la sesión, si se da) de la ventana que se abre o se recarga. */
+const CRED_PENDING_INPUT = {
+  type: OBJECT,
+  properties: { directory: { type: STRING }, sessionID: { type: STRING } },
+  required: ["directory"],
   additionalProperties: true,
 }
 
@@ -183,7 +204,9 @@ export const UI_RPC_DEFINITION = {
     /** `{ requestID, token }` → `{ status: cancelled }` o `{ error }`. */
     "cred.cancel": { input: CRED_CANCEL_INPUT, output: ANY },
     /** `{ requestID, token }` → `{ status: released }` o `{ error }`. Devuelve la reclamación: no cierra la petición. */
-    "cred.release": { input: CRED_CANCEL_INPUT, output: ANY },
+    "cred.release": { input: CRED_RELEASE_INPUT, output: ANY },
+    /** `{ directory, sessionID? }` → `{ requests }`: peticiones abiertas (formato de `cred.request`). Sin valores, token, enlace ni código. */
+    "cred.pending": { input: CRED_PENDING_INPUT, output: ANY },
     /** `{ client, instance, sessionID?, directory?, focused, activeAt }` → `{ status: ok }` o `{ error }`. Presencia de la UI (core/ui-presence.ts): sin valores. */
     "ui.presence": { input: PRESENCE_INPUT, output: ANY },
     /** `{}` → `{ entries, sections, watcher, files }` (ajustes sin valores; docs/SETTINGS.md). */
@@ -208,6 +231,9 @@ export const UI_RPC_DEFINITION = {
     "cred.list": { input: ANY, output: ANY },
     // --- Workbench (docs/design/WORKBENCH.md §2). Phase 0: every method except plan.gantt answers
     // `{ error: "not implemented", code: "not-implemented" }` (core/wb-*-rpc.ts). Input shapes are in those files.
+    // While `workbench.enabled` is off, every method below answers `{ error, code: "disabled" }` (core/workbench-gate.ts).
+    /** `{}` → `{ enabled }`: the workbench switch. Always answers; the GUI and TUI read it to decide what to show. */
+    "workbench.status": { input: ANY, output: ANY },
     /** `{ sessionID }` → `{ rootID, t0, t1, ticks, rows }`: Gantt layout of the plan (core/plan-gantt.ts), or `{ error, code: "no-plan" }`. */
     "plan.gantt": { input: SESSION_INPUT, output: ANY },
     /** `{ days, projectID? }` → `{ window, freshness, totals }` (usage store, W1). */
@@ -228,7 +254,9 @@ export const UI_RPC_DEFINITION = {
     "maint.act": { input: ANY, output: ANY },
     /** `{ days }` → `{ rows, shadow }` (W5). */
     "maint.history": { input: ANY, output: ANY },
-    /** `{ scope, q?, state?, sort? }` → `{ entries }` (W10). */
+    /** `{ sessionID, verdict, ... }` (w) → `{ status, verdict, reviewOf }`: the person's verdict on a shadow detection (W5). */
+    "maint.review": { input: ANY, output: ANY },
+    /** `{ scope, q?, state?, sort?, limit? }` → `{ entries, total, scopeApplied }` (W10; limit 1..1000, default 100). */
     "memory.list": { input: ANY, output: ANY },
     /** `{ id }` → one memory entry (W10). */
     "memory.get": { input: ANY, output: ANY },
@@ -246,6 +274,8 @@ export const UI_RPC_DEFINITION = {
     "memory.embeddings.status": { input: ANY, output: ANY },
     /** `{}` → `{ lexical, hybrid, p95Ms, gate }` (W14). */
     "memory.embeddings.eval": { input: ANY, output: ANY },
+    /** `{}` → `{ removed, runtime }`: deletes the local embeddings runtime; recall stays lexical (W14). */
+    "memory.embeddings.remove": { input: ANY, output: ANY },
     /** `{ status?, kind? }` → `{ items }` (W12). */
     "proposals.list": { input: ANY, output: ANY },
     /** `{ id, decision }` (w) → `{ status }` (W12). */
@@ -256,8 +286,14 @@ export const UI_RPC_DEFINITION = {
     "voice.status": { input: ANY, output: ANY },
     /** `{ audio, rate, lang? }` (base64 PCM16) → `{ text }` (V1). */
     "voice.transcribe": { input: ANY, output: ANY },
-    /** `{ text | sessionID+messageID, lang?, voice? }` → `{ audio, engine }`; `audio: null` = use the system voice (V2). */
+    /** `{ text, lang?, voice?, sessionID?, directory? }` → `{ engine: "system", text, lang, rate }` (system voice), or `{ engine: "model", readID, parts, lang }` (speech model: parts are fetched with voice.part). Model failures → `{ error, code }`, never the system voice. */
     "voice.speak": { input: ANY, output: ANY },
+    /** `{ readID, index }` → `{ audio, mime }` (base64, one part of a model read), or `{ error, code }`. The last part ends the read. */
+    "voice.part": { input: ANY, output: ANY },
+    /** `{ readID }` → `{ stopped }`: ends a model read and aborts its requests. */
+    "voice.stop": { input: ANY, output: ANY },
+    /** `{ directory? }` → `{ models: [{ ref: "providerID/modelID", name }] }`: the speech models OpenCode connects (for voice.tts.model). */
+    "voice.models": { input: ANY, output: ANY },
   },
   events: {
     /** Tras cada commit correcto del plan de una raíz: `{ rootID, version }`. Solo en vivo (no se repite). */
@@ -322,9 +358,11 @@ export interface CredClaimGranted {
   items?: { name: string; field: string }[]
   options?: { id: string; label: string }[]
   writesCheckbox?: boolean
+  /** Una página o un formulario del móvil sigue abierto: contestar aquí lo cierra («A phone page is also open»). */
+  phoneOpen?: boolean
 }
 
-/** Respuesta de `cred.claim`: `claimed` (already 4 UIs hold it), `fallback` (formulario abierto), `gone`. */
+/** Respuesta de `cred.claim`: `claimed` (already 4 UIs hold it), `fallback` (no emitido desde 2.4: se concede siempre), `gone`. */
 export type CredClaimOutput = CredClaimGranted | { status: "claimed" | "fallback" | "gone" } | { error: string }
 
 export type PlanStepStatus = "pending" | "in-progress" | "delivered" | "blocked" | "failed" | "skipped"

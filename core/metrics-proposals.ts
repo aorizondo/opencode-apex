@@ -7,15 +7,30 @@
  *     `MIN_CONCLUSION_N` attempts (§13 risk 1; canary data does not exist yet, F4).
  *   - A challenger is proposed only when its 80 % interval lies entirely above the first candidate's.
  *   - Proposals are text for Build's note. Nothing is applied: Antonio decides with `apex_swarm_models`
- *     action `set`.
+ *     action `set`. The structured form (`routeFindings`) feeds the proposals engine (WORKBENCH D10, W12).
  */
 
-import { cellOf, classRate, MIN_CONCLUSION_N, type Cell, type Done } from "./metrics-stats.js"
+import { cellOf, classRate, MIN_CONCLUSION_N, posterior, type Cell, type Done } from "./metrics-stats.js"
 
 export interface TierCandidates {
   readonly tier: string
   /** `provider/model#variant`, in order (the config format of swarm tiers). */
   readonly candidates: readonly string[]
+}
+
+/** One tier proposal with its data, for the proposals engine. */
+export interface RouteFinding {
+  readonly tier: string
+  /** The challenger first, then the rest in config order. */
+  readonly order: readonly string[]
+  /** The candidate in use that the challenger would displace. */
+  readonly displaced: string
+  /** Lower bound of the displaced candidate's 80 % interval: the bar a promoted member must not fall under. */
+  readonly displacedLo: number
+  /** Attempts of the challenger, and the class rate used as prior. */
+  readonly n: number
+  readonly m: number
+  readonly text: string
 }
 
 /** `p/m#high` → `p/m|high`, the key of a member without its role (`role|p/m|high`). */
@@ -32,10 +47,10 @@ function describe(ref: string, cell: Cell): string {
   return `${ref} ${cell.k} of ${cell.n} first-try (80%: ${pct(cell.lo)}-${pct(cell.hi)}%)${calib}${cost}`
 }
 
-/** One line per tier with a proposal. Empty if no tier has a challenger with clear data. */
-export function tierProposals(items: readonly Done[], tiers: readonly TierCandidates[]): string[] {
+/** Structured tier proposals with their data. Empty if no tier has a challenger with clear data. */
+export function routeFindings(items: readonly Done[], tiers: readonly TierCandidates[]): RouteFinding[] {
   const m = classRate(items)
-  const out: string[] = []
+  const out: RouteFinding[] = []
   for (const { tier, candidates } of tiers) {
     const rows = candidates.map((ref) => {
       const key = keyOf(ref)
@@ -50,9 +65,32 @@ export function tierProposals(items: readonly Done[], tiers: readonly TierCandid
       .flatMap((row) => (row.cell && row.cell.n >= MIN_CONCLUSION_N && row.cell.lo > firstCell.hi ? [{ ref: row.ref, cell: row.cell }] : []))
       .sort((a, b) => b.cell.mean - a.cell.mean)[0]
     if (!best) continue
-    out.push(`tier ${tier}: put ${best.ref} first, keep ${first.ref} as fallback. ${describe(best.ref, best.cell)}; ${describe(first.ref, firstCell)}.`)
+    const rest = candidates.filter((ref) => ref !== best.ref)
+    out.push({
+      tier,
+      order: [best.ref, ...rest],
+      displaced: first.ref,
+      displacedLo: firstCell.lo,
+      n: best.cell.n,
+      m,
+      text: `tier ${tier}: put ${best.ref} first, keep ${first.ref} as fallback. ${describe(best.ref, best.cell)}; ${describe(first.ref, firstCell)}.`,
+    })
   }
   return out
+}
+
+/** One line per tier with a proposal. Empty if no tier has a challenger with clear data. */
+export function tierProposals(items: readonly Done[], tiers: readonly TierCandidates[]): string[] {
+  return routeFindings(items, tiers).map((finding) => finding.text)
+}
+
+/**
+ * Posterior of a member's first-try rate from live attempts, for the watch window (WORKBENCH W12): the caller
+ * compares `hi` with the displaced bar. Undefined below the change-rule minimum (§10).
+ */
+export function watchInterval(k: number, n: number, m: number): { lo: number; hi: number; mean: number } | undefined {
+  if (n < MIN_CONCLUSION_N) return undefined
+  return posterior(k, n, m)
 }
 
 /** Note for Build: the proposals, and that they wait for Antonio. Empty if there are none. */

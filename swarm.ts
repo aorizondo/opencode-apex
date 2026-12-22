@@ -446,6 +446,24 @@ export function catalogFingerprint(catalog: Catalog): string {
   return fingerprint12(lines.join("\n"))
 }
 
+/** Set by the running swarm's register (its `refresh`): re-reads the state file and reloads the agents. */
+let reloadHook: (() => Promise<void>) | undefined
+/** The tiers of the running swarm, set with reloadHook and cleared with it. */
+let liveTiers: readonly Tier[] | undefined
+
+/** The tiers the running swarm uses (roles not disabled). Undefined while the swarm is off or not registered. */
+export function swarmUsedTiers(): readonly Tier[] | undefined {
+  return liveTiers
+}
+
+/**
+ * Re-reads the swarm state file and reloads the agents, as the swarm does when the file changes on disk. The workbench
+ * route proposals call it after an apply or a revert. A no-op while the swarm is off.
+ */
+export function reloadSwarmModels(): Promise<void> {
+  return reloadHook?.() ?? Promise.resolve()
+}
+
 export function register(
   ctx: Plugin.Context,
   options: {
@@ -679,6 +697,14 @@ export function register(
         const disk = readState(stateFile)
         learned = yield* persist((current) => current, { ...learned, blocked: disk.blocked ?? {}, handled: disk.handled ?? [] })
         yield* applyNow
+      }),
+    )
+    reloadHook = () => Effect.runPromise(refresh)
+    liveTiers = usedTiers
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        reloadHook = undefined
+        liveTiers = undefined
       }),
     )
 

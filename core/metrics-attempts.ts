@@ -36,6 +36,7 @@ import {
 import { cardFromView } from "./metrics-cards.js"
 import { countStat } from "./tour-stats.js"
 
+
 export interface AttemptRef {
   attemptID: string
   rootID: string
@@ -135,8 +136,10 @@ export class AttemptTracker {
     const expectedMin = input.line.expectedMin
     const size = sizeOf(expectedMin)
     const rationale = scrubText(input.line.rationale, 120)
-    const fingerprints = fingerprintsOf(input.role)
-    const briefTpl = briefTemplate(input.brief)
+    // Panel segments (promptHash, briefTpl, catalogFP) are the workbench's recording (WORKBENCH W4): written only when it is on.
+    const recording = attemptRecording()
+    const fingerprints: RoleFingerprints = recording ? fingerprintsOf(input.role) : {}
+    const briefTpl = recording ? briefTemplate(input.brief) : undefined
     this.write({
       t: "open",
       v: LEDGER_VERSION,
@@ -352,4 +355,24 @@ export function sharedTracker(): AttemptTracker {
   const bag = globalThis as Record<symbol, AttemptTracker | undefined>
   if (!bag[CELL]) bag[CELL] = new AttemptTracker(ledgerDirectory())
   return bag[CELL]
+}
+
+/**
+ * Whether the workbench records panel segments (WORKBENCH W4). Process-wide, like the tracker: the plugin instance
+ * that loaded last sets its own switch (index.ts), and its release clears the setting only while it is still the owner.
+ * Unset: off.
+ */
+const RECORDING = Symbol.for("apex.metrics.attempts.recording.v1")
+
+export function setAttemptRecording(on: () => boolean): () => void {
+  const bag = globalThis as Record<symbol, (() => boolean) | undefined>
+  bag[RECORDING] = on
+  return () => {
+    if (bag[RECORDING] === on) bag[RECORDING] = undefined
+  }
+}
+
+function attemptRecording(): boolean {
+  const on = (globalThis as Record<symbol, (() => boolean) | undefined>)[RECORDING]
+  return on?.() === true
 }

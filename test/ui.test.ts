@@ -241,5 +241,55 @@ check("definición RPC de ui con `events`", typeof UI_RPC_DEFINITION.events === 
   check("aprendizaje: «Ninguna» rechaza todas", JSON.stringify(rej) === JSON.stringify({ approve: [], reject: ["prop_1", "prop_2"] }))
 }
 
+console.log("\n[arranque: sesiones de código archivadas]")
+{
+  const { Effect } = await import("effect")
+  const { sweepCodeChildren } = await import(`${APEX}/ui.ts`)
+  const CODE = "apex · secure code"
+  const OLD = 1
+  const YOUNG = Date.now()
+  const rows = [
+    { id: "ses_a", parentID: "ses_p", title: CODE, time: { archived: 5, created: OLD } },
+    { id: "ses_b", parentID: "ses_p", title: CODE, time: { created: OLD } },
+    { id: "ses_c", title: CODE, time: { archived: 5, created: OLD } },
+    { id: "ses_d", parentID: "ses_p", title: "Mi sesión", time: { archived: 5, created: OLD } },
+    { id: "ses_e", parentID: "ses_p", title: CODE, time: { archived: 9, created: OLD } },
+    { id: "ses_f", parentID: "ses_p", title: CODE, time: { archived: 5, created: YOUNG } },
+  ]
+  const listed: Record<string, unknown>[] = []
+  const removed: string[] = []
+  const ctx = {
+    session: {
+      list: (filter: Record<string, unknown>) => {
+        listed.push(filter)
+        return Effect.succeed(rows)
+      },
+      remove: ({ sessionID }: { sessionID: string }) =>
+        Effect.sync(() => {
+          removed.push(sessionID)
+        }),
+    },
+  }
+  const result = await sweepCodeChildren(ctx as never, "/work/project")
+  check("arranque: pide las archivadas del directorio", listed[0]?.archived === true && listed[0]?.directory === "/work/project", listed)
+  check("arranque: borra solo las archivadas con título neutro, padre y más de 15 min", JSON.stringify(removed) === JSON.stringify(["ses_a", "ses_e"]), removed)
+  check("arranque: deja la sesión joven (otro proceso la puede estar usando)", !removed.includes("ses_f"), removed)
+  check("arranque: cuenta encontradas y borradas", result.found === 2 && result.removed === 2, result)
+  const broken = {
+    session: {
+      list: () => Effect.fail(new Error("server down")),
+      remove: () => Effect.void,
+    },
+  }
+  let threw = false
+  let none: { found: number; removed: number } | undefined
+  try {
+    none = await sweepCodeChildren(broken as never, "/work/project")
+  } catch {
+    threw = true
+  }
+  check("arranque: si no puede listar, no lanza y no cuenta nada", !threw && none?.found === 0 && none?.removed === 0, none)
+}
+
 console.log(`\n${passed} ok, ${failed} fallos`)
 if (failed > 0) process.exit(1)

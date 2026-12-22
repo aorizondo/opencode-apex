@@ -60,6 +60,11 @@ export function dropSecrets(type: string, data: Record<string, unknown>): Record
   return data
 }
 
+/** Payload de un evento nativo de OpenCode antes de entrar al bus en memoria (index.ts): sin secretos. */
+export function opencodeBusPayload(type: string, data: Record<string, unknown>): Record<string, unknown> {
+  return dropSecrets(type, data)
+}
+
 /** Aplica `fn` a cada string del valor (no a las claves). Profundidad acotada. */
 export function mapStrings(value: unknown, fn: (text: string) => string, depth = 0): unknown {
   if (typeof value === "string") return fn(value)

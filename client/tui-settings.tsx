@@ -301,7 +301,14 @@ export function setupSettings(ctx: Context): () => void {
         group: "apex",
         palette: true,
         slash: { name: "apex-settings" },
-        run: () => ctx.ui.router.navigate({ type: "plugin", name: PAGE }),
+        // Experimental: the page opens only while `workbench.enabled` is on (core/workbench-gate.ts); otherwise a toast says so.
+        run: () =>
+          void Promise.resolve(apex()["workbench.status"]({}, { location: ctx.location }))
+            .then((out) => {
+              if ((out as { enabled?: unknown }).enabled === true) ctx.ui.router.navigate({ type: "plugin", name: PAGE })
+              else ctx.ui.toast.show({ message: "/apex-settings is experimental: set workbench.enabled to true", variant: "warning" })
+            })
+            .catch(() => ctx.ui.toast.show({ message: "/apex-settings: the apex server did not answer", variant: "warning" })),
       },
     ],
   }))

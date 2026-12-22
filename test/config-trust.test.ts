@@ -8,7 +8,7 @@
  */
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
-const { loadApexConfig, resetSensitiveConfigWarnings, SENSITIVE_CONFIG_PATHS, apexConfigSchema } = await import(`${APEX}/core/config.ts`)
+const { loadApexConfig, resetSensitiveConfigWarnings, SENSITIVE_CONFIG_PATHS, apexConfigSchema, isSensitiveConfigPath } = await import(`${APEX}/core/config.ts`)
 const { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs")
 const { tmpdir } = await import("node:os")
 const { join } = await import("node:path")
@@ -340,6 +340,49 @@ console.log("sensitive list")
   check("module switches: guard, advisor, redact, cred, tempAccess, endpoints", ["modules.guard", "modules.advisor", "modules.redact", "modules.cred", "modules.tempAccess", "modules.endpoints"].every(has))
   check("parts: events.server and events.tools", has("events.server") && has("events.tools"))
   check("swarm.stateFile is sensitive", has("swarm.stateFile"))
+  // cred.mobile.allowTyped is retired (2.4): the cred block stays global only, and the key is accepted and ignored
+  // (one warning at load, core/config.ts legacyWarnings).
+  check("cred.mobile.allowTyped is sensitive (cred block, retired key)", isSensitiveConfigPath("cred.mobile.allowTyped"))
+  check("cred.mobile.allowTyped: el esquema lo acepta true y false (configs antiguas validan)", apexConfigSchema.safeParse({ cred: { mobile: { enabled: true, allowTyped: true } } }).success === true && apexConfigSchema.safeParse({ cred: { mobile: { allowTyped: false } } }).success === true)
+  // Workbench: a project file must not raise autonomy, loosen the unattended gate or caps, pick a remote speech
+  // engine or its credential, or point the usage store at another database.
+  const workbench = [
+    "workbench.autonomy",
+    "workbench.unattendedDailyCap",
+    "workbench.watchDays",
+    "maintenance.stuck.mode",
+    "maintenance.stuck.unattendedMinDetections",
+    "maintenance.stuck.unattendedMaxFalsePositives",
+    "maintenance.stuck.maxActionsPerHour",
+    "voice.stt.engine",
+    "voice.stt.credential",
+    "voice.tts.engine",
+    "voice.tts.model",
+    "usage.dbPath",
+    // Recall embeddings (WORKBENCH D9): a mode or model change starts a local download, so global only.
+    "advisor.learn.recall.embeddings.mode",
+    "advisor.learn.recall.embeddings.model",
+  ]
+  for (const path of workbench) check(`${path} is sensitive`, isSensitiveConfigPath(path))
+  check("workbench.enabled stays a project key", !isSensitiveConfigPath("workbench.enabled"))
+}
+
+// 2.4: the Deepgram read-aloud engine and its credential are retired. The keys still load (read as the system voice)
+// and one warning names them (core/config.ts legacyWarnings).
+console.log("retired read-aloud keys: accepted, one warning, system voice")
+{
+  fresh()
+  const c = await load({ options: { voice: { tts: { credential: "dg-cred" } } } })
+  check("retired credential: one legacy warning naming the keys", warnings.filter((w) => w.includes("retired (2.4)") && w.includes("voice.tts.credential")).length === 1)
+  check("retired credential: read-aloud stays the system voice", c.config.voice.tts.engine === "system")
+  fresh()
+  const d = await load({ options: { voice: { enabled: true, tts: { engine: "deepgram" } } } })
+  // The inline engine is a sensitive key (global only): dropped here, so the value stays the default. The mapping
+  // itself (deepgram → system) is asserted on the schema in test/settings-schema.test.ts.
+  check("retired engine deepgram: read as system", d.config.voice.tts.engine === "system")
+  fresh()
+  await load({ options: { voice: { tts: { engine: "model", model: "google/gemini-3.8-flash-lite-tts" } } } })
+  check("model engine: no legacy warning", !warnings.some((w) => w.includes("retired (2.4)")))
 }
 
 console.warn = realWarn

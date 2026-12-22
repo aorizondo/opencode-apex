@@ -21,6 +21,7 @@ import {
 } from "../rpc-ui.js"
 import { setupPlan } from "./tui-plan.js"
 import { setupSettings } from "./tui-settings.js"
+import { openWorkbench, WORKBENCH_PAGE, workbenchPage } from "./tui-workbench.js"
 
 /** Peticiones de credenciales que esta TUI reclamó y aún no ha contestado (para avisar de `cred.settled`). */
 const tuiOpenRequests = new Set<string>()
@@ -37,8 +38,25 @@ export default Plugin.define({
   id: "apex-tui-plan",
   setup(ctx) {
     const apex = () => ctx.client.rpc(UI_RPC_DEFINITION)
+    // This TUI's presence instance (`ui.presence`): its credential claims carry it too (core/cred-ui.ts liveness).
+    const presenceInstance = `tui-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
     const cleanupPlan = setupPlan(ctx)
     const cleanupSettings = setupSettings(ctx)
+    // The workbench page (`apex.workbench`) and `/apex-workbench`: opens only while workbench.enabled is on.
+    const offWorkbench = ctx.ui.router.register({ name: WORKBENCH_PAGE, render: workbenchPage(ctx) })
+    ctx.keymap.layer(() => ({
+      mode: "global",
+      commands: [
+        {
+          id: "apex-tui-workbench.open",
+          title: "apex: workbench",
+          group: "apex",
+          palette: true,
+          slash: { name: "apex-workbench" },
+          run: () => openWorkbench(ctx),
+        },
+      ],
+    }))
 
     // --- Credenciales (core/cred-ui.ts): entrada enmascarada, mostrar y aprobar. El valor llega solo en la
     // respuesta de `cred.claim` y vive en esta caja; al cerrar se envía el acuse o la cancelación y se borra.
@@ -131,6 +149,9 @@ export default Plugin.define({
               {error()}
             </text>
           </Show>
+          <Show when={props.granted.phoneOpen === true}>
+            <text fg={ctx.theme.text.muted}>A phone page is also open; answering here closes it.</text>
+          </Show>
           <text fg={ctx.theme.text.muted} marginTop={1}>
             tab / ↑↓ next field · ←/→ choose option · enter submit · esc cancel
           </text>
@@ -170,9 +191,13 @@ export default Plugin.define({
       )
     }
 
+    /** Descripción de una elección: la del servidor y, si hay una página del móvil abierta, la línea que lo dice. */
+    const phoneDescription = (granted: { description?: string; phoneOpen?: boolean }) =>
+      [granted.phoneOpen === true ? "A phone page is also open; answering here closes it." : undefined, granted.description].filter(Boolean).join("\n")
+
     /** Reclama la petición y abre su caja. Solo la primera UI la obtiene; las demás reciben `claimed`. */
     async function openCredRequest(request: CredRequestEvent): Promise<void> {
-      const reply = (await apex()["cred.claim"]({ requestID: request.requestID }, { location: ctx.location })) as CredClaimOutput
+      const reply = (await apex()["cred.claim"]({ requestID: request.requestID, instance: presenceInstance }, { location: ctx.location })) as CredClaimOutput
       if (!("status" in reply) || reply.status !== "granted") return
       const granted = reply
       const { requestID } = request
@@ -187,7 +212,7 @@ export default Plugin.define({
         // Deny first (the server sends it first): Enter or Esc declines. Only "show" gets the values back.
         const choice = await ctx.ui.dialog.select({
           title: granted.title ?? "Show secrets",
-          options: (granted.options ?? []).map((item) => ({ title: item.label, value: item.id, description: granted.description })),
+          options: (granted.options ?? []).map((item) => ({ title: item.label, value: item.id, description: phoneDescription(granted) })),
         })
         tuiOpenRequests.delete(requestID)
         if (choice !== "show") {
@@ -202,7 +227,7 @@ export default Plugin.define({
       // Aprobación: opciones del servidor; la elección y las escrituras son de la persona.
       const option = await ctx.ui.dialog.select({
         title: granted.title ?? "Approval",
-        options: (granted.options ?? []).map((item) => ({ title: item.label, value: item.id, description: granted.description })),
+        options: (granted.options ?? []).map((item) => ({ title: item.label, value: item.id, description: phoneDescription(granted) })),
       })
       tuiOpenRequests.delete(requestID)
       if (!option) {
@@ -213,9 +238,36 @@ export default Plugin.define({
       await credCall("cred.submit", requestID, token, { option, writes }).catch(() => undefined)
     }
 
+    /** Peticiones que esta TUI está reclamando ahora (una respuesta de `cred.pending` puede llegar a la vez que el evento). */
+    const credInFlight = new Set<string>()
+    /** Un `cred.request` o una petición de `cred.pending`: la misma vía. Una ya abierta o en curso no se reclama otra vez. */
+    function takeCredRequest(request: CredRequestEvent): void {
+      if (tuiOpenRequests.has(request.requestID) || credInFlight.has(request.requestID)) return
+      credInFlight.add(request.requestID)
+      openCredRequest(request)
+        .catch(() => undefined)
+        .finally(() => credInFlight.delete(request.requestID))
+    }
+
+    /** Pide las peticiones abiertas de la carpeta (y de la sesión que se muestra), al abrir la TUI y al cambiar de sesión. */
+    function pendingCred(sessionID?: string): void {
+      const directory = ctx.location?.directory
+      if (!directory) return
+      void Promise.resolve(apex()["cred.pending"]({ directory, ...(sessionID ? { sessionID } : {}) }, { location: ctx.location }))
+        .then((reply) => {
+          const requests = (reply as { requests?: unknown } | undefined)?.requests
+          if (!Array.isArray(requests)) return
+          for (const request of requests) {
+            const item = request as Partial<CredRequestEvent> | undefined
+            if (item?.requestID && item.sessionID) takeCredRequest(item as CredRequestEvent)
+          }
+        })
+        .catch(() => undefined)
+    }
+
     const offCred: unknown = apex().events.on("cred.request", (event) => {
       const data = event?.data as Partial<CredRequestEvent> | undefined
-      if (data?.requestID && data.sessionID) openCredRequest(data as CredRequestEvent).catch(() => undefined)
+      if (data?.requestID && data.sessionID) takeCredRequest(data as CredRequestEvent)
     })
     // `cred.settled`: otra vía (formulario del móvil, GUI) contestó una petición que esta TUI tenía abierta.
     // Su caja se cierra (`dialog.clear`); si la TUI no la cerrara, su respuesta llega como `gone`.
@@ -234,7 +286,6 @@ export default Plugin.define({
     // Presencia (core/ui-presence.ts): la TUI dice qué sesión muestra. La API de la TUI no expone el foco de la
     // terminal, así que se considera en uso mientras muestra una sesión. La ruta se mira cada segundo (sin RPC) y se
     // envía al cambiar, y en cualquier caso cada PRESENCE_EVERY_MS. Solo metadatos.
-    const presenceInstance = `tui-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
     let presenceSession: string | undefined
     let presenceSentAt = 0
     const reportPresence = (force: boolean) => {
@@ -242,6 +293,8 @@ export default Plugin.define({
       const sessionID = route.type === "session" ? route.sessionID : undefined
       const now = Date.now()
       if (!force && sessionID === presenceSession && now - presenceSentAt < PRESENCE_EVERY_MS) return
+      // A session shown now (new, or another one): its open credential requests are asked for, as a window does.
+      if (sessionID !== undefined && sessionID !== presenceSession) pendingCred(sessionID)
       presenceSession = sessionID
       presenceSentAt = now
       void Promise.resolve()
@@ -253,6 +306,7 @@ export default Plugin.define({
         )
         .catch(() => undefined)
     }
+    pendingCred()
     reportPresence(true)
     const presenceTimer = setInterval(() => reportPresence(false), 1_000)
 
@@ -260,6 +314,7 @@ export default Plugin.define({
       clearInterval(presenceTimer)
       cleanupPlan()
       cleanupSettings()
+      offWorkbench()
       if (typeof offCred === "function") (offCred as () => void)()
       if (typeof offSettled === "function") (offSettled as () => void)()
     }

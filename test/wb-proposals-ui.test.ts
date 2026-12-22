@@ -1,0 +1,154 @@
+/**
+ * Proposals tab (WORKBENCH.md W13): the pure model behind the GUI tab (gui/wb-proposals-model.ts) and the TUI copy of
+ * its helpers (client/tui-wb-proposals.tsx). Diff and evidence formatting, the filters, the effective ceiling, why a
+ * proposal waits, which actions a row offers, and the reply in words. No RPC, no UI. Run: bun test/wb-proposals-ui.test.ts
+ */
+import {
+  autonomyOf,
+  canApprove,
+  canReject,
+  canRevert,
+  describeItem,
+  diffRows,
+  effectiveCeiling,
+  evidenceLines,
+  filterProposals,
+  pendingReason,
+  replyText,
+  toItem,
+  watchText,
+} from "../gui/wb-proposals-model.js"
+type ProposalItem = NonNullable<ReturnType<typeof toItem>>
+
+// Minimal harness (same style as the other wb-*.test.ts scripts).
+const tests: Array<[string, () => unknown]> = []
+const test = (name: string, fn: () => unknown) => {
+  tests.push([name, fn])
+}
+const expect = (actual: any) => {
+  const fail = (what: string): never => {
+    throw new Error(`${what}; got ${JSON.stringify(actual)}`)
+  }
+  return {
+    toBe: (e: unknown) => (Object.is(actual, e) ? undefined : fail(`expected ${JSON.stringify(e)}`)),
+    toEqual: (e: unknown) => (JSON.stringify(actual) === JSON.stringify(e) ? undefined : fail(`expected ${JSON.stringify(e)}`)),
+    toContain: (e: string) => (typeof actual === "string" && actual.includes(e) ? undefined : fail(`expected text containing ${e}`)),
+  }
+}
+
+const item = (over: Partial<ProposalItem> = {}): ProposalItem => ({
+  id: "p1",
+  kind: "route",
+  mode: null,
+  ceiling: "supervised",
+  evidence: "route tier 2 wins\n\nn=20",
+  diff: "+ haiku > gpt\n- gpt > haiku",
+  status: "pending",
+  watch: null,
+  ...over,
+})
+
+test("toItem keeps proposals and drops anything else", () => {
+  expect(toItem(null)).toBe(undefined)
+  expect(toItem({ id: "x", kind: "nope", status: "pending" })).toBe(undefined)
+  expect(toItem({ id: "x", kind: "memory", status: "gone" })).toBe(undefined)
+  const kept = toItem({ id: "x", kind: "memory", status: "applied", mode: "unattended", ceiling: "unattended", watch: { until: 5, revertProposed: true } })
+  expect(kept?.mode).toBe("unattended")
+  expect(kept?.ceiling).toBe("unattended")
+  expect(kept?.watch).toEqual({ until: 5, revertProposed: true })
+  expect(toItem({ id: "y", kind: "route", status: "pending" })?.ceiling).toBe("supervised")
+})
+
+test("filterProposals filters by status and kind, keeping order", () => {
+  const items = [item({ id: "a" }), item({ id: "b", status: "applied" }), item({ id: "c", kind: "memory" })]
+  expect(filterProposals(items, { status: "all", kind: "all" }).map((i) => i.id)).toEqual(["a", "b", "c"])
+  expect(filterProposals(items, { status: "pending", kind: "all" }).map((i) => i.id)).toEqual(["a", "c"])
+  expect(filterProposals(items, { status: "all", kind: "memory" }).map((i) => i.id)).toEqual(["c"])
+  expect(filterProposals(items, { status: "rejected", kind: "all" }).length).toBe(0)
+})
+
+test("effectiveCeiling is the lower of the proposal ceiling and autonomy; manual gives none", () => {
+  expect(effectiveCeiling("unattended", "manual")).toBe(undefined)
+  expect(effectiveCeiling("supervised", "unattended")).toBe("supervised")
+  expect(effectiveCeiling("unattended", "supervised")).toBe("supervised")
+  expect(effectiveCeiling("unattended", "unattended")).toBe("unattended")
+})
+
+test("autonomyOf reads workbench.autonomy from a settings.get reply", () => {
+  const reply = { entries: [{ path: "workbench.enabled", value: true }, { path: "workbench.autonomy", value: "unattended" }] }
+  expect(autonomyOf(reply)).toBe("unattended")
+  expect(autonomyOf({ entries: [{ path: "workbench.autonomy", default: "supervised" }] })).toBe("supervised")
+  expect(autonomyOf({ entries: [{ path: "workbench.autonomy", value: "bogus" }] })).toBe(undefined)
+  expect(autonomyOf({})).toBe(undefined)
+})
+
+test("diffRows tags added and removed lines and counts the rest", () => {
+  const rows = diffRows("+ a\n\n- b\nc\nd", 3)
+  expect(rows.rows).toEqual([
+    { text: "+ a", tone: "add" },
+    { text: "- b", tone: "del" },
+    { text: "c", tone: "plain" },
+  ])
+  expect(rows.hidden).toBe(1)
+  expect(diffRows("").rows.length).toBe(0)
+})
+
+test("evidenceLines trims, drops blank lines and counts the cut", () => {
+  const ev = evidenceLines("  one \n\n two\nthree", 2)
+  expect(ev.lines).toEqual(["one", "two"])
+  expect(ev.hidden).toBe(1)
+})
+
+test("watchText says what the watch window is doing", () => {
+  const now = Date.UTC(2026, 11, 21)
+  expect(watchText(null, now)).toBe(undefined)
+  expect(watchText({ until: now - 1, revertProposed: false }, now)).toContain("closed")
+  expect(watchText({ until: now + 86400000, revertProposed: true }, now)).toContain("revert proposed")
+  expect(watchText({ until: now + 86400000, revertProposed: false }, now)).toContain("2026-12-22")
+})
+
+test("pendingReason explains why a pending proposal does not apply by itself", () => {
+  expect(pendingReason(item({ kind: "userFile" }), "unattended")).toContain("apply it yourself")
+  expect(pendingReason(item(), "manual")).toContain("viewer only")
+  expect(pendingReason(item({ ceiling: "supervised" }), "unattended")).toContain("ceiling is supervised")
+  expect(pendingReason(item({ ceiling: "unattended" }), "unattended")).toContain("waits for you")
+  expect(pendingReason(item({ status: "applied" }), "supervised")).toBe(undefined)
+})
+
+test("row actions: approve only when pending, not user files, not manual; revert only when applied", () => {
+  expect(canApprove(item(), "supervised")).toBe(true)
+  expect(canApprove(item({ kind: "userFile" }), "supervised")).toBe(false)
+  expect(canApprove(item(), "manual")).toBe(false)
+  expect(canApprove(item({ status: "rejected" }), "supervised")).toBe(false)
+  expect(canReject(item())).toBe(true)
+  expect(canReject(item({ status: "applied" }))).toBe(false)
+  expect(canRevert(item({ status: "applied" }))).toBe(true)
+  expect(canRevert(item())).toBe(false)
+})
+
+test("replyText shows the server's words: error, status, or no answer", () => {
+  expect(replyText({ error: "workbench.autonomy is manual: viewer only", code: "manual" })).toBe("workbench.autonomy is manual: viewer only")
+  expect(replyText({ status: "applied" })).toBe("Status: applied")
+  expect(replyText({})).toBe("Done.")
+})
+
+test("describeItem shows configured autonomy next to the effective ceiling", () => {
+  const d = describeItem(item({ ceiling: "unattended" }), "manual", Date.now())
+  expect(d.autonomy).toBe("workbench.autonomy: manual")
+  expect(d.ceiling).toBe("ceiling unattended · effective none (manual)")
+  expect(d.pending).toContain("viewer only")
+  expect(describeItem(item(), undefined, Date.now()).ceiling).toBe("ceiling supervised")
+})
+
+let failed = 0
+for (const [name, fn] of tests) {
+  try {
+    await fn()
+    console.log(`ok   ${name}`)
+  } catch (error) {
+    failed++
+    console.log(`FAIL ${name}: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+console.log(`${tests.length - failed}/${tests.length} passed`)
+if (failed > 0) process.exit(1)

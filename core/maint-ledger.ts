@@ -4,7 +4,12 @@
  * `dir` is a parameter: the watcher passes the apex state directory.
  *
  * `result`: "ok" (executed), "shadow" (simulated, mode shadow), "pending" (waiting for the person),
- * or "error: <message>". The stuck rules count "ok" and "shadow" rows with `wouldAct` as done.
+ * "gated" (unattended, shadow gate closed), or "error: <message>". The stuck rules count "ok" and "shadow" rows
+ * with `wouldAct` as done.
+ * Review rows (`maint.review`): mode "review", `reviewOf` = the shadow row's `at`, `signal`/`rung`/`target` copied from
+ * that row, `result` = the verdict ("true-positive" or "false-positive"). A detection is identified by
+ * sessionID + at + signal + rung + target (`detectionKey`, stuck-rules.ts). The latest review of a detection counts.
+ * Reviews written before this key (sessionID + at) are read the same way: they carry the copied fields.
  */
 
 import { appendFileSync, mkdirSync, readdirSync, readFileSync } from "node:fs"
@@ -27,6 +32,8 @@ export interface MaintEntry {
   wouldAct: boolean
   result: string
   target?: string
+  /** Review rows only: the `at` of the shadow row they judge. */
+  reviewOf?: number
 }
 
 /** `YYYY-MM` in UTC. */

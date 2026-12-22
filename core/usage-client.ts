@@ -25,7 +25,7 @@ export interface UsageSettings {
 
 export const DEFAULT_USAGE_SETTINGS: UsageSettings = { dbPath: "auto", rollupMinutes: 10 }
 
-export type UsageMethod = "summary" | "models" | "tools" | "timeseries" | "audit"
+export type UsageMethod = "summary" | "models" | "tools" | "failures" | "timeseries" | "audit" | "sessions" | "stats"
 
 /** Longer than the daemon's own limit (90 s), so the daemon's `timeout` code arrives first. */
 const DEFAULT_TIMEOUT_MS = 100_000
@@ -64,7 +64,8 @@ export function usageClient(options: UsageClientOptions): UsageClient {
         response = await fetch(`http://127.0.0.1:${daemon.info.port}/workbench/usage/${method}`, {
           method: "POST",
           headers: { authorization: `Bearer ${daemon.info.token}`, "content-type": "application/json" },
-          body: JSON.stringify({ ...input, config: settings() }),
+          // `workbench: true`: the daemon route answers 404 without it (daemon/routes.ts); the daemon has no plugin config.
+          body: JSON.stringify({ ...input, config: settings(), workbench: true }),
           signal: AbortSignal.timeout(timeoutMs),
         })
       } catch (error) {

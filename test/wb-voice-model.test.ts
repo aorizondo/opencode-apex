@@ -1,0 +1,135 @@
+/**
+ * Read-aloud pick (gui/voice-model.ts): the newest assistant turn that has text, so a turn with only tool calls does not
+ * stop the strip from reading. Pure: no host, no audio.
+ * Run: bun test/wb-voice-model.test.ts
+ */
+import { BASE64_ALPHABET, base64Decoder, lastSpokenText, modelReadOf, partOf, pickSystemVoice, playableMime, speakOptions, voiceAccepted } from "../gui/voice-model.js"
+
+let passed = 0
+let failed = 0
+const check = (name: string, ok: boolean, detail?: unknown) => {
+  if (ok) {
+    passed++
+    console.log(`  ✓ ${name}`)
+  } else {
+    failed++
+    console.log(`  ✗ ${name}`, detail ?? "")
+  }
+}
+
+console.log("read aloud pick")
+{
+  check("empty transcript reads nothing", lastSpokenText([]) === "")
+  check("newest assistant text is read", lastSpokenText([
+    { role: "user", text: "hola" },
+    { role: "assistant", text: "primera" },
+    { role: "user", text: "otra" },
+    { role: "assistant", text: "segunda" },
+  ]) === "segunda")
+  check(
+    "a newest assistant turn with only tool calls (no text) is skipped",
+    lastSpokenText([
+      { role: "user", text: "pregunta" },
+      { role: "assistant", text: "respuesta previa" },
+      { role: "user", text: "sigue" },
+      { role: "assistant", text: "" },
+    ]) === "respuesta previa",
+  )
+  check(
+    "whitespace-only assistant text counts as no text",
+    lastSpokenText([
+      { role: "assistant", text: "útil" },
+      { role: "assistant", text: "   \n " },
+    ]) === "útil",
+  )
+  check("user turns are never read", lastSpokenText([{ role: "user", text: "solo usuario" }]) === "")
+  check("no assistant text at all reads nothing", lastSpokenText([
+    { role: "assistant", text: "" },
+    { role: "user", text: "x" },
+  ]) === "")
+  check("the text is returned as it is (not trimmed)", lastSpokenText([{ role: "assistant", text: " hola " }]) === " hola ")
+}
+
+console.log("system voice pick (Desktop's SpeakAsync refuses ids with '/', as espeak-ng lists them on Linux)")
+{
+  // `espeak-ng --voices` on Linux without speech-dispatcher: Desktop lists the file ("roa/es") as the id.
+  const espeak = [
+    { id: "gmw/af", locale: "af" },
+    { id: "gmw/en", locale: "en" },
+    { id: "roa/es", locale: "es" },
+  ]
+  check("an espeak id with '/' is refused by the host rule", voiceAccepted("roa/es") === false)
+  check("Spanish on espeak passes the language instead of the file id", pickSystemVoice(espeak, "es") === "es", pickSystemVoice(espeak, "es"))
+  check("English on espeak passes 'en'", pickSystemVoice(espeak, "en") === "en", pickSystemVoice(espeak, "en"))
+  // speech-dispatcher, macOS and Windows ids have no '/': kept as they are.
+  check("a plain id is kept", pickSystemVoice([{ id: "Monica", locale: "es-ES" }], "es") === "Monica")
+  check("an id with spaces is kept", pickSystemVoice([{ id: "Microsoft Helena Desktop", locale: "es-ES" }], "es") === "Microsoft Helena Desktop")
+  check("no voice in the language: the platform default", pickSystemVoice(espeak, "fr" as never) === undefined)
+  check("no voice for es: the platform default", pickSystemVoice([{ id: "gmw/en", locale: "en" }], "es") === undefined)
+  check("auto (no language) picks no voice", pickSystemVoice(espeak, undefined) === undefined)
+  check("refused: leading dash, '..', '\\\\', '?', control, empty, too long", [
+    "-v", "a..b", "a\\b", "a?b", "a\nb", "", "x".repeat(129),
+  ].every((id) => !voiceAccepted(id)))
+  check("accepted: plain names", ["es", "en-us", "Spanish_(Spain)", "Microsoft Helena Desktop"].every(voiceAccepted))
+}
+
+console.log("speak options (Audio.SpeakAsync)")
+{
+  check("voice and rate both set", JSON.stringify(speakOptions("es", 0.85)) === JSON.stringify({ voice: "es", rate: 0.85 }))
+  check("rate only: no voice key", JSON.stringify(speakOptions(undefined, 0.85)) === JSON.stringify({ rate: 0.85 }))
+  check("voice only: no rate key (reply without rate)", JSON.stringify(speakOptions("es", undefined)) === JSON.stringify({ voice: "es" }))
+  check("neither: no options", speakOptions(undefined, undefined) === undefined)
+}
+
+console.log("model reply MIME (Audio.PlayBytesAsync)")
+{
+  check("wav, mpeg and ogg play with their own MIME", playableMime("audio/wav") === "audio/wav" && playableMime("audio/mpeg") === "audio/mpeg" && playableMime("audio/ogg") === "audio/ogg")
+  check("anything else, or none, plays as wav", playableMime("audio/flac") === "audio/wav" && playableMime(undefined) === "audio/wav" && playableMime(3) === "audio/wav")
+}
+
+console.log("model read reply and part reply")
+{
+  check("read start: engine model with readID and parts", JSON.stringify(modelReadOf({ engine: "model", readID: "r1", parts: 3, lang: "es" })) === JSON.stringify({ readID: "r1", parts: 3 }))
+  check("read start: a system reply is not a model read", modelReadOf({ engine: "system", text: "hola" }) === undefined)
+  check("read start: zero parts or no readID is not a model read", modelReadOf({ engine: "model", readID: "r1", parts: 0 }) === undefined && modelReadOf({ engine: "model", parts: 2 }) === undefined)
+  check("read start: an error reply is not a model read", modelReadOf({ error: "x", code: "denied" }) === undefined && modelReadOf(undefined) === undefined)
+  check("part: audio and its playable MIME", JSON.stringify(partOf({ audio: "AAE=", mime: "audio/mpeg" })) === JSON.stringify({ audio: "AAE=", mime: "audio/mpeg" }))
+  check("part: an unknown MIME plays as WAV", JSON.stringify(partOf({ audio: "AAE=", mime: "audio/flac" })) === JSON.stringify({ audio: "AAE=", mime: "audio/wav" }))
+  check("part: an error reply carries its reason", JSON.stringify(partOf({ error: "OpenCode's speech route is not reachable.", code: "provider" })) === JSON.stringify({ error: "OpenCode's speech route is not reachable." }))
+  check("part: no reply at all is an error, not silence", "error" in partOf(undefined) && "error" in partOf({ audio: "" }))
+}
+
+console.log("base64 decoder in steps (Desktop's VM decodes a part's audio a frame at a time)")
+{
+  // The byte i<<2 starts with the 6 bits of i, so its base64 starts with the alphabet's character i.
+  check("the alphabet is the standard one", BASE64_ALPHABET.length === 64 && [...BASE64_ALPHABET].every((ch, i) => Buffer.from([i << 2]).toString("base64")[0] === ch))
+  const decodeAll = (text: string, step: number): Uint8Array => {
+    const decoder = base64Decoder(text)
+    let guard = 0
+    while (!decoder.step(step) && guard++ < 1_000_000) {}
+    return decoder.bytes()
+  }
+  const same = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((v, i) => v === b[i])
+  // About one part of Gemini audio: ~840 KB of PCM.
+  const big = new Uint8Array(840_001)
+  let seed = 7
+  for (let i = 0; i < big.length; i++) {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff
+    big[i] = seed & 255
+  }
+  const text = Buffer.from(big).toString("base64")
+  check("a part decoded in 64K-char steps equals the original", same(decodeAll(text, 65536), big))
+  check("odd step sizes give the same bytes", same(decodeAll(text, 7), big))
+  for (const n of [0, 1, 2, 3, 4, 5]) {
+    const bytes = Uint8Array.from({ length: n }, (_, i) => (i * 37 + 11) & 255)
+    check(`length ${n} with padding round-trips`, same(decodeAll(Buffer.from(bytes).toString("base64"), 3), bytes))
+  }
+  check("line ends and other non-base64 characters are skipped", same(decodeAll("aGVs\nbG8=\r\n", 4), new TextEncoder().encode("hello")))
+  check("step answers true once the text is done", (() => {
+    const d = base64Decoder("aGVsbG8=")
+    return d.step(4) === false && d.step(100) === true
+  })())
+}
+
+console.log(`\n${passed} ✓ · ${failed} ✗`)
+if (failed > 0) process.exit(1)

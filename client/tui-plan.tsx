@@ -212,6 +212,13 @@ export function setupPlan(ctx: Context): () => void {
   // Vista elegida con g: en el almacén del TUI, así sobrevive a reinicios y se sincroniza entre TUIs abiertas.
   const [saved, saveSaved] = ctx.storage.store<{ view: string }>("apex.plan.view", { initial: { view: "list" } })
 
+  // `workbench.enabled` of the server (core/workbench-gate.ts). Off until the server says on.
+  const [switchOn, setSwitchOn] = createSignal(false)
+  const workbenchOn = (): boolean => switchOn()
+  apex()["workbench.status"]({}, { location: ctx.location })
+    .then((out) => setSwitchOn((out as { enabled?: unknown }).enabled === true))
+    .catch(() => setSwitchOn(false))
+
   // Capa del Gantt por raíz. `version` es la versión del plan con la que se pidió; si el plan cambia, se repite.
   const [gantts, setGantts] = createStore<Record<string, { version: number; layout: TuiGanttLayout | null; error?: string }>>({})
 
@@ -484,8 +491,10 @@ export function setupPlan(ctx: Context): () => void {
     const view = () => entry()?.view
     const loaded = () => root() in views
     const steps = () => view()?.steps ?? []
-    const mode = (): PlanMode => parsePlanMode(saved.view)
+    // With the workbench switch off (`workbench.status`) the view stays on the list and g does nothing.
+    const mode = (): PlanMode => (workbenchOn() ? parsePlanMode(saved.view) : "list")
     const cycleMode = (): void => {
+      if (!workbenchOn()) return
       void saveSaved((draft) => {
         draft.view = nextPlanMode(mode())
       })

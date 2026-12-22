@@ -7,7 +7,8 @@
  * decision in the maintenance ledger (core/maint-ledger.ts). By mode:
  *   shadow      records what it would do ("shadow" rows). Nothing else: no action, no alert, no visible text.
  *   supervised  rung 6 is reported (maint.alert, plugin log). Rungs 1-3 are recorded as "pending" for the person.
- *   unattended  rungs 1-3 run (nudge, interrupt, job.cancel quiet). Rung 6 is reported. Rungs 4-5 never run.
+ *   unattended  rungs 1-3 run (nudge, interrupt, job.cancel quiet) only while the shadow ledger passes shadowGate
+ *               (stuck-rules.ts). Rung 6 is reported. Rungs 4-5 never run.
  * The nudge is a synthetic without description (invisible to the person; core/notes.ts). Nothing here answers a
  * permission or a form, and nothing creates a chat message except the nudge.
  */
@@ -25,10 +26,12 @@ import {
   foldSessions,
   resolveOptions,
   RUNG_ACTION,
+  shadowGate,
   type Detection,
   type PendingHuman,
   type Rung,
   type SessionEvidence,
+  type ShadowGate,
   type StuckEvent,
   type StuckOptions,
 } from "./core/stuck-rules.js"
@@ -82,13 +85,18 @@ export interface WatcherDeps {
   server(path: string, method: "GET" | "POST"): Promise<unknown>
   /** Rung 1: a synthetic without description, `resume: false`. */
   nudge(sessionID: string): Promise<void>
-  /** Rung 2: `session.interrupt` with `resume: true`. */
-  interrupt(sessionID: string): Promise<void>
+  /** Rung 2: `session.interrupt` with `resume: true`. False when nothing was running (`interrupted: false`). */
+  interrupt(sessionID: string): Promise<boolean>
   ledgerDir: string
   schedule(run: () => void, ms: number): () => void
   log(level: "info" | "warn", text: string): void
   /** Rung 6 alert: the bus event and the GUI sink. The log line is written by the watcher. */
   alert(payload: Record<string, unknown>): void
+  /**
+   * The switch and the stuck options of the owning plugin instance, read on every pass. Unset: `options` holds for good.
+   * `enabled` false: the pass does nothing (no sessions read, no ledger write, no alert).
+   */
+  live?(): { enabled: boolean; options: StuckOptions }
 }
 
 export interface Watcher {
@@ -114,6 +122,7 @@ interface Snapshot {
   detections: Detection[]
   evidence: Map<string, SessionEvidence>
   jobs: Map<string, string[]>
+  gate: ShadowGate
 }
 
 const str = (v: unknown): string | undefined => (typeof v === "string" && v.length > 0 ? v : undefined)
@@ -160,12 +169,14 @@ export function toStuckEvent(type: unknown, data: unknown, at: number): StuckEve
 
 const keyOf = (e: StuckEvent): string => `${e.type}|${e.at}|${e.sessionID}|${e.id ?? ""}`
 
-function rowsOf(out: unknown): SessionRow[] {
+/** The session rows of one directory. A row that names another directory is skipped (the server filters too). */
+function rowsOf(out: unknown, directory?: string): SessionRow[] {
   const rows: SessionRow[] = []
   for (const item of listOf(out)) {
-    const s = item as { id?: unknown; parentID?: unknown; agent?: unknown; time?: { busy?: unknown; updated?: unknown } }
+    const s = item as { id?: unknown; parentID?: unknown; agent?: unknown; directory?: unknown; time?: { busy?: unknown; updated?: unknown } }
     const id = str(s.id)
     if (!id) continue
+    if (directory !== undefined && s.directory !== undefined && s.directory !== directory) continue
     const parentID = str(s.parentID)
     const updated = millis(s.time?.updated)
     rows.push({
@@ -212,13 +223,22 @@ function resultOf(d: Detection, mode: StuckOptions["mode"]): string {
   if (d.rung === 4 || d.rung === 5) return "pending"
   if (!d.wouldAct) return "suppressed"
   if (d.act) return "ok"
-  return mode === "shadow" ? "shadow" : "pending"
+  if (mode === "shadow") return "shadow"
+  // Unattended rungs 1-3 that did not pass the shadow gate (or the 30 min rule for rung 3): recorded, not counted as done.
+  return mode === "unattended" ? "gated" : "pending"
 }
 
 export function createWatcher(deps: WatcherDeps): Watcher {
-  const o = deps.options
+  // Replaced by the live options at each pass (deps.live); the closures below read the current value.
+  let o = deps.options
   let events: StuckEvent[] = []
   let known = new Set<string>()
+  // The sessions of this directory, from the last session list. The bus carries every project's events: only these pass.
+  let owned = new Set<string>()
+  // Events whose session was not listed yet (a session created since the last tick): held until the next session
+  // list says whether they belong to this directory, then remembered or dropped.
+  const HELD_MAX = 500
+  let heldEvents: Array<{ raw: unknown; at: number }> = []
   const firstSeen = new Map<string, number>()
   const reported = new Map<string, number>()
   const warned = new Set<string>()
@@ -267,7 +287,11 @@ export function createWatcher(deps: WatcherDeps): Watcher {
 
   const perform = async (sessionID: string, rung: Rung, target?: string): Promise<void> => {
     if (rung === 1) return deps.nudge(sessionID)
-    if (rung === 2) return deps.interrupt(sessionID)
+    if (rung === 2) {
+      // `interrupted: false` means nothing was running: not an action, so the ladder does not advance.
+      if (!(await deps.interrupt(sessionID))) throw new Error("nothing was running to interrupt")
+      return
+    }
     if (rung === 3) {
       if (!target) throw new Error("no job to cancel")
       await deps.server(`/api/experimental/job/${encodeURIComponent(target)}/cancel?quiet=true`, "POST")
@@ -305,6 +329,7 @@ export function createWatcher(deps: WatcherDeps): Watcher {
   const backfill = async () => {
     const now = deps.now()
     const rows = await deps.listSessions()
+    owned = new Set(rows.map((r) => r.id))
     const recent = rows.filter((r) => r.busy || (r.updated !== undefined && now - r.updated < WINDOW_MS)).slice(0, BACKFILL_SESSIONS)
     for (const row of recent) {
       const log = await safe<unknown>(() => deps.server(`/api/experimental/session/${encodeURIComponent(row.id)}/log`, "GET"), undefined)
@@ -320,12 +345,30 @@ export function createWatcher(deps: WatcherDeps): Watcher {
 
   const tick = async () => {
     if (stopped || ticking) return
+    // The switch and the mode are read on each pass: with the switch off, or the mode off, the pass does nothing.
+    const live = deps.live?.()
+    if (live) {
+      if (!live.enabled || live.options.mode === "off") return
+      o = live.options
+    }
     ticking = true
     try {
       const now = deps.now()
       prune(now)
       for (const key of [...reported.keys()]) if (now - (reported.get(key) ?? 0) >= DEDUPE_MS) reported.delete(key)
       const rows = await deps.listSessions()
+      owned = new Set(rows.map((r) => r.id))
+      if (heldEvents.length > 0) {
+        const held = heldEvents
+        heldEvents = []
+        for (const item of held) {
+          const raw = (item.raw ?? {}) as { type?: unknown; data?: unknown }
+          const id = str((raw.data as { sessionID?: unknown } | undefined)?.sessionID)
+          if (!id || !owned.has(id)) continue
+          const event = toStuckEvent(raw.type, raw.data, item.at)
+          if (event) remember(event)
+        }
+      }
       const info = new Map(rows.map((r) => [r.id, r] as const))
       const marks: Record<string, boolean> = {}
       for (const r of rows) if (r.busy) marks[r.id] = true
@@ -340,7 +383,8 @@ export function createWatcher(deps: WatcherDeps): Watcher {
         pending.set(id, items)
       }
       for (const id of [...firstSeen.keys()]) if (!present.has(id)) firstSeen.delete(id)
-      const jobs = jobsOf(await safe<unknown>(() => deps.server("/api/experimental/job?status=running", "GET"), undefined), now)
+      // The server's running jobs belong to every project: only those of this directory's sessions count.
+      const jobs = jobsOf(await safe<unknown>(() => deps.server("/api/experimental/job?status=running", "GET"), undefined), now).filter((job) => info.has(job.sessionID))
 
       const evidence = foldSessions(events, marks)
       const byID = new Map(evidence.map((s) => [s.sessionID, s] as const))
@@ -370,8 +414,10 @@ export function createWatcher(deps: WatcherDeps): Watcher {
         jobMap.set(job.sessionID, [...(jobMap.get(job.sessionID) ?? []), job.id])
       }
 
-      const detections = detect({ sessions: evidence, actions: readEntries(deps.ledgerDir) }, o, now)
-      last = { at: now, detections, evidence: byID, jobs: jobMap }
+      const entries = readEntries(deps.ledgerDir)
+      const gate = shadowGate(entries, o)
+      const detections = detect({ sessions: evidence, actions: entries, gate }, o, now)
+      last = { at: now, detections, evidence: byID, jobs: jobMap, gate }
       for (const d of detections) await handle(d, now)
     } catch (error) {
       warnOnce("tick", `[apex.maintenance] check failed: ${message(error)}`)
@@ -434,6 +480,7 @@ export function createWatcher(deps: WatcherDeps): Watcher {
     stuck: () => ({
       mode: o.mode,
       at: last?.at ?? null,
+      gate: last?.gate ?? null,
       sessions: (last?.detections ?? []).map((d) => ({
         sessionID: d.sessionID,
         rootID: d.rootID,
@@ -449,7 +496,7 @@ export function createWatcher(deps: WatcherDeps): Watcher {
       })),
     }),
     act: (input) => act(input),
-    history: (days) => historyFrom(deps.ledgerDir, days, deps.now()),
+    history: (days) => historyFrom(deps.ledgerDir, days, deps.now(), o),
   }
 
   return {
@@ -457,6 +504,15 @@ export function createWatcher(deps: WatcherDeps): Watcher {
     ingest(raw: unknown) {
       if (stopped) return
       const r = (raw ?? {}) as { type?: unknown; data?: unknown }
+      // Events of other directories' sessions (the bus is server-wide) and events without a session are not evidence here.
+      // A session not listed yet may be this directory's newest: held until the next tick decides.
+      const sessionID = str((r.data as { sessionID?: unknown } | undefined)?.sessionID)
+      if (!sessionID) return
+      if (!owned.has(sessionID)) {
+        if (heldEvents.length >= HELD_MAX) heldEvents.shift()
+        heldEvents.push({ raw, at: deps.now() })
+        return
+      }
       const event = toStuckEvent(r.type, r.data, deps.now())
       if (event) remember(event)
     },
@@ -481,27 +537,41 @@ export function createWatcher(deps: WatcherDeps): Watcher {
   }
 }
 
-const OWNER = Symbol.for("apex.maintenance.owner.v1")
+const OWNER = Symbol.for("apex.maintenance.owner.v2")
 
-interface OwnerCell {
-  watcher: Watcher
+/** The running watcher of each directory, keyed by the plugin's directory. */
+type OwnerMap = Map<string, Watcher>
+
+function ownersOf(): OwnerMap {
+  const bag = globalThis as unknown as Record<symbol, OwnerMap | undefined>
+  bag[OWNER] ??= new Map()
+  return bag[OWNER]!
 }
 
 /**
- * Makes `watcher` the one watcher of this server process. Any previous owner stops first, so only one ever runs.
- * Returns the release function: it stops the watcher only while it is still the owner.
+ * Makes `watcher` the running watcher of directory `key` (one per directory). A previous watcher of the same key
+ * stops first; watchers of other directories keep running. Returns the release function: it stops the watcher only
+ * while it is still the one of its key.
  */
-export function engage(watcher: Watcher): () => void {
-  const bag = globalThis as unknown as Record<symbol, OwnerCell | undefined>
-  bag[OWNER]?.watcher.stop()
-  bag[OWNER] = { watcher }
-  setMaintProvider(watcher.provider)
+export function engage(watcher: Watcher, key = ""): () => void {
+  const owners = ownersOf()
+  owners.get(key)?.stop()
+  owners.set(key, watcher)
+  setMaintProvider(watcher.provider, key)
   return () => {
-    if (bag[OWNER]?.watcher !== watcher) return
+    if (owners.get(key) !== watcher) return
     watcher.stop()
-    bag[OWNER] = undefined
-    setMaintProvider(undefined)
+    owners.delete(key)
+    setMaintProvider(undefined, key)
   }
+}
+
+/** Stops the watcher of directory `key`, if any, and clears its maintenance provider. Other directories are untouched. */
+export function releaseMaintenance(key = ""): void {
+  const owners = ownersOf()
+  owners.get(key)?.stop()
+  owners.delete(key)
+  setMaintProvider(undefined, key)
 }
 
 /** The OpenCode HTTP API: Basic auth with the server password, as mcp/apex-events.ts does. */
@@ -518,12 +588,14 @@ async function serverCall(directory: string, path: string, method: "GET" | "POST
   return text.length > 0 ? JSON.parse(text) : undefined
 }
 
-function liveDeps(ctx: Plugin.Context, options: StuckOptions): WatcherDeps {
+function liveDeps(ctx: Plugin.Context, options: StuckOptions, live: () => { enabled: boolean; options: StuckOptions }): WatcherDeps {
   const directory = ctx.location.directory
   return {
     options,
+    live,
     now: () => Date.now(),
-    listSessions: async () => rowsOf(await Effect.runPromise(ctx.session.list({ limit: 200, order: "desc" } as never) as never)),
+    // The server lists every project's sessions: this directory's sessions only (sub-sessions included, for the roots).
+    listSessions: async () => rowsOf(await Effect.runPromise(ctx.session.list({ limit: 200, order: "desc", directory } as never) as never), directory),
     permissionsOf: async (sessionID) => listOf(await Effect.runPromise(ctx.permission.list({ sessionID } as never) as never)) as Array<{ id: string; created?: number }>,
     formsOf: async (sessionID) => listOf(await Effect.runPromise(ctx.session.form.list({ sessionID } as never) as never)) as Array<{ id: string }>,
     server: (path, method) => serverCall(directory, path, method),
@@ -532,7 +604,8 @@ function liveDeps(ctx: Plugin.Context, options: StuckOptions): WatcherDeps {
       await Effect.runPromise(ctx.session.synthetic({ sessionID, text, resume: false } as never) as never)
     },
     interrupt: async (sessionID) => {
-      await Effect.runPromise(ctx.session.interrupt({ sessionID, resume: true } as never) as never)
+      const out = await Effect.runPromise(ctx.session.interrupt({ sessionID, resume: true } as never) as never)
+      return (out as { interrupted?: unknown } | undefined)?.interrupted !== false
     },
     ledgerDir: maintStateDir(),
     schedule: (run, ms) => {
@@ -543,17 +616,32 @@ function liveDeps(ctx: Plugin.Context, options: StuckOptions): WatcherDeps {
     log: (level, text) => pluginLog(level, text),
     alert: (payload) => {
       void busEmit("maint.alert", payload, "maintenance")
-      publishMaintAlert(payload)
+      publishMaintAlert(payload, directory)
     },
   }
 }
 
-export function registerMaintenance(ctx: Plugin.Context, config: ApexConfig["maintenance"]): Effect.Effect<void, never, Scope.Scope> {
+/**
+ * Registers the stuck watcher of one plugin instance, keyed by its directory. `enabled` is that instance's workbench
+ * switch (its loaded config). One watcher per directory (engage): an instance with the switch off, or with mode off,
+ * releases the watcher of its own directory and starts nothing, so with the switch off no watcher, no ledger and no
+ * alerts for that project. Other directories keep their watchers (WORKBENCH D7, core/workbench-gate.ts).
+ */
+export function registerMaintenance(ctx: Plugin.Context, config: ApexConfig["maintenance"], enabled: () => boolean = () => false): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
+    // Same key as ui.ts uses for this instance (ctx.location?.directory ?? process.cwd()).
+    const directory = ctx?.location?.directory ?? process.cwd()
+    if (!enabled()) {
+      releaseMaintenance(directory)
+      return
+    }
     const options = resolveOptions(config.stuck)
-    if (options.mode === "off") return
-    const watcher = createWatcher(liveDeps(ctx, options))
-    const release = engage(watcher)
+    if (options.mode === "off") {
+      releaseMaintenance(directory)
+      return
+    }
+    const watcher = createWatcher(liveDeps(ctx, options, () => ({ enabled: enabled(), options: resolveOptions(config.stuck) })))
+    const release = engage(watcher, directory)
     yield* ctx.event.subscribe().pipe(
       Stream.tap((event) => Effect.sync(() => watcher.ingest(event))),
       Stream.runDrain,

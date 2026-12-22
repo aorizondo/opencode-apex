@@ -81,7 +81,8 @@ export function registerQuietPush(ctx: Plugin.Context, quietAgents: ReadonlyArra
     if (typeof push?.hook !== "function") return
     yield* ctx.experimental.push.hook("send", (event) =>
       Effect.promise(async () => {
-        if (event.attention) return
+        // Credential pushes (ui.ts `apex-cred:`) are never skipped: the device probe depends on them going out.
+        if (event.attention || event.id.startsWith("apex-cred:")) return
         try {
           if (await isQuietSession(ctx, event.sessionID, quietAgents)) event.skip = true
         } catch (error) {

@@ -2,12 +2,15 @@
  * Usage store of the daemon (WORKBENCH D1, W1): `/workbench/usage/<summary|models|tools|timeseries|audit>` on the
  * control port (daemon/routes.ts sends the prefix here). The OpenCode DB is read-only; the rollup and the queries run
  * in a Worker (daemon/usage-worker.ts), so the other routes never wait for them. A request rolls up first when the
- * rollup is older than `usage.rollupMinutes`; a timer does the same while the daemon runs. Errors: `{error, code}`.
- * `usage.failures` is W8's and is not answered here (null → 404).
+ * rollup is older than `usage.rollupMinutes`; a timer does the same while the plugin asks (requests with `workbench: true`
+ * renew a lease, USAGE_LEASE_MS; the timer stops when it runs out). Errors: `{error, code}`.
+ * `usage.failures` (W8) is a worker kind like the others: it reads the OpenCode DB directly (core/usage-failures.ts),
+ * so it needs no rollup; the rollup timer is not involved.
  */
 
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { FAILURE_GROUPS } from "../core/usage-failures.js"
 import { ledgerDirectory } from "../core/metrics-ledger.js"
 import { stateDirectory } from "../core/server-endpoint.js"
 import type { RouteReply } from "./routes.js"
@@ -17,6 +20,11 @@ import { USAGE_KINDS, type UsageKind, type UsagePaths, type WorkerJob, type Work
 export const USAGE_LIMIT_MS = 90_000
 /** How often the timer checks the rollup age; the rollup itself waits for `usage.rollupMinutes`. */
 export const USAGE_TICK_MS = 60_000
+/**
+ * The timer runs only while the plugin asks: each request with `workbench: true` (sent only while the switch is on)
+ * renews this lease. Without one for this long, the timer stops; the next request rolls up on demand anyway.
+ */
+export const USAGE_LEASE_MS = 30 * 60_000
 const PREFIX = "/workbench/usage/"
 const MINUTE_MS = 60_000
 
@@ -93,6 +101,10 @@ export interface UsageStoreOptions {
   readonly limitMs?: number
   /** Timer period in ms (default USAGE_TICK_MS); 0 disables the timer. */
   readonly tickMs?: number
+  /** Lease in ms (default USAGE_LEASE_MS): how long the timer runs after the last `workbench: true` request. */
+  readonly leaseMs?: number
+  /** Clock in ms (default Date.now; tests). */
+  readonly now?: () => number
   /** Config until a request names one. */
   readonly config?: UsageConfig
   /** Worker script (tests); default daemon/usage-worker.ts. */
@@ -102,6 +114,10 @@ export interface UsageStoreOptions {
 export interface UsageStore {
   /** The reply for a usage path, or null when the path is not one of this store's. */
   route(method: string, pathname: string, body: Record<string, unknown>): Promise<RouteReply | null>
+  /** One timer pass: stops the timer when the lease has run out, otherwise rolls up when the rollup is old. */
+  tickNow(): void
+  /** True while the rollup timer runs. */
+  running(): boolean
   /** Stops the timer and the worker; pending requests fail with `stopped`. */
   stop(): void
 }
@@ -166,18 +182,43 @@ export function createUsageStore(options: UsageStoreOptions = {}): UsageStore {
   }
 
   const tickMs = options.tickMs ?? USAGE_TICK_MS
-  const timer = tickMs > 0 ? setInterval(() => void call({ op: "ensure", paths: pathsFor(), rollupMs: rollupMsOf(config) }).catch(() => undefined), tickMs) : null
-  timer?.unref()
+  const leaseMs = options.leaseMs ?? USAGE_LEASE_MS
+  const now = options.now ?? Date.now
+  let leaseUntil = 0
+  let timer: ReturnType<typeof setInterval> | null = null
+
+  const stopTimer = (): void => {
+    if (timer) clearInterval(timer)
+    timer = null
+  }
+  const tickNow = (): void => {
+    if (now() >= leaseUntil) return stopTimer()
+    void call({ op: "ensure", paths: pathsFor(), rollupMs: rollupMsOf(config) }).catch(() => undefined)
+  }
+  /** A request from the plugin with the switch on: renews the lease and starts the timer if it is stopped. */
+  const arm = (): void => {
+    leaseUntil = now() + leaseMs
+    if (tickMs <= 0 || timer) return
+    timer = setInterval(tickNow, tickMs)
+    timer.unref()
+  }
 
   return {
     async route(method, pathname, body) {
       if (!pathname.startsWith(PREFIX)) return null
       const name = pathname.slice(PREFIX.length)
       if (!isKind(name)) return null
+      if (body.workbench === true) arm()
       if (method !== "POST") return { status: 405, body: { error: "POST only", code: "method" } }
       try {
         if (body.config !== undefined) config = parseConfig(body.config)
         if (name === "models" && body.by !== undefined && !Array.isArray(body.by)) throw new UsageRouteError(400, "bad-input", "by must be a list")
+        if (name === "failures" && !(FAILURE_GROUPS as readonly unknown[]).includes(body.by)) {
+          throw new UsageRouteError(400, "bad-input", "by must be instruction, agent or tool")
+        }
+        if (name === "stats" && (!Array.isArray(body.rootIDs) || body.rootIDs.some((id) => typeof id !== "string"))) {
+          throw new UsageRouteError(400, "bad-input", "rootIDs must be a list of session ids")
+        }
         const { config: _config, ...input } = body
         const value = await call({ op: "query", kind: name, paths: pathsFor(), rollupMs: rollupMsOf(config), input })
         return { status: 200, body: value as Record<string, unknown> }
@@ -186,8 +227,10 @@ export function createUsageStore(options: UsageStoreOptions = {}): UsageStore {
         return { status: 500, body: { error: "usage store failed", code: "internal" } }
       }
     },
+    tickNow,
+    running: () => timer !== null,
     stop() {
-      if (timer) clearInterval(timer)
+      stopTimer()
       drop(new UsageRouteError(503, "stopped", "usage store stopped"))
     },
   }
