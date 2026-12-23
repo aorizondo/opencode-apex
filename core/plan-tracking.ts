@@ -13,6 +13,7 @@ import { linkSession, processTable, taskProcesses } from "./plan-processes.js"
 import { firstUserText, formatRef, parseStepLine, parseVerdict } from "./metrics-ledger.js"
 import { sharedTracker } from "./metrics-attempts.js"
 import { runLinkHook } from "./explore.js"
+import { isFanoutChild } from "./fanout-registry.js"
 import { countStat } from "./tour-stats.js"
 import { clearOpenWork, flagForNote } from "./open-work.js"
 import { DependencyMode, countDelegation, countTurn, delegationVerdict, isFinished, mapUnmarked, parseNeeds, patchStep, questionSummary, staleSteps, stepWaitingOn, stepsNamedIn } from "./plan-tree.js"
@@ -61,8 +62,11 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
           for (const id of target) commitPlan(rootID, (p) => (p ? patchStep(p, id, { status: "blocked", question: summary }) : p))
           return undefined
         }
-        if (event.tool !== "subagent") return undefined
-        const input = event.input as { prompt?: string; sessionID?: string; agent?: string } | undefined
+        // `apex_agent` (swarm.fanout, 2.4.13) is a delegation like `subagent`: its `role` is the agent, and it never continues a session.
+        if (event.tool !== "subagent" && event.tool !== "apex_agent") return undefined
+        const fanned = event.tool === "apex_agent"
+        const raw = event.input as { prompt?: string; sessionID?: string; agent?: string; role?: string } | undefined
+        const input = fanned ? { prompt: raw?.prompt, agent: raw?.role } : raw
         const caller = String(event.sessionID)
         const rootID = await root(caller)
         const plan = readPlan(rootID)
@@ -92,6 +96,9 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
             return undefined
           }
           line = { step: mapped }
+          // The child is paired with its delegation by the `[step N]` first line of its brief: a fan-out child gets it written in,
+          // so a native delegation waiting in the same turn is never paired with it by mistake.
+          if (fanned && raw) (event as { input: unknown }).input = { ...raw, prompt: `[step ${mapped}]\n${raw.prompt ?? ""}` }
           queueDrift(caller, "plan-link", `[apex · plan] delegation linked to step ${mapped} automatically (no "[step N]" mark). Start briefs with "[step N]".`)
         }
         const step = line.step
@@ -170,6 +177,9 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
                 if (!parentID || !sharedTracker().pending(parentID)) return
                 // Pairing by the child's brief `[step N]`; without a mark, the first one waiting.
                 const firstText = firstUserText(await childMessages(sid))
+                // A fan-out child with no `[step N]` was not opened by a delegation of the plan: it must not take the turn of a
+                // native one that is waiting for its child.
+                if (isFanoutChild(sid) && !parseStepLine(firstText ?? "")) return
                 const ref = sharedTracker().link(sid, {
                   parentSessionID: parentID,
                   ...(firstText !== undefined ? { firstText } : {}),

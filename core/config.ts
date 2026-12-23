@@ -660,6 +660,25 @@ const swarmConfigSchema = z.object({
   explore: z
     .object({ enabled: z.boolean().default(false), rate: z.number().min(0).max(1).default(0.05) })
     .default(() => ({})),
+  // 2.4.13, opt-in. Code Mode scripts fan work out to swarm subagents (apex_agent, apex_llm, apex_worker; core/fanout.ts). It spends
+  // money and widens what runs, so the whole block is global only (SENSITIVE_CONFIG_PATHS). Every number has a default in
+  // core/fanout-core.ts (resolveFanout), which also clamps it: a value left out here stays undefined.
+  fanout: z
+    .object({
+      enabled: z.boolean().default(false),
+      // Children running at once per root session; the rest queue (overflow "queue") or fail at once (overflow "fail").
+      maxConcurrent: z.number().int().min(1).max(16).default(4),
+      // Children started per root session in a rolling hour.
+      maxPerHour: z.number().int().min(1).max(500).default(30),
+      // Minutes one child may run before it is stopped.
+      deadlineMinutes: z.number().positive().max(240).default(15),
+      overflow: z.enum(["queue", "fail"]).default("queue"),
+      // apex_llm: one text generation, no tools.
+      llm: z.object({ enabled: z.boolean().default(true), maxPerHour: z.number().int().min(1).max(2000).default(60) }).default(() => ({})),
+      // apex_worker: a child that keeps its context over several asks.
+      workers: z.object({ enabled: z.boolean().default(true), idleMinutes: z.number().positive().max(240).default(10) }).default(() => ({})),
+    })
+    .default(() => ({})),
 })
 
 // Módulo idle-compact (idle-compact.ts): compacta una sesión raíz tras N minutos inactiva.
@@ -1419,6 +1438,8 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   "swarm.safeDefaults",
   "swarm.fallbackProviders",
   "swarm.stateFile",
+  // Fan-out from Code Mode (2.4.13): children that spend the person's quota, in parallel.
+  "swarm.fanout",
   "browser.cdpUrl",
   "browser.headers",
   "browser.caFile",

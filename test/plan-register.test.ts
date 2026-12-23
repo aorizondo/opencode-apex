@@ -153,6 +153,16 @@ check("execution.failed → fallido con el tipo", planOf("ses_root").steps[2].st
 
 await delegate("ses_root", "sin marca de paso", "explore")
 check("delegación sin [step N] no cambia nada", planOf("ses_root").steps.map((s: { status: string }) => s.status).join(",") === "delivered,blocked,failed")
+
+// apex_agent (swarm.fanout) is a delegation like `subagent`: `role` is the agent, and an unmarked call is linked by writing [step N] in.
+const fanoutDelegate = async (sessionID: string, prompt: string, role: string) => {
+  const event: any = { tool: "apex_agent", sessionID, input: { prompt, role } }
+  await fire(toolHooks["execute.before"], event)
+  return event
+}
+await call("apex_plan_update", { updates: [{ id: 3, status: "pending" }] }, "ses_root")
+const fan = await fanoutDelegate("ses_root", "[step 3] verificar otra vez", "explore")
+check("apex_agent con [step N] → en curso, como subagent", planOf("ses_root").steps[2].status === "in-progress" && fan.input.prompt === "[step 3] verificar otra vez", planOf("ses_root").steps[2])
 await stop(fiber)
 
 // --- Nota al cerrar: core/notes.ts ---------------------------------------------

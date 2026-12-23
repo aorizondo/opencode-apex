@@ -312,8 +312,9 @@ export function rowsOf(out: unknown, directory?: string): SessionRow[] {
     const outcome = s.outcome === "failed" || s.outcome === "interrupted" ? s.outcome : "succeeded"
     const agent = str(s.agent) ?? ""
     // helper: apex's own helpers (apex-advisor, apex-librarian), Code Mode workers (metadata.codemodeAgent, OpenCode
-    // codemode/agents.ts:23) and automation runs (id "ses_aut_", schema/automation.ts:88) finish without reporting.
-    const helper = agent.startsWith("apex-") || s.metadata?.codemodeAgent !== undefined || id.startsWith("ses_aut_")
+    // codemode/agents.ts:23), fan-out children and automation runs (id "ses_aut_", schema/automation.ts:88) finish without reporting.
+    // A fan-out child (apex_agent, apex_worker: metadata.apexFanout, core/fanout.ts) reports to its script, never to its parent's inbox.
+    const helper = agent.startsWith("apex-") || s.metadata?.codemodeAgent !== undefined || s.metadata?.apexFanout !== undefined || id.startsWith("ses_aut_")
     rows.push({
       id,
       ...(parentID ? { parentID } : {}),

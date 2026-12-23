@@ -63,7 +63,9 @@ import { ADVICE_TOOL, decideRole, denyMessage, rolePolicies } from "./core/swarm
 import { createSafeDefaults, mcpNamespace, type SafeDefaults } from "./core/safe-defaults.js"
 import { NO_PERSON_RULES, type PersonRules } from "./core/person-rules.js"
 import { opencodeTempDir } from "./core/temp-access.js"
-import { hostHas } from "./core/compat.js"
+import { hostHas, isolate } from "./core/compat.js"
+import { resolveFanout, type FanoutConfig } from "./core/fanout-core.js"
+import { registerFanout } from "./core/fanout.js"
 import { permissionReport } from "./core/permission-report.js"
 import { recordDecision } from "./guard.js"
 import { ruleLabel, type GuardEffect } from "./core/guard.js"
@@ -133,6 +135,8 @@ export interface SwarmConfig {
   readonly compactionAgent?: boolean
   /** Low-risk exploration (METRICS §7, F4). Off by default. */
   readonly explore?: { readonly enabled?: boolean; readonly rate?: number }
+  /** 2.4.13, opt-in and global only: Code Mode scripts fan work out to swarm subagents (core/fanout.ts). */
+  readonly fanout?: FanoutConfig
 }
 
 
@@ -1198,5 +1202,21 @@ export function register(
           ),
       } as never)
     })
+
+    // 2.4.13, opt-in: apex_agent, apex_llm and apex_worker for Code Mode scripts (core/fanout.ts). Its own isolation: a host that
+    // lacks one of the pieces it needs turns off the fan-out with one log line, never the swarm.
+    const fanout = resolveFanout(config.fanout)
+    if (fanout.enabled) {
+      yield* isolate(
+        "swarm.fanout",
+        registerFanout(ctx, {
+          settings: fanout,
+          roles: roles.filter((role) => role.mode === "subagent").map((role) => role.id),
+          roleModel: (role) => models[role] ?? null,
+          catalog: () => catalog,
+          blocks: () => liveBlocks(learned.blocked),
+        }),
+      )
+    }
   })
 }
