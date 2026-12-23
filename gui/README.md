@@ -17,6 +17,10 @@ attachadas por `init.ts`:
   que necesitan reinicio lo dicen en su fila. La lógica pura de `settings-model.ts` la comparte la página TUI
   (`client/tui-settings.tsx`, `/apex-settings`).
 
+- **Live output** (`live-output.ts`, `live-output-model.ts`): panel «Live output» con los comandos de shell de la sesión y
+  sus subagentes y la salida del elegido mientras corre (`shell.list`, `shell.read`, evento `shell.live`; docs/LIVE-OUTPUT.md).
+  No depende de `workbench.enabled`. La lógica pura de `live-output-model.ts` la comparte la TUI (`client/tui-live-output.tsx`).
+
 Sin build: Desktop carga los `.ts` de `gui/` tal cual. Los tipos del RPC son una copia de
 `rpc-ui.ts`; si cambia el contrato, cambiar `cred-types.ts` a la vez. `gui/settings-model.ts` no importa de `core/`
 ni de `client/` (Desktop lo carga en crudo): las formas de referencia son una copia de `core/settings-reference.ts`
