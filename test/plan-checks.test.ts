@@ -302,5 +302,45 @@ await call("apex_plan_set", { goal: "g", steps: [{ title: "a", files: ["src/**"]
 check("checks off: a check sent anyway is dropped", planOf("ses_off").steps[0].check === undefined)
 await stop(fiber)
 
+// --- plan.progress: edits move a pending step to in progress -------------------------------
+
+console.log("progress")
+reset()
+fiber = await start({ progress: true })
+sessions.ses_prog = idleInfo
+await call(
+  "apex_plan_set",
+  {
+    goal: "g",
+    steps: [{ title: "parent" }, { title: "leaf a", parent: 1, files: ["src/a/**"] }, { title: "leaf b", parent: 1, files: ["src/b.ts"] }, { title: "no files" }, { title: "done", files: ["done.md"] }],
+  },
+  "ses_prog",
+)
+await call("apex_plan_update", { set: [{ id: 5, status: "delivered" }] }, "ses_prog")
+const edit = (path: string, tool = "edit", sid = "ses_prog") =>
+  fire(toolHooks["execute.after"], { tool, agent: "build", sessionID: sid, status: "completed", input: { filePath: join(TMP, path) } })
+await edit("src/a/x.ts")
+check("an edit on a step's files moves it to in progress", planOf("ses_prog").steps[1].status === "in-progress")
+check("the parent follows its children (settled by the plan rules), not the edit", planOf("ses_prog").steps[0].status !== "delivered")
+await edit("elsewhere/z.ts")
+check("an edit elsewhere moves nothing", planOf("ses_prog").steps[2].status === "pending" && planOf("ses_prog").steps[3].status === "pending")
+await edit("done.md")
+check("a delivered step is not reopened by an edit", planOf("ses_prog").steps[4].status === "delivered")
+await fire(toolHooks["execute.after"], { tool: "edit", agent: "build", sessionID: "ses_prog", status: "error", input: { filePath: join(TMP, "src/b.ts") } })
+check("a failed edit counts for nothing", planOf("ses_prog").steps[2].status === "pending")
+await edit("src/b.ts", "read")
+check("a read counts for nothing", planOf("ses_prog").steps[2].status === "pending")
+await edit("src/b.ts", "write")
+check("a write on the second leaf moves it too", planOf("ses_prog").steps[2].status === "in-progress")
+// A child linked with [step N] keeps working as before: the delegation sets in progress and the child's end delivers.
+await stop(fiber)
+reset()
+fiber = await start({})
+sessions.ses_off2 = idleInfo
+await call("apex_plan_set", { goal: "g", steps: [{ title: "a", files: ["src/**"] }] }, "ses_off2")
+await edit("src/q.ts", "edit", "ses_off2")
+check("progress off: an edit changes nothing (2.4.11 behaviour)", planOf("ses_off2").steps[0].status === "pending")
+await stop(fiber)
+
 console.log(`\n${passed} ✓ · ${failed} ✗`)
 if (failed > 0) process.exit(1)
