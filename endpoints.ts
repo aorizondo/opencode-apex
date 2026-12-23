@@ -19,6 +19,7 @@ import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { daemonPaths } from "./daemon/shared.js"
 import { ensureDaemon, hasRegistryEntries, serverTarget, type DaemonClient } from "./core/daemon-client.js"
+import { singleFlight } from "./core/single-flight.js"
 import type { ServerEndpoint } from "./core/server-endpoint.js"
 import { callbackToolDefinitions } from "./core/callback-tools.js"
 import { DEPRECATED_TOOL, deprecated, EVENTS_DEPRECATION, EVENTS_DEPRECATION_KEY } from "./core/deprecation.js"
@@ -120,9 +121,13 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
     const directory = ctx.location.directory
     const paths = daemonPaths()
 
-    /** Daemon vivo + el servidor de este proyecto al día (su URL cambia al reiniciar). */
+    /** Daemon vivo + el servidor de este proyecto al día (su URL cambia al reiniciar). La comprobación (o el
+     *  arranque) es una sola por proceso aunque la pidan a la vez varios proyectos o herramientas: sin esto,
+     *  dos arranques simultáneos lanzaban dos daemons. */
     const daemon = async (spawn = true): Promise<DaemonClient> => {
-      const client = await ensureDaemon({ version: input.version, spawn, paths })
+      const client = await singleFlight(`endpoints.ensure-daemon:${paths.home}:${spawn}`, () =>
+        ensureDaemon({ version: input.version, spawn, paths }),
+      )
       if (!client) throw new Error(NOT_RUNNING)
       const target = input.endpoint ? serverTarget(input.endpoint()) : null
       if (target) await client.request("POST", "/v1/server", { directory, target }).catch(() => undefined)
@@ -131,10 +136,13 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
 
     // Al cargar: si hay túneles, webhooks o paneles en el registro (p. ej. tras reiniciar el
     // equipo), que el daemon esté vivo. Sin registro no se lanza nada, ni por las automations.
+    // En segundo plano: esperarlo retrasaba cada proyecto ~0,2 s (más si hay que arrancarlo), y OpenCode
+    // no muestra los modelos de un proyecto hasta que todos sus plugins terminan de cargar. Las
+    // herramientas que lo necesitan lo levantan igualmente al usarse (daemon()).
     if (hasRegistryEntries(paths)) {
       yield* Effect.promise(() =>
         daemon().catch((error) => console.warn(`[apex.endpoints] daemon: ${String((error as Error).message ?? error)}`)),
-      )
+      ).pipe(Effect.forkScoped)
     }
 
     if (input.automations) yield* registerAutomationsBridge(ctx, () => endpointOf(input))
