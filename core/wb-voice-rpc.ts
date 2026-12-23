@@ -211,11 +211,12 @@ const NOTICE = {
   mixed: "The speech model returned audio that cannot be played.",
 } as const
 
-type Piece = { bytes: Uint8Array; kind: AudioKind } | { notice: string }
+type Piece = { bytes: Uint8Array; kind: AudioKind } | { notice: string; code?: string }
 
 /**
  * One request through the speech route, with the per-request timeout and the read's stop signal. Logs the status
- * and the model ref only: the provider's body can carry the text, so it is never read or logged.
+ * and the model ref only. A non-2xx body is parsed only for a quota or rate limit (its first 4 KB, see providerLimitOf),
+ * and is never logged or echoed.
  */
 async function speakPiece(port: SpeechPort, model: SpeechModelRef, ref: string, body: SpeechBody, timeoutMs: number, stop: AbortSignal): Promise<Piece> {
   const ctl = new AbortController()
@@ -240,7 +241,7 @@ async function speakPiece(port: SpeechPort, model: SpeechModelRef, ref: string, 
     }
     if (reply.status < 200 || reply.status >= 300) {
       console.warn(`[apex] read-aloud: speech model ${ref} answered HTTP ${reply.status}`)
-      return { notice: NOTICE.failed }
+      return providerLimitOf(reply.status, reply.bytes) ?? { notice: NOTICE.failed }
     }
     if (reply.bytes.byteLength === 0) return { notice: NOTICE.noAudio }
     return { bytes: reply.bytes, kind: audioKindOf(reply.bytes, model.providerID) }
@@ -251,6 +252,51 @@ async function speakPiece(port: SpeechPort, model: SpeechModelRef, ref: string, 
     clearTimeout(timer)
     stop.removeEventListener("abort", onStop)
   }
+}
+
+/** Read cap of a provider's error body: enough for its JSON, never the whole reply. */
+const PROVIDER_BODY_MAX = 4096
+/** Codes of a provider's quota or rate-limit reply: the read ends on them. */
+const LIMIT_CODES: ReadonlySet<string> = new Set(["quota", "rate-limit"])
+
+/** The retry time in a provider message ("Please retry in 1h13m23.4s", "try again in 20s"), in words. Undefined when none or 0 s. */
+function retryIn(message: string): string | undefined {
+  const m = /(?:retry|try again) in (?:(\d+)h)?(?:(\d+)m)?(\d+(?:\.\d+)?)s/i.exec(message)
+  if (!m) return undefined
+  const total = Math.ceil(Number(m[1] ?? 0) * 3600 + Number(m[2] ?? 0) * 60 + Number(m[3]))
+  if (total === 0) return undefined
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  if (hours > 0) return `${hours} h ${minutes} min`
+  if (minutes > 0) return `${minutes} min`
+  return `${total % 60} s`
+}
+
+/**
+ * A provider's quota or rate limit in the speech route's error reply: the provider's JSON body (first 4 KB), or any
+ * body of a 429. The notice is built from the retry time and the daily flag only: the provider's message can carry
+ * project IDs and URLs, so it is never echoed. A 502 with an unparseable body is not a limit: undefined, and the
+ * caller keeps the generic notice.
+ */
+function providerLimitOf(status: number, bytes: Uint8Array): { code: "quota" | "rate-limit"; notice: string } | undefined {
+  let reply: Record<string, unknown> = {}
+  try {
+    const body: unknown = JSON.parse(new TextDecoder().decode(bytes.subarray(0, PROVIDER_BODY_MAX)))
+    if (typeof body === "object" && body !== null) reply = body as Record<string, unknown>
+  } catch {
+    // Not JSON (HTML, text, or cut at the cap): only the 429 status below makes it a limit.
+  }
+  const error = typeof reply.error === "object" && reply.error !== null ? (reply.error as Record<string, unknown>) : {}
+  const limited = reply.reason === "rate_limit" || reply.status === 429 || error.code === "rate_limit_exceeded" || status === 429
+  if (!limited) return undefined
+  const message = typeof reply.message === "string" ? reply.message : typeof error.message === "string" ? error.message : ""
+  const retry = retryIn(message)
+  const when = retry ? ` Try again in ${retry}.` : ""
+  if (/per day/i.test(message)) {
+    const plan = /free tier/i.test(message) ? "free tier daily limit" : "daily limit"
+    return { code: "quota", notice: `The speech model's quota is used up (${plan}).${when}` }
+  }
+  return { code: "rate-limit", notice: `The speech model is rate-limited.${when}` }
 }
 
 /** One model read: the parts and the speech settings they are generated with, and the requests in flight. */
@@ -343,7 +389,7 @@ async function generatePart(deps: VoiceDeps, read: Read, index: number): Promise
   }
   const body = speechBody({ model: read.model, text: read.parts[index] ?? "", voice: read.voice, speed: read.speed, instructions: read.instructions, language: read.language })
   const out = await speakPiece(port, read.model, read.ref, body, deps.speechTimeoutMs ?? SPEECH_TIMEOUT_MS, read.abort.signal)
-  if ("notice" in out) return fail("provider", out.notice)
+  if ("notice" in out) return fail(out.code ?? "provider", out.notice)
   // One part is one file: WAV and MP3 pass through, raw PCM is wrapped (core/voice/speech.ts).
   const joined = joinSpeech([out])
   if (!joined) return fail("provider", NOTICE.mixed)
@@ -367,6 +413,8 @@ async function part(deps: VoiceDeps, state: ReadState, input: VoicePartInput | u
   if (read.made.get(index) === made) read.made.delete(index)
   // The last part is the end of the read: nothing else is asked for it.
   if (index === read.parts.length - 1) endRead(state, readID)
+  // A provider's quota or rate limit ends the read too: the GUI shows its notice and asks for no more parts.
+  if (LIMIT_CODES.has(String(reply.code))) endRead(state, readID)
   return reply
 }
 

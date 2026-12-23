@@ -5,6 +5,9 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+### Fixed
+- Read-aloud with the speech model: a provider's quota or rate limit shows its retry time in the strip and ends the read, instead of "did not read the text" for every remaining part (`core/wb-voice-rpc.ts`).
+
 ## [2.4.1] — 2026-12-23
 
 Redact stops blocking the server in large sessions. Also in this release: apex loads faster (the daemon is checked in the background, once per process) and the memory-design research notes (not in the package).
