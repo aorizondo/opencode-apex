@@ -15,7 +15,11 @@
  *     nothing falls back to the system voice. apex never holds the speech key: OpenCode resolves it.
  *     Openai (voice.tts.engine "openai"): the same consent, redaction and parts; apex posts each part to the server of
  *     voice.tts.openai.url itself (core/voice/openai-speech.ts), with the key of its credential. Reply: `{ engine: "openai", readID, parts, lang }`.
- *   - voice.part: `{ readID, index }` → `{ audio: b64, mime }`, one part through the speech route. A part asked again
+ *     Piper (voice.tts.engine "piper"): local; the daemon owns its process (daemon/piper.ts). No consent, no redaction.
+ *     Reply: `{ engine: "piper", readID, parts, lang }`. Fallback (voice.tts.fallback): see generatePart/advance; a
+ *     reply may carry `notice` (said once per read).
+ *   - voice.part: `{ readID, index }` → `{ audio: b64, mime }`, one part through the speech route, or, after a fallback to
+ *     the system voice, `{ audio: null, engine: "system", text, lang, rate }` for the window to speak. A part asked again
  *     while it is generated shares that request. The last part frees the read.
  *   - voice.stop: `{ readID }` frees a read and aborts its requests. A read also expires after READ_TTL_MS.
  *   - voice.models: the speech models OpenCode lists, `{ models: [{ ref: "providerID/modelID", name }] }`.
