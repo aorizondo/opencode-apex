@@ -73,6 +73,7 @@ import {
   learnDirectory,
   learnedSkillPath,
   loadLearnedSkills,
+  loadSkillsFromRoot,
   patchProposal,
   readConsolidatedAt,
   readProposals,
@@ -113,6 +114,8 @@ import { archivedSkillIds, recordSkillUse, runUsagePass, setPinned } from "./cor
 import { promoteSkill } from "./core/learn-promote.js"
 import { cronMatches, parseCron } from "./core/cron.js"
 import { configDirectory } from "./core/server-endpoint.js"
+import { isProjectless, personalSkillsDir, usableProjectId } from "./core/project-config.js"
+import { createHostFlag } from "./core/host-flag.js"
 import { pluginLog } from "./core/plugin-log.js"
 import { scanProposal } from "./core/learn-scan.js"
 import {
@@ -219,10 +222,16 @@ export interface LearnRequest {
   readonly delta: string
   /** The one retry (a call that accepted nothing) has been used. */
   retried?: boolean
+  /** OpenCode's project id of the work session's location (2.4.15): what `scope: "project"` skills belong to. */
+  readonly projectId?: string
 }
 
 /** Todo lo que el controlador toca fuera de sí mismo. */
 export interface LearnDeps {
+  /** The project this instance's work sessions belong to (2.4.15). Absent: no project (skills stay global). */
+  readonly projectId?: string
+  /** A project's own skills folder (`<global dir>/project/<id>/skills`). Undefined for an unusable or projectless id. */
+  readonly projectSkillsDir?: (projectId: string) => string | undefined
   readonly settings: LearnSettings
   /** Directorio del almacén (core/learn-store.ts). */
   readonly dir: string
@@ -440,7 +449,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
       )
       if (!due) return
       const requestID = `learn_${randomUUID()}`
-      deps.requests.set(requestID, { rootID, at: now, delta: peek.text })
+      deps.requests.set(requestID, { rootID, at: now, delta: peek.text, ...(deps.projectId ? { projectId: deps.projectId } : {}) })
       const offered = selectQueued(now)
       const sent = await deps.promptLibrarian(renderLearnPass(requestID, rootID, peek.text, offered, deps.planLine?.(rootID) ?? ""), {
         pass: true,
@@ -487,7 +496,13 @@ export function createLearnController(deps: LearnDeps): LearnController {
           notes.push(`scanner rejected: ${scan.reject}`)
           continue
         }
-        const fields = raw as { action?: unknown; target?: unknown; note?: unknown }
+        const fields = raw as { action?: unknown; target?: unknown; note?: unknown; scope?: unknown }
+        // 2.4.15: a skill that belongs to one project goes to that project's skills folder. Only with a usable project.
+        let projectScope: { scope: "project"; projectId: string } | undefined
+        if (fields.scope === "project" && v.type === "skill") {
+          if (request.projectId && deps.projectSkillsDir?.(request.projectId)) projectScope = { scope: "project", projectId: request.projectId }
+          else notes.push("scope project ignored: this work has no project of its own, the skill stays global")
+        }
         const draft: StoredProposal = {
           id: proposalId(),
           rootID: request.rootID,
@@ -499,6 +514,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
           evidence: v.evidence,
           confidence: v.confidence,
           flags: scan.flags,
+          ...(projectScope ?? {}),
           status: "queued",
           createdAt: now,
           updatedAt: now,
@@ -979,13 +995,22 @@ export function createLearnController(deps: LearnDeps): LearnController {
     const action = item.staged?.action
     if (item.type === "skill" && (action === "create" || action === "update")) {
       const id = action === "update" && item.staged?.target ? item.staged.target : learnedSkillId(item.title)
-      const written = writeLearnedSkill(dir, { proposalID: item.id, id, description: item.title, body: item.body }, now)
+      // A project skill goes to that project's folder; if it cannot (no usable id), it is NOT written to the global store.
+      let skillsRoot: string | undefined
+      if (item.scope === "project") {
+        skillsRoot = item.projectId ? deps.projectSkillsDir?.(item.projectId) : undefined
+        if (!skillsRoot) {
+          return { status: "discarded", text: { person: `skill not written (its project folder is unavailable): ${item.title}`, model: `skill not written (its project folder is unavailable): ${item.title}` } }
+        }
+      }
+      const written = writeLearnedSkill(dir, { proposalID: item.id, id, description: item.title, body: item.body }, now, skillsRoot)
+      const where = skillsRoot ? " in the project's own skills" : ""
       return {
         status: "applied",
         skill: true,
         text: {
-          person: `skill ${id} ${written.created ? "created" : "updated (previous copy saved)"}: ${item.title}`,
-          model: `skill ${id} ${written.created ? "created" : "updated (previous copy saved)"}: ${item.title}`,
+          person: `skill ${id}${where} ${written.created ? "created" : "updated (previous copy saved)"}: ${item.title}`,
+          model: `skill ${id}${where} ${written.created ? "created" : "updated (previous copy saved)"}: ${item.title}`,
         },
       }
     }
@@ -1042,6 +1067,27 @@ export function registerLearn(
     yield* registerLibrarianRewriteTool(ctx, (sessionID, input) => controller.rewrite(sessionID, input))
     yield* registerLibrarianLearnTool(ctx, (sessionID, input) => controller.learn(sessionID, input))
 
+    // A project's own skills (2.4.15): <global dir>/project/<id>/skills. OpenCode loads that folder itself when
+    // `experimental.project_overlay` is on; with it off apex adds them, so they load once either way (a skill id is a map key,
+    // and apex skips an id that is already there). The flag is read in the background: unknown counts as off.
+    const locationProject = (ctx.location as { project?: { id?: string } } | undefined)?.project?.id
+    const projectSkills = usableProjectId(locationProject) && !isProjectless(locationProject) ? personalSkillsDir(configDirectory(), locationProject) : undefined
+    let overlayOn = false
+    if (projectSkills) {
+      yield* Effect.forkScoped(
+        Effect.promise(async () => {
+          try {
+            if ((await createHostFlag(ctx, "project_overlay")()) === "on") {
+              overlayOn = true
+              await Effect.runPromise(ctx.skill.reload())
+            }
+          } catch {
+            // unknown: apex keeps loading them itself
+          }
+        }),
+      )
+    }
+
     // Se lee al cargar, no al registrar: las archivadas (learn-usage.ts) salen de la carga; siguen en disco.
     // A broken learned SKILL.md must not break skill loading: the error is logged once, not thrown.
     let skillLoadLogged = false
@@ -1049,6 +1095,9 @@ export function registerLearn(
       try {
         const archived = archivedSkillIds(learnDirectory())
         for (const skill of loadLearnedSkills(learnDirectory(), archived)) editor.add(skill as never)
+        if (projectSkills && !overlayOn) {
+          for (const skill of loadSkillsFromRoot(projectSkills)) if (!editor.get(skill.id)) editor.add(skill as never)
+        }
       } catch (error) {
         if (!skillLoadLogged) {
           skillLoadLogged = true
@@ -1204,11 +1253,16 @@ export function liveLearnDeps(
   const directory = ctx.location?.directory ?? process.cwd()
   const dir = learnDirectory()
   const state = defaultLearnState()
+  // The project this instance serves (OpenCode's id): a skill that belongs to one project is written to its own folder.
+  const locationProject = (ctx.location as { project?: { id?: string } } | undefined)?.project?.id
+  const projectId = usableProjectId(locationProject) && !isProjectless(locationProject) ? locationProject : undefined
   const readParcel = (rootID: string): UiParcel | undefined => {
     const value = readRecord(rootID).ui
     return value && typeof value === "object" ? (value as UiParcel) : undefined
   }
   return {
+    ...(projectId ? { projectId } : {}),
+    projectSkillsDir: (id: string) => personalSkillsDir(configDirectory(), id),
     settings: helpers.settings,
     ...(helpers.wiki ? { wiki: helpers.wiki } : {}),
     ...(helpers.nightly !== undefined ? { nightly: helpers.nightly } : {}),

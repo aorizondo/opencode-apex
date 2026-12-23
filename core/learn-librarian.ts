@@ -117,7 +117,7 @@ Learning pass (requestID given):
 1. Extract durable items only: working procedures, corrections (belief now false), traps, decisions with reason, user preferences.
    Skip: env failures, transient errors, one-offs, failed tries as best practice, secrets.
 2. Duplicate of an existing page or log line: skip. Unsure: grep/read first.
-3. One call ${LIBRARIAN_LEARN_TOOL}: requestID, items (max N from request). Per item: type (lesson|correction|preference|skill|skill.suggest), title, body, evidence (quote or concrete step), action (create|update|discard), target ("log" for log lessons; entity name such as "User"; skill update: learned-... id), note (one line).
+3. One call ${LIBRARIAN_LEARN_TOOL}: requestID, items (max N from request). Per item: type (lesson|correction|preference|skill|skill.suggest), title, body, evidence (quote or concrete step), action (create|update|discard), target ("log" for log lessons; entity name such as "User"; skill update: learned-... id), note (one line), scope (skill only: "project" when it applies to this project alone).
    Auto-write depends on the level apex runs (you cannot see it); never promise "queued" or "applied". Evidence must be an exact quote (copied words, no paraphrase) from one line of the delta:
    - off: nothing auto-written, all queued for approval.
    - quoted: lesson/correction, target "log", quote from a [user] line → written. Anything else queued.
@@ -514,6 +514,7 @@ export function registerLibrarianLearnTool(
                   person: { type: "string" },
                   confidence: { type: "string", enum: [...CONFIDENCE_LEVELS] },
                   action: { type: "string", enum: ["create", "update", "discard"] },
+                  scope: { type: "string", enum: ["project", "global"], description: "skill only: project = useful only in this project (kept in its own skills folder); default global" },
                   target: { type: "string", description: "log, entity name, or learned-… id" },
                   note: { type: "string", description: "reason, one line" },
                 },

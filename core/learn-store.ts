@@ -50,6 +50,9 @@ export interface StoredProposal {
   readonly offers?: number
   /** Who vouched for it when it was written (2.2): the daily cap of unquoted auto-writes counts these. */
   readonly source?: WriteSource
+  /** 2.4.15, skills only: `project` = it belongs to the project `projectId` and is written in that project's skills folder. */
+  readonly scope?: "project"
+  readonly projectId?: string
 }
 
 /**
@@ -192,9 +195,11 @@ export function writeLearnedSkill(
   dir: string,
   skill: { readonly proposalID: string; readonly id: string; readonly description: string; readonly body: string },
   now: number = Date.now(),
+  /** A project's own skills folder (`<global dir>/project/<id>/skills`, core/project-config.ts): the skill goes there instead of the store. */
+  skillsRoot?: string,
 ): { created: boolean; backup?: string; path: string } {
   if (!isLearnedSkillId(skill.id)) throw new Error(`invalid skill id: ${skill.id}`)
-  const path = learnedSkillPath(dir, skill.id)
+  const path = skillsRoot ? join(skillsRoot, skill.id, "SKILL.md") : learnedSkillPath(dir, skill.id)
   const created = !existsSync(path)
   let backup: string | undefined
   if (!created) {
@@ -280,9 +285,11 @@ export function rollbackSkill(dir: string, which: string, now: number = Date.now
   const target = findUndoable(dir, (key) => key.startsWith("skill:") && (which === "last" || key === `skill:${which}`))
   if (!target?.skillID) return { ok: false, message: `nothing to undo (${which})` }
   const skillID = target.skillID
-  const path = learnedSkillPath(dir, skillID)
+  // The ledger says where the write went (the store, or a project's own skills folder); older entries carry the store path.
+  const recorded = target.path && target.path.endsWith(join(skillID, "SKILL.md")) ? target.path : undefined
+  const path = recorded ?? learnedSkillPath(dir, skillID)
   if (target.created) {
-    rmSync(join(dir, "skills", skillID), { recursive: true, force: true })
+    rmSync(dirname(path), { recursive: true, force: true })
   } else if (target.backup && existsSync(target.backup)) {
     copyFileSync(target.backup, path)
   } else {
@@ -573,7 +580,11 @@ export function writeConsolidatedAt(dir: string, lastAt: number): void {
  * que no se cargan (archivadas, core/learn-usage.ts); siguen en disco.
  */
 export function loadLearnedSkills(dir: string, skip: ReadonlySet<string> = new Set()): PackagedSkill[] {
-  const root = join(dir, "skills")
+  return loadSkillsFromRoot(join(dir, "skills"), skip)
+}
+
+/** Learned skills (`learned-…/SKILL.md`) under a skills folder: the store's, or a project's own (core/project-config.ts). */
+export function loadSkillsFromRoot(root: string, skip: ReadonlySet<string> = new Set()): PackagedSkill[] {
   if (!existsSync(root)) return []
   return readdirSync(root, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && isLearnedSkillId(entry.name) && !skip.has(entry.name) && existsSync(join(root, entry.name, "SKILL.md")))
