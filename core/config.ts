@@ -838,6 +838,11 @@ const stuckConfigSchema = z.object({
   // Ladder actions per child per hour, and for all children together (besides maxActionsPerHour per session).
   childMaxActionsPerHour: z.number().int().nonnegative().default(2),
   childMaxActionsPerHourAll: z.number().int().nonnegative().default(6),
+  // earned: unattended acts only after reviewed shadow detections (the keys above). open: unattended acts from the
+  // first day and closes itself when false positives reach gateCloseAtFalsePositives within gateWindowHours.
+  gate: z.enum(["earned", "open"]).default("earned"),
+  gateWindowHours: z.number().positive().default(24),
+  gateCloseAtFalsePositives: z.number().int().min(1).default(2),
 })
 
 const maintenanceConfigSchema = z.object({

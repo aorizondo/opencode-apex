@@ -86,6 +86,11 @@ export interface StuckOptions {
   childMaxActionsPerHour: number
   /** Ladder actions about all children together per hour. */
   childMaxActionsPerHourAll: number
+  /** earned: the shadow ledger must earn unattended (`shadowGate`). open: acts at once, closes itself on false positives (`openGate`). */
+  gate: "earned" | "open"
+  gateWindowHours: number
+  /** gate "open": false positives inside the window that close the gate. */
+  gateCloseAtFalsePositives: number
 }
 
 export const DEFAULT_STUCK_OPTIONS: StuckOptions = {
@@ -111,6 +116,9 @@ export const DEFAULT_STUCK_OPTIONS: StuckOptions = {
   personQuietMin: 5,
   childMaxActionsPerHour: 2,
   childMaxActionsPerHourAll: 6,
+  gate: "earned",
+  gateWindowHours: 24,
+  gateCloseAtFalsePositives: 2,
 }
 
 /** unattended rung 3 (job.cancel quiet) waits this long in silence, whatever `jobSilentMin` says (WORKBENCH §2). */
@@ -135,6 +143,12 @@ export interface GateRow {
   reviewOf?: number
 }
 
+/** Gate rows (mode "gate", signal "gate"): `result` "closed" (the watcher closed it) or "open" (the person reopened it, or the first start). */
+export const GATE_MODE = "gate"
+export const GATE_SIGNAL = "gate"
+export const GATE_CLOSED = "closed"
+export const GATE_REOPENED = "open"
+
 /** Identity of one shadow detection: one tick can record several, so `at` alone is not enough. */
 export function detectionKey(sessionID: string, at: number, signal: string, rung: number, target?: string): string {
   return [sessionID, at, signal, rung, target ?? ""].join("|")
@@ -150,6 +164,10 @@ export interface ShadowGate {
   falsePositives: number
   /** True when `reviewed >= minReviewed` and `falsePositives * minReviewed <= maxFalsePositives * reviewed`. */
   open: boolean
+  /** Which gate this is. Unset: "earned". */
+  kind?: "earned" | "open"
+  /** Gate "open" only: when and why it closed itself, until the person reopens it. */
+  closed?: { at: number; falsePositives: number }
 }
 
 export type GateOptions = Partial<Pick<StuckOptions, "unattendedMinDetections" | "unattendedMaxFalsePositives">>
@@ -709,7 +727,8 @@ function decide(s: SessionEvidence, hit: Hit, acts: ActionRecord[], o: StuckOpti
   const unattendedOk =
     hit.rung === 6 ||
     (gateOpen && hit.rung <= 3 && (hit.rung !== 3 || now - hit.start >= UNATTENDED_CANCEL_SILENT_MIN * MIN))
-  if (wouldAct && o.mode === "unattended" && hit.rung <= 3 && !gateOpen) reason += "; unattended gate closed (shadow ledger)"
+  if (wouldAct && o.mode === "unattended" && hit.rung <= 3 && !gateOpen)
+    reason += o.gate === "open" ? "; unattended gate closed (false positives, reopen it with maint.gate)" : "; unattended gate closed (shadow ledger)"
   const act = wouldAct && (o.mode === "unattended" ? unattendedOk : o.mode === "supervised" ? hit.rung === 6 : false)
   return {
     sessionID: s.sessionID,
@@ -775,6 +794,81 @@ export function detect(snapshot: Snapshot, opts: Partial<StuckOptions> = {}, now
     for (const hit of hits) out.push(decide(s, hit, acts, o, now, gateOpen, dc))
   }
   return out
+}
+
+/** The ledger rows the watcher wrote for rungs 1-3, as the false-positive check reads them. */
+export const FALSE_POSITIVE_WINDOW_MS = 2 * MIN
+/** A row older than this is no longer checked: the person's reaction to it would be unrelated. */
+const FALSE_POSITIVE_CHECK_MS = 15 * MIN
+
+/**
+ * Automatic false positives (gate "open"): an action the watcher took on its own (mode "unattended", rung 1-3, done)
+ * that the person answered within FALSE_POSITIVE_WINDOW_MS by stopping the session, reverting it, or writing in it.
+ * Rows that already have a verdict (the person's or an earlier automatic one) are skipped: the person's later
+ * verdict replaces ours in the gate. Pure.
+ */
+export function detectFalsePositives<R extends GateRow>(
+  rows: ReadonlyArray<R>,
+  evidence: ReadonlyMap<string, SessionEvidence>,
+  now: number,
+): Array<{ row: R; why: string }> {
+  const judged = new Set<string>()
+  for (const r of rows) if (r.mode === REVIEW_MODE && r.reviewOf !== undefined) judged.add(detectionKey(r.sessionID, r.reviewOf, r.signal, r.rung, r.target))
+  const out: Array<{ row: R; why: string }> = []
+  for (const r of rows) {
+    if (r.mode !== "unattended" || !r.wouldAct || r.result !== "ok" || r.rung > 3) continue
+    if (now - r.at > FALSE_POSITIVE_CHECK_MS) continue
+    if (judged.has(detectionKey(r.sessionID, r.at, r.signal, r.rung, r.target))) continue
+    const ev = evidence.get(r.sessionID)
+    if (!ev) continue
+    const within = (t: number) => t > r.at && t - r.at <= FALSE_POSITIVE_WINDOW_MS
+    const why = (ev.personStops ?? []).some(within)
+      ? "the person stopped the session"
+      : (ev.reverts ?? []).some(within)
+        ? "the person reverted the session"
+        : (ev.personPrompts ?? []).some(within)
+          ? "the person wrote in the session"
+          : undefined
+    if (why) out.push({ row: r, why })
+  }
+  return out
+}
+
+/**
+ * Gate "open": acts from the first day, closes itself. It closes when `gateCloseAtFalsePositives` of the
+ * watcher's own actions inside the last `gateWindowHours` have a false-positive verdict (the person's `maint.review`
+ * or an automatic one); a closed gate stays closed (the watcher falls back to supervised) until a "gate" row with
+ * result "open" says the person reopened it. False positives from before the reopening do not count again.
+ * Pure: rows in file order, so a later verdict of the same action replaces the earlier one.
+ */
+export function openGate(rows: ReadonlyArray<GateRow>, opts: GateOptions & Partial<Pick<StuckOptions, "gateWindowHours" | "gateCloseAtFalsePositives">> = {}, now: number): ShadowGate {
+  const windowMs = (opts.gateWindowHours ?? DEFAULT_STUCK_OPTIONS.gateWindowHours) * HOUR
+  const closeAt = opts.gateCloseAtFalsePositives ?? DEFAULT_STUCK_OPTIONS.gateCloseAtFalsePositives
+  let closed: { at: number } | undefined
+  let since = 0
+  const verdicts = new Map<string, string>()
+  for (const r of rows) {
+    if (r.mode === GATE_MODE) {
+      if (r.result === GATE_CLOSED) closed = { at: r.at }
+      else if (r.result === GATE_REOPENED) {
+        closed = undefined
+        since = r.at
+      }
+    } else if (r.mode === REVIEW_MODE && r.reviewOf !== undefined) verdicts.set(detectionKey(r.sessionID, r.reviewOf, r.signal, r.rung, r.target), r.result)
+  }
+  let acted = 0
+  let reviewed = 0
+  let falsePositives = 0
+  for (const r of rows) {
+    if (r.mode !== "unattended" || !r.wouldAct || r.result !== "ok" || r.rung > 3 || r.at < since || now - r.at > windowMs) continue
+    acted++
+    const verdict = verdicts.get(detectionKey(r.sessionID, r.at, r.signal, r.rung, r.target))
+    if (verdict === undefined) continue
+    reviewed++
+    if (verdict === FALSE_POSITIVE) falsePositives++
+  }
+  if (!closed && falsePositives >= closeAt) closed = { at: now }
+  return { detections: acted, reviewed, falsePositives, open: closed === undefined, kind: "open", ...(closed ? { closed: { at: closed.at, falsePositives } } : {}) }
 }
 
 /** Plugin-visible events the fold reads (names as in OpenCode 2.6.6; see the probe in the report). */

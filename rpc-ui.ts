@@ -256,6 +256,8 @@ export const UI_RPC_DEFINITION = {
     "maint.history": { input: ANY, output: ANY },
     /** `{ sessionID, verdict, ... }` (w) → `{ status, verdict, reviewOf }`: the person's verdict on a shadow detection (W5). */
     "maint.review": { input: ANY, output: ANY },
+    /** `{}` (w) → `{ status, wasClosed }`: reopens the unattended gate after it closed itself (gate "open", 2.4.7). */
+    "maint.gate": { input: ANY, output: ANY },
     /** `{ scope, q?, state?, sort?, limit? }` → `{ entries, total, scopeApplied }` (W10; limit 1..1000, default 100). */
     "memory.list": { input: ANY, output: ANY },
     /** `{ id }` → one memory entry (W10). */

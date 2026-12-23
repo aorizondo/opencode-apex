@@ -1,8 +1,8 @@
 /**
  * The stuck watcher (maintenance.ts) on swarm children, 2.4.7: the three new rules through the real watcher with
  * fakes (session API, job list, clock, temp ledger), every mode, the note texts and who gets them, the guards that
- * keep a note away from a session the person writes in or stopped, the caps, a restart, and the cost of a check on a
- * large synthetic server.
+ * keep a note away from a session the person writes in or stopped, the caps, the open gate closing itself and
+ * staying closed across a restart, reopening, the cost of a check on a large synthetic server.
  * No real session is touched and the real apex state directory is not written.
  * Run: bun test/wb-maint-children.test.ts
  */
@@ -12,7 +12,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createWatcher, engage, orphanNote, rowsOf, type NudgeRequest, type SessionRow, type WatcherDeps } from "../maintenance.js"
 import { appendEntry, readEntries, type MaintEntry } from "../core/maint-ledger.js"
-import { REVIEW_MODE, TRUE_POSITIVE, resolveOptions, type StuckOptions } from "../core/stuck-rules.js"
+import { reopenGate, reviewDetection } from "../core/wb-maint-rpc.js"
+import { DEFAULT_STUCK_OPTIONS, FALSE_POSITIVE, GATE_CLOSED, GATE_MODE, REVIEW_MODE, TRUE_POSITIVE, resolveOptions, type StuckOptions } from "../core/stuck-rules.js"
 
 let passed = 0
 let failed = 0
@@ -277,6 +278,120 @@ console.log("\n-- caps: per child, per hour, all children, besides the existing 
   const s = open(f, { mode: "unattended", maxActionsPerHour: 99 }, dir)
   await s.watcher.start()
   check("two actions on the child in the hour: the third is not sent, recorded suppressed", f.notes.length === 0 && bySignal(dir, "idle-no-report")[0]?.result === "suppressed", rowsIn(dir).filter((r) => r.signal === "idle-no-report"))
+  s.release()
+}
+
+console.log("\n-- gate 'open': acts from the first day --")
+{
+  clock = BASE
+  const f = fakeState()
+  swarm(f)
+  const s = open(f, { mode: "unattended", gate: "open" })
+  await s.watcher.start()
+  check("no ledger, no review: the child is noted at once", f.notes.some((n) => n.id === "kid" && n.request?.wake === true), f.notes)
+  const rows = rowsIn(s.dir)
+  check("the action is in the ledger as an unattended ok row", rows.some((r) => r.signal === "idle-no-report" && r.mode === "unattended" && r.result === "ok"), rows)
+  s.release()
+}
+
+console.log("\n-- gate 'open': the person answers right away, twice → it closes itself, says so once --")
+{
+  clock = BASE
+  const f = fakeState()
+  swarm(f)
+  f.rows.push({ id: "boss2", agent: "build", busy: false, updated: ago(30) }, { id: "kid2", parentID: "boss2", agent: "fixer", busy: false, updated: ago(9) })
+  f.logs.boss2 = [started("boss2", 40), ended("boss2", 30)]
+  f.logs.kid2 = [started("kid2", 20), ended("kid2", 9)]
+  const s = open(f, { mode: "unattended", gate: "open", childMaxActionsPerHourAll: 99 })
+  await s.watcher.start()
+  check("both children are noted", f.notes.filter((n) => n.request?.wake === true).length === 2, f.notes)
+  // The person interrupts each one a minute after its note. The events arrive live.
+  clock = BASE + 1 * MIN
+  for (const id of ["kid", "kid2"]) {
+    s.watcher.ingest({ type: "session.execution.started", data: { sessionID: id } })
+    s.watcher.ingest({ type: "session.execution.interrupted", data: { sessionID: id, reason: "user" } })
+  }
+  clock = BASE + 2 * MIN
+  await s.watcher.tick()
+  const autos = rowsIn(s.dir).filter((r) => r.mode === REVIEW_MODE && r.by === "auto")
+  check("two automatic false-positive reviews are written, copying the action's fields", autos.length === 2 && autos.every((r) => r.result === FALSE_POSITIVE && r.signal === "idle-no-report" && r.rung === 1 && r.reviewOf === BASE), autos)
+  const gateRows = rowsIn(s.dir).filter((r) => r.mode === GATE_MODE)
+  check("the gate closed itself: one gate row", gateRows.length === 1 && gateRows[0]?.result === GATE_CLOSED, gateRows)
+  check("said so once: one alert and one log line", f.alerts.filter((a) => a.signal === "gate").length === 1 && f.out.filter(([l, t]) => l === "warn" && t.includes("gate closed itself") || t.includes("gate")).length >= 1, { alerts: f.alerts, out: f.out })
+  await s.watcher.tick()
+  await s.watcher.tick()
+  check("…and does not say it again", f.alerts.filter((a) => a.signal === "gate").length === 1 && rowsIn(s.dir).filter((r) => r.mode === GATE_MODE).length === 1)
+  s.release()
+
+  // A third stalled child after the gate closed: unattended falls back to supervised (pending), nothing is sent.
+  const f3 = fakeState()
+  swarm(f3)
+  f3.rows.push({ id: "boss3", agent: "build", busy: false, updated: ago(30) }, { id: "kid3", parentID: "boss3", agent: "fixer", busy: false, updated: ago(9) })
+  f3.logs.boss3 = [started("boss3", 40), ended("boss3", 30)]
+  f3.logs.kid3 = [started("kid3", 20), ended("kid3", 9)]
+  clock = BASE + 3 * MIN
+  const restarted = open(f3, { mode: "unattended", gate: "open" }, s.dir)
+  await restarted.watcher.start()
+  check("after a restart the gate is still closed (the ledger says so): no note is sent", f3.notes.length === 0, f3.notes)
+  check("…the new detection waits as pending (supervised), not gated", rowsIn(s.dir).some((r) => r.sessionID === "kid3" && r.signal === "idle-no-report" && r.result === "pending"), rowsIn(s.dir).filter((r) => r.sessionID === "kid3"))
+  check("…a restart does not announce the closing again", f3.alerts.filter((a) => a.signal === "gate").length === 0)
+  restarted.release()
+
+  // The person reopens it.
+  const answer = reopenGate(s.dir, clock)
+  check("maint.gate: reopens, and says it was closed", answer.status === "ok" && answer.wasClosed === true, answer)
+  const f4 = fakeState()
+  f4.rows.push({ id: "boss4", agent: "build", busy: false, updated: ago(30) }, { id: "kid4", parentID: "boss4", agent: "fixer", busy: false, updated: ago(9) })
+  f4.logs.boss4 = [started("boss4", 40), ended("boss4", 30)]
+  f4.logs.kid4 = [started("kid4", 20), ended("kid4", 9)]
+  clock = BASE + 4 * MIN
+  const reopened = open(f4, { mode: "unattended", gate: "open" }, s.dir)
+  await reopened.watcher.start()
+  check("reopened: the next stalled child is noted again, and the old false positives do not close it", f4.notes.some((n) => n.id === "kid4") && f4.alerts.filter((a) => a.signal === "gate").length === 0, { notes: f4.notes, rows: rowsIn(s.dir).filter((r) => r.mode === GATE_MODE) })
+  reopened.release()
+}
+
+console.log("\n-- gate 'open': the person's own marks count (maint.review on an action) --")
+{
+  clock = BASE
+  const dir = newDir()
+  for (const [id, at] of [["a", BASE - 30 * MIN], ["b", BASE - 20 * MIN]] as const)
+    appendEntry(dir, { at, sessionID: id, rootID: id, agent: "fixer", signal: "idle-no-report", rung: 1, action: "nudge", mode: "unattended", wouldAct: true, result: "ok" })
+  const r1 = reviewDetection(dir, { sessionID: "a", at: BASE - 30 * MIN, verdict: FALSE_POSITIVE }, BASE)
+  const r2 = reviewDetection(dir, { sessionID: "b", at: BASE - 20 * MIN, verdict: FALSE_POSITIVE }, BASE)
+  check("maint.review accepts an action the watcher took, not only a shadow row", r1.status === "ok" && r2.status === "ok", [r1, r2])
+  const f = fakeState()
+  swarm(f)
+  const s = open(f, { mode: "unattended", gate: "open" }, dir)
+  await s.watcher.start()
+  check("two false positives the person marked: the gate is closed from the first pass, nothing is sent", f.notes.length === 0 && rowsIn(dir).some((r) => r.mode === GATE_MODE && r.result === GATE_CLOSED), { notes: f.notes, rows: rowsIn(dir) })
+  s.release()
+  check("a shadow row is still reviewable as before", (() => {
+    const d = newDir()
+    appendEntry(d, { at: BASE, sessionID: "x", rootID: "x", agent: "", signal: "busy-silent", rung: 1, action: "nudge", mode: "shadow", wouldAct: true, result: "shadow" })
+    return reviewDetection(d, { sessionID: "x", at: BASE, verdict: TRUE_POSITIVE }, BASE + 1).status === "ok"
+  })())
+  check("a gated row is not reviewable (the watcher did nothing)", (() => {
+    const d = newDir()
+    appendEntry(d, { at: BASE, sessionID: "x", rootID: "x", agent: "", signal: "busy-silent", rung: 1, action: "nudge", mode: "unattended", wouldAct: true, result: "gated" })
+    return reviewDetection(d, { sessionID: "x", at: BASE, verdict: FALSE_POSITIVE }, BASE + 1).code === "not-found"
+  })())
+}
+
+console.log("\n-- gate 'earned' (default): 2.4.6 behaviour, the open-gate machinery stays out of it --")
+{
+  clock = BASE
+  const f = fakeState()
+  swarm(f)
+  const dir = newDir()
+  for (const [id, at] of [["a", BASE - 30 * MIN], ["b", BASE - 20 * MIN]] as const) {
+    appendEntry(dir, { at, sessionID: id, rootID: id, agent: "fixer", signal: "idle-no-report", rung: 1, action: "nudge", mode: "unattended", wouldAct: true, result: "ok" })
+    reviewDetection(dir, { sessionID: id, at, verdict: FALSE_POSITIVE }, BASE)
+  }
+  const s = open(f, { mode: "unattended" }, dir)
+  await s.watcher.start()
+  check("earned: false positives write no gate row and no alert, whatever they number", !rowsIn(dir).some((r) => r.mode === GATE_MODE) && f.alerts.length === 0)
+  check("the default is earned", DEFAULT_STUCK_OPTIONS.gate === "earned")
   s.release()
 }
 

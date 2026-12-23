@@ -11,7 +11,7 @@
 
 import { join } from "node:path"
 import { appendEntry, readEntries } from "./maint-ledger.js"
-import { detectionKey, REVIEW_MODE, REVIEW_VERDICTS, shadowGate, type GateOptions } from "./stuck-rules.js"
+import { detectionKey, GATE_MODE, GATE_REOPENED, GATE_SIGNAL, openGate, REVIEW_MODE, REVIEW_VERDICTS, shadowGate, type GateOptions } from "./stuck-rules.js"
 import { stateDirectory } from "./server-endpoint.js"
 import type { EmptyInput, WbHandlers } from "./workbench-rpc.js"
 
@@ -129,9 +129,10 @@ export function reviewDetection(dir: string, input: MaintReviewInput, now: numbe
   if (!(REVIEW_VERDICTS as readonly string[]).includes(input.verdict))
     return { error: `verdict must be ${REVIEW_VERDICTS.join(" or ")}`, code: "invalid-input" }
   const { sessionID, at } = input
+  // A shadow row, or an action the watcher took on its own (gate "open": the person marks those too).
   const matches = readEntries(dir).filter(
     (row) =>
-      row.mode === "shadow" &&
+      (row.mode === "shadow" || (row.mode === "unattended" && row.wouldAct && row.result === "ok")) &&
       row.sessionID === sessionID &&
       row.at === at &&
       (input.signal === undefined || row.signal === input.signal) &&
@@ -161,6 +162,27 @@ export function reviewDetection(dir: string, input: MaintReviewInput, now: numbe
   return { status: "ok", verdict: input.verdict, reviewOf: at, signal: detection.signal, rung: detection.rung }
 }
 
+/**
+ * Reopens the unattended gate after it closed itself (gate "open", core/stuck-rules.ts `openGate`): appends a "gate"
+ * row with result "open". False positives from before it no longer count. Harmless when the gate is open.
+ */
+export function reopenGate(dir: string, now: number): Record<string, unknown> {
+  const was = openGate(readEntries(dir), {}, now)
+  appendEntry(dir, {
+    at: now,
+    sessionID: "gate",
+    rootID: "gate",
+    agent: "",
+    signal: GATE_SIGNAL,
+    rung: 6,
+    action: "report",
+    mode: GATE_MODE,
+    wouldAct: false,
+    result: GATE_REOPENED,
+  })
+  return { status: "ok", wasClosed: !was.open }
+}
+
 /** The `maint.*` handlers of one plugin instance: they read the watcher of its own `directory`. */
 export function maintHandlers(directory = ""): WbHandlers {
   return {
@@ -179,6 +201,7 @@ export function maintHandlers(directory = ""): WbHandlers {
       return provider.act({ sessionID, action })
     },
     "maint.review": async (input: MaintReviewInput) => reviewDetection(maintStateDir(), input, Date.now()),
+    "maint.gate": async (_input: EmptyInput) => reopenGate(maintStateDir(), Date.now()),
     "maint.history": async (input: MaintHistoryInput) => {
       const days = Number.isInteger(input?.days) && input.days >= 1 && input.days <= 90 ? input.days : 7
       const provider = maintProviderOf(directory)

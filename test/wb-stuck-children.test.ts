@@ -1,6 +1,6 @@
 /**
  * Swarm-child stuck rules (core/stuck-rules.ts, 2.4.7): idle-no-report, post-compaction-stall, orphaned-children,
- * the child thresholds of the busy rule and the caps. Each rule is
+ * the child thresholds of the busy rule, the caps, the open gate and the automatic false positives. Each rule is
  * tested both ways, including every "never flag" case: a permission or form, a background job or shell, a retry
  * with backoff, a long step still streaming, a compaction in progress, the person writing in or stopping the
  * session, a report that was handed in, a report OpenCode holds, a helper or a frozen session. Pure: events in,
@@ -10,9 +10,19 @@
 
 import {
   DEFAULT_STUCK_OPTIONS,
+  FALSE_POSITIVE,
+  GATE_CLOSED,
+  GATE_MODE,
+  GATE_REOPENED,
+  GATE_SIGNAL,
+  REVIEW_MODE,
+  TRUE_POSITIVE,
   detect,
+  detectFalsePositives,
   foldSessions,
+  openGate,
   type Detection,
+  type GateRow,
   type SessionEvidence,
   type StuckEvent,
   type StuckOptions,
@@ -284,8 +294,61 @@ console.log("\n-- modes and the gate for the new rules --")
   check("supervised: rung 1 does not act (pending for the person)", !ds("supervised", true).act)
   check("unattended, gate closed: does not act, says why", !ds("unattended", false).act && ds("unattended", false).reason.includes("gate closed"))
   check("unattended, gate open: the child's note acts", ds("unattended", true).act)
+  check("unattended with gate 'open' names its own closing in the reason", of(run({ events: finishedChild(6), options: { mode: "unattended", gate: "open" }, gateOpen: false }), "idle-no-report")[0]?.reason.includes("maint.gate") === true)
   const rung6 = of(run({ events: finishedChild(20), actions: [{ sessionID: "kid", signal: "idle-no-report", rung: 1, at: ago(12), wouldAct: true, result: "ok" }], options: { mode: "unattended" }, gateOpen: false }), "idle-no-report", "kid")[0]!
   check("unattended, gate closed: the report (rung 6) still goes out", rung6.rung === 6 && rung6.act)
+}
+
+console.log("\n-- the open gate: opens at once, closes itself on false positives, reopens by the person --")
+{
+  const T = NOW
+  const action = (sessionID: string, at: number, extra: Partial<GateRow> = {}): GateRow => ({ mode: "unattended", result: "ok", sessionID, at, signal: "idle-no-report", rung: 1, wouldAct: true, ...extra })
+  const verdict = (row: GateRow, result: string, at = row.at + 1000): GateRow => ({ mode: REVIEW_MODE, result, sessionID: row.sessionID, at, signal: row.signal, rung: row.rung, wouldAct: false, reviewOf: row.at })
+  const gateRow = (result: string, at: number): GateRow => ({ mode: GATE_MODE, result, sessionID: "gate", at, signal: GATE_SIGNAL, rung: 6, wouldAct: false })
+  check("no ledger at all: open from the first day", openGate([], {}, T).open === true && openGate([], {}, T).kind === "open")
+  const a1 = action("s1", T - 60 * MIN)
+  const a2 = action("s2", T - 50 * MIN)
+  const a3 = action("s3", T - 40 * MIN)
+  check("one false positive: still open (threshold 2)", openGate([a1, a2, verdict(a1, FALSE_POSITIVE)], {}, T).open === true)
+  const closed = openGate([a1, a2, verdict(a1, FALSE_POSITIVE), verdict(a2, FALSE_POSITIVE)], {}, T)
+  check("two false positives in the window: closed, with the count", closed.open === false && closed.closed?.falsePositives === 2 && closed.falsePositives === 2, closed)
+  check("a later true-positive verdict of the same action replaces the false one", openGate([a1, a2, verdict(a1, FALSE_POSITIVE), verdict(a2, FALSE_POSITIVE), verdict(a2, TRUE_POSITIVE)], {}, T).open === true)
+  check("false positives older than the window (24 h) do not count", openGate([action("o1", T - 30 * 60 * MIN), action("o2", T - 29 * 60 * MIN), verdict(action("o1", T - 30 * 60 * MIN), FALSE_POSITIVE), verdict(action("o2", T - 29 * 60 * MIN), FALSE_POSITIVE)], {}, T).open === true)
+  check("shadow rows and gated rows are not actions", openGate([action("s1", T - MIN, { mode: "shadow", result: "shadow" }), action("s2", T - MIN, { result: "gated" })], {}, T).detections === 0)
+  check("rung 6 reports are not actions that can be false positives", openGate([action("s1", T - MIN, { rung: 6 })], {}, T).detections === 0)
+  check("the threshold is the config's (3)", openGate([a1, a2, a3, verdict(a1, FALSE_POSITIVE), verdict(a2, FALSE_POSITIVE)], { gateCloseAtFalsePositives: 3 }, T).open === true)
+  check("a closed gate stays closed after its false positives age out of the window", openGate([a1, a2, verdict(a1, FALSE_POSITIVE), verdict(a2, FALSE_POSITIVE), gateRow(GATE_CLOSED, T - 25 * 60 * MIN)], {}, T).open === false)
+  const reopened = openGate([a1, a2, verdict(a1, FALSE_POSITIVE), verdict(a2, FALSE_POSITIVE), gateRow(GATE_CLOSED, T - 30 * MIN), gateRow(GATE_REOPENED, T - 20 * MIN)], {}, T)
+  check("reopened by the person: open again, and the old false positives do not close it again", reopened.open === true && reopened.falsePositives === 0, reopened)
+  const b1 = action("b1", T - 10 * MIN)
+  const b2 = action("b2", T - 9 * MIN)
+  check("after reopening, new false positives count and can close it again", openGate([gateRow(GATE_REOPENED, T - 20 * MIN), b1, b2, verdict(b1, FALSE_POSITIVE), verdict(b2, FALSE_POSITIVE)], {}, T).open === false)
+  check("a person's marks on actions count the same as automatic ones", openGate([a1, a2, { ...verdict(a1, FALSE_POSITIVE) }, { ...verdict(a2, FALSE_POSITIVE) }], {}, T).open === false)
+}
+
+console.log("\n-- automatic false positives: what the person does within 2 min after an action --")
+{
+  const T = NOW
+  const row = (sessionID: string, m: number, extra: Partial<GateRow> = {}): GateRow => ({ mode: "unattended", result: "ok", sessionID, at: ago(m), signal: "idle-no-report", rung: 1, wouldAct: true, ...extra })
+  const evidenceOf = (events: StuckEvent[], own: Array<{ sessionID: string; at: number }> = []) =>
+    new Map(foldSessions(events, {}, { parents: { kid: "boss" }, own }).map((s) => [s.sessionID, s] as const))
+  const fp = (rows: GateRow[], events: StuckEvent[], own: Array<{ sessionID: string; at: number }> = []) => detectFalsePositives(rows, evidenceOf(events, own), T)
+
+  const wake = [started("kid", 4.9)]
+  check("the person interrupts 1 min after our note: a false positive", fp([row("kid", 5)], [...wake, ended("kid", 4, "interrupted", "user")]).length === 1)
+  check("…naming why", fp([row("kid", 5)], [...wake, ended("kid", 4, "interrupted", "user")])[0]?.why.includes("stopped") === true)
+  check("the person interrupts 3 min after: not ours to blame (window 2 min)", fp([row("kid", 5)], [...wake, ended("kid", 2, "interrupted", "user")]).length === 0)
+  check("an interruption before the action is not a reaction to it", fp([row("kid", 5)], [ended("kid", 6, "interrupted", "user")]).length === 0)
+  check("apex's own interrupt (rung 2) is not the person's reaction", fp([row("kid", 5, { rung: 2, signal: "busy-silent" })], [ended("kid", 4.9, "interrupted", "user")], [{ sessionID: "kid", at: ago(5) }]).length === 0)
+  check("the person reverts within 2 min: a false positive", fp([row("kid", 5)], [ev("session.revert.staged", 4, "kid")])[0]?.why.includes("reverted") === true)
+  check("the person writes in the child within 2 min (its parent idle): a false positive", fp([row("kid", 5)], [started("boss", 10), ended("boss", 8), userPrompt("kid", 4)])[0]?.why.includes("wrote") === true)
+  check("a prompt from the parent's own subagent call is not the person's", fp([row("kid", 5)], [started("boss", 10), userPrompt("kid", 4), ended("boss", 3)]).length === 0)
+  check("a root session the person writes in", fp([row("boss", 5, { signal: "busy-silent" })], [userPrompt("boss", 4)]).length === 1)
+  check("shadow rows and manual rows are never judged", fp([row("kid", 5, { mode: "shadow", result: "shadow" }), row("kid", 5, { mode: "manual" })], [ended("kid", 4, "interrupted", "user")]).length === 0)
+  check("rung 6 reports are never judged", fp([row("kid", 5, { rung: 6 })], [ended("kid", 4, "interrupted", "user")]).length === 0)
+  check("an action already judged (by the person or by us) is not judged again", fp([row("kid", 5), { mode: REVIEW_MODE, result: TRUE_POSITIVE, sessionID: "kid", at: ago(1), signal: "idle-no-report", rung: 1, wouldAct: false, reviewOf: ago(5) }], [ended("kid", 4, "interrupted", "user")]).length === 0)
+  check("an action older than 15 min is no longer checked", fp([row("kid", 20)], [ended("kid", 19, "interrupted", "user")]).length === 0)
+  check("a job-silent row about the parent session reads the parent's evidence", fp([row("boss", 5, { signal: "job-silent", rung: 3, target: "kid" })], [ended("boss", 4, "interrupted", "user")]).length === 1)
 }
 
 console.log(`\n${passed} ok, ${failed} fallos`)

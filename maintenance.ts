@@ -26,8 +26,15 @@ import { readRecord } from "./core/registry.js"
 import { planFromRecord } from "./plan.js"
 import {
   detect,
+  detectFalsePositives,
   foldSessions,
+  FALSE_POSITIVE,
+  GATE_CLOSED,
+  GATE_MODE,
+  GATE_SIGNAL,
+  openGate,
   resolveOptions,
+  REVIEW_MODE,
   RUNG_ACTION,
   shadowGate,
   type Detection,
@@ -313,12 +320,14 @@ function bareEvidence(sessionID: string, rootID: string, agent: string): Session
 }
 
 /** What a mode does with one detection. Rungs 4 and 5 always wait for the person. */
-function resultOf(d: Detection, mode: StuckOptions["mode"]): string {
+function resultOf(d: Detection, mode: StuckOptions["mode"], gateClosed = false): string {
   if (d.rung === 4 || d.rung === 5) return "pending"
   if (!d.wouldAct) return "suppressed"
   if (d.act) return "ok"
   if (mode === "shadow") return "shadow"
   // Unattended rungs 1-3 that did not pass the shadow gate (or the 30 min rule for rung 3): recorded, not counted as done.
+  // An open gate that closed itself is supervised from then on: the row waits for the person, as in supervised.
+  if (mode === "unattended" && gateClosed && d.rung <= 3) return "pending"
   return mode === "unattended" ? "gated" : "pending"
 }
 
@@ -337,6 +346,8 @@ export function createWatcher(deps: WatcherDeps): Watcher {
   const reported = new Map<string, number>()
   const warned = new Set<string>()
   let last: Snapshot | undefined
+  // The open gate closed itself (ledger row "gate"/"closed"): unattended rungs 1-3 wait for the person, as in supervised.
+  let gateClosedNow = false
   let started = false
   let stopped = false
   let ticking = false
@@ -408,7 +419,7 @@ export function createWatcher(deps: WatcherDeps): Watcher {
     const at = reported.get(key)
     if (at !== undefined && now - at < DEDUPE_MS) return
     reported.set(key, now)
-    let result = resultOf(d, o.mode)
+    let result = resultOf(d, o.mode, gateClosedNow)
     if (d.act) {
       try {
         if (d.rung === 6) reportTo(d.sessionID, d.rootID, d.agent, d.signal, 6, d.reason, now, { sinceMs: d.sinceMs, ...(d.target !== undefined ? { target: d.target } : {}) })
@@ -465,6 +476,50 @@ export function createWatcher(deps: WatcherDeps): Watcher {
       const list = kids.get(s.sessionID)
       if (list) s.children = list
     }
+  }
+
+  /**
+   * The gate rungs 1-3 pass in unattended. "earned": the shadow ledger (2.4.6). "open": acts at once; the watcher's own
+   * actions the person answered right away (stop, revert, new prompt) are written as automatic false-positive reviews,
+   * and when they reach the threshold inside the window the gate closes by itself: a "gate" row, one log line and one
+   * alert, and from then on unattended rungs 1-3 wait for the person (supervised) until `maint.gate` reopens it.
+   */
+  const judgeGate = (entries: MaintEntry[], byID: Map<string, SessionEvidence>, now: number): ShadowGate => {
+    if (o.gate !== "open") {
+      gateClosedNow = false
+      return shadowGate(entries, o)
+    }
+    for (const { row, why } of detectFalsePositives(entries, byID, now)) {
+      const review: MaintEntry = {
+        at: now,
+        sessionID: row.sessionID,
+        rootID: row.rootID,
+        agent: row.agent,
+        signal: row.signal,
+        rung: row.rung,
+        action: row.action,
+        mode: REVIEW_MODE,
+        wouldAct: false,
+        result: FALSE_POSITIVE,
+        reviewOf: row.at,
+        by: "auto",
+        ...(row.target !== undefined ? { target: row.target } : {}),
+      }
+      record(review)
+      entries.push(review)
+      deps.log("info", `[apex.maintenance] false positive on ${row.sessionID} (${row.signal}, ${RUNG_ACTION[row.rung as Rung]}): ${why}`)
+    }
+    const gate = openGate(entries, o, now)
+    const closedInLedger = [...entries].reverse().find((e) => e.mode === GATE_MODE)?.result === GATE_CLOSED
+    if (!gate.open && !closedInLedger) {
+      const reason = `the unattended gate closed itself: ${gate.falsePositives} false positives in ${o.gateWindowHours} h; rungs 1-3 wait for you from now on (reopen with maint.gate)`
+      const row: MaintEntry = { at: now, sessionID: "gate", rootID: "gate", agent: "", signal: GATE_SIGNAL, rung: 6, action: RUNG_ACTION[6], mode: GATE_MODE, wouldAct: false, result: GATE_CLOSED }
+      record(row)
+      entries.push(row)
+      reportTo("gate", "gate", "", GATE_SIGNAL, 6, reason, now)
+    }
+    gateClosedNow = !gate.open
+    return gate
   }
 
   const backfill = async () => {
@@ -561,7 +616,7 @@ export function createWatcher(deps: WatcherDeps): Watcher {
       }
       swarmFacts(evidence, info, jobs)
 
-      const gate = shadowGate(entries, o)
+      const gate = judgeGate(entries, byID, now)
       const detections = detect({ sessions: evidence, actions: entries, gate }, o, now)
       last = { at: now, detections, evidence: byID, jobs: jobMap, gate }
       for (const d of detections) await handle(d, now)
