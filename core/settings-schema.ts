@@ -209,6 +209,8 @@ const DESCRIPTIONS: Record<string, string> = {
   "modules.extras": "Module: extra MCP servers",
   "modules.agentRequest": "Module: agent request headers and body",
   "modules.swarm": "Module: swarm of subagents",
+  "shell.unbuffer": "Add PYTHONUNBUFFERED and GIT_FLUSH to shell commands so their output arrives sooner (never overrides a variable already set)",
+  "shell.liveOutput.autoOpen": "Open the Live output view when a command of the session you are looking at starts",
   "modules.idleCompact": "Module: compact idle sessions",
   "modules.memorySync": "Module: sync the wiki with a git repo",
   "modules.plan": "Module: plan task list",

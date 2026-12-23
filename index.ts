@@ -45,6 +45,7 @@ import { register as registerIdleCompact } from "./idle-compact.js"
 import { register as registerMemorySync } from "./memory-sync.js"
 import { register as registerPlan, type PanelOptions } from "./plan.js"
 import { register as registerUi } from "./ui.js"
+import { registerShellEnv } from "./core/shell-env.js"
 import { registerMaintenance } from "./maintenance.js"
 import { register as registerEvents, createDefaultEventsConfig, type EventsConfig } from "./events.js"
 import { register as registerAdvisor, createDefaultAdvisorConfig, type AdvisorConfig } from "./advisor.js"
@@ -347,6 +348,11 @@ export default Plugin.define({
       // Opt-in: texto, RPC `apex-ui` y formularios de decisión para el plan (ui.ts, docs/design/UI.md).
       if (validatedConfig.modules?.ui ?? false) {
         yield* isolate("ui", registerUi(ctx, validatedConfig.ui ?? {}, panel, credUi, workbench))
+      }
+
+      // Opt-in: variables that make programs flush their output sooner (core/shell-env.ts). Independent of every module.
+      if (validatedConfig.shell?.unbuffer ?? false) {
+        yield* isolate("shell unbuffer", registerShellEnv(ctx))
       }
 
       // Vigilante de agentes atascados (maintenance.ts, WORKBENCH D7). Con maintenance.stuck.mode "off" no hace nada.
