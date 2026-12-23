@@ -6,6 +6,7 @@
  * Run: bun test/wb-speech.test.ts
  */
 
+import { speakableText, tidyForSpeech } from "../core/voice/speakable.js"
 import {
   GOOGLE_PCM_RATE,
   SPEECH_FIRST_MAX,
@@ -213,6 +214,28 @@ console.log("\n## Binary reply cap (core/ui-server.ts)")
   check("binary reply: reading stops once the cap is passed", pulled <= MAX_BINARY_REPLY_BYTES / chunk.byteLength + 2, `pulled ${pulled} chunks`)
   const declared = await binaryReply(new Response(new Uint8Array([1]), { headers: { "content-length": String(MAX_BINARY_REPLY_BYTES + 1) } }))
   check("binary reply: a declared length over the cap is refused → 413", declared.status === 413 && declared.bytes.byteLength === 0, `status ${declared.status}`)
+}
+
+console.log("what a listener hears instead of URLs, paths, tables and markers")
+{
+  const says = (text: string, lang: "es" | "en" = "es"): string => tidyForSpeech(speakableText(text), lang)
+  const cases: [string, string, string, ("es" | "en")?][] = [
+    ["an absolute path is its last segment", "Edité /home/ana/web/src/index.ts.", "Edité index.ts."],
+    ["a home path", "Mira ~/.config/opencode/opencode.json, por favor", "Mira opencode.json, por favor"],
+    ["a relative path with an extension", "En core/voice/speech.ts hay un fallo", "En speech.ts hay un fallo"],
+    ["a URL is its host", "Abre https://www.example.com/a/b?c=1.", "Abre enlace a example.com."],
+    ["a URL with user info never says it", "Open https://bob:pw@example.com/x now", "Open link to example.com now", "en"],
+    ["a redaction marker is named", "El token [SECRET:github-pat:AbC_1-2] caducó", "El token secreto oculto caducó"],
+    ["a table row is a sentence", "| Modelo | Tiempo |\n|---|:--:|\n| Piper | 92 ms |", "Modelo, Tiempo.\nPiper, 92 ms."],
+    ["a rate is words", "Va a 80 km/h y 200 KB/s", "Va a 80 kilómetros por hora y 200 kilobytes por segundo"],
+    ["commands, pairs, dates and a/b stay", "Usa /plan, providerID/modelID, y/o el 23/12/2026", "Usa /plan, providerID/modelID, y/o el 23/12/2026"],
+    ["a link keeps its label", "Lee [la guía](https://example.com/x)", "Lee la guía"],
+    ["plain text is unchanged", "Listo: 3,5 segundos (o menos).", "Listo: 3,5 segundos (o menos)."],
+  ]
+  for (const [name, input, want, lang] of cases) check(name, says(input, lang) === want, says(input, lang))
+  const t = performance.now()
+  tidyForSpeech("a/b.".repeat(20_000) + "~/".repeat(20_000) + "[SECRET:".repeat(5_000), "es")
+  check("a hostile text takes well under a second", performance.now() - t < 1000, performance.now() - t)
 }
 
 console.log(`\n${passed} ok, ${failed} fallos`)

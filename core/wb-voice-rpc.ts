@@ -28,7 +28,7 @@ import type { CredUiPort } from "./cred-ui.js"
 import { serverBytes, serverJson } from "./ui-server.js"
 import { voiceDaemonPort, type VoiceDaemonPort, type VoiceDaemonReply, type VoiceLocalStatus } from "./voice-client.js"
 import { VoiceError, assertPcm16, base64ToBytes, baseLang, bytesToBase64 } from "./voice/engine.js"
-import { guessSpeechLang, speakableText, speechLangOf } from "./voice/speakable.js"
+import { guessSpeechLang, speakableText, tidyForSpeech, speechLangOf } from "./voice/speakable.js"
 import {
   SPEECH_PATH,
   SPEECH_TIMEOUT_MS,
@@ -206,7 +206,7 @@ async function speak(deps: VoiceDeps, state: ReadState, input: VoiceSpeakInput |
   const lang = speechLangOf(input?.lang, spoken)
   // System voice: the GUI speaks the cleaned text. Nothing leaves the machine, so nothing is redacted.
   // The rate comes from the config (voice.tts.rate): the GUI passes it to Audio.SpeakAsync.
-  if (cfg.tts.engine === "system") return { audio: null, engine: "system", text: spoken, lang, rate: cfg.tts.rate }
+  if (cfg.tts.engine === "system") return { audio: null, engine: "system", text: tidyForSpeech(spoken, lang), lang, rate: cfg.tts.rate }
   if (cfg.tts.engine === "openai") return speakOpenAi(deps, state, cfg, spoken, input, lang)
   return speakModel(deps, state, cfg, spoken, input, lang)
 }
@@ -431,7 +431,7 @@ async function speakModel(deps: VoiceDeps, state: ReadState, cfg: VoiceConfig, s
   const consentKey = `${sessionID}\u0000${cfg.tts.model}`
   const refused = await consentOf(deps, state, sessionID, consentKey, { sessionID, directory, engine: "model", model: cfg.tts.model, purpose: "read-aloud" })
   if (refused) return refused
-  const parts = splitSpeechParts(redact(spoken), SPEECH_PART_MAX, SPEECH_MODEL_PART_OPTIONS)
+  const parts = splitSpeechParts(tidyForSpeech(redact(spoken), lang), SPEECH_PART_MAX, SPEECH_MODEL_PART_OPTIONS)
   if (parts.length === 0) return fail("unsupported", "nothing to read after redaction")
   // Only an explicit language is sent; `auto` (or unset) lets the model detect it. Google takes none (see speech.ts).
   const readID = addRead(deps, state, {
@@ -499,7 +499,7 @@ async function speakOpenAi(deps: VoiceDeps, state: ReadState, cfg: VoiceConfig, 
   // read is one language, as before.
   const mixed = mixedOf(cfg)
   const sentenceLang = (sentence: string): "es" | "en" => (mixed && lang === "es" ? guessSpeechLang(sentence, lang) : lang)
-  const segments = splitSpeechLangParts(redact(spoken), sentenceLang)
+  const segments = splitSpeechLangParts(tidyForSpeech(redact(spoken), lang), sentenceLang)
   if (segments.length === 0) return fail("unsupported", "nothing to read after redaction")
   const readID = addRead(deps, state, {
     directory,
@@ -697,14 +697,23 @@ async function generateOpenAiPart(deps: VoiceDeps, read: Read, target: OpenAiRea
   if (voice) body.voice = voice
   const speed = speedOf(read, index)
   if (speed !== undefined) body.speed = speed
-  const reply = await openAiSpeak({
-    fetch: deps.speechFetch ?? fetch,
-    endpoint: target.endpoint,
-    body,
-    key,
-    timeoutMs: deps.speechTimeoutMs ?? SPEECH_TIMEOUT_MS,
-    signal: read.abort.signal,
-  })
+  const ask = (): Promise<OpenAiSpeechReply> =>
+    openAiSpeak({
+      fetch: deps.speechFetch ?? fetch,
+      endpoint: target.endpoint,
+      body,
+      key,
+      timeoutMs: deps.speechTimeoutMs ?? SPEECH_TIMEOUT_MS,
+      signal: read.abort.signal,
+    })
+  let reply = await ask()
+  // A part that fails ends the whole read, so one dropped connection or gateway error is tried once more. A timeout is
+  // not: the person already waited, and the GUI's own wait for a part would run out.
+  if (isTransient(reply) && !read.abort.signal.aborted) {
+    console.warn(`[apex] read-aloud: speech server ${target.origin} failed once; trying the part again`)
+    await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS))
+    if (!read.abort.signal.aborted) reply = await ask()
+  }
   // A stopped read answers nothing: no notice to log, no retry.
   if (read.abort.signal.aborted) return fail("stopped", "the read was stopped")
   if (reply.kind === "timeout") {
@@ -738,6 +747,15 @@ async function generateOpenAiPart(deps: VoiceDeps, read: Read, target: OpenAiRea
   const joined = joinSpeech([{ bytes: repair ? repairWavSizes(bytes) : bytes, kind }])
   if (!joined) return fail("provider", NOTICE.mixed)
   return { audio: bytesToBase64(joined.bytes), mime: joined.mime }
+}
+
+/** Wait before the one retry of a part. */
+const RETRY_DELAY_MS = 300
+
+/** A failure that a second try can fix: no connection, or a gateway error (502, 503, 504) that is not a quota or rate limit. */
+function isTransient(reply: OpenAiSpeechReply): boolean {
+  if (reply.kind === "unreachable") return true
+  return reply.kind === "reply" && reply.status >= 502 && reply.status <= 504 && providerLimitOf(reply.status, reply.bytes) === undefined
 }
 
 /** The speed of part `index`: voice.tts.speeds for its language, then voice.tts.speed. Undefined: no speed is sent. */

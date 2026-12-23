@@ -350,7 +350,7 @@ async function readAll(handlers: ReturnType<typeof createVoiceHandlers>, input: 
   const f = fakes({ config: modelConfig({ model: MODEL }) })
   const { speak, parts } = await readAll(createVoiceHandlers(speakDeps(f, { speech: () => okSpeech(sent) })), { text: `Hola ${SPOKEN}\n\`\`\`\nconst x = 1\n\`\`\`` })
   check("model speak: reply is {engine, readID, parts, lang}, no text, no audio", speak.engine === "model" && typeof speak.readID === "string" && speak.parts === 1 && speak.lang === "es" && !("text" in speak) && !("audio" in speak), JSON.stringify(speak))
-  check("model speak: provider gets the redacted text, no code block", sent.length === 1 && sent[0]!.text === "Hola [SECRET:spoken]" && !JSON.stringify(sent).includes("const x"), JSON.stringify(sent))
+  check("model speak: provider gets the redacted text (the marker said in words), no code block", sent.length === 1 && sent[0]!.text === "Hola secreto oculto" && !JSON.stringify(sent).includes(SPOKEN) && !JSON.stringify(sent).includes("const x"), JSON.stringify(sent))
   check("model part: reply has audio and mime", typeof parts[0]?.audio === "string" && parts[0]?.mime === "audio/wav", JSON.stringify(parts[0]))
   check("model speak: nothing of the redacted text in the speak reply", !JSON.stringify(speak).includes("Hola"))
 }

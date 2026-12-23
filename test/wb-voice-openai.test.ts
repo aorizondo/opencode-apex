@@ -323,5 +323,28 @@ console.log("the key never leaks")
   check("userinfo never reaches a notice or log", !JSON.stringify(u).includes("pw") && withUserinfo.warnings.every((line) => !line.includes("pw")))
 }
 
+console.log("one retry of a failed part")
+{
+  let n = 0
+  const drop = harness({ reply: async () => { if (n++ === 0) throw new Error("reset"); return new Response(WAV, { status: 200 }) } })
+  const d = await readOnce(drop)
+  check("a dropped connection is tried once more and the part plays", d.error === undefined && typeof d.audio === "string" && drop.calls.length === 2, [d, drop.calls.length])
+  const down = harness({ reply: async () => new Response("bad gateway", { status: 502 }) })
+  const w = await readOnce(down)
+  check("a server that stays down: two requests, then the notice", w.code === "provider" && down.calls.length === 2, [w, down.calls.length])
+  const quota = harness({ reply: async () => new Response(RETRY_DAILY, { status: 503 }) })
+  const q = await readOnce(quota)
+  check("a quota reply is not retried", q.code === "quota" && quota.calls.length === 1, [q, quota.calls.length])
+  const refused = harness({ reply: async () => new Response("no", { status: 401 }) })
+  await readOnce(refused)
+  check("a refused key is not retried", refused.calls.length === 1, refused.calls.length)
+  let stopRead: () => Promise<unknown> = async () => undefined
+  const halted = harness({ reply: async () => { void stopRead(); throw new Error("reset") } })
+  const started = await halted.handlers["voice.speak"]!(SPEAK as never) as Record<string, unknown>
+  stopRead = async () => halted.handlers["voice.stop"]!({ readID: started.readID } as never)
+  await halted.handlers["voice.part"]!({ readID: started.readID, index: 0 } as never)
+  check("a stopped read is not retried", halted.calls.length === 1, halted.calls.length)
+}
+
 console.log(`\n${passed} ✓ · ${failed} ✗`)
 if (failed > 0) process.exit(1)
