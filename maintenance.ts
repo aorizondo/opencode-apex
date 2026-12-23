@@ -22,13 +22,23 @@ import { pluginLog } from "./core/plugin-log.js"
 import { noteFor } from "./core/silent-sentinel.js"
 import { readServerPassword, resolveServerEndpoint, SERVER_USERNAME } from "./core/server-endpoint.js"
 import { appendEntry, entryOf, readEntries, type MaintEntry } from "./core/maint-ledger.js"
+import { readRecord } from "./core/registry.js"
+import { planFromRecord } from "./plan.js"
 import {
   detect,
+  detectFalsePositives,
   foldSessions,
+  FALSE_POSITIVE,
+  GATE_CLOSED,
+  GATE_MODE,
+  GATE_SIGNAL,
+  openGate,
   resolveOptions,
+  REVIEW_MODE,
   RUNG_ACTION,
   shadowGate,
   type Detection,
+  type OrphanItem,
   type PendingHuman,
   type Rung,
   type SessionEvidence,
@@ -59,9 +69,67 @@ const SERVER_TIMEOUT_MS = 10_000
 
 const NUDGE_TEXT =
   "The last turn has been silent for a while. If you are waiting on something, say what in one line; otherwise carry on with the task."
+// A child's notes end in its own report or a NEEDS block (swarm-prompts.ts, "As a subagent"): that is what its orchestrator reads.
+const CHILD_BUSY_TEXT =
+  "The last turn has been silent for a while. If you are blocked, end your turn with your report and a NEEDS block saying what you need; otherwise carry on with the task and hand in your report when it is done."
+const CHILD_IDLE_TEXT =
+  "Your run ended without a report reaching the orchestrator. If the task is done, reply now with your final report. If you are blocked, reply with a short report ending in a NEEDS block. Otherwise carry on with the task."
+const CHILD_COMPACTION_TEXT =
+  "Your context was compacted and you stopped before finishing. Carry on with the task from your summary; when it is done, hand in your report, or if you are blocked end it with a NEEDS block."
+
+const ITEM_STATE: Record<OrphanItem["state"], string> = {
+  "report-unread": "its report is unread",
+  "no-report": "it went idle and no report arrived, and it did not answer a note asking for one",
+  "stalled-after-compaction": "it compacted and stopped, and did not answer a note asking it to continue",
+}
+
+/**
+ * The one note an orchestrator gets: which child, what state, since when. Never a generic "check your agents".
+ * `describe` names the plan step a child belongs to, when the plan says.
+ */
+export function orphanNote(items: ReadonlyArray<OrphanItem>, describe: (childID: string) => string | undefined): string {
+  const lines = items.map((i) => {
+    const step = describe(i.childID)
+    return `- ${i.agent || "subagent"} sessionID ${i.childID}${step ? ` (${step})` : ""}: ${ITEM_STATE[i.state]}, for ${Math.max(1, Math.floor(i.sinceMs / MIN))} min`
+  })
+  return [
+    `You are idle and ${items.length === 1 ? "a child needs" : `${items.length} children need`} your decision:`,
+    ...lines,
+    "For each: read its report, answer it in its own session (`subagent` with that sessionID), re-delegate the step, or tell the user what is blocked.",
+  ].join("\n")
+}
+
+function noteTextOf(d: Detection, describe: (childID: string) => string | undefined): NudgeRequest {
+  const wake = d.wake === true
+  if (d.note === "orphan" && d.items) return { text: orphanNote(d.items, describe), wake }
+  if (d.note === "child-idle") return { text: CHILD_IDLE_TEXT, wake }
+  if (d.note === "child-compaction") return { text: CHILD_COMPACTION_TEXT, wake }
+  if (d.note === "child-busy") return { text: CHILD_BUSY_TEXT, wake }
+  return { text: NUDGE_TEXT, wake }
+}
 
 /** Events the rules read. Names as in OpenCode 2.6.6 (WORKBENCH.md §2; stuck-rules.ts header). */
-const WATCHED = /^(session\.(execution|step|text|reasoning|tool)\.|permission\.(asked|replied)$|form\.(created|replied|cancelled)$)/
+// 2.4.7 adds what the swarm rules read: inbox (reports, the person's prompts), compaction, retry, revert.
+const WATCHED =
+  /^(session\.(execution|step|text|reasoning|tool)\.|permission\.(asked|replied)$|form\.(created|replied|cancelled)$|session\.(inbox\.(enqueued|delivered)|compaction\.(started|ended|failed)|retry\.scheduled|revert\.staged)$)/
+
+/** Messages of the parent read to confirm a child's report. */
+const CONFIRM_MESSAGES = 100
+
+type Row = Record<string, unknown>
+/** The rows of a `{ data: [...] }` reply (or a bare list); undefined when it is neither: unknown, not empty. */
+function rowsIn(reply: unknown): Row[] | undefined {
+  const list = Array.isArray(reply) ? reply : (reply as { data?: unknown } | null | undefined)?.data
+  return Array.isArray(list) ? list.filter((row): row is Row => typeof row === "object" && row !== null) : undefined
+}
+
+const createdOf = (row: Row): number | undefined => num((row.time as { created?: unknown } | undefined)?.created)
+
+/** The child a synthetic message, or a queued inbox item, reports. */
+function reportOf(row: Row): string | undefined {
+  const metadata = (row.metadata ?? (row.payload as Row | undefined)?.metadata) as Row | undefined
+  return metadata?.source === "subagent" ? str(metadata.childID) : undefined
+}
 
 const ACTION_RUNG: Record<string, Rung> = { nudge: 1, interrupt: 2, "job-cancel": 3, report: 6 }
 
@@ -73,6 +141,18 @@ export interface SessionRow {
   /** `time.busy` is set: the session API says it is working. */
   busy: boolean
   updated?: number
+  /** `time.archived` is set. */
+  archived?: boolean
+  /** A revert is staged: the person is rolling the session back. */
+  reverted?: boolean
+  /** Not a swarm child though it may have a parent: an apex helper, a Code Mode worker, an automation run (they end without a report by design). */
+  helper?: boolean
+}
+
+/** What rung 1 sends. Without it: the 2.4.6 nudge, no wake. */
+export interface NudgeRequest {
+  text: string
+  wake: boolean
 }
 
 /** Everything the watcher touches. `liveDeps` wires the real plugin; the test wires fakes. */
@@ -89,8 +169,11 @@ export interface WatcherDeps {
    * works, but the session also gets OpenCode's own cancellation notice. Unset: quiet.
    */
   quietCancel?: boolean
-  /** Rung 1: a synthetic without description, `resume: false`. */
-  nudge(sessionID: string): Promise<void>
+  /**
+   * Rung 1: a synthetic without description. `resume: false` (it waits in the queue of a running session) unless
+   * `request.wake`: an idle session, a child that stopped or an orchestrator, is woken by it.
+   */
+  nudge(sessionID: string, request?: NudgeRequest): Promise<void>
   /** Rung 2: `session.interrupt` with `resume: true`. False when nothing was running (`interrupted: false`). */
   interrupt(sessionID: string): Promise<boolean>
   ledgerDir: string
@@ -103,6 +186,8 @@ export interface WatcherDeps {
    * `enabled` false: the pass does nothing (no sessions read, no ledger write, no alert).
    */
   live?(): { enabled: boolean; options: StuckOptions }
+  /** Names a child for an orchestrator note, e.g. `step 3 "Add the endpoint"`. Unset or undefined: the agent only. */
+  describeChild?(orchestratorID: string, rootID: string, childID: string): string | undefined
 }
 
 export interface Watcher {
@@ -118,6 +203,7 @@ export interface Watcher {
 
 interface RunningJob {
   id: string
+  /** The session that owns the job (for a subagent job: the orchestrator). */
   sessionID: string
   childSessionID?: string
   startedAt: number
@@ -158,10 +244,18 @@ export function toStuckEvent(type: unknown, data: unknown, at: number): StuckEve
   const d = (data ?? {}) as Record<string, unknown>
   const sessionID = str(d.sessionID)
   if (!sessionID) return undefined
-  const id = str(d.callID) ?? str(d.requestID) ?? str(d.formID) ?? str(d.id)
+  const id = str(d.callID) ?? str(d.requestID) ?? str(d.formID) ?? str(d.inboxID) ?? str(d.id)
   const tool = str(d.tool) ?? str(d.name)
   const timeoutMs = num(d.timeoutMs)
   const reason = str(d.reason)
+  // An inbox item: its type, and for a synthetic the metadata that says it is a subagent's report (OpenCode
+  // subagent-completion.ts:105: `{ source: "subagent", childID, agent, state }`). Nothing else of the item is kept.
+  const item = (d.item ?? undefined) as { type?: unknown; payload?: { metadata?: Record<string, unknown> } } | undefined
+  const itemType = str(item?.type)
+  const meta = item?.payload?.metadata
+  const source = str(meta?.source)
+  const childID = str(meta?.childID)
+  const until = type === "session.retry.scheduled" ? num(d.at) : undefined
   return {
     type,
     at,
@@ -170,27 +264,46 @@ export function toStuckEvent(type: unknown, data: unknown, at: number): StuckEve
     ...(tool ? { tool } : {}),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     ...(reason ? { reason } : {}),
+    ...(itemType ? { itemType } : {}),
+    ...(source ? { source } : {}),
+    ...(childID && source === "subagent" ? { childID } : {}),
+    ...(until !== undefined ? { until } : {}),
   }
 }
 
 const keyOf = (e: StuckEvent): string => `${e.type}|${e.at}|${e.sessionID}|${e.id ?? ""}`
 
 /** The session rows of one directory. A row that names another directory is skipped (the server filters too). */
-function rowsOf(out: unknown, directory?: string): SessionRow[] {
+export function rowsOf(out: unknown, directory?: string): SessionRow[] {
   const rows: SessionRow[] = []
   for (const item of listOf(out)) {
-    const s = item as { id?: unknown; parentID?: unknown; agent?: unknown; directory?: unknown; time?: { busy?: unknown; updated?: unknown } }
+    const s = item as {
+      id?: unknown
+      parentID?: unknown
+      agent?: unknown
+      directory?: unknown
+      revert?: unknown
+      metadata?: Record<string, unknown>
+      time?: { busy?: unknown; updated?: unknown; archived?: unknown }
+    }
     const id = str(s.id)
     if (!id) continue
     if (directory !== undefined && s.directory !== undefined && s.directory !== directory) continue
     const parentID = str(s.parentID)
     const updated = millis(s.time?.updated)
+    const agent = str(s.agent) ?? ""
+    // helper: apex's own helpers (apex-advisor, apex-librarian), Code Mode workers (metadata.codemodeAgent, OpenCode
+    // codemode/agents.ts:23) and automation runs (id "ses_aut_", schema/automation.ts:88) finish without reporting.
+    const helper = agent.startsWith("apex-") || s.metadata?.codemodeAgent !== undefined || id.startsWith("ses_aut_")
     rows.push({
       id,
       ...(parentID ? { parentID } : {}),
-      agent: str(s.agent) ?? "",
+      agent,
       busy: s.time?.busy !== undefined && s.time?.busy !== null,
       ...(updated !== undefined ? { updated } : {}),
+      ...(s.time?.archived !== undefined && s.time?.archived !== null ? { archived: true } : {}),
+      ...(s.revert !== undefined && s.revert !== null ? { reverted: true } : {}),
+      ...(helper ? { helper: true } : {}),
     })
   }
   return rows
@@ -225,12 +338,14 @@ function bareEvidence(sessionID: string, rootID: string, agent: string): Session
 }
 
 /** What a mode does with one detection. Rungs 4 and 5 always wait for the person. */
-function resultOf(d: Detection, mode: StuckOptions["mode"]): string {
+function resultOf(d: Detection, mode: StuckOptions["mode"], gateClosed = false): string {
   if (d.rung === 4 || d.rung === 5) return "pending"
   if (!d.wouldAct) return "suppressed"
   if (d.act) return "ok"
   if (mode === "shadow") return "shadow"
   // Unattended rungs 1-3 that did not pass the shadow gate (or the 30 min rule for rung 3): recorded, not counted as done.
+  // An open gate that closed itself is supervised from then on: the row waits for the person, as in supervised.
+  if (mode === "unattended" && gateClosed && d.rung <= 3) return "pending"
   return mode === "unattended" ? "gated" : "pending"
 }
 
@@ -249,6 +364,8 @@ export function createWatcher(deps: WatcherDeps): Watcher {
   const reported = new Map<string, number>()
   const warned = new Set<string>()
   let last: Snapshot | undefined
+  // The open gate closed itself (ledger row "gate"/"closed"): unattended rungs 1-3 wait for the person, as in supervised.
+  let gateClosedNow = false
   let started = false
   let stopped = false
   let ticking = false
@@ -291,8 +408,8 @@ export function createWatcher(deps: WatcherDeps): Watcher {
     }
   }
 
-  const perform = async (sessionID: string, rung: Rung, target?: string): Promise<void> => {
-    if (rung === 1) return deps.nudge(sessionID)
+  const perform = async (sessionID: string, rung: Rung, target?: string, request?: NudgeRequest): Promise<void> => {
+    if (rung === 1) return request ? deps.nudge(sessionID, request) : deps.nudge(sessionID)
     if (rung === 2) {
       // `interrupted: false` means nothing was running: not an action, so the ladder does not advance.
       if (!(await deps.interrupt(sessionID))) throw new Error("nothing was running to interrupt")
@@ -312,17 +429,20 @@ export function createWatcher(deps: WatcherDeps): Watcher {
     deps.log("warn", `[apex.maintenance] ${signal} on ${sessionID}: ${reason}`)
   }
 
+  // Names a child in an orchestrator note: the plan step it belongs to, when the plan says.
+  const describe = (d: Detection) => (childID: string) => deps.describeChild?.(d.sessionID, d.rootID, childID)
+
   const handle = async (d: Detection, now: number) => {
     const key = [d.sessionID, d.signal, d.rung, d.target ?? "", d.wouldAct, d.act].join("|")
     const at = reported.get(key)
     if (at !== undefined && now - at < DEDUPE_MS) return
     reported.set(key, now)
-    let result = resultOf(d, o.mode)
+    let result = resultOf(d, o.mode, gateClosedNow)
     if (d.act) {
       try {
         if (d.rung === 6) reportTo(d.sessionID, d.rootID, d.agent, d.signal, 6, d.reason, now, { sinceMs: d.sinceMs, ...(d.target !== undefined ? { target: d.target } : {}) })
         else {
-          await perform(d.sessionID, d.rung, d.target)
+          await perform(d.sessionID, d.rung, d.target, d.rung === 1 && d.note && d.note !== "default" ? noteTextOf(d, describe(d)) : undefined)
           deps.log("info", `[apex.maintenance] ${RUNG_ACTION[d.rung]} on ${d.sessionID} (${d.signal}): ${d.reason}`)
         }
         result = "ok"
@@ -331,6 +451,93 @@ export function createWatcher(deps: WatcherDeps): Watcher {
       }
     }
     record(entryOf(d, o.mode, result, now))
+  }
+
+  /**
+   * The facts the swarm rules read that no event carries, from the session list and the running jobs: whose child is
+   * whose, what each session still owns, whether OpenCode holds a child's report, and which sessions are not ours to touch.
+   * A parent that is not in the list (the list holds the newest 200 sessions) freezes its children: unknown is never flagged.
+   */
+  const swarmFacts = (evidence: SessionEvidence[], info: Map<string, SessionRow>, jobs: RunningJob[]) => {
+    const work = new Map<string, number>()
+    const bump = (id: string) => work.set(id, (work.get(id) ?? 0) + 1)
+    const lineage = (id: string): string[] => {
+      const out = [id]
+      for (let hops = 0; hops < 32; hops++) {
+        const parent = info.get(out[out.length - 1]!)?.parentID
+        if (!parent || out.includes(parent)) break
+        out.push(parent)
+      }
+      return out
+    }
+    // Running jobs: a shell, Code Mode script or media job counts for its owner and every ancestor; a subagent job is
+    // the owner waiting for its child, and the child's report is held while it runs.
+    const held = new Set<string>()
+    for (const job of jobs) {
+      for (const id of lineage(job.sessionID)) bump(id)
+      if (job.childSessionID) held.add(job.childSessionID)
+    }
+    // A busy descendant is work its ancestors wait for.
+    for (const row of info.values()) if (row.busy) for (const id of lineage(row.id).slice(1)) bump(id)
+    const kids = new Map<string, string[]>()
+    for (const row of info.values()) if (row.parentID) kids.set(row.parentID, [...(kids.get(row.parentID) ?? []), row.id])
+    for (const s of evidence) {
+      const row = info.get(s.sessionID)
+      if (!row) continue
+      const parent = row.parentID ? info.get(row.parentID) : undefined
+      if (row.parentID) s.parentID = row.parentID
+      if (row.helper) s.excluded = true
+      s.frozen = row.archived === true || row.reverted === true || (row.parentID !== undefined && (!parent || parent.archived === true || parent.reverted === true))
+      s.ownWork = work.get(s.sessionID) ?? 0
+      // Held means idle with its subagent job still running (busy: the job runs for the whole turn, that is normal).
+      s.reportHeld = held.has(s.sessionID) && !s.marked
+      const list = kids.get(s.sessionID)
+      if (list) s.children = list
+    }
+  }
+
+  /**
+   * The gate rungs 1-3 pass in unattended. "earned": the shadow ledger (2.4.6). "open": acts at once; the watcher's own
+   * actions the person answered right away (stop, revert, new prompt) are written as automatic false-positive reviews,
+   * and when they reach the threshold inside the window the gate closes by itself: a "gate" row, one log line and one
+   * alert, and from then on unattended rungs 1-3 wait for the person (supervised) until `maint.gate` reopens it.
+   */
+  const judgeGate = (entries: MaintEntry[], byID: Map<string, SessionEvidence>, now: number): ShadowGate => {
+    if (o.gate !== "open") {
+      gateClosedNow = false
+      return shadowGate(entries, o)
+    }
+    for (const { row, why } of detectFalsePositives(entries, byID, now)) {
+      const review: MaintEntry = {
+        at: now,
+        sessionID: row.sessionID,
+        rootID: row.rootID,
+        agent: row.agent,
+        signal: row.signal,
+        rung: row.rung,
+        action: row.action,
+        mode: REVIEW_MODE,
+        wouldAct: false,
+        result: FALSE_POSITIVE,
+        reviewOf: row.at,
+        by: "auto",
+        ...(row.target !== undefined ? { target: row.target } : {}),
+      }
+      record(review)
+      entries.push(review)
+      deps.log("info", `[apex.maintenance] false positive on ${row.sessionID} (${row.signal}, ${RUNG_ACTION[row.rung as Rung]}): ${why}`)
+    }
+    const gate = openGate(entries, o, now)
+    const closedInLedger = [...entries].reverse().find((e) => e.mode === GATE_MODE)?.result === GATE_CLOSED
+    if (!gate.open && !closedInLedger) {
+      const reason = `the unattended gate closed itself: ${gate.falsePositives} false positives in ${o.gateWindowHours} h; rungs 1-3 wait for you from now on (reopen with maint.gate)`
+      const row: MaintEntry = { at: now, sessionID: "gate", rootID: "gate", agent: "", signal: GATE_SIGNAL, rung: 6, action: RUNG_ACTION[6], mode: GATE_MODE, wouldAct: false, result: GATE_CLOSED }
+      record(row)
+      entries.push(row)
+      reportTo("gate", "gate", "", GATE_SIGNAL, 6, reason, now)
+    }
+    gateClosedNow = !gate.open
+    return gate
   }
 
   const backfill = async () => {
@@ -393,7 +600,12 @@ export function createWatcher(deps: WatcherDeps): Watcher {
       // The server's running jobs belong to every project: only those of this directory's sessions count.
       const jobs = jobsOf(await safe<unknown>(() => deps.server("/api/experimental/job?status=running", "GET"), undefined), now).filter((job) => info.has(job.sessionID))
 
-      const evidence = foldSessions(events, marks)
+      const entries = readEntries(deps.ledgerDir)
+      // Interruptions apex itself caused (rung 2; rung 3 interrupts the child its job runs): not the person's.
+      const own = entries.filter((e) => e.wouldAct && e.result === "ok" && (e.rung === 2 || e.rung === 3)).map((e) => ({ sessionID: e.rung === 3 && e.target ? e.target : e.sessionID, at: e.at }))
+      const parents: Record<string, string> = {}
+      for (const r of rows) if (r.parentID) parents[r.id] = r.parentID
+      const evidence = foldSessions(events, marks, { own, parents })
       const byID = new Map(evidence.map((s) => [s.sessionID, s] as const))
       for (const s of evidence) {
         s.rootID = rootOf(s.sessionID, info)
@@ -420,10 +632,11 @@ export function createWatcher(deps: WatcherDeps): Watcher {
         })
         jobMap.set(job.sessionID, [...(jobMap.get(job.sessionID) ?? []), job.id])
       }
+      swarmFacts(evidence, info, jobs)
 
-      const entries = readEntries(deps.ledgerDir)
-      const gate = shadowGate(entries, o)
-      const detections = detect({ sessions: evidence, actions: entries, gate }, o, now)
+      const gate = judgeGate(entries, byID, now)
+      let detections = detect({ sessions: evidence, actions: entries, gate }, o, now)
+      if (await confirmReports(detections, byID)) detections = detect({ sessions: evidence, actions: entries, gate }, o, now)
       last = { at: now, detections, evidence: byID, jobs: jobMap, gate }
       for (const d of detections) await handle(d, now)
     } catch (error) {
@@ -431,6 +644,61 @@ export function createWatcher(deps: WatcherDeps): Watcher {
     } finally {
       ticking = false
     }
+  }
+
+  /**
+   * "No report" rests on an event that was not seen, and the event stream may drop events (OpenCode groups/event.ts:
+   * "events during disconnection are missed"). So before a child is called unreported, or its report unread, the parent's own
+   * history and inbox are read (only then, once per parent). What they show wins; when they cannot answer, the child is
+   * left alone for this pass. Returns true when the evidence changed.
+   */
+  const confirmReports = async (detections: readonly Detection[], byID: ReadonlyMap<string, SessionEvidence>): Promise<boolean> => {
+    const byParent = new Map<string, Set<string>>()
+    const add = (childID: string, parentID: string | undefined) => {
+      if (childID && parentID) byParent.set(parentID, (byParent.get(parentID) ?? new Set()).add(childID))
+    }
+    for (const d of detections) {
+      if (d.signal === "idle-no-report") add(d.sessionID, byID.get(d.sessionID)?.parentID)
+      else if (d.signal === "orphaned-children") for (const childID of (d.target ?? "").split(",")) add(childID, d.sessionID)
+    }
+    let changed = false
+    for (const [parentID, children] of byParent) {
+      const id = encodeURIComponent(parentID)
+      const history = rowsIn(await safe<unknown>(() => deps.server(`/api/session/${id}/message?limit=${CONFIRM_MESSAGES}&order=desc`, "GET"), undefined))
+      const inbox = rowsIn(await safe<unknown>(() => deps.server(`/api/session/${id}/inbox`, "GET"), undefined))
+      // The page may not reach back to the child's run: a report older than its last row is not "missing".
+      const oldest = history && history.length >= CONFIRM_MESSAGES ? Math.min(...history.map((m) => createdOf(m) ?? 0)) : 0
+      for (const childID of children) {
+        const child = byID.get(childID)
+        if (!child) continue
+        const since = child.lastStartedAt ?? 0
+        const read = history?.find((m) => reportOf(m) === childID && (createdOf(m) ?? 0) >= since)
+        const queued = inbox?.find((m) => reportOf(m) === childID && (createdOf(m) ?? 0) >= since)
+        const found = read ?? queued
+        if (found) {
+          const at = createdOf(found) ?? since
+          const inboxID = str(found.id) ?? `${childID}:${at}`
+          // Kept as the events that were missed, so the next pass needs no second look.
+          remember({ type: "session.inbox.enqueued", at, sessionID: parentID, id: inboxID, itemType: "synthetic", source: "subagent", childID })
+          if (read) remember({ type: "session.inbox.delivered", at, sessionID: parentID, id: inboxID })
+          if ((child.reportedAt ?? 0) < at) {
+            child.reportedAt = at
+            changed = true
+          }
+          if (read) {
+            for (const report of byID.get(parentID)?.reports ?? []) {
+              if (report.childID !== childID || report.deliveredAt !== undefined) continue
+              report.deliveredAt = at
+              changed = true
+            }
+          }
+        } else if (history === undefined || inbox === undefined || oldest > since) {
+          child.frozen = true
+          changed = true
+        }
+      }
+    }
+    return changed
   }
 
   const act = async ({ sessionID, action }: MaintActInput): Promise<Record<string, unknown>> => {
@@ -607,9 +875,17 @@ function liveDeps(ctx: Plugin.Context, options: StuckOptions, live: () => { enab
     formsOf: async (sessionID) => listOf(await Effect.runPromise(ctx.session.form.list({ sessionID } as never) as never)) as Array<{ id: string }>,
     server: (path, method) => serverCall(directory, path, method),
     quietCancel: jobCancelIsQuiet(ctx.app?.version),
-    nudge: async (sessionID) => {
-      const text = await noteFor(ctx, sessionID, NUDGE_TEXT)
-      await Effect.runPromise(ctx.session.synthetic({ sessionID, text, resume: false } as never) as never)
+    nudge: async (sessionID, request) => {
+      const text = await noteFor(ctx, sessionID, request?.text ?? NUDGE_TEXT)
+      await Effect.runPromise(ctx.session.synthetic({ sessionID, text, resume: request?.wake === true } as never) as never)
+    },
+    describeChild: (_orchestratorID, rootID, childID) => {
+      try {
+        const step = planFromRecord(readRecord(rootID))?.steps.find((candidate) => candidate.childSessionID === childID)
+        return step ? `step ${step.id} "${step.title.replace(/\s+/g, " ").slice(0, 80)}"` : undefined
+      } catch {
+        return undefined
+      }
     },
     interrupt: async (sessionID) => {
       const out = await Effect.runPromise(ctx.session.interrupt({ sessionID, resume: true } as never) as never)
@@ -634,12 +910,15 @@ function liveDeps(ctx: Plugin.Context, options: StuckOptions, live: () => { enab
  * switch (its loaded config). One watcher per directory (engage): an instance with the switch off, or with mode off,
  * releases the watcher of its own directory and starts nothing, so with the switch off no watcher, no ledger and no
  * alerts for that project. Other directories keep their watchers (WORKBENCH D7, core/workbench-gate.ts).
+ * `maintenance.stuck.standalone` true runs it without the switch: only the mode decides.
  */
 export function registerMaintenance(ctx: Plugin.Context, config: ApexConfig["maintenance"], enabled: () => boolean = () => false): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     // Same key as ui.ts uses for this instance (ctx.location?.directory ?? process.cwd()).
     const directory = ctx?.location?.directory ?? process.cwd()
-    if (!enabled()) {
+    // `standalone` (default false, as in 2.4.6): the mode alone decides, without `workbench.enabled`.
+    const runs = () => enabled() || resolveOptions(config.stuck).standalone
+    if (!runs()) {
       releaseMaintenance(directory)
       return
     }
@@ -648,7 +927,7 @@ export function registerMaintenance(ctx: Plugin.Context, config: ApexConfig["mai
       releaseMaintenance(directory)
       return
     }
-    const watcher = createWatcher(liveDeps(ctx, options, () => ({ enabled: enabled(), options: resolveOptions(config.stuck) })))
+    const watcher = createWatcher(liveDeps(ctx, options, () => ({ enabled: runs(), options: resolveOptions(config.stuck) })))
     const release = engage(watcher, directory)
     yield* ctx.event.subscribe().pipe(
       Stream.tap((event) => Effect.sync(() => watcher.ingest(event))),

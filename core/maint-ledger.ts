@@ -10,11 +10,15 @@
  * that row, `result` = the verdict ("true-positive" or "false-positive"). A detection is identified by
  * sessionID + at + signal + rung + target (`detectionKey`, stuck-rules.ts). The latest review of a detection counts.
  * Reviews written before this key (sessionID + at) are read the same way: they carry the copied fields.
+ * A review may judge an action the watcher took (mode "unattended"), not only a shadow row (gate "open"); `by: "auto"`
+ * marks the verdicts the watcher wrote itself.
+ * Gate rows (mode "gate", signal "gate"): `result` "closed" when the open gate closed itself, "open" when the person
+ * reopened it (`maint.gate`).
  */
 
 import { appendFileSync, mkdirSync, readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import { RUNG_ACTION, SIGNALS, type Detection } from "./stuck-rules.js"
+import { GATE_MODE, GATE_SIGNAL, RUNG_ACTION, SIGNALS, type Detection } from "./stuck-rules.js"
 
 export const LEDGER_SUBDIR = "maint"
 /** Keeps one line well under the 2 KB append size used by the other ledgers. */
@@ -32,8 +36,10 @@ export interface MaintEntry {
   wouldAct: boolean
   result: string
   target?: string
-  /** Review rows only: the `at` of the shadow row they judge. */
+  /** Review rows only: the `at` of the row they judge (a shadow row, or an action the watcher took). */
   reviewOf?: number
+  /** Review rows only: "auto" when the watcher judged it (the person stopped, reverted or wrote in the session right after). */
+  by?: "auto"
 }
 
 /** `YYYY-MM` in UTC. */
@@ -53,7 +59,8 @@ export function validateEntry(entry: MaintEntry): void {
   }
   if (!Number.isFinite(entry.at)) bad("at must be a finite number")
   if (!entry.sessionID) bad("sessionID is required")
-  if (!(SIGNALS as readonly string[]).includes(entry.signal)) bad(`unknown signal ${entry.signal}`)
+  // Gate rows (the open gate closed itself, or the person reopened it) belong to no signal.
+  if (entry.mode === GATE_MODE ? entry.signal !== GATE_SIGNAL : !(SIGNALS as readonly string[]).includes(entry.signal)) bad(`unknown signal ${entry.signal}`)
   if (!Number.isInteger(entry.rung) || entry.rung < 1 || entry.rung > 6) bad("rung must be 1..6")
   if (typeof entry.wouldAct !== "boolean") bad("wouldAct must be a boolean")
   if (!entry.result) bad("result is required")
