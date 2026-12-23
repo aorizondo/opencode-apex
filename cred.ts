@@ -299,7 +299,7 @@ export function register(ctx: Plugin.Context, config: CredConfigInput, options: 
             Effect.gen(function* () {
               yield* ctx.rpc.register(ENV_RPC_DEFINITION as never, {
                 "mirror.status": () => Effect.promise(async () => ({ mirrored: await mirror.mirroredCount(), enabled: mirrorOn })),
-                "mirror.remove": () => Effect.promise(() => mirror.removeMirrored().catch((error: unknown) => ({ removed: [], kept: [], error: String((error as Error)?.message ?? error) }))),
+                "mirror.remove": () => Effect.promise(async () => mirrorOn ? { removed: [], kept: [], error: "cred.env.mirror is on: the next sync would write the rows again. Turn it off first." } : mirror.removeMirrored().catch((error: unknown) => ({ removed: [], kept: [], error: String((error as Error)?.message ?? error) }))),
               } as never)
             }) as Effect.Effect<void, never, Scope.Scope>,
           )

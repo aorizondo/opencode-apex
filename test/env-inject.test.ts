@@ -137,7 +137,7 @@ console.log("the hooks: which shell gets the variables")
   check("a record is consumed once: the next agent command is paired on its own", again.env.SVC_TOKEN === "value-svc-0001")
   const prompt = await s.promptFor()
   check("the prompt lists only the names that are injected", prompt.includes("SVC_TOKEN") && !prompt.includes("LD_PRELOAD") && !prompt.includes("SHORT_ONE") && !prompt.includes("value-"), prompt)
-  check("every injected value was made a known secret of the redactor first", s.known.every((v) => v === "value-svc-0001") && s.known.length === 2, s.known)
+  check("every injected value was made a known secret of the redactor first", [...new Set(s.known)].every((v) => v === "value-svc-0001") && new Set(s.known).size === 1, [...new Set(s.known)])
 }
 {
   const s = await scenario({ unlocked: false })
@@ -158,6 +158,33 @@ console.log("the hooks: which shell gets the variables")
   const { ctx } = fakeCtx(false)
   await run(Effect.scoped(I.registerEnvInject(ctx, { source: { entries: () => [], unlocked: () => true }, hostFlag: async () => "off", redactProtects: () => true })))
   check("a host without shell hooks: no throw", true)
+}
+
+console.log("pairing with the call: slow permissions, denied calls, a command changed by a later hook")
+{
+  let clock = 1_000_000
+  const { ctx, hooks } = fakeCtx()
+  const known: string[] = []
+  await run(Effect.scoped(I.registerEnvInject(ctx, {
+    source: { entries: () => [entry("svc", "SVC_TOKEN", "value-svc-0001")], unlocked: () => true },
+    hostFlag: async () => "off", redactProtects: () => true, register: (v: string) => known.push(v), now: () => clock,
+  })))
+  check("the values are known to the redactor from the start, before any command", known.includes("value-svc-0001"))
+  const start = async (command: string) => {
+    const invocation = { command, env: {} as Record<string, string | undefined> }
+    await run(hooks["shell.create.before"](invocation))
+    return invocation.env.SVC_TOKEN
+  }
+  await run(hooks["tool.execute.before"]({ tool: "shell", id: "c1", input: { command: "slow" } }))
+  clock += 10 * 60_000
+  check("a permission answered ten minutes later: the command still gets its variables", (await start("slow")) === "value-svc-0001")
+  await run(hooks["tool.execute.before"]({ tool: "shell", id: "c2", input: { command: "denied" } }))
+  await run(hooks["tool.execute.after"]({ tool: "shell", id: "c2", status: "error" }))
+  check("a denied call leaves nothing behind for the person's own command", (await start("denied")) === undefined)
+  const event = { tool: "shell", id: "c3", input: { command: "use [SECRET:x]" } }
+  await run(hooks["tool.execute.before"](event))
+  event.input = { command: "use restored" }
+  check("a command changed by a later hook still pairs", (await start("use restored")) === "value-svc-0001")
 }
 
 console.log("an injected value is always masked in output, short ones too")

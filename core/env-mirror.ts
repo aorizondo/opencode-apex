@@ -154,7 +154,7 @@ function recordToEntry(record: KdbxEntryRecord): CredEntry {
 
 export type DbAction =
   | { readonly kind: "insert"; readonly name: string; readonly value: string }
-  | { readonly kind: "update"; readonly id: string; readonly name: string; readonly value: string }
+  | { readonly kind: "update"; readonly id: string; readonly name: string; readonly value: string; /** The value the plan was made from. */ readonly from: string }
 
 export type KdbxAction =
   | { readonly kind: "set-value"; readonly name: string; readonly title: string; readonly uuid?: string; readonly value: string }
@@ -204,7 +204,7 @@ export function planMirror(input: PlanInput): MirrorPlan {
         kd.push({ kind: "conflict-copy", name, title: `${k.title} (${kdbxWins ? "OpenCode" : "KeePass"} conflict ${date})`, value: kdbxWins ? d.value : k.value, from: kdbxWins ? "OpenCode" : "KeePass" })
         notes.push(`${name}: changed on both sides, the newest (${kdbxWins ? "the .kdbx" : "OpenCode"}) wins; the other value was kept as a new .kdbx entry`)
       }
-      if (kdbxWins) db_.push({ kind: "update", id: d.id, name, value: k.value })
+      if (kdbxWins) db_.push({ kind: "update", id: d.id, name, value: k.value, from: d.value })
       else kd.push({ kind: "set-value", name, title: k.title, ...(k.uuid ? { uuid: k.uuid } : {}), value: d.value })
       const winner = kdbxWins ? k.value : d.value
       next.rows[name] = { fp: fp(winner), rowId: d.id, ...(k.uuid ? { uuid: k.uuid } : {}) }
@@ -299,7 +299,9 @@ export async function openMirrorDb(path: string): Promise<MirrorDb | null> {
             ).run(id, action.name, action.value, now, now)
             ids.set(action.name, id)
           } else {
-            db.query("UPDATE env_secret SET value = ?, time_updated = ? WHERE id = ? AND scope = 'global' AND scope_key = 'global'").run(action.value, now, action.id)
+            // Saving the .kdbx takes a moment: a row OpenCode changed meanwhile is not overwritten, the next sync looks at it again.
+            const done = db.query("UPDATE env_secret SET value = ?, time_updated = ? WHERE id = ? AND scope = 'global' AND scope_key = 'global' AND value = ?").run(action.value, now, action.id, action.from)
+            if (done.changes === 0) throw new Error(`the row ${action.name} changed in OpenCode during the sync`)
             ids.set(action.name, action.id)
           }
         }
@@ -362,6 +364,8 @@ export function applyKdbxActions(kdbx: KdbxStore, actions: readonly KdbxAction[]
         ...(group ? { group } : {}),
       })
     } else {
+      // A sync that failed after saving the .kdbx is made again: the copy is already there.
+      if (kdbx.entries().some((entry) => entry.name.startsWith(action.title) && entry.password === action.value)) continue
       kdbx.set({
         name: freeTitle(action.title),
         username: "",
@@ -515,7 +519,7 @@ export function createMirror(options: MirrorOptions): Mirror {
       return
     }
     if (signature === lastRows) return
-    await sync()
+    if ((await sync()) === undefined) return // it failed: the next look tries again
     // After the sync the table may differ (our own writes): the next look compares with what is there now.
     try {
       const db = await options.openDb()

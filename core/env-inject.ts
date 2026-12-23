@@ -9,7 +9,7 @@
  * inside Code Mode and in the background), the person's `!command` in a session, an automation's shell action and
  * anything that calls `POST /shell`. The hook carries no session, tool call or caller, so apex tells the agent's
  * command apart by pairing it with the `execute.before` hook of the `shell` tool, which does: that hook records the
- * command text, and `create.before` consumes the record whose text is equal. A command with no record (the person's
+ * call, and `create.before` consumes the record whose command text is equal (`execute.after` drops one that never ran). A command with no record (the person's
  * terminal, an automation, another plugin) gets nothing. Limits: another plugin that rewrites `input.command` between
  * the two hooks makes the pair fail (nothing is injected, and the model's `$NAME` is then empty); the person typing the
  * very same text as a command the agent has queued in the same few milliseconds could take its record.
@@ -36,8 +36,11 @@ import type { HostFlagState } from "./host-flag.js"
 
 /** Tools whose command text is paired with the shell hook. */
 const SHELL_TOOLS: ReadonlySet<string> = new Set(["shell", "bash"])
-/** How long an `execute.before` record waits for its `create.before` (they follow within milliseconds). */
-const PENDING_MS = 30_000
+/**
+ * How long an `execute.before` record may wait for its `create.before`. The person's permission is asked BETWEEN the two, so it is
+ * long; a call that ends without starting a command (denied, stopped) drops its record in `execute.after`.
+ */
+const PENDING_MS = 60 * 60_000
 
 export interface EnvInjectSource {
   /** Entries of the store (the process's synced index). */
@@ -106,7 +109,9 @@ export function injectBindings(env: Record<string, string | undefined>, bindings
 }
 
 interface Pending {
-  readonly command: string
+  readonly id: unknown
+  /** The hook's own event: read late, so that a later hook that changes the command (a restored marker) still pairs. */
+  readonly event: { readonly input?: unknown }
   readonly at: number
 }
 
@@ -120,6 +125,16 @@ export function registerEnvInject(ctx: Plugin.Context, options: EnvInjectOptions
       const limit = now() - PENDING_MS
       while (pending.length > 0 && pending[0]!.at < limit) pending.shift()
     }
+    const commandOf = (event: Pending["event"]): unknown => (event.input as { command?: unknown } | undefined)?.command
+    /**
+     * The values are known to the redactor before any is injected: after a restart the stored history can already hold one, and one
+     * shorter than `cred.minLength` is not in the store's own patterns. Now for the first request, and again on every step.
+     */
+    const registerAll = () => {
+      if (!options.source.unlocked() || !options.redactProtects()) return
+      for (const binding of envBindingsOf(options.source.entries()).bindings) register(binding.value)
+    }
+    registerAll()
     const explain = (plan: InjectPlan) => {
       for (const note of plan.notes) logOnce(`cred.env.inject:${note}`, "info", `[apex.cred.env] ${note}`)
     }
@@ -127,17 +142,24 @@ export function registerEnvInject(ctx: Plugin.Context, options: EnvInjectOptions
     yield* ctx.tool.hook("execute.before", (event) =>
       Effect.sync(() => {
         if (!SHELL_TOOLS.has(event.tool)) return
-        const command = (event.input as { command?: unknown } | undefined)?.command
+        const command = commandOf(event)
         if (typeof command !== "string" || command === "") return
         prune()
-        pending.push({ command, at: now() })
+        pending.push({ id: event.id, event, at: now() })
+      }),
+    )
+    yield* ctx.tool.hook("execute.after", (event) =>
+      Effect.sync(() => {
+        if (!SHELL_TOOLS.has(event.tool)) return
+        const index = pending.findIndex((item) => item.id !== undefined && item.id === event.id)
+        if (index >= 0) pending.splice(index, 1)
       }),
     )
 
     yield* ctx.shell.hook("create.before", (invocation) =>
       Effect.promise(async () => {
         prune()
-        const index = pending.findIndex((item) => item.command === invocation.command)
+        const index = pending.findIndex((item) => commandOf(item.event) === invocation.command)
         // Not the agent's shell tool (the person's terminal, an automation, another plugin): nothing to inject.
         if (index < 0) return
         pending.splice(index, 1)
@@ -151,6 +173,7 @@ export function registerEnvInject(ctx: Plugin.Context, options: EnvInjectOptions
     // Names only, at the end of the system parts, like apex's other fixed appends. Same gates as the injection.
     yield* ctx.session.hook("context", (event) =>
       Effect.promise(async () => {
+        registerAll()
         const plan = await planInjection(options)
         explain(plan)
         if (plan.bindings.length === 0) return

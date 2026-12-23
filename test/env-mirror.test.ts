@@ -162,6 +162,42 @@ try {
   check("an entry that lost its variable name: its row is kept", rows().some((r) => r.name === "MIRROR_TWO"))
   check("and so is a project row, still untouched", rows().find((r) => r.name === "PROJ_ONLY")?.id === "sec_project_row")
 
+  // OpenCode changes the row while the sync is running; then the sync is made again.
+  {
+    await file.write((kdbx: any) => kdbx.set(rec("race", "RACE_VAR", "race-first-value")))
+    await mirror.sync()
+    const before = (await entries()).length
+    await file.write((kdbx: any) => kdbx.set({ ...kdbx.get("race"), password: "race-kdbx-value" }))
+    const racing = createMirror({
+      file: { read: (run) => file.read(run), write: (run) => file.write(run) },
+      group: "apex",
+      key,
+      openDb: async () => {
+        const real = (await openMirrorDb(dbPath))!
+        return {
+          ...real,
+          write: (actions, at) => {
+            const other = new Database(dbPath)
+            other.query("UPDATE env_secret SET value = 'race-opencode-value', time_updated = ? WHERE name = 'RACE_VAR'").run(Date.now() - 60_000)
+            other.close()
+            return real.write(actions, at)
+          },
+        }
+      },
+      loadState: async () => state,
+      saveState: async (s) => void (state = s),
+      unlocked: () => true,
+      log: (t) => void logs.push(t),
+    })
+    const failedSync = await racing.sync()
+    check("a row OpenCode changed during the sync is not overwritten", failedSync === undefined && rows().find((r) => r.name === "RACE_VAR")!.value === "race-opencode-value")
+    await racing.sync()
+    await mirror.sync()
+    await mirror.sync()
+    const copies = (await entries()).filter((e: any) => e.password === "race-opencode-value")
+    check("made again: the newest value is in the row and the other one is kept exactly once", rows().find((r) => r.name === "RACE_VAR")!.value === "race-kdbx-value" && copies.length === 1 && (await entries()).length === before + 1, copies.map((c: any) => c.name))
+  }
+
   // Turning it off and removing.
   await file.write((kdbx: any) => kdbx.set({ ...kdbx.get("one"), fields: { "apex:env": "MIRROR_ONE" }, password: "kdbx-invented-value-9" }))
   await mirror.sync()

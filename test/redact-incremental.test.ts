@@ -90,7 +90,11 @@ console.log("restart: the persisted mark is trusted, new secrets still get their
   const r = await b.step("s2", history)
   check("after a restart the stored mark skips the settled groups", r.mode === "incremental" && r.settled > 15 && same(r.messages, oracle(history)) && clean(r.messages), { mode: r.mode, settled: r.settled })
   // A secret the stored mark never saw, sitting in a settled group:
+  const a2 = mk()
   const withS2 = history.map((m: any, i: number) => (i === 7 ? { ...m, content: [{ type: "tool-result", result: `buried ${S2}` }] } : m))
+  await a2.step("s2", withS2)
+  await a2.settled("s2")
+  await a2.step("s2", withS2)
   store.setEntry({ name: "two", username: "u", password: S2, fields: {}, protectedFields: [] })
   const c = mk()
   const d = await c.step("s2", withS2)
@@ -131,6 +135,28 @@ console.log("revert, compaction, late ids, growth")
   const grown = base.map((m, i) => (i === 3 ? { ...m, content: [{ type: "text", text: `a1 grew ${S1}` }] } : m))
   const r4 = await inc2.step("s4", grown)
   check("a settled group that changed size is scanned again", same(r4.messages, oracle(grown)) && clean(r4.messages))
+}
+
+console.log("undoing a compaction brings back old groups")
+{
+  disk.clear()
+  const history: any[] = []
+  for (let i = 0; i < 12; i++) history.push(user(`q ${i}`), assistant(`a ${i}`), toolResult(i === 1 ? `legacy ${S1}` : `o ${i}`))
+  const recent = history.slice(-15)
+  const inc = mk()
+  await inc.step("s6", history)
+  await inc.settled("s6")
+  await inc.step("s6", recent)
+  const back = await inc.step("s6", history)
+  check("same process: the old group with a secret is masked again", same(back.messages, oracle(history)) && clean(back.messages))
+  // First seen already compacted, then undone after a restart: the mark never covered the old groups.
+  disk.clear()
+  const seen = mk()
+  await seen.step("s7", recent)
+  await seen.settled("s7")
+  const restarted = mk()
+  const undone = await restarted.step("s7", history)
+  check("after a restart: the mark is not trusted for groups it never covered", undone.mode === "full" && clean(undone.messages), undone.mode)
 }
 
 console.log("a changed generic detector set resets the session")

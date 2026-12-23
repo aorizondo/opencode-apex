@@ -6,17 +6,18 @@
  * step still hashes the whole history to look it up. This keeps a per-session WATERMARK instead (plugin storage
  * `apex:redact:wm:<sessionID>`, ids and fingerprints only, never text or a secret):
  *
- *   { sig, mark, known, dirty }
+ *   { sig, mark, digest, known, dirty }
  *     sig    the generic detector set (bundles, patterns, confidence, allowlist, marker form): a change resets the session
  *     mark   id of the last message group that was scanned and is settled (the last 2 groups are always scanned again)
+ *     digest ids and sizes of the groups up to the mark: after a restart the mark counts only if they are the same ones
  *     known  fingerprints (HMAC) of the exact .kdbx values the settled history was checked against
  *     dirty  ids of settled groups that DO hold a secret (history stored before source redaction, or text no hook can
  *            clean): they are redacted on every step, the clean ones are not touched
  *
  * A "group" is a message with an id plus the id-less messages that follow it (a tool result belongs to its assistant
  * message). A group is settled only if its id is <= mark, its id is not below the highest id seen so far in this request
- * (a queued message promoted late keeps an old id: it is scanned), and, when this process scanned it, its size did
- * not change. Everything else is scanned in full: generic detectors and exact values (core/redact.ts), on NEW text only.
+ * (a queued message promoted late keeps an old id: it is scanned), and it was in the previous request with the same size
+ * (undoing a compaction brings back old groups nobody vouches for now: they are scanned). Everything else is scanned in full: generic detectors and exact values (core/redact.ts), on NEW text only.
  *
  * Never sends unscanned text because of the watermark:
  *  - a session with no mark is protected by the existing path (the whole history through the engine, as in 2.4.13),
@@ -25,11 +26,10 @@
  *    step goes on; a changed generic set drops the mark and goes back to the full pass;
  *  - a revert, a compaction or a fork changes which groups are present: the mark is recomputed from the groups that are
  *    there, so it moves back by itself and nothing past it is trusted.
- * After a restart the persisted mark is trusted without the sizes (this process has not seen the groups yet); a group
- * inserted below the mark by a caller that picks its own ids, before the restart, would be trusted too (limit).
+ * After a restart the persisted mark is trusted only if the digest of the groups up to it matches; else the full pass runs again.
  */
 
-import { createHmac } from "node:crypto"
+import { createHash, createHmac } from "node:crypto"
 import type { PatternDefinition } from "./patterns.js"
 import type { RedactEngine } from "./redact.js"
 
@@ -44,6 +44,7 @@ export interface Persisted {
   readonly v: 1
   readonly sig: string
   readonly mark: string | null
+  readonly digest: string
   readonly known: string[]
   readonly dirty: string[]
 }
@@ -82,8 +83,12 @@ interface SessionState {
   mark: string | null
   known: Set<string>
   dirty: Set<string>
-  /** Sizes of the groups this process scanned and settled. Empty after a restart. */
+  /** Sizes of the groups of the last request: a settled group must be here, unchanged. */
   sizes: Map<string, number>
+  /** `digestOf` the groups up to the mark. After a restart it is checked against the first request. */
+  digest: string
+  /** Loaded from storage and not yet checked against a request. */
+  unverified: boolean
   sig: string
   pass: Promise<void> | null
   saved: string
@@ -164,6 +169,13 @@ export function groupsOf(messages: readonly unknown[]): Group[] {
   return groups
 }
 
+/** Ids and sizes of the keyed groups up to `mark`, in order. */
+function digestOf(groups: readonly Group[], mark: string | null, sizes: ReadonlyMap<string, number>): string {
+  const hash = createHash("sha256")
+  if (mark !== null) for (const group of groups) if (group.id !== null && group.id <= mark) hash.update(`${group.id}:${sizes.get(group.id)}\n`)
+  return hash.digest("hex").slice(0, 32)
+}
+
 export function createIncrementalRedactor(options: IncrementalOptions): IncrementalRedactor {
   const { engine, store } = options
   const sliceMs = options.sliceMs ?? DEFAULT_SLICE_MS
@@ -191,7 +203,7 @@ export function createIncrementalRedactor(options: IncrementalOptions): Incremen
   const stateOf = (sessionID: string): SessionState => {
     let state = states.get(sessionID)
     if (!state) {
-      state = { loaded: false, complete: false, mark: null, known: new Set(), dirty: new Set(), sizes: new Map(), sig: options.genericSignature, pass: null, saved: "", savedAt: 0, timer: null }
+      state = { loaded: false, complete: false, mark: null, known: new Set(), dirty: new Set(), sizes: new Map(), digest: "", unverified: false, sig: options.genericSignature, pass: null, saved: "", savedAt: 0, timer: null }
       states.set(sessionID, state)
     }
     return state
@@ -199,7 +211,7 @@ export function createIncrementalRedactor(options: IncrementalOptions): Incremen
 
   /** Writes at most once per SAVE_EVERY_MS per session (the mark moves on every step); the last state always gets written. */
   const persist = (sessionID: string, state: SessionState): void => {
-    const body: Persisted = { v: 1, sig: state.sig, mark: state.mark, known: [...state.known].sort(), dirty: [...state.dirty].sort() }
+    const body: Persisted = { v: 1, sig: state.sig, mark: state.mark, digest: state.digest, known: [...state.known].sort(), dirty: [...state.dirty].sort() }
     const json = JSON.stringify(body)
     if (json === state.saved) return
     const write = () => {
@@ -228,10 +240,12 @@ export function createIncrementalRedactor(options: IncrementalOptions): Incremen
     } catch {
       saved = undefined
     }
-    if (!saved || saved.v !== 1 || saved.sig !== options.genericSignature || typeof saved.mark !== "string" || !Array.isArray(saved.known) || !Array.isArray(saved.dirty)) return
+    if (!saved || saved.v !== 1 || saved.sig !== options.genericSignature || typeof saved.mark !== "string" || typeof saved.digest !== "string" || !Array.isArray(saved.known) || !Array.isArray(saved.dirty)) return
     state.complete = true
     state.sig = saved.sig
     state.mark = saved.mark
+    state.digest = saved.digest
+    state.unverified = true
     state.known = new Set(saved.known.filter((item) => typeof item === "string"))
     state.dirty = new Set(saved.dirty.filter((item) => typeof item === "string"))
     state.saved = JSON.stringify(saved)
@@ -280,6 +294,8 @@ export function createIncrementalRedactor(options: IncrementalOptions): Incremen
     state.sizes = sizes
     state.known = new Set(exact.keys())
     state.mark = markFor(groups)
+    state.digest = digestOf(groups, state.mark, sizes)
+    state.unverified = false
     state.complete = state.mark !== null
     persist(sessionID, state)
   }
@@ -321,12 +337,26 @@ export function createIncrementalRedactor(options: IncrementalOptions): Incremen
     const state = stateOf(sessionID)
     await load(sessionID, state)
 
-    if (state.complete && state.sig !== options.genericSignature) {
+    const groups = groupsOf(messages)
+    let stale = state.sig !== options.genericSignature
+    if (state.complete && state.unverified && !stale) {
+      // First request after a restart: the mark stands only for the very groups it was made from.
+      const sizes = new Map<string, number>()
+      for (const group of groups) if (group.id !== null) sizes.set(group.id, sizeOfRange(messages, group.from, group.to))
+      if (digestOf(groups, state.mark, sizes) === state.digest) {
+        state.sizes = sizes
+        // What came after the mark was not vouched for: it must not count as seen.
+        for (const id of sizes.keys()) if (state.mark !== null && id > state.mark) sizes.delete(id)
+        state.unverified = false
+      } else stale = true
+    }
+    if (state.complete && stale) {
       state.complete = false
       state.mark = null
       state.dirty = new Set()
       state.known = new Set()
       state.sizes = new Map()
+      state.unverified = false
       state.sig = options.genericSignature
     }
 
@@ -344,8 +374,6 @@ export function createIncrementalRedactor(options: IncrementalOptions): Incremen
       return result
     }
 
-    const groups = groupsOf(messages)
-
     // A new exact secret: one pass over the settled groups with only that secret, before anything is sent.
     const exact = currentExact()
     const fresh: PatternDefinition[] = []
@@ -361,15 +389,12 @@ export function createIncrementalRedactor(options: IncrementalOptions): Incremen
     const nextDirty = new Set<string>()
     for (const group of groups) {
       const id = group.id
-      let trusted = id !== null && mark !== null && id <= mark && id >= runningMax
-      if (trusted && state.sizes.size > 0) {
-        const known = state.sizes.get(id!)
-        if (known !== undefined && known !== sizeOfRange(messages, group.from, group.to)) trusted = false
-      }
+      const size = id === null ? 0 : sizeOfRange(messages, group.from, group.to)
+      const trusted = id !== null && mark !== null && id <= mark && id >= runningMax && state.sizes.get(id) === size
       if (id !== null && id > runningMax) runningMax = id
       if (trusted && !state.dirty.has(id!)) {
         settled += group.to - group.from
-        nextSizes.set(id!, state.sizes.get(id!) ?? sizeOfRange(messages, group.from, group.to))
+        nextSizes.set(id!, size)
         continue
       }
       // Dirty settled groups and every group that is not settled go through the engine, as new text.
@@ -378,7 +403,7 @@ export function createIncrementalRedactor(options: IncrementalOptions): Incremen
       for (let index = 0; index < redacted.length; index++) out[group.from + index] = redacted[index]
       if (id !== null) {
         if (changed) nextDirty.add(id)
-        nextSizes.set(id, sizeOfRange(messages, group.from, group.to))
+        nextSizes.set(id, size)
       }
     }
 
@@ -386,6 +411,7 @@ export function createIncrementalRedactor(options: IncrementalOptions): Incremen
     state.mark = markFor(groups)
     state.dirty = nextDirty
     state.sizes = nextSizes
+    state.digest = digestOf(groups, state.mark, nextSizes)
     if (state.mark === null) state.complete = false
     persist(sessionID, state)
     return { messages: out, mode: "incremental", scanned, settled }

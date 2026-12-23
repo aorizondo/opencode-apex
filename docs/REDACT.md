@@ -149,9 +149,10 @@ full pass blocks ~700 ms (as before, on the existing path); the background pass 
 the event loop for more than ~12 ms; a step after the first pass takes ~10 ms (max ~14 ms), against ~78 ms for
 the 2.4.13 warm cache path; a new secret costs ~15 ms once.
 
-Limits: after a restart the stored mark is trusted (what was before it was clean when stored or when the pass ran;
-a pattern or secret added while apex was off is not applied to it until the signature changes); one very large
-message is one unit; text OpenCode stores outside these hooks stays as it was: synthetic messages, attachments,
+After a restart, or after a compaction is undone, the mark counts only for the same messages it was made from (a digest of
+their ids and sizes); otherwise the full pass runs again. A secret or a pattern added while apex was off is applied too.
+
+Limits: one very large message is one unit; text OpenCode stores outside these hooks stays as it was: synthetic messages, attachments,
 OpenCode's raw shell output file (`<data>/shell/…/*.out`), and anything stored before the option was turned on.
 
 ## Configuration
