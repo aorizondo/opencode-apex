@@ -5,6 +5,9 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+### Fixed
+- Memory sync still held a page back when it mentioned a marker with three dots ("[SECRET:...]"): only a marker with its ciphertext counts now.
+
 ## [2.4.3] — 2026-12-23
 
 Reliability: redaction markers no longer break paths, memory recall and the plan recite work with redact off, and the swarm stops refusing read-only commands and tests its roles are allowed to run.

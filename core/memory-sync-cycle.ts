@@ -11,7 +11,7 @@
 import { randomUUID } from "node:crypto"
 import { copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { scanProposal } from "./learn-scan.js"
+import { REDACTION_MARKER, scanProposal } from "./learn-scan.js"
 import { ordersFile } from "./memory-orders.js"
 import {
   INCOMING_MAX_FILES,
@@ -303,7 +303,7 @@ const SCAN_OVERLAP = 200
 function lineOf(text: string, start: number, chunk: string, mask: (text: string) => string): string {
   const first = text.slice(0, start).split("\n").length
   const lines = chunk.split("\n")
-  const at = lines.findIndex((body) => scanProposal({ title: "", body, evidence: "" }, mask).reject !== undefined)
+  const at = lines.findIndex((body) => scanProposal({ title: "", body, evidence: "" }, mask, REDACTION_MARKER).reject !== undefined)
   return at < 0 ? "" : ` (line ${first + at})`
 }
 
@@ -317,7 +317,7 @@ export function makeSecretScanner(redact: (text: string) => string | undefined):
   return (text) => {
     for (let start = 0; start < text.length; start += SCAN_CHUNK - SCAN_OVERLAP) {
       const chunk = text.slice(start, start + SCAN_CHUNK)
-      const scan = scanProposal({ title: "", body: chunk, evidence: "" }, mask)
+      const scan = scanProposal({ title: "", body: chunk, evidence: "" }, mask, REDACTION_MARKER)
       if (scan.reject && /secret found/.test(scan.reject)) return `${scan.reject}${lineOf(text, start, chunk, mask)}`
       if (start + SCAN_CHUNK >= text.length) break
     }
