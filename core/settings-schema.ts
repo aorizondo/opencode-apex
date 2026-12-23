@@ -191,6 +191,7 @@ const DESCRIPTIONS: Record<string, string> = {
   "plan.checkTimeoutSec": "Seconds a step check may run before it is stopped (global config only)",
   "plan.progress": "Move a step to in progress when its files are edited, without the model",
   "plan.todoAlias": "Register a todowrite tool that keeps the plan (off when OpenCode's own todo list is on)",
+  "plan.bar": "Show apex's Plan bar in the TUI sidebar (goal, steps with state, active child, elapsed time)",
   "tour.notice": "Show the apex tour notice",
   "tour.model": "Model used by the tour demos",
   "tour.demos.webhook": "ask: offer the webhook demo; off: never",

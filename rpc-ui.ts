@@ -439,6 +439,8 @@ export interface PlanViewStep {
   question?: string
   /** Paso que Build cerró sin prueba (done-when sin verificar). */
   unverified?: boolean
+  /** plan.checks (2.4.12): resultado del `check` del paso. Ausente si no tiene check o aún no corrió. */
+  check?: "pass" | "fail" | "timeout" | "not-run"
   /** Padre (árbol de subpasos), si lo tiene. */
   parent?: number
   /** Todas sus dependencias, terminadas o no. Ausente si no depende de nadie. */
@@ -504,6 +506,8 @@ export interface PlanDetail {
 
 /** Respuesta de `plan.view`. Sin `sessionID` responde `{ error }`, como el resto de métodos. */
 export interface PlanViewOutput {
+  /** plan.bar (2.4.12): el servidor dice si la barra del plan está encendida; los clientes no la leen de otro sitio. */
+  bar?: boolean
   rootID?: string
   plan?: PlanView | null
   error?: string

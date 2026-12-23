@@ -685,6 +685,8 @@ const planConfigSchema = z.object({
   progress: z.boolean().default(false),
   // 2.4.12, opt-in. Registers a `todowrite` tool over the plan (core/plan-todo.ts); not when OpenCode's own is on.
   todoAlias: z.boolean().default(false),
+  // 2.4.12, opt-in. apex's own Plan bar beside the conversation (TUI sidebar). Invisible while the session has no plan.
+  bar: z.boolean().default(false),
 })
 
 // Apex notes (core/notes.ts, core/ephemeral-notes.ts): a wake note's turn leaves the model context once done.
