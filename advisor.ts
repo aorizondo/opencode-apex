@@ -29,6 +29,9 @@ import { hiddenSessionModel, registerHiddenAgentAsks } from "./core/hidden-agent
 import { recordAdvisorGrant } from "./core/grants.js"
 import { markForcedAsk } from "./core/forced-ask.js"
 import type { GrantsConfig, RecallConfig } from "./core/config.js"
+import { contentRelated, mergeRelated, CONTENT_TIMEOUT_MS } from "./core/related-content.js"
+import { createHostFlag } from "./core/host-flag.js"
+import { makeToolsRunner, ensureRunnerAgent } from "./core/tools-run.js"
 import { setLearnReviewer } from "./core/learn-reviewer.js"
 import { createLearnController, defaultLearnState, liveLearnDeps, registerLearn, type LearnController, type LearnSettings } from "./learn.js"
 import { idleOrderWarning } from "./core/learn-proposals.js"
@@ -36,7 +39,7 @@ import { claimForInstance } from "./core/event-claim.js"
 import { isForeignEvent } from "./events.js"
 import { compactionInstruction, currentMemoryOrders, DEFAULT_MEMORY_TOOLS, DEFAULT_NUDGE, memoryGates, dumpState, takePredumped, dumpText, isMemoryPath, MEMORY_KEY, onMemoryWrite, onToolCall, parcelOf, planNudge, writtenPaths, type MemoryParcel, type NudgeSettings, isMemoryTool, classifyMemoryTool } from "./core/memory-track.js"
 import { defaultWikiDir, isLibrarianSession, LIBRARIAN_AGENT_ID, librarianModelChoice } from "./core/learn-librarian.js"
-import { ensureArchived, quietPass } from "./core/quiet-sessions.js"
+import { ensureArchived, isHelperSession, quietPass } from "./core/quiet-sessions.js"
 import { helpersDirectory } from "./core/helper-dir.js"
 import { RUNNER_AGENT_ID } from "./core/tools-run.js"
 import { join } from "node:path"
@@ -176,6 +179,8 @@ const uiParcelOf = (value: unknown): UiParcel | undefined => (value && typeof va
 /** Sesiones relacionadas y choques (LEARN.md, «Sesiones relacionadas»). */
 export interface RelatedSettings {
   enabled: boolean
+  /** 2.4.16: content search through OpenCode's session search when `sqlite_fts` is on. */
+  content?: boolean
   conflictWindowMinutes: number
   activeWindowMinutes: number
   similarity: number
@@ -195,6 +200,7 @@ export interface HintSettings {
 
 export const DEFAULT_RELATED: RelatedSettings = {
   enabled: true,
+  content: true,
   conflictWindowMinutes: 30,
   activeWindowMinutes: 60,
   similarity: 0.5,
@@ -1085,7 +1091,7 @@ export function register(
       // Revisión solo con un choque o un desvío del plan: relacionadas antes de la puerta (B6).
       const now = Date.now()
       const relatedHits = related.enabled
-        ? findRelated(listCards(), rootID, { resources: [...card.footprint.reads, ...card.footprint.writes.map((w) => w.resource)], title: shift !== undefined ? sanitize(shift).slice(0, 200) : card.topic, project: card.project, plan: card.plan }, relatedOptions(now))
+        ? await withContent(rootID, shift !== undefined ? sanitize(shift).slice(0, 200) : card.topic, findRelated(listCards(), rootID, { resources: [...card.footprint.reads, ...card.footprint.writes.map((w) => w.resource)], title: shift !== undefined ? sanitize(shift).slice(0, 200) : card.topic, project: card.project, plan: card.plan }, relatedOptions(now)), now)
         : []
       const trigger = reviewTriggers({
         related: relatedHits,
@@ -1157,6 +1163,47 @@ export function register(
         () => false,
       )
       if (!sent) takeBackgroundRequest(advisorID)
+    }
+
+    // 2.4.16: antecedents by content through OpenCode's session search (flag `sqlite_fts`); title hits stay as they are.
+    const contentOn = related.content !== false
+    const sqliteFts = createHostFlag(ctx, "sqlite_fts")
+    let contentTool: string | undefined
+    const contentRunner = contentOn
+      ? makeToolsRunner(ctx, { enabled: true, allow: ["*session*search"], deny: [], agent: RUNNER_AGENT_ID, timeoutMs: CONTENT_TIMEOUT_MS })
+      : undefined
+    if (contentOn) yield* ensureRunnerAgent(ctx)
+    async function withContent(rootID: string, topic: string | undefined, byTitle: ReturnType<typeof findRelated>, now: number) {
+      if (!contentRunner || !related.enabled) return byTitle
+      try {
+        if ((await sqliteFts()) === "off") return byTitle
+        const byContent = await contentRelated(
+          {
+            search: async (input, timeoutMs) => {
+              if (!contentTool) {
+                const tools = await Effect.runPromise(ctx.tool.list())
+                contentTool = tools.map((t) => t.id as string).find((id) => /session[._]search$/.test(id))
+                if (!contentTool) throw new Error("session search is not available")
+              }
+              const run = await contentRunner({ tool: contentTool, input, timeoutMs })
+              if (!run.ok) {
+                contentTool = undefined
+                throw new Error(run.error ?? "session search failed")
+              }
+              return run
+            },
+            isHelper: (id) => isHelperSession(ctx, id),
+            selfRoot: rootID,
+            now,
+            activeWindowMs,
+            maxResults: related.maxResults,
+          },
+          topic,
+        )
+        return mergeRelated(byTitle, byContent, related.maxResults)
+      } catch {
+        return byTitle
+      }
     }
 
     /** Opciones de relacionadas, con el reloj inyectable. */
@@ -1434,11 +1481,16 @@ export function register(
           }
         }
 
-        const hits = findRelated(
-          listCards(),
+        const hits = await withContent(
           rootID,
-          { resources: [...reads, ...writes], title: card.topic ?? title, project: card.project, plan: card.plan },
-          relatedOptions(now),
+          card.topic ?? title,
+          findRelated(
+            listCards(),
+            rootID,
+            { resources: [...reads, ...writes], title: card.topic ?? title, project: card.project, plan: card.plan },
+            relatedOptions(now),
+          ),
+          now,
         )
         if (hits.length === 0) return { brake: false, block: "" }
         const key = relatedKey(hits)

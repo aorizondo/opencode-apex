@@ -170,6 +170,7 @@ export interface AdvisorConfig {
   feed?: { maxPermissionChars: number; maxChars: number; maxActivityChars?: number }
   related?: {
     enabled: boolean
+    content?: boolean
     conflictWindowMinutes: number
     activeWindowMinutes: number
     similarity: number
@@ -464,6 +465,8 @@ const advisorConfigSchema = z.object({
   related: z
     .object({
       enabled: z.boolean().default(true),
+      // 2.4.16: with OpenCode's `sqlite_fts` on, also find antecedents by content through its session search (falls back to titles).
+      content: z.boolean().default(true),
       // Ventana de un choque: otro árbol modificó el mismo recurso hace menos de esto.
       conflictWindowMinutes: z.number().positive().default(30),
       // Una sesión sin actividad en esta ventana cuenta como antecedente, no como activa.
@@ -486,6 +489,7 @@ const advisorConfigSchema = z.object({
     })
     .default(() => ({
       enabled: true,
+      content: true,
       conflictWindowMinutes: 30,
       activeWindowMinutes: 60,
       similarity: 0.5,

@@ -83,6 +83,7 @@ const DESCRIPTIONS: Record<string, string> = {
   "advisor.feed.maxChars": "Max characters of the whole advisor feed",
   "advisor.feed.maxActivityChars": "Max characters of recent activity sent to the advisor",
   "advisor.related.enabled": "Find related sessions for the advisor",
+  "advisor.related.content": "With OpenCode's sqlite_fts flag on, find antecedents by content through its session search tool; falls back to title similarity when it is off, missing, slow or fails (2.4.16)",
   "advisor.related.conflictWindowMinutes": "Minutes a conflicting session is considered recent",
   "advisor.related.activeWindowMinutes": "Minutes a related session counts as active",
   "advisor.related.similarity": "Minimum similarity of related sessions (0 to 1)",
