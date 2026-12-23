@@ -35,6 +35,15 @@ export interface RedactConfig {
   restore: {
     toolInput: boolean
   }
+  /**
+   * 2.4.14, opt-in. Clean secrets BEFORE they are stored (tool results, the person's messages), not only when the context
+   * is sent (core/redact-source.ts). `incremental` (default on, only with `enabled`): a per-session watermark so the stored
+   * history is not scanned again on every send (core/redact-incremental.ts).
+   */
+  source?: {
+    enabled: boolean
+    incremental: boolean
+  }
 }
 
 export interface RuleCondition {
@@ -135,6 +144,14 @@ export interface CredConfig {
   approval: CredApprovalConfig
   kdbx: CredKdbxConfig
   mobile: CredMobileConfig
+  /**
+   * 2.4.14, both opt-in. `inject`: entries with an `apex:env` field go into the agent's shell commands (core/env-inject.ts).
+   * `mirror`: the same entries are kept in step with OpenCode's `env_secret` table, which is PLAIN TEXT (core/env-mirror.ts).
+   */
+  env?: {
+    inject: boolean
+    mirror: boolean
+  }
 }
 
 /** Servidores MCP que apex inyecta en la config de OpenCode (módulo `extras`, ver extras.ts). */
@@ -249,6 +266,15 @@ const redactConfigSchema = z.object({
       toolInput: z.boolean().default(true),
     })
     .default(() => ({ toolInput: true })),
+  // 2.4.14, opt-in. Redact tool results and the person's messages before they are stored. Global config only (the whole
+  // `redact` block is in SENSITIVE_CONFIG_PATHS).
+  source: z
+    .object({
+      enabled: z.boolean().default(false),
+      // Only with `enabled`: a per-session watermark in plugin storage instead of a scan of the whole history on each send.
+      incremental: z.boolean().default(true),
+    })
+    .default(() => ({ enabled: false, incremental: true })),
 })
 
 const DEFAULT_CRED_KDBX = {
@@ -288,6 +314,15 @@ const credConfigSchema = z.object({
       allowTyped: z.boolean().optional(),
     })
     .default(() => ({ enabled: true, mode: "fallback" as const, showSeconds: 60 })),
+  // 2.4.14, both opt-in, both need `kdbx.enabled`. An entry names a variable with its custom field `apex:env`.
+  env: z
+    .object({
+      // Put those entries into the environment of the agent's shell commands (names in the prompt, values hidden).
+      inject: z.boolean().default(false),
+      // Keep those entries and OpenCode's `env_secret` table in step. The table is PLAIN TEXT in OpenCode's database.
+      mirror: z.boolean().default(false),
+    })
+    .default(() => ({ inject: false, mirror: false })),
 })
 
 const envRecordSchema = z.record(z.string(), z.string())
@@ -998,7 +1033,7 @@ const voiceConfigSchema = z.object({
 
 
 export const apexConfigSchema = z.object({
-  redact: redactConfigSchema.default(() => ({ mode: "strict" as const, patterns: [], bundles: [...DEFAULT_BUNDLES], minConfidence: "medium" as const, allowlist: [], prefix: "[SECRET:", suffix: "]", key: "", restore: { toolInput: true } })),
+  redact: redactConfigSchema.default(() => ({ mode: "strict" as const, patterns: [], bundles: [...DEFAULT_BUNDLES], minConfidence: "medium" as const, allowlist: [], prefix: "[SECRET:", suffix: "]", key: "", restore: { toolInput: true }, source: { enabled: false, incremental: true } })),
   cred: credConfigSchema.default(() => credConfigSchema.parse({})),
   extras: extrasConfigSchema.default(() => extrasConfigSchema.parse({})),
   events: eventsConfigSchema.default(() => ({ routing: "all" as const, subscriptions: [], server: {}, tools: defaultEventsTools() })),

@@ -255,6 +255,14 @@ let lastStore: CredStore | null = null
 const processRevealed = new Set<string>()
 const processRetired = new Set<string>()
 
+/**
+ * Makes `value` a known secret of this process, whatever its length (2.4.14: a value apex injects into a command's
+ * environment). It then redacts like a revealed value: every variant, for the life of the process.
+ */
+export function registerKnownSecret(value: string): void {
+  if (value.length > 0) processRevealed.add(value)
+}
+
 export function addActiveCredStore(store: CredStore): void {
   liveStores.add(store)
   lastStore = store

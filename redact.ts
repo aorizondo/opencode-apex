@@ -26,6 +26,10 @@ import { resolveKey } from "./core/crypto.js"
 import { activeCredPatterns, setCredMarkerSource, setCredRedactor } from "./core/cred.js"
 import type { RedactConfig } from "./core/config.js"
 import { countDistinctStat, countStat } from "./core/tour-stats.js"
+import { registerRedactSource } from "./core/redact-source.js"
+import { createIncrementalRedactor, type WatermarkStore } from "./core/redact-incremental.js"
+import { createHash } from "node:crypto"
+import { pluginLog } from "./core/plugin-log.js"
 
 export type { RedactConfig }
 
@@ -45,6 +49,10 @@ export let redactHandler:
  */
 export let outboundRedact: ((text: string) => string | undefined) | null = null
 
+/** Is redaction on and in strict mode in this process? (2.4.14: the env injection needs it; `warn` leaves values in the clear.) */
+let protecting = false
+export const redactProtects = (): boolean => protecting
+
 export function createDefaultRedactConfig(): RedactConfig & { enabled: boolean } {
   return {
     enabled: true,
@@ -57,6 +65,7 @@ export function createDefaultRedactConfig(): RedactConfig & { enabled: boolean }
     suffix: "]",
     key: "",
     restore: { toolInput: true },
+    source: { enabled: false, incremental: true },
   }
 }
 
@@ -113,6 +122,7 @@ export function register(
   config: RedactConfig & { enabled?: boolean },
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
+    protecting = config.enabled === true && config.mode === "strict"
     if (!config.enabled) {
       // Module off: no hook rewrites messages (that was the cost in large sessions). Text that apex itself sends out
       // (a reply read aloud by a speech model, credential titles) is still redacted: the engine is compiled on first
@@ -165,13 +175,42 @@ export function register(
     // Punto único: el hook `context` recibe system prompt + mensajes (incluye
     // prompt del usuario y resultados de tools) + definiciones de tools, justo
     // antes de enviarse al proveedor. Es transport-agnostic (HTTP, WS o ACP).
+    // 2.4.14, opt-in (`redact.source.enabled` + `redact.source.incremental`): the history is not scanned again on every
+    // send; a per-session watermark in plugin storage says how far it was (core/redact-incremental.ts).
+    const incremental =
+      config.source?.enabled === true && config.source.incremental !== false && config.mode === "strict"
+        ? createIncrementalRedactor({
+            engine,
+            exactPatterns: activeCredPatterns,
+            genericSignature: genericSignatureOf(config, patterns, allowlist),
+            key,
+            store: watermarkStore(ctx),
+            log: (text) => pluginLog("warn", text),
+          })
+        : null
+
     yield* ctx.session.hook("context", (event) =>
-      Effect.sync(() => {
-        event.system = engine.redactValue(event.system, "system") as typeof event.system
-        event.messages = engine.redactValue(event.messages, "messages") as typeof event.messages
-        event.tools = engine.redactValue(event.tools, "tools") as typeof event.tools
-      }),
+      incremental
+        ? Effect.promise(async () => {
+            event.system = engine.redactValue(event.system, "system") as typeof event.system
+            event.tools = engine.redactValue(event.tools, "tools") as typeof event.tools
+            try {
+              event.messages = (await incremental.step(event.sessionID, event.messages)).messages as typeof event.messages
+            } catch (error) {
+              // Never send what the watermark could not vouch for: the whole history through the engine, as without it.
+              pluginLog("warn", `[apex.redact] the incremental pass failed (${String((error as Error)?.message ?? error)}); scanning the whole history`)
+              event.messages = engine.redactValue(event.messages, "messages") as typeof event.messages
+            }
+          })
+        : Effect.sync(() => {
+            event.system = engine.redactValue(event.system, "system") as typeof event.system
+            event.messages = engine.redactValue(event.messages, "messages") as typeof event.messages
+            event.tools = engine.redactValue(event.tools, "tools") as typeof event.tools
+          }),
     )
+
+    // 2.4.14, opt-in: clean tool results and the person's messages before they are stored (core/redact-source.ts).
+    if (config.source?.enabled === true && config.mode === "strict") yield* registerRedactSource(ctx, engine)
 
     // ------------------------------------------------------------------
     // SALIDA hacia la herramienta → restaurar
@@ -214,4 +253,25 @@ function registerRestore(
       }),
     )
   })
+}
+
+/** What a session's watermark depends on besides the exact values: the generic detectors and the form of a marker. */
+function genericSignatureOf(config: RedactConfig, patterns: readonly PatternDefinition[], allowlist: readonly RegExp[]): string {
+  const hash = createHash("sha256")
+  for (const pattern of patterns) hash.update(`${pattern.name}\0${pattern.regex.source}\0${pattern.regex.flags}\u0001`)
+  for (const item of allowlist) hash.update(`allow\0${item.source}\u0001`)
+  hash.update(`${config.prefix}\0${config.suffix}\0${config.minConfidence}\0v1`)
+  return hash.digest("hex").slice(0, 24)
+}
+
+const WATERMARK_KEY = "apex:redact:wm:"
+
+/** The watermark in `ctx.storage`: ids and fingerprints only. */
+function watermarkStore(ctx: Plugin.Context): WatermarkStore {
+  return {
+    load: async (sessionID) => (await Effect.runPromise(ctx.storage.get(`${WATERMARK_KEY}${sessionID}`))) as never,
+    save: (sessionID, state) => {
+      void Effect.runPromise(ctx.storage.set(`${WATERMARK_KEY}${sessionID}`, state as never)).catch(() => undefined)
+    },
+  }
 }

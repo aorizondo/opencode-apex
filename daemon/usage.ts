@@ -11,6 +11,7 @@
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { loadApexConfig } from "../core/config.js"
+import { resolveOpencodeDb } from "../core/opencode-db.js"
 import { FAILURE_GROUPS } from "../core/usage-failures.js"
 import { ledgerDirectory } from "../core/metrics-ledger.js"
 import { stateDirectory } from "../core/server-endpoint.js"
@@ -56,13 +57,9 @@ export async function serverDbPath(env: NodeJS.ProcessEnv = process.env, home = 
   }
 }
 
-/** `usage.dbPath`: `auto` is `${XDG_DATA_HOME:-~/.local/share}/opencode/opencode.db`. */
+/** `usage.dbPath`: `auto` is `${XDG_DATA_HOME:-~/.local/share}/opencode/opencode.db` (core/opencode-db.ts, shared with the env mirror). */
 export function resolveSourceDb(dbPath: string, env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
-  if (dbPath === "~") return home
-  if (dbPath.startsWith("~/")) return join(home, dbPath.slice(2))
-  if (dbPath !== "auto") return dbPath
-  const data = env.XDG_DATA_HOME && env.XDG_DATA_HOME.length > 0 ? env.XDG_DATA_HOME : join(home, ".local", "share")
-  return join(data, "opencode", "opencode.db")
+  return resolveOpencodeDb(dbPath, env, home)
 }
 
 /** The store's files: the OpenCode DB (read-only), `<state>/apex/usage/rollup.sqlite` and the swarm ledger folder. */

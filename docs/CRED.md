@@ -317,6 +317,77 @@ hostname, or a segment of the home or project directory (masking it would break 
 still works as a credential. A match that is a whole path segment and reads like a name is also left
 readable; see [REDACT.md](REDACT.md#markers-never-break-paths).
 
+## Environment variables for shell commands (2.4.14, opt-in)
+
+An entry names an environment variable with a custom field called `apex:env` (plain, not protected; add it in
+KeePassXC, or it arrives with the [mirror](#mirror-with-opencodes-env_secret-table-2414-opt-in) import). The
+variable's value is the entry's first secret: its password, else `value`, else its first protected custom field.
+The entry's kind does not matter (an `ssh` or `database` entry works too).
+
+`cred.env.inject: true` (needs `cred.kdbx.enabled`; global config only) puts every such entry into the
+environment of the **agent's shell commands**. The prompt gets only the names, in an `<env-secrets>` block with
+one line on using `$NAME`; the model never sees a value, and what a command prints comes back through the
+redactor as a `[SECRET:…]` marker.
+
+- **Which shells.** OpenCode's `create.before` shell hook fires for every command it starts: the agent's `shell`
+  tool (also inside Code Mode, in the background and in subagents), the person's `!command`, an automation's
+  shell action, and anything calling `POST /shell`. The hook says nothing about who asked, so apex pairs it with
+  the `shell` tool's `execute.before` hook (which has the command text) and injects only into a command it
+  recognises as the agent's. The person's terminal, automations and other plugins get nothing. Plan checks
+  (`plan.checks`) call the shell tool's own `execute` directly, skip the tool hooks, and are not injected.
+  Limits: another plugin that rewrites the command between the two hooks makes the pairing fail (nothing is
+  injected and `$NAME` is empty); a command the person types with exactly the text of one the agent is starting in
+  the same few milliseconds could take its place.
+- **Nothing is injected** when the store is locked (file unreadable or password unresolved: apex never asks
+  from inside the hook), when redaction is off or in `warn` mode (an injected value would come back in the clear;
+  the log says so once), or when OpenCode's own `experimental.env_secrets` flag is on (it injects its own table).
+- A variable the command's environment already has is never replaced. Refused names: `PATH`, `HOME`, `USER`,
+  `SHELL`, `IFS`, `BASH_ENV`, `ENV`, `NODE_OPTIONS`, `NODE_PATH`, `PYTHONPATH`, `RUBYOPT`, `GIT_SSH_COMMAND`,
+  `LD_*`, `DYLD_*`, `BASH_FUNC_*`, `OPENCODE_*`, `APEX_*` and a few more (`core/env-secrets.ts`). Names must be
+  uppercase POSIX names, as in OpenCode. Values shorter than 4 characters are not injected, and two entries
+  naming the same variable: the first by title wins.
+- Every injected value is registered with the redactor (the same registry as a revealed value, any length from
+  4 characters, plus its URL, base64, hex and JSON forms) before it enters an environment.
+- **Where the value still is in plain text:** the command's environment (`env`, `/proc`) while it runs, and
+  OpenCode's raw shell output file under its data directory (the model only gets the redacted result). With
+  [redact.source.enabled](REDACT.md#redaction-at-the-source-2414-opt-in) the stored result is clean as well.
+
+## Mirror with OpenCode's env_secret table (2.4.14, opt-in)
+
+> **WARNING: OpenCode's `env_secret` table is PLAIN TEXT.** Its `value` column holds the secret as ordinary text in
+> OpenCode's SQLite database (no encryption), readable by anything that can read that file and its backups. With the
+> mirror on, apex copies the value of every entry that has an `apex:env` field there. Do not turn it on unless you
+> accept that. Off by default, global config only: `cred.env.mirror: true`.
+
+Purpose: switch freely between apex's injection and OpenCode's own `experimental.env_secrets` (whose API only
+answers while its flag is on, so apex writes the database directly, with `PRAGMA busy_timeout` and one short
+`BEGIN IMMEDIATE` transaction per sync). The database is the one `usage.dbPath` names (`auto`:
+`$XDG_DATA_HOME/opencode/opencode.db`, `APEX_USAGE_DB` wins). It syncs when the store opens or changes, and every
+30 seconds it looks at the table (another OpenCode process may write it).
+
+- Only **global** rows (`scope = 'global'`, `scope_key = 'global'`, no project) are read or written. Project rows
+  are never touched. A row apex did not mirror is touched only to import it (a new entry titled with the name,
+  holding the value, with `apex:env`).
+- Row format as OpenCode writes it: id `sec_` + 12 hex digits of time + 14 base-62 characters, `value` as is,
+  `time_created`/`time_updated` in ms. apex never creates or migrates the table; if the table or a column is
+  missing, nothing is done and one line is logged. Names OpenCode or apex refuse (reserved, lowercase, `PATH`…)
+  are skipped, in both directions.
+- **Conflicts: the newest wins, and nothing is lost.** apex keeps in plugin storage (key `apex:env-mirror:v1`)
+  only a keyed fingerprint of the last agreed value per name. If one side changed, it overwrites the other. If both
+  changed (or there was no agreement), the newer wins (the entry's last-modified time against `time_updated`; a tie
+  goes to the .kdbx) and the other value is saved as a new entry "`<title> (… conflict <date>)`" with no `apex:env`,
+  so it no longer syncs.
+- **Deletions never propagate.** A row deleted in OpenCode leaves the entry and is not re-created (until the entry's
+  value changes). An entry (or its `apex:env` field) removed from the .kdbx leaves the row (until the row's value
+  changes, which imports it again). The one delete apex ever does in the table is the removal below.
+- **Turning the mirror off removes nothing.** While rows apex mirrored remain, the log says so once at start and
+  the RPC `apex-env` stays registered: `mirror.status` (`{ mirrored, enabled }`) and `mirror.remove`, which
+  deletes the rows apex mirrored that still hold the agreed value **and** whose value the .kdbx also holds; the
+  rest are kept and listed with the reason (`{ removed, kept }`). Rows OpenCode itself created are not apex's to delete unless
+  they were imported and agreed.
+- Do not run both: with OpenCode's `env_secrets` flag on, apex does not inject (see above), so the model sees
+  one set of values.
+
 ## Events
 
 `credentials.changed` is emitted on the apex bus for every change, from apex or from outside the
