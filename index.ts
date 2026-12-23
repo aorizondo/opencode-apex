@@ -226,6 +226,7 @@ export default Plugin.define({
       // Get module configs with defaults
       const moduleConfigs = getModuleConfigs(validatedConfig)
       if (homeStore) moduleConfigs.advisor.opencodeSkillsDir = homeStore.skillsDir
+      moduleConfigs.advisor.memorySourcePaths = (validatedConfig.memory?.sources ?? []).map((s) => s.path)
 
       // Aprendizaje que el guard impediría (oracle, 8): se avisa en el log, no se cambia la regla.
       if (moduleConfigs.advisor.enabled && (validatedConfig.advisor?.learn?.enabled ?? true)) {

@@ -37,7 +37,9 @@ import { createLearnController, defaultLearnState, liveLearnDeps, registerLearn,
 import { idleOrderWarning } from "./core/learn-proposals.js"
 import { claimForInstance } from "./core/event-claim.js"
 import { isForeignEvent } from "./events.js"
-import { compactionInstruction, currentMemoryOrders, DEFAULT_MEMORY_TOOLS, DEFAULT_NUDGE, memoryGates, dumpState, takePredumped, dumpText, isMemoryPath, MEMORY_KEY, onMemoryWrite, onToolCall, parcelOf, planNudge, writtenPaths, type MemoryParcel, type NudgeSettings, isMemoryTool, classifyMemoryTool } from "./core/memory-track.js"
+import { compactionInstruction, currentMemoryOrders, DEFAULT_MEMORY_TOOLS, DEFAULT_NUDGE, memoryGates, dumpState, takePredumped, dumpText, isMemoryPath, MEMORY_KEY, onMemoryWrite, onToolCall, parcelOf, planNudge, writtenPaths, otherMemoryPatterns, type MemoryParcel, type NudgeSettings, isMemoryTool, classifyMemoryTool } from "./core/memory-track.js"
+import { opencodeStore } from "./core/memory-store.js"
+import { claudeConfigDir } from "./core/memory-import-claude.js"
 import { defaultWikiDir, isLibrarianSession, LIBRARIAN_AGENT_ID, librarianModelChoice } from "./core/learn-librarian.js"
 import { ensureArchived, isHelperSession, quietPass } from "./core/quiet-sessions.js"
 import { helpersDirectory } from "./core/helper-dir.js"
@@ -221,6 +223,8 @@ export interface AdvisorConfig {
   enabled: boolean
   /** `memory.store: "opencode"` (2.4.16): OpenCode's skills folder, where learned skills are written. Set by index.ts. */
   opencodeSkillsDir?: string
+  /** Absolute paths of `memory.sources` (2.4.16): writing into them counts as saving memory for the nudge. Set by index.ts. */
+  memorySourcePaths?: readonly string[]
   /** true = la decisión del advisor se aplica al permiso; false = solo se informa */
   decisive: boolean
   /**
@@ -611,7 +615,7 @@ export function register(
     const deliverMode = config.learn?.deliver
     // Escribir un MEMORY.md o un fichero de la wiki con herramientas de ficheros cuenta como escribir en memoria.
     const wikiDirectory = (config.learn?.wiki?.dir ?? defaultWikiDir()).replace(/\/+$/, "")
-    const memoryFilePatterns: readonly string[] = [...(config.learn?.memoryPaths ?? ["**/MEMORY.md"]), `${wikiDirectory}/**`]
+    const memoryFilePatterns: readonly string[] = [...(config.learn?.memoryPaths ?? ["**/MEMORY.md"]), `${wikiDirectory}/**`, ...otherMemoryPatterns({ opencodeFilesDir: opencodeStore().filesDir, claudeConfigDir: claudeConfigDir(), sourcePaths: config.memorySourcePaths })]
     // Volcado tras compactar (core/memory-track.ts): «Pending memory» en el resumen y aviso posterior.
     const afterCompactOn = learnSettings.enabled && (config.learn?.afterCompact?.enabled ?? true)
     // Plazo de un volcado de apex: mientras dura, sus eventos no cuentan como actividad (idle-compact).
