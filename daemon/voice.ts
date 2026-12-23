@@ -13,11 +13,13 @@
  * owns the Piper process (daemon/piper.ts) and answers `/workbench/voice/piper` with one part's WAV, base64.
  */
 
+import { homedir } from "node:os"
 import { isAbsolute } from "node:path"
+import { loadApexConfig } from "../core/config.js"
 import { VoiceError, base64ToBytes, type KeyResolver, type SttEngine } from "../core/voice/engine.js"
 import { createLocalWhisperStt, runtimeWhisperLoader } from "../core/voice/local-whisper.js"
 import { LOCAL_STT_MODEL, RPC_MAX_AUDIO_BASE64, RPC_MAX_SECONDS, createSttEngine, type RemoteSttId } from "../core/voice/select.js"
-import { PIPER_NOTICE, PIPER_TEXT_MAX } from "../core/voice/piper.js"
+import { PIPER_NOTICE, PIPER_TEXT_MAX, piperVoicePaths } from "../core/voice/piper.js"
 import { daemonHome } from "./shared.js"
 import { createPiperManager, liveDeps, type PiperManager } from "./piper.js"
 import { createWhisperRuntime, ensureModel, installRuntime, runtimeStatus, singleFlight, type RuntimeIO } from "./model-runtime.js"
@@ -36,6 +38,8 @@ export interface VoiceRouteOptions {
   readonly local?: LocalSpeech
   /** Injected for tests. Defaults to the daemon's one Piper process. */
   readonly piper?: PiperManager
+  /** Injected for tests. What Piper runs and reads; defaults to the global config (`serverPiper`). */
+  readonly piperConfig?: () => Promise<PiperSource>
 }
 
 export type LocalSpeechState = "not-installed" | "installing" | "ready" | "failed"
@@ -215,16 +219,42 @@ export function stopPiperNow(): void {
 
 const isStringArray = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === "string")
 
+/** The program and the voice files of Piper. */
+export interface PiperSource {
+  readonly command: unknown
+  readonly voices: unknown
+}
+
+const PIPER_CONFIG_TTL_MS = 3_000
+let piperSource: { value: PiperSource; until: number } | undefined
+
 /**
- * `{ command, voices, lang, text, speed?, idleMinutes? }` → one part's audio. The body is checked field by field: the
- * command is a short list of plain strings (no NUL), the voices absolute `.onnx` paths, the text at most PIPER_TEXT_MAX.
+ * What Piper runs is decided HERE, from the global config (voice.tts.piper.command and .voices are global-only keys),
+ * never by the request: a body that named the program would let any holder of the control token run one. The plugin
+ * still sends its values; they are ignored, as `usage.dbPath` is (daemon/usage.ts serverDbPath).
+ */
+async function serverPiper(): Promise<PiperSource> {
+  if (piperSource && piperSource.until > Date.now()) return piperSource.value
+  // projectDir = home: no project layer, so only the global and trusted sources can answer.
+  const { config } = await loadApexConfig({ projectDir: homedir(), home: homedir(), env: process.env })
+  const { command, voices } = config.voice.tts.piper
+  const value = { command, voices: piperVoicePaths(voices) }
+  piperSource = { value, until: Date.now() + PIPER_CONFIG_TTL_MS }
+  return value
+}
+
+/**
+ * `{ lang, text, speed?, idleMinutes? }` → one part's audio, with the program and voices of `serverPiper`. Checked field
+ * by field: the command is a short list of plain strings (no NUL), the voices absolute `.onnx` paths, the text at most
+ * PIPER_TEXT_MAX.
  */
 async function piperSpeak(body: Record<string, unknown>, options: VoiceRouteOptions): Promise<RouteReply> {
-  const command = body.command
+  const source = await (options.piperConfig ?? serverPiper)()
+  const command = source.command
   if (!isStringArray(command) || command.length === 0 || command.length > 16 || command.some((part) => part.length > 1024 || part.includes("\0")) || command[0]!.trim() === "") {
     return fail("unsupported", PIPER_NOTICE.badCommand)
   }
-  const voicesIn = (typeof body.voices === "object" && body.voices !== null ? body.voices : {}) as Record<string, unknown>
+  const voicesIn = (typeof source.voices === "object" && source.voices !== null ? source.voices : {}) as Record<string, unknown>
   const voices: { es?: string; en?: string } = {}
   for (const lang of ["es", "en"] as const) {
     const path = voicesIn[lang]

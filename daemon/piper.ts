@@ -131,6 +131,8 @@ export function createPiperManager(deps: PiperDeps, options: PiperManagerOptions
   const killGraceMs = options.killGraceMs ?? 2_000
   let current: Running | undefined
   let starting: { key: string; done: Promise<Running | { error: string; code: string }> } | undefined
+  /** Children spawned and not adopted yet (their /health is awaited): a hard exit must take them too. */
+  const booting = new Set<PiperChild>()
   let idleTimer: ReturnType<typeof setTimeout> | undefined
   let reaped = false
 
@@ -141,14 +143,16 @@ export function createPiperManager(deps: PiperDeps, options: PiperManagerOptions
 
   /** Stops what is running: SIGTERM, then SIGKILL after the grace. Resolves when the process is gone (or the grace ran out). */
   async function stopChild(running: Running): Promise<void> {
-    const { child } = running
-    if (child.exitCode() === null) {
-      child.kill("SIGTERM")
-      const until = deps.now() + killGraceMs
-      while (child.exitCode() === null && deps.now() < until) await deps.sleep(25)
-      if (child.exitCode() === null) child.kill("SIGKILL")
-    }
+    await endChild(running.child)
     deps.pidFile?.clear()
+  }
+
+  async function endChild(child: PiperChild): Promise<void> {
+    if (child.exitCode() !== null) return
+    child.kill("SIGTERM")
+    const until = deps.now() + killGraceMs
+    while (child.exitCode() === null && deps.now() < until) await deps.sleep(25)
+    if (child.exitCode() === null) child.kill("SIGKILL")
   }
 
   async function stop(): Promise<void> {
@@ -170,6 +174,8 @@ export function createPiperManager(deps: PiperDeps, options: PiperManagerOptions
     const running = current
     current = undefined
     running?.child.kill("SIGKILL")
+    for (const child of booting) child.kill("SIGKILL")
+    booting.clear()
     deps.pidFile?.clear()
   }
 
@@ -196,14 +202,28 @@ export function createPiperManager(deps: PiperDeps, options: PiperManagerOptions
     idleTimer.unref?.()
   }
 
-  /** One start attempt on `port`: spawn, then poll /health until it answers, the child exits, or the deadline. */
+  /** One start attempt on `port`: the child is in `booting` until it is ready or gone. */
   async function startOn(request: PiperRequest, key: string, port: number): Promise<Running | { error: string; code: string } | "port-taken"> {
+    let child: PiperChild | undefined
+    try {
+      return await bootOn(request, key, port, (spawned) => {
+        child = spawned
+        booting.add(spawned)
+      })
+    } finally {
+      if (child) booting.delete(child)
+    }
+  }
+
+  /** Spawns, then polls /health until it answers, the child exits, or the deadline. */
+  async function bootOn(request: PiperRequest, key: string, port: number, spawned: (child: PiperChild) => void): Promise<Running | { error: string; code: string } | "port-taken"> {
     const [program, ...rest] = request.command
     const first = request.voices.es ?? request.voices.en
     if (!program || !first) return fail("piper-voice", PIPER_NOTICE.noVoice)
     const args = [...rest, "--host", "127.0.0.1", "--port", String(port), "-m", first]
     for (const dir of piperDataDirs(request.voices)) args.push("--data-dir", dir)
     const child = deps.spawn(program, args, piperEnvOf(deps.env))
+    spawned(child)
     const deadline = deps.now() + startTimeoutMs
     const target = piperUrl(port, "/health")
     for (;;) {
@@ -264,13 +284,17 @@ export function createPiperManager(deps: PiperDeps, options: PiperManagerOptions
     if (current && current.child.exitCode() === null) return current
     current = undefined
     if (starting && starting.key === key) return starting.done
-    const done = startProcess(request, key).then((out) => {
-      // A stop() that came in meanwhile cleared `starting`: the child is then stopped by that stop, not adopted.
+    const done: Promise<Running | { error: string; code: string }> = startProcess(request, key).then(async (out) => {
       if (starting?.done === done) {
         starting = undefined
         if (!("error" in out)) current = out
+        return out
       }
-      return out
+      // Not adopted: a stop() came in meanwhile, or a read with other settings started its own process. This one would
+      // have no owner, so it ends here.
+      if ("error" in out) return out
+      await endChild(out.child)
+      return fail("piper-failed", PIPER_NOTICE.failed)
     })
     starting = { key, done }
     return done

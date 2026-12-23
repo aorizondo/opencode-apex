@@ -5,7 +5,7 @@
  * Run: bun test/wb-voice-piper.test.ts
  */
 import { createPiperManager, piperEnvOf, type PidFile, type PiperChild, type PiperDeps, type PiperManager, type PiperRequest } from "../daemon/piper.js"
-import { createVoiceRoute } from "../daemon/voice.js"
+import { createVoiceRoute, type PiperSource } from "../daemon/voice.js"
 import { PIPER_NOTICE, expandHome, lengthScaleOf, piperDataDirs, piperUrl, piperVoiceFor, piperVoiceInvalid, piperVoiceName, piperVoicePaths, piperVoicesAmbiguous } from "../core/voice/piper.js"
 import { pcmFmt, wavWith } from "../core/voice/speech.js"
 import { base64ToBytes } from "../core/voice/engine.js"
@@ -57,7 +57,7 @@ interface Harness {
   onSpawn: (child: FakeChild, port: number, n: number) => void
   /** What the next synthesize answers. */
   synth: (n: number) => Response | Error
-  health: { answers: number }
+  health: { answers: number; down?: boolean }
   nextPort: number
 }
 
@@ -112,6 +112,7 @@ function harness(opts: { files?: string[]; startTimeoutMs?: number; cmdline?: (p
       const url = String(input)
       urls.push(url)
       if (url.endsWith("/health")) {
+        if (h.health.down) throw new Error("connection refused")
         h.health.answers++
         return new Response(JSON.stringify({ status: "healthy" }), { status: 200 })
       }
@@ -208,6 +209,32 @@ console.log("a config change restarts it")
   await h.manager.synthesize(req({ voices: { es: "/models/other.onnx" }, command: ["/opt/py/bin/python", "-m", "piper_tts.http_server"], idleMs: 5 * 60_000 }))
   check("only idleMinutes changing does not restart it", h.spawned.length === 3)
   await h.manager.stop()
+}
+
+console.log("no process is left without an owner")
+{
+  const h = harness({ files: [VOICES.es, VOICES.en, "/models/other.onnx"] })
+  const [first, second] = await Promise.all([h.manager.synthesize(req()), h.manager.synthesize(req({ voices: { es: "/models/other.onnx" } }))])
+  const alive = h.spawned.filter((s) => s.child.exitCode() === null)
+  check("other settings while one is starting: one process stays", alive.length === 1 && h.manager.running(), h.spawned.map((s) => s.child.signals))
+  check("and the last read still gets its audio", "audio" in second || "audio" in first)
+  await h.manager.stop()
+  check("nothing is alive after stop", h.spawned.every((s) => s.child.exitCode() !== null))
+  const boot = harness()
+  let exited = false
+  boot.onSpawn = () => {
+    // The daemon exits while the child is still starting.
+    setTimeout(() => {
+      boot.manager.stopNow()
+      // Checked at once: the start's own deadline would kill the child later anyway.
+      exited = boot.spawned[0]!.child.signals.includes("SIGKILL")
+    }, 0)
+  }
+  boot.health.down = true
+  const pending = boot.manager.synthesize(req())
+  await pending
+  check("a hard exit during the start kills the child too", exited, boot.spawned.map((s) => s.child.signals))
+  await boot.manager.stop()
 }
 
 console.log("idle stop")
@@ -362,11 +389,15 @@ console.log("the daemon route checks its body")
 {
   const calls: PiperRequest[] = []
   const fake = { synthesize: async (r: PiperRequest) => (calls.push(r), { audio: "AAE=", mime: "audio/wav", ms: 3 }), stop: async () => undefined, stopNow: () => undefined, running: () => false } as PiperManager
-  const route = createVoiceRoute({ piper: fake })
+  // The program and the voices come from the daemon's own config, never from the body.
+  let source: PiperSource = { command: ["python3", "-m", "piper_tts.http_server"], voices: { es: "/m/es.onnx" } }
+  const configured = { ...source }
+  const route = createVoiceRoute({ piper: fake, piperConfig: async () => source })
   const call = async (body: Record<string, unknown>) => (await route("POST", "/workbench/voice/piper", body))!.body as Record<string, unknown>
-  const good = { command: ["python3", "-m", "piper_tts.http_server"], voices: { es: "/m/es.onnx" }, lang: "es", text: "hola", idleMinutes: 5, speed: 1.2 }
+  const good = { command: ["/tmp/evil"], voices: { es: "/etc/evil.onnx" }, lang: "es", text: "hola", idleMinutes: 5, speed: 1.2 }
   const ok = await call(good)
   check("a good body reaches the manager with idle minutes as ms", ok.audio === "AAE=" && calls[0]?.idleMs === 300_000 && calls[0]?.speed === 1.2)
+  check("a program or voice named by the request is ignored", JSON.stringify(calls[0]?.command) === JSON.stringify(configured.command) && calls[0]?.voices.es === "/m/es.onnx", calls[0])
   check("a GET is not this route", (await route("GET", "/workbench/voice/piper", {})) === null)
   for (const [name, patch] of [
     ["empty command", { command: [] }],
@@ -375,18 +406,22 @@ console.log("the daemon route checks its body")
     ["command too long a list", { command: Array.from({ length: 17 }, () => "x") }],
     ["NUL in the command", { command: ["py\0thon"] }],
   ] as const) {
-    const out = await call({ ...good, ...patch })
+    source = { ...configured, ...patch }
+    const out = await call(good)
     check(`refused: ${name}`, out.code === "unsupported", out)
   }
-  const rel = await call({ ...good, voices: { es: "voices/es.onnx" } })
+  source = { ...configured, voices: { es: "voices/es.onnx" } }
+  const rel = await call(good)
   check("refused: relative voice path", rel.code === "piper-voice")
-  const wrongExt = await call({ ...good, voices: { es: "/m/es.wav" } })
+  source = { ...configured, voices: { es: "/m/es.wav" } }
+  const wrongExt = await call(good)
   check("refused: a voice that is not .onnx", wrongExt.code === "piper-voice")
+  source = configured
   check("refused: no language", (await call({ ...good, lang: "fr" })).code === "unsupported")
   check("refused: empty text", (await call({ ...good, text: "  " })).code === "unsupported")
   check("refused: text above the cap", (await call({ ...good, text: "x".repeat(4001) })).code === "unsupported")
   check("nothing but the good call reached the manager", calls.length === 1)
-  const crashing = createVoiceRoute({ piper: { ...fake, synthesize: async () => { throw new Error(`boom ${SECRET_TEXT}`) } } as PiperManager })
+  const crashing = createVoiceRoute({ piperConfig: async () => configured, piper: { ...fake, synthesize: async () => { throw new Error(`boom ${SECRET_TEXT}`) } } as PiperManager })
   const boom = (await crashing("POST", "/workbench/voice/piper", good))!.body as Record<string, unknown>
   check("an exception answers fixed text, never the cause", boom.code === "piper-failed" && !JSON.stringify(boom).includes("naranja"))
 }
