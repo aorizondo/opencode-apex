@@ -104,7 +104,7 @@ import { countStat } from "./core/tour-stats.js"
 import { defaultStateFile, isQuotaFailure, readState, type Tier } from "./core/model-tiers.js"
 import { commitRecord, notePlace, readRecord, registryDirectory } from "./core/registry.js"
 import { readServerPassword, resolveServerEndpoint } from "./core/server-endpoint.js"
-import { redactHandler } from "./redact.js"
+import { outboundRedact } from "./redact.js"
 import { createForm, currentServer, serverJson } from "./core/ui-server.js"
 import { addForm, BREAKER_KIND, CLASH_KIND, type PendingForm, type UiParcel } from "./core/ui-forms.js"
 import { breakerDraft, clashDraft, hasPendingKind, type ClashFact } from "./core/advisor-forms.js"
@@ -557,7 +557,8 @@ export function register(
     const activeWindowMs = related.activeWindowMinutes * 60_000
     const hintPolicy: HintPolicy = { minIntervalMs: hints.minIntervalMinutes * 60_000, maxPerSession: hints.maxPerSession }
     const extractors = related.extractors
-    const redact = redactHandler ? (text: string) => redactHandler!({ text }).redacted : undefined
+    // Not tied to modules.redact: outboundRedact answers with the module off too. Undefined only if redact never registered.
+    const redact = outboundRedact ? (text: string) => outboundRedact?.(text) ?? "" : undefined
     // Todo lo que se guarda en una ficha o sale hacia un prompt de apex pasa por aquí (oracle: secretos en fichas).
     const sanitize = (text: string): string => (redact ? redact(text) : text)
     const safe = (value: string): string => safeResource(value, sanitize)

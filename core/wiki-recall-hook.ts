@@ -366,7 +366,7 @@ export function deliverRecall(ctx: Plugin.Context, sessionID: string, rootKey: s
     if (!redact || redact("") === undefined) {
       if (!cell().noRedactLogged) {
         cell().noRedactLogged = true
-        pluginLog("warn", "[apex.recall] recall skipped: no redaction engine (redact module off)")
+        pluginLog("warn", "[apex.recall] recall skipped: no redaction engine")
       }
       return NOTHING
     }

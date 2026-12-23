@@ -24,8 +24,10 @@
  * cifrado con la misma clave de apex (`core/crypto.ts`).
  */
 
-import { decryptSecret, encryptSecret, escapeRegExp } from "./crypto.js"
+import { decryptSecret, encryptMarkerPayload, encryptSecret, escapeRegExp } from "./crypto.js"
+import { homedir, hostname, userInfo } from "node:os"
 import type { PatternDefinition } from "./patterns.js"
+import { pluginLog } from "./plugin-log.js"
 
 export interface CredEntry {
   name: string
@@ -68,19 +70,88 @@ export interface CredStore {
   readonly load: (serialized: Record<string, string>) => void
 }
 
-/** Valores secretos de una entrada que deben redactarse. */
-export function secretValuesOf(entry: CredEntry): string[] {
-  const vals: string[] = []
-  const push = (v?: string) => {
-    if (v && typeof v === "string") vals.push(v)
+/** Un valor secreto de una entrada y el campo del que sale (`password`, `value` o el nombre del campo protegido). */
+export function secretFieldsOf(entry: CredEntry): Array<{ field: string; value: string }> {
+  const out: Array<{ field: string; value: string }> = []
+  const seen = new Set<string>()
+  const push = (field: string, v?: string) => {
+    if (v && typeof v === "string" && !seen.has(v)) {
+      seen.add(v)
+      out.push({ field, value: v })
+    }
   }
-  push(entry.password)
-  push(entry.value)
+  push("password", entry.password)
+  push("value", entry.value)
   for (const [k, v] of Object.entries(entry.fields ?? {})) {
-    if ((entry.protectedFields ?? []).includes(k)) push(v)
+    if ((entry.protectedFields ?? []).includes(k)) push(k, v)
   }
   // Si no hay protectedFields explícito pero hay fields, no asumir — solo los marcados.
-  return [...new Set(vals)]
+  return out
+}
+
+/** Valores secretos de una entrada que deben redactarse. */
+export function secretValuesOf(entry: CredEntry): string[] {
+  return secretFieldsOf(entry).map((f) => f.value)
+}
+
+// ---------------------------------------------------------------------------
+// Valores que no son secretos aunque estén en un campo protegido
+// ---------------------------------------------------------------------------
+
+/**
+ * Names of this machine and project: the OS user, the host, and every segment of the home and project directories.
+ * A protected field that holds one of them (the real case: a .kdbx entry whose protected "user" field equals the OS
+ * username) is not a secret: masking it turned `/home/<user>/x` into `/home/[SECRET:…]/x` in everything the model
+ * saw, and a tool given the miscopied marker got a broken path. The value stays usable as a credential; only its
+ * masking is skipped.
+ */
+const projectNames = new Set<string>()
+
+/** Registers a project directory: its segments count as machine names (cred.ts register). */
+export function addProjectDirectory(directory: string): void {
+  for (const segment of pathSegments(directory)) projectNames.add(segment.toLowerCase())
+}
+
+function pathSegments(path: string): string[] {
+  return path.split(/[\\/]+/).filter((segment) => segment.length > 0)
+}
+
+function machineNames(): Set<string> {
+  const names = new Set<string>(projectNames)
+  const add = (value: string | undefined) => {
+    if (value) names.add(value.toLowerCase())
+  }
+  try {
+    add(userInfo().username)
+  } catch {
+    // sin entrada de usuario en el sistema (contenedor raro): se sigue con el resto
+  }
+  try {
+    add(hostname())
+  } catch {
+    // idem
+  }
+  try {
+    for (const segment of pathSegments(homedir())) add(segment)
+  } catch {
+    // idem
+  }
+  return names
+}
+
+/** Why a value must not be masked (it names this machine or project), or undefined when it may be a secret. */
+export function notSecretReason(value: string): string | undefined {
+  return machineNames().has(value.toLowerCase()) ? "equals the OS username, the hostname or a home/project path segment" : undefined
+}
+
+/** entry+field already warned about: once per process, never the value. */
+const warnedNotSecret = new Set<string>()
+
+function warnNotSecret(entryName: string, field: string, reason: string): void {
+  const id = `${entryName}\u0000${field}`
+  if (warnedNotSecret.has(id)) return
+  warnedNotSecret.add(id)
+  pluginLog("warn", `[apex.cred] entry "${entryName}", field "${field}": ${reason}; not masked (it would break paths). It still works as a credential.`)
 }
 
 /** Metadatos públicos (seguros para el agente/modelo). */
@@ -167,7 +238,7 @@ export function setCredMarkerSource(source: CredMarkerSource | null): void {
 export function markerFor(label: string, value: string): string | null {
   if (!markerSource) return null
   const safe = label.replace(/[^A-Za-z0-9_.-]/g, "-") || "secret"
-  return `${markerSource.prefix}${safe}:${encryptSecret(value, markerSource.key)}${markerSource.suffix}`
+  return `${markerSource.prefix}${safe}:${encryptMarkerPayload(value, markerSource.key)}${markerSource.suffix}`
 }
 
 /**
@@ -216,7 +287,8 @@ export function processValuePatterns(): PatternDefinition[] {
   let n = 0
   for (const value of processRevealed) patterns.push(patternFor(`cred:revealed:${++n}`, value))
   n = 0
-  for (const value of processRetired) patterns.push(patternFor(`cred:retired:${++n}`, value))
+  // A retired value that names this machine was never masked (see notSecretReason): leaving it out keeps it that way.
+  for (const value of processRetired) if (!notSecretReason(value)) patterns.push(patternFor(`cred:retired:${++n}`, value))
   return patterns
 }
 
@@ -233,9 +305,14 @@ export function createCredStore(options: CredStoreOptions): CredStore {
   const entryPatterns = (): PatternDefinition[] => {
     const patterns: PatternDefinition[] = []
     for (const [name, entry] of entries.entries()) {
-      const secrets = secretValuesOf(entry).filter((v) => v.length >= minLength)
+      const secrets = secretFieldsOf(entry).filter((f) => f.value.length >= minLength)
       for (let i = 0; i < secrets.length; i++) {
-        patterns.push(patternFor(secrets.length === 1 ? `cred:${name}` : `cred:${name}:${i + 1}`, secrets[i]!))
+        const reason = notSecretReason(secrets[i]!.value)
+        if (reason) {
+          warnNotSecret(name, secrets[i]!.field, reason)
+          continue
+        }
+        patterns.push(patternFor(secrets.length === 1 ? `cred:${name}` : `cred:${name}:${i + 1}`, secrets[i]!.value))
       }
     }
     return patterns

@@ -19,7 +19,7 @@ import { commitRecord, notePlace, readRecord } from "./core/registry.js"
 import { defaultWikiDir, wikiBootstrap } from "./core/learn-librarian.js"
 import { ENTITY_SECTIONS, PAGE_LINE_CAP, appendLog, searchWiki, upsertEntity, type EntitySection } from "./core/wiki.js"
 import { addOrder, ORDER_SCOPES, ordersFor, ordersText, removeOrder, type OrderScope } from "./core/memory-orders.js"
-import { redactHandler } from "./redact.js"
+import { outboundRedact, redactHandler } from "./redact.js"
 import type { RecallConfig } from "./core/config.js"
 import { registerRecall, type RecallEmbeddings } from "./core/wiki-recall-hook.js"
 import { isSupersededLine, loadRecallIndex, renderEntryLine, searchRecall } from "./core/wiki-recall.js"
@@ -97,7 +97,8 @@ export function register(
       yield* registerRecall(ctx, {
         wikiDir: dir,
         config: options.recall,
-        redact: (text) => (redact ? redact(text)?.redacted : redactHandler?.({ text, mode: "strict" })?.redacted),
+        // Not tied to modules.redact: without the module the lazily compiled engine answers (redact.ts outboundRedact).
+        redact: (text) => (redact ? redact(text)?.redacted : outboundRedact?.(text)),
         ...(options.recallEmbeddings ? { embeddings: options.recallEmbeddings } : {}),
       })
     }

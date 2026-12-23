@@ -37,6 +37,14 @@ export let redactHandler:
   | ((input: { text: string; mode?: "strict" | "warn" }) => { redacted: string; findings: unknown[] })
   | null = null
 
+/**
+ * Redacts text apex itself injects into a model's context (memory recall, plan recite, advisor notes), or undefined
+ * when no engine exists at all (the module never registered): callers then send NOTHING, never the raw text.
+ * Independent of `modules.redact`: with the module off the engine is the lazily compiled one below. Always strict:
+ * `mode: "warn"` only reports, and injected text must never carry a secret.
+ */
+export let outboundRedact: ((text: string) => string | undefined) | null = null
+
 export function createDefaultRedactConfig(): RedactConfig & { enabled: boolean } {
   return {
     enabled: true,
@@ -111,6 +119,12 @@ export function register(
       // use and only runs on that short text.
       let lazy: RedactEngine | undefined
       setCredRedactor((text) => (lazy ??= compileRedactConfig(config).engine).redactText(text, "cred"))
+      // Memory recall, the plan recite and the advisor still need a redactor before they inject text. Strict whatever
+      // the configured mode, and apart from the engine above (which follows `mode`).
+      let strict: RedactEngine | undefined
+      outboundRedact = (text) => (strict ??= compileRedactConfig({ ...config, mode: "strict" }).engine).redactText(text, "outbound")
+      // Tool arguments may still carry markers (copied from an earlier turn, or made while the module was on).
+      if ((config.restore?.toolInput ?? true) && ctx.tool) yield* registerRestore(ctx, config, () => resolveKey(config.key).key)
       return
     }
 
@@ -137,6 +151,7 @@ export function register(
     const restoreCfg = config.restore ?? { toolInput: true }
 
     // Exponer la redacción por RPC (motores precompilados)
+    outboundRedact = (text) => redactHandler?.({ text, mode: "strict" })?.redacted
     redactHandler = (input) => {
       rpcFindings.length = 0
       const probe = (input.mode ?? config.mode) === "warn" ? rpcEngines.warn : rpcEngines.strict
@@ -163,16 +178,40 @@ export function register(
     // ------------------------------------------------------------------
     // El modelo solo vio marcadores; al invocar una tool, sus argumentos deben
     // volver a ser el secreto real para que la herramienta funcione.
-    if (restoreCfg.toolInput) {
-      yield* ctx.tool.hook("execute.before", (event) =>
-        Effect.sync(() => {
-          if (event.input !== undefined) {
-            const before = JSON.stringify(event.input)
-            event.input = engine.restoreValue(event.input)
-            if (JSON.stringify(event.input) !== before) countStat("redact", "restored")
-          }
-        }),
-      )
-    }
+    if (restoreCfg.toolInput) yield* registerRestore(ctx, config, () => key, engine)
+  })
+}
+
+/**
+ * The `execute.before` hook that turns markers in tool arguments back into the secret. Shared by the module on and
+ * off: with it off no hook may rewrite messages, but a marker the model copies into a tool call must still resolve
+ * (the module may have been on earlier, or a credential was revealed). Cheap when there is nothing to do: one
+ * serialization and a prefix search; the engine (and with it the key) is only built when a marker is present.
+ */
+function registerRestore(
+  ctx: Plugin.Context,
+  config: RedactConfig,
+  getKey: () => Buffer,
+  existing?: RedactEngine,
+): Effect.Effect<void, never, Scope.Scope> {
+  return Effect.gen(function* () {
+    let engine = existing
+    yield* ctx.tool.hook("execute.before", (event) =>
+      Effect.sync(() => {
+        if (event.input === undefined) return
+        let before: string
+        try {
+          before = JSON.stringify(event.input)
+        } catch {
+          return
+        }
+        if (typeof before !== "string" || !before.includes(config.prefix)) return
+        engine ??= createRedactEngine({
+          patterns: [], allowlist: [], prefix: config.prefix, suffix: config.suffix, key: getKey(), mode: "strict",
+        })
+        event.input = engine.restoreValue(event.input)
+        if (JSON.stringify(event.input) !== before) countStat("redact", "restored")
+      }),
+    )
   })
 }
