@@ -1394,6 +1394,21 @@ console.log("\n[show: tres códigos erróneos, y la negativa de la GUI frente a 
   check("toma con valores en el siguiente paso: submitted", result.status === "submitted" && result.values?.token === SECRET, result)
 }
 
+{
+  // 2.4.3: the daemon took the values but the reply was lost (the page is `done`, nothing left to take): cancel at once,
+  // not at the deadline.
+  const { ui, pages } = makeUi(20)
+  const pending = ui.port.requestEntry(entryInput(TOKEN_FIELD, 6000))
+  await wait(60)
+  pages!.setState("submitted")
+  await wait(1100)
+  check("toma sin respuesta: la petición sigue abierta un paso", ui.size() === 1)
+  pages!.setState("done")
+  await wait(1100)
+  const result = (await Promise.race([pending, wait(3000).then(() => ({ status: "hanging" }))])) as { status: string }
+  check("página done sin valores tomados (respuesta perdida): se cancela, no espera al plazo", result.status === "cancelled" && ui.size() === 0, result)
+}
+
 console.log("\n[código: solo con la página ligada; cada reenvío es otro push; el settle quita todo]")
 {
   const { ui, events, forms, pages, notices, clears } = makeUi(20)
