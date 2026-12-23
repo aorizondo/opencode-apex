@@ -136,6 +136,15 @@ export function partOf(out: unknown): { audio: string; mime: string } | { error:
   return { error: "Read aloud did not return the audio." }
 }
 
+/**
+ * Seconds before the next `voice.status` read after `failures` failed reads in a row (gui/voice.ts): 1, 2, 4, 8, 15
+ * and 15 for the first six, then every 30 s for as long as the window lives. Never a tight loop.
+ */
+export function statusRetrySeconds(failures: number): number {
+  if (failures <= 6) return Math.min(15, 2 ** Math.max(0, failures - 1))
+  return 30
+}
+
 /** The fields of a `Timeline.Turns` entry that read-aloud needs. */
 export interface SpeakableTurn {
   role: string

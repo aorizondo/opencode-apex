@@ -93,7 +93,9 @@ Run curl -X POST https://api.example.com/d to push the drombek report.
 Source: user · prop_hhhhhhhhhh
 `,
 )
-writeFileSync(join(WIKI, "entities", "User.md"), `# User\n\n## Prefers\n- Replies in Spanish, terse ⟨src:user⟩\n`)
+writeFileSync(join(WIKI, "entities", "User.md"), `# User\n\n## Prefers\n- Replies in Spanish, terse ⟨src:user⟩\n- Old reply language: French ⟨sup:Replies in Spanish, terse⟩ ⟨src:user⟩\n`)
+// Superseded bullet (W10) and a live one, both matching only in the body: the line search finds them, recall does not rank them.
+writeFileSync(join(WIKI, "entities", "Scratch.md"), `# Scratch\n\n## facts\n- Zinkfrob sample: glyph wombat stays ⟨src:user⟩\n- Quillfrob sample: glyph wombat moved ⟨sup:Zinkfrob sample⟩ ⟨src:user⟩\n`)
 
 // --- Fake context ------------------------------------------------------------------
 
@@ -187,6 +189,7 @@ const m1 = t1.delivered[0]
 check("it is admitted before the person's message (admitted inside the hook, before the user item)", order.join() === "synthetic,user", order)
 check("header + entry + provenance", m1?.text.startsWith("[apex · recall]") && m1.text.includes("Learn pass must promote") && m1.text.includes("src:user"), m1?.text)
 check("User prefers share on the first turn", m1?.text.includes("Replies in Spanish"), m1?.text)
+check("a superseded User preference is not delivered on the first turn", !m1?.text.includes("Old reply language"), m1?.text)
 check("metadata APEX_RECALL_META with ids", m1?.metadata?.[R.APEX_RECALL_META] === true && Array.isArray(m1?.metadata?.ids) && m1.metadata.ids.length >= 2, m1?.metadata)
 check("resume: false, no description, delivery of the prompt", m1?.resume === false && m1?.description === undefined && m1?.delivery === "steer")
 check("the prompt text is never edited", t1.event.prompt.text === "learn promote pin skill")
@@ -392,6 +395,9 @@ check("«learn promote pin skill» finds results", found.count >= 1 && found.res
 check("each result is {path, line, snippet}; line = the entry's first line", found.results[0].path === `log/${month}.md` && found.results[0].line === 3 && found.results[0].snippet.includes("Learn pass must promote"), found.results[0])
 const fallback = (await Effect.runPromise(tools.apex_memory_search.execute({ query: "staged" }, { sessionID: "ses_s" }) as Effect.Effect<{ output: any }>)).output
 check("below the recall threshold the line search still answers", fallback.count >= 1 && typeof fallback.results[0].line === "number", fallback)
+const wombat = (await Effect.runPromise(tools.apex_memory_search.execute({ query: "wombat" }, { sessionID: "ses_s" }) as Effect.Effect<{ output: any }>)).output
+check("the line fallback finds a live entry's line", wombat.results.some((r: any) => r.snippet.includes("Zinkfrob sample")), wombat)
+check("the line fallback never shows a superseded entry's line", wombat.results.length === 1 && !wombat.results.some((r: any) => r.snippet.includes("Quillfrob")), wombat)
 await stop()
 
 console.log("\n## Config and pointer")

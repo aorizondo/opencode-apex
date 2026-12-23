@@ -117,6 +117,11 @@ Sensitive paths (`SENSITIVE_CONFIG_PATHS` in `core/config.ts`; a path covers its
 | `swarm.autoAllow`, `swarm.fallbackProviders` | auto-allows agent actions and pre-approves replacement providers |
 | `swarm.stateFile` | chooses the file apex writes its swarm and advisor state to |
 | `tour.demos` | gates the signed webhook demo that sends a request |
+| `maintenance.stuck` (whole block) | the stuck-agent watcher: its mode, unattended gate, caps and thresholds (the keys in the workbench table below) |
+| `notifications.quietAgents` | which agents' sessions send no push |
+| `workbench.autonomy`, `workbench.unattendedDailyCap`, `workbench.watchDays` | how far changes apply without the person, and how long they are watched |
+| `voice.stt.engine`, `voice.stt.credential`, `voice.tts.engine`, `voice.tts.model` | which speech engine receives the audio or text |
+| `usage.dbPath` | which database the usage store opens |
 
 Set these in `<config>/opencode/opencode-apex.jsonc` or in the global `opencode.json`.
 
@@ -440,8 +445,9 @@ ignored with a warning.
 | `workbench.watchDays` | `7` | **Global config only.** Days an applied change stays under watch; a regression inside that window reverts it (automatically when unattended, proposed to the person when supervised). |
 | `usage.dbPath` | `"auto"` | **Global config only.** OpenCode database that the daemon opens read-only. `"auto"` uses OpenCode's data directory. |
 | `usage.rollupMinutes` | `10` | Minutes between incremental usage rollups in the daemon. |
+| `maintenance.stuck` (whole block) | | **Global config only.** Every key below is sensitive: a project file cannot change the mode, the gates, the caps or the thresholds. |
 | `maintenance.stuck.mode` | `"shadow"` | **Global config only.** `off`: nothing. `shadow`: logs what it would do, no action. `supervised`: reports rung 6 and records rungs 1 to 3 as pending for the person. `unattended`: runs rungs 1 to 3 alone, only while the gate is open. |
-| `maintenance.stuck.unattendedMinDetections` | `50` | **Global config only.** Reviewed shadow detections needed before the unattended gate can open. |
+| `maintenance.stuck.unattendedMinDetections` | `50` | **Global config only.** Reviewed shadow detections needed before the unattended gate can open. Minimum `1`: `0` is refused by the schema. |
 | `maintenance.stuck.unattendedMaxFalsePositives` | `1` | **Global config only.** False positives allowed per `unattendedMinDetections` reviewed detections. |
 | `maintenance.stuck.maxActionsPerHour` | `2` | **Global config only.** Ladder actions per session per hour. |
 | `maintenance.stuck.busyWarnMin` / `busyActMin` | `10` / `20` | Minutes busy with no step or tool event before a warning / an interrupt candidate. |
@@ -461,7 +467,7 @@ ignored with a warning.
 | `voice.tts.rate` | `0.85` | Speaking speed of the system voice, from 0.5 to 2; 1 is the platform's normal speed. Desktop passes it to `Audio.SpeakAsync`. |
 | `voice.tts.credential` | retired (2.4) | Accepted and ignored, with one warning at load. Read-aloud no longer uses apex credentials. |
 | `voice.maxSeconds` | `60` | Longest dictation clip. The daemon's request size caps clips at 24 s, so higher values are clamped. |
-| `notifications.quietAgents` | `["apex-advisor", "apex-librarian"]` | Agents whose sessions send no push and no unread note, and are archived after their pass. |
+| `notifications.quietAgents` | `["apex-advisor", "apex-librarian"]` | **Global config only.** Agents whose sessions send no push (attention notices still go out). Their sessions are not archived; only apex's own advisor and librarian sessions are archived after their pass. |
 
 ### Read-aloud with a speech model
 

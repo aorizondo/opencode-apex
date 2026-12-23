@@ -22,7 +22,7 @@ import { addOrder, ORDER_SCOPES, ordersFor, ordersText, removeOrder, type OrderS
 import { redactHandler } from "./redact.js"
 import type { RecallConfig } from "./core/config.js"
 import { registerRecall, type RecallEmbeddings } from "./core/wiki-recall-hook.js"
-import { renderEntryLine, searchRecall } from "./core/wiki-recall.js"
+import { isSupersededLine, loadRecallIndex, renderEntryLine, searchRecall } from "./core/wiki-recall.js"
 
 /** Motor de redacción: devuelve el texto limpio y los hallazgos (como `redactHandler`). */
 export type Redactor = (text: string) => { redacted: string; findings: unknown[] } | undefined
@@ -201,8 +201,12 @@ export function register(
               const results = ranked.map(({ entry }) => ({ path: entry.path, line: entry.line, snippet: renderEntryLine(entry, 300) }))
               return { output: { results, count: results.length } }
             }
-            // Below the recall threshold (a single word of the body, say): the plain line search still answers.
-            const results = searchWiki(dir, query)
+            // Below the recall threshold (a single word of the body, say): the plain line search still answers,
+            // without the lines of superseded entries (W10).
+            const index = loadRecallIndex(dir)
+            const results = searchWiki(dir, query, Number.MAX_SAFE_INTEGER)
+              .filter((hit) => !isSupersededLine(index, hit.path, hit.line))
+              .slice(0, 8)
             return { output: { results, count: results.length } }
           }),
       })

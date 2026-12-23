@@ -311,6 +311,19 @@ check("digest skips agent and tool lines", !digest.entries.some((x: any) => /^(A
 const rankedAgent = R.selectRecall({ index: digestIndex, session: (() => { const s = R.createRecallSession(); s.first = false; return s })(), query: "agent pref line planted", now: NOW })
 check("ranked recall still reaches an agent line, framed unverified", rankedAgent.text.includes("src:agent (unverified)") && rankedAgent.entries.some((x: any) => x.title === "Agent pref line"), rankedAgent.text)
 
+// --- superseded entries (W10): never in the first-turn share, and isSupersededLine marks their lines
+console.log("\n## Superseded entries")
+const supIndex = R.buildRecallIndex([
+  { path: "entities/User.md", mtime: NOW, text: "# User\n\n## prefers\n- Old reply language: Spanish ⟨sup:English only⟩ ⟨src:user⟩\n- Current reply language: English ⟨src:user⟩\n" },
+])
+const supFirst = R.selectRecall({ index: supIndex, session: R.createRecallSession(), query: "", now: NOW, options: { maxItems: 10, maxChars: 4000 } })
+check("first turn: a superseded preference is not delivered", !supFirst.text.includes("Old reply language") && supFirst.entries.some((x: any) => x.title === "Current reply language"), supFirst.text)
+check("isSupersededLine: the superseded bullet's line, not the next one", R.isSupersededLine(supIndex, "entities/User.md", 4) && !R.isSupersededLine(supIndex, "entities/User.md", 5))
+const supLogIndex = R.buildRecallIndex([
+  { path: "log/2026-01.md", mtime: NOW, text: "## 2026-01-05 10:00 · Old broker\nSource: user · p\nSuperseded: new broker\nThe legacy queue runs on the old broker.\n\n## 2026-01-06 10:00 · New broker\nSource: user · p\nThe queue runs on the new broker.\n" },
+])
+check("isSupersededLine: every line of a superseded log block, none of the next block", [1, 2, 3, 4].every((n) => R.isSupersededLine(supLogIndex, "log/2026-01.md", n)) && ![6, 7, 8].some((n) => R.isSupersededLine(supLogIndex, "log/2026-01.md", n)))
+
 // --- Index cache: a deleted page leaves the newest mtime alone
 console.log("\n## Index cache: deleted and renamed pages")
 const dirDel = mkdtempSync(join(tmpdir(), "wiki-recall-del-"))

@@ -58,6 +58,26 @@ export function isGoneReply(reply: { status?: string } | undefined): boolean {
   return reply?.status === "gone"
 }
 
+/**
+ * A reply that says this window no longer holds the request (`refused`: its claim or token is gone). Retrying here
+ * cannot help, so the card closes with a notice; the request itself may still be open in another UI.
+ */
+export function isRefusedReply(reply: { status?: string } | undefined): boolean {
+  return reply?.status === "refused"
+}
+
+/** The notice when a settle reply is `refused`. Never carries values. */
+export const REFUSED_NOTICE = "This window no longer holds the credential request; answer it in the window that shows it."
+
+/**
+ * Whether a settle reply (`cred.submit` or `cred.cancel`) closes the card: `accepted` (answered), `cancelled` (the
+ * cancel went through) or `gone` (already settled elsewhere). A failed call, a refusal or an invalid answer does not:
+ * the card stays open with the error, so the person can try again.
+ */
+export function replyClosesCard(reply: { status?: string } | undefined): boolean {
+  return reply?.status === "accepted" || reply?.status === "cancelled" || reply?.status === "gone"
+}
+
 /** The line under the title when a phone page or form is also open for the request (`cred.claim` `phoneOpen`). */
 export const PHONE_OPEN_NOTE = "A phone page is also open; answering here closes it."
 

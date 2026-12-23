@@ -4,7 +4,7 @@
  * the interface is in gui/wb-tab.ts.
  *
  *   - Shown only while `workbench.enabled` is on (`workbench.status`), as the plan panel is. With the switch off the body
- *     says so, and no tab is mounted: nothing reads or refreshes.
+ *     says so, and no tab is mounted: nothing reads or refreshes. Only an explicit `enabled: false` turns it off; a failed read keeps the last state and shows one line why (gui/wb-panel-model.ts).
  *   - Tabs are mounted once when the switch turns on, and their disposers run when it turns off.
  *   - Server events `rpc.apex-ui.<name>` for the names in WB_EVENTS reach every mounted tab's `onEvent`.
  *   - A command («apex: open workbench») opens the panel. The model is not asked.
@@ -15,6 +15,7 @@ import plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
 import { RPC_ID } from "./cred-types"
 import { workbenchTabs } from "./workbench"
+import { SWITCH_RETRY_MAX, switchReadOf, switchRetrySeconds } from "./wb-panel-model"
 import { wbMemoryTab } from "./wb-memory"
 import { wbProposalsTab } from "./wb-proposals"
 import { WB_EVENTS, type WbEvent, type WbNode, type WbTab, type WbTabHost, type WbTabId } from "./wb-tab"
@@ -72,6 +73,8 @@ export function attachWorkbenchPanel(ctx: WindowCtx): void {
   const changed = ctx.CreateSignal()
   /** `workbench.enabled` of the server (`workbench.status`). Off until read. */
   let workbenchOn = false
+  /** Why the last switch read failed, one line; empty when the last read worked. The last state stays meanwhile. */
+  let switchError = ""
   /** The mounted tabs' disposers; empty while the switch is off. */
   let disposers: (() => void)[] = []
   /** Set on each draw, so the host answers with the last size and session. */
@@ -119,13 +122,32 @@ export function attachWorkbenchPanel(ctx: WindowCtx): void {
     }
   }
 
-  /** Reads `workbench.enabled` from the server of the routed session, and mounts or unmounts the tabs to match. */
-  async function refreshSwitch(): Promise<void> {
+  /**
+   * Reads `workbench.enabled` from the server of the routed session, and mounts or unmounts the tabs to match. Only an
+   * explicit `enabled: false` turns the panel off: a failed read keeps the tabs and the last state, shows why, and is
+   * retried with a backoff (SWITCH_RETRY_MAX tries; a route change starts over).
+   */
+  async function refreshSwitch(tries = 0): Promise<void> {
     const at = where()
     if (!at) return
-    const res = await Server.RpcAsync(RPC_ID, "workbench.status", {}, at).catch(() => undefined)
-    const on = outputOf(res)?.enabled === true
-    if (on === workbenchOn) return
+    const res = await Server.RpcAsync(RPC_ID, "workbench.status", {}, at).catch((e: unknown) => ({
+      ok: false,
+      error: e instanceof Error ? e.message : String(e),
+    }))
+    const read = switchReadOf(outputOf(res))
+    if (read.kind === "failed") {
+      switchError = `Could not read the workbench switch (${String(failureOf(res).error)}).`
+      changed.Fire()
+      if (tries < SWITCH_RETRY_MAX) task.delay(switchRetrySeconds(tries + 1), () => void refreshSwitch(tries + 1))
+      return
+    }
+    const cleared = switchError !== ""
+    switchError = ""
+    const on = read.kind === "on"
+    if (on === workbenchOn) {
+      if (cleared) changed.Fire()
+      return
+    }
     workbenchOn = on
     if (on) mountAll()
     else unmountAll()
@@ -140,7 +162,8 @@ export function attachWorkbenchPanel(ctx: WindowCtx): void {
 
   /** The tab bar stays at the top; the tab's body scrolls inside the panel's height. */
   function body(height: number): WbNode {
-    if (!workbenchOn) return ui.col({ gap: 8, px: 12, py: 10, w: "full" }, [ui.text(OFF_TEXT, { color: "text-weak" })])
+    const note = switchError ? [ui.text(switchError, { color: "text-weak" })] : []
+    if (!workbenchOn) return ui.col({ gap: 8, px: 12, py: 10, w: "full" }, [...note, ui.text(OFF_TEXT, { color: "text-weak" })])
     const current = currentTab()
     const bar = ui.segmented({
       items: TABS.map((tab) => ({ id: tab.id, label: tab.title })),
@@ -152,7 +175,7 @@ export function attachWorkbenchPanel(ctx: WindowCtx): void {
       },
     })
     const scroller = ui.col({ grow: 1, shrink: true, scrollY: true, w: "full", minH: 0 }, [current.render(host)])
-    return ui.col({ h: height > 0 ? height : "full", gap: 10, px: 12, py: 10, w: "full" }, [bar, scroller])
+    return ui.col({ h: height > 0 ? height : "full", gap: 10, px: 12, py: 10, w: "full" }, [...note, bar, scroller])
   }
 
   ctx.AddPanel({

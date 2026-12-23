@@ -64,6 +64,21 @@ export interface Proposal {
   /** Supervised apply that regressed in the watch window: the person is asked to revert. */
   readonly revertProposed?: boolean
   readonly reason?: string
+  /** Failed engine operations (apply or revert) so far. The auto pass backs off and stops at MAX_PROPOSAL_FAILURES. */
+  readonly failures?: number
+}
+
+/** Failed attempts after which the auto pass stops trying a proposal (the person can still apply or revert it). */
+export const MAX_PROPOSAL_FAILURES = 3
+/** Base wait before the auto pass retries a failed apply; the wait grows by one base per failure. */
+export const APPLY_RETRY_MS = 60 * 60 * 1000
+
+/** May the auto pass try this pending proposal now? Failed ones wait `APPLY_RETRY_MS * failures`, then stop. */
+export function autoRetryDue(proposal: Pick<Proposal, "failures" | "updatedAt">, now: number): boolean {
+  const failures = proposal.failures ?? 0
+  if (failures === 0) return true
+  if (failures >= MAX_PROPOSAL_FAILURES) return false
+  return now - proposal.updatedAt >= APPLY_RETRY_MS * failures
 }
 
 export const rank = (level: Autonomy | ApplyMode): number => (level === "manual" ? 0 : level === "supervised" ? 1 : 2)

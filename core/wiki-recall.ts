@@ -565,6 +565,8 @@ export function selectRecall(input: SelectInput): Selection {
   const taken = new Set<string>()
   const take = (original: WikiEntry, cap: number): boolean => {
     if (items >= opts.maxItems || taken.has(original.key) || session.seen.has(original.key)) return false
+    // W10: a superseded entry is never recalled, first-turn User share included (same test as rankEntries).
+    if (original.superseded !== undefined) return false
     if (flagged(`${original.title} ${original.body}`)) return false
     const entry = input.prepare ? input.prepare(original) : original
     if (!entry) return false
@@ -605,6 +607,23 @@ export function selectRecall(input: SelectInput): Selection {
   for (const hash of hintHashes) session.seen.add(`h:${hash}`)
   session.chars += text.length
   return { entries: picked, hints, text, chars: text.length }
+}
+
+/**
+ * True when a page line belongs to a superseded entry: its own line (a bullet), or any line of a superseded log
+ * block (from its heading up to the next entry heading on the page). For plain line search (memory.ts fallback).
+ */
+export function isSupersededLine(index: RecallIndex, path: string, line: number): boolean {
+  const onPage = index.entries.filter((entry) => entry.path === path)
+  for (const entry of onPage) {
+    if (entry.superseded === undefined) continue
+    if (entry.line === line) return true
+    if (path.startsWith("log/") && line > entry.line) {
+      const next = onPage.reduce((min, other) => (other.line > entry.line && other.line < min ? other.line : min), Infinity)
+      if (line < next) return true
+    }
+  }
+  return false
 }
 
 /** Entries for an explicit order: unknown and superseded keys dropped, the order kept. */

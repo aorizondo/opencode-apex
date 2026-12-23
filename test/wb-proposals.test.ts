@@ -2,7 +2,7 @@
  * Proposals engine (WORKBENCH D10, W12): ceilings, daily cap, snapshot and revert, `manual`, watch window.
  * Fakes only: a temp directory holds the store, adapters are in-memory. Run: bun test/wb-proposals.test.ts
  */
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { applyProposal, autoApply, produceRoutes, revertProposal, watchTick, type ApplyDeps, type ProposalAdapter, type RouteInput } from "../core/proposal-apply.js"
@@ -442,6 +442,46 @@ test("same-period watch: without a displaced interval the frozen bar still decid
   const id = await routeApplied(d, 0.4)
   expect(await watchTick(d, () => ({ hi: 0.5, n: 20 }))).toEqual([])
   expect(await watchTick(d, () => ({ hi: 0.3, n: 20 }))).toEqual([id])
+})
+
+test("a failing apply writes the ledger once per attempt, backs off, and stops at MAX_PROPOSAL_FAILURES", async () => {
+  const broken: ProposalAdapter = {
+    async snapshot() {
+      return {}
+    },
+    async apply() {
+      throw new Error("boom")
+    },
+    async restore() {
+      return undefined
+    },
+  }
+  const d = { ...deps(), adapters: { memory: broken } }
+  const lines = () => readFileSync(join(d.dir, "proposals.jsonl"), "utf8").trim().split("\n").length
+  const mem = memoryProposal("m-fail")
+  saveProposal(d.dir, mem)
+  const start = lines()
+  expect(await autoApply(d)).toEqual([])
+  expect(lines()).toBe(start + 1)
+  expect(readProposals(d.dir)[0]?.failures).toBe(1)
+  // Same tick again: inside the back-off, so no attempt and no ledger line.
+  expect(await autoApply(d)).toEqual([])
+  expect(lines()).toBe(start + 1)
+  now += 60 * 60 * 1000
+  await autoApply(d)
+  expect(lines()).toBe(start + 2)
+  now += 2 * 60 * 60 * 1000
+  await autoApply(d)
+  expect(lines()).toBe(start + 3)
+  expect(readProposals(d.dir)[0]).toMatchObject({ status: "pending", failures: 3 })
+  // Stopped: later ticks neither try nor write.
+  now += 100 * 60 * 60 * 1000
+  expect(await autoApply(d)).toEqual([])
+  expect(lines()).toBe(start + 3)
+  // The person can still apply it once the adapter works.
+  expect((await applyProposal(mem.id, "person", deps())).ok).toBe(true)
+  // A success clears the count, so a later automatic revert gets its own MAX_PROPOSAL_FAILURES tries (oracle 171, S3).
+  expect(readProposals(d.dir).find((p) => p.id === mem.id)?.failures).toBe(undefined)
 })
 
 let failed = 0

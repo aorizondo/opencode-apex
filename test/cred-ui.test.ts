@@ -96,6 +96,10 @@ function makeUi(
     viewers?: (sessionID: string, now: number) => unknown[]
     isPresent?: (instance: string, now: number, sessionID: string) => boolean
     device?: boolean
+    /** Holds the page creation until the promise resolves (a settle can land meanwhile). */
+    gateCreate?: Promise<void>
+    /** Holds the notice's send until the promise resolves (a settle can land while it is in flight). */
+    gateNotice?: Promise<void>
   } = {},
 ) {
   const events: { requestID: string; directory?: string }[] = []
@@ -105,6 +109,13 @@ function makeUi(
   const notices: { requestID: string; sessionID: string; body: string; attention: boolean; part?: "code" }[] = []
   const clears: string[] = []
   const pages = options.pages === undefined ? fakePages() : options.pages
+  if (pages && options.gateCreate) {
+    const create = pages.port.create
+    pages.port.create = async (spec: Parameters<typeof create>[0]) => {
+      await options.gateCreate
+      return create(spec)
+    }
+  }
   const ui = createCredUi({ fallbackMs, mobile: (options.mobile ?? {}) as never, pages: pages?.port as never })
   ui.attach({
     emit: (event: { requestID: string; directory?: string }) => events.push(event),
@@ -119,6 +130,7 @@ function makeUi(
     },
     notify: async (input: { requestID: string; sessionID: string; body: string; attention: boolean; part?: "code" }) => {
       notices.push(input)
+      if (options.gateNotice) await options.gateNotice
       return options.device !== false
     },
     clearNotice: async (requestID: string) => {
@@ -432,6 +444,48 @@ console.log("\n[canal móvil: Completed, guardar y tomar]")
   void ui.port.requestEntry(entryInput(TOKEN_FIELD))
   await wait(60)
   check("entrada: la página vive 10 minutos", (pages!.input as { ttlMs?: number } | undefined)?.ttlMs === 600_000, pages!.input)
+}
+
+console.log("\n[petición resuelta mientras se crea la página o el aviso]")
+{
+  // Settled while the page is being created: the page created late is closed, no push goes out, no form opens.
+  let releaseCreate!: () => void
+  const createGate = new Promise<void>((resolve) => (releaseCreate = resolve))
+  const { ui, events, forms, pages, notices, clears } = makeUi(20, "frm_race", { gateCreate: createGate })
+  const pending = ui.port.requestEntry(entryInput(TOKEN_FIELD))
+  const id = events.at(-1)?.requestID ?? ""
+  await wait(60)
+  const takeover = ui.claim({ requestID: id }, DIR) as { status: string; token: string }
+  check("(creación) la GUI reclama mientras la página se crea", takeover.status === "granted", takeover)
+  ui.cancel({ requestID: id, token: takeover.token }, DIR)
+  check("(creación) cancelar mientras se crea la página cierra la petición", (await pending).status === "cancelled")
+  releaseCreate()
+  await wait(60)
+  check("(creación) la página creada tarde se cierra", pages?.calls.some((c) => c.op === "close") === true, pages?.calls)
+  check("(creación) ningún aviso sale tras el cierre", notices.length === 0, notices)
+  check("(creación) el push se quita (no-op si nunca salió)", clears.includes(id), clears)
+  check("(creación) no se abre el formulario", forms.length === 0, forms)
+}
+{
+  // Settled while the notice is in flight: the page closes once, the push is cleared, no form opens.
+  let releaseNotice!: () => void
+  const noticeGate = new Promise<void>((resolve) => (releaseNotice = resolve))
+  const { ui, events, forms, pages, clears } = makeUi(20, "frm_inflight", { gateNotice: noticeGate })
+  const pending = ui.port.requestEntry(entryInput(TOKEN_FIELD))
+  const id = events.at(-1)?.requestID ?? ""
+  await wait(60)
+  check("(aviso) el aviso inicial va en vuelo con la página creada", pages?.calls.some((c) => c.op === "create") === true)
+  const takeover = ui.claim({ requestID: id }, DIR) as { status: string; token: string }
+  check("(aviso) la GUI reclama con el aviso en vuelo", takeover.status === "granted", takeover)
+  ui.cancel({ requestID: id, token: takeover.token }, DIR)
+  check("(aviso) cancelar con el aviso en vuelo cierra la petición", (await pending).status === "cancelled")
+  await wait(10)
+  check("(aviso) la página se cierra", pages?.calls.some((c) => c.op === "close") === true, pages?.calls)
+  check("(aviso) el push en vuelo se quita", clears.includes(id), clears)
+  releaseNotice()
+  await wait(60)
+  check("(aviso) la página se cierra una sola vez", (pages?.calls.filter((c) => c.op === "close").length ?? 0) === 1, pages?.calls)
+  check("(aviso) no se abre el formulario", forms.length === 0, forms)
 }
 
 console.log("\n[sin dispositivo: el móvil no abre; solo GUI o TUI]")

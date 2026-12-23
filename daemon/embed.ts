@@ -40,6 +40,10 @@ const MAX_TEXT_CHARS = 8000
 const MAX_QUERY_CHARS = 2000
 const MAX_LIMIT = 50
 const DEFAULT_LIMIT = 10
+/** A reindex batch: at most this many entries and about this many characters (a long entry goes alone). One batch is one
+ * worker job, so a dictation waits for at most one batch in flight (daemon/model-worker.ts). Bounded by count, not timed. */
+const BATCH_ITEMS = 8
+const BATCH_CHARS = 4000
 
 export interface EmbedRouteOptions {
   /** State directory (default: the daemon's). Injected for tests. */
@@ -72,6 +76,24 @@ export function entriesOf(value: unknown): EmbedEntry[] | undefined {
     if (typeof id !== "string" || id === "" || typeof text !== "string" || text.length > MAX_TEXT_CHARS) return undefined
     out.push({ id, text })
   }
+  return out
+}
+
+/** Batches of a reindex, in order. Each keeps its items in order too, so the vectors equal an unbatched run. */
+export function batchesOf<T extends { readonly text: string }>(items: readonly T[]): T[][] {
+  const out: T[][] = []
+  let current: T[] = []
+  let chars = 0
+  for (const item of items) {
+    if (current.length > 0 && (current.length >= BATCH_ITEMS || chars + item.text.length > BATCH_CHARS)) {
+      out.push(current)
+      current = []
+      chars = 0
+    }
+    current.push(item)
+    chars += item.text.length
+  }
+  if (current.length > 0) out.push(current)
   return out
 }
 
@@ -153,11 +175,16 @@ async function update(body: Record<string, unknown>, base: string, options: Embe
   const plan = planUpdate(index, entries)
   if (plan.missing.length > 0) {
     const embedder = await (options.embedder ?? createEmbedder)(spec.id, true, base)
-    const vectors = await embedder.embed(
-      plan.missing.map((item) => item.text),
-      "passage",
-    )
-    const items = plan.missing.map((item, i) => ({ id: item.id, hash: item.hash, vector: vectors[i]! }))
+    // One bulk job per batch: a dictation queued during the reindex runs after the batch in flight, not after all of it.
+    const items: { id: string; hash: string; vector: Float32Array }[] = []
+    for (const batch of batchesOf(plan.missing)) {
+      const vectors = await embedder.embed(
+        batch.map((item) => item.text),
+        "passage",
+        "bulk",
+      )
+      batch.forEach((item, i) => items.push({ id: item.id, hash: item.hash, vector: vectors[i]! }))
+    }
     index = withVectors(index, items, plan.removed)
   } else if (plan.removed.length > 0) {
     index = withVectors(index, [], plan.removed)

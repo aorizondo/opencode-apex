@@ -42,6 +42,15 @@ check("gone cierra", model.isGoneReply({ status: "gone" }) === true)
 check("accepted no cierra", model.isGoneReply({ status: "accepted" }) === false)
 check("sin respuesta no cierra", model.isGoneReply(undefined) === false)
 
+console.log("\n[respuesta a cancelar o contestar: cierra solo si el servidor la acepta]")
+check("accepted cierra", model.replyClosesCard({ status: "accepted" }) === true)
+check("cancelled cierra", model.replyClosesCard({ status: "cancelled" }) === true)
+check("gone cierra", model.replyClosesCard({ status: "gone" }) === true)
+check("error (llamada fallida) no cierra", model.replyClosesCard({ status: "error" }) === false)
+check("refused no cierra", model.replyClosesCard({ status: "refused" }) === false)
+check("invalid no cierra", model.replyClosesCard({ status: "invalid" }) === false)
+check("sin respuesta no cierra", model.replyClosesCard(undefined) === false)
+
 console.log("\n[la ventana muestra la sesión de la petición]")
 const DIR = "/home/u/proj"
 const route = (over: Record<string, unknown> = {}) => ({ kind: "session", sessionId: "ses_a", server: "sidecar", directory: DIR, ...over })
@@ -85,6 +94,12 @@ console.log("\n[Esc, X o clic fuera: ocultar, no cancelar]")
 check("dismiss oculta y conserva la reclamación", model.dismissOutcome("dismiss") === "hide")
 check("cancel (botón Cancelar) cancela", model.dismissOutcome("cancel") === "cancel")
 check("la tira dice el nombre y Open", model.stripLabelOf("api-key") === "apex: credential request «api-key» · Open")
+
+console.log("\n[refused: la ventana perdió la reclamación]")
+check("refused es definitivo", model.isRefusedReply({ status: "refused" }) === true)
+check("gone, accepted, error o sin respuesta no son refused", ["gone", "accepted", "error"].every((s) => model.isRefusedReply({ status: s }) === false) && model.isRefusedReply(undefined) === false)
+check("refused no cuenta como respuesta que cierra por éxito", model.replyClosesCard({ status: "refused" }) === false)
+check("el aviso de refused no lleva valores", !/[:=]/.test(model.REFUSED_NOTICE))
 
 console.log(`\n${passed} ok, ${failed} fallos`)
 if (failed > 0) process.exit(1)

@@ -12,8 +12,10 @@ import { routeFindings, type TierCandidates } from "./metrics-proposals.js"
 import type { Done } from "./metrics-stats.js"
 import {
   applyDecision,
+  autoRetryDue,
   DAY_MS,
   effectiveCeiling,
+  MAX_PROPOSAL_FAILURES,
   type Observed,
   rank,
   readProposals,
@@ -96,7 +98,9 @@ async function applyNow(id: string, by: "person" | "auto", deps: ApplyDeps, all:
     snapshot = await adapter.snapshot(proposal)
     await adapter.apply(proposal)
   } catch (error) {
-    remember(deps, { ...proposal, updatedAt: now, reason: `apply failed: ${String(error)}` })
+    // One ledger line per failed attempt; the auto pass waits before the next one (autoRetryDue).
+    const failures = (proposal.failures ?? 0) + 1
+    remember(deps, { ...proposal, updatedAt: now, failures, reason: `apply failed (${failures}/${MAX_PROPOSAL_FAILURES}): ${String(error)}` })
     return fail("apply-failed", String(error))
   }
   // The quiet note is kept in `reason` too, so the Proposals tab shows what the person was told.
@@ -110,6 +114,8 @@ async function applyNow(id: string, by: "person" | "auto", deps: ApplyDeps, all:
     snapshot,
     watch: watchFor(proposal, deps, now),
     reason: quiet,
+    // A success starts a new count: an automatic revert of this apply gets its own MAX_PROPOSAL_FAILURES tries.
+    failures: undefined,
   }
   remember(deps, next)
   if (quiet) await deps.note(quiet)
@@ -127,10 +133,11 @@ async function restoreNow(proposal: Proposal, reason: string, deps: ApplyDeps): 
   try {
     await adapter.restore(proposal, proposal.snapshot)
   } catch (error) {
-    remember(deps, { ...proposal, updatedAt: deps.now(), reason: `revert failed: ${String(error)}` })
+    const failures = (proposal.failures ?? 0) + 1
+    remember(deps, { ...proposal, updatedAt: deps.now(), failures, reason: `revert failed (${failures}/${MAX_PROPOSAL_FAILURES}): ${String(error)}` })
     return fail("revert-failed", String(error))
   }
-  const next: Proposal = { ...proposal, status: "reverted", updatedAt: deps.now(), reason, revertProposed: false, watch: undefined }
+  const next: Proposal = { ...proposal, status: "reverted", updatedAt: deps.now(), reason, revertProposed: false, watch: undefined, failures: undefined }
   remember(deps, next)
   return { ok: true, proposal: next }
 }
@@ -156,6 +163,7 @@ export function autoApply(deps: ApplyDeps): Promise<string[]> {
       .filter((p) => p.status === "pending")
       .sort((a, b) => a.createdAt - b.createdAt)
     for (const proposal of pending) {
+      if (!autoRetryDue(proposal, deps.now())) continue
       const result = await applyNow(proposal.id, "auto", deps, readProposals(deps.dir))
       if (result.ok) applied.push(proposal.id)
     }
@@ -212,11 +220,13 @@ export function watchTick(deps: ApplyDeps, observe: (proposal: Proposal) => Obse
       if (proposal.status !== "applied" || !proposal.watch || now > proposal.watch.until) continue
       if (!regressed(proposal.watch, observe(proposal))) continue
       flagged.push(proposal.id)
-      if (proposal.mode === "unattended" && automatic) {
+      // A failing revert is retried at most MAX_PROPOSAL_FAILURES times, then the person is asked. The ledger gets
+      // the person's flag once, not on every tick of the watch window.
+      if (proposal.mode === "unattended" && automatic && (proposal.failures ?? 0) < MAX_PROPOSAL_FAILURES) {
         const quiet = `[apex · workbench] reverted after a regression in the watch window: ${proposal.evidence}.`
         const result = await restoreNow(proposal, quiet, deps)
         if (result.ok) await deps.note(quiet)
-      } else {
+      } else if (!proposal.revertProposed) {
         remember(deps, { ...proposal, revertProposed: true, reason: "watch regression: revert proposed", updatedAt: now })
       }
     }
