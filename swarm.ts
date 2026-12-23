@@ -1228,6 +1228,9 @@ export function register(
     // lacks one of the pieces it needs turns off the fan-out with one log line, never the swarm.
     const fanout = resolveFanout(config.fanout)
     if (fanout.enabled) {
+      // The skill exists only with the fan-out on (core/skills.ts keeps it out of the rest).
+      const fanoutSkill = loadPackagedSkills().find((entry) => entry.id === "apex-fanout")
+      if (fanoutSkill) yield* ctx.skill.transform((editor) => void editor.add(fanoutSkill as never))
       yield* isolate(
         "swarm.fanout",
         registerFanout(ctx, {

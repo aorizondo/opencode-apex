@@ -124,5 +124,32 @@ check("status: the card lists the promotion", /p\/free \|.*PROMO free until 2026
 check("status: the tier line says it, and flags an ending promotion", /✓ p\/free#low@fast \(config\) · promotion: free until 2026-03-12 \(UTC\)/.test(status.report) , status.report)
 check("status: nothing was changed by the promotion", same(agents.get("build")?.model, { providerID: "p", id: "paid", variant: "low" }))
 
+console.log("\n4. The fan-out is off unless asked for")
+const surface = async (fanout: unknown) => {
+  const tools: string[] = []
+  const skills: string[] = []
+  const hooks: string[] = []
+  const bare: any = {
+    ...ctx,
+    skill: { transform: (fn: any) => Effect.sync(() => fn({ add: (item: any) => skills.push(item.id) })) },
+    tool: { transform: (fn: any) => Effect.sync(() => fn({ add: (item: any) => tools.push(item.name) })) },
+    session: { hook: (name: string) => Effect.sync(() => void hooks.push(name)) },
+    experimental: { generate: { text: () => Effect.succeed({ text: "" }) } },
+  }
+  await Effect.runPromise(
+    Effect.scoped(
+      register(bare, { config: { stateFile: join(TMP, `surface-${hooks.length}-${Math.random()}.json`), ...(fanout === undefined ? {} : { fanout }) }, modules: { events: true, endpoints: false, guard: false, advisor: false } }) as Effect.Effect<void, never, Scope.Scope>,
+    ),
+  )
+  return { tools, skills, hooks }
+}
+const off = await surface(undefined)
+check("a 2.4.12 config: no fan-out tool, no skill, no context hooks", !off.tools.some((name) => /^apex_(agent|llm|worker|return)$/.test(name)) && !off.skills.includes("apex-fanout") && !["context", "compaction", "generate"].some((name) => off.hooks.includes(name)), off)
+const disabled = await surface({ enabled: false })
+check("fanout.enabled false is the same", !disabled.tools.some((name) => /^apex_(agent|llm|worker|return)$/.test(name)) && !disabled.skills.includes("apex-fanout"))
+const on = await surface({ enabled: true })
+check("fanout.enabled: the four tools, the skill, and the hooks that hide apex_return", ["apex_agent", "apex_llm", "apex_worker", "apex_return"].every((name) => on.tools.includes(name)) && on.skills.includes("apex-fanout") && ["context", "compaction", "generate"].every((name) => on.hooks.includes(name)), on)
+check("swarm.fanout is a sensitive setting (global only)", (await import(`${APEX}/core/config.ts`)).SENSITIVE_CONFIG_PATHS.includes("swarm.fanout"))
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

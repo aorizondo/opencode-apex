@@ -323,6 +323,74 @@ and a provider blocked by quota. It works the other way too, to lower the effort
 A definition of the same agent in your OpenCode config is applied after apex's and wins. Remove your own `build`,
 `plan` and `explore` prompts when you turn this on, or keep them on purpose.
 
+## Fan-out from Code Mode (`swarm.fanout`, opt-in in 2.4.13)
+
+OpenCode's own `experimental.codemode_agents` lets a Code Mode script start subagents with `agent()` on any model, outside the
+swarm's rules. apex keeps that flag out of the picture and offers its own tools, which go through the roles, the lanes, the
+permissions and the quota. Everything below is **off** until `swarm.fanout.enabled` is `true` (global config only: it spends
+money and widens what runs). While it is off no tool, skill or prompt changes.
+
+```jsonc
+"swarm": { "fanout": { "enabled": true } }
+```
+
+| Tool (callable as `tools.<name>` in `execute`) | What it does |
+| :--- | :--- |
+| `apex_agent({ role, prompt, schema?, label?, retries?, model? })` | Runs one subagent as a child session **of the caller** and waits for it. Result `{ result, sessionID, role, model, notice? }`: `result` is the child's final text, or, with `schema`, a value that matches it. |
+| `apex_llm({ prompt, schema?, model? })` | One text generation, no tools and no session (`ctx.experimental.generate.text`). Fast tier unless `model`. The prompt goes through the redactor first (no redaction engine: nothing is sent). With `schema` the answer is parsed, checked and corrected once. |
+| `apex_worker({ action, … })` | A child that keeps its context. `start { role, label?, model?, prompt? }` returns `worker`; `ask { worker, prompt, schema?, retries? }`; `stop { worker }` interrupts a running ask; `close { worker }`. |
+
+`role` is a swarm subagent: `explore`, `researcher`, `fixer`, `oracle`, `git-ops`, `observer` (those that are not disabled).
+Writers (`fixer`) run in parallel too: give each its own files. `build`, `plan` and custom agents are refused.
+
+**Permissions and lanes.** The child is created like a native delegation: the role's own agent, model and permissions, and
+nothing more. Before it exists, the call asks OpenCode for the `subagent` permission of the **caller's own session and agent**,
+the same check the native `subagent` tool makes. So the swarm's lanes decide: `build` and `plan` may delegate, every subagent
+role is denied (the script sees the lane's message and the subagent ends its turn with a NEEDS block), and your own `subagent`
+rules apply on top. `experimental.subagent_depth` is honoured: a caller that already has that many ancestors is refused.
+
+**Models.** `model` is any `provider/model#variant` of the catalogue (optionally `@speed`). If its provider is out of quota
+the child runs on the role's own model instead and the result carries a `notice` that says so.
+
+**Schemas.** With `schema` the child answers by calling `apex_return`, a tool only a child launched with a schema sees. An answer
+that does not match goes back to the child with what to fix, up to `retries` times (default 1, at most 3). A child that ends
+without calling it is reminded within the same budget; after that the call fails with the last errors.
+
+**Limits** (per root session; `swarm.fanout.*`): `maxConcurrent` children at once (default 4), `maxPerHour` starts an hour
+(30), `deadlineMinutes` per child (15). Over the concurrency limit a call waits (`overflow: "queue"`, the default, up to ten
+minutes) or fails at once (`"fail"`); over the hourly cap it fails and says when the next slot opens. `apex_llm` has its own cap
+(`llm.maxPerHour`, 60). A worker counts once toward the hourly cap, takes a slot only while an ask runs, and closes after
+`workers.idleMinutes` (10) without an ask, when its caller's turn ended and did not come back in that time, and when the
+plugin unloads. At most `maxConcurrent` workers are open per session.
+
+**No orphans.** A call that is aborted (the script stopped, the turn interrupted, the person pressing stop on the call) stops
+its child; so does the caller's session being stopped or deleted, the child's deadline, and unloading the plugin. A worker
+whose ask ends by abort, deadline or failure is closed.
+
+**Plan.** A prompt that starts with `[step N]` ties the child to that step like a native delegation; without the mark the call is
+linked to the step apex would pick and `[step N]` is written in. Fan-out children carry `metadata.apexFanout`, so the stuck watcher
+never flags them as "idle without a report" (they do not send the native subagent report).
+
+The skill `apex-fanout` (loaded only with the fan-out on) tells the model when to fan out, when not to, and the cost.
+
+## Delivered means reported (2.4.13)
+
+With OpenCode's `experimental.subagent_join` a child's `session.execution.succeeded` comes **before** its report: the report
+waits for the child's background jobs, and the child runs again when one ends (seen on 2.6.7: succeeded at 10 s, report at
+64 s). With that flag on, `plan` marks a step delivered when the report reaches the parent's inbox
+(`metadata.source: "subagent"`), a report with NEEDS blocks it instead, and a child that never reports closes its step after
+ten minutes. Flag off: the step is delivered when the child's run ends, as before. apex reads the flag from `OPENCODE_FLAGS`
+and the config documents of `GET /api/config`.
+
+## Speeds and promotions (2.4.13)
+
+A swarm model accepts `provider/model#variant@speed`: with `experimental.model_speeds` on, OpenCode lists the service tiers
+of a model as models of their own (`gpt-5.5-fast`). `@fast` picks `<id>-fast` when the catalogue has it, and the base model
+otherwise (one log line). With `experimental.model_promotions` on, a model priced below its regular price for a while carries
+`promotion { factor, until }`; `apex_swarm_models status` shows it on the card and the tier line, and a model of a tier whose
+promotion is about to end (3 days) or has ended is flagged once through the proposal channel. apex never changes a model by
+itself because of a promotion.
+
 ## Checking it
 
 `opencode api agent.list` shows each agent's model, variant and prompt. To see whether `build` delegates, look at
