@@ -230,6 +230,8 @@ const DESCRIPTIONS: Record<string, string> = {
   "shell.unbuffer": "Add PYTHONUNBUFFERED and GIT_FLUSH to shell commands so their output arrives sooner (never overrides a variable already set)",
   "shell.liveOutput.autoOpen": "Open the Live output view when a command of the session you are looking at starts",
   "modules.idleCompact": "Module: compact idle sessions",
+  "memory.import.claude.enabled": "Import Claude Code memories (~/.claude/projects/<slug>/memory) into the wiki in the background, by mtime and hash. One direction: apex never writes into ~/.claude. /apex-memory-import claude works without it (2.4.16)",
+  "memory.import.claude.intervalMinutes": "Minutes between incremental Claude memory imports (min 5)",
   "modules.memorySync": "Module: sync the wiki with a git repo",
   "modules.plan": "Module: plan task list",
   "modules.ui": "Module: UI forms and the apex-ui RPC",
@@ -306,7 +308,7 @@ const DESCRIPTIONS: Record<string, string> = {
 }
 
 /** Blocks whose change needs the plugin to load again (registration or engine built at load). */
-const RESTART_BLOCKS = ["modules", "redact", "cred", "extras", "events", "browser", "maintenance", "voice", "memorySync"]
+const RESTART_BLOCKS = ["modules", "redact", "cred", "extras", "events", "browser", "maintenance", "voice", "memorySync", "memory"]
 
 /** Values never returned by settings.get, whatever the key. */
 const SECRET_PATHS = new Set(["redact.key", "browser.headers", "extras.mcp", "extras.credentialUse.environment", "extras.astGrep.environment"])

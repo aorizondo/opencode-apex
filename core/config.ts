@@ -214,6 +214,7 @@ export interface ApexConfig {
   idleCompact: z.infer<typeof idleCompactConfigSchema>
   shell: z.infer<typeof shellConfigSchema>
   memorySync: z.infer<typeof memorySyncConfigSchema>
+  memory: z.infer<typeof memoryConfigSchema>
   notes?: z.infer<typeof notesConfigSchema>
   plan: z.infer<typeof planConfigSchema>
   tour: z.infer<typeof tourConfigSchema>
@@ -821,6 +822,23 @@ const memorySyncConfigSchema = z.object({
   machine: z.string().min(1).max(64).optional(),
 })
 
+// Memory sources and stores (2.4.16). The whole block is sensitive: it makes apex read paths and choose where memory lives.
+const memoryConfigSchema = z.object({
+  // Import from other memory systems. One direction: apex reads, never writes into them.
+  import: z
+    .object({
+      claude: z
+        .object({
+          // Incremental import of Claude Code's `~/.claude/projects/<slug>/memory/*.md` (by mtime + hash, in the background).
+          // `/apex-memory-import claude` works without it.
+          enabled: z.boolean().default(false),
+          intervalMinutes: z.number().min(5).default(60),
+        })
+        .default(() => ({ enabled: false, intervalMinutes: 60 })),
+    })
+    .default(() => ({ claude: { enabled: false, intervalMinutes: 60 } })),
+})
+
 // Permisos dinámicos (core/grants.ts). ttlDays 0 = sin caducidad; la caducidad es deslizante.
 const grantsConfigSchema = z.object({
   enabled: z.boolean().default(true),
@@ -1100,6 +1118,7 @@ export const apexConfigSchema = z.object({
   idleCompact: idleCompactConfigSchema.default(() => idleCompactConfigSchema.parse({})),
   shell: shellConfigSchema.default(() => shellConfigSchema.parse({})),
   memorySync: memorySyncConfigSchema.default(() => memorySyncConfigSchema.parse({})),
+  memory: memoryConfigSchema.default(() => memoryConfigSchema.parse({})),
   notes: notesConfigSchema.default(() => notesConfigSchema.parse({})),
   plan: planConfigSchema.default(() => planConfigSchema.parse({})),
   tour: tourConfigSchema.default(() => tourConfigSchema.parse({})),
@@ -1506,6 +1525,8 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   "grants",
   "extras",
   "memorySync",
+  // Memory sources and stores (2.4.16): paths apex reads and where memory lives. Global or personal config only.
+  "memory",
   // Parts of blocks
   "events.server",
   "events.tools",

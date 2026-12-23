@@ -73,6 +73,7 @@ import { defaultGrantsConfig } from "./core/config.js"
 import { register as registerEndpoints, MCP_SERVER as APEX_MCP_SERVER } from "./endpoints.js"
 import { register as registerTour } from "./tour.js"
 import { register as registerMemory, memoryOrdersFor } from "./memory.js"
+import { register as registerMemoryImport } from "./memory-import.js"
 import { setMemoryOrdersProvider } from "./core/memory-track.js"
 import { captureLogContext } from "./core/plugin-log.js"
 import { defaultWikiDir } from "./core/learn-librarian.js"
@@ -486,6 +487,10 @@ export default Plugin.define({
             },
           }))
           setMemoryOrdersProvider(memoryOrdersFor)
+          yield* isolate("memory import", registerMemoryImport(ctx, {
+            wikiDir: moduleConfigs.advisor.learn?.wiki?.dir ?? defaultWikiDir(),
+            claude: validatedConfig.memory?.import?.claude ?? { enabled: false, intervalMinutes: 60 },
+          }))
         }
       }
 

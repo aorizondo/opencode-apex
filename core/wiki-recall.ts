@@ -30,7 +30,7 @@ import { join } from "node:path"
 
 export const APEX_RECALL_META = "apexRecall"
 
-export type RecallSource = "user" | "agent" | "tool" | "approved" | "legacy"
+export type RecallSource = "user" | "agent" | "tool" | "approved" | "import" | "legacy"
 export type RecallKind = "lesson" | "fact" | "prefers" | "avoid" | "link"
 
 export interface WikiEntry {
@@ -114,7 +114,7 @@ export function recallWords(text: string): Set<string> {
 const SOURCES = new Set(["user", "agent", "tool", "approved"])
 const LOG_HEAD_RE = /^## (\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}) · (.*)$/
 const SOURCE_LINE_RE = /^Source:\s*(user|agent|tool|approved)\b/i
-const BULLET_TAG_RE = /\s*⟨src:(user|agent|tool|approved)⟩\s*$/
+const BULLET_TAG_RE = /\s*⟨src:(user|agent|tool|approved|[a-z]+:[^⟩\n]{1,200})⟩\s*$/
 /** Supersede mark (W10): `Superseded: <by>` line in a log block; `⟨sup:<by>⟩` (or `⟨sup⟩`) in a bullet, before the src tag. */
 const SUPERSEDED_LINE_RE = /^Superseded:\s*(.*)$/i
 const SUPERSEDED_BULLET_RE = /\s*⟨sup(?::([^⟩]*))?⟩/
@@ -202,7 +202,7 @@ export function parseEntityEntries(path: string, text: string, mtime: number): W
     }
     if (!line.startsWith("- ")) continue
     const tag = BULLET_TAG_RE.exec(line)
-    const source: RecallSource = tag ? (tag[1] as RecallSource) : "legacy"
+    const source: RecallSource = tag ? (tag[1]!.includes(":") ? "import" : (tag[1] as RecallSource)) : "legacy"
     const plain = (tag ? line.slice(0, tag.index) : line).slice(2).trim()
     // The supersede mark is not part of the key: marking an item keeps its id (and its ledger rows).
     const sup = SUPERSEDED_BULLET_RE.exec(plain)
@@ -311,7 +311,7 @@ export function loadRecallIndex(dir: string): RecallIndex {
 
 export const RECALL_HALF_LIFE_DAYS = 120
 const DAY_MS = 86_400_000
-const SOURCE_WEIGHT: Record<RecallSource, number> = { approved: 1, user: 1, legacy: 0.8, agent: 0.6, tool: 0.6 }
+const SOURCE_WEIGHT: Record<RecallSource, number> = { approved: 1, user: 1, legacy: 0.8, agent: 0.6, tool: 0.6, import: 0.6 }
 
 export interface RankedEntry {
   readonly entry: WikiEntry
@@ -465,7 +465,7 @@ function entryContent(entry: WikiEntry, maxContent: number): string {
 }
 
 const DIGEST_SOURCES = new Set<RecallSource>(["user", "approved", "legacy"])
-const UNVERIFIED = new Set<RecallSource>(["agent", "tool", "legacy"])
+const UNVERIFIED = new Set<RecallSource>(["agent", "tool", "legacy", "import"])
 
 /** One entry line, §B5: `- <date> · <kind> · src:<source>[ (unverified)] — <title>: <body…> (<path>)`. */
 export function renderEntryLine(entry: WikiEntry, maxContent = 300): string {

@@ -33,7 +33,7 @@ export function maxBytesFor(path: string): number {
 }
 
 /** Source tag at the end of an entity bullet (wiki.ts writes ` ⟨src:x⟩`). */
-const SOURCE_TAG = / ⟨src:([a-z]+)⟩$/
+const SOURCE_TAG = / ⟨src:([a-z]+(?::[^⟩\n]{1,200})?)⟩$/
 /** Precedence when both sides changed the tag: user > approved > agent > tool > none (unknown tags last). */
 const TAG_RANK: Readonly<Record<string, number>> = { user: 4, approved: 3, agent: 2, tool: 1 }
 

@@ -5,6 +5,12 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+Memory from other systems. Additive and opt-in; a 2.4.15 setup behaves the same. New settings live in a `memory` block that is global/personal config only.
+
+### Added
+- **Import Claude Code memories** (`/apex-memory-import claude [--project <dir>] [--dry-run] [--undo]`, opt-in background sync `memory.import.claude.enabled`). Reads `~/.claude/projects/<slug>/memory/*.md` (respects `CLAUDE_CONFIG_DIR`), never writes there. user/feedback → entity `User`, project → the project's entity, reference → its own entity, `[[links]]` → relations; origin `⟨src:claude:<slug>/<file>⟩` (recall shows `src:import (unverified)`). The ambiguous project folder name is resolved against real directories; several or no match imports without a project and says so. Secrets, instruction-like text and invisible Unicode skip the file; URLs are masked; reports never print content. An edited source supersedes its earlier bullets (never deleted), a deleted source is only reported, a hand-edited bullet is kept beside the new one. Docs: `docs/MEMORY-IMPORT.md`. Limits: one undo level; feedback becomes a preference bullet, not a standing order.
+- Source tags in the wiki accept a detail part (`⟨src:claude:…⟩`): `wiki.ts`, `memory-sync.ts`, `memory-admin.ts` and `wiki-recall.ts` read it (new recall source `import`, weight 0.6, unverified).
+
 ## [2.4.15] — 2026-12-23
 
 Per-project configuration and repository trust. Additive: a 2.4.14 setup behaves the same, and a repository that configures apex today keeps working unless `projectConfig.trust` is set to `ask`. The layers, the ignored sensitive keys and the trust form were checked live on OpenCode 2.6.7; the personal scope of the settings page and the project-only skills are covered by tests only.
