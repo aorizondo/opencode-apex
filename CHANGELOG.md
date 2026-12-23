@@ -5,9 +5,12 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
-The stuck watcher catches stalled swarm children. Additive: a 2.4.6 config behaves the same, except that in the modes where the watcher already runs it may also detect the new cases (shadow only records them, supervised asks).
+## [2.4.7] — 2026-12-23
+
+The stuck watcher sees stalled subagents: a child that stopped without a report, a session that did not go on after a compaction, an orchestrator that did not react to its children. It runs in the modes it already had.
 
 ### Added
+- Before a child is called unreported, the parent's own history and inbox are read, so a dropped event is not taken for a stalled child; when they cannot answer, nothing is flagged.
 - Three rules for the sessions the swarm launches (`core/stuck-rules.ts`): `idle-no-report` (a child's run ended and no report reached its parent), `post-compaction-stall` (a child compacted and did not go on), `orphaned-children` (the orchestrator is idle with a child's report unread, or a stalled child its own note did not move). A child counts as finished when its report is in its parent's inbox (`session.inbox.enqueued` with `source: "subagent"`), not when it goes idle: with `subagent_join` OpenCode holds the report while background work runs. Never flagged: a pending permission or form, a running job or shell or busy descendant, a held report, a retry with a backoff ahead, a compaction in progress, a step still streaming, a session the person wrote in or stopped, a child that already reported, archived or reverted sessions, helpers, Code Mode workers and automation runs. How each is recognised: [WORKBENCH.md](docs/design/WORKBENCH.md#swarm-children).
 - Children have their own thresholds, shorter than a root session's (`maintenance.stuck.childBusyWarnMin`, `childBusyActMin`, `childJobSilentMin`, `childIdleMin`, `postCompactionMin`, `orphanMin`, `childEscalateMin`, `personQuietMin`) and two caps besides `maxActionsPerHour`: `childMaxActionsPerHour` (per child) and `childMaxActionsPerHourAll`. Defaults and reasons in [docs/CONFIG.md](docs/CONFIG.md#swarm-children-the-stuck-watcher).
 - Action order for a child: first one silent note in its own session (carry on, or hand in the report with a `NEEDS` block; it wakes an idle child). Only if that does not help within `childEscalateMin` do the existing steps follow, and the orchestrator gets one note, naming the child, its plan step, its state and since when, only when it must decide. Nothing reaches a session the person is writing in, and a session the person stopped is not woken: the person's interruption is told from apex's own by the ledger.
