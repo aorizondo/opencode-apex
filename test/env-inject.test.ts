@@ -204,17 +204,17 @@ console.log("through the cred module with a real .kdbx")
   }
   try {
     await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
-      yield* registerRedact(ctx, { ...createDefaultRedactConfig(), key: "hex:" + "07".repeat(32) })
-      yield* register(ctx, base)
+      yield* (registerRedact as any)(ctx, { ...createDefaultRedactConfig(), key: "hex:" + "07".repeat(32) })
+      yield* (register as any)(ctx, base)
       const env = yield* Effect.promise(() => invoke("env"))
       check("an entry whose secret is shorter than cred.minLength is injected anyway", env.SHORT_PW === "pw42x" && env.LONG_PW === "long-secret-value-77", Object.keys(env))
       const probe = createRedactEngine({ patterns: () => Cred.activeCredPatterns(), allowlist: [], prefix: "[SECRET:", suffix: "]", key: Buffer.alloc(32, 7), mode: "strict" })
       check("and it is a known value for the redactor", !probe.redactText("out: pw42x").includes("pw42x"))
       const event = { system: [] as any[] }
-      yield* Effect.promise(() => Effect.runPromise(hooks["session.context"](event)))
+      yield* hooks["session.context"](event) as Effect.Effect<void>
       const text = event.system.map((p: any) => p.text).join("")
       check("the prompt lists both names, never a value", text.includes("SHORT_PW") && text.includes("LONG_PW") && !text.includes("pw42x") && !text.includes("long-secret"), text)
-    })))
+    }) as Effect.Effect<void, never, never>))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
