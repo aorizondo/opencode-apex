@@ -19,7 +19,7 @@
 import plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
 import { RPC_ID } from "./cred-types"
-import { BASE64_ALPHABET, base64Decoder, lastSpokenText, modelReadOf, partOf, pickSystemVoice, speakOptions, statusRetrySeconds, ttsOn } from "./voice-model"
+import { BASE64_ALPHABET, base64Decoder, lastSpokenText, modelReadOf, partOf, pickSystemVoice, speakOptions, statusRetrySeconds, ttsOn, type SystemPart } from "./voice-model"
 
 type WindowCtx = Parameters<Parameters<typeof plugin.defineWindow>[0]>[0]
 type Obj = Record<string, unknown>
@@ -324,20 +324,40 @@ export function attachVoice(ctx: WindowCtx): void {
     const model = modelReadOf(out)
     if (model) {
       turn.readID = model.readID
+      // Another engine than the main one reads from the start (the main one could not): said once, here.
+      if (model.notice) {
+        message = model.notice
+        changed.Fire()
+      }
       await playParts(turn, model.parts)
       return
     }
     // System voice. The daemon's lang (auto asked the text) picks the voice; the platform default when none matches.
-    const voice = await systemVoice(typeof out.lang === "string" ? out.lang : undefined)
-    if (current !== turn) return
+    if (typeof out.notice === "string" && out.notice !== "") {
+      message = out.notice
+      changed.Fire()
+    }
     // The rate is the config's voice.tts.rate (core/wb-voice-rpc.ts); a reply without one passes none.
-    const rate = typeof out.rate === "number" ? out.rate : undefined
-    const speakOpts = speakOptions(voice, rate)
-    const spoken = typeof out.text === "string" ? out.text : text
+    await speakSystem(turn, {
+      text: typeof out.text === "string" ? out.text : text,
+      ...(typeof out.lang === "string" ? { lang: out.lang } : {}),
+      ...(typeof out.rate === "number" ? { rate: out.rate } : {}),
+    })
+  }
+
+  /**
+   * Speaks a text with the system voice, here. Used for the whole reply (engine system) and for a part the server
+   * handed over after a fallback. Returns false when nothing spoke (the message says why); a stopped read returns true.
+   */
+  async function speakSystem(turn: Turn, part: SystemPart): Promise<boolean> {
+    const voice = await systemVoice(part.lang)
+    if (current !== turn) return true
+    const speakOpts = speakOptions(voice, part.rate)
     // SpeakAsync answers false (it does not throw) when the host refuses the voice or no TTS program runs.
-    let said = await Audio.SpeakAsync(spoken, speakOpts)
-    if (!said && current === turn && speakOpts?.voice !== undefined) said = await Audio.SpeakAsync(spoken, speakOptions(undefined, rate))
+    let said = await Audio.SpeakAsync(part.text, speakOpts)
+    if (!said && current === turn && speakOpts?.voice !== undefined) said = await Audio.SpeakAsync(part.text, speakOptions(undefined, part.rate))
     if (!said && current === turn) message = "Read aloud failed: no system voice spoke. On Linux, install speech-dispatcher or espeak-ng."
+    return said || current !== turn
   }
 
   /**
@@ -347,11 +367,12 @@ export function attachVoice(ctx: WindowCtx): void {
   async function playParts(turn: Turn, parts: number): Promise<void> {
     const readID = turn.readID ?? ""
     // A part is fetched and decoded together, so the next part's decoding also runs while the current one plays.
-    const fetchPart = async (index: number): Promise<{ bytes: Uint8Array; mime: string } | { error: string }> => {
+    type Fetched = { bytes: Uint8Array; mime: string; notice?: string } | { system: SystemPart; notice?: string } | { error: string }
+    const fetchPart = async (index: number): Promise<Fetched> => {
       const res = await Server.RpcAsync(RPC_ID, "voice.part", { readID, index }, { directory: turn.directory || undefined, timeout: PART_TIMEOUT_S }).catch(() => undefined)
       const part = partOf(outputOf(res))
-      if ("error" in part) return part
-      return { bytes: await fromBase64(part.audio), mime: part.mime }
+      if ("error" in part || "system" in part) return part
+      return { bytes: await fromBase64(part.audio), mime: part.mime, ...(part.notice ? { notice: part.notice } : {}) }
     }
     // A failed read ends on the server now, not at its TTL: `voice.stop` is fire and forget, as in stopReading.
     const endRead = (): void => {
@@ -367,6 +388,20 @@ export function attachVoice(ctx: WindowCtx): void {
         return
       }
       if (index + 1 < parts) pending = fetchPart(index + 1)
+      // Said once per read: another voice is reading, and why (the server sends it with the first part after the switch).
+      if (part.notice) {
+        message = part.notice
+        changed.Fire()
+      }
+      if ("system" in part) {
+        // The read fell back to the system voice: this part's text is spoken here, and never left the machine.
+        if (!(await speakSystem(turn, part.system))) {
+          endRead()
+          return
+        }
+        if (current !== turn) return
+        continue
+      }
       const played = await Audio.PlayBytesAsync(part.bytes, part.mime)
       if (current !== turn) return
       if (!played) {

@@ -79,6 +79,9 @@ function fakes(opts: {
   const daemonCalls: VoiceTranscribeRequest[] = []
   const state = { approvals: 0, keyReads: 0 }
   const daemon: VoiceDaemonPort = {
+    async piperSpeak() {
+      return { error: "unused", code: "unsupported" }
+    },
     async transcribe(request) {
       daemonCalls.push(request)
       return opts.daemonReply ?? { text: TRANSCRIPT, lang: "es", ms: 5, engine: request.engine }
@@ -247,6 +250,7 @@ console.log("\n## voice.transcribe happy path, secrets and logs")
   const broken: VoiceDeps = {
     ...f.deps,
     daemon: {
+      piperSpeak: async () => ({ error: "unused", code: "unsupported" }),
       transcribe: async () => {
         throw new Error(`boom ${DG_KEY} ${TRANSCRIPT}`)
       },

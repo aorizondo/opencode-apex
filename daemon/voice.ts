@@ -9,17 +9,25 @@
  *
  * Replies are `{ text, lang?, ms, engine }` or `{ error, code }` with fixed text (HTTP 200, like the other wb lanes).
  * Nothing here logs the body, the audio, the transcript or the key; errors never echo provider text.
- * Read-aloud needs no daemon call in V1 (the system voice runs in the GUI).
+ * Read-aloud with the system voice needs no daemon call (it runs in the GUI). The `piper` engine does: the daemon
+ * owns the Piper process (daemon/piper.ts) and answers `/workbench/voice/piper` with one part's WAV, base64.
  */
 
+import { homedir } from "node:os"
+import { isAbsolute } from "node:path"
+import { loadApexConfig } from "../core/config.js"
 import { VoiceError, base64ToBytes, type KeyResolver, type SttEngine } from "../core/voice/engine.js"
 import { createLocalWhisperStt, runtimeWhisperLoader } from "../core/voice/local-whisper.js"
 import { LOCAL_STT_MODEL, RPC_MAX_AUDIO_BASE64, RPC_MAX_SECONDS, createSttEngine, type RemoteSttId } from "../core/voice/select.js"
+import { PIPER_NOTICE, PIPER_TEXT_MAX, piperVoicePaths } from "../core/voice/piper.js"
+import { daemonHome } from "./shared.js"
+import { createPiperManager, liveDeps, type PiperManager } from "./piper.js"
 import { createWhisperRuntime, ensureModel, installRuntime, runtimeStatus, singleFlight, type RuntimeIO } from "./model-runtime.js"
 import type { RouteReply } from "./routes.js"
 
 const TRANSCRIBE_PATH = "/workbench/voice/transcribe"
 const LOCAL_STATUS_PATH = "/workbench/voice/local-status"
+const PIPER_PATH = "/workbench/voice/piper"
 /** Rough size of the runtime plus the model, for the progress text only (about 138 MB + 139 MB). */
 const LOCAL_SPEECH_TOTAL_BYTES = 280 * 1024 * 1024
 
@@ -28,6 +36,10 @@ export interface VoiceRouteOptions {
   readonly fetch?: typeof fetch
   /** Injected for tests. Defaults to the on-disk runtime and the local Whisper engine. */
   readonly local?: LocalSpeech
+  /** Injected for tests. Defaults to the daemon's one Piper process. */
+  readonly piper?: PiperManager
+  /** Injected for tests. What Piper runs and reads; defaults to the global config (`serverPiper`). */
+  readonly piperConfig?: () => Promise<PiperSource>
 }
 
 export type LocalSpeechState = "not-installed" | "installing" | "ready" | "failed"
@@ -191,11 +203,87 @@ async function transcribe(body: Record<string, unknown>, options: VoiceRouteOpti
   }
 }
 
+let livePiper: PiperManager | undefined
+const piperManager = (): PiperManager =>
+  (livePiper ??= createPiperManager(liveDeps(daemonHome(), (message) => console.log(new Date().toISOString(), message))))
+
+/** Stops the daemon's Piper process, if one runs (the daemon's shutdown calls it). */
+export async function stopPiper(): Promise<void> {
+  await livePiper?.stop()
+}
+
+/** Kills it without waiting, for a process 'exit' handler. */
+export function stopPiperNow(): void {
+  livePiper?.stopNow()
+}
+
+const isStringArray = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === "string")
+
+/** The program and the voice files of Piper. */
+export interface PiperSource {
+  readonly command: unknown
+  readonly voices: unknown
+}
+
+const PIPER_CONFIG_TTL_MS = 3_000
+let piperSource: { value: PiperSource; until: number } | undefined
+
+/**
+ * What Piper runs is decided HERE, from the global config (voice.tts.piper.command and .voices are global-only keys),
+ * never by the request: a body that named the program would let any holder of the control token run one. The plugin
+ * still sends its values; they are ignored, as `usage.dbPath` is (daemon/usage.ts serverDbPath).
+ */
+async function serverPiper(): Promise<PiperSource> {
+  if (piperSource && piperSource.until > Date.now()) return piperSource.value
+  // projectDir = home: no project layer, so only the global and trusted sources can answer.
+  const { config } = await loadApexConfig({ projectDir: homedir(), home: homedir(), env: process.env })
+  const { command, voices } = config.voice.tts.piper
+  const value = { command, voices: piperVoicePaths(voices) }
+  piperSource = { value, until: Date.now() + PIPER_CONFIG_TTL_MS }
+  return value
+}
+
+/**
+ * `{ lang, text, speed?, idleMinutes? }` → one part's audio, with the program and voices of `serverPiper`. Checked field
+ * by field: the command is a short list of plain strings (no NUL), the voices absolute `.onnx` paths, the text at most
+ * PIPER_TEXT_MAX.
+ */
+async function piperSpeak(body: Record<string, unknown>, options: VoiceRouteOptions): Promise<RouteReply> {
+  const source = await (options.piperConfig ?? serverPiper)()
+  const command = source.command
+  if (!isStringArray(command) || command.length === 0 || command.length > 16 || command.some((part) => part.length > 1024 || part.includes("\0")) || command[0]!.trim() === "") {
+    return fail("unsupported", PIPER_NOTICE.badCommand)
+  }
+  const voicesIn = (typeof source.voices === "object" && source.voices !== null ? source.voices : {}) as Record<string, unknown>
+  const voices: { es?: string; en?: string } = {}
+  for (const lang of ["es", "en"] as const) {
+    const path = voicesIn[lang]
+    if (path === undefined) continue
+    if (typeof path !== "string" || !isAbsolute(path) || !path.toLowerCase().endsWith(".onnx") || path.includes("\0")) return fail("piper-voice", PIPER_NOTICE.badVoice)
+    voices[lang] = path
+  }
+  const lang = body.lang === "en" ? "en" : body.lang === "es" ? "es" : undefined
+  if (!lang) return fail("unsupported", "lang must be es or en")
+  const text = body.text
+  if (typeof text !== "string" || text.trim() === "" || text.length > PIPER_TEXT_MAX) return fail("unsupported", "text is missing or too long")
+  const speed = typeof body.speed === "number" && body.speed > 0 ? body.speed : undefined
+  const minutes = typeof body.idleMinutes === "number" && body.idleMinutes > 0 ? Math.min(body.idleMinutes, 24 * 60) : 10
+  const reply = await (options.piper ?? piperManager()).synthesize({ command, voices, lang, text, ...(speed === undefined ? {} : { speed }), idleMs: minutes * 60_000 })
+  return { status: 200, body: reply }
+}
+
 /** Route handler for `/workbench/voice/…` (daemon/routes.ts). Null for any path it does not own. */
 export function createVoiceRoute(options: VoiceRouteOptions = {}) {
   return async (method: string, pathname: string, body: Record<string, unknown>): Promise<RouteReply | null> => {
     if (method === "POST" && pathname === LOCAL_STATUS_PATH) {
       return { status: 200, body: (options.local ?? localSpeech()).status() }
+    }
+    if (method === "POST" && pathname === PIPER_PATH) {
+      try {
+        return await piperSpeak(body, options)
+      } catch {
+        return fail("piper-failed", PIPER_NOTICE.failed)
+      }
     }
     if (method !== "POST" || pathname !== TRANSCRIBE_PATH) return null
     try {

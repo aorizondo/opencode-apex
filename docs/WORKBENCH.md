@@ -159,6 +159,18 @@ Needs `workbench.enabled` and `voice.enabled`. The voice strip sits in the Deskt
   Stop ends the read: it stops the playing clip and calls `voice.stop`, which aborts the requests still in flight.
   A read expires after 10 minutes; at most 8 reads are kept. The settings page takes the model as free text; the RPC
   `voice.models` lists the speech models OpenCode offers.
+- **Local read-aloud with Piper** (`voice.tts.engine: "piper"`, 2.4.4): the daemon starts and owns one Piper HTTP server
+  process (`daemon/piper.ts`: loopback port, no shell, reduced environment, stopped after `voice.tts.piper.idleMinutes`,
+  with the daemon, or when its config changes). The plugin posts each part's text to the daemon route
+  `/workbench/voice/piper` and gets WAV back. Piper is GPL-3 and is never bundled or installed by apex. No consent, no
+  redaction: nothing leaves the machine. Setup, install commands and the orphan limit: [CONFIG.md](CONFIG.md#read-aloud-with-piper-local).
+- **Fallback** (`voice.tts.fallback`, 2.4.4): when an engine cannot read a part, the read continues with the next listed
+  engine from that same part. Part count and indexes are fixed when the read starts. A `voice.part` reply may carry
+  `notice` (said once per read) and, for the system voice, `{ audio: null, engine: "system", text, lang, rate }`: the window
+  speaks `text`. `voice.speak` replies `engine: "piper"` for Piper and may carry `notice` when the main engine could not
+  start. An older window with a newer server shows its generic "did not return the audio" error for a system part and
+  reads a Piper read with the system voice; a newer window with an older server sees no change. Rules for remote engines
+  in the list: [CONFIG.md](CONFIG.md#fallback-between-read-aloud-engines).
 
 ## Local speech
 

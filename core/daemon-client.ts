@@ -84,7 +84,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 export interface DaemonClient {
   readonly info: DaemonInfo
-  readonly request: <T = Record<string, unknown>>(method: string, path: string, body?: unknown) => Promise<T>
+  /** `timeoutMs`: how long to wait for the reply (default 10 s); a Piper start is slower. */
+  readonly request: <T = Record<string, unknown>>(method: string, path: string, body?: unknown, timeoutMs?: number) => Promise<T>
 }
 
 export interface EnsureOptions {
@@ -149,7 +150,7 @@ export async function ensureDaemon(options: EnsureOptions): Promise<DaemonClient
 }
 
 function client(info: DaemonInfo): DaemonClient {
-  return { info, request: (method, path, body) => call(info, method, path, body) }
+  return { info, request: (method, path, body, timeoutMs) => call(info, method, path, body, timeoutMs) }
 }
 
 /** ¿Hay algo que mantener? (sin registro no se lanza nada al cargar el plugin). Callbacks cuentan: su listener vive en el daemon. */

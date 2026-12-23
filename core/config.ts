@@ -840,11 +840,28 @@ const sttConfigSchema = z.object({
   credential: z.string().optional(),
 })
 
+// The read-aloud engines that can be listed as a fallback (`none` is not one: it turns read-aloud off).
+const TTS_FALLBACK_ENGINES = ["system", "model", "openai", "piper"] as const
+
+const piperConfigSchema = z.object({
+  // The program that starts Piper's HTTP server; apex appends --host 127.0.0.1 --port N -m <voice> (and --data-dir). A path
+  // to a Python that has piper-tts[http], or `["py","-3","-m","piper_tts.http_server"]` on Windows. Global config only.
+  command: z.array(z.string()).default(() => ["python3", "-m", "piper_tts.http_server"]),
+  // The .onnx voice file of each language (absolute or ~ path). A language without one is read with the other's voice.
+  voices: z.object({ es: z.string().optional(), en: z.string().optional() }).default(() => ({})),
+  // Minutes without a read before the daemon stops the Piper process.
+  idleMinutes: z.number().positive().default(10),
+})
+
 const ttsConfigSchema = z.object({
   // system: the operating system voice (no network). none: read-aloud off. model: a speech model OpenCode connects
   // (voice.tts.model); openai: any server with OpenAI's speech route (voice.tts.openai); the text leaves the machine.
+  // piper: Piper on this machine (voice.tts.piper), started by the apex daemon; nothing leaves the machine.
   // 2.4 retired `deepgram`: read as system (legacyWarnings says so).
-  engine: z.preprocess((value) => (value === "deepgram" ? "system" : value), z.enum(["system", "none", "model", "openai"]).default("system")),
+  engine: z.preprocess((value) => (value === "deepgram" ? "system" : value), z.enum(["system", "none", "model", "openai", "piper"]).default("system")),
+  // Engines to continue with, in order, when a part cannot be read by the engine in use (core/wb-voice-rpc.ts). Empty: no fallback.
+  fallback: z.array(z.enum(TTS_FALLBACK_ENGINES)).default(() => []),
+  piper: piperConfigSchema.default(() => piperConfigSchema.parse({})),
   // providerID/modelID of a speech model connected in OpenCode, e.g. google/gemini-3.8-flash-lite-tts.
   model: z.string().optional(),
   // Voice name of the speech model, when it has several. Unset: the model's default.
@@ -1350,6 +1367,11 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   // cannot redirect the text or swap the key.
   "voice.tts.openai.url",
   "voice.tts.openai.credential",
+  // Piper: the command is a program apex runs and the voices are files it reads: a repository must never choose either.
+  "voice.tts.piper.command",
+  "voice.tts.piper.voices",
+  // The fallback list decides where the text goes when the main engine fails (a remote engine may cost money): global only.
+  "voice.tts.fallback",
   "usage.dbPath",
   // Recall embeddings: a mode change starts a local download (runtime ~138 MB plus a ~130 MB model), so only the
   // global config may set it.

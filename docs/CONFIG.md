@@ -120,7 +120,8 @@ Sensitive paths (`SENSITIVE_CONFIG_PATHS` in `core/config.ts`; a path covers its
 | `maintenance.stuck` (whole block) | the stuck-agent watcher: its mode, unattended gate, caps and thresholds (the keys in the workbench table below) |
 | `notifications.quietAgents` | which agents' sessions send no push |
 | `workbench.autonomy`, `workbench.unattendedDailyCap`, `workbench.watchDays` | how far changes apply without the person, and how long they are watched |
-| `voice.stt.engine`, `voice.stt.credential`, `voice.tts.engine`, `voice.tts.model` | which speech engine receives the audio or text |
+| `voice.stt.engine`, `voice.stt.credential`, `voice.tts.engine`, `voice.tts.model`, `voice.tts.fallback` | which speech engine receives the audio or text, and which ones take over when it fails |
+| `voice.tts.piper.command`, `voice.tts.piper.voices` | which program apex runs for Piper and which voice files it reads |
 | `usage.dbPath` | which database the usage store opens |
 
 Set these in `<config>/opencode/opencode-apex.jsonc` or in the global `opencode.json`.
@@ -459,7 +460,11 @@ ignored with a warning.
 | `voice.stt.engine` | `"none"` | **Global config only.** `none`: no dictation. `deepgram` or `openai-realtime` (OpenAI batch transcription): remote, opt-in, the clip leaves the machine. `local-whisper`: on the daemon, `whisper-base` q4, installed and downloaded on consent; the clip stays on the machine; accuracy is limited, above all in Spanish. See [WORKBENCH.md](WORKBENCH.md#local-speech). |
 | `voice.stt.credential` | unset | **Global config only.** Name of the apex credential that holds the remote engine's key. The key itself is never in config. |
 | `voice.stt.lang` | `"auto"` | Language hint for dictation. |
-| `voice.tts.engine` | `"system"` | **Global config only.** `system`: the operating system voice, no network. `none`: read-aloud off. `model`: a speech model that OpenCode connects (`voice.tts.model`). `openai`: a server with OpenAI's speech route (`voice.tts.openai`). The reply's text leaves the machine for that provider or server (redacted, code blocks removed first). `deepgram` was retired in 2.4: it is read as `system`. |
+| `voice.tts.engine` | `"system"` | **Global config only.** `system`: the operating system voice, no network. `none`: read-aloud off. `piper`: Piper on this machine, started by the apex daemon (see [Read-aloud with Piper](#read-aloud-with-piper-local)); nothing leaves the machine. `model`: a speech model that OpenCode connects (`voice.tts.model`). `openai`: a server with OpenAI's speech route (`voice.tts.openai`). The reply's text leaves the machine for that provider or server (redacted, code blocks removed first). `deepgram` was retired in 2.4: it is read as `system`. |
+| `voice.tts.fallback` | `[]` | **Global config only.** Engines to continue with, in order, when the engine in use cannot read a part: `["piper", "system"]` is a typical list after `openai`. Values: `system`, `model`, `openai`, `piper` (an engine listed twice, or the main one, is ignored). Empty: no fallback, exactly the engine's own behaviour. See [Fallback between engines](#fallback-between-read-aloud-engines). |
+| `voice.tts.piper.command` | `["python3", "-m", "piper_tts.http_server"]` | **Global config only.** The program that starts Piper's HTTP server, as a list (no shell). apex adds `--host 127.0.0.1 --port N -m <voice>` (and `--data-dir`). Use the Python that has `piper-tts[http]`: the full path of a virtual environment's `python`, or `["py", "-3", "-m", "piper_tts.http_server"]` on Windows. |
+| `voice.tts.piper.voices` | `{}` | **Global config only.** `{ "es": "~/voices/es_ES-davefx-medium.onnx", "en": "~/voices/en_US-lessac-medium.onnx" }`: the `.onnx` file of each language, absolute or starting with `~/`. With only one set, every text is read with it. With both, each sentence is read with the voice of its language. |
+| `voice.tts.piper.idleMinutes` | `10` | Minutes without a read before the daemon stops Piper's process. |
 | `voice.tts.model` | unset | **Global config only.** Speech model as `providerID/modelID`, e.g. `google/gemini-3.8-flash-lite-tts`. OpenCode holds the provider key (connect the provider there with `/connect`); apex never sees it. Unset, not connected or failing: nothing is read, and the strip says why (no system-voice fallback). The settings page takes free text; RPC `voice.models` lists the speech models OpenCode offers. |
 | `voice.tts.voice` | unset | Voice of the speech model, when it has several (a name such as `Kore`). Unset: the model's default. |
 | `voice.tts.voices` | unset | Voice per language for the `model` and `openai` engines, e.g. `{ "es": "ef_dora", "en": "af_heart" }`. Order: a voice named by the call, then `voices[lang]`, then `voice.tts.voice`, then the server's default. |
@@ -514,6 +519,40 @@ Store the same key as an apex credential and name it in `voice.tts.openai.creden
 With `mixed.enabled`, a Spanish part with English terms goes through Kokoro's phoneme routes (`/dev/phonemize`, `/dev/generate_from_phonemes`). A plain Kokoro-FastAPI server takes long phoneme strings only up to its limit, so use `format` `wav`: apex cuts the phonemes into chunks itself and joins the WAV replies. A compressed format (`mp3` or `opus`) on the phoneme route assumes a gateway that re-encodes and re-chunks, so use it only with such a gateway. If `/dev/*` answers 401, 403, 404 or 405, apex reads the part through the plain route and skips `/dev/*` for that server from then on.
 
 A re-encoding gateway can sit in front of the server (any OpenAI-compatible proxy that returns the requested `response_format` and cuts long phoneme requests). Point `voice.tts.openai.url` at the gateway, not at Kokoro.
+### Read-aloud with Piper (local)
+
+[Piper](https://github.com/OHF-Voice/piper1-gpl) is a neural voice that runs on your machine; nothing leaves it, so there is no consent form and no redaction (as for the system voice). It is licensed GPL-3.0: apex **never bundles, downloads or installs it**. You install it, and apex only starts it as a separate program.
+
+1. Install Piper with its HTTP server and a voice (`.onnx` plus its `.onnx.json`, from Piper's voices list):
+   - `uv tool install "piper-tts[http]"` puts a private Python at `~/.local/share/uv/tools/piper-tts/bin/python` (`uv tool dir` prints the tools folder; on Windows the Python is under its `piper-tts\Scripts` folder, not tested here); set `command` to that Python followed by `-m piper_tts.http_server`.
+   - `pip install "piper-tts[http]"` (best inside a virtual environment) puts it in that environment's Python: use that `python`, or the default `python3` when the module is installed for it. On Windows with the launcher: `["py", "-3", "-m", "piper_tts.http_server"]`.
+2. Set, in the global config:
+
+```jsonc
+"voice": { "enabled": true, "tts": { "engine": "piper", "piper": {
+  "command": ["/home/me/.local/share/uv/tools/piper-tts/bin/python", "-m", "piper_tts.http_server"],
+  "voices": { "es": "~/voices/es_ES-davefx-medium.onnx", "en": "~/voices/en_US-lessac-medium.onnx" } } } }
+```
+
+How it runs: the first read starts **one** Piper HTTP server process (the daemon owns it, one per machine), on a free loopback port, with no shell and an environment cut to what Python needs (`PATH`, `HOME`, locale, temp dirs; no apex or provider keys). Kept loaded, a short sentence takes about 0.1 s instead of the 0.4 s Piper's CLI needs to load per call; the first read of a session pays the start (about 1 s) and the other language's voice loads right after it. The process stops after `idleMinutes` without a read, when the daemon stops, and when `command` or `voices` change. If it dies mid-read it is restarted once. Two reads that start together share one process. The URL is always `http://127.0.0.1:<port>`, built in code from an integer port. The text goes in the request body only: never in process arguments, logs or notices.
+
+Speed comes from `voice.tts.speeds` and `voice.tts.speed` (Piper's `length_scale` is their inverse). Parts are ramped like the openai engine's (about 80 characters first, up to 400) and the next part is prefetched.
+
+Notices (one line, in the strip): Piper not installed (command not found, or the Python has no `piper_tts` module; both name the install commands above), voice file not found, no voice set, did not start in time (15 s), or did not read the text.
+
+**Orphans.** If the daemon is killed without shutting down (`kill -9`, a crash of the machine), Piper's process outlives it: there is no parent-death signal in Node/Bun. apex keeps the process id in `<state>/opencode-apex/piper.pid`, and the next daemon that starts Piper stops the old process first, but only when its command line is still the one apex started (checked through `/proc` on Linux and `ps` on macOS; on Windows nothing is reaped, and a normal stop kills the whole process tree with `taskkill /T`). Linux and macOS are tested here; Windows is written for but untested.
+
+### Fallback between read-aloud engines
+
+`voice.tts.fallback` lists the engines that take over, in order, when the one in use fails. Typical: `"engine": "openai", "fallback": ["piper", "system"]` (the server first, then Piper, then the system voice).
+
+- A part failing for a reason another engine can solve (server not reachable, timeout, a 5xx after the existing retry, a quota or rate limit, a missing or refused key, Piper missing or not starting) moves the read to the next engine **at that same part**: what you already heard is not read again and no text is skipped. The read stays on that engine until its end. A read you stopped never falls back.
+- The parts of a read are fixed when it starts (the first engine that is ready decides how the text is cut), so the part count the window got stays true. A part the system voice takes comes back as its text for the window to speak (`Audio.SpeakAsync`); it never leaves the machine.
+- A remote engine in the list (`model`, `openai`) may cost money or send the text away: it is used only because you listed it, and it keeps its rules: its own per-session consent form (denied, or nobody to answer: it is skipped) and redaction (off: skipped). When the text was not redacted (the main engine was local) a remote engine takes it only if redaction changes nothing in it; otherwise it is skipped for that read. An engine that is not listed is never reached.
+- The strip says once per read, in one line, that another voice is reading and why (for example "Reading with Piper: The speech server is not reachable."). When every engine fails, the notice is the first engine's plus "The fallback failed too."
+- The next read tries the main engine again, except after a quota or rate limit that named a retry time (for example "Please retry in 1h13m"): until then, in memory only, that engine is skipped. With a main engine that is `system`, the list has no effect (the window speaks and apex cannot tell if it failed).
+- The parts keep the main engine's size: with the speech model as the main engine they are long (250 to 400 characters), so a fallback engine reads long parts too.
+
 ### Read-aloud with a speech model
 
 With `voice.tts.engine` `model`, read-aloud sends the **reply text** (redacted, code blocks removed) to the provider of `voice.tts.model`. That provider receives the text, not your apex credentials. The text is cut into parts of 250 to 400 characters, one request each, and the next part is asked for only when the current one is (no prefetch; the openai engine ramps its parts instead). The person is asked once per session (**Allow this session**), the first time they read aloud in it; later reads in that session do not ask, until the plugin reloads. Google's free tier may use the content it receives to improve its products. Use a paid tier, or the system voice, for text you do not want Google to keep.
