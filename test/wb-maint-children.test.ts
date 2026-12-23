@@ -12,6 +12,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect, Stream } from "effect"
 import { createWatcher, engage, orphanNote, registerMaintenance, rowsOf, type NudgeRequest, type SessionRow, type WatcherDeps } from "../maintenance.js"
+import { isSensitiveConfigPath } from "../core/config.js"
 import { appendEntry, readEntries, type MaintEntry } from "../core/maint-ledger.js"
 import { maintHandlers, reopenGate, reviewDetection } from "../core/wb-maint-rpc.js"
 import { DEFAULT_STUCK_OPTIONS, FALSE_POSITIVE, GATE_CLOSED, GATE_MODE, REVIEW_MODE, TRUE_POSITIVE, resolveOptions, type StuckOptions } from "../core/stuck-rules.js"
@@ -468,6 +469,7 @@ console.log("\n-- standalone: the mode alone decides --")
   const withBench = make()
   await Effect.runPromise(Effect.scoped(registerMaintenance(withBench.ctx as never, { stuck: { ...DEFAULT_STUCK_OPTIONS, mode: "shadow" } } as never, () => true)))
   check("workbench on: it runs, as before", withBench.subscribed() === 1)
+  check("every new key is global-config only (the whole maintenance.stuck block is sensitive)", ["standalone", "gate", "gateWindowHours", "gateCloseAtFalsePositives", "childIdleMin", "childMaxActionsPerHourAll", "personQuietMin"].every((key) => isSensitiveConfigPath(`maintenance.stuck.${key}`)))
   const handlers = maintHandlers("/tmp/none")
   check("maint.gate is a handler", typeof handlers["maint.gate"] === "function")
 }
