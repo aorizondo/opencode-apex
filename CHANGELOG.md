@@ -5,6 +5,9 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+### Added
+- `voice.tts.linked` (default `false`, engines `openai` and `piper`): read-aloud sends whole sentences, cut only when one is longer than 400 characters; a part whose paragraph goes on ends with `,`, and a newline is sent as a paragraph break. The first two parts are about 160 and 240 characters. It suits a fast engine such as Piper; the speech server must read a newline as a paragraph break to get the full effect.
+
 ## [2.4.14] — 2026-12-23
 
 Secrets. Everything new is opt-in and global config only; a 2.4.13 config behaves the same. Injection and source redaction were checked live on OpenCode 2.6.7. OpenCode reading a mirrored row with `experimental.env_secrets` was not: 2.6.7 does not ship that feature yet.

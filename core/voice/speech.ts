@@ -330,6 +330,86 @@ export function splitSpeechLangParts<L extends string>(text: string, langOf: (se
 export function splitSpeechParts(text: string, max: number = SPEECH_PART_MAX, opts?: SpeechPartOptions): string[] {
   return splitSpeechLangParts(text, () => "", max, opts).map((part) => part.text)
 }
+/** Linked read-aloud (voice.tts.linked): part 0 holds its first sentence and the next ones while the total stays within this. */
+export const SPEECH_LINKED_FIRST = 160
+/** Part 1 stays within this: it is made while the short part 0 plays, so a slow network must not leave a gap. */
+export const SPEECH_LINKED_SECOND = 240
+
+/** Where a sentence ends inside a line: after `!?…`, or after `.` when the next word does not start in lower case ("p. ej.", "etc."). */
+const LINKED_SENTENCE_BREAK = /(?<=[!?…])\s+|(?<=\.)\s+(?=[^\p{Ll}\s])/u
+
+/** A sentence, or a piece of a cut one. `end`: a newline follows ("line"), a space in the same line ("sentence"), or the rest of a cut sentence ("cut"). */
+interface LinkedUnit<L extends string> {
+  readonly text: string
+  readonly lang: L
+  readonly end: "line" | "sentence" | "cut"
+}
+
+/**
+ * Linked read-aloud parts (voice.tts.linked): whole sentences, cut only when one alone is longer than `max` (at a clause
+ * mark, else at a space, as splitSpeechLangParts does). Part 0 is its first sentence plus the following ones while the total
+ * stays within SPEECH_LINKED_FIRST, part 1 the same within SPEECH_LINKED_SECOND; later parts hold whole sentences up to `max`. A newline (a run counts as one) ends a
+ * sentence and stays in the part as one "\n"; a line with no final mark gets a "." when another line follows. Sentences of
+ * different languages never share a part. A part whose paragraph goes on in the next part ends with "," instead of "."
+ * (or gets one when it has no mark); "?", "!", ":", ";", a paragraph end and a language change keep their mark. Pure.
+ */
+export function splitSpeechLinkedParts<L extends string>(text: string, langOf: (sentence: string) => L, max: number = SPEECH_PART_MAX): SpeechLangPart<L>[] {
+  const units: LinkedUnit<L>[] = []
+  // One character is kept free for the "," that may end a part, so a part with it still fits in max.
+  const room = max - 1
+  const lines = text.replace(/\r\n?/g, "\n").split(/\n+/).map((line) => line.trim()).filter((line) => line !== "")
+  lines.forEach((line, lineIndex) => {
+    const sentences = line.split(LINKED_SENTENCE_BREAK).map((sentence) => sentence.trim()).filter((sentence) => sentence !== "")
+    const lastSentence = sentences.length - 1
+    if (lineIndex < lines.length - 1 && !/[.!?…:;]$/.test(sentences[lastSentence]!)) sentences[lastSentence] += "."
+    sentences.forEach((sentence, index) => {
+      const pieces: string[] = []
+      let rest = sentence
+      while (rest.length > room) {
+        const [head, tail] = cutHead(rest, room)
+        pieces.push(head)
+        rest = tail
+      }
+      pieces.push(rest)
+      pieces.forEach((piece, at) => {
+        const end = at < pieces.length - 1 ? "cut" : index === lastSentence ? "line" : "sentence"
+        units.push({ text: piece, lang: langOf(piece), end })
+      })
+    })
+  })
+  const groups: LinkedUnit<L>[][] = []
+  let cur: LinkedUnit<L>[] = []
+  let size = 0
+  for (const unit of units) {
+    const target = groups.length === 0 ? SPEECH_LINKED_FIRST : groups.length === 1 ? Math.min(SPEECH_LINKED_SECOND, room) : room
+    if (cur.length > 0 && (unit.lang !== cur[0]!.lang || size + 1 + unit.text.length > target)) {
+      groups.push(cur)
+      cur = []
+      size = 0
+    }
+    size = cur.length === 0 ? unit.text.length : size + 1 + unit.text.length
+    cur.push(unit)
+  }
+  if (cur.length > 0) groups.push(cur)
+  return groups.map((group, index) => {
+    let text = ""
+    group.forEach((unit, at) => {
+      if (at > 0) text += group[at - 1]!.end === "line" ? "\n" : " "
+      text += unit.text
+    })
+    const lang = group[0]!.lang
+    const next = groups[index + 1]?.[0]
+    if (next !== undefined && next.lang === lang && group[group.length - 1]!.end !== "line") text = continuedPart(text)
+    return { text, lang }
+  })
+}
+
+/** The end of a part whose paragraph goes on: "." becomes ","; no mark gets ","; "?", "!", ":", ";" and "…" stay. */
+function continuedPart(text: string): string {
+  if (text.endsWith(".")) return `${text.slice(0, -1)},`
+  return /[,;:!?…]$/.test(text) ? text : `${text},`
+}
+
 /**
  * The head of `text` that fits `limit` characters, and the rest. The head ends at the last clause mark (`,;:`)
  * from SPEECH_PART_MIN on, else at the last space; with neither, it is hard-cut at `limit`. Pure.
