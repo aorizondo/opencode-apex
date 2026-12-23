@@ -85,6 +85,8 @@ export function compileRedactConfig(config: RedactConfig): CompiledRedact {
     suffix: config.suffix,
     key,
     mode: config.mode,
+    // The `context` hook sends the whole history again on every step; only the new text is scanned.
+    cache: true,
     onFinding: ({ pattern, stage, fingerprint }) => {
       console.debug(`[apex.redact] secret detected (pattern=${pattern}, stage=${stage ?? "?"})`)
       if (fingerprint) countDistinctStat("redact", "hidden", fingerprint)

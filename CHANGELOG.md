@@ -5,6 +5,16 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.1] — 2026-12-23
+
+Redact stops blocking the server in large sessions. Also in this release: apex loads faster (the daemon is checked in the background, once per process) and the memory-design research notes (not in the package).
+
+### Fixed
+- Redact no longer rescans the whole history on every step. The engine of the `context` hook remembers the redacted form of each text (64 characters or more, up to 16 M characters, oldest first) and compiles the active patterns once per pattern set; a new `.kdbx` entry clears it. In a 1,500-message session a step took about 35 s on the server's main thread, long enough for the desktop app to call the background service unresponsive and replace it, which resumed the session and blocked again in a loop. Measured on that session: about 2.3 s before, 0.1 s from the second step. The same text keeps the same marker from one step to the next, so the prompt cache is no longer broken by new markers. The RPC engines (`redact.process`) still scan every call, so each call reports its findings.
+
+### Changed
+- Faster load: the daemon check no longer holds up plugin load. It runs in the background, once per process (`endpoints.ts`, single-flight); about 474 → 265 ms per location.
+
 ## [2.4.0] — 2026-12-22
 
 Credential requests reach the interface you use: the apex dialog in Desktop and OpenCode Web (it opens by itself; a strip above the composer reopens it), the TUI dialog, or a native form with a one-time secure page in the OpenCode app. See [docs/CRED.md](docs/CRED.md).

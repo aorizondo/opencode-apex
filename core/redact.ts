@@ -30,6 +30,12 @@ export interface RedactEngineOptions {
   /** Callback opcional de observabilidad (secreto nunca incluido). */
   /** `fingerprint`: HMAC del valor con la clave de redact (identifica un secreto sin guardarlo). */
   readonly onFinding?: (finding: { pattern: string; stage?: string; fingerprint?: string }) => void
+  /**
+   * Remembers the redacted form of each text, so the history the `context` hook sees again on every step is not
+   * rescanned (a 1,500-message session took ~35 s per step and blocked the server). A hit skips `onFinding`, so leave
+   * it off where every call must report its findings (the RPC engines). Cleared when the pattern set changes.
+   */
+  readonly cache?: boolean
 }
 
 export interface RedactEngine {
@@ -42,6 +48,10 @@ export interface RedactEngine {
 }
 
 const MAX_DEPTH = 32
+/** Shorter texts are scanned every time: cheap, and caching them would only fill the map. */
+const CACHE_MIN_LENGTH = 64
+/** Characters of cached input kept at most; the oldest entries go first. */
+const CACHE_MAX_CHARS = 16 * 1024 * 1024
 
 /** Caracteres admitidos en el nombre de patrón dentro del marcador. */
 function sanitizeLabel(name: string): string {
@@ -54,6 +64,45 @@ function sanitizeLabel(name: string): string {
  */
 export function createRedactEngine(options: RedactEngineOptions): RedactEngine {
   const { patterns, allowlist, prefix, suffix, key, mode, onFinding } = options
+
+  interface Compiled {
+    readonly signature: string
+    readonly list: ReadonlyArray<{ readonly def: PatternDefinition; readonly regex: RegExp }>
+  }
+  let compiled: Compiled | undefined
+  const cache = new Map<string, string>()
+  let cachedChars = 0
+
+  /**
+   * The active patterns with their global regexes, compiled once per pattern set. The getter (the .kdbx literals)
+   * builds new objects on every call, so the set is compared by name and source, not by identity.
+   */
+  const compile = (): Compiled => {
+    const active = typeof patterns === "function" ? patterns() : patterns
+    const signature = active.map((p) => `${p.name}\u0000${p.regex.source}\u0000${p.regex.flags}`).join("\u0001")
+    if (compiled?.signature === signature) return compiled
+    compiled = {
+      signature,
+      list: active.map((def) => ({
+        def,
+        regex: new RegExp(def.regex.source, def.regex.flags.includes("g") ? def.regex.flags : `${def.regex.flags}g`),
+      })),
+    }
+    cache.clear()
+    cachedChars = 0
+    return compiled
+  }
+
+  const remember = (text: string, out: string): void => {
+    cache.set(text, out)
+    cachedChars += text.length
+    while (cachedChars > CACHE_MAX_CHARS) {
+      const oldest = cache.keys().next()
+      if (oldest.done) break
+      cache.delete(oldest.value)
+      cachedChars -= oldest.value.length
+    }
+  }
 
   // `prefix`/`suffix` pueden contener metacaracteres regex → se escapan.
   // Grupo 1: nombre del patrón · Grupo 2: payload cifrado.
@@ -73,8 +122,24 @@ export function createRedactEngine(options: RedactEngineOptions): RedactEngine {
    * Pasada única ⇒ un patrón nunca puede volver a coincidir con un marcador
    * ya generado (evita el doble cifrado en cascada).
    */
-  const redactText = (text: string, stage?: string): string => {
+  const redactText = (text: string, stage?: string, set: Compiled = compile()): string => {
     if (!text) return text
+    const cacheable = options.cache === true && text.length >= CACHE_MIN_LENGTH
+    if (cacheable) {
+      const hit = cache.get(text)
+      if (hit !== undefined) {
+        // Refresh its age: the history is read in the same order every step.
+        cache.delete(text)
+        cache.set(text, hit)
+        return hit
+      }
+    }
+    const out = scan(text, stage, set)
+    if (cacheable) remember(text, out)
+    return out
+  }
+
+  const scan = (text: string, stage: string | undefined, set: Compiled): string => {
 
     interface Hit {
       start: number
@@ -103,13 +168,9 @@ export function createRedactEngine(options: RedactEngineOptions): RedactEngine {
     const overlapsProtected = (start: number, end: number): boolean =>
       protectedSpans.some((span) => start < span.end && end > span.start)
 
-    const activePatterns = typeof patterns === "function" ? patterns() : patterns
-    for (const pattern of activePatterns) {
-      // Copia con flag global para no mutar el estado compartido entre llamadas.
-      const flags = pattern.regex.flags.includes("g")
-        ? pattern.regex.flags
-        : `${pattern.regex.flags}g`
-      const regex = new RegExp(pattern.regex.source, flags)
+    for (const { def: pattern, regex } of set.list) {
+      // Compiled once per pattern set and shared between calls: start every scan from the beginning.
+      regex.lastIndex = 0
       for (;;) {
         const match = regex.exec(text)
         if (match === null) break
@@ -251,10 +312,13 @@ export function createRedactEngine(options: RedactEngineOptions): RedactEngine {
     return value
   }
 
-  const redactValue = (value: unknown, stage?: string): unknown =>
-    transformValue(value, (text) => redactText(text, stage), 0)
+  const redactValue = (value: unknown, stage?: string): unknown => {
+    // One pattern set for the whole value: resolving the getter per string rebuilt every .kdbx regex each time.
+    const set = compile()
+    return transformValue(value, (text) => redactText(text, stage, set), 0)
+  }
 
   const restoreValue = (value: unknown): unknown => transformValue(value, restoreText, 0)
 
-  return { redactText, restoreText, redactValue, restoreValue, markerRegex }
+  return { redactText: (text, stage) => redactText(text, stage), restoreText, redactValue, restoreValue, markerRegex }
 }
