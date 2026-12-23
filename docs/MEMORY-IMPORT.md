@@ -28,3 +28,25 @@ Optional background import: `memory.import.claude.enabled: true` (first run 20 s
 
 Limits: one undo level; the `feedback` text is not split into a separate "order" (it is a preference bullet, not a standing order);
 only top-level `*.md` files of a memory folder are read.
+
+## `memory.sources`
+
+```jsonc
+"memory": { "sources": [
+  { "path": "~/notes/runbooks", "glob": "**/*.md", "mode": "index" },
+  { "path": "~/notes/people.md", "mode": "ingest", "project": "Acme" }
+] }
+```
+
+- `mode: "index"` (default): recall (and `apex_memory_search`) read the files **in place**; nothing is copied into the wiki. `.md`, `.markdown`
+  and `.txt` only; at most 200 files per source, 128 KB per file, 4 MB in total, 60 entries per file, depth 6; binary files and hidden
+  folders skipped; a symlink whose target is outside the folder is refused (and noted). Files are split by heading and paragraph, parsed once
+  per mtime+size and refreshed in the background (at most every 30 s); the turn only reads the last result, so the first turn after a restart
+  may not see them yet. A passage with a secret, invisible Unicode or instruction-like text is left out; URLs are masked. Recalled lines show
+  `src:import (unverified)` and the file: `(file:/abs/path.md)`. They are never sent to the embedding index.
+- `mode: "ingest"`: new or changed files go to the librarian as a learning pass (two files per tick, a tick every 30 min, first one 90 s after
+  load), through the normal proposal path: scanner, `advisor.learn.autoApply` level, approval, rollback. The text reaches the librarian marked
+  `[tool]`, so it never counts as your own words. Ledger: `<wiki>/.import/sources.json` (mtime + hash). A file with a secret is skipped.
+- `project`: a label kept in the config; it does not yet restrict recall to that project's sessions. `watch`: accepted, no effect (files are
+  re-checked on the refresh interval).
+- Global or personal config only: a repository can never point apex at a path.

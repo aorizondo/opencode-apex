@@ -74,6 +74,8 @@ import { register as registerEndpoints, MCP_SERVER as APEX_MCP_SERVER } from "./
 import { register as registerTour } from "./tour.js"
 import { register as registerMemory, memoryOrdersFor } from "./memory.js"
 import { register as registerMemoryImport } from "./memory-import.js"
+import { createSourceIndex } from "./core/memory-sources.js"
+import { outboundRedact } from "./redact.js"
 import { setMemoryOrdersProvider } from "./core/memory-track.js"
 import { captureLogContext } from "./core/plugin-log.js"
 import { defaultWikiDir } from "./core/learn-librarian.js"
@@ -473,8 +475,18 @@ export default Plugin.define({
         yield* isolate("advisor", registerAdvisor(ctx, moduleConfigs.advisor, { grants: grantsConfig, forms: uiForms, plan: planOn }))
         // Memoria administrada por el agente (apexlearn): tools de la wiki y órdenes permanentes.
         if (moduleConfigs.advisor.learn?.enabled ?? true) {
+          // memory.sources in index mode: read in place by recall, refreshed in the background (never on the turn's path).
+          const memorySources = validatedConfig.memory?.sources ?? []
+          const sourceIndex = memorySources.some((s) => s.mode === "index")
+            ? createSourceIndex({ sources: () => memorySources, redact: (text) => outboundRedact?.(text) ?? text })
+            : undefined
+          if (sourceIndex) {
+            const warm = setTimeout(() => void sourceIndex.refresh(), 3_000)
+            ;(warm as { unref?: () => void }).unref?.()
+          }
           yield* isolate("memory tools", registerMemory(ctx, {
             wikiDir: moduleConfigs.advisor.learn?.wiki?.dir ?? defaultWikiDir(),
+            ...(sourceIndex ? { extra: () => sourceIndex.snapshot() } : {}),
             // Wiki recall (core/wiki-recall-hook.ts): on by default; `advisor.learn.recall.enabled: false` turns it off.
             recall: moduleConfigs.advisor.learn?.recall ?? DEFAULT_RECALL_CONFIG,
             // Recall embeddings (WORKBENCH D9): the daemon client, read per request; nothing is sent while the switch is off.
@@ -490,6 +502,7 @@ export default Plugin.define({
           yield* isolate("memory import", registerMemoryImport(ctx, {
             wikiDir: moduleConfigs.advisor.learn?.wiki?.dir ?? defaultWikiDir(),
             claude: validatedConfig.memory?.import?.claude ?? { enabled: false, intervalMinutes: 60 },
+            sources: validatedConfig.memory?.sources ?? [],
           }))
         }
       }

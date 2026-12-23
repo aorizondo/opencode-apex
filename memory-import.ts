@@ -14,10 +14,14 @@ import { sayHidden } from "./core/hidden-messages.js"
 import { pluginLog } from "./core/plugin-log.js"
 import { claudeConfigDir, formatImportReport, runClaudeImport, undoLastImport, type ClaudeImportDeps } from "./core/memory-import-claude.js"
 import { outboundRedact } from "./redact.js"
+import { getLearnReviewer } from "./core/learn-reviewer.js"
+import { ingestTick, type MemorySourceConfig } from "./core/memory-sources.js"
 
 export interface MemoryImportOptions {
   readonly wikiDir: string
   readonly claude: { readonly enabled: boolean; readonly intervalMinutes: number }
+  /** `memory.sources`: the `ingest` ones are handed to the librarian in the background. */
+  readonly sources?: readonly MemorySourceConfig[]
   /** Test hook: where Claude's data lives. Default `claudeConfigDir()`. */
   readonly claudeDir?: string
 }
@@ -28,6 +32,13 @@ const CELL_KEY = Symbol.for("apex.memory-import.v1")
 interface Cell {
   owner?: symbol
   running?: boolean
+}
+
+const INGEST_KEY = Symbol.for("apex.memory-ingest.v1")
+function ingestCell(): Cell {
+  const holder = globalThis as Record<symbol, Cell | undefined>
+  holder[INGEST_KEY] ??= {}
+  return holder[INGEST_KEY]!
 }
 
 function cell(): Cell {
@@ -92,6 +103,41 @@ export function register(ctx: Plugin.Context, options: MemoryImportOptions): Eff
           }).pipe(Effect.catchCause((cause) => Effect.sync(() => console.error(`[apex.memory-import] command failed: ${String(cause)}`)))),
       })
     })
+
+    // Ingest of memory.sources: bounded ticks (two files at most), after the startup, one owner per process.
+    if ((options.sources ?? []).some((s) => s.mode === "ingest") && ingestCell().owner === undefined) {
+      const ingest = ingestCell()
+      const owner = Symbol("memory-ingest-owner")
+      ingest.owner = owner
+      const tick = (): void => {
+        const send = getLearnReviewer()
+        if (!send || ingest.running) return
+        ingest.running = true
+        void ingestTick({
+          sources: () => options.sources ?? [],
+          wikiDir: options.wikiDir,
+          redact: (text) => outboundRedact?.(text) ?? text,
+          send: (job) => send({ rootID: "apex_ingest", label: job.label, text: job.text }),
+        })
+          .then((r) => {
+            if (r.sent.length + r.skipped.length > 0) pluginLog("info", `[apex.memory-sources] ingest: ${r.sent.length} sent to the librarian, ${r.skipped.length} skipped, ${r.pending} pending`)
+          })
+          .catch((error: unknown) => console.error(`[apex.memory-sources] ingest failed: ${String(error)}`))
+          .finally(() => {
+            ingest.running = false
+          })
+      }
+      const first = setTimeout(tick, 90_000)
+      const every = setInterval(tick, 30 * 60_000)
+      for (const timer of [first, every]) (timer as { unref?: () => void }).unref?.()
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          clearTimeout(first)
+          clearInterval(every)
+          if (ingest.owner === owner) ingest.owner = undefined
+        }),
+      )
+    }
 
     if (!options.claude.enabled) return
     const state = cell()

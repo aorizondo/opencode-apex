@@ -837,6 +837,19 @@ const memoryConfigSchema = z.object({
         .default(() => ({ enabled: false, intervalMinutes: 60 })),
     })
     .default(() => ({ claude: { enabled: false, intervalMinutes: 60 } })),
+  // Notes you already have, used as memory. index (default): recall reads the files in place, nothing is copied.
+  // ingest: the librarian processes new or changed files into the wiki through the normal proposal path.
+  sources: z
+    .array(
+      z.object({
+        path: z.string().min(1),
+        glob: z.string().optional(),
+        project: z.string().optional(),
+        mode: z.enum(["index", "ingest"]).default("index"),
+        watch: z.boolean().optional(),
+      }),
+    )
+    .default(() => []),
 })
 
 // Permisos dinámicos (core/grants.ts). ttlDays 0 = sin caducidad; la caducidad es deslizante.

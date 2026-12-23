@@ -29,6 +29,7 @@ import { hiddenSessionModel, registerHiddenAgentAsks } from "./core/hidden-agent
 import { recordAdvisorGrant } from "./core/grants.js"
 import { markForcedAsk } from "./core/forced-ask.js"
 import type { GrantsConfig, RecallConfig } from "./core/config.js"
+import { setLearnReviewer } from "./core/learn-reviewer.js"
 import { createLearnController, defaultLearnState, liveLearnDeps, registerLearn, type LearnController, type LearnSettings } from "./learn.js"
 import { idleOrderWarning } from "./core/learn-proposals.js"
 import { claimForInstance } from "./core/event-claim.js"
@@ -640,6 +641,7 @@ export function register(
           },
         }),
       )
+      setLearnReviewer((input) => learnController!.reviewText(input))
       yield* registerLearn(ctx, learnController, {
         ...(librarianModel ? { librarianModel } : {}),
         ...(config.learn?.wiki?.dir ? { wikiDir: config.learn.wiki.dir } : {}),

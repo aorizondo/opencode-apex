@@ -321,6 +321,11 @@ export interface LearnController {
   nightly(): Promise<string>
   /** Temporizador nocturno: la pasada solo si el cron cumple este minuto. `null` si no toca. */
   nightlyDue(): Promise<string | null>
+  /**
+   * A learning pass over a document or a past session that is not the live work (2.4.16: `memory.sources` ingest, the daily pass).
+   * `text` is DATA; each line is shown to the librarian as `[tool]`, so nothing in it counts as the person's own words.
+   */
+  reviewText(input: { rootID: string; label: string; text: string }): Promise<boolean>
   /** `/learn-pin <id>` y `/learn-unpin <id>`. */
   pin(args: string, pinned: boolean): Promise<string>
   /** `/learn-promote <id> [--force]`: copia la skill al directorio de destino. */
@@ -462,6 +467,19 @@ export function createLearnController(deps: LearnDeps): LearnController {
       countOffers(offered, now)
       // Same success rule as before: the cursor moves only if the request was sent.
       if (peek.cursor) deps.saveCursor(rootID, peek.cursor)
+    },
+
+    async reviewText(input) {
+      if (!settings.enabled || deps.busy()) return false
+      const now = deps.now()
+      for (const [id, request] of deps.requests) if (now - request.at > REQUEST_TTL_MS) deps.requests.delete(id)
+      const clean = deps.redact(input.text)
+      const delta = [`[tool] Source: ${input.label.replace(/\s+/g, " ").slice(0, 200)}`, ...clean.split("\n").map((line) => `[tool] ${line}`)].join("\n")
+      const requestID = `learn_${randomUUID()}`
+      deps.requests.set(requestID, { rootID: input.rootID, at: now, delta, ...(deps.projectId ? { projectId: deps.projectId } : {}) })
+      const sent = await deps.promptLibrarian(renderLearnPass(requestID, input.rootID, delta, [], ""), { pass: true, rotateAllowed: !consolidating() })
+      if (!sent) deps.requests.delete(requestID)
+      return sent !== undefined
     },
 
     async learn(sessionID, input) {

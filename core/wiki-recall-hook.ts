@@ -40,6 +40,7 @@ import {
   selectRecall,
   type ErrorRow,
   type RecallHint,
+  type RecallExtra,
   type RecallIndex,
   type RecallSession,
   type Selection,
@@ -65,6 +66,8 @@ export interface RecallRuntime {
   readonly now?: () => number
   /** Embeddings (WORKBENCH D9, W14). Absent or mode off: lexical recall only, no daemon call. */
   readonly embeddings?: RecallEmbeddings
+  /** Indexed sources (`memory.sources`, mode `index`): what is read in place right now. Absent: wiki only. */
+  readonly extra?: () => RecallExtra | undefined
 }
 
 /** One plugin instance's embedding settings: the mode from config, the daemon client and the workbench switch. */
@@ -220,7 +223,8 @@ function embedOn(): RecallEmbeddings | undefined {
 /** Entries the daemon index holds: every live entry (superseded ones are never indexed). */
 export function indexable(index: RecallIndex): { id: string; text: string }[] {
   return index.entries
-    .filter((entry) => entry.superseded === undefined)
+    // Indexed source files (2.4.16) are read in place and never go to the embedding index.
+    .filter((entry) => entry.superseded === undefined && !entry.path.startsWith("file:"))
     .map((entry) => ({ id: entry.key, text: `${entry.title} ${entry.body}`.slice(0, EMBED_TEXT_CHARS) }))
 }
 
@@ -373,7 +377,7 @@ export function deliverRecall(ctx: Plugin.Context, sessionID: string, rootKey: s
     const session = recallSessionOf(rootKey)
     const now = (runtime.now ?? Date.now)()
     const started = performance.now()
-    const index = loadRecallIndex(runtime.wikiDir)
+    const index = loadRecallIndex(runtime.wikiDir, runtime.extra?.())
     const query = input.query ?? ""
     // Embeddings (shadow / hybrid): the semantic order of this query, with a 300 ms budget. Lexical on any failure.
     const embeddings = query !== "" ? embedOn() : undefined

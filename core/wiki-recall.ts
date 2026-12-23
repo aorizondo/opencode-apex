@@ -76,6 +76,15 @@ export interface RecallFile {
   readonly text: string
   /** File mtime, epoch ms. */
   readonly mtime: number
+  /** Entries already built (an indexed source file, 2.4.16: core/memory-sources.ts). `text` is then unused. */
+  readonly entries?: readonly WikiEntry[]
+}
+
+/** Extra files merged into an index without being copied into the wiki (`memory.sources` in `index` mode). */
+export interface RecallExtra {
+  readonly files: readonly RecallFile[]
+  /** Changes when any of the files does. */
+  readonly signature: string
 }
 
 // ---------------------------------------------------------------------------
@@ -244,7 +253,11 @@ export function buildRecallIndex(files: readonly RecallFile[], mtime = 0): Recal
   const entries: WikiEntry[] = []
   const keys = new Set<string>()
   for (const file of files) {
-    const parsed = file.path.startsWith("log/") ? parseLogEntries(file.path, file.text) : parseEntityEntries(file.path, file.text, file.mtime)
+    const parsed = file.entries
+      ? [...file.entries]
+      : file.path.startsWith("log/")
+        ? parseLogEntries(file.path, file.text)
+        : parseEntityEntries(file.path, file.text, file.mtime)
     for (const entry of parsed) {
       if (keys.has(entry.key)) continue
       keys.add(entry.key)
@@ -274,7 +287,7 @@ const cache = new Map<string, { readonly signature: string; readonly index: Reca
  * count and the sorted relative names, so a deleted or renamed page (which leaves the newest mtime alone)
  * rebuilds the index too. Costs one stat per page per call; texts are read only on a rebuild.
  */
-export function loadRecallIndex(dir: string): RecallIndex {
+export function loadRecallIndex(dir: string, extra?: RecallExtra): RecallIndex {
   const listed: { path: string; file: string; mtime: number; size: number }[] = []
   for (const folder of ["entities", "log"]) {
     for (const name of markdownFiles(join(dir, folder))) {
@@ -287,10 +300,13 @@ export function loadRecallIndex(dir: string): RecallIndex {
       }
     }
   }
-  const mtime = listed.reduce((newest, item) => Math.max(newest, item.mtime), 0)
+  const extraFiles = extra?.files ?? []
+  const mtime = Math.max(listed.reduce((newest, item) => Math.max(newest, item.mtime), 0), ...extraFiles.map((file) => file.mtime))
   // Size joins the key too: an edit that lands in the same mtime tick still changes the signature.
-  const signature = `${mtime}|${listed.length}|${listed.map((item) => `${item.path}:${item.size}:${item.mtime}`).sort().join(",")}`
-  const hit = cache.get(dir)
+  const signature = `${mtime}|${listed.length}|${listed.map((item) => `${item.path}:${item.size}:${item.mtime}`).sort().join(",")}|${extra?.signature ?? ""}`
+  // The index with extra sources is cached apart: wiki-only callers (admin) must not rebuild it on every alternate call.
+  const cacheKey = extra ? `${dir}\u0000+sources` : dir
+  const hit = cache.get(cacheKey)
   if (hit && hit.signature === signature) return hit.index
   const files: RecallFile[] = []
   for (const item of listed) {
@@ -300,8 +316,8 @@ export function loadRecallIndex(dir: string): RecallIndex {
       // unreadable or gone: skipped
     }
   }
-  const index = buildRecallIndex(files, mtime)
-  cache.set(dir, { signature, index })
+  const index = buildRecallIndex([...files, ...extraFiles], mtime)
+  cache.set(cacheKey, { signature, index })
   return index
 }
 
@@ -353,8 +369,8 @@ export function rankEntries(index: RecallIndex, query: string, now: number, limi
 }
 
 /** Ranked search over a wiki dir (what apex_memory_search switches to). */
-export function searchRecall(dir: string, query: string, options: { now?: number; limit?: number } = {}): RankedEntry[] {
-  return rankEntries(loadRecallIndex(dir), query, options.now ?? Date.now(), options.limit ?? 8)
+export function searchRecall(dir: string, query: string, options: { now?: number; limit?: number; extra?: RecallExtra } = {}): RankedEntry[] {
+  return rankEntries(loadRecallIndex(dir, options.extra), query, options.now ?? Date.now(), options.limit ?? 8)
 }
 
 // ---------------------------------------------------------------------------
