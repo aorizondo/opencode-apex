@@ -467,6 +467,8 @@ ignored with a warning.
 | `voice.tts.piper.idleMinutes` | `10` | Minutes without a read before the daemon stops Piper's process. |
 | `voice.tts.model` | unset | **Global config only.** Speech model as `providerID/modelID`, e.g. `google/gemini-3.8-flash-lite-tts`. OpenCode holds the provider key (connect the provider there with `/connect`); apex never sees it. Unset, not connected or failing: nothing is read, and the strip says why (no system-voice fallback). The settings page takes free text; RPC `voice.models` lists the speech models OpenCode offers. |
 | `voice.tts.voice` | unset | Voice of the speech model, when it has several (a name such as `Kore`). Unset: the model's default. |
+| `voice.tts.spanglish` | `"off"` | English terms inside a Spanish read, for the `openai` and `piper` engines. `respell`: spelled as a Spanish speaker says them (see below). |
+| `voice.tts.respell` | `{}` | Your own spellings for `respell`, as term → spelling: `{ "github": "guítjab" }`. They win over the built-in ones. |
 | `voice.tts.voices` | unset | Voice per language for the `model` and `openai` engines, e.g. `{ "es": "ef_dora", "en": "af_heart" }`. Order: a voice named by the call, then `voices[lang]`, then `voice.tts.voice`, then the server's default. |
 | `voice.tts.openai.url` | unset | **Global config only.** Base URL of a server with OpenAI's speech route; apex appends `/v1/audio/speech` (a trailing `/` or `/v1` is fine). `https` only; `http` only for `localhost`, `127.0.0.1` or `[::1]`. Any other URL is refused with a notice. |
 | `voice.tts.openai.model` | `"tts-1"` | The server's model ID for speech, e.g. `kokoro`. |
@@ -519,6 +521,18 @@ Store the same key as an apex credential and name it in `voice.tts.openai.creden
 With `mixed.enabled`, a Spanish part with English terms goes through Kokoro's phoneme routes (`/dev/phonemize`, `/dev/generate_from_phonemes`). A plain Kokoro-FastAPI server takes long phoneme strings only up to its limit, so use `format` `wav`: apex cuts the phonemes into chunks itself and joins the WAV replies. A compressed format (`mp3` or `opus`) on the phoneme route assumes a gateway that re-encodes and re-chunks, so use it only with such a gateway. If `/dev/*` answers 401, 403, 404 or 405, apex reads the part through the plain route and skips `/dev/*` for that server from then on.
 
 A re-encoding gateway can sit in front of the server (any OpenAI-compatible proxy that returns the requested `response_format` and cuts long phoneme requests). Point `voice.tts.openai.url` at the gateway, not at Kokoro.
+### English terms in Spanish replies (`spanglish`)
+
+A voice trained only on Spanish says "commit" or "deploy" badly. With `voice.tts.spanglish` `"respell"`, the Spanish parts of
+a read have their English terms spelled as a Spanish speaker says them before they are synthesized: `commit` → `comít`,
+`docker` → `dóquer`, `timeout` → `táimaut`. It covers about 735 technical terms, worked out from their pronunciation, and
+leaves words that are also Spanish (`error`, `plan`). Whole English sentences still go to the English voice when both voices are set.
+
+It works with any Spanish voice, locally or on a server, through the plain speech route, so `voice.tts.speeds` applies. It
+replaces `voice.tts.openai.mixed` when both are on. Keep `mixed` for Kokoro, which knows the English sounds; use `respell`
+for Piper: measured with `es_MX-claude-high`, speech recognisers understood 80 % of the terms respelled, 66 % as plain text and
+56 % as English phonemes.
+
 ### Read-aloud with Piper (local)
 
 [Piper](https://github.com/OHF-Voice/piper1-gpl) is a neural voice that runs on your machine; nothing leaves it, so there is no consent form and no redaction (as for the system voice). It is licensed GPL-3.0: apex **never bundles, downloads or installs it**. You install it, and apex only starts it as a separate program.

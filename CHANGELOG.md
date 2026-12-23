@@ -5,6 +5,14 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.6] — 2026-12-23
+
+Piper and other Spanish-only voices say English terms the way a Spanish speaker does. Opt-in.
+
+### Added
+- `voice.tts.spanglish` `"respell"` (engines `openai` and `piper`): English terms in the Spanish parts of a read are respelled before synthesis (`commit` → `comít`, `docker` → `dóquer`), about 735 of them, worked out from the built-in pronunciation table (`core/voice/respell.ts`). `voice.tts.respell` adds or changes spellings. It uses the plain speech route, so the server needs no phoneme routes and `voice.tts.speeds` applies; it takes the place of `voice.tts.openai.mixed` when both are on.
+
+
 ## [2.4.5] — 2026-12-23
 
 apex keeps working on OpenCode 2.6.0 and later: a feature this OpenCode cannot run is turned off with one log line instead of taking the plugin down. The advisor's and librarian's sessions share one folder and stay archived.

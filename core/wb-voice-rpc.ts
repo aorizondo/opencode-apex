@@ -31,6 +31,7 @@ import { getActiveCredStore, getCredRedactor } from "./cred.js"
 import type { CredUiPort } from "./cred-ui.js"
 import { serverBytes, serverJson } from "./ui-server.js"
 import { voiceDaemonPort, type VoiceDaemonPort, type VoiceDaemonReply, type VoiceLocalStatus } from "./voice-client.js"
+import { respellSpanish } from "./voice/respell.js"
 import { PIPER_NOTICE, piperVoiceInvalid, piperVoicePaths } from "./voice/piper.js"
 import { VoiceError, assertPcm16, base64ToBytes, baseLang, bytesToBase64 } from "./voice/engine.js"
 import { guessSpeechLang, speakableText, tidyForSpeech, speechLangOf } from "./voice/speakable.js"
@@ -364,10 +365,23 @@ const PHONEME_MAX_CHARS = 500
 /** How many English words' IPA are kept per process (the phonemizer is asked only for the others). */
 const IPA_CACHE_MAX = 2000
 
+/** voice.tts.spanglish "respell": the Spanish parts of an openai or piper read have their English terms respelled. */
+function respells(cfg: VoiceConfig): boolean {
+  return cfg.tts.spanglish === "respell"
+}
+
+/** The text part `index` is synthesized from: respelled when the read asks for it and the part is Spanish. */
+function voicedText(read: Read, index: number): string {
+  const text = read.parts[index] ?? ""
+  if (!respells(read.ctx.cfg) || (read.langs[index] ?? "es") !== "es") return text
+  return respellSpanish(preparedText(text), read.ctx.cfg.tts.respell)
+}
+
 /** The mixed settings of a read (voice.tts.openai.mixed), when it is on. */
 function mixedOf(cfg: VoiceConfig): OpenAiMixed | undefined {
   const mixed = cfg.tts.openai.mixed
-  if (!mixed.enabled) return undefined
+  // Respelled text has no English left to phonemize, and goes through the plain speech route.
+  if (!mixed.enabled || respells(cfg)) return undefined
   return { accent: mixed.accent, english: mixed.english, terms: mixed.terms }
 }
 
@@ -653,11 +667,12 @@ async function speakChain(deps: VoiceDeps, state: ReadState, cfg: VoiceConfig, s
       parts = splitSpeechParts(text, SPEECH_PART_MAX, SPEECH_MODEL_PART_OPTIONS)
       langs = parts.map(() => lang)
     } else {
-      // With mixed reads on, a Spanish read's sentences are each read in their own language (guessSpeechLang); with two
+      // With mixed or respelled reads on, a Spanish read's sentences are each read in their own language (guessSpeechLang); with two
       // Piper voices set, any read's sentences are; any other read is one language.
       const mixed = run.engine === "openai" ? run.openai.mixed : undefined
       const both = run.engine === "piper" && run.piper.voices.es !== undefined && run.piper.voices.en !== undefined
-      const sentenceLang = (sentence: string): "es" | "en" => ((mixed && lang === "es") || both ? guessSpeechLang(sentence, lang) : lang)
+      const spanglish = lang === "es" && (mixed !== undefined || (respells(cfg) && run.engine === "openai" && run.openai.voices.en !== run.openai.voices.es))
+      const sentenceLang = (sentence: string): "es" | "en" => (spanglish || both ? guessSpeechLang(sentence, lang) : lang)
       const segments = splitSpeechLangParts(text, sentenceLang)
       parts = segments.map((segment) => segment.text)
       langs = segments.map((segment) => segment.lang)
@@ -852,7 +867,7 @@ async function generateOpenAiPart(deps: VoiceDeps, read: Read, modelId: string, 
     if (phonemes) return phonemes
   }
   // A mixed read's plain text is prepared as the phoneme route's is (speakableSlashes, em dashes as pauses).
-  const input = target.mixed ? preparedText(text) : text
+  const input = target.mixed ? preparedText(text) : voicedText(read, index)
   const body: OpenAiSpeechBody = { model: modelId, input, response_format: target.format, stream: false }
   const voice = target.voices[lang]
   if (voice) body.voice = voice
@@ -951,7 +966,7 @@ async function generatePiperPart(deps: VoiceDeps, read: Read, run: Extract<Run, 
     command: run.piper.command,
     voices: run.piper.voices,
     lang: read.langs[index] ?? "es",
-    text: read.parts[index] ?? "",
+    text: voicedText(read, index),
     ...(speed === undefined ? {} : { speed }),
     idleMinutes: run.piper.idleMinutes,
   })
