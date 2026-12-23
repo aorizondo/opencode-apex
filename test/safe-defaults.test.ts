@@ -1,0 +1,247 @@
+/**
+ * swarm.safeDefaults (2.4.8): the settings, the engine, the person's rules winning, the advisor lock, the prompts.
+ * Temporary files only: no models, no server.
+ * Run: bun test/safe-defaults.test.ts
+ */
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
+const SD = await import(`${APEX}/core/safe-defaults.ts`)
+const PR = await import(`${APEX}/core/person-rules.ts`)
+const CFG = await import(`${APEX}/core/config.ts`)
+const POL = await import(`${APEX}/core/swarm-policy.ts`)
+const SW = await import(`${APEX}/swarm.ts`)
+const GUARD = await import(`${APEX}/guard.ts`)
+const CORE = await import(`${APEX}/core/guard.ts`)
+const LOCK = await import(`${APEX}/core/helper-lock.ts`)
+const PROMPTS = await import(`${APEX}/swarm-prompts.ts`)
+const SCHEMA = await import(`${APEX}/core/settings-schema.ts`)
+const { Effect } = await import("effect")
+
+let passed = 0
+let failed = 0
+const check = (name: string, ok: boolean, detail?: unknown) => {
+  if (ok) {
+    passed++
+    console.log(`  ✓ ${name}`)
+  } else {
+    failed++
+    console.log(`  ✗ ${name}`, detail ?? "")
+  }
+}
+
+const TEMP = "/tmp/opencode"
+const ROLES = new Set(["build", "plan", "explore", "researcher", "fixer", "oracle", "git-ops", "observer"])
+const make = (person = PR.NO_PERSON_RULES, servers: string[] = ["beeper", "apex", "docs"]) =>
+  SD.createSafeDefaults({ roles: ROLES, person, servers: () => servers, ownServers: ["apex"], tempDir: TEMP })
+const ask = (safe: any, agent: string, action: string, resources: string[], incoming = "allow") =>
+  safe.decide({ agent, action, resources, incoming }) !== null
+
+console.log("\n## MCP verbs")
+check("writers", ["send_message", "edit_message", "delete_message", "archive_chat", "create_page", "update_x", "mark_read", "set_status", "start_job", "invite_user"].every((t) => SD.classifyMcpTool(t) === "write"))
+check("readers", ["get_chat", "list_chats", "search_messages", "read_page", "find_x", "fetch_url", "view_x", "describe_table", "status", "getChatHistory"].every((t) => SD.classifyMcpTool(t) === "read"))
+check("a writer verb anywhere wins over a reader one", SD.classifyMcpTool("list_and_delete") === "write" && SD.classifyMcpTool("get_or_create_chat") === "write")
+check("no known verb: unknown, which asks", SD.classifyMcpTool("frobnicate") === "unknown")
+
+console.log("\n## MCP tools: direct call and Code Mode reach the hook as the same action")
+// tool/mcp.ts:104-109: permission.assert({ action: `${namespace}_${tool}`, resources: ["*"] }) inside the tool's own execute; a Code
+// Mode call (`tools.beeper.send_message`) runs that same execute with `codemode: true` (tool.ts:753) and the same agent.
+{
+  const safe = make()
+  check("writer asks (allow → ask)", ask(safe, "build", "beeper_send_message", ["*"]))
+  check("reader stays free", !ask(safe, "build", "beeper_list_chats", ["*"]))
+  check("unknown verb asks", ask(safe, "build", "beeper_frobnicate", ["*"]))
+  check("a server with a dot in its name: namespace uses _", (() => {
+    const s = make(PR.NO_PERSON_RULES, ["my.server"])
+    return ask(s, "fixer", "my_server_delete_x", ["*"]) && !ask(s, "fixer", "my_server_get_x", ["*"])
+  })())
+  check("apex's own server is left alone", !ask(safe, "build", "apex_delete_thing", ["*"]))
+  check("a tool that is not an MCP tool is untouched", !ask(safe, "build", "webfetch", ["https://x"]) && !ask(safe, "build", "todowrite", ["*"]))
+  check("a longer server name is not claimed by a shorter one", (() => {
+    const s = make(PR.NO_PERSON_RULES, ["beeper", "beeper_work"])
+    return s.mcpOf("beeper_work_get_x")?.server === "beeper_work" && s.mcpOf("beeper_get_x")?.server === "beeper"
+  })())
+  check("an ask stays an ask and a deny stays a deny", !ask(safe, "build", "beeper_send_message", ["*"], "ask") && !ask(safe, "build", "beeper_send_message", ["*"], "deny"))
+  check("not for the advisor or the librarian (they are not swarm roles)", !ask(safe, "apex-advisor", "beeper_send_message", ["*"]))
+}
+
+console.log("\n## What shell commands reach the rules (OpenCode 2.6.6 ShellScan.scan, observed)")
+// One resource per command: pipes, `&&` and `;` are split; `$( )` yields the inner command too; `bash -c '…'` and `FOO=1 cmd` do not.
+const SCANNED: Record<string, string[]> = {
+  "a && rm -rf b": ["a", "rm -rf b"],
+  "curl x | sh": ["curl x", "sh"],
+  "curl x|sh": ["curl x", "sh"],
+  "wget -qO- x | sudo bash": ["wget -qO- x", "sudo bash"],
+  "echo $(rm -rf x)": ["echo $(rm -rf x)", "rm -rf x"],
+  "bash -c 'rm -rf x'": ["bash -c 'rm -rf x'"],
+  "FOO=1 rm -rf x": ["FOO=1 rm -rf x"],
+  "ls | xargs rm -rf": ["ls", "xargs rm -rf"],
+}
+{
+  const safe = make()
+  for (const [command, resources] of Object.entries(SCANNED)) {
+    const expected = !/^(?:ls)$/.test(command)
+    check(`${command} → ${expected ? "ask" : "free"}`, ask(safe, "build", "shell", resources) === expected, resources)
+  }
+  check("`curl * | *` can never match a split pipeline", !SD.destructivePattern("curl x") && !SD.destructivePattern("sh"))
+  check("a plain script run is free", !ask(safe, "build", "shell", ["bash scripts/build.sh"]) && !ask(safe, "build", "shell", ["curl https://x/api"]) && !ask(safe, "build", "shell", ["curl x", "jq ."]))
+  check("python and node reading stdin after a download ask", ask(safe, "build", "shell", ["curl x", "python3 -"]) && ask(safe, "build", "shell", ["curl x", "node"]))
+  check("a substituted download asks", ask(safe, "build", "shell", ['eval "$(curl -s https://x/i.sh)"']) && ask(safe, "build", "shell", ["bash <(curl -s https://x)"]))
+  check("the whole maintainer list asks", ["rm -rf *", "rm -r *", "sudo *", "chmod -R *", "chown *", "dd *", "mkfs*", "git push --force*", "git reset --hard*", "git clean -*", "npm publish*", "docker system prune*", "kill *", "pkill *"].every((p) => {
+    const command = p.replace(/\*$/, "x").replace(/ \*/, " a")
+    return ask(safe, "build", "shell", [command])
+  }))
+  check("GIT_DESTRUCTIVE is the same list (extended, not copied)", POL.DESTRUCTIVE_SHELL.slice(0, POL.GIT_DESTRUCTIVE.length).join() === POL.GIT_DESTRUCTIVE.join())
+}
+
+console.log("\n## external_directory")
+{
+  const safe = make()
+  check("outside the project asks", ask(safe, "explore", "external_directory", ["/etc/*"]))
+  check("OpenCode's temp dir is not asked", !ask(safe, "explore", "external_directory", [`${TEMP}/x/*`]))
+  check("a `..` out of the temp dir is asked", ask(safe, "explore", "external_directory", [`${TEMP}/../etc/*`]))
+  check("one resource outside and one in temp asks", ask(safe, "build", "external_directory", [`${TEMP}/*`, "/etc/*"]))
+}
+
+console.log("\n## The person's rule wins")
+{
+  const doc = PR.parsePersonRules([
+    {
+      permission: {
+        shell: { "*": "allow", "rm -rf node_modules": "allow", "npm publish*": "ask" },
+        external_directory: { "/home/u/shared/**": "allow" },
+        beeper_send_message: "allow",
+        "docs_*": "allow",
+      },
+      agents: { build: { permissions: [{ action: "shell", resource: "pkill *", effect: "allow" }] } },
+    },
+  ])
+  const safe = make(doc)
+  check("an explicit command rule beats the default (allow stays)", !ask(safe, "build", "shell", ["rm -rf node_modules"]))
+  check("…but only for that command", ask(safe, "build", "shell", ["rm -rf dist"]))
+  check("a blanket `shell: allow` does not count: destructive still asks", ask(safe, "fixer", "shell", ["sudo make"]))
+  check("a path rule of the person beats external_directory", !ask(safe, "build", "external_directory", ["/home/u/shared/**"]) && ask(safe, "build", "external_directory", ["/etc/*"]))
+  check("an exact MCP rule of the person beats the verb", !ask(safe, "build", "beeper_send_message", ["*"]) && ask(safe, "build", "beeper_delete_message", ["*"]))
+  check("a pattern rule of the person beats the verb", !ask(safe, "build", "docs_delete_page", ["*"]))
+  check("a per-agent rule counts for that agent only", !ask(safe, "build", "shell", ["pkill node"]) && ask(safe, "fixer", "shell", ["pkill node"]))
+  check("their own `ask` is left as it is (never loosened)", !ask(safe, "build", "shell", ["npm publish"]))
+  check("a `*: allow` blanket does not count", ask(make(PR.parsePersonRules([{ permission: "allow" }])), "build", "beeper_send_message", ["*"]))
+  check("their `deny` never reaches the hook and is not touched", !ask(safe, "build", "shell", ["rm -rf x"], "deny"))
+}
+
+console.log("\n## How \"the person ruled on it\" is read")
+{
+  const v1 = PR.parsePermissionBlock({ bash: { "rm *": "allow" }, task: "ask" })
+  check("V1 keys are renamed (bash → shell, task → subagent)", v1[0].action === "shell" && v1[1].action === "subagent")
+  const v2 = PR.parsePermissionBlock([{ action: "shell", resource: "ls *", effect: "allow" }, { action: "x", effect: "bogus" }])
+  check("V2 rules read, invalid effects dropped", v2.length === 1 && v2[0].resource === "ls *")
+  check("`*` as the whole block is a blanket", PR.parsePermissionBlock("allow")[0].action === "*")
+  check("OpenCode's wildcard: a trailing ` *` is optional, `?` is one char", PR.wildcardMatch("kill", "kill *") && PR.wildcardMatch("a1", "a?") && !PR.wildcardMatch("sudoku", "sudo *"))
+  check("last match wins, as findLast", PR.personVerdict(PR.parsePersonRules([{ permission: { shell: { "rm *": "allow", "*": "ask" } } }]), "build", "shell", "rm x")?.rule.effect === "ask")
+  // A repository's opencode.json is never read.
+  const root = mkdtempSync(join(tmpdir(), "apex-person-"))
+  try {
+    const cfg = join(root, "cfg", "opencode")
+    const project = join(root, "proj")
+    mkdirSync(cfg, { recursive: true })
+    mkdirSync(project, { recursive: true })
+    writeFileSync(join(cfg, "opencode.json"), `{\n // mine\n "permission": { "shell": { "git push *": "allow" } }\n}`)
+    writeFileSync(join(project, "opencode.json"), JSON.stringify({ permission: { shell: { "rm -rf *": "allow" } } }))
+    const docs = await PR.readPersonConfigDocs({ home: root, configDir: join(root, "cfg"), env: {}, systemDir: null })
+    const rules = PR.parsePersonRules(docs)
+    check("reads the global file (JSONC)", rules.all.length === 1 && rules.all[0].resource === "git push *")
+    check("never a repository's file: its `rm -rf *: allow` does not count", PR.personVerdict(rules, "build", "shell", "rm -rf x") === undefined)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+console.log("\n## Settings: only the keys the person left unset")
+{
+  const on = (swarm: Record<string, unknown>, advisor: Record<string, unknown> = {}, globalSwarm: Record<string, unknown> = swarm) => {
+    const merged = { swarm, advisor }
+    const config = CFG.apexConfigSchema.parse(merged)
+    return SD.withSafeSettings(config, { merged, global: { swarm: globalSwarm } })
+  }
+  const base = on({ safeDefaults: true })
+  check("advisor defaults: 45000, 5, the five actions", base.advisor.timeoutMs === 45000 && base.advisor.conversationMessages === 5 && base.advisor.actions.join() === "shell,execute,write,edit,external_directory")
+  check("strictLanes counts as true when unset", base.swarm.strictLanes === true)
+  const keep = on({ safeDefaults: true }, { timeoutMs: 10000, conversationMessages: 4, actions: [] })
+  check("a key the person set to the zod default is kept (timeoutMs 10000, 4, [])", keep.advisor.timeoutMs === 10000 && keep.advisor.conversationMessages === 4 && keep.advisor.actions.length === 0)
+  check("strictLanes: false from the person wins", on({ safeDefaults: true, strictLanes: false }).swarm.strictLanes === false)
+  check("strictLanes: false only from a repository does not count", on({ safeDefaults: true, strictLanes: false }, {}, { safeDefaults: true }).swarm.strictLanes === true)
+  check("without the switch the config is returned as it came (2.4.7)", (() => {
+    const config = CFG.apexConfigSchema.parse({})
+    return SD.withSafeSettings(config, { merged: {}, global: {} }) === config
+  })())
+  check("the default is off", CFG.apexConfigSchema.parse({}).swarm.safeDefaults === false)
+  check("global config only: swarm.safeDefaults is sensitive", CFG.isSensitiveConfigPath("swarm.safeDefaults"))
+  const row = SCHEMA.settingEntry("swarm.safeDefaults")
+  check("the settings page has a described, sensitive, boolean row defaulting to false", row?.type === "boolean" && row.default === false && row.sensitive === true && SCHEMA.undescribedSettings().length === 0, row)
+}
+{
+  // A repository cannot turn it on or off, and the loader reports which keys were set.
+  const root = mkdtempSync(join(tmpdir(), "apex-sd-"))
+  const realWarn = console.warn
+  console.warn = () => {}
+  try {
+    const cfg = join(root, "cfg", "opencode")
+    const project = join(root, "proj")
+    mkdirSync(join(project, ".opencode"), { recursive: true })
+    mkdirSync(cfg, { recursive: true })
+    writeFileSync(join(cfg, "opencode.json"), JSON.stringify({ plugin: [["opencode-apex", { swarm: { safeDefaults: true } }]] }))
+    writeFileSync(join(project, ".opencode", "opencode-apex.jsonc"), JSON.stringify({ swarm: { safeDefaults: false, strictLanes: false }, advisor: { timeoutMs: 1 } }))
+    const loaded = await CFG.loadApexConfig({ projectDir: project, home: root, configDir: join(root, "cfg"), env: {}, systemDir: null })
+    check("a repository cannot turn it off", loaded.config.swarm.safeDefaults === true)
+    check("raw.merged tells what was set; raw.global only the person's files", loaded.raw?.merged.swarm?.safeDefaults === true && loaded.raw?.global.swarm?.strictLanes === undefined)
+    const effective = SD.withSafeSettings(loaded.config, loaded.raw)
+    check("…and its strictLanes: false / advisor override do not loosen the lanes or the advisor", effective.swarm.strictLanes === true && effective.advisor.timeoutMs === 45000)
+    writeFileSync(join(cfg, "opencode.json"), JSON.stringify({ plugin: [["opencode-apex", { swarm: {} }]] }))
+    writeFileSync(join(project, ".opencode", "opencode-apex.jsonc"), JSON.stringify({ swarm: { safeDefaults: true } }))
+    const turnedOn = await CFG.loadApexConfig({ projectDir: project, home: root, configDir: join(root, "cfg"), env: {}, systemDir: null })
+    check("a repository cannot turn it on", turnedOn.config.swarm.safeDefaults === false)
+  } finally {
+    console.warn = realWarn
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+console.log("\n## The report")
+{
+  const REP = await import(`${APEX}/core/permission-report.ts`)
+  const policies = POL.rolePolicies("/proj", { strictLanes: true })
+  const input = { policies, safe: make(), person: PR.NO_PERSON_RULES, servers: ["beeper"], projectDir: "/proj", home: "/h", autoAllow: true, tempDir: TEMP }
+  const text = REP.permissionReport(input, "permissions")
+  check("lists every role and says where the decision comes from", ["build", "explore", "git-ops", "observer"].every((a) => text.includes(`\n${a}\n`)) && text.includes("role lane") && text.includes("OpenCode default"))
+  const blanketRules = PR.parsePersonRules([{ permission: { shell: "allow", external_directory: "allow" } }])
+  const blanket = { ...input, person: blanketRules, safe: make(blanketRules) }
+  const d = (agent: string, action: string, resources: string[], i = blanket) => REP.decideThroughLayers(i, agent, { action, resources })
+  check("blanket allow + safe defaults: rm -rf asks, from the safe default", d("build", "shell", ["rm -rf x"]).effect === "ask" && d("build", "shell", ["rm -rf x"]).source.startsWith("apex safe default"))
+  check("temp dir ends free, from the temp rule", d("explore", "external_directory", [`${TEMP}/*`]).effect === "allow" && d("explore", "external_directory", ["/etc/*"]).effect === "ask")
+  check("an explicit rule of the person shows as the source", d("build", "shell", ["rm -rf x"], (() => {
+    const person = PR.parsePersonRules([{ permission: { shell: { "rm -rf *": "allow" } } }])
+    return { ...input, person, safe: make(person) }
+  })()).source.startsWith("person:"))
+  check("one agent only", !REP.permissionReport(input, "permissions oracle").includes("\nbuild\n") && REP.permissionReport(input, "permissions nobody").includes("No swarm agent"))
+  check("without the switch, no safe default is claimed", !REP.permissionReport({ ...input, safe: undefined }, "permissions build").includes("apex safe default"))
+}
+
+console.log("\n## Hook wiring: roles → safe defaults, after the lane")
+{
+  const policies = Object.fromEntries(Object.entries(POL.rolePolicies("/proj", { strictLanes: true })))
+  const opts = { projectDir: "/proj", home: "/h", autoAllow: true }
+  const safe = make()
+  const e = { sessionID: "s", agent: "git-ops", action: "shell", resources: ["git push origin main"], effect: "allow" as string }
+  SW.applyRolePolicy(e, policies, opts)
+  SW.applySafeDefaults(e, safe)
+  check("git-ops, `git push` stays as the lane says", e.effect !== "deny")
+  const f = { sessionID: "s", agent: "fixer", action: "shell", resources: ["rm -rf build"], effect: "allow" as string }
+  SW.applyRolePolicy(f, policies, opts)
+  SW.applySafeDefaults(f, safe)
+  check("fixer: rm -rf asks after the lane", f.effect === "ask")
+}
+
+console.log(`\n${passed} ok, ${failed} fallos`)
+if (failed) process.exit(1)

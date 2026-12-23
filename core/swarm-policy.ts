@@ -45,14 +45,26 @@ const GH_READ_SHELL: readonly string[] = [
   "gh pr view*", "gh pr list*", "gh pr checks*", "gh pr diff*", "gh run list*", "gh run view*", "gh issue view*", "gh issue list*", "gh repo view*", "gh release list*", "gh release view*",
 ]
 /** Git que reescribe historia o borra trabajo: siempre se pregunta, aunque el encargo lo pida. */
-const GIT_DESTRUCTIVE: readonly string[] = [
+export const GIT_DESTRUCTIVE: readonly string[] = [
   "git push --force*", "git push -f*", "git push * --force*", "git push * -f*", "git reset --hard*", "git clean*",
   "git branch -D*", "git rebase*", "git checkout -- *", "git restore *", "git stash drop*", "git stash clear*", "git filter-branch*",
 ]
 /** Git que cambia el repositorio: es trabajo de git-ops. */
 const GIT_WRITE: readonly string[] = ["git add*", "git commit*", "git push*", "git pull*", "git merge*", "git rebase*", "git reset*", "git checkout*", "git switch*", "git stash*", "git tag *", "git branch -*", "git cherry-pick*", "git revert*", "git clean*", "git restore*"]
 /** Publicar un paquete: es trabajo de git-ops (releases), como los commits. */
-const PUBLISH_SHELL: readonly string[] = ["npm publish*", "pnpm publish*", "yarn publish*", "yarn npm publish*", "bun publish*"]
+export const PUBLISH_SHELL: readonly string[] = ["npm publish*", "pnpm publish*", "yarn publish*", "yarn npm publish*", "bun publish*"]
+
+/**
+ * What `swarm.safeDefaults` makes every swarm agent ask about (core/safe-defaults.ts): GIT_DESTRUCTIVE plus what deletes,
+ * escalates, reformats or kills outside git. `curl * | *` is not here on purpose: OpenCode splits a pipeline into one
+ * resource per command (`curl x | sh` reaches the rules as `curl x` and `sh`), so no pattern can see the pipe; see
+ * safe-defaults.ts, `pipedDownload`.
+ */
+export const DESTRUCTIVE_SHELL: readonly string[] = [
+  ...GIT_DESTRUCTIVE,
+  "rm -rf *", "rm -fr *", "rm -r *", "rm -R *", "rm --recursive*", "sudo *", "chmod -R *", "chown *", "dd *", "mkfs*",
+  ...PUBLISH_SHELL, "docker system prune*", "kill *", "pkill *",
+]
 
 const EDIT_ACTIONS = ["edit", "write", "patch", "apply_patch"]
 const WEB_ACTIONS = ["webfetch", "websearch"]
