@@ -688,6 +688,19 @@ const idleCompactConfigSchema = z.object({
   afterMinutes: z.number().positive().default(50),
   // Tamaño del contexto del último mensaje completado (entrada + caché + salida); sin recuento, compacta igual.
   minContextTokens: z.number().int().nonnegative().optional(),
+  // "eager" (default, the 2.4.8 behaviour): compacts after `afterMinutes` idle, always. "hold": prepares the summary in a
+  // copy of the session shortly before the prompt cache expires, holds it, and applies it only if the person comes back
+  // with a cold cache (core/hold-compactor.ts). `afterMinutes` and `minContextTokens` belong to "eager" only.
+  mode: z.enum(["eager", "hold"]).default("eager"),
+  // Only for "hold": nothing is prepared for a context smaller than this (tokens of the last completed response).
+  minTokens: z.number().int().positive().default(100_000),
+  // Only for "hold": how long the provider keeps the prompt cache, in minutes. Unset: the model's own `cache.ttl`, else 60.
+  cacheMinutes: z.number().positive().optional(),
+  // Only for "hold": "resume" applies the held summary when the person comes back with a cold cache (before their message is
+  // processed); "expiry" is the fallback: apply it when the cache expires, whether or not the person is back.
+  applyOn: z.enum(["resume", "expiry"]).default("resume"),
+  // Only for "hold": summaries prepared per UTC day and process (each costs a model call over the whole context).
+  maxSummariesPerDay: z.number().int().min(0).default(6),
 })
 
 // Memory sync (memory-sync.ts, docs/MEMORY-SYNC.md): keeps the wiki in a git repo the person chooses.

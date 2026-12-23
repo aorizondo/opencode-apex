@@ -5,9 +5,15 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
-OpenCode's `compaction` agent can use the fast tier.
+Idle compaction can be prepared while the session is idle and applied only if it is worth it.
 
 ### Added
+- `idleCompact.mode: "hold"` (default `"eager"`: exactly the 2.4.8 behaviour). Shortly before the prompt cache expires (90 % of its life) a copy of an idle root session with at least `idleCompact.minTokens` (100000) tokens writes the summary with OpenCode's own template and the session's own model, so it reads the warm cache. The summary is **held** in memory and the session does not change. You come back with a warm cache: it is discarded. You come back with a cold cache: it is applied before your message is processed (a `prompt` hook asks for a steered compaction, which OpenCode runs ahead of any prompt, and the `compaction` hook hands it the held text, so no model call is made). Any other compaction of that session (automatic, `/compact`) is served from it too. See [docs/CONFIG.md](docs/CONFIG.md#idle-compact) for the order, the boundary, what discards it and what was not verified live.
+- The held summary is tied to the history it covers (last message id, count, hash of the ids, model, no revert) and discarded on any change: revert, edit, another compaction, model switch, archive, new messages before the boundary. Messages after the boundary are kept verbatim (`keepID`). An empty, much too short, errored or not-a-summary reply is discarded and counted. Held text goes through the redaction apex uses for anything it stores, lives only in memory, and does not survive a server restart.
+- Cost guard: one summary per idle period, `idleCompact.maxSummariesPerDay` (6), one instance prepares, a log line with the tokens it cost and whether it was used; counters `prepared`, `used`, `discarded`, `fallback`, `summaryTokens` in the `idleCompact` tour stats.
+- `idleCompact.cacheMinutes` (cache life when the model does not say; otherwise the model's `cache.ttl`, else 60) and `idleCompact.applyOn: "expiry"` (fallback: apply when the cache expires instead of when you return).
+- Nothing is prepared while OpenCode's own experimental `idle_compaction` flag is on (read from the server's `OPENCODE_FLAGS` and `GET /api/config`); if it cannot be read, nothing is prepared.
+- With learning on, its dump runs before the summary (bounded by `advisor.learn.beforeCompact.timeoutMinutes`), and the compaction that follows skips its own.
 - After any compaction, one ephemeral note lists the session's own subagents and background jobs still running, in the same block as the plan recite (`core/open-work.ts`); nothing when none are open.
 - `swarm.compactionAgent` (opt-in, own key): OpenCode's `compaction` agent runs on the `fast` tier when you gave it no model. See [docs/SWARM.md](docs/SWARM.md#the-compaction-agent-swarmcompactionagent-opt-in).
 
