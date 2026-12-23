@@ -292,6 +292,12 @@ model spends no turns maintaining it. Design: [docs/design/PLAN.md](design/PLAN.
 - `reminderEvery` (integer ≥ 0, default `6`): a root session with an open plan and no subagent delegation is reminded
   to update the plan every N root turns; the note rides the next turn, never wakes the model. `0` = never.
 
+- 2.4.12 keys, all off by default (a 2.4.11 config behaves the same, and the prompts do not change while they are off):
+  - `checks` (default `false`, **global config only**: it runs commands). A step may carry `files` and `check`, a shell command that proves it done. At the end of the turn apex runs the checks of the steps whose files were edited or that were marked done, without the model: pass → verified; fail → the step reopens with the last lines of the output (redacted) in the recitation, and the agent is woken once. A check goes through the same permission path as a shell command the agent runs itself, under the rules of the agent that wrote it; a check that those rules deny or would ask about is not run (the step says why). It comes only from the plan the agent wrote, never from a project file. One at a time per session, never while the session runs again, killed with its children at the timeout, and a failing check is not rerun until a file of the step changes.
+  - `checkTimeoutSec` (5–600, default `120`, global config only): how long a check may run.
+  - `progress` (default `false`): an edit (`write`, `edit`, `patch`) on a pending step's `files` moves it to in progress.
+  - `todoAlias` (default `false`): registers a `todowrite` tool (OpenCode's input shape) that keeps the plan, so models that know `todowrite` use it and OpenCode's own sidebar shows the list. Not registered when OpenCode's own is on (`experimental.todo`): one log line says so. Mapping in [PLAN.md](design/PLAN.md#todowrite-alias-2412).
+  - `bar` (default `false`): apex's Plan bar in the TUI sidebar (goal, steps with state, `verified`, `NEEDS`, ready steps, elapsed time). Needs `modules.ui`; it draws nothing while the session has no plan, and refreshes on the `plan.updated` event.
 - The agent registers the list once with `apex_plan_set` (goal + steps with their specialist). With the swarm on, the
   orchestrator's prompt tells it to.
 - Delegations start with `[step N]`; apex reads it on the `subagent` call and moves the step `pending → in-progress →

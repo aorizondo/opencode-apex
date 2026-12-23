@@ -5,6 +5,21 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.12] — 2026-12-23
+
+The plan gets closer to replacing OpenCode's todo list. Everything new is opt-in; a 2.4.11 config behaves the same and the prompts do not change while the keys are off. The step checks and the `todowrite` alias were checked live on OpenCode 2.6.7.
+
+### Added
+- **Steps with a check** (`plan.checks`, global config only). A step may carry `files` and `check` (a shell command). At the end of the turn apex runs the checks of the steps whose files changed or that were marked done, with no model: pass → verified; fail → the step reopens with the redacted tail in the recitation. The check runs through the shell tool with the permission rules of the agent that wrote it (the same path as its own commands); a denied or `ask` check is not run and the step says so. One at a time per session, never while the session runs again, a timeout (`plan.checkTimeoutSec`, default 120) kills it with its children, no rerun until a step file changes, never taken from a project file.
+- A failed check wakes the model only for a step it had called done, and at most 3 times in a row; after that it is told to ask the person. Work in progress may fail its check quietly.
+- **Progress without the model** (`plan.progress`): an edit on a pending step's `files` moves it to in progress.
+- **`todowrite` alias** (`plan.todoAlias`): `todowrite` with OpenCode's input shape, kept over the plan. A flat list merges into the tree without dropping steps, links, checks or verified states. A subagent's list never touches the plan of its root. Not registered when OpenCode's own is on.
+- **Plan bar** (`plan.bar`, TUI): goal, steps with state, active child, ready steps and elapsed time in the sidebar. Desktop has no bar yet.
+- `plan.view` steps carry `check`; its reply carries `bar`.
+
+### Changed
+- `plan.ts` split into `core/plan-*.ts` modules, no behaviour change.
+
 ## [2.4.11] — 2026-12-23
 
 A Live output view for the shell commands of a session and its subagents, while they run. Server side checked live on OpenCode 2.6.7.

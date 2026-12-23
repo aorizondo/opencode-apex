@@ -205,6 +205,35 @@ whether to continue or explain why it stops. Done in code, with no extra call.
 - `plan`: number the steps in a stable way, with the specialist and the parallel group, so that
   `apex_plan_set` takes them as they are.
 
+## 2.4.12: checks, progress, todowrite alias, bar
+
+All opt-in (`plan.checks`, `plan.progress`, `plan.todoAlias`, `plan.bar`); with them off nothing changes, tool definitions and prompts included.
+
+### Checks (`plan.checks`, global config only)
+
+Who is told: a failure wakes the model only when it had marked the step delivered, and at most 3 times in a row for the
+same check (`fails` on the step; a pass or another command clears it). Any other failure, and a check that did not run,
+rides the next turn as a silent note.
+- A step carries `files` (globs or paths) and `check` (shell command). `check` is written by the agent through `apex_plan_set`/`update`; the tool records the author (`sessionID` and agent) from its own context, never from the input. A check never comes from a project file.
+- Dirty: an edit tool (`write`, `edit`, `patch`, `apply_patch`) whose path matches a step's `files` marks that step. At the end of the turn (`session.execution.succeeded`, after OpenCode wrote idle) apex runs the checks of dirty steps and of steps marked delivered without a result.
+- Authorisation: `core/plan-checks.ts` finds the `shell` tool in `ctx.tool.list()` and calls `execute` with the author's `sessionID` and agent. The shell tool evaluates `agent.permissions` + `session.permissions` and runs the `permission.evaluate` hooks (guard.ts, advisor, grants) exactly as for the agent's own command. `deny` → not run, the step says "Permission denied: shell". `ask` → a pending request with `source.id` equal to the call is seen by a watcher, the call is aborted and the step says the rules ask for approval; a check never waits for an answer. The call has `automation` set, so a timeout stops the command (it does not move to the background) and the shell is killed with its children.
+- Limits: one check at a time per root; a session that starts running again aborts the check in flight (the step stays due); no rerun of a failed check until a file of the step is edited again; timeout `plan.checkTimeoutSec`.
+- Result: pass → `verified`; fail/timeout → a delivered step reopens as in progress, the last lines of output (redacted) go in the recitation and the agent is woken once with them; not-run is queued as a note for the next turn.
+
+### Progress (`plan.progress`)
+An edit on the `files` of a pending leaf step moves it to in progress. A child linked with `[step N]` works as before: its states come from the child session's events (`session.execution.started/succeeded`). With OpenCode's `experimental.subagent_join` the child's report waits for its background jobs, but `session.execution.succeeded` is still published at the end of the child's own turn, and the existing code marks the step delivered on that event: so it does **not** wait for the held report (read from OpenCode's source, not exercised live). Left unchanged on purpose; the report itself arrives as `session.inbox.enqueued` with `metadata.source === "subagent"`, which stuck-rules and maintenance already use.
+
+### `todowrite` alias (2.4.12)
+Input `{ todos: [{ content, status }] }` with `pending | in_progress | completed | cancelled`; output `{ todos }`, as OpenCode's tool. OpenCode's TUI sidebar shows the `input.todos` of the latest completed call named `todowrite`, so the sidebar shows what the model sent, and the plan keeps the truth. Registered outside Code Mode (the sidebar only reads direct calls). Mapping a flat list onto the tree (`core/plan-todo.ts`):
+1. Items match steps by title (case, spacing and final punctuation ignored); each step is used once, in order.
+2. A matched step takes the item's status (pending↔pending, in_progress↔in-progress, completed↔delivered, cancelled↔skipped), except that a flat pending/in_progress never overrides `blocked`, `failed` or an in-progress step with a child session. Completed and cancelled always apply.
+3. An unmatched item becomes a new root step after the previous item's step.
+4. A step missing from the list is dropped only if plain: pending, no parent, children or dependencies either way, no `files`, `check`, child, attempt, verified note or check result. Anything else is kept (a leaf may only leave through `cancelled`).
+5. Nothing else changes. No plan, or a finished plan: a new plan, goal = the in-progress item or the first. Open work reopens a closed plan. Read back: `blocked` and `failed` read as pending.
+
+### Plan bar (`plan.bar`)
+TUI `sidebar.content` slot (`client/tui-plan.tsx`, rows from `gui/plan-bar-model.ts`). The server says in `plan.view` whether it is on; the bar refreshes on `plan.updated`; a 1 s clock runs only while a step is in progress. Off by default: it adds a block to existing users' sidebar. Desktop: not built; the GUI contract has `window.right` and `session.panel.end` slots, neither checked against a real window.
+
 ## Measurement
 
 Before fixing the default value, with the swarm on:

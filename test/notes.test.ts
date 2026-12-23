@@ -4,7 +4,7 @@
  * Run: bun test/notes.test.ts
  */
 import { Effect } from "effect"
-import { readFileSync } from "node:fs"
+import { readFileSync, readdirSync } from "node:fs"
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 
@@ -317,7 +317,12 @@ console.log("\n## Registration paths (source code)")
 {
   const advisor = readFileSync(`${APEX}/advisor.ts`, "utf8")
   const index = readFileSync(`${APEX}/index.ts`, "utf8")
-  const plan = readFileSync(`${APEX}/plan.ts`, "utf8")
+  // plan.ts is split into core/plan-*.ts (2.4.12): the close note lives in plan-tracking.ts.
+  const plan = readdirSync(`${APEX}/core`)
+    .filter((name) => /^plan-.*\.ts$/.test(name))
+    .map((name) => readFileSync(`${APEX}/core/${name}`, "utf8"))
+    .concat(readFileSync(`${APEX}/plan.ts`, "utf8"))
+    .join("\n")
   check("registerNotes is called once, from index.ts", index.split("registerNotes(ctx)").length === 2 && !advisor.includes("registerNotes("))
   check("registerNotes: with plan or advisor", index.includes("if (planOn || moduleConfigs.advisor.enabled)"))
   check("plan close: sendNote in idle mode", plan.includes(`kind: "plan"`) && plan.includes(`mode: "idle"`) && !plan.includes("sessionID: sid as never,\n                text: await noteFor("))

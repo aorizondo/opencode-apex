@@ -39,6 +39,7 @@ import {
   type PlanViewOutput,
   type PlanViewStep,
 } from "../rpc-ui.js"
+import { barRows, type BarRow } from "../gui/plan-bar-model.js"
 
 type Context = Plugin.Context
 
@@ -250,10 +251,14 @@ export function setupPlan(ctx: Context): () => void {
     setViews(rootID, "view", reconcile(view, { key: "id", merge: true }))
   }
 
+  // plan.bar: lo dice el servidor en cada respuesta de plan.view (no se sondea nada aparte).
+  const [barOn, setBarOn] = createSignal(false)
+
   /** Pide la vista de la raíz y la aplica. Un fallo se lanza al llamador. */
   async function refresh(rootID: string): Promise<PlanView | null> {
     const out = (await apex()["plan.view"]({ sessionID: rootID }, { location: ctx.location })) as PlanViewOutput
     if (out.error) throw new Error(out.error)
+    setBarOn(out.bar === true)
     const view = out.plan ?? null
     applyView(rootID, view)
     return view
@@ -355,6 +360,49 @@ export function setupPlan(ctx: Context): () => void {
   const offFooter = ctx.ui.slot({
     append: "prompt.footer.status",
     render: (input) => <PlanFooter sessionID={input.sessionID} />,
+  })
+
+  // --- Barra del plan (plan.bar, 2.4.12) ------------------------------------------------
+  // Slot `sidebar.content` (desde OpenCode 2.6.0). Compacta: junto a la conversación. Invisible sin plan o con el
+  // ajuste apagado. Se refresca con `plan.updated` (el mismo evento y el mismo store que el panel y el pie); el
+  // reloj es una señal de 1 s que solo corre mientras hay un paso en curso.
+
+  function PlanBar(props: { sessionID: string }) {
+    const root = (): string => ctx.data.session.root(props.sessionID)
+    createEffect(on(root, (rootID) => void refresh(rootID).catch(() => undefined)))
+    const [tick, setTick] = createSignal(Date.now())
+    const entry = (): Entry | null | undefined => views[root()]
+    const live = (): boolean => !!entry()?.view.steps.some((step) => step.status === "in-progress") && entry()?.view.closedAt === undefined
+    createEffect(() => {
+      if (!barOn() || !live()) return
+      const timer = setInterval(() => setTick(Date.now()), 1000)
+      onCleanup(() => clearInterval(timer))
+    })
+    const rows = createMemo((): BarRow[] | null => {
+      const current = entry()
+      if (!barOn() || !current) return null
+      const view = current.view
+      // Server time: local clock offset corrected, as in the panel.
+      return barRows({ ...view, now: view.closedAt === undefined ? tick() + current.offset : view.now }, 34)
+    })
+    const toneColor = (tone: BarRow["tone"]): string => {
+      const text = ctx.theme.text
+      return tone === "good" ? text.feedback.success.base : tone === "bad" ? text.feedback.error.base : tone === "warn" ? text.feedback.warning.base : tone === "active" ? text.action.primary.focused : tone === "muted" ? text.muted : text.base
+    }
+    return (
+      <Show when={rows()}>
+        {(list: () => BarRow[]) => (
+          <box flexDirection="column" flexShrink={0} paddingTop={1}>
+            <For each={list()}>{(row) => <text fg={toneColor(row.tone)}>{row.text}</text>}</For>
+          </box>
+        )}
+      </Show>
+    )
+  }
+
+  const offBar = ctx.ui.slot({
+    append: "sidebar.content",
+    render: (input) => <PlanBar sessionID={input.sessionID} />,
   })
 
   // --- Panel lateral -----------------------------------------------------------------
@@ -726,6 +774,7 @@ export function setupPlan(ctx: Context): () => void {
   }))
 
   return () => {
+    offBar()
     offFooter()
     offPanel()
     if (typeof unsubscribe === "function") (unsubscribe as () => void)()

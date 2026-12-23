@@ -757,7 +757,7 @@ export function register(
           if (!sid) return { error: "missing sessionID" }
           const rootID = await resolveRootSessionID(ctx, sid)
           const plan = planFromRecord(readRecord(rootID))
-          return { rootID, plan: liveView(plan, rootID, planDetailInfo(plan)) }
+          return { rootID, plan: liveView(plan, rootID, planDetailInfo(plan)), bar: workbench.config().plan?.bar === true }
         }),
       // Parar un proceso de fondo de la tarea: acción de la persona, sin modelo. Solo PIDs del árbol (plan-processes.ts).
       "plan.stopProcess": (input: { sessionID?: string; pid?: number }) =>
