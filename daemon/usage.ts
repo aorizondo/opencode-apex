@@ -10,6 +10,7 @@
 
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { loadApexConfig } from "../core/config.js"
 import { FAILURE_GROUPS } from "../core/usage-failures.js"
 import { ledgerDirectory } from "../core/metrics-ledger.js"
 import { stateDirectory } from "../core/server-endpoint.js"
@@ -35,6 +36,25 @@ export interface UsageConfig {
 }
 
 export const DEFAULT_USAGE_CONFIG: UsageConfig = { dbPath: "auto", rollupMinutes: 10 }
+
+/**
+ * Which OpenCode database the store opens: decided HERE, never by the request. The daemon opens whatever file this
+ * names, read-only, and answers queries over it, so a path in a request body (any local client with the control token
+ * could send one) would turn the route into a reader of arbitrary SQLite files. The sources, in order: the daemon's own
+ * `APEX_USAGE_DB` variable, then `usage.dbPath` from the global apex config (a global-only key, config.ts), then "auto".
+ * The plugin still sends its `usage.dbPath` (older plugins and 2.4.1 do); it is validated and ignored.
+ */
+export async function serverDbPath(env: NodeJS.ProcessEnv = process.env, home = homedir()): Promise<string> {
+  const fromEnv = env.APEX_USAGE_DB
+  if (typeof fromEnv === "string" && fromEnv.length > 0) return fromEnv
+  try {
+    // projectDir = home: no project layer, so only the global and trusted sources can answer.
+    const { config } = await loadApexConfig({ projectDir: home, home, env })
+    return config.usage.dbPath
+  } catch {
+    return DEFAULT_USAGE_CONFIG.dbPath
+  }
+}
 
 /** `usage.dbPath`: `auto` is `${XDG_DATA_HOME:-~/.local/share}/opencode/opencode.db`. */
 export function resolveSourceDb(dbPath: string, env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
@@ -97,6 +117,8 @@ function parseConfig(value: unknown): UsageConfig {
 export interface UsageStoreOptions {
   /** Replaces the default layout (tests). */
   readonly paths?: UsagePaths
+  /** Replaces the server-side database path (tests); default `serverDbPath`. */
+  readonly dbPath?: () => string | Promise<string>
   /** Per-request time limit in ms (default USAGE_LIMIT_MS). */
   readonly limitMs?: number
   /** Timer period in ms (default USAGE_TICK_MS); 0 disables the timer. */
@@ -136,7 +158,15 @@ export function createUsageStore(options: UsageStoreOptions = {}): UsageStore {
   let seq = 0
   const pending = new Map<number, Pending>()
 
-  const pathsFor = (): UsagePaths => options.paths ?? usagePaths(config)
+  // The path is re-read now and then (the config may change under a long-lived daemon), not on every request.
+  const DB_PATH_TTL_MS = 60_000
+  let dbPathCache: { value: string; until: number } | null = null
+  const pathsFor = async (): Promise<UsagePaths> => {
+    if (options.paths) return options.paths
+    const at = Date.now()
+    if (!dbPathCache || dbPathCache.until <= at) dbPathCache = { value: await (options.dbPath ?? serverDbPath)(), until: at + DB_PATH_TTL_MS }
+    return usagePaths({ dbPath: dbPathCache.value, rollupMinutes: config.rollupMinutes })
+  }
 
   /** Ends the worker and fails every request waiting on it. A stalled worker is replaced by the next request. */
   function drop(error: UsageRouteError): void {
@@ -193,7 +223,9 @@ export function createUsageStore(options: UsageStoreOptions = {}): UsageStore {
   }
   const tickNow = (): void => {
     if (now() >= leaseUntil) return stopTimer()
-    void call({ op: "ensure", paths: pathsFor(), rollupMs: rollupMsOf(config) }).catch(() => undefined)
+    void pathsFor()
+      .then((paths) => call({ op: "ensure", paths, rollupMs: rollupMsOf(config) }))
+      .catch(() => undefined)
   }
   /** A request from the plugin with the switch on: renews the lease and starts the timer if it is stopped. */
   const arm = (): void => {
@@ -220,7 +252,7 @@ export function createUsageStore(options: UsageStoreOptions = {}): UsageStore {
           throw new UsageRouteError(400, "bad-input", "rootIDs must be a list of session ids")
         }
         const { config: _config, ...input } = body
-        const value = await call({ op: "query", kind: name, paths: pathsFor(), rollupMs: rollupMsOf(config), input })
+        const value = await call({ op: "query", kind: name, paths: await pathsFor(), rollupMs: rollupMsOf(config), input })
         return { status: 200, body: value as Record<string, unknown> }
       } catch (error) {
         if (error instanceof UsageRouteError) return { status: error.status, body: { error: error.message, code: error.code } }
