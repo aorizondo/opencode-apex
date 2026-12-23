@@ -28,6 +28,7 @@ import {
   installRuntime,
   removeRuntime,
   runtimeStatus,
+  warmRuntimeSizes,
   type Embedder,
   type ModelSpec,
 } from "./model-runtime.js"
@@ -147,6 +148,7 @@ async function status(body: Record<string, unknown>, base: string): Promise<Rout
   const spec = embeddingModel(body.model)
   if (!spec) return fail("unsupported", "unknown embedding model")
   const index = cachedIndex(indexPath(base, spec.id), spec.id, spec.dim!)
+  await warmRuntimeSizes(base)
   const runtime = runtimeStatus(base)
   const entries = body.entries === undefined ? undefined : entriesOf(body.entries)
   if (body.entries !== undefined && !entries) return fail("bad-request", "entries must be a list of {id, text}")
@@ -221,6 +223,7 @@ async function query(body: Record<string, unknown>, base: string, options: Embed
 async function install(body: Record<string, unknown>, base: string, options: EmbedRouteOptions): Promise<RouteReply> {
   if (body.consent !== true) return fail("no-consent", "local embeddings are off: turn them on first")
   await (options.install ?? installRuntime)(true, base)
+  await warmRuntimeSizes(base)
   return { status: 200, body: { runtime: runtimeStatus(base) } }
 }
 

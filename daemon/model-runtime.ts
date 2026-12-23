@@ -26,6 +26,7 @@ import { createHash, randomBytes } from "node:crypto"
 import { copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { Readable, Transform } from "node:stream"
+import { readdir, stat } from "node:fs/promises"
 import { pipeline } from "node:stream/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { stateDirectory } from "../core/server-endpoint.js"
@@ -170,11 +171,68 @@ export interface RuntimeStatus {
   readonly models: readonly { readonly id: string; readonly complete: boolean; readonly bytes: number }[]
 }
 
+/** Bytes of every file under `dir`, walked with async I/O so the event loop keeps serving (0 when missing). */
+export async function treeBytesAsync(dir: string): Promise<number> {
+  let entries
+  try {
+    entries = await readdir(dir, { withFileTypes: true })
+  } catch {
+    return 0
+  }
+  const sizes = await Promise.all(
+    entries.map(async (entry) => {
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) return treeBytesAsync(path)
+      return stat(path).then((s) => s.size, () => 0)
+    }),
+  )
+  return sizes.reduce((sum, n) => sum + n, 0)
+}
+
+/**
+ * The size of the installed runtime's node_modules (thousands of files) changes only on install, prune or remove, so it
+ * is walked once and remembered. A status call used to walk it again every time, on the daemon's main thread. The
+ * stamp (its directory's mtime) catches a change made outside apex; install, prune and remove also clear it. Models
+ * are small and their bytes grow while downloading (the progress the person sees), so those are always read fresh.
+ */
+const runtimeSizes = new Map<string, { stamp: number; bytes: number }>()
+const stampOf = (dir: string): number => {
+  try {
+    return statSync(dir).mtimeMs
+  } catch {
+    return -1
+  }
+}
+const nodeModules = (base: string): string => join(runtimeDirectory(base), "node_modules")
+const rememberedRuntimeBytes = (base: string): number | undefined => {
+  const hit = runtimeSizes.get(nodeModules(base))
+  return hit && hit.stamp === stampOf(nodeModules(base)) ? hit.bytes : undefined
+}
+const forgetRuntimeSizes = (base: string): void => void runtimeSizes.delete(nodeModules(base))
+
+/**
+ * Walks the runtime's node_modules without blocking the event loop and remembers the size, so the next
+ * `runtimeStatus` answers from memory. The async routes (embed status, install, remove) call it first.
+ */
+export async function warmRuntimeSizes(base: string = stateDirectory()): Promise<void> {
+  if (!installed(base) || rememberedRuntimeBytes(base) !== undefined) return
+  const dir = nodeModules(base)
+  const stamp = stampOf(dir)
+  runtimeSizes.set(dir, { stamp, bytes: await treeBytesAsync(dir) })
+}
+
 export function runtimeStatus(base: string = stateDirectory()): RuntimeStatus {
+  const isInstalled = installed(base)
+  // Not installed (or mid-install): the tree is small and in flux, read it fresh. Installed: from memory when warm.
+  let runtimeBytes = isInstalled ? rememberedRuntimeBytes(base) : undefined
+  if (runtimeBytes === undefined) {
+    runtimeBytes = treeBytes(nodeModules(base))
+    if (isInstalled) runtimeSizes.set(nodeModules(base), { stamp: stampOf(nodeModules(base)), bytes: runtimeBytes })
+  }
   return {
-    installed: installed(base),
+    installed: isInstalled,
     version: RUNTIME_VERSION,
-    runtimeBytes: treeBytes(join(runtimeDirectory(base), "node_modules")),
+    runtimeBytes,
     models: Object.values(MODELS).map((spec) => ({
       id: spec.id,
       complete: spec.files.every((file) => sizeOf(join(modelsDirectory(base), spec.repo, file)) === spec.sums[file]!.size),
@@ -247,6 +305,7 @@ export function writeRuntimeManifest(base: string = stateDirectory()): void {
 
 /** Deletes the node builds of transformers (and their maps) after install. Returns the bytes removed. */
 export function pruneRuntime(base: string = stateDirectory()): number {
+  forgetRuntimeSizes(base)
   const dist = join(packageDirectory(base), "dist")
   let removed = 0
   for (const build of NODE_BUILDS) {
@@ -267,9 +326,15 @@ export function pruneRuntime(base: string = stateDirectory()): number {
  */
 export async function installRuntime(allowed: boolean, base: string = stateDirectory(), io: RuntimeIO = {}): Promise<RuntimeStatus> {
   assertAllowed(allowed)
-  if (installed(base)) return runtimeStatus(base)
+  if (installed(base)) {
+    await warmRuntimeSizes(base)
+    return runtimeStatus(base)
+  }
   return singleFlight(`install:${runtimeDirectory(base)}`, async () => {
-    if (installed(base)) return runtimeStatus(base)
+    if (installed(base)) {
+      await warmRuntimeSizes(base)
+      return runtimeStatus(base)
+    }
     const dir = runtimeDirectory(base)
     writeRuntimeManifest(base)
     copyFileSync(RUNTIME_LOCK, join(dir, "package-lock.json"))
@@ -292,6 +357,8 @@ export async function installRuntime(allowed: boolean, base: string = stateDirec
       })
     })
     pruneRuntime(base)
+    forgetRuntimeSizes(base)
+    await warmRuntimeSizes(base)
     return runtimeStatus(base)
   })
 }
@@ -361,6 +428,7 @@ export async function ensureModel(id: string, allowed: boolean, base: string = s
 
 /** Removes the runtime and every model: the person's opt-out. */
 export function removeRuntime(base: string = stateDirectory()): void {
+  forgetRuntimeSizes(base)
   rmSync(runtimeDirectory(base), { recursive: true, force: true })
 }
 
