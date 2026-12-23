@@ -43,9 +43,9 @@ project file replaces the global one as a whole, and the plugin gets only that o
 `options` object. On first use OpenCode downloads the npm package and its dependencies into
 its own cache (`~/.cache/opencode/npm/`); you do not run `npm install` yourself.
 
-## The three places apex reads settings from
+## Where apex reads settings from
 
-apex accepts its settings through two *channels*:
+apex accepts its settings through these *channels* (see the table below for their order):
 
 1. **Its own config files**, named `opencode-apex.jsonc`:
    - **global**: `<global dir>/opencode-apex.jsonc`, where the global dir is `$OPENCODE_CONFIG_DIR`,
@@ -53,29 +53,77 @@ apex accepts its settings through two *channels*:
    - **local**: `<project>/.opencode/opencode-apex.jsonc`.
 2. **Inline options**: the `options` object of the apex entry in `opencode.json`
    (example above).
+3. **`apex.jsonc` files** (2.4.15): `<project>/.opencode/apex.jsonc` (the repository's) and
+   `<global dir>/project/<id>/apex.jsonc` (yours, for one project).
 
-All three are optional. With none of them, apex starts with the defaults.
+All of them are optional. With none of them, apex starts with the defaults.
 
 ### Precedence
 
-For **non-sensitive** keys, from **lowest to highest** priority:
+apex reads every layer itself, key by key. From **lowest to highest** priority, for a **non-sensitive** key:
 
-| # | Source | Level |
-| - | --- | --- |
-| 1 | Global file `~/.config/opencode/opencode-apex.jsonc` | global file |
-| 2 | Inline `options` in `opencode.json` (the one OpenCode hands over, see above) | inline |
-| 3 | Local file `<project>/.opencode/opencode-apex.jsonc` | local file |
+| # | Layer | Where | Counts for |
+| - | --- | --- | --- |
+| 1 | Defaults | built in | everything |
+| 2 | Deprecated global file | `<global dir>/opencode-apex.jsonc` | everything |
+| 3 | Global plugin options | the apex entry of `<global dir>/opencode.json(c)`, `$OPENCODE_CONFIG`, `OPENCODE_CONFIG_CONTENT` | everything |
+| 4 | Repository | apex options inline in the repo's `.opencode/opencode.json(c)` (and its parents), the deprecated `.opencode/opencode-apex.jsonc`, then `<project>/.opencode/apex.jsonc` (root → nearest) | non-sensitive keys, and only when the trust gate admits it |
+| 5 | Personal project file | `<global dir>/project/<id>/apex.jsonc` | everything, sensitive keys included |
 
-The idea: the local file wins over everything, and the inline options override the global
-file. apex cannot tell whether an inline option came from the global or the project
-`opencode.json`, so both sit at level 2. If you need the global and project `opencode.json`
-to differ, use the two `opencode-apex.jsonc` files for the parts that matter.
+`<id>` is OpenCode's project id (`ctx.location.project.id`), the same one its experimental `project_overlay`
+flag uses for `<global dir>/project/<id>/`; apex reads the file **even with that flag off**. The file is
+optional (no file is normal) and OpenCode itself never reads `apex.jsonc`. Lists are replaced, not
+concatenated. For a **sensitive** key (table below) the order is personal > global > default and the
+repository never counts: the layers are 1, 2, 3 and 5 only (managed config, an administrator's policy, wins last).
+
+`/apex-config` (or the RPC `settings.explain`, or the settings page) shows every non-default setting with
+the layer it came from, what was ignored and why. Sensitive values are never shown.
+
+If both the global and a repository `opencode.json` declare apex, OpenCode keeps one entry (the later file
+replaces the earlier as a whole, see above); apex reads the files itself, so it still sees the global options.
+It warns when the repository's entry changes the `package` of apex (a different copy of the plugin would load).
+
+### Repository trust (opt-in)
+
+A repository's files are untrusted input. In 2.4.x the default keeps today's behaviour: a repository's
+non-sensitive apex settings count. To change that, set in the global config or the personal file:
+
+```jsonc
+{ "projectConfig": { "trust": "ask" } }   // "always" (default) or "ask"; never from a repository
+```
+
+With `ask`, the first time a repository brings apex settings the person gets a form that lists the **keys**
+it sets (values shown escaped and cut, risky keys flagged, the ones a repository may not set named
+separately) with *reject* and *accept*. Until accepted, the layer does not count. The answer is saved in the
+personal file together with a hash of the repository's apex settings (`projectConfig.accepted` / `rejected`);
+if the settings change, apex asks again. It never waits for the answer: startup and turns go on without the
+layer, and a run with nobody to answer (headless) counts as not accepted. Limits: an accepted answer applies at the
+next apex load (restart OpenCode, or `POST /api/location/reload`); apex options that arrive through
+`ctx.options` are not gated (OpenCode merged them already).
+
+### Moving the old files
+
+`opencode-apex.jsonc` (global and project) is obsolete but still read, with one log line saying so.
+Nothing moves until you run `/apex-config-migrate <where>` (or the RPC `settings.migrate`):
+`global` and `project` move the keys into the apex entry of that `opencode.json` (as before);
+`project-file` copies the repository file to `.opencode/apex.jsonc`, comments included;
+`personal` moves its non-sensitive keys into your personal file (a repository's sensitive keys are never moved
+into a trusted place). The old file is renamed to `.migrated`, never deleted or overwritten; the target keeps a `.apex.bak`.
+
+### Learned skills for one project
+
+When the librarian marks a learned skill `scope: "project"`, it is written to
+`<global dir>/project/<id>/skills/<name>/SKILL.md` instead of apex's global store. apex loads that folder
+itself when `project_overlay` is off; with it on OpenCode loads it (never twice). Existing skills are not moved.
+Limit: project skills are not covered by archive, usage counts, pin or promote. A session with no project
+(`experimental.no_project`) has no personal file, no repository layer and no project skills: only the global layers apply.
 
 ### Sensitive keys: global sources only
 
 Some keys weaken protection or widen what agents may do. They count **only** from the
 trusted sources, lowest to highest:
 
+0. the personal project file `<global dir>/project/<id>/apex.jsonc` (2.4.15; it wins over the rest of this list);
 1. the global file `<global dir>/opencode-apex.jsonc`;
 2. the apex entry of `<global dir>/opencode.json(c)`. Both `plugins: [{ "package", "options" }]`
    and the legacy `plugin: [name, { … }]` forms count;
@@ -125,7 +173,11 @@ Sensitive paths (`SENSITIVE_CONFIG_PATHS` in `core/config.ts`; a path covers its
 | `voice.tts.piper.command`, `voice.tts.piper.voices` | which program apex runs for Piper and which voice files it reads |
 | `usage.dbPath` | which database the usage store opens |
 
-Set these in `<config>/opencode/opencode-apex.jsonc` or in the global `opencode.json`.
+`projectConfig` (the trust gate) is sensitive too. Set these in the global `opencode.json` or in the personal file.
+
+#### Keys that are not sensitive but a hostile repository could abuse
+
+Not marked in 2.4.15 because marking would change what a 2.4.14 repository setup does; they are flagged in the trust form and listed for 2.5: `events.subscriptions` (prompt template files and wake-up text chosen by the repository), `agents.<id>.promptAppend`, `swarm.house`, `swarm.tiers`, `swarm.agents`, `modules.swarm`, `modules.idleCompact` and `idleCompact.*` (spends model calls), `modules.agentRequest`, `modules.ui`, `workbench.enabled`, `voice.enabled`, `tour.model`. With `projectConfig.trust: "ask"` none of them applies before you accept.
 
 ### How sources are merged
 
