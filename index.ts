@@ -66,6 +66,7 @@ import { registerHiddenCheckpoint, registerHiddenMessages } from "./core/hidden-
 import { registerEphemeralNotes } from "./core/ephemeral-notes.js"
 import { registerQuietPush } from "./core/quiet-sessions.js"
 import { setVoiceApproval } from "./core/wb-voice-rpc.js"
+import { setEmbedApproval } from "./core/embed-consent.js"
 import { compatibilityWarnings, isolate } from "./core/compat.js"
 import { registerTempAccess } from "./core/temp-access.js"
 import { registerGrants } from "./core/grants.js"
@@ -73,6 +74,10 @@ import { defaultGrantsConfig } from "./core/config.js"
 import { register as registerEndpoints, MCP_SERVER as APEX_MCP_SERVER } from "./endpoints.js"
 import { register as registerTour } from "./tour.js"
 import { register as registerMemory, memoryOrdersFor } from "./memory.js"
+import { register as registerMemoryImport } from "./memory-import.js"
+import { createSourceIndex } from "./core/memory-sources.js"
+import { applyMemoryStore, ensureOpencodeStore } from "./core/memory-store.js"
+import { outboundRedact } from "./redact.js"
 import { setMemoryOrdersProvider } from "./core/memory-track.js"
 import { captureLogContext } from "./core/plugin-log.js"
 import { defaultWikiDir } from "./core/learn-librarian.js"
@@ -87,7 +92,7 @@ import { enableStats } from "./core/tour-stats.js"
 const SWARM_SUBAGENTS = SWARM_ROLES.filter((role) => role.mode === "subagent").map((role) => role.id)
 
 // Plugin version
-const VERSION = "2.4.15"
+const VERSION = "2.4.16"
 
 interface ModuleConfigs {
   redact: RedactConfig & { enabled: boolean }
@@ -194,7 +199,16 @@ export default Plugin.define({
         ),
       )
       // `swarm.safeDefaults` fills in the settings the person did not set (core/safe-defaults.ts); without it, the config as loaded.
-      const validatedConfig = withSafeSettings(loaded.config, loaded.raw)
+      const stored = applyMemoryStore(withSafeSettings(loaded.config, loaded.raw))
+      const validatedConfig = stored.config
+      const homeStore = stored.store
+      if (homeStore) {
+        try {
+          ensureOpencodeStore(homeStore)
+        } catch (error) {
+          console.warn(`[apex.memory] could not prepare ${homeStore.filesDir}: ${String(error)}`)
+        }
+      }
       yield* Effect.logInfo(
         `[apex] config: inline=${loaded.sources.inline} global=${loaded.sources.global} local=${loaded.sources.local} project=${loaded.sources.project ?? false} personal=${loaded.sources.personal ?? false} · global=${loaded.paths.global} · local=${loaded.paths.local}${loaded.explain?.project.personalFile ? ` · personal=${loaded.explain.project.personalFile}` : ""}${loaded.explain?.project.projectless ? " · no project" : ""}`,
       )
@@ -211,6 +225,8 @@ export default Plugin.define({
 
       // Get module configs with defaults
       const moduleConfigs = getModuleConfigs(validatedConfig)
+      if (homeStore) moduleConfigs.advisor.opencodeSkillsDir = homeStore.skillsDir
+      moduleConfigs.advisor.memorySourcePaths = (validatedConfig.memory?.sources ?? []).map((s) => s.path)
 
       // Aprendizaje que el guard impediría (oracle, 8): se avisa en el log, no se cambia la regla.
       if (moduleConfigs.advisor.enabled && (validatedConfig.advisor?.learn?.enabled ?? true)) {
@@ -292,6 +308,7 @@ export default Plugin.define({
         })
         // Dictado (voice.transcribe): cada clip pide aprobación por la misma puerta antes de leer la clave.
         setVoiceApproval(credUi.port)
+        setEmbedApproval(credUi.port)
       }
 
       // Servidores MCP en la config de OpenCode (ast-grep, cualquier otro declarado en extras.mcp).
@@ -400,6 +417,7 @@ export default Plugin.define({
         yield* isolate("memory sync", registerMemorySync(ctx, {
           ...(validatedConfig.memorySync ?? {}),
           wikiDir: moduleConfigs.advisor.learn?.wiki?.dir ?? defaultWikiDir(),
+          ...(homeStore ? { docsDir: homeStore.docsDir } : {}),
         }))
       }
 
@@ -472,8 +490,18 @@ export default Plugin.define({
         yield* isolate("advisor", registerAdvisor(ctx, moduleConfigs.advisor, { grants: grantsConfig, forms: uiForms, plan: planOn }))
         // Memoria administrada por el agente (apexlearn): tools de la wiki y órdenes permanentes.
         if (moduleConfigs.advisor.learn?.enabled ?? true) {
+          // memory.sources in index mode: read in place by recall, refreshed in the background (never on the turn's path).
+          const memorySources = validatedConfig.memory?.sources ?? []
+          const sourceIndex = memorySources.some((s) => s.mode === "index")
+            ? createSourceIndex({ sources: () => memorySources, redact: (text) => outboundRedact?.(text) ?? text })
+            : undefined
+          if (sourceIndex) {
+            const warm = setTimeout(() => void sourceIndex.refresh(), 3_000)
+            ;(warm as { unref?: () => void }).unref?.()
+          }
           yield* isolate("memory tools", registerMemory(ctx, {
             wikiDir: moduleConfigs.advisor.learn?.wiki?.dir ?? defaultWikiDir(),
+            ...(sourceIndex ? { extra: () => sourceIndex.snapshot() } : {}),
             // Wiki recall (core/wiki-recall-hook.ts): on by default; `advisor.learn.recall.enabled: false` turns it off.
             recall: moduleConfigs.advisor.learn?.recall ?? DEFAULT_RECALL_CONFIG,
             // Recall embeddings (WORKBENCH D9): the daemon client, read per request; nothing is sent while the switch is off.
@@ -483,9 +511,17 @@ export default Plugin.define({
               client: embedClient({ version: VERSION, paths: daemonPaths() }),
               enabled: () => workbench.enabled(),
               memoryDir: memoryDirectory(),
+              // 2.4.16: the first use of a model asks before downloading it (size in MB); no UI = no.
+              consent: { directory: memoryDirectory() },
             },
           }))
           setMemoryOrdersProvider(memoryOrdersFor)
+          yield* isolate("memory import", registerMemoryImport(ctx, {
+            wikiDir: moduleConfigs.advisor.learn?.wiki?.dir ?? defaultWikiDir(),
+            claude: validatedConfig.memory?.import?.claude ?? { enabled: false, intervalMinutes: 60 },
+            sources: validatedConfig.memory?.sources ?? [],
+            ...(homeStore ? { homeStore } : {}),
+          }))
         }
       }
 

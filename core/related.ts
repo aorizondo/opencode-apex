@@ -367,6 +367,8 @@ export interface RelatedHit {
   readonly titleSimilarity: number
   /** Mismo plan: "step" si además comparten paso actual, "goal" si solo el objetivo. */
   readonly planTie?: "step" | "goal"
+  /** 2.4.16: found by OpenCode's content search (`sqlite_fts`), not by title or resources. */
+  readonly byContent?: boolean
 }
 
 /** Relación por plan: mismo objetivo y mismo paso → "step"; solo mismo objetivo → "goal". Pura. */
@@ -377,7 +379,7 @@ export function planTieOf(query: RelatedPlan | undefined, card: RelatedPlan | un
 
 /** Lo que comparten dos sesiones para las peticiones: recursos y/o plan. Vacío si no comparten nada. */
 export function relatedTail(hit: RelatedHit): string {
-  const parts = [hit.shared.length > 0 ? `shared: ${hit.shared.join(", ")}` : "", hit.planTie ? `same plan ${hit.planTie}` : ""].filter(
+  const parts = [hit.shared.length > 0 ? `shared: ${hit.shared.join(", ")}` : "", hit.planTie ? `same plan ${hit.planTie}` : "", hit.byContent ? "same content" : ""].filter(
     (part) => part !== "",
   )
   return parts.length > 0 ? ` · ${parts.join(" · ")}` : ""

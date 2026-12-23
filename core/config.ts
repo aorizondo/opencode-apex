@@ -170,6 +170,7 @@ export interface AdvisorConfig {
   feed?: { maxPermissionChars: number; maxChars: number; maxActivityChars?: number }
   related?: {
     enabled: boolean
+    content?: boolean
     conflictWindowMinutes: number
     activeWindowMinutes: number
     similarity: number
@@ -190,6 +191,7 @@ export interface AdvisorConfig {
     autoApply?: AutoApplyLevel
     recall?: RecallConfig
     memoryPaths?: string[]
+    daily?: { enabled: boolean; hour: number; maxSessions: number; maxChars: number }
     beforeCompact?: { enabled: boolean; timeoutMinutes: number }
     afterCompact?: { enabled: boolean }
     consolidate?: { enabled: boolean; everyHours: number; maxLinesPerPage: number }
@@ -214,6 +216,7 @@ export interface ApexConfig {
   idleCompact: z.infer<typeof idleCompactConfigSchema>
   shell: z.infer<typeof shellConfigSchema>
   memorySync: z.infer<typeof memorySyncConfigSchema>
+  memory: z.infer<typeof memoryConfigSchema>
   notes?: z.infer<typeof notesConfigSchema>
   plan: z.infer<typeof planConfigSchema>
   tour: z.infer<typeof tourConfigSchema>
@@ -463,6 +466,8 @@ const advisorConfigSchema = z.object({
   related: z
     .object({
       enabled: z.boolean().default(true),
+      // 2.4.16: with OpenCode's `sqlite_fts` on, also find antecedents by content through its session search (falls back to titles).
+      content: z.boolean().default(true),
       // Ventana de un choque: otro árbol modificó el mismo recurso hace menos de esto.
       conflictWindowMinutes: z.number().positive().default(30),
       // Una sesión sin actividad en esta ventana cuenta como antecedente, no como activa.
@@ -485,6 +490,7 @@ const advisorConfigSchema = z.object({
     })
     .default(() => ({
       enabled: true,
+      content: true,
       conflictWindowMinutes: 30,
       activeWindowMinutes: 60,
       similarity: 0.5,
@@ -552,6 +558,18 @@ const advisorConfigSchema = z.object({
       beforeCompact: z
         .object({ enabled: z.boolean().default(true), timeoutMinutes: z.number().positive().default(3) })
         .default(() => ({ enabled: true, timeoutMinutes: 3 })),
+      // Daily pass (2.4.16): once a day the librarian reviews sessions it has not processed (restarts, sessions that never went
+      // idle), across projects. Bounded, one run at a time across OpenCode processes, skipped when OpenCode's home_memory is on.
+      daily: z
+        .object({
+          enabled: z.boolean().default(false),
+          // Local hour (0-23) from which the day's run may start; a machine that was off catches up once.
+          hour: z.number().int().min(0).max(23).default(3),
+          maxSessions: z.number().int().min(1).max(50).default(8),
+          // Characters of transcript sent in one run, over all sessions (about a quarter of this in tokens).
+          maxChars: z.number().int().min(2000).max(400000).default(60000),
+        })
+        .default(() => ({ enabled: false, hour: 3, maxSessions: 8, maxChars: 60000 })),
       // Compactación nativa o manual: el resumen guarda «Pending memory» y luego se fuerza el volcado.
       afterCompact: z.object({ enabled: z.boolean().default(true) }).default(() => ({ enabled: true })),
       // Pase de consolidación del bibliotecario sobre la wiki (duplicados, tope de líneas, perfil).
@@ -581,6 +599,7 @@ const advisorConfigSchema = z.object({
       memoryPaths: ["**/MEMORY.md"],
       beforeCompact: { enabled: true, timeoutMinutes: 3 },
       afterCompact: { enabled: true },
+      daily: { enabled: false, hour: 3, maxSessions: 8, maxChars: 60000 },
       consolidate: { enabled: true, everyHours: 24, maxLinesPerPage: 25 },
       promote: {},
       deliver: "session" as const,
@@ -819,6 +838,39 @@ const memorySyncConfigSchema = z.object({
   intervalMinutes: z.number().min(5).default(15),
   // Name of this machine in commits (`apex-sync <apex@machine>`); default os.hostname().
   machine: z.string().min(1).max(64).optional(),
+})
+
+// Memory sources and stores (2.4.16). The whole block is sensitive: it makes apex read paths and choose where memory lives.
+const memoryConfigSchema = z.object({
+  // Where apex keeps its memory. apex (default): <state>/apex/wiki. opencode: the layout of OpenCode's home_memory
+  // (<data>/opencode/files/memory, docs/, scripts/; learned skills in <config>/skills). `/apex-memory-store` migrates by copy.
+  store: z.enum(["apex", "opencode"]).default("apex"),
+  // Import from other memory systems. One direction: apex reads, never writes into them.
+  import: z
+    .object({
+      claude: z
+        .object({
+          // Incremental import of Claude Code's `~/.claude/projects/<slug>/memory/*.md` (by mtime + hash, in the background).
+          // `/apex-memory-import claude` works without it.
+          enabled: z.boolean().default(false),
+          intervalMinutes: z.number().min(5).default(60),
+        })
+        .default(() => ({ enabled: false, intervalMinutes: 60 })),
+    })
+    .default(() => ({ claude: { enabled: false, intervalMinutes: 60 } })),
+  // Notes you already have, used as memory. index (default): recall reads the files in place, nothing is copied.
+  // ingest: the librarian processes new or changed files into the wiki through the normal proposal path.
+  sources: z
+    .array(
+      z.object({
+        path: z.string().min(1),
+        glob: z.string().optional(),
+        project: z.string().optional(),
+        mode: z.enum(["index", "ingest"]).default("index"),
+        watch: z.boolean().optional(),
+      }),
+    )
+    .default(() => []),
 })
 
 // Permisos dinámicos (core/grants.ts). ttlDays 0 = sin caducidad; la caducidad es deslizante.
@@ -1103,6 +1155,7 @@ export const apexConfigSchema = z.object({
   idleCompact: idleCompactConfigSchema.default(() => idleCompactConfigSchema.parse({})),
   shell: shellConfigSchema.default(() => shellConfigSchema.parse({})),
   memorySync: memorySyncConfigSchema.default(() => memorySyncConfigSchema.parse({})),
+  memory: memoryConfigSchema.default(() => memoryConfigSchema.parse({})),
   notes: notesConfigSchema.default(() => notesConfigSchema.parse({})),
   plan: planConfigSchema.default(() => planConfigSchema.parse({})),
   tour: tourConfigSchema.default(() => tourConfigSchema.parse({})),
@@ -1509,6 +1562,8 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   "grants",
   "extras",
   "memorySync",
+  // Memory sources and stores (2.4.16): paths apex reads and where memory lives. Global or personal config only.
+  "memory",
   // Parts of blocks
   "events.server",
   "events.tools",

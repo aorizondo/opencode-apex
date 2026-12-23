@@ -83,6 +83,7 @@ const DESCRIPTIONS: Record<string, string> = {
   "advisor.feed.maxChars": "Max characters of the whole advisor feed",
   "advisor.feed.maxActivityChars": "Max characters of recent activity sent to the advisor",
   "advisor.related.enabled": "Find related sessions for the advisor",
+  "advisor.related.content": "With OpenCode's sqlite_fts flag on, find antecedents by content through its session search tool; falls back to title similarity when it is off, missing, slow or fails (2.4.16)",
   "advisor.related.conflictWindowMinutes": "Minutes a conflicting session is considered recent",
   "advisor.related.activeWindowMinutes": "Minutes a related session counts as active",
   "advisor.related.similarity": "Minimum similarity of related sessions (0 to 1)",
@@ -113,7 +114,7 @@ const DESCRIPTIONS: Record<string, string> = {
   "advisor.learn.recall.sessions": "root: recall only in the main session; all: also in subagent sessions",
   "advisor.learn.recall.holdoutPct": "Share of sessions (0 to 100) held out of recall, to measure its effect; 0 delivers to everyone",
   "advisor.learn.recall.embeddings.mode": "off: no embeddings; shadow: ranked in the recall ledger only; hybrid: merged with the keyword search",
-  "advisor.learn.recall.embeddings.model": "Embedding model used for recall",
+  "advisor.learn.recall.embeddings.model": "Embedding model used for recall: multilingual-e5-small (default, ~135 MB) or hs-embed-1 (hindsight-ai/hs-embed-1, ~186 MB, 8192 tokens, no prefixes; pinned by sha256; NOT proven on transformers.js 3.8.1, opt-in). Changing it rebuilds the index from scratch (one index file per model). The first use asks before downloading (2.4.16)",
   "advisor.learn.recall.embeddings.dim": "Dimensions of the recall embeddings",
   "advisor.learn.memoryPaths": "Memory file globs that learning may edit",
   "advisor.learn.beforeCompact.enabled": "Learn before a session is compacted",
@@ -127,6 +128,10 @@ const DESCRIPTIONS: Record<string, string> = {
   "advisor.librarian.model": "Model of the learning librarian",
   "advisor.librarian.location": "Location of the librarian's workspace",
   "advisor.librarian.rotateAfterPasses": "Passes before the librarian session is rotated",
+  "advisor.learn.daily.enabled": "Once a day the librarian reviews sessions it has not processed (restarts, sessions that never went idle), across projects. Bounded; skipped when OpenCode's home_memory is on (2.4.16)",
+  "advisor.learn.daily.hour": "Local hour (0-23) from which the daily pass may start; after the machine was off it runs once, not once per missed day",
+  "advisor.learn.daily.maxSessions": "Most sessions reviewed in one daily run",
+  "advisor.learn.daily.maxChars": "Most transcript characters sent to the librarian in one daily run, over all sessions",
   "advisor.librarian.nightly": "Time of the nightly librarian run",
   "advisor.ask.timeoutMs": "Timeout of an advisor question to the person (ms)",
   "advisor.ask.maxPerSession": "Max advisor questions per session",
@@ -230,6 +235,10 @@ const DESCRIPTIONS: Record<string, string> = {
   "shell.unbuffer": "Add PYTHONUNBUFFERED and GIT_FLUSH to shell commands so their output arrives sooner (never overrides a variable already set)",
   "shell.liveOutput.autoOpen": "Open the Live output view when a command of the session you are looking at starts",
   "modules.idleCompact": "Module: compact idle sessions",
+  "memory.import.claude.enabled": "Import Claude Code memories (~/.claude/projects/<slug>/memory) into the wiki in the background, by mtime and hash. One direction: apex never writes into ~/.claude. /apex-memory-import claude works without it (2.4.16)",
+  "memory.import.claude.intervalMinutes": "Minutes between incremental Claude memory imports (min 5)",
+  "memory.store": "Where apex keeps its memory: apex (default, <state>/apex/wiki) or opencode (the layout of OpenCode's home_memory: <data>/opencode/files/memory, docs/, scripts/; learned skills in <config>/skills). /apex-memory-store migrates by copy, with a dry run and an undo. Global or personal config only (2.4.16)",
+  "memory.sources": "Folders or files of notes used as memory: a list of { path, glob?, project?, mode: index | ingest, watch? }. index (default) lets recall read the text and Markdown files in place, with caps, nothing copied; ingest hands new or changed files to the librarian as proposals. Global or personal config only (2.4.16)",
   "modules.memorySync": "Module: sync the wiki with a git repo",
   "modules.plan": "Module: plan task list",
   "modules.ui": "Module: UI forms and the apex-ui RPC",
@@ -307,7 +316,7 @@ const DESCRIPTIONS: Record<string, string> = {
 }
 
 /** Blocks whose change needs the plugin to load again (registration or engine built at load). */
-const RESTART_BLOCKS = ["modules", "redact", "cred", "extras", "events", "browser", "maintenance", "voice", "memorySync"]
+const RESTART_BLOCKS = ["modules", "redact", "cred", "extras", "events", "browser", "maintenance", "voice", "memorySync", "memory"]
 
 /** Values never returned by settings.get, whatever the key. */
 const SECRET_PATHS = new Set(["redact.key", "browser.headers", "extras.mcp", "extras.credentialUse.environment", "extras.astGrep.environment"])

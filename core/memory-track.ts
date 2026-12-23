@@ -211,6 +211,24 @@ export function isMemoryPath(path: string, patterns: readonly string[]): boolean
   return patterns.some((pattern) => candidates.some((candidate) => matches(pattern, candidate)))
 }
 
+/**
+ * Other memory systems whose files count as "memory saved" for the nudge (2.4.16): OpenCode's home_memory folder
+ * (`<files>/memory`), Claude Code's per-project memory folders (`<claude config>/projects/<slug>/memory`), and the folders
+ * (or single files) of `memory.sources`. Pure: the caller passes the paths. A source that is a file matches itself and, as a
+ * folder, everything below it.
+ */
+export function otherMemoryPatterns(input: { readonly opencodeFilesDir?: string; readonly claudeConfigDir?: string; readonly sourcePaths?: readonly string[] }): string[] {
+  const clean = (p: string): string => p.replace(/\/+$/, "")
+  const out: string[] = []
+  if (input.opencodeFilesDir) out.push(`${clean(input.opencodeFilesDir)}/memory/**`)
+  if (input.claudeConfigDir) out.push(`${clean(input.claudeConfigDir)}/projects/*/memory/**`)
+  for (const p of input.sourcePaths ?? []) {
+    const path = clean(p)
+    if (path.startsWith("/")) out.push(path, `${path}/**`)
+  }
+  return out
+}
+
 /** Escritura en un fichero de memoria: reinicia los contadores, igual que una herramienta de memoria. */
 export function onMemoryWrite(parcel: MemoryParcel, now: number): MemoryParcel {
   return { ...parcel, lastWriteAt: now, turnsSince: 0, toolsSince: 0 }

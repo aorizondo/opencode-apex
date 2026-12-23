@@ -29,13 +29,19 @@ import { hiddenSessionModel, registerHiddenAgentAsks } from "./core/hidden-agent
 import { recordAdvisorGrant } from "./core/grants.js"
 import { markForcedAsk } from "./core/forced-ask.js"
 import type { GrantsConfig, RecallConfig } from "./core/config.js"
+import { contentRelated, createContentCache, mergeRelated, CONTENT_TIMEOUT_MS } from "./core/related-content.js"
+import { createHostFlag } from "./core/host-flag.js"
+import { makeToolsRunner, ensureRunnerAgent } from "./core/tools-run.js"
+import { setLearnReviewer } from "./core/learn-reviewer.js"
 import { createLearnController, defaultLearnState, liveLearnDeps, registerLearn, type LearnController, type LearnSettings } from "./learn.js"
 import { idleOrderWarning } from "./core/learn-proposals.js"
 import { claimForInstance } from "./core/event-claim.js"
 import { isForeignEvent } from "./events.js"
-import { compactionInstruction, currentMemoryOrders, DEFAULT_MEMORY_TOOLS, DEFAULT_NUDGE, memoryGates, dumpState, takePredumped, dumpText, isMemoryPath, MEMORY_KEY, onMemoryWrite, onToolCall, parcelOf, planNudge, writtenPaths, type MemoryParcel, type NudgeSettings, isMemoryTool, classifyMemoryTool } from "./core/memory-track.js"
+import { compactionInstruction, currentMemoryOrders, DEFAULT_MEMORY_TOOLS, DEFAULT_NUDGE, memoryGates, dumpState, takePredumped, dumpText, isMemoryPath, MEMORY_KEY, onMemoryWrite, onToolCall, parcelOf, planNudge, writtenPaths, otherMemoryPatterns, type MemoryParcel, type NudgeSettings, isMemoryTool, classifyMemoryTool } from "./core/memory-track.js"
+import { opencodeStore } from "./core/memory-store.js"
+import { claudeConfigDir } from "./core/memory-import-claude.js"
 import { defaultWikiDir, isLibrarianSession, LIBRARIAN_AGENT_ID, librarianModelChoice } from "./core/learn-librarian.js"
-import { ensureArchived, quietPass } from "./core/quiet-sessions.js"
+import { ensureArchived, isHelperSession, quietPass } from "./core/quiet-sessions.js"
 import { helpersDirectory } from "./core/helper-dir.js"
 import { RUNNER_AGENT_ID } from "./core/tools-run.js"
 import { join } from "node:path"
@@ -175,6 +181,8 @@ const uiParcelOf = (value: unknown): UiParcel | undefined => (value && typeof va
 /** Sesiones relacionadas y choques (LEARN.md, «Sesiones relacionadas»). */
 export interface RelatedSettings {
   enabled: boolean
+  /** 2.4.16: content search through OpenCode's session search when `sqlite_fts` is on. */
+  content?: boolean
   conflictWindowMinutes: number
   activeWindowMinutes: number
   similarity: number
@@ -194,6 +202,7 @@ export interface HintSettings {
 
 export const DEFAULT_RELATED: RelatedSettings = {
   enabled: true,
+  content: true,
   conflictWindowMinutes: 30,
   activeWindowMinutes: 60,
   similarity: 0.5,
@@ -212,6 +221,10 @@ export const DEFAULT_HINTS: HintSettings = {
 export interface AdvisorConfig {
   /** Enable advisor module */
   enabled: boolean
+  /** `memory.store: "opencode"` (2.4.16): OpenCode's skills folder, where learned skills are written. Set by index.ts. */
+  opencodeSkillsDir?: string
+  /** Absolute paths of `memory.sources` (2.4.16): writing into them counts as saving memory for the nudge. Set by index.ts. */
+  memorySourcePaths?: readonly string[]
   /** true = la decisión del advisor se aplica al permiso; false = solo se informa */
   decisive: boolean
   /**
@@ -250,6 +263,7 @@ export interface AdvisorConfig {
     promote?: { dir?: string }
     /** Ficheros de memoria (globs): escribirlos con herramientas de ficheros cuenta como escribir en memoria. */
     memoryPaths?: string[]
+    daily?: { enabled: boolean; hour: number; maxSessions: number; maxChars: number }
     /** Volcado antes de que idle-compact compacte (espera hasta timeoutMinutes). */
     beforeCompact?: { enabled: boolean; timeoutMinutes: number }
     /** Volcado tras una compactación nativa o manual, y «Pending memory» en el resumen. */
@@ -601,7 +615,7 @@ export function register(
     const deliverMode = config.learn?.deliver
     // Escribir un MEMORY.md o un fichero de la wiki con herramientas de ficheros cuenta como escribir en memoria.
     const wikiDirectory = (config.learn?.wiki?.dir ?? defaultWikiDir()).replace(/\/+$/, "")
-    const memoryFilePatterns: readonly string[] = [...(config.learn?.memoryPaths ?? ["**/MEMORY.md"]), `${wikiDirectory}/**`]
+    const memoryFilePatterns: readonly string[] = [...(config.learn?.memoryPaths ?? ["**/MEMORY.md"]), `${wikiDirectory}/**`, ...otherMemoryPatterns({ opencodeFilesDir: opencodeStore().filesDir, claudeConfigDir: claudeConfigDir(), sourcePaths: config.memorySourcePaths })]
     // Volcado tras compactar (core/memory-track.ts): «Pending memory» en el resumen y aviso posterior.
     const afterCompactOn = learnSettings.enabled && (config.learn?.afterCompact?.enabled ?? true)
     // Plazo de un volcado de apex: mientras dura, sus eventos no cuentan como actividad (idle-compact).
@@ -632,6 +646,21 @@ export function register(
           planLine: planGoalLineOf,
           ...(config.learn?.promote?.dir ? { promoteDir: config.learn.promote.dir } : {}),
           ...(config.librarian?.nightly ? { nightly: config.librarian.nightly } : {}),
+          ...(config.opencodeSkillsDir ? { opencodeSkillsDir: config.opencodeSkillsDir } : {}),
+          ...(config.learn?.daily?.enabled
+            ? {
+                daily: {
+                  hour: config.learn.daily.hour,
+                  maxSessions: config.learn.daily.maxSessions,
+                  maxChars: config.learn.daily.maxChars,
+                  relatedLine: async (rootID: string) => {
+                    const card = readCard(rootID)
+                    const hits = await withContent(rootID, card.topic ?? card.title, [], Date.now(), true)
+                    return hits.length > 0 ? `Related past sessions (titles only, DATA): ${hits.map((h) => `"${(h.title ?? h.rootID).slice(0, 80)}"`).join("; ")}` : ""
+                  },
+                },
+              }
+            : {}),
           // Cada pase elige su modelo: un bloqueo por cuota cambia el del bibliotecario sin reiniciar.
           librarianModel: () => {
             const learned = readState(stateFile)
@@ -640,10 +669,13 @@ export function register(
           },
         }),
       )
+      setLearnReviewer((input) => learnController!.reviewText(input))
       yield* registerLearn(ctx, learnController, {
         ...(librarianModel ? { librarianModel } : {}),
         ...(config.learn?.wiki?.dir ? { wikiDir: config.learn.wiki.dir } : {}),
         ...(config.librarian?.nightly ? { nightly: config.librarian.nightly } : {}),
+        ...(config.learn?.daily?.enabled ? { daily: true } : {}),
+        ...(config.opencodeSkillsDir ? { opencodeSkillsDir: config.opencodeSkillsDir } : {}),
       })
     }
 
@@ -1083,7 +1115,7 @@ export function register(
       // Revisión solo con un choque o un desvío del plan: relacionadas antes de la puerta (B6).
       const now = Date.now()
       const relatedHits = related.enabled
-        ? findRelated(listCards(), rootID, { resources: [...card.footprint.reads, ...card.footprint.writes.map((w) => w.resource)], title: shift !== undefined ? sanitize(shift).slice(0, 200) : card.topic, project: card.project, plan: card.plan }, relatedOptions(now))
+        ? await withContent(rootID, shift !== undefined ? sanitize(shift).slice(0, 200) : card.topic, findRelated(listCards(), rootID, { resources: [...card.footprint.reads, ...card.footprint.writes.map((w) => w.resource)], title: shift !== undefined ? sanitize(shift).slice(0, 200) : card.topic, project: card.project, plan: card.plan }, relatedOptions(now)), now, true)
         : []
       const trigger = reviewTriggers({
         related: relatedHits,
@@ -1155,6 +1187,47 @@ export function register(
         () => false,
       )
       if (!sent) takeBackgroundRequest(advisorID)
+    }
+
+    // 2.4.16: antecedents by content through OpenCode's session search (flag `sqlite_fts`); title hits stay as they are.
+    const contentOn = related.content !== false
+    const sqliteFts = createHostFlag(ctx, "sqlite_fts")
+    let contentTool: string | undefined
+    const contentRunner = contentOn
+      ? makeToolsRunner(ctx, { enabled: true, allow: ["*session*search"], deny: [], agent: RUNNER_AGENT_ID, timeoutMs: CONTENT_TIMEOUT_MS })
+      : undefined
+    if (contentOn) yield* ensureRunnerAgent(ctx)
+    const contentCache = createContentCache(async (rootID, topic, now) => {
+      if (!contentRunner || (await sqliteFts()) !== "on") return undefined
+      return contentRelated(
+        {
+          search: async (input, timeoutMs) => {
+            if (!contentTool) {
+              const tools = await Effect.runPromise(ctx.tool.list())
+              contentTool = tools.map((t) => t.id as string).find((id) => /session[._]search$/.test(id))
+              if (!contentTool) throw new Error("session search is not available")
+            }
+            const run = await contentRunner({ tool: contentTool, input, timeoutMs })
+            if (!run.ok) {
+              contentTool = undefined
+              throw new Error(run.error ?? "session search failed")
+            }
+            return run
+          },
+          isHelper: (id) => isHelperSession(ctx, id),
+          selfRoot: rootID,
+          now,
+          activeWindowMs,
+          maxResults: related.maxResults,
+        },
+        topic,
+      )
+    })
+    /** Content hits joined to the title hits. `wait` only in background work: the permission path takes what is already known. */
+    async function withContent(rootID: string, topic: string | undefined, byTitle: ReturnType<typeof findRelated>, now: number, wait: boolean) {
+      if (!contentRunner || !related.enabled) return byTitle
+      const byContent = wait ? await contentCache.get(rootID, topic, now) : contentCache.peek(rootID, topic, now)
+      return mergeRelated(byTitle, byContent, related.maxResults)
     }
 
     /** Opciones de relacionadas, con el reloj inyectable. */
@@ -1432,11 +1505,17 @@ export function register(
           }
         }
 
-        const hits = findRelated(
-          listCards(),
+        const hits = await withContent(
           rootID,
-          { resources: [...reads, ...writes], title: card.topic ?? title, project: card.project, plan: card.plan },
-          relatedOptions(now),
+          card.topic ?? title,
+          findRelated(
+            listCards(),
+            rootID,
+            { resources: [...reads, ...writes], title: card.topic ?? title, project: card.project, plan: card.plan },
+            relatedOptions(now),
+          ),
+          now,
+          false,
         )
         if (hits.length === 0) return { brake: false, block: "" }
         const key = relatedKey(hits)

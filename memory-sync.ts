@@ -40,6 +40,8 @@ export interface MemorySyncOptions {
   machine?: string
   /** The local wiki (`advisor.learn.wiki.dir`, default `defaultWikiDir()`). */
   wikiDir: string
+  /** The OpenCode workspace docs/ folder (`memory.store: "opencode"`): synced as `docs/`. Never scripts/. */
+  docsDir?: string
 }
 
 /** How long after the last wiki write the write trigger fires, and how often it looks. */
@@ -170,7 +172,7 @@ export function register(ctx: Plugin.Context, options: MemorySyncOptions): Effec
       return
     }
     const { config } = parsed
-    const paths: SyncPaths = { wikiDir: options.wikiDir, stateDir: memorySyncDirectory() }
+    const paths: SyncPaths = { wikiDir: options.wikiDir, stateDir: memorySyncDirectory(), ...(options.docsDir ? { docsDir: options.docsDir } : {}) }
     const cell = defaultCell()
     const log = (level: "info" | "warn" | "error", text: string) => pluginLog(level, `[apex.memory-sync] ${text}`)
     const controller = createController(config, paths, cell, log)

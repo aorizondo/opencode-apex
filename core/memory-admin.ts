@@ -44,7 +44,7 @@ import { effectiveLabels, readLabels } from "./memory-effect.js"
 
 export const STALE_DAYS = 180
 const DAY_MS = 86_400_000
-const SOURCE_TAG_RE = /\s*⟨src:(?:user|agent|tool|approved)⟩\s*$/
+const SOURCE_TAG_RE = /\s*⟨src:(?:user|agent|tool|approved|[a-z]+:[^⟩\n]{1,200})⟩\s*$/
 const SUP_TAG_RE = /\s*⟨sup(?::[^⟩]*)?⟩/
 const META_LINE_RE = /^(Source:|Evidence:|Superseded:)/i
 

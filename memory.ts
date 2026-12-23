@@ -22,7 +22,7 @@ import { addOrder, ORDER_SCOPES, ordersFor, ordersText, removeOrder, type OrderS
 import { outboundRedact, redactHandler } from "./redact.js"
 import type { RecallConfig } from "./core/config.js"
 import { registerRecall, type RecallEmbeddings } from "./core/wiki-recall-hook.js"
-import { isSupersededLine, loadRecallIndex, renderEntryLine, searchRecall } from "./core/wiki-recall.js"
+import { isSupersededLine, loadRecallIndex, renderEntryLine, searchRecall, type RecallExtra } from "./core/wiki-recall.js"
 
 /** Motor de redacción: devuelve el texto limpio y los hallazgos (como `redactHandler`). */
 export type Redactor = (text: string) => { redacted: string; findings: unknown[] } | undefined
@@ -30,6 +30,8 @@ export type Redactor = (text: string) => { redacted: string; findings: unknown[]
 export interface MemoryOptions {
   /** Directorio de la wiki (y de orders.json). */
   wikiDir: string
+  /** Indexed `memory.sources` (2.4.16): what recall and search read in place. */
+  extra?: () => RecallExtra | undefined
   /** Motor de redacción; por defecto el del módulo redact. */
   redact?: Redactor
   /** Wiki recall (`advisor.learn.recall`, core/wiki-recall-hook.ts): registered with the memory tools. Absent: no recall. */
@@ -99,6 +101,7 @@ export function register(
         config: options.recall,
         // Not tied to modules.redact: without the module the lazily compiled engine answers (redact.ts outboundRedact).
         redact: (text) => (redact ? redact(text)?.redacted : outboundRedact?.(text)),
+        ...(options.extra ? { extra: options.extra } : {}),
         ...(options.recallEmbeddings ? { embeddings: options.recallEmbeddings } : {}),
       })
     }
@@ -197,7 +200,8 @@ export function register(
           Effect.promise(async () => {
             const query = String((rawInput as { query?: unknown } | undefined)?.query ?? "")
             // One result per ranked entry (core/wiki-recall.ts); `line` is its first line in the page.
-            const ranked = searchRecall(dir, query)
+            const extra = options.extra?.()
+            const ranked = searchRecall(dir, query, extra ? { extra } : {})
             if (ranked.length > 0) {
               const results = ranked.map(({ entry }) => ({ path: entry.path, line: entry.line, snippet: renderEntryLine(entry, 300) }))
               return { output: { results, count: results.length } }

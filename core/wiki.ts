@@ -177,7 +177,7 @@ export function logHasTitle(dir: string, title: string, now: Date = new Date(), 
 }
 
 /** Marca de origen al final de una viñeta de entidad: « ⟨src:user⟩» (2.2). Sin marca = anterior a 2.2. */
-const SOURCE_TAG = / ⟨src:[a-z]+⟩$/
+const SOURCE_TAG = / ⟨src:[a-z]+(?::[^⟩\n]{1,200})?⟩$/
 
 /**
  * Does a rewrite of an entity page drop source tags that the old page had? Refuses (returns the reason) when a bullet
