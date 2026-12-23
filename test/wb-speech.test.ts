@@ -6,10 +6,15 @@
  * Run: bun test/wb-speech.test.ts
  */
 
+import { speakableText, tidyForSpeech } from "../core/voice/speakable.js"
 import {
   GOOGLE_PCM_RATE,
+  SPEECH_FIRST_MAX,
+  SPEECH_FIRST_TARGET,
+  SPEECH_GROWTH,
   SPEECH_MAX_CHARS,
   SPEECH_PART_MAX,
+  SPEECH_MODEL_PART_OPTIONS,
   SPEECH_PART_MIN,
   audioKindOf,
   joinSpeech,
@@ -19,6 +24,7 @@ import {
   speechBody,
   speechModelsOf,
   splitForSpeech,
+  speechPartTarget,
   splitSpeechParts,
   wavWith,
 } from "../core/voice/speech.js"
@@ -27,13 +33,13 @@ import { createVoiceHandlers, type VoiceDeps } from "../core/wb-voice-rpc.js"
 
 let passed = 0
 let failed = 0
-const check = (name: string, ok: boolean, detail = "") => {
+const check = (name: string, ok: boolean, detail: unknown = "") => {
   if (ok) {
     passed++
     console.log(`  ✓ ${name}`)
   } else {
     failed++
-    console.log(`  ✗ ${name}${detail ? ` — ${detail}` : ""}`)
+    console.log(`  ✗ ${name}${detail !== "" ? ` — ${String(detail)}` : ""}`)
   }
 }
 
@@ -111,17 +117,35 @@ console.log("\n## Chunking")
   check("split: short text is one piece", splitForSpeech("Hola. ¿Qué tal?").length === 1)
 }
 
-console.log("\n## Read-aloud parts (sentence-aware, 250-400 characters)")
+console.log("\n## Read-aloud parts (ramped to a target per part)")
 {
+  const norm = (t: string) => t.replace(/\s+/g, " ").trim()
+  const SAMPLE = "La lectura en voz alta empieza con la primera frase, que debe llegar pronto. Después, las siguientes partes crecen poco a poco, porque cada una se genera mientras suena la anterior. Así el usuario oye algo casi al instante, y luego el audio continúa sin pausas largas. Si el texto tiene comas, el corte puede caer en una coma cuando no hay punto cerca. Los párrafos largos tienen muchas frases seguidas, y el reparto debe respetarlas siempre que quepan en el límite de cada parte. Conviene probar también con textos que no traen ningún signo de puntuación y se leen como una sola línea de palabras sin pausa alguna hasta el final de todo lo que se quiere escuchar en la sesión actual del usuario. La lectura en voz alta empieza con la primera frase, que debe llegar pronto. Después, las siguientes partes crecen poco a poco, porque cada una se genera mientras suena la anterior. Así el usuario oye algo casi al instante, y luego el audio continúa sin pausas largas. Si el texto tiene comas, el corte puede caer en una coma cuando no hay punto cerca. Los párrafos largos tienen muchas frases seguidas, y el reparto debe respetarlas siempre que quepan en el límite de cada parte. Conviene probar también con textos que no traen ningún signo de puntuación y se leen como una sola línea de palabras sin pausa alguna hasta el final de todo lo que se quiere escuchar en la sesión actual del usuario. Fin del texto de prueba con su última frase, bastante larga para cerrar la muestra de manera natural."
+  const sampleParts = splitSpeechParts(SAMPLE)
+  check("parts: the 1500-character sample is at most 8 requests", sampleParts.length <= 8, sampleParts.map((p) => p.length).join(","))
+  check("parts: the first part is short (at most SPEECH_FIRST_MAX)", sampleParts[0]!.length <= SPEECH_FIRST_MAX && sampleParts[0]!.length >= SPEECH_PART_MIN, sampleParts[0]?.length)
+  check("parts: the first part aims at about 60-90 characters", sampleParts[0]!.length >= 60 && sampleParts[0]!.length <= 90, sampleParts[0]?.length)
+  check("parts: targets ramp from SPEECH_FIRST_TARGET by SPEECH_GROWTH, capped at max", speechPartTarget(0) === SPEECH_FIRST_TARGET && speechPartTarget(1) === Math.round(SPEECH_FIRST_TARGET * SPEECH_GROWTH) && speechPartTarget(20) === SPEECH_PART_MAX)
+  const underfilled = sampleParts.map((p, i) => ({ i, len: p.length, target: speechPartTarget(i) })).filter(({ i, len, target }) => i > 0 && i < sampleParts.length - 1 && len < 0.6 * target)
+  check("parts: each part after the first is at least 0.6 of its target, unless it is the last", underfilled.length === 0, JSON.stringify(underfilled))
+  check("parts: no part over its target, except a merged last part", sampleParts.slice(0, -1).every((p, i) => p.length <= speechPartTarget(i)))
+  check("parts: no part over max", sampleParts.every((p) => p.length <= SPEECH_PART_MAX))
+  check("parts: no text lost, duplicated or reordered", norm(sampleParts.join(" ")) === norm(SAMPLE))
   const LONG_TEXT = Array.from({ length: 60 }, (_, i) => `Frase número ${i} con algo de texto.`).join(" ")
   const parts = splitSpeechParts(LONG_TEXT)
-  check("parts: every part within 400 characters", parts.every((p) => p.length <= SPEECH_PART_MAX) && parts.length > 1)
-  check("parts: all but the last at least 250 characters", parts.slice(0, -1).every((p) => p.length >= SPEECH_PART_MIN))
-  check("parts: whole sentences, no words lost or reordered", parts.join(" ").replace(/\s+/g, " ") === LONG_TEXT.replace(/\s+/g, " "))
-  check("parts: each part ends at a sentence end (except a hard cut)", parts.slice(0, -1).every((p) => /[.!?…]$/.test(p)))
+  check("parts: long text: every part within max, no text lost", parts.every((p) => p.length <= SPEECH_PART_MAX) && norm(parts.join(" ")) === norm(LONG_TEXT) && parts.length > 1)
+  check("parts: a sentence longer than its target is cut at a clause, not in the middle of a word", splitSpeechParts("Primera parte, con una coma y mucho más texto después para que no quepa entera en la primera parte del reparto de voz " + "palabra ".repeat(30)).every((p) => !/palabr$/.test(p)))
   const cut = splitSpeechParts("a".repeat(1000))
-  check("parts: an unbroken run is cut at the hard limit, nothing dropped", cut.every((p) => p.length <= SPEECH_PART_MAX) && cut.join("") === "a".repeat(1000))
+  check("parts: an unbroken run is cut at the limits, nothing dropped", cut.every((p) => p.length <= SPEECH_PART_MAX) && cut.join("") === "a".repeat(1000))
+  check("parts: a single short sentence is one part", JSON.stringify(splitSpeechParts("Hola, ¿qué tal?")) === JSON.stringify(["Hola, ¿qué tal?"]))
+  const noPunct = Array.from({ length: 80 }, (_, i) => `palabra${i}`).join(" ")
+  const np = splitSpeechParts(noPunct)
+  check("parts: text with no punctuation is cut at spaces, no word split", np.length > 1 && np.every((p) => p.split(" ").every((w) => /^palabra\d+$/.test(w))) && norm(np.join(" ")) === norm(noPunct), np.length)
   check("parts: short text is one part", JSON.stringify(splitSpeechParts("Hola. ¿Qué tal?")) === JSON.stringify(["Hola. ¿Qué tal?"]))
+  const modelParts = splitSpeechParts(LONG_TEXT + " " + LONG_TEXT, SPEECH_PART_MAX, SPEECH_MODEL_PART_OPTIONS)
+  check("model parts: no ramp, every part but the last is 250 to 400 characters", modelParts.length > 1 && modelParts.slice(0, -1).every((p) => p.length >= 250 && p.length <= SPEECH_PART_MAX) && modelParts.every((p) => p.length <= SPEECH_PART_MAX), modelParts.map((p) => p.length))
+  check("model parts: no text lost", norm(modelParts.join(" ")) === norm(LONG_TEXT + " " + LONG_TEXT))
+
   check("parts: empty text is no parts", splitSpeechParts("   ").length === 0)
 }
 
@@ -190,6 +214,28 @@ console.log("\n## Binary reply cap (core/ui-server.ts)")
   check("binary reply: reading stops once the cap is passed", pulled <= MAX_BINARY_REPLY_BYTES / chunk.byteLength + 2, `pulled ${pulled} chunks`)
   const declared = await binaryReply(new Response(new Uint8Array([1]), { headers: { "content-length": String(MAX_BINARY_REPLY_BYTES + 1) } }))
   check("binary reply: a declared length over the cap is refused → 413", declared.status === 413 && declared.bytes.byteLength === 0, `status ${declared.status}`)
+}
+
+console.log("what a listener hears instead of URLs, paths, tables and markers")
+{
+  const says = (text: string, lang: "es" | "en" = "es"): string => tidyForSpeech(speakableText(text), lang)
+  const cases: [string, string, string, ("es" | "en")?][] = [
+    ["an absolute path is its last segment", "Edité /home/ana/web/src/index.ts.", "Edité index.ts."],
+    ["a home path", "Mira ~/.config/opencode/opencode.json, por favor", "Mira opencode.json, por favor"],
+    ["a relative path with an extension", "En core/voice/speech.ts hay un fallo", "En speech.ts hay un fallo"],
+    ["a URL is its host", "Abre https://www.example.com/a/b?c=1.", "Abre enlace a example.com."],
+    ["a URL with user info never says it", "Open https://bob:pw@example.com/x now", "Open link to example.com now", "en"],
+    ["a redaction marker is named", "El token [SECRET:github-pat:AbC_1-2] caducó", "El token secreto oculto caducó"],
+    ["a table row is a sentence", "| Modelo | Tiempo |\n|---|:--:|\n| Piper | 92 ms |", "Modelo, Tiempo.\nPiper, 92 ms."],
+    ["a rate is words", "Va a 80 km/h y 200 KB/s", "Va a 80 kilómetros por hora y 200 kilobytes por segundo"],
+    ["commands, pairs, dates and a/b stay", "Usa /plan, providerID/modelID, y/o el 23/12/2026", "Usa /plan, providerID/modelID, y/o el 23/12/2026"],
+    ["a link keeps its label", "Lee [la guía](https://example.com/x)", "Lee la guía"],
+    ["plain text is unchanged", "Listo: 3,5 segundos (o menos).", "Listo: 3,5 segundos (o menos)."],
+  ]
+  for (const [name, input, want, lang] of cases) check(name, says(input, lang) === want, says(input, lang))
+  const t = performance.now()
+  tidyForSpeech("a/b.".repeat(20_000) + "~/".repeat(20_000) + "[SECRET:".repeat(5_000), "es")
+  check("a hostile text takes well under a second", performance.now() - t < 1000, performance.now() - t)
 }
 
 console.log(`\n${passed} ok, ${failed} fallos`)

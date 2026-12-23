@@ -116,7 +116,9 @@ console.log("workbench keys: inert defaults (WORKBENCH.md §3 Phase 0)")
 
 console.log("read-aloud keys (2.4): the speech model of OpenCode, system fallback")
 {
-  check("voice.tts.engine enum: system, none, model", JSON.stringify(settingEntry("voice.tts.engine")?.values) === JSON.stringify(["system", "none", "model"]))
+  check("voice.tts.engine enum: system, none, model, openai", JSON.stringify(settingEntry("voice.tts.engine")?.values) === JSON.stringify(["system", "none", "model", "openai"]))
+  check("voice.tts.openai.url and credential are settings and global-only; the model is not sensitive", settingEntry("voice.tts.openai.url")?.sensitive === true && settingEntry("voice.tts.openai.credential")?.sensitive === true && settingEntry("voice.tts.openai.model")?.sensitive === false)
+  check("voice.tts.voices is a record; openai.model defaults to tts-1", settingEntry("voice.tts.voices")?.type === "record" && apexConfigSchema.parse({}).voice.tts.openai.model === "tts-1")
   check("voice.tts.model, speed and instructions are settings; the retired credential is not", ["voice.tts.model", "voice.tts.speed", "voice.tts.instructions"].every((p) => settingEntry(p) !== undefined) && settingEntry("voice.tts.credential") === undefined)
   check("voice.tts.engine and voice.tts.model are global-only (the text leaves the machine)", settingEntry("voice.tts.engine")?.sensitive === true && settingEntry("voice.tts.model")?.sensitive === true)
   check("voice.tts.speed is a number above 0", settingEntry("voice.tts.speed")?.type === "number" && apexConfigSchema.safeParse({ voice: { tts: { speed: 0 } } }).success === false && apexConfigSchema.safeParse({ voice: { tts: { speed: 1.2 } } }).success === true)

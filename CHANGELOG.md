@@ -5,6 +5,22 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.2] — 2026-12-23
+
+Read-aloud through any OpenAI-compatible speech server, your own or a paid one, with Spanish and English mixed in one reply. It is opt-in (`voice.tts.engine` `openai`): the default stays the system voice.
+
+### Added
+- Mixed Spanish and English read-aloud (`voice.tts.openai.mixed`, Kokoro-FastAPI phonemes): a Spanish part with English terms (or, for es-419, z, c before e or i, ll) is one interleaved Kokoro IPA string, sent to `/dev/generate_from_phonemes` with `voices.es`. Its Spanish IPA comes from one `/dev/phonemize` call, its English IPA from a built-in table (`core/voice/english-ipa.json`), a per-process cache, or one more phonemize call. The reply is the server's audio: WAV from Kokoro, or the `voice.tts.openai.format` of a gateway (`voice.tts.speed` does not apply to these parts). English parts and fallbacks use `/v1/audio/speech` with `voices.en` and `voice.tts.speed`. Latin American seseo by default. Each part has one language; parts still hold several sentences. The server reads the next part while the current one plays (`core/wb-voice-rpc.ts`, `core/voice/code-switch.ts`, `core/voice/speech.ts`). A "/" is read as "slash" (not between two single letters such as "y/o", nor in "and/or"), and "apex", "main" and "redeploy" in English.
+- Read-aloud through any OpenAI-compatible speech server (`voice.tts.engine` `openai`, `voice.tts.openai`): Kokoro-FastAPI, Speaches, a Piper server or OpenAI; one voice per language with `voice.tts.voices`; audio format with `voice.tts.openai.format` (`mp3` default, `opus`, `wav`) (`core/voice/openai-speech.ts`, `core/wb-voice-rpc.ts`).
+- Read-aloud starts sooner: the openai engine's parts are ramped (`core/voice/speech.ts` `splitSpeechParts`): a first part of about 60-110 characters, then each part up to 1.4 times the one before, up to 400. Only the openai engine ramps and prefetches; the model engine keeps 250-400 character parts.
+
+### Changed
+- Read-aloud says what a listener needs instead of spelling everything out, with every engine: a URL is its host, a long path is its last segment, a table row is its cells with commas, `km/h` and `MB/s` are words, and a redaction marker is "hidden secret" (`core/voice/speakable.ts` `tidyForSpeech`, after redaction).
+
+### Fixed
+- Read-aloud with the speech model: a provider's quota or rate limit shows its retry time in the strip and ends the read, instead of "did not read the text" for every remaining part (`core/wb-voice-rpc.ts`).
+- Read-aloud with the openai engine: a part whose connection drops, or that gets a 502, 503 or 504, is tried once more before the read ends. A timeout, a refused key and a quota or rate limit are not retried.
+
 ## [2.4.1] — 2026-12-23
 
 Redact stops blocking the server in large sessions. Also in this release: apex loads faster (the daemon is checked in the background, once per process) and the memory-design research notes (not in the package).

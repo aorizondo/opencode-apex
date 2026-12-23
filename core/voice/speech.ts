@@ -19,8 +19,26 @@ export const SPEECH_TIMEOUT_MS = 60_000
 /** Longest text sent in one request. Above this, text is split at sentence ends. */
 export const SPEECH_MAX_CHARS = 2000
 /** Read-aloud parts (splitSpeechParts): each part is one request and plays while the next one is generated. */
-export const SPEECH_PART_MIN = 250
+/** Shortest part a cut may leave (the last part may be shorter). */
+export const SPEECH_PART_MIN = 25
+/** Longest part, reached by the ramp. */
 export const SPEECH_PART_MAX = 400
+/** How read-aloud parts are packed (splitSpeechLangParts). Default: the ramp, with SPEECH_PART_MIN. */
+export interface SpeechPartOptions {
+  /** false: every part targets `max` (no ramp), and a part fills to `min` before it closes. */
+  readonly ramp?: boolean
+  readonly min?: number
+}
+/** The speech model's packing (the 2.4.x rule): parts of 250 to 400 characters, no ramp, no server prefetch. */
+export const SPEECH_MODEL_PART_OPTIONS: SpeechPartOptions = { ramp: false, min: 250 }
+/** Longest first part: short, so the first sound comes early. */
+export const SPEECH_FIRST_MAX = 110
+/** Target size of the first part (the ramp starts here). */
+export const SPEECH_FIRST_TARGET = 80
+/** A part under this share of its target takes the head of the next sentence rather than close short. */
+export const SPEECH_FILL = 0.6
+/** How much each part's target grows over the one before it (the ramp). */
+export const SPEECH_GROWTH = 1.4
 /** Sample rate of Google's raw PCM. */
 export const GOOGLE_PCM_RATE = 24000
 /** The speech route, relative to the OpenCode server. */
@@ -225,29 +243,108 @@ export function splitForSpeech(text: string, max: number = SPEECH_MAX_CHARS): st
   return pieces
 }
 
+/** The target size of part `index` (0-based) of the ramp: SPEECH_FIRST_TARGET, growing by SPEECH_GROWTH, up to `max`. */
+export function speechPartTarget(index: number, max: number = SPEECH_PART_MAX): number {
+  const ramp = Math.min(max, Math.round(SPEECH_FIRST_TARGET * SPEECH_GROWTH ** index))
+  return index === 0 ? Math.min(ramp, SPEECH_FIRST_MAX) : ramp
+}
+
+/** A read-aloud part with the language its sentences are read in. */
+export interface SpeechLangPart<L extends string = string> {
+  readonly text: string
+  readonly lang: L
+}
+
 /**
- * Read-aloud parts: whole sentences packed to 250-400 characters, so the first part is short enough to start soon
- * and each part is one speech request. A sentence longer than `max` is cut by splitForSpeech (the hard limit).
- * Parts are at least `min` long except the last one. Pure; nothing is dropped.
+ * Read-aloud parts, ramped, each with one language: sentences of different languages never share a part (`langOf`
+ * says each sentence's language). Part i has a target size (speechPartTarget): whole sentences are merged into it while
+ * the total stays within the target, and it closes when the next sentence would exceed it or has another language. A
+ * sentence longer than the target is cut at a clause mark, else at a space (a word is never cut unless it has no space
+ * at all). A short leftover at the end joins the previous part when that stays within `max` and the language is the same.
+ * Joined with spaces, the parts give the text, whitespace-normalised. Pure.
  */
-export function splitSpeechParts(text: string, min: number = SPEECH_PART_MIN, max: number = SPEECH_PART_MAX): string[] {
-  const pieces: string[] = []
-  let current = ""
-  for (const sentence of text.split(/(?<=[.!?…])\s+/)) {
-    for (const piece of splitForSpeech(sentence, max)) {
-      if (current !== "" && current.length + 1 + piece.length > max) {
-        pieces.push(current)
-        current = ""
+export function splitSpeechLangParts<L extends string>(text: string, langOf: (sentence: string) => L, max: number = SPEECH_PART_MAX, opts: SpeechPartOptions = {}): SpeechLangPart<L>[] {
+  const ramp = opts.ramp !== false
+  const floor = ramp ? SPEECH_PART_MIN : (opts.min ?? SPEECH_PART_MIN)
+  const queue: SpeechLangPart<L>[] = text
+    .split(/(?<=[.!?…])\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s !== "")
+    .map((s) => ({ text: s, lang: langOf(s) }))
+  const parts: SpeechLangPart<L>[] = []
+  let cur = ""
+  let lang: L | undefined
+  const flush = (): void => {
+    if (cur !== "" && lang !== undefined) parts.push({ text: cur, lang })
+    cur = ""
+    lang = undefined
+  }
+  while (queue.length > 0) {
+    const target = ramp ? speechPartTarget(parts.length, max) : max
+    const fill = ramp ? SPEECH_FILL * target : floor
+    const next = queue[0]!
+    if (cur === "") {
+      if (next.text.length <= target) {
+        cur = next.text
+        lang = next.lang
+        queue.shift()
+      } else {
+        const [head, tail] = cutHead(next.text, target)
+        cur = head
+        lang = next.lang
+        queue[0] = { text: tail, lang: next.lang }
       }
-      current = current === "" ? piece : `${current} ${piece}`
-      if (current.length >= min) {
-        pieces.push(current)
-        current = ""
+      continue
+    }
+    if (next.lang !== lang) {
+      flush()
+      continue
+    }
+    if (cur.length + 1 + next.text.length <= target) {
+      cur = `${cur} ${next.text}`
+      queue.shift()
+      continue
+    }
+    if (cur.length < fill) {
+      // A part under SPEECH_FILL of its target takes the head of the next sentence (cut at a clause or space).
+      const [head, tail] = cutHead(next.text, target - cur.length - 1)
+      if (head !== "" && cur.length + 1 + head.length >= fill) {
+        cur = `${cur} ${head}`
+        queue[0] = { text: tail, lang: next.lang }
+        flush()
+        continue
       }
     }
+    flush()
   }
-  if (current !== "") pieces.push(current)
-  return pieces
+  flush()
+  const last = parts[parts.length - 1]
+  const before = parts[parts.length - 2]
+  if (last !== undefined && before !== undefined && last.text.length < floor && before.lang === last.lang && before.text.length + 1 + last.text.length <= max) {
+    parts.splice(-2, 2, { text: `${before.text} ${last.text}`, lang: before.lang })
+  }
+  return parts
+}
+
+/** Read-aloud parts of one language (no language split): the texts of splitSpeechLangParts. Pure. */
+export function splitSpeechParts(text: string, max: number = SPEECH_PART_MAX, opts?: SpeechPartOptions): string[] {
+  return splitSpeechLangParts(text, () => "", max, opts).map((part) => part.text)
+}
+/**
+ * The head of `text` that fits `limit` characters, and the rest. The head ends at the last clause mark (`,;:`)
+ * from SPEECH_PART_MIN on, else at the last space; with neither, it is hard-cut at `limit`. Pure.
+ */
+function cutHead(text: string, limit: number): [string, string] {
+  if (text.length <= limit) return [text, ""]
+  let clause = -1
+  let space = -1
+  for (let i = 1; i <= limit && i < text.length; i++) {
+    if (!/\s/.test(text[i]!)) continue
+    if (i >= SPEECH_PART_MIN && /[,;:]/.test(text[i - 1]!)) clause = i
+    space = i
+  }
+  const at = clause > 0 ? clause : space > 0 ? space : limit
+  return [text.slice(0, at).trim(), text.slice(at).trim()]
 }
 
 /** One speech model of the list (`voice.models`). */
