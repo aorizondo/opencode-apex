@@ -16,6 +16,9 @@
  * hooks), y el guard va después: sus reglas explícitas mandan sobre estas.
  */
 
+import { realpathSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join, posix } from "node:path"
 import { decide, type GuardConfigShape, type GuardDecision, type GuardEffect, type GuardRule } from "./guard.js"
 
 export type RolePolicies = Readonly<Record<string, readonly GuardRule[]>>
@@ -159,6 +162,9 @@ export function rolePolicies(projectDir: string, options: RolePolicyOptions = {}
     "git-ops": [
       ...subagentBase(),
       ...EDIT_ACTIONS.map((action) => rule(action, "deny", undefined, offLane("fixer (source changes)"))),
+      // Its commit-message and PR-body files: only inside OpenCode's temp dir (decideRole canonicalises the path, so a
+      // `..` or a symlink cannot leave it). The allow goes after the deny: the last match wins.
+      ...EDIT_ACTIONS.flatMap((action) => gitOpsTempDirs().map((dir) => rule(action, "allow", `${dir}/*`))),
       ...noWeb,
       ...(strict
         ? [
@@ -171,6 +177,32 @@ export function rolePolicies(projectDir: string, options: RolePolicyOptions = {}
       ...shell(GH_READ_SHELL, "allow"),
       ...shell(GIT_DESTRUCTIVE, "ask"),
     ],
+  }
+}
+
+/** OpenCode's temp dir (`<tmpdir>/opencode`, as core/temp-access.ts), also under its real path when tmpdir is a link. */
+function gitOpsTempDirs(): string[] {
+  const dir = join(tmpdir(), "opencode").replaceAll("\\", "/")
+  return [...new Set([dir, canonicalPath(dir)])]
+}
+
+/**
+ * Absolute path with `.`/`..` resolved and symlinks followed (the deepest part that exists is `realpath`ed, the rest
+ * is appended). A relative path is resolved against `base`. Never throws.
+ */
+export function canonicalPath(path: string, base = "/"): string {
+  const abs = posix.normalize(path.startsWith("/") ? path : posix.join(base, path))
+  const rest: string[] = []
+  let head = abs
+  for (;;) {
+    try {
+      return posix.join(realpathSync(head), ...rest.reverse())
+    } catch {
+      const parent = dirname(head)
+      if (parent === head) return abs
+      rest.push(posix.basename(head))
+      head = parent
+    }
   }
 }
 
@@ -194,7 +226,11 @@ export function decideRole(
   const rules = query.agent ? policies[query.agent] : undefined
   if (!rules || query.incoming === "deny") return null
   const config: GuardConfigShape = { mode: "enforce", fallback: "keep", keep: 0, agents: { [query.agent!]: rules } }
-  if (query.action === "shell") query = { ...query, resources: query.resources.map((command) => withoutGitDir(harmlessRedirects(command))) }
+  if (query.action === "shell") query = { ...query, resources: query.resources.map((command) => canonicalShell(command)) }
+  // git-ops may write only in the temp dir: judge the real location, not the spelling (`/tmp/opencode/../x`, a link).
+  else if (query.agent === "git-ops" && EDIT_ACTIONS.includes(query.action)) {
+    query = { ...query, resources: query.resources.map((resource) => canonicalPath(resource, options.projectDir)) }
+  }
   const verdict = decide(config, query, { projectDir: options.projectDir, home: options.home })
   if (verdict.effect === query.incoming) return null
   // Endurecer siempre vale.
@@ -206,6 +242,38 @@ export function decideRole(
 }
 
 const STRICTNESS: Record<GuardEffect, number> = { allow: 0, ask: 1, deny: 2 }
+
+/**
+ * What the rules see for a shell segment (OpenCode already splits chains, one resource per command): harmless
+ * redirects gone, `git -C dir` reduced, a standard bin dir dropped, and a strict `sed -n` print read as `cat`.
+ */
+export function canonicalShell(command: string): string {
+  return sedPrintAsCat(withoutBinDir(withoutGitDir(harmlessRedirects(command))))
+}
+
+/**
+ * `/usr/bin/bun test x` is `bun test x`: only a leading `/usr/bin/`, `/bin/` or `/usr/local/bin/` followed by a bare
+ * program name (no further `/`, so no `..` and no other directory). Applied before every rule, deny rules included:
+ * `/usr/bin/git push` still hits GIT_WRITE and `/bin/rm` still asks. Any other absolute path is left as it is.
+ */
+export function withoutBinDir(command: string): string {
+  return command.replace(/^(?:\/usr\/bin|\/bin|\/usr\/local\/bin)\/(?=[A-Za-z0-9._+-]+(?:\s|$))/, "")
+}
+
+const PRINT = String.raw`\d+(?:,\d+)?p`
+const SED_PRINT = new RegExp(String.raw`^sed\s+-n\s+(?:${PRINT}|'${PRINT}(?:;${PRINT})*'|"${PRINT}(?:;${PRINT})*")((?:\s+[A-Za-z0-9_./~@+,:=%][A-Za-z0-9_./~@+,:=%-]*)*)$`)
+
+/**
+ * `sed -n 10,20p file` only prints. sed scripts can also write and run commands (`w`, `e`, `s///e`, `-i`), so this is
+ * not a `sed *` rule: only the numeric print forms below match, with plain file names (no option, quote, `$`, glob).
+ * It is judged as the `cat <files>` it amounts to (INSPECT_SHELL allows `cat *`); anything else stays as it was.
+ */
+export function sedPrintAsCat(command: string): string {
+  const hit = SED_PRINT.exec(command.trim())
+  if (!hit) return command
+  const files = (hit[1] ?? "").trim()
+  return files ? `cat ${files}` : "cat -"
+}
 
 /** `git -C <dir> log` es `git log` en otra carpeta: se evalúa como el subcomando. */
 export function withoutGitDir(command: string): string {

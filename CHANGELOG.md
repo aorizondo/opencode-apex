@@ -16,6 +16,8 @@ All notable changes to `opencode-apex`. Format based on
 - The usage store opens the OpenCode database the daemon names (`APEX_USAGE_DB`, then the global `usage.dbPath`, then `auto`); a `dbPath` in a request body is ignored.
 - Reads of OpenCode's database and of the usage rollup wait up to 5 s for a lock (`busy_timeout`) instead of failing with `SQLITE_BUSY`.
 - A credential entry request whose `take` reply was lost (the daemon already handed the values over) is cancelled at the next step instead of waiting for its deadline.
+- Swarm role policy: `sed -n 10,20p file` (numeric print forms only, never `sed *`) no longer breaks read-only chains for the oracle, researcher and explore; a leading `/usr/bin/`, `/bin/` or `/usr/local/bin/` is ignored when matching (`/usr/bin/bun test` now passes for the oracle, `/usr/bin/git push` still hits the git rules); git-ops may write its commit-message and PR-body files in OpenCode's temp directory, and nowhere else (`..` and symlinks are resolved first).
+- `tempAccess` no longer treats `/tmp/opencode/../x` as inside the temp directory.
 - Docs: `notifications.quietAgents` only skips pushes; the archiving applies to apex's own advisor and librarian sessions (`docs/design/WORKBENCH.md` said otherwise).
 
 ## [2.4.1] — 2026-12-23

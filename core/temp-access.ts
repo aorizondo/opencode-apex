@@ -33,6 +33,8 @@ export function opencodeTempDir(): string {
 export function insideDir(resource: string, dir: string): boolean {
   const r = resource.replaceAll("\\", "/")
   const base = dir.replace(/\/+$/, "")
+  // `/tmp/opencode/../x` starts with the folder but is not inside it.
+  if (r.split("/").includes("..")) return false
   return r === base || r === `${base}/*` || r.startsWith(`${base}/`)
 }
 
