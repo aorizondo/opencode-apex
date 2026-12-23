@@ -652,6 +652,7 @@ ignored with a warning.
 | `voice.tts.model` | unset | **Global config only.** Speech model as `providerID/modelID`, e.g. `google/gemini-3.8-flash-lite-tts`. OpenCode holds the provider key (connect the provider there with `/connect`); apex never sees it. Unset, not connected or failing: nothing is read, and the strip says why (no system-voice fallback). The settings page takes free text; RPC `voice.models` lists the speech models OpenCode offers. |
 | `voice.tts.voice` | unset | Voice of the speech model, when it has several (a name such as `Kore`). Unset: the model's default. |
 | `voice.tts.spanglish` | `"off"` | English terms inside a Spanish read, for the `openai` and `piper` engines. `respell`: spelled as a Spanish speaker says them (see below). |
+| `voice.tts.linked` | `false` | Read-aloud in whole sentences, for the `openai` and `piper` engines: a part ends at a sentence end, and a part whose paragraph goes on ends with `,`. The server must read a newline as a paragraph break. See [Linked read-aloud](#linked-read-aloud-linked). |
 | `voice.tts.respell` | `{}` | Your own spellings for `respell`, as term → spelling: `{ "github": "guítjab" }`. They win over the built-in ones. |
 | `voice.tts.voices` | unset | Voice per language for the `model` and `openai` engines, e.g. `{ "es": "ef_dora", "en": "af_heart" }`. Order: a voice named by the call, then `voices[lang]`, then `voice.tts.voice`, then the server's default. |
 | `voice.tts.openai.url` | unset | **Global config only.** Base URL of a server with OpenAI's speech route; apex appends `/v1/audio/speech` (a trailing `/` or `/v1` is fine). `https` only; `http` only for `localhost`, `127.0.0.1` or `[::1]`. Any other URL is refused with a notice. |
@@ -732,6 +733,10 @@ It works with any Spanish voice, locally or on a server, through the plain speec
 replaces `voice.tts.openai.mixed` when both are on. Keep `mixed` for Kokoro, which knows the English sounds; use `respell`
 for Piper: measured with `es_MX-claude-high`, speech recognisers understood 80 % of the terms respelled, 66 % as plain text and
 56 % as English phonemes.
+
+### Linked read-aloud (`linked`)
+
+With `voice.tts.linked` on, the `openai` and `piper` engines are sent whole sentences: a sentence is cut only when it is longer than 400 characters, or when it opens the read and is longer than 240 (then at a comma, semicolon or colon, if it has one early enough). The first two parts aim at 160 and 240 characters, so the sound starts soon and the next part arrives in time; one sentence longer than that still goes whole; later parts fill up to 400. A paragraph break stays in the part as a newline, and a part whose paragraph goes on in the next one ends with `,` instead of `.`, so the voice keeps its tone across the cut. It suits a fast engine such as Piper, which reads a part as a complete utterance and ends it with a fall. The server must treat a newline as a paragraph break to get the full effect; without that it still reads whole sentences. Off by default: with `linked` off, the parts are the same as before.
 
 ### Read-aloud with Piper (local)
 
