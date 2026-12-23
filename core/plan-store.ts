@@ -268,6 +268,8 @@ export interface PlanProcessState {
   checkDirty?: Map<string, Set<number>>
   /** plan.checks: roots with a check run in flight, and the abort handle of each (see core/plan-check-flow.ts). */
   checking?: Map<string, { abort: AbortController; again: boolean }>
+  /** plan.todoAlias: the "OpenCode's own todowrite is on" line was already logged. */
+  todoAliasLogged?: boolean
 }
 
 // Pending delegations and links live in the attempt ledger (sharedTracker): no longer here.

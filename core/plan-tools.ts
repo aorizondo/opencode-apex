@@ -7,7 +7,7 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { sharedTracker } from "./metrics-attempts.js"
 import { PlanStepInput, PlanUpdate, applyUpdate, checkTree, createPlan, freshDrift, planSetBlocked, planUpdatedDrift, readySteps, stepWaitingOn } from "./plan-tree.js"
-import { childStatesOf, commitPlan, listPlans, liveProcesses, matchPlan, readPlan, readableSource, writePlanDetail } from "./plan-store.js"
+import { childStatesOf, commitPlan, listPlans, liveProcesses, matchPlan, processState, readPlan, readableSource, writePlanDetail } from "./plan-store.js"
 import { planView, stepOwner } from "./plan-live.js"
 import { renderPlanForModel, renderPlanMarkdown } from "./plan-text.js"
 import type { PlanEnv } from "./plan-env.js"
@@ -323,10 +323,18 @@ export function registerPlanTools(env: PlanEnv): Effect.Effect<void, never, Scop
       // OpenCode's own tool (experimental.todo) wins: two tools with one name would collide.
       if (config.todoAlias === true) {
         if (editor.get("todowrite")) {
-          pluginLog("info", "[apex.plan] plan.todoAlias is on but OpenCode's own todowrite is registered (experimental.todo): not registering apex's")
+          // The transform runs again on every tool reload: say it once per process.
+          const state = processState()
+          if (!state.todoAliasLogged) {
+            state.todoAliasLogged = true
+            pluginLog("info", "[apex.plan] plan.todoAlias is on but OpenCode's own todowrite is registered (experimental.todo): not registering apex's")
+          }
         } else {
           editor.add({
             name: "todowrite",
+            // Like the native tool: called directly, never from inside Code Mode (`execute`), because the sidebar only
+            // reads calls named `todowrite` in the history.
+            options: { codemode: false },
             description:
               "Keep this session's task list. Send the FULL list every call: `content` and `status` (pending, in_progress, completed, cancelled). " +
               "One item in_progress at a time. Cancel an item instead of dropping it when it carries work or links.",

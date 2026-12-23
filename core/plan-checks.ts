@@ -86,10 +86,20 @@ export interface CheckRunInput {
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "")
 
-const errorText = (error: unknown): string => {
-  if (error instanceof Error) return error.message
-  if (error && typeof error === "object" && "message" in error) return String((error as { message: unknown }).message)
-  return String(error)
+/**
+ * The reason a tool call failed. The shell tool wraps the real cause ("Permission denied by rule ...") in a generic
+ * "Unable to execute command: ..." failure; the cause is what the step must say.
+ */
+export const errorText = (error: unknown): string => {
+  const parts: string[] = []
+  let current: unknown = error
+  for (let depth = 0; depth < 5 && current; depth++) {
+    const message = current instanceof Error ? current.message : typeof (current as { message?: unknown })?.message === "string" ? (current as { message: string }).message : undefined
+    if (message && !parts.includes(message)) parts.push(message)
+    current = (current as { error?: unknown; cause?: unknown }).error ?? (current as { cause?: unknown }).cause
+  }
+  const specific = parts.filter((part) => !part.startsWith("Unable to execute command"))
+  return (specific.length ? specific : parts).join(": ") || String(error)
 }
 
 let seq = 0
@@ -158,7 +168,8 @@ export async function runCheck(input: CheckRunInput): Promise<StepCheck> {
       const message = errorText(error)
       if (!started) return notRun(message)
       const timedOut = Date.now() - at >= timeoutMs - 500
-      return { state: timedOut ? "timeout" : "fail", at: Date.now(), tail: redact(tailOf(message)) }
+      // The shell tool's own timeout text suggests a larger `timeout`, which a check cannot pass: say what happened.
+      return { state: timedOut ? "timeout" : "fail", at: Date.now(), tail: timedOut ? `stopped after ${Math.round(timeoutMs / 1000)}s (plan.checkTimeoutSec)` : redact(tailOf(message)) }
     } finally {
       clearInterval(watcher)
       clearTimeout(backstop)
