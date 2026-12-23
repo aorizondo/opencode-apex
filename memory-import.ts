@@ -136,7 +136,6 @@ export function register(ctx: Plugin.Context, options: MemoryImportOptions): Eff
       })
     })
 
-    // Ingest of memory.sources: bounded ticks (two files at most), after the startup, one owner per process.
     yield* ctx.command.transform((editor) => {
       editor.add({
         name: "apex-memory-store",
@@ -160,6 +159,7 @@ export function register(ctx: Plugin.Context, options: MemoryImportOptions): Eff
     const homeMemory = createHostFlag(ctx, "home_memory")
     const writersBlocked = async (): Promise<boolean> => (await homeMemory()) === "on"
 
+    // Ingest of memory.sources: bounded ticks (two files at most), after the startup, one owner per process.
     if ((options.sources ?? []).some((s) => s.mode === "ingest") && ingestCell().owner === undefined) {
       const ingest = ingestCell()
       const owner = Symbol("memory-ingest-owner")
