@@ -224,7 +224,7 @@ function embedOn(): RecallEmbeddings | undefined {
 export function indexable(index: RecallIndex): { id: string; text: string }[] {
   return index.entries
     // Indexed source files (2.4.16) are read in place and never go to the embedding index.
-    .filter((entry) => entry.superseded === undefined && !entry.path.startsWith("file:"))
+    .filter((entry) => entry.superseded === undefined && !(entry.path ?? "").startsWith("file:"))
     .map((entry) => ({ id: entry.key, text: `${entry.title} ${entry.body}`.slice(0, EMBED_TEXT_CHARS) }))
 }
 
