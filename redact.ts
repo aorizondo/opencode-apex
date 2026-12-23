@@ -26,6 +26,7 @@ import { resolveKey } from "./core/crypto.js"
 import { activeCredPatterns, setCredMarkerSource, setCredRedactor } from "./core/cred.js"
 import type { RedactConfig } from "./core/config.js"
 import { countDistinctStat, countStat } from "./core/tour-stats.js"
+import { registerRedactSource } from "./core/redact-source.js"
 
 export type { RedactConfig }
 
@@ -178,6 +179,9 @@ export function register(
         event.tools = engine.redactValue(event.tools, "tools") as typeof event.tools
       }),
     )
+
+    // 2.4.14, opt-in: clean tool results and the person's messages before they are stored (core/redact-source.ts).
+    if (config.source?.enabled === true && config.mode === "strict") yield* registerRedactSource(ctx, engine)
 
     // ------------------------------------------------------------------
     // SALIDA hacia la herramienta → restaurar
