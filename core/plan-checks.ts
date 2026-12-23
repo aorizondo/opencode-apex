@@ -55,9 +55,20 @@ export const dueSteps = (plan: PlanState, dirty: ReadonlySet<number>): number[] 
 
 /** What the plan does with a result: the new `checked`, and whether a delivered step goes back to open. */
 export function applyCheckResult(step: PlanStep, result: StepCheck): { checked: StepCheck; reopen: boolean } {
-  const reopen = (result.state === "fail" || result.state === "timeout") && step.status === "delivered"
-  return { checked: result, reopen }
+  const failed = result.state === "fail" || result.state === "timeout"
+  const before = step.checked?.fails ?? 0
+  // A check that did not run says nothing about the work: the count stays as it was.
+  const fails = failed ? before + 1 : result.state === "pass" ? 0 : before
+  return { checked: { ...result, ...(fails > 0 ? { fails } : {}) }, reopen: failed && step.status === "delivered" }
 }
+
+/**
+ * Whether a failure wakes the model: only for a step it had called done (work in progress is allowed to fail, and the
+ * turn may have ended to ask the person something), and not after MAX_WAKES failures in a row, or a check it cannot
+ * satisfy would keep the session working, and spending, with nobody there.
+ */
+export const MAX_WAKES = 3
+export const wakesModel = (result: { checked: StepCheck; reopen: boolean }): boolean => result.reopen && (result.checked.fails ?? 1) <= MAX_WAKES
 
 /** One line for a note or the recitation: what happened and the end of the output. */
 export function checkLine(id: number, check: StepCheck): string {

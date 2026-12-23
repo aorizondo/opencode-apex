@@ -283,6 +283,36 @@ await endTurn("ses_root")
 check("and the step is checked at the next end of turn", shellCalls.length === 5 && planOf("ses_root").steps[0].checked?.state === "pass")
 await stop(fiber)
 
+// Who is woken, and when it stops.
+reset()
+fiber = await start({ checks: true })
+sessions.ses_loop = idleInfo
+shellBehaviour = (_i, context) => Effect.andThen(context.progress({}), Effect.succeed({ output: { exitCode: 1, output: "still broken" } }))
+await call("apex_plan_set", { goal: "g", steps: [{ title: "a", files: ["src/**"], check: "false" }] }, "ses_loop")
+const wakes = () => synthetic.filter((s) => s.resume === true && String(s.text).includes("still broken")).length
+const round = async () => {
+  await fire(hooks["experimental.idle"], { sessionID: "ses_loop", background: [] })
+  await endTurn("ses_loop")
+  await flushIdle("ses_loop")
+}
+await fire(toolHooks["execute.after"], { tool: "edit", agent: "build", sessionID: "ses_loop", status: "completed", input: { filePath: join(TMP, "src/a.ts") } })
+await round()
+check("work in progress that fails its check is recorded and wakes nobody", planOf("ses_loop").steps[0].checked?.state === "fail" && wakes() === 0, synthetic)
+await call("apex_plan_update", { set: [{ id: 1, check: "true" }] }, "ses_loop")
+check("another check starts clean", planOf("ses_loop").steps[0].checked === undefined)
+for (let i = 0; i < 6; i++) {
+  // The same check sent again must not reset the count.
+  await call("apex_plan_update", { set: [{ id: 1, status: "delivered", check: "true" }] }, "ses_loop")
+  await Bun.sleep(5)
+  await round()
+}
+check("a step called done that keeps failing wakes the model 3 times, then no more", wakes() === 3 && planOf("ses_loop").steps[0].checked?.fails === 6 && planOf("ses_loop").steps[0].status === "in-progress", [wakes(), planOf("ses_loop").steps[0]])
+shellBehaviour = (_i, context) => Effect.andThen(context.progress({}), Effect.succeed({ output: { exitCode: 0, output: "" } }))
+await call("apex_plan_update", { set: [{ id: 1, status: "delivered" }] }, "ses_loop")
+await round()
+check("a pass clears the count", planOf("ses_loop").steps[0].checked?.state === "pass" && planOf("ses_loop").steps[0].checked.fails === undefined)
+await stop(fiber)
+
 // A project file never supplies a check.
 reset()
 fiber = await start({ checks: true })

@@ -59,6 +59,8 @@ export interface StepCheck {
   /** Exit code of a failed check. */
   exit?: number
   tail?: string
+  /** Failures in a row (fail or timeout), this one included. A pass clears it. */
+  fails?: number
 }
 
 export interface PlanState {
@@ -524,7 +526,7 @@ export function applyUpdate(plan: PlanState, update: PlanUpdate, now: number = D
     const { id, parent, dependsOn, verified: _verified, verifiedNote, closeNote: _closeNote, check, checkBy, files, ...rest } = patch
     const links: Partial<PlanStep> = {
       // A new or removed check drops the old result: it proved something else.
-      ...(check !== undefined ? { check: check.trim() || undefined, checkBy: check.trim() ? checkBy : undefined, checked: undefined } : {}),
+      ...(check !== undefined ? { check: check.trim() || undefined, checkBy: check.trim() ? checkBy : undefined, ...(check.trim() !== (next.steps.find((s) => s.id === id)?.check ?? "") ? { checked: undefined } : {}) } : {}),
       ...(files !== undefined ? { files: files.length ? files : undefined } : {}),
       // 0 o null quitan el padre (la tool usa 0: un tipo ["integer","null"] lo rechazan algunos proveedores).
       ...(parent !== undefined ? { parent: parent ? parent : undefined } : {}),

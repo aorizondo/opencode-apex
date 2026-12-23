@@ -210,6 +210,10 @@ whether to continue or explain why it stops. Done in code, with no extra call.
 All opt-in (`plan.checks`, `plan.progress`, `plan.todoAlias`, `plan.bar`); with them off nothing changes, tool definitions and prompts included.
 
 ### Checks (`plan.checks`, global config only)
+
+Who is told: a failure wakes the model only when it had marked the step delivered, and at most 3 times in a row for the
+same check (`fails` on the step; a pass or another command clears it). Any other failure, and a check that did not run,
+rides the next turn as a silent note.
 - A step carries `files` (globs or paths) and `check` (shell command). `check` is written by the agent through `apex_plan_set`/`update`; the tool records the author (`sessionID` and agent) from its own context, never from the input. A check never comes from a project file.
 - Dirty: an edit tool (`write`, `edit`, `patch`, `apply_patch`) whose path matches a step's `files` marks that step. At the end of the turn (`session.execution.succeeded`, after OpenCode wrote idle) apex runs the checks of dirty steps and of steps marked delivered without a result.
 - Authorisation: `core/plan-checks.ts` finds the `shell` tool in `ctx.tool.list()` and calls `execute` with the author's `sessionID` and agent. The shell tool evaluates `agent.permissions` + `session.permissions` and runs the `permission.evaluate` hooks (guard.ts, advisor, grants) exactly as for the agent's own command. `deny` → not run, the step says "Permission denied: shell". `ask` → a pending request with `source.id` equal to the call is seen by a watcher, the call is aborted and the step says the rules ask for approval; a check never waits for an answer. The call has `automation` set, so a timeout stops the command (it does not move to the background) and the shell is killed with its children.

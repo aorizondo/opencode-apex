@@ -9,7 +9,7 @@
  */
 import { idleMillis } from "./advisor-session.js"
 import { sendNote } from "./notes.js"
-import { checkLine, dueSteps, runCheck, applyCheckResult } from "./plan-checks.js"
+import { MAX_WAKES, applyCheckResult, checkLine, dueSteps, runCheck, wakesModel } from "./plan-checks.js"
 import type { PlanEnv } from "./plan-env.js"
 import { commitPlan, processState, readPlan } from "./plan-store.js"
 import { patchStep, type PlanState, type StepCheck } from "./plan-tree.js"
@@ -74,12 +74,15 @@ export function createCheckFlow(env: PlanEnv) {
     return false
   }
 
-  const record = (rootID: string, id: number, command: string, result: StepCheck): void => {
+  /** Writes the result on its step. Returns what it did, or undefined when the step or its check is no longer the same. */
+  const record = (rootID: string, id: number, command: string, result: StepCheck): ReturnType<typeof applyCheckResult> | undefined => {
+    let applied: ReturnType<typeof applyCheckResult> | undefined
     commitPlan(rootID, (plan) => {
       const step = plan?.steps.find((s) => s.id === id)
       // The check changed while it ran: the result proves something else.
       if (!plan || !step || step.check !== command) return plan
-      const { checked, reopen } = applyCheckResult(step, result)
+      applied = applyCheckResult(step, result)
+      const { checked, reopen } = applied
       let next: PlanState = patchStep(plan, id, { checked, ...(reopen ? { status: "in-progress" as const } : {}) })
       if (reopen && !next.active) {
         const { closedAt: _closedAt, ...open } = next
@@ -87,6 +90,7 @@ export function createCheckFlow(env: PlanEnv) {
       }
       return next
     })
+    return applied
   }
 
   const runOnce = async (rootID: string, flight: { abort: AbortController; again: boolean }): Promise<void> => {
@@ -98,7 +102,8 @@ export function createCheckFlow(env: PlanEnv) {
     const due = dueSteps(plan, dirty)
     if (due.length === 0) return
     const failed: string[] = []
-    const unrun: string[] = []
+    // Told at the next turn, without waking the model.
+    const quiet: string[] = []
     for (const id of due) {
       if (signal.aborted) {
         // Not run: its files stay marked, so the next end of turn runs it.
@@ -119,9 +124,12 @@ export function createCheckFlow(env: PlanEnv) {
         markDirty(rootID, [id])
         continue
       }
-      record(rootID, id, command, result)
-      if (result.state === "fail" || result.state === "timeout") failed.push(checkLine(id, result))
-      else if (result.state === "not-run") unrun.push(checkLine(id, result))
+      const applied = record(rootID, id, command, result)
+      if (!applied || result.state === "pass") continue
+      if (wakesModel(applied)) failed.push(checkLine(id, result))
+      else if ((applied.checked.fails ?? 0) > MAX_WAKES && applied.reopen)
+        quiet.push(`${checkLine(id, result)}\nIt failed ${applied.checked.fails} times in a row; the step is open again. Tell the person what blocks it before trying more.`)
+      else quiet.push(checkLine(id, result))
     }
     if (failed.length > 0) {
       // The step is open again; this wakes the model once with the end of the output. Not rerun until something changes.
@@ -131,8 +139,8 @@ export function createCheckFlow(env: PlanEnv) {
         mode: "idle",
       })
     }
-    if (unrun.length > 0) {
-      void sendNote(ctx, rootID, { kind: "plan-check", text: `[apex · plan] ${unrun.join("\n")}`, mode: "next-turn" }).catch(() => undefined)
+    if (quiet.length > 0) {
+      void sendNote(ctx, rootID, { kind: "plan-check", text: `[apex · plan] ${quiet.join("\n")}`, mode: "next-turn" }).catch(() => undefined)
     }
   }
 

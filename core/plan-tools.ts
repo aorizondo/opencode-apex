@@ -367,6 +367,9 @@ export function registerPlanTools(env: PlanEnv): Effect.Effect<void, never, Scop
               Effect.promise(async () => {
                 const todos = parseTodos((rawInput as { todos?: unknown } | undefined)?.todos)
                 const rootID = await root(String(context.sessionID))
+                // A subagent's list is its own: over the root's plan it would drop the steps it does not know. It gets the
+                // native behaviour (the list lives in its history, which is where the sidebar reads it).
+                if (rootID !== String(context.sessionID)) return { output: { todos }, content: summarizeTodos(todos), metadata: { todos } }
                 const existing = readPlan(rootID)
                 const next = applyTodos(existing, todos)
                 const fresh = !existing || next?.createdAt !== existing.createdAt
