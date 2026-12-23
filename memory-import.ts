@@ -90,7 +90,11 @@ export function runImportCommand(options: MemoryImportOptions, argument: string)
     } else return USAGE
   }
   const deps = importDeps(options)
-  if (undo) return `[apex · memory import claude] ${undoLastImport(deps).message}`
+  if (undo) {
+    const again = options.claude.enabled ? " The background import is on and will bring them back: turn `memory.import.claude.enabled` off to keep them out." : ""
+    const done = undoLastImport(deps)
+    return `[apex · memory import claude] ${done.message}${done.ok ? again : ""}`
+  }
   return formatImportReport(runClaudeImport(deps, { ...(project ? { project } : {}), dryRun }))
 }
 
@@ -157,7 +161,7 @@ export function register(ctx: Plugin.Context, options: MemoryImportOptions): Eff
 
     // No second writer: with OpenCode's home_memory on, the automatic imports below do not run.
     const homeMemory = createHostFlag(ctx, "home_memory")
-    const writersBlocked = async (): Promise<boolean> => (await homeMemory()) === "on"
+    const writersBlocked = async (): Promise<boolean> => options.homeStore !== undefined && (await homeMemory()) === "on"
 
     // Ingest of memory.sources: bounded ticks (two files at most), after the startup, one owner per process.
     if ((options.sources ?? []).some((s) => s.mode === "ingest") && ingestCell().owner === undefined) {

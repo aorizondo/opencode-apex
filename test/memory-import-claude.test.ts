@@ -132,12 +132,27 @@ try {
   check("undo removes last run's bullet", undo.ok && !user4.includes("Staff engineer"), `${undo.message}\n${user4}`)
   check("undo twice says nothing", !M.undoLastImport(deps).ok)
 
+  console.log("\n## Undo of an update, then import again")
+  const wiki3 = join(root, "wiki3")
+  const deps3 = { ...deps, wikiDir: wiki3 }
+  put(join(memA, "user_role.md"), note("user", "role", "Data scientist", "First."))
+  M.runClaudeImport(deps3)
+  put(join(memA, "user_role.md"), note("user", "role", "ML engineer", "Second."))
+  M.runClaudeImport(deps3)
+  M.undoLastImport(deps3)
+  const live = () => readFileSync(join(wiki3, "entities", "User.md"), "utf8").split("\n").filter((l) => l.startsWith("- role:") && !l.includes("⟨sup"))
+  check("undo brings the earlier text back", live().length === 1 && live()[0]!.includes("Data scientist"), live().join("|"))
+  M.runClaudeImport(deps3)
+  check("importing again replaces it, no second live copy", live().length === 1 && live()[0]!.includes("ML engineer"), live().join("|"))
+
   console.log("\n## Command")
   const opts = { wikiDir: join(root, "wiki2"), claudeDir: claude, claude: { enabled: false, intervalMinutes: 60 } }
   check("usage", C.runImportCommand(opts, "").includes("usage") && C.runImportCommand(opts, "claude --bogus").includes("usage"))
   check("split args", JSON.stringify(C.splitArgs('claude --project "/a b" --dry-run')) === JSON.stringify(["claude", "--project", "/a b", "--dry-run"]))
   const out = C.runImportCommand(opts, `claude --project ${join(fsRoot, "home", "u", "super-opencode")} --dry-run`)
   check("project flag + dry run", out.includes("dry run") && out.includes("no Claude memory folder"), out)
+  C.runImportCommand(opts, "claude")
+  check("undo warns when the background import would bring it back", C.runImportCommand({ ...opts, claude: { enabled: true, intervalMinutes: 60 } }, "claude --undo").includes("background import is on"))
   check("never writes into claude dir", !existsSync(join(claude, "projects", slugA, "memory", ".import")))
 } finally {
   rmSync(root, { recursive: true, force: true })

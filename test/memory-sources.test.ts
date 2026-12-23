@@ -88,6 +88,16 @@ try {
   check("changed file sent again", sent.length === before + 1)
   const failing = await S.ingestTick({ ...deps, wikiDir: join(root, "wiki-b"), send: async () => false })
   check("not delivered stays pending (ledger not moved)", failing.sent.length === 0 && failing.pending > 0)
+  const long = Array.from({ length: 400 }, (_, i) => `Note ${i}: the reading of sensor ${i} was ${i * 7}.`).join("\n\n")
+  put(join(root, "long", "log.md"), long)
+  const pieces: string[] = []
+  const longDeps = { sources: () => [{ path: join(root, "long"), mode: "ingest" as const }], wikiDir: join(root, "wiki-long"), redact, send: async (j: any) => (pieces.push(j.text), true) }
+  let last: any
+  for (let i = 0; i < 20 && (i === 0 || last.sent.length > 0); i++) last = await S.ingestTick(longDeps)
+  const all = pieces.join("\n")
+  check("a long file is sent whole, in pieces", pieces.length > 1 && Array.from({ length: 400 }, (_, i) => `Note ${i}: the reading of sensor ${i} was ${i * 7}.`).every((n) => all.includes(n)), `${pieces.length} pieces`)
+  check("and then it is done", last.sent.length === 0 && last.pending === 0, JSON.stringify(last))
+  check("a piece never exceeds the limit and always advances", S.pieceEnd("x".repeat(50), 0, 20) === 20 && S.pieceEnd("abc", 0, 20) === 3 && S.pieceEnd(`${"x".repeat(15)}\n\n${"y".repeat(15)}`, 0, 20) === 17)
   const dry = await S.ingestTick({ ...deps, wikiDir: join(root, "wiki-c"), dryRun: true })
   check("dry run sends nothing", dry.sent.length === 0)
 } finally {

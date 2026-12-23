@@ -26,6 +26,8 @@ Optional background import: `memory.import.claude.enabled: true` (first run 20 s
   the earlier bullet by hand, it is left alone and the new one is added beside it. A deleted source is reported once; the wiki keeps it.
 - Undo: removes the bullets of the last real run and clears the marks it made (pages keep a `.history/` copy).
 
+With the background import on, an undone import comes back on the next run: turn it off to keep it out (the command says so).
+
 Limits: one undo level; the `feedback` text is not split into a separate "order" (it is a preference bullet, not a standing order);
 only top-level `*.md` files of a memory folder are read.
 
@@ -46,7 +48,7 @@ only top-level `*.md` files of a memory folder are read.
   `src:import (unverified)` and the file: `(file:/abs/path.md)`. They are never sent to the embedding index.
 - `mode: "ingest"`: new or changed files go to the librarian as a learning pass (two files per tick, a tick every 30 min, first one 90 s after
   load), through the normal proposal path: scanner, `advisor.learn.autoApply` level, approval, rollback. The text reaches the librarian marked
-  `[tool]`, so it never counts as your own words. Ledger: `<wiki>/.import/sources.json` (mtime + hash). A file with a secret is skipped.
+  `[tool]`, so it never counts as your own words. A file longer than one piece (4,500 characters) goes in several, one per tick. Ledger: `<wiki>/.import/sources.json` (mtime + hash + how far it got). A file with a secret is skipped.
 - `project`: a label kept in the config; it does not yet restrict recall to that project's sessions. `watch`: accepted, no effect (files are
   re-checked on the refresh interval).
 - Global or personal config only: a repository can never point apex at a path.
@@ -59,7 +61,7 @@ Opt-in (`advisor.learn.daily.enabled`, default `false`; the `advisor` block is g
 same `minUserTurns` / `minToolCalls` as the idle review) and sends at most `maxSessions` (default 8) and `maxChars` (default 60000) of
 transcript per run. The passes go through the same path as the idle review: scanner, redaction, autonomy level (`autoApply`), approval and
 `/learn-rollback`; the librarian session is archived like the other helper sessions. One run at a time across OpenCode processes: a lock in
-`<state>/apex/learn/daily.json` that expires after 30 min. After the machine was off it catches up with one run, not one per missed day. When
+`<state>/apex/learn/daily.json` that expires after 30 min. After the machine was off it catches up with one run, not one per missed day. If the librarian is busy or not available before anything was sent, the day is not spent and a later tick tries again. When
 OpenCode's `home_memory` is on it does nothing (apex does not run a second writer). Each pass carries one line of related past sessions
 (titles only; by content when `sqlite_fts` is on, see `advisor.related.content`).
 
@@ -80,6 +82,6 @@ and `home_memory` on (or the reverse) and both see the same files. `memory/proje
   ledger records the path).
 - Memory sync also syncs `docs/` (text and Markdown, 256 KB, 4 levels; both sides changed: the local file stays and the other version is kept
   beside it as `docs/<name>.conflict-<hash>.md`) and **never `scripts/`**. Machines without this mode ignore `docs/` in the repo.
-- With OpenCode's `home_memory` on, apex runs none of its automatic writers: idle review, daily pass, consolidation, nightly, source
+- With this store **and** OpenCode's `home_memory` on (both write in the same folder), apex runs none of its automatic writers: idle review, daily pass, consolidation, nightly, source
   ingest and the background Claude import (a person-run command still works). Reads (recall, search) and the agent's own `apex_memory_save` stay.
   The flag is read like OpenCode reads it (`OPENCODE_FLAGS`, then the config); a build that turns it on by default cannot be told apart from off.

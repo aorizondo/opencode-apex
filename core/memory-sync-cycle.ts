@@ -80,6 +80,8 @@ export interface SyncState {
   guard?: { reason: string; at: number }
   /** Set while this machine only pulls (no way to scan outgoing files for secrets). */
   pushDisabled?: string
+  /** `lastSyncedCommit` was merged with a docs folder (2.4.16). Absent: that commit's `docs/` are not a base for this machine. */
+  docs?: boolean
   /** Last good cycle, for `/memory-sync status`. */
   last?: { pushed: boolean; added: number; removed: number; applied: number }
 }
@@ -474,6 +476,8 @@ export async function runCycle(config: SyncConfig, paths: SyncPaths, deps: Cycle
       const local = strip(snapshot.files)
       const folded = foldRemoteCase(strip(incoming.files), local, (text) => log("warn", `memory sync: ${text}`))
       const remoteFiles = folded.tree
+      // A base this machine never had on disk would read "absent here" as "deleted here" and delete the others' documents.
+      if (!state.docs) for (const path of [...baseFiles.keys()]) if (path.startsWith("docs/")) baseFiles.delete(path)
       const base = foldRemoteCase(strip(baseFiles), local, () => {}).tree
 
       // Step 4: M = merge(B, L, R), then the outgoing secret scan and the deletion guard.
@@ -559,6 +563,7 @@ export async function runCycle(config: SyncConfig, paths: SyncPaths, deps: Cycle
       authFailed: false,
       ...(guarded ? { guard: { reason: guarded.reason, at: state.guard?.at ?? now() } } : {}),
       ...(disabledPush ? { pushDisabled: disabledPush.reason } : {}),
+      ...(paths.docsDir !== undefined ? { docs: true } : {}),
       last: { pushed: plan.pushed !== null, added: plan.added, removed: plan.removed, applied: applied.count },
     }
     writeSyncState(paths.stateDir, next)

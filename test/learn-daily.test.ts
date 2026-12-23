@@ -83,6 +83,23 @@ try {
   D.acquireDaily(D.dailyFile(join(root, "store4")), at(10, 4), 60_000)
   check("another process holds it: this one waits", (await busy.c.daily()).includes("in progress") && busy.sent.length === 0)
 
+  let isBusy = true
+  const later = mk({ dir: join(root, "store5"), busy: () => isBusy })
+  await later.c.dailyDue()
+  const held = D.readDaily(D.dailyFile(join(root, "store5")))
+  check("librarian busy: the day is not spent and the lock is free", later.sent.length === 0 && held.lastRunDay === undefined && held.runningUntil === undefined, JSON.stringify(held))
+  isBusy = false
+  await later.c.dailyDue()
+  check("a later tick runs it", later.sent.length === 2, `${later.sent.length}`)
+  const down = mk({ dir: join(root, "store6"), promptLibrarian: async () => undefined })
+  await down.c.dailyDue()
+  check("librarian not available: not spent either", D.readDaily(D.dailyFile(join(root, "store6"))).lastRunDay === undefined && down.saved.length === 0)
+
+  const requests = new Map<string, any>()
+  const own = mk({ dir: join(root, "store7"), requests, projectId: "prj_window", daily: { hour: 3, maxSessions: 5, maxChars: 100000, roots: () => [{ rootID: "r1", updatedAt: 0, projectId: "prj_one" }, { rootID: "r2", updatedAt: 0 }], homeMemoryOn: async () => false } })
+  await own.c.daily()
+  check("each session keeps its own project, never the window's", [...requests.values()].map((r) => `${r.rootID}:${r.projectId}`).join() === "r1:prj_one,r2:undefined", JSON.stringify([...requests.values()].map((r) => r.projectId)))
+
   const off = mk({ daily: undefined })
   check("no daily config: off", (await off.c.dailyDue()) === null)
 } finally {

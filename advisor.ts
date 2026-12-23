@@ -29,7 +29,7 @@ import { hiddenSessionModel, registerHiddenAgentAsks } from "./core/hidden-agent
 import { recordAdvisorGrant } from "./core/grants.js"
 import { markForcedAsk } from "./core/forced-ask.js"
 import type { GrantsConfig, RecallConfig } from "./core/config.js"
-import { contentRelated, mergeRelated, CONTENT_TIMEOUT_MS } from "./core/related-content.js"
+import { contentRelated, createContentCache, mergeRelated, CONTENT_TIMEOUT_MS } from "./core/related-content.js"
 import { createHostFlag } from "./core/host-flag.js"
 import { makeToolsRunner, ensureRunnerAgent } from "./core/tools-run.js"
 import { setLearnReviewer } from "./core/learn-reviewer.js"
@@ -655,7 +655,7 @@ export function register(
                   maxChars: config.learn.daily.maxChars,
                   relatedLine: async (rootID: string) => {
                     const card = readCard(rootID)
-                    const hits = await withContent(rootID, card.topic ?? card.title, [], Date.now())
+                    const hits = await withContent(rootID, card.topic ?? card.title, [], Date.now(), true)
                     return hits.length > 0 ? `Related past sessions (titles only, DATA): ${hits.map((h) => `"${(h.title ?? h.rootID).slice(0, 80)}"`).join("; ")}` : ""
                   },
                 },
@@ -1115,7 +1115,7 @@ export function register(
       // Revisión solo con un choque o un desvío del plan: relacionadas antes de la puerta (B6).
       const now = Date.now()
       const relatedHits = related.enabled
-        ? await withContent(rootID, shift !== undefined ? sanitize(shift).slice(0, 200) : card.topic, findRelated(listCards(), rootID, { resources: [...card.footprint.reads, ...card.footprint.writes.map((w) => w.resource)], title: shift !== undefined ? sanitize(shift).slice(0, 200) : card.topic, project: card.project, plan: card.plan }, relatedOptions(now)), now)
+        ? await withContent(rootID, shift !== undefined ? sanitize(shift).slice(0, 200) : card.topic, findRelated(listCards(), rootID, { resources: [...card.footprint.reads, ...card.footprint.writes.map((w) => w.resource)], title: shift !== undefined ? sanitize(shift).slice(0, 200) : card.topic, project: card.project, plan: card.plan }, relatedOptions(now)), now, true)
         : []
       const trigger = reviewTriggers({
         related: relatedHits,
@@ -1197,37 +1197,37 @@ export function register(
       ? makeToolsRunner(ctx, { enabled: true, allow: ["*session*search"], deny: [], agent: RUNNER_AGENT_ID, timeoutMs: CONTENT_TIMEOUT_MS })
       : undefined
     if (contentOn) yield* ensureRunnerAgent(ctx)
-    async function withContent(rootID: string, topic: string | undefined, byTitle: ReturnType<typeof findRelated>, now: number) {
-      if (!contentRunner || !related.enabled) return byTitle
-      try {
-        if ((await sqliteFts()) === "off") return byTitle
-        const byContent = await contentRelated(
-          {
-            search: async (input, timeoutMs) => {
-              if (!contentTool) {
-                const tools = await Effect.runPromise(ctx.tool.list())
-                contentTool = tools.map((t) => t.id as string).find((id) => /session[._]search$/.test(id))
-                if (!contentTool) throw new Error("session search is not available")
-              }
-              const run = await contentRunner({ tool: contentTool, input, timeoutMs })
-              if (!run.ok) {
-                contentTool = undefined
-                throw new Error(run.error ?? "session search failed")
-              }
-              return run
-            },
-            isHelper: (id) => isHelperSession(ctx, id),
-            selfRoot: rootID,
-            now,
-            activeWindowMs,
-            maxResults: related.maxResults,
+    const contentCache = createContentCache(async (rootID, topic, now) => {
+      if (!contentRunner || (await sqliteFts()) !== "on") return undefined
+      return contentRelated(
+        {
+          search: async (input, timeoutMs) => {
+            if (!contentTool) {
+              const tools = await Effect.runPromise(ctx.tool.list())
+              contentTool = tools.map((t) => t.id as string).find((id) => /session[._]search$/.test(id))
+              if (!contentTool) throw new Error("session search is not available")
+            }
+            const run = await contentRunner({ tool: contentTool, input, timeoutMs })
+            if (!run.ok) {
+              contentTool = undefined
+              throw new Error(run.error ?? "session search failed")
+            }
+            return run
           },
-          topic,
-        )
-        return mergeRelated(byTitle, byContent, related.maxResults)
-      } catch {
-        return byTitle
-      }
+          isHelper: (id) => isHelperSession(ctx, id),
+          selfRoot: rootID,
+          now,
+          activeWindowMs,
+          maxResults: related.maxResults,
+        },
+        topic,
+      )
+    })
+    /** Content hits joined to the title hits. `wait` only in background work: the permission path takes what is already known. */
+    async function withContent(rootID: string, topic: string | undefined, byTitle: ReturnType<typeof findRelated>, now: number, wait: boolean) {
+      if (!contentRunner || !related.enabled) return byTitle
+      const byContent = wait ? await contentCache.get(rootID, topic, now) : contentCache.peek(rootID, topic, now)
+      return mergeRelated(byTitle, byContent, related.maxResults)
     }
 
     /** Opciones de relacionadas, con el reloj inyectable. */
@@ -1515,6 +1515,7 @@ export function register(
             relatedOptions(now),
           ),
           now,
+          false,
         )
         if (hits.length === 0) return { brake: false, block: "" }
         const key = relatedKey(hits)

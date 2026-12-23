@@ -62,6 +62,12 @@ try {
   check("back to apex is a copy too (conflict kept beside)", back.includes("copied") && readFileSync(join(apexWiki, "entities", "Ana.md"), "utf8").includes("from apex") && existsSync(join(apexWiki, "entities", "Ana.from-opencode.md")), back)
   check("usage", I.runStoreCommand(opts, "migrate nowhere").includes("usage") && I.runStoreCommand(opts, "migrate opencode --force").includes("usage"))
 
+  I.runStoreCommand(opts, "migrate opencode")
+  put(join(apexWiki, "entities", "Later.md"), "# Later\n\n## facts\n- added after the first copy\n")
+  I.runStoreCommand(opts, "migrate opencode")
+  I.runStoreCommand(opts, "undo")
+  check("undo covers both copies in the same direction", !existsSync(join(real.memoryDir, "entities", "Later.md")) && !existsSync(join(real.memoryDir, "log", "2026-12.md")))
+
   console.log("\n## Skills in OpenCode's folder")
   const w = LS.writeLearnedSkill(join(root, "learn"), { proposalID: "p1", id: "learned-x", description: "Do x", body: "steps" }, 1, real.skillsDir, true)
   const text = readFileSync(w.path, "utf8")

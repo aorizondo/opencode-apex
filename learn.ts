@@ -150,7 +150,7 @@ import { createForm, currentServer, getForm, serverJson } from "./core/ui-server
 import { sayHidden } from "./core/hidden-messages.js"
 import { APEX_DELIVERED_META } from "./core/apex-prompts.js"
 import { commandArgument } from "./core/command-args.js"
-import { acquireDaily, dailyDue, dailyFile, finishDaily, readDaily } from "./core/learn-daily.js"
+import { acquireDaily, dailyDue, dailyFile, finishDaily, readDaily, releaseDaily } from "./core/learn-daily.js"
 import { existsSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
 
@@ -288,7 +288,7 @@ export interface LearnDeps {
   readonly promoteDir?: string
   /** `memory.store: "opencode"` (2.4.16): OpenCode's skills folder, where `home_memory` writes its own skills. Learned skills go there. */
   readonly opencodeSkillsDir?: string
-  /** True when OpenCode's `home_memory` is on: apex runs none of its automatic writers (learn passes, consolidation, nightly). */
+  /** `memory.store: "opencode"` and OpenCode's `home_memory` on (same folder): apex runs none of its automatic writers (learn passes, consolidation, nightly). */
   readonly writersBlocked?: () => Promise<boolean>
   /** Daily pass (2.4.16, `learn.daily`). Absent: no daily pass. */
   readonly daily?: DailyDeps
@@ -300,7 +300,7 @@ export interface DailyDeps {
   readonly maxSessions: number
   readonly maxChars: number
   /** Roots known to this machine (registry), most recently updated first. */
-  readonly roots: () => { rootID: string; updatedAt: number }[]
+  readonly roots: () => { rootID: string; updatedAt: number; projectId?: string }[]
   /** OpenCode's own `home_memory` is on: apex does not run a second writer. */
   readonly homeMemoryOn: () => Promise<boolean>
   /** One line of related past sessions for a root (content search when available), or "". */
@@ -501,7 +501,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
       const clean = deps.redact(input.text)
       const delta = [`[tool] Source: ${input.label.replace(/\s+/g, " ").slice(0, 200)}`, ...clean.split("\n").map((line) => `[tool] ${line}`)].join("\n")
       const requestID = `learn_${randomUUID()}`
-      deps.requests.set(requestID, { rootID: input.rootID, at: now, delta, ...(deps.projectId ? { projectId: deps.projectId } : {}) })
+      deps.requests.set(requestID, { rootID: input.rootID, at: now, delta })
       const sent = await deps.promptLibrarian(renderLearnPass(requestID, input.rootID, delta, [], ""), { pass: true, rotateAllowed: !consolidating() })
       if (!sent) deps.requests.delete(requestID)
       return sent !== undefined
@@ -708,15 +708,19 @@ export function createLearnController(deps: LearnDeps): LearnController {
       }
       if (!acquireDaily(file, started)) return "[apex · learn] Daily pass: another run is in progress."
       let result = "nothing to review"
+      let postponed = false
       try {
         let budget = cfg.maxChars
         let sent = 0
         let looked = 0
-        for (const { rootID } of cfg.roots()) {
+        for (const { rootID, projectId } of cfg.roots()) {
           if (sent >= cfg.maxSessions || budget <= 0 || looked >= cfg.maxSessions * 5) break
           looked++
           if (deps.isAdvisor(rootID) || deps.isLibrarian(rootID) || !(await deps.watched(rootID))) continue
-          if (deps.busy()) break
+          if (deps.busy()) {
+            postponed = sent === 0
+            break
+          }
           const peek = await deps.activity(rootID)
           if (!peek.fresh) continue
           // Same threshold as the idle review: a session with almost no work is not worth the model.
@@ -724,7 +728,8 @@ export function createLearnController(deps: LearnDeps): LearnController {
           const delta = peek.text.length > budget ? peek.text.slice(peek.text.length - budget) : peek.text
           const now = deps.now()
           const requestID = `learn_${randomUUID()}`
-          deps.requests.set(requestID, { rootID, at: now, delta, ...(deps.projectId ? { projectId: deps.projectId } : {}) })
+          // The session's own project, not the one of the window that runs the pass: a project skill goes to its project.
+          deps.requests.set(requestID, { rootID, at: now, delta, ...(projectId ? { projectId } : {}) })
           const related = (await cfg.relatedLine?.(rootID).catch(() => "")) ?? ""
           const offered = selectQueued(now)
           const librarian = await deps.promptLibrarian(renderLearnPass(requestID, rootID, delta, offered, related), {
@@ -733,6 +738,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
           })
           if (!librarian) {
             deps.requests.delete(requestID)
+            postponed = sent === 0
             break
           }
           countOffers(offered, now)
@@ -740,13 +746,15 @@ export function createLearnController(deps: LearnDeps): LearnController {
           budget -= delta.length
           sent++
         }
+        if (postponed) return "[apex · learn] Daily pass: the librarian is busy or not available, trying again later."
         result = `${sent} session(s) sent to the librarian`
         return `[apex · learn] Daily pass: ${result}.`
       } catch (error) {
         result = `failed: ${String(error)}`
         return `[apex · learn] Daily pass ${result}`
       } finally {
-        finishDaily(file, deps.now(), result)
+        if (postponed) releaseDaily(file)
+        else finishDaily(file, deps.now(), result)
       }
     },
 
@@ -1396,12 +1404,16 @@ export function liveLearnDeps(
     ...(helpers.wiki ? { wiki: helpers.wiki } : {}),
     ...(helpers.nightly !== undefined ? { nightly: helpers.nightly } : {}),
     ...(helpers.opencodeSkillsDir ? { opencodeSkillsDir: helpers.opencodeSkillsDir } : {}),
-    writersBlocked: async () => (await homeMemoryFlag()) === "on",
+    // Only when both write in the same folder: with apex's own store, learning goes on as before 2.4.16.
+    ...(helpers.opencodeSkillsDir ? { writersBlocked: async () => (await homeMemoryFlag()) === "on" } : {}),
     ...(helpers.daily
       ? {
           daily: {
             ...helpers.daily,
-            roots: () => listRecords().sort((a, b) => b.updatedAt - a.updatedAt).map((r) => ({ rootID: r.rootID, updatedAt: r.updatedAt })),
+            roots: () => listRecords().sort((a, b) => b.updatedAt - a.updatedAt).map((r) => {
+              const id = r.projects?.at(-1)?.projectID
+              return { rootID: r.rootID, updatedAt: r.updatedAt, ...(usableProjectId(id) && !isProjectless(id) ? { projectId: id } : {}) }
+            }),
             homeMemoryOn: async () => (await homeMemoryFlag()) === "on",
           },
         }

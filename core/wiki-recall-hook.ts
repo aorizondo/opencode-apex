@@ -244,7 +244,7 @@ export function indexable(index: RecallIndex): { id: string; text: string }[] {
  * Keeps the daemon index in step with the wiki: one update per wiki change (the index mtime), never two at once.
  * Fire and forget: a failure is logged once and the hook keeps using the lexical order.
  */
-export function refreshEmbedIndex(embeddings: RecallEmbeddings, index: RecallIndex, where?: { readonly sessionID: string }): void {
+export function refreshEmbedIndex(embeddings: RecallEmbeddings, index: RecallIndex, where?: { readonly sessionID: string; readonly directory: string }): void {
   const c = cell()
   if (c.embedModel !== undefined && c.embedModel !== embeddings.model) {
     c.embedMtime = undefined
@@ -262,7 +262,8 @@ export function refreshEmbedIndex(embeddings: RecallEmbeddings, index: RecallInd
       dir: embeddings.consent.directory,
       model,
       sessionID: where?.sessionID,
-      directory: embeddings.consent.directory,
+      // The question belongs to the session's own folder: a window only shows the requests of its folder.
+      directory: where?.directory ?? "",
       status: () => embeddings.client.call("status", { model }, 10_000, { spawn: true }),
       runtimeEstimate: RUNTIME_DOWNLOAD_ESTIMATE_BYTES,
     })
@@ -427,7 +428,7 @@ export function deliverRecall(ctx: Plugin.Context, sessionID: string, rootKey: s
     // Embeddings (shadow / hybrid): the semantic order of this query, with a 300 ms budget. Lexical on any failure.
     const embeddings = query !== "" ? embedOn() : undefined
     const limit = runtime.config.maxItems * 4
-    if (embeddings) refreshEmbedIndex(embeddings, index, { sessionID })
+    if (embeddings) refreshEmbedIndex(embeddings, index, { sessionID, directory: ctx.location?.directory ?? process.cwd() })
     const semantic = embeddings ? yield* Effect.promise(() => semanticRanking(embeddings, index, query, limit)) : undefined
     // Hybrid order only while the stored eval gate is usable (WORKBENCH §3): passed, for this model and dim, current.
     // A failed or timed-out query has no order to merge, so the lexical order is delivered.

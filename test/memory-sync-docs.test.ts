@@ -69,6 +69,14 @@ try {
   check("A ends with both versions too (nothing lost, same state as B)", aTexts.includes("A edit") && aTexts.includes("B edit") && readdirSync(A.docs).filter((n) => n.endsWith(".md")).sort().join() === readdirSync(B.docs).filter((n) => n.endsWith(".md")).sort().join(), `${aTexts} :: ${readdirSync(A.docs)} :: ${readdirSync(B.docs)}`)
   const r = await run(P)
   check("a machine without docsDir ignores docs", r.status === "ok" && !existsSync(join(P.wiki, "docs")) && !existsSync(join(P.docs, "plan.md")))
+  // P switches to the OpenCode store later: its empty docs folder is "never had them", not "deleted them".
+  const beforeFiles = git(root, `--git-dir=${bare}`, "ls-tree", "-r", "--name-only", "main")
+  await run({ ...P, withDocs: true })
+  check("turning docs on later deletes nothing in the repo", git(root, `--git-dir=${bare}`, "ls-tree", "-r", "--name-only", "main") === beforeFiles)
+  check("and this machine receives the documents", existsSync(join(P.docs, "plan.md")))
+  rmSync(join(P.docs, "plan.md"))
+  const forced = await C.runCycle(P.config, { wikiDir: P.wiki, stateDir: P.state, docsDir: P.docs }, { log: () => {}, gitTimeoutMs: 30_000 }, { trigger: "command", force: true })
+  check("a real deletion afterwards still travels (forced past the deletion guard)", forced.status === "ok" && !git(root, `--git-dir=${bare}`, "ls-tree", "-r", "--name-only", "main").split("\n").includes("wiki/docs/plan.md"), JSON.stringify(forced))
 } finally {
   rmSync(root, { recursive: true, force: true })
 }

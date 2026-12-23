@@ -345,7 +345,8 @@ export function createSourceIndex(deps: SourceIndexDeps): SourceIndex {
 // ---------------------------------------------------------------------------
 
 interface IngestLedger {
-  files: Record<string, { hash: string; mtimeMs: number; at: number }>
+  /** `next`: characters already sent of a file longer than one piece; absent when all of it was sent. */
+  files: Record<string, { hash: string; mtimeMs: number; at: number; next?: number }>
 }
 
 export const ingestLedgerFile = (wikiDir: string): string => join(wikiDir, ".import", "sources.json")
@@ -378,6 +379,16 @@ export interface IngestReport {
   readonly skipped: string[]
 }
 
+/** Where a piece of at most `max` characters starting at `from` ends: at a blank line, else a line end, else a space, in its second half. */
+export function pieceEnd(text: string, from: number, max: number): number {
+  if (text.length - from <= max) return text.length
+  for (const mark of ["\n\n", "\n", " "]) {
+    const at = text.lastIndexOf(mark, from + max - mark.length)
+    if (at >= from + max / 2) return at + mark.length
+  }
+  return from + max
+}
+
 /** One bounded tick: at most `ingestFilesPerTick` new or changed files. The ledger moves only for files that were sent. */
 export async function ingestTick(deps: IngestDeps): Promise<IngestReport> {
   const ledgerPath = ingestLedgerFile(deps.wikiDir)
@@ -390,7 +401,7 @@ export async function ingestTick(deps: IngestDeps): Promise<IngestReport> {
     const listed = listSourceFiles(source, deps.home)
     for (const file of listed.files) {
       const known = ledger.files[file.abs]
-      if (known && known.mtimeMs === file.mtimeMs) continue
+      if (known && known.mtimeMs === file.mtimeMs && known.next === undefined) continue
       let text: string
       try {
         text = readFileSync(file.abs, "utf8")
@@ -398,7 +409,7 @@ export async function ingestTick(deps: IngestDeps): Promise<IngestReport> {
         continue
       }
       const hash = createHash("sha256").update(text).digest("hex")
-      if (known && known.hash === hash) {
+      if (known && known.hash === hash && known.next === undefined) {
         ledger.files[file.abs] = { ...known, mtimeMs: file.mtimeMs }
         continue
       }
@@ -406,20 +417,26 @@ export async function ingestTick(deps: IngestDeps): Promise<IngestReport> {
         pending++
         continue
       }
-      const masked = maskExternalUrls(text).slice(0, SOURCE_LIMITS.ingestChars)
+      const whole = maskExternalUrls(text)
+      const from = known && known.hash === hash ? (known.next ?? 0) : 0
+      const to = pieceEnd(whole, from, SOURCE_LIMITS.ingestChars)
+      const masked = whole.slice(from, to)
+      // A longer file goes on in the next tick, piece by piece.
+      const row = { hash, mtimeMs: file.mtimeMs, at: Date.now(), ...(to < whole.length ? { next: to } : {}) }
+      if (to < whole.length) pending++
       const scan = scanProposal({ title: file.rel, body: masked, evidence: "" }, deps.redact)
       if (scan.reject || scan.flags.length > 0) {
         skipped.push(`${file.rel}: ${scan.reject ?? scan.flags.join("; ")}`)
-        ledger.files[file.abs] = { hash, mtimeMs: file.mtimeMs, at: Date.now() }
+        ledger.files[file.abs] = row
         continue
       }
       const delivered = await deps.send({ label: file.abs, text: masked, ...(source.project ? { project: source.project } : {}) })
       if (!delivered) {
-        pending++
+        if (to >= whole.length) pending++
         continue
       }
       sent.push(file.abs)
-      ledger.files[file.abs] = { hash, mtimeMs: file.mtimeMs, at: Date.now() }
+      ledger.files[file.abs] = row
     }
   }
   if (!deps.dryRun && (sent.length > 0 || skipped.length > 0 || Object.keys(ledger.files).length > 0)) {

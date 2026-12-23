@@ -109,6 +109,15 @@ function sources(side: MigrationSide): { kind: "wiki" | "skill"; rel: string; ab
 
 export const manifestFile = (stateDir: string): string => join(stateDir, "store-migration.json")
 
+function readManifest(stateDir: string): MigrationManifest | undefined {
+  try {
+    const raw = JSON.parse(readFileSync(manifestFile(stateDir), "utf8")) as MigrationManifest
+    return raw && typeof raw.created === "object" && raw.created !== null ? raw : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** Copies apex's memory from `from` to `to`. Dry run: the same report, nothing written. */
 export function migrateStore(from: MigrationSide, to: MigrationSide, options: { dryRun: boolean; stateDir: string; label: string; now?: number }): MigrationReport {
   const report: MigrationReport & { copied: string[]; conflicts: string[]; skipped: string[]; identical: number } = { dryRun: options.dryRun, copied: [], identical: 0, conflicts: [], skipped: [] }
@@ -160,6 +169,9 @@ export function migrateStore(from: MigrationSide, to: MigrationSide, options: { 
     created[target] = sha(body)
   }
   if (!options.dryRun && Object.keys(created).length > 0) {
+    // A second copy in the same direction adds to the record, so undo still covers the first one.
+    const before = readManifest(options.stateDir)
+    if (before && before.from === from.wikiDir && before.to === to.wikiDir) for (const [path, hash] of Object.entries(before.created)) created[path] ??= hash
     const manifest: MigrationManifest = { at: options.now ?? Date.now(), from: from.wikiDir, to: to.wikiDir, created, kept }
     mkdirSync(options.stateDir, { recursive: true })
     writeAtomic(manifestFile(options.stateDir), `${JSON.stringify(manifest, null, 2)}\n`)

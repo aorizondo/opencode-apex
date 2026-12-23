@@ -534,7 +534,11 @@ export function undoLastImport(deps: ClaudeImportDeps): { ok: boolean; message: 
   // Files written by that run are forgotten so the next import writes them again.
   const undone = new Set(last.writes.map((w) => w.bullet))
   for (const [key, file] of Object.entries(ledger.files)) {
-    if (file.writes.some((w) => undone.has(w.bullet))) delete ledger.files[key]
+    if (!file.writes.some((w) => undone.has(w.bullet))) continue
+    // An updated file goes back to its earlier bullets, still tracked: the next import marks them superseded again instead of adding a second copy.
+    const earlier = last.supersedes.filter((s) => s.from.endsWith(`⟨src:${sourceTag(key)}⟩`)).map((s) => ({ path: s.path, bullet: s.from }))
+    if (earlier.length > 0) ledger.files[key] = { ...file, hash: "", mtimeMs: 0, size: -1, writes: earlier }
+    else delete ledger.files[key]
   }
   delete ledger.lastRun
   withFileLock(lfile, () => writeAtomic(lfile, `${JSON.stringify(ledger, null, 2)}\n`))

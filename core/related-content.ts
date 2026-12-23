@@ -89,6 +89,51 @@ export async function contentRelated(deps: ContentDeps, topic: string | undefine
   }
 }
 
+/** How long a root's content hits are reused while its topic stays the same. */
+export const CONTENT_TTL_MS = 10 * 60_000
+const CONTENT_MAX_ROOTS = 200
+
+export interface ContentCache {
+  /** The hits known now for this root and topic. Starts a search in the background when they are missing or old; never waits. */
+  peek(rootID: string, topic: string | undefined, now: number): RelatedHit[] | undefined
+  /** The same, waiting for a search that is needed (background work only). */
+  get(rootID: string, topic: string | undefined, now: number): Promise<RelatedHit[] | undefined>
+}
+
+/**
+ * Content hits per root. The related check runs on every tool permission, so it must not search (or wait) each time: one search
+ * per root and topic every CONTENT_TTL_MS, a failed one included.
+ */
+export function createContentCache(search: (rootID: string, topic: string | undefined, now: number) => Promise<RelatedHit[] | undefined>, ttlMs: number = CONTENT_TTL_MS): ContentCache {
+  const rows = new Map<string, { query: string; at: number; hits?: RelatedHit[]; running?: Promise<RelatedHit[] | undefined> }>()
+  const load = (rootID: string, topic: string | undefined, now: number) => {
+    const query = contentQuery(topic)
+    const known = rows.get(rootID)
+    if (known && known.query === query && (known.running || now - known.at < ttlMs)) return known
+    const row: { query: string; at: number; hits?: RelatedHit[]; running?: Promise<RelatedHit[] | undefined> } = { query, at: now }
+    // Moved to the end: the oldest root leaves when the map is full.
+    rows.delete(rootID)
+    rows.set(rootID, row)
+    if (rows.size > CONTENT_MAX_ROOTS) rows.delete(rows.keys().next().value!)
+    if (query) {
+      row.running = search(rootID, topic, now)
+        .catch(() => undefined)
+        .then((hits) => {
+          row.running = undefined
+          return (row.hits = hits)
+        })
+    }
+    return row
+  }
+  return {
+    peek: (rootID, topic, now) => load(rootID, topic, now).hits,
+    async get(rootID, topic, now) {
+      const row = load(rootID, topic, now)
+      return row.running ? await row.running : row.hits
+    },
+  }
+}
+
 /** Title-based hits first (they carry shared resources), then content hits not already there, up to `max`. */
 export function mergeRelated(byTitle: readonly RelatedHit[], byContent: readonly RelatedHit[] | undefined, max: number): RelatedHit[] {
   if (!byContent || byContent.length === 0) return [...byTitle]

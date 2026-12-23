@@ -56,6 +56,14 @@ export function acquireDaily(file: string, now: number, lockMs: number = DAILY_L
   })
 }
 
+/** Frees the pass without marking the day: nothing could be sent (the librarian was busy or not available), so a later tick tries again. */
+export function releaseDaily(file: string): void {
+  withFileLock(file, () => {
+    const { runningUntil: _held, ...state } = readDaily(file)
+    writeAtomic(file, `${JSON.stringify(state, null, 2)}\n`)
+  })
+}
+
 /** Ends the run: today counts as done (also after a failure, so a broken pass is not retried every tick) and the lock is freed. */
 export function finishDaily(file: string, now: number, result: string): void {
   withFileLock(file, () => {
