@@ -118,11 +118,16 @@ export function playableMime(value: unknown): string {
   return typeof value === "string" && PLAYABLE_MIMES.includes(value) ? value : "audio/wav"
 }
 
-/** A model read's start reply (`voice.speak`, engine model): its read ID and part count. Undefined for any other reply. */
+/** Read-aloud is on unless the engine is none: the model and openai engines both read the reply (core/wb-voice-rpc.ts). */
+export function ttsOn(status: { tts: string }): boolean {
+  return status.tts !== "none"
+}
+
+/** A remote read's start reply (`voice.speak`, engine model or openai): its read ID and part count. Undefined for any other reply. */
 export function modelReadOf(out: unknown): { readID: string; parts: number } | undefined {
   if (typeof out !== "object" || out === null) return undefined
   const reply = out as Record<string, unknown>
-  if (reply.engine !== "model" || typeof reply.readID !== "string" || typeof reply.parts !== "number") return undefined
+  if ((reply.engine !== "model" && reply.engine !== "openai") || typeof reply.readID !== "string" || typeof reply.parts !== "number") return undefined
   return reply.parts >= 1 ? { readID: reply.readID, parts: reply.parts } : undefined
 }
 

@@ -842,16 +842,39 @@ const sttConfigSchema = z.object({
 
 const ttsConfigSchema = z.object({
   // system: the operating system voice (no network). none: read-aloud off. model: a speech model OpenCode connects
-  // (voice.tts.model); the text leaves the machine. 2.4 retired `deepgram`: read as system (legacyWarnings says so).
-  engine: z.preprocess((value) => (value === "deepgram" ? "system" : value), z.enum(["system", "none", "model"]).default("system")),
+  // (voice.tts.model); openai: any server with OpenAI's speech route (voice.tts.openai); the text leaves the machine.
+  // 2.4 retired `deepgram`: read as system (legacyWarnings says so).
+  engine: z.preprocess((value) => (value === "deepgram" ? "system" : value), z.enum(["system", "none", "model", "openai"]).default("system")),
   // providerID/modelID of a speech model connected in OpenCode, e.g. google/gemini-3.8-flash-lite-tts.
   model: z.string().optional(),
   // Voice name of the speech model, when it has several. Unset: the model's default.
   voice: z.string().optional(),
   // Speaking speed of the speech model, where 1 is normal.
   speed: z.number().positive().optional(),
+  // Speaking speed per language (`es`, `en`) for the model and openai engines. A language not listed uses speed.
+  speeds: z.record(z.string(), z.number().positive()).optional(),
   // How the speech model should speak (a tone, an accent). Models that take no instructions ignore it.
   instructions: z.string().optional(),
+  // Voice per language (`es`, `en`) for the model and openai engines. Used when the call names no voice.
+  voices: z.record(z.string(), z.string()).optional(),
+  // The openai engine: a server with OpenAI's speech route. url is the base (`/v1` optional); https only, http for
+  // loopback. credential names the apex credential that holds its Bearer key (unset: no key is sent).
+  openai: z.object({
+    url: z.string().optional(),
+    model: z.string().default("tts-1"),
+    // Audio format asked from the server: mp3 (default), opus (Ogg), or wav (sizes repaired when streamed).
+    format: z.enum(["mp3", "opus", "wav"]).default("mp3"),
+    credential: z.string().optional(),
+    // Mixed Spanish and English (Spanish reads only): English words get English sounds from the server's phoneme routes
+    // (Kokoro-FastAPI `/dev/phonemize`, `/dev/generate_from_phonemes`). accent es-419 (Latin American, seseo) or es-ES; english a (US) or b (UK);
+    // terms: extra English words. Off by default; the text leaves the machine as with the rest of the engine.
+    mixed: z.object({
+      enabled: z.boolean().default(false),
+      accent: z.enum(["es-419", "es-ES"]).default("es-419"),
+      english: z.enum(["a", "b"]).default("a"),
+      terms: z.array(z.string()).default([]),
+    }).default(() => ({ enabled: false, accent: "es-419" as const, english: "a" as const, terms: [] as string[] })),
+  }).default(() => ({ model: "tts-1" })),
   // Speaking speed of the system voice, where 1 is the platform's normal speed.
   rate: z.number().min(0.5).max(2).default(0.85),
 })
@@ -1323,6 +1346,10 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   // The speech model decides which provider receives the reply's text: global only, like the dictation engine.
   "voice.tts.engine",
   "voice.tts.model",
+  // The openai engine sends the text to this URL with the key of this credential: global only, so a project file
+  // cannot redirect the text or swap the key.
+  "voice.tts.openai.url",
+  "voice.tts.openai.credential",
   "usage.dbPath",
   // Recall embeddings: a mode change starts a local download (runtime ~138 MB plus a ~130 MB model), so only the
   // global config may set it.

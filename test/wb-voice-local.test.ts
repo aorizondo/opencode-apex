@@ -175,6 +175,7 @@ console.log("\n## Language heuristic")
 
 check("lang: Spanish sentence → es", guessSpeechLang("Hola, ¿cómo estás? Hoy vamos a revisar el informe de la semana.") === "es")
 check("lang: English sentence → en", guessSpeechLang("The build is done and the tests are passing for this branch.") === "en")
+check("lang: a tie keeps the given language", guessSpeechLang("Listo.", "es") === "es" && guessSpeechLang("Listo.") === "en")
 check("lang: accented letters alone → es", guessSpeechLang("Mañana revisamos el año") === "es")
 check("lang: mixed, English-heavy → en", guessSpeechLang("The deploy is ready, el log dice ok, the rollback is in place.") === "en")
 check("lang: code-heavy English → en", guessSpeechLang("const total = items.map(x => x.price).reduce((a, b) => a + b, 0) // the total is the sum of this list") === "en")

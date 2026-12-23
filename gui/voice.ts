@@ -7,7 +7,7 @@
  *     daemon/voice.ts, which calls the provider) → Composer.InsertText. The key never reaches this window.
  *   - Read aloud: the strip's speaker (last assistant turn, Timeline.Turns) and the "Read aloud" message menu item
  *     (session.message) → RPC `voice.speak`. System voice: Audio.SpeakAsync on the cleaned text. Speech model (opt-in,
- *     voice.tts.engine "model"): `voice.speak` answers a read with its parts; each part is fetched with `voice.part`
+ *     voice.tts.engine "model" or "openai"): `voice.speak` answers a read with its parts; each part is fetched with `voice.part`
  *     (one request each, the next one generated while the current one plays) and played with Audio.PlayBytesAsync.
  *     A model failure is shown in the strip with its reason; the system voice never reads instead.
  *   - Stop: stops the system voice and the clip, and ends the model read on the server (`voice.stop`).
@@ -19,7 +19,7 @@
 import plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
 import { RPC_ID } from "./cred-types"
-import { BASE64_ALPHABET, base64Decoder, lastSpokenText, modelReadOf, partOf, pickSystemVoice, speakOptions, statusRetrySeconds } from "./voice-model"
+import { BASE64_ALPHABET, base64Decoder, lastSpokenText, modelReadOf, partOf, pickSystemVoice, speakOptions, statusRetrySeconds, ttsOn } from "./voice-model"
 
 type WindowCtx = Parameters<Parameters<typeof plugin.defineWindow>[0]>[0]
 type Obj = Record<string, unknown>
@@ -137,7 +137,6 @@ export function attachVoice(ctx: WindowCtx): void {
   let pollPending = false
 
   const sttOn = (s: VoiceStatus): boolean => s.stt !== "none"
-  const ttsOn = (s: VoiceStatus): boolean => s.tts !== "none"
   // Dictation needs a microphone; read-aloud does not.
   const showsStrip = (): boolean => !!status && status.enabled && ((micOk && sttOn(status)) || ttsOn(status))
 

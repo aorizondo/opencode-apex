@@ -13,6 +13,8 @@
  *     allows read-aloud once per session (kept until the plugin reloads), and the reply is at once
  *     `{ engine: "model", readID, parts, lang }`. No text and no audio come back. A model failure is `{ error, code }`:
  *     nothing falls back to the system voice. apex never holds the speech key: OpenCode resolves it.
+ *     Openai (voice.tts.engine "openai"): the same consent, redaction and parts; apex posts each part to the server of
+ *     voice.tts.openai.url itself (core/voice/openai-speech.ts), with the key of its credential. Reply: `{ engine: "openai", readID, parts, lang }`.
  *   - voice.part: `{ readID, index }` → `{ audio: b64, mime }`, one part through the speech route. A part asked again
  *     while it is generated shares that request. The last part frees the read.
  *   - voice.stop: `{ readID }` frees a read and aborts its requests. A read also expires after READ_TTL_MS.
@@ -26,7 +28,7 @@ import type { CredUiPort } from "./cred-ui.js"
 import { serverBytes, serverJson } from "./ui-server.js"
 import { voiceDaemonPort, type VoiceDaemonPort, type VoiceDaemonReply, type VoiceLocalStatus } from "./voice-client.js"
 import { VoiceError, assertPcm16, base64ToBytes, baseLang, bytesToBase64 } from "./voice/engine.js"
-import { speakableText, speechLangOf } from "./voice/speakable.js"
+import { guessSpeechLang, speakableText, speechLangOf } from "./voice/speakable.js"
 import {
   SPEECH_PATH,
   SPEECH_TIMEOUT_MS,
@@ -35,12 +37,17 @@ import {
   parseModelRef,
   speechBody,
   speechModelsOf,
+  splitSpeechLangParts,
+  SPEECH_MODEL_PART_OPTIONS,
+  SPEECH_PART_MAX,
   splitSpeechParts,
   type AudioKind,
   type SpeechBody,
   type SpeechModelRef,
   type SpeechPort,
 } from "./voice/speech.js"
+import { devEndpointOf, openAiSpeak, phonemesOf, repairWavSizes, speechTargetOf, type OpenAiPhonemesBody, type OpenAiSpeechBody, type OpenAiSpeechReply } from "./voice/openai-speech.js"
+import { chunkIpa, englishIpaOf, englishRuns, IpaCache, ipaClean, kokoroIpa, needsPhonemes, seseoIpa, spokenRun, speakableSlashes, splitPhonemeReply } from "./voice/code-switch.js"
 import { RPC_MAX_AUDIO_BASE64, RPC_MAX_SECONDS, isRemoteStt, sttEngineIdOf, type RemoteSttId } from "./voice/select.js"
 import { APEX_VERSION } from "./version.js"
 import type { EmptyInput, WbHandlers } from "./workbench-rpc.js"
@@ -83,9 +90,11 @@ export interface VoiceApprovalRequest {
   readonly directory: string
   /** The apex credential of a remote dictation engine. Absent for the speech model (OpenCode holds its key). */
   readonly credential?: string
-  readonly engine: RemoteSttId | "model"
+  readonly engine: RemoteSttId | "model" | "speech-openai"
   /** The speech model (`providerID/modelID`) of a read-aloud. */
   readonly model?: string
+  /** The origin of the speech server of an openai read-aloud (never its path or credentials). */
+  readonly server?: string
   /** What the call is for. Missing means dictation. */
   readonly purpose?: "dictation" | "read-aloud"
 }
@@ -109,6 +118,8 @@ export interface VoiceDeps {
   readonly speechTimeoutMs?: number
   /** How long a read keeps its parts. Default READ_TTL_MS; tests shorten it. */
   readonly readTtlMs?: number
+  /** The fetch of the openai engine (voice.tts.engine "openai"). Default: the global fetch; tests fake it. */
+  readonly speechFetch?: typeof fetch
 }
 
 /** Longest text `voice.speak` accepts. */
@@ -195,7 +206,8 @@ async function speak(deps: VoiceDeps, state: ReadState, input: VoiceSpeakInput |
   const lang = speechLangOf(input?.lang, spoken)
   // System voice: the GUI speaks the cleaned text. Nothing leaves the machine, so nothing is redacted.
   // The rate comes from the config (voice.tts.rate): the GUI passes it to Audio.SpeakAsync.
-  if (cfg.tts.engine !== "model") return { audio: null, engine: "system", text: spoken, lang, rate: cfg.tts.rate }
+  if (cfg.tts.engine === "system") return { audio: null, engine: "system", text: spoken, lang, rate: cfg.tts.rate }
+  if (cfg.tts.engine === "openai") return speakOpenAi(deps, state, cfg, spoken, input, lang)
   return speakModel(deps, state, cfg, spoken, input, lang)
 }
 
@@ -209,6 +221,16 @@ const NOTICE = {
   failed: "The speech model did not read the text.",
   noAudio: "The speech model returned no audio.",
   mixed: "The speech model returned audio that cannot be played.",
+  noUrl: "voice.tts.openai.url is not set.",
+  urlCredentials: "voice.tts.openai.url must not carry credentials; use voice.tts.openai.credential.",
+  notAudio: "The speech server did not return audio.",
+  invalidUrl: "voice.tts.openai.url is not a valid URL.",
+  insecureUrl: "voice.tts.openai.url must be https (http only for localhost, 127.0.0.1 or [::1]).",
+  noKey: "The speech server key is not in apex (voice.tts.openai.credential).",
+  refused: "The speech server refused the key (voice.tts.openai.credential).",
+  openAiUnreachable: "The speech server is not reachable.",
+  openAiTimeout: "The speech server did not answer in time.",
+  openAiFailed: "The speech server did not read the text.",
 } as const
 
 type Piece = { bytes: Uint8Array; kind: AudioKind } | { notice: string; code?: string }
@@ -299,6 +321,40 @@ function providerLimitOf(status: number, bytes: Uint8Array): { code: "quota" | "
   return { code: "rate-limit", notice: `The speech model is rate-limited.${when}` }
 }
 
+/** The openai engine's part target: the speech endpoint, its origin (for logs), and the credential of its key. */
+interface OpenAiRead {
+  readonly endpoint: string
+  readonly origin: string
+  readonly credential: string | undefined
+  /** The audio format asked from the server (voice.tts.openai.format). */
+  readonly format: "mp3" | "opus" | "wav"
+  /** The voice of each language (voice.tts.voices or voice.tts.voice, or the one the call names). */
+  readonly voices: { readonly es: string | undefined; readonly en: string | undefined }
+  /** Set with voice.tts.openai.mixed on: a Spanish part with English terms goes through the phoneme route (mixedIpa). */
+  readonly mixed?: OpenAiMixed
+}
+
+/** The mixed-language settings of a read (voice.tts.openai.mixed). */
+interface OpenAiMixed {
+  readonly accent: "es-419" | "es-ES"
+  readonly english: "a" | "b"
+  readonly terms: readonly string[]
+}
+
+/** The phoneme route's own timeout for phonemize: short, so a slow phonemizer falls back to the speech route early. */
+const PHONEMIZE_TIMEOUT_MS = 10_000
+/** Kokoro's limit of phonemes in one generate_from_phonemes request: longer IPA is cut into chunks (chunkIpa). */
+const PHONEME_MAX_CHARS = 500
+/** How many English words' IPA are kept per process (the phonemizer is asked only for the others). */
+const IPA_CACHE_MAX = 2000
+
+/** The mixed settings of a read (voice.tts.openai.mixed), when it is on. */
+function mixedOf(cfg: VoiceConfig): OpenAiMixed | undefined {
+  const mixed = cfg.tts.openai.mixed
+  if (!mixed.enabled) return undefined
+  return { accent: mixed.accent, english: mixed.english, terms: mixed.terms }
+}
+
 /** One model read: the parts and the speech settings they are generated with, and the requests in flight. */
 interface Read {
   readonly directory: string
@@ -307,19 +363,35 @@ interface Read {
   readonly model: SpeechModelRef
   readonly voice: string | undefined
   readonly speed: number | undefined
+  /** Speed per language (voice.tts.speeds): a part's language wins over `speed`. */
+  readonly speeds: Readonly<Record<string, number>> | undefined
   readonly instructions: string | undefined
   readonly language: string | undefined
   readonly parts: readonly string[]
+  /** The language of each part (the same length as parts). Only an openai read may differ between parts. */
+  readonly langs: readonly ("es" | "en")[]
+  /** Set for an openai read: its parts go to that server (speakOpenAi), not to OpenCode's speech route. */
+  readonly openai?: OpenAiRead
   /** Part index → its generation. Started once: a second ask for the same part shares it. */
   readonly made: Map<number, Promise<Reply>>
   readonly abort: AbortController
   timer?: ReturnType<typeof setTimeout>
+  /** The process's IPA cache (mixed reads). */
+  readonly ipaCache: IpaCache
+  /** The speech endpoints whose /dev/* route is unavailable (ReadState.devUnavailable, shared by all reads of the server). */
+  readonly devUnavailable: Set<string>
+  /** Set when a prefetch got a quota or rate limit: the read asks for no more prefetches, and the next part asked ends it with the notice. */
+  limited?: boolean
 }
 
 /** The state of one plugin instance: its reads, and the sessions read-aloud was allowed in. */
 interface ReadState {
   readonly reads: Map<string, Read>
   readonly consented: Set<string>
+  /** English IPA the phonemizer gave for words outside the built-in table (mixed reads). */
+  readonly ipaCache: IpaCache
+  /** Speech endpoints whose /dev/* route answered 404, 405, 401 or 403: kept per server, so each read does not probe again. */
+  readonly devUnavailable: Set<string>
 }
 
 function endRead(state: ReadState, readID: string): void {
@@ -330,14 +402,14 @@ function endRead(state: ReadState, readID: string): void {
   state.reads.delete(readID)
 }
 
-function addRead(deps: VoiceDeps, state: ReadState, fields: Omit<Read, "made" | "abort" | "timer">): string {
+function addRead(deps: VoiceDeps, state: ReadState, fields: Omit<Read, "made" | "abort" | "timer" | "ipaCache" | "devUnavailable" | "limited">): string {
   while (state.reads.size >= MAX_READS) {
     const oldest = state.reads.keys().next().value
     if (oldest === undefined) break
     endRead(state, oldest)
   }
   const readID = randomUUID()
-  const read: Read = { ...fields, made: new Map(), abort: new AbortController() }
+  const read: Read = { ...fields, ipaCache: state.ipaCache, devUnavailable: state.devUnavailable, made: new Map(), abort: new AbortController() }
   read.timer = setTimeout(() => endRead(state, readID), deps.readTtlMs ?? READ_TTL_MS)
   read.timer.unref()
   state.reads.set(readID, read)
@@ -357,37 +429,332 @@ async function speakModel(deps: VoiceDeps, state: ReadState, cfg: VoiceConfig, s
   // Asked once per session and speech model: a new model asks again. Without a session ID there is no session to
   // remember, so it is asked each time.
   const consentKey = `${sessionID}\u0000${cfg.tts.model}`
-  if (sessionID === "" || !state.consented.has(consentKey)) {
-    const answer = await deps.approve({ sessionID, directory, engine: "model", model: cfg.tts.model, purpose: "read-aloud" })
-    if (answer === "no-ui") return fail("no-ui", "nobody can approve the read-aloud request right now")
-    if (answer !== "once") return fail("denied", "the person did not allow read-aloud")
-    if (sessionID !== "") state.consented.add(consentKey)
-  }
-  const parts = splitSpeechParts(redact(spoken))
+  const refused = await consentOf(deps, state, sessionID, consentKey, { sessionID, directory, engine: "model", model: cfg.tts.model, purpose: "read-aloud" })
+  if (refused) return refused
+  const parts = splitSpeechParts(redact(spoken), SPEECH_PART_MAX, SPEECH_MODEL_PART_OPTIONS)
   if (parts.length === 0) return fail("unsupported", "nothing to read after redaction")
   // Only an explicit language is sent; `auto` (or unset) lets the model detect it. Google takes none (see speech.ts).
   const readID = addRead(deps, state, {
     directory,
     ref: cfg.tts.model,
     model: ref,
-    voice: input?.voice ?? cfg.tts.voice,
+    voice: voiceOf(cfg, input, lang),
     speed: cfg.tts.speed,
+    speeds: cfg.tts.speeds,
     instructions: cfg.tts.instructions,
     language: baseLang(input?.lang ?? ""),
     parts,
+    langs: parts.map(() => lang),
   })
   return { engine: "model", readID, parts: parts.length, lang }
 }
 
+/** The voice of a read: the one the call names, then voice.tts.voices for its language, then voice.tts.voice. */
+function voiceOf(cfg: VoiceConfig, input: VoiceSpeakInput | undefined, lang: "es" | "en"): string | undefined {
+  return input?.voice || cfg.tts.voices?.[lang] || cfg.tts.voice
+}
+
+/**
+ * Read-aloud consent: asked once per session and `consentKey` (a new speech model or server asks again). Undefined
+ * when allowed; otherwise the refusal. Without a session ID there is nothing to remember, so it is asked each time.
+ */
+async function consentOf(deps: VoiceDeps, state: ReadState, sessionID: string, consentKey: string, request: VoiceApprovalRequest): Promise<Reply | undefined> {
+  if (sessionID !== "" && state.consented.has(consentKey)) return undefined
+  const answer = await deps.approve(request)
+  if (answer === "no-ui") return fail("no-ui", "nobody can approve the read-aloud request right now")
+  if (answer !== "once") return fail("denied", "the person did not allow read-aloud")
+  if (sessionID !== "") state.consented.add(consentKey)
+  return undefined
+}
+
+/**
+ * Read-aloud through an OpenAI-compatible server (voice.tts.engine "openai"). The URL and its scheme are checked
+ * first; a key that is not stored refuses before any consent is asked. Redaction is required, as for the model.
+ */
+async function speakOpenAi(deps: VoiceDeps, state: ReadState, cfg: VoiceConfig, spoken: string, input: VoiceSpeakInput | undefined, lang: "es" | "en"): Promise<Reply> {
+  const target = speechTargetOf(cfg.tts.openai.url)
+  if (typeof target === "string") {
+    const notice = target === "unset" ? NOTICE.noUrl : target === "insecure" ? NOTICE.insecureUrl : target === "credentials" ? NOTICE.urlCredentials : NOTICE.invalidUrl
+    return fail("bad-url", notice)
+  }
+  const credential = cfg.tts.openai.credential
+  if (credential !== undefined && !deps.hasKey(credential)) return fail("no-key", NOTICE.noKey)
+  const redact = deps.redactor()
+  if (!redact) return fail("no-redaction", NOTICE.noRedaction)
+  const sessionID = input?.sessionID ?? ""
+  const directory = input?.directory ?? ""
+  // Asked once per session and server: the server is named by its full speech URL, so a new URL asks again.
+  const consentKey = `${sessionID}\u0000openai:${target.endpoint}`
+  const refused = await consentOf(deps, state, sessionID, consentKey, {
+    sessionID,
+    directory,
+    engine: "speech-openai",
+    server: target.origin,
+    model: cfg.tts.openai.model,
+    credential,
+    purpose: "read-aloud",
+  })
+  if (refused) return refused
+  // With mixed reads on, a Spanish read's sentences are each read in their own language (guessSpeechLang); any other
+  // read is one language, as before.
+  const mixed = mixedOf(cfg)
+  const sentenceLang = (sentence: string): "es" | "en" => (mixed && lang === "es" ? guessSpeechLang(sentence, lang) : lang)
+  const segments = splitSpeechLangParts(redact(spoken), sentenceLang)
+  if (segments.length === 0) return fail("unsupported", "nothing to read after redaction")
+  const readID = addRead(deps, state, {
+    directory,
+    ref: `openai:${target.origin}`,
+    model: { providerID: "openai", id: cfg.tts.openai.model },
+    voice: voiceOf(cfg, input, lang),
+    speed: cfg.tts.speed,
+    speeds: cfg.tts.speeds,
+    instructions: undefined,
+    language: undefined,
+    parts: segments.map((segment) => segment.text),
+    langs: segments.map((segment) => segment.lang),
+    openai: {
+      endpoint: target.endpoint,
+      origin: target.origin,
+      credential,
+      format: cfg.tts.openai.format,
+      voices: { es: voiceOf(cfg, input, "es"), en: voiceOf(cfg, input, "en") },
+      mixed,
+    },
+  })
+  return { engine: "openai", readID, parts: segments.length, lang }
+}
+
+/**
+ * The outcome of one phoneme-route request: its bytes; `stop`, a refusal or a limit to return as it is; or
+ * `fallback`, the speech route reads the part instead. Logs the origin and the status only. A 404 or 405 also marks
+ * the server (devUnavailable): its later parts skip the phoneme route. A 401 or 403 there is the same fallback; the plain route still stops on a refused key.
+ */
+type DevOutcome = { readonly bytes: Uint8Array } | { readonly stop: Reply } | { readonly fallback: true }
+
+function devOutcome(reply: OpenAiSpeechReply, read: Read, target: OpenAiRead): DevOutcome {
+  if (read.abort.signal.aborted) return { stop: fail("stopped", "the read was stopped") }
+  if (reply.kind !== "reply") {
+    console.warn(`[apex] read-aloud: speech server ${target.origin} did not answer the phoneme route; using the speech route`)
+    return { fallback: true }
+  }
+  if (reply.status === 401 || reply.status === 403 || reply.status === 404 || reply.status === 405) {
+    read.devUnavailable.add(target.endpoint)
+    console.warn(`[apex] read-aloud: speech server ${target.origin} has no usable phoneme route (HTTP ${reply.status}); using the speech route`)
+    return { fallback: true }
+  }
+  if (reply.status < 200 || reply.status >= 300) {
+    const limit = providerLimitOf(reply.status, reply.bytes)
+    if (limit) return { stop: fail(limit.code, limit.notice) }
+    console.warn(`[apex] read-aloud: speech server ${target.origin} answered HTTP ${reply.status} to the phoneme route; using the speech route`)
+    return { fallback: true }
+  }
+  return { bytes: reply.bytes }
+}
+
+/** The IPA of one Spanish part (phoneme route), or undefined for the plain speech route. A stop is returned as it is. */
+type IpaOutcome = { readonly ipa: string } | { readonly stop: Reply } | undefined
+
+/** The text as the phonemizer and the detector see it: an em dash is a pause, a "/" is read as "slash". */
+function preparedText(text: string): string {
+  return speakableSlashes(text.replace(/—/g, ","))
+}
+
+/** A run's lookup key: its words, trimmed, single-spaced, lower case. */
+function wordKeyOf(text: string): string {
+  return text.trim().replace(/\s+/g, " ").toLowerCase()
+}
+
+/**
+ * The interleaved Kokoro IPA of one Spanish part (voice.tts.openai.mixed). Spanish runs with a letter go to one
+ * phonemize call (`e`, joined with the em dash, seseo for es-419); English runs take the built-in table, else the cache,
+ * else one more phonemize call (`mixed.english`). The two calls run in parallel. The runs rejoin in order with the
+ * whitespace each had, and the punctuation between them stays as plain characters (Kokoro pauses on it). Undefined
+ * when a phoneme reply is missing or does not match its words: the part then goes to the plain speech route.
+ */
+async function mixedIpa(deps: VoiceDeps, read: Read, target: OpenAiRead, mixed: OpenAiMixed, key: string | undefined, text: string, cache: IpaCache): Promise<IpaOutcome> {
+  if (read.devUnavailable.has(target.endpoint)) return undefined
+  const runs = englishRuns(preparedText(text), mixed.terms)
+  const spanish = runs.filter((run) => run.lang === "es" && spokenRun(run.text))
+  const spanishWords = spanish.map((run) => run.text.trim())
+  const cacheKey = (word: string): string => `${mixed.english}:${word}`
+  const englishOf = (word: string): string | undefined => {
+    if (mixed.english === "a") {
+      const listed = englishIpaOf(word)
+      if (listed !== undefined) return listed
+    }
+    return cache.get(cacheKey(word))
+  }
+  const missing = [...new Set(runs.filter((run) => run.lang === "en").map((run) => wordKeyOf(run.text)))].filter((word) => englishOf(word) === undefined)
+  const fetchFn = deps.speechFetch ?? fetch
+  const timeoutMs = Math.min(deps.speechTimeoutMs ?? SPEECH_TIMEOUT_MS, PHONEMIZE_TIMEOUT_MS)
+  const phonemize = (batch: readonly string[], language: string): Promise<OpenAiSpeechReply> =>
+    openAiSpeak({ fetch: fetchFn, endpoint: devEndpointOf(target.endpoint, "phonemize"), body: { text: batch.join(" — "), language }, key, timeoutMs, signal: read.abort.signal })
+  const [esReply, enReply] = await Promise.all([
+    spanishWords.length > 0 ? phonemize(spanishWords, "e") : undefined,
+    missing.length > 0 ? phonemize(missing, mixed.english) : undefined,
+  ])
+  const esOut = esReply === undefined ? undefined : devOutcome(esReply, read, target)
+  const enOut = enReply === undefined ? undefined : devOutcome(enReply, read, target)
+  for (const out of [esOut, enOut]) {
+    if (out && "stop" in out) return { stop: out.stop }
+    if (out && "fallback" in out) return undefined
+  }
+  const esIpa = esOut && "bytes" in esOut ? phonemesOf(esOut.bytes) : undefined
+  const enIpa = enOut && "bytes" in enOut ? phonemesOf(enOut.bytes) : undefined
+  const esParts = spanishWords.length === 0 ? [] : esIpa === undefined ? undefined : splitPhonemeReply(esIpa, spanishWords.length)
+  const enParts = missing.length === 0 ? [] : enIpa === undefined ? undefined : splitPhonemeReply(enIpa, missing.length)
+  if (!esParts || !enParts || [...esParts, ...enParts].some((ipa) => ipa === "")) {
+    console.warn(`[apex] read-aloud: the phoneme reply of speech server ${target.origin} does not match the words; using the speech route`)
+    return undefined
+  }
+  const learned = new Map<string, string>()
+  missing.forEach((word, index) => {
+    const ipa = ipaClean(enParts[index]!)
+    learned.set(word, ipa)
+    cache.set(cacheKey(word), ipa)
+  })
+  const spanishIpa = esParts.map((ipa) => (mixed.accent === "es-419" ? seseoIpa(ipa) : ipa))
+  let next = 0
+  const pieces = runs.map((run) => {
+    if (run.lang === "es" && !spokenRun(run.text)) return run.text
+    const lead = /^\s*/.exec(run.text)![0]
+    const tail = /\s*$/.exec(run.text)![0]
+    if (run.lang === "es") return lead + spanishIpa[next++]! + tail
+    const word = wordKeyOf(run.text)
+    return lead + (englishOf(word) ?? learned.get(word) ?? "") + tail
+  })
+  const ipa = kokoroIpa(pieces.join(""))
+  return ipa === "" ? undefined : { ipa }
+}
+
+/**
+ * One Spanish part through generate_from_phonemes (voice.tts.openai.mixed). The IPA is cut into chunks of at most
+ * PHONEME_MAX_CHARS, sent in parallel with the same voice. One reply passes through as its format is (WAV repaired);
+ * several WAV replies are joined in order. A compressed reply among several cannot be joined, and a join that
+ * fails is refused: both fall back to the plain speech route (undefined). Stops, limits and timeouts are notices.
+ */
+async function phonemeAudio(deps: VoiceDeps, read: Read, target: OpenAiRead, mixed: OpenAiMixed, key: string | undefined, text: string): Promise<Reply | undefined> {
+  const outcome = await mixedIpa(deps, read, target, mixed, key, text, read.ipaCache)
+  if (outcome === undefined) return undefined
+  if ("stop" in outcome) return outcome.stop
+  const endpoint = devEndpointOf(target.endpoint, "generate_from_phonemes")
+  const voice = target.voices.es
+  const timeoutMs = deps.speechTimeoutMs ?? SPEECH_TIMEOUT_MS
+  // Only WAV can be joined here. A compressed format means a server that encodes (the kokoro-gateway), which also
+  // cuts long phoneme strings itself: the whole IPA goes in one call.
+  const pieces = target.format === "wav" ? chunkIpa(outcome.ipa, PHONEME_MAX_CHARS) : [outcome.ipa]
+  const replies = await Promise.all(
+    pieces.map((phonemes) => {
+      const body: OpenAiPhonemesBody = voice ? { phonemes, voice, response_format: target.format } : { phonemes, response_format: target.format }
+      return openAiSpeak({ fetch: deps.speechFetch ?? fetch, endpoint, body, key, timeoutMs, signal: read.abort.signal })
+    }),
+  )
+  if (read.abort.signal.aborted) return fail("stopped", "the read was stopped")
+  const audio: Uint8Array[] = []
+  for (const reply of replies) {
+    if (reply.kind === "timeout") {
+      console.warn(`[apex] read-aloud: speech server ${target.origin} timed out`)
+      return fail("provider", NOTICE.openAiTimeout)
+    }
+    const out = devOutcome(reply, read, target)
+    if ("stop" in out) return out.stop
+    if ("fallback" in out) return undefined
+    audio.push(out.bytes)
+  }
+  if (audio.some((bytes) => bytes.byteLength === 0)) return fail("provider", NOTICE.noAudio)
+  const kinds = audio.map((bytes) => audioKindOf(bytes))
+  if (kinds.includes("pcm")) return fail("provider", NOTICE.notAudio)
+  if (audio.length === 1) {
+    const [only] = audio as [Uint8Array]
+    const kind = kinds[0]!
+    const joined = joinSpeech([{ bytes: kind === "wav" ? repairWavSizes(only) : only, kind }])
+    return joined ? { audio: bytesToBase64(joined.bytes), mime: joined.mime } : fail("provider", NOTICE.mixed)
+  }
+  if (kinds.some((kind) => kind !== "wav")) return undefined
+  const joined = joinSpeech(audio.map((bytes) => ({ bytes: repairWavSizes(bytes), kind: "wav" as const })))
+  return joined ? { audio: bytesToBase64(joined.bytes), mime: joined.mime } : undefined
+}
+
+/**
+ * One part through the OpenAI-compatible server: `{ audio, mime }`, or `{ error, code }`. A Spanish part of a mixed
+ * read that has an English term (or a seseo sound, es-419) goes through the phoneme route first; when that route
+ * gives no audio, the part is read by the plain speech route with its plain text. The key is read per request and sent
+ * only to the configured endpoint (redirects fail). A non-2xx body is parsed only for a limit (providerLimitOf).
+ */
+async function generateOpenAiPart(deps: VoiceDeps, read: Read, target: OpenAiRead, index: number): Promise<Reply> {
+  const key = target.credential === undefined ? undefined : deps.readKey(target.credential)
+  if (target.credential !== undefined && !key) return fail("no-key", NOTICE.noKey)
+  const lang = read.langs[index] ?? "es"
+  const text = read.parts[index] ?? ""
+  if (target.mixed && lang === "es" && needsPhonemes(preparedText(text), target.mixed.accent, target.mixed.terms)) {
+    const phonemes = await phonemeAudio(deps, read, target, target.mixed, key, text)
+    if (phonemes) return phonemes
+  }
+  // A mixed read's plain text is prepared as the phoneme route's is (speakableSlashes, em dashes as pauses).
+  const input = target.mixed ? preparedText(text) : text
+  const body: OpenAiSpeechBody = { model: read.model.id, input, response_format: target.format, stream: false }
+  const voice = target.voices[lang]
+  if (voice) body.voice = voice
+  const speed = speedOf(read, index)
+  if (speed !== undefined) body.speed = speed
+  const reply = await openAiSpeak({
+    fetch: deps.speechFetch ?? fetch,
+    endpoint: target.endpoint,
+    body,
+    key,
+    timeoutMs: deps.speechTimeoutMs ?? SPEECH_TIMEOUT_MS,
+    signal: read.abort.signal,
+  })
+  // A stopped read answers nothing: no notice to log, no retry.
+  if (read.abort.signal.aborted) return fail("stopped", "the read was stopped")
+  if (reply.kind === "timeout") {
+    console.warn(`[apex] read-aloud: speech server ${target.origin} timed out`)
+    return fail("provider", NOTICE.openAiTimeout)
+  }
+  if (reply.kind === "unreachable") {
+    console.warn(`[apex] read-aloud: speech server ${target.origin} is not reachable`)
+    return fail("provider", NOTICE.openAiUnreachable)
+  }
+  if (reply.kind === "too-large") {
+    console.warn(`[apex] read-aloud: speech server ${target.origin} sent a reply that is too large`)
+    return fail("provider", NOTICE.openAiFailed)
+  }
+  const { status, bytes } = reply
+  if (status === 401 || status === 403) {
+    console.warn(`[apex] read-aloud: speech server ${target.origin} refused the key (HTTP ${status})`)
+    return fail("denied", NOTICE.refused)
+  }
+  if (status < 200 || status >= 300) {
+    console.warn(`[apex] read-aloud: speech server ${target.origin} answered HTTP ${status}`)
+    const limit = providerLimitOf(status, bytes)
+    return limit ? fail(limit.code, limit.notice) : fail("provider", NOTICE.openAiFailed)
+  }
+  if (bytes.byteLength === 0) return fail("provider", NOTICE.noAudio)
+  // Only audio is played: a 200 with an HTML login page or JSON from a proxy is refused, not wrapped as PCM.
+  const kind = audioKindOf(bytes)
+  if (kind === "pcm") return fail("provider", NOTICE.notAudio)
+  // Only a WAV that was asked for is repaired: a streamed WAV can carry placeholder sizes (repairWavSizes).
+  const repair = target.format === "wav" && kind === "wav"
+  const joined = joinSpeech([{ bytes: repair ? repairWavSizes(bytes) : bytes, kind }])
+  if (!joined) return fail("provider", NOTICE.mixed)
+  return { audio: bytesToBase64(joined.bytes), mime: joined.mime }
+}
+
+/** The speed of part `index`: voice.tts.speeds for its language, then voice.tts.speed. Undefined: no speed is sent. */
+function speedOf(read: Read, index: number): number | undefined {
+  return read.speeds?.[read.langs[index] ?? "es"] ?? read.speed
+}
+
 /** One part through the speech route: `{ audio, mime }`, or `{ error, code }` with the reason. */
 async function generatePart(deps: VoiceDeps, read: Read, index: number): Promise<Reply> {
+  if (read.openai) return generateOpenAiPart(deps, read, read.openai, index)
   let port: SpeechPort
   try {
     port = deps.speech(read.directory)
   } catch {
     return fail("provider", NOTICE.unreachable)
   }
-  const body = speechBody({ model: read.model, text: read.parts[index] ?? "", voice: read.voice, speed: read.speed, instructions: read.instructions, language: read.language })
+  const body = speechBody({ model: read.model, text: read.parts[index] ?? "", voice: read.voice, speed: speedOf(read, index), instructions: read.instructions, language: read.language })
   const out = await speakPiece(port, read.model, read.ref, body, deps.speechTimeoutMs ?? SPEECH_TIMEOUT_MS, read.abort.signal)
   if ("notice" in out) return fail(out.code ?? "provider", out.notice)
   // One part is one file: WAV and MP3 pass through, raw PCM is wrapped (core/voice/speech.ts).
@@ -396,17 +763,36 @@ async function generatePart(deps: VoiceDeps, read: Read, index: number): Promise
   return { audio: bytesToBase64(joined.bytes), mime: joined.mime }
 }
 
+/**
+ * Starts part `index` in the background, so its audio is ready when the GUI asks for it. Its reply is kept on the read
+ * until it is asked for. A prefetch never ends the read: a quota or rate limit from it only marks the read (`limited`),
+ * and the part asked for next ends the read with the notice.
+ */
+function prefetch(deps: VoiceDeps, read: Read, index: number): void {
+  if (read.limited || index >= read.parts.length || read.made.has(index)) return
+  const made = generatePart(deps, read, index)
+  read.made.set(index, made)
+  void made.then((reply) => {
+    if (LIMIT_CODES.has(String(reply.code))) read.limited = true
+  }, () => undefined)
+}
+
 async function part(deps: VoiceDeps, state: ReadState, input: VoicePartInput | undefined): Promise<Reply> {
   const readID = input?.readID ?? ""
   const read = state.reads.get(readID)
   if (!read) return fail("gone", "the read has ended")
   const index = input?.index ?? -1
   if (!Number.isInteger(index) || index < 0 || index >= read.parts.length) return fail("unsupported", "no such part of this read")
+  // The next part is generated while this one is answered (about two parts ahead with the GUI's own prefetch).
+  // Parts before the previous one are dropped: they are not asked for again.
   let made = read.made.get(index)
   if (!made) {
     made = generatePart(deps, read, index)
     read.made.set(index, made)
   }
+  // Only an openai read prefetches: the speech model's parts are not ramped, and its free quota is small.
+  if (read.openai) prefetch(deps, read, index + 1)
+  for (const done of read.made.keys()) if (done < index - 1) read.made.delete(done)
   const reply = await made
   // A part is not kept once it is answered (its audio is large) or failed: asking again generates it again.
   // Requests that asked while it was generated already share this reply.
@@ -427,7 +813,7 @@ function stop(state: ReadState, input: VoiceStopInput | undefined): Reply {
 
 /** Handler map over the given deps. `voiceHandlers()` is this with the live deps. */
 export function createVoiceHandlers(deps: VoiceDeps): WbHandlers {
-  const state: ReadState = { reads: new Map(), consented: new Set() }
+  const state: ReadState = { reads: new Map(), consented: new Set(), ipaCache: new IpaCache(IPA_CACHE_MAX), devUnavailable: new Set() }
   return {
     "voice.status": async (_input: EmptyInput) => {
       const cfg = enabledConfig(deps)
@@ -489,6 +875,10 @@ const ENGINE_LABEL: Record<RemoteSttId, string> = { deepgram: "Deepgram", openai
 
 /** Who receives the request, in the approval text. */
 function receiverOf(request: VoiceApprovalRequest): string {
+  if (request.engine === "speech-openai") {
+    const who = request.credential ? `apex credential "${request.credential}"` : "no key"
+    return `the speech server ${request.server ?? ""} (model ${request.model ?? ""}; ${who})`
+  }
   if (request.engine === "model") return `the speech model ${request.model ?? ""} (OpenCode holds its key)`
   return `${ENGINE_LABEL[request.engine]} with the apex credential "${request.credential ?? ""}"`
 }

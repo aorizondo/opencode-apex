@@ -361,6 +361,9 @@ console.log("sensitive list")
     "voice.stt.credential",
     "voice.tts.engine",
     "voice.tts.model",
+    // The openai engine: its URL receives the text and its credential holds the key (global only).
+    "voice.tts.openai.url",
+    "voice.tts.openai.credential",
     "usage.dbPath",
     // Recall embeddings (WORKBENCH D9): a mode or model change starts a local download, so global only.
     "advisor.learn.recall.embeddings.mode",

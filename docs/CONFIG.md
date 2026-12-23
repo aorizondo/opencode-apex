@@ -459,19 +459,64 @@ ignored with a warning.
 | `voice.stt.engine` | `"none"` | **Global config only.** `none`: no dictation. `deepgram` or `openai-realtime` (OpenAI batch transcription): remote, opt-in, the clip leaves the machine. `local-whisper`: on the daemon, `whisper-base` q4, installed and downloaded on consent; the clip stays on the machine; accuracy is limited, above all in Spanish. See [WORKBENCH.md](WORKBENCH.md#local-speech). |
 | `voice.stt.credential` | unset | **Global config only.** Name of the apex credential that holds the remote engine's key. The key itself is never in config. |
 | `voice.stt.lang` | `"auto"` | Language hint for dictation. |
-| `voice.tts.engine` | `"system"` | **Global config only.** `system`: the operating system voice, no network. `none`: read-aloud off. `model`: a speech model that OpenCode connects (`voice.tts.model`). The reply's text leaves the machine for that provider (redacted, code blocks removed first). `deepgram` was retired in 2.4: it is read as `system`. |
+| `voice.tts.engine` | `"system"` | **Global config only.** `system`: the operating system voice, no network. `none`: read-aloud off. `model`: a speech model that OpenCode connects (`voice.tts.model`). `openai`: a server with OpenAI's speech route (`voice.tts.openai`). The reply's text leaves the machine for that provider or server (redacted, code blocks removed first). `deepgram` was retired in 2.4: it is read as `system`. |
 | `voice.tts.model` | unset | **Global config only.** Speech model as `providerID/modelID`, e.g. `google/gemini-3.8-flash-lite-tts`. OpenCode holds the provider key (connect the provider there with `/connect`); apex never sees it. Unset, not connected or failing: nothing is read, and the strip says why (no system-voice fallback). The settings page takes free text; RPC `voice.models` lists the speech models OpenCode offers. |
 | `voice.tts.voice` | unset | Voice of the speech model, when it has several (a name such as `Kore`). Unset: the model's default. |
+| `voice.tts.voices` | unset | Voice per language for the `model` and `openai` engines, e.g. `{ "es": "ef_dora", "en": "af_heart" }`. Order: a voice named by the call, then `voices[lang]`, then `voice.tts.voice`, then the server's default. |
+| `voice.tts.openai.url` | unset | **Global config only.** Base URL of a server with OpenAI's speech route; apex appends `/v1/audio/speech` (a trailing `/` or `/v1` is fine). `https` only; `http` only for `localhost`, `127.0.0.1` or `[::1]`. Any other URL is refused with a notice. |
+| `voice.tts.openai.model` | `"tts-1"` | The server's model ID for speech, e.g. `kokoro`. |
+| `voice.tts.openai.format` | `"mp3"` | Audio asked from the server as `response_format`: `mp3`, `opus` (Ogg) or `wav`. MP3 is the smallest to download on a slow link; WAV is the largest. With a plain Kokoro-FastAPI server, use `wav` so apex cuts long phoneme strings itself (see [Self-hosted speech](#self-hosted-speech-with-kokoro-fastapi)). A compressed format on the phoneme route assumes a gateway that re-encodes and re-chunks. |
+| `voice.tts.openai.credential` | unset | **Global config only.** Name of the apex credential that holds the server's Bearer key. Unset: no `Authorization` header is sent. The key is never in config. |
+| `voice.tts.openai.mixed.enabled` | `false` | Spanish reads say English words (`git`, `pull request`, `GitHub`) with English sounds, in one voice. Needs a Kokoro-FastAPI server (its `/dev/phonemize` and `/dev/generate_from_phonemes` routes) and `voices.es`; otherwise the normal speech route is used. A Spanish part with an English term goes through Kokoro's phoneme routes: one interleaved IPA string per part (Spanish IPA from one phonemize call, English IPA from a built-in table, a per-process cache, or one more phonemize call), then one `generate_from_phonemes` request with `voices.es`. The reply is the audio the server returns: WAV from Kokoro, or the `format` of a gateway. `voice.tts.speed` does not apply to these parts (`voice.tts.speeds` does not either); English parts use `voices.en` and the plain speech route. A 401, 403, 404 or 405 from `/dev/*` switches the rest of that server's reads to the plain speech route, not only the current read (10 s phonemize timeout). Only Spanish reads; the text leaves the machine as with the rest of the engine. |
+| `voice.tts.openai.mixed.accent` | `"es-419"` | Spanish accent of mixed reads: `es-419` (Latin American, seseo: `θ` read as `s`) or `es-ES`. `es-ES` uses the phoneme route only for parts with an English term; `es-419` also for parts with z, c before e or i, or ll. |
+| `voice.tts.openai.mixed.english` | `"a"` | English of the English words: `a` (US) or `b` (UK), the server's phonemizer. |
+| `voice.tts.openai.mixed.terms` | `[]` | Extra English words to say in English, besides the built-in list of common dev and tech terms. |
 | `voice.tts.speed` | unset | Speaking speed of the speech model: 1 is normal, above 0. |
+| `voice.tts.speeds` | unset | Speaking speed per language for the `model` and `openai` engines, e.g. `{ "es": 1, "en": 0.85 }`, each above 0. A part is read at `speeds[its language]`, then `voice.tts.speed`, then the server's default. |
 | `voice.tts.instructions` | unset | How the speech model should speak (a tone, an accent), for models that take instructions. Others ignore it. |
 | `voice.tts.rate` | `0.85` | Speaking speed of the system voice, from 0.5 to 2; 1 is the platform's normal speed. Desktop passes it to `Audio.SpeakAsync`. |
 | `voice.tts.credential` | retired (2.4) | Accepted and ignored, with one warning at load. Read-aloud no longer uses apex credentials. |
 | `voice.maxSeconds` | `60` | Longest dictation clip. The daemon's request size caps clips at 24 s, so higher values are clamped. |
 | `notifications.quietAgents` | `["apex-advisor", "apex-librarian"]` | **Global config only.** Agents whose sessions send no push (attention notices still go out). Their sessions are not archived; only apex's own advisor and librarian sessions are archived after their pass. |
 
+### Read-aloud with an OpenAI-compatible server
+
+With `voice.tts.engine` `openai`, apex sends each part to `<voice.tts.openai.url>/v1/audio/speech` itself (not through OpenCode), with `response_format` set by `voice.tts.openai.format` (default `mp3`). The same consent (once per session and server), redaction and part splitting as the speech model apply. The request is never followed to another host (`redirect` is an error), and the key is sent only to that URL.
+
+```jsonc
+"voice": { "enabled": true, "tts": { "engine": "openai", "openai": { "url": "http://localhost:8880", "model": "kokoro" }, "voices": { "es": "ef_dora", "en": "af_heart" } } }
+```
+
+The parts are ramped: the first is about 80 characters (at most 110), each one up to 1.4 times the one before, up to 400 characters. The next part is generated while the current one plays. A quota or rate limit ends the read with its retry time, when the next part is asked for; a refused key, an unreachable server or a non-audio reply shows a notice. The system voice never reads instead.
+
+### Self-hosted speech with Kokoro-FastAPI
+
+[Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI) serves Kokoro over OpenAI's speech route, on your own machine. The CPU image listens on port 8880; `API_KEYS` is a JSON list of Bearer keys it accepts:
+
+```sh
+docker run -p 8880:8880 -e API_KEYS='["<your-key>"]' ghcr.io/remsky/kokoro-fastapi-cpu:v0.10.0
+```
+
+Store the same key as an apex credential and name it in `voice.tts.openai.credential`. A full setup with Spanish voices, English terms and speed per language:
+
+```jsonc
+"voice": {
+  "enabled": true,
+  "tts": {
+    "engine": "openai",
+    "openai": { "url": "http://localhost:8880", "model": "kokoro", "credential": "kokoro-cred", "format": "wav", "mixed": { "enabled": true, "accent": "es-419" } },
+    "voices": { "es": "ef_dora", "en": "af_heart" },
+    "speeds": { "es": 1, "en": 0.85 }
+  }
+}
+```
+
+With `mixed.enabled`, a Spanish part with English terms goes through Kokoro's phoneme routes (`/dev/phonemize`, `/dev/generate_from_phonemes`). A plain Kokoro-FastAPI server takes long phoneme strings only up to its limit, so use `format` `wav`: apex cuts the phonemes into chunks itself and joins the WAV replies. A compressed format (`mp3` or `opus`) on the phoneme route assumes a gateway that re-encodes and re-chunks, so use it only with such a gateway. If `/dev/*` answers 401, 403, 404 or 405, apex reads the part through the plain route and skips `/dev/*` for that server from then on.
+
+A re-encoding gateway can sit in front of the server (any OpenAI-compatible proxy that returns the requested `response_format` and cuts long phoneme requests). Point `voice.tts.openai.url` at the gateway, not at Kokoro.
 ### Read-aloud with a speech model
 
-With `voice.tts.engine` `model`, read-aloud sends the **reply text** (redacted, code blocks removed) to the provider of `voice.tts.model`. That provider receives the text, not your apex credentials. The text is cut into parts of 250 to 400 characters, one request each. The person is asked once per session (**Allow this session**), the first time they read aloud in it; later reads in that session do not ask, until the plugin reloads. Google's free tier may use the content it receives to improve its products. Use a paid tier, or the system voice, for text you do not want Google to keep.
+With `voice.tts.engine` `model`, read-aloud sends the **reply text** (redacted, code blocks removed) to the provider of `voice.tts.model`. That provider receives the text, not your apex credentials. The text is cut into parts of 250 to 400 characters, one request each, and the next part is asked for only when the current one is (no prefetch; the openai engine ramps its parts instead). The person is asked once per session (**Allow this session**), the first time they read aloud in it; later reads in that session do not ask, until the plugin reloads. Google's free tier may use the content it receives to improve its products. Use a paid tier, or the system voice, for text you do not want Google to keep.
 
 Free test: connect Google with an AI Studio key in OpenCode (`/connect`), then set, in the global config:
 

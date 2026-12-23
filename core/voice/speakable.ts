@@ -20,14 +20,16 @@ const ES_MARK = /[áéíóúñü¿¡]/gi
  * Spanish or English for read-aloud when the caller said `auto`: stop words, accented letters and ¿ ¡ decide.
  * Ties and text with no signal (code, names) fall back to English, the default before this heuristic existed.
  */
-export function guessSpeechLang(text: string): "es" | "en" {
+export function guessSpeechLang(text: string, tie: "es" | "en" = "en"): "es" | "en" {
   let es = (text.match(ES_MARK)?.length ?? 0) * 2 + (text.match(/[¿¡]/g)?.length ?? 0)
   let en = 0
   for (const word of text.toLowerCase().match(/\p{L}+/gu) ?? []) {
     if (ES_WORDS.has(word)) es++
     else if (EN_WORDS.has(word)) en++
   }
-  return es > en ? "es" : "en"
+  // A tie (a short sentence with no stop word, such as "Listo.") keeps the caller's language: a sentence inside a
+  // Spanish reply stays Spanish unless its own words say otherwise.
+  return es > en ? "es" : en > es ? "en" : tie
 }
 
 /** The language a read-aloud uses: an explicit `es`/`en` (or `es-ES`) wins; `auto` or unset asks the text. */

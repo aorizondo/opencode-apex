@@ -403,7 +403,7 @@ const jsonBytes = (text: string): Uint8Array => new TextEncoder().encode(text)
   check("quota: a multi-part read (precondition)", Number(speak.parts) >= 2, JSON.stringify(speak))
   check("quota (daily): the notice names the retry time and the code", part.code === "quota" && part.error === "The speech model's quota is used up (free tier daily limit). Try again in 1 h 13 min.", JSON.stringify(part))
   check("quota (daily): the notice never carries the provider's message", LEAKS.every((leak) => !String(part.error).includes(leak)), String(part.error))
-  check("quota: the read ends, the next part is gone and no request is sent for it", after.code === "gone" && sent.length === 1, JSON.stringify({ after, sent: sent.length }))
+  check("quota: no prefetch: the quota notice of part 0 ends the read, and nothing else was sent", after.code === "gone" && sent.length === 1, JSON.stringify({ after, sent: sent.length }))
 }
 {
   const sent: SpeechBody[] = []
@@ -413,7 +413,7 @@ const jsonBytes = (text: string): Uint8Array => new TextEncoder().encode(text)
   const part = (await handlers["voice.part"]!({ readID: speak.readID, index: 0 })) as Reply
   const after = (await handlers["voice.part"]!({ readID: speak.readID, index: 1 })) as Reply
   check("rate limit (no daily limit): the notice names the retry time, code rate-limit", part.code === "rate-limit" && part.error === "The speech model is rate-limited. Try again in 45 s.", JSON.stringify(part))
-  check("rate limit: the read ends", after.code === "gone" && sent.length === 1, JSON.stringify({ after, sent: sent.length }))
+  check("rate limit: no prefetch: the notice of part 0 ends the read, and nothing else was sent", after.code === "gone" && sent.length === 1, JSON.stringify({ after, sent: sent.length }))
 }
 {
   const f = fakes({ config: modelConfig({ model: "google/gemini-3.8-flash-lite-tts" }) })
@@ -567,7 +567,7 @@ const RATE_LIMITED = "The speech model is rate-limited."
   const handlers = createVoiceHandlers(speakDeps(f, { speech: () => okSpeech(sent) }))
   const speak = (await handlers["voice.speak"]!({ text: LONG })) as Reply
   const [first, second] = await Promise.all([handlers["voice.part"]!({ readID: speak.readID, index: 0 }), handlers["voice.part"]!({ readID: speak.readID, index: 0 })])
-  check("store: a part asked twice while in flight is generated once", sent.length === 1 && JSON.stringify(first) === JSON.stringify(second))
+  check("store: a part asked twice while in flight is generated once (the model engine does not prefetch)", sent.length === 1 && JSON.stringify(first) === JSON.stringify(second), `${sent.length} requests`)
   await handlers["voice.part"]!({ readID: speak.readID, index: 0 })
   check("store: a part is not kept once served (its audio is large): asked again, generated again", sent.length === 2, `${sent.length} requests`)
 }
