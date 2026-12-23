@@ -350,10 +350,13 @@ console.log("sensitive list")
     "workbench.autonomy",
     "workbench.unattendedDailyCap",
     "workbench.watchDays",
+    "maintenance.stuck",
     "maintenance.stuck.mode",
     "maintenance.stuck.unattendedMinDetections",
     "maintenance.stuck.unattendedMaxFalsePositives",
     "maintenance.stuck.maxActionsPerHour",
+    "maintenance.stuck.busyWarnMin",
+    "notifications.quietAgents",
     "voice.stt.engine",
     "voice.stt.credential",
     "voice.tts.engine",
@@ -369,6 +372,20 @@ console.log("sensitive list")
 
 // 2.4: the Deepgram read-aloud engine and its credential are retired. The keys still load (read as the system voice)
 // and one warning names them (core/config.ts legacyWarnings).
+console.log("stuck-agent block and quiet agents: global only; the unattended gate needs at least one detection")
+{
+  write(projectFile, { maintenance: { stuck: { mode: "unattended", unattendedMinDetections: 1, busyWarnMin: 1 } }, notifications: { quietAgents: [] } })
+  fresh()
+  const c = await load()
+  check("project: maintenance.stuck.mode=unattended is ignored (default shadow)", c.config.maintenance.stuck.mode === "shadow")
+  check("project: maintenance.stuck.busyWarnMin is ignored (default 10)", c.config.maintenance.stuck.busyWarnMin === 10)
+  check("project: notifications.quietAgents is ignored (default list)", JSON.stringify(c.config.notifications.quietAgents) === JSON.stringify(["apex-advisor", "apex-librarian"]))
+  check("project: the stuck block warns once, naming the key", warned("maintenance.stuck") === 1 || warned("maintenance.stuck.mode") === 1)
+  rmSync(projectFile, { force: true })
+  check("schema: unattendedMinDetections 0 is refused", apexConfigSchema.safeParse({ maintenance: { stuck: { unattendedMinDetections: 0 } } }).success === false)
+  check("schema: unattendedMinDetections 1 is accepted", apexConfigSchema.safeParse({ maintenance: { stuck: { unattendedMinDetections: 1 } } }).success === true)
+}
+
 console.log("retired read-aloud keys: accepted, one warning, system voice")
 {
   fresh()

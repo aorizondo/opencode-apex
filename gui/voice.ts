@@ -19,7 +19,7 @@
 import plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
 import { RPC_ID } from "./cred-types"
-import { BASE64_ALPHABET, base64Decoder, lastSpokenText, modelReadOf, partOf, pickSystemVoice, speakOptions } from "./voice-model"
+import { BASE64_ALPHABET, base64Decoder, lastSpokenText, modelReadOf, partOf, pickSystemVoice, speakOptions, statusRetrySeconds } from "./voice-model"
 
 type WindowCtx = Parameters<Parameters<typeof plugin.defineWindow>[0]>[0]
 type Obj = Record<string, unknown>
@@ -141,8 +141,13 @@ export function attachVoice(ctx: WindowCtx): void {
   // Dictation needs a microphone; read-aloud does not.
   const showsStrip = (): boolean => !!status && status.enabled && ((micOk && sttOn(status)) || ttsOn(status))
 
-  /** Failed `voice.status` reads in a row (apex reloading answers 400 for a moment): retried with a growing pause. */
+  /**
+   * Failed `voice.status` reads in a row (apex reloading answers 400 for a moment). Each failure keeps the last status
+   * and schedules one retry (statusRetrySeconds: a growing pause, then every 30 s while the window lives). A retry
+   * already scheduled is not doubled by a route change, so the reads never run in parallel loops.
+   */
   let statusFailures = 0
+  let statusRetryPending = false
 
   async function refresh(): Promise<void> {
     const res = await Server.RpcAsync(RPC_ID, "voice.status", {}).catch(() => undefined)
@@ -150,7 +155,13 @@ export function attachVoice(ctx: WindowCtx): void {
     if (!(isObj(out) && typeof out.enabled === "boolean")) {
       // A failed read used to clear the status, and the strip vanished until the window reloaded. Keep the last one.
       statusFailures++
-      if (statusFailures <= 6) task.delay(Math.min(15, 2 ** (statusFailures - 1)), () => void refresh())
+      if (!statusRetryPending) {
+        statusRetryPending = true
+        task.delay(statusRetrySeconds(statusFailures), () => {
+          statusRetryPending = false
+          void refresh()
+        })
+      }
       return
     }
     statusFailures = 0

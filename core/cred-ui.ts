@@ -717,6 +717,16 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
           // Entry: diez minutos. Show: la ventana de la petición más un margen corto.
           ttlMs: pending.kind === "show" ? Math.max(1_000, pending.deadlineAt - Date.now()) + SHOW_MARGIN_MS : ENTRY_MS,
         })
+        // Settled while the page was being created: finish() ran before the page existed, so it closed nothing. Close the
+        // page here and send no push. The clear is a no-op when nothing reached a device.
+        if (pending.settled) {
+          if (created.status === "ok") {
+            const pageID = created.id
+            track(Promise.resolve().then(() => pages.close(pageID)).catch(() => undefined))
+          }
+          track(Promise.resolve().then(() => current.clearNotice?.(pending.requestID)).catch(() => undefined))
+          return
+        }
         if (created.status !== "ok") {
           mobileFailed(pending, created.status === "no-tunnel" ? "no-tunnel" : "no-ui")
           return
@@ -729,6 +739,8 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
         const sent = current.notify ? current.notify({ requestID: pending.requestID, sessionID: pending.sessionID, body: NOTICE_BODY, attention: true }).catch(() => false) : Promise.resolve(false)
         pending.notice = sent
         const reached = await sent
+        // Settled while the notice was in flight: finish() ran after pageID and notice were set, so it already closed the
+        // page and cleared the push. Nothing more to do here.
         if (pending.settled) return
         if (!reached) {
           pending.pageID = undefined

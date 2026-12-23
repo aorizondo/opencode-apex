@@ -3,7 +3,7 @@
  * stop the strip from reading. Pure: no host, no audio.
  * Run: bun test/wb-voice-model.test.ts
  */
-import { BASE64_ALPHABET, base64Decoder, lastSpokenText, modelReadOf, partOf, pickSystemVoice, playableMime, speakOptions, voiceAccepted } from "../gui/voice-model.js"
+import { BASE64_ALPHABET, base64Decoder, lastSpokenText, modelReadOf, partOf, pickSystemVoice, playableMime, speakOptions, statusRetrySeconds, voiceAccepted } from "../gui/voice-model.js"
 
 let passed = 0
 let failed = 0
@@ -129,6 +129,14 @@ console.log("base64 decoder in steps (Desktop's VM decodes a part's audio a fram
     const d = base64Decoder("aGVsbG8=")
     return d.step(4) === false && d.step(100) === true
   })())
+}
+
+console.log("status read retries")
+{
+  const pauses = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(statusRetrySeconds)
+  check("first six failures: 1, 2, 4, 8, 15, 15 s", JSON.stringify(pauses.slice(0, 6)) === JSON.stringify([1, 2, 4, 8, 15, 15]), pauses)
+  check("from the seventh failure on: every 30 s, never a tight loop", pauses.slice(6).every((s) => s === 30), pauses)
+  check("no retry is ever sooner than a second", [0, 1, 2, 50].every((n) => statusRetrySeconds(n) >= 1))
 }
 
 console.log(`\n${passed} ✓ · ${failed} ✗`)

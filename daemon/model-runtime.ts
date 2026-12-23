@@ -30,7 +30,7 @@ import { pipeline } from "node:stream/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { stateDirectory } from "../core/server-endpoint.js"
 import type { WhisperOutput, WhisperPipeline, WhisperRuntime } from "../core/voice/local-whisper.js"
-import type { ModelJob } from "./model-worker.js"
+import type { Lane, ModelJob } from "./model-worker.js"
 
 export const RUNTIME_PACKAGE = "@huggingface/transformers"
 /** Pinned: the WASM build and the file list below were probed on this version (WORKBENCH risk 8). */
@@ -69,7 +69,7 @@ export interface RuntimeIO {
 }
 
 export interface ModelRunner {
-  call(job: ModelJob, timeoutMs: number): Promise<unknown>
+  call(job: ModelJob, timeoutMs: number, lane?: Lane): Promise<unknown>
 }
 
 export interface FileSum {
@@ -411,7 +411,8 @@ export async function loadPipeline(id: string, base: string = stateDirectory()):
 export interface Embedder {
   readonly model: string
   readonly dim: number
-  embed(texts: readonly string[], kind: "query" | "passage"): Promise<Float32Array[]>
+  /** `lane`: `bulk` for reindex batches, so a queued dictation runs first (daemon/model-worker.ts). Default: interactive. */
+  embed(texts: readonly string[], kind: "query" | "passage", lane?: Lane): Promise<Float32Array[]>
 }
 
 /** The shared worker, loaded on first use (the main thread never imports the worker's code path). */
@@ -439,10 +440,10 @@ export async function createEmbedder(id: string, allowed: boolean, base: string 
     return {
       model: id,
       dim: spec.dim!,
-      async embed(texts, kind) {
+      async embed(texts, kind, lane) {
         if (texts.length === 0) return []
         const prefixed = texts.map((text) => `${spec.prefix![kind]}${text}`)
-        return (await runner.call({ op: "embed", base, model: id, texts: prefixed }, timeout)) as Float32Array[]
+        return (await runner.call({ op: "embed", base, model: id, texts: prefixed }, timeout, lane)) as Float32Array[]
       },
     }
   })()

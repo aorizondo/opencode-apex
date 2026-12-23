@@ -818,7 +818,8 @@ const stuckConfigSchema = z.object({
   mcpRetrySec: z.number().positive().default(60),
   maxActionsPerHour: z.number().int().nonnegative().default(2),
   // unattended: rungs 1–3 act alone only after shadow mode shows enough detections with few false positives.
-  unattendedMinDetections: z.number().int().nonnegative().default(50),
+  // At least 1: with 0 the false-positive gate would open with no reviewed detection at all.
+  unattendedMinDetections: z.number().int().min(1).default(50),
   unattendedMaxFalsePositives: z.number().int().nonnegative().default(1),
 })
 
@@ -827,7 +828,7 @@ const maintenanceConfigSchema = z.object({
 })
 
 const notificationsConfigSchema = z.object({
-  // Agents whose sessions stay quiet: no push, no unread note, archived after their pass (core/quiet-sessions.ts).
+  // Agents whose sessions send no push (core/quiet-sessions.ts). Archiving is for apex's helper sessions only.
   quietAgents: z.array(z.string()).default(() => ["apex-advisor", "apex-librarian"]),
 })
 
@@ -1310,10 +1311,10 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   "tour.demos",
   // Workbench: unattended actions, their gates and caps, remote speech engines (audio or text leaves the machine),
   // the credentials they use and the database the usage store opens count only from global sources.
-  "maintenance.stuck.mode",
-  "maintenance.stuck.unattendedMinDetections",
-  "maintenance.stuck.unattendedMaxFalsePositives",
-  "maintenance.stuck.maxActionsPerHour",
+  // The whole stuck-agent block: its mode, gates, caps and thresholds (a project file cannot loosen any of them).
+  "maintenance.stuck",
+  // Quiet agents decide which sessions go silent (apex's own helper sessions are also archived): global only.
+  "notifications.quietAgents",
   "workbench.autonomy",
   "workbench.unattendedDailyCap",
   "workbench.watchDays",

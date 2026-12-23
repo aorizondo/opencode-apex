@@ -116,6 +116,43 @@ check("msg60: URL keeps user and host", F.msg60("Unable to fetch https://user:hu
 // The bare word "key" with a space is not a secret pair; api_key also counts with a space.
 check("msg60: bare \"Missing key foo\" unchanged", F.msg60("Missing key foo") === "Missing key foo", F.msg60("Missing key foo"))
 check("msg60: \"api key foo\" value masked", F.msg60("api key hunter2 rest") === "api key=<redacted> rest", F.msg60("api key hunter2 rest"))
+// Pairs of the forms the first pass missed (the value must not survive; the keyword stays).
+const PAIRS: [string, string, string][] = [
+  ["access_token=", "refresh failed access_token=zz9abc1 end", "zz9abc1"],
+  ["refresh_token=", "refresh_token=yy8def2 end", "yy8def2"],
+  ["client_secret=", "oauth client_secret=cs7ghi3 end", "cs7ghi3"],
+  ["api_key=", "api_key=ak6jkl4 end", "ak6jkl4"],
+  ["apikey=", "apikey=ak5mno5 end", "ak5mno5"],
+  ["secret=", "secret=sc4pqr6 end", "sc4pqr6"],
+  ["Authorization: Bearer", "Authorization: Bearer ab1cd2ef3gh end", "ab1cd2ef3gh"],
+  ["JSON password double quotes", '{"password": "pw9st u"}', "pw9st"],
+  ["JSON token double quotes", '{"token": "tk8uvw1"}', "tk8uvw1"],
+  ["JSON secret single quotes", "{'secret': 'sx7yza2'}", "sx7yza2"],
+  ["upper-case keyword", "PASSWORD=UP6bcd3 end", "UP6bcd3"],
+  ["mixed-case JSON key", '{"Token":"MX5efg4"}', "MX5efg4"],
+  // camelCase keys and the extra keywords (oracle 171, S2).
+  ["accessToken=", "refresh failed accessToken=ca1abc end", "ca1abc"],
+  ["JSON refreshToken", '{"refreshToken":"rt2def"}', "rt2def"],
+  ["clientSecret:", "oauth clientSecret: cs3ghi end", "cs3ghi"],
+  ["privateKey=", "load privateKey=pk4jkl end", "pk4jkl"],
+  ["sessionToken:", "sessionToken: st5mno end", "st5mno"],
+  ["pwd=", "db pwd=pw6pqr end", "pw6pqr"],
+  ["pass=", "ftp pass=ps7stu end", "ps7stu"],
+  ["cookie=", "cookie=ck8vwx end", "ck8vwx"],
+  ["credentials:", "credentials: cr9yza end", "cr9yza"],
+  ["JSON value with escaped quote", '{"password": "a\\"b9cde"}', 'b9cde'],
+]
+for (const [name, raw, secret] of PAIRS) {
+  const out = F.msg60(raw)
+  check(`msg60: ${name} value masked`, !out.includes(secret) && out.includes("<redacted>"), out)
+}
+check("msg60: JSON key kept, value replaced", F.msg60('{"password": "pw9st"}').startsWith('{"password=<redacted>') || F.msg60('{"password": "pw9st"}').includes("password=<redacted>"), F.msg60('{"password": "pw9st"}'))
+check("msg60: \"Missing token\" with no separator unchanged", F.msg60("Missing token foo") === "Missing token foo", F.msg60("Missing token foo"))
+check("msg60: monkey=ape is not a key pair", F.msg60("monkey=ape") === "monkey=ape", F.msg60("monkey=ape"))
+for (const plain of ["keyboard=us", "passage of time", "bypass=on", "turnkey=yes"]) {
+  check(`msg60: "${plain}" unchanged`, F.msg60(plain) === plain, F.msg60(plain))
+}
+check("loadSessions is bounded like the usage worker (oracle 171, S4)", F.SESSIONS_CAP === 5000)
 const h1 = F.instructionHash(PROMPT_A)
 check("instructionHash: stable and key-order independent", h1 === F.instructionHash({ "core/codemode": "h2", "core/agent": "h1" }))
 check("instructionHash: changes with a blob", h1 !== F.instructionHash(PROMPT_B))

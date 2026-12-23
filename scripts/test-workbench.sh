@@ -1,16 +1,19 @@
 #!/bin/sh
-# Runs the workbench tests: test/wb-*.test.ts and test/quiet-sessions.test.ts, one file at a time.
-# Every file is a standalone script run as `bun test/<file>` (never `bun test`), with a 300 s timeout each.
-# Prints one line per file and a total; exits non-zero when any file fails.
+# Runs the standalone suites that `npm run test:suites` does not chain: test/wb-*.test.ts, test/quiet-sessions.test.ts
+# and the EXTRA list below, one file at a time. Every file is a standalone script run as `bun test/<file>` (never
+# `bun test`), with a 300 s timeout each. Prints one line per file and a total; exits non-zero when any file fails.
+# `npm test` runs it after test:suites (scripts/test-isolated.sh), so prepublishOnly runs every suite.
 # Usage: sh scripts/test-workbench.sh
 
 cd "$(dirname "$0")/.." || exit 1
 
-files="$(ls test/wb-*.test.ts test/quiet-sessions.test.ts 2>/dev/null)"
-if [ -z "$files" ]; then
-  echo "test-workbench: no workbench test files found"
-  exit 0
-fi
+# Not run here, on purpose:
+#   test/browser.test.ts  needs `bun test` and a Chromium for its CDP tests; CI installs no browser.
+
+# Suites outside the wb-* glob that no npm script ran (cred-pages needs the 300 s timeout below).
+EXTRA="test/cred-model.test.ts test/cred-pages.test.ts test/mcp-app.test.ts test/ui-presence.test.ts"
+
+files="$(ls test/wb-*.test.ts test/quiet-sessions.test.ts 2>/dev/null) $EXTRA"
 
 passed=0
 failed=0

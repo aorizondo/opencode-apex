@@ -230,7 +230,7 @@ const DESCRIPTIONS: Record<string, string> = {
   "maintenance.stuck.maxActionsPerHour": "Recovery actions per session per hour",
   "maintenance.stuck.unattendedMinDetections": "Shadow detections needed before rungs 1–3 may act unattended",
   "maintenance.stuck.unattendedMaxFalsePositives": "False positives allowed in those shadow detections before unattended stays off",
-  "notifications.quietAgents": "Agents whose sessions stay quiet: no push, no unread note, archived after their pass",
+  "notifications.quietAgents": "Agents whose sessions send no push (attention notices still go out); global config only",
   "voice.enabled": "Turn voice on: dictation in the composer and read-aloud",
   "voice.stt.engine": "none: no dictation; local-whisper on this machine; deepgram or openai-realtime: remote, opt-in",
   "voice.stt.lang": "Dictation language (BCP-47 code, or auto)",

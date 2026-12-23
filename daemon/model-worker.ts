@@ -3,7 +3,9 @@
  * daemon's main thread (daemon/usage-worker.ts has the same reason: a WASM call would stall the tunnels and the
  * callbacks). One job in, one reply out (`id` pairs them).
  *
- * The client (`ModelWorkerClient`, the shared one is `modelWorker`) runs one job at a time. Each job has a timeout; a
+ * The client (`ModelWorkerClient`, the shared one is `modelWorker`) runs one job at a time. Interactive jobs (a dictation,
+ * a recall query) run before the bulk ones (reindex batches) that wait; a job in flight is never interrupted, so an
+ * interactive job waits for at most the bulk job in flight. Each job has a timeout; a
  * timeout or a crash ends the worker, the jobs waiting on it fail, and the next job starts a new worker (a WASM call
  * cannot be interrupted, so a stuck worker is replaced, not waited for). Pipelines are cached per model inside the
  * worker: a query never reloads the model.
@@ -65,6 +67,16 @@ interface Waiting {
   readonly timer: ReturnType<typeof setTimeout>
 }
 
+/** `interactive`: a dictation or a recall query, a person waits for it. `bulk`: reindex batches, which wait for nobody. */
+export type Lane = "interactive" | "bulk"
+
+interface Queued {
+  readonly job: ModelJob
+  readonly timeoutMs: number
+  readonly resolve: (value: unknown) => void
+  readonly reject: (error: unknown) => void
+}
+
 /**
  * Runs jobs in one worker, one at a time. `url` is the worker script (tests pass a fake one). The worker is started on
  * the first job and restarted after a timeout or a crash.
@@ -72,17 +84,37 @@ interface Waiting {
 export class ModelWorkerClient {
   private worker: Worker | null = null
   private seq = 0
-  private tail: Promise<unknown> = Promise.resolve()
+  private running = false
+  private readonly interactive: Queued[] = []
+  private readonly bulk: Queued[] = []
   private waiting: Waiting | null = null
 
   constructor(private readonly url: URL = new URL("./model-worker.ts", import.meta.url)) {}
 
-  /** Queues the job behind the ones before it. Rejects with a ModelWorkerError on timeout, crash or a failed job. */
-  call(job: ModelJob, timeoutMs: number): Promise<unknown> {
-    const run = () => this.once(job, timeoutMs)
-    const next = this.tail.then(run, run)
-    this.tail = next.catch(() => undefined)
-    return next
+  /**
+   * Queues the job: the interactive lane goes first, then the bulk lane, each in order. Rejects with a ModelWorkerError
+   * on timeout, crash or a failed job. The timeout starts when the job starts, not when it is queued.
+   */
+  call(job: ModelJob, timeoutMs: number, lane: Lane = "interactive"): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+      const queue = lane === "interactive" ? this.interactive : this.bulk
+      queue.push({ job, timeoutMs, resolve, reject })
+      this.pump()
+    })
+  }
+
+  private pump(): void {
+    if (this.running) return
+    const next = this.interactive.shift() ?? this.bulk.shift()
+    if (!next) return
+    this.running = true
+    Promise.resolve()
+      .then(() => this.once(next.job, next.timeoutMs))
+      .then(next.resolve, next.reject)
+      .finally(() => {
+        this.running = false
+        this.pump()
+      })
   }
 
   private once(job: ModelJob, timeoutMs: number): Promise<unknown> {

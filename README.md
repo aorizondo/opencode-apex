@@ -315,7 +315,7 @@ Data comes from the `apex-ui` namespace: `plan.view` `{ sessionID }` → `{ root
 
 ## App: pestaña Plan
 
-Experimental. The desktop app GUI part (`./gui-experimental`, `dist/gui-experimental.cjs`, built from `client/gui.tsx` and `client/gui.css` by `npm run build`) adds a «Plan» tab to the session's side panel:
+Experimental. The desktop app GUI part (`./gui-experimental`, which points at `gui/plugin.toml`; the plugin loads `gui/` as-is, with no build step) adds a «Plan» panel for the session:
 
 - Header: the goal (Markdown), a progress bar with `done/total` and the percentage, the total time running live (it stops when the plan closes), the current step, and «Actualizar». When the plan has a detail file, «Plan detallado» opens it in the right panel.
 - Tree: the substeps hang from their parent with guide lines. Each step shows a colored status chip (pendiente, en curso, entregado, bloqueado, fallido, saltado) with its icon, its title, and its duration («3m 12s»; it runs while the step is in progress; a tooltip gives the start and end times). Chips «depende de …» and «bloquea a …» list the related steps; hovering one highlights them. The step's note is rendered as Markdown. The step in progress is highlighted; the delivered and skipped ones are dimmed.

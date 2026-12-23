@@ -78,11 +78,21 @@ export interface FailuresResult {
 /** Classes that count in a failure rate. `policy` and `aborted` are reported apart. */
 const RATE_CLASSES: ReadonlySet<ErrorClass> = new Set<ErrorClass>(["tool-misuse", "env", "provider", "other"])
 /**
- * Pairs whose value is a secret (keyword kept, value replaced). Runs after the token patterns. `key`, `token`,
- * `password` and `secret` only count with `=` or `:` (a bare "Missing key foo" stays as it is); `api_key` and
- * `authorization` also with whitespace. Group 1 is the keyword of the `=`/`:` form, group 3 of the whitespace form.
+ * Pairs whose value is a secret (keyword kept, value replaced by `<redacted>`). Runs after the token patterns.
+ * Keys: token, secret, password, passwd, pwd, pass, key, api_key, apikey, authorization, cookie, credential(s), with
+ * any prefix made of words and `-`/`_` (access_token, refresh_token, client_secret, x-api-key), and their camelCase
+ * forms (SECRET_CAMEL). The keyword must be followed by the separator, so `keyboard=` or `passage` stay as they are. The `=` or `:` form also takes a quoted JSON
+ * value ("password": "…", either quote style, escaped quotes inside included) and a `Bearer`/`Basic` scheme before an Authorization value.
+ * A bare "Missing key foo" stays as it is; `api key` and `authorization` also count with whitespace (SECRET_SPACE).
+ * Matching is case-insensitive.
  */
-const SECRET = /\b(token|secret|password|passwd|key|api[-_ ]?key|authorization)(\s*[:=]\s*)\S+|\b(api[-_ ]?key|authorization)\s+\S+/gi
+const SECRET_PAIR =
+  /\b(?:[a-z0-9]+[-_])*(token|secret|password|passwd|pwd|pass|key|api[-_ ]?key|apikey|authorization|cookie|credentials?)["']?\s*[:=]\s*(?:(?:bearer|basic)\s+)?(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s"',;]+)/gi
+/** camelCase keys (accessToken, refreshToken, clientSecret, privateKey, sessionToken): case-sensitive, so the keyword
+ *  must start with a capital after a lower-case prefix and `monkey=` stays as it is. */
+const SECRET_CAMEL =
+  /\b[a-z][a-zA-Z0-9]*(Token|Secret|Password|Passwd|Pwd|Pass|Key|ApiKey|Apikey|Authorization|Cookie|Credentials?)["']?\s*[:=]\s*(?:(?:[Bb]earer|[Bb]asic)\s+)?(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s"',;]+)/g
+const SECRET_SPACE = /\b(api[-_ ]?key|authorization)\s+\S+/gi
 /** Userinfo password of a URL (`https://user:pass@host`): the password only, user and host stay. */
 const URL_PASSWORD = /(?<=\b[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s:/@]+:)[^\s/@]+(?=@)/.source
 /**
@@ -108,7 +118,9 @@ function maskTokens(text: string): string {
 export function msg60(raw: unknown): string {
   if (typeof raw !== "string") return ""
   return maskTokens(raw.slice(0, 1000))
-    .replace(SECRET, (_match, pairKey: string | undefined, _sep: string | undefined, spaceKey: string | undefined) => `${pairKey ?? spaceKey}=<redacted>`)
+    .replace(SECRET_PAIR, (_match, key: string) => `${key}=<redacted>`)
+    .replace(SECRET_CAMEL, (_match, key: string) => `${key}=<redacted>`)
+    .replace(SECRET_SPACE, (_match, key: string) => `${key}=<redacted>`)
     .replace(/\d/g, "#")
     .slice(0, 60)
 }
@@ -187,14 +199,27 @@ function loadCalls(db: Database, from: number): Call[] {
   return calls
 }
 
-/** Every session with its instruction hash; sessions without an instruction row get hash `(none)`. */
+/**
+ * Sessions read for the instruction view: the newest ones, as the usage worker bounds its own queries
+ * (daemon/usage-worker.ts SESSIONS_LIMIT). Below the cap the result is the same as reading them all; above it, an
+ * instruction set first seen before the newest SESSIONS_CAP sessions dates from the oldest session kept.
+ */
+export const SESSIONS_CAP = 5000
+
+/** The newest SESSIONS_CAP sessions with their instruction hash; sessions without an instruction row get hash `(none)`. */
 function loadSessions(db: Database): SessionInfo[] {
   const sessions = db
-    .query("SELECT id, COALESCE(agent, '(none)') AS agent, time_created AS createdAt FROM session_v2")
-    .all() as { id: string; agent: string; createdAt: number }[]
+    .query("SELECT id, COALESCE(agent, '(none)') AS agent, time_created AS createdAt FROM session_v2 ORDER BY time_created DESC LIMIT ?")
+    .all(SESSIONS_CAP) as { id: string; agent: string; createdAt: number }[]
   let states = new Map<string, Record<string, string>>()
   try {
-    const rows = db.query("SELECT session_id AS id, initial_values AS values_json FROM instruction_state").all() as { id: string; values_json: string }[]
+    // Only the instruction rows of the sessions kept, so a large instruction_state is never read whole.
+    const rows = db
+      .query(
+        `SELECT i.session_id AS id, i.initial_values AS values_json FROM instruction_state i
+         JOIN (SELECT id FROM session_v2 ORDER BY time_created DESC LIMIT ?) s ON s.id = i.session_id`,
+      )
+      .all(SESSIONS_CAP) as { id: string; values_json: string }[]
     for (const row of rows) {
       const values = parse(row.values_json)
       if (values) states.set(String(row.id), values as Record<string, string>)

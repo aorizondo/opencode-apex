@@ -335,5 +335,58 @@ check("stats: no since filter returns the pre-window step too", ((): boolean => 
   return all?.steps === 4 && all?.tokens === 1194
 })(), W.statsQuery(statsPath, ["R"], 0).stats.R)
 
+// --- 7. bounds on a large database: sessions take the newest SESSIONS_LIMIT, stats aggregate per root ----------
+
+console.log("bounds: large database")
+{
+  const bigPath = join(root, "big-opencode.db")
+  const big = new Database(bigPath)
+  big.exec(`
+    CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, project_id TEXT, directory TEXT, agent TEXT, time_created INTEGER NOT NULL);
+    CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL);
+    CREATE TABLE session_part (message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL, call_id TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (message_id, ordinal));
+  `)
+  const SESSIONS = W.SESSIONS_LIMIT + 100
+  const insSession = big.prepare("INSERT INTO session_v2 (id, parent_id, project_id, directory, agent, time_created) VALUES (?, ?, 'P', '/work', 'build', ?)")
+  const insMsg = big.prepare("INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?, ?)")
+  const insPart = big.prepare("INSERT INTO session_part (message_id, session_id, ordinal, type, call_id, time_created, time_updated, data) VALUES (?, ?, 0, 'tool', ?, ?, ?, ?)")
+  big.exec("BEGIN")
+  // Unrelated sessions, the newest last: they fill the table (only the newest SESSIONS_LIMIT are answered).
+  for (let i = 0; i < SESSIONS; i++) insSession.run(`S${i}`, null, T0 + i)
+  // The tree BIG (root) with child BIGC, older than every unrelated session.
+  insSession.run("BIG", null, T0 - DAY)
+  insSession.run("BIGC", "BIG", T0 - DAY)
+  let seq = 0
+  // 1000 steps of BIG (half in the child), 1000 person messages, 1000 finished tools of which 10 errors.
+  for (let i = 0; i < 1000; i++) {
+    seq++
+    insMsg.run(`b${seq}`, i % 2 === 0 ? "BIG" : "BIGC", "assistant", seq, SINCE + i, SINCE + i, tokens(1, 1, 0, 0, 0))
+    seq++
+    insMsg.run(`b${seq}`, "BIG", "user", seq, SINCE + i, SINCE + i, "{}")
+    insPart.run(`bp${i}`, "BIG", `bc${i}`, SINCE + i, SINCE + i, JSON.stringify({ name: "read", state: { status: i < 10 ? "error" : "completed" } }))
+  }
+  // Filler: 20000 steps of unrelated sessions, none of them in the BIG tree.
+  for (let i = 0; i < 20000; i++) {
+    seq++
+    insMsg.run(`f${seq}`, `S${i % 100}`, "assistant", seq, SINCE + i, SINCE + i, tokens(5, 0, 0, 0, 0))
+  }
+  big.exec("COMMIT")
+  big.close()
+
+  const listed = W.sessionsQuery(bigPath).sessions
+  check("sessions: at most SESSIONS_LIMIT rows", listed.length === W.SESSIONS_LIMIT, listed.length)
+  check("sessions: the newest are kept (S-newest first, the oldest unrelated one is out)", listed[0]?.id === `S${SESSIONS - 1}` && !listed.some((s) => s.id === "S0"), listed[0])
+  check("sessions: reply shape unchanged (id, parentID, projectID, directory)", listed[0]?.projectID === "P" && listed[0]?.directory === "/work" && listed[0]?.parentID === null)
+
+  const tree = W.statsQuery(bigPath, ["BIG"], SINCE).stats.BIG
+  check("stats: BIG steps = its own tree only (filler of other sessions not counted)", tree?.steps === 1000, tree)
+  check("stats: BIG tokens = 2 per step", tree?.tokens === 2000, tree)
+  check("stats: BIG tool calls and errors", tree?.toolCalls === 1000 && tree?.toolErrors === 10, tree)
+  check("stats: BIG corrections = person messages after the first", tree?.corrections === 999, tree)
+  const many = ["BIG", ...Array.from({ length: 700 }, (_, i) => `NOPE${i}`)]
+  const capped = W.statsQuery(bigPath, many, SINCE).stats
+  check("stats: more roots than STATS_ROOTS_LIMIT are answered without error, the first ones kept", capped.BIG?.steps === 1000 && Object.keys(capped).length === 1, Object.keys(capped))
+}
+
 console.log(`\n${passed} ok, ${failed} fallos`)
 if (failed > 0) process.exit(1)

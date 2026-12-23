@@ -33,6 +33,7 @@ import type { CredClaimGranted, CredReply, CredRequestField } from "./cred-types
 import {
   CLAIM_TIMEOUT_SECONDS,
   PHONE_OPEN_NOTE,
+  REFUSED_NOTICE,
   SWEEP_SECONDS,
   claimStatusOf,
   fieldGroups,
@@ -42,7 +43,9 @@ import {
   isClaimStale,
   isGoneReply,
   isHeldRequest,
+  isRefusedReply,
   phoneOpenOf,
+  replyClosesCard,
   routeShowsSession,
   stripLabelOf,
   surfaceOf,
@@ -220,9 +223,29 @@ export function attachCred(ctx: WindowCtx): void {
     void pump()
   }
 
-  function cancel(c: Current): void {
+  /**
+   * The card keeps open when its settle reply does not close it (a failed call, a refusal): the error shows and the
+   * person can try again. The request is still open, so it is not marked answered.
+   */
+  function keepOpen(c: Current, reply: CredReply): void {
+    // «refused»: this window lost its claim, so a retry here cannot work. Close with a notice; the request may still
+    // be open in another UI, and `cred.pending` can bring it back (it is not remembered as settled).
+    if (isRefusedReply(reply)) {
+      c.answered = false
+      Toast.Info(REFUSED_NOTICE)
+      finish(c)
+      return
+    }
+    c.answered = false
+    c.error = reply.error ?? "not accepted"
+    changed.Fire()
+  }
+
+  async function cancel(c: Current): Promise<void> {
     if (c.settled) return
-    void call(c, "cred.cancel")
+    const reply = await call(c, "cred.cancel")
+    if (c.settled) return
+    if (!replyClosesCard(reply)) return keepOpen(c, reply)
     finish(c)
   }
 
@@ -253,6 +276,7 @@ export function attachCred(ctx: WindowCtx): void {
       finish(c)
       return
     }
+    if (isRefusedReply(reply)) return keepOpen(c, reply)
     if (reply.status !== "accepted") {
       // Not accepted (a missing field): the request is still open, so a later settle is another UI's.
       c.answered = false
@@ -265,7 +289,9 @@ export function attachCred(ctx: WindowCtx): void {
 
   async function answer(c: Current, option: string): Promise<void> {
     if (c.settled) return
-    void call(c, "cred.submit", { option, writes: c.granted.writesCheckbox === true && c.writes })
+    const reply = await call(c, "cred.submit", { option, writes: c.granted.writesCheckbox === true && c.writes })
+    if (c.settled) return
+    if (!replyClosesCard(reply)) return keepOpen(c, reply)
     finish(c)
   }
 
@@ -274,6 +300,7 @@ export function attachCred(ctx: WindowCtx): void {
     if (c.settled) return
     const reply = await call(c, "cred.submit", { option: "show" })
     if (c.settled) return
+    if (!replyClosesCard(reply)) return keepOpen(c, reply)
     if (reply.status !== "accepted" || !reply.items) return finish(c)
     c.shown = reply.items
     changed.Fire()
@@ -492,7 +519,7 @@ export function attachCred(ctx: WindowCtx): void {
   }
 
   function cancelButton(c: Current) {
-    return ui.button({ text: "Cancel", variant: "ghost", size: "small", onPress: () => cancel(c) })
+    return ui.button({ text: "Cancel", variant: "ghost", size: "small", onPress: () => void cancel(c) })
   }
 
   /** Entry (add or edit): the fields, the error above the buttons, Cancel and Save. */
@@ -510,9 +537,10 @@ export function attachCred(ctx: WindowCtx): void {
     const primary = options.filter((option) => option.id === "show")
     const others = options.filter((option) => option.id !== "show")
     return [
+      ...errorOf(c),
       actions(
         primary.map((option) => ui.button({ text: option.label, variant: "submit", size: "small", onPress: () => void reveal(c) })),
-        others.length > 0 ? others.map((option) => ui.button({ text: option.label, variant: "ghost", size: "small", onPress: () => cancel(c) })) : [cancelButton(c)],
+        others.length > 0 ? others.map((option) => ui.button({ text: option.label, variant: "ghost", size: "small", onPress: () => void cancel(c) })) : [cancelButton(c)],
       ),
     ]
   }

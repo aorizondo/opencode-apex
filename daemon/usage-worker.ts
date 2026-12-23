@@ -93,11 +93,21 @@ function openOrFail(sourceDb: string) {
   return openSource(sourceDb)
 }
 
-/** Every session of the OpenCode DB: id, parent, project and directory. The worker reads it only. */
+/**
+ * Bounds of the two direct reads. `sessions` answers the newest sessions only (the recall effect maps recent
+ * sessions to projects; an old session without a row simply has no project). `stats` takes at most this many roots
+ * per call (the roots of the recall ledger's window); the rest are absent from the reply, as missing roots are.
+ */
+export const SESSIONS_LIMIT = 5000
+export const STATS_ROOTS_LIMIT = 500
+
+/** Newest `SESSIONS_LIMIT` sessions of the OpenCode DB: id, parent, project and directory. The worker reads it only. */
 export function sessionsQuery(sourceDb: string): { sessions: SessionRow[] } {
   const db = openOrFail(sourceDb)
   try {
-    const rows = db.query("SELECT id, parent_id, project_id, directory FROM session_v2").all() as Row[]
+    const rows = db
+      .query("SELECT id, parent_id, project_id, directory FROM session_v2 ORDER BY time_created DESC LIMIT ?")
+      .all(SESSIONS_LIMIT) as Row[]
     const sessions = rows.map((row) => ({
       id: String(row.id),
       parentID: row.parent_id === null || row.parent_id === undefined ? null : String(row.parent_id),
@@ -118,46 +128,38 @@ export function sessionsQuery(sourceDb: string): { sessions: SessionRow[] } {
 export function statsQuery(sourceDb: string, rootIDs: readonly string[], sinceMs: number): { stats: Record<string, RootStats> } {
   const db = openOrFail(sourceDb)
   try {
-    const parent = new Map<string, string | null>()
-    for (const row of db.query("SELECT id, parent_id FROM session_v2").all() as Row[]) {
-      parent.set(String(row.id), row.parent_id === null || row.parent_id === undefined ? null : String(row.parent_id))
+    const roots = [...new Set(rootIDs)].slice(0, STATS_ROOTS_LIMIT)
+    if (roots.length === 0) return { stats: {} }
+    // The trees of the wanted roots only: a recursive walk down from each root (UNION drops repeated pairs, so a
+    // cycle in a corrupt DB ends). Each session of a tree carries its root. Nothing else of the DB is read.
+    const marks = roots.map(() => "?").join(", ")
+    const tree = `WITH RECURSIVE tree(id, root) AS (SELECT id, id FROM session_v2 WHERE parent_id IS NULL AND id IN (${marks}) UNION SELECT s.id, t.root FROM session_v2 s JOIN tree t ON s.parent_id = t.id) `
+    // Aggregates in SQL, one row per root: the steps, tokens, person messages and tool calls are never loaded one by one.
+    const tokenSum = ["$.tokens.input", "$.tokens.output", "$.tokens.reasoning", "$.tokens.cache.read", "$.tokens.cache.write"]
+      .map((path) => `COALESCE(${field(path)}, 0)`)
+      .join(" + ")
+    const status = field("$.state.status")
+    const queries = {
+      steps: `${tree}SELECT t.root AS root, COUNT(*) AS steps, SUM(${tokenSum}) AS tokens FROM session_message m JOIN tree t ON t.id = m.session_id WHERE m.type = 'assistant' AND json_valid(m.data) AND m.time_created >= ? GROUP BY t.root`,
+      persons: `${tree}SELECT t.root AS root, COUNT(*) AS persons FROM session_message m JOIN tree t ON t.id = m.session_id WHERE m.type = 'user' AND m.time_created >= ? GROUP BY t.root`,
+      tools: `${tree}SELECT t.root AS root, SUM(CASE WHEN ${status} IN ('completed', 'error') THEN 1 ELSE 0 END) AS toolCalls, SUM(CASE WHEN ${status} = 'error' THEN 1 ELSE 0 END) AS toolErrors FROM session_part p JOIN tree t ON t.id = p.session_id WHERE p.type = 'tool' AND p.time_created >= ? GROUP BY t.root`,
     }
-    const rootOf = (id: string): string => {
-      let current = id
-      for (let hop = 0; hop < 64; hop++) {
-        const up = parent.get(current)
-        if (up === null || up === undefined) return current
-        current = up
-      }
-      return current
-    }
-    const wanted = new Set(rootIDs)
     const acc = new Map<string, { steps: number; tokens: number; toolCalls: number; toolErrors: number; persons: number }>()
-    const bucket = (session: string) => {
-      const root = rootOf(session)
-      if (!wanted.has(root)) return null
+    const rowOf = (root: string) => {
       const row = acc.get(root) ?? { steps: 0, tokens: 0, toolCalls: 0, toolErrors: 0, persons: 0 }
       acc.set(root, row)
       return row
     }
-    const steps = `SELECT session_id, ${field("$.tokens.input")} AS input, ${field("$.tokens.output")} AS output, ${field("$.tokens.reasoning")} AS reasoning, ${field("$.tokens.cache.read")} AS cacheRead, ${field("$.tokens.cache.write")} AS cacheWrite FROM session_message WHERE type = 'assistant' AND json_valid(data) AND time_created >= ?`
-    for (const row of db.query(steps).all(sinceMs) as Row[]) {
-      const target = bucket(String(row.session_id))
-      if (!target) continue
-      target.steps++
-      target.tokens += numOf(row.input) + numOf(row.output) + numOf(row.reasoning) + numOf(row.cacheRead) + numOf(row.cacheWrite)
+    for (const row of db.query(queries.steps).all(...roots, sinceMs) as Row[]) {
+      const target = rowOf(String(row.root))
+      target.steps = numOf(row.steps)
+      target.tokens = numOf(row.tokens)
     }
-    for (const row of db.query("SELECT session_id FROM session_message WHERE type = 'user' AND time_created >= ?").all(sinceMs) as Row[]) {
-      const target = bucket(String(row.session_id))
-      if (target) target.persons++
-    }
-    const tools = `SELECT session_id, ${field("$.state.status")} AS status FROM session_part WHERE type = 'tool' AND time_created >= ?`
-    for (const row of db.query(tools).all(sinceMs) as Row[]) {
-      const target = bucket(String(row.session_id))
-      if (!target) continue
-      if (row.status !== "completed" && row.status !== "error") continue
-      target.toolCalls++
-      if (row.status === "error") target.toolErrors++
+    for (const row of db.query(queries.persons).all(...roots, sinceMs) as Row[]) rowOf(String(row.root)).persons = numOf(row.persons)
+    for (const row of db.query(queries.tools).all(...roots, sinceMs) as Row[]) {
+      const target = rowOf(String(row.root))
+      target.toolCalls = numOf(row.toolCalls)
+      target.toolErrors = numOf(row.toolErrors)
     }
     const stats: Record<string, RootStats> = {}
     for (const [root, row] of acc) {

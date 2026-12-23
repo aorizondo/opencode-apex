@@ -13,6 +13,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import {
+  decodeVector,
   emptyIndex,
   indexStatus,
   loadEmbedIndex,
@@ -43,8 +44,8 @@ import {
   type Embedder,
   type RuntimeIO,
 } from "../daemon/model-runtime.js"
-import { ModelWorkerClient, type ModelJob } from "../daemon/model-worker.js"
-import { createEmbedRoute, embedIndexParses, entriesOf } from "../daemon/embed.js"
+import { ModelWorkerClient, type Lane, type ModelJob } from "../daemon/model-worker.js"
+import { batchesOf, createEmbedRoute, embedIndexParses, entriesOf } from "../daemon/embed.js"
 import { workbenchRoute } from "../daemon/routes.js"
 
 let passed = 0
@@ -614,6 +615,68 @@ console.log("worker: real worker, fake runtime")
   const restarted = (await crashy.call({ op: "embed", base: wRoot, model: MODEL, texts: ["again"] }, 5000)) as Float32Array[]
   check("worker: the next job starts a new worker after a crash", restarted.length === 1)
   rmSync(wRoot, { recursive: true, force: true })
+}
+
+console.log("reindex: dictation runs between batches (real client, fake worker script)")
+{
+  const sRoot = mkdtempSync(join(tmpdir(), "wb-embed-sched-"))
+  // Each text takes 20 ms; a dictation answers at once. A vector's first value is its prefixed text's length.
+  const sWorker = join(sRoot, "sched-worker.ts")
+  writeFileSync(
+    sWorker,
+    `self.onmessage = (event) => {
+  const req = event.data
+  if (req.op === "asr") return self.postMessage({ id: req.id, ok: true, value: { text: "dictation" } })
+  setTimeout(() => {
+    const value = req.texts.map((t) => {
+      const v = new Float32Array(384)
+      v[0] = t.length
+      return v
+    })
+    self.postMessage({ id: req.id, ok: true, value })
+  }, 20 * req.texts.length)
+}
+`,
+  )
+  const client = new ModelWorkerClient(pathToFileURL(sWorker))
+  const done: string[] = []
+  const runner = {
+    call: (job: ModelJob, timeoutMs: number, lane?: Lane) =>
+      client.call(job, timeoutMs, lane).then((value) => {
+        done.push(job.op === "asr" ? "dictation" : "batch")
+        return value
+      }),
+  }
+  const sRoute = createEmbedRoute({
+    base: sRoot,
+    embedder: (id, allowed) => createEmbedder(id, allowed, sRoot, { ensure: async () => 0, runner, callTimeoutMs: 20_000 }),
+  })
+  const entries = Array.from({ length: 80 }, (_, i) => ({ id: `e${i}`, text: `entry ${i} ${"x".repeat(i % 7)}` }))
+  check("batches: at most 8 entries each, all kept in order", batchesOf(entries).length === 10 && batchesOf(entries).every((b) => b.length <= 8) && batchesOf(entries).flat().map((e) => e.id).join() === entries.map((e) => e.id).join())
+  check("batches: a long entry goes alone", batchesOf([{ text: "y".repeat(3000) }, { text: "y".repeat(3000) }, { text: "y".repeat(3000) }]).length === 3)
+
+  let finished = false
+  const reindex = sRoute("POST", "/workbench/embed/update", { consent: true, model: MODEL, entries }).then((reply) => {
+    finished = true
+    return ok(reply)
+  })
+  while (done.length < 1) await new Promise((resolve) => setTimeout(resolve, 5))
+  const at = done.length
+  const asr = await createWhisperRuntime(true, sRoot, { ensure: async () => 0, runner }).asr("whisper-base")
+  const heard = await asr(new Float32Array(10), { task: "transcribe" })
+  const batchesDuring = done.slice(at).filter((tag) => tag === "batch").length
+  check("reindex: a dictation queued during the reindex is answered", heard.text === "dictation", heard.text)
+  check("reindex: it starts after at most one batch in flight", batchesDuring <= 1 && !finished, `${batchesDuring} batches, finished ${finished}`)
+
+  const body = await reindex
+  check("reindex: resumes and embeds every entry", body.embedded === 80 && body.indexed === 80 && body.stale === 0, JSON.stringify(body))
+  const index = loadEmbedIndex(join(sRoot, "apex", "embed", `${MODEL}.json`), MODEL, DIM)
+  const sameAsUninterrupted = entries.every((entry) => {
+    const record = index.records[entry.id]
+    return record !== undefined && decodeVector(record.vector, DIM)[0] === `passage: ${entry.text}`.length
+  })
+  check("reindex: each entry holds the vector of its own text (same as an uninterrupted run)", sameAsUninterrupted)
+  rmSync(sRoot, { recursive: true, force: true })
 }
 
 globalThis.fetch = realFetch

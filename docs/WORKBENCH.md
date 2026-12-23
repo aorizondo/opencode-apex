@@ -161,6 +161,9 @@ Nothing is installed until you choose the engine: choosing it is the consent, an
 
 - The runtime and the model install in one background job. A dictation during the install answers `preparing` with the
   progress; a dictation with nothing installed and no consent answers `runtime-missing`. No request waits for a download.
+- A dictation never waits behind a recall reindex for more than the batch in flight: the reindex runs in batches of at
+  most 8 entries, and a dictation goes ahead of the queued batches in the worker. The bound is by entry count; it was not
+  timed on the real model.
 - The Desktop strip reads the progress from `/workbench/voice/local-status`.
 - Clips are capped at 24 s, and the clip stays on the machine.
 - Accuracy is limited, above all in Spanish: a probe measured about one word in three wrong on a synthetic Spanish clip
@@ -178,7 +181,8 @@ Wiki recall can rank entries by meaning as well as by words. It is experimental 
   `npm ci --ignore-scripts` from a pinned lockfile, so `npm` must be on the daemon's PATH. It was tested with npm 11;
   Debian's packaged npm 9.2 fails on the lockfile's local stubs (`Invalid comparator: file:./stubs/…`).
 - **Budget**: the semantic query has 300 ms, for the whole call. The query never starts the daemon, so a cold daemon gives
-  the lexical order for that turn. The lexical order is always the fallback.
+  the lexical order for that turn. The lexical order is always the fallback. During a reindex a query waits for the batch
+  in flight (at most 8 entries), so it can miss the 300 ms budget; the gate counts that as a timeout.
 - **Shadow**: the semantic ranking is written to the recall ledger next to the lexical one. Nothing changes for the person.
 - **Hybrid**: the two rankings are merged (reciprocal rank fusion) only while the gate passes.
 - **The gate** (`memory.embeddings.eval`) reads the shadow rows and your labels, and it needs all of:
