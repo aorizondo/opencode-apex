@@ -69,6 +69,17 @@ console.log("a window of bytes")
   check("an open key block is held whole", f.text === "start\n" && f.consumed === 6, f)
   const g = L.renderWindow(enc("start\n-----BEGIN RSA PRIVATE KEY-----\nMIIabc\n-----END RSA PRIVATE KEY-----\nafter\n"), false)
   check("a closed key block goes", g.text.includes("-----END") && g.consumed === g.text.length, g)
+  const slow = L.renderWindow(enc("-----BEGIN PRIVATE KEY-----\nMIIabc\nMIIdef\n"), false)
+  check("a key block still being written is held when it starts the window too", slow.text === "" && slow.partial === "" && slow.consumed === 0, slow)
+  const endless = L.renderWindow(enc(`-----BEGIN X-----\n${"abcdefg\n".repeat(L.HOLD_MAX / 4)}`), false)
+  check("a block that never closes does not stop the reader", endless.consumed > 0, endless.consumed)
+  const token = `token=${"s3cr3t".repeat(10)}`
+  let whole = 0
+  for (let pad = 200; pad < 320; pad++) {
+    const cut = L.renderWindow(enc(`${"x,".repeat(L.HOLD_MAX)}${token},${"y,".repeat(pad)}`), false)
+    if (!cut.text.includes("token=") || cut.text.includes(token)) whole++
+  }
+  check("the cut of a very long line never falls inside a token", whole === 120, whole)
   const h = L.renderWindow(enc(`${"x".repeat(L.HOLD_MAX + 100)}`), false)
   check("a huge unfinished line is released in pieces, keeping a tail", h.text.length === L.HOLD_MAX + 100 - L.HOLD_KEEP && h.consumed === h.text.length, [h.text.length, h.consumed])
   check("an empty window", L.renderWindow(enc(""), false).consumed === 0 && L.renderWindow(enc(""), true).text === "")

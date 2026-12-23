@@ -101,6 +101,21 @@ export interface Window {
   consumed: number
 }
 
+/** How far back from the ideal cut a separator is looked for. */
+const CUT_SEARCH = 8 * 1024
+
+/**
+ * Where to cut a line too long to hold: just after a separator, so the cut does not fall inside a secret (each piece is
+ * redacted on its own). A comma or a semicolon first: a space may sit between a name and its value (`"password": "…"`).
+ */
+function longLineCut(buf: Buffer, from: number, ideal: number): number {
+  const floor = Math.max(from, ideal - CUT_SEARCH)
+  for (const separators of [[0x2c, 0x3b], [0x20, 0x09]]) {
+    for (let i = ideal - 1; i >= floor; i--) if (separators.includes(buf[i]!)) return i + 1
+  }
+  return ideal
+}
+
 const BEGIN = Buffer.from("-----BEGIN ")
 const END = Buffer.from("-----END ")
 
@@ -125,8 +140,9 @@ export function renderWindow(window: Uint8Array, final: boolean): Window {
     const open = lines.lastIndexOf(BEGIN)
     if (open >= 0 && lines.indexOf(END, open) < 0) {
       const lineStart = lines.subarray(0, open).lastIndexOf(0x0a) + 1
-      // A block that starts the window cannot be held (nothing would ever be delivered): it goes as it is.
-      if (lineStart > 0) {
+      // Held also when it starts the window (the read after the one that held it does), so a key written slowly never
+      // leaves in pieces. Past HOLD_MAX it is no key: it goes, or the reader would stop for ever.
+      if (whole - lineStart <= HOLD_MAX) {
         completeEnd = lineStart
         consumed = lineStart
         heldBlock = true
@@ -140,7 +156,7 @@ export function renderWindow(window: Uint8Array, final: boolean): Window {
         partial = lastFrame(stripEscapes(decode(rest.subarray(0, lastReturn))))
         consumed = completeEnd + lastReturn + 1
       } else if (rest.length > HOLD_MAX) {
-        const cut = utf8Boundary(buf, whole - HOLD_KEEP)
+        const cut = longLineCut(buf, completeEnd, utf8Boundary(buf, whole - HOLD_KEEP))
         completeEnd = cut
         consumed = cut
       }
@@ -243,6 +259,13 @@ export async function readOutput(input: ReadInput): Promise<ReadResult> {
       while (at < buf.length && (buf[at]! & 0xc0) === 0x80) at++
       const newline = buf.indexOf(0x0a, at)
       at = newline >= 0 ? newline + 1 : at
+      // The jump fell inside a key block: its head is gone, so the redactor would not know the rest. Begin after its end.
+      const close = buf.indexOf(END, at)
+      const opens = buf.indexOf(BEGIN, at)
+      if (close >= 0 && (opens < 0 || close < opens)) {
+        const after = buf.indexOf(0x0a, close)
+        at = after >= 0 ? after + 1 : buf.length
+      }
       buf = buf.subarray(at)
       skippedTo = start + at
     }

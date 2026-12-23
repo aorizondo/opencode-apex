@@ -5,7 +5,9 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
-See what a shell command prints while it runs, for your session and its subagents in one place, and (opt-in) make programs print sooner. The server half was proven on an isolated live OpenCode 2.6.7; the two windows were not looked at (see the end of this entry).
+## [2.4.11] — 2026-12-23
+
+A Live output view for the shell commands of a session and its subagents, while they run. Server side checked live on OpenCode 2.6.7.
 
 ### Added
 - **Live output view.** Desktop: a «Live output» panel («apex: open live output»). TUI: `/apex-live-output`, a panel beside the session. It lists the shell commands that run in the session tree (yours and your subagents') or ended in the last 15 minutes, with agent, state, exit code and size, and follows the one you pick: auto-scroll that stops when you scroll up, copy. The list refreshes on events (nothing polls it); the output is read once a second only while the command runs and the panel is open. OpenCode already streams a command in its own transcript row (Desktop and TUI) and has a shell dialog in the TUI subagent popup; what it lacks, and this adds, is one list of every command of the tree. It needs `modules.ui` (where the `apex-ui` RPC lives), not `workbench.enabled`. See [docs/LIVE-OUTPUT.md](docs/LIVE-OUTPUT.md).

@@ -54,8 +54,8 @@ Opening a very long log starts near its end (the last 64 KB, from the start of a
   `{ code: "no-redactor" }` and the view says so. This is stricter than `plan.view` (which shows `[redacted]`) and
   `ui.ts` titles (which fall back to the raw text).
 - Only complete lines are redacted and sent, so a secret cannot straddle two reads. One limit: a single line longer than
-  16 KB is released in pieces keeping the last 512 characters, so a secret longer than that that sits exactly on a cut could
-  be seen in part.
+  16 KB is released in pieces, cut after a comma, a semicolon or a space. Only a value with none of them for 8 KB can be cut
+  in two, and then its halves are redacted apart.
 - The client never sends a path. It names a command by its id (`sh_…`), and apex only knows the ids OpenCode reported
   for **this project's** sessions. The file path comes from OpenCode's own `shell.created` event and is checked again on
   every read: OpenCode's output file name, inside `<XDG_DATA_HOME or ~/.local/share>/opencode/shell/<project>/`, the real
