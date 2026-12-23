@@ -10,6 +10,7 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
+import { logOnce } from "./compat.js"
 import { stateDirectory } from "./server-endpoint.js"
 import { withFileLock } from "./registry.js"
 
@@ -19,6 +20,8 @@ export interface ModelChoice {
   readonly providerID: string
   readonly id: string
   readonly variant?: string
+  /** `@speed` of a candidate spec (2.4.13): a service tier of the model (fast, flex…). Only `parseModel` sets it; `resolveSpeed` removes it. */
+  readonly speed?: string
 }
 
 /** Lo que el catálogo dice de un modelo: si existe y qué variantes tiene. */
@@ -50,20 +53,42 @@ export const DEFAULT_TIERS: Record<Tier, readonly string[]> = {
   deep: ["opencode-go/qwen3.8-max#xhigh", "opencode-go/glm-5.4#high", "opencode/tidepool-alpha-free#high"],
   vision: ["opencode-go/mimo-v2.6-flash", "opencode/nemotron-3.5-super-vl-free#medium", "opencode/hy4-flash-free#none"],
 }
-/** "proveedor/modelo#variante"; el modelo puede llevar "/" (claude-acp/claude/haiku). */
+/**
+ * "proveedor/modelo#variante" o "proveedor/modelo#variante@velocidad"; el modelo puede llevar "/" (claude-acp/claude/haiku).
+ * `@velocidad` (2.4.13) pide el modelo `<id>-<velocidad>` que OpenCode lista con `experimental.model_speeds` (models-dev.ts
+ * `speedID`), p. ej. `openai/gpt-5.5#high@fast` → `gpt-5.5-fast`: `resolveSpeed` lo decide contra el catálogo.
+ */
 export function parseModel(spec: string): ModelChoice | null {
-  const raw = spec.trim()
+  let raw = spec.trim()
+  const at = /@([A-Za-z][A-Za-z0-9_-]*)$/.exec(raw)
+  const speed = at ? at[1] : undefined
+  if (at) raw = raw.slice(0, at.index)
   const hash = raw.lastIndexOf("#")
   const ref = hash > 0 ? raw.slice(0, hash) : raw
   const variant = hash > 0 ? raw.slice(hash + 1) : undefined
   const slash = ref.indexOf("/")
   if (slash <= 0 || slash === ref.length - 1) return null
-  return { providerID: ref.slice(0, slash), id: ref.slice(slash + 1), ...(variant ? { variant } : {}) }
+  return { providerID: ref.slice(0, slash), id: ref.slice(slash + 1), ...(variant ? { variant } : {}), ...(speed ? { speed } : {}) }
+}
+
+/**
+ * The model a candidate with `@speed` stands for: `<id>-<speed>` when the catalogue has it, else the base model (one log line per
+ * model and speed). Without a catalogue yet nothing can be checked, so the base model. The result never carries `speed`.
+ */
+export function resolveSpeed(choice: ModelChoice, catalog: Catalog | null): ModelChoice {
+  const base: ModelChoice = { providerID: choice.providerID, id: choice.id, ...(choice.variant ? { variant: choice.variant } : {}) }
+  if (!choice.speed) return base
+  const fast = catalog?.get(`${choice.providerID}/${choice.id}-${choice.speed}`)
+  if (!fast) {
+    if (catalog) logOnce(`swarm.speed.${refOf(choice)}@${choice.speed}`, "info", `[apex.swarm] ${refOf(choice)}@${choice.speed}: the catalogue has no ${choice.id}-${choice.speed} (OpenCode lists speeds with experimental.model_speeds); using ${refOf(choice)}`)
+    return base
+  }
+  return { providerID: choice.providerID, id: `${choice.id}-${choice.speed}`, ...(choice.variant && fast.includes(choice.variant) ? { variant: choice.variant } : {}) }
 }
 
 export const refOf = (choice: ModelChoice) => `${choice.providerID}/${choice.id}`
 export const formatModel = (choice: ModelChoice | null): string =>
-  choice ? `${refOf(choice)}${choice.variant ? `#${choice.variant}` : ""}` : "(none)"
+  choice ? `${refOf(choice)}${choice.variant ? `#${choice.variant}` : ""}${choice.speed ? `@${choice.speed}` : ""}` : "(none)"
 
 export const asList = (value: string | readonly string[] | undefined): readonly string[] =>
   value === undefined ? [] : typeof value === "string" ? [value] : value
@@ -78,12 +103,12 @@ export function pickModel(candidates: readonly string[], catalog: Catalog | null
     .filter((choice): choice is ModelChoice => choice !== null)
     .filter((choice) => !blocked.has(choice.providerID))
   if (parsed.length === 0) return null
-  if (!catalog) return parsed[0]!
+  if (!catalog) return resolveSpeed(parsed[0]!, null)
   for (const choice of parsed) {
     const variants = catalog.get(refOf(choice))
     if (!variants) continue
-    if (choice.variant && !variants.includes(choice.variant)) return { providerID: choice.providerID, id: choice.id }
-    return choice
+    if (choice.variant && !variants.includes(choice.variant)) return resolveSpeed({ providerID: choice.providerID, id: choice.id, ...(choice.speed ? { speed: choice.speed } : {}) }, catalog)
+    return resolveSpeed(choice, catalog)
   }
   return null
 }

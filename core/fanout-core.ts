@@ -7,7 +7,7 @@
  */
 
 import { JsonSchema, Result, Schema, SchemaIssue, SchemaRepresentation } from "effect"
-import { formatModel, parseModel, refOf, type Catalog, type ModelChoice } from "./model-tiers.js"
+import { formatModel, parseModel, refOf, resolveSpeed, type Catalog, type ModelChoice } from "./model-tiers.js"
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -374,7 +374,7 @@ export function chooseModel(input: {
       notice: `Model ${formatModel(wanted)} was not used: provider ${wanted.providerID} is out of quota until ${utc(until)} UTC. ${input.who ?? "The child"} ran on ${input.roleModel ? formatModel(input.roleModel) : "the session's model"}, the role's normal fallback.`,
     }
   }
-  return { ok: true, model: wanted }
+  return { ok: true, model: resolveSpeed(wanted, input.catalog) }
 }
 
 /** The text of the answer a child leaves: the text parts of its last assistant message. */
