@@ -178,7 +178,7 @@ export function registerFanout(ctx: Plugin.Context, deps: FanoutDeps): Effect.Ef
     // --- Runs: when did the child's turn end? -------------------------------------------------------------------------------
     // The bus announces it (`session.execution.succeeded|failed|interrupted`). A poll of the session backs it up for the time a
     // plugin instance misses an event (a reload in between): `time.idle` is written a little after the announcement, so a session
-    // counts as finished once its idle time is not before its busy time and that busy time is not before the prompt.
+    // counts as finished once its idle time is not before its busy time and that busy time is newer than the run before the prompt.
     const settle = (sessionID: string, terminal: Terminal) => {
       const set = waiting.get(sessionID)
       if (!set) return
@@ -198,8 +198,8 @@ export function registerFanout(ctx: Plugin.Context, deps: FanoutDeps): Effect.Ef
       Effect.forkScoped,
     )
 
-    /** Registers before the prompt is sent, so a run that ends at once cannot be missed. */
-    const watchRun = (id: string, since: number): { done: Promise<Terminal>; cancel: () => void } => {
+    /** Registers before the prompt is sent, so a run that ends at once cannot be missed. `previous`: start of the child's last run. */
+    const watchRun = (id: string, previous: number): { done: Promise<Terminal>; cancel: () => void } => {
       let resolve!: (terminal: Terminal) => void
       const done = new Promise<Terminal>((r) => (resolve = r))
       const set = waiting.get(id) ?? new Set()
@@ -210,7 +210,7 @@ export function registerFanout(ctx: Plugin.Context, deps: FanoutDeps): Effect.Ef
           (info) => {
             const busy = typeof info.time?.busy === "number" ? info.time.busy : undefined
             const idle = typeof info.time?.idle === "number" ? info.time.idle : undefined
-            if (busy === undefined || idle === undefined || busy < since - 2000 || idle < busy) return
+            if (busy === undefined || idle === undefined || busy <= previous || idle < busy) return
             const outcome = info.outcome === "failed" ? "failed" : info.outcome === "interrupted" ? "interrupted" : "succeeded"
             settle(id, { kind: outcome })
           },
@@ -364,9 +364,8 @@ export function registerFanout(ctx: Plugin.Context, deps: FanoutDeps): Effect.Ef
         for (let reminders = 0; ; reminders++) {
           if (options.signal.aborted) return fail("The call was aborted.")
           const before = await lastAssistantID(child.id)
-          const since = Date.now()
+          const last = (await sessionInfo(child.id).catch(() => undefined))?.time?.busy
           const woken = new Promise<"wake">((resolve) => (child.wake = () => resolve("wake")))
-          const watch = watchRun(child.id, since)
           const aborted = new Promise<"abort">((resolve) => options.signal.addEventListener("abort", () => resolve("abort"), { once: true }))
           const remaining = options.deadlineAt - Date.now()
           if (remaining <= 0) return fail(`The child did not finish before its deadline (swarm.fanout.deadlineMinutes ${minutes(settings.deadlineMs)}). It was stopped.`)
@@ -376,9 +375,14 @@ export function registerFanout(ctx: Plugin.Context, deps: FanoutDeps): Effect.Ef
             options.signal.addEventListener("abort", () => clearTimeout(handle), { once: true })
           })
           let outcome: Terminal | "wake" | "abort" | "deadline"
+          const watch = watchRun(child.id, typeof last === "number" ? last : 0)
           try {
             await run(ctx.session.prompt({ sessionID: child.id as never, text: sent } as never) as Effect.Effect<unknown, unknown>)
             outcome = await Promise.race([watch.done, woken, aborted, timer])
+          } catch (error) {
+            // The prompt was not taken: nothing will end this watch.
+            watch.cancel()
+            throw error
           } finally {
             child.wake = undefined
           }
@@ -389,7 +393,11 @@ export function registerFanout(ctx: Plugin.Context, deps: FanoutDeps): Effect.Ef
             const state: Pick<Child, "answer" | "exhausted"> = child
             if (state.answer) {
               // The answer is in. The child normally ends its turn at once; give it a few seconds, then stop it.
-              if (outcome === "wake") await Promise.race([watch.done, sleep(8000, options.signal)])
+              if (outcome === "wake" && (await Promise.race([watch.done, sleep(8000, options.signal)])) === undefined) {
+                // Waited for, so that a worker's next ask does not take the end of this run for its own.
+                await stopRun(child.id)
+                await Promise.race([watch.done, sleep(2000, options.signal)])
+              }
               markFanoutAnswered(child.id)
               return { value: state.answer.value }
             }
@@ -653,6 +661,8 @@ export function registerFanout(ctx: Plugin.Context, deps: FanoutDeps): Effect.Ef
     interface Worker {
       readonly child: Child
       asking: boolean
+      /** The caller asked to stop the ask in flight: the worker stays open. */
+      stopping?: boolean
       idleTimer?: ReturnType<typeof setTimeout>
       turnTimer?: ReturnType<typeof setTimeout>
     }
@@ -747,6 +757,7 @@ export function registerFanout(ctx: Plugin.Context, deps: FanoutDeps): Effect.Ef
                       await closeChild(worker.child, "closed by its caller")
                       return answer(worker, undefined, { state: "closed" })
                     }
+                    if (worker.asking) worker.stopping = true
                     await stopRun(worker.child.id)
                     return answer(worker, undefined)
                   }
@@ -771,11 +782,13 @@ export function registerFanout(ctx: Plugin.Context, deps: FanoutDeps): Effect.Ef
                     } catch (error) {
                       // A run that was stopped, ran out of time or failed leaves the session in an unknown state: end the worker.
                       const message = error instanceof Error ? error.message : ""
-                      if (controller.signal.aborted || /deadline|interrupted|The child failed/.test(message)) await closeChild(worker.child, message.split("\n")[0] || "ask failed")
+                      const kept = worker.stopping === true && !controller.signal.aborted && /interrupted/.test(message)
+                      if (!kept && (controller.signal.aborted || /deadline|interrupted|The child failed/.test(message))) await closeChild(worker.child, message.split("\n")[0] || "ask failed")
                       throw error
                     } finally {
                       controller.signal.removeEventListener("abort", stopOnAbort)
                       worker.asking = false
+                      worker.stopping = false
                       slot.lease.release()
                       if (!worker.child.closed) touch(worker)
                     }

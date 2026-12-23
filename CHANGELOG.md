@@ -5,6 +5,8 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.13] — 2026-12-23
+
 The swarm can fan work out from a Code Mode script. Everything new is opt-in under `swarm.fanout` (global config only, default off); a 2.4.12 config behaves the same and no prompt or tool list changes while it is off. Checked live on OpenCode 2.6.7 (apex_agent, apex_worker, lanes, abort and the join order); `apex_llm` could only be checked up to the host's own answer, because the free gateway refuses direct generations.
 
 ### Added
@@ -18,6 +20,7 @@ The swarm can fan work out from a Code Mode script. Everything new is opt-in und
 
 ### Fixed
 - With OpenCode's `experimental.subagent_join` on, a plan step is delivered when the child's **report** reaches the parent (`session.inbox.enqueued`, `metadata.source: "subagent"`), not when the child's run first ends, which comes before the held report (10 s against 64 s on 2.6.7). A report with NEEDS blocks the step; a child that never reports closes it after 10 minutes. Flag off: unchanged.
+- With that flag on, a report whose child ended while apex was reloading also delivers its step.
 
 ## [2.4.12] — 2026-12-23
 

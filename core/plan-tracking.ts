@@ -304,7 +304,19 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
                 // The report of a child whose end was waiting for it (subagent_join): the step is delivered now, unless the report
                 // asks for something (NEEDS blocks it below).
                 const reported = item?.payload?.metadata?.source === "subagent" && typeof item.payload.metadata.childID === "string" ? item.payload.metadata.childID : undefined
-                if (reported && awaitingReport.has(reported) && !kind) await deliver(reported)
+                if (reported && !kind) {
+                  // Not waited for here: apex was reloaded after the child ended, so its wait is gone and the step still open.
+                  const orphan = async () => {
+                    const ref = sharedTracker().find(reported)
+                    return (
+                      ref !== undefined &&
+                      (item?.payload?.metadata as { state?: unknown } | undefined)?.state === "completed" &&
+                      readPlan(ref.rootID)?.steps.find((s) => s.id === ref.stepID)?.status === "in-progress" &&
+                      (await joinFlag()) === "on"
+                    )
+                  }
+                  if (awaitingReport.has(reported) || (await orphan())) await deliver(reported)
+                }
                 if (reported && kind) clearAwaiting(reported)
                 if (!kind && !verdict) return
                 for (const match of text.matchAll(/ses_[A-Za-z0-9]+/g)) {

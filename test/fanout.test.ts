@@ -538,6 +538,41 @@ console.log("\n7. apex_worker")
   await sleep(60)
   check("the caller being stopped closes its workers", fake.interrupted.includes(kept.output.worker))
 
+  // stop: the ask in flight fails, the worker stays
+  {
+    const own = await makeFake({ workers: { enabled: true, idleMs: 60_000 } })
+    const use = (input: any) => Effect.runPromise(own.fake.tools.apex_worker.execute(input, ctxOf()) as Effect.Effect<any, any>)
+    const opened = (await use({ action: "start", role: "explore" })).output.worker
+    own.fake.onPrompt(() => undefined)
+    const running = use({ action: "ask", worker: opened, prompt: "long" }).then(() => undefined, (error) => error)
+    await sleep(60)
+    await use({ action: "stop", worker: opened })
+    await own.fake.publish({ type: "session.execution.interrupted", data: { sessionID: opened } })
+    check("stop: the ask in flight fails as interrupted", /interrupted/.test(String((await running)?.message)))
+    own.fake.onPrompt(answerWith("still here"))
+    const again = await use({ action: "ask", worker: opened, prompt: "again" }).catch((error) => error)
+    check("and the worker stays open for the next ask", again?.output?.result === "still here", again?.message)
+
+    // The backup poll must not take the end of an EARLIER run, moments before this prompt, for the end of this one.
+    const session = own.fake.sessions.get(opened)
+    session.time = { busy: Date.now() - 500, idle: Date.now() - 100 }
+    own.fake.onPrompt((sessionID: string) => {
+      setTimeout(() => {
+        own.fake.messages.set(sessionID, [...(own.fake.messages.get(sessionID) ?? []), { type: "assistant", id: "late", content: [{ type: "text", text: "late" }] }])
+        session.time = { busy: Date.now() - 50, idle: Date.now() }
+      }, 3500)
+    })
+    const late = await use({ action: "ask", worker: opened, prompt: "slow, and its events are missed" }).catch((error) => error)
+    check("the backup poll waits for this run, not the one before it", late?.output?.result === "late", late?.output ?? late?.message)
+
+    // A child that answered but keeps running is stopped, so the next ask starts clean.
+    own.fake.onPrompt((sessionID: string) => void Effect.runPromise(own.fake.tools.apex_return.execute({ ok: true }, ctxOf(sessionID, "explore")) as Effect.Effect<any, any>))
+    const before = own.fake.interrupted.length
+    const value = await use({ action: "ask", worker: opened, prompt: "structured", schema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] } }).catch((error) => error)
+    check("an answered child that does not end its turn is stopped, and its answer kept", value?.output?.result?.ok === true && own.fake.interrupted.length === before + 1, value?.message)
+    await own.stop()
+  }
+
   // limits: one start counts once; an ask takes a slot only while it runs
   const limited = await makeFake({ maxConcurrent: 1, maxPerHour: 2, workers: { enabled: true, idleMs: 60_000 } })
   limited.fake.onPrompt((sessionID: string) => {

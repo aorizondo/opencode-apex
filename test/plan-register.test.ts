@@ -206,6 +206,19 @@ await offer("session.execution.succeeded", { sessionID: "ses_jc2" })
 await offer("session.inbox.enqueued", reportEvent("ses_j", "ses_jc2", "NEEDS\nkind: user\nquestion: ¿sigo?"))
 check("a report that carries NEEDS blocks the step instead", planOf("ses_j").steps[1].status === "blocked" && planOf("ses_j").steps[1].note === "user", planOf("ses_j").steps[1])
 
+// apex reloads while the child works: its end is missed, so nothing here waits for the report. The report still delivers.
+await call("apex_plan_set", { goal: "Reload", steps: [{ title: "Uno" }] }, "ses_j2")
+sessions.ses_j2 = {}
+await delegate("ses_j2", "[step 1] trabajo", "fixer")
+sessions.ses_jr = { parentID: "ses_j2", agent: "fixer" }
+messages.ses_jr = [{ type: "user", text: "[step 1] trabajo" }]
+await offer("session.execution.started", { sessionID: "ses_jr" })
+await stop(fiber)
+fiber = await start({})
+check("reload: the step is still open", planOf("ses_j2").steps[0].status === "in-progress")
+await offer("session.inbox.enqueued", reportEvent("ses_j2", "ses_jr"))
+check("a report whose child ended during a reload delivers its step", planOf("ses_j2").steps[0].status === "delivered", planOf("ses_j2").steps[0])
+
 setReportGraceMs(80)
 await link(3, "ses_jc3")
 await offer("session.execution.succeeded", { sessionID: "ses_jc3" })
