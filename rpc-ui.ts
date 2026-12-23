@@ -27,6 +27,31 @@ const STOP_PROCESS_INPUT = {
   additionalProperties: true,
 }
 
+/** `shell.list`: the session the person looks at (the tree is its root's). */
+const SHELL_LIST_INPUT = SESSION_INPUT
+
+/** `shell.read`: one command of that tree and where to continue (no offset: near the end of its output). */
+const SHELL_READ_INPUT = {
+  type: OBJECT,
+  properties: { sessionID: { type: STRING }, id: { type: STRING }, offset: { type: INTEGER } },
+  required: ["sessionID", "id"],
+  additionalProperties: true,
+}
+
+/** Body of `shell.live`: a command of a session tree started or ended. Ids only: never the command or its output. */
+const SHELL_LIVE = {
+  type: OBJECT,
+  properties: {
+    rootID: { type: STRING },
+    sessionID: { type: STRING },
+    id: { type: STRING },
+    change: { type: STRING, enum: ["started", "ended"] },
+    autoOpen: { type: "boolean" },
+  },
+  required: ["rootID", "sessionID", "id", "change", "autoOpen"],
+  additionalProperties: false,
+}
+
 /** Cuerpo de `plan.updated`: la raíz cuyo plan cambió y su versión nueva. */
 const PLAN_UPDATED = {
   type: OBJECT,
@@ -195,6 +220,17 @@ export const UI_RPC_DEFINITION = {
     "plan.detail": { input: SESSION_INPUT, output: ANY },
     /** `{ sessionID, pid }` → `{ status: "stopped" }` o `{ error }`. Solo PIDs de procesos de la tarea; sin modelo. */
     "plan.stopProcess": { input: STOP_PROCESS_INPUT, output: ANY },
+    /**
+     * `{ sessionID }` → `{ rootID, commands, now }`: the shell commands running or just ended in the session's tree
+     * (id, command, sessionID, agent, own, status, started, ended?, exit?, bytes). Commands and output are redacted.
+     */
+    "shell.list": { input: SHELL_LIST_INPUT, output: ANY },
+    /**
+     * `{ sessionID, id, offset? }` → `{ text, partial, next, size, from, skipped, done, status, exit? }`: the command's
+     * output from a byte offset (no offset: near the end). `text` is complete lines to append; `partial` replaces the
+     * line being written; continue from `next`. At most 64 KiB read per call. Redacted, no terminal escapes.
+     */
+    "shell.read": { input: SHELL_READ_INPUT, output: ANY },
     /** `{ sessionID }` → `{ rootID, forms }`: formularios de apex sin contestar. */
     "forms.pending": { input: SESSION_INPUT, output: ANY },
     /** `{ requestID }` → `{ status: granted, token, ... }` to each of up to 4 UIs (same token); `claimed` after that, `fallback` or `gone`. */
@@ -300,6 +336,8 @@ export const UI_RPC_DEFINITION = {
   events: {
     /** Tras cada commit correcto del plan de una raíz: `{ rootID, version }`. Solo en vivo (no se repite). */
     "plan.updated": { schema: PLAN_UPDATED },
+    /** A shell command of a session tree started or ended (ids only; `shell.list` and `shell.read` give the rest). */
+    "shell.live": { schema: SHELL_LIVE },
     /** Petición de entrada, confirmación o aprobación de credenciales (solo metadatos; ver CRED_REQUEST). */
     "cred.request": { schema: CRED_REQUEST },
     /** Petición de credenciales ya resuelta (cualquier vía): las cajas abiertas se cierran. Solo `requestID`. */
