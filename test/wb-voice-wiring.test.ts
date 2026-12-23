@@ -350,7 +350,7 @@ async function readAll(handlers: ReturnType<typeof createVoiceHandlers>, input: 
   const f = fakes({ config: modelConfig({ model: MODEL }) })
   const { speak, parts } = await readAll(createVoiceHandlers(speakDeps(f, { speech: () => okSpeech(sent) })), { text: `Hola ${SPOKEN}\n\`\`\`\nconst x = 1\n\`\`\`` })
   check("model speak: reply is {engine, readID, parts, lang}, no text, no audio", speak.engine === "model" && typeof speak.readID === "string" && speak.parts === 1 && speak.lang === "es" && !("text" in speak) && !("audio" in speak), JSON.stringify(speak))
-  check("model speak: provider gets the redacted text, no code block", sent.length === 1 && sent[0]!.text === "Hola [SECRET:spoken]" && !JSON.stringify(sent).includes("const x"), JSON.stringify(sent))
+  check("model speak: provider gets the redacted text (the marker said in words), no code block", sent.length === 1 && sent[0]!.text === "Hola secreto oculto" && !JSON.stringify(sent).includes(SPOKEN) && !JSON.stringify(sent).includes("const x"), JSON.stringify(sent))
   check("model part: reply has audio and mime", typeof parts[0]?.audio === "string" && parts[0]?.mime === "audio/wav", JSON.stringify(parts[0]))
   check("model speak: nothing of the redacted text in the speak reply", !JSON.stringify(speak).includes("Hola"))
 }
@@ -380,6 +380,82 @@ async function readAll(handlers: ReturnType<typeof createVoiceHandlers>, input: 
   const part = parts.parts[0]!
   check("model HTTP error: the part is an error, no system voice", typeof part.error === "string" && /did not read the text/.test(String(part.error)) && part.audio === undefined && part.engine === undefined, JSON.stringify(part))
   check("model HTTP error: log has the status and the model ref, never the text", lines.some((l) => l.includes("HTTP 500") && l.includes(MODEL)) && lines.every((l) => !l.includes(SPOKEN)), lines.join(" | "))
+}
+// The speech route's quota and rate-limit replies: the notice names the retry time, never the provider's message, and
+// the read ends on the server (the next part answers "gone" and no request is sent for it).
+const QUOTA_BODY = JSON.stringify({
+  _tag: "ProviderRequestError",
+  providerID: "google",
+  reason: "rate_limit",
+  message: "You exceeded your current quota. Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 10, model: gemini-3.8-flash-lite-tts, description: Generate content requests per day limit exceeded on Free Tier. Project projects/demo-project-0000 at https://aistudio.google.com/usage.\nPlease retry in 1h13m23.44860684s.",
+  status: 429,
+})
+const RATE_BODY = JSON.stringify({ _tag: "ProviderRequestError", providerID: "google", reason: "rate_limit", message: "Too many requests. Please retry in 45s.", status: 429 })
+const LEAKS = ["googleapis", "aistudio", "projects/demo-project-0000", "Quota exceeded"]
+const jsonBytes = (text: string): Uint8Array => new TextEncoder().encode(text)
+{
+  const sent: SpeechBody[] = []
+  const f = fakes({ config: modelConfig({ model: "google/gemini-3.8-flash-lite-tts" }) })
+  const handlers = createVoiceHandlers(speakDeps(f, { speech: () => replying([{ status: 502, bytes: jsonBytes(QUOTA_BODY) }], sent) }))
+  const speak = (await handlers["voice.speak"]!({ text: LONG })) as Reply
+  const part = (await handlers["voice.part"]!({ readID: speak.readID, index: 0 })) as Reply
+  const after = (await handlers["voice.part"]!({ readID: speak.readID, index: 1 })) as Reply
+  check("quota: a multi-part read (precondition)", Number(speak.parts) >= 2, JSON.stringify(speak))
+  check("quota (daily): the notice names the retry time and the code", part.code === "quota" && part.error === "The speech model's quota is used up (free tier daily limit). Try again in 1 h 13 min.", JSON.stringify(part))
+  check("quota (daily): the notice never carries the provider's message", LEAKS.every((leak) => !String(part.error).includes(leak)), String(part.error))
+  check("quota: no prefetch: the quota notice of part 0 ends the read, and nothing else was sent", after.code === "gone" && sent.length === 1, JSON.stringify({ after, sent: sent.length }))
+}
+{
+  const sent: SpeechBody[] = []
+  const f = fakes({ config: modelConfig({ model: "google/gemini-3.8-flash-lite-tts" }) })
+  const handlers = createVoiceHandlers(speakDeps(f, { speech: () => replying([{ status: 429, bytes: jsonBytes(RATE_BODY) }], sent) }))
+  const speak = (await handlers["voice.speak"]!({ text: LONG })) as Reply
+  const part = (await handlers["voice.part"]!({ readID: speak.readID, index: 0 })) as Reply
+  const after = (await handlers["voice.part"]!({ readID: speak.readID, index: 1 })) as Reply
+  check("rate limit (no daily limit): the notice names the retry time, code rate-limit", part.code === "rate-limit" && part.error === "The speech model is rate-limited. Try again in 45 s.", JSON.stringify(part))
+  check("rate limit: no prefetch: the notice of part 0 ends the read, and nothing else was sent", after.code === "gone" && sent.length === 1, JSON.stringify({ after, sent: sent.length }))
+}
+{
+  const f = fakes({ config: modelConfig({ model: "google/gemini-3.8-flash-lite-tts" }) })
+  const { parts } = await readAll(createVoiceHandlers(speakDeps(f, { speech: () => replying([{ status: 502, bytes: jsonBytes("<html>quota page</html>") }]) })), { text: "hola" })
+  check("unparseable 502: the generic notice, code provider", parts[0]?.code === "provider" && /did not read the text/.test(String(parts[0]?.error)), JSON.stringify(parts[0]))
+}
+// The first part of one read, given one speech reply: its reply and how many requests were sent.
+async function firstPart(reply: { status: number; bytes: Uint8Array }): Promise<{ part: Reply; sent: number }> {
+  const sent: SpeechBody[] = []
+  const f = fakes({ config: modelConfig({ model: "google/gemini-3.8-flash-lite-tts" }) })
+  const handlers = createVoiceHandlers(speakDeps(f, { speech: () => replying([reply], sent) }))
+  const speak = (await handlers["voice.speak"]!({ text: LONG })) as Reply
+  const part = (await handlers["voice.part"]!({ readID: speak.readID, index: 0 })) as Reply
+  return { part, sent: sent.length }
+}
+const RATE_LIMITED = "The speech model is rate-limited."
+{
+  const noTime = await firstPart({ status: 429, bytes: jsonBytes(JSON.stringify({ reason: "rate_limit", message: "Too many requests.", status: 429 })) })
+  check("rate limit, missing retry time: no 'Try again' part", noTime.part.code === "rate-limit" && noTime.part.error === RATE_LIMITED, JSON.stringify(noTime.part))
+  const zero = await firstPart({ status: 429, bytes: jsonBytes(JSON.stringify({ reason: "rate_limit", message: "Please retry in 0s.", status: 429 })) })
+  check("rate limit, retry of 0 s: no 'Try again' part, not '0 s'", zero.part.error === RATE_LIMITED, JSON.stringify(zero.part))
+}
+{
+  const padded = JSON.stringify({ reason: "rate_limit", status: 429, message: "x".repeat(5000) + " Please retry in 45s." })
+  const over429 = await firstPart({ status: 429, bytes: jsonBytes(padded) })
+  check("body over 4 KB, 429: rate-limit notice, no retry time (the retry sits past the cap)", over429.part.code === "rate-limit" && over429.part.error === RATE_LIMITED, JSON.stringify(over429.part))
+  const over502 = await firstPart({ status: 502, bytes: jsonBytes(padded) })
+  check("body over 4 KB, 502: generic notice (the body is not parsed past the cap)", over502.part.code === "provider" && /did not read the text/.test(String(over502.part.error)), JSON.stringify(over502.part))
+}
+{
+  const html = await firstPart({ status: 429, bytes: jsonBytes("<html><body>429 Too Many Requests</body></html>") })
+  check("HTML 429: rate-limit notice, no retry time", html.part.code === "rate-limit" && html.part.error === RATE_LIMITED, JSON.stringify(html.part))
+}
+{
+  const openai = JSON.stringify({ error: { message: "Rate limit reached for requests. Please try again in 20s.", type: "requests", code: "rate_limit_exceeded" } })
+  const r = await firstPart({ status: 429, bytes: jsonBytes(openai) })
+  check("OpenAI-style 429: 'try again in 20s' becomes the retry time", r.part.code === "rate-limit" && r.part.error === "The speech model is rate-limited. Try again in 20 s.", JSON.stringify(r.part))
+}
+{
+  const daily = JSON.stringify({ reason: "rate_limit", status: 429, message: "Quota exceeded for metric: demo-service/requests, limit: 10. Requests per day limit exceeded. Please retry in 10s." })
+  const r = await firstPart({ status: 502, bytes: jsonBytes(daily) })
+  check("daily limit without 'free tier': says (daily limit)", r.part.code === "quota" && r.part.error === "The speech model's quota is used up (daily limit). Try again in 10 s.", JSON.stringify(r.part))
 }
 {
   const f = fakes({ config: modelConfig({ model: MODEL }) })
@@ -491,7 +567,7 @@ async function readAll(handlers: ReturnType<typeof createVoiceHandlers>, input: 
   const handlers = createVoiceHandlers(speakDeps(f, { speech: () => okSpeech(sent) }))
   const speak = (await handlers["voice.speak"]!({ text: LONG })) as Reply
   const [first, second] = await Promise.all([handlers["voice.part"]!({ readID: speak.readID, index: 0 }), handlers["voice.part"]!({ readID: speak.readID, index: 0 })])
-  check("store: a part asked twice while in flight is generated once", sent.length === 1 && JSON.stringify(first) === JSON.stringify(second))
+  check("store: a part asked twice while in flight is generated once (the model engine does not prefetch)", sent.length === 1 && JSON.stringify(first) === JSON.stringify(second), `${sent.length} requests`)
   await handlers["voice.part"]!({ readID: speak.readID, index: 0 })
   check("store: a part is not kept once served (its audio is large): asked again, generated again", sent.length === 2, `${sent.length} requests`)
 }

@@ -5,6 +5,10 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.3] — 2026-12-23
+
+Reliability: redaction markers no longer break paths, memory recall and the plan recite work with redact off, and the swarm stops refusing read-only commands and tests its roles are allowed to run.
+
 ### Fixed
 - Redaction markers no longer break paths. A `.kdbx` protected field equal to the OS username, the hostname or a segment of the home or project directory is not masked (it turned `/home/<user>/x` into `/home/[SECRET:…]/x`); apex logs one warning per entry and field, never the value, and the value still works as a credential. A literal that is exactly one whole segment of a filesystem path and reads like a name is left readable; a random-looking token in a path or a URL is still masked. See [docs/REDACT.md](docs/REDACT.md#markers-never-break-paths).
 - With `modules.redact` off, markers in tool arguments are still restored (one cheap check for the marker prefix; `restore.toolInput` is respected, and no hook rewrites messages).
@@ -19,6 +23,23 @@ All notable changes to `opencode-apex`. Format based on
 - Swarm role policy: `sed -n 10,20p file` (numeric print forms only, never `sed *`) no longer breaks read-only chains for the oracle, researcher and explore; a leading `/usr/bin/`, `/bin/` or `/usr/local/bin/` is ignored when matching (`/usr/bin/bun test` now passes for the oracle, `/usr/bin/git push` still hits the git rules); git-ops may write its commit-message and PR-body files in OpenCode's temp directory, and nowhere else (`..` and symlinks are resolved first).
 - `tempAccess` no longer treats `/tmp/opencode/../x` as inside the temp directory.
 - Docs: `notifications.quietAgents` only skips pushes; the archiving applies to apex's own advisor and librarian sessions (`docs/design/WORKBENCH.md` said otherwise).
+- Memory sync skipped a whole page when its text only mentioned a marker ("[SECRET:…]"). Only a real marker or a real secret holds a page back now, and the warning names the line.
+
+## [2.4.2] — 2026-12-23
+
+Read-aloud through any OpenAI-compatible speech server, your own or a paid one, with Spanish and English mixed in one reply. It is opt-in (`voice.tts.engine` `openai`): the default stays the system voice.
+
+### Added
+- Mixed Spanish and English read-aloud (`voice.tts.openai.mixed`, Kokoro-FastAPI phonemes): a Spanish part with English terms (or, for es-419, z, c before e or i, ll) is one interleaved Kokoro IPA string, sent to `/dev/generate_from_phonemes` with `voices.es`. Its Spanish IPA comes from one `/dev/phonemize` call, its English IPA from a built-in table (`core/voice/english-ipa.json`), a per-process cache, or one more phonemize call. The reply is the server's audio: WAV from Kokoro, or the `voice.tts.openai.format` of a gateway (`voice.tts.speed` does not apply to these parts). English parts and fallbacks use `/v1/audio/speech` with `voices.en` and `voice.tts.speed`. Latin American seseo by default. Each part has one language; parts still hold several sentences. The server reads the next part while the current one plays (`core/wb-voice-rpc.ts`, `core/voice/code-switch.ts`, `core/voice/speech.ts`). A "/" is read as "slash" (not between two single letters such as "y/o", nor in "and/or"), and "apex", "main" and "redeploy" in English.
+- Read-aloud through any OpenAI-compatible speech server (`voice.tts.engine` `openai`, `voice.tts.openai`): Kokoro-FastAPI, Speaches, a Piper server or OpenAI; one voice per language with `voice.tts.voices`; audio format with `voice.tts.openai.format` (`mp3` default, `opus`, `wav`) (`core/voice/openai-speech.ts`, `core/wb-voice-rpc.ts`).
+- Read-aloud starts sooner: the openai engine's parts are ramped (`core/voice/speech.ts` `splitSpeechParts`): a first part of about 60-110 characters, then each part up to 1.4 times the one before, up to 400. Only the openai engine ramps and prefetches; the model engine keeps 250-400 character parts.
+
+### Changed
+- Read-aloud says what a listener needs instead of spelling everything out, with every engine: a URL is its host, a long path is its last segment, a table row is its cells with commas, `km/h` and `MB/s` are words, and a redaction marker is "hidden secret" (`core/voice/speakable.ts` `tidyForSpeech`, after redaction).
+
+### Fixed
+- Read-aloud with the speech model: a provider's quota or rate limit shows its retry time in the strip and ends the read, instead of "did not read the text" for every remaining part (`core/wb-voice-rpc.ts`).
+- Read-aloud with the openai engine: a part whose connection drops, or that gets a 502, 503 or 504, is tried once more before the read ends. A timeout, a refused key and a quota or rate limit are not retried.
 
 ## [2.4.1] — 2026-12-23
 

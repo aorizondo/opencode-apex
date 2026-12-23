@@ -299,6 +299,14 @@ export function newestSyncedMtime(wikiDir: string): number {
 const SCAN_CHUNK = 5000
 const SCAN_OVERLAP = 200
 
+/** " (line N)": where the secret is, so the person can fix the page. Never the text. Empty when it spans lines. */
+function lineOf(text: string, start: number, chunk: string, mask: (text: string) => string): string {
+  const first = text.slice(0, start).split("\n").length
+  const lines = chunk.split("\n")
+  const at = lines.findIndex((body) => scanProposal({ title: "", body, evidence: "" }, mask).reject !== undefined)
+  return at < 0 ? "" : ` (line ${first + at})`
+}
+
 /**
  * Secret scanner for sync: the learn-proposal scanner (core/learn-scan.ts) over chunks, because it refuses long
  * texts outright and a page may be long. Chunks overlap, so a secret on a boundary is still seen whole.
@@ -310,7 +318,7 @@ export function makeSecretScanner(redact: (text: string) => string | undefined):
     for (let start = 0; start < text.length; start += SCAN_CHUNK - SCAN_OVERLAP) {
       const chunk = text.slice(start, start + SCAN_CHUNK)
       const scan = scanProposal({ title: "", body: chunk, evidence: "" }, mask)
-      if (scan.reject && /secret found/.test(scan.reject)) return scan.reject
+      if (scan.reject && /secret found/.test(scan.reject)) return `${scan.reject}${lineOf(text, start, chunk, mask)}`
       if (start + SCAN_CHUNK >= text.length) break
     }
     return undefined

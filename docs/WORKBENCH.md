@@ -144,7 +144,11 @@ Needs `workbench.enabled` and `voice.enabled`. The voice strip sits in the Deskt
 - **Read-aloud**: the **Read aloud** item in an assistant message's menu, or the speaker in the strip. Code blocks are
   skipped. The default voice is the operating system's (no network). `voice.tts.engine: "model"` reads with a speech
   model that OpenCode connects (`voice.tts.model`, e.g. `google/gemini-3.8-flash-lite-tts`): OpenCode holds the key,
-  apex never sees it. The text is redacted and cut into **parts** of 250 to 400 characters, on sentence ends. Each part
+  apex never sees it. `voice.tts.engine: "openai"` posts the parts to any server with OpenAI's speech route
+  (`voice.tts.openai.url`, e.g. a local Kokoro-FastAPI): apex sends the request itself, with the key of
+  `voice.tts.openai.credential`, and only to that URL (see [CONFIG.md](CONFIG.md#read-aloud-with-an-openai-compatible-server)).
+  The text is redacted and cut into **parts** on sentence ends: 250 to 400 characters for the speech model (one request each,
+  no prefetch); for the openai engine, ramped from about 80 characters up to 400. Each part
   is one request to the provider (see [CONFIG.md](CONFIG.md#read-aloud-with-a-speech-model)). The GUI asks for part 0,
   plays it, and asks for the next part while the current one plays, so speech starts in seconds and does not wait for
   the whole reply. **Consent is once per session**: the first read in a session asks (the form names the model and says

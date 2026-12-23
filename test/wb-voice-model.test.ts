@@ -3,7 +3,7 @@
  * stop the strip from reading. Pure: no host, no audio.
  * Run: bun test/wb-voice-model.test.ts
  */
-import { BASE64_ALPHABET, base64Decoder, lastSpokenText, modelReadOf, partOf, pickSystemVoice, playableMime, speakOptions, statusRetrySeconds, voiceAccepted } from "../gui/voice-model.js"
+import { BASE64_ALPHABET, base64Decoder, lastSpokenText, modelReadOf, partOf, pickSystemVoice, playableMime, speakOptions, statusRetrySeconds, ttsOn, voiceAccepted } from "../gui/voice-model.js"
 
 let passed = 0
 let failed = 0
@@ -129,6 +129,13 @@ console.log("base64 decoder in steps (Desktop's VM decodes a part's audio a fram
     const d = base64Decoder("aGVsbG8=")
     return d.step(4) === false && d.step(100) === true
   })())
+}
+
+console.log("read-aloud on, and the remote read's start reply")
+{
+  check("ttsOn: none is off; system, model and openai are on", ttsOn({ tts: "none" }) === false && ttsOn({ tts: "system" }) && ttsOn({ tts: "model" }) && ttsOn({ tts: "openai" }))
+  check("modelReadOf: an openai read start is taken like a model one", JSON.stringify(modelReadOf({ engine: "openai", readID: "r1", parts: 2, lang: "es" })) === JSON.stringify({ readID: "r1", parts: 2 }))
+  check("modelReadOf: a system reply or a zero-part read is not a read", modelReadOf({ engine: "system", text: "x" }) === undefined && modelReadOf({ engine: "openai", readID: "r1", parts: 0 }) === undefined)
 }
 
 console.log("status read retries")
