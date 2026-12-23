@@ -5,6 +5,16 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.9] — 2026-12-23
+
+The stuck watcher sees which sessions are really running. Since 2.4.7 it could miss most stalled subagents.
+
+### Fixed
+- The watcher took every session that ever ran as running: OpenCode keeps `time.busy` when a run ends. It now compares it with `time.idle`, so a child that stopped without a report is seen, and an idle session is not called busy.
+- After a plugin reload the watcher started blind: it asked for a session log that OpenCode 2.6 no longer stores, and could not read its format. The past now comes from the session list (when the last run started, ended and how). An interrupted run counts as stopped by the person.
+- A parent's history is read once per child run, not on every 30 s pass, while no report is found.
+
+
 ## [2.4.8] — 2026-12-23
 
 `swarm.safeDefaults` (opt-in): the permissions worth having come with the plugin, instead of being copied into opencode.json. The advisor and the librarian stay locked even with the guard off.
