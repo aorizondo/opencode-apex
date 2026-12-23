@@ -12,6 +12,8 @@ import { planView, stepOwner } from "./plan-live.js"
 import { renderPlanForModel, renderPlanMarkdown } from "./plan-text.js"
 import type { PlanEnv } from "./plan-env.js"
 import type { Scope } from "effect"
+import { pluginLog } from "./plugin-log.js"
+import { applyTodos, parseTodos, summarizeTodos, todosOf } from "./plan-todo.js"
 
 export function registerPlanTools(env: PlanEnv): Effect.Effect<void, never, Scope.Scope> {
   const { ctx, config, panel, deps, root, pendingPlanFile, drifts, driftOf } = env
@@ -316,6 +318,60 @@ export function registerPlanTools(env: PlanEnv): Effect.Effect<void, never, Scop
             }
           }),
       })
+
+      // plan.todoAlias (opt-in): `todowrite` with the native input shape, kept as the session's plan (core/plan-todo.ts).
+      // OpenCode's own tool (experimental.todo) wins: two tools with one name would collide.
+      if (config.todoAlias === true) {
+        if (editor.get("todowrite")) {
+          pluginLog("info", "[apex.plan] plan.todoAlias is on but OpenCode's own todowrite is registered (experimental.todo): not registering apex's")
+        } else {
+          editor.add({
+            name: "todowrite",
+            description:
+              "Keep this session's task list. Send the FULL list every call: `content` and `status` (pending, in_progress, completed, cancelled). " +
+              "One item in_progress at a time. Cancel an item instead of dropping it when it carries work or links.",
+            input: {
+              type: "object",
+              properties: {
+                todos: {
+                  type: "array",
+                  description: "The updated todo list",
+                  items: {
+                    type: "object",
+                    properties: {
+                      content: { type: "string", description: "Brief description of the task" },
+                      status: { type: "string", enum: ["pending", "in_progress", "completed", "cancelled"], description: "Current status of the task" },
+                    },
+                    required: ["content", "status"],
+                    additionalProperties: false,
+                  },
+                },
+              },
+              required: ["todos"],
+              additionalProperties: false,
+            },
+            output: {
+              type: "object",
+              properties: { todos: { type: "array", items: { type: "object" } } },
+              required: ["todos"],
+            },
+            execute: (rawInput: unknown, context) =>
+              Effect.promise(async () => {
+                const todos = parseTodos((rawInput as { todos?: unknown } | undefined)?.todos)
+                const rootID = await root(String(context.sessionID))
+                const existing = readPlan(rootID)
+                const next = applyTodos(existing, todos)
+                const fresh = !existing || next?.createdAt !== existing.createdAt
+                const saved = commitPlan(rootID, () => next)
+                if (fresh) drifts.set(rootID, freshDrift())
+                else planUpdatedDrift(driftOf(rootID))
+                // The list as the plan now stands (steps the list could not drop are in it): the model's next call starts from it.
+                const list = saved ? todosOf(saved) : []
+                return { output: { todos: list }, content: summarizeTodos(list), metadata: { todos: list } }
+              }),
+          })
+        }
+      }
     })
 
   })
