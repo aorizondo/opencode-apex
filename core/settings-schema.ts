@@ -288,6 +288,7 @@ const DESCRIPTIONS: Record<string, string> = {
   "voice.tts.model": "Speech model as providerID/modelID, e.g. google/gemini-3.8-flash-lite-tts; connect its provider in OpenCode first; RPC voice.models lists them",
   "voice.tts.voice": "Voice name of the speech model, when it has several (unset: the model's default)",
   "voice.tts.voices": "Voice per language for the model and openai engines, as code to voice, e.g. es to ef_dora and en to af_heart",
+  "voice.tts.linked": "Read-aloud in whole sentences, for the openai and piper engines: parts end at sentence ends, so the voice does not fall in the middle of a sentence (the server must read a newline as a paragraph break)",
   "voice.tts.spanglish": "English terms in a Spanish read, for the openai and piper engines: off (as written) or respell (spelled as a Spanish speaker says them, e.g. commit as comít)",
   "voice.tts.respell": "Your own spellings for respell, as term to spelling, e.g. github to guítjab",
   "voice.tts.openai.url": "Base URL of a server with OpenAI's speech route (Kokoro-FastAPI, Speaches, OpenAI); https, or http on localhost only; /v1 is optional",

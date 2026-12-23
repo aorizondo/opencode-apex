@@ -5,6 +5,9 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+### Added
+- `voice.tts.linked` (default `false`, engines `openai` and `piper`): read-aloud sends whole sentences, cut only when one is longer than 400 characters; a part whose paragraph goes on ends with `,`, and a newline is sent as a paragraph break. The first two parts are about 160 and 240 characters. It suits a fast engine such as Piper; the speech server must read a newline as a paragraph break to get the full effect.
+
 ## [2.4.15] — 2026-12-23
 
 Per-project configuration and repository trust. Additive: a 2.4.14 setup behaves the same, and a repository that configures apex today keeps working unless `projectConfig.trust` is set to `ask`. The layers, the ignored sensitive keys and the trust form were checked live on OpenCode 2.6.7; the personal scope of the settings page and the project-only skills are covered by tests only.
