@@ -347,7 +347,8 @@ interface LinkedUnit<L extends string> {
 
 /**
  * Linked read-aloud parts (voice.tts.linked): whole sentences, cut only when one alone is longer than `max` (at a clause
- * mark, else at a space, as splitSpeechLangParts does). Part 0 is its first sentence plus the following ones while the total
+ * mark, else at a space, as splitSpeechLangParts does), or when it opens the read and is longer than SPEECH_LINKED_SECOND (at
+ * a clause mark, so the sound starts soon; with no mark it stays whole). Part 0 is its first sentence plus the following ones while the total
  * stays within SPEECH_LINKED_FIRST, part 1 the same within SPEECH_LINKED_SECOND; later parts hold whole sentences up to `max`. A newline (a run counts as one) ends a
  * sentence and stays in the part as one "\n"; a line with no final mark gets a "." when another line follows. Sentences of
  * different languages never share a part. A part whose paragraph goes on in the next part ends with "," instead of "."
@@ -364,7 +365,17 @@ export function splitSpeechLinkedParts<L extends string>(text: string, langOf: (
     if (lineIndex < lines.length - 1 && !/[.!?…:;]$/.test(sentences[lastSentence]!)) sentences[lastSentence] += "."
     sentences.forEach((sentence, index) => {
       const pieces: string[] = []
+      // One language per sentence, also when it is cut: the voice must not change in the middle of it.
+      const lang = langOf(sentence)
       let rest = sentence
+      if (units.length === 0 && rest.length > SPEECH_LINKED_SECOND) {
+        // The read opens with a long sentence: its first clauses go alone, so the first sound does not wait for all of it.
+        const at = Math.max(...[",", ";", ":"].map((mark) => rest.lastIndexOf(`${mark} `, SPEECH_LINKED_FIRST - 1)))
+        if (at + 1 >= SPEECH_PART_MIN) {
+          pieces.push(rest.slice(0, at + 1))
+          rest = rest.slice(at + 2).trim()
+        }
+      }
       while (rest.length > room) {
         const [head, tail] = cutHead(rest, room)
         pieces.push(head)
@@ -373,7 +384,7 @@ export function splitSpeechLinkedParts<L extends string>(text: string, langOf: (
       pieces.push(rest)
       pieces.forEach((piece, at) => {
         const end = at < pieces.length - 1 ? "cut" : index === lastSentence ? "line" : "sentence"
-        units.push({ text: piece, lang: langOf(piece), end })
+        units.push({ text: piece, lang, end })
       })
     })
   })

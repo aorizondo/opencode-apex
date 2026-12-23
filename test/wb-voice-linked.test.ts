@@ -60,6 +60,16 @@ console.log("sentences and cuts")
   check("a long sentence with no clause mark is cut at a space", cutParts.length >= 2 && cutParts.every((p) => p.length <= SPEECH_PART_MAX) && cutParts[0]!.endsWith(","), cutParts.map((p) => p.length))
 }
 
+{
+  const spanish = "He revisado la configuración del servidor y los ficheros que cambiaron ayer por la tarde en la rama principal, ".repeat(3)
+  const tail = splitSpeechLinkedParts("Hola. " + spanish + "y el mensaje que devuelve es the request was rejected because the token is not valid for this server and you have to log in again.", langOf)
+  check("a cut sentence keeps one language", tail.length >= 2 && new Set(tail.map((p) => p.lang)).size === 1, tail)
+  const opening = linked(spanish + "y ya está. Otra frase.")
+  check("a long opening sentence starts with its first clauses, within 160", opening[0]!.length <= 160 && opening[0]!.endsWith("principal,") && joined(opening).replace(/[.,]/g, "") === joined([spanish + "y ya está. Otra frase."]).replace(/[.,]/g, ""), opening)
+  const noClause = "palabra ".repeat(40).trim() + "."
+  check("a long opening sentence with no clause mark stays whole", linked(noClause)[0] === noClause, linked(noClause))
+}
+
 console.log("paragraphs and lines")
 {
   const list = "Pendiente\n- Probar el altavoz\n- Cambiar la clave"

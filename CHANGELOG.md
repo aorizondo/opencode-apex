@@ -6,7 +6,7 @@ All notable changes to `opencode-apex`. Format based on
 ## [Unreleased]
 
 ### Added
-- `voice.tts.linked` (default `false`, engines `openai` and `piper`): read-aloud sends whole sentences, cut only when one is longer than 400 characters; a part whose paragraph goes on ends with `,`, and a newline is sent as a paragraph break. The first two parts are about 160 and 240 characters. It suits a fast engine such as Piper; the speech server must read a newline as a paragraph break to get the full effect.
+- `voice.tts.linked` (default `false`, engines `openai` and `piper`): read-aloud sends whole sentences, cut only when one is longer than 400 characters (240 for the sentence that opens the read, at a clause mark); a cut sentence keeps one voice; a part whose paragraph goes on ends with `,`, and a newline is sent as a paragraph break. The first two parts are about 160 and 240 characters. It suits a fast engine such as Piper; the speech server must read a newline as a paragraph break to get the full effect.
 
 ## [2.4.15] — 2026-12-23
 
