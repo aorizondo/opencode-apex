@@ -5,6 +5,20 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.5] — 2026-12-23
+
+apex keeps working on OpenCode 2.6.0 and later: a feature this OpenCode cannot run is turned off with one log line instead of taking the plugin down. The advisor's and librarian's sessions share one folder and stay archived.
+
+### Added
+- Compatibility with OpenCode 2.6.0 and later (`core/compat.ts`, [docs/COMPAT.md](docs/COMPAT.md)). It looks at what the host has (`hostHas`), not at its version: a piece that is missing (phone-push hooks, `ctx.mcp.transform`) turns off only the feature that needs it, with one line in the log. Each module registers through `isolate`: if one cannot register on this OpenCode, it is turned off with one line and the others keep working. `redact`, `cred` and `guard` are not isolated: a failure there stays loud instead of failing open.
+- The stuck watcher says once when this OpenCode (before 2.6.4) cannot cancel a job quietly: the cancel still goes out, but the session also gets OpenCode's own cancellation notice. The only decision made by version, because it is a parameter of an HTTP route and cannot be probed.
+- `scripts/typecheck-host-matrix.mjs` (`npm run typecheck:host`): typechecks the server code and the TUI client against `@opencode/plugin` 2.6.0, 2.6.3 and latest, installed in a temp folder without touching this checkout. New workflow `.github/workflows/ci.yml` (pull requests and pushes to main, read-only token, no secrets): build, typecheck, typecheck:client, tests, check:install, and that matrix (`latest` may fail without blocking).
+- `docs/COMPAT.md`: what apex uses of OpenCode (server context, hooks, TUI, HTTP routes, database tables, Desktop GUI contract) compared at 2.6.0, 2.6.3 and 2.6.6/2.6.7. The published `@opencode/plugin` types are identical in all of them; the Desktop GUI part needs 2.6.4 (contract 1.22).
+
+### Changed
+- Helper sessions are archived BEFORE each prompt, and the prompt waits for it, through one helper (`ensureArchived`, `core/quiet-sessions.ts`), as OpenCode's own `home_memory` does. Before, the advisor did not wait when it reused a stored session and did not check when it reused a cached one, and the `tools.run` runner session was never archived. OpenCode does not unarchive a session on a prompt (nor refuses one for being archived): only `session.update({ archived: false })` and `PATCH /api/session/:id` do. An archive failure never blocks the helper: it is logged once and the work goes on.
+- The advisor and the librarian share one folder, `<tmp>/opencode/apex-<uid>/helpers`, instead of `<tmp>/opencode-apex-<uid>/advisor` and `/librarian`: OpenCode keeps one location per folder, with its own MCP connections, so there is one fewer. The folder is created private (0700) and only when every step is yours (a symlink, a folder of another user or one open to others is refused: the helpers do not run, and the log says why), because it sits in a folder other users can write to. A folder set in `advisor.location` or `advisor.librarian.location` still wins. Sessions that live in the old folders are still recognised as helpers (by their metadata); they are not reused, a new one is created in the new folder and the old one stays, archived. In the shared folder the advisor's turn is told from the librarian's by metadata, not by folder. The old folders are removed only when unused (see docs/ADVISOR.md). If you keep apex out of Hindsight with a `paths` entry, add `/tmp/opencode/apex-<uid>`.
+
 ## [2.4.4] — 2026-12-23
 
 Local read-aloud with Piper, and a fallback between engines: when one cannot read a part, the read goes on from there with the next one you listed. Both are opt-in.

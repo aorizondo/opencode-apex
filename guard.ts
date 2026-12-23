@@ -113,7 +113,7 @@ export function createDefaultGuardConfig(wikiDir: string = defaultWikiDir()): Gu
  * Informe vivo, compartido por PROCESO.
  *
  * opencode instancia el plugin una vez por location (el propio advisor corre en
- * `/tmp/opencode-apex-advisor`, que es otra), así que con el informe en ámbito de
+ * `<tmp>/opencode/apex-<uid>/helpers`, que es otra), así que con el informe en ámbito de
  * módulo el hook de una instancia anota donde la tool de otra no mira — y sale un
  * informe vacío con el guard funcionando. `Symbol.for` es el único ámbito que
  * coincide con el del recurso.

@@ -133,6 +133,7 @@ import {
   type RewriteInput,
   type StageInput,
 } from "./core/learn-librarian.js"
+import { ensureArchived } from "./core/quiet-sessions.js"
 import {
   isAdvisorSession,
   isUnwatchedSession,
@@ -1245,6 +1246,8 @@ export function liveLearnDeps(
         // Antes del pase: el modelo que toca tras los bloqueos por cuota (sin reiniciar).
         const model = helpers.librarianModel?.()
         if (model) await applyLibrarianModel(ctx, librarian, model)
+        // Archivada antes del prompt y esperándola (un fallo no la detiene).
+        await ensureArchived(ctx, librarian)
         await Effect.runPromise(
           ctx.session.prompt({
             sessionID: librarian as never,

@@ -238,7 +238,9 @@ OpenCode can reach (an MCP server such as Easypanel, the browser tools…).
 - `tool` is the tool id as agents see it (MCP tools are usually `<server>_<tool>`).
 - Tools run on behalf of a **runner** session per directory (hidden agent `apex-runner`,
   title `apex · tools.run`, persisted in the plugin storage). It never becomes the main
-  session and does not appear among the selectable agents.
+  session and does not appear among the selectable agents. It is archived when apex creates or
+  reuses it (it is never prompted), so it stays out of your session list; it lives in the project's
+  own folder because the tools run for that project.
 - Calls are not recorded in any session history and do not fire the
   `tool.execute.before/after` hooks.
 - Output: `ok`, `tool`, `agent`, plus the tool's `output` (structured, if the tool declares

@@ -2,6 +2,7 @@
  * Helper sessions (the advisor's and the librarian's) run in their own sessions and directories, and their
  * turns are not the person's work. They must not show as unread nor send phone pushes, like the title agent.
  *
+ * - `ensureArchived`: before each prompt to a helper session (and when one is created), archives it and waits.
  * - `quietPass`: after every pass (advisor or librarian, any outcome), marks the session read and archives it
  *   (view + archive, advisor-session.ts `markAdvisorSessionRead`). Only apex's own helper sessions: any other
  *   session is left alone. Best-effort: never throws.
@@ -15,6 +16,7 @@
 import { Effect } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import type { Scope } from "effect"
+import { featureOff, hostHas, logOnce } from "./compat.js"
 import { pluginLog } from "./plugin-log.js"
 import { isAdvisorSession, markAdvisorSessionRead, type ServerCall } from "./advisor-session.js"
 import { isLibrarianSession } from "./learn-librarian.js"
@@ -50,6 +52,38 @@ export async function isHelperSession(ctx: Plugin.Context, sessionID: string): P
   }
 }
 
+/**
+ * Archives a helper session BEFORE it gets a prompt, and waits for it, as OpenCode's own `home_memory` does with its
+ * maintenance session (packages/core/src/plugin/home-memory.ts `prepareMaintenanceSession`: `session.update({ archived:
+ * true })` is awaited before the session is used). Archived sessions stay out of the person's list and never show as unread
+ * work. Call it right before each `session.prompt` to a helper session (advisor, librarian) and when one is created.
+ *
+ * What OpenCode does with an archived session, from its source (v2.6.0 and v2.6.6, the same): a prompt neither unarchives it
+ * nor is refused by it. `Unarchived` is the only event that clears `time_archived` (packages/core/src/session/projector.ts
+ * 1091-1094), and it is published only by `Session.unarchive`, which only the host's `session.update({ archived: false })`
+ * (packages/core/src/plugin/host.ts 644) and `PATCH /api/session/:id` (packages/server/src/handlers/session.ts 320) call; no
+ * prompt or admission code reads `archived`. So archiving first holds until a person unarchives it, and this check, which
+ * costs one local `session.get`, puts it back before the next prompt.
+ *
+ * An archive failure never blocks the helper: it is logged once (not on every prompt) and the work goes on. Returns whether
+ * the session is archived. Never throws.
+ */
+export async function ensureArchived(ctx: Plugin.Context, sessionID: string): Promise<boolean> {
+  try {
+    const info = (await Effect.runPromise(ctx.session.get({ sessionID: sessionID as never }))) as { time?: { archived?: unknown } } | undefined
+    if (info?.time?.archived) return true
+  } catch {
+    // Not readable (or an OpenCode without the field): archiving is idempotent, so try it anyway.
+  }
+  try {
+    await Effect.runPromise(ctx.session.update({ sessionID: sessionID as never, archived: true } as never))
+    return true
+  } catch (error) {
+    logOnce("archive-helper-session", "warn", `[apex.quiet] could not archive a helper session (${sessionID}); it may show in the session list: ${String(error)}`)
+    return false
+  }
+}
+
 /** A helper pass ended (any outcome): the session is marked read and archived. `enabled` false: no-op. Never throws. */
 export async function quietPass(ctx: Plugin.Context, sessionID: string, call: ServerCall, enabled = true): Promise<void> {
   if (!enabled) return
@@ -76,9 +110,8 @@ async function isQuietSession(ctx: Plugin.Context, sessionID: string, quietAgent
  */
 export function registerQuietPush(ctx: Plugin.Context, quietAgents: ReadonlyArray<string>): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
-    // Older OpenCode has no experimental.push: nothing to skip.
-    const push = (ctx as unknown as { experimental?: { push?: { hook?: unknown } } }).experimental?.push
-    if (typeof push?.hook !== "function") return
+    // A host without experimental.push (the capability is looked at, not the version): nothing to skip.
+    if (!hostHas(ctx, "experimental.push.hook")) return featureOff("quiet pushes (helper sessions and notifications.quietAgents)", "this OpenCode has no ctx.experimental.push")
     yield* ctx.experimental.push.hook("send", (event) =>
       Effect.promise(async () => {
         // Credential pushes (ui.ts `apex-cred:`) are never skipped: the device probe depends on them going out.

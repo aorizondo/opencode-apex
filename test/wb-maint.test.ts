@@ -245,6 +245,23 @@ console.log("\n-- rung 3: quiet job cancel for a silent child job --")
   s.release()
 }
 
+console.log("\n-- rung 3 on an OpenCode that cannot cancel quietly (before 2.6.4) --")
+{
+  clock = BASE
+  const f = fakeState()
+  f.rows.push({ id: "ses_p", agent: "build", busy: false, updated: ago(40) })
+  f.jobs = [{ id: "j1", sessionID: "ses_p", childSessionID: "ses_c", kind: "subagent", status: "running", time: { started: ago(40) } }]
+  const dir = mkdtempSync(join(tmpdir(), "apex-wbmaint-"))
+  seedShadow(dir, 50)
+  const watcher = createWatcher({ ...depsOf(f, { mode: "unattended" }, dir), quietCancel: false })
+  const release = engage(watcher)
+  await watcher.start()
+  check("the cancel still goes out", f.cancels.length === 1, f.cancels)
+  const notices = f.out.filter(([level, text]) => level === "warn" && text.includes("cannot cancel a job quietly"))
+  check("one warning says the session also gets OpenCode's notice", notices.length === 1, f.out)
+  release()
+}
+
 console.log("\n-- pending permission: notify, never answer --")
 {
   clock = BASE

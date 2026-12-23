@@ -13,7 +13,8 @@
 > **OpenCode V2 only (OpenCode ≥ 2.1).** apex is written against the V2 plugin runtime
 > (`Plugin.define` from `@opencode/plugin/effect`). It does **not** load in OpenCode V1, and
 > versions of OpenCode V2 older than 2.1 are not supported. Check yours with
-> `opencode --version`.
+> `opencode --version`. Tested on **2.6.0 and later**: what a version lacks turns off only the
+> feature that needs it, with one log line ([docs/COMPAT.md](docs/COMPAT.md)).
 
 ---
 

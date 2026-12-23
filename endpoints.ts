@@ -19,6 +19,7 @@ import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { daemonPaths } from "./daemon/shared.js"
 import { ensureDaemon, hasRegistryEntries, serverTarget, type DaemonClient } from "./core/daemon-client.js"
+import { featureOff, hostHas } from "./core/compat.js"
 import { singleFlight } from "./core/single-flight.js"
 import type { ServerEndpoint } from "./core/server-endpoint.js"
 import { callbackToolDefinitions } from "./core/callback-tools.js"
@@ -355,12 +356,9 @@ export function registerAutomationsBridge(ctx: Plugin.Context, endpoint: () => S
     const directory = ctx.location.directory
     const warn = (what: string, error: unknown) =>
       console.warn(`[apex.automations] ${what}: ${String((error as Error)?.message ?? error)}`)
-    // OpenCode < 2.1 no deja a los plugins tocar la config MCP.
-    const mcp = (ctx as { mcp?: Plugin.Context["mcp"] }).mcp
-    if (!mcp?.transform) {
-      warn("MCP bridge off", "this OpenCode has no ctx.mcp.transform")
-      return
-    }
+    // Un host sin ctx.mcp.transform no deja a los plugins tocar la config MCP.
+    if (!hostHas(ctx, "mcp.transform")) return featureOff("automations MCP bridge", "this OpenCode has no ctx.mcp.transform")
+    const mcp = ctx.mcp
     if (!shouldRegisterMcp(ctx.location)) return
 
     let shadowed = false
