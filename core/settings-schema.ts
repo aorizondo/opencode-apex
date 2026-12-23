@@ -237,6 +237,7 @@ const DESCRIPTIONS: Record<string, string> = {
   "modules.idleCompact": "Module: compact idle sessions",
   "memory.import.claude.enabled": "Import Claude Code memories (~/.claude/projects/<slug>/memory) into the wiki in the background, by mtime and hash. One direction: apex never writes into ~/.claude. /apex-memory-import claude works without it (2.4.16)",
   "memory.import.claude.intervalMinutes": "Minutes between incremental Claude memory imports (min 5)",
+  "memory.store": "Where apex keeps its memory: apex (default, <state>/apex/wiki) or opencode (the layout of OpenCode's home_memory: <data>/opencode/files/memory, docs/, scripts/; learned skills in <config>/skills). /apex-memory-store migrates by copy, with a dry run and an undo. Global or personal config only (2.4.16)",
   "memory.sources": "Folders or files of notes used as memory: a list of { path, glob?, project?, mode: index | ingest, watch? }. index (default) lets recall read the text and Markdown files in place, with caps, nothing copied; ingest hands new or changed files to the librarian as proposals. Global or personal config only (2.4.16)",
   "modules.memorySync": "Module: sync the wiki with a git repo",
   "modules.plan": "Module: plan task list",

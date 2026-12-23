@@ -62,3 +62,24 @@ transcript per run. The passes go through the same path as the idle review: scan
 `<state>/apex/learn/daily.json` that expires after 30 min. After the machine was off it catches up with one run, not one per missed day. When
 OpenCode's `home_memory` is on it does nothing (apex does not run a second writer). Each pass carries one line of related past sessions
 (titles only; by content when `sqlite_fts` is on, see `advisor.related.content`).
+
+## `memory.store: "opencode"` and OpenCode's `home_memory`
+
+Default `apex` (today's store). With `opencode`, apex keeps its memory in the layout OpenCode's `home_memory` feature prepares (read from
+OpenCode 2.6.6, `packages/core/src/plugin/home-memory.ts`): `<XDG_DATA_HOME>/opencode/files/` with `memory/`, `memory/projects/<name>/`, `docs/`,
+`scripts/`, and skills in `<config>/skills/<name>/SKILL.md`. OpenCode puts no fixed format inside `memory/`, so apex's wiki lives inside it:
+`memory/entities/<Name>.md`, `memory/log/YYYY-MM.md`, `memory/orders.json` (`advisor.learn.wiki.dir` is overridden by the store). Turn apex off
+and `home_memory` on (or the reverse) and both see the same files. `memory/projects/` is OpenCode's own convention and is not used by apex.
+
+- `/apex-memory-store migrate opencode|apex [--dry-run]` copies; `/apex-memory-store undo` removes the files the last migration created when
+  nobody edited them since. The original is never moved or deleted; a different file already at the destination is kept and the source is
+  copied beside it as `<name>.from-apex.md` / `.from-opencode.md`. Learned skills (`learned-*`) are copied to/from the skills folder; a different
+  skill with the same id is left alone.
+- Learned skills in this mode are written to `<config>/skills/<id>/SKILL.md` (where `home_memory` writes its own), with `apex: learned` in the
+  frontmatter; apex does not load a learned skill from its own store when one with the same id is already there. Rollback still works (the
+  ledger records the path).
+- Memory sync also syncs `docs/` (text and Markdown, 256 KB, 4 levels; both sides changed: the local file stays and the other version is kept
+  beside it as `docs/<name>.conflict-<hash>.md`) and **never `scripts/`**. Machines without this mode ignore `docs/` in the repo.
+- With OpenCode's `home_memory` on, apex runs none of its automatic writers: idle review, daily pass, consolidation, nightly, source
+  ingest and the background Claude import (a person-run command still works). Reads (recall, search) and the agent's own `apex_memory_save` stay.
+  The flag is read like OpenCode reads it (`OPENCODE_FLAGS`, then the config); a build that turns it on by default cannot be told apart from off.

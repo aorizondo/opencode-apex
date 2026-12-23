@@ -842,6 +842,9 @@ const memorySyncConfigSchema = z.object({
 
 // Memory sources and stores (2.4.16). The whole block is sensitive: it makes apex read paths and choose where memory lives.
 const memoryConfigSchema = z.object({
+  // Where apex keeps its memory. apex (default): <state>/apex/wiki. opencode: the layout of OpenCode's home_memory
+  // (<data>/opencode/files/memory, docs/, scripts/; learned skills in <config>/skills). `/apex-memory-store` migrates by copy.
+  store: z.enum(["apex", "opencode"]).default("apex"),
   // Import from other memory systems. One direction: apex reads, never writes into them.
   import: z
     .object({

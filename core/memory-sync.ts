@@ -12,6 +12,7 @@
  *   - Tree maps are keyed by path relative to the wiki dir (`entities/X.md`, `log/YYYY-MM.md`, `orders.json`).
  */
 
+import { createHash } from "node:crypto"
 import { sanitizeName } from "./wiki.js"
 import type { MemoryOrder } from "./memory-orders.js"
 
@@ -29,7 +30,32 @@ export const INCOMING_MAX_FILES = 2000
 
 /** Size cap for one synced file: LOG_MAX_BYTES for `log/YYYY-MM.md`, INCOMING_MAX_BYTES for the rest. */
 export function maxBytesFor(path: string): number {
-  return path.startsWith("log/") ? LOG_MAX_BYTES : INCOMING_MAX_BYTES
+  return path.startsWith("log/") ? LOG_MAX_BYTES : path.startsWith("docs/") ? DOCS_MAX_BYTES : INCOMING_MAX_BYTES
+}
+
+/** A document of the OpenCode workspace (`docs/`, 2.4.16): text or Markdown, at most this size. */
+export const DOCS_MAX_BYTES = 256 * 1024
+/** `docs/<a>[/<b>…]/<name>.md|.txt`, at most 4 levels, plain names (no dot-leading, no `..`, no spaces). Never `scripts/`. */
+const DOCS_FILE = /^docs\/(?:[A-Za-z0-9][A-Za-z0-9._-]{0,79}\/){0,3}[A-Za-z0-9][A-Za-z0-9._-]{0,79}\.(?:md|txt)$/
+export const isDocsPath = (rel: string): boolean => DOCS_FILE.test(rel) && !rel.includes("..")
+
+/** Where a local-side conflict copy of a document goes: `docs/x.conflict-<hash>.md`, stable for the same remote text. */
+export function docsConflictPath(rel: string, remoteText: string): string {
+  const hash = createHash("sha1").update(remoteText).digest("hex").slice(0, 6)
+  return rel.replace(/(\.[^./]+)$/, `.conflict-${hash}$1`)
+}
+
+/** 3-way merge of a document: no line-level merging. Both sides changed: local stays, the remote text is kept beside it. */
+function mergeDoc(base: string | null, local: string | null, remote: string | null): { main: string | null; conflict?: string } {
+  const b = base === null ? null : lf(base)
+  const l = local === null ? null : lf(local)
+  const r = remote === null ? null : lf(remote)
+  if (l === r) return { main: local }
+  if (l === b) return { main: remote }
+  if (r === b) return { main: local }
+  if (l === null) return { main: remote }
+  if (r === null) return { main: local }
+  return { main: local, conflict: remote ?? undefined }
 }
 
 /** Source tag at the end of an entity bullet (wiki.ts writes ` ⟨src:x⟩`). */
@@ -49,7 +75,7 @@ const LOG_FILE = /^log\/\d{4}-\d{2}\.md$/
  * already a sanitizeName fixed point), `log/YYYY-MM.md`, or `orders.json`. Nothing else.
  */
 export function isSyncedPath(rel: string): boolean {
-  if (rel === "orders.json" || LOG_FILE.test(rel)) return true
+  if (rel === "orders.json" || LOG_FILE.test(rel) || isDocsPath(rel)) return true
   const stem = ENTITY_FILE.exec(rel)?.[1]
   if (!stem || stem.startsWith("_") || stem.startsWith(".")) return false
   try {
@@ -324,6 +350,7 @@ export function itemKeys(path: string, text: string | null): string[] {
     const read = readOrders(text)
     return read.ok ? read.list.filter(isGlobal).map((order) => order.id) : []
   }
+  if (isDocsPath(path)) return [path]
   if (path.startsWith("entities/")) {
     const keys: string[] = []
     for (const [section, items] of parsePage(text).sections) {
@@ -378,6 +405,13 @@ export function mergeTree(base: TreeFiles, local: TreeFiles, remote: TreeFiles):
       } else {
         skipped.push({ path, reason: result.reason })
         merged = r
+      }
+    } else if (isDocsPath(path)) {
+      const doc = mergeDoc(b, l, r)
+      merged = doc.main
+      if (doc.conflict !== undefined) {
+        const copy = docsConflictPath(path, doc.conflict)
+        if (!files.has(copy) && !local.has(copy) && isDocsPath(copy)) files.set(copy, doc.conflict)
       }
     } else {
       merged = path.startsWith("entities/") ? mergeEntityPage(b, l, r) : mergeLogFile(b, l, r)

@@ -219,6 +219,8 @@ export const DEFAULT_HINTS: HintSettings = {
 export interface AdvisorConfig {
   /** Enable advisor module */
   enabled: boolean
+  /** `memory.store: "opencode"` (2.4.16): OpenCode's skills folder, where learned skills are written. Set by index.ts. */
+  opencodeSkillsDir?: string
   /** true = la decisión del advisor se aplica al permiso; false = solo se informa */
   decisive: boolean
   /**
@@ -640,6 +642,7 @@ export function register(
           planLine: planGoalLineOf,
           ...(config.learn?.promote?.dir ? { promoteDir: config.learn.promote.dir } : {}),
           ...(config.librarian?.nightly ? { nightly: config.librarian.nightly } : {}),
+          ...(config.opencodeSkillsDir ? { opencodeSkillsDir: config.opencodeSkillsDir } : {}),
           ...(config.learn?.daily?.enabled
             ? {
                 daily: {
@@ -668,6 +671,7 @@ export function register(
         ...(config.learn?.wiki?.dir ? { wikiDir: config.learn.wiki.dir } : {}),
         ...(config.librarian?.nightly ? { nightly: config.librarian.nightly } : {}),
         ...(config.learn?.daily?.enabled ? { daily: true } : {}),
+        ...(config.opencodeSkillsDir ? { opencodeSkillsDir: config.opencodeSkillsDir } : {}),
       })
     }
 

@@ -61,6 +61,11 @@ export interface SyncPaths {
   readonly wikiDir: string
   /** `memorySyncDirectory()`. */
   readonly stateDir: string
+  /**
+   * The OpenCode workspace `docs/` folder (2.4.16, only with `memory.store: "opencode"`). Synced as `docs/<file>` (text and
+   * Markdown). Absent: docs paths in the repo are ignored. `scripts/` is never synced.
+   */
+  readonly docsDir?: string
 }
 
 export interface SyncState {
@@ -251,8 +256,32 @@ function listMarkdown(dir: string): string[] {
   }
 }
 
+/** `docs/<rel>` of the text files under the workspace docs folder (depth 4, no hidden entries, symlinks skipped). */
+function listDocs(docsDir: string, prefix = "", depth = 0): string[] {
+  const out: string[] = []
+  let names: string[]
+  try {
+    names = readdirSync(join(docsDir, prefix)).sort()
+  } catch {
+    return out
+  }
+  for (const name of names) {
+    if (name.startsWith(".")) continue
+    const rel = prefix ? `${prefix}/${name}` : name
+    try {
+      const info = lstatSync(join(docsDir, rel))
+      if (info.isDirectory()) {
+        if (depth < 3) out.push(...listDocs(docsDir, rel, depth + 1))
+      } else out.push(`docs/${rel}`)
+    } catch {
+      // gone while listing
+    }
+  }
+  return out
+}
+
 /** Synced files of the wiki, read under the wiki lock (milliseconds). */
-export function snapshotLocal(wikiDir: string): LocalSnapshot {
+export function snapshotLocal(wikiDir: string, docsDir?: string): LocalSnapshot {
   return withWikiLock(wikiDir, () => {
     const files = new Map<string, string>()
     const frozen = new Map<string, string>()
@@ -260,9 +289,10 @@ export function snapshotLocal(wikiDir: string): LocalSnapshot {
       ...listMarkdown(join(wikiDir, "entities")).map((name) => `entities/${name}`),
       ...listMarkdown(join(wikiDir, "log")).map((name) => `log/${name}`),
       "orders.json",
+      ...(docsDir ? listDocs(docsDir) : []),
     ].filter(isSyncedPath)
     for (const rel of candidates) {
-      const file = join(wikiDir, rel)
+      const file = rel.startsWith("docs/") && docsDir ? join(docsDir, rel.slice("docs/".length)) : join(wikiDir, rel)
       if (!existsSync(file)) continue
       try {
         const info = lstatSync(file) // a symlink is not a plain file: never followed
@@ -421,7 +451,7 @@ export async function runCycle(config: SyncConfig, paths: SyncPaths, deps: Cycle
       await deps.hook?.("after-fetch")
 
       // Step 2: snapshot L under the wiki lock.
-      const snapshot = snapshotLocal(paths.wikiDir)
+      const snapshot = snapshotLocal(paths.wikiDir, paths.docsDir)
 
       // Step 3: B and R.
       const incoming = await readTree(remote, origin, dir)
@@ -438,7 +468,9 @@ export async function runCycle(config: SyncConfig, paths: SyncPaths, deps: Cycle
         const hit = deps.scan(incomingOrders)
         if (hit) frozen.set("orders.json", `incoming orders: ${hit}`)
       }
-      const strip = (files: ReadonlyMap<string, string>): Map<string, string> => new Map([...files].filter(([path]) => !frozen.has(path)))
+      // Without a docs folder, `docs/` files of the repo (another machine's workspace) are not this machine's business.
+      const strip = (files: ReadonlyMap<string, string>): Map<string, string> =>
+        new Map([...files].filter(([path]) => !frozen.has(path) && (paths.docsDir !== undefined || !path.startsWith("docs/"))))
       const local = strip(snapshot.files)
       const folded = foldRemoteCase(strip(incoming.files), local, (text) => log("warn", `memory sync: ${text}`))
       const remoteFiles = folded.tree
@@ -513,7 +545,7 @@ export async function runCycle(config: SyncConfig, paths: SyncPaths, deps: Cycle
     }
 
     // Step 6: apply under the wiki lock, re-reading the current file (writes made during the network phase survive).
-    const applied = applyMerged(paths.wikiDir, plan, (text) => log("warn", `memory sync: ${text}`))
+    const applied = applyMerged(paths.wikiDir, paths.docsDir, plan, (text) => log("warn", `memory sync: ${text}`))
 
     // Step 7: state. A crash between 5 and here is safe: the next cycle merges again against the old base.
     const guarded = plan.blocked?.kind === "guard" ? plan.blocked : undefined
@@ -598,6 +630,17 @@ function readIfExists(file: string): string | null {
  * Copy of a local file kept before the sync replaces or deletes it (`<wiki>/.history/<rel>.<stamp>`, the wiki
  * backup helper; orders.json, which that helper does not cover, gets the same name pattern). Best effort.
  */
+function keepDocCopy(docsDir: string, rel: string, warn: (text: string) => void): void {
+  try {
+    const file = join(docsDir, rel.slice("docs/".length))
+    if (!existsSync(file)) return
+    mkdirSync(join(docsDir, ".history"), { recursive: true })
+    copyFileSync(file, join(docsDir, ".history", `${rel.slice("docs/".length).replace(/\//g, "__")}.${Date.now()}`))
+  } catch (error) {
+    warn(`could not keep a copy of ${rel} before changing it: ${describe(error)}`)
+  }
+}
+
 function keepCopy(wikiDir: string, rel: string, warn: (text: string) => void): void {
   try {
     if (rel === "orders.json") {
@@ -618,7 +661,7 @@ function keepCopy(wikiDir: string, rel: string, warn: (text: string) => void): v
  * is not L, write merge(L, Lnow, M) instead; delete only when Lnow == L. Orders go through `withFileLock(ordersFile)`
  * and keep the local session and project orders (the merged orders.json is the global-only view).
  */
-function applyMerged(wikiDir: string, plan: Plan, warn: (text: string) => void): { count: number; newestMtime: number } {
+function applyMerged(wikiDir: string, docsDir: string | undefined, plan: Plan, warn: (text: string) => void): { count: number; newestMtime: number } {
   let count = 0
   let newestMtime = 0
   const wrote = (rel: string) => {
@@ -629,7 +672,9 @@ function applyMerged(wikiDir: string, plan: Plan, warn: (text: string) => void):
     for (const [path, target] of plan.merged) {
       if (plan.noApply.has(path)) continue
       const snap = plan.local.get(path) ?? null
-      const file = join(wikiDir, path)
+      const isDoc = path.startsWith("docs/")
+      if (isDoc && !docsDir) continue
+      const file = isDoc ? join(docsDir!, path.slice("docs/".length)) : join(wikiDir, path)
       if (path === "orders.json") {
         if (target === null) continue
         withFileLock(ordersFile(wikiDir), () => {
@@ -647,9 +692,13 @@ function applyMerged(wikiDir: string, plan: Plan, warn: (text: string) => void):
       }
       if (target === snap) continue
       const current = readIfExists(file)
-      const merged = current === snap ? target : path.startsWith("entities/") ? mergeEntityPage(snap, current, target) : mergeLogFile(snap, current, target)
+      const merged =
+        current === snap ? target : isDoc ? current : path.startsWith("entities/") ? mergeEntityPage(snap, current, target) : mergeLogFile(snap, current, target)
       if (merged === current) continue
-      if (current !== null) keepCopy(wikiDir, path, warn)
+      if (current !== null) {
+        if (isDoc) keepDocCopy(docsDir!, path, warn)
+        else keepCopy(wikiDir, path, warn)
+      }
       if (merged === null) {
         try {
           unlinkSync(file)

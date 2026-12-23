@@ -66,7 +66,7 @@ try {
   const first = await a.c.dailyDue()
   check("runs once, bounded by maxSessions", first?.includes("2 session(s)") && a.sent.length === 2, first ?? "null")
   check("helper, unwatched, no-news and tiny sessions skipped; cursors moved for the sent", a.saved.join() === "r1:c1,r2:c2", a.saved.join())
-  check("pass carries the related line and keeps [user] markers", a.sent[0].includes("Related past sessions") && a.sent[0].includes("[user] a"))
+  check("pass carries the related line and keeps [user] markers", a.sent[0]!.includes("Related past sessions") && a.sent[0]!.includes("[user] a"))
   check("second tick the same day: nothing", (await a.c.dailyDue()) === null && a.sent.length === 2)
   a.setNow(at(11, 5))
   check("next day: runs again", (await a.c.dailyDue()) !== null && a.sent.length >= 3)

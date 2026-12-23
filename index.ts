@@ -75,6 +75,7 @@ import { register as registerTour } from "./tour.js"
 import { register as registerMemory, memoryOrdersFor } from "./memory.js"
 import { register as registerMemoryImport } from "./memory-import.js"
 import { createSourceIndex } from "./core/memory-sources.js"
+import { applyMemoryStore, ensureOpencodeStore } from "./core/memory-store.js"
 import { outboundRedact } from "./redact.js"
 import { setMemoryOrdersProvider } from "./core/memory-track.js"
 import { captureLogContext } from "./core/plugin-log.js"
@@ -197,7 +198,16 @@ export default Plugin.define({
         ),
       )
       // `swarm.safeDefaults` fills in the settings the person did not set (core/safe-defaults.ts); without it, the config as loaded.
-      const validatedConfig = withSafeSettings(loaded.config, loaded.raw)
+      const stored = applyMemoryStore(withSafeSettings(loaded.config, loaded.raw))
+      const validatedConfig = stored.config
+      const homeStore = stored.store
+      if (homeStore) {
+        try {
+          ensureOpencodeStore(homeStore)
+        } catch (error) {
+          console.warn(`[apex.memory] could not prepare ${homeStore.filesDir}: ${String(error)}`)
+        }
+      }
       yield* Effect.logInfo(
         `[apex] config: inline=${loaded.sources.inline} global=${loaded.sources.global} local=${loaded.sources.local} project=${loaded.sources.project ?? false} personal=${loaded.sources.personal ?? false} · global=${loaded.paths.global} · local=${loaded.paths.local}${loaded.explain?.project.personalFile ? ` · personal=${loaded.explain.project.personalFile}` : ""}${loaded.explain?.project.projectless ? " · no project" : ""}`,
       )
@@ -214,6 +224,7 @@ export default Plugin.define({
 
       // Get module configs with defaults
       const moduleConfigs = getModuleConfigs(validatedConfig)
+      if (homeStore) moduleConfigs.advisor.opencodeSkillsDir = homeStore.skillsDir
 
       // Aprendizaje que el guard impediría (oracle, 8): se avisa en el log, no se cambia la regla.
       if (moduleConfigs.advisor.enabled && (validatedConfig.advisor?.learn?.enabled ?? true)) {
@@ -403,6 +414,7 @@ export default Plugin.define({
         yield* isolate("memory sync", registerMemorySync(ctx, {
           ...(validatedConfig.memorySync ?? {}),
           wikiDir: moduleConfigs.advisor.learn?.wiki?.dir ?? defaultWikiDir(),
+          ...(homeStore ? { docsDir: homeStore.docsDir } : {}),
         }))
       }
 
@@ -503,6 +515,7 @@ export default Plugin.define({
             wikiDir: moduleConfigs.advisor.learn?.wiki?.dir ?? defaultWikiDir(),
             claude: validatedConfig.memory?.import?.claude ?? { enabled: false, intervalMinutes: 60 },
             sources: validatedConfig.memory?.sources ?? [],
+            ...(homeStore ? { homeStore } : {}),
           }))
         }
       }

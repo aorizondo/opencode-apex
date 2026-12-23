@@ -197,6 +197,8 @@ export function writeLearnedSkill(
   now: number = Date.now(),
   /** A project's own skills folder (`<global dir>/project/<id>/skills`, core/project-config.ts): the skill goes there instead of the store. */
   skillsRoot?: string,
+  /** 2.4.16: the skill goes to OpenCode's skills folder (`memory.store: "opencode"`): marked in its frontmatter as written by apex. */
+  mark = false,
 ): { created: boolean; backup?: string; path: string } {
   if (!isLearnedSkillId(skill.id)) throw new Error(`invalid skill id: ${skill.id}`)
   const path = skillsRoot ? join(skillsRoot, skill.id, "SKILL.md") : learnedSkillPath(dir, skill.id)
@@ -212,6 +214,7 @@ export function writeLearnedSkill(
     `name: ${skill.id}`,
     `description: ${skill.description.replace(/\s+/g, " ").trim()}`,
     "learned: true",
+    ...(mark ? ["apex: learned"] : []),
     "---",
     "",
   ].join("\n")
