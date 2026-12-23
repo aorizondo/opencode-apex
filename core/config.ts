@@ -1063,6 +1063,9 @@ const ttsConfigSchema = z.object({
   // English terms inside a Spanish read, for the openai and piper engines (core/voice/respell.ts). off: as written. respell:
   // spelled as a Spanish speaker says them ("commit" → "comít"), for voices that only know Spanish. Wins over openai.mixed.
   spanglish: z.enum(["off", "respell"]).default("off"),
+  // Whole sentences per part for the openai and piper engines (core/voice/speech.ts splitSpeechLinkedParts): parts end at sentence ends,
+  // a part whose paragraph goes on ends with ",", and a newline is sent as a paragraph break (the server must read it as one).
+  linked: z.boolean().default(false),
   // Your own spellings for respell, as term to spelling: { "github": "guítjab" }. They win over the built-in ones.
   respell: z.record(z.string(), z.string()).default(() => ({})),
   // Voice per language (`es`, `en`) for the model and openai engines. Used when the call names no voice.

@@ -44,6 +44,7 @@ import {
   speechBody,
   speechModelsOf,
   splitSpeechLangParts,
+  splitSpeechLinkedParts,
   SPEECH_MODEL_PART_OPTIONS,
   SPEECH_PART_MAX,
   splitSpeechParts,
@@ -673,7 +674,7 @@ async function speakChain(deps: VoiceDeps, state: ReadState, cfg: VoiceConfig, s
       const both = run.engine === "piper" && run.piper.voices.es !== undefined && run.piper.voices.en !== undefined
       const spanglish = lang === "es" && (mixed !== undefined || (respells(cfg) && run.engine === "openai" && run.openai.voices.en !== run.openai.voices.es))
       const sentenceLang = (sentence: string): "es" | "en" => (spanglish || both ? guessSpeechLang(sentence, lang) : lang)
-      const segments = splitSpeechLangParts(text, sentenceLang)
+      const segments = cfg.tts.linked ? splitSpeechLinkedParts(text, sentenceLang) : splitSpeechLangParts(text, sentenceLang)
       parts = segments.map((segment) => segment.text)
       langs = segments.map((segment) => segment.lang)
     }
