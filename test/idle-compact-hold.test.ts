@@ -234,7 +234,22 @@ console.log("\n4. Not prepared (on any doubt, nothing)")
   }
   await skip("subagent", { session: { parentID: "ses_root" } }, /subagent/)
   await skip("archived", { session: { time: { idle: IDLE_AT, archived: 5 } } }, /archived/)
-  await skip("busy (its last start is after its last end)", { session: { time: { idle: IDLE_AT, busy: IDLE_AT + 1 } } }, /busy/)
+  {
+    const w = await held({ session: { time: { idle: IDLE_AT, busy: IDLE_AT + 1 } } })
+    for (let i = 0; i < 5; i++) await w.advance(10_000)
+    check("busy (its last start is after its last end): looked at a few times, then no summary", w.calls.length === 0 && w.hold.heldOf("ses_a") === undefined, w.calls)
+    check("busy: the reason is logged, and no timer is left", w.logs.some((l) => /busy/.test(l)) && w.timers.size === 0, w.logs)
+  }
+  {
+    // Live on 2.6.7: the end of a run is announced before the row says so.
+    const w = world({ session: { time: { idle: IDLE_AT - 100_000, busy: IDLE_AT - 5_000 } } })
+    w.hold.arm("ses_a")
+    await settle()
+    const early = w.logs.some((l) => /nothing prepared/.test(l))
+    ;(w.sessions as any).ses_a.time = { idle: IDLE_AT, busy: IDLE_AT - 5_000 }
+    await w.advance(600)
+    check("announced idle before the row is written: it looks again and arms", !early && w.logs.some((l) => /armed/.test(l)), w.logs)
+  }
   const finished = await held({ session: { time: { idle: IDLE_AT, busy: IDLE_AT - 60_000 } } })
   check("a session whose busy mark is older than its idle is idle (OpenCode keeps `busy` after a run)", finished.hold.heldOf("ses_a") !== undefined, finished.logs)
   const neverEnded = await held({ session: { time: { idle: undefined, busy: IDLE_AT } } })

@@ -102,6 +102,8 @@ const APPLY_TIMEOUT_MS = 5 * 60_000
 /** Margin left before the cache expires for the summary to be worth preparing at all. */
 const SAFETY_MS = 60_000
 const IDLE_TOLERANCE_MS = 1000
+/** Waits between looks at a session just announced idle whose row still says busy. */
+const SETTLE_MS = [500, 2_000, 10_000]
 /** Longest the copy may take, whatever the cache life. */
 const MAX_SUMMARY_MS = 4 * 60_000
 const MIN_SUMMARY_MS = 30_000
@@ -162,13 +164,19 @@ export function createHoldCompactor(deps: HoldDeps) {
   const skip = (sessionID: string, why: string) => deps.log(`${sessionID} nothing prepared: ${why}`)
 
   /** Plans the preparation: when the cache expires and when the summary is due. */
-  const plan = async (sessionID: string, gen: number) => {
+  const plan = async (sessionID: string, gen: number, attempt = 0) => {
     try {
       const info = await deps.getSession(sessionID)
       if (stale(sessionID, gen)) return
       const why = blocker(info)
       if (why) return skip(sessionID, why)
-      if (busy(info!)) return skip(sessionID, "session is busy")
+      if (busy(info!)) {
+        // The end of a run is announced before `time.idle` is written (seen live on 2.6.7: every arm found it busy), so
+        // look again a little later. A run that really goes on arms again when it ends.
+        const wait = SETTLE_MS[attempt]
+        if (wait === undefined) return skip(sessionID, "session is busy")
+        return later(sessionID, wait, () => void plan(sessionID, gen, attempt + 1))
+      }
       if (await deps.isHelper(sessionID)) return skip(sessionID, "helper session")
       const idleAt = idleMillis(info!.time?.idle)
       if (idleAt === undefined) return skip(sessionID, "no idle time to count from")
