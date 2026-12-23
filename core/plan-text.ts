@@ -32,7 +32,7 @@ export function renderPlan(plan: PlanState): string {
     const who = step.specialist ? ` (${step.specialist})` : ""
     const child = step.childSessionID ? ` · ${step.childSessionID}` : ""
     const note = step.note ? ` · ${step.note}` : ""
-    lines.push(`${"  ".repeat(depth)}${ICONS[step.status]} ${step.id} ${step.title}${who}${step.status === "in-progress" ? child : note}${waitSuffix(plan, step)}`)
+    lines.push(`${"  ".repeat(depth)}${ICONS[step.status]} ${step.id} ${step.title}${who}${step.status === "in-progress" ? child : note}${waitSuffix(plan, step)}${checkTail(step)}${checkDetail(step, depth)}`)
   }
   if (hasTree(plan)) {
     const ready = readySteps(plan)
@@ -53,6 +53,19 @@ const clip = (text: string, max = 120): string => (text.length > max ? `${text.s
  * The block `plan.recite` adds at the end of a primary session's model request: the goal, then the open
  * steps. With a long plan, the finished steps fold into one line. At most `maxLines` lines. Pure.
  */
+/** ` · verified` for a step whose check passed (plan.checks); nothing for steps without a check result. */
+const checkTail = (step: PlanStep): string => (step.checked?.state === "pass" ? " · verified" : "")
+
+/** The end of a failed check's output under its step (redacted when it was recorded); nothing unless it failed or did not run. */
+function checkDetail(step: PlanStep, depth: number): string {
+  const checked = step.checked
+  if (!checked || checked.state === "pass" || isFinished(step.status)) return ""
+  const label = checked.state === "fail" ? `check failed${checked.exit !== undefined ? ` (exit ${checked.exit})` : ""}` : checked.state === "timeout" ? "check timed out" : "check not run"
+  const lines = (checked.tail ?? "").split("\n").filter(Boolean).slice(-3)
+  const pad = "  ".repeat(depth + 1)
+  return `\n${pad}${label}${lines.length ? ":" : ""}${lines.map((l) => `\n${pad}  ${clip(l, 160)}`).join("")}`
+}
+
 export function reciteBlock(plan: PlanState, maxLines = RECITE_MAX_LINES): string {
   const goal = shortGoal(oneLine(plan.goal.split("\n").find((line) => line.trim().length > 0) ?? plan.goal), 160)
   const head = `[apex · plan v${plan.version}] Goal: ${goal}`
@@ -67,7 +80,7 @@ export function reciteBlock(plan: PlanState, maxLines = RECITE_MAX_LINES): strin
           : step.status === "failed"
             ? " · failed"
             : ""
-    return `${"  ".repeat(depth)}${ICONS[step.status]} ${step.id} ${clip(oneLine(step.title))}${who}${tail}`
+    return `${"  ".repeat(depth)}${ICONS[step.status]} ${step.id} ${clip(oneLine(step.title))}${who}${tail}${checkTail(step)}${checkDetail(step, depth)}`
   }
   if (1 + ordered.length <= maxLines) return [head, ...ordered.map(line)].join("\n")
   const lines = [head]

@@ -14,7 +14,29 @@ import type { PlanEnv } from "./plan-env.js"
 import type { Scope } from "effect"
 
 export function registerPlanTools(env: PlanEnv): Effect.Effect<void, never, Scope.Scope> {
-  const { ctx, panel, deps, root, pendingPlanFile, drifts, driftOf } = env
+  const { ctx, config, panel, deps, root, pendingPlanFile, drifts, driftOf } = env
+  // plan.checks (opt-in): the schemas below grow a `check` field only when it is on, so with it off the tool
+  // definitions (part of the prompt) are byte for byte those of 2.4.11.
+  const checks = config.checks === true
+  const checkField = checks
+    ? { check: { type: "string", description: "Shell command that exits 0 when this step is done; apex runs it at the end of the turn under your shell permissions" } }
+    : {}
+  const filesField = { files: { type: "array", items: { type: "string" }, description: "Paths or globs this step edits" } }
+  /** The session and agent that wrote a check: their permission rules decide whether it may run. */
+  const authorOf = (context: { sessionID: unknown; agent: unknown }) => ({ sessionID: String(context.sessionID), agent: String(context.agent) })
+  /**
+   * Records who wrote each check, and drops `check` when the feature is off (a model may send it anyway: the schema
+   * is not enforced by every provider). `checkBy` from the model's input is never trusted: it is always overwritten.
+   */
+  const withAuthor = <T extends { check?: string; checkBy?: { sessionID: string; agent: string } }>(
+    items: T[] | undefined,
+    context: { sessionID: unknown; agent: unknown },
+  ): T[] | undefined =>
+    items?.map((item) => {
+      const { check, checkBy: _ignored, ...rest } = item
+      if (!checks || typeof check !== "string") return rest as T
+      return { ...rest, check, checkBy: authorOf(context) } as T
+    })
   return Effect.gen(function* () {
     // --- Herramientas -------------------------------------------------------
     yield* ctx.tool.transform((editor) => {
@@ -36,6 +58,7 @@ export function registerPlanTools(env: PlanEnv): Effect.Effect<void, never, Scop
                   title: { type: "string" },
                   specialist: { type: "string", description: "explore|researcher|fixer|oracle|git-ops|observer|build" },
                   files: { type: "array", items: { type: "string" } },
+                  ...checkField,
                   group: { type: "string", description: "Same group runs in parallel" },
                   parent: { type: "integer", description: "Parent position; done when children done" },
                   dependsOn: { type: "array", items: { type: "integer" }, description: "Positions that must finish first" },
@@ -64,6 +87,7 @@ export function registerPlanTools(env: PlanEnv): Effect.Effect<void, never, Scop
           Effect.promise(async () => {
             const input = rawInput as { goal: string; steps: PlanStepInput[]; source?: string; detail?: string }
             if (!input.goal?.trim()) throw new Error("goal is required")
+            input.steps = withAuthor(input.steps, context) ?? input.steps
             if (!Array.isArray(input.steps) || input.steps.length === 0) throw new Error("steps must not be empty")
             const rootID = await root(String(context.sessionID))
             const existing = readPlan(rootID)
@@ -118,6 +142,7 @@ export function registerPlanTools(env: PlanEnv): Effect.Effect<void, never, Scop
                   verified: { type: "boolean", description: "Delivered step: done-when passed on first delivery" },
                   verifiedNote: { type: "string", description: "Done-when command and its result" },
                   closeNote: { type: "string", description: "Approach and traps, <=300 chars" },
+                  ...(checks ? { ...filesField, check: { type: "string", description: "Check command; \"\" removes it" } } : {}),
                 },
                 required: ["id"],
                 additionalProperties: false,
@@ -134,6 +159,7 @@ export function registerPlanTools(env: PlanEnv): Effect.Effect<void, never, Scop
                   after: { type: "integer", description: "Insert after ID; omit = append" },
                   parent: { type: "integer" },
                   dependsOn: { type: "array", items: { type: "integer" } },
+                  ...(checks ? { ...filesField, ...checkField } : {}),
                 },
                 required: ["title"],
                 additionalProperties: false,
@@ -156,6 +182,8 @@ export function registerPlanTools(env: PlanEnv): Effect.Effect<void, never, Scop
         execute: (rawInput: unknown, context) =>
           Effect.promise(async () => {
             const update = rawInput as PlanUpdate
+            update.set = withAuthor(update.set, context)
+            update.add = withAuthor(update.add, context)
             const rootID = await root(String(context.sessionID))
             const plan = readPlan(rootID)
             if (!plan) return { output: { updated: false, reason: "no plan registered; use apex_plan_set" } }

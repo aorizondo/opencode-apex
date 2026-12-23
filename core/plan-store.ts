@@ -264,6 +264,10 @@ export interface PlanProcessState {
   compacted?: Set<string>
   /** Estado real de cada sesión hija delegada: generando, o ociosa tras su turno (ver el bus y el idle). */
   children?: Map<string, ChildState>
+  /** plan.checks: steps (per root) whose files changed since their check last ran. Lives here to survive a hot reload. */
+  checkDirty?: Map<string, Set<number>>
+  /** plan.checks: roots with a check run in flight, and the abort handle of each (see core/plan-check-flow.ts). */
+  checking?: Map<string, { abort: AbortController; again: boolean }>
 }
 
 // Pending delegations and links live in the attempt ledger (sharedTracker): no longer here.

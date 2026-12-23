@@ -19,6 +19,7 @@ import { DependencyMode, countDelegation, countTurn, delegationVerdict, isFinish
 import { childMap, commitPlan, freshOpenIDs, listPlans, openStepIDs, planCommandArgument, planCommandText, readPlan } from "./plan-store.js"
 import { appendPanelLine, panelRootFor, planPanelLink } from "./plan-panel.js"
 import { summarizeUnfinished } from "./plan-text.js"
+import { createCheckFlow, sessionRunning } from "./plan-check-flow.js"
 import type { PlanEnv } from "./plan-env.js"
 import type { Scope } from "effect"
 import type { ReciteHooks } from "./plan-recite.js"
@@ -144,6 +145,9 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
       ),
     )
 
+    // plan.checks (opt-in): the end-of-turn runner. Only the bus owner calls it (events below), once per process.
+    const checkFlow = config.checks ? createCheckFlow(env) : undefined
+
     // --- Eventos del bus (un único dueño por proceso) ------------------------
     yield* ctx.event.subscribe().pipe(
       Stream.tap((event) =>
@@ -154,6 +158,8 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
             switch (e.type) {
               case "session.execution.started": {
                 const sid = String(e.data?.sessionID ?? "")
+                // plan.checks: a check in flight for this root stops; the session is working again.
+                if (checkFlow && sid) sessionRunning(sid)
                 // Hija ya enlazada que vuelve a correr (reanudada tras una interrupción): vuelve a «generando».
                 if (sid && sharedTracker().find(sid)) return void childMap().set(sid, "generating")
                 if (!sid) return
@@ -179,6 +185,8 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
               }
               case "session.execution.succeeded": {
                 const sid = String(e.data?.sessionID ?? "")
+                // plan.checks: a root's run ended (a child is ignored inside): run the checks that are due.
+                if (checkFlow && sid) checkFlow.turnEnded(sid)
                 // The note of the open work (core/open-work.ts) lives for the turn after a compaction.
                 if (sid) clearOpenWork(sid)
                 const ref = sharedTracker().find(sid)

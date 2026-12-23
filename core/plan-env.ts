@@ -14,6 +14,8 @@ import { formatRef, sumTokens } from "./metrics-ledger.js"
 import { sharedTracker, type AttemptRef } from "./metrics-attempts.js"
 import { outboundRedact, redactHandler } from "../redact.js"
 import { commitPlan, processState, readPlan } from "./plan-store.js"
+import { markDirty } from "./plan-check-flow.js"
+import { relativeTo, stepsTouching, touchedPaths } from "./plan-files.js"
 import { DriftState, PlanState, REMINDER_DEFAULT, freshDrift, patchStep, wallMinutes } from "./plan-tree.js"
 import type { PlanConfig } from "./plan-tree.js"
 import type { Plugin } from "@opencode/plugin/effect"
@@ -126,12 +128,44 @@ export const createPlanEnv = (
       try {
         if (event.tool === "shell") return await afterShell(event)
         if (event.tool === "question") return await afterQuestion(event)
+        if ((config.checks || config.progress) && event.status === "completed") await afterEdit(event)
       } catch (error) {
         console.error(`[apex.plan] after-tool bookkeeping failed, ignored: ${String(error)}`)
       }
       if (config.projectDir !== false) await afterPlanWrite(event)
     }
     yield* ctx.tool.hook("execute.after", (event) => Effect.promise(() => afterTool(event)))
+
+    /**
+     * An edit tool finished: the steps whose `files` it touched have their checks due (plan.checks) and, with
+     * plan.progress, a pending one moves to in progress. No model involved; steps without `files` are never matched.
+     */
+    const afterEdit = async (event: { tool: string; sessionID: unknown; input: unknown }): Promise<void> => {
+      const paths = touchedPaths(event.tool, event.input)
+      if (paths.length === 0) return
+      const directory = ctx.location?.directory ?? process.cwd()
+      const rel = paths.map((file) => relativeTo(directory, file)).filter((file): file is string => file !== undefined)
+      if (rel.length === 0) return
+      const rootID = await root(String(event.sessionID))
+      const plan = readPlan(rootID)
+      if (!plan) return
+      const ids = stepsTouching(plan, rel)
+      if (ids.length === 0) return
+      if (config.checks) markDirty(rootID, ids.filter((id) => plan.steps.find((s) => s.id === id)?.check))
+      if (config.progress) {
+        // A step with children follows them, and a delegated one follows its child (`[step N]`): only a plain pending leaf moves.
+        const move = ids.filter((id) => {
+          const step = plan.steps.find((s) => s.id === id)
+          return step?.status === "pending" && !plan.steps.some((s) => s.parent === id)
+        })
+        if (move.length > 0) {
+          commitPlan(rootID, (p) =>
+            p ? move.reduce((acc, id) => (acc.steps.find((s) => s.id === id)?.status === "pending" ? patchStep(acc, id, { status: "in-progress" }) : acc), p) : p,
+          )
+          pluginLog("info", `[apex.plan] ${rootID}: edit moved step(s) ${move.join(", ")} to in progress`)
+        }
+      }
+    }
 
     /** Procesos que la llamada de shell dejó vivos (nuevos y con la cabeza de su comando). */
     const afterShell = async (event: { sessionID: unknown }): Promise<void> => {
@@ -191,7 +225,7 @@ export const createPlanEnv = (
 
     /** Aviso B: subagentes llamados sin actualizar el plan. Lo pide la cuenta de delegaciones (backoff). */
     const nudgeText = (plan: PlanState, drift: DriftState): string => {
-      const unverified = plan.steps.filter((step) => step.status === "delivered" && step.childSessionID === undefined && !step.verifiedNote).length
+      const unverified = plan.steps.filter((step) => step.status === "delivered" && step.childSessionID === undefined && !step.verifiedNote && step.checked?.state !== "pass").length
       return `[apex · plan] ${drift.delegations} subagent calls since the last plan update; ${unverified} delivered step(s) unverified. Update the plan (apex_plan_update) to match what is done.`
     }
 

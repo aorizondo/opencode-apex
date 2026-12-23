@@ -676,6 +676,15 @@ const planConfigSchema = z.object({
   projectDir: z.boolean().default(true),
   // Turnos de la raíz con plan abierto y sin delegar tras los que se recuerda el plan (0 = nunca).
   reminderEvery: z.number().int().min(0).default(6),
+  // 2.4.12, opt-in. A step may carry `check`, a shell command apex runs at the end of the turn (no model) under the
+  // permission rules of the agent that wrote it. Global config only (SENSITIVE_CONFIG_PATHS): it runs commands.
+  checks: z.boolean().default(false),
+  // Seconds a check may run before it is stopped (a hung check is killed with its children).
+  checkTimeoutSec: z.number().int().min(5).max(900).default(120),
+  // 2.4.12, opt-in. Edits on a step's `files` move it to in progress, without the model.
+  progress: z.boolean().default(false),
+  // 2.4.12, opt-in. Registers a `todowrite` tool over the plan (core/plan-todo.ts); not when OpenCode's own is on.
+  todoAlias: z.boolean().default(false),
 })
 
 // Apex notes (core/notes.ts, core/ephemeral-notes.ts): a wake note's turn leaves the model context once done.
@@ -1413,6 +1422,9 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   "browser.caFile",
   "browser.insecureSkipVerify",
   "tour.demos",
+  // A check is a shell command apex runs by itself at the end of a turn: only a global config may switch it on.
+  "plan.checks",
+  "plan.checkTimeoutSec",
   // Workbench: unattended actions, their gates and caps, remote speech engines (audio or text leaves the machine),
   // the credentials they use and the database the usage store opens count only from global sources.
   // The whole stuck-agent block: its mode, gates, caps and thresholds (a project file cannot loosen any of them).

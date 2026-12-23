@@ -40,7 +40,25 @@ export interface PlanStep {
   verifiedNote?: string
   /** Current or last attempt (ID in the attempt ledger, core/metrics-ledger.ts). */
   attemptID?: string
+  /**
+   * plan.checks: shell command that proves the step is done. Only ever written by the plan tools (never read from a
+   * project file) and run by apex under the permission rules of `checkBy`.
+   */
+  check?: string
+  /** Who wrote `check`: the session and agent whose permission rules decide whether it may run (core/plan-checks.ts). */
+  checkBy?: { sessionID: string; agent: string }
+  /** Last result of `check`, or why it could not run. Cleared when `check` changes. */
+  checked?: StepCheck
   updatedAt: number
+}
+
+/** Result of a step's check. `tail` is the last lines of its output (already redacted) or the reason it did not run. */
+export interface StepCheck {
+  state: "pass" | "fail" | "timeout" | "not-run"
+  at: number
+  /** Exit code of a failed check. */
+  exit?: number
+  tail?: string
 }
 
 export interface PlanState {
@@ -90,6 +108,14 @@ export interface PlanConfig {
   reminderEvery?: number
   /** Tablero: el `.md` que Plan escribe en `<proyecto>/.opencode/plan` o en la de HOME es el detalle del plan (plan-path.ts). */
   projectDir?: boolean
+  /** 2.4.12, opt-in: steps may carry a `check` that apex runs at the end of the turn (core/plan-checks.ts). */
+  checks?: boolean
+  /** Seconds before a check is stopped. */
+  checkTimeoutSec?: number
+  /** 2.4.12, opt-in: edits on a step's `files` move it to in progress (core/plan-progress.ts). */
+  progress?: boolean
+  /** 2.4.12, opt-in: a `todowrite` tool over the plan (core/plan-todo.ts). */
+  todoAlias?: boolean
 }
 
 /** Estados que cuentan como terminados para dependencias y padres. Fallido o bloqueado no lo son. */
@@ -164,6 +190,9 @@ export interface PlanStepInput {
   parent?: number
   /** Posiciones (1..n) de los pasos que deben terminar antes. */
   dependsOn?: number[]
+  /** plan.checks: command proving the step is done, and who wrote it (set by the tool, never by the model's input). */
+  check?: string
+  checkBy?: { sessionID: string; agent: string }
 }
 
 /**
@@ -222,6 +251,7 @@ export function createPlan(
     ...(step.group ? { group: step.group } : {}),
     ...(step.parent !== undefined ? { parent: step.parent } : {}),
     ...(step.dependsOn?.length ? { dependsOn: step.dependsOn } : {}),
+    ...(step.check ? { check: step.check, ...(step.checkBy ? { checkBy: step.checkBy } : {}) } : {}),
     status: "pending",
     updatedAt: now,
   }))
@@ -456,12 +486,26 @@ export interface PlanUpdate {
     verifiedNote?: string
     /** Step approach and pitfalls, ≤ 300 characters. */
     closeNote?: string
+    /** plan.checks: files the step is expected to touch, and its check command ("" removes it). */
+    files?: string[]
+    check?: string
+    /** Set by the tool from the calling session, never by the model. */
+    checkBy?: { sessionID: string; agent: string }
   }[]
   /**
    * Pasos nuevos. `parent` y `dependsOn` apuntan a IDs existentes o a los propios pasos nuevos de
    * este mismo `add`, que reciben IDs consecutivos desde lastID + 1 (en el mismo orden).
    */
-  add?: { title: string; specialist?: string; after?: number; parent?: number; dependsOn?: number[] }[]
+  add?: {
+    title: string
+    specialist?: string
+    after?: number
+    parent?: number
+    dependsOn?: number[]
+    files?: string[]
+    check?: string
+    checkBy?: { sessionID: string; agent: string }
+  }[]
   remove?: number[]
   /** Detalle en Markdown: sustituye el contenido del fichero de detalle (ver writePlanDetail). */
   detail?: string
@@ -477,8 +521,11 @@ export function applyUpdate(plan: PlanState, update: PlanUpdate, now: number = D
   for (const patch of update.set ?? []) {
     // Verification fields go to the attempt ledger (plan.ts, apex_plan_update), not to the step. The
     // done-when note also stays on the step: a step Build did itself has no attempt to hold it.
-    const { id, parent, dependsOn, verified: _verified, verifiedNote, closeNote: _closeNote, ...rest } = patch
+    const { id, parent, dependsOn, verified: _verified, verifiedNote, closeNote: _closeNote, check, checkBy, files, ...rest } = patch
     const links: Partial<PlanStep> = {
+      // A new or removed check drops the old result: it proved something else.
+      ...(check !== undefined ? { check: check.trim() || undefined, checkBy: check.trim() ? checkBy : undefined, checked: undefined } : {}),
+      ...(files !== undefined ? { files: files.length ? files : undefined } : {}),
       // 0 o null quitan el padre (la tool usa 0: un tipo ["integer","null"] lo rechazan algunos proveedores).
       ...(parent !== undefined ? { parent: parent ? parent : undefined } : {}),
       ...(dependsOn !== undefined ? { dependsOn } : {}),
@@ -515,6 +562,8 @@ export function applyUpdate(plan: PlanState, update: PlanUpdate, now: number = D
       ...(added.specialist ? { specialist: added.specialist } : {}),
       ...(added.parent !== undefined ? { parent: added.parent } : {}),
       ...(added.dependsOn?.length ? { dependsOn: added.dependsOn } : {}),
+      ...(added.files?.length ? { files: added.files } : {}),
+      ...(added.check?.trim() ? { check: added.check.trim(), ...(added.checkBy ? { checkBy: added.checkBy } : {}) } : {}),
       status: "pending",
       updatedAt: now,
     }
