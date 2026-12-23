@@ -155,10 +155,10 @@ export function namesSecret(text: string): boolean {
 }
 
 /**
- * A real redaction marker: `[SECRET:<pattern>:<ciphertext>]` (or its cut start). Prose about markers, such as
- * "[SECRET:…]", hides nothing; it used to keep a whole wiki page out of memory sync.
+ * A real redaction marker: `[SECRET:<pattern>:<ciphertext>]` (or cut inside the ciphertext). Prose about markers, such as
+ * "[SECRET:...]" or "[SECRET:pattern]", hides nothing. Memory sync uses it (a page is long and often talks about markers).
  */
-const REDACTION_MARKER = /\[SECRET:[A-Za-z0-9_.:-]+/
+export const REDACTION_MARKER = /\[SECRET:[A-Za-z0-9_.-]+:[A-Za-z0-9_-]{8,}/
 
 /**
  * Escanea título, cuerpo y cita. `redact` devuelve el texto con los secretos enmascarados:
@@ -167,10 +167,12 @@ const REDACTION_MARKER = /\[SECRET:[A-Za-z0-9_.:-]+/
 export function scanProposal(
   parts: { readonly title: string; readonly body: string; readonly evidence: string },
   redact: (text: string) => string = (text) => text,
+  // A proposal is short and goes into the model's memory: any mention of a marker keeps it out.
+  marker: RegExp = /\[SECRET:/,
 ): ScanResult {
   const text = [parts.title, parts.body, parts.evidence].join("\n")
   if (text.length > SCAN_MAX_CHARS) return { reject: `too long (>${SCAN_MAX_CHARS} chars)`, flags: [] }
-  if (REDACTION_MARKER.test(text) || redact(text) !== text) {
+  if (marker.test(text) || redact(text) !== text) {
     return { reject: "secret found: not saved", flags: [] }
   }
   const flags: string[] = []

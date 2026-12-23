@@ -5,7 +5,9 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
-Local read-aloud with Piper, and an automatic fallback between read-aloud engines.
+## [2.4.4] — 2026-12-23
+
+Local read-aloud with Piper, and a fallback between engines: when one cannot read a part, the read goes on from there with the next one you listed. Both are opt-in.
 
 ### Added
 - `voice.tts.engine` `piper`: read-aloud with [Piper](https://github.com/OHF-Voice/piper1-gpl) on your machine. The apex daemon starts and owns one Piper HTTP server process (loopback only, no shell, reduced environment, started on first use, stopped after `voice.tts.piper.idleMinutes`, with the daemon, or when its config changes; restarted once if it dies mid-read). Kept loaded, a sentence takes about 0.1 s instead of the CLI's 0.4 s load. Config: `voice.tts.piper.command`, `voice.tts.piper.voices` (`es`, `en`; each sentence uses its language's voice when both are set), `voice.tts.piper.idleMinutes`; speed from `voice.tts.speeds` and `voice.tts.speed`. Piper is GPL-3: apex never bundles, downloads or installs it. Nothing leaves the machine, so no consent form and no redaction. Clear one-line notices for a missing command or module (with the install hint), a missing voice file, or a slow start. See [docs/CONFIG.md](docs/CONFIG.md#read-aloud-with-piper-local).
@@ -14,6 +16,9 @@ Local read-aloud with Piper, and an automatic fallback between read-aloud engine
 
 ### Security
 - `voice.tts.piper.command`, `voice.tts.piper.voices` and `voice.tts.fallback` are global config only (`SENSITIVE_CONFIG_PATHS`): a repository cannot make apex run a program, read a file, or send text to a remote engine.
+
+### Fixed
+- Memory sync still held a page back when it mentioned a marker with three dots ("[SECRET:...]"): only a marker with its ciphertext counts now.
 
 ## [2.4.3] — 2026-12-23
 

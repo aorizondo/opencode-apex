@@ -499,7 +499,7 @@ try {
     check("scanner passes clean text", scan("# Ana\n\n## facts\n- likes tea\n") === undefined)
     const deep = scan(`${"filler line\n".repeat(900)}key sk-ABCDEFGHIJKLMNOP1234\n`) ?? ""
     check("the reason names the line, never the secret", deep.includes("(line 901)") && !deep.includes("sk-"), deep)
-    check("prose about markers is clean", scan("notes\nthe marker looks like [SECRET:…] or `[SECRET:`\n") === undefined)
+    check("prose about markers is clean", ["[SECRET:…]", "[SECRET:...]", "`[SECRET:`", "[SECRET:pattern]", "[SECRET:<name>:<cipher>]"].every((text) => scan(`notes\nthe marker looks like ${text} here\n`) === undefined))
     check("a real marker is held back", scan("notes\npass [SECRET:cred-x:AbCdEf0123456789_-AbCdEf0123456789xyzw]\n")?.includes("(line 2)") === true)
     fact(A, "Leaky", "token sk-ABCDEFGHIJKLMNOP1234 is the key")
     fact(A, "Clean", "nothing to hide")
