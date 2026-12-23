@@ -181,6 +181,14 @@ adds your global top-level `permissions` rules to every agent after apex's own, 
 to widen a hidden agent you need a `guard.agents.<id>` allow rule; a native `agents.<id>.permissions` allow or a
 global allow is not enough. Your `guard.agents` rules are added after the built-in ones and win (last match).
 
+### The lock when the guard does not enforce (2.4.8)
+
+Those built-in `deny` rules are what keeps a global `shell: allow` from reaching the advisor and the librarian. Until 2.4.7 they
+only ran with the guard on **and** in `enforce` mode: with `modules.guard: false`, or `guard.mode: "report"` (which records and
+changes nothing), nothing lowered that `allow`, so both helpers ran with your whole permission set. Now a small hook
+(`core/helper-lock.ts`) applies the same built-in rules, plus your own `guard.agents` rules for those two agents, whenever the guard
+is off or only reporting. It only ever lowers to `deny`. It does not depend on `swarm.safeDefaults`.
+
 ## Order: guard first, then advisor
 
 The guard registers its hook **before** the [advisor](ADVISOR.md). OpenCode runs the

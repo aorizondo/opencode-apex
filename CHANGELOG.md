@@ -5,6 +5,9 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+### Fixed
+- The advisor and the librarian could run with the person's whole permission set when the guard was off (`modules.guard: false`) or only reporting (`guard.mode: "report"`): OpenCode appends global rules after the plugin's own, so a global `shell: allow` beat their built-in `deny *` and nothing lowered it. A hook now applies their built-in rules (and the person's own `guard.agents`) whenever the guard is not enforcing. With the guard enforcing, as by default, nothing changes: it already lowered that allow.
+
 ## [2.4.7] — 2026-12-23
 
 The stuck watcher sees stalled subagents: a child that stopped without a report, a session that did not go on after a compaction, an orchestrator that did not react to its children. It runs in the modes it already had.

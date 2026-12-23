@@ -50,6 +50,7 @@ import { registerSilentSentinel } from "./core/silent-sentinel.js"
 import { registerPlanPath } from "./core/plan-path.js"
 import { registerNotes } from "./core/notes.js"
 import { register as registerGuard, createDefaultGuardConfig, reportToolVisible, type GuardConfigShape } from "./guard.js"
+import { registerHelperLock } from "./core/helper-lock.js"
 import { mergeGuardAgents } from "./core/guard.js"
 import { learnBlockers } from "./core/learn-librarian.js"
 import { register as registerBrowser, createDefaultBrowserConfig, type BrowserConfigShape } from "./browser.js"
@@ -371,6 +372,10 @@ export default Plugin.define({
           // Only the rules the person wrote decide whether the report tool is offered (see reportToolVisible).
           userAgents: validatedConfig.guard?.agents ?? {},
         })
+      }
+      // The advisor and the librarian are locked even when the guard is off or only reports (core/helper-lock.ts).
+      if (!moduleConfigs.guard.enabled || moduleConfigs.guard.mode !== "enforce") {
+        yield* isolate("helper lock", registerHelperLock(ctx, moduleConfigs.guard))
       }
 
       // Después del guard (sus deny se respetan) y antes del advisor (no ve lo ya resuelto).
