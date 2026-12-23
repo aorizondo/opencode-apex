@@ -21,8 +21,13 @@ e.g. [SECRET:github-pat:AbC123...]
   `aws-access-key-id` or `custom-0`), so a human reading the conversation knows *what*
   was hidden without seeing it.
 - **Encryption** is AES-256-GCM, which is authenticated: a tampered payload does not
-  decrypt. The IV is 12 random bytes per secret, the tag is 16 bytes, and the payload is
-  base64url.
+  decrypt. The IV is 12 bytes, the tag is 16 bytes, and the payload is base64url.
+- **The same secret always gives the same marker** (same key, any step, session or restart),
+  so the history does not change between requests. The IV is derived from the secret with an
+  HMAC under a key of its own, not drawn at random. The trade-off: anyone who sees two
+  markers can tell they hide the same value. Different secrets get different IVs, so the
+  cipher is never reused for two plaintexts. Markers made by earlier versions (random IV)
+  still decrypt.
 - **`prefix` and `suffix`** are configurable; the defaults are `[SECRET:` and `]`.
 - **Unknown markers are left untouched**: text that looks like a marker but was not
   produced with your key does not decrypt.
@@ -38,10 +43,31 @@ OpenCode plugins react to events through *hooks*. apex uses two:
 
 - The redaction hook runs while the request is being built, before any transport, so it
   works the same over HTTP, WebSocket or ACP providers.
+- **With `modules.redact` off** no hook rewrites messages, but the tool hook still restores
+  markers in tool arguments (a marker the model copied from earlier history, or made while
+  the module was on). It does nothing when the arguments hold no marker, and it follows
+  `restore.toolInput`. Text that apex itself injects (memory recall, the plan recite, advisor
+  notes) is still redacted, always in strict mode, by an engine compiled on first use.
 - **Nothing else is restored.** Model answers and reasoning keep the markers, so you see
   `[SECRET:…]` in the chat.
 - **The session history keeps the original text.** Redaction applies only to what is sent
   to the model.
+
+## Markers never break paths
+
+Credential values from the `.kdbx` file are masked by their exact text, so a value that is
+really a name would turn ordinary paths into `/home/[SECRET:…]/x`. Two rules prevent that:
+
+- **Machine names are not secrets.** A protected field whose value equals (ignoring case) the
+  OS username, the hostname, or a segment of the home or project directory is not masked. apex
+  logs one warning per entry and field (the entry and field names, never the value). The value
+  still works as a credential: only the masking is skipped.
+- **A whole path segment that reads like a name is not masked.** A literal match that is exactly
+  one segment of a filesystem path (between `/` or `\`, in a word that starts like a path: `/`,
+  `~`, `C:\`; never inside a URL) stays readable, unless the value looks like a random token:
+  8 or more characters with three of lower case, upper case, digits and symbols; or 12 or more
+  with a digit or both cases and a high character entropy; or 20 or more characters. Anything
+  else, in doubt, is masked, so a real token inside a path or a URL is still hidden.
 
 ## The encryption key
 

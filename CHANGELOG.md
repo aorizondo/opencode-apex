@@ -5,6 +5,19 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+### Fixed
+- Redaction markers no longer break paths. A `.kdbx` protected field equal to the OS username, the hostname or a segment of the home or project directory is not masked (it turned `/home/<user>/x` into `/home/[SECRET:…]/x`); apex logs one warning per entry and field, never the value, and the value still works as a credential. A literal that is exactly one whole segment of a filesystem path and reads like a name is left readable; a random-looking token in a path or a URL is still masked. See [docs/REDACT.md](docs/REDACT.md#markers-never-break-paths).
+- With `modules.redact` off, markers in tool arguments are still restored (one cheap check for the marker prefix; `restore.toolInput` is respected, and no hook rewrites messages).
+- Memory recall, the plan recite, the advisor and learn auto-apply no longer stop when `modules.redact` is off: their text goes through the lazily compiled redactor (always strict). With no redactor at all they still send nothing.
+- The same secret gives the same marker for the same key (the IV comes from an HMAC of the secret, not from the random generator), across steps, sessions and restarts. Older markers still decrypt.
+- Wiki log entries: body lines that start with `## ` or `Superseded:` are escaped whether or not the entry has a source, so user text cannot split an entry or mark it superseded.
+- Reverting a memory proposal is refused, with the reason, when the entry was edited after the apply, instead of overwriting that edit.
+- The daemon no longer walks the local model runtime's `node_modules` on every status call: the size is read once with async I/O and remembered until an install, prune or remove.
+- The usage store opens the OpenCode database the daemon names (`APEX_USAGE_DB`, then the global `usage.dbPath`, then `auto`); a `dbPath` in a request body is ignored.
+- Reads of OpenCode's database and of the usage rollup wait up to 5 s for a lock (`busy_timeout`) instead of failing with `SQLITE_BUSY`.
+- A credential entry request whose `take` reply was lost (the daemon already handed the values over) is cancelled at the next step instead of waiting for its deadline.
+- Docs: `notifications.quietAgents` only skips pushes; the archiving applies to apex's own advisor and librarian sessions (`docs/design/WORKBENCH.md` said otherwise).
+
 ## [2.4.1] — 2026-12-23
 
 Redact stops blocking the server in large sessions. Also in this release: apex loads faster (the daemon is checked in the background, once per process) and the memory-design research notes (not in the package).

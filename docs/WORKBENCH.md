@@ -127,6 +127,8 @@ A regression reverts an unattended apply automatically. A supervised apply is on
 never applies or reverts anything by itself. Memory, prompt, user-file and maintenance changes have no live check:
 revert them from the Proposals tab when needed.
 
+A memory change is not reverted over a later edit: if the entry was edited after the apply (from the Memory tab, by the librarian, a sync or by hand), `proposals.revert` is refused with the reason, the proposal stays applied, and an automatic revert becomes "revert proposed" for you. Restore the version you want from the entry's history instead.
+
 **Notice.** An unattended apply or automatic revert leaves one quiet note in the newest root session of this project. The
 text is also kept in the proposal's `reason`, so the Proposals tab shows what the person was told. Every change emits
 `proposals.updated`.

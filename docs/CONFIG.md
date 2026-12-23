@@ -282,7 +282,7 @@ model spends no turns maintaining it. Design: [docs/design/PLAN.md](design/PLAN.
 ```
 
 - `recite` (default `"after-compaction"`): `"always"` or `"after-compaction"` adds the plan to the end of each model request
-  of the root session, as a block of at most 10 lines (goal, open steps). It is redacted first and never stored
+  of the root session, as a block of at most 10 lines (goal, open steps). It is redacted first (also with `modules.redact` off) and never stored
   in the conversation. `"after-compaction"` adds it only after a compaction, until the plan closes. `"off"` turns it off.
   Measurement counters are in `apex-stats.json` (module `plan`).
 - `reminderEvery` (integer ≥ 0, default `6`): a root session with an open plan and no subagent delegation is reminded
@@ -393,7 +393,7 @@ are described in [ADVISOR.md](ADVISOR.md#model-choice-and-failover). In short:
   together), `maxChars` (1200; 200 to 4000, per turn), `maxSessionChars` (8000, per root session until it is compacted),
   `sessions` (`"root"` by default; `"all"` also covers subagent sessions). Roughly 300 tokens per turn at the defaults,
   and nothing when no entry matches. `enabled: false` removes the hook and the one-line pointer in the build and plan
-  prompts; the pointer is also left out when recall cannot deliver (`maxItems: 0` or the redact module off). An entry
+  prompts; the pointer is also left out when recall cannot deliver (`maxItems: 0`). Recall does not depend on `modules.redact`: with the module off its text still goes through the redactor first. An entry
   whose only scanner warning is an external URL is sent with the URL replaced by its host (`‹host›`) unless it names a
   secret or the masked text still reads as an order (override or weakening wording). The prompt hook is bounded at
   1500 ms: a recall that times out is skipped for
@@ -443,7 +443,7 @@ ignored with a warning.
 | `workbench.autonomy` | `"supervised"` | **Global config only.** `manual`: view only, nothing is applied. `supervised`: each change waits for the person. `unattended`: changes apply alone within each kind's ceiling (see [WORKBENCH.md](WORKBENCH.md#proposals)). |
 | `workbench.unattendedDailyCap` | `3` | **Global config only.** Unattended applies allowed per day. `0` stops them. |
 | `workbench.watchDays` | `7` | **Global config only.** Days an applied change stays under watch; a regression inside that window reverts it (automatically when unattended, proposed to the person when supervised). |
-| `usage.dbPath` | `"auto"` | **Global config only.** OpenCode database that the daemon opens read-only. `"auto"` uses OpenCode's data directory. |
+| `usage.dbPath` | `"auto"` | **Global config only.** OpenCode database that the daemon opens read-only. `"auto"` uses OpenCode's data directory. The daemon reads this value itself (the global config; the `APEX_USAGE_DB` environment variable of the daemon wins): a path in a request is ignored. |
 | `usage.rollupMinutes` | `10` | Minutes between incremental usage rollups in the daemon. |
 | `maintenance.stuck` (whole block) | | **Global config only.** Every key below is sensitive: a project file cannot change the mode, the gates, the caps or the thresholds. |
 | `maintenance.stuck.mode` | `"shadow"` | **Global config only.** `off`: nothing. `shadow`: logs what it would do, no action. `supervised`: reports rung 6 and records rungs 1 to 3 as pending for the person. `unattended`: runs rungs 1 to 3 alone, only while the gate is open. |
