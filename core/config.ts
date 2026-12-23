@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url"
 import { parse as parseJsonc, printParseErrorCode, type ParseError } from "jsonc-parser"
 import { dirname, join, resolve } from "node:path"
 import { createHash } from "node:crypto"
+import { signatureOf } from "./loaded-config.js"
 import { APEX_LAYER_FILE, configLeaves, isProjectless, personalProjectFile, repoConfigHash } from "./project-config.js"
 
 // ============================================================================
@@ -1258,7 +1259,7 @@ export function parseConfigText(text: string, path: string): Record<string, unkn
       .slice(0, 3)
       .map((e) => `${printParseErrorCode(e.error)} @ line ${source.slice(0, e.offset).split("\n").length}`)
       .join(", ")
-    console.warn(`[apex] config syntax errors in ${path} (${where}): the affected keys may be missing`)
+    configWarn(`[apex] config syntax errors in ${path} (${where}): the affected keys may be missing`)
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error(`Invalid configuration in ${path}: expected an object`)
@@ -1272,6 +1273,23 @@ export function parseConfigText(text: string, path: string): Record<string, unkn
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+/** While > 0, configuration warnings are not logged: a read-only look at the files (the settings backend) must not repeat them. */
+let quietDepth = 0
+function configWarn(...args: unknown[]): void {
+  if (quietDepth > 0) return
+  console.warn(...args)
+}
+
+/** Runs `run` with the configuration warnings silenced. */
+export async function withoutConfigWarnings<T>(run: () => Promise<T>): Promise<T> {
+  quietDepth++
+  try {
+    return await run()
+  } finally {
+    quietDepth--
+  }
 }
 
 /**
@@ -1406,14 +1424,14 @@ export async function readApexEntries(input: {
       content = await readFile(path, "utf-8")
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return
-      console.warn(`[apex] opencode config unreadable (${path}): ${String(error)} — ignored`)
+      configWarn(`[apex] opencode config unreadable (${path}): ${String(error)} — ignored`)
       return
     }
     let config: Record<string, unknown>
     try {
       config = parseConfigText(content, path)
     } catch (error) {
-      console.warn(`[apex] opencode config invalid (${path}): ${String(error)} — ignored`)
+      configWarn(`[apex] opencode config invalid (${path}): ${String(error)} — ignored`)
       return
     }
     const entries = apexPluginEntries(config, dirname(path))
@@ -1446,7 +1464,7 @@ export async function readApexEntries(input: {
         out.push({ path: "OPENCODE_CONFIG_CONTENT", source: "content", trusted: true, options: entries.reduce<Record<string, unknown>>((acc, e) => deepMerge(acc, e), {}), packages: apexPluginSpecs(config, resolve(input.projectDir)) })
       }
     } catch (error) {
-      console.warn(`[apex] OPENCODE_CONFIG_CONTENT unreadable: ${String(error)} — ignored`)
+      configWarn(`[apex] OPENCODE_CONFIG_CONTENT unreadable: ${String(error)} — ignored`)
     }
   }
   if (systemDir) {
@@ -1552,7 +1570,7 @@ function warnOnce(source: string, key: string, message: string): void {
   const dedupe = `${source}\u0000${key}`
   if (warnedKeys.has(dedupe)) return
   warnedKeys.add(dedupe)
-  console.warn(`[apex] config: ${message}`)
+  configWarn(`[apex] config: ${message}`)
 }
 
 function isSensitiveKey(path: string[]): boolean {
@@ -1728,7 +1746,7 @@ async function readApexFile(path: string, label: string): Promise<Record<string,
   try {
     return await loadConfigSource(path)
   } catch (error) {
-    console.warn(`[apex] config ${label} invalid (${path}): ${String(error)} — ignored`)
+    configWarn(`[apex] config ${label} invalid (${path}): ${String(error)} — ignored`)
     return {}
   }
 }
@@ -1806,6 +1824,8 @@ export interface ApexConfigLoadResult {
     /** The files whose text was read; their fingerprint at load time (see configFingerprint). */
     readonly files: readonly string[]
     readonly fingerprint: string
+    /** path → short hash of the loaded value of every key a layer set (sensitive ones included). Never shown; compared to spot changes. */
+    readonly signatures: Readonly<Record<string, string>>
   }
 }
 
@@ -2020,15 +2040,15 @@ export async function loadApexConfig(input: {
     }
     const next = attempts[index + 1]
     if (next) {
-      console.warn(`[apex] config invalid (${issues}): ${next.drop} ignored`)
+      configWarn(`[apex] config invalid (${issues}): ${next.drop} ignored`)
       dropped.push({ layer: next.drop ?? "", reason: `the configuration was invalid (${issues}); ${next.drop} ignored` })
-    } else console.warn(`[apex] config invalid even from the trusted sources (${issues}): defaults used`)
+    } else configWarn(`[apex] config invalid even from the trusted sources (${issues}): defaults used`)
   }
 
   let config: ApexConfig
   if (parsed) {
     config = parsed
-    for (const message of legacyWarnings(merged)) console.warn(message)
+    for (const message of legacyWarnings(merged)) configWarn(message)
   } else {
     // Last resort: the trusted sensitive values alone; the schema defaults if they do not validate either.
     const trustedOnly = apexConfigSchema.safeParse(trusted)
@@ -2102,6 +2122,7 @@ export async function loadApexConfig(input: {
       },
       files,
       fingerprint: configFingerprint(files),
+      signatures: Object.fromEntries(configLeaves(parsed ? merged : chosenTrusted).map(([path, value]) => [path, signatureOf(value)])),
     },
   }
 }
@@ -2117,10 +2138,10 @@ let deprecationWarned = false
 
 /** One warning per process when an opencode-apex.jsonc exists (deprecated: settings.migrate moves it). */
 function warnDeprecatedOnce(paths: { global: string; local: string }): void {
-  if (deprecationWarned) return
+  if (deprecationWarned || quietDepth > 0) return
   deprecationWarned = true
-  console.warn(
-    `[apex] opencode-apex.jsonc is deprecated (${paths.global}, ${paths.local}): still read; move its options into the apex entry of opencode.json (settings.migrate)`,
+  configWarn(
+    `[apex] opencode-apex.jsonc is deprecated (${paths.global}, ${paths.local}): still read; run /apex-config-migrate <global|project|project-file|personal> (or settings.migrate) to move it, the old file is kept as .migrated`,
   )
 }
 

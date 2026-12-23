@@ -9,7 +9,8 @@
  * core/settings-reference.ts; test/wb-settings-tui.test.ts checks that both agree.
  */
 
-export type SettingsScope = "global" | "project"
+/** `personal`: your own file for this project (2.4.15): sensitive keys can be written there. */
+export type SettingsScope = "global" | "project" | "personal"
 
 const REFERENCE_NAME = "[A-Za-z_][A-Za-z0-9_]*"
 
@@ -116,6 +117,8 @@ const BADGES: Record<string, Badge> = {
   default: { label: "default", tone: "default" },
   "opencode.json (global)": { label: "global", tone: "global" },
   "project opencode.json": { label: "project", tone: "project" },
+  "repository .opencode/apex.jsonc": { label: "repository", tone: "project" },
+  "personal project file": { label: "personal", tone: "global" },
   OPENCODE_CONFIG: { label: "OPENCODE_CONFIG", tone: "file" },
   OPENCODE_CONFIG_CONTENT: { label: "inline", tone: "file" },
   "managed config": { label: "managed", tone: "managed" },

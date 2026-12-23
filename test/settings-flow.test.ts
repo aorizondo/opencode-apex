@@ -268,7 +268,7 @@ console.log("RPC contract: every settings/callbacks/cred method is registered an
     }),
   })
   const declared = Object.keys((UI_RPC_DEFINITION as any).methods).filter((name) => /^(settings|callbacks)\.|^cred\.list$/.test(name))
-  check("every settings/callbacks/cred.list method is declared", declared.length === 10, declared)
+  check("every settings/callbacks/cred.list method is declared", declared.length === 11, declared)
   check("every declared method has a handler", declared.every((name) => typeof rpc.handlers[name] === "function"), declared.filter((n) => !rpc.handlers[n]))
 
   const createSecret = (await rpc.handlers["callbacks.create"]!({ name: "hook", secret: "shh" })) as any

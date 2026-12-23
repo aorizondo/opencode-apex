@@ -91,7 +91,7 @@ export function attachSettings(ctx: WindowCtx): void {
   const nameEditor = ctx.CreateEditor()
   const scopeValue = Store.Value<SettingsScope>("settings.scope", "global")
 
-  let scope: SettingsScope = scopeValue.Get() === "project" ? "project" : "global"
+  let scope: SettingsScope = scopeValue.Get() === "project" ? "project" : scopeValue.Get() === "personal" ? "personal" : "global"
   let rows: SettingRow[] = []
   let loadError: string | undefined
   let notice: string | undefined
@@ -271,9 +271,10 @@ export function attachSettings(ctx: WindowCtx): void {
           items: [
             { id: "global", label: "Global" },
             { id: "project", label: "Project" },
+            { id: "personal", label: "Personal" },
           ],
           value: scope,
-          onChange: (event) => setScope(event.value === "project" ? "project" : "global"),
+          onChange: (event) => setScope(event.value === "project" ? "project" : event.value === "personal" ? "personal" : "global"),
         }),
         ui.text(`${rows.length} keys · search settings for any key`, { size: 12, color: "text-weak" }),
       ]),

@@ -59,6 +59,8 @@ import { learnBlockers } from "./core/learn-librarian.js"
 import { register as registerBrowser, createDefaultBrowserConfig, type BrowserConfigShape } from "./browser.js"
 import { registerCentralRpc } from "./core/rpc.js"
 import { registerProjectTrust } from "./core/project-trust.js"
+import { rememberLoaded } from "./core/loaded-config.js"
+import { registerConfigCommands } from "./core/config-commands.js"
 import { registerSkills } from "./core/skills.js"
 import { registerHiddenCheckpoint, registerHiddenMessages } from "./core/hidden-messages.js"
 import { registerEphemeralNotes } from "./core/ephemeral-notes.js"
@@ -197,6 +199,9 @@ export default Plugin.define({
         `[apex] config: inline=${loaded.sources.inline} global=${loaded.sources.global} local=${loaded.sources.local} project=${loaded.sources.project ?? false} personal=${loaded.sources.personal ?? false} · global=${loaded.paths.global} · local=${loaded.paths.local}${loaded.explain?.project.personalFile ? ` · personal=${loaded.explain.project.personalFile}` : ""}${loaded.explain?.project.projectless ? " · no project" : ""}`,
       )
 
+      // What this load read, for settings.explain ("changed since load", core/loaded-config.ts).
+      if (loaded.explain) rememberLoaded(projectDir, { fingerprint: loaded.explain.fingerprint, signatures: loaded.explain.signatures, at: Date.now() })
+
       // The workbench of this instance: its switch and settings come from this loaded config only (never a global).
       const workbench = workbenchInstance(validatedConfig)
       // Attempt and recall recording are process-wide: one stable function, set once. It is on while any live instance
@@ -223,6 +228,9 @@ export default Plugin.define({
           yield* Effect.logWarning("[apex] repository trust: this project has no usable id, so no answer can be recorded; the repository's settings do not count")
         }
       }
+
+      // /apex-config (where each setting comes from) and /apex-config-migrate (the obsolete opencode-apex.jsonc files).
+      yield* isolate("config commands", registerConfigCommands(ctx, { directory: projectDir }))
 
       // --- Bus: feed OpenCode events into the apex event buffer ---
       yield* ctx.event.subscribe().pipe(

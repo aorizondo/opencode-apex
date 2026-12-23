@@ -662,6 +662,7 @@ export function register(
       directory,
       version: APEX_VERSION,
       projectDir: directory,
+      projectId: (ctx.location as { project?: { id?: string } }).project?.id,
       home: homedir(),
       storage: {
         get: (key) => Effect.runPromise(ctx.storage.get(key as never)) as Promise<unknown>,

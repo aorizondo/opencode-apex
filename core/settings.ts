@@ -24,22 +24,30 @@ import { dirname, join, resolve } from "node:path"
 import {
   apexConfigPaths,
   apexConfigSchema,
+  configFingerprint,
   deepMerge,
   isSensitiveConfigPath,
+  loadApexConfig,
   OPENCODE_CONFIG_FILES,
   openCodeGlobalDir,
   parseConfigText,
   readApexEntries,
+  repositoryApexFiles,
   systemConfigDir,
+  withoutConfigWarnings,
   type ApexConfigEntry,
+  type ApexConfigLoadResult,
 } from "./config.js"
+import { isProjectless, personalProjectFile, planFlatEdit } from "./project-config.js"
+import { loadedFor } from "./loaded-config.js"
 import { displayValue, isSecretSettingPath, settingEntry, settingsSchemaEntries, type SettingEntry } from "./settings-schema.js"
 import { isReferenceText } from "./settings-reference.js"
 import { apexOptionsOfText, commitEdit, locateApexEntry, planEdit, readConfigText, sha256, SettingsWriteError } from "./settings-jsonc.js"
 
 export { isReferenceText }
 
-export type SettingsScope = "global" | "project"
+/** `personal`: the person's own file for this project (`<global dir>/project/<id>/apex.jsonc`, 2.4.15). */
+export type SettingsScope = "global" | "project" | "personal"
 
 /** Promise-based key/value storage (ctx.storage in the plugin; a Map in tests). */
 export interface SettingsStorage {
@@ -49,6 +57,8 @@ export interface SettingsStorage {
 
 export interface SettingsDeps {
   readonly projectDir: string
+  /** OpenCode's project id of this location (`ctx.location.project.id`): names the personal file. */
+  readonly projectId?: string
   readonly home: string
   readonly configDir?: string
   readonly env?: Record<string, string | undefined>
@@ -117,7 +127,9 @@ interface Target {
   /** A first apex entry would be created and no source has one: the caller must pass `createEntry: true`. */
   readonly needsCreateOk: boolean
   /** The scope cannot be written: apex is not loaded from it (`no-entry`), or a candidate file does not parse. */
-  readonly refusal?: { readonly code: "no-entry" | "unparsable"; readonly message: string }
+  readonly refusal?: { readonly code: "no-entry" | "unparsable" | "no-project"; readonly message: string }
+  /** A flat apex.jsonc (the personal file): the options are the file's own keys, not a plugin entry. */
+  readonly flat?: true
 }
 
 interface PendingChange {
@@ -146,8 +158,17 @@ const PENDING_KEY = "apex:settings:pending"
 const PENDING_DEFAULT_TTL_MS = 120_000
 const MAX_ATTEMPTS = 5
 
+/** The scope a request names; anything else is `global`. */
+function scopeOf(value: unknown): SettingsScope {
+  return value === "project" ? "project" : value === "personal" ? "personal" : "global"
+}
+
 function truthy(value: string | undefined): boolean {
   return /^(1|true|yes|on)$/i.test(value ?? "")
+}
+
+function sameJson(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -397,7 +418,26 @@ export interface SettingsService {
   set(input: { scope?: SettingsScope; createEntry?: boolean; changes?: { path?: unknown; key?: unknown; value?: unknown }[] }): Promise<Record<string, unknown>>
   confirm(input: { pendingID?: unknown; nonce?: unknown }): Promise<Record<string, unknown>>
   cancel(input: { pendingID?: unknown }): Promise<Record<string, unknown>>
-  migrate(input: { scope?: SettingsScope; createEntry?: boolean }): Promise<Record<string, unknown>>
+  migrate(input: { scope?: SettingsScope | "project-file"; createEntry?: boolean }): Promise<Record<string, unknown>>
+  /** Read-only: every non-default setting with its effective value (sensitive and secret ones hidden) and the layer it comes from, what was ignored and why (2.4.15). */
+  explain(): Promise<SettingsExplanation>
+}
+
+export interface SettingsExplanation {
+  readonly project: {
+    readonly id?: string
+    readonly projectless: boolean
+    readonly personalFile?: string
+    readonly personalExists: boolean
+    readonly trust: { readonly mode: "always" | "ask"; readonly state: string; readonly hash?: string; readonly keyCount: number; readonly ignored: readonly string[]; readonly files: readonly string[] }
+  }
+  readonly layers: readonly { readonly label: string; readonly kind: string; readonly file?: string; readonly keys: number; readonly counted: boolean }[]
+  readonly settings: readonly { readonly path: string; readonly value?: unknown; readonly hidden?: true; readonly layer: string; readonly kind: string; readonly file?: string }[]
+  readonly ignored: readonly { readonly layer: string; readonly file?: string; readonly path?: string; readonly reason: string }[]
+  /** The files changed since this plugin loaded: what is listed is what the files say now; the plugin keeps running with its loaded values until it loads again. `undefined`: no load record. */
+  readonly changedSinceLoad?: boolean
+  /** Setting paths whose value differs between the load and the files now (names only). */
+  readonly changed: readonly string[]
 }
 
 /** Relative local-path package strings (`./x`) are made absolute from the config file's folder. */
@@ -420,22 +460,46 @@ export function createSettings(deps: SettingsDeps): SettingsService {
   const globalDir = openCodeGlobalDir({ home: deps.home, configDir: deps.configDir, env })
   const watcherEnabled = !(truthy(env.OPENCODE_FILEWATCHER_DISABLE) || truthy(env.OPENCODE_DISABLE_FILEWATCHER))
   const systemDir = deps.systemDir === undefined ? systemConfigDir(undefined, env) : deps.systemDir
+  const projectless = isProjectless(deps.projectId)
+  const personalFile = projectless ? undefined : personalProjectFile(globalDir, deps.projectId)
+  const repoFiles = projectless ? [] : repositoryApexFiles({ projectDir: deps.projectDir, globalRoots: systemDir ? [globalDir, systemDir] : [globalDir] })
+  const loadInput = { projectDir: deps.projectDir, home: deps.home, configDir: deps.configDir, env, systemDir, ...(deps.projectId ? { projectId: deps.projectId } : {}) }
+  /** A fresh read of every layer, without repeating the load-time warnings. */
+  const freshLoad = (): Promise<ApexConfigLoadResult> => withoutConfigWarnings(() => loadApexConfig(loadInput))
 
   /** `reload` when the config watcher is on and no changed key needs a restart; otherwise `restart`. */
-  const appliesTo = (paths: string[]): "reload" | "restart" =>
-    !watcherEnabled || paths.some((path) => settingEntry(path)?.requiresRestart === true) ? "restart" : "reload"
+  const appliesTo = (paths: string[], scope?: SettingsScope): "reload" | "restart" =>
+    // The personal file is not one of OpenCode's config files: nothing reloads apex when it changes (docs/CONFIG.md).
+    scope === "personal" || !watcherEnabled || paths.some((path) => settingEntry(path)?.requiresRestart === true) ? "restart" : "reload"
 
-  const readEntries = () => readApexEntries({ projectDir: deps.projectDir, home: deps.home, configDir: deps.configDir, env, systemDir })
+  const readEntries = () => readApexEntries({ projectDir: deps.projectDir, home: deps.home, configDir: deps.configDir, env, systemDir, projectless })
 
-  /** Layers lowest → highest, as loadApexConfig merges them. */
+  /**
+   * Layers lowest → highest, as loadApexConfig merges them: the deprecated global file, the apex entries of the OpenCode
+   * config files, the deprecated repository file, the repository's .opencode/apex.jsonc files, the personal file. The
+   * repository's layers are left out while the trust gate (`projectConfig.trust: "ask"`) does not admit them.
+   */
   async function layers(): Promise<Layer[]> {
     const out: Layer[] = []
     const globalFile = await readFileObject(paths.global)
     if (globalFile) out.push({ origin: "opencode-apex.jsonc (deprecated)", file: paths.global, raw: globalFile, trusted: true, deprecated: true, readOnly: false, project: false })
     for (const entry of await readEntries()) out.push(entryLayer(entry))
-    const localFile = await readFileObject(paths.local)
-    if (localFile) out.push({ origin: "opencode-apex.jsonc (deprecated)", file: paths.local, raw: localFile, trusted: false, deprecated: true, readOnly: false, project: true })
-    return out
+    if (!projectless) {
+      const localFile = await readFileObject(paths.local)
+      if (localFile) out.push({ origin: "opencode-apex.jsonc (deprecated)", file: paths.local, raw: localFile, trusted: false, deprecated: true, readOnly: false, project: true })
+      for (const file of repoFiles) {
+        const raw = await readFileObject(file)
+        if (raw) out.push({ origin: "repository .opencode/apex.jsonc", file, raw, trusted: false, deprecated: false, readOnly: false, project: true })
+      }
+    }
+    if (personalFile) {
+      const raw = await readFileObject(personalFile)
+      if (raw) out.push({ origin: "personal project file", file: personalFile, raw, trusted: true, deprecated: false, readOnly: false, project: false })
+    }
+    const repoLayers = out.filter((layer) => layer.project)
+    if (repoLayers.length === 0) return out
+    const state = (await freshLoad()).explain?.project.trust.state
+    return state === "pending" || state === "rejected" ? out.filter((layer) => !layer.project) : out
   }
 
   function entryLayer(entry: ApexConfigEntry): Layer {
@@ -506,6 +570,26 @@ export function createSettings(deps: SettingsDeps): SettingsService {
    * apex is loaded with (a relative path made absolute).
    */
   async function targetOf(scope: SettingsScope): Promise<Target> {
+    if (scope === "personal") {
+      if (!personalFile) {
+        return {
+          file: "",
+          pkg: "",
+          createIfMissing: false,
+          needsCreateOk: false,
+          flat: true,
+          refusal: { code: "no-project", message: "this session has no project of its own: there is no personal project file" },
+        }
+      }
+      // The personal file is its own file (a flat apex.jsonc): a first write creates it, no apex entry is involved.
+      const text = await readConfigText(personalFile)
+      if (text.trim() !== "") {
+        const errors: ParseError[] = []
+        parseJsonc(text, errors, { allowTrailingComma: true, disallowComments: false })
+        if (errors.length > 0) return { ...brokenRefusal(personalFile, { file: personalFile, pkg: "", createIfMissing: false, needsCreateOk: false }), flat: true }
+      }
+      return { file: personalFile, pkg: "", createIfMissing: true, needsCreateOk: false, flat: true }
+    }
     if (scope === "global") {
       const own = await lastEntryOf(OPENCODE_CONFIG_FILES.map((name) => join(globalDir, name)))
       if (own.broken) return brokenRefusal(own.broken, { file: own.broken, pkg: "opencode-apex", createIfMissing: false, needsCreateOk: false })
@@ -572,6 +656,19 @@ export function createSettings(deps: SettingsDeps): SettingsService {
   /** Plans the edit of a target file: the new text and the hash of the text it was made from. */
   async function planFor(target: Target, changes: { path: string[]; value: unknown }[]) {
     const before = await readConfigText(target.file)
+    if (target.flat) {
+      const flatAfter = (() => {
+        try {
+          return planFlatEdit(before, changes, (options) => {
+            const result = apexConfigSchema.safeParse(options)
+            if (!result.success) throw new Error(result.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; "))
+          })
+        } catch (error) {
+          throw new SettingsWriteError("invalid", error instanceof Error ? error.message : String(error))
+        }
+      })()
+      return { file: target.file, expectedHash: sha256(before), after: flatAfter }
+    }
     const after = planEdit(before, {
       changes,
       pluginPackage: target.pkg,
@@ -591,7 +688,8 @@ export function createSettings(deps: SettingsDeps): SettingsService {
       try {
         for (const write of writes) await commitEdit(write.file, write.expectedHash, write.after)
         for (const file of renames) {
-          if (await exists(file)) await rename(file, `${file}.migrated`)
+          // The renamed file IS the backup: an earlier backup is never overwritten.
+          if (await exists(file)) await rename(file, (await exists(`${file}.migrated`)) ? `${file}.migrated.${now()}` : `${file}.migrated`)
         }
         emit("settings.changed", { scope, paths })
       } catch (error) {
@@ -642,7 +740,7 @@ export function createSettings(deps: SettingsDeps): SettingsService {
   }
 
   /** What a pending change would replace: the current effective value (trusted layers for sensitive keys). */
-  async function diffOf(changes: PendingChange[]): Promise<Record<string, unknown>[]> {
+  async function diffOf(changes: PendingChange[], scope?: SettingsScope): Promise<Record<string, unknown>[]> {
     const all = await layers()
     return changes.map((change) => {
       const setting = settingEntry(change.path)!
@@ -661,7 +759,7 @@ export function createSettings(deps: SettingsDeps): SettingsService {
         from: show(currentValue, change.key ? undefined : setting.default),
         to: show(change.value, undefined),
         sensitive: setting.sensitive,
-        applies: appliesTo([change.path]),
+        applies: appliesTo([change.path], scope),
       }
     })
   }
@@ -669,7 +767,9 @@ export function createSettings(deps: SettingsDeps): SettingsService {
   /** Winning raw value of a path. Sensitive paths count only from trusted layers. */
   function effective(all: Layer[], path: string, sensitive: boolean): { value: unknown; layer: Layer } | null {
     let winner: { value: unknown; layer: Layer } | null = null
-    for (const layer of all) {
+    // A sensitive key: managed config (an administrator's policy) wins over the personal file, which wins over the rest.
+    const order = sensitive ? [...all.filter((layer) => layer.origin !== "managed config"), ...all.filter((layer) => layer.origin === "managed config")] : all
+    for (const layer of order) {
       const value = rawAt(layer.raw, path)
       if (value === undefined) continue
       if (sensitive && !layer.trusted) continue
@@ -719,18 +819,95 @@ export function createSettings(deps: SettingsDeps): SettingsService {
     return { changes, skipped }
   }
 
+  /**
+   * The deprecated repository file `<project>/.opencode/opencode-apex.jsonc` to its new place (2.4.15):
+   *   - `project-file`: `<project>/.opencode/apex.jsonc` (the repository layer). A missing target gets the old text as it is, comments
+   *     included; an existing target keeps its own keys and takes only the keys it lacks. Same trust as before: the file is the
+   *     repository's, its sensitive keys stay ignored.
+   *   - `personal`: the person's own file for this project. Keys the personal file already sets stay; the file is a repository's
+   *     (untrusted) text, so its sensitive keys are NOT moved into a trusted place: they are dropped with a notice.
+   * Obsolete keys are not moved. The old file is renamed to `.migrated` (never overwritten, never deleted: it is the backup),
+   * and the target keeps one `.apex.bak`. Runs only when the person asks.
+   */
+  async function migrateLegacyProject(kind: "project-file" | "personal"): Promise<Record<string, unknown>> {
+    const source = paths.local
+    const scope: SettingsScope = kind === "personal" ? "personal" : "project"
+    if (projectless) return { error: "this session has no project: there is no project file to migrate", code: "no-project" }
+    if (!(await exists(source))) return { status: "accepted", moved: [], dropped: [], refused: [], skipped: [], note: "nothing to migrate" }
+    const text = await readConfigText(source)
+    let raw: Record<string, unknown>
+    try {
+      raw = parseConfigText(text, source)
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error), code: "unparsable" }
+    }
+    const targetFile = kind === "personal" ? personalFile : join(deps.projectDir, ".opencode", "apex.jsonc")
+    if (!targetFile) return { error: "this session has no project of its own: there is no personal project file", code: "no-project" }
+    const leaves = leavesOf(raw)
+    const known = leaves.filter((leaf) => settingEntry(leaf.path))
+    const unknown = leaves.filter((leaf) => !settingEntry(leaf.path)).map((leaf) => leaf.path)
+    const sensitive = known.filter((leaf) => isSensitiveConfigPath(leaf.path)).map((leaf) => leaf.path)
+    try {
+      const before = await readConfigText(targetFile)
+      const existing = before.trim() === "" ? {} : parseConfigText(before, targetFile)
+      const skipped: string[] = []
+      let after: string
+      let moved: string[]
+      if (kind === "project-file" && before.trim() === "") {
+        // A new file: the old text as it is (comments kept).
+        after = text
+        moved = known.map((leaf) => leaf.path)
+        const result = apexConfigSchema.safeParse(raw)
+        if (!result.success) throw new SettingsWriteError("invalid", result.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; "))
+      } else {
+        const wanted = kind === "personal" ? known.filter((leaf) => !isSensitiveConfigPath(leaf.path)) : known
+        const changes: { path: string[]; value: unknown }[] = []
+        for (const leaf of wanted) {
+          if (rawAt(existing, leaf.path) !== undefined) {
+            skipped.push(leaf.path)
+            continue
+          }
+          changes.push({ path: leaf.path.split("."), value: leaf.value })
+        }
+        moved = changes.map((change) => change.path.join("."))
+        after = changes.length > 0 ? planFlatEdit(before, changes, (options) => {
+          const result = apexConfigSchema.safeParse(options)
+          if (!result.success) throw new Error(result.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; "))
+        }) : before
+      }
+      const writes = after !== before ? [{ file: targetFile, expectedHash: sha256(before), after }] : []
+      scheduleWrite(scope, moved, writes, [source])
+      return {
+        status: "accepted",
+        target: targetFile,
+        moved,
+        dropped: kind === "personal" ? [...unknown, ...sensitive] : unknown,
+        refused: [],
+        skipped,
+        note: [
+          kind === "personal" && sensitive.length > 0 ? "sensitive keys of a repository file are not moved into your personal file: set them there yourself if you want them" : undefined,
+          skipped.length > 0 ? "keys the target already sets were kept as they are" : undefined,
+          `the old file is renamed to ${source}.migrated (your backup)`,
+        ].filter(Boolean).join("; "),
+      }
+    } catch (error) {
+      const code = error instanceof SettingsWriteError ? error.code : "error"
+      return { error: error instanceof Error ? error.message : String(error), code }
+    }
+  }
+
   return {
     async schema() {
       return {
         entries: settingsSchemaEntries(),
         sections: [...new Set(settingsSchemaEntries().map((entry) => entry.section))],
         watcher: { enabled: watcherEnabled, applies: watcherEnabled ? "reload" : "restart" },
-        files: { global: paths.global, local: paths.local },
+        files: { global: paths.global, local: paths.local, ...(personalFile ? { personal: personalFile } : {}) },
       }
     },
 
     async get(input) {
-      const scope: SettingsScope = input?.scope === "project" ? "project" : "global"
+      const scope: SettingsScope = scopeOf(input?.scope)
       const all = await layers()
       const target = await targetOf(scope)
       const entries: SettingsEntryView[] = settingsSchemaEntries().map((setting) => {
@@ -783,14 +960,15 @@ export function createSettings(deps: SettingsDeps): SettingsService {
           needsCreateOk: target.needsCreateOk,
           ...(target.refusal ? { refused: target.refusal } : {}),
         },
-        deprecated: { global: (await readFileObject(paths.global)) ? paths.global : null, local: (await readFileObject(paths.local)) ? paths.local : null },
+        deprecated: { global: (await readFileObject(paths.global)) ? paths.global : null, local: !projectless && (await readFileObject(paths.local)) ? paths.local : null },
+        project: { ...(deps.projectId ? { id: deps.projectId } : {}), projectless, ...(personalFile ? { personalFile } : {}) },
         watcher: { enabled: watcherEnabled, applies: watcherEnabled ? "reload" : "restart" },
         entries,
       }
     },
 
     async set(input) {
-      const scope: SettingsScope = input?.scope === "project" ? "project" : "global"
+      const scope: SettingsScope = scopeOf(input?.scope)
       const list = Array.isArray(input?.changes) ? input.changes : []
       if (list.length === 0) return { error: "no changes", code: "empty" }
       const seen = new Set<string>()
@@ -848,7 +1026,7 @@ export function createSettings(deps: SettingsDeps): SettingsService {
           pendingID: created.id,
           nonce: created.nonce,
           expiresAt: created.expiresAt,
-          changes: await diffOf(sensitive),
+          changes: await diffOf(sensitive, scope),
           note: "confirm with settings.confirm; the nonce is returned only in this reply",
         }
       }
@@ -856,7 +1034,7 @@ export function createSettings(deps: SettingsDeps): SettingsService {
       return {
         status: pending ? "pending" : "accepted",
         accepted: free.map((change) => change.path),
-        applies: appliesTo(free.map((change) => change.path).concat(sensitive.map((change) => change.path))),
+        applies: appliesTo(free.map((change) => change.path).concat(sensitive.map((change) => change.path)), scope),
         pending,
       }
     },
@@ -906,7 +1084,7 @@ export function createSettings(deps: SettingsDeps): SettingsService {
         await saveState(fresh)
         const changed = [...new Set(changes.map((change) => change.path))]
         scheduleWrite(pending.scope, changed, write ? [write] : [], pending.renameAfter)
-        return { status: "accepted", changed, applies: appliesTo(changed) }
+        return { status: "accepted", changed, applies: appliesTo(changed, pending.scope) }
       } finally {
         claimed.delete(id)
       }
@@ -921,8 +1099,57 @@ export function createSettings(deps: SettingsDeps): SettingsService {
       return { status: "cancelled" }
     },
 
+    async explain() {
+      const fresh = await freshLoad()
+      const e = fresh.explain!
+      const entries = settingsSchemaEntries()
+      const entryOf = (path: string) => {
+        let best: SettingEntry | undefined
+        for (const entry of entries) if ((path === entry.path || path.startsWith(`${entry.path}.`)) && (!best || entry.path.length > best.path.length)) best = entry
+        return best
+      }
+      const settings: SettingsExplanation["settings"][number][] = []
+      for (const origin of e.origins) {
+        const entry = entryOf(origin.path)
+        const actual = rawAt(fresh.raw?.merged, origin.path)
+        // Only what differs from the default: a key set to its own default value is not a setting worth listing.
+        if (entry && entry.path === origin.path && sameJson(actual, entry.default)) continue
+        const secret = entry?.secret === true || isSecretSettingPath(origin.path)
+        settings.push({
+          path: origin.path,
+          ...(origin.hidden || secret ? { hidden: true as const } : { value: origin.value }),
+          layer: origin.layer,
+          kind: origin.kind,
+          ...(origin.file ? { file: origin.file } : {}),
+        })
+      }
+      const loaded = loadedFor(deps.projectDir)
+      const changed: string[] = []
+      if (loaded) {
+        const paths = new Set([...Object.keys(loaded.signatures), ...Object.keys(e.signatures)])
+        for (const path of paths) if (loaded.signatures[path] !== e.signatures[path]) changed.push(path)
+      }
+      const trust = e.project.trust
+      return {
+        project: {
+          ...(e.project.id ? { id: e.project.id } : {}),
+          projectless: e.project.projectless,
+          ...(e.project.personalFile ? { personalFile: e.project.personalFile } : {}),
+          personalExists: e.project.personalExists,
+          trust: { mode: trust.mode, state: trust.state, ...(trust.hash ? { hash: trust.hash } : {}), keyCount: trust.keys.length, ignored: trust.ignored, files: trust.files },
+        },
+        layers: e.layers,
+        settings,
+        ignored: e.ignored,
+        ...(loaded ? { changedSinceLoad: loaded.fingerprint !== e.fingerprint } : {}),
+        changed,
+      }
+    },
+
     async migrate(input) {
-      const scope: SettingsScope = input?.scope === "project" ? "project" : "global"
+      const legacyTo = (input as { scope?: unknown })?.scope
+      if (legacyTo === "project-file" || legacyTo === "personal") return migrateLegacyProject(legacyTo)
+      const scope: SettingsScope = scopeOf(input?.scope)
       const source = scope === "global" ? paths.global : paths.local
       if (!(await exists(source))) return { status: "accepted", moved: [], dropped: [], refused: [], skipped: [], note: "nothing to migrate" }
       let raw: Record<string, unknown>
@@ -977,7 +1204,7 @@ export function createSettings(deps: SettingsDeps): SettingsService {
             renameAfter: keepSource ? [] : [source],
             createEntry: input?.createEntry === true,
           })
-          pending = { pendingID: created.id, nonce: created.nonce, expiresAt: created.expiresAt, changes: await diffOf(sensitiveResolved.changes) }
+          pending = { pendingID: created.id, nonce: created.nonce, expiresAt: created.expiresAt, changes: await diffOf(sensitiveResolved.changes, scope) }
         }
         scheduleWrite(scope, movedFree, write ? [write] : [], pending || keepSource ? [] : [source])
         return {
