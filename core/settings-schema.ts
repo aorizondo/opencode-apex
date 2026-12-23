@@ -169,6 +169,7 @@ const DESCRIPTIONS: Record<string, string> = {
   "swarm.explore.rate": "Share of tasks sent to explore (0 to 1)",
   "idleCompact.afterMinutes": "Idle minutes before a root session is compacted",
   "idleCompact.minContextTokens": "Min context tokens before idle compaction runs",
+  "swarm.compactionAgent": "Run OpenCode's compaction agent on the fast tier unless you gave it a model",
   "memorySync.repo": "Git repo that holds the shared memory (git@, ssh://, https:// without credentials)",
   "memorySync.branch": "Branch of the memory repo",
   "memorySync.dir": "Folder of the repo that holds the wiki",

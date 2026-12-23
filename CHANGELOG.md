@@ -5,6 +5,11 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+OpenCode's `compaction` agent can use the fast tier.
+
+### Added
+- `swarm.compactionAgent` (opt-in, own key): OpenCode's `compaction` agent runs on the `fast` tier when you gave it no model. See [docs/SWARM.md](docs/SWARM.md#the-compaction-agent-swarmcompactionagent-opt-in).
+
 ## [2.4.8] — 2026-12-23
 
 `swarm.safeDefaults` (opt-in): the permissions worth having come with the plugin, instead of being copied into opencode.json. The advisor and the librarian stay locked even with the guard off.

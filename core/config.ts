@@ -650,6 +650,9 @@ const swarmConfigSchema = z.object({
   // Safe defaults (core/safe-defaults.ts): the permissions the maintainer tuned by hand, shipped with the plugin. Opt-in in
   // 2.4.8, on by default in 2.5.0. Global config only (SENSITIVE_CONFIG_PATHS).
   safeDefaults: z.boolean().default(false),
+  // The agent OpenCode calls `compaction` (it writes the summaries OpenCode itself decides on) runs on the `fast` tier unless
+  // the person gave it a model. Opt-in and its own key: safeDefaults is about permissions, and a model change is a cost choice.
+  compactionAgent: z.boolean().default(false),
   // Lo que guarda el orquestador; por defecto <XDG_STATE_HOME>/opencode/apex-swarm.json.
   stateFile: z.string().optional(),
   // Low-risk exploration (METRICS §7, F4): sends a share of `low` delegations to the next candidate. Off by default.
