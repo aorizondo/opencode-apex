@@ -243,5 +243,21 @@ console.log("\n## Hook wiring: roles → safe defaults, after the lane")
   check("fixer: rm -rf asks after the lane", f.effect === "ask")
 }
 
+console.log("\n## Other spellings of a destructive command")
+{
+  const bad = ["rm -rf x","/bin/rm -rf x","/usr/bin/rm -r x","rm -f -r x","rm x -rf","rm -v -rf x","rm -rfv x","rm --recursive --force x","rm --force --recursive x","rm  -rf x","\\rm -rf x","command rm -rf x","env A=1 rm -rf x","FOO=1 /bin/rm -rf x","timeout 5 rm -rf x","sudo -n ls","/usr/bin/sudo ls","git -C /x reset --hard","git push origin +main","git push --force-with-lease","git push -f","find . -delete","find . -exec rm -rf {} +","xargs rm -rf","xargs -0 -n1 rm -rf","bash -c 'cd /x && rm -rf y'","bash -lc \"rm -rf y\"","eval rm -rf x","shred -u f","truncate -s 0 f","chmod 777 -R x","chown -R a x","killall node","kill -9 1","npm publish","docker system prune -af","docker volume rm x","git branch -D x","git clean -fd","git checkout -- .","dd if=/dev/zero of=/dev/sda","mkfs.ext4 /dev/sda","> /dev/sda","crontab -r","systemctl stop x"]
+  const missed = bad.filter((command) => SD.destructivePattern(command) === undefined)
+  check("a path in front, split or moved flags, wrappers, find, sh -c: all ask", missed.length === 0, missed)
+  const fine = ["rm x","rm -f x","ls -r","git status","git push","git commit -m 'rm -rf x'","grep -rn 'sudo ' .","echo rm -rf x","find . -name x","npm run build","node -e 1","bash script.sh","kubectl get pods","git log --grep='rm -rf'","rm -i a","bun test","cat skill -x"]
+  const extra = fine.filter((command) => SD.destructivePattern(command) !== undefined)
+  check("harmless commands, and text that only mentions one, do not", extra.length === 0, extra)
+  check("a piped interpreter with its path asks too", SD.pipedDownload(["curl x", "/bin/sh"]) && SD.pipedDownload(["/usr/bin/curl x", "sh"]) && !SD.pipedDownload(["curl x", "jq ."]))
+  for (const long of ["env ".repeat(20_000), "A=1 ".repeat(20_000), "xargs -a ".repeat(10_000), "rm " + "-f ".repeat(20_000), "find " + "x -exec ".repeat(10_000), "timeout - ".repeat(10_000), "nice ".repeat(20_000) + "-n"]) {
+    const t = performance.now()
+    SD.destructivePattern(long)
+    check(`a hostile command does not block: ${long.slice(0, 12)}…`, performance.now() - t < 300, performance.now() - t)
+  }
+}
+
 console.log(`\n${passed} ok, ${failed} fallos`)
 if (failed) process.exit(1)

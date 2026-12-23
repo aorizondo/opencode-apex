@@ -24,7 +24,7 @@
  */
 
 import { insideDir } from "./temp-access.js"
-import { DESTRUCTIVE_SHELL } from "./swarm-policy.js"
+import { DESTRUCTIVE_SHELL, withoutBinDir, withoutGitDir } from "./swarm-policy.js"
 import { personVerdict, wildcardMatch, type PersonRules } from "./person-rules.js"
 import type { ApexConfig } from "./config.js"
 
@@ -71,26 +71,59 @@ export function withSafeSettings(config: ApexConfig, raw: { merged: Record<strin
 // Shell
 // ---------------------------------------------------------------------------
 
-/** Commands that put their argument command in front of the rules: `FOO=1 rm -rf x`, `nohup rm -r x`, `xargs rm -rf`. */
-const WRAPPERS = /^(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S*|env|nohup|time|command|exec|xargs(?:\s+-\S+)*|nice(?:\s+-n\s*\d+)?|ionice(?:\s+-\S+(?:\s+\d+)?)*)\s+)+/
+/** Commands that put their argument command in front of the rules: `FOO=1 rm -rf x`, `nohup rm -r x`, `timeout 5 rm -r x`. */
+const WRAPPERS =
+  /^(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S*|env(?:\s+-\S+)*|nohup|time|command|builtin|exec|eval|setsid|xargs(?:\s+-\S+(?:\s+\d+)?)*|timeout(?:\s+-\S+)*\s+[\d.]+[smhd]?|stdbuf(?:\s+-\S+)*|nice(?:\s+-n\s*-?\d+)?|ionice(?:\s+-\S+(?:\s+\d+)?)*)\s+)+/
 /** `sh -c 'body'`, `bash -lc "body"`: the body runs commands the scanner does not split. */
 const SHELL_C = /^(?:ba|z|da|k)?sh\s+-[a-z]*c\s+(?:'([^']*)'|"([^"]*)")\s*$/
+/** `find … -exec rm -rf {} +`: the command find runs. */
+const FIND_EXEC = /\s-(?:exec|execdir|ok|okdir)\s+(.+?)(?:\s+(?:\\;|;|\+)|$)/
 
-/** The command as the destructive patterns should see it: wrappers stripped, `sh -c` bodies split into commands. */
+/**
+ * One spelling per command: no wrapper in front, no `\rm`, no `/bin/` or `/usr/bin/`, no `git -C dir`, single spaces (only
+ * when nothing is quoted: spaces inside quotes are text).
+ */
+function plain(command: string): string {
+  let out = command.trim()
+  if (!/['"]/.test(out)) out = out.replace(/\s+/g, " ")
+  for (let last = ""; last !== out; ) {
+    last = out
+    out = withoutGitDir(withoutBinDir(out.replace(/^\\(?=[a-z])/, "").replace(WRAPPERS, "")))
+  }
+  return out
+}
+
+/** The commands the destructive patterns should see: the plain form, a `sh -c` body split in commands, what find runs. */
 function shellForms(command: string): string[] {
-  const forms: string[] = [command]
-  const bare = command.replace(WRAPPERS, "")
-  if (bare !== command) forms.push(bare)
-  const inner = SHELL_C.exec(bare)
+  const forms = [command, plain(command)]
+  const inner = SHELL_C.exec(forms[1]!)
   const body = inner?.[1] ?? inner?.[2]
-  if (body) for (const part of body.split(/\s*(?:&&|\|\||;|\|)\s*/)) if (part) forms.push(part.replace(WRAPPERS, ""))
+  if (body) for (const part of body.split(/\s*(?:&&|\|\||;|\||\n)\s*/)) if (part) forms.push(plain(part))
+  for (const form of [...forms]) {
+    const run = form.startsWith("find ") ? FIND_EXEC.exec(form)?.[1] : undefined
+    if (run) forms.push(plain(run))
+  }
   return forms
 }
+
+/** What a wildcard cannot say: a flag anywhere among the arguments (`rm x -rf`, `rm -f -r x`), or one of a family. */
+const DESTRUCTIVE_FORMS: readonly (readonly [RegExp, string])[] = [
+  [/^rm\s(?:.*\s)?(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)(?:\s|$)/s, "rm -r *"],
+  [/^chmod\s(?:.*\s)?(?:-[a-zA-Z]*R[a-zA-Z]*|--recursive)(?:\s|$)/s, "chmod -R *"],
+  [/^git push\s(?:.*\s)?\+\S/s, "git push +ref"],
+  [/^find\s.*\s-delete(?:\s|$)/s, "find -delete"],
+  [/^(?:shred|truncate|killall|shutdown|reboot|poweroff|wipefs|mkswap)(?:\s|$)/, "destroys or stops"],
+  [/^docker (?:volume rm|(?:system|volume|image|container|network|builder) prune)(?:\s|$)/, "docker prune or volume rm"],
+  [/^crontab\s+(?:.*\s)?-r(?:\s|$)/, "crontab -r"],
+  [/^systemctl\s(?:.*\s)?(?:stop|disable|mask)(?:\s|$)/, "systemctl stop"],
+  [/^(?:>|.*\s>)\s*\/dev\/(?:sd|nvme|vd|hd|mmcblk)/s, "write to a disk device"],
+]
 
 /** The destructive pattern a shell command hits, if any. */
 export function destructivePattern(command: string): string | undefined {
   for (const form of shellForms(command)) {
     for (const pattern of DESTRUCTIVE_SHELL) if (wildcardMatch(form, pattern)) return pattern
+    for (const [test, name] of DESTRUCTIVE_FORMS) if (test.test(form)) return name
   }
   return undefined
 }
@@ -109,7 +142,9 @@ const SUBSTITUTED_DOWNLOAD = /(?:^|\s)(?:eval|source|\.|(?:ba|z|da)?sh(?:\s+-[a-
  */
 export function pipedDownload(resources: readonly string[]): boolean {
   if (resources.some((resource) => SUBSTITUTED_DOWNLOAD.test(resource))) return true
-  return resources.length > 1 && resources.some((r) => DOWNLOADER.test(r)) && resources.some((r) => STDIN_INTERPRETER.test(r.trim()))
+  if (resources.length < 2) return false
+  const forms = resources.map((resource) => plain(resource).replace(/^(sudo(?:\s+-\S+)*\s+)?(?:\/usr\/bin|\/bin|\/usr\/local\/bin)\//, "$1"))
+  return forms.some((form) => DOWNLOADER.test(form)) && forms.some((form) => STDIN_INTERPRETER.test(form))
 }
 
 // ---------------------------------------------------------------------------
