@@ -5,6 +5,21 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.8] — 2026-12-23
+
+`swarm.safeDefaults` (opt-in): the permissions worth having come with the plugin, instead of being copied into opencode.json. The advisor and the librarian stay locked even with the guard off.
+
+### Added
+- `swarm.safeDefaults` (default `false`, global config only: a repository can neither turn it on nor off). With it, every swarm agent asks before `external_directory` (OpenCode's temp dir stays free), before the destructive shell commands (`rm -rf`, `sudo`, `chmod -R`, `chown`, `dd`, `mkfs`, destructive git, `publish`, `docker system prune`, `kill`, `pkill`; the git ones extend `GIT_DESTRUCTIVE`) and before an MCP tool that writes (one rule for all servers: by the verb in the tool's name, since OpenCode does not hand the MCP annotations to plugins; unknown verbs ask; reads are free; apex's own servers are left alone). It only raises `allow` to `ask`. An explicit rule of the person in their global OpenCode config wins; a blanket `shell: allow` does not count. It also fills in, only for the keys the person did not set: `swarm.strictLanes` `true`, `advisor.timeoutMs` 45000, `advisor.conversationMessages` 5, `advisor.actions` `["shell", "execute", "write", "edit", "external_directory"]`. See [docs/SWARM.md](docs/SWARM.md#safe-defaults-swarmsafedefaults-opt-in-in-248).
+- A download run by an interpreter (`curl x | sh`, `eval "$(curl …)"`) asks. OpenCode splits a pipeline into one resource per command, so a pattern like `curl * | *` can never match; the check looks at the call's resources together.
+- `/apex-swarm permissions [agent]`: what each swarm agent may do on sample calls, and which layer decides (your rule, the role lane, an apex safe default, the temp dir).
+
+### Fixed
+- The advisor and the librarian could run with the person's whole permission set when the guard was off (`modules.guard: false`) or only reporting (`guard.mode: "report"`): OpenCode appends global rules after the plugin's own, so a global `shell: allow` beat their built-in `deny *` and nothing lowered it. A hook now applies their built-in rules (and the person's own `guard.agents`) whenever the guard is not enforcing. With the guard enforcing, as by default, nothing changes: it already lowered that allow.
+
+### Changed
+- `researcher` first checks how the project uses a library before recommending; `build` sends a question that mixes local code and external docs to `researcher` alone, and continues the `researcher` session already open on a topic (passing the paths `explore` found) when `explore` asks for outside research.
+
 ## [2.4.7] — 2026-12-23
 
 The stuck watcher sees stalled subagents: a child that stopped without a report, a session that did not go on after a compaction, an orchestrator that did not react to its children. It runs in the modes it already had.

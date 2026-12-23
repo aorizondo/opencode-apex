@@ -35,7 +35,9 @@ import { emit as busEmit } from "./core/bus.js"
 import { opencodeBusPayload } from "./core/event-privacy.js"
 import { register as registerRedact, createDefaultRedactConfig, type RedactConfig } from "./redact.js"
 import { register as registerCred, createDefaultCredConfig, type CredConfig } from "./cred.js"
-import { register as registerExtras, registerCredentialUseGuard } from "./extras.js"
+import { register as registerExtras, registerCredentialUseGuard, AST_GREP_SERVER, CREDENTIAL_USE_SERVER } from "./extras.js"
+import { withSafeSettings } from "./core/safe-defaults.js"
+import { parsePersonRules, readPersonConfigDocs, NO_PERSON_RULES } from "./core/person-rules.js"
 import { register as registerAgentRequest } from "./agent-request.js"
 import { register as registerSwarm, ROLES as SWARM_ROLES } from "./swarm.js"
 import { technicalSpecs } from "./core/advisor-failover.js"
@@ -50,6 +52,7 @@ import { registerSilentSentinel } from "./core/silent-sentinel.js"
 import { registerPlanPath } from "./core/plan-path.js"
 import { registerNotes } from "./core/notes.js"
 import { register as registerGuard, createDefaultGuardConfig, reportToolVisible, type GuardConfigShape } from "./guard.js"
+import { registerHelperLock } from "./core/helper-lock.js"
 import { mergeGuardAgents } from "./core/guard.js"
 import { learnBlockers } from "./core/learn-librarian.js"
 import { register as registerBrowser, createDefaultBrowserConfig, type BrowserConfigShape } from "./browser.js"
@@ -63,7 +66,7 @@ import { compatibilityWarnings, isolate } from "./core/compat.js"
 import { registerTempAccess } from "./core/temp-access.js"
 import { registerGrants } from "./core/grants.js"
 import { defaultGrantsConfig } from "./core/config.js"
-import { register as registerEndpoints } from "./endpoints.js"
+import { register as registerEndpoints, MCP_SERVER as APEX_MCP_SERVER } from "./endpoints.js"
 import { register as registerTour } from "./tour.js"
 import { register as registerMemory, memoryOrdersFor } from "./memory.js"
 import { setMemoryOrdersProvider } from "./core/memory-track.js"
@@ -80,7 +83,7 @@ import { enableStats } from "./core/tour-stats.js"
 const SWARM_SUBAGENTS = SWARM_ROLES.filter((role) => role.mode === "subagent").map((role) => role.id)
 
 // Plugin version
-const VERSION = "2.4.7"
+const VERSION = "2.4.8"
 
 interface ModuleConfigs {
   redact: RedactConfig & { enabled: boolean }
@@ -178,12 +181,14 @@ export default Plugin.define({
                 config: apexConfigSchema.parse({}) as ApexConfig,
                 sources: { inline: false, global: false, local: false },
                 paths: { global: "", local: "" },
+                raw: undefined,
               }),
             ),
           ),
         ),
       )
-      const validatedConfig = loaded.config
+      // `swarm.safeDefaults` fills in the settings the person did not set (core/safe-defaults.ts); without it, the config as loaded.
+      const validatedConfig = withSafeSettings(loaded.config, loaded.raw)
       yield* Effect.logInfo(
         `[apex] config: inline=${loaded.sources.inline} global=${loaded.sources.global} local=${loaded.sources.local} · global=${loaded.paths.global} · local=${loaded.paths.local}`,
       )
@@ -288,8 +293,16 @@ export default Plugin.define({
       // On by default since 2.0; `"modules": { "plan": false }` turns it off.
       const planOn = validatedConfig.modules?.plan ?? true
       if (swarmOn) {
+        // The person's own permission rules, read once and only for the safe defaults (core/person-rules.ts).
+        const person = validatedConfig.swarm?.safeDefaults
+          ? yield* Effect.tryPromise(() => readPersonConfigDocs({ home })).pipe(
+              Effect.map(parsePersonRules),
+              Effect.catch(() => Effect.succeed(NO_PERSON_RULES)),
+            )
+          : NO_PERSON_RULES
         yield* isolate("swarm", registerSwarm(ctx, {
           config: validatedConfig.swarm ?? {},
+          safe: { person, ownServers: [APEX_MCP_SERVER, AST_GREP_SERVER, CREDENTIAL_USE_SERVER] },
           modules: {
             events: moduleConfigs.events.enabled,
             endpoints: validatedConfig.modules?.endpoints ?? true,
@@ -371,6 +384,10 @@ export default Plugin.define({
           // Only the rules the person wrote decide whether the report tool is offered (see reportToolVisible).
           userAgents: validatedConfig.guard?.agents ?? {},
         })
+      }
+      // The advisor and the librarian are locked even when the guard is off or only reports (core/helper-lock.ts).
+      if (!moduleConfigs.guard.enabled || moduleConfigs.guard.mode !== "enforce") {
+        yield* isolate("helper lock", registerHelperLock(ctx, moduleConfigs.guard))
       }
 
       // Después del guard (sus deny se respetan) y antes del advisor (no ve lo ya resuelto).

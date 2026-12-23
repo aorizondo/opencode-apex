@@ -647,6 +647,9 @@ const swarmConfigSchema = z.object({
   autoAllow: z.boolean().default(true),
   // Carriles estrictos: oracle sin web y la shell de git-ops solo con git, gh, consultas de paquetes e inspección.
   strictLanes: z.boolean().default(false),
+  // Safe defaults (core/safe-defaults.ts): the permissions the maintainer tuned by hand, shipped with the plugin. Opt-in in
+  // 2.4.8, on by default in 2.5.0. Global config only (SENSITIVE_CONFIG_PATHS).
+  safeDefaults: z.boolean().default(false),
   // Lo que guarda el orquestador; por defecto <XDG_STATE_HOME>/opencode/apex-swarm.json.
   stateFile: z.string().optional(),
   // Low-risk exploration (METRICS §7, F4): sends a share of `low` delegations to the next candidate. Off by default.
@@ -1371,6 +1374,7 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   "events.server",
   "events.tools",
   "swarm.autoAllow",
+  "swarm.safeDefaults",
   "swarm.fallbackProviders",
   "swarm.stateFile",
   "browser.cdpUrl",
@@ -1583,6 +1587,12 @@ export interface ApexConfigLoadResult {
   readonly config: ApexConfig
   readonly sources: { readonly inline: boolean; readonly global: boolean; readonly local: boolean }
   readonly paths: { readonly global: string; readonly local: string }
+  /**
+   * The layers as the user wrote them, before zod fills in defaults (zod hides whether a key was set; `safeDefaults`
+   * needs to know). `merged` is what was validated; `global` every key from the trusted sources only (the person's own
+   * files, never a repository).
+   */
+  readonly raw?: { readonly merged: Record<string, unknown>; readonly global: Record<string, unknown> }
 }
 
 /**
@@ -1635,7 +1645,8 @@ export async function loadApexConfig(input: {
 
   // Trusted apex entries (global opencode.json(c), OPENCODE_CONFIG, OPENCODE_CONFIG_CONTENT, managed) and the
   // deprecated global file: the only source of sensitive keys.
-  const trusted = pickSensitive(trustedEntries.reduce((acc, entry) => deepMerge(acc, entry.options), globalFile))
+  const trustedAll = trustedEntries.reduce((acc, entry) => deepMerge(acc, entry.options), globalFile)
+  const trusted = pickSensitive(trustedAll)
 
   type Layer = { kind: "global" | "entry" | "inline" | "local"; raw: Record<string, unknown>; expand: boolean; untrusted: boolean; label: string }
   const layers: Layer[] = [{ kind: "global", raw: globalFile, expand: true, untrusted: false, label: paths.global }]
@@ -1709,6 +1720,7 @@ export async function loadApexConfig(input: {
       local: kept.some((layer) => layer.kind === "local") && Object.keys(localRaw).length > 0,
     },
     paths,
+    raw: { merged: parsed ? merged : trusted, global: trustedAll },
   }
 }
 

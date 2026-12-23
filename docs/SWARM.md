@@ -204,6 +204,54 @@ commands. Force-push, `reset --hard`, `clean`, `rebase` and the other destructiv
 "swarm": { "strictLanes": true }
 ```
 
+### Safe defaults (`swarm.safeDefaults`, opt-in in 2.4.8)
+
+The permissions a careful person tunes by hand in `opencode.json`, shipped with the plugin. Off by default in 2.4.8 (it
+comes on by default in 2.5.0). One switch, **global config only**: a repository's config can neither turn it on nor off.
+
+```jsonc
+"swarm": { "safeDefaults": true }
+```
+
+For every swarm agent (the roles in the table above) it only ever raises `allow` to `ask`; it never lowers a rule, and a
+`deny` or `ask` of yours is left as it is:
+
+| What | Asks | Free |
+| --- | --- | --- |
+| `external_directory` | any path outside the project | OpenCode's temp dir (`<tmp>/opencode`, [core/temp-access.ts](../core/temp-access.ts)) |
+| Shell | `rm -rf`/`-fr`/`-r`/`-R`, `sudo`, `chmod -R`, `chown`, `dd`, `mkfs`, `git push --force`, `reset --hard`, `clean`, `rebase`, `branch -D`…, `npm`/`pnpm`/`yarn`/`bun publish`, `docker system prune`, `kill`, `pkill`, and a **download run by an interpreter** | everything else, as before |
+| MCP tool | one whose name has a writing verb (`send`, `create`, `update`, `delete`, `edit`, `archive`, `move`, `set`, `mark`, `invite`…), or no known verb | one with only reading verbs (`get`, `list`, `search`, `read`, `find`, `fetch`, `view`, `describe`, `status`…) |
+
+How the cases are seen:
+
+- **Compound commands.** OpenCode's scanner splits a command line into one resource per command: `a && rm -rf b` reaches the
+  rules as `a` and `rm -rf b`, so the destructive pattern matches. `FOO=1 rm -rf x`, `nohup`, `xargs`, `time` and the body of
+  `sh -c '…'` are looked through; `echo $(rm -rf x)` yields the inner command as its own resource.
+- **`curl x | sh` cannot be matched by a pattern**: a pipeline is split too, so `curl * | *` never sees the pipe (`curl x` and `sh`
+  arrive as two resources). The call as a whole is checked instead: a downloader (`curl`, `wget`) plus an interpreter that reads
+  stdin (`sh`, `bash`, `zsh`, `python -`, `node`…) in the same call asks, and so does `eval "$(curl …)"` or `bash <(curl …)`.
+  `curl x; sh` asks too (the cautious side). A plain `curl url` or `bash script.sh` is free.
+- **MCP tools.** The tool's annotation (`readOnlyHint`, `destructiveHint`) is not given to plugins (OpenCode reads
+  `readOnlyHint` only to mark a tool idempotent for Code Mode, and `idempotentHint` sets that too), so the verb decides, and a writing
+  verb anywhere in the name wins (`mark_read` writes). The permission action is `<server>_<tool>` with resource `*`; a call from
+  inside Code Mode (`tools.server.tool` in `execute`) asks for exactly the same, so both are covered. apex's own MCP servers
+  (`apex`, `ast-grep`, `credential-use`) are left to you.
+- **Your rule wins.** A rule you wrote in your global OpenCode config (`opencode.json`, `OPENCODE_CONFIG`,
+  `OPENCODE_CONFIG_CONTENT`, the managed config) that is aimed at the thing (`"rm -rf node_modules": "allow"`,
+  `beeper_send_message: "allow"`, `docs_*: "allow"`, `external_directory: {"/home/me/shared/**": "allow"}`) beats the default, for
+  `allow`, `ask` and `deny` alike. A blanket `shell: allow` or `"*": allow` does not count: tempering that is what the switch is
+  for. A repository's `opencode.json` never counts. Not seen: approvals saved with "Allow always" (they ask again) and the
+  frontmatter of `agents/*.md`.
+- An `ask` goes to the [advisor](ADVISOR.md) first, as always, and to you when it does not decide. With `advisor.actions` set (see
+  below) the advisor only judges those actions, so an MCP ask goes straight to you.
+
+The switch also fills in, **only for the keys you did not set**: `swarm.strictLanes` counts as `true` (unless your own global
+config says `false`), and `advisor.timeoutMs` 45000, `advisor.conversationMessages` 5, `advisor.actions`
+`["shell", "execute", "write", "edit", "external_directory"]`.
+
+`/apex-swarm permissions [agent]` prints, per agent, the effect of sample calls and which layer decides (your rule, the role lane,
+an apex safe default, the temp dir).
+
 ## When a subagent needs something
 
 A subagent never asks the user or another agent, and never works around a denied call. When it cannot finish
