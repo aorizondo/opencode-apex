@@ -116,8 +116,11 @@ function pathSegments(path: string): string[] {
   return path.split(/[\\/]+/).filter((segment) => segment.length > 0)
 }
 
+/** The OS user, the host and the home directory's segments: read once (the getter runs on every redaction call). */
+let staticNames: Set<string> | undefined
 function machineNames(): Set<string> {
-  const names = new Set<string>(projectNames)
+  if (staticNames) return staticNames
+  const names = new Set<string>()
   const add = (value: string | undefined) => {
     if (value) names.add(value.toLowerCase())
   }
@@ -136,12 +139,13 @@ function machineNames(): Set<string> {
   } catch {
     // idem
   }
-  return names
+  return (staticNames = names)
 }
 
 /** Why a value must not be masked (it names this machine or project), or undefined when it may be a secret. */
 export function notSecretReason(value: string): string | undefined {
-  return machineNames().has(value.toLowerCase()) ? "equals the OS username, the hostname or a home/project path segment" : undefined
+  const lower = value.toLowerCase()
+  return machineNames().has(lower) || projectNames.has(lower) ? "equals the OS username, the hostname or a home/project path segment" : undefined
 }
 
 /** entry+field already warned about: once per process, never the value. */
