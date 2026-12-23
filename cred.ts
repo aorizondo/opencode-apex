@@ -28,6 +28,10 @@ import type { CredConfig } from "./core/config.js"
 import { gaugeStat } from "./core/tour-stats.js"
 import { isolate } from "./core/compat.js"
 import { registerEnvInject } from "./core/env-inject.js"
+import { createMirror, ENV_RPC_DEFINITION, MIRROR_STORAGE_KEY, openMirrorDb, type MirrorState } from "./core/env-mirror.js"
+import { opencodeDbPath } from "./core/opencode-db.js"
+import { hostHas } from "./core/compat.js"
+import { pluginLog } from "./core/plugin-log.js"
 import { ENV_FIELD } from "./core/env-secrets.js"
 import { redactProtects } from "./redact.js"
 import { createHostFlag } from "./core/host-flag.js"
@@ -35,6 +39,8 @@ import { createHostFlag } from "./core/host-flag.js"
 export type { CredConfig }
 
 const STORAGE_KEY = "apex:cred"
+/** The mirror also looks at OpenCode's table now and then: another OpenCode process may write it. */
+const MIRROR_POLL_MS = 30_000
 /** Ruta por defecto de apex (sin migración). */
 const DEFAULT_KDBX_PATH = "~/.config/opencode/apex-creds.kdbx"
 
@@ -154,6 +160,8 @@ export interface CredOptions {
   readonly proxy?: CredProxyPort
   /** Migración desde credential-use (core/cred-migrate.ts); undefined si no hay nada que mapear. */
   readonly credentialUse?: CredentialUseMapping
+  /** `usage.dbPath` (config): where OpenCode's database is, for the env mirror. */
+  readonly dbPath?: string
 }
 
 /** Ruta, contraseña y opciones del fichero, con la migración de credential-use si aplica (M6). */
@@ -195,6 +203,19 @@ export function register(ctx: Plugin.Context, config: CredConfigInput, options: 
     // Entries that name an environment variable, read from the file itself: the store's index leaves out an entry whose
     // secrets are all shorter than `minLength`, and an injected short value must still be injected (and then redacted).
     let envEntries: CredEntry[] = []
+    // 2.4.14: the mirror with OpenCode's env_secret table (core/env-mirror.ts). Built here (it needs the file) and started below.
+    const mirrorOn = config.env?.mirror === true
+    const mirror = file
+      ? createMirror({
+          file: { read: (run) => file.read(run), write: (run) => file.write(run) },
+          group: config.group,
+          key: resolveKey("").key,
+          openDb: () => openMirrorDb(opencodeDbPath(options.dbPath)),
+          loadState: async () => (await Effect.runPromise(ctx.storage.get(MIRROR_STORAGE_KEY))) as MirrorState | undefined,
+          saveState: (state) => Effect.runPromise(ctx.storage.set(MIRROR_STORAGE_KEY, state as never)).then(() => undefined),
+          unlocked: () => unlocked,
+        })
+      : null
     const refresh = (kdbx: KdbxStore): number => {
       envEntries = kdbx.entries().filter((rec) => (rec.fields?.[ENV_FIELD] ?? "").trim() !== "").map(credEntryFromKdbx)
       return syncKdbxToStore(kdbx, store)
@@ -207,6 +228,7 @@ export function register(ctx: Plugin.Context, config: CredConfigInput, options: 
           const count = await file.read(refresh)
           unlocked = true
           gaugeStat("cred", "watched", count)
+          if (mirrorOn) void mirror?.sync()
         } catch (error) {
           console.warn(`[apex.cred] cannot read the credential file ${file.path}: ${String((error as Error)?.message ?? error)}`)
         }
@@ -220,6 +242,7 @@ export function register(ctx: Plugin.Context, config: CredConfigInput, options: 
           .read(refresh)
           .then(() => {
             unlocked = true
+            if (mirrorOn) void mirror?.sync()
             return revokeChangedProxies(previous, store, realPathOf(file.path), options.proxy ?? UNWIRED_PROXY)
           })
           .catch((error) => {
@@ -260,6 +283,33 @@ export function register(ctx: Plugin.Context, config: CredConfigInput, options: 
           redactProtects,
         }),
       )
+    }
+
+    // 2.4.14, opt-in: keep those entries and OpenCode's env_secret table in step (PLAIN TEXT there). Off: nothing runs, but if
+    // rows apex mirrored earlier remain, say so once and keep the way to remove them.
+    if (file && mirror) {
+      const remaining = yield* Effect.promise(() => mirror.mirroredCount().catch(() => 0))
+      if (!mirrorOn && remaining > 0) {
+        pluginLog("info", `[apex.cred.env] cred.env.mirror is off but ${remaining} row(s) mirrored earlier remain in OpenCode's env_secret table (plain text). Remove them with the RPC apex-env mirror.remove.`)
+      }
+      if (mirrorOn || remaining > 0) {
+        if (hostHas(ctx, "rpc.register")) {
+          yield* isolate(
+            "cred.env.mirror rpc",
+            Effect.gen(function* () {
+              yield* ctx.rpc.register(ENV_RPC_DEFINITION as never, {
+                "mirror.status": () => Effect.promise(async () => ({ mirrored: await mirror.mirroredCount(), enabled: mirrorOn })),
+                "mirror.remove": () => Effect.promise(() => mirror.removeMirrored().catch((error: unknown) => ({ removed: [], kept: [], error: String((error as Error)?.message ?? error) }))),
+              } as never)
+            }) as Effect.Effect<void, never, Scope.Scope>,
+          )
+        }
+      }
+      if (mirrorOn) {
+        const timer = setInterval(() => void mirror.poll(), MIRROR_POLL_MS)
+        timer.unref?.()
+        yield* Effect.addFinalizer(() => Effect.sync(() => clearInterval(timer)))
+      }
     }
 
     // Varias ubicaciones pueden vivir en el mismo proceso: cada una aporta su almacén (H2).

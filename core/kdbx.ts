@@ -40,6 +40,8 @@ export interface KdbxEntryRecord {
   uuid?: string
   /** Grupo dentro del KDBX. */
   group?: string
+  /** Last modification of the entry, ms since the epoch (2.4.14: the env mirror compares it with OpenCode's `time_updated`). */
+  modified?: number
 }
 
 export interface KdbxStore {
@@ -163,6 +165,7 @@ function entryToRecord(kdbxweb: KdbxwebModule, entry: KdbxEntry, group?: string)
     kind,
     uuid: entry.uuid?.toString(),
     group,
+    ...(entry.times?.lastModTime instanceof Date ? { modified: entry.times.lastModTime.getTime() } : {}),
   }
 }
 
