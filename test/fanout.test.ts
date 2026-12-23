@@ -14,10 +14,10 @@ const TMP = mkdtempSync(join(tmpdir(), "apex-fanout-"))
 process.env.XDG_STATE_HOME = join(TMP, "state")
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
-const core = await import(`${APEX}/core/fanout-core.ts`)
-const { registerFanout, recordedAnswer } = await import(`${APEX}/core/fanout.ts`)
-const { isFanoutChild, wasFanoutAnswered } = await import(`${APEX}/core/fanout-registry.ts`)
-const { Result } = await import("effect")
+const core: any = await import(`${APEX}/core/fanout-core.ts`)
+const { registerFanout, recordedAnswer }: any = await import(`${APEX}/core/fanout.ts`)
+const { isFanoutChild, wasFanoutAnswered }: any = await import(`${APEX}/core/fanout-registry.ts`)
+const { Result }: any = await import("effect")
 
 let passed = 0
 let failed = 0
@@ -173,7 +173,7 @@ console.log("\n5. apex_agent over a fake host")
 interface Fake {
   ctx: any
   tools: Record<string, any>
-  hooks: Record<string, any[]>
+  hooks: Record<string, any[] | undefined>
   sessions: Map<string, any>
   messages: Map<string, any[]>
   created: any[]
@@ -183,9 +183,11 @@ interface Fake {
   publish: (event: any) => Promise<void>
   onPrompt: (fn: (sessionID: string, text: string, fake: Fake) => void) => void
   deny: { value: string | undefined }
+  generated: any[]
+  generateWith: (input: any) => string | Promise<string>
 }
 
-const makeFake = async (settings: Record<string, unknown> = {}, deps: Record<string, unknown> = {}) => {
+const makeFake = async (settings: Record<string, unknown> = {}, deps: Record<string, unknown> = {}, withoutGenerate = false) => {
   const hub = await Effect.runPromise(PubSub.unbounded<any>())
   const fake: Fake = {
     tools: {},
@@ -197,6 +199,8 @@ const makeFake = async (settings: Record<string, unknown> = {}, deps: Record<str
     interrupted: [],
     asserts: [],
     deny: { value: undefined },
+    generated: [],
+    generateWith: () => "ok",
     publish: (event) => Effect.runPromise(PubSub.publish(hub, event)).then(() => undefined),
     onPrompt: () => undefined,
     ctx: undefined as never,
@@ -233,10 +237,21 @@ const makeFake = async (settings: Record<string, unknown> = {}, deps: Record<str
       },
     },
     event: { subscribe: () => Stream.fromPubSub(hub) },
+    experimental: {
+      generate: {
+        text: (input: any) => {
+          fake.generated.push(input)
+          return Effect.promise(async () => ({ text: await fake.generateWith(input) }))
+        },
+      },
+    },
   }
+  if (withoutGenerate) delete fake.ctx.experimental
   const full = {
     settings: { ...core.resolveFanout({ enabled: true }), ...settings },
     roles: ["explore", "researcher", "fixer", "oracle", "git-ops", "observer"],
+    fastModel: () => ({ providerID: "q", id: "fast-model" }),
+    redact: (text: string) => text.replace(/SECRET-\w+/g, "[SECRET]"),
     roleModel: (role: string) => ({ providerID: "q", id: `${role}-model` }),
     catalog: () => new Map([["q/explore-model", []], ["p/big", ["high"]]]),
     blocks: () => ({}),
@@ -264,12 +279,12 @@ const answerWith = (text: string) => (sessionID: string, _t: string, fake: Fake)
   fake.onPrompt(answerWith("PONG"))
   const out = await call(fake, { role: "explore", prompt: "[step 3] say pong", label: "ping" })
   check("the result carries the child's text, session, role and model", out.output.result === "PONG" && out.output.role === "explore" && out.output.model === "q/explore-model" && out.output.sessionID === "ses_child1", out)
-  const made = fake.created[0]
+  const made = fake.created[0]!
   check("the child is a child of the CALLER, with the role's agent and model", made.parentID === "ses_root" && made.agent === "explore" && made.model.id === "explore-model" && made.title === "ping", made)
   check("it is marked durably for the stuck watcher", made.metadata.apexFanout.kind === "agent" && made.metadata.apexFanout.role === "explore", made.metadata)
   check("and registered as a fan-out child", isFanoutChild("ses_child1"))
   check("the permission asked is `subagent` on the role, for the caller's own session and agent", fake.asserts.length === 1 && fake.asserts[0].action === "subagent" && fake.asserts[0].resources[0] === "explore" && fake.asserts[0].sessionID === "ses_root" && fake.asserts[0].agent === "build", fake.asserts)
-  check("the brief starts with the task, so [step N] stays the first line", fake.prompts[0].text.startsWith("[step 3] say pong\n"), fake.prompts[0].text)
+  check("the brief starts with the task, so [step N] stays the first line", fake.prompts[0]!.text.startsWith("[step 3] say pong\n"), fake.prompts[0]?.text)
   check("a child with no schema is not given extra permissions beyond apex_return's", made.permissions.length === 1 && made.permissions[0].action === "apex_return")
 
   // lanes
@@ -312,12 +327,12 @@ const answerWith = (text: string) => (sessionID: string, _t: string, fake: Fake)
   // schema
   const { fake, stop } = await makeFake()
   const schema = { type: "object", properties: { n: { type: "integer", minimum: 100 } }, required: ["n"], additionalProperties: false }
-  const execReturn = (sessionID: string, input: unknown) => Effect.runPromise(fake.tools.apex_return.execute(input, ctxOf(sessionID, "explore")) as Effect.Effect<any, any>).then((value) => ({ ok: value }), (error) => ({ error }))
+  const execReturn = (sessionID: string, input: unknown): Promise<any> => Effect.runPromise(fake.tools.apex_return.execute(input, ctxOf(sessionID, "explore")) as Effect.Effect<any, any>).then((value) => ({ ok: value }), (error) => ({ error }))
   const seen: any[] = []
   fake.onPrompt(async (sessionID: string) => {
     // What the model would see in this turn: the context hook sets the tool's input to the schema.
     const event: any = { sessionID, tools: { apex_return: { description: "d", input: { type: "object" } } } }
-    await Effect.runPromise(fake.hooks.context[0](event))
+    await Effect.runPromise(fake.hooks.context![0]!(event))
     seen.push(event.tools.apex_return?.input)
     seen.push((await execReturn(sessionID, { n: 5 })).error?.message)
     seen.push((await execReturn(sessionID, { n: 120 })).ok?.content)
@@ -331,7 +346,7 @@ const answerWith = (text: string) => (sessionID: string, _t: string, fake: Fake)
   check("the valid one is recorded", /recorded/.test(seen[2]))
   check("the answer is marked as delivered", wasFanoutAnswered(out.output.sessionID))
   const gone: any = { sessionID: "ses_other", tools: { apex_return: { description: "d", input: {} }, shell: { description: "s", input: {} } } }
-  await Effect.runPromise(fake.hooks.context[0](gone))
+  await Effect.runPromise(fake.hooks.context![0]!(gone))
   check("any other session loses apex_return, and keeps its other tools", gone.tools.apex_return === undefined && gone.tools.shell !== undefined)
   const outside = await execReturn("ses_other", { n: 1 })
   check("apex_return outside a schema child is refused", /only works in an agent started by apex_agent/.test(outside.error?.message), outside)
@@ -442,6 +457,112 @@ const answerWith = (text: string) => (sessionID: string, _t: string, fake: Fake)
   await sleep(30)
   check("unloading the plugin stops what is left", fake.interrupted.includes("ses_child5"), fake.interrupted)
   void fourth
+}
+
+// ---------------------------------------------------------------------------
+console.log("\n6. apex_llm")
+{
+  const { fake, stop } = await makeFake({ llm: { enabled: true, maxPerHour: 3 } })
+  const llm = (input: any, context = ctxOf()) => Effect.runPromise(fake.tools.apex_llm.execute(input, context) as Effect.Effect<any, any>)
+  fake.generateWith = () => "HELLO"
+  const plain = await llm({ prompt: "say hello, key SECRET-abc" })
+  check("one generation: text result, on the fast tier by default", plain.output.result === "HELLO" && plain.output.model === "q/fast-model" && fake.generated[0].model.id === "fast-model", plain)
+  check("the prompt went through the redactor", fake.generated[0].prompt === "say hello, key [SECRET]", fake.generated[0])
+  check("it creates no session", fake.created.length === 0)
+  fake.generateWith = () => 'Sure:\n```json\n{"n": 7}\n```'
+  const schema = { type: "object", properties: { n: { type: "integer" } }, required: ["n"], additionalProperties: false }
+  const structured = await llm({ prompt: "n", schema })
+  check("a schema answer is read out of the text and validated", structured.output.result.n === 7 && fake.generated[1].prompt.includes('"required":["n"]'), structured)
+  let calls = 0
+  fake.generateWith = () => (++calls === 1 ? "no json here" : '{"n": 9}')
+  const corrected = await llm({ prompt: "n", schema })
+  check("an invalid answer is corrected once", corrected.output.result.n === 9 && calls === 2 && fake.generated.at(-1).prompt.includes("did not match"), corrected)
+  const hourly = await llm({ prompt: "x" }).then(() => undefined, (error) => error)
+  check("its own hourly cap says when it opens", /hourly limit/.test(String(hourly?.message)) && /apex_llm calls/.test(String(hourly?.message)), hourly?.message)
+  await stop()
+
+  const noRedact = await makeFake({}, { redact: () => undefined })
+  const refused = await Effect.runPromise(noRedact.fake.tools.apex_llm.execute({ prompt: "x" }, ctxOf()) as Effect.Effect<any, any>).then(() => undefined, (error) => error)
+  check("no redaction engine: nothing is sent", /nothing was sent/.test(String(refused?.message)) && noRedact.fake.generated.length === 0, refused?.message)
+  await noRedact.stop()
+
+  const blocked = await makeFake({}, { blocks: () => ({ p: Date.now() + 60_000 }) })
+  const quota = await Effect.runPromise(blocked.fake.tools.apex_llm.execute({ prompt: "x", model: "p/big#high" }, ctxOf()) as Effect.Effect<any, any>)
+  check("a quota-blocked provider: the fast tier's model, and the result says so", quota.output.model === "q/fast-model" && /out of quota/.test(quota.output.notice) && /The generation ran on q\/fast-model/.test(quota.output.notice), quota)
+  await blocked.stop()
+
+  const off = await makeFake({ llm: { enabled: false, maxPerHour: 5 } })
+  check("llm.enabled false: no apex_llm", off.fake.tools.apex_llm === undefined)
+  await off.stop()
+  const noHost = await makeFake({}, {}, true)
+  check("a host without experimental.generate.text: no apex_llm, the rest stays", noHost.fake.tools.apex_llm === undefined && !!noHost.fake.tools.apex_agent)
+  await noHost.stop()
+}
+
+// ---------------------------------------------------------------------------
+console.log("\n7. apex_worker")
+{
+  const { fake, stop } = await makeFake({ maxConcurrent: 2, workers: { enabled: true, idleMs: 300 } })
+  const worker = (input: any, context = ctxOf()) => Effect.runPromise(fake.tools.apex_worker.execute(input, context) as Effect.Effect<any, any>)
+  const replies: string[] = []
+  fake.onPrompt((sessionID: string, text: string) => {
+    replies.push(text)
+    const so_far = (fake.messages.get(sessionID) ?? []).length
+    fake.messages.set(sessionID, [...(fake.messages.get(sessionID) ?? []), { type: "assistant", id: `m${so_far}`, content: [{ type: "text", text: `answer ${so_far + 1}` }] }])
+    void fake.publish({ type: "session.execution.succeeded", data: { sessionID } })
+  })
+  const started = await worker({ action: "start", role: "explore", label: "w", prompt: "first" })
+  const id = started.output.worker
+  check("start opens a child session of the caller, marked as a worker, and asks the first prompt", started.output.result === "answer 1" && fake.created[0].parentID === "ses_root" && fake.created[0].metadata.apexFanout.kind === "worker" && started.output.state === "open", started)
+  const second = await worker({ action: "ask", worker: id, prompt: "second" })
+  check("an ask goes to the SAME session (its context is kept)", second.output.result === "answer 2" && fake.prompts.every((p) => p.sessionID === id) && fake.created.length === 1, second)
+  check("the lanes are asked at start, once", fake.asserts.length === 1 && fake.asserts[0].action === "subagent")
+  const stranger = await worker({ action: "ask", worker: id, prompt: "x" }, ctxOf("ses_other")).then(() => undefined, (error) => error)
+  check("another session cannot use it", /belongs to another session/.test(String(stranger?.message)), stranger?.message)
+  const closed = await worker({ action: "close", worker: id })
+  check("close ends it and stops its run", closed.output.state === "closed" && fake.interrupted.includes(id))
+  const after = await worker({ action: "ask", worker: id, prompt: "x" }).then(() => undefined, (error) => error)
+  check("an ask after close says there is no open worker", /no open worker/.test(String(after?.message)), after?.message)
+
+  // idle close
+  const idle = await worker({ action: "start", role: "explore" })
+  await sleep(450)
+  check("an idle worker closes by itself", fake.interrupted.includes(idle.output.worker))
+  // caller's turn ended
+  const kept = await Effect.runPromise(fake.tools.apex_worker.execute({ action: "start", role: "explore" }, ctxOf()) as Effect.Effect<any, any>)
+  await sleep(60)
+  const a = await worker({ action: "ask", worker: kept.output.worker, prompt: "keep alive" })
+  void a
+  // the caller's session being stopped closes the worker
+  await fake.publish({ type: "session.execution.interrupted", data: { sessionID: "ses_root" } })
+  await sleep(60)
+  check("the caller being stopped closes its workers", fake.interrupted.includes(kept.output.worker))
+
+  // limits: one start counts once; an ask takes a slot only while it runs
+  const limited = await makeFake({ maxConcurrent: 1, maxPerHour: 2, workers: { enabled: true, idleMs: 60_000 } })
+  limited.fake.onPrompt((sessionID: string) => {
+    limited.fake.messages.set(sessionID, [{ type: "assistant", id: `x${Math.random()}`, content: [{ type: "text", text: "ok" }] }])
+    void limited.fake.publish({ type: "session.execution.succeeded", data: { sessionID } })
+  })
+  const call2 = (input: any) => Effect.runPromise(limited.fake.tools.apex_worker.execute(input, ctxOf()) as Effect.Effect<any, any>)
+  const w1 = await call2({ action: "start", role: "explore" })
+  for (let i = 0; i < 4; i++) await call2({ action: "ask", worker: w1.output.worker, prompt: `q${i}` })
+  const second2 = await call2({ action: "start", role: "explore" }).then(() => undefined, (error) => error)
+  check("one open worker per concurrency slot: another start says to close one", /already has 1 open workers/.test(String(second2?.message)), second2?.message)
+  await call2({ action: "close", worker: w1.output.worker })
+  const w3 = await call2({ action: "start", role: "explore" })
+  const w4 = await call2({ action: "close", worker: w3.output.worker }).then(() => call2({ action: "start", role: "explore" })).then(() => undefined, (error) => error)
+  check("the hourly cap counts starts: the third start in the hour is refused", /hourly limit/.test(String(w4?.message)), w4?.message)
+  await limited.stop()
+
+  const open = await Effect.runPromise(fake.tools.apex_worker.execute({ action: "start", role: "explore" }, ctxOf()) as Effect.Effect<any, any>)
+  await stop()
+  await sleep(30)
+  check("unloading the plugin closes the workers", fake.interrupted.includes(open.output.worker))
+
+  const none = await makeFake({ workers: { enabled: false, idleMs: 1000 } })
+  check("workers.enabled false: no apex_worker", none.fake.tools.apex_worker === undefined)
+  await none.stop()
 }
 
 console.log(`\n${passed} passed, ${failed} failed`)

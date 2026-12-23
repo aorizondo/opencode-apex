@@ -67,6 +67,7 @@ interface Waiter {
   readonly timer: ReturnType<typeof setTimeout> | undefined
   readonly onAbort: (() => void) | undefined
   readonly signal: AbortSignal | undefined
+  readonly count?: boolean
 }
 
 const utc = (ms: number) => new Date(ms).toISOString().slice(11, 16)
@@ -104,9 +105,9 @@ export class FanoutLimiter {
     return `The hourly limit is reached: this session already started ${list.length} fan-out children in the last hour (swarm.fanout.maxPerHour ${this.options.maxPerHour}). The next slot opens at ${utc(opens)} UTC.`
   }
 
-  private grant(rootID: string): Lease {
+  private grant(rootID: string, count = true): Lease {
     this.running.set(rootID, (this.running.get(rootID) ?? 0) + 1)
-    this.recent(rootID).push(this.now())
+    if (count) this.recent(rootID).push(this.now())
     let released = false
     return {
       release: () => {
@@ -126,16 +127,20 @@ export class FanoutLimiter {
       const waiter = queue.shift()!
       if (waiter.timer) clearTimeout(waiter.timer)
       if (waiter.signal && waiter.onAbort) waiter.signal.removeEventListener("abort", waiter.onAbort)
-      const refused = this.hourly(rootID)
-      waiter.resolve(refused ? { ok: false, message: refused } : { ok: true, lease: this.grant(rootID) })
+      const refused = waiter.count === false ? undefined : this.hourly(rootID)
+      waiter.resolve(refused ? { ok: false, message: refused } : { ok: true, lease: this.grant(rootID, waiter.count !== false) })
     }
     if (queue && queue.length === 0) this.queues.delete(rootID)
   }
 
-  acquire(rootID: string, signal?: AbortSignal): Promise<Acquired> {
-    const refused = this.hourly(rootID)
+  /**
+   * `count: false` takes a slot without counting a start for the hourly cap: a worker counts once when it starts, and each of its
+   * asks only holds a slot while it runs.
+   */
+  acquire(rootID: string, signal?: AbortSignal, count = true): Promise<Acquired> {
+    const refused = count ? this.hourly(rootID) : undefined
     if (refused) return Promise.resolve({ ok: false, message: refused })
-    if ((this.running.get(rootID) ?? 0) < this.options.maxConcurrent) return Promise.resolve({ ok: true, lease: this.grant(rootID) })
+    if ((this.running.get(rootID) ?? 0) < this.options.maxConcurrent) return Promise.resolve({ ok: true, lease: this.grant(rootID, count) })
     if (this.options.overflow === "fail")
       return Promise.resolve({
         ok: false,
@@ -159,7 +164,7 @@ export class FanoutLimiter {
         waitMs,
       )
       timer.unref?.()
-      const waiter: Waiter = { resolve, timer, onAbort, signal }
+      const waiter: Waiter = { resolve, timer, onAbort, signal, count }
       if (signal && onAbort) signal.addEventListener("abort", onAbort, { once: true })
       queue.push(waiter)
     })
@@ -291,6 +296,34 @@ export function childPrompt(task: string, structured: boolean): string {
   ].join("\n")
 }
 
+/** `apex_llm` with a schema: the model has no tool to answer through, so it writes the JSON itself. */
+export function llmPrompt(prompt: string, compiled: CompiledSchema | undefined): string {
+  if (!compiled) return prompt
+  return `${prompt}\n\nAnswer with ONLY a JSON value that matches this JSON schema: no prose, no code fence.\n${JSON.stringify(compiled.json)}`
+}
+
+export const llmRetry = (errors: string) => `Your answer did not match the schema:\n${errors}\nAnswer again with ONLY the corrected JSON value.`
+
+/** The JSON in a model's text: the whole text, or the first fenced block, or the outermost object/array. */
+export function extractJson(text: string): Result.Result<unknown, string> {
+  const candidates = [text.trim()]
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(text)
+  if (fenced?.[1]) candidates.push(fenced[1].trim())
+  for (const [open, close] of [["{", "}"], ["[", "]"]] as const) {
+    const from = text.indexOf(open)
+    const to = text.lastIndexOf(close)
+    if (from >= 0 && to > from) candidates.push(text.slice(from, to + 1))
+  }
+  for (const candidate of candidates) {
+    try {
+      return Result.succeed(JSON.parse(candidate) as unknown)
+    } catch {
+      // try the next candidate
+    }
+  }
+  return Result.fail("the answer is not valid JSON")
+}
+
 export const returnReminder = `You ended without calling ${RETURN_TOOL}. Call it now with your result, and do nothing else.`
 
 // ---------------------------------------------------------------------------
@@ -320,6 +353,8 @@ export function chooseModel(input: {
   catalog: Catalog | null
   blocks: Readonly<Record<string, number>>
   now?: number
+  /** What ran on the fallback, for the notice. */
+  who?: string
 }): ChosenModel {
   const now = input.now ?? Date.now()
   if (!input.requested?.trim()) return { ok: true, model: input.roleModel }
@@ -336,7 +371,7 @@ export function chooseModel(input: {
     return {
       ok: true,
       model: input.roleModel,
-      notice: `Model ${formatModel(wanted)} was not used: provider ${wanted.providerID} is out of quota until ${utc(until)} UTC. The child ran on ${input.roleModel ? formatModel(input.roleModel) : "the session's model"}, the role's normal fallback.`,
+      notice: `Model ${formatModel(wanted)} was not used: provider ${wanted.providerID} is out of quota until ${utc(until)} UTC. ${input.who ?? "The child"} ran on ${input.roleModel ? formatModel(input.roleModel) : "the session's model"}, the role's normal fallback.`,
     }
   }
   return { ok: true, model: wanted }

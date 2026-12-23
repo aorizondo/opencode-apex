@@ -1215,6 +1215,7 @@ export function register(
           roleModel: (role) => models[role] ?? null,
           catalog: () => catalog,
           blocks: () => liveBlocks(learned.blocked),
+          fastModel: () => pickModel(tierCandidates("fast", config, learned), catalog, blockedSet(learned, Date.now())),
         }),
       )
     }

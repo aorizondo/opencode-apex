@@ -25,10 +25,14 @@ import {
   FanoutLimiter,
   RETURN_TOOL,
   checkAnswer,
+  HourlyCap,
   childPrompt,
   chooseModel,
   compileSchema,
+  extractJson,
   lastReplyText,
+  llmPrompt,
+  llmRetry,
   retriesOf,
   returnReminder,
   roleProblem,
@@ -38,7 +42,9 @@ import {
 } from "./fanout-core.js"
 import { FANOUT_METADATA_KEY, markFanoutAnswered, markFanoutChild } from "./fanout-registry.js"
 import { formatModel, type Catalog, type ModelChoice } from "./model-tiers.js"
+import { featureOff, hostHas } from "./compat.js"
 import { pluginLog } from "./plugin-log.js"
+import { outboundRedact, redactHandler } from "../redact.js"
 import { serverRequest } from "./memory-fork.js"
 
 export interface FanoutDeps {
@@ -50,6 +56,10 @@ export interface FanoutDeps {
   readonly catalog: () => Catalog | null
   /** Providers out of quota and until when (ms). */
   readonly blocks: () => Record<string, number>
+  /** The fast tier's model: what `apex_llm` uses without `model`. */
+  readonly fastModel?: () => ModelChoice | null
+  /** Redactor for text bound for a model; undefined = no engine, nothing is sent. Tests inject theirs. */
+  readonly redact?: (text: string) => string | undefined
 }
 
 /** A failure the script sees as the rejection of its call. */
@@ -87,6 +97,8 @@ interface Child {
   wake?: () => void
   lease?: Lease
   closed: boolean
+  /** Clears what a worker keeps besides the session (its idle timers). */
+  dispose?: () => void
 }
 
 /** Milliseconds as minutes, one decimal at most. */
@@ -329,6 +341,7 @@ export function registerFanout(ctx: Plugin.Context, deps: FanoutDeps): Effect.Ef
       child.closed = true
       children.delete(child.id)
       child.compiled = undefined
+      child.dispose?.()
       child.lease?.release()
       child.lease = undefined
       await stopRun(child.id)
@@ -556,6 +569,258 @@ export function registerFanout(ctx: Plugin.Context, deps: FanoutDeps): Effect.Ef
           }),
       } as never)
     })
+
+    // --- Tool: apex_llm ----------------------------------------------------------------------------------------------------
+    // One generation, no tools, no session: cheaper than a child when the job is "turn this text into that". The prompt is text
+    // bound for a model like any other, so it goes through the redactor first; no engine means nothing is sent.
+    const generateText = hostHas(ctx, "experimental.generate.text")
+    if (settings.llm.enabled && !generateText) featureOff("swarm.fanout.llm", "this OpenCode has no ctx.experimental.generate.text (needs 2.6.0+)")
+    if (settings.llm.enabled && generateText) {
+      const llmCap = new HourlyCap({ maxPerHour: settings.llm.maxPerHour, label: "apex_llm" })
+      const redact = deps.redact ?? ((text: string) => outboundRedact?.(text) ?? redactHandler?.({ text, mode: "strict" })?.redacted)
+      yield* ctx.tool.transform((editor) => {
+        editor.add({
+          name: "apex_llm",
+          description:
+            "One text generation with no tools and no session, on the fast tier unless `model` (provider/model#variant) says otherwise. " +
+            "With `schema` the result is a value that matches it (the answer is checked and corrected once). The prompt is redacted before it is sent. Cheap: use it to classify, extract or rewrite text a script already has.",
+          input: {
+            type: "object",
+            properties: {
+              prompt: { type: "string", description: "The whole request: it has no other context" },
+              schema: { type: "object", description: "JSON schema of the answer" },
+              model: { type: "string", description: "provider/model#variant, instead of the fast tier" },
+            },
+            required: ["prompt"],
+            additionalProperties: false,
+          },
+          output: {
+            type: "object",
+            properties: {
+              result: { description: "The text, or the value that matches `schema`" },
+              model: { type: "string" },
+              notice: { type: "string", description: "Set when the model asked for was not used (its provider is out of quota)" },
+            },
+            required: ["result", "model"],
+            additionalProperties: false,
+          },
+          execute: (rawInput: unknown, context: Tool.Context) =>
+            Effect.tryPromise({
+              try: async (signal) => {
+                const input = (rawInput ?? {}) as { prompt?: string; schema?: unknown; model?: string }
+                const asked = typeof input.prompt === "string" ? input.prompt : ""
+                if (!asked.trim()) fail("apex_llm needs a non-empty prompt.")
+                let compiled: CompiledSchema | undefined
+                if (input.schema !== undefined) {
+                  const result = compileSchema(input.schema)
+                  if (Result.isFailure(result)) return fail(`apex_llm(): ${result.failure}`)
+                  compiled = result.success
+                }
+                const chosen = chooseModel({ requested: input.model, roleModel: deps.fastModel?.() ?? null, catalog: deps.catalog(), blocks: deps.blocks(), who: "The generation" })
+                if (!chosen.ok) return fail(chosen.message)
+                const root = await resolveRootSessionID(ctx, String(context.sessionID))
+                const taken = llmCap.take(root)
+                if (!taken.ok) return fail(taken.message)
+                let text = llmPrompt(asked, compiled)
+                const generate = (prompt: string) => {
+                  const safe = redact(prompt)
+                  if (safe === undefined) return fail("No redaction engine is available, so nothing was sent to the model.")
+                  return Effect.runPromise(
+                    (ctx.experimental.generate.text({ prompt: safe, ...(chosen.model ? { model: modelRef(chosen.model) } : {}) } as never) as Effect.Effect<{ text: string }, unknown>),
+                    { signal },
+                  )
+                }
+                for (let attempt = 0; ; attempt++) {
+                  const reply = await generate(text)
+                  if (!compiled) return { output: { result: reply.text, model: chosen.model ? formatModel(chosen.model) : "default", ...(chosen.notice ? { notice: chosen.notice } : {}) } }
+                  const parsed = extractJson(reply.text)
+                  const checked = Result.isSuccess(parsed) ? checkAnswer(compiled, parsed.success) : parsed
+                  if (Result.isSuccess(checked)) return { output: { result: checked.success, model: chosen.model ? formatModel(chosen.model) : "default", ...(chosen.notice ? { notice: chosen.notice } : {}) } }
+                  if (attempt >= 1) return fail(`The answer did not match the schema after a correction:\n${checked.failure}`)
+                  text = `${llmPrompt(asked, compiled)}\n\n${llmRetry(String(checked.failure))}`
+                }
+              },
+              catch: toolError,
+            }),
+        } as never)
+      })
+    }
+
+    // --- Tool: apex_worker -------------------------------------------------------------------------------------------------
+    // A child that keeps its context across asks. It holds a concurrency slot only while an ask runs and counts once toward the
+    // hourly cap, when it starts. It closes after `workers.idleMinutes` without an ask, after its caller's turn ended and did not
+    // come back within that time, when its caller is stopped, and on unload.
+    interface Worker {
+      readonly child: Child
+      asking: boolean
+      idleTimer?: ReturnType<typeof setTimeout>
+      turnTimer?: ReturnType<typeof setTimeout>
+    }
+    const workers = new Map<string, Worker>()
+    if (settings.workers.enabled) {
+      const clearTimers = (worker: Worker) => {
+        if (worker.idleTimer) clearTimeout(worker.idleTimer)
+        if (worker.turnTimer) clearTimeout(worker.turnTimer)
+        worker.idleTimer = worker.turnTimer = undefined
+      }
+      const idleClose = (worker: Worker, why: string) => {
+        const handle = setTimeout(() => void closeChild(worker.child, why), settings.workers.idleMs)
+        handle.unref?.()
+        return handle
+      }
+      const touch = (worker: Worker) => {
+        if (worker.idleTimer) clearTimeout(worker.idleTimer)
+        worker.idleTimer = idleClose(worker, `idle for ${minutes(settings.workers.idleMs)} minutes`)
+      }
+      // The caller's turn: when it ends, the worker waits for it to come back; when it starts, the wait is over.
+      yield* ctx.event.subscribe({ types: ["session.execution.started", "session.execution.succeeded", "session.execution.failed"] } as never).pipe(
+        Stream.runForEach((event) =>
+          Effect.sync(() => {
+            const e = event as { type?: string; data?: { sessionID?: unknown } }
+            const sessionID = e.data?.sessionID
+            if (typeof sessionID !== "string") return
+            for (const worker of workers.values()) {
+              if (worker.child.caller !== sessionID || worker.asking) continue
+              if (worker.turnTimer) clearTimeout(worker.turnTimer)
+              worker.turnTimer = e.type === "session.execution.started" ? undefined : idleClose(worker, `its caller ended its turn and did not come back in ${minutes(settings.workers.idleMs)} minutes`)
+            }
+          }),
+        ),
+        Effect.forkScoped,
+      )
+      const ownWorker = (id: unknown, context: Tool.Context): Worker => {
+        const worker = typeof id === "string" ? workers.get(id) : undefined
+        if (!worker || worker.child.closed) return fail(`There is no open worker "${String(id)}" (it may have closed after ${minutes(settings.workers.idleMs)} idle minutes). Start another with action "start".`)
+        if (worker.child.caller !== String(context.sessionID)) return fail(`Worker ${worker.child.id} belongs to another session.`)
+        return worker
+      }
+      const answer = (worker: Worker, result: unknown, extra: Record<string, unknown> = {}) => ({
+        output: { worker: worker.child.id, role: worker.child.role, model: worker.child.model, state: "open", ...(result !== undefined ? { result } : {}), ...extra },
+      })
+      yield* ctx.tool.transform((editor) => {
+        editor.add({
+          name: "apex_worker",
+          description:
+            `A swarm subagent that keeps its context over several asks. action "start" {role (${roleList}), label?, model?, prompt?}: opens it (and asks \`prompt\` at once if given) and returns \`worker\`. ` +
+            'action "ask" {worker, prompt, schema?, retries?}: one more question, same context; with `schema` the answer is validated like apex_agent. ' +
+            `action "stop" {worker}: interrupts a running ask and keeps the worker. action "close" {worker}: ends it. A worker closes by itself after ${minutes(settings.workers.idleMs)} idle minutes. ` +
+            "One ask at a time per worker; it counts once toward the hourly limit and takes a concurrency slot while it runs.",
+          input: {
+            type: "object",
+            properties: {
+              action: { type: "string", enum: ["start", "ask", "stop", "close"] },
+              worker: { type: "string", description: "The id start returned (ask, stop, close)" },
+              role: { type: "string", enum: [...deps.roles], description: "start: the swarm subagent to open" },
+              prompt: { type: "string", description: "start (optional) or ask: the request" },
+              schema: { type: "object", description: "ask: JSON schema of the answer" },
+              retries: { type: "integer", minimum: 0, maximum: 3 },
+              label: { type: "string", description: "start: short title for the session" },
+              model: { type: "string", description: "start: provider/model#variant, instead of the role's model" },
+            },
+            required: ["action"],
+            additionalProperties: false,
+          },
+          output: {
+            type: "object",
+            properties: {
+              worker: { type: "string" },
+              role: { type: "string" },
+              model: { type: "string" },
+              state: { type: "string", description: "open or closed" },
+              result: { description: "The answer, when a prompt was asked" },
+              notice: { type: "string" },
+            },
+            required: ["worker", "role", "model", "state"],
+            additionalProperties: false,
+          },
+          execute: (rawInput: unknown, context: Tool.Context) =>
+            Effect.tryPromise({
+              try: async (effectSignal) => {
+                const input = (rawInput ?? {}) as { action?: string; worker?: string; role?: string; prompt?: string; schema?: unknown; retries?: number; label?: string; model?: string }
+                const controller = new AbortController()
+                effectSignal.addEventListener("abort", () => controller.abort(), { once: true })
+                const watchCancel = context.cancel ? Effect.runFork(context.cancel.pipe(Effect.andThen(Effect.sync(() => controller.abort())))) : undefined
+                try {
+                  if (input.action === "close" || input.action === "stop") {
+                    const worker = ownWorker(input.worker, context)
+                    if (input.action === "close") {
+                      await closeChild(worker.child, "closed by its caller")
+                      return answer(worker, undefined, { state: "closed" })
+                    }
+                    await stopRun(worker.child.id)
+                    return answer(worker, undefined)
+                  }
+                  const ask = async (worker: Worker, text: string, schema: unknown, retriesInput: unknown) => {
+                    if (worker.asking) return fail(`Worker ${worker.child.id} is still answering an earlier ask; wait for it.`)
+                    let compiled: CompiledSchema | undefined
+                    if (schema !== undefined) {
+                      const result = compileSchema(schema)
+                      if (Result.isFailure(result)) return fail(`apex_worker(): ${result.failure}`)
+                      compiled = result.success
+                    }
+                    const slot = await limiter.acquire(worker.child.root, controller.signal, false)
+                    if (!slot.ok) return fail(slot.message)
+                    worker.asking = true
+                    clearTimers(worker)
+                    const stopOnAbort = () => void stopRun(worker.child.id)
+                    controller.signal.addEventListener("abort", stopOnAbort, { once: true })
+                    try {
+                      const retries = retriesOf(retriesInput)
+                      const result = await turn(worker.child, childPrompt(text, compiled !== undefined), { compiled, retries, signal: controller.signal, deadlineAt: Date.now() + settings.deadlineMs })
+                      return compiled ? result.value : (result.text ?? "")
+                    } catch (error) {
+                      // A run that was stopped, ran out of time or failed leaves the session in an unknown state: end the worker.
+                      const message = error instanceof Error ? error.message : ""
+                      if (controller.signal.aborted || /deadline|interrupted|The child failed/.test(message)) await closeChild(worker.child, message.split("\n")[0] || "ask failed")
+                      throw error
+                    } finally {
+                      controller.signal.removeEventListener("abort", stopOnAbort)
+                      worker.asking = false
+                      slot.lease.release()
+                      if (!worker.child.closed) touch(worker)
+                    }
+                  }
+                  if (input.action === "ask") {
+                    const worker = ownWorker(input.worker, context)
+                    if (typeof input.prompt !== "string" || !input.prompt.trim()) fail("apex_worker ask needs a non-empty prompt.")
+                    return answer(worker, await ask(worker, input.prompt!, input.schema, input.retries))
+                  }
+                  if (input.action !== "start") return fail('apex_worker: action must be "start", "ask", "stop" or "close".')
+                  // Own cap: idle workers cost little, but each one is a session.
+                  const open = [...workers.values()].filter((w) => w.child.caller === String(context.sessionID)).length
+                  if (open >= Math.max(settings.maxConcurrent, 1)) return fail(`This session already has ${open} open workers (swarm.fanout.maxConcurrent ${settings.maxConcurrent}). Close one first.`)
+                  const admitted = await admit(input, context, controller.signal)
+                  // The start counted toward the hourly cap; the slot is given back, an ask takes its own.
+                  admitted.lease.release()
+                  const child = await createChild({
+                    kind: "worker",
+                    role: input.role!,
+                    title: input.label?.trim() || `worker ${input.role}`,
+                    caller: String(context.sessionID),
+                    root: admitted.root,
+                    model: admitted.model,
+                    retries: 1,
+                    lease: { release: () => undefined },
+                  })
+                  const worker: Worker = { child, asking: false }
+                  workers.set(child.id, worker)
+                  child.dispose = () => {
+                    clearTimers(worker)
+                    workers.delete(child.id)
+                  }
+                  touch(worker)
+                  const notice = admitted.notice ? { notice: admitted.notice } : {}
+                  if (typeof input.prompt === "string" && input.prompt.trim()) return answer(worker, await ask(worker, input.prompt, undefined, undefined), notice)
+                  return answer(worker, undefined, notice)
+                } finally {
+                  if (watchCancel) void Effect.runPromise(Fiber.interrupt(watchCancel))
+                }
+              },
+              catch: toolError,
+            }),
+        } as never)
+      })
+    }
 
     // --- Stop what is left when the plugin unloads or a session is stopped -----------------------------------------------------
     // A session the person stops ends its turn as `interrupted`: its children stop with it, whatever their call was doing.
