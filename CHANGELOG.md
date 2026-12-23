@@ -5,6 +5,10 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.5] — 2026-12-23
+
+apex keeps working on OpenCode 2.6.0 and later: a feature this OpenCode cannot run is turned off with one log line instead of taking the plugin down. The advisor's and librarian's sessions share one folder and stay archived.
+
 ### Added
 - Compatibility with OpenCode 2.6.0 and later (`core/compat.ts`, [docs/COMPAT.md](docs/COMPAT.md)). It looks at what the host has (`hostHas`), not at its version: a piece that is missing (phone-push hooks, `ctx.mcp.transform`) turns off only the feature that needs it, with one line in the log. Each module registers through `isolate`: if one cannot register on this OpenCode, it is turned off with one line and the others keep working. `redact`, `cred` and `guard` are not isolated: a failure there stays loud instead of failing open.
 - The stuck watcher says once when this OpenCode (before 2.6.4) cannot cancel a job quietly: the cancel still goes out, but the session also gets OpenCode's own cancellation notice. The only decision made by version, because it is a parameter of an HTTP route and cannot be probed.

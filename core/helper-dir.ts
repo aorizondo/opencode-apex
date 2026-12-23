@@ -21,7 +21,7 @@
 
 import { chmodSync, lstatSync, mkdirSync, readdirSync, rmdirSync, unlinkSync, type Stats } from "node:fs"
 import { tmpdir, userInfo } from "node:os"
-import { join, sep } from "node:path"
+import { dirname, join, sep } from "node:path"
 
 /** Names of the old per-purpose folders under the old base. */
 export const LEGACY_HELPER_NAMES: readonly string[] = ["advisor", "librarian"]
@@ -40,9 +40,21 @@ export function opencodeTmp(): string {
   return join(tmpdir(), "opencode")
 }
 
-/** `<tmp>/opencode/apex-<uid>`: per user, so another user cannot collide with it or take its name. */
+/** The parent chosen for each temp dir: decided once, so the folder never changes under a running process. */
+const chosenBase = new Map<string, string>()
+
+/**
+ * `<tmp>/opencode/apex-<uid>`: per user, so another user cannot collide with it or take its name. When OpenCode's temp dir
+ * belongs to another user (they ran OpenCode first on this machine), nothing of ours can be made there: the base is then
+ * the one from before 2.4.5, `<tmp>/opencode-apex-<uid>`, so the advisor keeps working.
+ */
 export function helpersBase(): string {
-  return join(opencodeTmp(), `apex-${userKey()}`)
+  const parent = opencodeTmp()
+  const known = chosenBase.get(parent)
+  if (known !== undefined) return known
+  const base = lstatOrUndefined(parent) !== undefined && untrustedParent(parent) !== undefined ? legacyHelpersBase() : join(parent, `apex-${userKey()}`)
+  chosenBase.set(parent, base)
+  return base
 }
 
 /** The shared folder of the helper sessions. */
@@ -129,8 +141,9 @@ function untrustedOwn(path: string): string | undefined {
  * the caller's error handling treats it as any other session-creation failure.
  */
 export function secureDirectory(dir: string = helpersDirectory()): void {
-  const parent = opencodeTmp()
-  // OpenCode creates this one itself, with the default mode: same here, so the other users' OpenCode keeps working.
+  // OpenCode's temp dir, or the temp dir itself with the older base (see helpersBase). OpenCode creates the first one
+  // itself, with the default mode: same here, so the other users' OpenCode keeps working.
+  const parent = dirname(helpersBase())
   mkdirSync(parent, { recursive: true })
   const wrongParent = untrustedParent(parent)
   if (wrongParent) throw new Error(`apex helper folder not safe: ${wrongParent}`)

@@ -197,6 +197,22 @@ console.log("\n[the advisor's turn in the shared folder]")
   check("isAdvisorDirectory still says yes for the shared folder and the old advisor one", isAdvisorDirectory(shared) && isAdvisorDirectory(legacyAdvisor))
 }
 
+console.log("OpenCode's temp dir made by another user: the older base")
+{
+  const root = mkdtempSync(join(ROOT, "multi-"))
+  process.env.TMPDIR = root
+  mkdirSync(join(root, "opencode"), { mode: 0o755 })
+  const [base, folder, failure] = asOtherUser(() => [H.helpersBase(), H.helpersDirectory(), throws(() => mkdirSync(H.helpersBase(), { recursive: true }))])
+  check("the base is the per-user one from before 2.4.5", base === join(root, `opencode-apex-${realUid + 1}`) && failure === undefined, base)
+  check("the shared folder hangs from it and is recognised", folder === join(base, "helpers") && asOtherUser(() => H.isSharedHelpersDirectory(folder)))
+  chmodSync(join(root, "opencode"), 0o1777)
+  check("the choice does not change under a running process", H.helpersBase() === base)
+  process.env.TMPDIR = mkdtempSync(join(ROOT, "own-"))
+  H.secureDirectory()
+  check("with a temp dir of our own it is OpenCode's", H.helpersBase() === join(tmpdir(), "opencode", `apex-${realUid}`) && existsSync(H.helpersDirectory()))
+  process.env.TMPDIR = ROOT
+}
+
 rmSync(ROOT, { recursive: true, force: true })
 console.log(`\n${passed} ok, ${failed} fallos`)
 process.exit(failed > 0 ? 1 : 0)
