@@ -133,6 +133,13 @@ console.log("base64 decoder in steps (Desktop's VM decodes a part's audio a fram
 
 console.log("read-aloud on, and the remote read's start reply")
 {
+  check("read start: engine piper is a server read", JSON.stringify(modelReadOf({ engine: "piper", readID: "r2", parts: 2, lang: "es" })) === JSON.stringify({ readID: "r2", parts: 2 }))
+  check("read start: a notice (another engine reads from the start) comes through", modelReadOf({ engine: "piper", readID: "r2", parts: 2, notice: "Reading with Piper: x" })?.notice === "Reading with Piper: x")
+  check("part: a system part (fallback) carries its text, lang and rate", JSON.stringify(partOf({ audio: null, engine: "system", text: "hola", lang: "es", rate: 0.85, notice: "n" })) === JSON.stringify({ system: { text: "hola", lang: "es", rate: 0.85 }, notice: "n" }))
+  check("part: a system part without text is an error", "error" in partOf({ audio: null, engine: "system", text: "" }))
+  check("part: the notice rides on an audio part", JSON.stringify(partOf({ audio: "AAE=", mime: "audio/wav", notice: "n" })) === JSON.stringify({ audio: "AAE=", mime: "audio/wav", notice: "n" }))
+  check("part: an older server's part (no notice, no system) reads as before", JSON.stringify(partOf({ audio: "AAE=", mime: "audio/wav" })) === JSON.stringify({ audio: "AAE=", mime: "audio/wav" }))
+  check("ttsOn: piper is on", ttsOn({ tts: "piper" }))
   check("ttsOn: none is off; system, model and openai are on", ttsOn({ tts: "none" }) === false && ttsOn({ tts: "system" }) && ttsOn({ tts: "model" }) && ttsOn({ tts: "openai" }))
   check("modelReadOf: an openai read start is taken like a model one", JSON.stringify(modelReadOf({ engine: "openai", readID: "r1", parts: 2, lang: "es" })) === JSON.stringify({ readID: "r1", parts: 2 }))
   check("modelReadOf: a system reply or a zero-part read is not a read", modelReadOf({ engine: "system", text: "x" }) === undefined && modelReadOf({ engine: "openai", readID: "r1", parts: 0 }) === undefined)

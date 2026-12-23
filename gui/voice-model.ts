@@ -118,24 +118,48 @@ export function playableMime(value: unknown): string {
   return typeof value === "string" && PLAYABLE_MIMES.includes(value) ? value : "audio/wav"
 }
 
-/** Read-aloud is on unless the engine is none: the model and openai engines both read the reply (core/wb-voice-rpc.ts). */
+/** Read-aloud is on unless the engine is none: the model, openai and piper engines read the reply on the server (core/wb-voice-rpc.ts), the system voice here. */
 export function ttsOn(status: { tts: string }): boolean {
   return status.tts !== "none"
 }
 
-/** A remote read's start reply (`voice.speak`, engine model or openai): its read ID and part count. Undefined for any other reply. */
-export function modelReadOf(out: unknown): { readID: string; parts: number } | undefined {
+/**
+ * A server-side read's start reply (`voice.speak`, engine model, openai or piper): its read ID and part count, and the
+ * notice when another engine than the main one is reading from the start. Undefined for any other reply.
+ */
+export function modelReadOf(out: unknown): { readID: string; parts: number; notice?: string } | undefined {
   if (typeof out !== "object" || out === null) return undefined
   const reply = out as Record<string, unknown>
-  if ((reply.engine !== "model" && reply.engine !== "openai") || typeof reply.readID !== "string" || typeof reply.parts !== "number") return undefined
-  return reply.parts >= 1 ? { readID: reply.readID, parts: reply.parts } : undefined
+  if ((reply.engine !== "model" && reply.engine !== "openai" && reply.engine !== "piper") || typeof reply.readID !== "string" || typeof reply.parts !== "number") return undefined
+  if (reply.parts < 1) return undefined
+  return typeof reply.notice === "string" && reply.notice !== "" ? { readID: reply.readID, parts: reply.parts, notice: reply.notice } : { readID: reply.readID, parts: reply.parts }
 }
 
-/** One part of a model read (`voice.part`): its audio and MIME, or the reason it has none. */
-export function partOf(out: unknown): { audio: string; mime: string } | { error: string } {
+/** What the system voice speaks for a part the server handed over (a fallback to the system voice). */
+export interface SystemPart {
+  text: string
+  lang?: string
+  rate?: number
+}
+
+/**
+ * One part of a server read (`voice.part`): its audio and MIME; or, when the read fell back to the system voice, the
+ * text for this window to speak (it never left the machine); or the reason it has none. `notice` (once per read) says
+ * that another voice is reading and why. An older server sends neither a notice nor a system part.
+ */
+export type PartResult = { audio: string; mime: string; notice?: string } | { system: SystemPart; notice?: string } | { error: string }
+
+export function partOf(out: unknown): PartResult {
   if (typeof out === "object" && out !== null) {
     const reply = out as Record<string, unknown>
-    if (typeof reply.audio === "string" && reply.audio !== "") return { audio: reply.audio, mime: playableMime(reply.mime) }
+    const notice = typeof reply.notice === "string" && reply.notice !== "" ? { notice: reply.notice } : {}
+    if (typeof reply.audio === "string" && reply.audio !== "") return { audio: reply.audio, mime: playableMime(reply.mime), ...notice }
+    if (reply.engine === "system" && typeof reply.text === "string" && reply.text !== "") {
+      const system: SystemPart = { text: reply.text }
+      if (typeof reply.lang === "string") system.lang = reply.lang
+      if (typeof reply.rate === "number") system.rate = reply.rate
+      return { system, ...notice }
+    }
     if (typeof reply.error === "string") return { error: reply.error }
   }
   return { error: "Read aloud did not return the audio." }

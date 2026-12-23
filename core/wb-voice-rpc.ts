@@ -27,6 +27,7 @@ import { getActiveCredStore, getCredRedactor } from "./cred.js"
 import type { CredUiPort } from "./cred-ui.js"
 import { serverBytes, serverJson } from "./ui-server.js"
 import { voiceDaemonPort, type VoiceDaemonPort, type VoiceDaemonReply, type VoiceLocalStatus } from "./voice-client.js"
+import { PIPER_NOTICE, piperVoiceInvalid, piperVoicePaths } from "./voice/piper.js"
 import { VoiceError, assertPcm16, base64ToBytes, baseLang, bytesToBase64 } from "./voice/engine.js"
 import { guessSpeechLang, speakableText, tidyForSpeech, speechLangOf } from "./voice/speakable.js"
 import {
@@ -120,6 +121,8 @@ export interface VoiceDeps {
   readonly readTtlMs?: number
   /** The fetch of the openai engine (voice.tts.engine "openai"). Default: the global fetch; tests fake it. */
   readonly speechFetch?: typeof fetch
+  /** The clock of the engines' cooldown after a quota limit (ms). Default Date.now; tests move it. */
+  readonly now?: () => number
 }
 
 /** Longest text `voice.speak` accepts. */
@@ -132,6 +135,9 @@ const READ_TTL_MS = 10 * 60_000
 const MAX_READS = 8
 
 const fail = (code: string, error: string): Reply => ({ error, code })
+
+/** A provider limit as a failure. `retryMs` (when the provider said when to retry) is for the engine's cooldown and is dropped before the reply leaves. */
+const limitFail = (limit: { code: string; notice: string; retryMs?: number }): Reply => ({ error: limit.notice, code: limit.code, ...(limit.retryMs === undefined ? {} : { retryMs: limit.retryMs }) })
 
 /** The clip cap: the config value, clamped to what the daemon path carries (core/voice/select.ts). */
 export function effectiveMaxSeconds(cfg: VoiceConfig): number {
@@ -207,8 +213,7 @@ async function speak(deps: VoiceDeps, state: ReadState, input: VoiceSpeakInput |
   // System voice: the GUI speaks the cleaned text. Nothing leaves the machine, so nothing is redacted.
   // The rate comes from the config (voice.tts.rate): the GUI passes it to Audio.SpeakAsync.
   if (cfg.tts.engine === "system") return { audio: null, engine: "system", text: tidyForSpeech(spoken, lang), lang, rate: cfg.tts.rate }
-  if (cfg.tts.engine === "openai") return speakOpenAi(deps, state, cfg, spoken, input, lang)
-  return speakModel(deps, state, cfg, spoken, input, lang)
+  return speakChain(deps, state, cfg, spoken, input, lang)
 }
 
 /** Why read-aloud with the speech model cannot start. One line each; the text never carries the text or a key. */
@@ -233,7 +238,7 @@ const NOTICE = {
   openAiFailed: "The speech server did not read the text.",
 } as const
 
-type Piece = { bytes: Uint8Array; kind: AudioKind } | { notice: string; code?: string }
+type Piece = { bytes: Uint8Array; kind: AudioKind } | { notice: string; code?: string; retryMs?: number }
 
 /**
  * One request through the speech route, with the per-request timeout and the read's stop signal. Logs the status
@@ -281,12 +286,17 @@ const PROVIDER_BODY_MAX = 4096
 /** Codes of a provider's quota or rate-limit reply: the read ends on them. */
 const LIMIT_CODES: ReadonlySet<string> = new Set(["quota", "rate-limit"])
 
-/** The retry time in a provider message ("Please retry in 1h13m23.4s", "try again in 20s"), in words. Undefined when none or 0 s. */
-function retryIn(message: string): string | undefined {
+/** The retry time in a provider message ("Please retry in 1h13m23.4s", "try again in 20s"), in seconds. Undefined when none or 0 s. */
+function retrySeconds(message: string): number | undefined {
   const m = /(?:retry|try again) in (?:(\d+)h)?(?:(\d+)m)?(\d+(?:\.\d+)?)s/i.exec(message)
   if (!m) return undefined
   const total = Math.ceil(Number(m[1] ?? 0) * 3600 + Number(m[2] ?? 0) * 60 + Number(m[3]))
-  if (total === 0) return undefined
+  return total === 0 ? undefined : total
+}
+
+/** A retry time in words. */
+function retryIn(total: number | undefined): string | undefined {
+  if (total === undefined) return undefined
   const hours = Math.floor(total / 3600)
   const minutes = Math.floor((total % 3600) / 60)
   if (hours > 0) return `${hours} h ${minutes} min`
@@ -300,7 +310,7 @@ function retryIn(message: string): string | undefined {
  * project IDs and URLs, so it is never echoed. A 502 with an unparseable body is not a limit: undefined, and the
  * caller keeps the generic notice.
  */
-function providerLimitOf(status: number, bytes: Uint8Array): { code: "quota" | "rate-limit"; notice: string } | undefined {
+function providerLimitOf(status: number, bytes: Uint8Array): { code: "quota" | "rate-limit"; notice: string; retryMs?: number } | undefined {
   let reply: Record<string, unknown> = {}
   try {
     const body: unknown = JSON.parse(new TextDecoder().decode(bytes.subarray(0, PROVIDER_BODY_MAX)))
@@ -312,13 +322,15 @@ function providerLimitOf(status: number, bytes: Uint8Array): { code: "quota" | "
   const limited = reply.reason === "rate_limit" || reply.status === 429 || error.code === "rate_limit_exceeded" || status === 429
   if (!limited) return undefined
   const message = typeof reply.message === "string" ? reply.message : typeof error.message === "string" ? error.message : ""
-  const retry = retryIn(message)
+  const seconds = retrySeconds(message)
+  const retry = retryIn(seconds)
   const when = retry ? ` Try again in ${retry}.` : ""
+  const known = seconds === undefined ? {} : { retryMs: seconds * 1000 }
   if (/per day/i.test(message)) {
     const plan = /free tier/i.test(message) ? "free tier daily limit" : "daily limit"
-    return { code: "quota", notice: `The speech model's quota is used up (${plan}).${when}` }
+    return { code: "quota", notice: `The speech model's quota is used up (${plan}).${when}`, ...known }
   }
-  return { code: "rate-limit", notice: `The speech model is rate-limited.${when}` }
+  return { code: "rate-limit", notice: `The speech model is rate-limited.${when}`, ...known }
 }
 
 /** The openai engine's part target: the speech endpoint, its origin (for logs), and the credential of its key. */
@@ -355,23 +367,56 @@ function mixedOf(cfg: VoiceConfig): OpenAiMixed | undefined {
   return { accent: mixed.accent, english: mixed.english, terms: mixed.terms }
 }
 
-/** One model read: the parts and the speech settings they are generated with, and the requests in flight. */
+/** The read-aloud engines a read can pass through (voice.tts.engine, then voice.tts.fallback). */
+type EngineName = "system" | "model" | "openai" | "piper"
+
+/** What an engine needs to read parts: set when it is prepared, replaced when a read falls back to the next one. */
+type Run =
+  | { readonly engine: "model"; readonly ref: string; readonly model: SpeechModelRef; readonly voice: string | undefined; readonly instructions: string | undefined; readonly language: string | undefined }
+  | { readonly engine: "openai"; readonly ref: string; readonly model: SpeechModelRef; readonly openai: OpenAiRead }
+  | { readonly engine: "piper"; readonly piper: PiperRead }
+  | { readonly engine: "system"; readonly rate: number }
+
+/** Piper's settings for a read: the global config's command and voices (absolute paths), checked by the daemon. */
+interface PiperRead {
+  readonly command: readonly string[]
+  readonly voices: { readonly es?: string; readonly en?: string }
+  readonly idleMinutes: number
+}
+
+/** The call a read was started with: what a later engine of the chain needs to prepare itself. */
+interface ReadCtx {
+  readonly cfg: VoiceConfig
+  readonly input: VoiceSpeakInput | undefined
+  readonly lang: "es" | "en"
+  readonly sessionID: string
+  readonly directory: string
+}
+
+/** One read: the parts (fixed when it starts), the engine that reads them now, and the requests in flight. */
 interface Read {
   readonly directory: string
-  /** `providerID/modelID` as configured: for logs only. */
-  readonly ref: string
-  readonly model: SpeechModelRef
-  readonly voice: string | undefined
+  readonly ctx: ReadCtx
+  /** The engine that reads the parts now: the main one, or the one the read fell back to (stays for the rest of the read). */
+  run: Run
+  /** The engines of the read in order (voice.tts.engine, then voice.tts.fallback) and the index of `run` in it. */
+  readonly chain: readonly EngineName[]
+  active: number
+  /** True when the parts may be sent to a remote engine: they are redacted, or redaction changes nothing in them. */
+  readonly remoteOk: boolean
+  /** The first engine's failure of this read: when every engine fails, its notice is the one shown. */
+  firstFailure?: Reply
+  /** Said once per read, with the part that follows the switch (or with the start reply). */
+  notice?: string
+  told: boolean
+  /** A switch in progress (consent may be asked): parts that fail meanwhile wait for it and use its result. */
+  switching?: Promise<boolean>
   readonly speed: number | undefined
   /** Speed per language (voice.tts.speeds): a part's language wins over `speed`. */
   readonly speeds: Readonly<Record<string, number>> | undefined
-  readonly instructions: string | undefined
-  readonly language: string | undefined
   readonly parts: readonly string[]
-  /** The language of each part (the same length as parts). Only an openai read may differ between parts. */
+  /** The language of each part (the same length as parts). Only an openai or piper read may differ between parts. */
   readonly langs: readonly ("es" | "en")[]
-  /** Set for an openai read: its parts go to that server (speakOpenAi), not to OpenCode's speech route. */
-  readonly openai?: OpenAiRead
   /** Part index → its generation. Started once: a second ask for the same part shares it. */
   readonly made: Map<number, Promise<Reply>>
   readonly abort: AbortController
@@ -384,6 +429,13 @@ interface Read {
   limited?: boolean
 }
 
+/** A remote engine's limit with a known retry time: it is not asked again before `until` (in memory, per plugin instance). */
+interface Cooldown {
+  readonly until: number
+  readonly code: string
+  readonly notice: string
+}
+
 /** The state of one plugin instance: its reads, and the sessions read-aloud was allowed in. */
 interface ReadState {
   readonly reads: Map<string, Read>
@@ -392,6 +444,8 @@ interface ReadState {
   readonly ipaCache: IpaCache
   /** Speech endpoints whose /dev/* route answered 404, 405, 401 or 403: kept per server, so each read does not probe again. */
   readonly devUnavailable: Set<string>
+  /** Engine key (cooldownKeyOf) → its limit with a known retry time. */
+  readonly cooldown: Map<string, Cooldown>
 }
 
 function endRead(state: ReadState, readID: string): void {
@@ -402,51 +456,20 @@ function endRead(state: ReadState, readID: string): void {
   state.reads.delete(readID)
 }
 
-function addRead(deps: VoiceDeps, state: ReadState, fields: Omit<Read, "made" | "abort" | "timer" | "ipaCache" | "devUnavailable" | "limited">): string {
+type ReadFields = Omit<Read, "made" | "abort" | "timer" | "ipaCache" | "devUnavailable" | "limited" | "told" | "switching">
+
+function addRead(deps: VoiceDeps, state: ReadState, fields: ReadFields): string {
   while (state.reads.size >= MAX_READS) {
     const oldest = state.reads.keys().next().value
     if (oldest === undefined) break
     endRead(state, oldest)
   }
   const readID = randomUUID()
-  const read: Read = { ...fields, ipaCache: state.ipaCache, devUnavailable: state.devUnavailable, made: new Map(), abort: new AbortController() }
+  const read: Read = { ...fields, told: false, ipaCache: state.ipaCache, devUnavailable: state.devUnavailable, made: new Map(), abort: new AbortController() }
   read.timer = setTimeout(() => endRead(state, readID), deps.readTtlMs ?? READ_TTL_MS)
   read.timer.unref()
   state.reads.set(readID, read)
   return readID
-}
-
-/** Read-aloud through the speech model: consent per session, redaction, parts. Failures are `{ error, code }`. */
-async function speakModel(deps: VoiceDeps, state: ReadState, cfg: VoiceConfig, spoken: string, input: VoiceSpeakInput | undefined, lang: "es" | "en"): Promise<Reply> {
-  if (!cfg.tts.model) return fail("no-model", NOTICE.noModel)
-  const ref = parseModelRef(cfg.tts.model)
-  if (!ref) return fail("bad-model", NOTICE.badModel)
-  // Redaction runs before the text leaves the machine. Without apex's redactor, the speech model is not used.
-  const redact = deps.redactor()
-  if (!redact) return fail("no-redaction", NOTICE.noRedaction)
-  const sessionID = input?.sessionID ?? ""
-  const directory = input?.directory ?? ""
-  // Asked once per session and speech model: a new model asks again. Without a session ID there is no session to
-  // remember, so it is asked each time.
-  const consentKey = `${sessionID}\u0000${cfg.tts.model}`
-  const refused = await consentOf(deps, state, sessionID, consentKey, { sessionID, directory, engine: "model", model: cfg.tts.model, purpose: "read-aloud" })
-  if (refused) return refused
-  const parts = splitSpeechParts(tidyForSpeech(redact(spoken), lang), SPEECH_PART_MAX, SPEECH_MODEL_PART_OPTIONS)
-  if (parts.length === 0) return fail("unsupported", "nothing to read after redaction")
-  // Only an explicit language is sent; `auto` (or unset) lets the model detect it. Google takes none (see speech.ts).
-  const readID = addRead(deps, state, {
-    directory,
-    ref: cfg.tts.model,
-    model: ref,
-    voice: voiceOf(cfg, input, lang),
-    speed: cfg.tts.speed,
-    speeds: cfg.tts.speeds,
-    instructions: cfg.tts.instructions,
-    language: baseLang(input?.lang ?? ""),
-    parts,
-    langs: parts.map(() => lang),
-  })
-  return { engine: "model", readID, parts: parts.length, lang }
 }
 
 /** The voice of a read: the one the call names, then voice.tts.voices for its language, then voice.tts.voice. */
@@ -467,22 +490,91 @@ async function consentOf(deps: VoiceDeps, state: ReadState, sessionID: string, c
   return undefined
 }
 
+const REMOTE_ENGINES: ReadonlySet<EngineName> = new Set(["model", "openai"])
+
+/** The engine in use, then the fallback list: no duplicates, no `none` (the schema has none in the list). */
+function chainOf(cfg: VoiceConfig): EngineName[] {
+  const first = cfg.tts.engine as EngineName
+  // `?? []`: a hand-built config without the 2.4.4 keys (tests, older callers) has no fallback.
+  return [first, ...(cfg.tts.fallback ?? []).filter((engine, index, all) => engine !== first && all.indexOf(engine) === index)]
+}
+
+/** What the strip says an engine is, in "Reading with …". */
+const ENGINE_LABEL_SPEECH: Record<EngineName, string> = { system: "the system voice", model: "the speech model", openai: "the speech server", piper: "Piper" }
+
+/** The engine's key for the cooldown: a remote engine and its target. Piper and the system voice have none. */
+function cooldownKeyOf(cfg: VoiceConfig, engine: EngineName): string | undefined {
+  if (engine === "model") return `model:${cfg.tts.model ?? ""}`
+  if (engine === "openai") {
+    const target = speechTargetOf(cfg.tts.openai.url)
+    return typeof target === "string" ? undefined : `openai:${target.endpoint}`
+  }
+  return undefined
+}
+
+const clockOf = (deps: VoiceDeps): number => (deps.now ?? Date.now)()
+
+/** The limit an engine is resting from, or undefined once its retry time has passed. */
+function coolingOf(deps: VoiceDeps, state: ReadState, cfg: VoiceConfig, engine: EngineName): Cooldown | undefined {
+  const key = cooldownKeyOf(cfg, engine)
+  const entry = key === undefined ? undefined : state.cooldown.get(key)
+  if (key !== undefined && entry && entry.until <= clockOf(deps)) {
+    state.cooldown.delete(key)
+    return undefined
+  }
+  return entry
+}
+
+/** The notice when every engine failed: the first one's, and that the fallback failed too (no fallback: exactly the failure). */
+function failedAll(first: Reply, chainLength: number): Reply {
+  if (chainLength <= 1) return first
+  const { retryMs: _retry, ...plain } = first
+  return { ...plain, error: `${String(first.error)} The fallback failed too.` }
+}
+
+type Prepared = { readonly run: Run; readonly redact: ((text: string) => string) | null } | { readonly failure: Reply }
+
 /**
- * Read-aloud through an OpenAI-compatible server (voice.tts.engine "openai"). The URL and its scheme are checked
- * first; a key that is not stored refuses before any consent is asked. Redaction is required, as for the model.
+ * Checks one engine and does what it needs before it reads: the remote ones their settings, redaction and consent
+ * (once per session), Piper its config. No engine starts a request here. A failure is `{ error, code }` as for a read.
  */
-async function speakOpenAi(deps: VoiceDeps, state: ReadState, cfg: VoiceConfig, spoken: string, input: VoiceSpeakInput | undefined, lang: "es" | "en"): Promise<Reply> {
+async function prepareEngine(deps: VoiceDeps, state: ReadState, ctx: ReadCtx, engine: EngineName): Promise<Prepared> {
+  const { cfg, input, lang, sessionID, directory } = ctx
+  if (engine === "system") return { run: { engine, rate: cfg.tts.rate }, redact: null }
+  if (engine === "piper") {
+    const piper = cfg.tts.piper
+    if (piper.command.length === 0 || piper.command[0]!.trim() === "") return { failure: fail("bad-command", PIPER_NOTICE.badCommand) }
+    if (piperVoiceInvalid(piper.voices)) return { failure: fail("bad-voice", PIPER_NOTICE.badVoice) }
+    const voices = piperVoicePaths(piper.voices)
+    if (voices.es === undefined && voices.en === undefined) return { failure: fail("no-voice", PIPER_NOTICE.noVoice) }
+    // Local: nothing leaves the machine, so no consent and no redaction (like the system voice).
+    return { run: { engine, piper: { command: piper.command, voices, idleMinutes: piper.idleMinutes } }, redact: null }
+  }
+  if (engine === "model") {
+    if (!cfg.tts.model) return { failure: fail("no-model", NOTICE.noModel) }
+    const ref = parseModelRef(cfg.tts.model)
+    if (!ref) return { failure: fail("bad-model", NOTICE.badModel) }
+    // Redaction runs before the text leaves the machine. Without apex's redactor, the speech model is not used.
+    const redact = deps.redactor()
+    if (!redact) return { failure: fail("no-redaction", NOTICE.noRedaction) }
+    // Asked once per session and speech model: a new model asks again. Without a session ID there is no session to
+    // remember, so it is asked each time.
+    const consentKey = `${sessionID}\u0000${cfg.tts.model}`
+    const refused = await consentOf(deps, state, sessionID, consentKey, { sessionID, directory, engine: "model", model: cfg.tts.model, purpose: "read-aloud" })
+    if (refused) return { failure: refused }
+    // Only an explicit language is sent; `auto` (or unset) lets the model detect it. Google takes none (see speech.ts).
+    return { run: { engine, ref: cfg.tts.model, model: ref, voice: voiceOf(cfg, input, lang), instructions: cfg.tts.instructions, language: baseLang(input?.lang ?? "") }, redact }
+  }
+  // openai: the URL and its scheme are checked first; a key that is not stored refuses before any consent is asked.
   const target = speechTargetOf(cfg.tts.openai.url)
   if (typeof target === "string") {
     const notice = target === "unset" ? NOTICE.noUrl : target === "insecure" ? NOTICE.insecureUrl : target === "credentials" ? NOTICE.urlCredentials : NOTICE.invalidUrl
-    return fail("bad-url", notice)
+    return { failure: fail("bad-url", notice) }
   }
   const credential = cfg.tts.openai.credential
-  if (credential !== undefined && !deps.hasKey(credential)) return fail("no-key", NOTICE.noKey)
+  if (credential !== undefined && !deps.hasKey(credential)) return { failure: fail("no-key", NOTICE.noKey) }
   const redact = deps.redactor()
-  if (!redact) return fail("no-redaction", NOTICE.noRedaction)
-  const sessionID = input?.sessionID ?? ""
-  const directory = input?.directory ?? ""
+  if (!redact) return { failure: fail("no-redaction", NOTICE.noRedaction) }
   // Asked once per session and server: the server is named by its full speech URL, so a new URL asks again.
   const consentKey = `${sessionID}\u0000openai:${target.endpoint}`
   const refused = await consentOf(deps, state, sessionID, consentKey, {
@@ -494,34 +586,99 @@ async function speakOpenAi(deps: VoiceDeps, state: ReadState, cfg: VoiceConfig, 
     credential,
     purpose: "read-aloud",
   })
-  if (refused) return refused
-  // With mixed reads on, a Spanish read's sentences are each read in their own language (guessSpeechLang); any other
-  // read is one language, as before.
-  const mixed = mixedOf(cfg)
-  const sentenceLang = (sentence: string): "es" | "en" => (mixed && lang === "es" ? guessSpeechLang(sentence, lang) : lang)
-  const segments = splitSpeechLangParts(tidyForSpeech(redact(spoken), lang), sentenceLang)
-  if (segments.length === 0) return fail("unsupported", "nothing to read after redaction")
-  const readID = addRead(deps, state, {
-    directory,
-    ref: `openai:${target.origin}`,
-    model: { providerID: "openai", id: cfg.tts.openai.model },
-    voice: voiceOf(cfg, input, lang),
-    speed: cfg.tts.speed,
-    speeds: cfg.tts.speeds,
-    instructions: undefined,
-    language: undefined,
-    parts: segments.map((segment) => segment.text),
-    langs: segments.map((segment) => segment.lang),
-    openai: {
-      endpoint: target.endpoint,
-      origin: target.origin,
-      credential,
-      format: cfg.tts.openai.format,
-      voices: { es: voiceOf(cfg, input, "es"), en: voiceOf(cfg, input, "en") },
-      mixed,
+  if (refused) return { failure: refused }
+  return {
+    run: {
+      engine,
+      ref: `openai:${target.origin}`,
+      model: { providerID: "openai", id: cfg.tts.openai.model },
+      openai: {
+        endpoint: target.endpoint,
+        origin: target.origin,
+        credential,
+        format: cfg.tts.openai.format,
+        voices: { es: voiceOf(cfg, input, "es"), en: voiceOf(cfg, input, "en") },
+        mixed: mixedOf(cfg),
+      },
     },
-  })
-  return { engine: "openai", readID, parts: segments.length, lang }
+    redact,
+  }
+}
+
+/** The system voice's reply: the GUI speaks `text` (Audio.SpeakAsync). The text stays on the machine. */
+function systemReply(text: string, lang: "es" | "en", rate: number): Reply {
+  return { audio: null, engine: "system", text, lang, rate }
+}
+
+/**
+ * Starts a read: the engines of the chain are tried in order, each with its own checks (settings, redaction, consent).
+ * The first that is ready decides how the text is split (and redacted, for a remote one) into the parts, which are fixed
+ * from then on; one that cannot start is skipped and the person is told why. With no fallback this is exactly the one
+ * engine's start. Failures are `{ error, code }`.
+ */
+async function speakChain(deps: VoiceDeps, state: ReadState, cfg: VoiceConfig, spoken: string, input: VoiceSpeakInput | undefined, lang: "es" | "en"): Promise<Reply> {
+  const chain = chainOf(cfg)
+  const ctx: ReadCtx = { cfg, input, lang, sessionID: input?.sessionID ?? "", directory: input?.directory ?? "" }
+  // An engine resting from a limit is skipped, unless every engine is (then the main one is asked and says why).
+  const resting = chain.map((engine) => coolingOf(deps, state, cfg, engine))
+  const skipResting = chain.length > 1 && resting.some((entry) => entry === undefined)
+  let firstFailure: Reply | undefined
+  for (let index = 0; index < chain.length; index++) {
+    const engine = chain[index]!
+    const cooling = resting[index]
+    if (skipResting && cooling) {
+      firstFailure ??= fail(cooling.code, cooling.notice)
+      continue
+    }
+    const prepared = await prepareEngine(deps, state, ctx, engine)
+    if ("failure" in prepared) {
+      firstFailure ??= prepared.failure
+      continue
+    }
+    const notice = firstFailure ? `Reading with ${ENGINE_LABEL_SPEECH[engine]}: ${String(firstFailure.error)}` : undefined
+    const { run, redact } = prepared
+    if (run.engine === "system") return { ...systemReply(tidyForSpeech(spoken, lang), lang, run.rate), ...(notice ? { notice } : {}) }
+    // Remote parts are redacted. Parts a local engine reads are not, so a later remote engine may take them only when
+    // redaction changes nothing in the text (otherwise it is skipped for this read: a secret never goes out by fallback).
+    const guard = redact ?? deps.redactor()
+    const remoteOk = redact !== null || (guard !== null && guard(spoken) === spoken)
+    const text = tidyForSpeech(redact ? redact(spoken) : spoken, lang)
+    let parts: string[]
+    let langs: ("es" | "en")[]
+    if (run.engine === "model") {
+      parts = splitSpeechParts(text, SPEECH_PART_MAX, SPEECH_MODEL_PART_OPTIONS)
+      langs = parts.map(() => lang)
+    } else {
+      // With mixed reads on, a Spanish read's sentences are each read in their own language (guessSpeechLang); with two
+      // Piper voices set, any read's sentences are; any other read is one language.
+      const mixed = run.engine === "openai" ? run.openai.mixed : undefined
+      const both = run.engine === "piper" && run.piper.voices.es !== undefined && run.piper.voices.en !== undefined
+      const sentenceLang = (sentence: string): "es" | "en" => ((mixed && lang === "es") || both ? guessSpeechLang(sentence, lang) : lang)
+      const segments = splitSpeechLangParts(text, sentenceLang)
+      parts = segments.map((segment) => segment.text)
+      langs = segments.map((segment) => segment.lang)
+    }
+    if (parts.length === 0) return fail("unsupported", run.engine === "piper" ? "nothing to read" : "nothing to read after redaction")
+    const readID = addRead(deps, state, {
+      directory: ctx.directory,
+      ctx,
+      run,
+      chain,
+      active: index,
+      remoteOk,
+      ...(firstFailure ? { firstFailure } : {}),
+      ...(notice ? { notice } : {}),
+      speed: cfg.tts.speed,
+      speeds: cfg.tts.speeds,
+      parts,
+      langs,
+    })
+    // A notice known at the start travels with the start reply: it is said, so it is not said again with a part.
+    const read = state.reads.get(readID)
+    if (read && notice) read.told = true
+    return { engine: run.engine, readID, parts: parts.length, lang, ...(notice ? { notice } : {}) }
+  }
+  return failedAll(firstFailure ?? fail("provider", "read-aloud failed"), chain.length)
 }
 
 /**
@@ -544,7 +701,7 @@ function devOutcome(reply: OpenAiSpeechReply, read: Read, target: OpenAiRead): D
   }
   if (reply.status < 200 || reply.status >= 300) {
     const limit = providerLimitOf(reply.status, reply.bytes)
-    if (limit) return { stop: fail(limit.code, limit.notice) }
+    if (limit) return { stop: limitFail(limit) }
     console.warn(`[apex] read-aloud: speech server ${target.origin} answered HTTP ${reply.status} to the phoneme route; using the speech route`)
     return { fallback: true }
   }
@@ -681,7 +838,7 @@ async function phonemeAudio(deps: VoiceDeps, read: Read, target: OpenAiRead, mix
  * gives no audio, the part is read by the plain speech route with its plain text. The key is read per request and sent
  * only to the configured endpoint (redirects fail). A non-2xx body is parsed only for a limit (providerLimitOf).
  */
-async function generateOpenAiPart(deps: VoiceDeps, read: Read, target: OpenAiRead, index: number): Promise<Reply> {
+async function generateOpenAiPart(deps: VoiceDeps, read: Read, modelId: string, target: OpenAiRead, index: number): Promise<Reply> {
   const key = target.credential === undefined ? undefined : deps.readKey(target.credential)
   if (target.credential !== undefined && !key) return fail("no-key", NOTICE.noKey)
   const lang = read.langs[index] ?? "es"
@@ -692,7 +849,7 @@ async function generateOpenAiPart(deps: VoiceDeps, read: Read, target: OpenAiRea
   }
   // A mixed read's plain text is prepared as the phoneme route's is (speakableSlashes, em dashes as pauses).
   const input = target.mixed ? preparedText(text) : text
-  const body: OpenAiSpeechBody = { model: read.model.id, input, response_format: target.format, stream: false }
+  const body: OpenAiSpeechBody = { model: modelId, input, response_format: target.format, stream: false }
   const voice = target.voices[lang]
   if (voice) body.voice = voice
   const speed = speedOf(read, index)
@@ -736,7 +893,7 @@ async function generateOpenAiPart(deps: VoiceDeps, read: Read, target: OpenAiRea
   if (status < 200 || status >= 300) {
     console.warn(`[apex] read-aloud: speech server ${target.origin} answered HTTP ${status}`)
     const limit = providerLimitOf(status, bytes)
-    return limit ? fail(limit.code, limit.notice) : fail("provider", NOTICE.openAiFailed)
+    return limit ? limitFail(limit) : fail("provider", NOTICE.openAiFailed)
   }
   if (bytes.byteLength === 0) return fail("provider", NOTICE.noAudio)
   // Only audio is played: a 200 with an HTML login page or JSON from a proxy is refused, not wrapped as PCM.
@@ -764,17 +921,16 @@ function speedOf(read: Read, index: number): number | undefined {
 }
 
 /** One part through the speech route: `{ audio, mime }`, or `{ error, code }` with the reason. */
-async function generatePart(deps: VoiceDeps, read: Read, index: number): Promise<Reply> {
-  if (read.openai) return generateOpenAiPart(deps, read, read.openai, index)
+async function generateModelPart(deps: VoiceDeps, read: Read, run: Extract<Run, { engine: "model" }>, index: number): Promise<Reply> {
   let port: SpeechPort
   try {
     port = deps.speech(read.directory)
   } catch {
     return fail("provider", NOTICE.unreachable)
   }
-  const body = speechBody({ model: read.model, text: read.parts[index] ?? "", voice: read.voice, speed: speedOf(read, index), instructions: read.instructions, language: read.language })
-  const out = await speakPiece(port, read.model, read.ref, body, deps.speechTimeoutMs ?? SPEECH_TIMEOUT_MS, read.abort.signal)
-  if ("notice" in out) return fail(out.code ?? "provider", out.notice)
+  const body = speechBody({ model: run.model, text: read.parts[index] ?? "", voice: run.voice, speed: speedOf(read, index), instructions: run.instructions, language: run.language })
+  const out = await speakPiece(port, run.model, run.ref, body, deps.speechTimeoutMs ?? SPEECH_TIMEOUT_MS, read.abort.signal)
+  if ("notice" in out) return limitFail({ code: out.code ?? "provider", notice: out.notice, ...(out.retryMs === undefined ? {} : { retryMs: out.retryMs }) })
   // One part is one file: WAV and MP3 pass through, raw PCM is wrapped (core/voice/speech.ts).
   const joined = joinSpeech([out])
   if (!joined) return fail("provider", NOTICE.mixed)
@@ -782,13 +938,100 @@ async function generatePart(deps: VoiceDeps, read: Read, index: number): Promise
 }
 
 /**
+ * One part through Piper, by the daemon that owns its process. Local: nothing is sent out. The daemon's reply is
+ * fixed text (never the text or a path); a failure here is logged by its code only.
+ */
+async function generatePiperPart(deps: VoiceDeps, read: Read, run: Extract<Run, { engine: "piper" }>, index: number): Promise<Reply> {
+  const speed = speedOf(read, index)
+  const reply = await deps.daemon.piperSpeak({
+    command: run.piper.command,
+    voices: run.piper.voices,
+    lang: read.langs[index] ?? "es",
+    text: read.parts[index] ?? "",
+    ...(speed === undefined ? {} : { speed }),
+    idleMinutes: run.piper.idleMinutes,
+  })
+  // A stopped read answers nothing.
+  if (read.abort.signal.aborted) return fail("stopped", "the read was stopped")
+  if ("error" in reply) {
+    console.warn(`[apex] read-aloud: Piper failed (${reply.code})`)
+    return fail(reply.code, reply.error)
+  }
+  return { audio: reply.audio, mime: reply.mime }
+}
+
+/** One part with the engine the read is on now. A reply with `error` did not read it. */
+async function generateWith(deps: VoiceDeps, read: Read, index: number): Promise<Reply> {
+  const run = read.run
+  if (run.engine === "openai") return generateOpenAiPart(deps, read, run.model.id, run.openai, index)
+  if (run.engine === "piper") return generatePiperPart(deps, read, run, index)
+  if (run.engine === "system") return systemReply(read.parts[index] ?? "", read.langs[index] ?? "es", run.rate)
+  return generateModelPart(deps, read, run, index)
+}
+
+/**
+ * One part, with the fallback: when the engine in use cannot read it, the read moves to the next engine of the chain
+ * and asks it for this same part, so nothing already heard is read twice and no text is skipped; the read stays on
+ * that engine to its end. A stopped read never moves. With every engine failed the notice is the first one's, and that
+ * the fallback failed too. Without a fallback this is the engine's own reply, as before.
+ */
+async function generatePart(deps: VoiceDeps, state: ReadState, read: Read, index: number): Promise<Reply> {
+  for (;;) {
+    const at = read.active
+    const reply = await generateWith(deps, read, index)
+    if (!("error" in reply)) return reply
+    const { retryMs, ...plain } = reply
+    if (read.abort.signal.aborted || reply.code === "stopped" || read.chain.length <= 1) return plain
+    if (!(await advance(deps, state, read, at, reply))) return failedAll(read.firstFailure ?? plain, read.chain.length)
+  }
+}
+
+/**
+ * Moves the read from engine `from` to the next one that is ready: not resting from a limit, allowed to take the text
+ * (a remote one needs redaction and the person's consent, asked once per session; a refusal skips it) and set up. True
+ * when `read.run` is a new engine (or another part already moved it); false when none is left. A switch in progress is
+ * shared, so two parts failing together ask the person once.
+ */
+function advance(deps: VoiceDeps, state: ReadState, read: Read, from: number, failure: Reply): Promise<boolean> {
+  if (read.active !== from) return Promise.resolve(true)
+  if (read.switching) return read.switching
+  const done = (async (): Promise<boolean> => {
+    read.firstFailure ??= failure
+    // A limit with a known retry time keeps the engine out of the next reads until then.
+    const key = cooldownKeyOf(read.ctx.cfg, read.chain[from]!)
+    if (key !== undefined && typeof failure.retryMs === "number" && LIMIT_CODES.has(String(failure.code))) {
+      state.cooldown.set(key, { until: clockOf(deps) + failure.retryMs, code: String(failure.code), notice: String(failure.error) })
+    }
+    for (let next = from + 1; next < read.chain.length; next++) {
+      if (read.abort.signal.aborted) return false
+      const engine = read.chain[next]!
+      if (coolingOf(deps, state, read.ctx.cfg, engine)) continue
+      if (REMOTE_ENGINES.has(engine) && !read.remoteOk) continue
+      const prepared = await prepareEngine(deps, state, read.ctx, engine)
+      if ("failure" in prepared) continue
+      read.run = prepared.run
+      read.active = next
+      // One notice per read: the person is told with the next part, and what it says is where the read ended up.
+      if (!read.told) read.notice = `Reading with ${ENGINE_LABEL_SPEECH[engine]}: ${String(read.firstFailure.error)}`
+      console.warn(`[apex] read-aloud: continuing with the ${engine} engine`)
+      return true
+    }
+    return false
+  })().finally(() => {
+    read.switching = undefined
+  })
+  read.switching = done
+  return done
+}
+
+/**
  * Starts part `index` in the background, so its audio is ready when the GUI asks for it. Its reply is kept on the read
  * until it is asked for. A prefetch never ends the read: a quota or rate limit from it only marks the read (`limited`),
  * and the part asked for next ends the read with the notice.
  */
-function prefetch(deps: VoiceDeps, read: Read, index: number): void {
+function prefetch(deps: VoiceDeps, state: ReadState, read: Read, index: number): void {
   if (read.limited || index >= read.parts.length || read.made.has(index)) return
-  const made = generatePart(deps, read, index)
+  const made = generatePart(deps, state, read, index)
   read.made.set(index, made)
   void made.then((reply) => {
     if (LIMIT_CODES.has(String(reply.code))) read.limited = true
@@ -805,13 +1048,13 @@ async function part(deps: VoiceDeps, state: ReadState, input: VoicePartInput | u
   // Parts before the previous one are dropped: they are not asked for again.
   let made = read.made.get(index)
   if (!made) {
-    made = generatePart(deps, read, index)
+    made = generatePart(deps, state, read, index)
     read.made.set(index, made)
   }
-  // Only an openai read prefetches: the speech model's parts are not ramped, and its free quota is small.
-  if (read.openai) prefetch(deps, read, index + 1)
+  // Only a ramped read prefetches (openai, Piper): the speech model's parts are not ramped, and its free quota is small.
+  if (read.run.engine === "openai" || read.run.engine === "piper") prefetch(deps, state, read, index + 1)
   for (const done of read.made.keys()) if (done < index - 1) read.made.delete(done)
-  const reply = await made
+  let reply = await made
   // A part is not kept once it is answered (its audio is large) or failed: asking again generates it again.
   // Requests that asked while it was generated already share this reply.
   if (read.made.get(index) === made) read.made.delete(index)
@@ -819,6 +1062,11 @@ async function part(deps: VoiceDeps, state: ReadState, input: VoicePartInput | u
   if (index === read.parts.length - 1) endRead(state, readID)
   // A provider's quota or rate limit ends the read too: the GUI shows its notice and asks for no more parts.
   if (LIMIT_CODES.has(String(reply.code))) endRead(state, readID)
+  // The person is told once per read that another voice reads, with the first part that comes after the switch.
+  if (!("error" in reply) && read.notice !== undefined && !read.told) {
+    read.told = true
+    reply = { ...reply, notice: read.notice }
+  }
   return reply
 }
 
@@ -831,7 +1079,7 @@ function stop(state: ReadState, input: VoiceStopInput | undefined): Reply {
 
 /** Handler map over the given deps. `voiceHandlers()` is this with the live deps. */
 export function createVoiceHandlers(deps: VoiceDeps): WbHandlers {
-  const state: ReadState = { reads: new Map(), consented: new Set(), ipaCache: new IpaCache(IPA_CACHE_MAX), devUnavailable: new Set() }
+  const state: ReadState = { reads: new Map(), consented: new Set(), ipaCache: new IpaCache(IPA_CACHE_MAX), devUnavailable: new Set(), cooldown: new Map() }
   return {
     "voice.status": async (_input: EmptyInput) => {
       const cfg = enabledConfig(deps)
