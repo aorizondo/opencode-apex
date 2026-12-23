@@ -113,6 +113,8 @@ function noteTextOf(d: Detection, describe: (childID: string) => string | undefi
 const WATCHED =
   /^(session\.(execution|step|text|reasoning|tool)\.|permission\.(asked|replied)$|form\.(created|replied|cancelled)$|session\.(inbox\.(enqueued|delivered)|compaction\.(started|ended|failed)|retry\.scheduled|revert\.staged)$)/
 
+/** How long an answer of `confirmReports` that found no report stands for the same run of the child. */
+const CONFIRM_AGAIN_MS = 10 * 60_000
 /** Messages of the parent read to confirm a child's report. */
 const CONFIRM_MESSAGES = 100
 
@@ -138,8 +140,10 @@ export interface SessionRow {
   id: string
   parentID?: string
   agent: string
-  /** `time.busy` is set: the session API says it is working. */
+  /** The session API says it is working: its last start is after its last end (see `running`). */
   busy: boolean
+  /** Its last run, when it has ended: start, end and how (Session.Info `time.busy`, `time.idle`, `outcome`). */
+  lastRun?: { start: number; end: number; outcome: "succeeded" | "failed" | "interrupted" }
   updated?: number
   /** `time.archived` is set. */
   archived?: boolean
@@ -273,6 +277,17 @@ export function toStuckEvent(type: unknown, data: unknown, at: number): StuckEve
 
 const keyOf = (e: StuckEvent): string => `${e.type}|${e.at}|${e.sessionID}|${e.id ?? ""}`
 
+/**
+ * Working now. OpenCode keeps `time.busy` when a run ends (session/projector.ts `terminalSummary`: running is
+ * `time_busy > time_idle`), so its presence alone says nothing: on a real server every session that ever ran has it.
+ */
+function running(busy: unknown, idle: unknown): boolean {
+  const started = millis(busy)
+  if (started === undefined) return false
+  const ended = millis(idle)
+  return ended === undefined || started > ended
+}
+
 /** The session rows of one directory. A row that names another directory is skipped (the server filters too). */
 export function rowsOf(out: unknown, directory?: string): SessionRow[] {
   const rows: SessionRow[] = []
@@ -283,14 +298,18 @@ export function rowsOf(out: unknown, directory?: string): SessionRow[] {
       agent?: unknown
       directory?: unknown
       revert?: unknown
+      outcome?: unknown
       metadata?: Record<string, unknown>
-      time?: { busy?: unknown; updated?: unknown; archived?: unknown }
+      time?: { busy?: unknown; idle?: unknown; updated?: unknown; archived?: unknown }
     }
     const id = str(s.id)
     if (!id) continue
     if (directory !== undefined && s.directory !== undefined && s.directory !== directory) continue
     const parentID = str(s.parentID)
     const updated = millis(s.time?.updated)
+    const start = millis(s.time?.busy)
+    const end = millis(s.time?.idle)
+    const outcome = s.outcome === "failed" || s.outcome === "interrupted" ? s.outcome : "succeeded"
     const agent = str(s.agent) ?? ""
     // helper: apex's own helpers (apex-advisor, apex-librarian), Code Mode workers (metadata.codemodeAgent, OpenCode
     // codemode/agents.ts:23) and automation runs (id "ses_aut_", schema/automation.ts:88) finish without reporting.
@@ -299,7 +318,8 @@ export function rowsOf(out: unknown, directory?: string): SessionRow[] {
       id,
       ...(parentID ? { parentID } : {}),
       agent,
-      busy: s.time?.busy !== undefined && s.time?.busy !== null,
+      busy: running(s.time?.busy, s.time?.idle),
+      ...(start !== undefined && end !== undefined && end >= start ? { lastRun: { start, end, outcome } } : {}),
       ...(updated !== undefined ? { updated } : {}),
       ...(s.time?.archived !== undefined && s.time?.archived !== null ? { archived: true } : {}),
       ...(s.revert !== undefined && s.revert !== null ? { reverted: true } : {}),
@@ -554,6 +574,20 @@ export function createWatcher(deps: WatcherDeps): Watcher {
         const event = toStuckEvent(rec.type, rec.data, at)
         if (event) remember(event)
       }
+      // OpenCode 2.6 keeps no durable session events (the log answers with its sync mark only), so after a reload the
+      // past comes from the session list: the last run, when it ended. A run still going is left unknown on purpose: what
+      // it is doing (a long tool, a stream) cannot be told from here, and unknown is never flagged.
+      const run = row.lastRun
+      if (!run || run.end < now - WINDOW_MS) continue
+      if (events.some((e) => e.sessionID === row.id && e.type.startsWith("session.execution."))) continue
+      remember({ type: "session.execution.started", at: run.start, sessionID: row.id })
+      remember({
+        type: `session.execution.${run.outcome}`,
+        at: run.end,
+        sessionID: row.id,
+        // Who interrupted is not kept: taken as the person's, which is never touched.
+        ...(run.outcome === "interrupted" ? { reason: "user" } : {}),
+      })
     }
   }
 
@@ -646,6 +680,8 @@ export function createWatcher(deps: WatcherDeps): Watcher {
     }
   }
 
+  /** Children looked up lately (`childID|start of its run`), by confirmReports. */
+  const looked = new Map<string, { at: number; unknown: boolean }>()
   /**
    * "No report" rests on an event that was not seen, and the event stream may drop events (OpenCode groups/event.ts:
    * "events during disconnection are missed"). So before a child is called unreported, or its report unread, the parent's own
@@ -662,7 +698,22 @@ export function createWatcher(deps: WatcherDeps): Watcher {
       else if (d.signal === "orphaned-children") for (const childID of (d.target ?? "").split(",")) add(childID, d.sessionID)
     }
     let changed = false
+    const now = deps.now()
+    for (const [key, look] of looked) if (now - look.at >= CONFIRM_AGAIN_MS) looked.delete(key)
+    const lookKey = (childID: string) => `${childID}|${byID.get(childID)?.lastStartedAt ?? 0}`
     for (const [parentID, children] of byParent) {
+      // Asked a short while ago for the same run: the answer stands, the parent's history is not read on every pass.
+      for (const childID of [...children]) {
+        const look = looked.get(lookKey(childID))
+        const child = byID.get(childID)
+        if (!look || !child) continue
+        children.delete(childID)
+        if (look.unknown) {
+          child.frozen = true
+          changed = true
+        }
+      }
+      if (children.size === 0) continue
       const id = encodeURIComponent(parentID)
       const history = rowsIn(await safe<unknown>(() => deps.server(`/api/session/${id}/message?limit=${CONFIRM_MESSAGES}&order=desc`, "GET"), undefined))
       const inbox = rowsIn(await safe<unknown>(() => deps.server(`/api/session/${id}/inbox`, "GET"), undefined))
@@ -692,9 +743,13 @@ export function createWatcher(deps: WatcherDeps): Watcher {
               changed = true
             }
           }
-        } else if (history === undefined || inbox === undefined || oldest > since) {
-          child.frozen = true
-          changed = true
+        } else {
+          const unknown = history === undefined || inbox === undefined || oldest > since
+          looked.set(lookKey(childID), { at: now, unknown })
+          if (unknown) {
+            child.frozen = true
+            changed = true
+          }
         }
       }
     }
@@ -860,7 +915,10 @@ async function serverCall(directory: string, path: string, method: "GET" | "POST
   const response = await fetch(`${endpoint.baseUrl}${path}`, { method, headers, signal: AbortSignal.timeout(SERVER_TIMEOUT_MS) })
   if (!response.ok) throw new Error(`HTTP ${response.status} on ${path}`)
   const text = await response.text()
-  return text.length > 0 ? JSON.parse(text) : undefined
+  if (text.length === 0) return undefined
+  // The session log is a finite event stream, one JSON object per `data:` line; everything else is one JSON value.
+  if (!(response.headers.get("content-type") ?? "").includes("text/event-stream")) return JSON.parse(text)
+  return text.split("\n").filter((line) => line.startsWith("data:")).map((line) => JSON.parse(line.slice(5)))
 }
 
 function liveDeps(ctx: Plugin.Context, options: StuckOptions, live: () => { enabled: boolean; options: StuckOptions }): WatcherDeps {

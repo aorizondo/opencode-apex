@@ -5,7 +5,9 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
-Idle compaction can be prepared while the session is idle and applied only if it is worth it.
+## [2.4.10] — 2026-12-23
+
+`idleCompact.mode: "hold"` (opt-in): the summary of an idle session is written while the prompt cache is still warm, and used only if you come back once it is cold. Back earlier, nothing changes. Checked live on OpenCode 2.6.7.
 
 ### Added
 - `idleCompact.mode: "hold"` (default `"eager"`: exactly the 2.4.8 behaviour). Shortly before the prompt cache expires (90 % of its life) a copy of an idle root session with at least `idleCompact.minTokens` (100000) tokens writes the summary with OpenCode's own template and the session's own model, so it reads the warm cache. The summary is **held** in memory and the session does not change. You come back with a warm cache: it is discarded. You come back with a cold cache: it is applied before your message is processed (a `prompt` hook asks for a steered compaction, which OpenCode runs ahead of any prompt, and the `compaction` hook hands it the held text, so no model call is made). Any other compaction of that session (automatic, `/compact`) is served from it too. See [docs/CONFIG.md](docs/CONFIG.md#idle-compact) for the order, the boundary, what discards it and what was not verified live.
@@ -16,6 +18,16 @@ Idle compaction can be prepared while the session is idle and applied only if it
 - With learning on, its dump runs before the summary (bounded by `advisor.learn.beforeCompact.timeoutMinutes`), and the compaction that follows skips its own.
 - After any compaction, one ephemeral note lists the session's own subagents and background jobs still running, in the same block as the plan recite (`core/open-work.ts`); nothing when none are open.
 - `swarm.compactionAgent` (opt-in, own key): OpenCode's `compaction` agent runs on the `fast` tier when you gave it no model. See [docs/SWARM.md](docs/SWARM.md#the-compaction-agent-swarmcompactionagent-opt-in).
+
+## [2.4.9] — 2026-12-23
+
+The stuck watcher sees which sessions are really running. Since 2.4.7 it could miss most stalled subagents.
+
+### Fixed
+- The watcher took every session that ever ran as running: OpenCode keeps `time.busy` when a run ends. It now compares it with `time.idle`, so a child that stopped without a report is seen, and an idle session is not called busy.
+- After a plugin reload the watcher started blind: it asked for a session log that OpenCode 2.6 no longer stores, and could not read its format. The past now comes from the session list (when the last run started, ended and how). An interrupted run counts as stopped by the person.
+- A parent's history is read once per child run, not on every 30 s pass, while no report is found.
+
 
 ## [2.4.8] — 2026-12-23
 
