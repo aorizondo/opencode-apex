@@ -680,7 +680,7 @@ const planConfigSchema = z.object({
   // permission rules of the agent that wrote it. Global config only (SENSITIVE_CONFIG_PATHS): it runs commands.
   checks: z.boolean().default(false),
   // Seconds a check may run before it is stopped (a hung check is killed with its children).
-  checkTimeoutSec: z.number().int().min(5).max(900).default(120),
+  checkTimeoutSec: z.number().int().min(5).max(600).default(120),
   // 2.4.12, opt-in. Edits on a step's `files` move it to in progress, without the model.
   progress: z.boolean().default(false),
   // 2.4.12, opt-in. Registers a `todowrite` tool over the plan (core/plan-todo.ts); not when OpenCode's own is on.
