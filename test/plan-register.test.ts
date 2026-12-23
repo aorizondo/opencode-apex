@@ -165,6 +165,71 @@ const fan = await fanoutDelegate("ses_root", "[step 3] verificar otra vez", "exp
 check("apex_agent con [step N] → en curso, como subagent", planOf("ses_root").steps[2].status === "in-progress" && fan.input.prompt === "[step 3] verificar otra vez", planOf("ses_root").steps[2])
 await stop(fiber)
 
+// --- Delivered means reported (subagent_join) ----------------------------------------------------------------
+
+console.log("subagent_join: entregado = informado")
+{
+  const { hostFlagState } = await import(`${APEX}/core/host-flag.ts`)
+  const doc = (experimental: unknown) => [{ type: "document", info: { experimental } }]
+  check("host flag: env name on, -name off, all on", hostFlagState("subagent_join", "a,subagent_join", undefined) === "on" && hostFlagState("subagent_join", "-subagent_join,all", undefined) === "off" && hostFlagState("subagent_join", "all", undefined) === "on")
+  check("host flag: config document decides, the last one that sets the flag wins", hostFlagState("subagent_join", "", doc({ subagent_join: true })) === "on" && hostFlagState("subagent_join", "", [...doc({ subagent_join: true }), ...doc({})]) === "on" && hostFlagState("subagent_join", "", [...doc({ subagent_join: true }), ...doc({ subagent_join: false })]) === "off")
+  check("host flag: nothing readable is unknown, no document is off", hostFlagState("subagent_join", "", undefined) === "unknown" && hostFlagState("subagent_join", "", []) === "off")
+}
+const { setReportGraceMs } = await import(`${APEX}/core/plan-tracking.ts`)
+const reportEvent = (parent: string, child: string, text = "FINISHED") => ({
+  item: { type: "synthetic", payload: { text: `<background-result kind="subagent" sessionID="${child}" state="completed">\n${text}\n</background-result>`, metadata: { source: "subagent", childID: child, agent: "Fixer", state: "completed" } } },
+  sessionID: parent,
+})
+const prevFlags = process.env.OPENCODE_FLAGS
+process.env.OPENCODE_FLAGS = "subagent_join"
+reset()
+fiber = await start({})
+sessions.ses_j = {}
+await call("apex_plan_set", { goal: "Join", steps: [{ title: "Uno" }, { title: "Dos" }, { title: "Tres" }] }, "ses_j")
+const link = async (step: number, child: string) => {
+  await delegate("ses_j", `[step ${step}] trabajo`, "fixer")
+  sessions[child] = { parentID: "ses_j", agent: "fixer" }
+  messages[child] = [{ type: "user", text: `[step ${step}] trabajo` }]
+  await offer("session.execution.started", { sessionID: child })
+}
+await link(1, "ses_jc1")
+await offer("session.execution.succeeded", { sessionID: "ses_jc1" })
+check("join on: the child's run ending does NOT deliver the step (its report is still held)", planOf("ses_j").steps[0].status === "in-progress", planOf("ses_j").steps[0])
+await offer("session.execution.started", { sessionID: "ses_jc1" })
+await offer("session.execution.succeeded", { sessionID: "ses_jc1" })
+check("…also not after it ran again for a background job", planOf("ses_j").steps[0].status === "in-progress")
+await offer("session.inbox.enqueued", reportEvent("ses_j", "ses_jc1"))
+check("the report in the parent's inbox (metadata.source subagent) delivers it", planOf("ses_j").steps[0].status === "delivered", planOf("ses_j").steps[0])
+
+await link(2, "ses_jc2")
+await offer("session.execution.succeeded", { sessionID: "ses_jc2" })
+await offer("session.inbox.enqueued", reportEvent("ses_j", "ses_jc2", "NEEDS\nkind: user\nquestion: ¿sigo?"))
+check("a report that carries NEEDS blocks the step instead", planOf("ses_j").steps[1].status === "blocked" && planOf("ses_j").steps[1].note === "user", planOf("ses_j").steps[1])
+
+setReportGraceMs(80)
+await link(3, "ses_jc3")
+await offer("session.execution.succeeded", { sessionID: "ses_jc3" })
+check("a report that never comes: still open right after the child ended", planOf("ses_j").steps[2].status === "in-progress")
+await Bun.sleep(200)
+check("…and closed by the fallback, so a step never stays open for ever", planOf("ses_j").steps[2].status === "delivered", planOf("ses_j").steps[2])
+setReportGraceMs(10 * 60_000)
+await stop(fiber)
+
+process.env.OPENCODE_FLAGS = "-subagent_join"
+reset()
+fiber = await start({})
+sessions.ses_k = {}
+await call("apex_plan_set", { goal: "No join", steps: [{ title: "Uno" }] }, "ses_k")
+await delegate("ses_k", "[step 1] trabajo", "fixer")
+sessions.ses_kc = { parentID: "ses_k", agent: "fixer" }
+messages.ses_kc = [{ type: "user", text: "[step 1] trabajo" }]
+await offer("session.execution.started", { sessionID: "ses_kc" })
+await offer("session.execution.succeeded", { sessionID: "ses_kc" })
+check("join off: delivered when the run ends, as in 2.4.12", planOf("ses_k").steps[0].status === "delivered")
+await stop(fiber)
+if (prevFlags === undefined) delete process.env.OPENCODE_FLAGS
+else process.env.OPENCODE_FLAGS = prevFlags
+
 // --- Nota al cerrar: core/notes.ts ---------------------------------------------
 
 console.log("nota al cerrar")

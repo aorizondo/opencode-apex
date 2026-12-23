@@ -14,6 +14,7 @@ import { firstUserText, formatRef, parseStepLine, parseVerdict } from "./metrics
 import { sharedTracker } from "./metrics-attempts.js"
 import { runLinkHook } from "./explore.js"
 import { isFanoutChild } from "./fanout-registry.js"
+import { createHostFlag } from "./host-flag.js"
 import { countStat } from "./tour-stats.js"
 import { clearOpenWork, flagForNote } from "./open-work.js"
 import { DependencyMode, countDelegation, countTurn, delegationVerdict, isFinished, mapUnmarked, parseNeeds, patchStep, questionSummary, staleSteps, stepWaitingOn, stepsNamedIn } from "./plan-tree.js"
@@ -24,6 +25,12 @@ import { createCheckFlow, sessionRunning } from "./plan-check-flow.js"
 import type { PlanEnv } from "./plan-env.js"
 import type { Scope } from "effect"
 import type { ReciteHooks } from "./plan-recite.js"
+
+/** Without subagent_join's report, a step whose child ended is closed after this long (a report that never comes must not hold it open forever). */
+export const REPORT_GRACE_MS = 10 * 60_000
+let reportGraceMs = REPORT_GRACE_MS
+/** Tests only: a shorter wait. */
+export const setReportGraceMs = (ms: number): void => void (reportGraceMs = ms)
 
 export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.Effect<void, never, Scope.Scope> {
   const { ctx, config, panel, owned, root, childInfo, childMessages, recordClose, driftOf, reminderEvery, queueDrift, shellBefore, nudgeText } = env
@@ -155,6 +162,42 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
     // plan.checks (opt-in): the end-of-turn runner. Only the bus owner calls it (events below), once per process.
     const checkFlow = config.checks ? createCheckFlow(env) : undefined
 
+    // --- Delivered means reported (2.4.13) -----------------------------------------------------------------------------
+    // With OpenCode's `experimental.subagent_join` a child's `session.execution.succeeded` comes BEFORE its report: the report is
+    // held until the child's background jobs end, and the child runs again when one finishes (seen live: succeeded at 10 s, the
+    // report at 64 s). So with join on, a step is delivered when its report reaches the parent's inbox
+    // (`item.payload.metadata.source === "subagent"`), and a child that never reports still closes its step after this long.
+    const joinFlag = createHostFlag(ctx, "subagent_join")
+    const awaitingReport = new Map<string, ReturnType<typeof setTimeout>>()
+    yield* Effect.addFinalizer(() => Effect.sync(() => [...awaitingReport.values()].forEach((timer) => clearTimeout(timer))))
+    const clearAwaiting = (childID: string) => {
+      const timer = awaitingReport.get(childID)
+      if (timer) clearTimeout(timer)
+      awaitingReport.delete(childID)
+    }
+
+
+    /** The step of a child is delivered. Idempotent: a second call finds the step closed already. */
+    const deliver = async (sid: string): Promise<void> => {
+      clearAwaiting(sid)
+      const ref = sharedTracker().find(sid)
+      if (!ref) return
+      const saved = commitPlan(ref.rootID, (p) =>
+        p && p.steps.find((s) => s.id === ref.stepID)?.status === "in-progress"
+          ? patchStep(p, ref.stepID, { status: "delivered" })
+          : p,
+      )
+      childMap().delete(sid)
+      await recordClose(ref, sid, saved)
+      // Procesos que la hija dejó vivos: el paso se cierra igual, pero la persona y el modelo lo saben.
+      const alive = taskProcesses(ref.rootID).filter((proc) => proc.sessionID === sid)
+      if (alive.length > 0) {
+        const list = alive.map((proc) => `pid ${proc.pid} (${proc.head})`).join("; ")
+        // Model only: automatic status, no person bubble. It enters with the root's next turn.
+        queueDrift(ref.rootID, "plan-proc", `[apex · plan] step ${ref.stepID} closed with ${alive.length} background process(es) still running: ${list}. Stop them from the panel, or keep them on purpose.`)
+      }
+    }
+
     // --- Eventos del bus (un único dueño por proceso) ------------------------
     yield* ctx.event.subscribe().pipe(
       Stream.tap((event) =>
@@ -168,7 +211,11 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
                 // plan.checks: a check in flight for this root stops; the session is working again.
                 if (checkFlow && sid) sessionRunning(sid)
                 // Hija ya enlazada que vuelve a correr (reanudada tras una interrupción): vuelve a «generando».
-                if (sid && sharedTracker().find(sid)) return void childMap().set(sid, "generating")
+                if (sid && sharedTracker().find(sid)) {
+                  // It runs again (a background job of its own finished): its report is not due yet; the next end re-arms the wait.
+                  clearAwaiting(sid)
+                  return void childMap().set(sid, "generating")
+                }
                 if (!sid) return
                 // ¿Es la hija de una delegación marcada? (enlace por parentID; el
                 // bus no emite session.created — fase 0)
@@ -201,20 +248,18 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
                 if (sid) clearOpenWork(sid)
                 const ref = sharedTracker().find(sid)
                 if (!ref) return
-                const saved = commitPlan(ref.rootID, (p) =>
-                  p && p.steps.find((s) => s.id === ref.stepID)?.status === "in-progress"
-                    ? patchStep(p, ref.stepID, { status: "delivered" })
-                    : p,
-                )
-                childMap().delete(sid)
-                await recordClose(ref, sid, saved)
-                // Procesos que la hija dejó vivos: el paso se cierra igual, pero la persona y el modelo lo saben.
-                const alive = taskProcesses(ref.rootID).filter((proc) => proc.sessionID === sid)
-                if (alive.length > 0) {
-                  const list = alive.map((proc) => `pid ${proc.pid} (${proc.head})`).join("; ")
-                  // Model only: automatic status, no person bubble. It enters with the root's next turn.
-                  queueDrift(ref.rootID, "plan-proc", `[apex · plan] step ${ref.stepID} closed with ${alive.length} background process(es) still running: ${list}. Stop them from the panel, or keep them on purpose.`)
+                // A fan-out child reports to its script, not to the parent's inbox: its run ending is its delivery.
+                if (!isFanoutChild(sid) && (await joinFlag()) === "on") {
+                  clearAwaiting(sid)
+                  const timer = setTimeout(() => {
+                    awaitingReport.delete(sid)
+                    void deliver(sid).catch((error) => console.error(`[apex.plan] closing a step with no report failed: ${String(error)}`))
+                  }, reportGraceMs)
+                  timer.unref?.()
+                  awaitingReport.set(sid, timer)
+                  return
                 }
+                await deliver(sid)
                 return
               }
               case "session.execution.failed": {
@@ -223,6 +268,7 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
                 if (sid) clearOpenWork(sid)
                 const ref = sharedTracker().find(sid)
                 if (!ref) return
+                clearAwaiting(sid)
                 const error = e.data?.error as { type?: string } | undefined
                 const saved = commitPlan(ref.rootID, (p) =>
                   p ? patchStep(p, ref.stepID, { status: "failed", note: error?.type ?? "error" }) : p,
@@ -251,10 +297,15 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
               case "session.inbox.enqueued": {
                 // El informe de la hija llega a la madre como aviso en el inbox:
                 // ahí viaja el bloque NEEDS (fase 0: item.payload.text).
-                const item = e.data?.item as { payload?: { text?: string } } | undefined
+                const item = e.data?.item as { payload?: { text?: string; metadata?: { source?: unknown; childID?: unknown } } } | undefined
                 const text = item?.payload?.text ?? ""
                 const kind = text.includes("NEEDS") ? parseNeeds(text) : null
                 const verdict = text.includes("VERDICT") ? parseVerdict(text) : undefined
+                // The report of a child whose end was waiting for it (subagent_join): the step is delivered now, unless the report
+                // asks for something (NEEDS blocks it below).
+                const reported = item?.payload?.metadata?.source === "subagent" && typeof item.payload.metadata.childID === "string" ? item.payload.metadata.childID : undefined
+                if (reported && awaitingReport.has(reported) && !kind) await deliver(reported)
+                if (reported && kind) clearAwaiting(reported)
                 if (!kind && !verdict) return
                 for (const match of text.matchAll(/ses_[A-Za-z0-9]+/g)) {
                   const ref = sharedTracker().find(match[0])
