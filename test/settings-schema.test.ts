@@ -116,7 +116,7 @@ console.log("workbench keys: inert defaults (WORKBENCH.md §3 Phase 0)")
 
 console.log("read-aloud keys (2.4): the speech model of OpenCode, system fallback")
 {
-  check("voice.tts.engine enum: system, none, model, openai", JSON.stringify(settingEntry("voice.tts.engine")?.values) === JSON.stringify(["system", "none", "model", "openai"]))
+  check("voice.tts.engine enum: system, none, model, openai, piper", JSON.stringify(settingEntry("voice.tts.engine")?.values) === JSON.stringify(["system", "none", "model", "openai", "piper"]))
   check("voice.tts.openai.url and credential are settings and global-only; the model is not sensitive", settingEntry("voice.tts.openai.url")?.sensitive === true && settingEntry("voice.tts.openai.credential")?.sensitive === true && settingEntry("voice.tts.openai.model")?.sensitive === false)
   check("voice.tts.voices is a record; openai.model defaults to tts-1", settingEntry("voice.tts.voices")?.type === "record" && apexConfigSchema.parse({}).voice.tts.openai.model === "tts-1")
   check("voice.tts.model, speed and instructions are settings; the retired credential is not", ["voice.tts.model", "voice.tts.speed", "voice.tts.instructions"].every((p) => settingEntry(p) !== undefined) && settingEntry("voice.tts.credential") === undefined)

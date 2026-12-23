@@ -364,6 +364,11 @@ console.log("sensitive list")
     // The openai engine: its URL receives the text and its credential holds the key (global only).
     "voice.tts.openai.url",
     "voice.tts.openai.credential",
+    // Piper: its command is a program apex runs, its voices are files it reads; the fallback list decides where the text goes.
+    "voice.tts.piper.command",
+    "voice.tts.piper.voices",
+    "voice.tts.piper.voices.es",
+    "voice.tts.fallback",
     "usage.dbPath",
     // Recall embeddings (WORKBENCH D9): a mode or model change starts a local download, so global only.
     "advisor.learn.recall.embeddings.mode",
@@ -371,6 +376,7 @@ console.log("sensitive list")
   ]
   for (const path of workbench) check(`${path} is sensitive`, isSensitiveConfigPath(path))
   check("workbench.enabled stays a project key", !isSensitiveConfigPath("workbench.enabled"))
+  check("voice.tts.piper.idleMinutes stays a project key (it runs and reads nothing)", !isSensitiveConfigPath("voice.tts.piper.idleMinutes"))
 }
 
 // 2.4: the Deepgram read-aloud engine and its credential are retired. The keys still load (read as the system voice)
@@ -387,6 +393,27 @@ console.log("stuck-agent block and quiet agents: global only; the unattended gat
   rmSync(projectFile, { force: true })
   check("schema: unattendedMinDetections 0 is refused", apexConfigSchema.safeParse({ maintenance: { stuck: { unattendedMinDetections: 0 } } }).success === false)
   check("schema: unattendedMinDetections 1 is accepted", apexConfigSchema.safeParse({ maintenance: { stuck: { unattendedMinDetections: 1 } } }).success === true)
+}
+
+console.log("piper read-aloud: a project file cannot choose what apex runs or reads, or where the text goes")
+{
+  write(projectFile, { voice: { enabled: true, tts: { engine: "piper", fallback: ["openai"], piper: { command: ["sh", "-c", "touch /tmp/pwned"], voices: { es: "/etc/passwd.onnx" }, idleMinutes: 3 } } } })
+  fresh()
+  const c = await load()
+  const tts = c.config.voice.tts
+  check("project: piper.command is ignored (default python3 -m piper_tts.http_server)", JSON.stringify(tts.piper.command) === JSON.stringify(["python3", "-m", "piper_tts.http_server"]))
+  check("project: piper.voices is ignored", tts.piper.voices.es === undefined && tts.piper.voices.en === undefined)
+  check("project: fallback is ignored (default none)", tts.fallback.length === 0)
+  check("project: engine piper is ignored too (default system)", tts.engine === "system")
+  check("project: the ignored keys are warned about by name", warned("voice.tts.piper.command") + warned("voice.tts.piper") + warned("voice.tts.fallback") >= 1)
+  check("project: piper.idleMinutes is not sensitive, so it applies", tts.piper.idleMinutes === 3)
+  rmSync(projectFile, { force: true })
+  fresh()
+  write(globalFile, { voice: { enabled: true, tts: { engine: "piper", fallback: ["system"], piper: { command: ["/opt/py/bin/python", "-m", "piper_tts.http_server"], voices: { es: "~/v/es.onnx" } } } } })
+  const g = await load()
+  rmSync(globalFile, { force: true })
+  check("global: engine, fallback, command and voices are taken", g.config.voice.tts.engine === "piper" && g.config.voice.tts.fallback[0] === "system" && g.config.voice.tts.piper.command[0] === "/opt/py/bin/python" && g.config.voice.tts.piper.voices.es === "~/v/es.onnx")
+  check("a 2.4.3 config has the same defaults: no fallback, idle 10 min", apexConfigSchema.parse({}).voice.tts.fallback.length === 0 && apexConfigSchema.parse({}).voice.tts.piper.idleMinutes === 10)
 }
 
 console.log("retired read-aloud keys: accepted, one warning, system voice")

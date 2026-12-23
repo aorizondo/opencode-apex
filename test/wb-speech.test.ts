@@ -179,6 +179,7 @@ console.log("\n## voice.models RPC")
     daemon: {
       transcribe: async () => ({ error: "unused", code: "unsupported" }),
       localStatus: async () => ({ state: "unknown", bytes: 0, totalBytes: 0, message: "" }),
+      piperSpeak: async () => ({ error: "unused", code: "unsupported" }),
     },
     redactor: () => null,
     speech: () => ({

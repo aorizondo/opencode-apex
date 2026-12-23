@@ -28,11 +28,28 @@ export interface VoiceLocalStatus {
   readonly message: string
 }
 
+/** One piece of text for the daemon's Piper process (daemon/piper.ts). Everything that chooses what runs comes from the global config. */
+export interface PiperSpeakRequest {
+  readonly command: readonly string[]
+  readonly voices: { readonly es?: string; readonly en?: string }
+  readonly lang: "es" | "en"
+  readonly text: string
+  readonly speed?: number
+  readonly idleMinutes: number
+}
+
+export type PiperDaemonReply = { audio: string; mime: string; ms: number } | { error: string; code: string }
+
 export interface VoiceDaemonPort {
   transcribe(request: VoiceTranscribeRequest): Promise<VoiceDaemonReply>
   /** Local speech install state. Never starts the daemon. */
   localStatus(): Promise<VoiceLocalStatus>
+  /** One part through Piper: the daemon starts its process on first use. The text travels in the body only. */
+  piperSpeak(request: PiperSpeakRequest): Promise<PiperDaemonReply>
 }
+
+/** A Piper start waits up to 15 s for the server, then the read itself: the call waits longer than the default 10 s. */
+const PIPER_CALL_TIMEOUT_MS = 60_000
 
 export function voiceDaemonPort(options: { version: string; paths?: DaemonPaths }): VoiceDaemonPort {
   return {
@@ -49,6 +66,20 @@ export function voiceDaemonPort(options: { version: string; paths?: DaemonPaths 
       try {
         // `workbench: true` tells the daemon route the switch is on (daemon/routes.ts); the daemon has no plugin config.
         return await daemon.request<VoiceDaemonReply>("POST", "/workbench/voice/transcribe", { ...request, ...consent, workbench: true })
+      } catch {
+        return { error: "apex daemon unreachable", code: "network" }
+      }
+    },
+    async piperSpeak(request) {
+      let daemon: Awaited<ReturnType<typeof ensureDaemon>>
+      try {
+        daemon = await ensureDaemon({ version: options.version, spawn: true, paths: options.paths })
+      } catch {
+        return { error: "apex daemon did not start", code: "network" }
+      }
+      if (!daemon) return { error: "apex daemon is not running", code: "network" }
+      try {
+        return await daemon.request<PiperDaemonReply>("POST", "/workbench/voice/piper", { ...request, workbench: true }, PIPER_CALL_TIMEOUT_MS)
       } catch {
         return { error: "apex daemon unreachable", code: "network" }
       }
