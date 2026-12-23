@@ -285,7 +285,10 @@ model spends no turns maintaining it. Design: [docs/design/PLAN.md](design/PLAN.
 - `recite` (default `"after-compaction"`): `"always"` or `"after-compaction"` adds the plan to the end of each model request
   of the root session, as a block of at most 10 lines (goal, open steps). It is redacted first (also with `modules.redact` off) and never stored
   in the conversation. `"after-compaction"` adds it only after a compaction, until the plan closes. `"off"` turns it off.
-  Measurement counters are in `apex-stats.json` (module `plan`).
+  Measurement counters are in `apex-stats.json` (module `plan`). After any compaction the same block also carries one note
+  (`core/open-work.ts`) that lists the session's own subagents and background jobs still running (OpenCode
+  `GET /api/experimental/job`), so the model does not forget them; it lasts for the turn that follows the compaction, is added to
+  the block even without an open plan, and is nothing when none are open. With `recite: "off"` there is no note.
 - `reminderEvery` (integer ≥ 0, default `6`): a root session with an open plan and no subagent delegation is reminded
   to update the plan every N root turns; the note rides the next turn, never wakes the model. `0` = never.
 

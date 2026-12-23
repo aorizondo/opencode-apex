@@ -239,6 +239,60 @@ fiber = await start({ recite: "off" })
 check("off: ningún hook context", hooks.context === undefined)
 await stop(fiber)
 
+// Open subagents and jobs after a compaction (core/open-work.ts): ONE block, together with the plan recite.
+console.log("open work after a compaction")
+{
+  const NOTE = "[apex · open work] The context was just compacted.\n- subagent explore (session ses_child): look at the logs"
+  let open: string | undefined = NOTE
+  let reads = 0
+  reset()
+  fiber = await start({ recite: "after-compaction" }, { redact: identity, openWork: async () => (reads++, open) })
+  sessions.ses_ow = {}
+  await call("apex_plan_set", { goal: "Con trabajo abierto", steps: [{ title: "Uno" }] }, "ses_ow")
+  const none = { sessionID: "ses_ow", messages: [userMessage("hola")] }
+  await fire(hooks.context, none)
+  check("before any compaction: no block, and nothing is read", none.messages.length === 1 && reads === 0)
+  await offer("session.compaction.ended", { sessionID: "ses_ow" })
+  const first = { sessionID: "ses_ow", messages: [userMessage("hola")] }
+  await fire(hooks.context, first)
+  const text = String(first.messages.at(-1)?.content[0]?.text)
+  check("after a compaction: ONE block with the plan and the open work", first.messages.length === 2 && text.startsWith("[apex · plan v1]") && text.includes("[apex · open work]") && text.includes("ses_child"), first.messages)
+  check("the block is marked as the recite (not a second message)", (first.messages.at(-1) as any).metadata?.apexRecite === true)
+  const second = { sessionID: "ses_ow", messages: [userMessage("hola")] }
+  await fire(hooks.context, second)
+  check("the next request of the same turn still carries it, without reading again", String(second.messages.at(-1)?.content[0]?.text).includes("ses_child") && reads === 1, reads)
+  await offer("session.execution.succeeded", { sessionID: "ses_ow" })
+  const later = { sessionID: "ses_ow", messages: [userMessage("hola")] }
+  await fire(hooks.context, later)
+  const laterText = String(later.messages.at(-1)?.content[0]?.text)
+  check("when that turn ends the open work leaves the block (the plan recite stays)", later.messages.length === 2 && !laterText.includes("open work") && laterText.startsWith("[apex · plan v1]"), laterText)
+
+  // Nothing open: nothing added.
+  open = undefined
+  await offer("session.compaction.ended", { sessionID: "ses_ow" })
+  const empty = { sessionID: "ses_ow", messages: [userMessage("hola")] }
+  await fire(hooks.context, empty)
+  check("nothing open: no open-work text at all", !String(empty.messages.at(-1)?.content[0]?.text).includes("open work"))
+  await offer("session.execution.succeeded", { sessionID: "ses_ow" })
+
+  // No plan: the note alone is still one block.
+  open = NOTE
+  sessions.ses_np = {}
+  await offer("session.compaction.ended", { sessionID: "ses_np" })
+  const alone = { sessionID: "ses_np", messages: [userMessage("hola")] }
+  await fire(hooks.context, alone)
+  check("without a plan, the open work still goes, alone, in one block", alone.messages.length === 2 && String(alone.messages.at(-1)?.content[0]?.text) === NOTE, alone.messages)
+  await offer("session.execution.failed", { sessionID: "ses_np" })
+
+  // A subagent session is not the root.
+  sessions.ses_sub = { parentID: "ses_ow" }
+  await offer("session.compaction.ended", { sessionID: "ses_sub" })
+  const sub = { sessionID: "ses_sub", messages: [userMessage("hola")] }
+  await fire(hooks.context, sub)
+  check("a subagent session gets no open-work note", sub.messages.length === 1)
+  await stop(fiber)
+}
+
 // Orden: redact registra su hook antes que el plan; el bloque sale redactado aunque el título traiga la clave.
 console.log("orden con redact")
 reset()
