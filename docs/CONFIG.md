@@ -524,7 +524,7 @@ A re-encoding gateway can sit in front of the server (any OpenAI-compatible prox
 [Piper](https://github.com/OHF-Voice/piper1-gpl) is a neural voice that runs on your machine; nothing leaves it, so there is no consent form and no redaction (as for the system voice). It is licensed GPL-3.0: apex **never bundles, downloads or installs it**. You install it, and apex only starts it as a separate program.
 
 1. Install Piper with its HTTP server and a voice (`.onnx` plus its `.onnx.json`, from Piper's voices list):
-   - `uv tool install "piper-tts[http]"` puts a private Python at `~/.local/share/uv/tools/piper-tts/bin/python` (on Windows, `%APPDATA%\uv\tools\piper-tts\Scripts\python.exe`); set `command` to that Python followed by `-m piper_tts.http_server`.
+   - `uv tool install "piper-tts[http]"` puts a private Python at `~/.local/share/uv/tools/piper-tts/bin/python` (`uv tool dir` prints the tools folder; on Windows the Python is under its `piper-tts\Scripts` folder, not tested here); set `command` to that Python followed by `-m piper_tts.http_server`.
    - `pip install "piper-tts[http]"` (best inside a virtual environment) puts it in that environment's Python: use that `python`, or the default `python3` when the module is installed for it. On Windows with the launcher: `["py", "-3", "-m", "piper_tts.http_server"]`.
 2. Set, in the global config:
 
