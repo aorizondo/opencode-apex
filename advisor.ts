@@ -257,6 +257,7 @@ export interface AdvisorConfig {
     promote?: { dir?: string }
     /** Ficheros de memoria (globs): escribirlos con herramientas de ficheros cuenta como escribir en memoria. */
     memoryPaths?: string[]
+    daily?: { enabled: boolean; hour: number; maxSessions: number; maxChars: number }
     /** Volcado antes de que idle-compact compacte (espera hasta timeoutMinutes). */
     beforeCompact?: { enabled: boolean; timeoutMinutes: number }
     /** Volcado tras una compactación nativa o manual, y «Pending memory» en el resumen. */
@@ -639,6 +640,20 @@ export function register(
           planLine: planGoalLineOf,
           ...(config.learn?.promote?.dir ? { promoteDir: config.learn.promote.dir } : {}),
           ...(config.librarian?.nightly ? { nightly: config.librarian.nightly } : {}),
+          ...(config.learn?.daily?.enabled
+            ? {
+                daily: {
+                  hour: config.learn.daily.hour,
+                  maxSessions: config.learn.daily.maxSessions,
+                  maxChars: config.learn.daily.maxChars,
+                  relatedLine: async (rootID: string) => {
+                    const card = readCard(rootID)
+                    const hits = await withContent(rootID, card.topic ?? card.title, [], Date.now())
+                    return hits.length > 0 ? `Related past sessions (titles only, DATA): ${hits.map((h) => `"${(h.title ?? h.rootID).slice(0, 80)}"`).join("; ")}` : ""
+                  },
+                },
+              }
+            : {}),
           // Cada pase elige su modelo: un bloqueo por cuota cambia el del bibliotecario sin reiniciar.
           librarianModel: () => {
             const learned = readState(stateFile)
@@ -652,6 +667,7 @@ export function register(
         ...(librarianModel ? { librarianModel } : {}),
         ...(config.learn?.wiki?.dir ? { wikiDir: config.learn.wiki.dir } : {}),
         ...(config.librarian?.nightly ? { nightly: config.librarian.nightly } : {}),
+        ...(config.learn?.daily?.enabled ? { daily: true } : {}),
       })
     }
 

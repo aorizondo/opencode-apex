@@ -191,6 +191,7 @@ export interface AdvisorConfig {
     autoApply?: AutoApplyLevel
     recall?: RecallConfig
     memoryPaths?: string[]
+    daily?: { enabled: boolean; hour: number; maxSessions: number; maxChars: number }
     beforeCompact?: { enabled: boolean; timeoutMinutes: number }
     afterCompact?: { enabled: boolean }
     consolidate?: { enabled: boolean; everyHours: number; maxLinesPerPage: number }
@@ -557,6 +558,18 @@ const advisorConfigSchema = z.object({
       beforeCompact: z
         .object({ enabled: z.boolean().default(true), timeoutMinutes: z.number().positive().default(3) })
         .default(() => ({ enabled: true, timeoutMinutes: 3 })),
+      // Daily pass (2.4.16): once a day the librarian reviews sessions it has not processed (restarts, sessions that never went
+      // idle), across projects. Bounded, one run at a time across OpenCode processes, skipped when OpenCode's home_memory is on.
+      daily: z
+        .object({
+          enabled: z.boolean().default(false),
+          // Local hour (0-23) from which the day's run may start; a machine that was off catches up once.
+          hour: z.number().int().min(0).max(23).default(3),
+          maxSessions: z.number().int().min(1).max(50).default(8),
+          // Characters of transcript sent in one run, over all sessions (about a quarter of this in tokens).
+          maxChars: z.number().int().min(2000).max(400000).default(60000),
+        })
+        .default(() => ({ enabled: false, hour: 3, maxSessions: 8, maxChars: 60000 })),
       // Compactación nativa o manual: el resumen guarda «Pending memory» y luego se fuerza el volcado.
       afterCompact: z.object({ enabled: z.boolean().default(true) }).default(() => ({ enabled: true })),
       // Pase de consolidación del bibliotecario sobre la wiki (duplicados, tope de líneas, perfil).
@@ -586,6 +599,7 @@ const advisorConfigSchema = z.object({
       memoryPaths: ["**/MEMORY.md"],
       beforeCompact: { enabled: true, timeoutMinutes: 3 },
       afterCompact: { enabled: true },
+      daily: { enabled: false, hour: 3, maxSessions: 8, maxChars: 60000 },
       consolidate: { enabled: true, everyHours: 24, maxLinesPerPage: 25 },
       promote: {},
       deliver: "session" as const,

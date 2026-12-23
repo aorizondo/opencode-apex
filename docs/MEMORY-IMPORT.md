@@ -50,3 +50,15 @@ only top-level `*.md` files of a memory folder are read.
 - `project`: a label kept in the config; it does not yet restrict recall to that project's sessions. `watch`: accepted, no effect (files are
   re-checked on the refresh interval).
 - Global or personal config only: a repository can never point apex at a path.
+
+## Daily pass (`advisor.learn.daily`)
+
+Opt-in (`advisor.learn.daily.enabled`, default `false`; the `advisor` block is global/personal config only). Once a local day, from
+`hour` (default 3), the librarian reviews sessions it has not processed: restarts, sessions that never went idle. It looks across projects
+(every root in apex's registry), skips apex's own helper sessions and sessions apex does not watch, skips sessions with too little work (the
+same `minUserTurns` / `minToolCalls` as the idle review) and sends at most `maxSessions` (default 8) and `maxChars` (default 60000) of
+transcript per run. The passes go through the same path as the idle review: scanner, redaction, autonomy level (`autoApply`), approval and
+`/learn-rollback`; the librarian session is archived like the other helper sessions. One run at a time across OpenCode processes: a lock in
+`<state>/apex/learn/daily.json` that expires after 30 min. After the machine was off it catches up with one run, not one per missed day. When
+OpenCode's `home_memory` is on it does nothing (apex does not run a second writer). Each pass carries one line of related past sessions
+(titles only; by content when `sqlite_fts` is on, see `advisor.related.content`).

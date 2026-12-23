@@ -150,6 +150,7 @@ import { createForm, currentServer, getForm, serverJson } from "./core/ui-server
 import { sayHidden } from "./core/hidden-messages.js"
 import { APEX_DELIVERED_META } from "./core/apex-prompts.js"
 import { commandArgument } from "./core/command-args.js"
+import { acquireDaily, dailyDue, dailyFile, finishDaily, readDaily } from "./core/learn-daily.js"
 import { existsSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
 
@@ -285,6 +286,21 @@ export interface LearnDeps {
   readonly nightly?: string
   /** `learn.promote.dir`. Por defecto `<configDir>/skills`. */
   readonly promoteDir?: string
+  /** Daily pass (2.4.16, `learn.daily`). Absent: no daily pass. */
+  readonly daily?: DailyDeps
+}
+
+/** What the daily pass needs besides the controller's own deps. */
+export interface DailyDeps {
+  readonly hour: number
+  readonly maxSessions: number
+  readonly maxChars: number
+  /** Roots known to this machine (registry), most recently updated first. */
+  readonly roots: () => { rootID: string; updatedAt: number }[]
+  /** OpenCode's own `home_memory` is on: apex does not run a second writer. */
+  readonly homeMemoryOn: () => Promise<boolean>
+  /** One line of related past sessions for a root (content search when available), or "". */
+  readonly relatedLine?: (rootID: string) => Promise<string>
 }
 
 /**
@@ -326,6 +342,10 @@ export interface LearnController {
    * `text` is DATA; each line is shown to the librarian as `[tool]`, so nothing in it counts as the person's own words.
    */
   reviewText(input: { rootID: string; label: string; text: string }): Promise<boolean>
+  /** Daily pass now (bounded, one at a time across processes). Marks the day as done. */
+  daily(): Promise<string>
+  /** Timer of the daily pass: runs only when the day's hour has come and today has not run. `null` when nothing to do. */
+  dailyDue(): Promise<string | null>
   /** `/learn-pin <id>` y `/learn-unpin <id>`. */
   pin(args: string, pinned: boolean): Promise<string>
   /** `/learn-promote <id> [--force]`: copia la skill al directorio de destino. */
@@ -663,6 +683,66 @@ export function createLearnController(deps: LearnDeps): LearnController {
       // Only the session that got the pass ends it; other librarian sessions going idle leave it running.
       // Without this a pass that ends with no rewrite would block the next one for an hour.
       if (cell.active?.sessionID === sessionID) cell.active = undefined
+    },
+
+    async dailyDue() {
+      const cfg = deps.daily
+      if (!cfg || !settings.enabled) return null
+      if (!dailyDue(readDaily(dailyFile(dir)), deps.now(), cfg.hour)) return null
+      return controller.daily()
+    },
+
+    async daily() {
+      const cfg = deps.daily
+      if (!cfg || !settings.enabled) return "[apex · learn] Daily pass is off."
+      const file = dailyFile(dir)
+      const started = deps.now()
+      if (await cfg.homeMemoryOn()) {
+        finishDaily(file, started, "skipped: home_memory is on")
+        return "[apex · learn] Daily pass skipped: OpenCode's home_memory is on (no second writer)."
+      }
+      if (!acquireDaily(file, started)) return "[apex · learn] Daily pass: another run is in progress."
+      let result = "nothing to review"
+      try {
+        let budget = cfg.maxChars
+        let sent = 0
+        let looked = 0
+        for (const { rootID } of cfg.roots()) {
+          if (sent >= cfg.maxSessions || budget <= 0 || looked >= cfg.maxSessions * 5) break
+          looked++
+          if (deps.isAdvisor(rootID) || deps.isLibrarian(rootID) || !(await deps.watched(rootID))) continue
+          if (deps.busy()) break
+          const peek = await deps.activity(rootID)
+          if (!peek.fresh) continue
+          // Same threshold as the idle review: a session with almost no work is not worth the model.
+          if (peek.counts.userTurns < settings.minUserTurns && peek.counts.toolCalls < settings.minToolCalls) continue
+          const delta = peek.text.length > budget ? peek.text.slice(peek.text.length - budget) : peek.text
+          const now = deps.now()
+          const requestID = `learn_${randomUUID()}`
+          deps.requests.set(requestID, { rootID, at: now, delta, ...(deps.projectId ? { projectId: deps.projectId } : {}) })
+          const related = (await cfg.relatedLine?.(rootID).catch(() => "")) ?? ""
+          const offered = selectQueued(now)
+          const librarian = await deps.promptLibrarian(renderLearnPass(requestID, rootID, delta, offered, related), {
+            pass: true,
+            rotateAllowed: !consolidating(),
+          })
+          if (!librarian) {
+            deps.requests.delete(requestID)
+            break
+          }
+          countOffers(offered, now)
+          if (peek.cursor) deps.saveCursor(rootID, peek.cursor)
+          budget -= delta.length
+          sent++
+        }
+        result = `${sent} session(s) sent to the librarian`
+        return `[apex · learn] Daily pass: ${result}.`
+      } catch (error) {
+        result = `failed: ${String(error)}`
+        return `[apex · learn] Daily pass ${result}`
+      } finally {
+        finishDaily(file, deps.now(), result)
+      }
     },
 
     async nightlyDue() {
@@ -1074,7 +1154,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
 export function registerLearn(
   ctx: Plugin.Context,
   controller: LearnController,
-  options: { readonly librarianModel?: string; readonly wikiDir?: string; readonly nightly?: string } = {},
+  options: { readonly librarianModel?: string; readonly wikiDir?: string; readonly nightly?: string; readonly daily?: boolean } = {},
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     yield* ensureLibrarianAgent(ctx, {
@@ -1204,6 +1284,22 @@ export function registerLearn(
       }
     }
 
+    // Daily pass (2.4.16): a check every 10 minutes and one 2 minutes after load (catch-up); runs at most once a day.
+    if (options.daily) {
+      const dailyTick = (): void => {
+        void controller
+          .dailyDue()
+          .then((text) => {
+            if (text) pluginLog("info", text)
+          })
+          .catch((error: unknown) => console.error(`[apex.learn] daily pass failed: ${String(error)}`))
+      }
+      const first = setTimeout(dailyTick, 120_000)
+      const dailyTimer = setInterval(dailyTick, 10 * 60_000)
+      for (const timer of [first, dailyTimer]) (timer as { unref?: () => void }).unref?.()
+      yield* Effect.addFinalizer(() => Effect.sync(() => (clearTimeout(first), clearInterval(dailyTimer))))
+    }
+
     // Bibliotecario ocioso (sin nada en cola): cierra el pase de consolidación vigente.
     yield* ctx.session.hook("experimental.idle", (event) =>
       Effect.sync(() => {
@@ -1262,6 +1358,8 @@ export function liveLearnDeps(
     readonly planLine?: (rootID: string) => string
     /** `librarian.nightly`: cron de la pasada nocturna. Sin valor, apagada. */
     readonly nightly?: string
+    /** `learn.daily` (2.4.16), with the one-line related sessions provider. Absent: off. */
+    readonly daily?: { readonly hour: number; readonly maxSessions: number; readonly maxChars: number; readonly relatedLine?: (rootID: string) => Promise<string> }
     /** `learn.promote.dir`: destino de `/learn-promote`. Sin valor, `<configDir>/skills`. */
     readonly promoteDir?: string
     /** Modelo del bibliotecario para ESTE pase (core/learn-librarian.ts): se elige en cada pase, no al cargar. */
@@ -1284,6 +1382,15 @@ export function liveLearnDeps(
     settings: helpers.settings,
     ...(helpers.wiki ? { wiki: helpers.wiki } : {}),
     ...(helpers.nightly !== undefined ? { nightly: helpers.nightly } : {}),
+    ...(helpers.daily
+      ? {
+          daily: {
+            ...helpers.daily,
+            roots: () => listRecords().sort((a, b) => b.updatedAt - a.updatedAt).map((r) => ({ rootID: r.rootID, updatedAt: r.updatedAt })),
+            homeMemoryOn: async () => (await createHostFlag(ctx, "home_memory")()) === "on",
+          },
+        }
+      : {}),
     ...(helpers.promoteDir !== undefined ? { promoteDir: helpers.promoteDir } : {}),
     dir,
     now: () => Date.now(),
