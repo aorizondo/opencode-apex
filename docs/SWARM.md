@@ -59,6 +59,16 @@ Override a tier, or one agent:
 The log shows the choice once the catalog loads: `[apex.swarm] modelos: build=… explore=…`. If no candidate of a
 tier is left (not in the catalog, or blocked by quota), that agent keeps the session's model and a warning is logged.
 
+### The compaction agent (`swarm.compactionAgent`, opt-in)
+
+OpenCode writes the summaries it decides on itself (automatic compaction, `/compact`) with an agent called `compaction`. With
+`"swarm": { "compactionAgent": true }` that agent runs on the `fast` tier, only when nothing set a model for it: a model you gave
+the `compaction` agent in OpenCode's config always wins, and the swarm replaces only a model it put there itself. It follows the
+tier like any role (catalog check, quota failover). It is its own key and off by default because `safeDefaults` is about
+permissions (and is on by default from 2.5.0), while this is a cost choice: a fast model reads the whole history at its full
+price, and that summary no longer reads the session's prompt cache. It does not touch the held summaries of
+[idle compact's hold mode](CONFIG.md#idle-compact), which always use the session's own model so that they share its cache.
+
 ### Keeping the tiers current
 
 Models on OpenCode Go and Zen come and go. apex watches OpenCode's `model.updated` event (the catalog refreshes

@@ -167,7 +167,7 @@ Each module has exactly one switch, under `modules`:
 
 **Counter (`/apex-grants stats`).** Per project and day (30 days kept): `profile`, `grants`, `advisor` (requests not covered by a grant or the profile that the advisor resolved without reaching you), `you` (requests that reached you), and the answers "once", "always" and "reject" (the labels of the prompt). The last column is the share that never reached you. Counts are flushed at most once a minute, and at shutdown. A flush tries the store lock once and never waits: if it is busy the flush is skipped and the counts stay pending for the next one. A failed attempt also counts as the flush, so it is not retried on every request.
 
-The swarm's options are in [SWARM.md](SWARM.md). Three of them concern quota: `swarm.quotaCooldownMinutes` (default 60) sets how long a provider that ran out of quota or balance stays out of the swarm; `swarm.fallbackProviders` (default `[]`) lists the providers `build` may pick as replacements without asking; `swarm.resumeOnQuota` (default `true`) resumes the root `build` or `plan` session on its new model when its provider runs out. `swarm.autoAllow` (default `true`) lets each role's policy lift harmless calls from `ask` to `allow`; set it to `false` to only tighten (see [SWARM.md § Permissions](SWARM.md#permissions)). `swarm.strictLanes` (default `false`) takes the web from `oracle` and limits the `git-ops` shell to `git`, `gh`, package-registry queries and inspection. `swarm.safeDefaults` (default `false`, global config only; on by default in 2.5.0) ships the permissions a careful person tunes by hand: external directories, destructive shell commands (a download piped into an interpreter included) and MCP tools that write ask, and it fills in `swarm.strictLanes: true` and the advisor's `timeoutMs` 45000, `conversationMessages` 5 and `actions` for the keys you did not set. Your own explicit rules win; details in [SWARM.md § Safe defaults](SWARM.md#safe-defaults-swarmsafedefaults-opt-in-in-248). `swarm.explore` (`{ "enabled": false, "rate": 0.05 }`) sends a share of `low` delegations to the next candidate model, to measure it; off by default. Case cards and the `/apex-swarm stats` figures cost no model tokens.
+The swarm's options are in [SWARM.md](SWARM.md). Three of them concern quota: `swarm.quotaCooldownMinutes` (default 60) sets how long a provider that ran out of quota or balance stays out of the swarm; `swarm.fallbackProviders` (default `[]`) lists the providers `build` may pick as replacements without asking; `swarm.resumeOnQuota` (default `true`) resumes the root `build` or `plan` session on its new model when its provider runs out. `swarm.autoAllow` (default `true`) lets each role's policy lift harmless calls from `ask` to `allow`; set it to `false` to only tighten (see [SWARM.md § Permissions](SWARM.md#permissions)). `swarm.strictLanes` (default `false`) takes the web from `oracle` and limits the `git-ops` shell to `git`, `gh`, package-registry queries and inspection. `swarm.safeDefaults` (default `false`, global config only; on by default in 2.5.0) ships the permissions a careful person tunes by hand: external directories, destructive shell commands (a download piped into an interpreter included) and MCP tools that write ask, and it fills in `swarm.strictLanes: true` and the advisor's `timeoutMs` 45000, `conversationMessages` 5 and `actions` for the keys you did not set. Your own explicit rules win; details in [SWARM.md § Safe defaults](SWARM.md#safe-defaults-swarmsafedefaults-opt-in-in-248). `swarm.compactionAgent` (default `false`) runs OpenCode's `compaction` agent on the `fast` tier when you gave it no model ([SWARM.md](SWARM.md#the-compaction-agent-swarmcompactionagent-opt-in)). `swarm.explore` (`{ "enabled": false, "rate": 0.05 }`) sends a share of `low` delegations to the next candidate model, to measure it; off by default. Case cards and the `/apex-swarm stats` figures cost no model tokens.
 
 There is no `<module>.enabled` key. A legacy `events.enabled` is ignored and logs a
 warning. So does `events.listener`: the HTTP listener was removed in 0.2.0, see
@@ -285,7 +285,10 @@ model spends no turns maintaining it. Design: [docs/design/PLAN.md](design/PLAN.
 - `recite` (default `"after-compaction"`): `"always"` or `"after-compaction"` adds the plan to the end of each model request
   of the root session, as a block of at most 10 lines (goal, open steps). It is redacted first (also with `modules.redact` off) and never stored
   in the conversation. `"after-compaction"` adds it only after a compaction, until the plan closes. `"off"` turns it off.
-  Measurement counters are in `apex-stats.json` (module `plan`).
+  Measurement counters are in `apex-stats.json` (module `plan`). After any compaction the same block also carries one note
+  (`core/open-work.ts`) that lists the session's own subagents and background jobs still running (OpenCode
+  `GET /api/experimental/job`), so the model does not forget them; it lasts for the turn that follows the compaction, is added to
+  the block even without an open plan, and is nothing when none are open. With `recite: "off"` there is no note.
 - `reminderEvery` (integer ≥ 0, default `6`): a root session with an open plan and no subagent delegation is reminded
   to update the plan every N root turns; the note rides the next turn, never wakes the model. `0` = never.
 
@@ -428,6 +431,98 @@ warm the cache.
 
 The timer starts when the session goes idle and resets on any new activity. It skips subagents, archived and deleted
 sessions and sessions already compacted since their last turn. Each decision is one `[apex.idle-compact]` log line.
+
+### Hold mode: prepare while idle, apply only if it is worth it
+
+`idleCompact.mode` is `"eager"` by default: everything above, byte for byte as in 2.4.8. With `"hold"`, apex does not compact
+after N idle minutes. Shortly before the provider's prompt cache expires it **prepares** the summary and **holds** it; the
+session does not change. If you come back while the cache is warm, the summary is thrown away and nothing happened. If you
+come back when the cache is cold, the summary is applied before your message is processed, so its first step does not resend
+the whole history (and you pay one summary that was already written, at cache-read prices).
+
+```jsonc
+"modules": { "idleCompact": true },
+"idleCompact": { "mode": "hold", "minTokens": 100000, "applyOn": "resume", "maxSummariesPerDay": 6 }
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `mode` | `"eager"` | `"eager"`: compact after `afterMinutes` idle, always (`afterMinutes`, `minContextTokens`). `"hold"`: the rest of this table. |
+| `minTokens` | `100000` | Hold only. Nothing is prepared for a context smaller than this (input + cache + output of the last completed response). |
+| `cacheMinutes` | unset | Hold only. How long your provider keeps the prompt cache. Unset: the model's own `cache.ttl` from OpenCode's catalog, else 60. |
+| `applyOn` | `"resume"` | Hold only. `"resume"`: apply when you come back with a cold cache. `"expiry"`: the fallback, apply when the cache expires whether or not you are back. |
+| `maxSummariesPerDay` | `6` | Hold only. Summaries prepared per UTC day and process; each costs a model call over the whole context. `0` turns preparing off. |
+
+**What is prepared, and when.** At 90 % of the cache life (54 min of 60) after the session went idle, for a root session
+(not a subagent, helper or archived one) whose context has at least `minTokens` tokens, whose last response used the prompt cache, with the same model as its last response, and with
+nothing pending: no running subagent, job or shell, no permission or form waiting. A copy of the session (a fork, same
+model and agent, archived, marked `apexCompactFork`, never listed, allowed no tool, deleted when done) answers OpenCode's
+own summary prompt (the template and rules of `compaction.ts`, copied; the update variant when the history already
+starts with a compaction). One per idle period, `maxSummariesPerDay` a day, one instance per process. If learning is on, its dump
+(`advisor.learn.beforeCompact`) runs first and never for longer than its `timeoutMinutes` nor into the last minute of the
+cache; the compaction that follows skips its own dump.
+
+**Cache life, and where it comes from.** OpenCode sends the model's `cache.ttl` (`"5m"`, `"1h"`, `"24h"`…) to the provider as
+is (`packages/schema/src/provider.ts`, `CacheTTL`); apex reads it from `ctx.model.list()` (`settings.cache.ttl`, the provider's
+setting already merged in). `cacheMinutes` overrides it. With neither, apex assumes 60 min, which is what OpenCode's own idle
+compaction assumes without a signal and what Anthropic's 1 h cache gives. The default errs on the long side on purpose: the
+summary is applied only once the cache is *surely* cold, so a too-long guess only delays applying it, while a too-short one
+would compact (and lose detail) with the cache still warm. A cache life under 30 minutes (Anthropic's default 5 minutes
+included) prepares nothing: a dump and a summary do not fit before it expires (the floor OpenCode's own idle compaction uses).
+To use hold mode with Anthropic directly, give the model a one-hour `cache.ttl` in OpenCode's provider settings (OpenCode then asks for the 1 h cache), or set `idleCompact.cacheMinutes`.
+
+**OpenCode's own `idle_compaction` flag.** OpenCode has an experimental flag that does the same inside the core (off unless
+named: `OPENCODE_FLAGS=idle_compaction` or `experimental.idle_compaction: true`). When it is on, apex prepares nothing, so the
+work is not done twice. The server only reports its UI flags, so apex repeats OpenCode's resolution for this one key: the
+`OPENCODE_FLAGS` of the server process (the plugin runs inside it), then `experimental.idle_compaction` from `GET /api/config`
+(`packages/core/src/flag/resolve.ts`). If neither can be read, apex cannot tell and prepares nothing, and says so once.
+
+**How it is applied, and the order with your message.** OpenCode runs a `prompt` hook *before* it admits your message
+(`SessionPrompt.prepare`, `packages/core/src/session/prompt.ts`; `Session.prompt` calls it ahead of `admission.admit`,
+`session.ts`). When the cache is cold and a summary is held, that hook asks for a compaction with `delivery: "steer"`
+(`ctx.session.compact`). The inbox is ordered by admission, and at every boundary OpenCode takes a steered compaction
+*before any prompt*, "so their text stays verbatim after the checkpoint, not inside its summary" (`plan` in
+`packages/core/src/session/inbox.ts`; `packages/core/src/session/runner/llm.ts` handles the control before `inbox.promote`).
+So the compaction was admitted first and runs first; your message is promoted after it, as the first input of the new
+context. The `compaction` hook (`SessionCompaction.result`, `packages/plugin/src/effect/session.ts`) then hands OpenCode the held
+text and the model call is skipped. The same hook serves any other compaction of a session that holds a summary: OpenCode's automatic
+one, or `/compact`. (This version has no way to give `/compact` extra instructions, so a compaction without them is the only kind.)
+If the held summary no longer applies, or anything fails, nothing is handed over and OpenCode summarizes as usual.
+
+**The boundary.** A held summary covers the messages up to the last one that existed when it was prepared (its id, the number
+of messages before it, and a hash of all their ids are kept). It is applied only if the history up to that message is still
+exactly that. Anything after it stays verbatim: the compaction's `keepID` is set to the first message after the boundary
+(OpenCode rebuilds every message from `keepID` to the compaction marker as text beside the summary,
+`history.ts` `withRecentText`), up to 40 messages or about 30k tokens; more than that and the summary is not used. With nothing
+after the boundary (the usual cold resume, since your message is not admitted yet), OpenCode picks its own recent tail, which
+lies inside the covered range.
+
+**What discards a held summary** (each logs its reason and what it cost): you come back while the cache is warm; a revert; an edit or
+any change before the boundary; another compaction (OpenCode's own included); a model change; the session archived, deleted, moved
+or turned into a subagent; a failed compaction; a reply of the copy that is empty, much shorter than 300 characters, without at
+least three of the template's headings, longer than half the history, with a tool call, or an error; messages that arrived while it was
+written; text that cannot be redacted (no redaction engine: it is stored through the same redaction as any text apex stores, and only
+in memory). Any doubt (something unreadable) discards.
+
+**Reloads and restarts.** The held summary lives only in memory, in a process-wide cell (never on disk, so a secret in the summary is
+never at rest anywhere the history is not). A plugin reload keeps it: the new instance can still hand it over, but it does not re-arm
+a session that was already idle, so that idle period prepares nothing new. A server restart discards it; the cost is one summary.
+
+**The fallback.** `applyOn: "expiry"` applies the held summary when the cache expires, whether or not you are back (one steered
+compaction, no second model call). It exists in case your OpenCode orders the `prompt` hook differently from the sources above;
+it never reads your message.
+
+**Cost guard and counters.** At most one summary per idle period, `maxSummariesPerDay`, and a log line each time with the tokens it
+cost (input, cache read, cache write, output) and whether it was used or discarded. The module's counters in the tour stats
+(`idleCompact`): `prepared`, `used`, `discarded`, `fallback`, `summaryTokens`. The `cache read` figure in the "held" line tells you
+whether the provider really shared the root's cache with the copy; if it is near 0, the copy paid full price.
+
+**What was not verified live.** That a provider reads the root's cache from the copy (fork ids differ; the system prompt may carry
+the session id); that the `prompt` hook of a real OpenCode runs before admission exactly as the sources say; that `ctx.session.compact`
+inside the hook neither blocks nor deadlocks; that `OPENCODE_FLAGS` of the server is visible to the plugin; the real `cache.ttl` of your
+provider in the catalog. How to check each: set `idleCompact.cacheMinutes` low in a throwaway project (31), let a session of 100k+ tokens idle for 28
+minutes, read the `[apex.idle-compact]` lines in `opencode.log`, then send a message after 31 minutes and see the compaction marker
+before it in the session.
 
 ## Workbench (experimental)
 

@@ -97,7 +97,7 @@ import {
 } from "./core/advisor-failover.js"
 import { renderAdvisorStats } from "./core/advisor-stats.js"
 import { sayHidden } from "./core/hidden-messages.js"
-import { deliverViaFork, forkPermission, liveForkIO, memoryForkRoot, effectiveRoute, settleForkTurn } from "./core/memory-fork.js"
+import { deliverViaFork, forkPermission, isSummaryFork, liveForkIO, memoryForkRoot, effectiveRoute, settleForkTurn } from "./core/memory-fork.js"
 import { shadow } from "./core/shadow.js"
 import { sendNote } from "./core/notes.js"
 import { countStat } from "./core/tour-stats.js"
@@ -1210,6 +1210,13 @@ export function register(
         if (e.agent === ADVISOR_AGENT_ID) return
 
         // Copia de memoria (core/memory-fork.ts): solo memoria y lectura, denegado sin ask ni consulta al advisor.
+        // The copy that writes a held compaction summary (core/summary-fork.ts) may use no tool at all: it only answers in text.
+        if ((await memoryForkRoot(ctx, e.sessionID)) !== undefined && (await isSummaryFork(ctx, e.sessionID))) {
+          e.effect = "deny"
+          e.message = `⛔ apex.idle-compact: the summary copy answers in text only, not '${e.action}'`
+          pluginLog("info", `[apex.idle-compact] summary copy ${e.sessionID}: denied ${e.action}`)
+          return
+        }
         if ((await memoryForkRoot(ctx, e.sessionID)) !== undefined && forkPermission(e.action, memoryPatterns) === "deny") {
           e.effect = "deny"
           e.message = `⛔ apex.memory: the memory copy may only use memory and read tools, not '${e.action}'`

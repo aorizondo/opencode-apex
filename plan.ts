@@ -56,6 +56,8 @@ import { runLinkHook } from "./core/explore.js"
 import { planPanelUrl } from "./endpoints.js"
 import { outboundRedact, redactHandler } from "./redact.js"
 import { countStat, gaugeStat, statsRecording } from "./core/tour-stats.js"
+import { clearOpenWork, collectOpenWork, flagForNote, openWorkFor, setOpenWork, takeFlag } from "./core/open-work.js"
+import { serverRequest } from "./core/memory-fork.js"
 import type { PanelBackend } from "./core/config.js"
 import type { PlanDetail, PlanView, PlanViewDetail, PlanViewProcess, PlanViewStep } from "./rpc-ui.js"
 
@@ -1402,6 +1404,8 @@ export const commitPlan = (
 /** Inyectables para los tests: la redacción del bloque (por defecto, el motor de redact.ts). */
 export interface ReciteDeps {
   redact?: (text: string) => string | undefined
+  /** The note of the session's open subagents and jobs after a compaction (core/open-work.ts); by default read from the server. */
+  openWork?: (sessionID: string) => Promise<string | undefined>
 }
 
 export function register(
@@ -1886,16 +1890,20 @@ export function register(
       try {
         const sid = String(event.sessionID)
         const plan = readPlan(sid)
-        if (!plan?.active) {
+        // The note of the open subagents and jobs (core/open-work.ts) rides in the same block, never in a second one.
+        const work = openWorkFor(sid)
+        if (!plan?.active && work === undefined) {
           compacted.delete(sid)
           reciteTrack.delete(sid)
           return
         }
         let block: string | undefined
-        if (reciteMode === "always" || compacted.has(sid)) {
+        const planText = plan?.active && (reciteMode === "always" || compacted.has(sid)) ? reciteBlock(plan) : undefined
+        const text = [planText, work].filter((part): part is string => part !== undefined).join("\n\n")
+        if (text !== "") {
           // Not tied to modules.redact: outboundRedact is the module's engine, or the lazy one when it is off.
           const redact = deps.redact ?? ((text: string) => outboundRedact?.(text))
-          block = redact(reciteBlock(plan))
+          block = redact(text)
           // Sin motor de redacción el bloque no sale: mejor no recitar que mandar títulos en claro.
           if (block === undefined && !reciteNoRedact) {
             reciteNoRedact = true
@@ -1919,7 +1927,22 @@ export function register(
       }
     }
     if (reciteMode !== "off") {
-      yield* ctx.session.hook("context", (event) => Effect.sync(() => reciteInto(event as never)))
+      // One hook, so the registration count of 2.4.8 holds. The first request after a compaction reads the session's open
+      // subagents and jobs (fresh at that moment: no race with the compaction event) and leaves the note for `reciteInto`.
+      yield* ctx.session.hook("context", (event) =>
+        Effect.promise(async () => {
+          const sid = String((event as { sessionID?: unknown }).sessionID)
+          if (takeFlag(sid)) {
+            try {
+              const info = (await Effect.runPromise(ctx.session.get({ sessionID: sid as never }))) as { parentID?: unknown } | undefined
+              if (info?.parentID == null) setOpenWork(sid, await (deps.openWork ?? ((id) => collectOpenWork((path) => serverRequest(ctx, "GET", path), id)))(sid))
+            } catch (error) {
+              console.error(`[apex.plan] open work not collected, ignored: ${String(error)}`)
+            }
+          }
+          reciteInto(event as never)
+        }),
+      )
     }
 
     // --- Delegaciones: `[step N]` en execute.before de `subagent` ------------
@@ -2074,6 +2097,8 @@ export function register(
               }
               case "session.execution.succeeded": {
                 const sid = String(e.data?.sessionID ?? "")
+                // The note of the open work (core/open-work.ts) lives for the turn after a compaction.
+                if (sid) clearOpenWork(sid)
                 const ref = sharedTracker().find(sid)
                 if (!ref) return
                 const saved = commitPlan(ref.rootID, (p) =>
@@ -2094,6 +2119,8 @@ export function register(
               }
               case "session.execution.failed": {
                 const sid = String(e.data?.sessionID ?? "")
+                // The note of the open work (core/open-work.ts) lives for the turn after a compaction.
+                if (sid) clearOpenWork(sid)
                 const ref = sharedTracker().find(sid)
                 if (!ref) return
                 const error = e.data?.error as { type?: string } | undefined
@@ -2108,6 +2135,8 @@ export function register(
                 // Interrumpida (la persona la paró o apex la reinició): el paso NO se cierra, porque la persona
                 // puede reanudarla. Solo se quita la marca de «generando»: el dueño pasa a ocioso.
                 const sid = String(e.data?.sessionID ?? "")
+                // The note of the open work (core/open-work.ts) lives for the turn after a compaction.
+                if (sid) clearOpenWork(sid)
                 if (sid && sharedTracker().find(sid)) childMap().set(sid, "idle")
                 return
               }
@@ -2115,6 +2144,8 @@ export function register(
                 // after-compaction: desde aquí el bloque va en cada petición de la raíz hasta cerrar el plan.
                 const sid = String(e.data?.sessionID ?? "")
                 if (sid && reciteMode === "after-compaction") compacted.add(sid)
+                // The first request after it carries the open subagents and jobs, in the same block (core/open-work.ts).
+                if (sid && reciteMode !== "off") flagForNote(sid)
                 return
               }
               case "session.inbox.enqueued": {

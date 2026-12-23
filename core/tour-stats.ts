@@ -34,7 +34,7 @@ export const STAT_LABELS: Record<string, string> = {
   advisor: "Advisor: permissions resolved without asking",
   recall: "Recall: wiki messages delivered to agents (deliveries, entries, chars, empty lookups)",
   swarm: "Swarm: tasks delegated by role",
-  idleCompact: "Idle compact: sessions compacted before the cache expired",
+  idleCompact: "Idle compact: sessions compacted before the cache expired (hold mode: summaries prepared, used, discarded, applied at expiry, tokens spent)",
   guard: "Guard: calls blocked or allowed by rule",
   events: "Events: events received by events.ingest",
 }

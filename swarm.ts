@@ -125,6 +125,12 @@ export interface SwarmConfig {
   readonly strictLanes?: boolean
   /** Safe defaults (core/safe-defaults.ts): external_directory, destructive shell and MCP writers ask. Opt-in in 2.4.8. */
   readonly safeDefaults?: boolean
+  /**
+   * OpenCode's `compaction` agent (the one that writes the summaries OpenCode itself decides on) runs on the `fast` tier, unless
+   * the person gave it a model. Opt-in, its own key: `safeDefaults` is about permissions and is on by default from 2.5.0, while this
+   * is a cost choice (a fast model summarizes the whole history, and the summary no longer reads the session's prompt cache).
+   */
+  readonly compactionAgent?: boolean
   /** Low-risk exploration (METRICS §7, F4). Off by default. */
   readonly explore?: { readonly enabled?: boolean; readonly rate?: number }
 }
@@ -529,6 +535,11 @@ export function register(
       }
     })
     let models = resolveModels(config, catalog, learned)
+    /** `fast` tier pick for OpenCode's `compaction` agent (`swarm.compactionAgent`); null when off or nothing is free. */
+    /** What this swarm last wrote into the compaction agent: only that is replaced on a reload, never a model of the person. */
+    let compactionSet: ModelChoice | null = null
+    // Like the roles' models, until the catalog loads it is the first candidate of the tier.
+    let compactionModel: ModelChoice | null = config.compactionAgent ? pickModel(tierCandidates("fast", config, learned), null, blockedSet(learned, Date.now())) : null
     let note = ""
     let quota = ""
     // Propuesta de niveles (METRICS §10): se entrega a build en su próximo turno, sin despertarla.
@@ -599,6 +610,18 @@ export function register(
         })
       }
       for (const id of HIDDEN) if (editor.get(id)) editor.update(id, (agent) => void (agent.hidden = true))
+      // OpenCode's `compaction` agent: a model of the fast tier only when nothing set one (the person's own wins, and an
+      // agent that does not exist is not created).
+      if (config.compactionAgent && compactionModel && editor.get("compaction"))
+        editor.update("compaction", (agent) => {
+          // Unset, or the one this swarm put there itself before (a reload may keep the agent as it was left).
+          const current = agent.model as { providerID?: unknown; id?: unknown; variant?: unknown } | undefined
+          const ours = current && compactionSet && current.providerID === compactionSet.providerID && current.id === compactionSet.id && current.variant === compactionSet.variant
+          if (!current || ours) {
+            agent.model = { providerID: compactionModel!.providerID, id: compactionModel!.id, ...(compactionModel!.variant ? { variant: compactionModel!.variant } : {}) } as never
+            compactionSet = compactionModel
+          }
+        })
     })
 
     // La skill solo existe con el enjambre activo (core/skills.ts la excluye del resto).
@@ -718,8 +741,12 @@ export function register(
       const nextQuota = quotaNote(pending, moves, config.fallbackProviders ?? [])
       for (const role of roles)
         if (!next[role.id]) yield* Effect.logWarning(`[apex.swarm] no free candidate for ${role.id} (blocked or not in the catalog); session model kept`)
-      const changed = JSON.stringify(next) !== JSON.stringify(models) || nextNote !== note || nextQuota !== quota
+      const nextCompaction = config.compactionAgent ? pickModel(tierCandidates("fast", config, learned), catalog, blockedSet(learned, Date.now())) : null
+      const compactionChanged = formatModel(nextCompaction) !== formatModel(compactionModel)
+      const changed = JSON.stringify(next) !== JSON.stringify(models) || nextNote !== note || nextQuota !== quota || compactionChanged
       if (!changed) return
+      if (compactionChanged) yield* Effect.logInfo(`[apex.swarm] compaction agent: ${formatModel(nextCompaction)} (fast tier)`)
+      compactionModel = nextCompaction
       if (JSON.stringify(next) !== JSON.stringify(models)) {
         countStat("swarm", "repicks", roles.filter((role) => formatModel(next[role.id] ?? null) !== formatModel(models[role.id] ?? null)).length)
         yield* Effect.logInfo(`[apex.swarm] modelos: ${roles.map((role) => `${role.id}=${formatModel(next[role.id] ?? null)}`).join(" ")}`)

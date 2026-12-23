@@ -101,6 +101,8 @@ async function isQuietSession(ctx: Plugin.Context, sessionID: string, quietAgent
   if (isAdvisorSession(sessionID) || isLibrarianSession(sessionID)) return true
   const session = await sessionFacts(ctx, sessionID)
   if (session.metadata?.apexAdvisorFor !== undefined || session.metadata?.apexLibrarian !== undefined) return true
+  // The throwaway copy that writes a held compaction summary (core/summary-fork.ts) is apex's helper too.
+  if (session.metadata?.apexCompactFork !== undefined) return true
   return session.agent !== undefined && quietAgents.includes(session.agent)
 }
 

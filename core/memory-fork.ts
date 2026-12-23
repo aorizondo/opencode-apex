@@ -24,6 +24,12 @@ import { isBridgeSession } from "./silent-sentinel.js"
 
 /** Clave de metadata de la hija: nombra a la raíz cuyas escrituras de memoria cuenta. */
 export const FORK_METADATA_KEY = "apexMemoryFork"
+/**
+ * Second mark of the copy that writes a held compaction summary (core/summary-fork.ts). It also carries FORK_METADATA_KEY, so
+ * every exclusion of a memory copy (unwatched, no learning, no grants) holds for it; this one tells the permission hook the
+ * copy may use NO tool at all, not even memory or read ones.
+ */
+export const SUMMARY_FORK_KEY = "apexCompactFork"
 /** Plazo de la espera a que la hija termine su turno. */
 export const FORK_TURN_TIMEOUT_MS = 3 * 60_000
 /** Texto que lleva la hija delante de la nota (en inglés: lo lee el modelo). */
@@ -52,7 +58,7 @@ export async function effectiveRoute(ctx: Plugin.Context | undefined, deliver: u
 }
 
 export interface ApiRequest {
-  readonly method: "POST" | "PATCH" | "DELETE"
+  readonly method: "GET" | "POST" | "PATCH" | "DELETE"
   readonly path: string
   readonly body?: unknown
 }
@@ -95,6 +101,11 @@ export type ForkPermission = "allow" | "deny"
 export function forkPermission(action: string, memoryPatterns: readonly string[]): ForkPermission {
   if (action === FORK_RUNTIME_TOOL || FORK_READ_TOOLS.includes(action)) return "allow"
   return isMemoryTool(action, memoryPatterns) ? "allow" : "deny"
+}
+
+/** True when the session is the throwaway copy of a held compaction summary (never throws). */
+export async function isSummaryFork(ctx: Plugin.Context, sessionID: string): Promise<boolean> {
+  return typeof (await sessionMetadata(ctx, sessionID))?.[SUMMARY_FORK_KEY] === "string"
 }
 
 /** Raíz a la que sirve una sesión copia, o undefined si no es una copia (o no se pudo leer). */
@@ -219,8 +230,8 @@ export function settleForkTurn(sessionID: string, type: string): void {
   resolve(type === "session.execution.succeeded" ? "succeeded" : "failed")
 }
 
-/** Llamada HTTP al propio servidor, con respuesta JSON. Nunca lanza. */
-async function serverRequest(
+/** Llamada HTTP al propio servidor, con respuesta JSON. Nunca lanza. Also used by core/hold-compactor.ts. */
+export async function serverRequest(
   ctx: Plugin.Context,
   method: ApiRequest["method"],
   path: string,
