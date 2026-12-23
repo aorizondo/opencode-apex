@@ -87,6 +87,7 @@ import type { ProposalsDeps } from "./core/wb-proposals-rpc.js"
 import { defaultStateFile, readState } from "./core/model-tiers.js"
 import { reloadSwarmModels, swarmUsedTiers, tierCandidates } from "./swarm.js"
 import { homedir } from "node:os"
+import { createShellLive } from "./core/shell-live-ctx.js"
 
 /**
  * OpenCode runs each RPC handler's return value as an Effect. The settings handlers (core/settings-rpc.ts) are
@@ -711,8 +712,17 @@ export function register(
       ),
       now: Date.now,
     }
+    // Live output of shell commands (core/shell-live.ts): the commands of a session tree and their output, on request.
+    // Events feed the list (a push: nothing runs while nobody looks). Not tied to the workbench switch.
+    const shellLive = createShellLive(ctx, { directory, autoOpen: () => workbench.config().shell?.liveOutput?.autoOpen === true })
+    let emitShellLive: (data: Record<string, unknown>) => void = () => undefined
+    yield* ctx.event.subscribe({ types: ["shell.created", "shell.exited", "shell.deleted"] } as never).pipe(
+      Stream.runForEach((event) => Effect.promise(() => shellLive.onEvent(event as never, (data) => emitShellLive(data as never)))),
+      Effect.forkScoped,
+    )
     const apexUi = yield* ctx.rpc.register(UI_RPC_DEFINITION as never, {
       ...effectHandlers(settingsRpc.handlers),
+      ...effectHandlers(shellLive.handlers),
       // Workbench methods (core/workbench-rpc.ts): stubs answer not-implemented until their lanes land; plan.gantt is real.
       ...effectHandlers(
         workbenchHandlers(
@@ -805,6 +815,11 @@ export function register(
     emitSettings = (name, data) => {
       const emitter = apexUi.events.emit as unknown as (name: string, data: Record<string, unknown>) => Effect.Effect<void, unknown>
       Effect.runFork(emitter(name, data).pipe(Effect.catchCause(() => Effect.void)))
+    }
+
+    emitShellLive = (data) => {
+      const emitter = apexUi.events.emit as unknown as (name: string, data: Record<string, unknown>) => Effect.Effect<void, unknown>
+      Effect.runFork(emitter("shell.live", data).pipe(Effect.catchCause(() => Effect.void)))
     }
 
     // memory.updated (every write, core/memory-admin.ts) and proposals.updated (core/proposal-apply.ts): live only.

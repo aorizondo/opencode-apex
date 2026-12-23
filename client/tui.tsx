@@ -20,6 +20,7 @@ import {
   type CredRequestEvent,
 } from "../rpc-ui.js"
 import { setupPlan } from "./tui-plan.js"
+import { setupLiveOutput } from "./tui-live-output.js"
 import { setupSettings } from "./tui-settings.js"
 import { openWorkbench, WORKBENCH_PAGE, workbenchPage } from "./tui-workbench.js"
 
@@ -42,6 +43,8 @@ export default Plugin.define({
     const presenceInstance = `tui-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
     const cleanupPlan = setupPlan(ctx)
     const cleanupSettings = setupSettings(ctx)
+    // Live output panel (`/apex-live-output`, client/tui-live-output.tsx): not tied to the workbench switch.
+    const cleanupLiveOutput = setupLiveOutput(ctx)
     // The workbench page (`apex.workbench`) and `/apex-workbench`: opens only while workbench.enabled is on.
     const offWorkbench = ctx.ui.router.register({ name: WORKBENCH_PAGE, render: workbenchPage(ctx) })
     ctx.keymap.layer(() => ({
@@ -314,6 +317,7 @@ export default Plugin.define({
       clearInterval(presenceTimer)
       cleanupPlan()
       cleanupSettings()
+      cleanupLiveOutput()
       offWorkbench()
       if (typeof offCred === "function") (offCred as () => void)()
       if (typeof offSettled === "function") (offSettled as () => void)()

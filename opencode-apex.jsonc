@@ -67,6 +67,15 @@
   },
 
   // --------------------------------------------------------------------------
+  // shell — live output and early output of shell commands (docs/LIVE-OUTPUT.md). Both are off.
+  // The Live output view itself (Desktop panel, TUI /apex-live-output) needs modules.ui and nothing else.
+  //
+  // "shell": {
+  //   "unbuffer": false,                  // adds PYTHONUNBUFFERED=1 and GIT_FLUSH=1 to every shell command (never over a variable already set)
+  //   "liveOutput": { "autoOpen": false } // open the view when a command starts in the session you look at
+  // },
+
+  // --------------------------------------------------------------------------
   // memorySync — share the wiki (agent memory) with other machines through a git repo.
   // Needs modules.memorySync: true. Sensitive: read only from the GLOBAL file.
   // Auth is the machine's own git setup (ssh keys, credential helper); never put a token in the URL.

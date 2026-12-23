@@ -192,6 +192,7 @@ export interface ApexConfig {
   browser: z.infer<typeof browserConfigSchema>
   swarm: z.infer<typeof swarmConfigSchema>
   idleCompact: z.infer<typeof idleCompactConfigSchema>
+  shell: z.infer<typeof shellConfigSchema>
   memorySync: z.infer<typeof memorySyncConfigSchema>
   notes?: z.infer<typeof notesConfigSchema>
   plan: z.infer<typeof planConfigSchema>
@@ -703,6 +704,19 @@ const idleCompactConfigSchema = z.object({
   maxSummariesPerDay: z.number().int().min(0).default(6),
 })
 
+// Shell commands (2.4.11): live output view and early output. Neither key weakens anything, so a project file may set them.
+const shellConfigSchema = z.object({
+  // Opt-in. Adds harmless variables to the environment of every shell command so programs that buffer when stdout is not a
+  // terminal show their output sooner (PYTHONUNBUFFERED, GIT_FLUSH; core/shell-env.ts). A variable already set is never changed.
+  unbuffer: z.boolean().default(false),
+  liveOutput: z
+    .object({
+      // Opt-in. The Desktop window and the TUI open the Live output view when a command of the session you are looking at starts.
+      autoOpen: z.boolean().default(false),
+    })
+    .default(() => ({ autoOpen: false })),
+})
+
 // Memory sync (memory-sync.ts, docs/MEMORY-SYNC.md): keeps the wiki in a git repo the person chooses.
 // Only regex checks here (the settings page reads the zod shape); credentials in a URL never pass.
 const SYNC_HOST = "[A-Za-z0-9][A-Za-z0-9.-]*|\\[[0-9A-Fa-f:.]+\\]"
@@ -1005,6 +1019,7 @@ export const apexConfigSchema = z.object({
   grants: grantsConfigSchema.default(() => grantsConfigSchema.parse({})),
   swarm: swarmConfigSchema.default(() => swarmConfigSchema.parse({})),
   idleCompact: idleCompactConfigSchema.default(() => idleCompactConfigSchema.parse({})),
+  shell: shellConfigSchema.default(() => shellConfigSchema.parse({})),
   memorySync: memorySyncConfigSchema.default(() => memorySyncConfigSchema.parse({})),
   notes: notesConfigSchema.default(() => notesConfigSchema.parse({})),
   plan: planConfigSchema.default(() => planConfigSchema.parse({})),

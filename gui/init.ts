@@ -6,6 +6,7 @@
  *   - gui/settings.ts: the apex settings page (W2).
  *   - gui/plan-panel.ts: the plan panel with list, compact and Gantt views (W3).
  *   - gui/voice.ts: the voice strip above the composer (V1).
+ *   - gui/live-output.ts: the Live output panel, what a shell command prints while it runs (2.4.11).
  *   - gui/wb-panel.ts: the workbench panel with its tabs (W7, W11, W13; the tab interface is gui/wb-tab.ts).
  *
  * Each part attaches on its own: a failure in one is logged and toasted, and the others still attach (the cred card
@@ -15,6 +16,7 @@
 
 import plugin from "@opencode/plugin"
 import { attachCred } from "./cred"
+import { attachLiveOutput } from "./live-output"
 import { attachPlanPanel } from "./plan-panel"
 import { attachPresence } from "./presence"
 import { attachSettings } from "./settings"
@@ -44,4 +46,5 @@ export default plugin.defineWindow((ctx) => {
   guarded(ctx, "plan panel", () => attachPlanPanel(ctx))
   guarded(ctx, "voice", () => attachVoice(ctx))
   guarded(ctx, "workbench", () => attachWorkbenchPanel(ctx))
+  guarded(ctx, "live output", () => attachLiveOutput(ctx))
 })
