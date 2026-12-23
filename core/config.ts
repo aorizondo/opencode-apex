@@ -843,6 +843,8 @@ const stuckConfigSchema = z.object({
   gate: z.enum(["earned", "open"]).default("earned"),
   gateWindowHours: z.number().positive().default(24),
   gateCloseAtFalsePositives: z.number().int().min(1).default(2),
+  // false: the watcher also needs workbench.enabled (as in 2.4.6). true: the mode alone decides.
+  standalone: z.boolean().default(false),
 })
 
 const maintenanceConfigSchema = z.object({

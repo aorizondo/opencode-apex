@@ -368,6 +368,8 @@ export interface WorkbenchDeps {
   usage?: () => UsageSettings | null | undefined
   /** The `voice` block of this plugin instance. Unset: the defaults. */
   voice?: () => ApexConfig["voice"] | null | undefined
+  /** True when `maintenance.stuck.standalone` is set: the `maint.*` methods answer with the workbench off. */
+  maintStandalone?: () => boolean
 }
 
 /**
@@ -401,7 +403,9 @@ export function workbenchHandlers(deps: WorkbenchDeps, enabled: () => boolean): 
   }
   const gated: WbHandlers = {}
   for (const [method, handler] of Object.entries(merged)) {
-    gated[method] = async (input) => (enabled() ? handler(input) : { ...WORKBENCH_DISABLED })
+    // `maintenance.stuck.standalone`: the watcher runs without the workbench, so its own methods answer too.
+    const on = method.startsWith("maint.") ? () => enabled() || deps.maintStandalone?.() === true : enabled
+    gated[method] = async (input) => (on() ? handler(input) : { ...WORKBENCH_DISABLED })
   }
   return { ...gated, "workbench.status": async () => ({ enabled: enabled() }) }
 }

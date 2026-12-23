@@ -2,7 +2,7 @@
  * The stuck watcher (maintenance.ts) on swarm children, 2.4.7: the three new rules through the real watcher with
  * fakes (session API, job list, clock, temp ledger), every mode, the note texts and who gets them, the guards that
  * keep a note away from a session the person writes in or stopped, the caps, the open gate closing itself and
- * staying closed across a restart, reopening, the cost of a check on a large synthetic server.
+ * staying closed across a restart, reopening, `standalone`, and the cost of a check on a large synthetic server.
  * No real session is touched and the real apex state directory is not written.
  * Run: bun test/wb-maint-children.test.ts
  */
@@ -10,9 +10,10 @@
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { createWatcher, engage, orphanNote, rowsOf, type NudgeRequest, type SessionRow, type WatcherDeps } from "../maintenance.js"
+import { Effect, Stream } from "effect"
+import { createWatcher, engage, orphanNote, registerMaintenance, rowsOf, type NudgeRequest, type SessionRow, type WatcherDeps } from "../maintenance.js"
 import { appendEntry, readEntries, type MaintEntry } from "../core/maint-ledger.js"
-import { reopenGate, reviewDetection } from "../core/wb-maint-rpc.js"
+import { maintHandlers, reopenGate, reviewDetection } from "../core/wb-maint-rpc.js"
 import { DEFAULT_STUCK_OPTIONS, FALSE_POSITIVE, GATE_CLOSED, GATE_MODE, REVIEW_MODE, TRUE_POSITIVE, resolveOptions, type StuckOptions } from "../core/stuck-rules.js"
 
 let passed = 0
@@ -391,7 +392,7 @@ console.log("\n-- gate 'earned' (default): 2.4.6 behaviour, the open-gate machin
   const s = open(f, { mode: "unattended" }, dir)
   await s.watcher.start()
   check("earned: false positives write no gate row and no alert, whatever they number", !rowsIn(dir).some((r) => r.mode === GATE_MODE) && f.alerts.length === 0)
-  check("the default is earned", DEFAULT_STUCK_OPTIONS.gate === "earned")
+  check("the default is earned", DEFAULT_STUCK_OPTIONS.gate === "earned" && DEFAULT_STUCK_OPTIONS.standalone === false)
   s.release()
 }
 
@@ -446,6 +447,29 @@ console.log("\n-- one watcher acts: two instances in one directory --")
   check("the replaced instance stays silent; one note in total", f.notes.filter((n) => n.id === "kid").length === 1, f.notes)
   releaseA()
   releaseB()
+}
+
+console.log("\n-- standalone: the mode alone decides --")
+{
+  const make = () => {
+    let subscribed = 0
+    const ctx = { location: { directory: `/tmp/apex-standalone-${Math.random()}` }, event: { subscribe: () => { subscribed++; return Stream.empty } }, session: { list: () => Effect.succeed([]) }, permission: { list: () => Effect.succeed([]) } }
+    return { ctx, subscribed: () => subscribed }
+  }
+  const off = make()
+  await Effect.runPromise(Effect.scoped(registerMaintenance(off.ctx as never, { stuck: { ...DEFAULT_STUCK_OPTIONS, mode: "shadow" } } as never, () => false)))
+  check("default (standalone false): workbench off, no watcher (as in 2.4.6)", off.subscribed() === 0)
+  const on = make()
+  await Effect.runPromise(Effect.scoped(registerMaintenance(on.ctx as never, { stuck: { ...DEFAULT_STUCK_OPTIONS, mode: "shadow", standalone: true } } as never, () => false)))
+  check("standalone true: workbench off, the watcher runs from its mode", on.subscribed() === 1)
+  const offMode = make()
+  await Effect.runPromise(Effect.scoped(registerMaintenance(offMode.ctx as never, { stuck: { ...DEFAULT_STUCK_OPTIONS, mode: "off", standalone: true } } as never, () => false)))
+  check("standalone true with mode off: nothing", offMode.subscribed() === 0)
+  const withBench = make()
+  await Effect.runPromise(Effect.scoped(registerMaintenance(withBench.ctx as never, { stuck: { ...DEFAULT_STUCK_OPTIONS, mode: "shadow" } } as never, () => true)))
+  check("workbench on: it runs, as before", withBench.subscribed() === 1)
+  const handlers = maintHandlers("/tmp/none")
+  check("maint.gate is a handler", typeof handlers["maint.gate"] === "function")
 }
 
 console.log("\n-- cost of one check on a large synthetic server --")

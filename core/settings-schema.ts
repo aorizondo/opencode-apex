@@ -243,6 +243,7 @@ const DESCRIPTIONS: Record<string, string> = {
   "maintenance.stuck.gate": "earned: unattended acts after reviewed shadow detections; open: acts from the first day and closes itself on false positives",
   "maintenance.stuck.gateWindowHours": "Hours over which false positives are counted by the open gate",
   "maintenance.stuck.gateCloseAtFalsePositives": "False positives in that window that close the open gate (it then falls back to supervised)",
+  "maintenance.stuck.standalone": "true: the stuck watcher runs from its mode alone, without workbench.enabled; false: it needs the workbench (as before)",
   "notifications.quietAgents": "Agents whose sessions send no push (attention notices still go out); global config only",
   "voice.enabled": "Turn voice on: dictation in the composer and read-aloud",
   "voice.stt.engine": "none: no dictation; local-whisper on this machine; deepgram or openai-realtime: remote, opt-in",

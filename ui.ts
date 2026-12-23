@@ -729,6 +729,7 @@ export function register(
             proposals,
             usage: () => workbench.config().usage,
             voice: () => workbench.config().voice,
+            maintStandalone: () => workbench.config().maintenance.stuck.standalone === true,
           },
           workbench.enabled,
         ),

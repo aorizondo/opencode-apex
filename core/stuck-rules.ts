@@ -91,6 +91,8 @@ export interface StuckOptions {
   gateWindowHours: number
   /** gate "open": false positives inside the window that close the gate. */
   gateCloseAtFalsePositives: number
+  /** false: the watcher needs `workbench.enabled` (2.4.6 behaviour). true: the mode alone decides. Read by maintenance.ts only. */
+  standalone: boolean
 }
 
 export const DEFAULT_STUCK_OPTIONS: StuckOptions = {
@@ -119,6 +121,7 @@ export const DEFAULT_STUCK_OPTIONS: StuckOptions = {
   gate: "earned",
   gateWindowHours: 24,
   gateCloseAtFalsePositives: 2,
+  standalone: false,
 }
 
 /** unattended rung 3 (job.cancel quiet) waits this long in silence, whatever `jobSilentMin` says (WORKBENCH §2). */

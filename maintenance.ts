@@ -836,12 +836,15 @@ function liveDeps(ctx: Plugin.Context, options: StuckOptions, live: () => { enab
  * switch (its loaded config). One watcher per directory (engage): an instance with the switch off, or with mode off,
  * releases the watcher of its own directory and starts nothing, so with the switch off no watcher, no ledger and no
  * alerts for that project. Other directories keep their watchers (WORKBENCH D7, core/workbench-gate.ts).
+ * `maintenance.stuck.standalone` true runs it without the switch: only the mode decides.
  */
 export function registerMaintenance(ctx: Plugin.Context, config: ApexConfig["maintenance"], enabled: () => boolean = () => false): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     // Same key as ui.ts uses for this instance (ctx.location?.directory ?? process.cwd()).
     const directory = ctx?.location?.directory ?? process.cwd()
-    if (!enabled()) {
+    // `standalone` (default false, as in 2.4.6): the mode alone decides, without `workbench.enabled`.
+    const runs = () => enabled() || resolveOptions(config.stuck).standalone
+    if (!runs()) {
       releaseMaintenance(directory)
       return
     }
@@ -850,7 +853,7 @@ export function registerMaintenance(ctx: Plugin.Context, config: ApexConfig["mai
       releaseMaintenance(directory)
       return
     }
-    const watcher = createWatcher(liveDeps(ctx, options, () => ({ enabled: enabled(), options: resolveOptions(config.stuck) })))
+    const watcher = createWatcher(liveDeps(ctx, options, () => ({ enabled: runs(), options: resolveOptions(config.stuck) })))
     const release = engage(watcher, directory)
     yield* ctx.event.subscribe().pipe(
       Stream.tap((event) => Effect.sync(() => watcher.ingest(event))),
