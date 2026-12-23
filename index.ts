@@ -58,6 +58,7 @@ import { mergeGuardAgents } from "./core/guard.js"
 import { learnBlockers } from "./core/learn-librarian.js"
 import { register as registerBrowser, createDefaultBrowserConfig, type BrowserConfigShape } from "./browser.js"
 import { registerCentralRpc } from "./core/rpc.js"
+import { registerProjectTrust } from "./core/project-trust.js"
 import { registerSkills } from "./core/skills.js"
 import { registerHiddenCheckpoint, registerHiddenMessages } from "./core/hidden-messages.js"
 import { registerEphemeralNotes } from "./core/ephemeral-notes.js"
@@ -209,6 +210,18 @@ export default Plugin.define({
       // Aprendizaje que el guard impediría (oracle, 8): se avisa en el log, no se cambia la regla.
       if (moduleConfigs.advisor.enabled && (validatedConfig.advisor?.learn?.enabled ?? true)) {
         for (const warning of learnBlockers(moduleConfigs.guard, validatedConfig.advisor?.learn?.wiki?.dir ?? defaultWikiDir())) console.warn(`[apex.learn] ${warning}`)
+      }
+
+      // Repository trust (projectConfig.trust: "ask"): the repository's settings do not count until the person accepts them.
+      // The question runs in the background, on the first session of this location; nothing waits for the answer.
+      const repoTrust = loaded.explain?.project.trust
+      const personalFile = loaded.explain?.project.personalFile
+      if (repoTrust?.state === "pending") {
+        if (personalFile) {
+          yield* isolate("project trust", registerProjectTrust(ctx, { trust: repoTrust, personalFile, directory: projectDir }))
+        } else {
+          yield* Effect.logWarning("[apex] repository trust: this project has no usable id, so no answer can be recorded; the repository's settings do not count")
+        }
       }
 
       // --- Bus: feed OpenCode events into the apex event buffer ---
