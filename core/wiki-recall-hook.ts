@@ -50,6 +50,8 @@ import { appendRecall, armOf, queryHash } from "./recall-ledger.js"
 import { gateMismatch, hybridRank, RRF_K } from "./recall-hybrid.js"
 import { textHash } from "./embed-index.js"
 import { readEmbedGate, type EmbedClient } from "./embed-client.js"
+import { ensureConsent } from "./embed-consent.js"
+import { RUNTIME_DOWNLOAD_ESTIMATE_BYTES } from "../daemon/model-runtime.js"
 
 import type { RecallConfig } from "./config.js"
 
@@ -79,6 +81,11 @@ export interface RecallEmbeddings {
   readonly enabled: () => boolean
   /** Directory of the eval gate file (`embed-gate.json`), the recall ledger's directory. */
   readonly memoryDir: string
+  /**
+   * 2.4.16: explicit consent before a model download. Present: the first use asks (size in MB), a model already installed is not asked about,
+   * no UI means no. Absent (tests, old callers): the mode itself is the consent, as before 2.4.16.
+   */
+  readonly consent?: { readonly directory: string }
 }
 
 /** Daemon budget of the semantic query (WORKBENCH D9): past it the hook falls back to the lexical order. */
@@ -102,11 +109,15 @@ interface Cell {
   embedMtime?: number
   /** Embedding dim the daemon reported on the last update (undefined until one succeeded). */
   embedDim?: number
+  /** Model the daemon index state above belongs to: another model starts from scratch (its own index file, never mixed). */
+  embedModel?: string
   /** Signature of the entry set last skipped for the body cap: no retry until the set changes. */
   embedSkipped?: string
   embedCapLogged: boolean
   embedRefreshing: boolean
   embedLogged: boolean
+  /** Download consent per model, for this process. */
+  embedConsent?: Record<string, "granted" | "denied">
 }
 
 const CELL = Symbol.for("apex.recall.v1")
@@ -217,6 +228,7 @@ export const embedDimKnown = (): number | undefined => cell().embedDim
 function embedOn(): RecallEmbeddings | undefined {
   const embeddings = cell().runtime?.embeddings
   if (!embeddings || embeddings.mode === "off" || !embeddings.enabled()) return undefined
+  if (embeddings.consent && cell().embedConsent?.[embeddings.model] === "denied") return undefined
   return embeddings
 }
 
@@ -232,9 +244,40 @@ export function indexable(index: RecallIndex): { id: string; text: string }[] {
  * Keeps the daemon index in step with the wiki: one update per wiki change (the index mtime), never two at once.
  * Fire and forget: a failure is logged once and the hook keeps using the lexical order.
  */
-export function refreshEmbedIndex(embeddings: RecallEmbeddings, index: RecallIndex): void {
+export function refreshEmbedIndex(embeddings: RecallEmbeddings, index: RecallIndex, where?: { readonly sessionID: string }): void {
   const c = cell()
+  if (c.embedModel !== undefined && c.embedModel !== embeddings.model) {
+    c.embedMtime = undefined
+    c.embedDim = undefined
+    c.embedSkipped = undefined
+  }
+  c.embedModel = embeddings.model
   if (c.embedRefreshing || c.embedMtime === index.mtime) return
+  if (embeddings.consent && c.embedConsent?.[embeddings.model] !== "granted") {
+    if (c.embedConsent?.[embeddings.model] === "denied") return
+    // Ask (or find the model installed) first; the update runs once consent is known. One question at a time.
+    c.embedRefreshing = true
+    const model = embeddings.model
+    void ensureConsent({
+      dir: embeddings.consent.directory,
+      model,
+      sessionID: where?.sessionID,
+      directory: embeddings.consent.directory,
+      status: () => embeddings.client.call("status", { model }, 10_000, { spawn: true }),
+      runtimeEstimate: RUNTIME_DOWNLOAD_ESTIMATE_BYTES,
+    })
+      .then((answer) => {
+        if (answer === "later") return
+        c.embedConsent = { ...(c.embedConsent ?? {}), [model]: answer }
+        if (answer === "denied") pluginLog("info", `[apex.recall] embeddings model ${model} not downloaded (no consent); keyword recall only`)
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        c.embedRefreshing = false
+        if (c.embedConsent?.[model] === "granted") refreshEmbedIndex(embeddings, index, where)
+      })
+    return
+  }
   const entries = indexable(index)
   const body = { consent: true, model: embeddings.model, entries }
   const payload = JSON.stringify(body)
@@ -253,11 +296,13 @@ export function refreshEmbedIndex(embeddings: RecallEmbeddings, index: RecallInd
   }
   c.embedSkipped = undefined
   c.embedRefreshing = true
+  if (embeddings.consent) pluginLog("info", `[apex.recall] embeddings model ${embeddings.model}: indexing ${entries.length} entries (a first run downloads the model; progress: daemon embed status, runtime.models[].bytes of totalBytes)`)
   embeddings.client
     .call("update", body, EMBED_UPDATE_TIMEOUT_MS, { spawn: true })
     .then((reply) => {
       c.embedMtime = index.mtime
       if (typeof reply.dim === "number") c.embedDim = reply.dim
+      if (embeddings.consent) pluginLog("info", `[apex.recall] embeddings model ${embeddings.model}: index ready`)
     })
     .catch((error: unknown) => {
       if (!c.embedLogged) {
@@ -382,7 +427,7 @@ export function deliverRecall(ctx: Plugin.Context, sessionID: string, rootKey: s
     // Embeddings (shadow / hybrid): the semantic order of this query, with a 300 ms budget. Lexical on any failure.
     const embeddings = query !== "" ? embedOn() : undefined
     const limit = runtime.config.maxItems * 4
-    if (embeddings) refreshEmbedIndex(embeddings, index)
+    if (embeddings) refreshEmbedIndex(embeddings, index, { sessionID })
     const semantic = embeddings ? yield* Effect.promise(() => semanticRanking(embeddings, index, query, limit)) : undefined
     // Hybrid order only while the stored eval gate is usable (WORKBENCH §3): passed, for this model and dim, current.
     // A failed or timed-out query has no order to merge, so the lexical order is delivered.

@@ -114,7 +114,7 @@ const DESCRIPTIONS: Record<string, string> = {
   "advisor.learn.recall.sessions": "root: recall only in the main session; all: also in subagent sessions",
   "advisor.learn.recall.holdoutPct": "Share of sessions (0 to 100) held out of recall, to measure its effect; 0 delivers to everyone",
   "advisor.learn.recall.embeddings.mode": "off: no embeddings; shadow: ranked in the recall ledger only; hybrid: merged with the keyword search",
-  "advisor.learn.recall.embeddings.model": "Embedding model used for recall",
+  "advisor.learn.recall.embeddings.model": "Embedding model used for recall: multilingual-e5-small (default, ~135 MB) or hs-embed-1 (hindsight-ai/hs-embed-1, ~186 MB, 8192 tokens, no prefixes; pinned by sha256; NOT proven on transformers.js 3.8.1, opt-in). Changing it rebuilds the index from scratch (one index file per model). The first use asks before downloading (2.4.16)",
   "advisor.learn.recall.embeddings.dim": "Dimensions of the recall embeddings",
   "advisor.learn.memoryPaths": "Memory file globs that learning may edit",
   "advisor.learn.beforeCompact.enabled": "Learn before a session is compacted",

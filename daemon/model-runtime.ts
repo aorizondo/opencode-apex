@@ -33,6 +33,9 @@ import { stateDirectory } from "../core/server-endpoint.js"
 import type { WhisperOutput, WhisperPipeline, WhisperRuntime } from "../core/voice/local-whisper.js"
 import type { Lane, ModelJob } from "./model-worker.js"
 
+/** Rough download of the runtime itself (npm ci of transformers.js + onnxruntime-web), for the consent text only. An estimate, not a pin. */
+export const RUNTIME_DOWNLOAD_ESTIMATE_BYTES = 60 * 1024 * 1024
+
 export const RUNTIME_PACKAGE = "@huggingface/transformers"
 /** Pinned: the WASM build and the file list below were probed on this version (WORKBENCH risk 8). */
 export const RUNTIME_VERSION = "3.8.1"
@@ -86,7 +89,7 @@ export interface ModelSpec {
   /** Hugging Face repo. The revision is `main`: no commit SHA is pinned, the per-file sums below are the check. */
   readonly repo: string
   readonly task: "feature-extraction" | "automatic-speech-recognition"
-  readonly dtype: "q8" | "q4"
+  readonly dtype: "q8" | "q4" | "fp32"
   /** Files fetched into `models/<repo>/`, relative to the repo root. */
   readonly files: readonly string[]
   /** Pinned size and sha256 of every file in `files` (keyed by the same path). A mismatch is refused. */
@@ -113,6 +116,30 @@ export const MODELS: Readonly<Record<string, ModelSpec>> = {
     },
     dim: 384,
     prefix: { query: "query: ", passage: "passage: " },
+  },
+  /**
+   * hindsight-ai/hs-embed-1 (2.4.16): ModernBERT, 384 dim, 8192 tokens, mean pooling, L2-normalised, NO query/passage prefixes.
+   * Pinned to commit 241c31fa81801ed1fedc5370a008b89d8ccba025 of the Hugging Face API: LFS files by the sha256 the API reports,
+   * the small files by their own sha256 (fetched, under 2 KB). The repo ships only an fp32 ONNX (152 MB) and a 34 MB tokenizer,
+   * so this is a ~186 MB download (the default model is ~135 MB).
+   * NOT PROVEN to run on transformers.js 3.8.1: `modernbert` is in its model map (ModernBertModel) and the tokenizer is
+   * tokenizer.json; but `tokenizer_class` is "TokenizersBackend" (a transformers v5 name 3.8.1 does not know, it falls back to the
+   * generic tokenizer) and its normalizer/pre-tokenizer were not inspected (the 34 MB file was not downloaded). Opt-in only.
+   */
+  "hs-embed-1": {
+    id: "hs-embed-1",
+    repo: "hindsight-ai/hs-embed-1",
+    task: "feature-extraction",
+    dtype: "fp32",
+    files: ["config.json", "tokenizer.json", "tokenizer_config.json", "onnx/model.onnx"],
+    sums: {
+      "config.json": { size: 1636, sha256: "2085fb758dee656c5081c0273b64b450c2b07c71178a5e9478eac322ce43b4c0" },
+      "tokenizer.json": { size: 34363286, sha256: "f34b44a6dc8a0eef651bfa10e8325057530152606a69d9c3b6ae02efb1558f0a" },
+      "tokenizer_config.json": { size: 613, sha256: "57fe0be2dd693c002ded76d476e3e4f280f8756f7a9c130bc9d7c6005044dda8" },
+      "onnx/model.onnx": { size: 152245964, sha256: "ad880bb19889113774d139ca02c20d4eeda936ebefb3e0d647492b20968ce432" },
+    },
+    dim: 384,
+    prefix: { query: "", passage: "" },
   },
   "whisper-base": {
     id: "whisper-base",
@@ -168,7 +195,7 @@ export interface RuntimeStatus {
   /** Size of the installed runtime (node_modules), bytes. */
   readonly runtimeBytes: number
   /** `complete`: every file is on disk with its pinned size (the sha256 is checked when a model is fetched). */
-  readonly models: readonly { readonly id: string; readonly complete: boolean; readonly bytes: number }[]
+  readonly models: readonly { readonly id: string; readonly complete: boolean; readonly bytes: number; /** Pinned total of the model files (0 when not pinned). */ readonly totalBytes: number }[]
 }
 
 /** Bytes of every file under `dir`, walked with async I/O so the event loop keeps serving (0 when missing). */
@@ -237,6 +264,7 @@ export function runtimeStatus(base: string = stateDirectory()): RuntimeStatus {
       id: spec.id,
       complete: spec.files.every((file) => sizeOf(join(modelsDirectory(base), spec.repo, file)) === spec.sums[file]!.size),
       bytes: treeBytes(join(modelsDirectory(base), spec.repo)),
+      totalBytes: spec.files.reduce((sum, file) => sum + (spec.sums[file]?.size ?? 0), 0),
     })),
   }
 }

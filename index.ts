@@ -66,6 +66,7 @@ import { registerHiddenCheckpoint, registerHiddenMessages } from "./core/hidden-
 import { registerEphemeralNotes } from "./core/ephemeral-notes.js"
 import { registerQuietPush } from "./core/quiet-sessions.js"
 import { setVoiceApproval } from "./core/wb-voice-rpc.js"
+import { setEmbedApproval } from "./core/embed-consent.js"
 import { compatibilityWarnings, isolate } from "./core/compat.js"
 import { registerTempAccess } from "./core/temp-access.js"
 import { registerGrants } from "./core/grants.js"
@@ -306,6 +307,7 @@ export default Plugin.define({
         })
         // Dictado (voice.transcribe): cada clip pide aprobación por la misma puerta antes de leer la clave.
         setVoiceApproval(credUi.port)
+        setEmbedApproval(credUi.port)
       }
 
       // Servidores MCP en la config de OpenCode (ast-grep, cualquier otro declarado en extras.mcp).
@@ -508,6 +510,8 @@ export default Plugin.define({
               client: embedClient({ version: VERSION, paths: daemonPaths() }),
               enabled: () => workbench.enabled(),
               memoryDir: memoryDirectory(),
+              // 2.4.16: the first use of a model asks before downloading it (size in MB); no UI = no.
+              consent: { directory: memoryDirectory() },
             },
           }))
           setMemoryOrdersProvider(memoryOrdersFor)
