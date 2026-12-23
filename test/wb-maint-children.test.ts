@@ -39,6 +39,10 @@ interface Fake {
   rows: SessionRow[]
   logs: Record<string, LogEvent[]>
   jobs: unknown[]
+  /** What the server's own history and inbox of a session say. Undefined: that call fails. */
+  messages: Record<string, unknown[] | undefined>
+  inbox: Record<string, unknown[] | undefined>
+  reads: string[]
   permissions: Record<string, Array<{ id: string; created?: number }>>
   notes: Array<{ id: string; request?: NudgeRequest }>
   interrupts: string[]
@@ -46,7 +50,7 @@ interface Fake {
   alerts: Array<Record<string, unknown>>
   out: Array<[string, string]>
 }
-const fakeState = (): Fake => ({ rows: [], logs: {}, jobs: [], permissions: {}, notes: [], interrupts: [], cancels: [], alerts: [], out: [] })
+const fakeState = (): Fake => ({ rows: [], logs: {}, jobs: [], messages: {}, inbox: {}, reads: [], permissions: {}, notes: [], interrupts: [], cancels: [], alerts: [], out: [] })
 
 const log = (id: string, type: string, m: number, data: Record<string, unknown> = {}): LogEvent => ({ type, created: ago(m), data: { sessionID: id, ...data } })
 const started = (id: string, m: number) => log(id, "session.execution.started", m)
@@ -72,6 +76,14 @@ function depsOf(f: Fake, options: Partial<StuckOptions>, ledgerDir: string): Wat
     server: async (path, method) => {
       const logPath = /^\/api\/experimental\/session\/([^/]+)\/log$/.exec(path)
       if (logPath) return f.logs[decodeURIComponent(logPath[1] ?? "")] ?? []
+      const kept = /^\/api\/session\/([^/]+)\/(message|inbox)(?:\?limit=100&order=desc)?$/.exec(path)
+      if (kept) {
+        f.reads.push(path)
+        const store = kept[2] === "message" ? f.messages : f.inbox
+        const id = decodeURIComponent(kept[1] ?? "")
+        if (id in store && store[id] === undefined) throw new Error("unavailable")
+        return { data: store[id] ?? [] }
+      }
       if (path.startsWith("/api/experimental/job?")) return { data: f.jobs }
       if (/^\/api\/experimental\/job\/[^/]+\/cancel\?quiet=true$/.test(path)) {
         f.cancels.push(path)
@@ -126,6 +138,42 @@ console.log("\n-- shadow: records, nothing is sent --")
   check("shadow: no note, no alert, no interrupt", f.notes.length === 0 && f.alerts.length === 0 && f.interrupts.length === 0)
   check("the orchestrator is not named (the child's note comes first)", bySignal(s.dir, "orphaned-children").length === 0)
   s.release()
+}
+
+console.log("\n-- a report event that was missed is looked up before anything is flagged --")
+{
+  const kept = (m: number, childID = "kid", id = "msg_r") => ({ id, type: "synthetic", time: { created: ago(m) }, metadata: { source: "subagent", childID, state: "completed" } })
+  const queued = (m: number) => ({ id: "inb_q", type: "synthetic", time: { created: ago(m) }, payload: { text: "report", metadata: { source: "subagent", childID: "kid", state: "completed" } } })
+  const run = async (set: (f: Fake) => void) => {
+    clock = BASE
+    const f = fakeState()
+    swarm(f)
+    set(f)
+    const s = open(f, { mode: "shadow" })
+    await s.watcher.start()
+    const first = { kid: bySignal(s.dir, "idle-no-report").length, boss: bySignal(s.dir, "orphaned-children").length, reads: f.reads.length }
+    clock = BASE + 31_000
+    await s.watcher.tick()
+    const again = f.reads.length - first.reads
+    s.release()
+    return { ...first, again }
+  }
+  const nothing = await run(() => undefined)
+  check("neither history nor inbox has it: still flagged", nothing.kid === 1 && nothing.reads === 2, nothing)
+  const read = await run((f) => (f.messages.boss = [kept(8)]))
+  check("the parent's history has the report: not flagged, and not looked up again", read.kid === 0 && read.boss === 0 && read.again === 0, read)
+  const waiting = await run((f) => (f.inbox.boss = [queued(8)]))
+  check("the report waits in the parent's inbox: the child is not flagged", waiting.kid === 0, waiting)
+  const old = await run((f) => (f.messages.boss = [kept(60)]))
+  check("a report from an earlier run does not count", old.kid === 1, old)
+  const other = await run((f) => (f.messages.boss = [kept(8, "kid2")]))
+  check("another child's report does not count", other.kid === 1, other)
+  const down = await run((f) => (f.messages.boss = undefined))
+  check("the history cannot be read: unknown, not flagged", down.kid === 0 && down.boss === 0, down)
+  const long = await run((f) => (f.messages.boss = Array.from({ length: 100 }, (_, i) => ({ id: `m${i}`, type: "assistant", time: { created: ago(1) } }))))
+  check("the page does not reach back to the child's run: unknown, not flagged", long.kid === 0, long)
+  const fine = await run((f) => f.logs.boss!.push(report("boss", "kid", 8)))
+  check("with the event seen, the child is never looked up", fine.kid === 0 && fine.reads <= 2, fine)
 }
 
 console.log("\n-- supervised: pending for the person --")

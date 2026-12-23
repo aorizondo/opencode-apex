@@ -113,6 +113,24 @@ function noteTextOf(d: Detection, describe: (childID: string) => string | undefi
 const WATCHED =
   /^(session\.(execution|step|text|reasoning|tool)\.|permission\.(asked|replied)$|form\.(created|replied|cancelled)$|session\.(inbox\.(enqueued|delivered)|compaction\.(started|ended|failed)|retry\.scheduled|revert\.staged)$)/
 
+/** Messages of the parent read to confirm a child's report. */
+const CONFIRM_MESSAGES = 100
+
+type Row = Record<string, unknown>
+/** The rows of a `{ data: [...] }` reply (or a bare list); undefined when it is neither: unknown, not empty. */
+function rowsIn(reply: unknown): Row[] | undefined {
+  const list = Array.isArray(reply) ? reply : (reply as { data?: unknown } | null | undefined)?.data
+  return Array.isArray(list) ? list.filter((row): row is Row => typeof row === "object" && row !== null) : undefined
+}
+
+const createdOf = (row: Row): number | undefined => num((row.time as { created?: unknown } | undefined)?.created)
+
+/** The child a synthetic message, or a queued inbox item, reports. */
+function reportOf(row: Row): string | undefined {
+  const metadata = (row.metadata ?? (row.payload as Row | undefined)?.metadata) as Row | undefined
+  return metadata?.source === "subagent" ? str(metadata.childID) : undefined
+}
+
 const ACTION_RUNG: Record<string, Rung> = { nudge: 1, interrupt: 2, "job-cancel": 3, report: 6 }
 
 /** A session as the session API lists it. */
@@ -617,7 +635,8 @@ export function createWatcher(deps: WatcherDeps): Watcher {
       swarmFacts(evidence, info, jobs)
 
       const gate = judgeGate(entries, byID, now)
-      const detections = detect({ sessions: evidence, actions: entries, gate }, o, now)
+      let detections = detect({ sessions: evidence, actions: entries, gate }, o, now)
+      if (await confirmReports(detections, byID)) detections = detect({ sessions: evidence, actions: entries, gate }, o, now)
       last = { at: now, detections, evidence: byID, jobs: jobMap, gate }
       for (const d of detections) await handle(d, now)
     } catch (error) {
@@ -625,6 +644,61 @@ export function createWatcher(deps: WatcherDeps): Watcher {
     } finally {
       ticking = false
     }
+  }
+
+  /**
+   * "No report" rests on an event that was not seen, and the event stream may drop events (OpenCode groups/event.ts:
+   * "events during disconnection are missed"). So before a child is called unreported, or its report unread, the parent's own
+   * history and inbox are read (only then, once per parent). What they show wins; when they cannot answer, the child is
+   * left alone for this pass. Returns true when the evidence changed.
+   */
+  const confirmReports = async (detections: readonly Detection[], byID: ReadonlyMap<string, SessionEvidence>): Promise<boolean> => {
+    const byParent = new Map<string, Set<string>>()
+    const add = (childID: string, parentID: string | undefined) => {
+      if (childID && parentID) byParent.set(parentID, (byParent.get(parentID) ?? new Set()).add(childID))
+    }
+    for (const d of detections) {
+      if (d.signal === "idle-no-report") add(d.sessionID, byID.get(d.sessionID)?.parentID)
+      else if (d.signal === "orphaned-children") for (const childID of (d.target ?? "").split(",")) add(childID, d.sessionID)
+    }
+    let changed = false
+    for (const [parentID, children] of byParent) {
+      const id = encodeURIComponent(parentID)
+      const history = rowsIn(await safe<unknown>(() => deps.server(`/api/session/${id}/message?limit=${CONFIRM_MESSAGES}&order=desc`, "GET"), undefined))
+      const inbox = rowsIn(await safe<unknown>(() => deps.server(`/api/session/${id}/inbox`, "GET"), undefined))
+      // The page may not reach back to the child's run: a report older than its last row is not "missing".
+      const oldest = history && history.length >= CONFIRM_MESSAGES ? Math.min(...history.map((m) => createdOf(m) ?? 0)) : 0
+      for (const childID of children) {
+        const child = byID.get(childID)
+        if (!child) continue
+        const since = child.lastStartedAt ?? 0
+        const read = history?.find((m) => reportOf(m) === childID && (createdOf(m) ?? 0) >= since)
+        const queued = inbox?.find((m) => reportOf(m) === childID && (createdOf(m) ?? 0) >= since)
+        const found = read ?? queued
+        if (found) {
+          const at = createdOf(found) ?? since
+          const inboxID = str(found.id) ?? `${childID}:${at}`
+          // Kept as the events that were missed, so the next pass needs no second look.
+          remember({ type: "session.inbox.enqueued", at, sessionID: parentID, id: inboxID, itemType: "synthetic", source: "subagent", childID })
+          if (read) remember({ type: "session.inbox.delivered", at, sessionID: parentID, id: inboxID })
+          if ((child.reportedAt ?? 0) < at) {
+            child.reportedAt = at
+            changed = true
+          }
+          if (read) {
+            for (const report of byID.get(parentID)?.reports ?? []) {
+              if (report.childID !== childID || report.deliveredAt !== undefined) continue
+              report.deliveredAt = at
+              changed = true
+            }
+          }
+        } else if (history === undefined || inbox === undefined || oldest > since) {
+          child.frozen = true
+          changed = true
+        }
+      }
+    }
+    return changed
   }
 
   const act = async ({ sessionID, action }: MaintActInput): Promise<Record<string, unknown>> => {
