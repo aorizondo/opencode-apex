@@ -556,5 +556,47 @@ console.log("\n-- cost of one check on a large synthetic server --")
   s.release()
 }
 
+console.log("\n-- after a reload the past comes from the session list (OpenCode 2.6 keeps no durable events) --")
+{
+  const run = async (kid: Partial<SessionRow>, set: (f: Fake) => void = () => undefined) => {
+    clock = BASE
+    const f = fakeState()
+    f.rows.push({ id: "boss", agent: "build", busy: false, updated: ago(30), lastRun: { start: ago(60), end: ago(30), outcome: "succeeded" } }, { id: "kid", parentID: "boss", agent: "fixer", busy: false, updated: ago(8), ...kid })
+    set(f)
+    const s = open(f, { mode: "shadow" })
+    await s.watcher.start()
+    const flagged = bySignal(s.dir, "idle-no-report").length
+    const reads = f.reads.length
+    clock = BASE + 31_000
+    await s.watcher.tick()
+    const again = f.reads.length - reads
+    s.release()
+    return { flagged, reads, again }
+  }
+  const ended = (outcome: "succeeded" | "failed" | "interrupted") => ({ lastRun: { start: ago(20), end: ago(8), outcome } })
+  const lost = await run(ended("succeeded"))
+  check("a child that ended with no report anywhere is seen, with no event at all", lost.flagged === 1, lost)
+  check("and its parent is not read again on the next pass", lost.reads === 2 && lost.again === 0, lost)
+  const done = await run(ended("succeeded"), (f) => (f.messages.boss = [{ id: "m", type: "synthetic", time: { created: ago(8) }, metadata: { source: "subagent", childID: "kid" } }]))
+  check("its report in the history: not flagged", done.flagged === 0, done)
+  const stopped = await run(ended("interrupted"))
+  check("an interrupted one is taken as stopped by the person", stopped.flagged === 0 && stopped.reads === 0, stopped)
+  const going = await run({ busy: true })
+  check("one still running is unknown, not flagged", going.flagged === 0, going)
+  const unknown = await run(ended("succeeded"), (f) => (f.messages.boss = undefined))
+  check("no answer: not flagged, and not asked again right away", unknown.flagged === 0 && unknown.again === 0, unknown)
+  const rows = rowsOf([{ id: "a", agent: "x", outcome: "failed", time: { busy: 1, idle: 5 } }, { id: "b", agent: "x", time: { busy: 9, idle: 5 } }])
+  check("the last run is read from the list, only when it ended", rows[0]?.lastRun?.outcome === "failed" && rows[0].lastRun.end === 5 && rows[1]?.lastRun === undefined, rows)
+}
+
+console.log("\n-- busy means running now: OpenCode keeps time.busy after a run ends --")
+{
+  const row = (time: Record<string, unknown>) => rowsOf([{ id: "s", agent: "fixer", time }])[0]?.busy
+  check("started and not ended: busy", row({ busy: 200 }) === true && row({ busy: 200, idle: 100 }) === true)
+  check("ended after its last start: idle", row({ busy: 100, idle: 200 }) === false && row({ busy: 100, idle: 100 }) === false)
+  check("never ran: idle", row({}) === false && row({ idle: 5 }) === false && row({ busy: null }) === false)
+  check("the plugin's date objects read the same", row({ busy: { epochMilliseconds: 1 }, idle: { epochMilliseconds: 2 } }) === false && row({ busy: { epochMilliseconds: 3 }, idle: { epochMilliseconds: 2 } }) === true)
+}
+
 console.log(`\n${passed} ok, ${failed} fallos`)
 if (failed > 0) process.exit(1)
