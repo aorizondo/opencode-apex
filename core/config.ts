@@ -872,6 +872,11 @@ const ttsConfigSchema = z.object({
   speeds: z.record(z.string(), z.number().positive()).optional(),
   // How the speech model should speak (a tone, an accent). Models that take no instructions ignore it.
   instructions: z.string().optional(),
+  // English terms inside a Spanish read, for the openai and piper engines (core/voice/respell.ts). off: as written. respell:
+  // spelled as a Spanish speaker says them ("commit" → "comít"), for voices that only know Spanish. Wins over openai.mixed.
+  spanglish: z.enum(["off", "respell"]).default("off"),
+  // Your own spellings for respell, as term to spelling: { "github": "guítjab" }. They win over the built-in ones.
+  respell: z.record(z.string(), z.string()).default(() => ({})),
   // Voice per language (`es`, `en`) for the model and openai engines. Used when the call names no voice.
   voices: z.record(z.string(), z.string()).optional(),
   // The openai engine: a server with OpenAI's speech route. url is the base (`/v1` optional); https only, http for
