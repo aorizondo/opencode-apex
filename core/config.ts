@@ -821,6 +821,23 @@ const stuckConfigSchema = z.object({
   // At least 1: with 0 the false-positive gate would open with no reviewed detection at all.
   unattendedMinDetections: z.number().int().min(1).default(50),
   unattendedMaxFalsePositives: z.number().int().nonnegative().default(1),
+  // Swarm children (sessions with a parent) have their own thresholds, shorter than a root session's (core/stuck-rules.ts).
+  childBusyWarnMin: z.number().positive().default(5),
+  childBusyActMin: z.number().positive().default(10),
+  childJobSilentMin: z.number().positive().default(15),
+  // idle-no-report: a child idle after its run, with no report in its parent's inbox.
+  childIdleMin: z.number().positive().default(4),
+  // post-compaction-stall: a child that compacted and did not go on.
+  postCompactionMin: z.number().positive().default(5),
+  // orphaned-children: the orchestrator idle with an unread report or a stalled child.
+  orphanMin: z.number().positive().default(10),
+  // Minutes between the child's own note and the next step.
+  childEscalateMin: z.number().positive().default(8),
+  // A session the person wrote in this recently is never touched.
+  personQuietMin: z.number().positive().default(5),
+  // Ladder actions per child per hour, and for all children together (besides maxActionsPerHour per session).
+  childMaxActionsPerHour: z.number().int().nonnegative().default(2),
+  childMaxActionsPerHourAll: z.number().int().nonnegative().default(6),
 })
 
 const maintenanceConfigSchema = z.object({
