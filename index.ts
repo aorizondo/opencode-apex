@@ -25,7 +25,7 @@ import { Plugin } from "@opencode/plugin/effect"
 import { Effect, Stream } from "effect"
 import { homedir } from "node:os"
 import { existsSync } from "node:fs"
-import { apexConfigSchema, loadApexConfig, type ApexConfig } from "./core/config.js"
+import { apexConfigSchema, loadApexConfig, type ApexConfig, type ApexConfigLoadResult } from "./core/config.js"
 import { mapCredentialUse } from "./core/cred-migrate.js"
 import { createCredUi } from "./core/cred-ui.js"
 import { credProxyPort } from "./core/cred-proxy-client.js"
@@ -173,12 +173,14 @@ export default Plugin.define({
           projectDir,
           home,
           options: ctx.options as Record<string, unknown> | undefined,
+          // OpenCode's project id (the personal layer's folder, project_overlay's too); absent on a host that has none.
+          projectId: (ctx.location as { project?: { id?: string } }).project?.id,
         }),
       ).pipe(
         Effect.catch((error) =>
           Effect.logWarning(`[apex] configuration failed, using schema defaults: ${String(error)}`).pipe(
             Effect.andThen(
-              Effect.succeed({
+              Effect.succeed<ApexConfigLoadResult>({
                 config: apexConfigSchema.parse({}) as ApexConfig,
                 sources: { inline: false, global: false, local: false },
                 paths: { global: "", local: "" },
@@ -191,7 +193,7 @@ export default Plugin.define({
       // `swarm.safeDefaults` fills in the settings the person did not set (core/safe-defaults.ts); without it, the config as loaded.
       const validatedConfig = withSafeSettings(loaded.config, loaded.raw)
       yield* Effect.logInfo(
-        `[apex] config: inline=${loaded.sources.inline} global=${loaded.sources.global} local=${loaded.sources.local} · global=${loaded.paths.global} · local=${loaded.paths.local}`,
+        `[apex] config: inline=${loaded.sources.inline} global=${loaded.sources.global} local=${loaded.sources.local} project=${loaded.sources.project ?? false} personal=${loaded.sources.personal ?? false} · global=${loaded.paths.global} · local=${loaded.paths.local}${loaded.explain?.project.personalFile ? ` · personal=${loaded.explain.project.personalFile}` : ""}${loaded.explain?.project.projectless ? " · no project" : ""}`,
       )
 
       // The workbench of this instance: its switch and settings come from this loaded config only (never a global).
