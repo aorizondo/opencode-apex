@@ -54,7 +54,7 @@ import { firstUserText, formatRef, parseStepLine, parseVerdict, sumTokens, type 
 import { sharedTracker, type AttemptRef } from "./core/metrics-attempts.js"
 import { runLinkHook } from "./core/explore.js"
 import { planPanelUrl } from "./endpoints.js"
-import { redactHandler } from "./redact.js"
+import { outboundRedact, redactHandler } from "./redact.js"
 import { countStat, gaugeStat, statsRecording } from "./core/tour-stats.js"
 import type { PanelBackend } from "./core/config.js"
 import type { PlanDetail, PlanView, PlanViewDetail, PlanViewProcess, PlanViewStep } from "./rpc-ui.js"
@@ -1553,7 +1553,7 @@ export function register(
     }
     /** Texto sin secretos (títulos de procesos, comandos): el mismo motor que el recitado. */
     const redactText = (text: string): string => {
-      const redact = deps.redact ?? ((value: string) => redactHandler?.({ text: value })?.redacted)
+      const redact = deps.redact ?? ((value: string) => outboundRedact?.(value) ?? redactHandler?.({ text: value })?.redacted)
       return redact(text) ?? "[redacted]"
     }
     /** Foto de la tabla de procesos antes de cada `shell` de la sesión; la diferencia sale al terminar. */
@@ -1893,12 +1893,13 @@ export function register(
         }
         let block: string | undefined
         if (reciteMode === "always" || compacted.has(sid)) {
-          const redact = deps.redact ?? ((text: string) => redactHandler?.({ text })?.redacted)
+          // Not tied to modules.redact: outboundRedact is the module's engine, or the lazy one when it is off.
+          const redact = deps.redact ?? ((text: string) => outboundRedact?.(text))
           block = redact(reciteBlock(plan))
           // Sin motor de redacción el bloque no sale: mejor no recitar que mandar títulos en claro.
           if (block === undefined && !reciteNoRedact) {
             reciteNoRedact = true
-            pluginLog("warn", "[apex.plan] recite skipped: no redaction engine (redact module off)")
+            pluginLog("warn", "[apex.plan] recite skipped: no redaction engine")
           }
         }
         const sent = block !== undefined

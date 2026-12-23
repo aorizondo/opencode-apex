@@ -546,7 +546,7 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
 
   /**
    * Un paso del canal de la página (cada segundo, y cuando la persona contesta el formulario):
-   *   - Entry «submitted» (guardada con el código): toma los valores y settle. Show «verified»: entrega y espera a `done`.
+   *   - Entry «submitted» (guardada con el código): toma los valores y settle; «done» sin settle (la respuesta del `take` se perdió): cancela. Show «verified»: entrega y espera a `done`.
    *   - Página contestada, cortada, muerta o caducada: cancela.
    *   - «Completed» sin guardar: reabre el formulario una vez («Save on the page first»); la siguiente vez, cancela.
    * Sin `busy` concurrente; `settled` se mira antes de tomar o entregar.
@@ -574,6 +574,13 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
           pending.resendsSeen = Math.max(pending.resendsSeen, resends)
           sendCode(pending)
         }
+      }
+      // «done» on an entry page that is not settled: the daemon handed the values over (`take` wipes them and moves the
+      // page to done) but the reply never reached us. They cannot be read twice and nobody else takes them, so waiting
+      // only holds the request until its deadline: cancel now and let the person enter them again.
+      if (pending.kind === "entry" && state === "done") {
+        finish(pending, { status: "cancelled" })
+        return
       }
       if (pending.kind === "entry" && state === "submitted") {
         const given = await pages.take(pageID)

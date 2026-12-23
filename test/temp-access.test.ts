@@ -27,6 +27,7 @@ const run = (action: string, resources: string[], effect: "allow" | "deny" | "as
 }
 
 console.log("temp-access")
+check("«..» no sale del directorio (2.4.3)", !insideDir("/tmp/opencode/../etc/*", DIR) && !insideDir("/tmp/opencode/a/../../x", DIR) && run("external_directory", ["/tmp/opencode/../etc/*"], "ask") === "ask")
 check("el directorio y lo que cuelga", insideDir("/tmp/opencode/*", DIR) && insideDir("/tmp/opencode/a/b/*", DIR) && insideDir("/tmp/opencode", DIR))
 check("un prefijo parecido no", !insideDir("/tmp/opencode-apex-advisor/*", DIR) && !insideDir("/tmp/*", DIR))
 check("ask dentro → allow", run("external_directory", ["/tmp/opencode/x/*"], "ask") === "allow")

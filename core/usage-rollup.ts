@@ -84,6 +84,9 @@ export function assertReadOnly(db: Database): void {
 /** The OpenCode DB, read-only (`readonly` plus `query_only`), asserted. Live WAL DBs open fine. */
 export function openSource(path: string): Database {
   const db = new Database(path, { readonly: true })
+  // OpenCode writes this file while we read it: without a timeout a read that meets its lock fails at once with
+  // SQLITE_BUSY (a rollup or a failures query dies for a moment's contention). The write side already waits (below).
+  db.run("PRAGMA busy_timeout = 5000")
   db.run("PRAGMA query_only = 1")
   assertReadOnly(db)
   return db
@@ -499,6 +502,7 @@ export function rolledAt(rollupDb: string): number | null {
   let db: Database | null = null
   try {
     db = new Database(rollupDb, { readonly: true })
+    db.run("PRAGMA busy_timeout = 5000")
     const row = db.query("SELECT value FROM meta WHERE key = 'rolled_at'").get() as { value: string } | null
     return row ? Number(row.value) : null
   } catch {

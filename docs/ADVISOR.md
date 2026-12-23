@@ -368,7 +368,7 @@ against your message and, if something matches, admits ONE synthetic message **a
   compacted. An entry is never repeated within a session (the seen-set is cleared when the session is compacted). On a
   session's first turn, up to half the budget goes first to the User page's `prefers` and `avoid` lines.
 - Skipped: subagent sessions (`recall.sessions: "root"`), the advisor, librarian and tour sessions, apex's own hidden
-  or delivered prompts, automation and `[event]` prompts. Without the redaction engine there is no recall (logged once).
+  or delivered prompts, automation and `[event]` prompts. Recall does not depend on `modules.redact`: with the module off the text is redacted by an engine compiled on first use. Only when no redactor exists at all is there no recall (logged once).
 - Containment: each entry goes through the learn scanner again before it is sent. A rejected entry (a secret, too
   long) or one with any warning other than the directive warning is skipped. An entry whose only warning is the
   directive warning is sent with every external URL replaced by its host (`https://services.leadconnectorhq.com/contacts/`
@@ -411,7 +411,7 @@ carries is capped at 3000 characters.
 The advisor may give one hint, with a **source** the work agent can check, through `apex_advisor_hint`; otherwise it
 says nothing, the normal outcome. A hint is delivered through the recall channel, so it counts in the same per-turn and
 per-session budget, and a wiki entry named in its source counts as shown. When recall cannot deliver (turned off,
-`maxItems: 0`, or no redaction engine), a hint still arrives the 2.1 way: a silent note for the next turn. Limits per
+`maxItems: 0`), a hint still arrives the 2.1 way: a silent note for the next turn. Limits per
 session: `hints.minIntervalMinutes` between reviews, `hints.maxPerSession`, and the same hint is never given twice.
 
 Counters (`apex_stats`): `advisor.hintReviews` (reviews requested, hint or not), `advisor.hints`, and under `recall`:
@@ -466,7 +466,7 @@ the rest wait for later passes. Each item has `type`, `title`, `body`, `evidence
 
 **Auto-written: the levels.** `advisor.learn.autoApply` (global configuration only) is `"off"`,
 `"quoted"` (default) or `"wiki"`. The old booleans still work: `true` is `quoted`, `false` is `off`.
-Common gates at every level: a redaction engine is active, `advisor.learn.wiki.apply` is on, and the
+Common gates at every level: a redaction engine is active (the redact module being off does not count against it), `advisor.learn.wiki.apply` is on, and the
 scanner raises no warning (at `quoted` the new directive warning does not count, so that level keeps its
 2.1 behaviour). A flagged item waits in `/learn-pending`.
 

@@ -155,6 +155,12 @@ export function namesSecret(text: string): boolean {
 }
 
 /**
+ * A real redaction marker: `[SECRET:<pattern>:<ciphertext>]` (or its cut start). Prose about markers, such as
+ * "[SECRET:…]", hides nothing; it used to keep a whole wiki page out of memory sync.
+ */
+const REDACTION_MARKER = /\[SECRET:[A-Za-z0-9_.:-]+/
+
+/**
  * Escanea título, cuerpo y cita. `redact` devuelve el texto con los secretos enmascarados:
  * si cambia, había un secreto.
  */
@@ -164,7 +170,7 @@ export function scanProposal(
 ): ScanResult {
   const text = [parts.title, parts.body, parts.evidence].join("\n")
   if (text.length > SCAN_MAX_CHARS) return { reject: `too long (>${SCAN_MAX_CHARS} chars)`, flags: [] }
-  if (text.includes("[SECRET:") || redact(text) !== text) {
+  if (REDACTION_MARKER.test(text) || redact(text) !== text) {
     return { reject: "secret found: not saved", flags: [] }
   }
   const flags: string[] = []

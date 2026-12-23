@@ -17,7 +17,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { resolveKey } from "./core/crypto.js"
-import { addActiveCredStore, createCredStore, getCredRedactor, removeActiveCredStore, secretValuesOf, type CredEntry, type CredStore } from "./core/cred.js"
+import { addActiveCredStore, addProjectDirectory, createCredStore, getCredRedactor, removeActiveCredStore, secretValuesOf, type CredEntry, type CredStore } from "./core/cred.js"
 import { CredFile, realPathOf, type CredChange } from "./core/cred-store.js"
 import { credentialUseWriteRefusal, type CredentialUseMapping } from "./core/cred-migrate.js"
 import { registerCredCapture } from "./core/cred-capture.js"
@@ -180,6 +180,8 @@ export function fileConfigOf(config: CredConfigInput, mapping?: CredentialUseMap
 export function register(ctx: Plugin.Context, config: CredConfigInput, options: CredOptions = {}): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     if (!config.enabled) return
+    // The project's own directory names are not secrets either (core/cred.ts notSecretReason).
+    addProjectDirectory(ctx.location?.directory ?? process.cwd())
     const store = createCredStore({ key: resolveKey("").key, minLength: config.minLength })
     const file = config.kdbx?.enabled ? new CredFile(fileConfigOf(config, options.credentialUse)) : null
 

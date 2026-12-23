@@ -163,6 +163,7 @@ export function memoryOpsOf(admin: MemoryAdminDeps): MemoryOps {
 export function withSwarmReload(adapter: ProposalAdapter, reload: () => Promise<void>): ProposalAdapter {
   return {
     snapshot: (proposal) => adapter.snapshot(proposal),
+    ...(adapter.seal ? { seal: (proposal: Proposal, snapshot: unknown) => adapter.seal!(proposal, snapshot) } : {}),
     async apply(proposal) {
       await adapter.apply(proposal)
       await reload().catch((error: unknown) => pluginLog("warn", `[apex.workbench] swarm reload after apply failed: ${String(error)}`))

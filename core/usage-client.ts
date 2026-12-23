@@ -2,7 +2,7 @@
  * Plugin side of the usage store (WORKBENCH D1, W1): POSTs to the daemon's `/workbench/usage/<name>` routes on the
  * control port, the way core/callbacks-client.ts does (daemon.json port and token, "daemon not running" handling).
  * The daemon answers `{error, code}` on failure; this client keeps the code so the RPC can pass it on.
- * The config (`usage.dbPath`, `usage.rollupMinutes`) travels with each request: the daemon has no plugin config.
+ * The config (`usage.rollupMinutes`) travels with each request; `usage.dbPath` still does but the daemon ignores it: the database path is the daemon's own (daemon/usage.ts serverDbPath).
  */
 
 import type { DaemonPaths } from "../daemon/shared.js"

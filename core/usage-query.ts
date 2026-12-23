@@ -62,7 +62,10 @@ function rankOf(values: readonly number[], p: number): number | null {
 
 function openRead(path: string): Database {
   if (!existsSync(path)) throw new UsageError("no-rollup", `no usage rollup at ${path}; run the rollup first`)
-  return new Database(path, { readonly: true })
+  const db = new Database(path, { readonly: true })
+  // The rollup writes this file in batches: wait for its lock instead of failing the query with SQLITE_BUSY.
+  db.run("PRAGMA busy_timeout = 5000")
+  return db
 }
 
 interface Window {

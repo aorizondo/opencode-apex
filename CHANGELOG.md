@@ -5,6 +5,26 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.3] — 2026-12-23
+
+Reliability: redaction markers no longer break paths, memory recall and the plan recite work with redact off, and the swarm stops refusing read-only commands and tests its roles are allowed to run.
+
+### Fixed
+- Redaction markers no longer break paths. A `.kdbx` protected field equal to the OS username, the hostname or a segment of the home or project directory is not masked (it turned `/home/<user>/x` into `/home/[SECRET:…]/x`); apex logs one warning per entry and field, never the value, and the value still works as a credential. A literal that is exactly one whole segment of a filesystem path and reads like a name is left readable; a random-looking token in a path or a URL is still masked. See [docs/REDACT.md](docs/REDACT.md#markers-never-break-paths).
+- With `modules.redact` off, markers in tool arguments are still restored (one cheap check for the marker prefix; `restore.toolInput` is respected, and no hook rewrites messages).
+- Memory recall, the plan recite, the advisor and learn auto-apply no longer stop when `modules.redact` is off: their text goes through the lazily compiled redactor (always strict). With no redactor at all they still send nothing.
+- The same secret gives the same marker for the same key (the IV comes from an HMAC of the secret, not from the random generator), across steps, sessions and restarts. Older markers still decrypt.
+- Wiki log entries: body lines that start with `## ` or `Superseded:` are escaped whether or not the entry has a source, so user text cannot split an entry or mark it superseded.
+- Reverting a memory proposal is refused, with the reason, when the entry was edited after the apply, instead of overwriting that edit.
+- The daemon no longer walks the local model runtime's `node_modules` on every status call: the size is read once with async I/O and remembered until an install, prune or remove.
+- The usage store opens the OpenCode database the daemon names (`APEX_USAGE_DB`, then the global `usage.dbPath`, then `auto`); a `dbPath` in a request body is ignored.
+- Reads of OpenCode's database and of the usage rollup wait up to 5 s for a lock (`busy_timeout`) instead of failing with `SQLITE_BUSY`.
+- A credential entry request whose `take` reply was lost (the daemon already handed the values over) is cancelled at the next step instead of waiting for its deadline.
+- Swarm role policy: `sed -n 10,20p file` (numeric print forms only, never `sed *`) no longer breaks read-only chains for the oracle, researcher and explore; a leading `/usr/bin/`, `/bin/` or `/usr/local/bin/` is ignored when matching (`/usr/bin/bun test` now passes for the oracle, `/usr/bin/git push` still hits the git rules); git-ops may write its commit-message and PR-body files in OpenCode's temp directory, and nowhere else (`..` and symlinks are resolved first).
+- `tempAccess` no longer treats `/tmp/opencode/../x` as inside the temp directory.
+- Docs: `notifications.quietAgents` only skips pushes; the archiving applies to apex's own advisor and librarian sessions (`docs/design/WORKBENCH.md` said otherwise).
+- Memory sync skipped a whole page when its text only mentioned a marker ("[SECRET:…]"). Only a real marker or a real secret holds a page back now, and the warning names the line.
+
 ## [2.4.2] — 2026-12-23
 
 Read-aloud through any OpenAI-compatible speech server, your own or a paid one, with Spanish and English mixed in one reply. It is opt-in (`voice.tts.engine` `openai`): the default stays the system voice.

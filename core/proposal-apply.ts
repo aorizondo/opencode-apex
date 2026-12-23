@@ -39,8 +39,16 @@ export interface MemoryOps {
 export interface ProposalAdapter {
   snapshot(proposal: Proposal): Promise<Snapshot>
   apply(proposal: Proposal): Promise<void>
+  /**
+   * Optional, after a successful apply: the snapshot to keep, enriched with what the apply left behind (the memory's
+   * version), so `restore` can tell the state it is about to overwrite is still the one the apply made.
+   */
+  seal?(proposal: Proposal, snapshot: Snapshot): Promise<Snapshot>
   restore(proposal: Proposal, snapshot: Snapshot): Promise<void>
 }
+
+/** A restore the adapter refuses on purpose (later edits would be lost): not a failure, nothing is retried. */
+export class RevertRefused extends Error {}
 
 export interface ApplyDeps {
   readonly dir: string
@@ -97,6 +105,8 @@ async function applyNow(id: string, by: "person" | "auto", deps: ApplyDeps, all:
   try {
     snapshot = await adapter.snapshot(proposal)
     await adapter.apply(proposal)
+    // The change is made: a failed seal only means the revert will not be guarded, never that the apply failed.
+    if (adapter.seal) snapshot = await adapter.seal(proposal, snapshot).catch(() => snapshot)
   } catch (error) {
     // One ledger line per failed attempt; the auto pass waits before the next one (autoRetryDue).
     const failures = (proposal.failures ?? 0) + 1
@@ -133,6 +143,8 @@ async function restoreNow(proposal: Proposal, reason: string, deps: ApplyDeps): 
   try {
     await adapter.restore(proposal, proposal.snapshot)
   } catch (error) {
+    // Refused on purpose: the proposal stays applied, no failure is counted and the auto pass does not retry.
+    if (error instanceof RevertRefused) return fail("edited-since", error.message)
     const failures = (proposal.failures ?? 0) + 1
     remember(deps, { ...proposal, updatedAt: deps.now(), failures, reason: `revert failed (${failures}/${MAX_PROPOSAL_FAILURES}): ${String(error)}` })
     return fail("revert-failed", String(error))
@@ -226,6 +238,8 @@ export function watchTick(deps: ApplyDeps, observe: (proposal: Proposal) => Obse
         const quiet = `[apex · workbench] reverted after a regression in the watch window: ${proposal.evidence}.`
         const result = await restoreNow(proposal, quiet, deps)
         if (result.ok) await deps.note(quiet)
+        // Edited since the apply: the person decides (revertProposed), the engine never overwrites it.
+        else if (result.code === "edited-since" && !proposal.revertProposed) remember(deps, { ...proposal, revertProposed: true, reason: `watch regression: ${result.reason}`, updatedAt: now })
       } else if (!proposal.revertProposed) {
         remember(deps, { ...proposal, revertProposed: true, reason: "watch regression: revert proposed", updatedAt: now })
       }
@@ -268,9 +282,29 @@ export function memoryAdapter(ops: MemoryOps): ProposalAdapter {
     async apply(proposal) {
       await ops.supersede(String(proposal.payload.id), typeof proposal.payload.by === "string" ? proposal.payload.by : undefined)
     },
+    // The version the apply left: a later edit (the person, the librarian, a memory sync) moves it on.
+    async seal(_proposal, snapshot) {
+      const { id } = snapshot as { id: string }
+      return { ...(snapshot as object), after: await ops.version(id) }
+    },
     async restore(_proposal, snapshot) {
-      const { id, version } = snapshot as { id: string; version: number }
-      await ops.restore(id, version)
+      const { id, version, after } = snapshot as { id: string; version: number; after?: number }
+      // Restoring writes the old text over the current one: if the memory changed since the apply, that edit would be
+      // lost. `ops.version` records an outside edit as a state of its own, so it is counted too. Proposals applied
+      // before 2.4.3 have no `after`: nothing to compare, they revert as before.
+      if (typeof after === "number") {
+        const now = await ops.version(id)
+        if (now !== after) throw new RevertRefused(`the memory was edited after this proposal was applied (version ${now}, the apply left ${after}); reverting would overwrite that edit. Restore the version you want from the memory's history instead.`)
+      }
+      // A hand edit that rewrote the text gives the entry a new id: the old one is gone, which is also "edited since".
+      try {
+        await ops.restore(id, version)
+      } catch (error) {
+        if (typeof after === "number" && /^no entry/.test(String((error as Error)?.message ?? error))) {
+          throw new RevertRefused("the memory entry is gone or was rewritten after this proposal was applied; nothing was reverted. Find the entry in the memory list and restore the version you want.")
+        }
+        throw error
+      }
     },
   }
 }

@@ -14,7 +14,7 @@
  */
 
 import { createHmac } from "node:crypto"
-import { decryptSecret, encryptSecret, escapeRegExp } from "./crypto.js"
+import { decryptSecret, encryptMarkerPayload, escapeRegExp } from "./crypto.js"
 import type { PatternDefinition } from "./patterns.js"
 
 export type RedactMode = "strict" | "warn"
@@ -52,6 +52,53 @@ const MAX_DEPTH = 32
 const CACHE_MIN_LENGTH = 64
 /** Characters of cached input kept at most; the oldest entries go first. */
 const CACHE_MAX_CHARS = 16 * 1024 * 1024
+
+/** Characters that end a path in running text. */
+const PATH_END = /[\s"'`()<>\[\]{},;?#|]/
+
+/**
+ * Is `text[start,end)` exactly one segment of a filesystem path? The match must sit between separators (`/` or `\`) or
+ * between one and the end of the path, inside a word that STARTS like a filesystem path (`/`, `~`, `C:\`) and is not
+ * a URL. A URL path segment is never exempt: `https://host/reset/<password>` carries real secrets, and a path in running
+ * text that only looks like one can too, so anything else is masked.
+ */
+function isWholePathSegment(text: string, start: number, end: number): boolean {
+  const sep = (c: string | undefined) => c === "/" || c === "\\"
+  if (!sep(text[start - 1])) return false
+  const next = text[end]
+  if (next !== undefined && !sep(next) && next !== ":" && !PATH_END.test(next)) return false
+  let wordStart = start
+  while (wordStart > 0 && !PATH_END.test(text[wordStart - 1]!)) wordStart--
+  let wordEnd = end
+  while (wordEnd < text.length && !PATH_END.test(text[wordEnd]!)) wordEnd++
+  const word = text.slice(wordStart, wordEnd)
+  if (word.includes("://")) return false
+  return /^(?:[/\\~]|[A-Za-z]:[/\\])/.test(word)
+}
+
+/**
+ * Does the value look like a random token rather than a name? Rule (documented because a wrong "no" leaks a
+ * secret, so every doubt answers "yes" = mask):
+ *  - 8+ characters mixing at least three of lower / upper / digit / symbol (a generated password), or
+ *  - 12+ characters with a digit or both letter cases, and Shannon entropy ≥ 3.0 bits/char (hex and base64 tokens, API
+ *    keys). Separators alone (`-`, `_`, `.`) do not count: `billing-service` is a name, `a1b2c3d4e5f6` is not, or
+ *  - 20+ characters of any kind (names of users, hosts and directories do not get that long; a passphrase does).
+ * Everything else (`antonio`, `correct-horse` style single words, short names) counts as a plain name.
+ */
+export function looksHighEntropy(value: string): boolean {
+  const classes =
+    Number(/[a-z]/.test(value)) + Number(/[A-Z]/.test(value)) + Number(/[0-9]/.test(value)) + Number(/[^A-Za-z0-9]/.test(value))
+  if (value.length >= 20) return true
+  if (value.length >= 8 && classes >= 3) return true
+  if (value.length >= 12 && (/[0-9]/.test(value) || (/[a-z]/.test(value) && /[A-Z]/.test(value)))) {
+    const counts = new Map<string, number>()
+    for (const ch of value) counts.set(ch, (counts.get(ch) ?? 0) + 1)
+    let bits = 0
+    for (const n of counts.values()) bits -= (n / value.length) * Math.log2(n / value.length)
+    return bits >= 3.0
+  }
+  return false
+}
 
 /** Caracteres admitidos en el nombre de patrón dentro del marcador. */
 function sanitizeLabel(name: string): string {
@@ -182,6 +229,9 @@ export function createRedactEngine(options: RedactEngineOptions): RedactEngine {
         if (overlapsProtected(match.index, match.index + value.length)) continue
         // Validación extra por patrón (p. ej. Luhn para tarjetas, IPs privadas)
         if (pattern.validate && !pattern.validate(value)) continue
+        // A .kdbx literal that is a whole path segment and reads like a name (not a random token) is left alone: the
+        // marker would break the path for the model and for the tool it is copied into.
+        if (pattern.name.startsWith("cred:") && isWholePathSegment(text, match.index, match.index + value.length) && !looksHighEntropy(value)) continue
         hits.push({
           start: match.index,
           end: match.index + value.length,
@@ -217,7 +267,7 @@ export function createRedactEngine(options: RedactEngineOptions): RedactEngine {
         out +=
           mode === "warn"
             ? hit.value
-            : `${prefix}${sanitizeLabel(hit.pattern)}:${encryptSecret(hit.value, key)}${suffix}`
+            : `${prefix}${sanitizeLabel(hit.pattern)}:${encryptMarkerPayload(hit.value, key)}${suffix}`
       }
       cursor = hit.end
     }

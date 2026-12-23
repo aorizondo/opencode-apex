@@ -130,7 +130,7 @@ export function entityPath(dir: string, name: string): string {
  * Crea el fichero con cabecera si no existe. Devuelve la ruta relativa (`log/YYYY-MM.md`).
  * Con `source` («user · prop_x»), la última línea de la entrada es `Source: <source>` (2.2): con ella
  * `/learn-rollback` encuentra y quita exactamente esa entrada. Las líneas del cuerpo que empiezan por
- * «## » se escapan para que nadie pueda fingir otra entrada.
+ * «## » o «Superseded:» se escapan para que nadie pueda fingir otra entrada ni marcarla como sustituida.
  */
 export function appendLog(dir: string, text: string, now: Date = new Date(), source?: string): string {
   // Under the wiki lock: an atomic rewrite of the same file (rewritePage, sync) cannot drop this append.
@@ -142,7 +142,9 @@ function appendLogUnlocked(dir: string, text: string, now: Date, source?: string
   const title = first.trim()
   if (!title) throw new Error("empty log entry")
   const sourceLine = source?.replace(/\s+/g, " ").trim()
-  const body = (sourceLine ? rest.map((line) => (/^##\s/.test(line) ? `\\${line}` : line)) : rest).join("\n").trim()
+  // Structure lines are only ours: a body line that starts like a heading or a `Superseded:` mark would split the entry
+  // or hide it from recall. Escaped with or without a source (it used to be only with one).
+  const body = rest.map((line) => (/^\s*(?:##\s|Superseded:)/i.test(line) ? `\\${line}` : line)).join("\n").trim()
   const rel = `log/${monthOf(now)}.md`
   const file = join(dir, rel)
   mkdirSync(dirname(file), { recursive: true })

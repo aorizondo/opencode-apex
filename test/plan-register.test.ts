@@ -209,6 +209,18 @@ await fire(hooks.context, e3)
 check("sin motor de redacción: no recita en claro", e3.messages.length === 1)
 await stop(fiber)
 
+// Módulo redact apagado: el recitado usa el motor perezoso (redact.ts outboundRedact), no se omite.
+reset()
+await Effect.runPromise(Effect.scoped(registerRedact(ctx, { ...createDefaultRedactConfig(), key: "made-up-key", enabled: false }) as Effect.Effect<void, never, Scope.Scope>))
+fiber = await start({ recite: "always" })
+sessions.ses_off = {}
+await call("apex_plan_set", { goal: "Rotar", steps: [{ title: "Revocar AKIAIOSFODNN7EXAMPLE" }] }, "ses_off")
+const eOff = { sessionID: "ses_off", messages: [userMessage("hola")] }
+await fire(hooks.context, eOff)
+const blockOff = String(eOff.messages.at(-1)?.content[0]?.text)
+check("módulo redact apagado: recita, con la clave redactada", eOff.messages.length === 2 && blockOff.startsWith("[apex · plan v1]") && !blockOff.includes("AKIAIOSFODNN7EXAMPLE") && blockOff.includes("[SECRET:"), blockOff)
+await stop(fiber)
+
 reset()
 fiber = await start({ recite: "after-compaction" }, { redact: identity })
 sessions.ses_ac = {}

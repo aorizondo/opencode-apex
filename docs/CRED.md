@@ -311,6 +311,12 @@ shorter than 4 characters are not matched, so they cannot hit ordinary text. A v
 with `apex_cred_reveal` is registered whatever its length. A value that was removed or replaced stays
 redacted until apex restarts.
 
+A protected field whose value is not a secret is not masked: one that equals the OS username, the
+hostname, or a segment of the home or project directory (masking it would break paths such as
+`/home/<user>/…`). apex logs one warning per entry and field, naming them and never the value. The value
+still works as a credential. A match that is a whole path segment and reads like a name is also left
+readable; see [REDACT.md](REDACT.md#markers-never-break-paths).
+
 ## Events
 
 `credentials.changed` is emitted on the apex bus for every change, from apex or from outside the

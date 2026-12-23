@@ -9,7 +9,7 @@
  * `env:VAR`, `file:/ruta`, `hex:...` o `base64:...`).
  */
 
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto"
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
@@ -163,6 +163,29 @@ export function encryptSecret(secret: string, key: Buffer): string {
   const ciphertext = Buffer.concat([cipher.update(secret, "utf8"), cipher.final()])
   const tag = cipher.getAuthTag()
   return Buffer.concat([iv, tag, ciphertext]).toString("base64url")
+}
+
+/**
+ * Payload of a redaction MARKER: like `encryptSecret`, but the IV is derived from the plaintext, so the same secret
+ * under the same key always gives the same marker, across steps, sessions and restarts. Why it matters: a random IV
+ * made every pass print a new marker for the same value, which broke prompt caching of the history and made the
+ * model see "different" secrets where there is one.
+ *
+ * Trade-off: whoever sees two markers can tell they hide the same value (equality is visible). That is the point of a
+ * stable marker, and the label already names the pattern. It is not nonce reuse in the harmful sense: AES-GCM breaks
+ * when ONE (key, IV) encrypts TWO DIFFERENT plaintexts. Here the IV is the first 96 bits of
+ * HMAC-SHA256(ivKey, plaintext), so different plaintexts get different IVs (collision odds ~2^-48 at 2^24 distinct
+ * secrets) and an equal IV only ever comes with the equal plaintext (the identical ciphertext and tag: nothing new
+ * leaks). `ivKey` is a subkey of the redact key with its own domain label, never the key used for the cipher or for
+ * the finding fingerprints (core/redact.ts HMACs with the raw key), so an IV does not double as one of those.
+ * Markers made before this (random IV) carry their IV in the payload and still decrypt: the format is unchanged.
+ */
+export function encryptMarkerPayload(secret: string, key: Buffer): string {
+  const ivKey = createHmac("sha256", key).update("apex.redact.marker-iv.v1", "utf8").digest()
+  const iv = createHmac("sha256", ivKey).update(secret, "utf8").digest().subarray(0, IV_LENGTH)
+  const cipher = createCipheriv(ALGORITHM, key, iv)
+  const ciphertext = Buffer.concat([cipher.update(secret, "utf8"), cipher.final()])
+  return Buffer.concat([iv, cipher.getAuthTag(), ciphertext]).toString("base64url")
 }
 
 /**
