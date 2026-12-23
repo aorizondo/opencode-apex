@@ -16,7 +16,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 const SKILLS_DIR = fileURLToPath(new URL("../skills", import.meta.url))
 
 /** Skills que registra su propio módulo, solo cuando está activo. */
-const OWNED_BY_MODULE = new Set(["apex-swarm-models"])
+const OWNED_BY_MODULE = new Set(["apex-swarm-models", "apex-fanout"])
 
 export interface PackagedSkill {
   readonly id: string

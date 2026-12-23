@@ -5,6 +5,23 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.13] — 2026-12-23
+
+The swarm can fan work out from a Code Mode script. Everything new is opt-in under `swarm.fanout` (global config only, default off); a 2.4.12 config behaves the same and no prompt or tool list changes while it is off. Checked live on OpenCode 2.6.7 (apex_agent, apex_worker, lanes, abort and the join order); `apex_llm` could only be checked up to the host's own answer, because the free gateway refuses direct generations.
+
+### Added
+- **`apex_agent`** `{ role, prompt, schema?, label?, retries?, model? }`, callable from Code Mode: one swarm subagent as a child session of the caller, awaited. Roles: explore, researcher, fixer, oracle, git-ops, observer (writers too); not build, not custom agents. The call asks for the `subagent` permission of the caller's own session, so the swarm's lanes and the person's rules decide, and `experimental.subagent_depth` is honoured. `schema` is answered through `apex_return` (visible only to children launched with a schema), an invalid answer goes back to the child up to `retries` (default 1, cap 3). Limits per root: 4 at once, 30 an hour, a deadline per child; extra calls queue or fail with a clear message. A call that is aborted, the caller's turn or session being stopped, the deadline and the plugin unloading stop the children. `model` may be any `provider/model#variant`; a quota-blocked provider runs the role's model and the result says so. `[step N]` links the child to the plan, and the stuck watcher skips fan-out children.
+- **`apex_llm`** `{ prompt, schema?, model? }`: one tool-less generation through `ctx.experimental.generate.text` (guarded with `hostHas`), fast tier by default, redacted prompt, own hourly cap.
+- **`apex_worker`** (`start`, `ask`, `stop`, `close`): a child that keeps its context. Closes after `workers.idleMinutes` idle (10), when its caller's turn ended and did not return, and on unload.
+- `@speed` in swarm models: `provider/model#variant@speed` is the model `<id>-<speed>` when the catalogue has it (OpenCode `model_speeds`), else the base model with one log line.
+- Promotions (`model_promotions`): the model card carries `promotion { factor, until }`, `apex_swarm_models status` shows it, and a tiered model whose promotion is about to end or has ended is flagged once. No model is changed by itself.
+- Skill `apex-fanout`, loaded only with the fan-out on.
+- Settings `swarm.fanout.enabled`, `maxConcurrent`, `maxPerHour`, `deadlineMinutes`, `overflow`, `llm.enabled`, `llm.maxPerHour`, `workers.enabled`, `workers.idleMinutes`.
+
+### Fixed
+- With OpenCode's `experimental.subagent_join` on, a plan step is delivered when the child's **report** reaches the parent (`session.inbox.enqueued`, `metadata.source: "subagent"`), not when the child's run first ends, which comes before the held report (10 s against 64 s on 2.6.7). A report with NEEDS blocks the step; a child that never reports closes it after 10 minutes. Flag off: unchanged.
+- With that flag on, a report whose child ended while apex was reloading also delivers its step.
+
 ## [2.4.12] — 2026-12-23
 
 The plan gets closer to replacing OpenCode's todo list. Everything new is opt-in; a 2.4.11 config behaves the same and the prompts do not change while the keys are off. The step checks and the `todowrite` alias were checked live on OpenCode 2.6.7.

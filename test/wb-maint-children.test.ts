@@ -293,8 +293,10 @@ console.log("\n-- never reaches a session the person writes in, nor wakes one th
     { id: "ses_aut_1", parentID: "p", agent: "fixer", time: { updated: 1 } },
     { id: "a4", parentID: "p", agent: "fixer", time: { updated: 1, archived: 5 }, revert: { messageID: "m" } },
     { id: "a5", parentID: "p", agent: "fixer", time: { updated: 1, busy: 2 } },
+    { id: "a6", parentID: "p", agent: "explore", metadata: { apexFanout: { kind: "agent", role: "explore" } }, time: { updated: 1 } },
   ])
   check("the session list marks apex helpers, Code Mode workers and automation runs as helpers", listed.slice(0, 3).every((r) => r.helper === true), listed)
+  check("a fan-out child (apex_agent, metadata.apexFanout) is a helper too: it never sends the native report, so it is never idle without one", listed[5]?.helper === true, listed[5])
   check("…reads archived and revert, and leaves an ordinary child alone", listed[3]?.archived === true && listed[3]?.reverted === true && listed[4]?.helper === undefined && listed[4]?.busy === true, listed)
   check("the child's parent is not in the session list: no note (unknown is never flagged)", !(await noteSent((f) => f.rows.shift())).sent)
   check("OpenCode still holds the child's report (a running subagent job for it): no note", !(await noteSent((f) => (f.jobs = [{ id: "kid", kind: "subagent", sessionID: "boss", childSessionID: "kid", status: "running", time: { started: ago(30) } }]))).sent)

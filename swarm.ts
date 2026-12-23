@@ -48,6 +48,7 @@ import {
   QUOTA_ERROR_TYPES,
   readState,
   refOf,
+  resolveSpeed,
   tierCandidatesOf,
   TIERS,
   withBlock,
@@ -63,7 +64,9 @@ import { ADVICE_TOOL, decideRole, denyMessage, rolePolicies } from "./core/swarm
 import { createSafeDefaults, mcpNamespace, type SafeDefaults } from "./core/safe-defaults.js"
 import { NO_PERSON_RULES, type PersonRules } from "./core/person-rules.js"
 import { opencodeTempDir } from "./core/temp-access.js"
-import { hostHas } from "./core/compat.js"
+import { hostHas, isolate } from "./core/compat.js"
+import { resolveFanout, type FanoutConfig } from "./core/fanout-core.js"
+import { registerFanout } from "./core/fanout.js"
 import { permissionReport } from "./core/permission-report.js"
 import { recordDecision } from "./guard.js"
 import { ruleLabel, type GuardEffect } from "./core/guard.js"
@@ -78,6 +81,7 @@ import { effectivePrompt } from "./core/agent-append.js"
 import { decideExplore, setLinkHook } from "./core/explore.js"
 import { adviceReport, doneList, sharedLedgerCache, swarmCommand, type Done } from "./core/metrics-stats.js"
 import { proposalText, tierProposals } from "./core/metrics-proposals.js"
+import { describePromotion, promotionNote, promotionOf, promotionState, watchPromotions, type Promotion } from "./core/model-promotions.js"
 import { sendNote } from "./core/notes.js"
 import { sayHidden } from "./core/hidden-messages.js"
 import { isForeignEvent } from "./events.js"
@@ -133,6 +137,8 @@ export interface SwarmConfig {
   readonly compactionAgent?: boolean
   /** Low-risk exploration (METRICS §7, F4). Off by default. */
   readonly explore?: { readonly enabled?: boolean; readonly rate?: number }
+  /** 2.4.13, opt-in and global only: Code Mode scripts fan work out to swarm subagents (core/fanout.ts). */
+  readonly fanout?: FanoutConfig
 }
 
 
@@ -347,6 +353,8 @@ export interface ModelCard {
   readonly costIn?: number
   readonly costOut?: number
   readonly status?: string
+  /** `experimental.model_promotions` (OpenCode): the price now as a share of the regular one, and the first UTC day at the regular price. */
+  readonly promotion?: Promotion
 }
 
 export function toCard(info: unknown): ModelCard {
@@ -369,6 +377,7 @@ export function toCard(info: unknown): ModelCard {
     ...(cost?.input !== undefined ? { costIn: cost.input } : {}),
     ...(cost?.output !== undefined ? { costOut: cost.output } : {}),
     ...(m.status ? { status: m.status } : {}),
+    ...(promotionOf(info) ? { promotion: promotionOf(info)! } : {}),
   }
 }
 
@@ -545,6 +554,8 @@ export function register(
     // Propuesta de niveles (METRICS §10): se entrega a build en su próximo turno, sin despertarla.
     let pendingProposal = ""
     let lastProposal = ""
+    let lastPromotion = ""
+    const seenPromotions = new Map<string, Promotion>()
     // Candidatos del advisor y del bibliotecario, calculados en cada apply (mismos niveles que el enjambre).
     let technical: TechnicalList[] = []
     const technicalListsOf = (state: SwarmState): TechnicalList[] => [
@@ -575,7 +586,7 @@ export function register(
             if (draw.explored && draw.model) {
               const next = parseModel(draw.model)
               if (!next) return
-              const model = { providerID: next.providerID, id: next.id, ...(next.variant ? { variant: next.variant } : {}) }
+              const model = resolveSpeed(next, catalog)
               await Effect.runPromise(ctx.session.switchModel({ sessionID: childSessionID as never, model: model as never }))
             }
             sharedTracker().explore(childSessionID, {
@@ -734,6 +745,17 @@ export function register(
       if (proposal && proposal !== lastProposal) {
         lastProposal = proposal
         pendingProposal = proposal
+      }
+      // Promotions (2.4.13): a warning only, never a change. Sent once per state, through the same channel as the proposals.
+      const promos = new Map(cards.flatMap((card) => (card.promotion ? [[card.ref, card.promotion] as const] : [])))
+      const promoText = promotionNote(
+        watchPromotions({ tiers: usedTiers.map((tier) => ({ tier, candidates: tierCandidates(tier, config, learned) })), promotions: promos, catalog, seen: seenPromotions, now: Date.now() }),
+        TOOL_NAME,
+      )
+      if (!promoText) lastPromotion = ""
+      if (promoText && promoText !== lastPromotion) {
+        lastPromotion = promoText
+        pendingProposal = pendingProposal ? `${pendingProposal}\n\n${promoText}` : promoText
       }
       const handled = new Set(learned.handled ?? [])
       const pending = Object.fromEntries(Object.entries(live).filter(([providerID]) => !handled.has(providerID)))
@@ -958,7 +980,9 @@ export function register(
           const ok = choice && catalog?.has(refOf(choice))
           const origin = learned.tiers[tier]?.includes(spec) ? "learned" : asList(config.tiers?.[tier]).includes(spec) ? "config" : "default"
           const blockedUntil = choice ? blocks[choice.providerID] : undefined
-          lines.push(`  ${ok ? "✓" : "✗"} ${spec} (${origin})${blockedUntil ? ` · quota-blocked until ${utcTime(blockedUntil)} UTC` : ""}`)
+          const promo = choice ? cards.find((card) => card.ref === refOf(choice))?.promotion : undefined
+          const promoText = promo ? ` · promotion: ${describePromotion(promo)}${promotionState(promo, Date.now()) === "active" ? "" : " ⚠"}` : ""
+          lines.push(`  ${ok ? "✓" : "✗"} ${spec} (${origin})${blockedUntil ? ` · quota-blocked until ${utcTime(blockedUntil)} UTC` : ""}${promoText}`)
         }
       }
       const pinned = roles.filter((role) => asList(config.agents?.[role.id]?.model).length > 0)
@@ -968,7 +992,7 @@ export function register(
       for (const card of [...cards].filter((card) => card.tools).sort((a, b) => a.ref.localeCompare(b.ref))) {
         const ctxk = card.context ? `${Math.round(card.context / 1000)}k` : "?"
         const cost = card.costIn === undefined ? "?" : `${card.costIn}/${card.costOut ?? "?"}`
-        const flags = [known.has(card.ref) ? "" : "NEW", card.status && card.status !== "active" ? card.status : ""].filter(Boolean).join(" ")
+        const flags = [known.has(card.ref) ? "" : "NEW", card.status && card.status !== "active" ? card.status : "", card.promotion ? `PROMO ${describePromotion(card.promotion)}` : ""].filter(Boolean).join(" ")
         lines.push(`${card.ref} | ${ctxk} | ${cost} | ${card.variants.join(",") || "-"} | ${card.input.join(",")} | ${flags}`)
       }
       return lines.join("\n")
@@ -999,6 +1023,7 @@ export function register(
         if (input.model?.trim()) {
           next = parseModel(input.model.trim())
           if (!next) return { report: `Not tuned: "${input.model}" is not provider/model#variant.` }
+          next = resolveSpeed(next, catalog)
           if (input.variant?.trim()) next = { ...next, variant: input.variant.trim() }
         } else if (input.variant?.trim()) {
           if (!current) return { report: `Not tuned: the model of ${target} is unknown; pass model as provider/model#variant.` }
@@ -1198,5 +1223,25 @@ export function register(
           ),
       } as never)
     })
+
+    // 2.4.13, opt-in: apex_agent, apex_llm and apex_worker for Code Mode scripts (core/fanout.ts). Its own isolation: a host that
+    // lacks one of the pieces it needs turns off the fan-out with one log line, never the swarm.
+    const fanout = resolveFanout(config.fanout)
+    if (fanout.enabled) {
+      // The skill exists only with the fan-out on (core/skills.ts keeps it out of the rest).
+      const fanoutSkill = loadPackagedSkills().find((entry) => entry.id === "apex-fanout")
+      if (fanoutSkill) yield* ctx.skill.transform((editor) => void editor.add(fanoutSkill as never))
+      yield* isolate(
+        "swarm.fanout",
+        registerFanout(ctx, {
+          settings: fanout,
+          roles: roles.filter((role) => role.mode === "subagent").map((role) => role.id),
+          roleModel: (role) => models[role] ?? null,
+          catalog: () => catalog,
+          blocks: () => liveBlocks(learned.blocked),
+          fastModel: () => pickModel(tierCandidates("fast", config, learned), catalog, blockedSet(learned, Date.now())),
+        }),
+      )
+    }
   })
 }
