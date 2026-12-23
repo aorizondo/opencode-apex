@@ -320,6 +320,7 @@ With `modules.ui` on (design: `docs/design/UI.md`, phases 1–2):
   for this session). Both forms need `modules.ui` and `ui.forms`; neither blocks the agent, and an unanswered form
   changes nothing.
 - RPC namespace `apex-ui` (`POST <server>/api/rpc/apex-ui/<method>?location[directory]=<dir>`, read only):
+  `shell.list` / `shell.read` (live output of shell commands, [LIVE-OUTPUT.md](LIVE-OUTPUT.md));
   `plan.get` `{ sessionID }` → `{ rootID, plan }`; `plan.view` `{ sessionID }` → `{ rootID, plan }` (the plan ready to show: steps with `depth`, `waitingOn`, `progress`, `markdown`); `forms.pending` `{ sessionID }` → `{ rootID, forms }`.
 - Event `plan.updated` `{ rootID, version }` after each commit of a plan (live only; ask `plan.view` for the state). The TUI's `/plan` and footer use it, see [README](../README.md#tui-plan).
   It is a separate namespace from `apex` for now, so the methods are not under `/api/rpc/apex/`.
@@ -523,6 +524,23 @@ inside the hook neither blocks nor deadlocks; that `OPENCODE_FLAGS` of the serve
 provider in the catalog. How to check each: set `idleCompact.cacheMinutes` low in a throwaway project (31), let a session of 100k+ tokens idle for 28
 minutes, read the `[apex.idle-compact]` lines in `opencode.log`, then send a message after 31 minutes and see the compaction marker
 before it in the session.
+
+## Shell commands: live output and early output
+
+Since 2.4.11. Full guide: [LIVE-OUTPUT.md](LIVE-OUTPUT.md).
+
+- `shell.unbuffer` (default `false`): adds `PYTHONUNBUFFERED=1` and `GIT_FLUSH=1` to the environment of every shell command, so
+  programs that buffer when stdout is not a terminal show their output sooner. A variable already set is never changed.
+- `shell.liveOutput.autoOpen` (default `false`): the Desktop window and the TUI open the Live output view when a command starts
+  in the session you are looking at. The view itself (panel in Desktop, `/apex-live-output` in the TUI) is always available with
+  `modules.ui`; it does not need `workbench.enabled`.
+- Both are ordinary keys: a project file may set them (neither weakens a protection). They are read when the plugin loads.
+- RPC `apex-ui`: `shell.list` and `shell.read`, event `shell.live` (see [LIVE-OUTPUT.md](LIVE-OUTPUT.md#reference-the-rpc)).
+
+```jsonc
+"modules": { "ui": true },
+"shell": { "unbuffer": true, "liveOutput": { "autoOpen": false } }
+```
 
 ## Workbench (experimental)
 

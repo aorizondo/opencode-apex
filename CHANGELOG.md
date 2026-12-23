@@ -5,6 +5,19 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+See what a shell command prints while it runs, for your session and its subagents in one place, and (opt-in) make programs print sooner. The server half was proven on an isolated live OpenCode 2.6.7; the two windows were not looked at (see the end of this entry).
+
+### Added
+- **Live output view.** Desktop: a «Live output» panel («apex: open live output»). TUI: `/apex-live-output`, a panel beside the session. It lists the shell commands that run in the session tree (yours and your subagents') or ended in the last 15 minutes, with agent, state, exit code and size, and follows the one you pick: auto-scroll that stops when you scroll up, copy. The list refreshes on events (nothing polls it); the output is read once a second only while the command runs and the panel is open. OpenCode already streams a command in its own transcript row (Desktop and TUI) and has a shell dialog in the TUI subagent popup; what it lacks, and this adds, is one list of every command of the tree. It needs `modules.ui` (where the `apex-ui` RPC lives), not `workbench.enabled`. See [docs/LIVE-OUTPUT.md](docs/LIVE-OUTPUT.md).
+- `shell.liveOutput.autoOpen` (default `false`): the view opens by itself when a command starts in the session you look at.
+- RPC `apex-ui`: `shell.list` `{ sessionID }` and `shell.read` `{ sessionID, id, offset? }` → `{ text, partial, next, size, from, skipped, done, status, exit? }`, and event `shell.live` (ids only). Commands come from OpenCode's `shell.created`/`shell.exited` events (a push) seeded by `GET /api/shell`; the job list was tried and does not list foreground commands. Reads are at most 64 KB; a first read of a long log starts near its end (a 210 MB log: first read in about 6 ms).
+- The output is shown clean: no terminal escapes, a progress bar keeps its last state (`\r`), complete lines only (the line being written is held), never cut inside a UTF-8 character or a PEM key block. It passes through apex's strict redactor before it leaves the server, so a secret split between two reads never shows; with no redactor at all nothing is returned (`no-redactor`).
+- Paths: the client never sends one. The file comes from OpenCode's own event and is checked on every read (OpenCode's output name, inside this process's `<data>/opencode/shell/<project>/`, real path inside the real shell directory, not a link, `O_NOFOLLOW`, regular file), and the command's session must be in the asking session's tree and project.
+- `shell.unbuffer` (opt-in, default `false`): through the `shell` hook `create.before`, adds `PYTHONUNBUFFERED=1` and `GIT_FLUSH=1` to every shell command, never over a variable already set. Live, a Python loop printing once a second showed nothing until it ended without it, and one line per second with it. Not in this release: `stdbuf`, `LD_PRELOAD`, anything about pipe internals.
+
+### Not checked by eye (needs a person)
+Open a session in Desktop and in the TUI, start `for i in $(seq 1 20); do echo tick $i; sleep 1; done` (also one run by a subagent), and look for: the list shows the command; the output grows each second; it follows the end and stops following when you scroll up (Desktop `stickBottom`, TUI `stickyScroll`); Copy puts the command and output on the clipboard; a hidden Desktop panel stops reading (it relies on the panel not being drawn while hidden); `shell.liveOutput.autoOpen: true` opens the panel on a new command.
+
 ## [2.4.10] — 2026-12-23
 
 `idleCompact.mode: "hold"` (opt-in): the summary of an idle session is written while the prompt cache is still warm, and used only if you come back once it is cold. Back earlier, nothing changes. Checked live on OpenCode 2.6.7.
