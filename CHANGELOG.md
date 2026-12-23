@@ -5,7 +5,9 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
-Per-project configuration and repository trust. Additive: a 2.4.14 setup behaves the same, and a repository that configures apex today keeps working unless `projectConfig.trust` is set to `ask`. Checked live on OpenCode 2.6.7 (see the report of the release for what was and was not).
+## [2.4.15] — 2026-12-23
+
+Per-project configuration and repository trust. Additive: a 2.4.14 setup behaves the same, and a repository that configures apex today keeps working unless `projectConfig.trust` is set to `ask`. The layers, the ignored sensitive keys and the trust form were checked live on OpenCode 2.6.7; the personal scope of the settings page and the project-only skills are covered by tests only.
 
 ### Added
 - **Personal per-project layer**: `<global dir>/project/<id>/apex.jsonc` (same `<id>` as OpenCode's `project_overlay`, read with the flag off, optional). It is your own file, so sensitive keys count there.

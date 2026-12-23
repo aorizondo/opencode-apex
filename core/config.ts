@@ -1970,7 +1970,15 @@ export async function loadApexConfig(input: {
   }
   // ctx.options: the entry OpenCode loaded. When it equals a file entry apex has already read it; otherwise (a
   // source apex cannot see) it is an extra untrusted layer on top of the files.
-  if (Object.keys(inline).length > 0 && !entries.some((entry) => sameValue(inline, entry.options))) {
+  // With `projectConfig.trust: "ask"` those options count only when they are one of the person's own entries after OpenCode's
+  // {env:…}/{file:…} substitutions. Anything else may be the repository's entry in a form apex did not read (a substitution, two
+  // apex entries in one file): counting it would go round the trust gate.
+  const inlineUnseen = Object.keys(inline).length > 0 && !entries.some((entry) => sameValue(inline, entry.options))
+  const inlineAsked = valueAt(trusted, ["projectConfig", "trust"])
+  const inlineRefused = inlineUnseen && inlineAsked !== undefined && inlineAsked !== "always" && !trustedEntries.some((entry) => sameAfterSubstitution(entry.options, inline))
+  if (inlineRefused) {
+    warnOnce("repository trust", "inline", 'plugin options (ctx.options) that match none of your own config files do not count: projectConfig.trust is "ask" and they may come from the repository. Set them in your global or personal config')
+  } else if (inlineUnseen) {
     const scrubbed = scrub(inline, "plugin options (ctx.options)")
     layers.push({ kind: "inline", raw: scrubbed.raw, original: inline, expand: false, untrusted: true, label: "plugin options (ctx.options)", repo: false, ignored: scrubbed.ignored })
   }
@@ -2084,6 +2092,7 @@ export async function loadApexConfig(input: {
     })
   }
   const ignored: ConfigIgnored[] = [...dropped]
+  if (inlineRefused) ignored.push({ layer: "plugin options (ctx.options)", reason: 'repository trust is "ask" and these options match none of your own config files' })
   for (const layer of layers) {
     if (layer.ignored.length > 0) {
       for (const path of layer.ignored) ignored.push({ layer: layer.label, ...(layer.file ? { file: layer.file } : {}), path, reason: "sensitive: counts only from your own global or personal config, never from a repository" })
@@ -2125,6 +2134,21 @@ export async function loadApexConfig(input: {
       signatures: Object.fromEntries(configLeaves(parsed ? merged : chosenTrusted).map(([path, value]) => [path, signatureOf(value)])),
     },
   }
+}
+
+/** Whether `loaded` is `written` after OpenCode replaced its `{env:NAME}` and `{file:path}` texts (inside strings). */
+export function sameAfterSubstitution(written: unknown, loaded: unknown): boolean {
+  if (typeof written === "string" && typeof loaded === "string") {
+    const parts = written.split(/\{(?:env|file):[^}]+\}/)
+    if (parts.length === 1) return written === loaded
+    return new RegExp(`^${parts.map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[\\s\\S]*")}$`).test(loaded)
+  }
+  if (Array.isArray(written) && Array.isArray(loaded)) return written.length === loaded.length && written.every((item, index) => sameAfterSubstitution(item, loaded[index]))
+  if (isPlainObject(written) && isPlainObject(loaded)) {
+    const keys = Object.keys(written)
+    return keys.length === Object.keys(loaded).length && keys.every((key) => Object.hasOwn(loaded, key) && sameAfterSubstitution(written[key], loaded[key]))
+  }
+  return sameValue(written, loaded)
 }
 
 /** Text from an untrusted file for a log line: one short line, no control characters. */

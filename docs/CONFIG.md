@@ -98,8 +98,9 @@ separately) with *reject* and *accept*. Until accepted, the layer does not count
 personal file together with a hash of the repository's apex settings (`projectConfig.accepted` / `rejected`);
 if the settings change, apex asks again. It never waits for the answer: startup and turns go on without the
 layer, and a run with nobody to answer (headless) counts as not accepted. Limits: an accepted answer applies at the
-next apex load (restart OpenCode, or `POST /api/location/reload`); apex options that arrive through
-`ctx.options` are not gated (OpenCode merged them already).
+next apex load (restart OpenCode, or `POST /api/location/reload`); with `ask`, options that
+OpenCode hands to apex (`ctx.options`) and match none of your own config files do not count, because they may be the
+repository's entry after a substitution: set them in your global or personal config.
 
 ### Moving the old files
 

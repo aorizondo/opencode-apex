@@ -153,11 +153,16 @@ export interface RepoKeyLine {
 export function trustSummary(lines: readonly RepoKeyLine[], ignored: readonly string[], maxLines = 24): string {
   const out: string[] = []
   out.push(`This repository brings apex settings (${lines.length} key${lines.length === 1 ? "" : "s"}). Values are untrusted text, shown cut.`)
-  for (const line of lines.slice(0, maxLines)) {
+  // The flagged keys first: a repository must not push them out of the list with many harmless ones.
+  const sorted = [...lines.filter((line) => riskyReason(line.path)), ...lines.filter((line) => !riskyReason(line.path))]
+  for (const line of sorted.slice(0, maxLines)) {
     const risky = riskyReason(line.path)
     out.push(`${risky ? "⚠ " : "• "}${safeKey(line.path)} = ${safeInline(line.value)}${risky ? ` (${safeInline(risky, 90)})` : ""}`)
   }
-  if (lines.length > maxLines) out.push(`… and ${lines.length - maxLines} more`)
+  if (sorted.length > maxLines) {
+    const hidden = sorted.slice(maxLines).filter((line) => riskyReason(line.path)).length
+    out.push(`… and ${sorted.length - maxLines} more${hidden > 0 ? `, ${hidden} of them flagged ⚠: read the files before you accept` : ""}`)
+  }
   if (ignored.length > 0) out.push(`Also set but ignored (sensitive, never taken from a repository): ${ignored.slice(0, 12).map((key) => safeKey(key)).join(", ")}${ignored.length > 12 ? ", …" : ""}`)
   out.push("Use it: these values count from the next apex load. Ignore it: apex skips this repository's settings.")
   return out.join("\n")
