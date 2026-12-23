@@ -5,6 +5,11 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+### Added
+- Compatibility with OpenCode 2.6.0 and later (`core/compat.ts`, [docs/COMPAT.md](docs/COMPAT.md)). It looks at what the host has (`hostHas`), not at its version: a piece that is missing (phone-push hooks, `ctx.mcp.transform`) turns off only the feature that needs it, with one line in the log. Each module registers through `isolate`: if one cannot register on this OpenCode, it is turned off with one line and the others keep working. `redact`, `cred` and `guard` are not isolated: a failure there stays loud instead of failing open.
+- The stuck watcher says once when this OpenCode (before 2.6.4) cannot cancel a job quietly: the cancel still goes out, but the session also gets OpenCode's own cancellation notice. The only decision made by version, because it is a parameter of an HTTP route and cannot be probed.
+- `docs/COMPAT.md`: what apex uses of OpenCode (server context, hooks, TUI, HTTP routes, database tables, Desktop GUI contract) compared at 2.6.0, 2.6.3 and 2.6.6/2.6.7. The published `@opencode/plugin` types are identical in all of them; the Desktop GUI part needs 2.6.4 (contract 1.22).
+
 ## [2.4.4] — 2026-12-23
 
 Local read-aloud with Piper, and a fallback between engines: when one cannot read a part, the read goes on from there with the next one you listed. Both are opt-in.

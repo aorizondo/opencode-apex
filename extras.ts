@@ -16,6 +16,7 @@ import { Effect } from "effect"
 import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import type { CredConfig, ExtrasConfig } from "./core/config.js"
+import { featureOff, hostHas } from "./core/compat.js"
 import { CREDENTIAL_USE_SERVER, markCredentialUseSeen } from "./core/cred-migrate.js"
 import { expandHome } from "./cred.js"
 
@@ -95,12 +96,12 @@ export function register(
     for (const warning of plan.warnings) console.warn(`[apex.extras] ${warning}`)
     const names = Object.keys(plan.servers)
 
-    // OpenCode < 2.1 no deja a los plugins tocar la config MCP.
-    const mcp = (ctx as { mcp?: Plugin.Context["mcp"] }).mcp
-    if (!mcp?.transform) {
-      if (names.length > 0) console.warn(`[apex.extras] this OpenCode has no ctx.mcp.transform: ${names.join(", ")} not added`)
+    // Un host sin ctx.mcp.transform no deja a los plugins tocar la config MCP.
+    if (!hostHas(ctx, "mcp.transform")) {
+      if (names.length > 0) featureOff("extras MCP servers", `this OpenCode has no ctx.mcp.transform: ${names.join(", ")} not added`)
       return
     }
+    const mcp = ctx.mcp
     // Aunque no haya nada que añadir, la transformación mira si OpenCode trae un credential-use (bloquea escrituras).
 
     const shadowed = new Set<string>()

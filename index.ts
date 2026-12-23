@@ -59,7 +59,7 @@ import { registerHiddenCheckpoint, registerHiddenMessages } from "./core/hidden-
 import { registerEphemeralNotes } from "./core/ephemeral-notes.js"
 import { registerQuietPush } from "./core/quiet-sessions.js"
 import { setVoiceApproval } from "./core/wb-voice-rpc.js"
-import { compatibilityWarnings } from "./core/compat.js"
+import { compatibilityWarnings, isolate } from "./core/compat.js"
 import { registerTempAccess } from "./core/temp-access.js"
 import { registerGrants } from "./core/grants.js"
 import { defaultGrantsConfig } from "./core/config.js"
@@ -227,13 +227,16 @@ export default Plugin.define({
         recall: moduleConfigs.advisor.learn?.recall ?? DEFAULT_RECALL_CONFIG,
       })
       setAgentAppends(agentAppends(validatedConfig.agents ?? {}, swarmOn ? validatedConfig.swarm?.house : undefined, recallOn))
-      yield* registerAgentAppend(ctx)
+      yield* isolate("agent appends", registerAgentAppend(ctx))
 
       // Person-only copies leave the checkpoint text of the request BEFORE redact rewrites it (core/hidden-messages.ts).
       // Not tied to modules.redact: it only removes entries.
-      yield* registerHiddenCheckpoint(ctx)
+      yield* isolate("hidden checkpoint", registerHiddenCheckpoint(ctx))
 
       // --- Feature modules (conditionally enabled) ---
+      // `isolate` (core/compat.ts): a module that cannot register on this OpenCode is turned off with ONE log line and
+      // the rest keep working. Not isolated, on purpose: redact, cred and guard. Without them secrets would reach the
+      // model or deny rules would stop applying, so a failure there must be loud, not a quiet fail-open.
       // Always called: with the module off it only sets a lazy redactor for text apex sends out (read-aloud, cred titles).
       yield* registerRedact(ctx, moduleConfigs.redact)
 
@@ -263,7 +266,7 @@ export default Plugin.define({
 
       // Servidores MCP en la config de OpenCode (ast-grep, cualquier otro declarado en extras.mcp).
       if (validatedConfig.modules?.extras ?? true) {
-        yield* registerExtras(ctx, { extras: validatedConfig.extras, cred: moduleConfigs.cred })
+        yield* isolate("extras", registerExtras(ctx, { extras: validatedConfig.extras, cred: moduleConfigs.cred }))
       } else {
         // Con extras apagado, apex sigue sin escribir si OpenCode trae un credential-use (M6).
         yield* registerCredentialUseGuard(ctx)
@@ -272,10 +275,10 @@ export default Plugin.define({
       // Opt-in: envía agents.<x>.request (headers/body), que OpenCode 2.x acepta y no envía
       // (anomalyco/opencode#49550). Retirar cuando OpenCode lo haga solo.
       if (validatedConfig.modules?.agentRequest ?? false) {
-        yield* registerAgentRequest(ctx)
+        yield* isolate("agentRequest", registerAgentRequest(ctx))
       }
 
-      const events = moduleConfigs.events.enabled ? yield* registerEvents(ctx, validatedConfig) : null
+      const events = moduleConfigs.events.enabled ? yield* isolate("events", registerEvents(ctx, validatedConfig), null) : null
 
       // Opt-in: build orquestador y subagentes por nivel de modelo. Su hook de permisos va
       // ANTES del guard: el guard es la config explícita del usuario y debe decir la última
@@ -285,7 +288,7 @@ export default Plugin.define({
       // On by default since 2.0; `"modules": { "plan": false }` turns it off.
       const planOn = validatedConfig.modules?.plan ?? true
       if (swarmOn) {
-        yield* registerSwarm(ctx, {
+        yield* isolate("swarm", registerSwarm(ctx, {
           config: validatedConfig.swarm ?? {},
           modules: {
             events: moduleConfigs.events.enabled,
@@ -304,7 +307,7 @@ export default Plugin.define({
             advisorModel: moduleConfigs.advisor.model,
             librarianModel: moduleConfigs.advisor.librarian?.model,
           }),
-        })
+        }))
       }
 
       // Plan task list, kept by apex from delegations (docs/design/PLAN.md). On by default since 2.0.
@@ -321,20 +324,20 @@ export default Plugin.define({
 
       // apex notes to the person (core/notes.ts): hooks registered once per instance, if the plan or the advisor use them.
       if (planOn || moduleConfigs.advisor.enabled) {
-        yield* registerNotes(ctx)
+        yield* isolate("notes", registerNotes(ctx))
       }
 
       if (planOn) {
-        yield* registerPlan(ctx, validatedConfig.plan ?? {}, panel)
+        yield* isolate("plan", registerPlan(ctx, validatedConfig.plan ?? {}, panel))
       }
 
       // Opt-in: texto, RPC `apex-ui` y formularios de decisión para el plan (ui.ts, docs/design/UI.md).
       if (validatedConfig.modules?.ui ?? false) {
-        yield* registerUi(ctx, validatedConfig.ui ?? {}, panel, credUi, workbench)
+        yield* isolate("ui", registerUi(ctx, validatedConfig.ui ?? {}, panel, credUi, workbench))
       }
 
       // Vigilante de agentes atascados (maintenance.ts, WORKBENCH D7). Con maintenance.stuck.mode "off" no hace nada.
-      yield* registerMaintenance(ctx, validatedConfig.maintenance, workbench.enabled)
+      yield* isolate("stuck watcher", registerMaintenance(ctx, validatedConfig.maintenance, workbench.enabled))
 
       // Opt-in: compacta las sesiones raíz inactivas antes de que caduque la caché de prompt.
       if (validatedConfig.modules?.idleCompact ?? false) {
@@ -342,19 +345,19 @@ export default Plugin.define({
         const learn = moduleConfigs.advisor.enabled ? moduleConfigs.advisor.learn : undefined
         const beforeCompact = learn && (learn.enabled ?? true) ? learn.beforeCompact : undefined
         const deliver = learn?.deliver
-        yield* registerIdleCompact(ctx, {
+        yield* isolate("idle compact", registerIdleCompact(ctx, {
           ...(validatedConfig.idleCompact ?? {}),
           ...(beforeCompact ? { beforeCompact } : {}),
           ...(deliver ? { deliver } : {}),
-        })
+        }))
       }
 
       // Opt-in: keeps the wiki in a git repo shared with other machines (memory-sync.ts, docs/MEMORY-SYNC.md).
       if (validatedConfig.modules?.memorySync ?? false) {
-        yield* registerMemorySync(ctx, {
+        yield* isolate("memory sync", registerMemorySync(ctx, {
           ...(validatedConfig.memorySync ?? {}),
           wikiDir: moduleConfigs.advisor.learn?.wiki?.dir ?? defaultWikiDir(),
-        })
+        }))
       }
 
       // ANTES del advisor, y el orden es funcional, no estético: el host recorre
@@ -372,19 +375,19 @@ export default Plugin.define({
 
       // Después del guard (sus deny se respetan) y antes del advisor (no ve lo ya resuelto).
       if (validatedConfig.modules?.tempAccess ?? true) {
-        yield* registerTempAccess(ctx)
+        yield* isolate("tempAccess", registerTempAccess(ctx))
       }
 
       // Permisos dinámicos (core/grants.ts): lo concedido una vez y lo que permite el advisor. Antes del
       // advisor, para que lo que ya tiene grant no le llegue.
       const grantsConfig = validatedConfig.grants ?? defaultGrantsConfig()
       if (grantsConfig.enabled) {
-        yield* registerGrants(ctx, grantsConfig)
+        yield* isolate("grants", registerGrants(ctx, grantsConfig))
       }
 
       // Tour (tour.ts): apex_stats, /apex-tour, demostraciones y aviso. Antes del advisor:
       // el probe de la demostración pasa a `ask` aquí y el advisor lo resuelve.
-      yield* registerTour(ctx, validatedConfig.tour ?? {}, {
+      yield* isolate("tour", registerTour(ctx, validatedConfig.tour ?? {}, {
         version: VERSION,
         // Forms are settled by registerUi (ui.ts), which runs only with modules.ui.
         forms: (validatedConfig.modules?.ui ?? false) && (validatedConfig.ui?.forms ?? true),
@@ -405,13 +408,13 @@ export default Plugin.define({
           endpoints: validatedConfig.modules?.endpoints ?? true,
           automations: validatedConfig.modules?.automations ?? true,
         },
-      })
+      }))
 
       // Notas silenciosas con texto invisible en las sesiones del puente acp (core/silent-sentinel.ts).
-      if (validatedConfig.advisor?.silentSentinel !== false) yield* registerSilentSentinel(ctx)
+      if (validatedConfig.advisor?.silentSentinel !== false) yield* isolate("silent sentinel", registerSilentSentinel(ctx))
 
       // Planes del modo Plan en la carpeta del proyecto, no en HOME (core/plan-path.ts; `plan.projectDir`).
-      if (validatedConfig.plan?.projectDir !== false) yield* registerPlanPath(ctx)
+      if (validatedConfig.plan?.projectDir !== false) yield* isolate("plan path", registerPlanPath(ctx))
 
       if (moduleConfigs.advisor.enabled) {
         // Formularios de choque y cortacircuitos: solo con el módulo ui (ui.ts los contesta) y con ui.forms.
@@ -419,10 +422,10 @@ export default Plugin.define({
           (validatedConfig.modules?.ui ?? false)
             ? { clash: validatedConfig.ui.forms && validatedConfig.ui.clashForm, breaker: validatedConfig.ui.forms && validatedConfig.ui.breakerForm }
             : undefined
-        yield* registerAdvisor(ctx, moduleConfigs.advisor, { grants: grantsConfig, forms: uiForms, plan: planOn })
+        yield* isolate("advisor", registerAdvisor(ctx, moduleConfigs.advisor, { grants: grantsConfig, forms: uiForms, plan: planOn }))
         // Memoria administrada por el agente (apexlearn): tools de la wiki y órdenes permanentes.
         if (moduleConfigs.advisor.learn?.enabled ?? true) {
-          yield* registerMemory(ctx, {
+          yield* isolate("memory tools", registerMemory(ctx, {
             wikiDir: moduleConfigs.advisor.learn?.wiki?.dir ?? defaultWikiDir(),
             // Wiki recall (core/wiki-recall-hook.ts): on by default; `advisor.learn.recall.enabled: false` turns it off.
             recall: moduleConfigs.advisor.learn?.recall ?? DEFAULT_RECALL_CONFIG,
@@ -434,50 +437,50 @@ export default Plugin.define({
               enabled: () => workbench.enabled(),
               memoryDir: memoryDirectory(),
             },
-          })
+          }))
           setMemoryOrdersProvider(memoryOrdersFor)
         }
       }
 
       // Túneles y webhooks verificados, vía el daemon de apex.
       if (validatedConfig.modules?.endpoints ?? true) {
-        yield* registerEndpoints(ctx, {
+        yield* isolate("endpoints", registerEndpoints(ctx, {
           version: VERSION,
           endpoint: events?.endpoint ?? null,
           // Servidor MCP `apex` (stdio, mcp/apex-events.ts) para triggers de automations: eventos, events.ingest y callbacks.
           automations: events !== null && (validatedConfig.modules?.automations ?? true),
-        })
+        }))
       }
 
       if (moduleConfigs.browser.enabled) {
         yield* Effect.logWarning(
           "[apex.browser] deprecated: use OpenCode's browse (https://opencode.ai/product/browse) to drive your browser; keep this module only for a headless or remote Chromium over CDP",
         )
-        yield* registerBrowser(ctx, moduleConfigs.browser)
+        yield* isolate("browser", registerBrowser(ctx, moduleConfigs.browser))
       }
 
       // --- Central RPC registration (the "apex" namespace) ---
-      yield* registerCentralRpc(ctx, {
+      yield* isolate("apex RPC", registerCentralRpc(ctx, {
         version: VERSION,
         modules: moduleConfigs as unknown as Record<string, { enabled: boolean }>,
         events,
-      })
+      }))
 
       // Filtro de mensajes solo-para-la-persona (experimental, core/hidden-messages.ts).
       // `context` strips earlier (registerHiddenCheckpoint, above redact); here dropHidden keeps its place.
-      yield* registerHiddenMessages(ctx, { contextStrip: false })
+      yield* isolate("hidden messages", registerHiddenMessages(ctx, { contextStrip: false }))
 
       // Wake notes leave the context once their turn ends (core/ephemeral-notes.ts; `notes.ephemeral`).
       // Registered after redact: this filter only removes messages.
       if (validatedConfig.notes?.ephemeral !== false) {
-        yield* registerEphemeralNotes(ctx, validatedConfig.advisor?.learn?.memoryTools ?? [])
+        yield* isolate("ephemeral notes", registerEphemeralNotes(ctx, validatedConfig.advisor?.learn?.memoryTools ?? []))
       }
 
       // Quiet sessions send no phone pushes: apex's helpers and notifications.quietAgents (core/quiet-sessions.ts).
-      yield* registerQuietPush(ctx, validatedConfig.notifications.quietAgents)
+      yield* isolate("quiet pushes", registerQuietPush(ctx, validatedConfig.notifications.quietAgents))
 
       // --- Skills que viajan con el paquete (callbacks, webhooks, tools.run) ---
-      if (events) yield* registerSkills(ctx)
+      if (events) yield* isolate("skills", registerSkills(ctx))
 
     }),
 })

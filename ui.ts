@@ -25,6 +25,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { commitRecord, listRecords, readRecord } from "./core/registry.js"
 import { resolveRootSessionID } from "./core/advisor-session.js"
 import { cancelForm, createForm, currentServer, getForm, serverJson } from "./core/ui-server.js"
+import { featureOff, hostHas } from "./core/compat.js"
 import { pluginLog } from "./core/plugin-log.js"
 import { createUiPresence, parsePresence } from "./core/ui-presence.js"
 import { advanceAdvisorCandidate, muteAdvisorFor, resetAdvisorBreaker } from "./core/advisor-failover.js"
@@ -431,8 +432,7 @@ export type CredProbe = Map<string, boolean>
 
 export function registerCredProbe(ctx: Plugin.Context, seen: CredProbe): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
-    const push = (ctx as unknown as { experimental?: { push?: { hook?: unknown } } }).experimental?.push
-    if (typeof push?.hook !== "function") return
+    if (!hostHas(ctx, "experimental.push.hook")) return featureOff("credential push probe", "this OpenCode has no ctx.experimental.push")
     yield* ctx.experimental.push.hook("send", (event) =>
       Effect.sync(() => {
         if (seen.has(event.id)) seen.set(event.id, true)

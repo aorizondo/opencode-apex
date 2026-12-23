@@ -15,6 +15,7 @@
 import { Effect } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import type { Scope } from "effect"
+import { featureOff, hostHas } from "./compat.js"
 import { pluginLog } from "./plugin-log.js"
 import { isAdvisorSession, markAdvisorSessionRead, type ServerCall } from "./advisor-session.js"
 import { isLibrarianSession } from "./learn-librarian.js"
@@ -76,9 +77,8 @@ async function isQuietSession(ctx: Plugin.Context, sessionID: string, quietAgent
  */
 export function registerQuietPush(ctx: Plugin.Context, quietAgents: ReadonlyArray<string>): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
-    // Older OpenCode has no experimental.push: nothing to skip.
-    const push = (ctx as unknown as { experimental?: { push?: { hook?: unknown } } }).experimental?.push
-    if (typeof push?.hook !== "function") return
+    // A host without experimental.push (the capability is looked at, not the version): nothing to skip.
+    if (!hostHas(ctx, "experimental.push.hook")) return featureOff("quiet pushes (helper sessions and notifications.quietAgents)", "this OpenCode has no ctx.experimental.push")
     yield* ctx.experimental.push.hook("send", (event) =>
       Effect.promise(async () => {
         // Credential pushes (ui.ts `apex-cred:`) are never skipped: the device probe depends on them going out.
