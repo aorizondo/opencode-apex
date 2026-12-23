@@ -352,6 +352,42 @@ redactor as a `[SECRET:…]` marker.
   OpenCode's raw shell output file under its data directory (the model only gets the redacted result). With
   [redact.source.enabled](REDACT.md#redaction-at-the-source-2414-opt-in) the stored result is clean as well.
 
+## Mirror with OpenCode's env_secret table (2.4.14, opt-in)
+
+> **WARNING: OpenCode's `env_secret` table is PLAIN TEXT.** Its `value` column holds the secret as ordinary text in
+> OpenCode's SQLite database (no encryption), readable by anything that can read that file and its backups. With the
+> mirror on, apex copies the value of every entry that has an `apex:env` field there. Do not turn it on unless you
+> accept that. Off by default, global config only: `cred.env.mirror: true`.
+
+Purpose: switch freely between apex's injection and OpenCode's own `experimental.env_secrets` (whose API only
+answers while its flag is on, so apex writes the database directly, with `PRAGMA busy_timeout` and one short
+`BEGIN IMMEDIATE` transaction per sync). The database is the one `usage.dbPath` names (`auto`:
+`$XDG_DATA_HOME/opencode/opencode.db`, `APEX_USAGE_DB` wins). It syncs when the store opens or changes, and every
+30 seconds it looks at the table (another OpenCode process may write it).
+
+- Only **global** rows (`scope = 'global'`, `scope_key = 'global'`, no project) are read or written. Project rows
+  are never touched. A row apex did not mirror is touched only to import it (a new entry titled with the name,
+  holding the value, with `apex:env`).
+- Row format as OpenCode writes it: id `sec_` + 12 hex digits of time + 14 base-62 characters, `value` as is,
+  `time_created`/`time_updated` in ms. apex never creates or migrates the table; if the table or a column is
+  missing, nothing is done and one line is logged. Names OpenCode or apex refuse (reserved, lowercase, `PATH`…)
+  are skipped, in both directions.
+- **Conflicts: the newest wins, and nothing is lost.** apex keeps in plugin storage (key `apex:env-mirror:v1`)
+  only a keyed fingerprint of the last agreed value per name. If one side changed, it overwrites the other. If both
+  changed (or there was no agreement), the newer wins (the entry's last-modified time against `time_updated`; a tie
+  goes to the .kdbx) and the other value is saved as a new entry "`<title> (… conflict <date>)`" with no `apex:env`,
+  so it no longer syncs.
+- **Deletions never propagate.** A row deleted in OpenCode leaves the entry and is not re-created (until the entry's
+  value changes). An entry (or its `apex:env` field) removed from the .kdbx leaves the row (until the row's value
+  changes, which imports it again). The one delete apex ever does in the table is the removal below.
+- **Turning the mirror off removes nothing.** While rows apex mirrored remain, the log says so once at start and
+  the RPC `apex-env` stays registered: `mirror.status` (`{ mirrored, enabled }`) and `mirror.remove`, which
+  deletes the rows apex mirrored that still hold the agreed value **and** whose value the .kdbx also holds; the
+  rest are kept and listed with the reason (`{ removed, kept }`). Rows OpenCode itself created are not apex's to delete unless
+  they were imported and agreed.
+- Do not run both: with OpenCode's `env_secrets` flag on, apex does not inject (see above), so the model sees
+  one set of values.
+
 ## Events
 
 `credentials.changed` is emitted on the apex bus for every change, from apex or from outside the

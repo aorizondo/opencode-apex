@@ -112,6 +112,48 @@ The key comes from `redact.key`. apex resolves it in this order:
    decrypts to nothing and the text is kept.
 4. **No state to lose.** There is no mapping table; only the key matters.
 
+## Redaction at the source (2.4.14, opt-in)
+
+By default (`redact.source.enabled: false`) redaction acts on what is **sent**: the context hook cleans each model
+call and OpenCode stores the originals. With `redact.source.enabled: true` (global config only; `strict` mode only)
+apex also cleans text **before OpenCode stores it**, so the saved history has `[SECRET:…]` markers.
+
+| What | Cleaned before storage? | How |
+| --- | --- | --- |
+| Tool results (and errors) | yes | `tool.hook("execute.after")`: text parts, `output`, `metadata`, error message. Non-text parts untouched |
+| The person's prompt | yes | `session.hook("prompt")`: the text. Attachments are not touched |
+| Messages recorded by a step | yes | `session.hook("experimental.step")`: those already in the list when the hook runs |
+| **Synthetic messages** (API `synthetic`, shell notices, subagent reports) | **no** | OpenCode puts them in the inbox with no plugin hook. They stay on the context path (cleaned when sent, stored as they were) |
+
+Tool-input restoring is unchanged: markers in a tool's arguments are decrypted as before (including the path
+rules of 2.4.3). Code Mode scripts and other plugins see the markers, not the values.
+
+### Incremental pass (`redact.source.incremental`, default `true`)
+
+The context hook of 2.4.1 caches results in memory but a first call (or after a restart) still scans the whole
+history. With source redaction on, apex keeps a **watermark per session** in plugin storage (key
+`apex:redact:wm:<sessionID>`: last settled message id, a hash of the pattern set, keyed fingerprints of the exact
+secrets; no text, no secret):
+
+- A session with no mark gets the existing full context redaction for the current send, and a **background pass**
+  (time slices of ~8 ms, yielding the event loop) that sets the mark. Until it finishes nothing is sent
+  unscanned: the existing path keeps protecting it.
+- Afterwards each send scans only messages after the mark (the last 2 stay open); the exact secret values go
+  through one combined matcher, the generic detectors run only on new text.
+- A revert or compaction that removes messages moves the mark back; a message whose size changed is scanned
+  again. A **new exact secret** (a revealed or injected value) triggers a pass with only that secret.
+- Changing patterns, allowlist or prefix resets the mark and re-scans.
+
+Measured on a synthetic 8.7 MB session (4500 messages, 96 detectors + 40 exact secrets, this machine): the cold
+full pass blocks ~700 ms (as before, on the existing path); the background pass takes ~1.45 s and never blocks
+the event loop for more than ~12 ms; a step after the first pass takes ~10 ms (max ~14 ms), against ~78 ms for
+the 2.4.13 warm cache path; a new secret costs ~15 ms once.
+
+Limits: after a restart the stored mark is trusted (what was before it was clean when stored or when the pass ran;
+a pattern or secret added while apex was off is not applied to it until the signature changes); one very large
+message is one unit; text OpenCode stores outside these hooks stays as it was: synthetic messages, attachments,
+OpenCode's raw shell output file (`<data>/shell/…/*.out`), and anything stored before the option was turned on.
+
 ## Configuration
 
 ```jsonc
@@ -138,6 +180,8 @@ The key comes from `redact.key`. apex resolves it in this order:
 | `prefix` / `suffix` | `"[SECRET:"` / `"]"` | Marker delimiters |
 | `key` | `""` | See [The encryption key](#the-encryption-key) |
 | `restore.toolInput` | `true` | Decrypt markers in tool arguments |
+| `source.enabled` | `false` | **Global only.** Clean tool results, prompts and recorded steps before they are stored ([details](#redaction-at-the-source-2414-opt-in)) |
+| `source.incremental` | `true` | **Global only.** With `source.enabled`: per-session watermark so the history is not re-scanned each send |
 
 - **Escaping in JSON:** `\b` in a JSON string is a backspace character. For a regex word
   boundary write `\\b`. An invalid regex is skipped with a warning; it never stops the
