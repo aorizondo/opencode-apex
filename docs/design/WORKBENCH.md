@@ -42,7 +42,7 @@ read-aloud) in the Desktop composer strip.
 | D4 | **Settings stay schema-driven over the existing RPC.** Desktop: `AddSettingsPage` (`opencode.d.ts:9798`) with entries from `settings.schema`. TUI: router page editing through `dialog.select/prompt/confirm`. The pure model moves to `gui/settings-model.ts`; the TUI imports it through esbuild. | One source for parsing and validation. `gui/` is loaded raw, so it can't import from `client/`. |
 | D5 | **Gantt layout is computed on the server** (`core/plan-gantt.ts`, RPC `plan.gantt`). Clients only draw: GUI `ui.canvas` rects, TUI block characters, MCP App inline SVG. Compact view is client-side only. | Three renderers, one layout. |
 | D6 | **Desktop workbench = one wide `AddPanel`** ("apex workbench") with tabs Models, Tools, Failures, Stuck, Memory, Proposals. Plan is a separate session-scoped panel. TUI: router page `apex.workbench`. | Panels work in Desktop and Web; a view never needs a model call. |
-| D7 | **Stuck detection lives in the plugin** (`maintenance.ts`, one owner per server through the registry lock). Modes `off` → `shadow` → `supervised` → `unattended`; default `shadow` (logs what it would do). | Unattended needs a measured false-positive rate first. |
+| D7 | **Stuck detection lives in the plugin** (`maintenance.ts`, one owner per server through the registry lock). Modes `off` → `shadow` → `supervised` → `unattended`; default `shadow` (logs what it would do). | Unattended needs a measured false-positive rate first (`gate: "earned"`); opt-in `gate: "open"` inverts it (2.4.7, see Swarm children). |
 | D8 | **Recall effectiveness via deterministic holdout:** `hash(rootID) < holdoutPct`. Selection is computed and logged in both arms, delivered in one. Arms compared only among sessions with a non-empty selection. Code default 0 %. | The only fair with/without comparison. |
 | D9 | **Embeddings: shadow first, eval gate, then hybrid.** In the daemon, lazy and opt-in: EmbeddingGemma-2 q4 at 256 dims, fallback multilingual-e5-small, remote only by opt-in. Merged with lexical via RRF k=60 at `wiki-recall.ts:308`. The hook calls the daemon with a 300 ms timeout and falls back to lexical. | Reopens "no embeddings" (`core/related.ts:17`, METRICS §8): recall is reported ineffective; lexical has no stemming and no cross-language matching. |
 | D10 | **Self-improvement = one proposal envelope over existing producers** (learn proposals, `metrics-proposals.ts`, memory fixes, instruction edits). Each kind has an autonomy ceiling. Every apply snapshots and opens a watch window; a regression reverts (automatic when unattended, proposed when supervised). | Reuses librarian, swarm maintenance and advisor. Keeps the METRICS §10 change rule. |
@@ -110,6 +110,7 @@ Errors come back as `{error, code}`. (w) marks methods that change state.
 | `maint.stuck` | `{}` | `{sessions[{sessionID, rootID, agent, signal, sinceMs, rung, next, auto}]}` |
 | `maint.act` (w) | `{sessionID, action}` | `{status}`; only ladder actions |
 | `maint.history` | `{days}` | `{rows[...], shadow:{detections, wouldAct, falsePositiveMarks}}` |
+| `maint.gate` (w) | `{}` | `{status, wasClosed}`; reopens the open gate (2.4.7) |
 | `memory.list` / `memory.get` | `{scope:"global"\|"project", q?, state?, sort}` / `{id}` | `entries[{id, title, source, project?, deliveries, lastDelivered, superseded?, stale?, chars}]` |
 | `memory.update` / `memory.supersede` / `memory.restore` (w) | `{id, text}` / `{id, by?}` / `{id, version}` | `{status, version}` |
 | `memory.effect` | `{days}` | `{arms:{deliver, holdout}: {n, stepsToIdle, tokensPerStep, toolErrRate, corrections}, ci, perEntry[top 20]}` |
@@ -138,6 +139,67 @@ Rules (thresholds are config keys, set by W0):
 | 4 | MCP reconnect | no, the person approves |
 | 5 | Fork or compact (malformed history) | never unattended |
 | 6 | Report to the person | always |
+
+#### Swarm children
+
+Added in 2.4.7 (`core/stuck-rules.ts`, `maintenance.ts`). A swarm child is a session with a parent that is not a helper
+(agent `apex-*`), a Code Mode worker (`metadata.codemodeAgent`, `codemode/agents.ts:23`) or an automation run (id
+`ses_aut_`, `schema/automation.ts:88`): those end without reporting by design. Children have their own, shorter
+thresholds (`childBusyWarnMin` 5, `childBusyActMin` 10, `childJobSilentMin` 15), their own cooldown
+(`childEscalateMin` 8) and two caps besides the per-session one: per child per hour (2) and all children per hour (6).
+
+**What "finished" means.** (Paths below are in OpenCode's `packages/core/src`, tag v2.6.6.) The `subagent` tool always runs a child in the background
+(`tool/plugin/subagent.ts:61-62`, `:212`). When the child's run settles, OpenCode puts a report in the parent's inbox:
+a synthetic with `metadata {source: "subagent", childID, agent, state}` (`session/subagent-completion.ts:105`),
+admitted with `wake: true` (`execution/subagent-report.ts:217`), so the plugin sees `session.inbox.enqueued` in the
+parent; the parent consuming it is `session.inbox.delivered` (`session/inbox.ts:650`). A failed or interrupted run also
+reports (`subagent-report.ts:144-145`), except an interruption of reason `shutdown`, which keeps the claim and resumes
+at the next start (`execution.ts:306-309`). So: **finished = a report with that `childID` enqueued after the child's last
+`execution.started`.** `session.execution.succeeded` and the session going idle are not that: under the experimental
+flag `subagent_join` the report is held while the child, or anything below it, still has background work
+(`subagent-report.ts:463-480`, `session/background.ts:218-260`: unacknowledged jobs, pending inbox, active descendants),
+and the terminal event is published anyway (`execution.ts:306-337`). While it is held its subagent `Job` stays `running`
+(`subagent-job.ts:83-84`, `job.ts:853-886`), which the job list shows: a running subagent job for an idle child is
+`reportHeld`, and the child is never flagged.
+
+**What "waiting" means, and how each case is recognised** (a child that waits is never flagged):
+
+| Waiting for | Recognised by |
+|---|---|
+| a permission, form or question | `permission.list` and `form.list` of every busy session (the API snapshot); an idle session cannot have one |
+| a background job or shell | the running job list (`job?status=running`): a job owned by the child or by a descendant, or a busy descendant, is `ownWork`; a shell or `wait` in progress in a busy child is an open tool call (no known timeout, so never flagged) |
+| OpenCode holding its report | idle child + a running subagent job for it (`reportHeld`) |
+| a retry with backoff | `session.retry.scheduled` carries `at` (`runner/retry.ts:63-72`): the next attempt; silent until then (`retryUntil`) |
+| a compaction | `session.compaction.started` without `ended`/`failed`, for less than 30 min (a lost end event expires) |
+| a long model step still streaming | the session API says busy, and `session.text.*`, `session.reasoning.*` and tool-input events keep `lastActivityAt` fresh; only silence for `childBusyActMin` counts |
+| the person | a user prompt (`session.inbox.enqueued`, item type `user`) within `personQuietMin`; a revert staged; or a stop (below) |
+
+**Stopped by the person.** Through the API every interruption has reason `user` (`execution.ts:81,362`); `superseded` and
+`inactivity` exist in the schema but 2.6.6 never emits them. So the person's stop is any `execution.interrupted` with reason
+`user` that apex did not cause: apex's own interrupts (rung 2, and rung 3 on the child's job) are in the ledger, and an
+interruption within 90 s of one is apex's. A person-stopped session gets no note and is not woken. A user prompt in a
+child while its parent was running is the parent's own `subagent` call, not the person's.
+
+**The three rules.**
+
+- `idle-no-report`: child idle (events and API agree), its last run ended (not `shutdown`), no report since it started,
+  none of the waits above, idle for `childIdleMin` (4). Ladder: 1 (note, wakes the child) then 6.
+- `post-compaction-stall`: `session.compaction.ended` after the last start with no step, text or tool event after it, no
+  report, for `postCompactionMin` (5), idle or busy. Ladder: 1, then 2 if it is still busy, then 6.
+- `orphaned-children`: the orchestrator idle (not stopped by the person, not written in) and either a report in its inbox
+  without `inbox.delivered`, or a child stalled whose own note (rung 1) was sent `childEscalateMin` ago, for `orphanMin`
+  (10). One note naming each child, its plan step (from the plan), its state and since when; it wakes the orchestrator.
+  Ladder: 1, then 6.
+
+**Open gate (`maintenance.stuck.gate: "open"`).** `earned` is D7's gate. `open` acts from the first day. A false positive is
+a ledger action marked by the person (`maint.review` now accepts the watcher's own actions) or answered within 2 minutes
+by a person's stop, revert or prompt (an automatic review row, `by: "auto"`). `gateCloseAtFalsePositives` (2) of them inside
+`gateWindowHours` (24) close the gate: a `gate` row (`result: "closed"`), one alert, one log line; unattended rungs 1 to 3
+are then recorded `pending`, as in supervised. The closing is read back from the ledger, so it survives a restart. `maint.gate`
+appends `result: "open"`; false positives from before it do not count again.
+
+**Without the workbench.** In 2.4.6 the watcher ran only with `workbench.enabled`. `maintenance.stuck.standalone` (default
+`false`, so a 2.4.6 config is unchanged) lets the mode alone decide; the `maint.*` methods then answer too.
 
 OpenCode 2.6.6 API: `session.get/active/log/inbox.list/form.list/wait/interrupt/prompt`
 (`protocol/src/groups/session.ts`), `job.list/cancel` (`groups/job.ts:39,52`). Regression example:

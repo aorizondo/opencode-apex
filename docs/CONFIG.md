@@ -117,7 +117,7 @@ Sensitive paths (`SENSITIVE_CONFIG_PATHS` in `core/config.ts`; a path covers its
 | `swarm.autoAllow`, `swarm.fallbackProviders` | auto-allows agent actions and pre-approves replacement providers |
 | `swarm.stateFile` | chooses the file apex writes its swarm and advisor state to |
 | `tour.demos` | gates the signed webhook demo that sends a request |
-| `maintenance.stuck` (whole block) | the stuck-agent watcher: its mode, unattended gate, caps and thresholds (the keys in the workbench table below) |
+| `maintenance.stuck` (whole block) | the stuck-agent watcher: its mode, standalone switch, unattended gate, caps and thresholds, for roots and for swarm children (the keys in the workbench table below) |
 | `notifications.quietAgents` | which agents' sessions send no push |
 | `workbench.autonomy`, `workbench.unattendedDailyCap`, `workbench.watchDays` | how far changes apply without the person, and how long they are watched |
 | `voice.stt.engine`, `voice.stt.credential`, `voice.tts.engine`, `voice.tts.model`, `voice.tts.fallback` | which speech engine receives the audio or text, and which ones take over when it fails |
@@ -456,6 +456,17 @@ ignored with a warning.
 | `maintenance.stuck.pendingMin` | `5` | Minutes a permission or form may stay pending before a notice. Never answered automatically. |
 | `maintenance.stuck.drainMax` / `drainWindowMin` | `3` / `30` | Failures in the window on one session before the watcher stops and reports. |
 | `maintenance.stuck.mcpRetrySec` | `60` | Seconds of MCP retries before a warning. |
+| `maintenance.stuck.standalone` | `false` | **Global config only.** `false` (as in 2.4.6): the watcher also needs `workbench.enabled`. `true`: the mode alone decides, with the workbench off; the `maint.*` methods answer too. Alerts go to the log and the bus, and to the GUI if one is connected. |
+| `maintenance.stuck.gate` | `"earned"` | **Global config only.** Which gate `unattended` mode needs for rungs 1 to 3. `earned` (2.4.6): `unattendedMinDetections` reviewed shadow detections with few false positives. `open`: acts from the first day, and closes itself when false positives pass `gateCloseAtFalsePositives` inside `gateWindowHours`. A closed gate is supervised: rungs 1 to 3 wait for the person as `pending` rows, one alert and one log line say so, and it stays closed across restarts until `maint.gate` reopens it. See [Swarm children](#swarm-children-the-stuck-watcher). |
+| `maintenance.stuck.gateWindowHours` / `gateCloseAtFalsePositives` | `24` / `2` | **Global config only.** The open gate closes when this many of the watcher's own actions inside the window were false positives. One alone is noise (a person can stop a session for any reason); two inside a day is a pattern. |
+| `maintenance.stuck.childBusyWarnMin` / `childBusyActMin` | `5` / `10` | **Global config only.** The busy rule for swarm children (a session with a parent): minutes with no event before a warning / before the child's own note. Half the root values: a child has no person watching it, and one stalled child stalls the whole plan. |
+| `maintenance.stuck.childJobSilentMin` | `15` | **Global config only.** Minutes a busy child's background job may stay silent before a cancel is on the ladder (after the child's own note). A child that is idle keeps `jobSilentMin`: it is waiting on its own work. |
+| `maintenance.stuck.childIdleMin` | `4` | **Global config only.** `idle-no-report`: minutes a child may sit idle after its run ended with no report in its parent's inbox. OpenCode delivers the report right after the run, so 4 minutes is generous for a slow server and short for a person. |
+| `maintenance.stuck.postCompactionMin` | `5` | **Global config only.** `post-compaction-stall`: minutes after a compaction with no step, text or tool event. A compaction is followed by work within seconds; 5 minutes leaves room for a slow provider's first token. |
+| `maintenance.stuck.orphanMin` | `10` | **Global config only.** `orphaned-children`: minutes an orchestrator may sit idle with a child's report unread, or with a stalled child its own note did not move. |
+| `maintenance.stuck.childEscalateMin` | `8` | **Global config only.** Minutes between a child's own note and the next step (replaces `cooldownMin` for children). Long enough for a wake, a step and a report. |
+| `maintenance.stuck.personQuietMin` | `5` | **Global config only.** A session the person wrote in this recently is never touched. |
+| `maintenance.stuck.childMaxActionsPerHour` / `childMaxActionsPerHourAll` | `2` / `6` | **Global config only.** Ladder actions about one child per hour (its own rows, and `job-silent` rows on its job) / about all children together. Besides `maxActionsPerHour`, which counts per session. The second stops a storm: after a server hiccup every child looks idle at once. |
 | `voice.enabled` | `false` | Turns the voice strip on (needs `workbench.enabled` too). |
 | `voice.stt.engine` | `"none"` | **Global config only.** `none`: no dictation. `deepgram` or `openai-realtime` (OpenAI batch transcription): remote, opt-in, the clip leaves the machine. `local-whisper`: on the daemon, `whisper-base` q4, installed and downloaded on consent; the clip stays on the machine; accuracy is limited, above all in Spanish. See [WORKBENCH.md](WORKBENCH.md#local-speech). |
 | `voice.stt.credential` | unset | **Global config only.** Name of the apex credential that holds the remote engine's key. The key itself is never in config. |
@@ -485,6 +496,22 @@ ignored with a warning.
 | `voice.tts.credential` | retired (2.4) | Accepted and ignored, with one warning at load. Read-aloud no longer uses apex credentials. |
 | `voice.maxSeconds` | `60` | Longest dictation clip. The daemon's request size caps clips at 24 s, so higher values are clamped. |
 | `notifications.quietAgents` | `["apex-advisor", "apex-librarian"]` | **Global config only.** Agents whose sessions send no push (attention notices still go out). Their sessions are not archived; only apex's own advisor and librarian sessions are archived after their pass. |
+
+### Swarm children (the stuck watcher)
+
+Since 2.4.7 the watcher also looks at the sessions the swarm launches (a session with a parent), in the same modes as the other rules: `shadow` records, `supervised` asks, `unattended` acts. Three rules:
+
+- `idle-no-report`: the child's run ended and the report never reached its parent's inbox. The note goes to the child: carry on, or hand in the report with a `NEEDS` block.
+- `post-compaction-stall`: the child compacted and did not go on with its task, though it had not finished.
+- `orphaned-children`: the orchestrator is idle while a child's report sits unread in its inbox, or a stalled child did not answer its own note. The orchestrator gets one note naming the child, its plan step, its state and since when.
+
+The child's own note always comes first. Only when it does not help within `childEscalateMin` do the later steps follow (interrupt and resume for a busy child, cancel of a silent job, the report to the person), and the orchestrator hears of it only then. Rungs 4 and 5 (reconnect MCP, fork or compact) never act alone.
+
+Never flagged: a child waiting for a permission, form or question; one with a running job, shell or busy descendant; one whose report OpenCode still holds (`subagent_join`); a retry with a backoff still ahead; a compaction in progress; a step still streaming (its text and tool events keep the clock fresh); a session the person wrote in within `personQuietMin`; a session the person stopped (an interruption that apex did not cause); a child that already handed in its report; archived or reverted sessions; apex's own helpers, Code Mode workers and automation runs. When in doubt it does not flag. How each is recognised is in [WORKBENCH.md](design/WORKBENCH.md#swarm-children).
+
+**Gate `open`.** `unattended` normally earns its right to act from reviewed shadow detections. With `gate: "open"` it acts from the first day and watches itself: a false positive is an action you marked with `maint.review`, or one you answered within about 2 minutes by stopping the session, reverting it or writing in it (a prompt the orchestrator's own `subagent` call sent does not count). When `gateCloseAtFalsePositives` pile up inside `gateWindowHours` it closes, says so once, and falls back to `supervised` until `maint.gate` reopens it. It is opt-in: the default is `earned`.
+
+`maintenance.stuck.standalone: true` lets the watcher run with `workbench.enabled` off (default `false`, as in 2.4.6, where it did not run at all without the workbench).
 
 ### Read-aloud with an OpenAI-compatible server
 
