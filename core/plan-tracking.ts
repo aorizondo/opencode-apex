@@ -1,0 +1,397 @@
+/**
+ * Tracking without the model: `[step N]` delegations, bus events, `/apex-plan`, child states, drift and the close note.
+ * Split out of plan.ts register() in 2.4.12 with no change in behaviour.
+ */
+import { noteFor } from "./silent-sentinel.js"
+import { Effect, Stream } from "effect"
+import { Tool } from "@opencode/plugin/effect"
+import { commitRecord, notePlace } from "./registry.js"
+import { APEX_DELIVERED_META } from "./apex-prompts.js"
+import { HIDDEN_FLAG, sayHidden } from "./hidden-messages.js"
+import { sendNote, userTurn } from "./notes.js"
+import { linkSession, processTable, taskProcesses } from "./plan-processes.js"
+import { firstUserText, formatRef, parseStepLine, parseVerdict } from "./metrics-ledger.js"
+import { sharedTracker } from "./metrics-attempts.js"
+import { runLinkHook } from "./explore.js"
+import { countStat } from "./tour-stats.js"
+import { clearOpenWork, flagForNote } from "./open-work.js"
+import { DependencyMode, countDelegation, countTurn, delegationVerdict, isFinished, mapUnmarked, parseNeeds, patchStep, questionSummary, staleSteps, stepWaitingOn, stepsNamedIn } from "./plan-tree.js"
+import { childMap, commitPlan, freshOpenIDs, listPlans, openStepIDs, planCommandArgument, planCommandText, readPlan } from "./plan-store.js"
+import { appendPanelLine, panelRootFor, planPanelLink } from "./plan-panel.js"
+import { summarizeUnfinished } from "./plan-text.js"
+import type { PlanEnv } from "./plan-env.js"
+import type { Scope } from "effect"
+import type { ReciteHooks } from "./plan-recite.js"
+
+export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.Effect<void, never, Scope.Scope> {
+  const { ctx, config, panel, owned, root, childInfo, childMessages, recordClose, driftOf, reminderEvery, queueDrift, shellBefore, nudgeText } = env
+  const { reciteMode, compacted } = recite
+  return Effect.gen(function* () {
+    // --- Delegaciones: `[step N]` en execute.before de `subagent` ------------
+    // (Los hooks de herramienta corren en la instancia de la location de la
+    // sesión — fase 0 —, así que aquí no hace falta el dueño del bus.)
+    const dependencyMode: DependencyMode = config.dependencies ?? "warn"
+
+    /**
+     * Texto del bloqueo si el freno (plan.dependencies) impide esta delegación; undefined si pasa.
+     * Nunca lanza: un fallo propio se registra y la llamada sigue su curso.
+     */
+    const beforeDelegation = async (event: { tool: string; sessionID: unknown; input: unknown }): Promise<string | undefined> => {
+      try {
+        if (event.tool === "shell") {
+          // Procesos de fondo: la foto antes de la orden; la diferencia sale en execute.after (afterShell).
+          const caller = String(event.sessionID)
+          const rootID = await root(caller)
+          linkSession(caller, rootID)
+          shellBefore.set(caller, { table: processTable(), command: String((event.input as { command?: unknown } | undefined)?.command ?? "") })
+          return undefined
+        }
+        if (event.tool === "question") {
+          // Build pregunta a la persona: el paso que la pregunta nombra (o el único que Build tiene en curso)
+          // espera a la persona hasta que contesta (afterQuestion). Solo la raíz pregunta.
+          const caller = String(event.sessionID)
+          const rootID = await root(caller)
+          const plan = readPlan(rootID)
+          if (caller !== rootID || !plan?.active) return undefined
+          const summary = questionSummary(event.input) || "question"
+          const named = stepsNamedIn(summary, plan).filter((id) => !isFinished(plan.steps.find((s) => s.id === id)!.status))
+          const ownOpen = plan.steps.filter((step) => step.status === "in-progress" && step.childSessionID === undefined).map((step) => step.id)
+          const target = named.length ? named : ownOpen.length === 1 ? ownOpen : []
+          for (const id of target) commitPlan(rootID, (p) => (p ? patchStep(p, id, { status: "blocked", question: summary }) : p))
+          return undefined
+        }
+        if (event.tool !== "subagent") return undefined
+        const input = event.input as { prompt?: string; sessionID?: string; agent?: string } | undefined
+        const caller = String(event.sessionID)
+        const rootID = await root(caller)
+        const plan = readPlan(rootID)
+        if (!plan?.active) return undefined
+
+        // Child continuation (answer to its NEEDS): back to 'in progress'. Same attempt (METRICS.md §3).
+        const continued = typeof input?.sessionID === "string" ? input.sessionID : undefined
+        if (continued) {
+          const ref = sharedTracker().find(continued)
+          if (ref) {
+            const before = readPlan(ref.rootID)?.steps.find((s) => s.id === ref.stepID)?.status
+            if (before === "delivered" || before === "in-progress") sharedTracker().correction(continued)
+            commitPlan(ref.rootID, (p) => (p ? patchStep(p, ref.stepID, { status: "in-progress", note: undefined }) : p))
+          }
+          return undefined
+        }
+
+        const drift = driftOf(rootID)
+        const prompt = input?.prompt ?? ""
+        let line = parseStepLine(prompt)
+        if (!line) {
+          // Sin `[step N]` (drift A): se liga a un paso solo si es inequívoco; si no, se avisa y el plan no se toca.
+          const mapped = mapUnmarked(plan, input?.agent, prompt)
+          if (mapped === undefined) {
+            queueDrift(caller, "plan-drift", `[apex · plan] subagent ${input?.agent ?? "?"} called with no "[step N]" first line and no single pending step matches. Mark the brief "[step N]" or update the plan (apex_plan_update).`)
+            if (countDelegation(drift)) queueDrift(caller, "plan-nudge", nudgeText(plan, drift))
+            return undefined
+          }
+          line = { step: mapped }
+          queueDrift(caller, "plan-link", `[apex · plan] delegation linked to step ${mapped} automatically (no "[step N]" mark). Start briefs with "[step N]".`)
+        }
+        const step = line.step
+        if (!plan.steps.some((s) => s.id === step)) return undefined
+
+        const verdict = delegationVerdict(dependencyMode, step, stepWaitingOn(plan, step))
+        if (verdict.action === "block") return verdict.text
+        if (verdict.action === "warn") {
+          // Aviso visible al agente que delega; si el aviso falla, la delegación sigue.
+          try {
+            await Effect.runPromise(
+              ctx.session.synthetic({
+                sessionID: caller as never,
+                text: await noteFor(ctx, caller, verdict.text),
+                resume: false,
+              } as never),
+            )
+          } catch (error) {
+            console.error(`[apex.plan] could not warn about pending dependencies: ${String(error)}`)
+          }
+        }
+
+        // The attempt opens before assigning: the `[step N]` line with what Build declared (METRICS.md §3).
+        const role = String(input?.agent ?? "unknown")
+        const ref = sharedTracker().open({
+          rootID,
+          stepID: step,
+          parentSessionID: caller,
+          goalVersion: plan.version,
+          role,
+          briefLen: (input?.prompt ?? "").length,
+          line,
+          brief: input?.prompt ?? "",
+        })
+        // Tour («Swarm»): tareas delegadas en total y por rol.
+        countStat("swarm", "attempts")
+        countStat("swarm", `role.${role}`)
+        commitPlan(rootID, (p) => (p ? patchStep(p, step, { status: "in-progress", note: undefined, attemptID: ref.attemptID }) : p))
+        if (countDelegation(drift)) queueDrift(caller, "plan-nudge", nudgeText(readPlan(rootID) ?? plan, drift))
+        return undefined
+      } catch (error) {
+        console.error(`[apex.plan] failed reading a delegation, ignored: ${String(error)}`)
+        return undefined
+      }
+    }
+
+    // Un bloqueo se traslada como fallo de la llamada (Tool.Error): la herramienta no se ejecuta.
+    yield* ctx.tool.hook("execute.before", (event) =>
+      Effect.promise(() => beforeDelegation(event)).pipe(
+        Effect.flatMap((blocked) => (blocked ? Effect.fail(new Tool.Error({ message: blocked })) : Effect.void)),
+      ),
+    )
+
+    // --- Eventos del bus (un único dueño por proceso) ------------------------
+    yield* ctx.event.subscribe().pipe(
+      Stream.tap((event) =>
+        Effect.promise(async () => {
+          if (!owned()) return
+          try {
+            const e = event as { type: string; data?: Record<string, unknown> }
+            switch (e.type) {
+              case "session.execution.started": {
+                const sid = String(e.data?.sessionID ?? "")
+                // Hija ya enlazada que vuelve a correr (reanudada tras una interrupción): vuelve a «generando».
+                if (sid && sharedTracker().find(sid)) return void childMap().set(sid, "generating")
+                if (!sid) return
+                // ¿Es la hija de una delegación marcada? (enlace por parentID; el
+                // bus no emite session.created — fase 0)
+                const info = await childInfo(sid)
+                const parentID = info?.parentID
+                if (!parentID || !sharedTracker().pending(parentID)) return
+                // Pairing by the child's brief `[step N]`; without a mark, the first one waiting.
+                const firstText = firstUserText(await childMessages(sid))
+                const ref = sharedTracker().link(sid, {
+                  parentSessionID: parentID,
+                  ...(firstText !== undefined ? { firstText } : {}),
+                  role: String(info?.agent ?? "unknown"),
+                  requestedModel: formatRef(info?.model),
+                })
+                if (!ref) return
+                commitPlan(ref.rootID, (p) => (p ? patchStep(p, ref.stepID, { childSessionID: sid }) : p))
+                childMap().set(sid, "generating")
+                // Exploration (F4, off by default): swarm.ts sets the hook when swarm.explore is on.
+                await runLinkHook({ ref, childSessionID: sid, requested: formatRef(info?.model) })
+                return
+              }
+              case "session.execution.succeeded": {
+                const sid = String(e.data?.sessionID ?? "")
+                // The note of the open work (core/open-work.ts) lives for the turn after a compaction.
+                if (sid) clearOpenWork(sid)
+                const ref = sharedTracker().find(sid)
+                if (!ref) return
+                const saved = commitPlan(ref.rootID, (p) =>
+                  p && p.steps.find((s) => s.id === ref.stepID)?.status === "in-progress"
+                    ? patchStep(p, ref.stepID, { status: "delivered" })
+                    : p,
+                )
+                childMap().delete(sid)
+                await recordClose(ref, sid, saved)
+                // Procesos que la hija dejó vivos: el paso se cierra igual, pero la persona y el modelo lo saben.
+                const alive = taskProcesses(ref.rootID).filter((proc) => proc.sessionID === sid)
+                if (alive.length > 0) {
+                  const list = alive.map((proc) => `pid ${proc.pid} (${proc.head})`).join("; ")
+                  // Model only: automatic status, no person bubble. It enters with the root's next turn.
+                  queueDrift(ref.rootID, "plan-proc", `[apex · plan] step ${ref.stepID} closed with ${alive.length} background process(es) still running: ${list}. Stop them from the panel, or keep them on purpose.`)
+                }
+                return
+              }
+              case "session.execution.failed": {
+                const sid = String(e.data?.sessionID ?? "")
+                // The note of the open work (core/open-work.ts) lives for the turn after a compaction.
+                if (sid) clearOpenWork(sid)
+                const ref = sharedTracker().find(sid)
+                if (!ref) return
+                const error = e.data?.error as { type?: string } | undefined
+                const saved = commitPlan(ref.rootID, (p) =>
+                  p ? patchStep(p, ref.stepID, { status: "failed", note: error?.type ?? "error" }) : p,
+                )
+                childMap().delete(sid)
+                await recordClose(ref, sid, saved, error?.type ?? "error")
+                return
+              }
+              case "session.execution.interrupted": {
+                // Interrumpida (la persona la paró o apex la reinició): el paso NO se cierra, porque la persona
+                // puede reanudarla. Solo se quita la marca de «generando»: el dueño pasa a ocioso.
+                const sid = String(e.data?.sessionID ?? "")
+                // The note of the open work (core/open-work.ts) lives for the turn after a compaction.
+                if (sid) clearOpenWork(sid)
+                if (sid && sharedTracker().find(sid)) childMap().set(sid, "idle")
+                return
+              }
+              case "session.compaction.ended": {
+                // after-compaction: desde aquí el bloque va en cada petición de la raíz hasta cerrar el plan.
+                const sid = String(e.data?.sessionID ?? "")
+                if (sid && reciteMode === "after-compaction") compacted.add(sid)
+                // The first request after it carries the open subagents and jobs, in the same block (core/open-work.ts).
+                if (sid && reciteMode !== "off") flagForNote(sid)
+                return
+              }
+              case "session.inbox.enqueued": {
+                // El informe de la hija llega a la madre como aviso en el inbox:
+                // ahí viaja el bloque NEEDS (fase 0: item.payload.text).
+                const item = e.data?.item as { payload?: { text?: string } } | undefined
+                const text = item?.payload?.text ?? ""
+                const kind = text.includes("NEEDS") ? parseNeeds(text) : null
+                const verdict = text.includes("VERDICT") ? parseVerdict(text) : undefined
+                if (!kind && !verdict) return
+                for (const match of text.matchAll(/ses_[A-Za-z0-9]+/g)) {
+                  const ref = sharedTracker().find(match[0])
+                  if (!ref) continue
+                  // `oracle` verdict (METRICS.md §5): counts against the reviewed step.
+                  if (verdict && ref.role === "oracle") {
+                    sharedTracker().note(ref.attemptID, { oracle: verdict })
+                    sharedTracker().card(ref.attemptID)
+                  }
+                  if (!kind) return
+                  sharedTracker().needs(match[0], kind)
+                  commitPlan(ref.rootID, (p) => (p ? patchStep(p, ref.stepID, { status: "blocked", note: kind }) : p))
+                  return
+                }
+                return
+              }
+              case "session.moved": {
+                const sid = String(e.data?.sessionID ?? "")
+                if (!sid) return
+                try {
+                  const info = (await Effect.runPromise(ctx.session.get({ sessionID: sid as never }))) as { parentID?: string }
+                  if (info?.parentID) return
+                } catch {
+                  return
+                }
+                const location = e.data?.location as { directory?: string } | undefined
+                const directory = location?.directory
+                if (!directory) return
+                const projectID = typeof e.data?.projectID === "string" ? e.data.projectID : undefined
+                commitRecord(sid, (record) => notePlace(record, { directory, ...(projectID ? { projectID } : {}) }))
+                return
+              }
+            }
+          } catch (error) {
+            console.error(`[apex.plan] failed processing an event, ignored: ${String(error)}`)
+          }
+        }),
+      ),
+      Stream.runDrain,
+      Effect.forkScoped,
+    )
+
+    // --- Comando /apex-plan ---------------------------------------------------
+    yield* ctx.command.transform((editor) => {
+      editor.add({
+        name: "apex-plan",
+        description:
+          "Show this task's plan. With `list`, the machine's plans; with an ID (last 8 from /apex-plan list), that plan",
+        execute: (input) =>
+          Effect.gen(function* () {
+            const sessionID = String(input.sessionID)
+            const rootID = yield* Effect.promise(() => root(sessionID))
+            const argument = planCommandArgument(input.prompt)
+            const plans = listPlans()
+            const text = yield* Effect.promise(async () =>
+              planCommandText({ rootID, argument, plans, load: (id) => readPlan(id) }),
+            )
+            // Enlace al panel del plan que se muestra (ui.panel.backend); sin enlace, el texto tal cual.
+            const target = panel ? panelRootFor(argument, rootID, plans) : undefined
+            const url = panel && target ? yield* Effect.promise(() => planPanelLink(panel, target, readPlan(target))) : null
+            // Respuesta de comando solo para la persona (core/hidden-messages.ts): sin turno del modelo.
+            yield* Effect.promise(() => sayHidden(ctx, sessionID, appendPanelLine(text, url)))
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.sync(() => console.error(`[apex.plan] /apex-plan failed: ${String(cause)}`)),
+            ),
+          ),
+      })
+    })
+
+    // --- Estado de las hijas y deriva C (cambio 5 de 2.1) ---------------------
+    // Una hija que queda ociosa: su turno terminó (estado real del paso en el panel). La raíz con pasos
+    // abiertos y ninguna delegación cuenta sus turnos: cada `reminderEvery`, un recordatorio con su siguiente turno.
+    yield* ctx.session.hook("experimental.idle", (idle) =>
+      Effect.promise(async () => {
+        try {
+          const sid = String(idle.sessionID)
+          let info: { parentID?: string } | undefined
+          try {
+            info = (await Effect.runPromise(ctx.session.get({ sessionID: sid as never }))) as { parentID?: string }
+          } catch {
+            return
+          }
+          if (info?.parentID) {
+            if (sharedTracker().find(sid)) childMap().set(sid, "idle")
+            return
+          }
+          if ((idle.background?.length ?? 0) > 0) return
+          const plan = readPlan(sid)
+          if (!plan?.active || openStepIDs(plan).length === 0) return
+          if (countTurn(driftOf(sid), reminderEvery)) {
+            queueDrift(sid, "plan-reminder", `[apex · plan] ${openStepIDs(plan).length} step(s) open and no subagent delegated yet. Update the plan (apex_plan_update) or delegate the next open step.`)
+          }
+        } catch (error) {
+          console.error(`[apex.plan] idle bookkeeping failed, ignored: ${String(error)}`)
+        }
+      }),
+    )
+
+    // --- Mensaje de la persona con pasos viejos: el aviso viaja con este turno ---
+    yield* ctx.session.hook("prompt", (event) =>
+      Effect.sync(() => {
+        // Mensajes de apex (sayHidden, entregas de eventos) no son la persona: no cuentan.
+        const meta = event.metadata
+        if (meta?.[HIDDEN_FLAG] === true || meta?.[APEX_DELIVERED_META] !== undefined) return
+        const sid = String(event.sessionID)
+        const plan = readPlan(sid)
+        if (!plan?.active) return
+        const stale = staleSteps(plan, Date.now())
+        if (stale.length === 0) return
+        queueDrift(sid, "plan-stale", `[apex · plan] steps ${stale.join(", ")} in progress for 30+ min with no update. Check them, or update the plan (apex_plan_update).`)
+        // Se entrega ya, con este mensaje (sin `resume`): la cola de core/notes.ts la vacía userTurn.
+        void userTurn(ctx, sid).catch((error) => console.error(`[apex.plan] stale note not admitted: ${String(error)}`))
+      }),
+    )
+
+    // --- Nota al cerrar: raíz ociosa con pasos sin terminar -------------------
+    if (config.closeCheck ?? true) {
+      yield* ctx.session.hook("experimental.idle", (idle) =>
+        Effect.promise(async () => {
+          try {
+            const sid = String(idle.sessionID)
+            // Solo la raíz del árbol, y solo sin hijas trabajando.
+            if ((idle.background?.length ?? 0) > 0) return
+            let info: { parentID?: string } | undefined
+            try {
+              info = (await Effect.runPromise(ctx.session.get({ sessionID: sid as never }))) as { parentID?: string }
+            } catch {
+              return
+            }
+            if (info?.parentID) return
+            const plan = readPlan(sid)
+            if (!plan?.active) return
+
+            const unfinished = summarizeUnfinished(plan)
+            if (!unfinished) {
+              // Todo entregado o saltado: la lista se cierra sola, sin avisos.
+              commitPlan(sid, (p) => (p ? { ...p, active: false, closedAt: Date.now() } : p))
+              return
+            }
+            // Se avisa solo si hay un paso abierto que aún no se avisó (nuevo, añadido o reabierto).
+            if (freshOpenIDs(plan).length === 0) return
+            commitPlan(sid, (p) => (p ? { ...p, noticedOpen: openStepIDs(p) } : p))
+            // Model only (no person bubble: automatic reminder). Idle mode (core/notes.ts): merged with the other idle
+            // notes of the session into one wake.
+            await sendNote(ctx, sid, {
+              kind: "plan",
+              text: `[apex · plan] ${unfinished}. Continue, or mark them (apex_plan_update). Stopping on purpose: if already said why, end with no text; else say why in one line.`,
+              mode: "idle",
+            })
+          } catch (error) {
+            console.error(`[apex.plan] close note failed, ignored: ${String(error)}`)
+          }
+        }),
+      )
+    }
+  })
+}
