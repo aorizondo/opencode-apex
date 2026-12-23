@@ -46,6 +46,7 @@ export function createSettingsRpc(options: SettingsRpcOptions): SettingsRpcHandl
     "settings.confirm": async (input) => settings.confirm(input ?? {}),
     "settings.cancel": async (input) => settings.cancel(input ?? {}),
     "settings.migrate": async (input) => settings.migrate(input ?? {}),
+    "settings.explain": async () => ({ ...(await settings.explain()) }),
 
     "callbacks.list": async () => {
       try {

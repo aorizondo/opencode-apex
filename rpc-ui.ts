@@ -146,8 +146,10 @@ const CRED_SETTLED = {
   additionalProperties: false,
 }
 
-/** Ámbito de los ajustes: `global` (opencode.json global) o `project` (el de este proyecto). */
-const SCOPE = { type: STRING, enum: ["global", "project"] }
+/** Ámbito de los ajustes: `global` (opencode.json global), `project` (el de este proyecto) o `personal` (tu fichero propio de este proyecto, 2.4.15). */
+const SCOPE = { type: STRING, enum: ["global", "project", "personal"] }
+/** `settings.migrate`: además de los ámbitos, `project-file` (el fichero obsoleto del repositorio → .opencode/apex.jsonc). */
+const MIGRATE_SCOPE = { type: STRING, enum: ["global", "project", "personal", "project-file"] }
 
 /**
  * `settings.set`: cambios por ruta (dotted); `value: null` vuelve al valor por defecto. `key` edita un solo valor de
@@ -256,7 +258,9 @@ export const UI_RPC_DEFINITION = {
     /** `{ pendingID }` → `{ status: cancelled }` o `{ error }`. */
     "settings.cancel": { input: { type: OBJECT, properties: { pendingID: { type: STRING } }, required: ["pendingID"], additionalProperties: true }, output: ANY },
     /** `{ scope }` → `{ status, moved, dropped, pending? }`: migra el opencode-apex.jsonc del ámbito. */
-    "settings.migrate": { input: { type: OBJECT, properties: { scope: SCOPE, createEntry: { type: "boolean" } }, required: ["scope"], additionalProperties: true }, output: ANY },
+    "settings.migrate": { input: { type: OBJECT, properties: { scope: MIGRATE_SCOPE, createEntry: { type: "boolean" } }, required: ["scope"], additionalProperties: true }, output: ANY },
+    /** `{}` → `{ project, layers, settings, ignored, changedSinceLoad?, changed }`: cada ajuste no por defecto con su valor (los sensibles, ocultos) y la capa de la que viene; lo que se ignoró y por qué. Solo lectura. */
+    "settings.explain": { input: ANY, output: ANY },
     /** `{}` → `{ callbacks }`: callbacks del proyecto (sin secretos). */
     "callbacks.list": { input: ANY, output: ANY },
     /** `{ name, verify?, header?, encoding?, tokenIn?, public?, ttlDays? }` → datos del callback (sin secreto; `secret` se rechaza). */

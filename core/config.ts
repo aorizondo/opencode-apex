@@ -10,6 +10,9 @@ import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { parse as parseJsonc, printParseErrorCode, type ParseError } from "jsonc-parser"
 import { dirname, join, resolve } from "node:path"
+import { createHash } from "node:crypto"
+import { signatureOf } from "./loaded-config.js"
+import { APEX_LAYER_FILE, configLeaves, isProjectless, personalProjectFile, repoConfigHash } from "./project-config.js"
 
 // ============================================================================
 // Tipos de configuración
@@ -222,6 +225,7 @@ export interface ApexConfig {
   voice: z.infer<typeof voiceConfigSchema>
   /** Texto de cola por agente de apex (`agents.<id>.promptAppend`); el reemplazo es el `system` nativo. */
   agents: Record<string, AgentPromptConfig>
+  projectConfig: z.infer<typeof projectConfigSchema>
   modules: Record<string, boolean>
 }
 
@@ -879,6 +883,16 @@ const uiConfigSchema = z.object({
   panel: panelConfigSchema.default(() => panelConfigSchema.parse({})),
 })
 
+// 2.4.15: how a repository's apex settings are admitted. Global or personal config only (the whole block is in
+// SENSITIVE_CONFIG_PATHS). `trust: "always"` (default) is the behaviour of 2.4.14: the repository's settings count.
+// `"ask"`: they count only after the person accepts them (a form, once per content), see core/project-trust.ts.
+// `accepted` / `rejected` hold the hash of the repository config the person decided on; apex writes them into the personal file.
+const projectConfigSchema = z.object({
+  trust: z.enum(["ask", "always"]).default("always"),
+  accepted: z.string().optional(),
+  rejected: z.string().optional(),
+})
+
 const agentPromptSchema = z.object({
   promptAppend: z.string().optional(),
 })
@@ -1096,6 +1110,7 @@ export const apexConfigSchema = z.object({
   notifications: notificationsConfigSchema.default(() => notificationsConfigSchema.parse({})),
   voice: voiceConfigSchema.default(() => voiceConfigSchema.parse({})),
   agents: z.record(z.string(), agentPromptSchema).default(() => ({})),
+  projectConfig: projectConfigSchema.default(() => ({ trust: "always" as const })),
   browser: browserConfigSchema.default(() => ({
     mode: "auto" as const,
     cdpUrl: "auto",
@@ -1244,7 +1259,7 @@ export function parseConfigText(text: string, path: string): Record<string, unkn
       .slice(0, 3)
       .map((e) => `${printParseErrorCode(e.error)} @ line ${source.slice(0, e.offset).split("\n").length}`)
       .join(", ")
-    console.warn(`[apex] config syntax errors in ${path} (${where}): the affected keys may be missing`)
+    configWarn(`[apex] config syntax errors in ${path} (${where}): the affected keys may be missing`)
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error(`Invalid configuration in ${path}: expected an object`)
@@ -1260,6 +1275,23 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
+/** While > 0, configuration warnings are not logged: a read-only look at the files (the settings backend) must not repeat them. */
+let quietDepth = 0
+function configWarn(...args: unknown[]): void {
+  if (quietDepth > 0) return
+  console.warn(...args)
+}
+
+/** Runs `run` with the configuration warnings silenced. */
+export async function withoutConfigWarnings<T>(run: () => Promise<T>): Promise<T> {
+  quietDepth++
+  try {
+    return await run()
+  } finally {
+    quietDepth--
+  }
+}
+
 /**
  * Merge profundo: los objetos se combinan, los arrays se SUSTITUYEN y
  * `undefined` no pisa. (Los arrays se reemplazan para que una lista de
@@ -1270,6 +1302,8 @@ export function deepMerge<T>(base: T, override: unknown): T {
   if (isPlainObject(base) && isPlainObject(override)) {
     const out: Record<string, unknown> = { ...base }
     for (const [key, value] of Object.entries(override)) {
+      // A `__proto__` key from JSON would replace the prototype of the merged object (a repository file is untrusted input).
+      if (key === "__proto__") continue
       out[key] = key in out ? deepMerge(out[key], value) : value
     }
     return out as T
@@ -1334,6 +1368,8 @@ export interface ApexConfigEntry {
   /** Trusted sources may set sensitive keys and expand ${VAR}. Project files are never trusted. */
   readonly trusted: boolean
   readonly options: Record<string, unknown>
+  /** The package strings of the apex entries of this source (a relative local path made absolute). */
+  readonly packages: readonly string[]
 }
 
 /**
@@ -1377,6 +1413,8 @@ export async function readApexEntries(input: {
   configDir?: string
   env?: Record<string, string | undefined>
   systemDir?: string | null
+  /** Sessions with no project: no repository file is read (only the global, OPENCODE_CONFIG, content and managed sources). */
+  projectless?: boolean
 }): Promise<ApexConfigEntry[]> {
   const env = input.env ?? process.env
   const out: ApexConfigEntry[] = []
@@ -1386,26 +1424,26 @@ export async function readApexEntries(input: {
       content = await readFile(path, "utf-8")
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return
-      console.warn(`[apex] opencode config unreadable (${path}): ${String(error)} — ignored`)
+      configWarn(`[apex] opencode config unreadable (${path}): ${String(error)} — ignored`)
       return
     }
     let config: Record<string, unknown>
     try {
       config = parseConfigText(content, path)
     } catch (error) {
-      console.warn(`[apex] opencode config invalid (${path}): ${String(error)} — ignored`)
+      configWarn(`[apex] opencode config invalid (${path}): ${String(error)} — ignored`)
       return
     }
     const entries = apexPluginEntries(config, dirname(path))
     if (entries.length === 0) return
-    out.push({ path, source, trusted, options: entries.reduce<Record<string, unknown>>((acc, e) => deepMerge(acc, e), {}) })
+    out.push({ path, source, trusted, options: entries.reduce<Record<string, unknown>>((acc, e) => deepMerge(acc, e), {}), packages: apexPluginSpecs(config, dirname(path)) })
   }
   const globalDir = openCodeGlobalDir({ home: input.home, configDir: input.configDir, env })
   const systemDir = input.systemDir === null ? null : (input.systemDir ?? systemConfigDir(undefined, env))
   const globalFiles = new Set(OPENCODE_CONFIG_FILES.map((name) => resolve(join(globalDir, name))))
   for (const name of OPENCODE_CONFIG_FILES) await add(join(globalDir, name), "global", true)
   if (env.OPENCODE_CONFIG) await add(env.OPENCODE_CONFIG, "override", true)
-  const projectOff = /^(1|true|yes|on)$/i.test(env.OPENCODE_CONFIG_PROJECT_DISABLE ?? env.OPENCODE_DISABLE_PROJECT_CONFIG ?? "")
+  const projectOff = input.projectless === true || /^(1|true|yes|on)$/i.test(env.OPENCODE_CONFIG_PROJECT_DISABLE ?? env.OPENCODE_DISABLE_PROJECT_CONFIG ?? "")
   if (!projectOff) {
     const dirs = projectChain(input.projectDir, systemDir ? [globalDir, systemDir] : [globalDir])
     for (const dir of dirs) {
@@ -1423,10 +1461,10 @@ export async function readApexEntries(input: {
       const config = parseConfigText(env.OPENCODE_CONFIG_CONTENT, "OPENCODE_CONFIG_CONTENT")
       const entries = apexPluginEntries(config, resolve(input.projectDir))
       if (entries.length > 0) {
-        out.push({ path: "OPENCODE_CONFIG_CONTENT", source: "content", trusted: true, options: entries.reduce<Record<string, unknown>>((acc, e) => deepMerge(acc, e), {}) })
+        out.push({ path: "OPENCODE_CONFIG_CONTENT", source: "content", trusted: true, options: entries.reduce<Record<string, unknown>>((acc, e) => deepMerge(acc, e), {}), packages: apexPluginSpecs(config, resolve(input.projectDir)) })
       }
     } catch (error) {
-      console.warn(`[apex] OPENCODE_CONFIG_CONTENT unreadable: ${String(error)} — ignored`)
+      configWarn(`[apex] OPENCODE_CONFIG_CONTENT unreadable: ${String(error)} — ignored`)
     }
   }
   if (systemDir) {
@@ -1445,6 +1483,8 @@ export function isSensitiveConfigPath(path: string): boolean {
  * sources (see loadApexConfig). A dotted path covers its whole subtree.
  */
 export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
+  // Repository trust (2.4.15): only the person decides whether a repository's apex settings count.
+  "projectConfig",
   // Module switches
   "modules.redact",
   "modules.cred",
@@ -1530,7 +1570,7 @@ function warnOnce(source: string, key: string, message: string): void {
   const dedupe = `${source}\u0000${key}`
   if (warnedKeys.has(dedupe)) return
   warnedKeys.add(dedupe)
-  console.warn(`[apex] config: ${message}`)
+  configWarn(`[apex] config: ${message}`)
 }
 
 function isSensitiveKey(path: string[]): boolean {
@@ -1596,6 +1636,31 @@ export function apexPluginEntries(config: Record<string, unknown>, baseDir?: str
   return found
 }
 
+/** The package strings of the apex entries of an opencode.json, as OpenCode keys them (a relative path made absolute from `baseDir`). */
+export function apexPluginSpecs(config: Record<string, unknown>, baseDir?: string): string[] {
+  const out: string[] = []
+  const entries = [
+    ...(Array.isArray(config.plugins) ? config.plugins : []),
+    ...(Array.isArray(config.plugin) ? config.plugin : []),
+  ]
+  const named = (spec: unknown): string | undefined => {
+    if (typeof spec !== "string" || !isApexPluginName(spec, baseDir)) return undefined
+    if (spec.startsWith("file://")) {
+      try {
+        return fileURLToPath(spec)
+      } catch {
+        return spec
+      }
+    }
+    return baseDir && (spec.startsWith("./") || spec.startsWith("../")) ? resolve(baseDir, spec) : spec
+  }
+  for (const entry of entries) {
+    const spec = typeof entry === "string" ? named(entry) : Array.isArray(entry) ? named(entry[0]) : isPlainObject(entry) ? named(entry.package) : undefined
+    if (spec) out.push(spec)
+  }
+  return out
+}
+
 /** Apex options from an opencode.json (every apex entry of the file, merged). */
 function apexPluginOptions(config: Record<string, unknown>): Record<string, unknown> {
   return apexPluginEntries(config).reduce<Record<string, unknown>>((options, entry) => deepMerge(options, entry), {})
@@ -1629,16 +1694,17 @@ function pickSensitive(source: Record<string, unknown>): Record<string, unknown>
   return out
 }
 
-function reportSensitive(value: unknown, trustedValue: unknown, path: string[], label: string): void {
+function reportSensitive(value: unknown, trustedValue: unknown, path: string[], label: string, collect?: string[]): void {
   if (isPlainObject(value)) {
     for (const [key, child] of Object.entries(value)) {
       if (child === undefined) continue
-      reportSensitive(child, isPlainObject(trustedValue) ? trustedValue[key] : undefined, [...path, key], label)
+      reportSensitive(child, isPlainObject(trustedValue) ? trustedValue[key] : undefined, [...path, key], label, collect)
     }
     return
   }
   if (sameValue(value, trustedValue)) return
   const key = path.join(".")
+  collect?.push(key)
   warnOnce(
     label,
     key,
@@ -1655,21 +1721,22 @@ function scrubSensitive(
   trustedNode: unknown,
   label: string,
   path: string[] = [],
+  collect?: string[],
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(node)) {
-    if (value === undefined) continue
+    if (value === undefined || key === "__proto__") continue
     const here = [...path, key]
     const trustedValue = isPlainObject(trustedNode) ? trustedNode[key] : undefined
     if (isSensitiveKey(here)) {
-      reportSensitive(value, trustedValue, here, label)
+      reportSensitive(value, trustedValue, here, label, collect)
       continue
     }
     if (!isPlainObject(value) && SENSITIVE_PARENTS.has(here.join("."))) {
       warnOnce(label, here.join("."), `"${here.join(".")}" from ${label} is ignored: it must be an object`)
       continue
     }
-    out[key] = isPlainObject(value) ? scrubSensitive(value, trustedValue, label, here) : value
+    out[key] = isPlainObject(value) ? scrubSensitive(value, trustedValue, label, here, collect) : value
   }
   return out
 }
@@ -1679,14 +1746,61 @@ async function readApexFile(path: string, label: string): Promise<Record<string,
   try {
     return await loadConfigSource(path)
   } catch (error) {
-    console.warn(`[apex] config ${label} invalid (${path}): ${String(error)} — ignored`)
+    configWarn(`[apex] config ${label} invalid (${path}): ${String(error)} — ignored`)
     return {}
   }
 }
 
+/** Where a configuration layer comes from. */
+export type ConfigLayerKind = "legacy-global" | "entry" | "inline" | "legacy-local" | "project" | "personal"
+
+export interface ConfigLayerInfo {
+  readonly label: string
+  readonly kind: ConfigLayerKind
+  readonly file?: string
+  /** Number of leaf keys the layer sets (before sensitive keys are dropped from a repository layer). */
+  readonly keys: number
+  /** The layer took part in the merge. */
+  readonly counted: boolean
+}
+
+/** One setting the person or a repository set: which layer wins it. The value is raw text, never expanded; `hidden` for sensitive keys. */
+export interface ConfigOrigin {
+  readonly path: string
+  readonly value?: unknown
+  readonly hidden?: true
+  readonly layer: string
+  readonly kind: ConfigLayerKind
+  readonly file?: string
+}
+
+/** Something a layer sets that did not count, and why. Never carries a value. */
+export interface ConfigIgnored {
+  readonly layer: string
+  readonly file?: string
+  readonly path?: string
+  readonly reason: string
+}
+
+export type ProjectTrustState = "none" | "always" | "accepted" | "rejected" | "pending"
+
+/** How the repository's apex settings were admitted (docs/CONFIG.md, "Repository trust"). */
+export interface ProjectTrust {
+  readonly mode: "always" | "ask"
+  readonly state: ProjectTrustState
+  /** Hash of the repository's non-sensitive apex config. Absent when it sets nothing. */
+  readonly hash?: string
+  /** The keys the repository sets that can count (never the sensitive ones), with their raw values. */
+  readonly keys: readonly { readonly path: string; readonly value: unknown }[]
+  /** Sensitive keys the repository sets: ignored always. Paths only. */
+  readonly ignored: readonly string[]
+  /** Files the repository's settings come from. */
+  readonly files: readonly string[]
+}
+
 export interface ApexConfigLoadResult {
   readonly config: ApexConfig
-  readonly sources: { readonly inline: boolean; readonly global: boolean; readonly local: boolean }
+  readonly sources: { readonly inline: boolean; readonly global: boolean; readonly local: boolean; readonly project?: boolean; readonly personal?: boolean }
   readonly paths: { readonly global: string; readonly local: string }
   /**
    * The layers as the user wrote them, before zod fills in defaults (zod hides whether a key was set; `safeDefaults`
@@ -1694,34 +1808,80 @@ export interface ApexConfigLoadResult {
    * files, never a repository).
    */
   readonly raw?: { readonly merged: Record<string, unknown>; readonly global: Record<string, unknown> }
+  /** 2.4.15: where each setting came from, what did not count and why, and the project places. */
+  readonly explain?: {
+    readonly layers: readonly ConfigLayerInfo[]
+    readonly origins: readonly ConfigOrigin[]
+    readonly ignored: readonly ConfigIgnored[]
+    readonly project: {
+      readonly id?: string
+      readonly projectless: boolean
+      /** `<global dir>/project/<id>/apex.jsonc`; undefined when there is no project. */
+      readonly personalFile?: string
+      readonly personalExists: boolean
+      readonly trust: ProjectTrust
+    }
+    /** The files whose text was read; their fingerprint at load time (see configFingerprint). */
+    readonly files: readonly string[]
+    readonly fingerprint: string
+    /** path → short hash of the loaded value of every key a layer set (sensitive ones included). Never shown; compared to spot changes. */
+    readonly signatures: Readonly<Record<string, string>>
+  }
+}
+
+/** A short hash of the text of `files` (absent files count as empty): tells whether a file changed since a load. */
+export function configFingerprint(files: readonly string[]): string {
+  const hash = createHash("sha256")
+  for (const file of files) {
+    let text = "-"
+    try {
+      text = readFileSync(file, "utf8")
+    } catch {
+      // absent or unreadable: counts as "-"
+    }
+    hash.update(`${file}\u0000${text}\u0000`)
+  }
+  return hash.digest("hex").slice(0, 16)
+}
+
+/** Project folders' apex files, `<dir>/.opencode/apex.jsonc`, from the filesystem root down to the project (nearest last). */
+export function repositoryApexFiles(input: { projectDir: string; globalRoots: readonly string[] }): string[] {
+  return projectChain(input.projectDir, input.globalRoots).map((dir) => join(dir, ".opencode", APEX_LAYER_FILE))
 }
 
 /**
  * Loads the configuration in layers. It never throws.
  *
- * Every OpenCode config source is read by apex itself (readApexEntries), lowest → highest precedence:
- *   1. Global opencode.json(c) apex entry, then OPENCODE_CONFIG
- *   2. Project apex entries: each parent folder's opencode.json(c) and <dir>/.opencode/, nearest last
- *   3. OPENCODE_CONFIG_CONTENT, then the managed config (system directory)
- * OpenCode itself does NOT merge plugin options across files (B1): the apex entry of the project opencode.json
- * replaces the global one wholesale, and a different package string is a duplicate plugin. ctx.options is used
- * only when no file has an apex entry.
+ * Every OpenCode config source is read by apex itself (readApexEntries), and so are the apex files of the person and the
+ * repository. Lowest → highest precedence of NORMAL keys:
+ *   1. deprecated global file `<OpenCode global dir>/opencode-apex.jsonc`
+ *   2. apex entries of the OpenCode config files: global opencode.json(c), OPENCODE_CONFIG, the repository's
+ *      opencode.json(c) files (each parent folder and its .opencode/, nearest last), OPENCODE_CONFIG_CONTENT, managed config
+ *   3. ctx.options when no file entry equals it (a source apex cannot see)
+ *   4. deprecated repository file `<project>/.opencode/opencode-apex.jsonc`
+ *   5. repository files `<dir>/.opencode/apex.jsonc` (every folder, nearest last)
+ *   6. the PERSONAL file `<OpenCode global dir>/project/<id>/apex.jsonc` (same `<id>` as OpenCode's project_overlay)
+ * OpenCode itself does NOT merge plugin options across files (one file wins, the apex entry of the repository
+ * replaces the global one): apex recovers the global options because it reads each file itself.
  *
- * Deprecated files, still read: <OpenCode global dir>/opencode-apex.jsonc (below the entries) and
- * <project>/.opencode/opencode-apex.jsonc (above them).
+ * SENSITIVE keys (SENSITIVE_CONFIG_PATHS) never count from the repository (levels 2 project entries, 3, 4, 5). They come from
+ * the trusted sources only, lowest → highest: deprecated global file, global opencode.json(c), OPENCODE_CONFIG,
+ * OPENCODE_CONFIG_CONTENT, the personal file, then managed config (an administrator's policy wins over the personal file).
  *
- * Sensitive keys (SENSITIVE_CONFIG_PATHS) come only from the trusted sources: the global opencode.json(c), the
- * deprecated global file, OPENCODE_CONFIG, OPENCODE_CONFIG_CONTENT and the managed config. A sensitive value from
- * a project source is ignored, with one warning per key and source.
+ * `projectConfig.trust: "ask"` (global or personal config): the repository's settings (levels 2 project entries, 4, 5)
+ * count only when the personal file records the hash of exactly that content as accepted. `"always"` (default) is the
+ * behaviour of 2.4.14.
  *
  * ${VAR} is expanded only in trusted layers. Project layers are never expanded, so they cannot copy an
  * environment value into the config.
  *
  * Each attempt merges the layers, expands them and validates the result; an unset ${VAR} or an invalid value
- * fails the attempt. The next attempt drops a layer group (the deprecated project file, then untrusted project
- * entries, then every OpenCode entry, then the deprecated global file), with a warning. If nothing validates, the
+ * fails the attempt. The next attempt drops a layer group (the repository files, then untrusted plugin options, then the
+ * personal file, then every OpenCode entry, then the deprecated global file), with a warning. If nothing validates, the
  * trusted sensitive values alone are used, or the schema defaults. Nothing is read from the project directory for
  * defaults.
+ *
+ * `projectless` (or a project id of `global` / `scratch-…`): no repository file and no personal file are read.
  */
 export async function loadApexConfig(input: {
   projectDir: string
@@ -1732,65 +1892,154 @@ export async function loadApexConfig(input: {
   env?: Record<string, string | undefined>
   /** System config directory (managed config). Default: the platform's; `null` skips it (tests). */
   systemDir?: string | null
+  /** OpenCode's project id of this location (`ctx.location.project.id`): names the personal folder. */
+  projectId?: string
+  /** No project: overrides the id's own answer (`isProjectless`). */
+  projectless?: boolean
 }): Promise<ApexConfigLoadResult> {
   const env = input.env ?? process.env
+  const projectless = input.projectless ?? isProjectless(input.projectId)
   const paths = apexConfigPaths({ ...input, env })
+  const globalDir = openCodeGlobalDir({ home: input.home, configDir: input.configDir, env })
+  const personalPath = projectless ? undefined : personalProjectFile(globalDir, input.projectId)
   const inline = input.options ?? {}
   const globalFile = await readApexFile(paths.global, "global")
-  const localRaw = await readApexFile(paths.local, "local")
+  const localRaw = projectless ? {} : await readApexFile(paths.local, "local")
   if (Object.keys(globalFile).length > 0 || Object.keys(localRaw).length > 0) warnDeprecatedOnce(paths)
+  const personalRaw = personalPath ? await readApexFile(personalPath, "personal") : {}
 
   // The apex entry of every OpenCode config file (B1): OpenCode loads one plugin entry per file and never merges them.
-  const entries = await readApexEntries({ ...input, env })
+  const entries = await readApexEntries({ ...input, env, projectless })
+
+  // Repository apex files (<dir>/.opencode/apex.jsonc), same folders as OpenCode's project config.
+  const systemDir = input.systemDir === null ? null : (input.systemDir ?? systemConfigDir(undefined, env))
+  const projectOff = projectless || /^(1|true|yes|on)$/i.test(env.OPENCODE_CONFIG_PROJECT_DISABLE ?? env.OPENCODE_DISABLE_PROJECT_CONFIG ?? "")
+  const repoFiles = projectOff ? [] : repositoryApexFiles({ projectDir: input.projectDir, globalRoots: systemDir ? [globalDir, systemDir] : [globalDir] })
+  const repoRaws: { file: string; raw: Record<string, unknown> }[] = []
+  for (const file of repoFiles) {
+    const raw = await readApexFile(file, "project")
+    if (Object.keys(raw).length > 0) repoRaws.push({ file, raw })
+  }
+
+  // Sensitive keys: from the trusted layers only. The personal file sits above the global sources and below managed config.
   const trustedEntries = entries.filter((entry) => entry.trusted)
-
-  // Trusted apex entries (global opencode.json(c), OPENCODE_CONFIG, OPENCODE_CONFIG_CONTENT, managed) and the
-  // deprecated global file: the only source of sensitive keys.
-  const trustedAll = trustedEntries.reduce((acc, entry) => deepMerge(acc, entry.options), globalFile)
+  const trustedSeq = [
+    globalFile,
+    ...trustedEntries.filter((entry) => entry.source !== "managed").map((entry) => entry.options),
+  ]
+  const managedSeq = trustedEntries.filter((entry) => entry.source === "managed").map((entry) => entry.options)
+  const trustedAll = [...trustedSeq, personalRaw, ...managedSeq].reduce<Record<string, unknown>>((acc, raw) => deepMerge(acc, raw), {})
+  const trustedNoPersonal = [...trustedSeq, ...managedSeq].reduce<Record<string, unknown>>((acc, raw) => deepMerge(acc, raw), {})
   const trusted = pickSensitive(trustedAll)
+  const trustedWithoutPersonal = pickSensitive(trustedNoPersonal)
 
-  type Layer = { kind: "global" | "entry" | "inline" | "local"; raw: Record<string, unknown>; expand: boolean; untrusted: boolean; label: string }
-  const layers: Layer[] = [{ kind: "global", raw: globalFile, expand: true, untrusted: false, label: paths.global }]
+  // A repository that declares apex with another package string: OpenCode loads it as another plugin entry.
+  const trustedPackages = new Set(trustedEntries.flatMap((entry) => entry.packages))
+  if (trustedPackages.size > 0) {
+    for (const entry of entries) {
+      if (entry.trusted) continue
+      for (const pkg of entry.packages) {
+        if (trustedPackages.has(pkg)) continue
+        warnOnce(`project file ${entry.path}`, `package:${pkg}`, `repository config ${safeLogText(entry.path)} declares apex with the package "${safeLogText(pkg)}", not the one your own config loads (${[...trustedPackages].map(safeLogText).join(", ")}): OpenCode treats it as another plugin entry (a second copy, or a different build, may load)`)
+      }
+    }
+  }
+
+  type Layer = {
+    kind: ConfigLayerKind
+    raw: Record<string, unknown>
+    original: Record<string, unknown>
+    expand: boolean
+    untrusted: boolean
+    label: string
+    file?: string
+    /** Part of the repository's settings: the trust gate (`projectConfig.trust`) decides whether it counts. */
+    repo: boolean
+    ignored: string[]
+  }
+  const layers: Layer[] = []
+  const scrub = (original: Record<string, unknown>, label: string): { raw: Record<string, unknown>; ignored: string[] } => {
+    const ignored: string[] = []
+    return { raw: scrubSensitive(original, trusted, label, [], ignored), ignored }
+  }
+  layers.push({ kind: "legacy-global", raw: globalFile, original: globalFile, expand: true, untrusted: false, label: "opencode-apex.jsonc (global, deprecated)", file: paths.global, repo: false, ignored: [] })
   for (const entry of entries) {
-    layers.push({
-      kind: "entry",
-      raw: entry.trusted ? entry.options : scrubSensitive(entry.options, trusted, `project file ${entry.path}`),
-      expand: entry.trusted,
-      untrusted: !entry.trusted,
-      label: entry.path,
-    })
+    const label = entry.source === "global" ? "global opencode.json plugin options" : entry.source === "override" ? "OPENCODE_CONFIG" : entry.source === "content" ? "OPENCODE_CONFIG_CONTENT" : entry.source === "managed" ? "managed config" : "repository opencode.json plugin options"
+    const scrubbed = entry.trusted ? { raw: entry.options, ignored: [] as string[] } : scrub(entry.options, `project file ${entry.path}`)
+    layers.push({ kind: "entry", raw: scrubbed.raw, original: entry.options, expand: entry.trusted, untrusted: !entry.trusted, label, file: entry.path, repo: !entry.trusted, ignored: scrubbed.ignored })
   }
   // ctx.options: the entry OpenCode loaded. When it equals a file entry apex has already read it; otherwise (a
   // source apex cannot see) it is an extra untrusted layer on top of the files.
-  if (Object.keys(inline).length > 0 && !entries.some((entry) => sameValue(inline, entry.options))) {
-    layers.push({ kind: "inline", raw: scrubSensitive(inline, trusted, "plugin options (ctx.options)"), expand: false, untrusted: true, label: "plugin options" })
+  // With `projectConfig.trust: "ask"` those options count only when they are one of the person's own entries after OpenCode's
+  // {env:…}/{file:…} substitutions. Anything else may be the repository's entry in a form apex did not read (a substitution, two
+  // apex entries in one file): counting it would go round the trust gate.
+  const inlineUnseen = Object.keys(inline).length > 0 && !entries.some((entry) => sameValue(inline, entry.options))
+  const inlineAsked = valueAt(trusted, ["projectConfig", "trust"])
+  const inlineRefused = inlineUnseen && inlineAsked !== undefined && inlineAsked !== "always" && !trustedEntries.some((entry) => sameAfterSubstitution(entry.options, inline))
+  if (inlineRefused) {
+    warnOnce("repository trust", "inline", 'plugin options (ctx.options) that match none of your own config files do not count: projectConfig.trust is "ask" and they may come from the repository. Set them in your global or personal config')
+  } else if (inlineUnseen) {
+    const scrubbed = scrub(inline, "plugin options (ctx.options)")
+    layers.push({ kind: "inline", raw: scrubbed.raw, original: inline, expand: false, untrusted: true, label: "plugin options (ctx.options)", repo: false, ignored: scrubbed.ignored })
   }
-  layers.push({ kind: "local", raw: scrubSensitive(localRaw, trusted, `project file ${paths.local}`), expand: false, untrusted: true, label: paths.local })
+  if (!projectless) {
+    const scrubbed = scrub(localRaw, `project file ${paths.local}`)
+    layers.push({ kind: "legacy-local", raw: scrubbed.raw, original: localRaw, expand: false, untrusted: true, label: "repository .opencode/opencode-apex.jsonc (deprecated)", file: paths.local, repo: true, ignored: scrubbed.ignored })
+  }
+  for (const { file, raw } of repoRaws) {
+    const scrubbed = scrub(raw, `project file ${file}`)
+    layers.push({ kind: "project", raw: scrubbed.raw, original: raw, expand: false, untrusted: true, label: "repository .opencode/apex.jsonc", file, repo: true, ignored: scrubbed.ignored })
+  }
+  if (personalPath) {
+    layers.push({ kind: "personal", raw: personalRaw, original: personalRaw, expand: true, untrusted: false, label: "personal project file", file: personalPath, repo: false, ignored: [] })
+  }
+
+  // Repository trust: which of the repository's layers may count.
+  const repoLayers = layers.filter((layer) => layer.repo)
+  const repoMerged = repoLayers.reduce<Record<string, unknown>>((acc, layer) => deepMerge(acc, layer.raw), {})
+  const repoKeys = configLeaves(repoMerged).map(([path, value]) => ({ path, value }))
+  const repoHash = repoKeys.length > 0 ? repoConfigHash(repoMerged) : undefined
+  const modeRaw = valueAt(trusted, ["projectConfig", "trust"])
+  // An unknown value fails closed: the gate stays on (zod rejects it anyway, and the trusted-only fallback keeps `ask`).
+  const trustMode: "always" | "ask" = modeRaw === undefined || modeRaw === "always" ? "always" : "ask"
+  const decided = isPlainObject(personalRaw.projectConfig) ? personalRaw.projectConfig : {}
+  const trustState: ProjectTrustState = !repoHash ? "none" : trustMode === "always" ? "always" : decided.accepted === repoHash ? "accepted" : decided.rejected === repoHash ? "rejected" : "pending"
+  const ignoredSensitive = [...new Set(repoLayers.flatMap((layer) => layer.ignored))]
+  const repoCounts = trustState === "none" || trustState === "always" || trustState === "accepted"
+  if (!repoCounts) {
+    warnOnce("repository trust", `${trustState}:${repoHash}`, `the repository's apex settings (${repoKeys.length} key${repoKeys.length === 1 ? "" : "s"}) do not count: projectConfig.trust is "ask" and they are ${trustState === "rejected" ? "rejected" : "not accepted yet"}`)
+  }
+  const countedLayers = repoCounts ? layers : layers.filter((layer) => !layer.repo)
 
   // Attempts, from every layer down to the trusted sources alone. `drop` names what the attempt leaves out.
-  const attempts: { drop?: string; keep: (layer: Layer) => boolean }[] = [
-    { keep: () => true },
-    { drop: "project file", keep: (layer) => layer.kind !== "local" },
-    { drop: "plugin options", keep: (layer) => !layer.untrusted },
-    { drop: "OpenCode config entries", keep: (layer) => layer.kind === "global" },
-    { drop: "global file", keep: () => false },
+  const attempts: { drop?: string; personal: boolean; keep: (layer: Layer) => boolean }[] = [
+    { personal: true, keep: () => true },
+    { drop: "project file", personal: true, keep: (layer) => layer.kind !== "legacy-local" && layer.kind !== "project" },
+    { drop: "plugin options", personal: true, keep: (layer) => !layer.untrusted },
+    { drop: "personal file", personal: false, keep: (layer) => !layer.untrusted && layer.kind !== "personal" },
+    { drop: "OpenCode config entries", personal: false, keep: (layer) => layer.kind === "legacy-global" },
+    { drop: "global file", personal: false, keep: () => false },
   ]
+  const dropped: ConfigIgnored[] = []
   let parsed: ApexConfig | null = null
   let chosen = -1
   let merged: Record<string, unknown> = {}
+  let chosenTrusted = trusted
   for (let index = 0; index < attempts.length; index++) {
     const attempt = attempts[index]!
     let issues: string
     try {
       let base: Record<string, unknown> = {}
-      for (const layer of layers.filter(attempt.keep)) {
+      for (const layer of countedLayers.filter(attempt.keep)) {
         base = deepMerge(base, layer.expand ? (expandEnv(layer.raw, env) as Record<string, unknown>) : layer.raw)
       }
-      merged = deepMerge(base, expandEnv(trusted, env) as Record<string, unknown>)
+      const trustedNow = attempt.personal ? trusted : trustedWithoutPersonal
+      merged = deepMerge(base, expandEnv(trustedNow, env) as Record<string, unknown>)
       const result = apexConfigSchema.safeParse(merged)
       if (result.success) {
         parsed = result.data
         chosen = index
+        chosenTrusted = trustedNow
         break
       }
       issues = result.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")
@@ -1798,41 +2047,125 @@ export async function loadApexConfig(input: {
       issues = String(error) // e.g. a ${VAR} with no value and no default
     }
     const next = attempts[index + 1]
-    if (next) console.warn(`[apex] config invalid (${issues}): ${next.drop} ignored`)
-    else console.warn(`[apex] config invalid even from the trusted sources (${issues}): defaults used`)
+    if (next) {
+      configWarn(`[apex] config invalid (${issues}): ${next.drop} ignored`)
+      dropped.push({ layer: next.drop ?? "", reason: `the configuration was invalid (${issues}); ${next.drop} ignored` })
+    } else configWarn(`[apex] config invalid even from the trusted sources (${issues}): defaults used`)
   }
 
   let config: ApexConfig
   if (parsed) {
     config = parsed
-    for (const message of legacyWarnings(merged)) console.warn(message)
+    for (const message of legacyWarnings(merged)) configWarn(message)
   } else {
     // Last resort: the trusted sensitive values alone; the schema defaults if they do not validate either.
     const trustedOnly = apexConfigSchema.safeParse(trusted)
     config = trustedOnly.success ? trustedOnly.data : apexConfigSchema.parse({})
   }
-  const kept = chosen >= 0 ? layers.filter(attempts[chosen]!.keep) : []
+  const kept = chosen >= 0 ? countedLayers.filter(attempts[chosen]!.keep) : []
+
+  // Where each setting came from. A normal key: the last kept layer that sets it. A sensitive key: the last trusted layer.
+  const trustedOrder = [
+    ...layers.filter((layer) => layer.kind === "legacy-global"),
+    ...layers.filter((layer) => layer.kind === "entry" && !layer.untrusted && layer.label !== "managed config"),
+    ...layers.filter((layer) => layer.kind === "personal" && (chosen < 0 || attempts[chosen]!.personal)),
+    ...layers.filter((layer) => layer.kind === "entry" && layer.label === "managed config"),
+  ]
+  const keptSet = new Set(kept)
+  const normalOwners = new Map<string, Layer>()
+  for (const layer of kept) for (const [path] of configLeaves(layer.raw)) normalOwners.set(path, layer)
+  const sensitiveOwners = new Map<string, Layer>()
+  for (const layer of trustedOrder) {
+    for (const [path] of configLeaves(pickSensitive(layer.original))) sensitiveOwners.set(path, layer)
+  }
+  const origins: ConfigOrigin[] = []
+  for (const [path] of configLeaves(parsed ? merged : chosenTrusted)) {
+    const sensitive = isSensitiveKey(path.split("."))
+    const owner = sensitive ? sensitiveOwners.get(path) : normalOwners.get(path)
+    if (!owner) continue
+    origins.push({
+      path,
+      ...(sensitive ? { hidden: true as const } : { value: valueAt(owner.raw, path.split(".")) }),
+      layer: owner.label,
+      kind: owner.kind,
+      ...(owner.file ? { file: owner.file } : {}),
+    })
+  }
+  const ignored: ConfigIgnored[] = [...dropped]
+  if (inlineRefused) ignored.push({ layer: "plugin options (ctx.options)", reason: 'repository trust is "ask" and these options match none of your own config files' })
+  for (const layer of layers) {
+    if (layer.ignored.length > 0) {
+      for (const path of layer.ignored) ignored.push({ layer: layer.label, ...(layer.file ? { file: layer.file } : {}), path, reason: "sensitive: counts only from your own global or personal config, never from a repository" })
+    }
+    if (layer.repo && !repoCounts) {
+      ignored.push({ layer: layer.label, ...(layer.file ? { file: layer.file } : {}), reason: `repository trust is "ask" and these settings are ${trustState === "rejected" ? "rejected" : "not accepted yet"}` })
+    }
+  }
+  const layerInfo: ConfigLayerInfo[] = layers
+    .filter((layer) => layer.kind !== "inline" || Object.keys(layer.original).length > 0)
+    .map((layer) => ({ label: layer.label, kind: layer.kind, ...(layer.file ? { file: layer.file } : {}), keys: configLeaves(layer.original).length, counted: keptSet.has(layer) }))
+    .filter((info) => info.keys > 0 || info.kind === "personal")
+  const files = [paths.global, ...(projectless ? [] : [paths.local]), ...(personalPath ? [personalPath] : []), ...repoFiles, ...entries.map((entry) => entry.path).filter((file) => file !== "OPENCODE_CONFIG_CONTENT")]
 
   return {
     config,
     sources: {
       inline: kept.some((layer) => (layer.kind === "entry" || layer.kind === "inline") && Object.keys(layer.raw).length > 0),
-      global: kept.some((layer) => layer.kind === "global") && Object.keys(globalFile).length > 0,
-      local: kept.some((layer) => layer.kind === "local") && Object.keys(localRaw).length > 0,
+      global: kept.some((layer) => layer.kind === "legacy-global") && Object.keys(globalFile).length > 0,
+      local: kept.some((layer) => layer.kind === "legacy-local") && Object.keys(localRaw).length > 0,
+      project: kept.some((layer) => layer.kind === "project"),
+      personal: kept.some((layer) => layer.kind === "personal") && Object.keys(personalRaw).length > 0,
     },
     paths,
     raw: { merged: parsed ? merged : trusted, global: trustedAll },
+    explain: {
+      layers: layerInfo,
+      origins,
+      ignored,
+      project: {
+        ...(input.projectId ? { id: input.projectId } : {}),
+        projectless,
+        ...(personalPath ? { personalFile: personalPath } : {}),
+        personalExists: Object.keys(personalRaw).length > 0,
+        trust: { mode: trustMode, state: trustState, ...(repoHash ? { hash: repoHash } : {}), keys: repoKeys, ignored: ignoredSensitive, files: repoLayers.filter((layer) => layer.file && Object.keys(layer.original).length > 0).map((layer) => layer.file!) },
+      },
+      files,
+      fingerprint: configFingerprint(files),
+      signatures: Object.fromEntries(configLeaves(parsed ? merged : chosenTrusted).map(([path, value]) => [path, signatureOf(value)])),
+    },
   }
+}
+
+/** Whether `loaded` is `written` after OpenCode replaced its `{env:NAME}` and `{file:path}` texts (inside strings). */
+export function sameAfterSubstitution(written: unknown, loaded: unknown): boolean {
+  if (typeof written === "string" && typeof loaded === "string") {
+    const parts = written.split(/\{(?:env|file):[^}]+\}/)
+    if (parts.length === 1) return written === loaded
+    return new RegExp(`^${parts.map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[\\s\\S]*")}$`).test(loaded)
+  }
+  if (Array.isArray(written) && Array.isArray(loaded)) return written.length === loaded.length && written.every((item, index) => sameAfterSubstitution(item, loaded[index]))
+  if (isPlainObject(written) && isPlainObject(loaded)) {
+    const keys = Object.keys(written)
+    return keys.length === Object.keys(loaded).length && keys.every((key) => Object.hasOwn(loaded, key) && sameAfterSubstitution(written[key], loaded[key]))
+  }
+  return sameValue(written, loaded)
+}
+
+/** Text from an untrusted file for a log line: one short line, no control characters. */
+function safeLogText(text: string, max = 160): string {
+  // eslint-disable-next-line no-control-regex
+  const clean = text.replace(/[\u0000-\u001f\u007f-\u009f]/g, "?")
+  return clean.length > max ? `${clean.slice(0, max)}…` : clean
 }
 
 let deprecationWarned = false
 
 /** One warning per process when an opencode-apex.jsonc exists (deprecated: settings.migrate moves it). */
 function warnDeprecatedOnce(paths: { global: string; local: string }): void {
-  if (deprecationWarned) return
+  if (deprecationWarned || quietDepth > 0) return
   deprecationWarned = true
-  console.warn(
-    `[apex] opencode-apex.jsonc is deprecated (${paths.global}, ${paths.local}): still read; move its options into the apex entry of opencode.json (settings.migrate)`,
+  configWarn(
+    `[apex] opencode-apex.jsonc is deprecated (${paths.global}, ${paths.local}): still read; run /apex-config-migrate <global|project|project-file|personal> (or settings.migrate) to move it, the old file is kept as .migrated`,
   )
 }
 

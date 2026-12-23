@@ -4,7 +4,7 @@
  * write reply means) is in gui/settings-model.ts, which the Desktop page shares; this file draws it and calls the
  * apex-ui RPC (rpc-ui.ts).
  *
- *   - ↑↓ / j k move · enter edit · / filter · c clear the filter · s scope (global, project) · r reload · esc back.
+ *   - ↑↓ / j k move · enter edit · / filter · c clear the filter · s scope (global, project, personal) · r reload · esc back.
  *   - A sensitive change comes back `pending`: a confirm dialog lists it, then `settings.confirm` or `settings.cancel`.
  *     The nonce is a local of that flow. The page state and the toasts never hold it, or any value.
  *   - A key that needs a restart says so in its line and in the result.
@@ -210,7 +210,7 @@ export function setupSettings(ctx: Context): () => void {
     }
 
     const switchScope = () => {
-      const next: SettingsScope = scope() === "global" ? "project" : "global"
+      const next: SettingsScope = scope() === "global" ? "project" : scope() === "project" ? "personal" : "global"
       setScope(next)
       setCursor(undefined)
       void load(next)

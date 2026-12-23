@@ -5,6 +5,25 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.15] — 2026-12-23
+
+Per-project configuration and repository trust. Additive: a 2.4.14 setup behaves the same, and a repository that configures apex today keeps working unless `projectConfig.trust` is set to `ask`. The layers, the ignored sensitive keys and the trust form were checked live on OpenCode 2.6.7; the personal scope of the settings page and the project-only skills are covered by tests only.
+
+### Added
+- **Personal per-project layer**: `<global dir>/project/<id>/apex.jsonc` (same `<id>` as OpenCode's `project_overlay`, read with the flag off, optional). It is your own file, so sensitive keys count there.
+- **Layered merge, key by key**, read by apex itself: personal > repository (`.opencode/apex.jsonc`, then apex options inline in the repo's `opencode.json`) > global plugin options > defaults. Sensitive keys: personal > global > defaults; a repository never counts, with one warning naming the keys (never values). Lists are replaced. Works when global and repo both declare apex (one file wins in OpenCode; apex still sees the global options) and warns when the repo's entry changes apex's `package`.
+- **Repository trust** (`projectConfig.trust: "ask" | "always"`, default `always`; global/personal only). With `ask`, a repository's apex settings do not count until you accept a native form listing its keys (values escaped and cut); the answer is saved with a hash in your personal file and a changed config asks again. Never blocks startup or a turn; headless means not accepted. Limit: accepting applies at the next apex load.
+- **Project-only learned skills**: a skill the librarian marks `scope: "project"` goes to `<global dir>/project/<id>/skills/`; apex loads it itself with `project_overlay` off. Existing skills are not moved. Limit: not covered by archive, usage, pin or promote.
+- **`opencode-apex.jsonc` migration**: `/apex-config-migrate global|project|project-file|personal` (RPC `settings.migrate`), with the old file renamed to `.migrated` and a `.apex.bak` of the target; only when you run it. One log line says a legacy file exists.
+- **See where a value comes from**: `/apex-config` and RPC `settings.explain` list every non-default setting with its layer (sensitive values hidden), what was ignored and why, and whether files changed since apex loaded. The settings page and TUI can save to a new **personal** scope (comments and `.apex.bak` kept; applies after a restart: nothing reloads on that file).
+- No project (`experimental.no_project`, scratch folders): no personal file, no repository layer, no project skills; no crash.
+
+### Limits and notes
+- Editing the personal file while OpenCode runs does not change the running apex; `/apex-config` says so. Restart, or `POST /api/location/reload`.
+- Not marked sensitive (would change 2.4.14 repo setups): `events.subscriptions`, `agents.*.promptAppend`, `swarm.house/tiers/agents`, `modules.swarm`, `modules.idleCompact`/`idleCompact.*`, `modules.agentRequest`, `modules.ui`, `workbench.enabled`, `voice.enabled`, `tour.model`. Flagged in the trust form; for the maintainer to decide in 2.5.
+- Clones with the same git remote share one project id, hence one personal folder (OpenCode's own design).
+- Test change: `test/settings-flow.test.ts` pins 11 declared settings RPC methods (was 10).
+
 ## [2.4.14] — 2026-12-23
 
 Secrets. Everything new is opt-in and global config only; a 2.4.13 config behaves the same. Injection and source redaction were checked live on OpenCode 2.6.7. OpenCode reading a mirrored row with `experimental.env_secrets` was not: 2.6.7 does not ship that feature yet.

@@ -25,7 +25,7 @@ import { Plugin } from "@opencode/plugin/effect"
 import { Effect, Stream } from "effect"
 import { homedir } from "node:os"
 import { existsSync } from "node:fs"
-import { apexConfigSchema, loadApexConfig, type ApexConfig } from "./core/config.js"
+import { apexConfigSchema, loadApexConfig, type ApexConfig, type ApexConfigLoadResult } from "./core/config.js"
 import { mapCredentialUse } from "./core/cred-migrate.js"
 import { createCredUi } from "./core/cred-ui.js"
 import { credProxyPort } from "./core/cred-proxy-client.js"
@@ -58,6 +58,9 @@ import { mergeGuardAgents } from "./core/guard.js"
 import { learnBlockers } from "./core/learn-librarian.js"
 import { register as registerBrowser, createDefaultBrowserConfig, type BrowserConfigShape } from "./browser.js"
 import { registerCentralRpc } from "./core/rpc.js"
+import { registerProjectTrust } from "./core/project-trust.js"
+import { rememberLoaded } from "./core/loaded-config.js"
+import { registerConfigCommands } from "./core/config-commands.js"
 import { registerSkills } from "./core/skills.js"
 import { registerHiddenCheckpoint, registerHiddenMessages } from "./core/hidden-messages.js"
 import { registerEphemeralNotes } from "./core/ephemeral-notes.js"
@@ -84,7 +87,7 @@ import { enableStats } from "./core/tour-stats.js"
 const SWARM_SUBAGENTS = SWARM_ROLES.filter((role) => role.mode === "subagent").map((role) => role.id)
 
 // Plugin version
-const VERSION = "2.4.14"
+const VERSION = "2.4.15"
 
 interface ModuleConfigs {
   redact: RedactConfig & { enabled: boolean }
@@ -173,12 +176,14 @@ export default Plugin.define({
           projectDir,
           home,
           options: ctx.options as Record<string, unknown> | undefined,
+          // OpenCode's project id (the personal layer's folder, project_overlay's too); absent on a host that has none.
+          projectId: (ctx.location as { project?: { id?: string } }).project?.id,
         }),
       ).pipe(
         Effect.catch((error) =>
           Effect.logWarning(`[apex] configuration failed, using schema defaults: ${String(error)}`).pipe(
             Effect.andThen(
-              Effect.succeed({
+              Effect.succeed<ApexConfigLoadResult>({
                 config: apexConfigSchema.parse({}) as ApexConfig,
                 sources: { inline: false, global: false, local: false },
                 paths: { global: "", local: "" },
@@ -191,8 +196,11 @@ export default Plugin.define({
       // `swarm.safeDefaults` fills in the settings the person did not set (core/safe-defaults.ts); without it, the config as loaded.
       const validatedConfig = withSafeSettings(loaded.config, loaded.raw)
       yield* Effect.logInfo(
-        `[apex] config: inline=${loaded.sources.inline} global=${loaded.sources.global} local=${loaded.sources.local} · global=${loaded.paths.global} · local=${loaded.paths.local}`,
+        `[apex] config: inline=${loaded.sources.inline} global=${loaded.sources.global} local=${loaded.sources.local} project=${loaded.sources.project ?? false} personal=${loaded.sources.personal ?? false} · global=${loaded.paths.global} · local=${loaded.paths.local}${loaded.explain?.project.personalFile ? ` · personal=${loaded.explain.project.personalFile}` : ""}${loaded.explain?.project.projectless ? " · no project" : ""}`,
       )
+
+      // What this load read, for settings.explain ("changed since load", core/loaded-config.ts).
+      if (loaded.explain) rememberLoaded(projectDir, { fingerprint: loaded.explain.fingerprint, signatures: loaded.explain.signatures, at: Date.now() })
 
       // The workbench of this instance: its switch and settings come from this loaded config only (never a global).
       const workbench = workbenchInstance(validatedConfig)
@@ -208,6 +216,21 @@ export default Plugin.define({
       if (moduleConfigs.advisor.enabled && (validatedConfig.advisor?.learn?.enabled ?? true)) {
         for (const warning of learnBlockers(moduleConfigs.guard, validatedConfig.advisor?.learn?.wiki?.dir ?? defaultWikiDir())) console.warn(`[apex.learn] ${warning}`)
       }
+
+      // Repository trust (projectConfig.trust: "ask"): the repository's settings do not count until the person accepts them.
+      // The question runs in the background, on the first session of this location; nothing waits for the answer.
+      const repoTrust = loaded.explain?.project.trust
+      const personalFile = loaded.explain?.project.personalFile
+      if (repoTrust?.state === "pending") {
+        if (personalFile) {
+          yield* isolate("project trust", registerProjectTrust(ctx, { trust: repoTrust, personalFile, directory: projectDir }))
+        } else {
+          yield* Effect.logWarning("[apex] repository trust: this project has no usable id, so no answer can be recorded; the repository's settings do not count")
+        }
+      }
+
+      // /apex-config (where each setting comes from) and /apex-config-migrate (the obsolete opencode-apex.jsonc files).
+      yield* isolate("config commands", registerConfigCommands(ctx, { directory: projectDir }))
 
       // --- Bus: feed OpenCode events into the apex event buffer ---
       yield* ctx.event.subscribe().pipe(
