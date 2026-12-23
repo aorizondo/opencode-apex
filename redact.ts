@@ -45,6 +45,10 @@ export let redactHandler:
  */
 export let outboundRedact: ((text: string) => string | undefined) | null = null
 
+/** Is redaction on and in strict mode in this process? (2.4.14: the env injection needs it; `warn` leaves values in the clear.) */
+let protecting = false
+export const redactProtects = (): boolean => protecting
+
 export function createDefaultRedactConfig(): RedactConfig & { enabled: boolean } {
   return {
     enabled: true,
@@ -57,6 +61,7 @@ export function createDefaultRedactConfig(): RedactConfig & { enabled: boolean }
     suffix: "]",
     key: "",
     restore: { toolInput: true },
+    source: { enabled: false, incremental: true },
   }
 }
 
@@ -113,6 +118,7 @@ export function register(
   config: RedactConfig & { enabled?: boolean },
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
+    protecting = config.enabled === true && config.mode === "strict"
     if (!config.enabled) {
       // Module off: no hook rewrites messages (that was the cost in large sessions). Text that apex itself sends out
       // (a reply read aloud by a speech model, credential titles) is still redacted: the engine is compiled on first

@@ -5,6 +5,9 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+### Added
+- **Shell injection of .kdbx secrets** (`cred.env.inject`, opt-in, global config only, needs `cred.kdbx.enabled`). An entry with a custom field `apex:env` (the variable name) is put into the environment of the agent's shell commands, whatever its kind; the prompt lists only the names (`<env-secrets>`). Only the agent's own `shell` tool commands are injected (the `create.before` hook fires for every shell, so apex pairs it with the tool's `execute.before`); the person's `!command`, automations, other plugins and plan checks get nothing. Nothing is injected with a locked store, with redaction off or in `warn` mode, or when OpenCode's own `env_secrets` flag is on. A variable already in the environment is never replaced; dangerous names (`PATH`, `LD_*`, `NODE_OPTIONS`, `BASH_ENV`, `HOME`, …) are refused; values under 4 characters are not injected. Every injected value is registered with the redactor first. Limits: a plugin that rewrites the command between the two hooks defeats the pairing (no injection); OpenCode's raw shell output file keeps the value in plain text.
+
 ## [2.4.13] — 2026-12-23
 
 The swarm can fan work out from a Code Mode script. Everything new is opt-in under `swarm.fanout` (global config only, default off); a 2.4.12 config behaves the same and no prompt or tool list changes while it is off. Checked live on OpenCode 2.6.7 (apex_agent, apex_worker, lanes, abort and the join order); `apex_llm` could only be checked up to the host's own answer, because the free gateway refuses direct generations.

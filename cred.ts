@@ -26,6 +26,11 @@ import { inferKind, type KdbxEntryRecord, type KdbxStore } from "./core/kdbx.js"
 import { emit as busEmit } from "./core/bus.js"
 import type { CredConfig } from "./core/config.js"
 import { gaugeStat } from "./core/tour-stats.js"
+import { isolate } from "./core/compat.js"
+import { registerEnvInject } from "./core/env-inject.js"
+import { ENV_FIELD } from "./core/env-secrets.js"
+import { redactProtects } from "./redact.js"
+import { createHostFlag } from "./core/host-flag.js"
 
 export type { CredConfig }
 
@@ -42,6 +47,7 @@ export function createDefaultCredConfig(): CredConfigInput {
     group: "credential-use",
     approval: { minutes: 15, uses: 0 },
     mobile: { enabled: true, mode: "fallback", showSeconds: 60 },
+    env: { inject: false, mirror: false },
     kdbx: {
       enabled: false,
       path: DEFAULT_KDBX_PATH,
@@ -184,12 +190,22 @@ export function register(ctx: Plugin.Context, config: CredConfigInput, options: 
     addProjectDirectory(ctx.location?.directory ?? process.cwd())
     const store = createCredStore({ key: resolveKey("").key, minLength: config.minLength })
     const file = config.kdbx?.enabled ? new CredFile(fileConfigOf(config, options.credentialUse)) : null
+    // The file was read and its password resolves: the store is "unlocked" for the env injection and mirror (2.4.14).
+    let unlocked = false
+    // Entries that name an environment variable, read from the file itself: the store's index leaves out an entry whose
+    // secrets are all shorter than `minLength`, and an injected short value must still be injected (and then redacted).
+    let envEntries: CredEntry[] = []
+    const refresh = (kdbx: KdbxStore): number => {
+      envEntries = kdbx.entries().filter((rec) => (rec.fields?.[ENV_FIELD] ?? "").trim() !== "").map(credEntryFromKdbx)
+      return syncKdbxToStore(kdbx, store)
+    }
 
     if (file) {
       // Primera carga del índice; un fallo (fichero ausente, contraseña mal) deja el índice vacío y avisa.
       yield* Effect.promise(async () => {
         try {
-          const count = await file.read((kdbx) => syncKdbxToStore(kdbx, store))
+          const count = await file.read(refresh)
+          unlocked = true
           gaugeStat("cred", "watched", count)
         } catch (error) {
           console.warn(`[apex.cred] cannot read the credential file ${file.path}: ${String((error as Error)?.message ?? error)}`)
@@ -201,9 +217,15 @@ export function register(ctx: Plugin.Context, config: CredConfigInput, options: 
         const previous = new Map<string, CredEntry | undefined>()
         for (const change of changes) if (change.action !== "added") previous.set(change.name, store.get(change.name))
         void file
-          .read((kdbx) => syncKdbxToStore(kdbx, store))
-          .then(() => revokeChangedProxies(previous, store, realPathOf(file.path), options.proxy ?? UNWIRED_PROXY))
-          .catch((error) => console.warn(`[apex.cred] could not refresh the index: ${String((error as Error)?.message ?? error)}`))
+          .read(refresh)
+          .then(() => {
+            unlocked = true
+            return revokeChangedProxies(previous, store, realPathOf(file.path), options.proxy ?? UNWIRED_PROXY)
+          })
+          .catch((error) => {
+            unlocked = false
+            console.warn(`[apex.cred] could not refresh the index: ${String((error as Error)?.message ?? error)}`)
+          })
         emitChanges(changes)
       })
       file.watchFile()
@@ -226,6 +248,18 @@ export function register(ctx: Plugin.Context, config: CredConfigInput, options: 
       // Secretos de /cred (< 1.0) sin KDBX: se siguen redactando, en solo lectura.
       const persisted = yield* ctx.storage.get(STORAGE_KEY)
       if (persisted && typeof persisted === "object") store.load(persisted as Record<string, string>)
+    }
+
+    // 2.4.14, opt-in: entries with an `apex:env` field in the agent's shell commands (core/env-inject.ts).
+    if (file && config.env?.inject) {
+      yield* isolate(
+        "cred.env.inject",
+        registerEnvInject(ctx, {
+          source: { entries: () => envEntries, unlocked: () => unlocked },
+          hostFlag: createHostFlag(ctx, "env_secrets"),
+          redactProtects,
+        }),
+      )
     }
 
     // Varias ubicaciones pueden vivir en el mismo proceso: cada una aporta su almacén (H2).

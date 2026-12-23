@@ -317,6 +317,41 @@ hostname, or a segment of the home or project directory (masking it would break 
 still works as a credential. A match that is a whole path segment and reads like a name is also left
 readable; see [REDACT.md](REDACT.md#markers-never-break-paths).
 
+## Environment variables for shell commands (2.4.14, opt-in)
+
+An entry names an environment variable with a custom field called `apex:env` (plain, not protected; add it in
+KeePassXC, or it arrives with the [mirror](#mirror-with-opencodes-env_secret-table-2414-opt-in) import). The
+variable's value is the entry's first secret: its password, else `value`, else its first protected custom field.
+The entry's kind does not matter (an `ssh` or `database` entry works too).
+
+`cred.env.inject: true` (needs `cred.kdbx.enabled`; global config only) puts every such entry into the
+environment of the **agent's shell commands**. The prompt gets only the names, in an `<env-secrets>` block with
+one line on using `$NAME`; the model never sees a value, and what a command prints comes back through the
+redactor as a `[SECRET:…]` marker.
+
+- **Which shells.** OpenCode's `create.before` shell hook fires for every command it starts: the agent's `shell`
+  tool (also inside Code Mode, in the background and in subagents), the person's `!command`, an automation's
+  shell action, and anything calling `POST /shell`. The hook says nothing about who asked, so apex pairs it with
+  the `shell` tool's `execute.before` hook (which has the command text) and injects only into a command it
+  recognises as the agent's. The person's terminal, automations and other plugins get nothing. Plan checks
+  (`plan.checks`) call the shell tool's own `execute` directly, skip the tool hooks, and are not injected.
+  Limits: another plugin that rewrites the command between the two hooks makes the pairing fail (nothing is
+  injected and `$NAME` is empty); a command the person types with exactly the text of one the agent is starting in
+  the same few milliseconds could take its place.
+- **Nothing is injected** when the store is locked (file unreadable or password unresolved: apex never asks
+  from inside the hook), when redaction is off or in `warn` mode (an injected value would come back in the clear;
+  the log says so once), or when OpenCode's own `experimental.env_secrets` flag is on (it injects its own table).
+- A variable the command's environment already has is never replaced. Refused names: `PATH`, `HOME`, `USER`,
+  `SHELL`, `IFS`, `BASH_ENV`, `ENV`, `NODE_OPTIONS`, `NODE_PATH`, `PYTHONPATH`, `RUBYOPT`, `GIT_SSH_COMMAND`,
+  `LD_*`, `DYLD_*`, `BASH_FUNC_*`, `OPENCODE_*`, `APEX_*` and a few more (`core/env-secrets.ts`). Names must be
+  uppercase POSIX names, as in OpenCode. Values shorter than 4 characters are not injected, and two entries
+  naming the same variable: the first by title wins.
+- Every injected value is registered with the redactor (the same registry as a revealed value, any length from
+  4 characters, plus its URL, base64, hex and JSON forms) before it enters an environment.
+- **Where the value still is in plain text:** the command's environment (`env`, `/proc`) while it runs, and
+  OpenCode's raw shell output file under its data directory (the model only gets the redacted result). With
+  [redact.source.enabled](REDACT.md#redaction-at-the-source-2414-opt-in) the stored result is clean as well.
+
 ## Events
 
 `credentials.changed` is emitted on the apex bus for every change, from apex or from outside the
