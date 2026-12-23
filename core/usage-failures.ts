@@ -92,6 +92,8 @@ const SECRET_PAIR =
  *  must start with a capital after a lower-case prefix and `monkey=` stays as it is. */
 const SECRET_CAMEL =
   /\b[a-z][a-zA-Z0-9]*(Token|Secret|Password|Passwd|Pwd|Pass|Key|ApiKey|Apikey|Authorization|Cookie|Credentials?)["']?\s*[:=]\s*(?:(?:[Bb]earer|[Bb]asic)\s+)?(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s"',;]+)/g
+/** A Cookie or Set-Cookie header: every cookie after it is a secret, so the whole rest of the line goes. */
+const COOKIE_HEADER = /\b(set-cookie|cookie)\s*[:=]\s*[^\r\n]*/gi
 const SECRET_SPACE = /\b(api[-_ ]?key|authorization)\s+\S+/gi
 /** Userinfo password of a URL (`https://user:pass@host`): the password only, user and host stay. */
 const URL_PASSWORD = /(?<=\b[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s:/@]+:)[^\s/@]+(?=@)/.source
@@ -118,6 +120,7 @@ function maskTokens(text: string): string {
 export function msg60(raw: unknown): string {
   if (typeof raw !== "string") return ""
   return maskTokens(raw.slice(0, 1000))
+    .replace(COOKIE_HEADER, (_match, key: string) => `${key}=<redacted>`)
     .replace(SECRET_PAIR, (_match, key: string) => `${key}=<redacted>`)
     .replace(SECRET_CAMEL, (_match, key: string) => `${key}=<redacted>`)
     .replace(SECRET_SPACE, (_match, key: string) => `${key}=<redacted>`)

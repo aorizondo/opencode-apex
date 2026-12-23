@@ -149,6 +149,7 @@ for (const [name, raw, secret] of PAIRS) {
 check("msg60: JSON key kept, value replaced", F.msg60('{"password": "pw9st"}').startsWith('{"password=<redacted>') || F.msg60('{"password": "pw9st"}').includes("password=<redacted>"), F.msg60('{"password": "pw9st"}'))
 check("msg60: \"Missing token\" with no separator unchanged", F.msg60("Missing token foo") === "Missing token foo", F.msg60("Missing token foo"))
 check("msg60: monkey=ape is not a key pair", F.msg60("monkey=ape") === "monkey=ape", F.msg60("monkey=ape"))
+check("msg60: every cookie of a Cookie header masked", !/AAA|BBB/.test(F.msg60("Cookie: sid=AAA; csrf=BBB")), F.msg60("Cookie: sid=AAA; csrf=BBB"))
 for (const plain of ["keyboard=us", "passage of time", "bypass=on", "turnkey=yes"]) {
   check(`msg60: "${plain}" unchanged`, F.msg60(plain) === plain, F.msg60(plain))
 }
