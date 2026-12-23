@@ -5,7 +5,9 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
-The safe settings come with the plugin, behind one switch. In 2.5.0 they will be on by default.
+## [2.4.8] — 2026-12-23
+
+`swarm.safeDefaults` (opt-in): the permissions worth having come with the plugin, instead of being copied into opencode.json. The advisor and the librarian stay locked even with the guard off.
 
 ### Added
 - `swarm.safeDefaults` (default `false`, global config only: a repository can neither turn it on nor off). With it, every swarm agent asks before `external_directory` (OpenCode's temp dir stays free), before the destructive shell commands (`rm -rf`, `sudo`, `chmod -R`, `chown`, `dd`, `mkfs`, destructive git, `publish`, `docker system prune`, `kill`, `pkill`; the git ones extend `GIT_DESTRUCTIVE`) and before an MCP tool that writes (one rule for all servers: by the verb in the tool's name, since OpenCode does not hand the MCP annotations to plugins; unknown verbs ask; reads are free; apex's own servers are left alone). It only raises `allow` to `ask`. An explicit rule of the person in their global OpenCode config wins; a blanket `shell: allow` does not count. It also fills in, only for the keys the person did not set: `swarm.strictLanes` `true`, `advisor.timeoutMs` 45000, `advisor.conversationMessages` 5, `advisor.actions` `["shell", "execute", "write", "edit", "external_directory"]`. See [docs/SWARM.md](docs/SWARM.md#safe-defaults-swarmsafedefaults-opt-in-in-248).
