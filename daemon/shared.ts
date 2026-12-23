@@ -6,12 +6,29 @@
  * plugin porque OpenCode descarga los plugins tras 60 min sin actividad.
  */
 
-import { homedir } from "node:os"
+import { mkdtempSync } from "node:fs"
+import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
+
+let testHome: string | undefined
+
+/**
+ * Safety net (2.4.15): a test script (`…/test/*.test.ts`) that runs without APEX_DAEMON_HOME must never reach the
+ * user's real daemon directory, whichever test starts a daemon. It gets a private temp dir for the process instead.
+ */
+function guardedTestHome(env: NodeJS.ProcessEnv): string | undefined {
+  if (env !== process.env) return undefined
+  const script = process.argv[1] ?? ""
+  if (!/[\\/]test[\\/][^\\/]+\.test\.[cm]?[jt]s$/.test(script)) return undefined
+  testHome ??= mkdtempSync(join(tmpdir(), "apex-test-daemon-"))
+  return testHome
+}
 
 /** `<XDG_STATE_HOME|~/.local/state>/opencode-apex` (también en Windows, como OpenCode). */
 export function daemonHome(env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
   if (env.APEX_DAEMON_HOME && env.APEX_DAEMON_HOME.length > 0) return env.APEX_DAEMON_HOME
+  const guarded = guardedTestHome(env)
+  if (guarded) return guarded
   const base = env.XDG_STATE_HOME && env.XDG_STATE_HOME.length > 0 ? env.XDG_STATE_HOME : join(home, ".local", "state")
   return join(base, "opencode-apex")
 }
