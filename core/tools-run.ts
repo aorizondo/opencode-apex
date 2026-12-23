@@ -23,6 +23,7 @@ import type { Scope } from "effect"
 import { Tool } from "@opencode/plugin/effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import type { EventsToolsConfig } from "./config.js"
+import { ensureArchived } from "./quiet-sessions.js"
 
 export const RUNNER_AGENT_ID = "apex-runner"
 const RUNNER_SESSION_KEY = "apex:tools:runnerSession"
@@ -105,12 +106,17 @@ export function makeToolsRunner(ctx: Plugin.Context, config: ToolsRunConfig) {
       const stored = await Effect.runPromise(ctx.storage.get(RUNNER_SESSION_KEY)).catch(() => undefined)
       if (typeof stored === "string" && stored.length > 0) {
         const alive = await Effect.runPromise(ctx.session.get({ sessionID: stored as never })).catch(() => undefined)
-        if (alive) return stored
+        if (alive) {
+          await ensureArchived(ctx, stored)
+          return stored
+        }
       }
       const created = await Effect.runPromise(
         ctx.session.create({ title: "apex · tools.run", agent: RUNNER_AGENT_ID as never }),
       )
       await Effect.runPromise(ctx.storage.set(RUNNER_SESSION_KEY, created.id as never)).catch(() => undefined)
+      // Never prompted, only a holder for the tool context: out of the session list from the start.
+      await ensureArchived(ctx, created.id as string)
       return created.id as string
     })().finally(() => {
       creating = null

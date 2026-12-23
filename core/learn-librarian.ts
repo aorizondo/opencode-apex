@@ -33,6 +33,8 @@ import type { SwarmState } from "./model-tiers.js"
 import { nativeAsks } from "./native-tools.js"
 import { pluginLog } from "./plugin-log.js"
 import { existsSync, mkdirSync, writeFileSync } from "node:fs"
+import { ensureHelperDirectory } from "./helper-dir.js"
+import { ensureArchived } from "./quiet-sessions.js"
 import { join } from "node:path"
 import { Effect } from "effect"
 import type { Scope } from "effect"
@@ -371,11 +373,8 @@ async function getOrCreateLibrarianSessionOnce(ctx: Plugin.Context, location: st
   // Siempre, también al REUTILIZAR la sesión guardada: vive bajo tmpdir y /tmp se
   // limpia en los reinicios; sin el directorio, OpenCode falla con DirectoryNotFoundError
   // al tocar la sesión (visto en vivo 2026-12-08).
-  try {
-    mkdirSync(location, { recursive: true })
-  } catch {
-    // sin permiso para crearlo: se deja que el error real salga después
-  }
+  // La carpeta compartida por defecto solo si es nuestra (core/helper-dir.ts); una configurada, tal cual.
+  ensureHelperDirectory(location)
   ensureMemoryOptOut(location)
   // Si la sesión guardada se creó con otra huella de prompt (o no tiene huella, registro
   // antiguo), se ROTA: se crea otra y la vieja no se borra.
@@ -421,7 +420,6 @@ async function getOrCreateLibrarianSessionOnce(ctx: Plugin.Context, location: st
     librarianIDs().add(reuse)
     return reuse
   }
-  mkdirSync(location, { recursive: true })
   const created = (await Effect.runPromise(
     ctx.session.create({
       agent: LIBRARIAN_AGENT_ID as never,
@@ -431,6 +429,8 @@ async function getOrCreateLibrarianSessionOnce(ctx: Plugin.Context, location: st
     } as never),
   )) as { id: string }
   librarianIDs().add(created.id)
+  // Archivada desde que nace: no sale en la lista entre la creación y el primer prompt.
+  await ensureArchived(ctx, created.id)
   await Effect.runPromise(ctx.storage.set(LIBRARIAN_SESSION_KEY, { sessionID: created.id, promptHash: fingerprint, passes: options.pass ? 1 : 0 } as never))
   if (previous) pluginLog("info", `librarian session rotated: ${previous} → ${created.id} (${reason})`)
   return created.id

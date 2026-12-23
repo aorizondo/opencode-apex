@@ -87,14 +87,15 @@ the original permission is left untouched: you get the normal prompt.
   a title. Every permission evaluation refreshes the title — even when the verdict is served
   from the 10-minute decision cache — so a rename is picked up on the very next permission
   prompt, with no model round trip.
-- **Archived automatically.** It would otherwise clutter the desktop app's session list — you
+- **Archived automatically, before every prompt.** It would otherwise clutter the desktop app's session list — you
   never need to open it by hand. It still exists and is still a real audit trail; it just
-  doesn't show up in the default list. (If you want to see it, unarchive it; the distinctive
-  title makes it identifiable in any view.)
+  doesn't show up in the default list. apex archives it when it creates it and right before each
+  request, and waits for that to finish; if the archive fails it is logged once and the request goes on.
+  (If you want to see it, unarchive it; the distinctive title makes it identifiable in any view.)
 - **Marked read and archived after every pass.** Every request runs a turn in the advisor session, and the
   app would flag each one as unread. When that turn ends, whatever the result (an answer, a model failure,
-  a turn without a decision, or an interrupt), apex marks the session read and archives it again (a prompt
-  unarchives it). The librarian's sessions get the same treatment after each pass. Their phone pushes are
+  a turn without a decision, or an interrupt), apex marks the session read and archives it again (OpenCode 2.6 does not unarchive on a
+  prompt; older versions did). The librarian's sessions get the same treatment after each pass. Their phone pushes are
   skipped too, except for a form or permission that needs you. Off with `markRead: false` (the push skip
   stays). The plugin API has no call for this, so apex uses its own server's HTTP API with the service
   password, read in-process.
@@ -131,7 +132,7 @@ The advisor module is **on by default** (`modules.advisor`). Set `"advisor": fal
   "evaluate": "ask-only",           // "ask-only" | "all" (every tool call — much slower)
   "timeoutMs": 10000,               // wait this long for an answer, then leave the permission as it was
   "actions": [],                    // tool names to judge; empty = all
-  "location": "",                   // advisor session directory; empty = <tmp>/opencode-apex-advisor
+  "location": "",                   // advisor session directory; empty = <tmp>/opencode/apex-<uid>/helpers (shared with the librarian)
   "processContext": true,           // describe the processes a kill/pkill/killall would hit (Linux)
   "conversationContext": true,      // include your last chat messages — see below
   "conversationMessages": 10,       // how many of your messages to include (block ≤ 2000 chars, ≤ 400 per message)
@@ -591,7 +592,10 @@ conversations.
   add this to `~/.hindsight/coding-agent.json`, keyed by prefix (replace `<uid>` with your user ID):
 
   ```jsonc
-  "paths": { "/tmp/opencode-apex-<uid>": { "disabled": true, "retainSessions": false } }
+  "paths": {
+    "/tmp/opencode/apex-<uid>": { "disabled": true, "retainSessions": false },
+    "/tmp/opencode-apex-<uid>": { "disabled": true, "retainSessions": false }   // the folders of apex before 2.4.5, if you keep old sessions
+  }
   ```
 
 - That config is read when each location loads. To apply it to locations already loaded, evict
@@ -606,7 +610,7 @@ for its **directory**: the project's `AGENTS.md`, plus files found walking up fr
 advisor that reads your repo's coding rules is slower and gets confused about its job.
 
 That is why apex creates the advisor session in a dedicated directory **outside the
-project** (`advisor.location`, by default `<tmp>/opencode-apex-advisor`):
+project** (`advisor.location`, by default `<tmp>/opencode/apex-<uid>/helpers`, see below):
 
 - ✅ the repository's `AGENTS.md` and its parent directories are not loaded;
 - ✅ being outside your home, the home-directory chain is not walked either;
@@ -615,6 +619,29 @@ project** (`advisor.location`, by default `<tmp>/opencode-apex-advisor`):
 
 Changing `advisor.location` makes apex create a new advisor session. The location is stored
 in the session's `metadata.apexAdvisorLocation`.
+
+### One folder for all helper sessions
+
+The advisor and the librarian share one folder, `<tmp>/opencode/apex-<uid>/helpers` (`<tmp>` is
+`$TMPDIR` or `/tmp`; it is inside OpenCode's own temp dir, `<tmp>/opencode`). OpenCode keeps one
+location per folder, with its own MCP connections, so two folders cost two. Before 2.4.5 each had
+its own (`<tmp>/opencode-apex-<uid>/advisor` and `/librarian`).
+
+- apex creates the folder private (mode 0700) and only when every step of the path is yours: a
+  symlink, a folder of another user, or one open to others is refused (an attacker could otherwise
+  plant a `.opencode/` config in it that OpenCode would read). The helpers then do not run and the
+  log says why. Close the folder or remove it, and they come back.
+- A folder you set (`advisor.location`, `advisor.librarian.location`) wins and is used as is.
+- Nothing tells a helper session apart by its folder: apex reads the session's metadata
+  (`apexAdvisorFor`, `apexLibrarian`), so sessions that live in the old folders are still helpers.
+  Their sessions are not reused: a new advisor and librarian session are created in the shared
+  folder (the old ones stay, archived).
+- The old folders are removed when they are unused: only `<tmp>/opencode-apex-<uid>/advisor` and
+  `/librarian`, real folders of yours, empty (or holding only apex's `.hindsight.json`) and untouched
+  for a day. Anything else in them keeps them.
+- Helper sessions are archived before each prompt, and apex waits for it (an archive failure is
+  logged once and the helper carries on). OpenCode does not unarchive on a prompt, so the session
+  stays out of your list until you unarchive it yourself.
 
 ## Limitations
 

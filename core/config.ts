@@ -549,7 +549,7 @@ const advisorConfigSchema = z.object({
   librarian: z
     .object({
       model: z.union([z.string(), z.array(z.string())]).default("tier:fast"),
-      // Directorio de la sesión del bibliotecario; por defecto <tmpdir>/opencode-apex-<uid>/librarian.
+      // Directorio de la sesión del bibliotecario; por defecto <tmpdir>/opencode/apex-<uid>/helpers (la del advisor, core/helper-dir.ts).
       location: z.string().optional(),
       // Learning passes before the librarian session is replaced by a fresh one (0: never). Context grows with each pass.
       rotateAfterPasses: z.number().int().min(0).default(20),

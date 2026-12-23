@@ -15,8 +15,9 @@
 
 import { singleFlight } from "./single-flight.js"
 import { ensureMemoryOptOut } from "./memory-optout.js"
-import { copyFileSync, mkdirSync, writeFileSync } from "node:fs"
-import { tmpdir, userInfo } from "node:os"
+import { cleanupLegacyHelperDirectories, ensureHelperDirectory, helpersDirectory, isLegacyAdvisorDirectory, isSharedHelpersDirectory } from "./helper-dir.js"
+import { ensureArchived } from "./quiet-sessions.js"
+import { copyFileSync, writeFileSync } from "node:fs"
 import { isAbsolute, join, normalize } from "node:path"
 import { randomUUID } from "node:crypto"
 import { Effect } from "effect"
@@ -71,6 +72,15 @@ export interface AdvisorRequest {
    * se cambia antes de pedir la decisión (ver `applyAdvisorModel`). Ausente = no tocar.
    */
   readonly model?: string
+}
+
+/** Las carpetas de antes de 2.4.5 se limpian una vez por proceso (core/helper-dir.ts). */
+let oldFoldersChecked = false
+function cleanupOldFoldersOnce(): void {
+  if (oldFoldersChecked) return
+  oldFoldersChecked = true
+  const removed = cleanupLegacyHelperDirectories()
+  if (removed.length > 0) pluginLog("info", `[apex] removed unused helper folders from before 2.4.5: ${removed.join(", ")}`)
 }
 
 // ---------------------------------------------------------------------------
@@ -128,37 +138,12 @@ const STORAGE_KEY = (rootID: string) => `apex:advisor:session:${rootID}`
 const MAX_DEPTH = 25
 
 /**
- * Location por defecto de la sesión advisor: un directorio dedicado FUERA del
- * proyecto. La discovery de instrucciones es por location y solo camina el
- * árbol cuando la sesión está dentro del root del proyecto, así que aquí NO se
- * inyecta el AGENTS.md del repo.
+ * Location por defecto de la sesión advisor: un directorio dedicado FUERA del proyecto, el mismo del bibliotecario
+ * (`<tmp>/opencode/apex-<uid>/helpers`, core/helper-dir.ts: una location de OpenCode menos, con sus conexiones MCP).
+ * La discovery de instrucciones es por location y solo camina el árbol cuando la sesión está dentro del root del
+ * proyecto, así que aquí NO se inyecta el AGENTS.md del repo.
  */
-/**
- * Base temporal de las sesiones auxiliares de apex (advisor, bibliotecario), por usuario:
- * en una máquina multiusuario un nombre fijo en /tmp puede ser de otro usuario (colisión
- * o squatting). Sigue fuera de $HOME y del proyecto a propósito (ver arriba), y respeta
- * TMPDIR a través de tmpdir().
- */
-export function apexTmpBase(): string {
-  const who = typeof process.getuid === "function" ? String(process.getuid()) : userInfo().username.replace(/[^\w.-]/g, "_")
-  return join(tmpdir(), `opencode-apex-${who}`)
-}
-
-export const DEFAULT_ADVISOR_LOCATION = join(apexTmpBase(), "advisor")
-
-/**
- * Archiva la sesión advisor: es ruido en la lista de sesiones de la app de
- * escritorio (una por árbol de sesiones activo) y el usuario nunca necesita
- * abrirla a mano — la auditoría real vive en `apex:auditlog`. Best-effort: un
- * fallo aquí no debe impedir que la petición de permiso siga su curso.
- */
-async function archiveAdvisorSession(ctx: Plugin.Context, sessionID: string): Promise<void> {
-  try {
-    await Effect.runPromise(ctx.session.update({ sessionID: sessionID as never, archived: true } as never))
-  } catch (error) {
-    console.warn(`[apex.advisor] could not archive advisor session: ${String(error)}`)
-  }
-}
+export const DEFAULT_ADVISOR_LOCATION = helpersDirectory()
 
 /** Guarda: ¿esta sesión es una sesión advisor? (nunca se evalúa a sí misma) */
 export function isAdvisorSession(sessionID: string): boolean {
@@ -337,9 +322,9 @@ export function idleMillis(idle: unknown): number | undefined {
 }
 
 /**
- * Marca la sesión advisor como leída (y la vuelve a archivar: cada `session.prompt`
- * la desarchiva). Sin esto, cada permiso deja la sesión advisor "no leída" en la
- * app, avisando de un turno que el usuario no necesita mirar. Best-effort.
+ * Marca la sesión advisor como leída (y la vuelve a archivar, por si un OpenCode anterior a 2.6 la desarchivaba en
+ * cada prompt; en 2.6 el prompt no la desarchiva, ver `ensureArchived`). Sin esto, cada permiso deja la sesión advisor
+ * "no leída" en la app, avisando de un turno que el usuario no necesita mirar. Best-effort.
  */
 export async function markAdvisorSessionRead(ctx: Plugin.Context, sessionID: string, call: ServerCall): Promise<boolean> {
   let idle: number | undefined
@@ -419,7 +404,27 @@ export function isAdvisorDirectory(directory: string | undefined, location?: str
   if (!directory) return false
   const base = advisorDirectory(location).replace(/\/+$/, "")
   const dir = directory.replace(/\/+$/, "")
-  return dir === base || dir.startsWith(`${base}/`)
+  // También la carpeta antigua del advisor (antes de 2.4.5): sus sesiones siguen siendo del advisor.
+  return dir === base || dir.startsWith(`${base}/`) || isLegacyAdvisorDirectory(dir)
+}
+
+/**
+ * ¿Es de una sesión advisor el turno que llega de `directory`? Por la sesión si se conoce; si no (el registro se perdió),
+ * por la carpeta. En una carpeta que solo usan advisors basta la carpeta; en la compartida con el bibliotecario
+ * (`helpersDirectory`) la carpeta no distingue y manda la metadata de la sesión (`apexAdvisorFor`): sin esto, un turno del
+ * bibliotecario contaría como un turno del advisor sin respuesta y abriría el cortacircuitos.
+ */
+export async function isAdvisorTurnByDirectory(
+  ctx: Plugin.Context,
+  sessionID: string,
+  directory: string | undefined,
+  location?: string,
+  isLibrarian: (sessionID: string) => boolean = () => false,
+): Promise<boolean> {
+  if (isAdvisorSession(sessionID)) return true
+  if (isLibrarian(sessionID) || !isAdvisorDirectory(directory, location)) return false
+  if (!isSharedHelpersDirectory(directory)) return true
+  return (await sessionMetadata(ctx, sessionID))?.apexAdvisorFor !== undefined
 }
 
 /**
@@ -468,12 +473,11 @@ async function getOrCreateAdvisorSessionOnce(
   // Siempre, también al REUTILIZAR una sesión cacheada o persistida: el directorio vive
   // bajo tmpdir y /tmp se limpia en los reinicios; sin él, OpenCode falla con
   // DirectoryNotFoundError al tocar la sesión (visto en vivo 2026-12-08 con el bibliotecario).
-  try {
-    mkdirSync(directory, { recursive: true })
-  } catch {
-    // sin permiso: que el error real salga al usar la sesión
-  }
+  // Para la carpeta compartida por defecto, solo si es nuestra (core/helper-dir.ts): si no, lanza y no se crea nada.
+  ensureHelperDirectory(directory)
   ensureMemoryOptOut(directory)
+  // Una vez por proceso: las carpetas de antes de 2.4.5, si están vacías y viejas.
+  cleanupOldFoldersOnce()
 
   // Título actual de la sesión objetivo: puede haber cambiado desde la última
   // vez (el usuario la renombra), así que se lee en cada petición y se
@@ -502,6 +506,8 @@ async function getOrCreateAdvisorSessionOnce(
       } catch {
         info = undefined
       }
+      // Una sesión de la carpeta antigua (antes de 2.4.5) no vale: se rota a la carpeta compartida. La vieja queda
+      // archivada y sigue reconocida como auxiliar por su metadata.
       const storedLocation = info?.metadata?.apexAdvisorLocation
       const valid = Boolean(info?.id && info.agent === ADVISOR_AGENT_ID && (storedLocation === undefined || storedLocation === directory))
       if (!valid) await forgetAdvisorSession(ctx, stored)
@@ -509,8 +515,7 @@ async function getOrCreateAdvisorSessionOnce(
         sessionCache.set(cacheKey, stored)
         advisorSessions.add(stored)
         rememberAdvisorRoot(stored, rootID)
-        // Retrofit: sesiones creadas antes de que existiera el archivado.
-        void archiveAdvisorSession(ctx, stored)
+        // Archivada o no, `ensureArchived` corre antes de cada prompt (esperándola), no aquí.
         // Retrofit del título distintivo (sesiones creadas con "apex advisor" fijo).
         await ensureAdvisorTitle(ctx, stored, rootID, rootTitle)
         return stored
@@ -523,13 +528,6 @@ async function getOrCreateAdvisorSessionOnce(
   } catch {
     // sin sesión persistida válida → se crea
   }
-
-  try {
-    mkdirSync(directory, { recursive: true })
-  } catch {
-    // si no se puede crear, se intenta crear la sesión igualmente
-  }
-
 
   const initialTitle = advisorTitleFor(rootTitle, rootID)
   const created = (await Effect.runPromise(
@@ -547,7 +545,8 @@ async function getOrCreateAdvisorSessionOnce(
   rememberAdvisorRoot(advisorID, rootID)
   titleApplied.set(advisorID, initialTitle)
   await Effect.runPromise(ctx.storage.set(STORAGE_KEY(rootID), { sessionID: advisorID, promptHash: fingerprint } as never))
-  await archiveAdvisorSession(ctx, advisorID)
+  // Archivada desde que nace: no sale en la lista entre la creación y el primer prompt.
+  await ensureArchived(ctx, advisorID)
   if (previous) pluginLog("info", `advisor session rotated: ${previous} → ${advisorID} (prompt changed)`)
   return advisorID
 }
@@ -1119,6 +1118,8 @@ export async function requestAdvisorDecision(
   const text = renderAdvisorRequest(input.template, input, requestID)
 
   try {
+    // Archivada antes del prompt y esperándola: nunca bloquea (un fallo se anota una vez).
+    await ensureArchived(ctx, advisorSessionID)
     // Enviar la petición al advisor (steer: se incorpora al turno en curso;
     // resume: despierta la sesión si está ociosa).
     await Effect.runPromise(

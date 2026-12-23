@@ -35,7 +35,8 @@ import { claimForInstance } from "./core/event-claim.js"
 import { isForeignEvent } from "./events.js"
 import { compactionInstruction, currentMemoryOrders, DEFAULT_MEMORY_TOOLS, DEFAULT_NUDGE, memoryGates, dumpState, takePredumped, dumpText, isMemoryPath, MEMORY_KEY, onMemoryWrite, onToolCall, parcelOf, planNudge, writtenPaths, type MemoryParcel, type NudgeSettings, isMemoryTool, classifyMemoryTool } from "./core/memory-track.js"
 import { defaultWikiDir, isLibrarianSession, LIBRARIAN_AGENT_ID, librarianModelChoice } from "./core/learn-librarian.js"
-import { quietPass } from "./core/quiet-sessions.js"
+import { ensureArchived, quietPass } from "./core/quiet-sessions.js"
+import { helpersDirectory } from "./core/helper-dir.js"
 import { RUNNER_AGENT_ID } from "./core/tools-run.js"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
@@ -49,7 +50,7 @@ import {
   DEFAULT_ADVISOR_REQUEST_TEMPLATE,
   getOrCreateAdvisorSession,
   getSessionTitle,
-  isAdvisorDirectory,
+  isAdvisorTurnByDirectory,
   isAdvisorSession,
   knownAdvisorSession,
   isUnwatchedSession,
@@ -71,7 +72,6 @@ import {
   takeRootActivity,
   advisorRootOf,
   type ServerCall,
-  apexTmpBase,
 } from "./core/advisor-session.js"
 import { registerQueuedPrompts } from "./core/queued-prompts.js"
 import {
@@ -353,12 +353,11 @@ const clip = (text: string, max: number): string => (text.length <= max ? text :
 /** Herramientas que cuentan como respuesta del advisor en su turno. */
 const ADVISOR_TURN_TOOLS: readonly string[] = [ADVISOR_TOOL_NAME, ...ADVISOR_ONLY_TOOLS]
 /**
- * Bibliotecario: sesión fuera del proyecto, como el advisor (sin AGENTS.md del repo).
- * Base por usuario (apexTmpBase) para no chocar con otros usuarios de la máquina;
- * se puede fijar con `advisor.librarian.location`.
+ * Bibliotecario: sesión fuera del proyecto, como el advisor (sin AGENTS.md del repo). Por defecto en la misma carpeta
+ * que el advisor (core/helper-dir.ts: una location de OpenCode menos); se puede fijar con `advisor.librarian.location`.
  */
 const librarianLocation = (configured?: string): string =>
-  configured && configured.trim().length > 0 ? configured.trim() : join(apexTmpBase(), "librarian")
+  configured && configured.trim().length > 0 ? configured.trim() : helpersDirectory()
 
 /** Evento del hook de permisos (forma real del hook `permission.evaluate`). */
 interface PermissionEvaluationEvent {
@@ -663,6 +662,7 @@ export function register(
       breakerOpen: () => advisorBreakerUntil() !== undefined,
       prompt: async (advisorID, text) => {
         try {
+          await ensureArchived(ctx, advisorID)
           await Effect.runPromise(
             ctx.session.prompt({
               sessionID: advisorID as never,
@@ -975,7 +975,8 @@ export function register(
         // persona es de su directorio: las instancias ajenas no lo reclaman. El del advisor es de proceso.
         // También cuenta como turno del advisor el que viene de su directorio, por si el registro se perdió.
         const eventDirectory = (event as { location?: { directory?: string } | null }).location?.directory
-        const advisorTurn = isAdvisorSession(sessionID) || isAdvisorDirectory(eventDirectory, config.location)
+        // En la carpeta compartida con el bibliotecario manda la metadata de la sesión, no la carpeta.
+        const advisorTurn = await isAdvisorTurnByDirectory(ctx, sessionID, eventDirectory, config.location, isLibrarianSession)
         if (!claimForInstance(event, "advisor.turn", { skip: !advisorTurn && isForeignEvent(event as { location?: { directory?: string } | null }, ctx.location.directory) })) return
         if (!advisorTurn) {
           // Trabajo de una sesión de la persona: al cerrar un turno, revisión de fondo si hay señales.
@@ -1140,6 +1141,7 @@ export function register(
         ...(card.summary ? { summary: card.summary.text } : {}),
         gateNote: `${card.hints.count} of ${hints.maxPerSession} used; max ${HINT_MAX_CHARS} chars each`,
       })
+      await ensureArchived(ctx, advisorID)
       const sent = await Effect.runPromise(
         ctx.session.prompt({
           sessionID: advisorID as never,

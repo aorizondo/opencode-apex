@@ -136,11 +136,16 @@ function noted(): Set<string> {
   return (holder[NOTED_KEY] ??= new Set())
 }
 
+/** Escribe `text` una sola vez por `key` y proceso (un fallo que se repite en cada uso no llena el log). */
+export function logOnce(key: string, level: "info" | "warn", text: string): void {
+  if (noted().has(key)) return
+  noted().add(key)
+  pluginLog(level, text)
+}
+
 /** Una función queda apagada en este OpenCode: UNA línea de log por función y proceso, y el resto sigue. */
 export function featureOff(feature: string, reason: string): void {
-  if (noted().has(feature)) return
-  noted().add(feature)
-  pluginLog("warn", `[apex] ${feature} is off: ${reason}`)
+  logOnce(feature, "warn", `[apex] ${feature} is off: ${reason}`)
 }
 
 /**

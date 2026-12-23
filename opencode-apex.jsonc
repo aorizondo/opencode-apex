@@ -352,7 +352,8 @@
   // timeoutMs:  no decision in time → the permission is left as it was (never blocks)
   //             (default 10000)
   // location:   directory of the advisor session. Default: a dedicated one
-  //             OUTSIDE the project (<tmp>/opencode-apex-advisor). Instruction
+  //             OUTSIDE the project (<tmp>/opencode/apex-<uid>/helpers, shared with
+  //             the librarian). Instruction
   //             discovery is per location, so the repo's AGENTS.md is not
   //             injected. (The global AGENTS.md in ~/.config/opencode always applies.)
   // actions:    filter by tool name (empty = all)

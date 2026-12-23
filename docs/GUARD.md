@@ -247,7 +247,7 @@ last 6 (most recent first):
 
 - **Lifetime.** The report lives in memory only, and is shared by the whole OpenCode process
   (`Symbol.for("apex.guard.report.v1")`). OpenCode loads the plugin once per directory: the
-  advisor runs in another one, `<tmp>/opencode-apex-advisor`. With per-module state, the hook
+  advisor runs in another one, `<tmp>/opencode/apex-<uid>/helpers`. With per-module state, the hook
   of one instance would record decisions where the tool of another never looks, and the
   report would come out empty while the guard was working.
 - **Trace.** Set `APEX_GUARD_TRACE=1` to also print every decision to the server console.
