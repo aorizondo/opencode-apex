@@ -3,7 +3,8 @@
  * stop the strip from reading. Pure: no host, no audio.
  * Run: bun test/wb-voice-model.test.ts
  */
-import { BASE64_ALPHABET, base64Decoder, lastSpokenText, modelReadOf, partOf, pickSystemVoice, playableMime, readingTitle, readProgress, resumeAt, selectionIn, speakOptions, speechChunks, statusRetrySeconds, ttsOn, voiceAccepted, wavFrom, wavInfo } from "../gui/voice-model.js"
+import { BASE64_ALPHABET, base64Decoder, lastSpokenText, modelReadOf, partOf, pickSystemVoice, playableMime, readingTitle, readProgress, resumeAt, selectionIn, selectionToRead, speakOptions, speechChunks, statusRetrySeconds, ttsOn, voiceAccepted, wavFrom, wavInfo } from "../gui/voice-model.js"
+import { voiceWord } from "../gui/voice-text"
 
 let passed = 0
 let failed = 0
@@ -173,6 +174,13 @@ console.log("pause and resume, selected text")
   const message = "Haz un **deploy** del [backend](https://x.dev/a) y mira `voz-local`.\n\n- Listo, ¿sí?"
   check("selection: matches across markdown and lines", selectionIn("deploy del backend y mira voz-local.\nListo", message))
   check("selection: text from another place is refused", !selectionIn("contraseña", message) && !selectionIn("", message) && !selectionIn(" ** ", message))
+  const turns = [{ role: "user", text: "Hola, mira esto" }, { role: "assistant", text: message }, { role: "assistant", text: "Otra **respuesta**" }]
+  const now = 1_000_000_000
+  check("icon: selected text of any turn is read, not the last reply", selectionToRead("deploy del backend", turns, undefined, now) === "deploy del backend" && selectionToRead("mira esto", turns, undefined, now) === "mira esto")
+  check("icon: a selection from elsewhere, or none, leaves the last reply", selectionToRead("contraseña", turns, undefined, now) === "" && selectionToRead("", turns, undefined, now) === "")
+  check("icon: the same selection can be read again at once, not much later", selectionToRead("mira esto", turns, { text: "mira esto", at: now - 5000 }, now) === "mira esto" && selectionToRead("mira esto", turns, { text: "mira esto", at: now - 600_000 }, now) === "")
+  check("icon: a new selection counts whatever was read before", selectionToRead("Otra respuesta", turns, { text: "mira esto", at: 0 }, now) === "Otra respuesta")
+  check("words: Spanish interface, English for the rest", voiceWord("es", "stop") === "Detener" && voiceWord("es-MX", "stop") === "Detener" && voiceWord("en", "stop") === "Stop" && voiceWord("de", "stop") === "Stop")
   check("title: markdown out, cut at a word", readingTitle("## Hola **mundo**\n```js\nx\n```\nque tal", 12) === "Hola mundo…", readingTitle("## Hola **mundo**\n```js\nx\n```\nque tal", 12))
   check("progress: parts and the fraction of the current one", readProgress(1, 4, 0.5) === 0.375 && readProgress(0, 0, 1) === 0 && readProgress(9, 4, 1) === 1)
   check("part: an error keeps its code", JSON.stringify(partOf({ error: "x", code: "gone" })) === JSON.stringify({ error: "x", code: "gone" }))

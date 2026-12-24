@@ -142,9 +142,12 @@ Needs `workbench.enabled` and `voice.enabled`. The voice strip sits in the Deskt
   the key comes from an apex credential (`voice.stt.credential`). `local-whisper` runs on the daemon; see
   [Local speech](#local-speech). Clips are capped at 24 s (the daemon's request size); a longer `voice.maxSeconds` is clamped.
 - **Reader controls**: while a reply is read, the icon next to the mic pauses and resumes it, and a small drawer above it
-  shows the text, the progress, pause/resume and stop. On Linux, **Read selection aloud** in a message's right-click menu
-  reads only the selected text (through `wl-paste`, `xclip` or `xsel`; text that is not part of that message is ignored).
-- **Read-aloud**: the **Read aloud** item in an assistant message's menu, or the icon next to the mic in the composer. Code blocks are
+  shows the text, the progress, pause/resume and stop. On Linux, with text of the
+  conversation selected, the icon reads only that text (without a selection, the last reply), and so does **Read selection
+  aloud** in a message's right-click menu; **Read whole message aloud** reads all of it. apex asks the desktop for the
+  selection (`wl-paste`, `xclip` or `xsel`) and ignores text from anywhere else. The desktop remembers a selection after it
+  is gone from the screen: one the icon already read counts again for 2 minutes. These controls are in Spanish or English.
+- **Read-aloud**: the **Read whole message aloud** item in an assistant message's menu, or the icon next to the mic in the composer. Code blocks are
   skipped. The default voice is the operating system's (no network). `voice.tts.engine: "model"` reads with a speech
   model that OpenCode connects (`voice.tts.model`, e.g. `google/gemini-3.8-flash-lite-tts`): OpenCode holds the key,
   apex never sees it. `voice.tts.engine: "openai"` posts the parts to any server with OpenAI's speech route
