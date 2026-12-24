@@ -6,6 +6,7 @@
  *   - gui/settings.ts: the apex settings page (W2).
  *   - gui/plan-panel.ts: the plan panel with list, compact and Gantt views (W3).
  *   - gui/voice.ts: the voice strip above the composer (V1).
+ *   - gui/call.ts: the voice call icon (drawn in voice.ts's toolbar slot) and its drawer above the composer (2.4.20).
  *   - gui/live-output.ts: the Live output panel, what a shell command prints while it runs (2.4.11).
  *   - gui/wb-panel.ts: the workbench panel with its tabs (W7, W11, W13; the tab interface is gui/wb-tab.ts).
  *
@@ -15,6 +16,8 @@
  */
 
 import plugin from "@opencode/plugin"
+import { attachCall } from "./call"
+import { createCallBridge } from "./call-bridge"
 import { attachCred } from "./cred"
 import { attachLiveOutput } from "./live-output"
 import { attachPlanPanel } from "./plan-panel"
@@ -44,7 +47,9 @@ export default plugin.defineWindow((ctx) => {
   guarded(ctx, "presence", () => attachPresence(ctx))
   guarded(ctx, "settings", () => attachSettings(ctx))
   guarded(ctx, "plan panel", () => attachPlanPanel(ctx))
-  guarded(ctx, "voice", () => attachVoice(ctx))
+  const callBridge = createCallBridge()
+  guarded(ctx, "voice", () => attachVoice(ctx, callBridge))
+  guarded(ctx, "voice call", () => attachCall(ctx, callBridge))
   guarded(ctx, "workbench", () => attachWorkbenchPanel(ctx))
   guarded(ctx, "live output", () => attachLiveOutput(ctx))
 })

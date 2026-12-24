@@ -5,6 +5,14 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.20] — 2026-12-24
+
+### Added
+- **Voice call** (Desktop, off by default: `voice.call.enabled`, with `voice.enabled`). A phone icon in the composer toolbar, next to read-aloud and the mic, starts a live call with a voice model for the session on screen; press it again to hang up. A small drawer above the composer, in the slot and look of the read-aloud drawer, shows the state (connecting, listening, hearing you, thinking, speaking), the duration, the last line heard and said, and the mute and hang-up buttons; errors read there, in Spanish or English. Starting a call stops read-aloud and read-aloud refuses to start during one. One call at a time; closing the window, reloading the plugin or the daemon stopping hangs up (a window silent for 15 s does too).
+- The apex daemon owns the call's microphone and speakers (`parecord` / `pacat`, 24 kHz mono, a 50 ms playback buffer, so barge-in cuts the voice at once) and the WebSocket to the voice server (OpenAI Realtime or GPT-Live). OpenCode's voice broker cannot serve a WebSocket call to a plugin, so the daemon reads the model's entry (`voice.call.model`, default `openai/gpt-realtime-2.1`) in the global `opencode.json` itself: `settings.baseURL`, `headers.Authorization` (with `{file:}` / `{env:}`) and `realtime.protocol`. The key never reaches the window, a reply or a log; plain `ws://` is accepted on loopback only.
+- Delegation as in the mobile app: when the voice model delegates, the request goes to the OpenCode session of the call as a user prompt (`[Voice call] …`; a busy session queues it, nothing is interrupted) and the session's final answer, shortened for speech (no code blocks), goes back to the call. It is only ever a prompt to that one session: no permission is bypassed.
+- Config keys `voice.call.enabled`, `.model`, `.voice`, `.instructions`, `.source` (the first, the model and the source are global config only). `scripts/voice-call-e2e.ts` checks a call against the real voice server with a wav as the microphone.
+
 ## [2.4.19] — 2026-12-24
 
 ### Changed

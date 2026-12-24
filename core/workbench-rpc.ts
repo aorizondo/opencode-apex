@@ -19,6 +19,7 @@ import { planHandlers, type PlanDeps } from "./wb-plan-rpc.js"
 import { proposalsHandlers, type ProposalsDeps } from "./wb-proposals-rpc.js"
 import { usageHandlers } from "./wb-usage-rpc.js"
 import { voiceHandlers } from "./wb-voice-rpc.js"
+import { callHandlers } from "./wb-voice-call-rpc.js"
 import { autoApply, produceRoutes, watchTick, type ApplyDeps, type MemoryOps, type ProposalAdapter, type RouteInput } from "./proposal-apply.js"
 import { type Observed, type Proposal } from "./proposals.js"
 import { classRate, doneList } from "./metrics-stats.js"
@@ -400,6 +401,7 @@ export function workbenchHandlers(deps: WorkbenchDeps, enabled: () => boolean): 
     ...memory,
     ...proposalsHandlers(deps.proposals),
     ...voiceHandlers(deps.voice),
+    ...callHandlers(deps.voice),
   }
   const gated: WbHandlers = {}
   for (const [method, handler] of Object.entries(merged)) {

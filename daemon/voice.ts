@@ -20,6 +20,8 @@ import { VoiceError, base64ToBytes, type KeyResolver, type SttEngine } from "../
 import { createLocalWhisperStt, runtimeWhisperLoader } from "../core/voice/local-whisper.js"
 import { LOCAL_STT_MODEL, RPC_MAX_AUDIO_BASE64, RPC_MAX_SECONDS, createSttEngine, type RemoteSttId } from "../core/voice/select.js"
 import { PIPER_NOTICE, PIPER_TEXT_MAX, piperVoicePaths } from "../core/voice/piper.js"
+import { resolveCallTarget } from "../core/voice/call-config.js"
+import { createCallManager, liveSocket, pulseAudio, type CallConfig, type CallManager } from "./call.js"
 import { daemonHome } from "./shared.js"
 import { createPiperManager, liveDeps, type PiperManager } from "./piper.js"
 import { createWhisperRuntime, ensureModel, installRuntime, runtimeStatus, singleFlight, type RuntimeIO } from "./model-runtime.js"
@@ -28,6 +30,7 @@ import type { RouteReply } from "./routes.js"
 const TRANSCRIBE_PATH = "/workbench/voice/transcribe"
 const LOCAL_STATUS_PATH = "/workbench/voice/local-status"
 const PIPER_PATH = "/workbench/voice/piper"
+const CALL_PREFIX = "/workbench/voice/call/"
 /** Rough size of the runtime plus the model, for the progress text only (about 138 MB + 139 MB). */
 const LOCAL_SPEECH_TOTAL_BYTES = 280 * 1024 * 1024
 
@@ -40,6 +43,8 @@ export interface VoiceRouteOptions {
   readonly piper?: PiperManager
   /** Injected for tests. What Piper runs and reads; defaults to the global config (`serverPiper`). */
   readonly piperConfig?: () => Promise<PiperSource>
+  /** Injected for tests. Defaults to the daemon's one call (daemon/call.ts). */
+  readonly call?: CallManager
 }
 
 export type LocalSpeechState = "not-installed" | "installing" | "ready" | "failed"
@@ -217,6 +222,28 @@ export function stopPiperNow(): void {
   livePiper?.stopNow()
 }
 
+let liveCall: CallManager | undefined
+const CALL_CONFIG_TTL_MS = 3_000
+let callSource: { value: CallConfig; until: number } | undefined
+
+/** The call's settings come from the global config here, never from the request (the model decides where the audio goes). */
+async function serverCallConfig(): Promise<CallConfig> {
+  if (callSource && callSource.until > Date.now()) return callSource.value
+  const { config } = await loadApexConfig({ projectDir: homedir(), home: homedir(), env: process.env })
+  const call = config.voice.call
+  const value: CallConfig = { enabled: config.voice.enabled && call.enabled, model: call.model, ...(call.voice ? { voice: call.voice } : {}), ...(call.instructions ? { instructions: call.instructions } : {}), ...(call.source ? { source: call.source } : {}) }
+  callSource = { value, until: Date.now() + CALL_CONFIG_TTL_MS }
+  return value
+}
+
+const callManager = (): CallManager =>
+  (liveCall ??= createCallManager({ config: serverCallConfig, resolve: (ref) => resolveCallTarget(ref), audio: pulseAudio, socket: liveSocket, now: Date.now }))
+
+/** Hangs up the call, if one runs (the daemon's shutdown and 'exit' handler call it). */
+export function stopCall(): void {
+  liveCall?.stop()
+}
+
 const isStringArray = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === "string")
 
 /** The program and the voice files of Piper. */
@@ -272,12 +299,41 @@ async function piperSpeak(body: Record<string, unknown>, options: VoiceRouteOpti
   return { status: 200, body: reply }
 }
 
+/** `/workbench/voice/call/<action>`. Replies carry fixed text only: never the key, the URL or what was said. */
+async function callRoute(call: CallManager, action: string, body: Record<string, unknown>): Promise<RouteReply> {
+  try {
+    switch (action) {
+      case "status":
+        return { status: 200, body: await call.status() }
+      case "start":
+        return { status: 200, body: await call.start({ lang: typeof body.lang === "string" ? body.lang : "en" }) }
+      case "stop":
+        call.stop()
+        return { status: 200, body: { ok: true } }
+      case "mute":
+        return { status: 200, body: { ok: call.mute(body.muted === true) } }
+      case "state":
+        return { status: 200, body: call.state() }
+      case "result": {
+        const id = typeof body.id === "string" ? body.id : ""
+        const text = typeof body.text === "string" ? body.text.slice(0, 4000) : ""
+        return { status: 200, body: { ok: id !== "" && text !== "" && call.result(id, text) } }
+      }
+      default:
+        return fail("unsupported", "unknown call action")
+    }
+  } catch {
+    return fail("call-failed", "the call failed")
+  }
+}
+
 /** Route handler for `/workbench/voice/…` (daemon/routes.ts). Null for any path it does not own. */
 export function createVoiceRoute(options: VoiceRouteOptions = {}) {
   return async (method: string, pathname: string, body: Record<string, unknown>): Promise<RouteReply | null> => {
     if (method === "POST" && pathname === LOCAL_STATUS_PATH) {
       return { status: 200, body: (options.local ?? localSpeech()).status() }
     }
+    if (method === "POST" && pathname.startsWith(CALL_PREFIX)) return callRoute(options.call ?? callManager(), pathname.slice(CALL_PREFIX.length), body)
     if (method === "POST" && pathname === PIPER_PATH) {
       try {
         return await piperSpeak(body, options)

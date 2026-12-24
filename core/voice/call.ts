@@ -1,0 +1,405 @@
+/**
+ * Pure model of a voice call (2.4.20): the state machine of the call, the mapping of the voice server's events (OpenAI
+ * Realtime and GPT-Live over WebSocket) to a small common set, the lines the drawer shows, and the routing of a
+ * delegation (what the voice model asks the session to do, and how the answer comes back). No I/O: the daemon
+ * (daemon/call.ts) owns audio and socket, the plugin (core/wb-voice-call-rpc.ts) owns the OpenCode session.
+ */
+
+export type CallProtocol = "openai-realtime" | "openai-live"
+
+/** What the drawer shows. `ended` keeps the last state for one more read, with its error when there was one. */
+export type CallPhase = "connecting" | "listening" | "hearing" | "thinking" | "speaking" | "ended"
+
+/** The sample rate both ways: pcm16 mono. */
+export const CALL_RATE = 24000
+/** The longest line of heard / said the state carries (the drawer shortens further). */
+export const CALL_LINE_MAX = 240
+/** The longest answer sent back to the call to be spoken (about 150 words). */
+export const RESULT_SPEECH_MAX = 900
+
+export interface CallSnapshot {
+  readonly phase: CallPhase
+  readonly muted: boolean
+  /** Milliseconds since the call connected (0 while connecting). */
+  readonly elapsedMs: number
+  readonly heard: string
+  readonly said: string
+  /** Fixed text of the failure that ended the call (or refused it). */
+  readonly error?: string
+  /** `busy` when the voice server already has a call. */
+  readonly errorCode?: string
+  readonly model: string
+}
+
+/** The common events of both protocols. */
+export type CallEvent =
+  | { readonly kind: "created" }
+  | { readonly kind: "ready" }
+  | { readonly kind: "speech-started" }
+  | { readonly kind: "speech-stopped" }
+  | { readonly kind: "user-text"; readonly text: string; readonly final: boolean }
+  | { readonly kind: "response-started" }
+  | { readonly kind: "assistant-text"; readonly text: string }
+  | { readonly kind: "audio"; readonly audio: string }
+  | { readonly kind: "response-done" }
+  | { readonly kind: "delegation"; readonly id: string; readonly request: string }
+  | { readonly kind: "error"; readonly code: string; readonly message: string }
+  | { readonly kind: "closed" }
+
+export const BUSY_CODE = "session_limit_reached"
+
+type Obj = Record<string, unknown>
+const isObj = (value: unknown): value is Obj => value !== null && typeof value === "object" && !Array.isArray(value)
+const str = (value: unknown): string => (typeof value === "string" ? value : "")
+
+/** The name of the one tool the voice model has. */
+export const DELEGATE_TOOL = "delegate"
+
+/** Realtime events → common events. Anything not listed maps to nothing. */
+export function mapRealtime(event: unknown): CallEvent[] {
+  if (!isObj(event)) return []
+  switch (str(event.type)) {
+    case "session.created":
+      return [{ kind: "created" }]
+    case "session.updated":
+      return [{ kind: "ready" }]
+    case "input_audio_buffer.speech_started":
+      return [{ kind: "speech-started" }]
+    case "input_audio_buffer.speech_stopped":
+      return [{ kind: "speech-stopped" }]
+    case "conversation.item.input_audio_transcription.completed":
+      return str(event.transcript) === "" ? [] : [{ kind: "user-text", text: str(event.transcript), final: true }]
+    case "response.created":
+      return [{ kind: "response-started" }]
+    case "response.output_audio_transcript.delta":
+      return str(event.delta) === "" ? [] : [{ kind: "assistant-text", text: str(event.delta) }]
+    case "response.output_audio.delta":
+      return str(event.delta) === "" ? [] : [{ kind: "audio", audio: str(event.delta) }]
+    case "response.output_item.done": {
+      const item = event.item
+      if (!isObj(item) || item.type !== "function_call" || item.name !== DELEGATE_TOOL) return []
+      return [{ kind: "delegation", id: str(item.call_id), request: requestOf(str(item.arguments)) }]
+    }
+    case "response.done":
+      return [{ kind: "response-done" }]
+    case "error":
+      return [errorOf(event.error)]
+    default:
+      return []
+  }
+}
+
+/** GPT-Live events → common events. The delegation carries no text: the caller supplies the user's words since the last one. */
+export function mapLive(event: unknown): CallEvent[] {
+  if (!isObj(event)) return []
+  switch (str(event.type)) {
+    case "session.started":
+      return [{ kind: "ready" }]
+    case "session.input_transcript.delta":
+      return str(event.delta) === "" ? [] : [{ kind: "speech-started" }, { kind: "user-text", text: str(event.delta), final: false }]
+    case "session.output_transcript.delta":
+      return str(event.delta) === "" ? [] : [{ kind: "assistant-text", text: str(event.delta) }]
+    case "session.output_audio.delta":
+      return str(event.delta) === "" ? [] : [{ kind: "audio", audio: str(event.delta) }]
+    case "session.delegation.created": {
+      const delegation = event.delegation
+      if (!isObj(delegation) || delegation.target !== "client") return []
+      return [{ kind: "delegation", id: str(delegation.id), request: "" }]
+    }
+    case "response.done":
+      return [{ kind: "response-done" }]
+    case "error":
+      return [errorOf(event.error)]
+    case "session.closed":
+      return [{ kind: "closed" }]
+    default:
+      return []
+  }
+}
+
+function errorOf(raw: unknown): CallEvent {
+  const e = isObj(raw) ? raw : {}
+  return { kind: "error", code: str(e.code), message: str(e.message) }
+}
+
+/** The text of the tool call's arguments (`{ request }`), or the raw text when it is not JSON. */
+export function requestOf(args: string): string {
+  try {
+    const parsed: unknown = JSON.parse(args)
+    if (isObj(parsed)) return (str(parsed.request) || str(parsed.task) || str(parsed.text)).trim()
+  } catch {
+    // not JSON: the text is the request
+  }
+  return args.trim()
+}
+
+/** The state after one event. `now` is the clock, for the call's duration. */
+export interface CallState {
+  readonly phase: CallPhase
+  readonly muted: boolean
+  readonly connectedAt: number | undefined
+  readonly endedAt: number | undefined
+  readonly heard: string
+  readonly said: string
+  /** The user's words since the last delegation (GPT-Live has no request text in its delegation event). */
+  readonly sinceDelegation: string
+  readonly error?: string
+  readonly errorCode?: string
+}
+
+export const initialState = (): CallState => ({ phase: "connecting", muted: false, connectedAt: undefined, endedAt: undefined, heard: "", said: "", sinceDelegation: "" })
+
+/** Keeps the end of a line, whole words when it can. */
+export function tail(text: string, max = CALL_LINE_MAX, keepEnds = false): string {
+  const collapsed = text.replace(/\s+/g, " ")
+  const flat = keepEnds ? collapsed.replace(/^ /, "") : collapsed.trim()
+  if (flat.length <= max) return flat
+  const cut = flat.slice(flat.length - max)
+  const space = cut.indexOf(" ")
+  return "…" + (space > 0 && space < 24 ? cut.slice(space + 1) : cut)
+}
+
+export function reduce(state: CallState, event: CallEvent, now: number): CallState {
+  if (state.phase === "ended") return state
+  switch (event.kind) {
+    case "created":
+      return state
+    case "ready":
+      return { ...state, phase: "listening", connectedAt: state.connectedAt ?? now }
+    case "speech-started":
+      return { ...state, phase: "hearing" }
+    case "speech-stopped":
+      return { ...state, phase: "thinking" }
+    case "user-text": {
+      // A final transcript is a whole line; a delta (GPT-Live) continues the current one until the model answers.
+      const heard = event.final ? event.text : state.heard + event.text
+      const since = event.final ? `${state.sinceDelegation} ${event.text}`.trim() : state.sinceDelegation + event.text
+      return { ...state, heard: tail(heard, CALL_LINE_MAX, !event.final), sinceDelegation: since }
+    }
+    case "response-started":
+      return { ...state, said: "", phase: state.phase === "hearing" ? state.phase : "thinking" }
+    case "assistant-text":
+      return { ...state, said: tail(state.said + event.text, CALL_LINE_MAX, true), phase: state.phase === "hearing" ? state.phase : "speaking" }
+    case "audio":
+      return state.phase === "hearing" || state.phase === "speaking" ? state : { ...state, phase: "speaking" }
+    case "response-done":
+      return { ...state, phase: state.phase === "hearing" ? state.phase : "listening" }
+    case "delegation":
+      return { ...state, sinceDelegation: "" }
+    case "error":
+      return event.code === BUSY_CODE ? end(state, now, busyText(), "busy") : { ...state, error: readable(event), errorCode: event.code || "error" }
+    case "closed":
+      return end(state, now)
+  }
+}
+
+/** The state of a call that ended, with the reason when it failed. */
+export function end(state: CallState, now: number, error?: string, errorCode?: string): CallState {
+  return { ...state, phase: "ended", endedAt: now, ...(error !== undefined ? { error } : state.error !== undefined ? { error: state.error } : {}), ...(errorCode !== undefined ? { errorCode } : state.errorCode !== undefined ? { errorCode: state.errorCode } : {}) }
+}
+
+export const busyText = (): string => "The voice server already has a call."
+
+/** An error of the server: its own short message, bounded, never anything that looks like a key. */
+export function readable(event: { code: string; message: string }): string {
+  const message = event.message.replace(/\s+/g, " ").trim().slice(0, 160)
+  const safe = /(sk-|bearer\s|rtv\.bearer)/i.test(message) ? "" : message
+  return safe || event.code || "The voice server reported an error."
+}
+
+export function snapshotOf(state: CallState, model: string, now: number): CallSnapshot {
+  const base = state.connectedAt === undefined ? 0 : Math.max(0, (state.endedAt ?? now) - state.connectedAt)
+  return {
+    phase: state.phase,
+    muted: state.muted,
+    elapsedMs: base,
+    heard: state.heard,
+    said: state.said,
+    model,
+    ...(state.error !== undefined ? { error: state.error } : {}),
+    ...(state.errorCode !== undefined ? { errorCode: state.errorCode } : {}),
+  }
+}
+
+/** `m:ss` or `h:mm:ss`. */
+export function clock(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000))
+  const s = total % 60
+  const m = Math.floor(total / 60) % 60
+  const h = Math.floor(total / 3600)
+  const two = (n: number) => String(n).padStart(2, "0")
+  return h > 0 ? `${h}:${two(m)}:${two(s)}` : `${m}:${two(s)}`
+}
+
+// ---------------------------------------------------------------------------
+// Messages to the server
+// ---------------------------------------------------------------------------
+
+export interface CallSessionOptions {
+  readonly protocol: CallProtocol
+  /** The model id the server takes (`gpt-realtime-2.1`). */
+  readonly model: string
+  readonly voice?: string
+  readonly instructions: string
+}
+
+/** The tool of the Realtime call: one function, the whole request in the person's words. */
+export const DELEGATE_FUNCTION = {
+  type: "function",
+  name: DELEGATE_TOOL,
+  description: "Ask the person's OpenCode session to do something (read or change files, run commands, search, answer a question about the project). Pass the whole request in the person's words. The result comes back later as a message.",
+  parameters: { type: "object", properties: { request: { type: "string", description: "What the person asked for, complete and self-contained." } }, required: ["request"] },
+} as const
+
+/** Messages sent right after the socket opens (Live: at once; Realtime: after `session.created`). */
+export function openMessages(options: CallSessionOptions): Obj[] {
+  if (options.protocol === "openai-live") {
+    return [{ type: "session.start", session: { model: options.model, instructions: options.instructions, delegation: { type: "client" }, ...(options.voice ? { audio: { output: { voice: options.voice } } } : {}) } }]
+  }
+  return [
+    {
+      type: "session.update",
+      session: { type: "realtime", instructions: options.instructions, tools: [DELEGATE_FUNCTION], tool_choice: "auto", ...(options.voice ? { audio: { output: { voice: options.voice } } } : {}) },
+    },
+  ]
+}
+
+export function audioMessage(protocol: CallProtocol, base64: string): Obj {
+  return protocol === "openai-live" ? { type: "session.input_audio.append", audio: base64 } : { type: "input_audio_buffer.append", audio: base64 }
+}
+
+export function muteMessage(protocol: CallProtocol, muted: boolean): Obj | undefined {
+  return protocol === "openai-live" ? { type: muted ? "session.input_audio.mute" : "session.input_audio.unmute" } : undefined
+}
+
+export function closeMessage(protocol: CallProtocol): Obj | undefined {
+  return protocol === "openai-live" ? { type: "session.close" } : undefined
+}
+
+/** What goes to the voice model once the session answered: the spoken text, and the messages that make it speak. */
+export function resultMessages(protocol: CallProtocol, delegationID: string, spoken: string): Obj[] {
+  if (protocol === "openai-live") return [{ type: "session.commentary.append", delegation_id: delegationID, content: spoken }]
+  return [
+    { type: "conversation.item.create", item: { type: "message", role: "system", content: [{ type: "input_text", text: `Result of the request you delegated (say it to the person briefly, in their language): ${spoken}` }] } },
+    { type: "response.create" },
+  ]
+}
+
+/** Right after a Realtime delegation: the tool call needs an output, and the model says it is working on it. */
+export function delegationAck(protocol: CallProtocol, callID: string): Obj[] {
+  if (protocol === "openai-live") return []
+  return [
+    { type: "conversation.item.create", item: { type: "function_call_output", call_id: callID, output: "Sent to the session. The result arrives later as a message; tell the person in a few words that you are on it." } },
+    { type: "response.create" },
+  ]
+}
+
+export function callInstructions(lang: string, extra?: string): string {
+  const spanish = /^es\b/i.test(lang)
+  const base = spanish
+    ? "Eres la voz de la sesión de OpenCode de la persona. Habla en español, breve y natural. No haces el trabajo tú: cuando pida algo sobre su proyecto, archivos, comandos o búsquedas, llama a la función delegate con la petición completa. Di en pocas palabras que te pones con ello. Cuando llegue el resultado, cuéntalo en una o dos frases."
+    : "You are the voice of the person's OpenCode session. Speak briefly and naturally. You do not do the work yourself: when they ask for something about their project, files, commands or searches, call the delegate function with the complete request. Say in a few words that you are on it. When the result arrives, tell it in one or two sentences."
+  return extra && extra.trim() !== "" ? `${base}\n\n${extra.trim()}` : base
+}
+
+// ---------------------------------------------------------------------------
+// Delegation: the session's answer, shortened to be spoken
+// ---------------------------------------------------------------------------
+
+/** The text of the session's answer as speech: no code blocks, no links' addresses, no markup, at most RESULT_SPEECH_MAX. */
+export function speechOf(answer: string, max = RESULT_SPEECH_MAX): string {
+  let text = answer
+    .replace(/```[\s\S]*?```/g, " (code omitted) ")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/^\s{0,3}#{1,6}\s*/gm, "")
+    .replace(/^\s*[-*+]\s+/gm, "")
+    .replace(/[*_~]{1,3}([^*_~\n]+)[*_~]{1,3}/g, "$1")
+    .replace(/\[COMPLETE\]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+  if (text.length <= max) return text
+  text = text.slice(0, max)
+  const stop = Math.max(text.lastIndexOf(". "), text.lastIndexOf("? "), text.lastIndexOf("! "))
+  return (stop > max * 0.5 ? text.slice(0, stop + 1) : text.slice(0, text.lastIndexOf(" ") > 0 ? text.lastIndexOf(" ") : max)) + " …"
+}
+
+/** The prompt that goes to the session: the person's request, marked as spoken. */
+export function promptOf(request: string): string {
+  return `[Voice call] ${request.trim()}`
+}
+
+interface MessageLike {
+  readonly type?: unknown
+  readonly id?: unknown
+  readonly text?: unknown
+  readonly payload?: { readonly text?: unknown }
+  readonly time?: { readonly created?: unknown }
+  readonly content?: ReadonlyArray<{ type?: unknown; text?: unknown; state?: { status?: unknown } }>
+}
+
+/** The list the server returns, whatever its wrapper (`[..]`, `{ data: [..] }`, `{ items: [..] }`), oldest first when times are present. */
+export function messagesOf(body: unknown): MessageLike[] {
+  const raw = Array.isArray(body) ? body : isObj(body) ? (Array.isArray(body.data) ? body.data : Array.isArray(body.items) ? body.items : isObj(body.data) && Array.isArray(body.data.items) ? body.data.items : []) : []
+  const list = raw.filter(isObj) as MessageLike[]
+  const times = list.map((m) => (typeof m.time?.created === "number" ? m.time.created : undefined))
+  if (times.length > 1 && times.every((t) => t !== undefined)) return [...list].sort((a, b) => (a.time!.created as number) - (b.time!.created as number))
+  return list
+}
+
+export interface DelegationProgress {
+  /** The session answered and nothing is running any more. */
+  readonly done: boolean
+  readonly text: string
+}
+
+/**
+ * Where the session is with a request: the last assistant text after our prompt, and whether it has settled: no tool
+ * running, and either an `idle` entry came after the prompt or the text did not change for `stable` reads in a row
+ * (the caller counts them).
+ */
+export function progressOf(messages: readonly MessageLike[], sent: string): { found: boolean; text: string; running: boolean; idleAfter: boolean } {
+  let at = -1
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]!
+    const text = m.type === "user" ? str(m.text) || str(m.payload?.text) : ""
+    if (text !== "" && text.trim() === sent.trim()) {
+      at = i
+      break
+    }
+  }
+  if (at < 0) return { found: false, text: "", running: false, idleAfter: false }
+  let text = ""
+  let running = false
+  let idleAfter = false
+  for (let i = at + 1; i < messages.length; i++) {
+    const m = messages[i]!
+    if (m.type === "idle") {
+      // The turn of our request ended here: what follows answers another prompt (a second request waiting in the queue).
+      idleAfter = true
+      break
+    }
+    if (m.type !== "assistant" || !Array.isArray(m.content)) continue
+    const parts = m.content
+    running = parts.some((p) => p?.type === "tool" && (p.state?.status === "running" || p.state?.status === "pending"))
+    const said = parts.filter((p) => p?.type === "text" && typeof p.text === "string").map((p) => p.text as string).join("\n").trim()
+    if (said !== "") text = said
+  }
+  return { found: true, text, running, idleAfter }
+}
+
+/** Reads needed with an unchanged text before it counts as the final answer when no `idle` entry shows. */
+export const STABLE_READS = 3
+
+export function settled(progress: { found: boolean; text: string; running: boolean; idleAfter: boolean }, unchangedReads: number): boolean {
+  if (!progress.found) return false
+  // An ended turn is final even with no text (the model failed): the call says so instead of waiting in silence.
+  if (progress.idleAfter) return true
+  return !progress.running && progress.text !== "" && unchangedReads >= STABLE_READS
+}
+
+/** What to tell the call when the session cannot answer. */
+export function failureSpeech(lang: string): string {
+  return /^es\b/i.test(lang) ? "No pude completar esa petición en la sesión." : "I could not complete that request in the session."
+}

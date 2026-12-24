@@ -1,0 +1,179 @@
+/**
+ * Plugin side of the voice call (core/wb-voice-call-rpc.ts) with a fake daemon and a fake OpenCode session: delegation goes to
+ * the session of the call as one user prompt and its answer comes back shortened; a busy session is waited for, never
+ * interrupted; a window that stops asking hangs the call up. Time is a fake clock.
+ * Run: bun test/wb-voice-call-rpc.test.ts
+ */
+import { createCallHandlers, WINDOW_GONE_MS, type SessionPort } from "../core/wb-voice-call-rpc"
+import type { CallDaemonPort } from "../core/voice-call-client"
+import type { CallSnapshot } from "../core/voice/call"
+
+let passed = 0
+let failed = 0
+const check = (name: string, ok: boolean, detail?: unknown) => {
+  if (ok) {
+    passed++
+    console.log(`  ✓ ${name}`)
+  } else {
+    failed++
+    console.log(`  ✗ ${name}`, detail ?? "")
+  }
+}
+
+const snap = (phase: CallSnapshot["phase"], extra: Partial<CallSnapshot> = {}): CallSnapshot => ({ phase, muted: false, elapsedMs: 1000, heard: "", said: "", model: "M", ...extra })
+
+function rig(options: { enabled?: boolean; busyTurns?: number } = {}) {
+  let clock = 0
+  const posts: Array<{ action: string; body: Record<string, unknown>; spawn: boolean }> = []
+  const prompts: Array<{ sessionID: string; directory: string; text: string }> = []
+  let phase: CallSnapshot["phase"] = "listening"
+  let queued: Array<{ id: string; request: string }> = []
+  let startReply: Record<string, unknown> = { ok: true }
+  /** The session's messages after the prompt: [] while busy with another turn, then the answer. */
+  let reads = 0
+  const answerAfter = options.busyTurns ?? 0
+  const daemon: CallDaemonPort = {
+    async post(action, body, spawn) {
+      posts.push({ action, body, spawn })
+      if (action === "start") return startReply as never
+      if (action === "state") {
+        const out = { snapshot: snap(phase), delegations: queued }
+        queued = []
+        return out as never
+      }
+      if (action === "stop") {
+        phase = "ended"
+        return { ok: true } as never
+      }
+      return { ok: true } as never
+    },
+  }
+  const session: SessionPort = {
+    async prompt(sessionID, directory, text) {
+      prompts.push({ sessionID, directory, text })
+      return true
+    },
+    async messages() {
+      reads++
+      const sent = prompts.at(-1)!.text
+      if (reads <= answerAfter) return { data: [{ type: "user", text: sent, time: { created: 5 } }] }
+      return { data: [{ type: "user", text: sent, time: { created: 5 } }, { type: "assistant", time: { created: 6 }, content: [{ type: "text", text: "Hay **tres** archivos.\n```sh\nls\n```" }] }, { type: "idle", time: { created: 7 } }] }
+    },
+  }
+  const handlers = createCallHandlers({
+    config: () => ({ enabled: options.enabled ?? true, call: { enabled: options.enabled ?? true, model: "openai/m" } }) as never,
+    daemon,
+    session,
+    resolve: () => ({ ok: true, target: { ref: "openai/m", name: "M", protocol: "openai-realtime", model: "m", url: "ws://secret-host/v1", authorization: "Bearer SECRET" } }),
+    now: () => clock,
+    sleep: async (ms) => {
+      clock += ms
+      await new Promise((r) => setTimeout(r, 0))
+    },
+  })
+  return { handlers, posts, prompts, queue: (id: string, request: string) => void queued.push({ id, request }), setStart: (r: Record<string, unknown>) => void (startReply = r), setPhase: (p: CallSnapshot["phase"]) => void (phase = p), advance: (ms: number) => void (clock += ms) }
+}
+const call = (r: ReturnType<typeof rig>, m: string, input: unknown = {}) => (r.handlers[m]!(input as never) as Promise<Record<string, unknown>>)
+const settle = async (n = 30) => {
+  for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 1))
+}
+
+console.log("status")
+{
+  const on = rig()
+  const s = await call(on, "call.status")
+  check("ready: name and protocol, no URL and no key", s.available === true && s.name === "M" && s.protocol === "openai-realtime" && !JSON.stringify(s).includes("SECRET") && !JSON.stringify(s).includes("secret-host"), s)
+  const off = rig({ enabled: false })
+  check("off: not enabled, no icon", (await call(off, "call.status")).enabled === false)
+  check("off: start refused, the daemon is not even asked", (await call(off, "call.start", { sessionID: "ses_1" })).code === "off" && off.posts.length === 0)
+}
+
+console.log("one call, one session")
+{
+  const r = rig()
+  check("a start with no session is refused", (await call(r, "call.start", {})).code === "no-session")
+  check("start spawns the daemon, other actions never do", (await call(r, "call.start", { sessionID: "ses_1", directory: "/p", lang: "es" })).ok === true && r.posts[0]!.spawn === true && r.posts[0]!.body.lang === "es")
+  await settle()
+  check("a second start is refused while one runs", (await call(r, "call.start", { sessionID: "ses_2" })).code === "in-call")
+  const st = await call(r, "call.state")
+  check("state is the pump's snapshot for that session", st.active === true && st.sessionID === "ses_1" && (st.snapshot as CallSnapshot).phase === "listening")
+  check("the pump only polls: no spawn", r.posts.filter((p) => p.action === "state").every((p) => p.spawn === false))
+  check("mute goes to the daemon", (await call(r, "call.mute", { muted: true })).ok === true && r.posts.at(-1)!.body.muted === true)
+  await call(r, "call.stop")
+  check("stop tells the daemon", r.posts.some((p) => p.action === "stop"))
+}
+
+console.log("delegation")
+{
+  const r = rig({ busyTurns: 2 })
+  await call(r, "call.start", { sessionID: "ses_1", directory: "/proj", lang: "es" })
+  r.queue("c1", "lista los archivos")
+  await settle(80)
+  check("the request is one user prompt to the call's session, in its directory, marked as voice", r.prompts.length === 1 && r.prompts[0]!.sessionID === "ses_1" && r.prompts[0]!.directory === "/proj" && r.prompts[0]!.text === "[Voice call] lista los archivos", r.prompts)
+  const result = r.posts.find((p) => p.action === "result")
+  check("the answer goes back shortened to speech, after the session finished its queue", result?.body.id === "c1" && result.body.text === "Hay tres archivos. (code omitted)", result)
+  check("only that one session was ever written to", r.prompts.every((p) => p.sessionID === "ses_1"))
+  await call(r, "call.stop")
+}
+
+console.log("a session that cannot answer")
+{
+  const r = rig()
+  r.handlers["call.start"]
+  await call(r, "call.start", { sessionID: "ses_1", lang: "es" })
+  // replace the session with one that refuses: build a second rig through the same API
+  const refusing = createCallHandlers({
+    config: () => ({ enabled: true, call: { enabled: true, model: "openai/m" } }) as never,
+    daemon: { post: async (a) => (a === "state" ? ({ snapshot: snap("listening"), delegations: [{ id: "d9", request: "haz algo" }] } as never) : ({ ok: true } as never)) },
+    session: { prompt: async () => false, messages: async () => null },
+    resolve: () => ({ ok: false, code: "x", error: "x" }),
+    now: Date.now,
+    sleep: (ms) => new Promise((d) => setTimeout(d, Math.min(ms, 2))),
+  })
+  const sent: Array<Record<string, unknown>> = []
+  const spy = createCallHandlers({
+    config: () => ({ enabled: true, call: { enabled: true, model: "openai/m" } }) as never,
+    daemon: { post: async (a, b) => { sent.push({ a, ...b }); return a === "state" ? ({ snapshot: snap("listening"), delegations: sent.length < 3 ? [{ id: "d9", request: "haz algo" }] : [] } as never) : ({ ok: true } as never) } },
+    session: { prompt: async () => false, messages: async () => null },
+    resolve: () => ({ ok: false, code: "x", error: "x" }),
+    now: Date.now,
+    sleep: (ms) => new Promise((d) => setTimeout(d, Math.min(ms, 2))),
+  })
+  void refusing
+  await spy["call.start"]!({ sessionID: "ses_1", lang: "es" } as never)
+  await settle(80)
+  const apology = sent.find((m) => m.a === "result")
+  check("a refused prompt becomes a short spoken apology in the call's language", apology?.id === "d9" && /No pude/.test(String(apology.text)), apology)
+  await spy["call.stop"]!({} as never)
+  await call(r, "call.stop")
+}
+
+console.log("the window is gone")
+{
+  const r = rig()
+  await call(r, "call.start", { sessionID: "ses_1" })
+  await settle()
+  r.advance(WINDOW_GONE_MS + 1000)
+  await settle(60)
+  check("nobody asked for the state: the call is hung up", r.posts.some((p) => p.action === "stop"))
+}
+
+console.log("the call ends")
+{
+  const r = rig()
+  await call(r, "call.start", { sessionID: "ses_1" })
+  r.setPhase("ended")
+  let st = await call(r, "call.state")
+  for (let i = 0; i < 100 && (st.snapshot as CallSnapshot | null)?.phase !== "ended"; i++) {
+    await settle(1)
+    st = await call(r, "call.state")
+  }
+  check("the ended state stays readable until the window has read it", (st.snapshot as CallSnapshot | null)?.phase === "ended", st)
+  await settle(60)
+  check("then the call is forgotten", (await call(r, "call.state")).snapshot === null)
+  check("and a new call can start", (await call(r, "call.start", { sessionID: "ses_1" })).ok === true)
+  await call(r, "call.stop")
+}
+
+console.log(`\n${passed} ✓ · ${failed} ✗`)
+if (failed > 0) process.exit(1)

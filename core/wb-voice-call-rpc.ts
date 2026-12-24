@@ -1,0 +1,196 @@
+/**
+ * `call.*` methods of `apex-ui` (2.4.20; docs/WORKBENCH.md#voice-call): a live voice call for the session on screen.
+ *
+ *   - call.status: `{ enabled, available, name?, protocol?, code?, error? }` from the config and the OpenCode config file; no daemon.
+ *   - call.start `{ sessionID, directory, lang }`: starts the call in the daemon (audio and socket live there) and a pump here.
+ *   - call.state: the pump's last snapshot, `{ snapshot, active, sessionID }`. A window that stops asking for 15 s hangs the call up.
+ *   - call.mute `{ muted }`, call.stop.
+ *
+ * Delegation: when the voice model hands work over, the request goes to the OpenCode session of the call as a user prompt
+ * (the same endpoint the prompt box uses: a busy session queues it, nothing is interrupted), and the session's last
+ * answer, shortened to be spoken, goes back to the call. What the voice model says is only ever a prompt to that one session:
+ * permissions, tools and approvals are the session's own, so nothing is bypassed. At most one call at a time.
+ */
+
+import type { ApexConfig } from "./config.js"
+import { serverJson } from "./ui-server.js"
+import { callDaemonPort, type CallDaemonPort } from "./voice-call-client.js"
+import { failureSpeech, messagesOf, progressOf, promptOf, settled, speechOf, type CallSnapshot } from "./voice/call.js"
+import { publicTarget, resolveCallTarget, type ResolveResult } from "./voice/call-config.js"
+import { APEX_VERSION } from "./version.js"
+import type { EmptyInput, WbHandlers } from "./workbench-rpc.js"
+
+type VoiceConfig = ApexConfig["voice"]
+
+export const PUMP_MS = 500
+/** The window must have asked for the state this recently, or the call hangs up. */
+export const WINDOW_GONE_MS = 15_000
+const POLL_MS = 1500
+/** A delegation waits for the session up to this long (a queued prompt waits for the one running). */
+const DELEGATION_MAX_MS = 30 * 60_000
+
+/** What the session is asked and read through. `directory` places the request in the right OpenCode location. */
+export interface SessionPort {
+  /** Sends the user prompt. False when the server could not take it. */
+  prompt(sessionID: string, directory: string, text: string): Promise<boolean>
+  /** The session's messages (the server's list body), or null. */
+  messages(sessionID: string, directory: string): Promise<unknown>
+}
+
+export interface CallRpcDeps {
+  readonly config: () => VoiceConfig | null | undefined
+  readonly daemon: CallDaemonPort
+  readonly session: SessionPort
+  readonly resolve: (ref: string) => ResolveResult
+  readonly now: () => number
+  readonly sleep: (ms: number) => Promise<void>
+}
+
+interface Running {
+  readonly sessionID: string
+  readonly directory: string
+  readonly lang: string
+  lastSeen: number
+  snapshot: CallSnapshot | null
+  stopped: boolean
+  /** The window read the ended state. */
+  seenEnded: boolean
+}
+
+type Reply = Record<string, unknown>
+const fail = (code: string, error: string): Reply => ({ error, code })
+
+export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
+  let running: Running | undefined
+
+  const enabled = (): boolean => {
+    const cfg = deps.config()
+    return !!cfg && cfg.enabled && cfg.call.enabled
+  }
+
+  /** The session's answer to one delegation, spoken form; a failure becomes a short spoken apology. */
+  async function delegate(call: Running, id: string, request: string): Promise<void> {
+    const text = promptOf(request)
+    let spoken = failureSpeech(call.lang)
+    try {
+      if (await deps.session.prompt(call.sessionID, call.directory, text)) {
+        const until = deps.now() + DELEGATION_MAX_MS
+        let last = ""
+        let unchanged = 0
+        while (!call.stopped && deps.now() < until) {
+          await deps.sleep(POLL_MS)
+          const progress = progressOf(messagesOf(await deps.session.messages(call.sessionID, call.directory)), text)
+          unchanged = progress.text === last ? unchanged + 1 : 0
+          last = progress.text
+          if (settled(progress, unchanged)) {
+            spoken = speechOf(progress.text) || spoken
+            break
+          }
+        }
+      }
+    } catch {
+      // the fixed apology stands
+    }
+    if (call.stopped) return
+    await deps.daemon.post("result", { id, text: spoken }, false)
+  }
+
+  async function pump(call: Running): Promise<void> {
+    while (!call.stopped) {
+      if (deps.now() - call.lastSeen > WINDOW_GONE_MS) {
+        await deps.daemon.post("stop", {}, false)
+        call.stopped = true
+        break
+      }
+      const reply = await deps.daemon.post<{ snapshot: CallSnapshot | null; delegations: Array<{ id: string; request: string }> }>("state", {}, false)
+      if (!reply) {
+        call.snapshot = { phase: "ended", muted: false, elapsedMs: 0, heard: "", said: "", model: "", error: "The voice call lost the apex daemon.", errorCode: "daemon" }
+        call.stopped = true
+        break
+      }
+      call.snapshot = reply.snapshot
+      for (const d of reply.delegations) void delegate(call, d.id, d.request)
+      if (!reply.snapshot || reply.snapshot.phase === "ended") {
+        call.stopped = true
+        break
+      }
+      await deps.sleep(PUMP_MS)
+    }
+    if (running === call && call.snapshot?.phase === "ended") {
+      // Keep the ended state readable until the window has seen it, then forget the call.
+      const seenBy = deps.now() + 5000
+      while (running === call && !call.seenEnded && deps.now() < seenBy) await deps.sleep(250)
+      if (running === call) running = undefined
+    }
+  }
+
+  return {
+    "call.status": async (_input: EmptyInput) => {
+      if (!enabled()) return { enabled: false, available: false }
+      const cfg = deps.config()!
+      const resolved = deps.resolve(cfg.call.model)
+      if (!resolved.ok) return { enabled: true, available: false, code: resolved.code, error: resolved.error }
+      return { enabled: true, available: true, ...publicTarget(resolved.target) }
+    },
+
+    "call.start": async (input: { sessionID?: string; directory?: string; lang?: string } | undefined) => {
+      if (!enabled()) return fail("off", "Voice calls are off.")
+      const sessionID = typeof input?.sessionID === "string" ? input.sessionID : ""
+      if (sessionID === "") return fail("no-session", "Open a session first.")
+      if (running && !running.stopped) return fail("in-call", "A call is already running.")
+      const lang = typeof input?.lang === "string" && input.lang !== "" ? input.lang : "en"
+      const reply = await deps.daemon.post<{ ok?: boolean; error?: string; code?: string }>("start", { lang }, true)
+      if (!reply) return fail("daemon", "The apex daemon is not available.")
+      if (reply.ok !== true) return fail(reply.code ?? "failed", reply.error ?? "The call could not start.")
+      const call: Running = { sessionID, directory: typeof input?.directory === "string" ? input.directory : "", lang, lastSeen: deps.now(), snapshot: null, stopped: false, seenEnded: false }
+      running = call
+      void pump(call)
+      return { ok: true }
+    },
+
+    "call.state": async (_input: EmptyInput) => {
+      const call = running
+      if (!call) return { active: false, snapshot: null, sessionID: "" }
+      call.lastSeen = deps.now()
+      if (call.snapshot?.phase === "ended") call.seenEnded = true
+      return { active: !call.stopped, snapshot: call.snapshot, sessionID: call.sessionID }
+    },
+
+    "call.mute": async (input: { muted?: boolean } | undefined) => {
+      const reply = await deps.daemon.post<{ ok?: boolean }>("mute", { muted: input?.muted === true }, false)
+      return { ok: reply?.ok === true }
+    },
+
+    "call.stop": async (_input: EmptyInput) => {
+      const call = running
+      if (call) call.stopped = true
+      await deps.daemon.post("stop", {}, false)
+      return { ok: true }
+    },
+  }
+}
+
+/** The session port of the live OpenCode server (core/ui-server.ts: its own address and password). */
+export function liveSessionPort(): SessionPort {
+  return {
+    async prompt(sessionID, directory, text) {
+      const reply = await serverJson(directory)("POST", `/api/session/${encodeURIComponent(sessionID)}/prompt`, { text })
+      return !!reply && reply.status < 300
+    },
+    async messages(sessionID, directory) {
+      const reply = await serverJson(directory)("GET", `/api/session/${encodeURIComponent(sessionID)}/message?limit=40`)
+      return reply && reply.status < 300 ? reply.body : null
+    },
+  }
+}
+
+export function callHandlers(config?: () => VoiceConfig | null | undefined): WbHandlers {
+  return createCallHandlers({
+    config: config ?? (() => undefined),
+    daemon: callDaemonPort({ version: APEX_VERSION }),
+    session: liveSessionPort(),
+    resolve: (ref) => resolveCallTarget(ref),
+    now: Date.now,
+    sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+  })
+}

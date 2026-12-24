@@ -21,6 +21,10 @@ attachadas por `init.ts`:
   sus subagentes y la salida del elegido mientras corre (`shell.list`, `shell.read`, evento `shell.live`; docs/LIVE-OUTPUT.md).
   No depende de `workbench.enabled`. La lógica pura de `live-output-model.ts` la comparte la TUI (`client/tui-live-output.tsx`).
 
+- **Llamada de voz** (`call.ts`, `call-model.ts`, `call-text.ts`, `call-bridge.ts`, iconos `apex-*.svg`; 2.4.20): icono de llamada en la barra del
+  compositor (lo dibuja `voice.ts`, junto al de lectura) y cajón encima del compositor con estado, duración, última frase oída y dicha, silenciar y
+  colgar. La ventana no toca audio ni claves: lo hace el daemon (docs/WORKBENCH.md#voice-call). Sin capacidades nuevas (`server-rpc`).
+
 Sin build: Desktop carga los `.ts` de `gui/` tal cual. Los tipos del RPC son una copia de
 `rpc-ui.ts`; si cambia el contrato, cambiar `cred-types.ts` a la vez. `gui/settings-model.ts` no importa de `core/`
 ni de `client/` (Desktop lo carga en crudo): las formas de referencia son una copia de `core/settings-reference.ts`

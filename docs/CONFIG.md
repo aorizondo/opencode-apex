@@ -668,6 +668,11 @@ ignored with a warning.
 | `voice.tts.instructions` | unset | How the speech model should speak (a tone, an accent), for models that take instructions. Others ignore it. |
 | `voice.tts.rate` | `0.85` | Speaking speed of the system voice, from 0.5 to 2; 1 is the platform's normal speed. Desktop passes it to `Audio.SpeakAsync`. |
 | `voice.tts.credential` | retired (2.4) | Accepted and ignored, with one warning at load. Read-aloud no longer uses apex credentials. |
+| `voice.call.enabled` | `false` | **Global config only.** Voice call button in the Desktop composer (next to read-aloud). Needs `voice.enabled` and `workbench.enabled`. See [WORKBENCH.md](WORKBENCH.md#voice-call). |
+| `voice.call.model` | `"openai/gpt-realtime-2.1"` | **Global config only.** The voice model, `providerID/modelID`, declared in `opencode.json` with a `realtime` protocol (`openai-realtime` or `openai-live`). The daemon reads its `settings.baseURL` and `headers.Authorization` from that file; the key is never in apex's config and never reaches the window. |
+| `voice.call.voice` | unset | Voice name the server takes. |
+| `voice.call.instructions` | unset | Extra instructions after apex's own. |
+| `voice.call.source` | unset | **Global config only.** Microphone source (`pactl list short sources`), for an echo-cancel source. Unset: the default. |
 | `voice.maxSeconds` | `60` | Longest dictation clip. The daemon's request size caps clips at 24 s, so higher values are clamped. |
 | `notifications.quietAgents` | `["apex-advisor", "apex-librarian"]` | **Global config only.** Agents whose sessions send no push (attention notices still go out). Their sessions are not archived; only apex's own advisor and librarian sessions are archived after their pass. |
 

@@ -21,6 +21,7 @@ import ui from "@opencode/ui"
 import { RPC_ID } from "./cred-types"
 import { BASE64_ALPHABET, base64Decoder, lastSpokenText, modelReadOf, partOf, pickSystemVoice, readingTitle, readProgress, resumeAt, selectionIn, selectionToRead, speakOptions, speechChunks, statusRetrySeconds, ttsOn, wavFrom, wavInfo, type SystemPart } from "./voice-model"
 import { voiceWord, type VoiceWord } from "./voice-text"
+import type { CallBridge } from "./call-bridge"
 
 type WindowCtx = Parameters<Parameters<typeof plugin.defineWindow>[0]>[0]
 type Obj = Record<string, unknown>
@@ -140,7 +141,7 @@ async function toBase64(bytes: Uint8Array): Promise<string> {
 }
 
 /** The voice strip of the window: dictation into the composer and read-aloud of the last reply (gui/init.ts is the entry). */
-export function attachVoice(ctx: WindowCtx): void {
+export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
   const App = ctx.GetService("App")
   const Audio = ctx.GetService("Audio")
   const Composer = ctx.GetService("Composer")
@@ -374,6 +375,8 @@ export function attachVoice(ctx: WindowCtx): void {
 
   /** Reads `text` aloud. A second call takes the place of the first. System voice: spoken here. Speech model: parts, in order. */
   async function speakText(sessionID: string, directory: string, text: string): Promise<void> {
+    // The call wins: nothing is read during a voice call.
+    if (bridge?.callActive()) return
     if (current) stopReading()
     messageSession = sessionID
     if (text.trim() === "") {
@@ -566,6 +569,7 @@ export function attachVoice(ctx: WindowCtx): void {
 
   /** The message menu's "Read selection aloud": only text that is in this very message. */
   async function speakSelection(sessionID: string, directory: string, from: string): Promise<void> {
+    if (bridge?.callActive()) return
     const selected = await selectedText()
     if (selectionIn(selected, from)) return speakText(sessionID, directory, selected)
     if (current) stopReading()
@@ -678,30 +682,34 @@ export function attachVoice(ctx: WindowCtx): void {
     at: "composer.toolbar",
     render: (_view, props) => {
       const sid = props.sessionId ?? ""
-      if (!status || !status.enabled || !ttsOn(status) || sid === "") return null
+      if (sid === "") return null
+      const readable = !!status && status.enabled && ttsOn(status)
       // A read of another session does not turn this one's icon into its pause.
       const here = current?.sessionID === sid ? current : undefined
-      return ui.row({ grow: 1000, justify: "end", align: "center" }, [
-        ui.iconButton({
-          key: "apex-read-aloud",
-          icon: !here ? "waveform" : here.paused ? "read-play" : "read-pause",
-          label: say(!here ? "readAloud" : here.paused ? "resumeReading" : "pauseReading"),
-          help: say(!here ? "iconHelp" : here.paused ? "resume" : "pause"),
-          variant: "ghost",
-          ...(here ? {} : { color: "text-weak" as const }),
-          disabled: busy,
-          onPress: () => {
-            if (here && current === here) togglePause()
-            else void speakLast(sid, props.directory ?? "")
-          },
-        }),
-      ])
+      const callButton = bridge?.callIcon(sid, props.directory ?? "") ?? null
+      const readButton = readable
+        ? ui.iconButton({
+            key: "apex-read-aloud",
+            icon: !here ? "waveform" : here.paused ? "read-play" : "read-pause",
+            label: say(!here ? "readAloud" : here.paused ? "resumeReading" : "pauseReading"),
+            help: say(!here ? "iconHelp" : here.paused ? "resume" : "pause"),
+            variant: "ghost",
+            ...(here ? {} : { color: "text-weak" as const }),
+            disabled: busy || !!bridge?.callActive(),
+            onPress: () => {
+              if (here && current === here) togglePause()
+              else void speakLast(sid, props.directory ?? "")
+            },
+          })
+        : null
+      if (!readButton && !callButton) return null
+      return ui.row({ grow: 1000, justify: "end", align: "center" }, [readButton, callButton])
     },
   })
   let icon = newIcon()
   let iconState = ""
   changed.Connect(() => {
-    const state = `${App.Locale()}:${!!status && status.enabled && ttsOn(status)}:${busy}:${current ? `${current.sessionID}:${current.paused}` : ""}`
+    const state = `${App.Locale()}:${!!status && status.enabled && ttsOn(status)}:${busy}:${current ? `${current.sessionID}:${current.paused}` : ""}:${bridge?.callKey() ?? ""}`
     if (state === iconState) return
     iconState = state
     icon.Withdraw()
@@ -749,6 +757,12 @@ export function attachVoice(ctx: WindowCtx): void {
   function directoryOf(sessionID: string): string {
     const route = App.Route()
     return route.kind === "session" && route.sessionId === sessionID ? (route.directory ?? "") : ""
+  }
+
+  if (bridge) {
+    bridge.stopReading = stopReading
+    bridge.reading = () => !!current
+    bridge.refresh = () => changed.Fire()
   }
 
   void refresh()

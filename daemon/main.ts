@@ -58,7 +58,7 @@ import { CallbackError, CallbackStore, openStream, receiveCallback, type Callbac
 import { isProtectedPort, registerProtectedPort } from "./ports.js"
 import { panelPage, panelRpc, panelRpcPath, panelToken, PANEL_CSP, verifyPanelToken } from "./panel.js"
 import { parseBody, slackChallenge, toIngest, verify, type Headers } from "./webhooks.js"
-import { stopPiper, stopPiperNow } from "./voice.js"
+import { stopCall, stopPiper, stopPiperNow } from "./voice.js"
 import { workbenchRoute } from "./routes.js"
 
 const VERSION = process.env.APEX_DAEMON_VERSION ?? "dev"
@@ -1015,6 +1015,7 @@ async function shutdown(code: number): Promise<never> {
     credPagesServer?.close()
     await events?.close().catch(() => undefined)
     mcpServer?.stop(true)
+    stopCall()
     await stopPiper().catch(() => undefined)
     save()
     for (const file of [paths.info, paths.lock]) {
@@ -1070,6 +1071,7 @@ async function main(): Promise<void> {
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => void shutdown(0))
   // A hard exit that skips shutdown() still takes Piper's process with it.
   process.on("exit", stopPiperNow)
+  process.on("exit", stopCall)
   process.on("uncaughtException", (error) => log("uncaught:", error))
   process.on("unhandledRejection", (error) => log("unhandled:", error))
 

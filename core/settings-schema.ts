@@ -312,6 +312,11 @@ const DESCRIPTIONS: Record<string, string> = {
   "voice.tts.speeds": "Speaking speed per language for the model and openai engines, as code to speed, e.g. es to 1 and en to 0.85; a language not listed uses voice.tts.speed",
   "voice.tts.instructions": "How the speech model should speak, for models that take instructions (a tone, an accent)",
   "voice.tts.rate": "Speaking speed of the system voice: 1 is the platform's normal speed (0.5 to 2)",
+  "voice.call.enabled": "Voice call button in the composer: talk with a voice model that delegates work to this session (needs voice.enabled; global config only)",
+  "voice.call.model": "Voice model of the call as providerID/modelID, e.g. openai/gpt-realtime-2.1 or openai/gpt-live-1.1; apex reads its URL and key from that model's entry in opencode.json (global config only)",
+  "voice.call.voice": "Voice name the call's server takes (unset: the server's default)",
+  "voice.call.instructions": "Extra instructions for the call's voice model, after apex's own",
+  "voice.call.source": "Microphone source of the call (a PulseAudio/PipeWire source name, e.g. an echo-cancel source); unset: the default source (global config only)",
   "voice.maxSeconds": "Longest recording sent to a speech engine, in seconds",
 }
 

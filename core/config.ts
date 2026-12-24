@@ -1092,8 +1092,24 @@ const ttsConfigSchema = z.object({
   rate: z.number().min(0.5).max(2).default(0.85),
 })
 
+// Voice calls (2.4.20): a live conversation with a voice model (OpenAI Realtime or GPT-Live), audio owned by the daemon.
+const callConfigSchema = z.object({
+  // Off by default, like the other 2.4.x additions. Needs voice.enabled too.
+  enabled: z.boolean().default(false),
+  // The voice model as providerID/modelID, as OpenCode lists it (provider `openai`, `realtime` protocol in opencode.json). apex reads its
+  // base URL and Authorization from that file in the daemon; the key never reaches the window or this config.
+  model: z.string().default("openai/gpt-realtime-2.1"),
+  // Voice name the server takes (unset: the server's default).
+  voice: z.string().optional(),
+  // Added to the call's built-in instructions.
+  instructions: z.string().optional(),
+  // PulseAudio/PipeWire source for the microphone (unset: the default; an echo-cancel source if you have one).
+  source: z.string().optional(),
+})
+
 const voiceConfigSchema = z.object({
   enabled: z.boolean().default(false),
+  call: callConfigSchema.default(() => callConfigSchema.parse({})),
   stt: sttConfigSchema.default(() => sttConfigSchema.parse({})),
   tts: ttsConfigSchema.default(() => ttsConfigSchema.parse({})),
   // Longest clip sent to a speech engine, in seconds.
@@ -1604,6 +1620,10 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   "voice.tts.piper.voices",
   // The fallback list decides where the text goes when the main engine fails (a remote engine may cost money): global only.
   "voice.tts.fallback",
+  // The call model decides which server receives the microphone audio, and the microphone source what is captured: global only.
+  "voice.call.enabled",
+  "voice.call.model",
+  "voice.call.source",
   "usage.dbPath",
   // Recall embeddings: a mode change starts a local download (runtime ~138 MB plus a ~130 MB model), so only the
   // global config may set it.
