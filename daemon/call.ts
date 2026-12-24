@@ -82,6 +82,8 @@ export interface CallDeps {
   audio(): CallAudio
   socket(target: CallTarget, handlers: SocketHandlers): CallSocket
   now(): number
+  /** The watchdog's check interval (default 5 s); tests shorten it. */
+  tickMs?: number
   /** Optional: one line per notable moment, for the end-to-end timings. Never carries text or keys. */
   trace?(what: string): void
 }
@@ -200,7 +202,7 @@ export function createCallManager(deps: CallDeps): CallManager {
         if (call.seen.has(event.id)) return
         call.seen.add(event.id)
         // GPT-Live's event has no text: the request is what the person said since the last delegation.
-        const request = event.request !== "" ? event.request : call.state.sinceDelegation
+        const request = event.request !== "" ? event.request : call.state.sinceDelegation.trim()
         call.delegations.push({ id: event.id, request })
         for (const message of delegationAck(protocol, event.id)) send(call, message)
         break
@@ -322,7 +324,7 @@ export function createCallManager(deps: CallDeps): CallManager {
             clearInterval(watchdog)
             hangup(call, "The call ended: the window stopped asking for it.", "abandoned")
           }
-        }, 5000)
+        }, deps.tickMs ?? 5000)
         ;(watchdog as { unref?: () => void }).unref?.()
         call.timers.push(watchdog as unknown as ReturnType<typeof setTimeout>)
         return { ok: true }

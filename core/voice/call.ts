@@ -173,8 +173,8 @@ export function reduce(state: CallState, event: CallEvent, now: number): CallSta
     case "user-text": {
       // A final transcript is a whole line; a delta (GPT-Live) continues the current one until the model answers.
       const heard = event.final ? event.text : state.heard + event.text
-      const since = event.final ? `${state.sinceDelegation} ${event.text}` : state.sinceDelegation + event.text
-      return { ...state, heard: tail(heard, CALL_LINE_MAX, !event.final), sinceDelegation: since.trim() }
+      const since = event.final ? `${state.sinceDelegation} ${event.text}`.trim() : state.sinceDelegation + event.text
+      return { ...state, heard: tail(heard, CALL_LINE_MAX, !event.final), sinceDelegation: since }
     }
     case "response-started":
       return { ...state, said: "", phase: state.phase === "hearing" ? state.phase : "thinking" }
