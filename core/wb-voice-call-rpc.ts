@@ -110,6 +110,8 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
         break
       }
       const reply = await deps.daemon.post<{ snapshot: CallSnapshot | null; delegations: Array<{ id: string; request: string }> }>("state", {}, false)
+      // Hung up while this read was on its way: the ended state stands.
+      if (call.stopped) break
       if (!reply) {
         call.snapshot = { phase: "ended", muted: false, elapsedMs: 0, heard: "", said: "", model: "", error: "The voice call lost the apex daemon.", errorCode: "daemon" }
         call.stopped = true
@@ -170,7 +172,11 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
 
     "call.stop": async (_input: EmptyInput) => {
       const call = store.running
-      if (call) call.stopped = true
+      if (call) {
+        call.stopped = true
+        // The window draws what `call.state` says: without this it kept showing the last live phase after hanging up.
+        call.snapshot = { ...(call.snapshot ?? { muted: false, elapsedMs: 0, heard: "", said: "", model: "" }), phase: "ended" }
+      }
       await deps.daemon.post("stop", {}, false)
       return { ok: true }
     },

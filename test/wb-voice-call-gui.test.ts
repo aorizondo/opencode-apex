@@ -3,7 +3,7 @@
  * and that its clock and codes agree with core. Pure: no host.
  * Run: bun test/wb-voice-call-gui.test.ts
  */
-import { clock, errorLine, inCall, phaseWord, sameSnapshot, snapshotOf, statusOf } from "../gui/call-model"
+import { clock, endedUnlessActive, errorLine, inCall, phaseWord, sameSnapshot, snapshotOf, statusOf } from "../gui/call-model"
 import { callWord, CODE_WORD, type CallWord } from "../gui/call-text"
 import { clock as coreClock } from "../core/voice/call"
 
@@ -21,6 +21,7 @@ const check = (name: string, ok: boolean, detail?: unknown) => {
 
 const snap = { phase: "listening", muted: false, elapsedMs: 1, heard: "a", said: "b", model: "M" }
 check("a snapshot is read from the reply", snapshotOf({ snapshot: snap, active: true })?.phase === "listening")
+check("a call that is no longer active has ended, whatever its last phase", endedUnlessActive({ active: false }, snapshotOf({ snapshot: snap }))?.phase === "ended" && endedUnlessActive({ active: true }, snapshotOf({ snapshot: snap }))?.phase === "listening" && endedUnlessActive({ active: false }, null) === null)
 check("junk is not a snapshot", snapshotOf(null) === null && snapshotOf({ snapshot: { phase: "weird" } }) === null && snapshotOf({ snapshot: null }) === null)
 check("status is read", statusOf({ enabled: true, available: true, name: "N", protocol: "openai-realtime" })?.name === "N" && statusOf({}) === null)
 check("clock agrees with core", [0, 999, 1000, 61_000, 3_599_000, 3_600_000, 7_325_000].every((ms) => clock(ms) === coreClock(ms)))

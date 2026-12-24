@@ -49,6 +49,11 @@ export function snapshotOf(out: unknown): CallSnapshot | null {
   }
 }
 
+/** A call that is no longer active has ended, whatever phase its last snapshot kept. */
+export function endedUnlessActive(out: unknown, snap: CallSnapshot | null): CallSnapshot | null {
+  return snap && isObj(out) && out.active !== true && snap.phase !== "ended" ? { ...snap, phase: "ended" } : snap
+}
+
 export function statusOf(out: unknown): CallStatus | null {
   if (!isObj(out) || typeof out.enabled !== "boolean") return null
   return {
