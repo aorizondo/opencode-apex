@@ -178,6 +178,32 @@ Needs `workbench.enabled` and `voice.enabled`. The voice strip sits in the Deskt
   reads a Piper read with the system voice; a newer window with an older server sees no change. Rules for remote engines
   in the list: [CONFIG.md](CONFIG.md#fallback-between-read-aloud-engines).
 
+## Voice call
+
+A live voice conversation with a voice model, for the session on screen (Desktop only; the TUI is not wired yet). Off by default:
+`voice.enabled` and `voice.call.enabled` (global config), and `workbench.enabled`.
+
+- **Controls.** A phone icon in the composer toolbar, after the read-aloud icon and next to the mic, shown only when the call is
+  configured and its model resolves. Press to call, press again to hang up. The drawer above the composer (same slot and frame as the
+  read-aloud drawer) shows the state, the duration, the last line heard and said, mute / unmute and hang up; a failure reads there.
+  Starting a call stops read-aloud; read-aloud does not start during one.
+- **Where it connects.** `voice.call.model` is `providerID/modelID`, declared in the global `opencode.json` with a `realtime.protocol` of
+  `openai-realtime` or `openai-live` (WebSocket). OpenCode's own voice broker (`/api/experimental/voice/session`) cannot serve this:
+  for a keyless-protocol model it returns a bare URL without the model's headers, and GPT-Live is only brokered over WebRTC. So the daemon
+  reads the entry itself (`settings.baseURL`, `headers.Authorization` with `{file:…}` / `{env:…}` substitution, or `settings.apiKey`) and
+  connects with it. The key stays in the daemon: not in the window, replies, logs or apex's config. An `http` URL is accepted on loopback only.
+- **Audio.** The window's capture API returns the clip only when it stops, so the daemon records (`parecord`) and plays (`pacat`) at
+  24 kHz mono s16. Barge-in kills and restarts the player, dropping everything queued; the rest of the cut answer is ignored until the next
+  one starts. Mute keeps sending silence. There is no echo cancellation: use headphones, or set `voice.call.source` to an echo-cancel source
+  (`pactl load-module module-echo-cancel`, then `pactl list short sources`).
+- **One call.** The voice server allows one session at a time; a second one is refused and shown as busy.
+- **Delegation.** Realtime has one tool, `delegate(request)`; GPT-Live delegates with the user's words since the last delegation. The request
+  is posted to the call's session as `[Voice call] …`, a user prompt (a busy session queues it). When the session settles (an `idle` entry,
+  or an unchanged answer for 3 reads), its last answer, with code blocks removed and cut to about 150 words, is spoken. Anything the voice model
+  says is only a prompt to that session: tools, approvals and permissions are the session's own.
+- **RPC** (`apex-ui`): `call.status`, `call.start`, `call.state`, `call.mute`, `call.stop`. Daemon: `/workbench/voice/call/*`.
+- **Limits.** A window that stops asking for the state for 15 s, a plugin reload and the daemon stopping all hang up. A call lasts at most 55 minutes.
+
 ## Local speech
 
 `voice.stt.engine: "local-whisper"` runs `whisper-base` (q4, about 138 MiB) in the daemon, in WASM, inside a worker.

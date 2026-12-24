@@ -220,6 +220,34 @@ console.log("call B: barge-in on a long answer")
   }
 }
 
+console.log("call D: delegation (the model is told to delegate everything)")
+{
+  const mic = fakeMic()
+  const m = manager(mic, "Whatever the person says, immediately call the delegate function with their words as the request. After a result arrives, repeat it in one short sentence.")
+  const connected = await startWithRetry(m, "call D")
+  ok(connected, "connected")
+  if (connected) {
+    const found: Array<{ id: string; request: string }> = []
+    const sampler = setInterval(() => found.push(...m.state().delegations), 50)
+    const from = ms()
+    mic.speak(spoken)
+    for (let i = 0; i < 800 && found.length === 0; i++) await wait(50)
+    ok(found.length > 0, "the model delegated", found.length ? `request of ${found[0]!.request.length} chars` : "no delegation in 40 s")
+    if (found.length > 0) {
+      for (let i = 0; i < 100; i++) {
+        await wait(100)
+        if (m.state().snapshot?.phase === "listening") break
+      }
+      const sentAt = ms()
+      const sent = m.result(found[0]!.id, "Hay tres archivos en la carpeta: uno de notas, uno de código y uno de datos.")
+      for (let i = 0; i < 600 && when("audio", sentAt) === undefined; i++) await wait(50)
+      ok(sent && when("audio", sentAt) !== undefined, "the session's result is spoken", `${(when("audio", sentAt) ?? NaN) - sentAt} ms from the result to the first audio (${when("event:delegation", from) !== undefined ? "delegation seen" : ""})`)
+    }
+    clearInterval(sampler)
+    m.stop()
+  }
+}
+
 console.log("call C: the slot was freed")
 {
   const t2 = ms()
