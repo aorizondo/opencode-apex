@@ -2,10 +2,10 @@
  * Voice strip of the Desktop plugin (WORKBENCH.md D11, V1): push-to-talk dictation into the composer and read-aloud.
  *
  * The strip sits above the composer (slot `composer.before`, next to the credential card) and shows only when
- * `voice.enabled` is on (RPC `voice.status`) and the client has an input device (web has none).
+ * `voice.enabled` is on (RPC `voice.status`) and there is dictation with an input device, or a read-aloud message.
  *   - Dictate: Audio.StartCaptureAsync (16 kHz mono pcm16) → StopAsync → RPC `voice.transcribe` (plugin, then
  *     daemon/voice.ts, which calls the provider) → Composer.InsertText. The key never reaches this window.
- *   - Read aloud: the strip's speaker (last assistant turn, Timeline.Turns) and the "Read aloud" message menu item
+ *   - Read aloud: an icon in the composer's toolbar, next to the mic (last assistant turn, Timeline.Turns) and the "Read aloud" message menu item
  *     (session.message) → RPC `voice.speak`. System voice: Audio.SpeakAsync on the cleaned text. Speech model (opt-in,
  *     voice.tts.engine "model" or "openai"): `voice.speak` answers a read with its parts; each part is fetched with `voice.part`
  *     (one request each, the next one generated while the current one plays) and played with Audio.PlayBytesAsync.
@@ -138,7 +138,8 @@ export function attachVoice(ctx: WindowCtx): void {
 
   const sttOn = (s: VoiceStatus): boolean => s.stt !== "none"
   // Dictation needs a microphone; read-aloud does not.
-  const showsStrip = (): boolean => !!status && status.enabled && ((micOk && sttOn(status)) || ttsOn(status))
+  const showsStrip = (): boolean =>
+    !!status && status.enabled && ((micOk && sttOn(status)) || (ttsOn(status) && message !== ""))
 
   /**
    * Failed `voice.status` reads in a row (apex reloading answers 400 for a moment). Each failure keeps the last status
@@ -453,24 +454,36 @@ export function attachVoice(ctx: WindowCtx): void {
                 },
               })
             : null,
-          ttsOn(s) && sid !== ""
-            ? ui.button({
-                text: speaking ? "Stop reading" : "Read aloud",
-                icon: "waveform",
-                variant: "ghost",
-                size: "small",
-                pressed: speaking,
-                disabled: busy,
-                onPress: () => void speakLast(sid, dir),
-              })
-            : null,
           s.localSpeech && sttOn(s) ? ui.text(localLine(s), { size: 12, color: "text-weak" }) : null,
           message ? ui.text(message, { size: 12, color: "text-weak" }) : null,
         ])
       }),
   })
 
-  // Message menu: "Read aloud" on assistant replies. Same path as the strip's speaker.
+  // Read aloud is one icon in the composer's own toolbar. The slot sits before the toolbar's spacer (grow 1), so the
+  // row takes nearly all the free width and the icon ends up next to the mic.
+  ctx.AddSlot({
+    id: "read-aloud",
+    at: "composer.toolbar",
+    render: (_view, props) => {
+      changed.Version()
+      const sid = props.sessionId ?? ""
+      if (!status || !status.enabled || !ttsOn(status) || sid === "") return null
+      return ui.row({ grow: 1000, justify: "end", align: "center" }, [
+        ui.iconButton({
+          icon: speaking ? "stop" : "waveform",
+          label: speaking ? "Stop reading" : "Read aloud",
+          help: speaking ? "Stop reading" : "Read the last reply aloud",
+          variant: "ghost",
+          pressed: speaking,
+          disabled: busy,
+          onPress: () => void speakLast(sid, props.directory ?? ""),
+        }),
+      ])
+    },
+  })
+
+  // Message menu: "Read aloud" on assistant replies. Same path as the toolbar's icon.
   ctx.AddMenuItem({
     id: "read-aloud",
     menu: "session.message",

@@ -5,6 +5,14 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.17] — 2026-12-24
+
+### Changed
+- Desktop: **Read aloud** is now a single icon in the composer, next to the mic, instead of a labelled button on its own line above it. While it reads, the icon stops it. The line above the composer only appears for dictation or a read-aloud message.
+
+### Fixed
+- Tests: the quota expiry check no longer depends on a 30 ms window, which slow CI machines missed.
+
 ## [2.4.16] — 2026-12-23
 
 Memory from other systems. Additive and opt-in, with two visible differences for a 2.4.15 setup: an embeddings model that is not installed yet is asked about before downloading, and with OpenCode's `sqlite_fts` on, related sessions are also found by content. New settings live in a `memory` block that is global/personal config only.

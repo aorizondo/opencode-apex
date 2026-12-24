@@ -354,11 +354,11 @@ const unblocked: any = await runTool(q.tool().execute({ action: "unblock", provi
 check("cuota: unblock devuelve el proveedor y recarga", unblocked.report.startsWith("Unblocked p") && same(q.explore(), { providerID: "p", id: "cheap", variant: "low" }) && q.agents.get("build").instructions === undefined, unblocked.report)
 
 const expiryFile = join(TMP, "expiry.json")
-const e = await quotaSwarm({ quotaCooldownMinutes: 0.0005, tiers: quotaTiers }, expiryFile)
+const e = await quotaSwarm({ quotaCooldownMinutes: 0.01, tiers: quotaTiers }, expiryFile)
 await e.push(e.failed, failure("ses_p", "provider.quota"))
 await e.settle(() => e.explore()?.providerID === "claude-acp")
 check("expiry: el bloqueo corto deja a explore en el otro proveedor", e.explore()?.providerID === "claude-acp", e.explore())
-await Bun.sleep(80)
+await Bun.sleep(700)
 await e.push(e.updated, { type: "model.updated" })
 await e.settle(() => e.explore()?.providerID === "p")
 check("expiry: al vencer vuelve el proveedor y se recargan los agentes", same(e.explore(), { providerID: "p", id: "cheap", variant: "low" }) && e.agents.get("build").instructions === undefined, e.explore())
