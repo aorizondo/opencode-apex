@@ -6,7 +6,7 @@
  * Also: a rejecting handler becomes a fixed reply and logs only the method and the error name.
  * Run: bun test/ui-rpc-register.test.ts
  */
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect, Stream } from "effect"
@@ -63,6 +63,18 @@ check("register captured the apex-ui handlers", captured !== null)
 const methods = Object.keys((UI_RPC_DEFINITION as any).methods) as string[]
 const handlers = captured as unknown as Record<string, (input: unknown) => unknown>
 check("every method of UI_RPC_DEFINITION has a handler", methods.every((m) => typeof handlers?.[m] === "function"), methods.filter((m) => typeof handlers?.[m] !== "function"))
+
+// OpenCode answers `rpc.method_not_found` for a handler that is not declared (2.4.20: no `call.*`, so no call button).
+check("every handler is declared in UI_RPC_DEFINITION", Object.keys(handlers ?? {}).every((m) => methods.includes(m)), Object.keys(handlers ?? {}).filter((m) => !methods.includes(m)))
+// And every method the windows ask for by name is declared too.
+{
+  const asked = new Set<string>()
+  const guiDir = new URL("../gui/", import.meta.url).pathname
+  for (const file of readdirSync(guiDir).filter((f) => f.endsWith(".ts")))
+    for (const m of readFileSync(guiDir + file, "utf8").matchAll(/RpcAsync\(\s*RPC_ID,\s*"([a-zA-Z.]+)"/g)) asked.add(m[1]!)
+  check("the scan finds the window's calls", asked.has("voice.status") && asked.has("call.status"), [...asked])
+  check("every method the Desktop windows call is declared", [...asked].every((m) => methods.includes(m)), [...asked].filter((m) => !methods.includes(m)))
+}
 
 // Inputs that make each method answer quickly without a daemon or a session.
 const INPUTS: Record<string, unknown> = {
@@ -122,6 +134,7 @@ console.log("\n[workbench methods: the switch is off by default, so every method
     "usage.summary", "usage.models", "usage.tools", "usage.timeseries", "usage.audit",
     "maint.stuck", "maint.act", "maint.review", "maint.history",
     "voice.status", "voice.transcribe", "voice.speak", "voice.part", "voice.stop", "voice.models",
+    "call.status", "call.start", "call.state", "call.mute", "call.stop",
     "usage.failures",
     "memory.list", "memory.get", "memory.update", "memory.supersede", "memory.restore", "memory.effect", "memory.label",
     "memory.embeddings.status", "memory.embeddings.eval", "memory.embeddings.remove",

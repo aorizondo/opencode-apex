@@ -336,6 +336,16 @@ export const UI_RPC_DEFINITION = {
     "voice.stop": { input: ANY, output: ANY },
     /** `{ directory? }` → `{ models: [{ ref: "providerID/modelID", name }] }`: the speech models OpenCode connects (for voice.tts.model). */
     "voice.models": { input: ANY, output: ANY },
+    /** Voice call (core/wb-voice-call-rpc.ts). `{}` → `{ enabled, available, name?, protocol?, code?, error? }`. */
+    "call.status": { input: ANY, output: ANY },
+    /** `{ sessionID, directory, lang }` → `{ ok }` or `{ error, code }`. */
+    "call.start": { input: ANY, output: ANY },
+    /** `{}` → `{ active, snapshot, sessionID }`. */
+    "call.state": { input: ANY, output: ANY },
+    /** `{ muted }` → `{ ok }`. */
+    "call.mute": { input: ANY, output: ANY },
+    /** `{}` → `{ ok }`. */
+    "call.stop": { input: ANY, output: ANY },
   },
   events: {
     /** Tras cada commit correcto del plan de una raíz: `{ rootID, version }`. Solo en vivo (no se repite). */

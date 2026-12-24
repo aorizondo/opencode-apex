@@ -5,6 +5,13 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.21] — 2026-12-24
+
+### Fixed
+- **The voice call button did not appear.** The five `call.*` methods were implemented but not declared in the `apex-ui` RPC, so OpenCode refused them. A test now checks that every handler, and every method the Desktop windows call, is declared.
+- Voice call: OpenCode loads the plugin once per folder; the running call is now shared by all of them, so the window finds it (and there is only one) whichever folder answers.
+- Voice call: the window asks again for the call's status when the first read fails while apex loads.
+
 ## [2.4.20] — 2026-12-24
 
 ### Added
