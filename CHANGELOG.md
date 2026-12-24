@@ -5,6 +5,12 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.22] — 2026-12-24
+
+### Fixed
+- Voice call: **hanging up did not close the call's drawer**. The call was cut, but the plugin kept answering its last live phase, so the window went on showing it. It now ends at once, and the window treats any call that is no longer active as ended.
+- Desktop: the "apex: … is unavailable" message says why.
+
 ## [2.4.21] — 2026-12-24
 
 ### Fixed

@@ -35,7 +35,7 @@ function guarded(ctx: WindowCtx, name: string, attach: () => void): void {
   } catch (error) {
     console.error(`apex: ${name} did not attach: ${error instanceof Error ? error.message : String(error)}`)
     try {
-      ctx.GetService("Toast").Error(`apex: ${name} is unavailable`, "The rest of apex still works. See the plugin console.")
+      ctx.GetService("Toast").Error(`apex: ${name} is unavailable`, `${error instanceof Error ? error.message : String(error)}. The rest of apex still works.`)
     } catch {
       // no toast: the console line is enough
     }

@@ -12,7 +12,7 @@ import plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
 import { RPC_ID } from "./cred-types"
 import { callWord, type CallWord } from "./call-text"
-import { clock, errorLine, inCall, phaseWord, sameSnapshot, snapshotOf, statusOf, type CallSnapshot, type CallStatus } from "./call-model"
+import { clock, endedUnlessActive, errorLine, inCall, phaseWord, sameSnapshot, snapshotOf, statusOf, type CallSnapshot, type CallStatus } from "./call-model"
 import type { CallBridge } from "./call-bridge"
 import { statusRetrySeconds } from "./voice-model"
 
@@ -98,7 +98,9 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
       while (calling()) {
         const res = await Server.RpcAsync(RPC_ID, "call.state", {}).catch(() => undefined)
         const out = outputOf(res)
-        const next = snapshotOf(out)
+        // Hung up while this read was on its way: the ended state stands.
+        if (!calling()) break
+        const next = endedUnlessActive(out, snapshotOf(out))
         if (next) {
           if (!sameSnapshot(snap, next)) {
             snap = next
@@ -153,7 +155,11 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
 
   function hangUp(): void {
     void Server.RpcAsync(RPC_ID, "call.stop", {}).catch(() => undefined)
-    // The next poll shows the ended state; until then the buttons stay as they are.
+    // Shown at once. If the request is lost, the polls have stopped too and the plugin hangs up by itself.
+    if (snap && inCall(snap)) {
+      snap = { ...snap, phase: "ended" }
+      changed.Fire()
+    }
   }
 
   function toggleMute(): void {

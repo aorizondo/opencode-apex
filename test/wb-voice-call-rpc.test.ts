@@ -101,6 +101,11 @@ console.log("one call, one session")
   check("mute goes to the daemon", (await call(r, "call.mute", { muted: true })).ok === true && r.posts.at(-1)!.body.muted === true)
   await call(r, "call.stop")
   check("stop tells the daemon", r.posts.some((p) => p.action === "stop"))
+  const after = await call(r, "call.state")
+  check("after hanging up the state is ended, not the last live phase", after.active === false && (after.snapshot as CallSnapshot | null)?.phase === "ended", after)
+  await settle()
+  const later = await call(r, "call.state")
+  check("and it stays ended", later.active === false && (later.snapshot === null || (later.snapshot as CallSnapshot).phase === "ended"), later)
 }
 
 console.log("delegation")
