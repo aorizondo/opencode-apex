@@ -3,8 +3,8 @@
 
 id = "opencode-apex-cred"
 name = "apex"
-version = "2.4.17"
+version = "2.4.18"
 contract = "1.22"
 entry = "init.ts"
 description = "apex for Desktop: credential dialogs (OpenCode server RPC apex-ui)"
-capabilities = ["server-rpc", "microphone"]
+capabilities = ["server-rpc", "microphone", "process"]

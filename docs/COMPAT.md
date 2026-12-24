@@ -39,7 +39,7 @@ Compared on the published packages (`npm pack` of `@opencode/plugin`, `@opencode
 | HTTP routes apex calls: `/api/session[/:id][/prompt\|/view\|/fork\|/message\|/form...]`, `/api/permission/saved`, `/api/rpc/:ns/:method`, `/api/event`, `/api/info`, `/api/model`, `/api/experimental/{job,session/:id/log,generate/speech}` | all present | all present | all present | Used as is. |
 | `POST /api/experimental/job/:id/cancel?quiet=true` | parameter ignored | ignored | honoured (from 2.6.4) | Version check (`jobCancelIsQuiet`): the watcher cancels either way and warns once on older hosts. |
 | Database tables read (usage store: `session_v2`, `session_message`, `session_part`, `instruction_state`) | present | present | present; `session_v2.doorbell` added (migration `20261218030000`) | apex does not read the new column. |
-| Desktop GUI contract (`gui/plugin.toml`) | 1.21 | 1.21 | 1.22 (2.6.4 to 2.6.6), 1.23 (2.6.7) | apex declares `contract = "1.22"`, capability `server-rpc` and slot `composer.before`, all new in 1.22. See below. |
+| Desktop GUI contract (`gui/plugin.toml`) | 1.21 | 1.21 | 1.22 (2.6.4 to 2.6.6), 1.23 (2.6.7) | apex declares `contract = "1.22"`, capabilities `server-rpc`, `microphone` and `process`, and slot `composer.before`, all new in 1.22. See below. |
 | Not used by apex, changed meanwhile | | `experimental.secret`, `env_secret.updated` typed | removed from the 2.6.7 types; `plugin.gui include=files` (web and remote GUI plugins), `generate.transcription images`, `ui.recording.finish` | none |
 
 ### Desktop GUI part needs OpenCode 2.6.4

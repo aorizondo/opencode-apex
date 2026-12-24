@@ -485,10 +485,16 @@ function addRead(deps: VoiceDeps, state: ReadState, fields: ReadFields): string 
   }
   const readID = randomUUID()
   const read: Read = { ...fields, told: false, ipaCache: state.ipaCache, devUnavailable: state.devUnavailable, made: new Map(), abort: new AbortController() }
+  state.reads.set(readID, read)
+  keepRead(deps, state, readID, read)
+  return readID
+}
+
+/** The read expires READ_TTL_MS after its last use (each part asked for), so a long reply is not cut half way. */
+function keepRead(deps: VoiceDeps, state: ReadState, readID: string, read: Read): void {
+  clearTimeout(read.timer)
   read.timer = setTimeout(() => endRead(state, readID), deps.readTtlMs ?? READ_TTL_MS)
   read.timer.unref()
-  state.reads.set(readID, read)
-  return readID
 }
 
 /** The voice of a read: the one the call names, then voice.tts.voices for its language, then voice.tts.voice. */
@@ -1062,6 +1068,7 @@ async function part(deps: VoiceDeps, state: ReadState, input: VoicePartInput | u
   const readID = input?.readID ?? ""
   const read = state.reads.get(readID)
   if (!read) return fail("gone", "the read has ended")
+  keepRead(deps, state, readID, read)
   const index = input?.index ?? -1
   if (!Number.isInteger(index) || index < 0 || index >= read.parts.length) return fail("unsupported", "no such part of this read")
   // The next part is generated while this one is answered (about two parts ahead with the GUI's own prefetch).
