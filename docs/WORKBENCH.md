@@ -141,7 +141,7 @@ Needs `workbench.enabled` and `voice.enabled`. The voice strip sits in the Deskt
   (`deepgram`, or `openai-realtime` for OpenAI batch transcription). Remote engines send the clip to the provider, and
   the key comes from an apex credential (`voice.stt.credential`). `local-whisper` runs on the daemon; see
   [Local speech](#local-speech). Clips are capped at 24 s (the daemon's request size); a longer `voice.maxSeconds` is clamped.
-- **Read-aloud**: the **Read aloud** item in an assistant message's menu, or the speaker in the strip. Code blocks are
+- **Read-aloud**: the **Read aloud** item in an assistant message's menu, or the icon next to the mic in the composer. Code blocks are
   skipped. The default voice is the operating system's (no network). `voice.tts.engine: "model"` reads with a speech
   model that OpenCode connects (`voice.tts.model`, e.g. `google/gemini-3.8-flash-lite-tts`): OpenCode holds the key,
   apex never sees it. `voice.tts.engine: "openai"` posts the parts to any server with OpenAI's speech route
