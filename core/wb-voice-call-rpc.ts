@@ -44,9 +44,16 @@ export interface CallRpcDeps {
   readonly resolve: (ref: string) => ResolveResult
   readonly now: () => number
   readonly sleep: (ms: number) => Promise<void>
+  /** Where the running call is kept. OpenCode loads the plugin once per folder and the window may ask any of them. */
+  readonly shared?: CallStore
 }
 
-interface Running {
+/** The one call of this OpenCode process. */
+export interface CallStore {
+  running?: Running
+}
+
+export interface Running {
   readonly sessionID: string
   readonly directory: string
   readonly lang: string
@@ -61,7 +68,7 @@ type Reply = Record<string, unknown>
 const fail = (code: string, error: string): Reply => ({ error, code })
 
 export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
-  let running: Running | undefined
+  const store: CallStore = deps.shared ?? {}
 
   const enabled = (): boolean => {
     const cfg = deps.config()
@@ -116,11 +123,11 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
       }
       await deps.sleep(PUMP_MS)
     }
-    if (running === call && call.snapshot?.phase === "ended") {
+    if (store.running === call && call.snapshot?.phase === "ended") {
       // Keep the ended state readable until the window has seen it, then forget the call.
       const seenBy = deps.now() + 5000
-      while (running === call && !call.seenEnded && deps.now() < seenBy) await deps.sleep(250)
-      if (running === call) running = undefined
+      while (store.running === call && !call.seenEnded && deps.now() < seenBy) await deps.sleep(250)
+      if (store.running === call) store.running = undefined
     }
   }
 
@@ -137,19 +144,19 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
       if (!enabled()) return fail("off", "Voice calls are off.")
       const sessionID = typeof input?.sessionID === "string" ? input.sessionID : ""
       if (sessionID === "") return fail("no-session", "Open a session first.")
-      if (running && !running.stopped) return fail("in-call", "A call is already running.")
+      if (store.running && !store.running.stopped) return fail("in-call", "A call is already running.")
       const lang = typeof input?.lang === "string" && input.lang !== "" ? input.lang : "en"
       const reply = await deps.daemon.post<{ ok?: boolean; error?: string; code?: string }>("start", { lang }, true)
       if (!reply) return fail("daemon", "The apex daemon is not available.")
       if (reply.ok !== true) return fail(reply.code ?? "failed", reply.error ?? "The call could not start.")
       const call: Running = { sessionID, directory: typeof input?.directory === "string" ? input.directory : "", lang, lastSeen: deps.now(), snapshot: null, stopped: false, seenEnded: false }
-      running = call
+      store.running = call
       void pump(call)
       return { ok: true }
     },
 
     "call.state": async (_input: EmptyInput) => {
-      const call = running
+      const call = store.running
       if (!call) return { active: false, snapshot: null, sessionID: "" }
       call.lastSeen = deps.now()
       if (call.snapshot?.phase === "ended") call.seenEnded = true
@@ -162,7 +169,7 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
     },
 
     "call.stop": async (_input: EmptyInput) => {
-      const call = running
+      const call = store.running
       if (call) call.stopped = true
       await deps.daemon.post("stop", {}, false)
       return { ok: true }
@@ -184,11 +191,15 @@ export function liveSessionPort(): SessionPort {
   }
 }
 
+const SHARED = Symbol.for("opencode-apex.voice-call")
+const sharedStore = (): CallStore => ((globalThis as Record<symbol, unknown>)[SHARED] ??= {}) as CallStore
+
 export function callHandlers(config?: () => VoiceConfig | null | undefined): WbHandlers {
   return createCallHandlers({
     config: config ?? (() => undefined),
     daemon: callDaemonPort({ version: APEX_VERSION }),
     session: liveSessionPort(),
+    shared: sharedStore(),
     resolve: (ref) => resolveCallTarget(ref),
     now: Date.now,
     sleep: (ms) => new Promise((done) => setTimeout(done, ms)),

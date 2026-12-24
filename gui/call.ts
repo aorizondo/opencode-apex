@@ -14,6 +14,7 @@ import { RPC_ID } from "./cred-types"
 import { callWord, type CallWord } from "./call-text"
 import { clock, errorLine, inCall, phaseWord, sameSnapshot, snapshotOf, statusOf, type CallSnapshot, type CallStatus } from "./call-model"
 import type { CallBridge } from "./call-bridge"
+import { statusRetrySeconds } from "./voice-model"
 
 type WindowCtx = Parameters<Parameters<typeof plugin.defineWindow>[0]>[0]
 type Obj = Record<string, unknown>
@@ -52,10 +53,24 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
   const calling = (): boolean => starting || inCall(snap)
   const usable = (): boolean => !!status && status.enabled && status.available
 
+  // A read can fail while apex loads: retried with the same growing pause as `voice.status` (gui/voice.ts).
+  let failures = 0
+  let retryPending = false
   async function refresh(): Promise<void> {
     const res = await Server.RpcAsync(RPC_ID, "call.status", {}).catch(() => undefined)
     const next = statusOf(outputOf(res))
-    if (!next) return
+    if (!next) {
+      failures++
+      if (!retryPending) {
+        retryPending = true
+        setTimeout(() => {
+          retryPending = false
+          void refresh()
+        }, statusRetrySeconds(failures) * 1000)
+      }
+      return
+    }
+    failures = 0
     const before = JSON.stringify(status)
     status = next
     if (JSON.stringify(next) !== before) changed.Fire()
