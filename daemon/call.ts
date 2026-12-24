@@ -445,7 +445,10 @@ export function liveSocket(target: CallTarget, handlers: SocketHandlers): CallSo
   const gone = (code: number): void => {
     if (closed) return
     closed = true
-    handlers.close(opened ? { code } : { code, ...(code === 1006 ? {} : {}) })
+    if (opened || code === 1006 || code === 1000) return handlers.close({ code })
+    // The runtime reports a refused upgrade as a bare close (1002 "Expected 101") with no HTTP status, so the refusal is
+    // asked again, aborted at once if it were accepted: 429 is a busy voice server.
+    void probeStatus(target).then((status) => handlers.close(status === undefined ? { code } : { code, status }))
   }
   ws.onopen = () => {
     opened = true
@@ -470,5 +473,25 @@ export function liveSocket(target: CallTarget, handlers: SocketHandlers): CallSo
         // already closed
       }
     },
+  }
+}
+
+/** The HTTP status the voice server gives to an upgrade request, or undefined (accepted, unreachable, or no answer in 2 s). */
+export async function probeStatus(target: CallTarget, fetcher: typeof fetch = fetch): Promise<number | undefined> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 2000)
+  try {
+    const key = Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("base64")
+    const response = await fetcher(target.url.replace(/^ws/, "http"), {
+      headers: { ...(target.authorization ? { Authorization: target.authorization } : {}), Connection: "Upgrade", Upgrade: "websocket", "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": key },
+      signal: controller.signal,
+    })
+    void response.body?.cancel().catch(() => undefined)
+    return response.status === 101 ? undefined : response.status
+  } catch {
+    return undefined
+  } finally {
+    clearTimeout(timer)
+    controller.abort()
   }
 }
