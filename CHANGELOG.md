@@ -5,6 +5,13 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.19] — 2026-12-24
+
+### Changed
+- Desktop, Linux: the read-aloud icon next to the mic reads the **selected text** when there is a selection in the conversation, and the last reply otherwise. It used to ignore the selection.
+- Desktop: the message menu names what each item reads: **Read selection aloud** comes first and **Read whole message aloud** replaces "Read aloud".
+- Desktop: the read-aloud icon, menu items and drawer are in Spanish when OpenCode's interface is.
+
 ## [2.4.18] — 2026-12-24
 
 ### Added

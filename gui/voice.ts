@@ -5,7 +5,7 @@
  * `voice.enabled` is on (RPC `voice.status`) and there is dictation with an input device, or a read-aloud message.
  *   - Dictate: Audio.StartCaptureAsync (16 kHz mono pcm16) → StopAsync → RPC `voice.transcribe` (plugin, then
  *     daemon/voice.ts, which calls the provider) → Composer.InsertText. The key never reaches this window.
- *   - Read aloud: an icon in the composer's toolbar, next to the mic (last assistant turn, Timeline.Turns) and the "Read aloud" message menu item
+ *   - Read aloud: an icon in the composer's toolbar, next to the mic (the selected text, else the last assistant turn, Timeline.Turns) and two message menu items, whole message and selection
  *     (session.message) → RPC `voice.speak`. System voice: Audio.SpeakAsync on the cleaned text. Speech model (opt-in,
  *     voice.tts.engine "model" or "openai"): `voice.speak` answers a read with its parts; each part is fetched with `voice.part`
  *     (one request each, the next one generated while the current one plays) and played with Audio.PlayBytesAsync.
@@ -19,7 +19,8 @@
 import plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
 import { RPC_ID } from "./cred-types"
-import { BASE64_ALPHABET, base64Decoder, lastSpokenText, modelReadOf, partOf, pickSystemVoice, readingTitle, readProgress, resumeAt, selectionIn, speakOptions, speechChunks, statusRetrySeconds, ttsOn, wavFrom, wavInfo, type SystemPart } from "./voice-model"
+import { BASE64_ALPHABET, base64Decoder, lastSpokenText, modelReadOf, partOf, pickSystemVoice, readingTitle, readProgress, resumeAt, selectionIn, selectionToRead, speakOptions, speechChunks, statusRetrySeconds, ttsOn, wavFrom, wavInfo, type SystemPart } from "./voice-model"
+import { voiceWord, type VoiceWord } from "./voice-text"
 
 type WindowCtx = Parameters<Parameters<typeof plugin.defineWindow>[0]>[0]
 type Obj = Record<string, unknown>
@@ -160,6 +161,9 @@ export function attachVoice(ctx: WindowCtx): void {
   let message = ""
   /** What read-aloud has to say (its drawer shows it), and in which session. */
   let readMessage = ""
+  /** The selection the icon read last, and when: the desktop keeps a selection long after it is gone from the screen. */
+  let lastSelection: { text: string; at: number } | undefined
+  const say = (word: VoiceWord): string => voiceWord(App.Locale(), word)
   let messageSession = ""
   let pollPending = false
 
@@ -373,7 +377,7 @@ export function attachVoice(ctx: WindowCtx): void {
     if (current) stopReading()
     messageSession = sessionID
     if (text.trim() === "") {
-      readMessage = "No assistant message to read."
+      readMessage = say("nothingToRead")
       changed.Fire()
       return
     }
@@ -402,7 +406,7 @@ export function attachVoice(ctx: WindowCtx): void {
       return
     }
     if (!isObj(out)) {
-      readMessage = "Read aloud is not available."
+      readMessage = say("unavailable")
       return
     }
     if (typeof out.error === "string") {
@@ -410,7 +414,7 @@ export function attachVoice(ctx: WindowCtx): void {
       return
     }
     if (out.engine === "none") {
-      readMessage = "Read aloud is off (voice.tts.engine)."
+      readMessage = say("off")
       return
     }
     const model = modelReadOf(out)
@@ -461,7 +465,7 @@ export function attachVoice(ctx: WindowCtx): void {
       })
       if (current !== turn) return true
     }
-    if (!said) readMessage = "Read aloud failed: no system voice spoke. On Linux, install speech-dispatcher or espeak-ng."
+    if (!said) readMessage = say("noVoice")
     return said
   }
 
@@ -523,34 +527,49 @@ export function attachVoice(ctx: WindowCtx): void {
       const played = await sound(turn, info ? info.dataLength / info.byteRate : 0, (offset) => Audio.PlayBytesAsync(info && offset > 0 ? wavFrom(part.bytes, info, offset) : part.bytes, part.mime))
       if (current !== turn) return
       if (!played) {
-        readMessage = "The audio could not play."
+        readMessage = say("noPlay")
         endRead()
         return
       }
     }
   }
 
+  /** The composer's icon: the text selected in this conversation, or else the newest reply. */
   async function speakLast(sessionID: string, directory: string): Promise<void> {
+    const turns = Timeline.Turns(sessionID)
+    const selected = selectionToRead(await selectedText(), turns, lastSelection, Date.now())
+    if (selected !== "") {
+      const mark = { text: selected, at: Date.now() }
+      lastSelection = mark
+      await speakText(sessionID, directory, selected)
+      // Counted from the end of the read, which may be long.
+      if (lastSelection === mark) mark.at = Date.now()
+      return
+    }
     // The newest assistant turn with text: a turn that only has tool calls (a pending question) is skipped.
-    await speakText(sessionID, directory, lastSpokenText(Timeline.Turns(sessionID)))
+    await speakText(sessionID, directory, lastSpokenText(turns))
   }
 
   /**
-   * Reads the text selected in a message. The plugin API does not say what is selected, but on Linux OpenCode hands it
-   * to the desktop as the primary selection (what a middle click pastes). It may come from another program, so only
-   * text that is in this very message is read.
+   * What the desktop has selected. The plugin API does not say what is selected, but on Linux OpenCode hands it to the
+   * desktop as the primary selection (what a middle click pastes). It may come from another program, so callers read it
+   * only when it is text of the conversation. Empty elsewhere, or when nothing can tell.
    */
-  async function speakSelection(sessionID: string, directory: string, from: string): Promise<void> {
-    let selected = ""
+  async function selectedText(): Promise<string> {
+    if (App.Platform !== "linux") return ""
     for (const [program, args] of SELECTION_READERS) {
       const out = await ctx.GetService("Process").RunAsync({ program, args: [...args], timeout: 2 }).catch(() => undefined)
-      if (!out?.ok || out.stdout.trim() === "") continue
-      selected = out.stdout
-      break
+      if (out?.ok && out.stdout.trim() !== "") return out.stdout
     }
+    return ""
+  }
+
+  /** The message menu's "Read selection aloud": only text that is in this very message. */
+  async function speakSelection(sessionID: string, directory: string, from: string): Promise<void> {
+    const selected = await selectedText()
     if (selectionIn(selected, from)) return speakText(sessionID, directory, selected)
     if (current) stopReading()
-    readMessage = "Select some text of this message first, then choose Read selection aloud."
+    readMessage = say("selectFirst")
     messageSession = sessionID
     changed.Fire()
   }
@@ -610,25 +629,25 @@ export function attachVoice(ctx: WindowCtx): void {
         const done = turn ? progressOf(turn) : 0
         const waiting = !!turn && !turn.paused && turn.soundAt === undefined
         return ui.row({ w: "full", justify: "end" }, [
-          ui.frame({ key: "apex-reader", direction: "col", maxW: 380, shrink: true, radius: 8, fill: "surface-1", border: "border-weak", borderWidth: 1, clip: true, role: "group", label: "Read aloud" }, [
+          ui.frame({ key: "apex-reader", direction: "col", maxW: 380, shrink: true, radius: 8, fill: "surface-1", border: "border-weak", borderWidth: 1, clip: true, role: "group", label: say("readAloud") }, [
             ui.row({ minH: 34, py: turn ? 0 : 6, pl: 4, pr: 4, gap: 6, align: "center" }, [
               turn
                 ? ui.iconButton({
                     key: "apex-reader-pause",
                     icon: turn.paused ? "read-play" : "read-pause",
-                    label: turn.paused ? "Resume reading" : "Pause reading",
-                    help: turn.paused ? "Resume" : "Pause",
+                    label: say(turn.paused ? "resumeReading" : "pauseReading"),
+                    help: say(turn.paused ? "resume" : "pause"),
                     variant: "ghost",
                     onPress: togglePause,
                   })
                 : ui.frame({ pl: 8 }, [ui.icon("info", { size: 14, color: "text-weak" })]),
               ui.text(turn ? turn.title : readMessage, { size: 12, color: turn && !turn.paused ? "text-base" : "text-weak", ...(turn ? { truncate: true, shrink: true } : { wrap: true, shrink: true }) }),
-              turn ? ui.text(turn.paused ? "Paused" : waiting ? "Loading" : `${turn.index + 1}/${turn.parts}`, { size: 11, color: "text-weak" }) : null,
+              turn ? ui.text(turn.paused ? say("paused") : waiting ? say("loading") : `${turn.index + 1}/${turn.parts}`, { size: 11, color: "text-weak" }) : null,
               ui.iconButton({
                 key: "apex-reader-close",
                 icon: turn ? "stop" : "xmark-small",
-                label: turn ? "Stop reading" : "Dismiss",
-                help: turn ? "Stop" : "Dismiss",
+                label: say(turn ? "stopReading" : "dismiss"),
+                help: say(turn ? "stop" : "dismiss"),
                 variant: "ghost",
                 onPress: () => {
                   readMessage = ""
@@ -666,8 +685,8 @@ export function attachVoice(ctx: WindowCtx): void {
         ui.iconButton({
           key: "apex-read-aloud",
           icon: !here ? "waveform" : here.paused ? "read-play" : "read-pause",
-          label: !here ? "Read aloud" : here.paused ? "Resume reading" : "Pause reading",
-          help: !here ? "Read the last reply aloud" : here.paused ? "Resume" : "Pause",
+          label: say(!here ? "readAloud" : here.paused ? "resumeReading" : "pauseReading"),
+          help: say(!here ? "iconHelp" : here.paused ? "resume" : "pause"),
           variant: "ghost",
           ...(here ? {} : { color: "text-weak" as const }),
           disabled: busy,
@@ -682,42 +701,49 @@ export function attachVoice(ctx: WindowCtx): void {
   let icon = newIcon()
   let iconState = ""
   changed.Connect(() => {
-    const state = `${!!status && status.enabled && ttsOn(status)}:${busy}:${current ? `${current.sessionID}:${current.paused}` : ""}`
+    const state = `${App.Locale()}:${!!status && status.enabled && ttsOn(status)}:${busy}:${current ? `${current.sessionID}:${current.paused}` : ""}`
     if (state === iconState) return
     iconState = state
     icon.Withdraw()
     icon = newIcon()
   })
 
-  // Message menu: "Read aloud" on assistant replies. Same path as the toolbar's icon.
-  ctx.AddMenuItem({
-    id: "read-aloud",
-    menu: "session.message",
-    title: "Read aloud",
-    order: 50,
-    icon: "waveform",
-    when: (_messageId, context) => context?.role === "assistant" && !!status && status.enabled && ttsOn(status),
-    enabled: () => !busy,
-    run: (_messageId, context) => {
-      if (context) void speakText(context.sessionId, directoryOf(context.sessionId), context.text)
-    },
-  })
-
-  // The same menu opens on selected text. Linux only: elsewhere nothing tells a plugin what is selected.
-  if (App.Platform === "linux") {
-    ctx.AddMenuItem({
+  // Message menu. The two items name what they read, so a selection is never confused with the whole message. A title is
+  // fixed when the item is added: another interface language adds them again.
+  const newMenu = () => {
+    const whole = ctx.AddMenuItem({
+      id: "read-aloud",
+      menu: "session.message",
+      title: say("readMessage"),
+      order: 51,
+      icon: "waveform",
+      when: (_messageId, context) => context?.role === "assistant" && !!status && status.enabled && ttsOn(status),
+      enabled: () => !busy,
+      run: (_messageId, context) => {
+        if (context) void speakText(context.sessionId, directoryOf(context.sessionId), context.text)
+      },
+    })
+    // The same menu opens on selected text. Linux only: elsewhere nothing tells a plugin what is selected.
+    if (App.Platform !== "linux") return [whole]
+    return [whole, ctx.AddMenuItem({
       id: "read-selection",
       menu: "session.message",
-      title: "Read selection aloud",
-      order: 51,
+      title: say("readSelection"),
+      order: 50,
       icon: "outline-text",
       when: () => !!status && status.enabled && ttsOn(status),
       enabled: () => !busy,
       run: (_messageId, context) => {
         if (context) void speakSelection(context.sessionId, directoryOf(context.sessionId), context.text)
       },
-    })
+    })]
   }
+  let menu = newMenu()
+  App.LocaleChanged.Connect(() => {
+    for (const item of menu) item.Withdraw()
+    menu = newMenu()
+    changed.Fire()
+  })
 
   /** The message menu's context has no directory: the routed session's is used when it is the message's session. */
   function directoryOf(sessionID: string): string {

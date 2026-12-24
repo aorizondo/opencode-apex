@@ -277,6 +277,20 @@ export function selectionIn(selected: string, message: string): boolean {
   return words !== "" && wordsOnly(message).includes(words)
 }
 
+/** How long the same selection is still taken as meant after it was read. */
+export const SELECTION_AGAIN_MS = 2 * 60_000
+
+/**
+ * What the composer's icon reads instead of the newest reply: the desktop's selection, when it is text of one of these
+ * turns; otherwise empty. The desktop keeps a selection after it has gone from the screen, so one that was already read
+ * counts again only for a short while; after that the icon reads the reply.
+ */
+export function selectionToRead(selected: string, turns: readonly SpeakableTurn[], last: { text: string; at: number } | undefined, now: number): string {
+  if (!turns.some((turn) => typeof turn.text === "string" && selectionIn(selected, turn.text))) return ""
+  if (last && last.text === selected && now - last.at > SELECTION_AGAIN_MS) return ""
+  return selected
+}
+
 /** One line that says what is being read: the text without its markdown marks, cut at a word. */
 export function readingTitle(text: string, max = 48): string {
   const plain = text.replace(/```[\s\S]*?(```|$)/g, " ").replace(/\]\([^)\s]*\)/g, "]").replace(/[*_`#>|[\]]+/g, "").replace(/\s+/g, " ").trim()
