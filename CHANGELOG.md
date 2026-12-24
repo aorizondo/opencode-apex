@@ -5,6 +5,16 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.18] — 2026-12-24
+
+### Added
+- Desktop: read aloud has **pause and resume**. A small drawer over the composer's icons shows what is being read, how far it is, pause/resume and stop; the composer's icon pauses and resumes too. It goes on from where it was (half a second back), also after a long pause. The same drawer shows read-aloud messages, with a button to dismiss them.
+- Desktop, Linux: **Read selection aloud** in a message's right-click menu reads only the selected text. OpenCode does not tell plugins what is selected, so apex asks the desktop (`wl-paste --primary`, or `xclip`/`xsel` on X11) and reads the text only when it is part of that very message. This needs the plugin's new `process` permission: Desktop asks to approve apex again.
+
+### Fixed
+- Desktop: the read-aloud icon did not change back after stopping, or when a reply ended. Desktop does not redraw the composer's toolbar for a plugin's changes, so apex adds its icon again when it has to change.
+- Read aloud: a read expired on the server 10 minutes after it started, cutting long replies. It now expires 10 minutes after its last use.
+
 ## [2.4.17] — 2026-12-24
 
 ### Changed

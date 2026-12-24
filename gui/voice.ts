@@ -19,7 +19,7 @@
 import plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
 import { RPC_ID } from "./cred-types"
-import { BASE64_ALPHABET, base64Decoder, lastSpokenText, modelReadOf, partOf, pickSystemVoice, speakOptions, statusRetrySeconds, ttsOn, type SystemPart } from "./voice-model"
+import { BASE64_ALPHABET, base64Decoder, lastSpokenText, modelReadOf, partOf, pickSystemVoice, readingTitle, readProgress, resumeAt, selectionIn, speakOptions, speechChunks, statusRetrySeconds, ttsOn, wavFrom, wavInfo, type SystemPart } from "./voice-model"
 
 type WindowCtx = Parameters<Parameters<typeof plugin.defineWindow>[0]>[0]
 type Obj = Record<string, unknown>
@@ -28,7 +28,22 @@ type Capture = AudioCaptureHandle
 /** One read-aloud turn: its directory, and the server's read ID once the model has one. */
 interface Turn {
   directory: string
+  sessionID: string
+  /** The start of the text, for the drawer. */
+  title: string
   readID?: string
+  paused: boolean
+  /** Its sound was stopped by a pause, not by its end. */
+  cut: boolean
+  /** Set while paused: goes on. */
+  wake?: () => void
+  /** The part that sounds, of how many. */
+  index: number
+  parts: number
+  /** Since when it sounds (undefined: loading or paused), from which second of the clip, and the clip's length (0: unknown). */
+  soundAt?: number
+  offset: number
+  seconds: number
 }
 
 /** The `voice.status` reply (core/wb-voice-rpc.ts). */
@@ -57,6 +72,14 @@ const RATE = 16000
 const MAX_SECONDS = 24
 /** Read-aloud consent waits for the person (once per session), so the speak call allows 5 minutes. */
 const SPEAK_TIMEOUT_S = 300
+/** How often the reader's progress line moves. */
+const TICK_SECONDS = 0.5
+/** What prints the selected text on Linux: Wayland first, then X11. */
+const SELECTION_READERS: readonly (readonly [string, readonly string[]])[] = [
+  ["wl-paste", ["--primary", "--no-newline"]],
+  ["xclip", ["-selection", "primary", "-o"]],
+  ["xsel", ["--primary", "--output"]],
+]
 /** One part's generation: a 250-400 character part takes seconds; the server caps each request at 60 s. */
 const PART_TIMEOUT_S = 120
 
@@ -123,6 +146,8 @@ export function attachVoice(ctx: WindowCtx): void {
   const Server = ctx.GetService("Server")
   const Timeline = ctx.GetService("Timeline")
   const changed = ctx.CreateSignal()
+  /** Only the reader's drawer listens: its progress moves without redrawing the rest. */
+  const ticked = ctx.CreateSignal()
 
   let status: VoiceStatus | undefined
   let micOk = false
@@ -130,16 +155,18 @@ export function attachVoice(ctx: WindowCtx): void {
   let langChosen = false
   let recording: { capture: Capture; sessionID: string; directory: string } | undefined
   let busy = false
-  let speaking = false
   /** The read in progress. Stop clears it, so the reply that arrives later is dropped. */
   let current: Turn | undefined
   let message = ""
+  /** What read-aloud has to say (its drawer shows it), and in which session. */
+  let readMessage = ""
+  let messageSession = ""
   let pollPending = false
 
   const sttOn = (s: VoiceStatus): boolean => s.stt !== "none"
   // Dictation needs a microphone; read-aloud does not.
   const showsStrip = (): boolean =>
-    !!status && status.enabled && ((micOk && sttOn(status)) || (ttsOn(status) && message !== ""))
+    !!status && status.enabled && micOk && sttOn(status)
 
   /**
    * Failed `voice.status` reads in a row (apex reloading answers 400 for a moment). Each failure keeps the last status
@@ -259,11 +286,80 @@ export function attachVoice(ctx: WindowCtx): void {
     else void start(sessionID, directory)
   }
 
+  /** What is being read right now, for the reader's little drawer. */
+  function progressOf(turn: Turn): number {
+    const since = turn.soundAt === undefined ? 0 : (Date.now() - turn.soundAt) / 1000
+    return readProgress(turn.index, turn.parts, turn.seconds > 0 ? (turn.offset + since) / turn.seconds : 0)
+  }
+
+  /** Moves the progress line while sound plays. One loop per read; it ends with it. */
+  function tick(turn: Turn): void {
+    if (current !== turn) return
+    if (!turn.paused) ticked.Fire()
+    task.delay(TICK_SECONDS, () => tick(turn))
+  }
+
+  /** Pause or go on. The host's own Pause does nothing on Linux, so the clip is stopped and later cut where it was. */
+  function togglePause(): void {
+    const turn = current
+    if (!turn) return
+    if (turn.paused) {
+      turn.paused = false
+      const wake = turn.wake
+      turn.wake = undefined
+      wake?.()
+    } else {
+      turn.paused = true
+      if (turn.soundAt !== undefined) {
+        turn.offset = resumeAt(turn.offset, (Date.now() - turn.soundAt) / 1000)
+        turn.soundAt = undefined
+        turn.cut = true
+        Audio.StopSpeaking()
+        Audio.Stop()
+      }
+    }
+    changed.Fire()
+  }
+
+  /** Waits while the read is paused. */
+  async function whilePaused(turn: Turn): Promise<void> {
+    while (current === turn && turn.paused) {
+      await new Promise<void>((resolve) => {
+        turn.wake = resolve
+      })
+    }
+  }
+
+  /**
+   * Sounds one clip, or one piece of system voice, through any number of pauses. `play` starts it `offset` seconds in.
+   * Returns what the player said; true for a read that was stopped.
+   */
+  async function sound(turn: Turn, seconds: number, play: (offset: number) => Promise<boolean>): Promise<boolean> {
+    turn.offset = 0
+    turn.seconds = seconds
+    for (;;) {
+      await whilePaused(turn)
+      if (current !== turn) return true
+      turn.cut = false
+      turn.soundAt = Date.now()
+      const played = await play(turn.offset)
+      if (current !== turn) return true
+      turn.soundAt = undefined
+      if (!turn.cut) return played
+      // Paused. A clip of unknown length starts again; one that was at its end is done.
+      if (played || (seconds > 0 && turn.offset >= seconds)) {
+        await whilePaused(turn)
+        return true
+      }
+      if (seconds === 0) turn.offset = 0
+    }
+  }
+
   /** Stops what is read: the system voice, the clip, and the model read on the server (its requests stop with it). */
   function stopReading(): void {
     const turn = current
     current = undefined
-    speaking = false
+    turn?.wake?.()
     Audio.StopSpeaking()
     Audio.Stop()
     if (turn?.readID) {
@@ -272,29 +368,24 @@ export function attachVoice(ctx: WindowCtx): void {
     changed.Fire()
   }
 
-  /** Reads `text` aloud. A second call while reading stops it. System voice: spoken here. Speech model: parts, in order. */
+  /** Reads `text` aloud. A second call takes the place of the first. System voice: spoken here. Speech model: parts, in order. */
   async function speakText(sessionID: string, directory: string, text: string): Promise<void> {
-    if (speaking) {
-      stopReading()
-      return
-    }
+    if (current) stopReading()
+    messageSession = sessionID
     if (text.trim() === "") {
-      message = "No assistant message to read."
+      readMessage = "No assistant message to read."
       changed.Fire()
       return
     }
-    const turn: Turn = { directory }
+    const turn: Turn = { directory, sessionID, title: readingTitle(text), paused: false, cut: false, index: 0, parts: 1, offset: 0, seconds: 0 }
     current = turn
-    speaking = true
-    message = ""
+    readMessage = ""
     changed.Fire()
+    tick(turn)
     try {
       await readTurn(turn, sessionID, text)
     } finally {
-      if (current === turn) {
-        current = undefined
-        speaking = false
-      }
+      if (current === turn) current = undefined
       changed.Fire()
     }
   }
@@ -311,15 +402,15 @@ export function attachVoice(ctx: WindowCtx): void {
       return
     }
     if (!isObj(out)) {
-      message = "Read aloud is not available."
+      readMessage = "Read aloud is not available."
       return
     }
     if (typeof out.error === "string") {
-      message = out.error
+      readMessage = out.error
       return
     }
     if (out.engine === "none") {
-      message = "Read aloud is off (voice.tts.engine)."
+      readMessage = "Read aloud is off (voice.tts.engine)."
       return
     }
     const model = modelReadOf(out)
@@ -327,15 +418,15 @@ export function attachVoice(ctx: WindowCtx): void {
       turn.readID = model.readID
       // Another engine than the main one reads from the start (the main one could not): said once, here.
       if (model.notice) {
-        message = model.notice
+        readMessage = model.notice
         changed.Fire()
       }
-      await playParts(turn, model.parts)
+      await playParts(turn, model.parts, sessionID, text)
       return
     }
     // System voice. The daemon's lang (auto asked the text) picks the voice; the platform default when none matches.
     if (typeof out.notice === "string" && out.notice !== "") {
-      message = out.notice
+      readMessage = out.notice
       changed.Fire()
     }
     // The rate is the config's voice.tts.rate (core/wb-voice-rpc.ts); a reply without one passes none.
@@ -354,22 +445,46 @@ export function attachVoice(ctx: WindowCtx): void {
     const voice = await systemVoice(part.lang)
     if (current !== turn) return true
     const speakOpts = speakOptions(voice, part.rate)
-    // SpeakAsync answers false (it does not throw) when the host refuses the voice or no TTS program runs.
-    let said = await Audio.SpeakAsync(part.text, speakOpts)
-    if (!said && current === turn && speakOpts?.voice !== undefined) said = await Audio.SpeakAsync(part.text, speakOptions(undefined, part.rate))
-    if (!said && current === turn) message = "Read aloud failed: no system voice spoke. On Linux, install speech-dispatcher or espeak-ng."
-    return said || current !== turn
+    const chunks = speechChunks(part.text)
+    // A whole reply in the system voice: its pieces are the parts the drawer counts.
+    const whole = turn.readID === undefined
+    if (whole) turn.parts = Math.max(1, chunks.length)
+    let said = true
+    for (let i = 0; i < chunks.length && said; i++) {
+      if (whole) turn.index = i
+      const chunk = chunks[i] ?? ""
+      // SpeakAsync answers false (it does not throw) when the host refuses the voice or no TTS program runs.
+      said = await sound(turn, 0, async () => {
+        if (await Audio.SpeakAsync(chunk, speakOpts)) return true
+        if (current !== turn || turn.cut || speakOpts?.voice === undefined) return false
+        return Audio.SpeakAsync(chunk, speakOptions(undefined, part.rate))
+      })
+      if (current !== turn) return true
+    }
+    if (!said) readMessage = "Read aloud failed: no system voice spoke. On Linux, install speech-dispatcher or espeak-ng."
+    return said
   }
 
   /**
    * Plays the model read's parts in order. Part i+1 is asked for before part i plays, so it is generated while
    * part i plays. A part that fails ends the read, and its reason stays in the strip.
    */
-  async function playParts(turn: Turn, parts: number): Promise<void> {
-    const readID = turn.readID ?? ""
+  async function playParts(turn: Turn, parts: number, sessionID: string, text: string): Promise<void> {
+    turn.parts = parts
     // A part is fetched and decoded together, so the next part's decoding also runs while the current one plays.
-    type Fetched = { bytes: Uint8Array; mime: string; notice?: string } | { system: SystemPart; notice?: string } | { error: string }
+    type Fetched = { bytes: Uint8Array; mime: string; notice?: string } | { system: SystemPart; notice?: string } | { error: string; code?: string }
     const fetchPart = async (index: number): Promise<Fetched> => {
+      const part = await askPart(index)
+      if (!("code" in part) || part.code !== "gone" || current !== turn) return part
+      // The server let the read go during a long pause: the same text is asked for again (its parts are the same).
+      const res = await Server.RpcAsync(RPC_ID, "voice.speak", { text, lang, sessionID, directory: turn.directory }, { directory: turn.directory || undefined, timeout: SPEAK_TIMEOUT_S }).catch(() => undefined)
+      const again = modelReadOf(outputOf(res))
+      if (!again || again.parts !== parts) return part
+      turn.readID = again.readID
+      return askPart(index)
+    }
+    const askPart = async (index: number): Promise<Fetched> => {
+      const readID = turn.readID ?? ""
       const res = await Server.RpcAsync(RPC_ID, "voice.part", { readID, index }, { directory: turn.directory || undefined, timeout: PART_TIMEOUT_S }).catch(() => undefined)
       const part = partOf(outputOf(res))
       if ("error" in part || "system" in part) return part
@@ -377,21 +492,22 @@ export function attachVoice(ctx: WindowCtx): void {
     }
     // A failed read ends on the server now, not at its TTL: `voice.stop` is fire and forget, as in stopReading.
     const endRead = (): void => {
-      void Server.RpcAsync(RPC_ID, "voice.stop", { readID }, { directory: turn.directory || undefined }).catch(() => undefined)
+      void Server.RpcAsync(RPC_ID, "voice.stop", { readID: turn.readID ?? "" }, { directory: turn.directory || undefined }).catch(() => undefined)
     }
     let pending = fetchPart(0)
     for (let index = 0; index < parts; index++) {
       const part = await pending
       if (current !== turn) return
       if ("error" in part) {
-        message = part.error
+        readMessage = part.error
         endRead()
         return
       }
+      turn.index = index
       if (index + 1 < parts) pending = fetchPart(index + 1)
       // Said once per read: another voice is reading, and why (the server sends it with the first part after the switch).
       if (part.notice) {
-        message = part.notice
+        readMessage = part.notice
         changed.Fire()
       }
       if ("system" in part) {
@@ -403,10 +519,11 @@ export function attachVoice(ctx: WindowCtx): void {
         if (current !== turn) return
         continue
       }
-      const played = await Audio.PlayBytesAsync(part.bytes, part.mime)
+      const info = wavInfo(part.bytes)
+      const played = await sound(turn, info ? info.dataLength / info.byteRate : 0, (offset) => Audio.PlayBytesAsync(info && offset > 0 ? wavFrom(part.bytes, info, offset) : part.bytes, part.mime))
       if (current !== turn) return
       if (!played) {
-        message = "The audio could not play."
+        readMessage = "The audio could not play."
         endRead()
         return
       }
@@ -414,9 +531,28 @@ export function attachVoice(ctx: WindowCtx): void {
   }
 
   async function speakLast(sessionID: string, directory: string): Promise<void> {
-    if (speaking) return speakText(sessionID, directory, "")
     // The newest assistant turn with text: a turn that only has tool calls (a pending question) is skipped.
     await speakText(sessionID, directory, lastSpokenText(Timeline.Turns(sessionID)))
+  }
+
+  /**
+   * Reads the text selected in a message. The plugin API does not say what is selected, but on Linux OpenCode hands it
+   * to the desktop as the primary selection (what a middle click pastes). It may come from another program, so only
+   * text that is in this very message is read.
+   */
+  async function speakSelection(sessionID: string, directory: string, from: string): Promise<void> {
+    let selected = ""
+    for (const [program, args] of SELECTION_READERS) {
+      const out = await ctx.GetService("Process").RunAsync({ program, args: [...args], timeout: 2 }).catch(() => undefined)
+      if (!out?.ok || out.stdout.trim() === "") continue
+      selected = out.stdout
+      break
+    }
+    if (selectionIn(selected, from)) return speakText(sessionID, directory, selected)
+    if (current) stopReading()
+    readMessage = "Select some text of this message first, then choose Read selection aloud."
+    messageSession = sessionID
+    changed.Fire()
   }
 
   ctx.AddSlot({
@@ -460,27 +596,97 @@ export function attachVoice(ctx: WindowCtx): void {
       }),
   })
 
-  // Read aloud is one icon in the composer's own toolbar. The slot sits before the toolbar's spacer (grow 1), so the
-  // row takes nearly all the free width and the icon ends up next to the mic.
+  // The reader's drawer: a small card on the right, over the composer's icons, only while something is read or there
+  // is something to say about it. Same measures as Desktop's own secret bar (36 high, quiet fill, thin ring).
   ctx.AddSlot({
+    id: "reader",
+    at: "composer.before",
+    render: (view, props) =>
+      view.Memo("apex-reader", `${props.sessionId ?? ""}:${changed.Version()}:${ticked.Version()}`, () => {
+        const turn = current
+        const sid = props.sessionId ?? ""
+        if (!status?.enabled || !ttsOn(status) || sid === "") return null
+        if (turn ? turn.sessionID !== sid : readMessage === "" || messageSession !== sid) return null
+        const done = turn ? progressOf(turn) : 0
+        const waiting = !!turn && !turn.paused && turn.soundAt === undefined
+        return ui.row({ w: "full", justify: "end" }, [
+          ui.frame({ key: "apex-reader", direction: "col", maxW: 380, shrink: true, radius: 8, fill: "surface-1", border: "border-weak", borderWidth: 1, clip: true, role: "group", label: "Read aloud" }, [
+            ui.row({ minH: 34, py: turn ? 0 : 6, pl: 4, pr: 4, gap: 6, align: "center" }, [
+              turn
+                ? ui.iconButton({
+                    key: "apex-reader-pause",
+                    icon: turn.paused ? "read-play" : "read-pause",
+                    label: turn.paused ? "Resume reading" : "Pause reading",
+                    help: turn.paused ? "Resume" : "Pause",
+                    variant: "ghost",
+                    onPress: togglePause,
+                  })
+                : ui.frame({ pl: 8 }, [ui.icon("info", { size: 14, color: "text-weak" })]),
+              ui.text(turn ? turn.title : readMessage, { size: 12, color: turn && !turn.paused ? "text-base" : "text-weak", ...(turn ? { truncate: true, shrink: true } : { wrap: true, shrink: true }) }),
+              turn ? ui.text(turn.paused ? "Paused" : waiting ? "Loading" : `${turn.index + 1}/${turn.parts}`, { size: 11, color: "text-weak" }) : null,
+              ui.iconButton({
+                key: "apex-reader-close",
+                icon: turn ? "stop" : "xmark-small",
+                label: turn ? "Stop reading" : "Dismiss",
+                help: turn ? "Stop" : "Dismiss",
+                variant: "ghost",
+                onPress: () => {
+                  readMessage = ""
+                  if (current) stopReading()
+                  else changed.Fire()
+                },
+              }),
+            ]),
+            turn
+              ? ui.frame({ w: "full", h: 2, direction: "row", fill: "border-weak" }, [
+                  ui.frame({ h: 2, grow: Math.max(0.001, done), fill: turn.paused ? "text-weak" : "accent" }, []),
+                  ui.frame({ h: 2, grow: Math.max(0.001, 1 - done) }, []),
+                ])
+              : null,
+          ]),
+        ])
+      }),
+  })
+
+  // Read aloud is one icon in the composer's own toolbar: read, then pause and resume; the drawer above has the stop.
+  // The slot sits before the toolbar's spacer (grow 1), so the row takes nearly all the free width and the icon ends up
+  // next to the mic.
+  // Desktop (2.6.7) keeps that toolbar's picture and does not redraw it for a plugin's signals, so the icon stayed as it
+  // was after a stop (Contribution.Refresh does not help either). Taking the slot out and adding it again does redraw it;
+  // that is done only when the icon has to look different.
+  const newIcon = () => ctx.AddSlot({
     id: "read-aloud",
     at: "composer.toolbar",
     render: (_view, props) => {
-      changed.Version()
       const sid = props.sessionId ?? ""
       if (!status || !status.enabled || !ttsOn(status) || sid === "") return null
+      // A read of another session does not turn this one's icon into its pause.
+      const here = current?.sessionID === sid ? current : undefined
       return ui.row({ grow: 1000, justify: "end", align: "center" }, [
         ui.iconButton({
-          icon: speaking ? "stop" : "waveform",
-          label: speaking ? "Stop reading" : "Read aloud",
-          help: speaking ? "Stop reading" : "Read the last reply aloud",
+          key: "apex-read-aloud",
+          icon: !here ? "waveform" : here.paused ? "read-play" : "read-pause",
+          label: !here ? "Read aloud" : here.paused ? "Resume reading" : "Pause reading",
+          help: !here ? "Read the last reply aloud" : here.paused ? "Resume" : "Pause",
           variant: "ghost",
-          pressed: speaking,
+          ...(here ? {} : { color: "text-weak" as const }),
           disabled: busy,
-          onPress: () => void speakLast(sid, props.directory ?? ""),
+          onPress: () => {
+            if (here && current === here) togglePause()
+            else void speakLast(sid, props.directory ?? "")
+          },
         }),
       ])
     },
+  })
+  let icon = newIcon()
+  let iconState = ""
+  changed.Connect(() => {
+    const state = `${!!status && status.enabled && ttsOn(status)}:${busy}:${current ? `${current.sessionID}:${current.paused}` : ""}`
+    if (state === iconState) return
+    iconState = state
+    icon.Withdraw()
+    icon = newIcon()
   })
 
   // Message menu: "Read aloud" on assistant replies. Same path as the toolbar's icon.
@@ -493,13 +699,31 @@ export function attachVoice(ctx: WindowCtx): void {
     when: (_messageId, context) => context?.role === "assistant" && !!status && status.enabled && ttsOn(status),
     enabled: () => !busy,
     run: (_messageId, context) => {
-      if (!context) return
-      // The message menu's context has no directory: the routed session's is used when it is the message's session.
-      const route = App.Route()
-      const directory = route.kind === "session" && route.sessionId === context.sessionId ? (route.directory ?? "") : ""
-      void speakText(context.sessionId, directory, context.text)
+      if (context) void speakText(context.sessionId, directoryOf(context.sessionId), context.text)
     },
   })
+
+  // The same menu opens on selected text. Linux only: elsewhere nothing tells a plugin what is selected.
+  if (App.Platform === "linux") {
+    ctx.AddMenuItem({
+      id: "read-selection",
+      menu: "session.message",
+      title: "Read selection aloud",
+      order: 51,
+      icon: "outline-text",
+      when: () => !!status && status.enabled && ttsOn(status),
+      enabled: () => !busy,
+      run: (_messageId, context) => {
+        if (context) void speakSelection(context.sessionId, directoryOf(context.sessionId), context.text)
+      },
+    })
+  }
+
+  /** The message menu's context has no directory: the routed session's is used when it is the message's session. */
+  function directoryOf(sessionID: string): string {
+    const route = App.Route()
+    return route.kind === "session" && route.sessionId === sessionID ? (route.directory ?? "") : ""
+  }
 
   void refresh()
   void detectMic()

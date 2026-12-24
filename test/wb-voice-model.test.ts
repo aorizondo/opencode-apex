@@ -3,7 +3,7 @@
  * stop the strip from reading. Pure: no host, no audio.
  * Run: bun test/wb-voice-model.test.ts
  */
-import { BASE64_ALPHABET, base64Decoder, lastSpokenText, modelReadOf, partOf, pickSystemVoice, playableMime, speakOptions, statusRetrySeconds, ttsOn, voiceAccepted } from "../gui/voice-model.js"
+import { BASE64_ALPHABET, base64Decoder, lastSpokenText, modelReadOf, partOf, pickSystemVoice, playableMime, readingTitle, readProgress, resumeAt, selectionIn, speakOptions, speechChunks, statusRetrySeconds, ttsOn, voiceAccepted, wavFrom, wavInfo } from "../gui/voice-model.js"
 
 let passed = 0
 let failed = 0
@@ -95,7 +95,7 @@ console.log("model read reply and part reply")
   check("read start: an error reply is not a model read", modelReadOf({ error: "x", code: "denied" }) === undefined && modelReadOf(undefined) === undefined)
   check("part: audio and its playable MIME", JSON.stringify(partOf({ audio: "AAE=", mime: "audio/mpeg" })) === JSON.stringify({ audio: "AAE=", mime: "audio/mpeg" }))
   check("part: an unknown MIME plays as WAV", JSON.stringify(partOf({ audio: "AAE=", mime: "audio/flac" })) === JSON.stringify({ audio: "AAE=", mime: "audio/wav" }))
-  check("part: an error reply carries its reason", JSON.stringify(partOf({ error: "OpenCode's speech route is not reachable.", code: "provider" })) === JSON.stringify({ error: "OpenCode's speech route is not reachable." }))
+  check("part: an error reply carries its reason", JSON.stringify(partOf({ error: "OpenCode's speech route is not reachable.", code: "provider" })) === JSON.stringify({ error: "OpenCode's speech route is not reachable.", code: "provider" }))
   check("part: no reply at all is an error, not silence", "error" in partOf(undefined) && "error" in partOf({ audio: "" }))
 }
 
@@ -143,6 +143,39 @@ console.log("read-aloud on, and the remote read's start reply")
   check("ttsOn: none is off; system, model and openai are on", ttsOn({ tts: "none" }) === false && ttsOn({ tts: "system" }) && ttsOn({ tts: "model" }) && ttsOn({ tts: "openai" }))
   check("modelReadOf: an openai read start is taken like a model one", JSON.stringify(modelReadOf({ engine: "openai", readID: "r1", parts: 2, lang: "es" })) === JSON.stringify({ readID: "r1", parts: 2 }))
   check("modelReadOf: a system reply or a zero-part read is not a read", modelReadOf({ engine: "system", text: "x" }) === undefined && modelReadOf({ engine: "openai", readID: "r1", parts: 0 }) === undefined)
+}
+
+console.log("pause and resume, selected text")
+{
+  // One second of 8 kHz mono 16-bit sound, with a LIST chunk before the data.
+  const wav = (declared: number, samples = 8000): Uint8Array => {
+    const b = Buffer.alloc(56 + samples * 2)
+    b.write("RIFF", 0); b.writeUInt32LE(b.length - 8, 4); b.write("WAVEfmt ", 8); b.writeUInt32LE(16, 16)
+    b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(8000, 24); b.writeUInt32LE(16000, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34)
+    b.write("LIST", 36); b.writeUInt32LE(4, 40); b.write("INFO", 44); b.write("data", 48); b.writeUInt32LE(declared, 52)
+    for (let i = 0; i < samples; i++) b.writeInt16LE(i, 56 + i * 2)
+    return new Uint8Array(b)
+  }
+  const clip = wav(16000)
+  const info = wavInfo(clip)!
+  check("wav: finds the sound after another chunk", info.dataStart === 56 && info.dataLength === 16000 && info.byteRate === 16000, info)
+  check("wav: a streamed clip's declared length is cut to what it has", wavInfo(wav(0xffffffff))?.dataLength === 16000)
+  check("wav: other sounds are not a WAV", wavInfo(new Uint8Array(100)) === undefined)
+  const rest = Buffer.from(wavFrom(clip, info, 0.25))
+  check("wav: resuming at 0.25 s starts at sample 2000", rest.readInt16LE(56) === 2000 && rest.length === 56 + 12000)
+  check("wav: the cut clip's sizes are right", rest.readUInt32LE(4) === rest.length - 8 && rest.readUInt32LE(52) === 12000 && wavInfo(rest)?.dataLength === 12000)
+  check("wav: a cut never splits a sample", (wavFrom(clip, info, 0.10003).length - 56) % 2 === 0)
+  check("wav: past the end leaves no sound", wavInfo(wavFrom(clip, info, 9))?.dataLength === 0)
+  check("resume goes half a second back, never below zero", resumeAt(2, 3) === 4.5 && resumeAt(0, 0.2) === 0)
+  const chunks = speechChunks("Uno dos. Tres cuatro! Cinco\nseis siete.", 16)
+  check("system voice: whole sentences per piece, nothing lost", chunks.join(" ").replace(/\s+/g, " ") === "Uno dos. Tres cuatro! Cinco seis siete." && chunks.length === 4, chunks)
+  check("system voice: no text, no pieces", speechChunks(" \n ").length === 0)
+  const message = "Haz un **deploy** del [backend](https://x.dev/a) y mira `voz-local`.\n\n- Listo, ¿sí?"
+  check("selection: matches across markdown and lines", selectionIn("deploy del backend y mira voz-local.\nListo", message))
+  check("selection: text from another place is refused", !selectionIn("contraseña", message) && !selectionIn("", message) && !selectionIn(" ** ", message))
+  check("title: markdown out, cut at a word", readingTitle("## Hola **mundo**\n```js\nx\n```\nque tal", 12) === "Hola mundo…", readingTitle("## Hola **mundo**\n```js\nx\n```\nque tal", 12))
+  check("progress: parts and the fraction of the current one", readProgress(1, 4, 0.5) === 0.375 && readProgress(0, 0, 1) === 0 && readProgress(9, 4, 1) === 1)
+  check("part: an error keeps its code", JSON.stringify(partOf({ error: "x", code: "gone" })) === JSON.stringify({ error: "x", code: "gone" }))
 }
 
 console.log("status read retries")

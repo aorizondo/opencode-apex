@@ -147,7 +147,7 @@ export interface SystemPart {
  * text for this window to speak (it never left the machine); or the reason it has none. `notice` (once per read) says
  * that another voice is reading and why. An older server sends neither a notice nor a system part.
  */
-export type PartResult = { audio: string; mime: string; notice?: string } | { system: SystemPart; notice?: string } | { error: string }
+export type PartResult = { audio: string; mime: string; notice?: string } | { system: SystemPart; notice?: string } | { error: string; code?: string }
 
 export function partOf(out: unknown): PartResult {
   if (typeof out === "object" && out !== null) {
@@ -160,7 +160,7 @@ export function partOf(out: unknown): PartResult {
       if (typeof reply.rate === "number") system.rate = reply.rate
       return { system, ...notice }
     }
-    if (typeof reply.error === "string") return { error: reply.error }
+    if (typeof reply.error === "string") return typeof reply.code === "string" ? { error: reply.error, code: reply.code } : { error: reply.error }
   }
   return { error: "Read aloud did not return the audio." }
 }
@@ -190,4 +190,104 @@ export function lastSpokenText(turns: readonly SpeakableTurn[]): string {
     if (turn?.role === "assistant" && typeof turn.text === "string" && turn.text.trim() !== "") return turn.text
   }
   return ""
+}
+
+/** Where the sound of a WAV clip is, and how many bytes one second takes. */
+export interface WavInfo {
+  dataStart: number
+  dataLength: number
+  byteRate: number
+  blockAlign: number
+}
+
+/** The layout of a WAV clip, or undefined for any other sound (a streamed WAV may declare a longer sound than it has). */
+export function wavInfo(bytes: Uint8Array): WavInfo | undefined {
+  const tag = (at: number, text: string): boolean => {
+    for (let i = 0; i < text.length; i++) if (bytes[at + i] !== text.charCodeAt(i)) return false
+    return true
+  }
+  const u32 = (at: number): number => (bytes[at] ?? 0) + (bytes[at + 1] ?? 0) * 256 + (bytes[at + 2] ?? 0) * 65536 + (bytes[at + 3] ?? 0) * 16777216
+  if (bytes.length < 44 || !tag(0, "RIFF") || !tag(8, "WAVE")) return undefined
+  let byteRate = 0
+  let blockAlign = 0
+  for (let at = 12; at + 8 <= bytes.length; ) {
+    const size = u32(at + 4)
+    if (tag(at, "fmt ")) {
+      byteRate = u32(at + 16)
+      blockAlign = (bytes[at + 20] ?? 0) + (bytes[at + 21] ?? 0) * 256
+    } else if (tag(at, "data")) {
+      if (byteRate <= 0 || blockAlign <= 0) return undefined
+      return { dataStart: at + 8, dataLength: Math.min(size, bytes.length - at - 8), byteRate, blockAlign }
+    }
+    at += 8 + size + (size % 2)
+  }
+  return undefined
+}
+
+/** The clip from `seconds` on, as a WAV of its own. `Audio.Pause` does nothing on Linux, so a paused read resumes with this. */
+export function wavFrom(bytes: Uint8Array, info: WavInfo, seconds: number): Uint8Array {
+  const skip = Math.min(info.dataLength, Math.max(0, Math.floor((seconds * info.byteRate) / info.blockAlign) * info.blockAlign))
+  if (skip === 0) return bytes
+  const length = info.dataLength - skip
+  const out = new Uint8Array(info.dataStart + length)
+  out.set(bytes.subarray(0, info.dataStart), 0)
+  out.set(bytes.subarray(info.dataStart + skip, info.dataStart + skip + length), info.dataStart)
+  const u32 = (at: number, value: number): void => {
+    for (let i = 0; i < 4; i++) out[at + i] = Math.floor(value / 256 ** i) & 255
+  }
+  u32(4, out.length - 8)
+  u32(info.dataStart - 4, length)
+  return out
+}
+
+/** Seconds repeated after a pause: the player starts a little late, and hearing the last word again helps. */
+const RESUME_BACK = 0.5
+
+/** Where a clip resumes: `offset` is where this stretch started, `played` the seconds it sounded. */
+export function resumeAt(offset: number, played: number): number {
+  return Math.max(0, offset + Math.max(0, played) - RESUME_BACK)
+}
+
+/** Text for the system voice in pieces of whole sentences (about `max` characters): a pause resumes at the piece it cut. */
+export function speechChunks(text: string, max = 240): string[] {
+  const out: string[] = []
+  let chunk = ""
+  for (const sentence of text.match(/[^.!?\n]+[.!?]*\s*|[.!?\n]+\s*/g) ?? []) {
+    if (chunk.trim() !== "" && chunk.length + sentence.length > max) {
+      out.push(chunk.trim())
+      chunk = ""
+    }
+    chunk += sentence
+  }
+  if (chunk.trim() !== "") out.push(chunk.trim())
+  return out
+}
+
+/** Letters and digits only, lower case: the same words match whatever their markdown, quotes or line ends. */
+function wordsOnly(text: string): string {
+  return text.replace(/\]\([^)\s]*\)/g, "]").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "")
+}
+
+/**
+ * Whether `selected` (the desktop's selected text, which may be from another program) is part of this message.
+ * Text from anywhere else is never read, nor sent to a speech engine.
+ */
+export function selectionIn(selected: string, message: string): boolean {
+  const words = wordsOnly(selected)
+  return words !== "" && wordsOnly(message).includes(words)
+}
+
+/** One line that says what is being read: the text without its markdown marks, cut at a word. */
+export function readingTitle(text: string, max = 48): string {
+  const plain = text.replace(/```[\s\S]*?(```|$)/g, " ").replace(/\]\([^)\s]*\)/g, "]").replace(/[*_`#>|[\]]+/g, "").replace(/\s+/g, " ").trim()
+  if (plain.length <= max) return plain
+  const cut = plain.slice(0, max)
+  const space = cut.lastIndexOf(" ")
+  return `${(space > max / 2 ? cut.slice(0, space) : cut).trim()}…`
+}
+
+/** How much of the read is done, 0 to 1: `index` parts of `parts`, plus the fraction of the one that sounds. */
+export function readProgress(index: number, parts: number, fraction: number): number {
+  if (parts <= 0) return 0
+  return Math.min(1, Math.max(0, (index + Math.min(1, Math.max(0, fraction))) / parts))
 }
