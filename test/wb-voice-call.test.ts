@@ -117,7 +117,11 @@ console.log("delegation routing")
   check("an answer with no idle entry needs unchanged reads", !settled(progressOf(msgs(answered), sent), 1) && settled(progressOf(msgs(answered), sent), 3))
   check("an idle entry after it settles at once", settled(progressOf(msgs([...answered, { type: "idle", time: { created: 4 } }]), sent), 0))
   const tool = [...base, { type: "assistant", time: { created: 3 }, content: [{ type: "tool", state: { status: "running" } }, { type: "text", text: "Mirando" }] }]
-  check("a running tool never settles", !settled(progressOf(msgs([...tool, { type: "idle", time: { created: 5 } }]), sent), 9))
+  const failed = progressOf(msgs([...base, { type: "idle", time: { created: 3 } }]), sent)
+  check("a turn that ended with no text settles (the model failed: the call says so)", settled(failed, 0) && failed.text === "")
+  const queued = [...answered, { type: "idle", time: { created: 4 } }, { type: "user", time: { created: 5 }, text: "otra cosa" }, { type: "assistant", time: { created: 6 }, content: [{ type: "text", text: "Otra respuesta." }] }]
+  check("the answer to a later prompt is not ours", progressOf(msgs(queued), sent).text === "Hecho.")
+  check("a running tool never settles", !settled(progressOf(msgs(tool), sent), 9))
   check("an older answer before the prompt is ignored", progressOf(msgs([{ type: "assistant", time: { created: 1 }, content: [{ type: "text", text: "old" }] }, ...base]), sent).text === "")
   check("newest first lists are put in order by time", progressOf(msgs([...answered].reverse()), sent).text === "Hecho.")
   check("wrappers: array, data, items", messagesOf([{ type: "user" }]).length === 1 && messagesOf({ items: [{ type: "user" }] }).length === 1 && messagesOf(null).length === 0)

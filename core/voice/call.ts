@@ -375,7 +375,11 @@ export function progressOf(messages: readonly MessageLike[], sent: string): { fo
   let idleAfter = false
   for (let i = at + 1; i < messages.length; i++) {
     const m = messages[i]!
-    if (m.type === "idle") idleAfter = true
+    if (m.type === "idle") {
+      // The turn of our request ended here: what follows answers another prompt (a second request waiting in the queue).
+      idleAfter = true
+      break
+    }
     if (m.type !== "assistant" || !Array.isArray(m.content)) continue
     const parts = m.content
     running = parts.some((p) => p?.type === "tool" && (p.state?.status === "running" || p.state?.status === "pending"))
@@ -389,8 +393,10 @@ export function progressOf(messages: readonly MessageLike[], sent: string): { fo
 export const STABLE_READS = 3
 
 export function settled(progress: { found: boolean; text: string; running: boolean; idleAfter: boolean }, unchangedReads: number): boolean {
-  if (!progress.found || progress.running || progress.text === "") return false
-  return progress.idleAfter || unchangedReads >= STABLE_READS
+  if (!progress.found) return false
+  // An ended turn is final even with no text (the model failed): the call says so instead of waiting in silence.
+  if (progress.idleAfter) return true
+  return !progress.running && progress.text !== "" && unchangedReads >= STABLE_READS
 }
 
 /** What to tell the call when the session cannot answer. */
