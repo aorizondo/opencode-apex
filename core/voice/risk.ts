@@ -30,7 +30,7 @@ const PATTERNS: readonly (readonly [string, RegExp])[] = [
 ]
 
 /** "No borres nada", "sin borrar", "do not delete": a limit, not an order. Only right next to the verb. */
-const NEGATED = /(?<!\w)(?:no|sin|nunca|jamas|don'?t|do\s+not|without|never)\s+(?:l[aeo]s?\s+)?(?:borr|elimin|destru|sobre?escrib|publi|despleg|delet|remov|eras|overwrit|deploy)\w*/g
+const NEGATED = /(?<!\w)(?:no|sin|nunca|jamas|ni|don'?t|do\s+not|without|never)\s+(?:l[aeo]s?\s+)?(?:borr|elimin|destru|sobre?escrib|publi|despleg|delet|remov|eras|overwrit|deploy)\w*/g
 
 const plain = (text: string): string => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase()
 

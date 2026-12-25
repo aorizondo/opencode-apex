@@ -210,15 +210,12 @@ const ASK_FIRST = '{"say":"Eso borra la carpeta dist. ¿Lo hago?"}'
 {
   let reviews = 0
   const object = async () => (reviews++, { ok: false, reason: "no" })
-  const other = '{"say":"Lo mando.","do":[{"type":"send","text":"Borra node_modules"}]}'
-  const r = rig([OPEN, SEND_RISKY, ASK_FIRST, other, ASK_FIRST, '{"say":"Vale, espero."}', SEND_RISKY, ASK_FIRST], { review: object })
+  const r = rig([OPEN, SEND_RISKY, ASK_FIRST, '{"say":"Vale, espero."}', '{"say":"¿Qué quieres que haga?"}'], { review: object })
   await r.brain.turn("borra dist", "")
-  const a = await r.brain.turn("sí", "")
-  check("a yes does not carry a different order", sent(a) === 0 && reviews === 2, reviews)
-  const b = await r.brain.turn("espera, déjame pensarlo", "")
-  check("words that are no yes release nothing", sent(b) === 0)
-  const c = await r.brain.turn("sí", "")
-  check("a yes that answers no question of that order is not enough: it is reviewed again", sent(c) === 0 && reviews === 3, reviews)
+  const a = await r.brain.turn("espera, déjame pensarlo", "")
+  check("a no drops the held order and releases nothing", sent(a) === 0 && r.prompts[3]!.includes("said no to the held order h1"), r.prompts[3])
+  const b = await r.brain.turn("sí", "")
+  check("a yes with nothing waiting for it carries no order (the held one is gone)", sent(b) === 0 && reviews === 1, reviews)
 }
 {
   const slow = rig([OPEN, SEND_RISKY, ASK_FIRST], { review: () => new Promise(() => undefined) }, 30)

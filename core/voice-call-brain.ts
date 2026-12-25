@@ -19,7 +19,7 @@ import { defaultStateFile, readState } from "./model-tiers.js"
 import { serverJson, type ServerJson } from "./ui-server.js"
 import { callHooks, type CallHooks, type CallMemoryInput } from "./voice-call-hooks.js"
 import { messagesOf, progressOf, settled } from "./voice/call.js"
-import { boardOf, BRAIN_AGENT_ID, callRecordOf, FORMAT_REMINDER, isProse, isYes, openingOf, parseBrain, recentOf, resumeOf, reviewQuestion, turnOf, type BoardLine, type BrainAction, type BrainReply } from "./voice/brain.js"
+import { boardOf, BRAIN_AGENT_ID, callRecordOf, FORMAT_REMINDER, hangUpOf, isNo, isProse, isYes, openingOf, parseBrain, recentOf, REFUSAL, resumeOf, reviewQuestion, shortSay, TRY_IT_NOTE, turnOf, type BoardLine, type BrainAction, type BrainReply } from "./voice/brain.js"
 import { risksOf } from "./voice/risk.js"
 import { speechOf } from "./voice/spoken.js"
 
@@ -29,6 +29,8 @@ const ASK_MAX_MS = 20_000
 const MAX_ROUNDS = 3
 /** Sessions at work at the same time in one call: each one spends on its own. */
 export const MAX_BUSY = 6
+/** Turns a held order that only reads waits for the person's yes. */
+const SOFT_HOLD_TURNS = 3
 /** What the opening may wait for (memory, projects) before it goes without them. */
 const OPENING_EXTRA_MS = 1500
 /** The advisor's time to review a risky order. */
@@ -40,6 +42,13 @@ const clipLine = (text: string, max: number): string => {
   const flat = text.replace(/\s+/g, " ").trim()
   return flat.length <= max ? flat : `${flat.slice(0, max)}…`
 }
+/** Said at once when the words can only mean "hang up". */
+const BYE_SAY: readonly [string, string] = ["Vale, cuelgo. Hasta luego.", "Okay, hanging up. Bye."]
+const HANG_ASK: readonly [string, string] = ["¿Cuelgo la llamada?", "Shall I hang up?"]
+/** Said when the person's yes released a held order. */
+const CONFIRMED_SAY: readonly [string, string] = ["Vale, lo mando.", "Okay, sending it."]
+const DONE_SAY: readonly [string, string] = ["Hecho.", "Done."]
+const FAILED_SAY: readonly [string, string] = ["No he podido hacerlo.", "I could not do it."]
 /** Said when an order was held back and the brain could not say it itself. */
 const HELD_SAY: readonly [string, string] = ["Esa orden necesita que me la confirmes antes. ¿La hago?", "That order needs your confirmation first. Shall I go ahead?"]
 
@@ -75,6 +84,8 @@ export interface BrainServer {
   answer(sessionID: string, id: string, answer: Readonly<Record<string, unknown>>): Promise<boolean>
   create(input: { title: string; directory: string; model?: string }): Promise<string | null>
   setModel(sessionID: string, model: string): Promise<boolean>
+  /** The model a session uses now, `provider/model[#variant]`, to check that a change took. Absent or null: cannot be read. */
+  modelOf?(sessionID: string): Promise<string | null>
   models(query: string): Promise<string[]>
   sessions(query: string): Promise<string[]>
   /** `name | folder`, most recent first. Absent or failing: no project list. */
@@ -82,7 +93,7 @@ export interface BrainServer {
   /** What apex remembers (core/voice-call-hooks.ts). "" when the memory module is off or has nothing. */
   memory?(input: CallMemoryInput): Promise<string>
   /** The advisor's view of a risky order. Null: it is off or did not answer. */
-  review?(sessionID: string, order: { kind: string; text: string; risks: readonly string[] }): Promise<{ ok: boolean; reason: string } | null>
+  review?(sessionID: string, order: { kind: string; text: string; risks: readonly string[]; asked?: readonly string[]; yes?: boolean; question?: string }): Promise<{ ok: boolean; reason: string } | null>
   /** Hands the record of the call to the librarian. False: learning is off or it was not taken. */
   learn?(sessionID: string, label: string, text: string): Promise<boolean>
   stop(sessionID: string): Promise<boolean>
@@ -137,8 +148,19 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
   const known = new Map<string, Ask & { kind: "permission" | "question"; told: boolean }>()
   const board = new Map<string, BoardLine>()
   const jobs = new Map<string, number>()
-  /** Risky orders the review did not clear: by order key, with the turn of the person they were held in and the order itself. */
-  const held = new Map<string, { id: string; turn: number; reason: string; action: BrainAction }>()
+  /**
+   * Risky orders the review did not clear: by order key, with the turn of the person they were held in and the order itself.
+   * `soft`: the only risk is that the words touch credentials (an order that reads); those wait a few turns for a yes and
+   * take a mangled one. Orders that delete, publish, spend or send wait for the very next turn and need the word itself.
+   */
+  const held = new Map<string, { id: string; turn: number; reason: string; action: BrainAction; soft: boolean; line: string }>()
+  const live = (h: { turn: number; soft: boolean }): boolean => turnNo - h.turn <= (h.soft ? SOFT_HOLD_TURNS : 1)
+  /** The person's own recent words, for the advisor: what they asked, in their words. */
+  const asked: string[] = []
+  /** What the call last asked the person, when it was a question: the advisor needs it to see that a yes answers it. */
+  let backAsked = ""
+  /** The turn in which the call asked "hang up?" on its own: a yes in the next one ends it. */
+  let hangAsk = -9
   let holds = 0
   /** The order the person has just confirmed: it passes the gate once. */
   let cleared = ""
@@ -230,9 +252,9 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
       return null
     }
     const hold = held.get(key)
-    if (hold && hold.turn + 1 < turnNo) held.delete(key)
+    if (hold && !live(hold)) held.delete(key)
     else if (hold) {
-      if (words !== "" && hold.turn + 1 === turnNo && isYes(words)) {
+      if (words !== "" && hold.turn < turnNo && isYes(words, hold.soft)) {
         held.delete(key)
         return null
       }
@@ -241,13 +263,13 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
     let verdict: { ok: boolean; reason: string } | null = null
     if (server.review) {
       let timer: ReturnType<typeof setTimeout> | undefined
-      verdict = await Promise.race([server.review(origin.sessionID, { kind, text, risks }).catch(() => null), new Promise<null>((done) => (timer = setTimeout(() => done(null), deps.reviewMs ?? REVIEW_MS)))])
+      verdict = await Promise.race([server.review(origin.sessionID, { kind, text, risks, asked: asked.slice(-3), yes: words !== "" && isYes(words), ...(backAsked !== "" ? { question: backAsked } : {}) }).catch(() => null), new Promise<null>((done) => (timer = setTimeout(() => done(null), deps.reviewMs ?? REVIEW_MS)))])
       clearTimeout(timer)
     }
     if (verdict?.ok) return null
     const reason = verdict ? verdict.reason || "the advisor objects" : server.review ? "the advisor did not answer in time" : "the advisor is off"
     const id = `h${++holds}`
-    held.set(key, { id, turn: turnNo, reason, action })
+    held.set(key, { id, turn: turnNo, reason, action, soft: risks.every((r) => r === "touches credentials"), line: clipLine(text, 120) })
     heldNow = true
     return { line: heldLine(id, risks, reason), look: true }
   }
@@ -290,7 +312,12 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
       }
       case "model": {
         if (!(await server.models(action.model)).includes(action.model)) return { line: `[failed] there is no model ${action.model}`, look: true }
-        return (await server.setModel(target, action.model)) ? { line: `[done] ${target} now uses ${action.model}` } : { line: `[failed] the model of ${target} did not change`, look: true }
+        if (!(await server.setModel(target, action.model))) return { line: `[failed] the model of ${target} did not change`, look: true }
+        // Accepted is not changed: read it back, and let the brain speak only after it knows.
+        const now = server.modelOf ? await soft(() => server.modelOf!(target), null, OPENING_EXTRA_MS) : null
+        const base = (ref: string): string => ref.split("#")[0]!
+        if (now === null) return { line: `[done] ${target} was told to use ${action.model}, but apex could not read it back: say you asked for the change, not that it changed`, look: true }
+        return base(now) === base(action.model) ? { line: `[done] ${target} now uses ${action.model} (checked)`, look: true } : { line: `[failed] ${target} still uses ${now}: the change did not take; say so`, look: true }
       }
       case "models":
         return { line: `[models]\n${(await server.models(action.query)).slice(0, 25).join("\n") || "(none)"}`, look: true }
@@ -327,8 +354,8 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
       }
       case "confirm": {
         const [key, hold] = [...held].find(([, h]) => h.id === action.id) ?? []
-        if (key === undefined || !hold || hold.turn + 1 !== turnNo) return { line: `[failed] no order ${action.id} waits for a yes`, look: true }
-        if (!isYes(words)) return { line: "[failed] the person's words are not a clear yes: ask again", look: true }
+        if (key === undefined || !hold || !live(hold) || hold.turn >= turnNo) return { line: `[failed] no order ${action.id} waits for a yes`, look: true }
+        if (!isYes(words, hold.soft)) return { line: "[failed] the person's words are not a clear yes: ask again", look: true }
         held.delete(key)
         cleared = key
         const out = await act(hold.action, words)
@@ -347,13 +374,52 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
         if (words !== "") {
           turnNo++
           record.push(`person said (machine transcription, may be misheard): ${clipLine(words, 400)}`)
+          asked.push(clipLine(words, 300))
+          if (asked.length > 6) asked.shift()
         }
-        heldNow = false
-        let reply = await ask(prompt())
+        for (const [key, h] of held) if (!live(h)) held.delete(key)
         const sent: Sent[] = []
         let hangUp = false
         let then: string | undefined
         const result = (say: string): TurnResult => ({ say, sent, hangUp, ...(then !== undefined && sent.length > 0 ? { then } : {}) })
+        if (words !== "") {
+          // Decided by code, no model call: the end of the call, and the yes or no to an order that waits for one.
+          if (hangUpOf(words) === "sure") {
+            hangUp = true
+            return result(said(BYE_SAY[spanish ? 0 : 1]))
+          }
+          const waiting = [...held].filter(([, h]) => h.turn < turnNo).sort((a, b) => b[1].turn - a[1].turn)[0]
+          if (waiting && isYes(words, waiting[1].soft)) {
+            const [key, hold] = waiting
+            held.delete(key)
+            cleared = key
+            const out = await act(hold.action, words)
+            cleared = ""
+            if (out.sent) {
+              sent.push(out.sent)
+              record.push(`work handed to a session (${clipLine(out.sent.title, 60) || out.sent.sessionID}): ${clipLine(out.sent.text, 300) || "followed only"}`)
+            }
+            news.push(`[done] the person said yes to the held order ${hold.id} and apex carried it out: ${out.line}. It was settled by apex, do not ask again.`)
+            return result(said(out.sent ? CONFIRMED_SAY[spanish ? 0 : 1] : out.line.startsWith("[failed]") ? FAILED_SAY[spanish ? 0 : 1] : DONE_SAY[spanish ? 0 : 1]))
+          }
+          if (waiting && isNo(words)) {
+            held.delete(waiting[0])
+            news.push(`[done] the person said no to the held order ${waiting[1].id}: dropped`)
+          }
+          // Only the call is named, in a few words that sound like nothing else: one yes/no question, settled by code.
+          if (hangAsk === turnNo - 1 && isYes(words, true)) {
+            hangUp = true
+            return result(said(BYE_SAY[spanish ? 0 : 1]))
+          }
+          if (heard && hangUpOf(words) === "maybe" && !waiting) {
+            hangAsk = turnNo
+            return result(said(HANG_ASK[spanish ? 0 : 1]))
+          }
+        }
+        heldNow = false
+        let reply = await ask(prompt())
+        // A refusal the brain cannot back up: sessions can try more than it sees.
+        if (reply && words !== "" && heard && reply.actions.length === 0 && REFUSAL.test(reply.say)) reply = (await ask(TRY_IT_NOTE, false)) ?? reply
         for (let round = 1; reply; round++) {
           then = reply.then ?? then
           heldNow = false
@@ -384,14 +450,17 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
       })
 
   const spanish = /^es\b/i.test(lang)
-  const said = (say: string): string => {
+  const said = (raw: string): string => {
+    const say = shortSay(raw)
+    backAsked = say.includes("?") ? say : ""
     if (say !== "") record.push(`the assistant told the person: ${clipLine(say, 300)}`)
     return say
   }
 
   const heard = (): string[] => {
     const list = boardOf([...board.values()])
-    return [...news.splice(0), ...(list === "" ? [] : [list])]
+    const waits = [...held.values()].filter(live).map((h) => `[waiting for a yes] ${h.id}: ${h.action.type} ${h.line}`)
+    return [...news.splice(0), ...(list === "" ? [] : [list]), ...waits]
   }
 
   return {
@@ -619,6 +688,17 @@ export function liveBrainServer(model: () => string | readonly string[], json: (
       return ok(reply) ? text((reply!.body as { data?: Obj } | null)?.data?.id) || null : null
     },
     setModel: async (sessionID, ref) => ok(await call("POST", `${path(sessionID)}/model`, { model: modelRef(ref) })),
+    async modelOf(sessionID) {
+      const named = (m: unknown): string | null => (typeof m === "string" && m !== "" ? m : isObj(m) && text(m.providerID) !== "" && text(m.id) !== "" ? `${text(m.providerID)}/${text(m.id)}${text(m.variant) ? `#${text(m.variant)}` : ""}` : null)
+      const reply = await call("GET", path(sessionID))
+      const fromInfo = ok(reply) ? named((reply!.body as { data?: Obj } | null)?.data?.model) : null
+      if (fromInfo) return fromInfo
+      // Else the last "model-switched" event of the session.
+      const list = await call("GET", `${path(sessionID)}/message?limit=30`)
+      const items = ok(list) ? listOf(list!.body) : []
+      for (let i = items.length - 1; i >= 0; i--) if (items[i]!.type === "model-switched") return named(items[i]!.model)
+      return null
+    },
     models: allModels,
     async sessions(query) {
       const reply = await call("GET", `/api/session?limit=100${query ? `&search=${encodeURIComponent(query)}` : ""}`)
@@ -635,7 +715,7 @@ export function liveBrainServer(model: () => string | readonly string[], json: (
     async review(sessionID, order) {
       const ask = hooks().advisor
       if (!ask) return null
-      const answer = await ask(sessionID, reviewQuestion(order.kind, order.text, order.risks))
+      const answer = await ask(sessionID, reviewQuestion(order.kind, order.text, order.risks, order.asked, order.yes, order.question))
       if (!answer.ok) return null
       return /^\W*ok\b/i.test(answer.answer) ? { ok: true, reason: "" } : { ok: false, reason: cut(answer.answer.replace(/^\W*object:?\s*/i, "").replace(/\s+/g, " ").trim(), 300) }
     },

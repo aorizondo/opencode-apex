@@ -670,6 +670,7 @@ ignored with a warning.
 | `voice.call.turnDetection.silenceMs` | unset | **Global config only.** Silence that ends your turn, 100 to 5000, sent as `silence_duration_ms` with `server_vad`. |
 | `voice.call.brain.enabled` | `true` | **Global config only.** The super-orchestrator of the call: a second, fast model that directs several sessions of any project at once (up to 6 at work), chains steps that depend on a result (at most 6 per request), watches jobs and sessions that were already running, remembers (your memory), and asks, refuses, rewords, opens a session, changes a model, answers a permission after your yes or hangs up. The advisor reviews risky orders. One model call per turn. Off: what you say goes straight to the call's session. |
 | `voice.call.brain.model` | `"tier:fast"` | **Global config only.** Model of the super-orchestrator: `tier:<level>`, `providerID/modelID`, or a list in order. |
+| `voice.call.brain.*` (2.4.37) | | No new keys. A yes to an order the advisor held is settled by apex itself (any natural yes, in Spanish or English; a single word that only sounds like one, right after the question, counts for orders that merely read), the advisor is told what you asked in your own words, "hang up" is recognised from its sound even when the recogniser mangles it, a refusal ("I have no access") is retried as an order to a session, a model change is read back before the brain says it happened, answers are kept short, and with a brain the voice model's conversation is trimmed and its "one moment" filler only speaks when the brain is slow. |
 | `voice.call.brain.*` (2.4.30) | | No new keys. The super-orchestrator's session has no project when OpenCode's `experimental.no_project` is on (2.6.0+); it reads your memory (needs `advisor.learn`, which is on by default), asks the advisor about risky orders (needs `modules.advisor`; without it risky orders are held for your yes), and hands the call to the librarian when it ends (`advisor.learn.enabled`). See [WORKBENCH.md](WORKBENCH.md#voice-call). |
 | `voice.call.silenceSeconds` | `30` | Silence after which the call asks whether you are there; the same time later it warns, and up to 15 seconds after that it hangs up. `0`: never. |
 | `voice.call.workMinutes` | `5` | Minutes with work under way and nobody talking after which the call hangs up; the work goes on in the session. `0`: never. |
@@ -722,6 +723,7 @@ You are the voice of a call. You listen to the person and pass it on to the one 
 - You answer yourself only a bare greeting, in a few words, or when they ask you to repeat the last thing you said.
 - Talk in the language the person speaks, in short, natural sentences. No markdown, lists, symbols or emojis.
 - Never say that you will do something and never give a fact of your own.
+- If you already said something before delegate, or the one who decides has answered, do not repeat or add anything: one thing said, once.
 
 Examples:
 "How are the tests going?" → delegate
