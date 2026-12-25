@@ -18,7 +18,7 @@
 import plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
 import { RPC_ID } from "./cred-types"
-import { BASE64_ALPHABET, base64Decoder, lastSpokenText, modelReadOf, partOf, readingTitle, readProgress, resumeAt, selectionIn, selectionToRead, statusRetrySeconds, ttsOn, wavFrom, wavInfo } from "./voice-model"
+import { BASE64_ALPHABET, base64Decoder, lastSpokenText, modelReadOf, partOf, readingTitle, readProgress, resumeAt, selectionIn, selectionToRead, statusRetrySeconds, streamAllowed, streamNext, streamStateOf, streamUrlOf, ttsOn, wavFrom, wavInfo } from "./voice-model"
 import { voiceWord, type VoiceWord } from "./voice-text"
 import type { CallBridge } from "./call-bridge"
 
@@ -45,6 +45,10 @@ interface Turn {
   soundAt?: number
   offset: number
   seconds: number
+  /** The read plays as one live stream (voice.stream): the part and its share heard come from the server, and a pause cuts the player. */
+  streaming?: boolean
+  frac?: number
+  polling?: boolean
 }
 
 /** The `voice.status` reply (core/wb-voice-rpc.ts). */
@@ -72,6 +76,8 @@ const SELECTION_READERS: readonly (readonly [string, readonly string[]])[] = [
   ["xclip", ["-selection", "primary", "-o"]],
   ["xsel", ["--primary", "--output"]],
 ]
+/** A stream's player has this long to ask for its URL: a window on another machine than the server never does, and the read goes on part by part. */
+const CONTACT_SECONDS = 3
 /** One part's generation: a 250-400 character part takes seconds; the server caps each request at 60 s. */
 const PART_TIMEOUT_S = 120
 
@@ -265,14 +271,31 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
   /** What is being read right now, for the reader's little drawer. */
   function progressOf(turn: Turn): number {
     const since = turn.soundAt === undefined ? 0 : (Date.now() - turn.soundAt) / 1000
-    return readProgress(turn.index, turn.parts, turn.seconds > 0 ? (turn.offset + since) / turn.seconds : 0)
+    return readProgress(turn.index, turn.parts, turn.frac ?? (turn.seconds > 0 ? (turn.offset + since) / turn.seconds : 0))
   }
 
   /** Moves the progress line while sound plays. One loop per read; it ends with it. */
   function tick(turn: Turn): void {
     if (current !== turn) return
     if (!turn.paused) ticked.Fire()
+    if (turn.streaming && !turn.paused) void pollStream(turn)
     task.delay(TICK_SECONDS, () => tick(turn))
+  }
+
+  /** A stream's progress: the part that sounds and its share, and the first sound (the "loading" mark goes). */
+  async function pollStream(turn: Turn): Promise<void> {
+    if (turn.polling || !turn.readID) return
+    turn.polling = true
+    const res = await Server.RpcAsync(RPC_ID, "voice.streamState", { readID: turn.readID }, { directory: turn.directory || undefined, timeout: 10 }).catch(() => undefined)
+    turn.polling = false
+    const st = streamStateOf(outputOf(res))
+    if (!st || current !== turn || !turn.streaming || turn.paused) return
+    turn.index = st.part
+    turn.frac = st.frac
+    if (st.started && turn.soundAt === undefined) {
+      turn.soundAt = Date.now()
+      changed.Fire()
+    }
   }
 
   /** Pause or go on. The host's own Pause does nothing on Linux, so the clip is stopped and later cut where it was. */
@@ -286,7 +309,12 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
       wake?.()
     } else {
       turn.paused = true
-      if (turn.soundAt !== undefined) {
+      if (turn.streaming) {
+        // The server's playhead stops with the player; the next URL goes on from there.
+        turn.soundAt = undefined
+        turn.cut = true
+        Audio.Stop()
+      } else if (turn.soundAt !== undefined) {
         turn.offset = resumeAt(turn.offset, (Date.now() - turn.soundAt) / 1000)
         turn.soundAt = undefined
         turn.cut = true
@@ -309,8 +337,8 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
    * Sounds one clip through any number of pauses. `play` starts it `offset` seconds in.
    * Returns what the player said; true for a read that was stopped.
    */
-  async function sound(turn: Turn, seconds: number, play: (offset: number) => Promise<boolean>): Promise<boolean> {
-    turn.offset = 0
+  async function sound(turn: Turn, seconds: number, play: (offset: number) => Promise<boolean>, from = 0): Promise<boolean> {
+    turn.offset = from
     turn.seconds = seconds
     for (;;) {
       await whilePaused(turn)
@@ -395,14 +423,78 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
       return
     }
     turn.readID = model.readID
-    await playParts(turn, model.parts, sessionID, text)
+    let at = { part: 0, offset: 0 }
+    if (!streamBad && streamAllowed(model.stream, App.Platform)) {
+      const next = await playStream(turn, model.parts)
+      if (!next) return
+      at = next
+      turn.streaming = false
+      turn.frac = undefined
+      turn.soundAt = undefined
+    }
+    await playParts(turn, model.parts, sessionID, text, at.part, at.offset)
+  }
+
+  /** The stream could not even start (no player for URLs, the server is elsewhere): later reads of this window go part by part at once. */
+  let streamBad = false
+
+  /**
+   * Plays the whole read as one live stream (voice.stream gives a loopback URL, the player takes it, the server joins the parts).
+   * A pause stops the player and the next URL goes on where the server's playhead stopped. Returns undefined when the read is over
+   * (heard, stopped, or ended with a notice), else where the part-by-part path goes on: the start of the text when nothing sounded
+   * (no player, a provider that cannot stream, any error before the first sound), or right after what was heard.
+   */
+  async function playStream(turn: Turn, parts: number): Promise<{ part: number; offset: number } | undefined> {
+    turn.parts = parts
+    turn.streaming = true
+    const readID = turn.readID ?? ""
+    const ask = (method: string, input: Obj) => Server.RpcAsync(RPC_ID, method, { readID, ...input }, { directory: turn.directory || undefined, timeout: 20 }).catch(() => undefined)
+    for (;;) {
+      await whilePaused(turn)
+      if (current !== turn) return undefined
+      // ffplay (Linux) starts to sound much sooner on a CAF stream than on a WAV one; other players take WAV.
+      const url = streamUrlOf(outputOf(await ask("voice.stream", { container: App.Platform === "linux" ? "caf" : "wav" })))
+      if (current !== turn) return undefined
+      if (turn.paused) continue
+      let played = false
+      if (url) {
+        turn.cut = false
+        let settled = false
+        // No player asked for the URL in a few seconds: it cannot reach it (another machine), or it is not there.
+        task.delay(CONTACT_SECONDS, async () => {
+          if (settled || current !== turn) return
+          const seen = streamStateOf(outputOf(await ask("voice.streamState", {})))
+          if (seen && !seen.contacted && !settled && current === turn) Audio.Stop()
+        })
+        played = await Audio.PlayFileAsync(url).catch(() => false)
+        settled = true
+        if (current !== turn) return undefined
+        // Paused: its player was stopped on purpose.
+        if (turn.cut) continue
+      }
+      // The player is done (or there was none): what was heard, and where the part-by-part path goes on.
+      const st = streamStateOf(outputOf(await ask("voice.streamState", { played, end: true })))
+      if (current !== turn) return undefined
+      if (!url || !st || !st.contacted) streamBad = true
+      const next = streamNext(st, played, turn.index)
+      if (next.kind === "done") {
+        void ask("voice.stop", {})
+        return undefined
+      }
+      if (next.kind === "notice") {
+        readMessage = next.text
+        void ask("voice.stop", {})
+        return undefined
+      }
+      return { part: next.part, offset: next.offset }
+    }
   }
 
   /**
    * Plays the model read's parts in order. Part i+1 is asked for before part i plays, so it is generated while
    * part i plays. A part that fails ends the read, and its reason stays in the strip.
    */
-  async function playParts(turn: Turn, parts: number, sessionID: string, text: string): Promise<void> {
+  async function playParts(turn: Turn, parts: number, sessionID: string, text: string, startPart = 0, startOffset = 0): Promise<void> {
     turn.parts = parts
     // A part is fetched and decoded together, so the next part's decoding also runs while the current one plays.
     type Fetched = { bytes: Uint8Array; mime: string } | { error: string; code?: string }
@@ -427,8 +519,8 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
     const endRead = (): void => {
       void Server.RpcAsync(RPC_ID, "voice.stop", { readID: turn.readID ?? "" }, { directory: turn.directory || undefined }).catch(() => undefined)
     }
-    let pending = fetchPart(0)
-    for (let index = 0; index < parts; index++) {
+    let pending = fetchPart(startPart)
+    for (let index = startPart; index < parts; index++) {
       const part = await pending
       if (current !== turn) return
       if ("error" in part) {
@@ -439,7 +531,10 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
       turn.index = index
       if (index + 1 < parts) pending = fetchPart(index + 1)
       const info = wavInfo(part.bytes)
-      const played = await sound(turn, info ? info.dataLength / info.byteRate : 0, (offset) => Audio.PlayBytesAsync(info && offset > 0 ? wavFrom(part.bytes, info, offset) : part.bytes, part.mime))
+      // After a stream that stopped inside this part: it goes on from what was heard (a part heard to its end is skipped).
+      const from = index === startPart ? startOffset : 0
+      if (from > 0 && info && from >= info.dataLength / info.byteRate) continue
+      const played = await sound(turn, info ? info.dataLength / info.byteRate : 0, (offset) => Audio.PlayBytesAsync(info && offset > 0 ? wavFrom(part.bytes, info, offset) : part.bytes, part.mime), info ? from : 0)
       if (current !== turn) return
       if (!played) {
         readMessage = say("noPlay")

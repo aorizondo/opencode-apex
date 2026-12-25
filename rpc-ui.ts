@@ -332,6 +332,10 @@ export const UI_RPC_DEFINITION = {
     "voice.speak": { input: ANY, output: ANY },
     /** `{ readID, index }` → `{ audio, mime }` (base64, one part of a model read), or `{ error, code }`. The last part ends the read. */
     "voice.part": { input: ANY, output: ANY },
+    /** `{ readID }` → `{ url }`: the read as one live WAV at a one-time loopback URL for the window's player (voice.speak offers it as `stream`), or `{ error, code }` (the window then goes part by part). */
+    "voice.stream": { input: ANY, output: ANY },
+    /** `{ readID, played?, end? }` → `{ state, part, frac, started, contacted, resume: { part, offset }, error?, code? }`: where the stream's sound is, and where part-by-part goes on if it stopped. */
+    "voice.streamState": { input: ANY, output: ANY },
     /** `{ readID }` → `{ stopped }`: ends a model read and aborts its requests. */
     "voice.stop": { input: ANY, output: ANY },
     /** `{ directory? }` → `{ models: [{ ref: "providerID/modelID", name, kind: "speech" | "transcription" }] }`: the voice models OpenCode lists (for voice.tts.model and voice.stt.model). */

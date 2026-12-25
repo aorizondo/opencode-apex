@@ -155,7 +155,10 @@ Needs `workbench.enabled` and `voice.enabled`. The voice strip sits in the Deskt
   [CONFIG.md](CONFIG.md#self-hosted-speech-as-an-opencode-provider)).
   The text is redacted, sent as the plain cleaned text (pronunciation is the speech server's job) and cut into **parts**
   on sentence ends: 250 to 400 characters, one request each (see [CONFIG.md](CONFIG.md#dictation-and-read-aloud-with-a-model)).
-  The GUI asks for part 0, plays it, and asks for the next part while the current one plays, so speech starts in seconds
+  With `voice.tts.stream` (default `auto`, Linux) the window plays the whole read as one live stream (`voice.stream` gives a one-time
+  loopback URL, `voice.streamState` tells where the sound is) and the sound starts while the first part is still being made;
+  anything that cannot stream falls back to part by part by itself ([CONFIG.md](CONFIG.md#streaming-read-aloud)).
+  Part by part, the GUI asks for part 0, plays it, and asks for the next part while the current one plays, so speech starts in seconds
   and does not wait for the whole reply. **Consent is once per session and model**: the first read asks (the form names
   the model and says the text is redacted); later reads in that session do not. The consent is kept until the plugin
   reloads. apex sends no language to the speech model (OpenCode's OpenAI-compatible route refuses it); pick a voice per

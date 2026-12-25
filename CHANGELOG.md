@@ -5,6 +5,16 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.34] — 2026-12-25
+
+### Added
+- **Read-aloud sounds while the audio is still being made.** OpenCode's speech route streams the audio as the provider makes it; apex now serves a read as one live stream at a one-time loopback URL (`127.0.0.1`, random port, unguessable token, one read, 15 s to be used, closed when the read ends or stops) and the window's player takes that URL (`Audio.PlayFileAsync`, which is `ffplay` on Linux). The parts are joined into one stream with no gap and asked for ahead of the sound; Stop cancels the request to the provider. Measured against a fake provider that makes 8 s of sound in 2.4 s: the first sound with ffplay comes at 0.5 s instead of 2.7 s. RPC `voice.stream` and `voice.streamState`; `voice.speak` offers it as `stream`.
+- `voice.tts.stream` (`auto` default, `on`, `off`). `auto` streams where the player is known to take a URL (Linux with ffplay); `on` also tries macOS and Windows (unverified there). Anything that cannot stream (no ffplay, a window on another machine than the server, a provider that only sends MP3/Ogg, a format that cannot be joined, any error before the first sound) falls back by itself to the part-by-part path with no notice; text is never read twice nor left out.
+- `voice.tts.format` accepts `pcm`. Unset, a streamed read asks for `pcm` (24 kHz mono 16-bit, the format that can be played while it is made) and the part-by-part path still asks for `wav`. Set to `mp3` or `opus`, the read is not streamed.
+
+### Changed
+- `voice.tts.format` has no default value any more (it was `wav`); the behaviour for people who set it is the same.
+
 ## [2.4.31] — 2026-12-25
 
 ### Added
