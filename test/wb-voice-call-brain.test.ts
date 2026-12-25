@@ -1,5 +1,5 @@
 /** The brain of a voice call: reading its answer, the spoken yes, and what apex lets it do. Run: bun test/wb-voice-call-brain.test.ts */
-import { createBrain, type Ask, type BrainServer } from "../core/voice-call-brain.js"
+import { createBrain, MAX_BUSY, type Ask, type BrainServer } from "../core/voice-call-brain.js"
 import { isYes, parseBrain, recentOf } from "../core/voice/brain.js"
 
 let pass = 0
@@ -48,6 +48,7 @@ function rig(replies: Array<string | null>, over: Partial<BrainServer> = {}) {
     models: async (q) => ["acp/haiku", "acp/opus"].filter((m) => m.includes(q)),
     sessions: async () => ["ses_2 | Pagos | /pagos"],
     stop: async (s) => (log.push(`stop:${s}`), true),
+    active: async () => new Set(["ses_2"]),
     remove: async (s) => void log.push(`remove:${s}`),
     ...over,
   }
@@ -122,10 +123,31 @@ const OPEN = '{"say":""}'
   check("no session: same", (await none.brain.turn("hola", "")) === null)
   const bye = rig([OPEN, '{"say":"Hasta luego.","do":[{"type":"hang_up"}]}'])
   check("hanging up", (await bye.brain.turn("ya está, cuelga", ""))?.hangUp === true)
+  const two = '{"say":"Van las dos.","do":[{"type":"send","text":"Pasa los tests"},{"type":"new_session","text":"Mira la web","title":"Web","directory":"/"}],"then":"si pasan, que la web publique"}'
+  const many = rig([OPEN, two, '{"say":"","do":[{"type":"send","text":"Publica","session":"new1"}]}', '{"say":"Hecho.","do":[{"type":"permission","id":"per_9","allow":true}]}', '{"say":"Hecho."}'])
+  const first = await many.brain.turn("pasa los tests y luego la web", "")
+  check("two sessions at once, with their names and the plan", first?.sent.length === 2 && first.sent[0]!.title === "T ses_1" && first.sent[1]!.title === "Web" && first.then === "si pasan, que la web publique", first)
+  many.brain.done("ses_1", "Pasan todos.", false)
+  const step = await many.brain.resume(first!.then!)
+  check("the plan comes back with the result and who is working", many.prompts[2]!.includes("the person has not heard it: Pasan todos.") && many.prompts[2]!.includes("[your plan] si pasan") && /ses_1 \| T ses_1 \| idle/.test(many.prompts[2]!) && /new1 \| Web \| working/.test(many.prompts[2]!), many.prompts[2])
+  check("and the next step goes out without a plan of its own", step?.sent[0]?.sessionID === "new1" && step.then === undefined)
+  await many.brain.resume("x")
+  check("a plan never answers a permission: nobody spoke", many.prompts[4] === undefined && !many.log.some((l) => l.startsWith("allow")))
+
+  const watch = rig([OPEN, '{"say":"Te aviso.","do":[{"type":"watch","session":"ses_2"}]}', '{"say":"","do":[{"type":"watch","session":"ses_3"}]}', '{"say":"Esa ya acabó."}'])
+  const followed = await watch.brain.turn("avísame cuando acabe pagos", "")
+  check("a working session is followed, not written to", followed?.sent[0]?.watch === true && followed.sent[0].sessionID === "ses_2")
+  check("one that is not working is told at once", (await watch.brain.turn("¿y la otra?", ""))?.sent.length === 0 && watch.prompts[3]!.includes("[session ses_3] not working now"))
+
+  let n = 0
+  const crowd = rig([OPEN, JSON.stringify({ say: "", do: Array.from({ length: 8 }, () => ({ type: "new_session", text: "x" })) }), '{"say":"Van seis."}'], { create: async () => `n${++n}` })
+  const packed = await crowd.brain.turn("abre ocho", "")
+  check("no more than MAX_BUSY sessions at work", packed?.sent.length === MAX_BUSY && n === MAX_BUSY && crowd.prompts[2]!.includes("already at work"), packed?.sent.length)
+
   const note = rig([OPEN, '{"say":"Eran tres."}'])
-  note.brain.note("[result] session ses_1: tres fallos")
+  note.brain.done("ses_1", "tres fallos", true)
   await note.brain.turn("¿cuántos eran?", "")
-  check("the brain knows what the person was told", note.prompts[1]!.startsWith("[result] session ses_1: tres fallos"))
+  check("the brain knows what the person was told", note.prompts[1]!.startsWith("[result] session ses_1, already told to the person: tres fallos"))
 }
 console.log(`${pass} ✓ · ${fail} ✗`)
 process.exit(fail > 0 ? 1 : 0)

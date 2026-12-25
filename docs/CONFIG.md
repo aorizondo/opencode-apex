@@ -655,7 +655,7 @@ ignored with a warning.
 | `voice.call.model` | `"openai/gpt-realtime-2.1"` | **Global config only.** The voice model, `providerID/modelID`, declared in `opencode.json` with a `realtime` protocol (`openai-realtime` or `openai-live`). The daemon reads its `settings.baseURL` and `headers.Authorization` from that file; the key is never in apex's config and never reaches the window. |
 | `voice.call.voice` | unset | Voice name the server takes. |
 | `voice.call.instructions` | unset | Extra instructions after apex's own. |
-| `voice.call.brain.enabled` | `true` | **Global config only.** A second, fast model decides what to do with what you say: asks, refuses, rewords, sends it to a session, opens another one, changes a model, answers a permission after your yes, hangs up. Off: requests go straight to the session. |
+| `voice.call.brain.enabled` | `true` | **Global config only.** A second, fast model decides what to do with what you say: asks, refuses, rewords, sends it to a session, opens another one, changes a model, answers a permission after your yes, hangs up. It can work with up to 6 sessions at once, chain steps that depend on a result (at most 6 per request) and follow a session that was already running. Off: requests go straight to the session. |
 | `voice.call.brain.model` | `"tier:fast"` | **Global config only.** `tier:<level>`, `providerID/modelID`, or a list in order. |
 | `voice.call.silenceSeconds` | `30` | Silence after which the call asks whether you are there; the same time later it warns, and up to 15 seconds after that it hangs up. `0`: never. |
 | `voice.call.workMinutes` | `5` | Minutes with work under way and nobody talking after which the call hangs up; the work goes on in the session. `0`: never. |

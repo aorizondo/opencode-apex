@@ -18,12 +18,14 @@ import { ensureHelperDirectory, helpersDirectory } from "./helper-dir.js"
 import { defaultStateFile, readState } from "./model-tiers.js"
 import { serverJson, type ServerJson } from "./ui-server.js"
 import { messagesOf, progressOf, settled } from "./voice/call.js"
-import { BRAIN_AGENT_ID, isYes, openingOf, parseBrain, recentOf, turnOf, type BrainAction, type BrainReply } from "./voice/brain.js"
+import { boardOf, BRAIN_AGENT_ID, isYes, openingOf, parseBrain, recentOf, resumeOf, turnOf, type BoardLine, type BrainAction, type BrainReply } from "./voice/brain.js"
 
 const ASK_POLL_MS = 250
 const ASK_MAX_MS = 20_000
 /** Lookups come back to the brain before it speaks: this many model calls per turn at most. */
 const MAX_ROUNDS = 3
+/** Sessions at work at the same time in one call: each one spends on its own. */
+export const MAX_BUSY = 6
 
 export interface Ask {
   readonly id: string
@@ -49,6 +51,8 @@ export interface BrainServer {
   models(query: string): Promise<string[]>
   sessions(query: string): Promise<string[]>
   stop(sessionID: string): Promise<boolean>
+  /** Sessions running a turn right now. Null: unknown. */
+  active(): Promise<ReadonlySet<string> | null>
   remove(sessionID: string): Promise<void>
 }
 
@@ -61,7 +65,10 @@ export interface BrainDeps {
 export interface Sent {
   readonly sessionID: string
   readonly directory: string
+  readonly title: string
+  /** The request; "" with `watch`: the session was already working and is only followed. */
   readonly text: string
+  readonly watch?: boolean
 }
 
 export interface TurnResult {
@@ -69,15 +76,19 @@ export interface TurnResult {
   /** Work handed to a session, already sent when it is here: the caller follows it. */
   readonly sent: readonly Sent[]
   readonly hangUp: boolean
+  /** The brain wants the results of `sent` back (`resume`) before anyone hears them. */
+  readonly then?: string
 }
 
 export interface Brain {
   /** What the person said. Null: the brain gave no usable answer. */
   turn(words: string, reading: string): Promise<TurnResult | null>
+  /** All the work of a turn with `then` is back (told with `done`): the next step. Null: no usable answer. */
+  resume(then: string): Promise<TurnResult | null>
+  /** A session finished; `told`: the person already heard it. Costs no model call. */
+  done(sessionID: string, spoken: string, told: boolean): void
   /** A session waits for the person. The spoken question, or null. Each one is asked once. */
   asks(sessionID: string): Promise<string | null>
-  /** Something the brain should know at its next turn; costs no model call. */
-  note(line: string): void
   close(): void
 }
 
@@ -85,6 +96,8 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
   const { server } = deps
   const news: string[] = []
   const known = new Map<string, Ask & { kind: "permission" | "question"; told: boolean }>()
+  const board = new Map<string, BoardLine>()
+  const jobs = new Map<string, number>()
   let session: string | null = null
   let closed = false
   let chain: Promise<unknown> = Promise.resolve()
@@ -114,12 +127,26 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
     return null
   }
 
+  async function listed(query: string, max: number): Promise<string[]> {
+    const [found, active] = await Promise.all([server.sessions(query), server.active()])
+    return found.slice(0, max).map((line) => (active?.has(line.split(" | ", 1)[0]!) ? `${line} | working` : line))
+  }
+
   const ready = inTurn(async () => {
     session = await server.open()
     if (session === null) return
-    const [info, messages] = await Promise.all([server.info(origin.sessionID), server.messages(origin.sessionID)])
-    await ask(openingOf({ sessionID: origin.sessionID, title: info?.title ?? "", directory: info?.directory || origin.directory, recent: recentOf(messagesOf(messages)) }, lang))
+    const [info, messages, others] = await Promise.all([server.info(origin.sessionID), server.messages(origin.sessionID), listed("", 9).catch(() => [])])
+    board.set(origin.sessionID, { id: origin.sessionID, title: info?.title ?? "", state: "idle", task: "" })
+    await ask(openingOf({ sessionID: origin.sessionID, title: info?.title ?? "", directory: info?.directory || origin.directory, recent: recentOf(messagesOf(messages)), others: others.filter((line) => !line.startsWith(`${origin.sessionID} `)).slice(0, 8) }, lang))
   }).catch(() => undefined)
+
+  const working = (sent: Sent): Sent => {
+    board.set(sent.sessionID, { id: sent.sessionID, title: sent.title, state: "working", task: sent.text })
+    jobs.set(sent.sessionID, (jobs.get(sent.sessionID) ?? 0) + 1)
+    return sent
+  }
+  const full = (target?: string): boolean => jobs.size >= MAX_BUSY && !(target !== undefined && jobs.has(target))
+  const FULL = { line: `[failed] ${MAX_BUSY} sessions are already at work: wait for one to end`, look: true }
 
   /** Carries one action out. The line for the brain; `sent` when a session got work; `look` when the brain must read it now. */
   async function act(action: BrainAction, words: string): Promise<{ line: string; sent?: Sent; look?: boolean; hangUp?: boolean }> {
@@ -128,15 +155,28 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
       case "send": {
         const info = await server.info(target)
         if (!info) return { line: `[failed] there is no session ${target}`, look: true }
-        return { line: `[done] sent to ${target}`, sent: { sessionID: target, directory: info.directory || origin.directory, text: action.text } }
+        if (full(target)) return FULL
+        return { line: `[done] sent to ${target}`, sent: working({ sessionID: target, directory: info.directory || origin.directory, title: info.title, text: action.text }) }
+      }
+      case "watch": {
+        const info = await server.info(target)
+        if (!info) return { line: `[failed] there is no session ${target}`, look: true }
+        if (jobs.has(target)) return { line: `[done] ${target} is already followed` }
+        if (full()) return FULL
+        const active = await server.active()
+        if (active === null) return { line: "[failed] it is not possible to know what is running", look: true }
+        if (!active.has(target)) return { line: `[session ${target}] not working now\n${recentOf(messagesOf(await server.messages(target)), 3) || "(empty)"}`, look: true }
+        return { line: `[done] following ${target}`, sent: working({ sessionID: target, directory: info.directory || origin.directory, title: info.title, text: "", watch: true }) }
       }
       case "new_session": {
+        if (full()) return FULL
         const directory = action.directory ? action.directory.replace(/^~(?=\/|$)/, homedir()) : (await server.info(origin.sessionID))?.directory || origin.directory
         if (!isAbsolute(directory) || !existsSync(directory)) return { line: `[failed] the folder ${directory} does not exist`, look: true }
         if (action.model && !(await server.models(action.model)).includes(action.model)) return { line: `[failed] there is no model ${action.model}`, look: true }
-        const id = await server.create({ title: action.title ?? action.text.slice(0, 60), directory, ...(action.model ? { model: action.model } : {}) })
+        const title = action.title ?? action.text.slice(0, 60)
+        const id = await server.create({ title, directory, ...(action.model ? { model: action.model } : {}) })
         if (!id) return { line: "[failed] the session could not be created", look: true }
-        return { line: `[done] new session ${id} in ${directory}`, sent: { sessionID: id, directory, text: action.text } }
+        return { line: `[done] new session ${id} in ${directory}`, sent: working({ sessionID: id, directory, title, text: action.text }) }
       }
       case "model": {
         if (!(await server.models(action.model)).includes(action.model)) return { line: `[failed] there is no model ${action.model}`, look: true }
@@ -145,9 +185,9 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
       case "models":
         return { line: `[models]\n${(await server.models(action.query)).slice(0, 25).join("\n") || "(none)"}`, look: true }
       case "sessions":
-        return { line: `[sessions] id | title | folder\n${(await server.sessions(action.query)).slice(0, 15).join("\n") || "(none)"}`, look: true }
+        return { line: `[sessions] id | title | folder\n${(await listed(action.query, 15)).join("\n") || "(none)"}`, look: true }
       case "look":
-        return { line: `[session ${target}]\n${recentOf(messagesOf(await server.messages(target)), 4) || "(empty)"}`, look: true }
+        return { line: `[session ${target}] ${(await server.active())?.has(target) ? "working" : "not working"}\n${recentOf(messagesOf(await server.messages(target)), 4) || "(empty)"}`, look: true }
       case "stop":
         return (await server.stop(target)) ? { line: `[done] ${target} was stopped` } : { line: `[failed] ${target} was not running` , look: true }
       case "permission": {
@@ -171,19 +211,23 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
     }
   }
 
-  return {
-    turn: (words, reading) =>
+  /** One answer of the brain carried out, lookups included. `words` is "" when nobody spoke. */
+  const run = (words: string, prompt: () => string): Promise<TurnResult | null> =>
       inTurn(async () => {
         await ready
-        let reply = await ask(turnOf(words, reading, news.splice(0)))
+        let reply = await ask(prompt())
         const sent: Sent[] = []
         let hangUp = false
+        let then: string | undefined
+        const result = (say: string): TurnResult => ({ say, sent, hangUp, ...(then !== undefined && sent.length > 0 ? { then } : {}) })
         for (let round = 1; reply; round++) {
+          then = reply.then ?? then
           const back: string[] = []
           let look = false
           for (const action of reply.actions) {
             if (closed) return null
-            const out = await act(action, words)
+            // Nobody spoke: a yes or an answer in the person's name cannot come out of that.
+            const out = words === "" && (action.type === "permission" || action.type === "answer") ? { line: "[failed] the person has not answered", look: false } : await act(action, words)
             if (out.sent) sent.push(out.sent)
             if (out.hangUp) hangUp = true
             if (out.look) look = true
@@ -191,15 +235,35 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
           }
           if (!look || round >= MAX_ROUNDS) {
             news.push(...back)
-            return { say: reply.say, sent, hangUp }
+            return result(reply.say)
           }
           const next = await ask(back.join("\n"))
           // Work that was already sent is not sent twice by a fallback.
-          if (!next) return sent.length > 0 ? { say: reply.say, sent, hangUp } : null
+          if (!next) return sent.length > 0 ? result(reply.say) : null
           reply = next
         }
         return null
-      }),
+      })
+
+  const heard = (): string[] => {
+    const list = boardOf([...board.values()])
+    return [...news.splice(0), ...(list === "" ? [] : [list])]
+  }
+
+  return {
+    turn: (words, reading) => run(words, () => turnOf(words, reading, heard())),
+    resume: (then) => run("", () => resumeOf(then, heard())),
+
+    done(sessionID, spoken, told) {
+      const left = (jobs.get(sessionID) ?? 1) - 1
+      if (left > 0) jobs.set(sessionID, left)
+      else {
+        jobs.delete(sessionID)
+        const line = board.get(sessionID)
+        if (line) board.set(sessionID, { ...line, state: "idle" })
+      }
+      news.push(`[result] session ${sessionID}, ${told ? "already told to the person" : "the person has not heard it"}: ${spoken}`)
+    },
 
     async asks(sessionID) {
       const [permissions, questions] = await Promise.all([server.permissions(sessionID), server.questions(sessionID)])
@@ -215,8 +279,6 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
         return reply.say
       })
     },
-
-    note: (line) => void news.push(line),
 
     close() {
       closed = true
@@ -247,6 +309,13 @@ function questionLine(form: Obj): string {
     return `field "${text(f.key)}" ${text(f.type)}${f.required === true ? " required" : ""}: ${cut(`${text(f.title)} ${text(f.description)}`.trim(), 300)}${options ? `; options: ${cut(options, 500)}` : ""}`
   })
   return `${cut(text(form.title), 200)}\n${lines.join("\n")}`
+}
+
+/** The sessions running a turn (`GET /api/session/active`, a map by session ID). Null: the server did not say. */
+export async function activeSessions(call: ServerJson): Promise<ReadonlySet<string> | null> {
+  const reply = await call("GET", "/api/session/active")
+  const data = reply && reply.status < 300 ? (reply.body as { data?: unknown } | null)?.data : undefined
+  return isObj(data) ? new Set(Object.keys(data)) : null
 }
 
 export function liveBrainServer(model: () => string | readonly string[], json: (directory: string) => ServerJson = serverJson): BrainServer {
@@ -354,6 +423,7 @@ export function liveBrainServer(model: () => string | readonly string[], json: (
       const reply = await call("POST", `${path(sessionID)}/interrupt`, {})
       return ok(reply)
     },
+    active: () => activeSessions(call),
     async remove(sessionID) {
       await call("DELETE", path(sessionID))
     },
