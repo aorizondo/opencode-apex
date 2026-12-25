@@ -11,8 +11,8 @@ attachadas por `init.ts`:
   mostrar valores y aprobar. Habla con el RPC `apex-ui` del servidor
   (`cred.claim`, `cred.submit`, `cred.cancel`, eventos `rpc.apex-ui.cred.request` y `rpc.apex-ui.cred.settled`).
 - **Ajustes** (`settings.ts`, `settings-model.ts`): página «apex» en Settings › Plugins, dirigida por el esquema
-  (`settings.schema` / `settings.get`). Buscar claves en Settings encuentra cada clave por su ruta; booleanos y enums
-  se guardan al momento, el resto (números, textos, listas, referencias) en su tarjeta de edición. Las claves
+  (`settings.schema` / `settings.get`), con Resumen, grupos plegados y cambios en borrador que se aplican de una vez
+  (`settings-layout.ts`, `settings-text.ts`; docs/SETTINGS.md). Buscar claves en Settings encuentra cada clave por su título o ruta. Las claves
   sensibles piden confirmación (`settings.confirm` / `settings.cancel`); el nonce vive solo en ese flujo. Las claves
   que necesitan reinicio lo dicen en su fila. La lógica pura de `settings-model.ts` la comparte la página TUI
   (`client/tui-settings.tsx`, `/apex-settings`).

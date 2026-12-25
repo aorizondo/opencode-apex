@@ -15,6 +15,24 @@ All notable changes to `opencode-apex`. Format based on
 ### Changed
 - `voice.tts.format` has no default value any more (it was `wav`); the behaviour for people who set it is the same.
 
+## [2.4.33] — 2026-12-25
+
+### Changed
+- **The apex settings page in Desktop is reorganised.** It opens on an Overview (version, the file changes go to, how many settings differ from the default with an "only changed" switch, warnings for ignored and retired keys, untrusted repository settings and old files, and the modules as a grid of switches). Below it are 14 collapsed groups by what you want to do (Agents and models, Swarm, Permissions and safety, Permission advisor, Secrets, Memory and learning, Compaction, Plan, Voice and calls, Automations and tools, Live output, Stuck sessions, Interface and workbench, Retired and rarely used). Each shows the keys people change and keeps the rest under a collapsed Advanced part. Before, 126 of 288 keys sat in one "Other" group.
+- Every key has a short title and one plain sentence of help, in English and Spanish (the page follows the window language), with the technical key shown quietly under it. Descriptions that were jargon or carried release tags were rewritten.
+- Fitting controls: numbers with their unit and limits, multi-line fields for prompts, a JSON field that checks the JSON, model pickers fed by OpenCode's model catalog (`voice.models` for speech and transcription) that always accept a typed value, and a comma-separated list as a model fallback list.
+- Changes are staged and applied together in one write (saving `opencode.json` reloads OpenCode's plugins in every window). Sensitive changes still ask for confirmation; secrets are never shown; repository values stay read-only.
+- The terminal list (`/apex-settings`) uses the same groups, titles and Spanish/English, and gains `d` to list only changed settings.
+- `settings.get` also returns the plugin `version`.
+
+## [2.4.32] — 2026-12-25
+
+### Added
+- **A keyboard shortcut for the voice call.** One key starts a call for your last active session (most recently updated root session, not apex's hidden ones) and the next press hangs it up, from anywhere on the desktop. With no session at all the call still starts when the brain is on (work goes to a session you name, or a new one); without a brain it says there is nothing to call from. A call started this way needs no window: it ends by the silence and long-work hang-ups, the daemon's 55-minute limit or a 56-minute backstop in the plugin, not by a window that stopped polling.
+- **`apex-call`**, the command the desktop runs (`bin` of the package; plain Node or Bun, no dependencies, about 0.14 s). It finds the running OpenCode server like the rest of apex, calls the new RPC `call.toggle`, is silent on success and shows a desktop notification on error (a voice server that is off, a model that is not set up). It never starts OpenCode and never prints the password.
+- **`/apex-call-shortcut install [keys] | remove | status`.** OpenCode has no global shortcuts for plugins, so the desktop does it: `install` shows what it will write, asks in a form, writes `~/.local/bin/apex-call-launcher` (finds the current apex at run time) and, on KDE Plasma 6, an `apex-call.desktop` with `X-KDE-Shortcuts` registered through kglobalaccel's D-Bus methods (default `Meta+Shift+L`; a key already in use is refused). GNOME, Plasma 5, macOS and Windows get the exact manual steps. `remove` undoes all of it. apex never listens to the keyboard.
+- An open Desktop window picks up a call it did not start (event `call.changed`, no polling while idle) and draws it on every session with mute and hang up.
+
 ## [2.4.31] — 2026-12-25
 
 ### Added

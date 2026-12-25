@@ -1,13 +1,16 @@
 /**
  * View-model of the apex settings, shared by the Desktop page (gui/settings.ts) and the TUI page (client/tui-settings.tsx).
- * Pure: no DOM, no Solid, no RPC, no imports. It turns the rows of `settings.get` / `settings.schema` (docs/SETTINGS.md)
+ * Pure: no DOM, no Solid, no RPC; its only imports are the layout and text tables next to it. It turns the rows of `settings.get` / `settings.schema` (docs/SETTINGS.md)
  * into groups, search entries, badges, read-only states, drafts, the TUI list and the pending/confirm state machine.
  * The pages hold the nonce only in their confirm flow, never in this state. Tests: test/settings-page-model.test.ts,
  * test/wb-settings-tui.test.ts.
  *
- * Desktop loads gui/ raw, so this file cannot import from core/ or client/. The reference forms below are a copy of
+ * Desktop loads gui/ raw, so this file cannot import from core/ or client/ (the tables in settings-layout.ts and settings-text.ts import nothing). The reference forms below are a copy of
  * core/settings-reference.ts; test/wb-settings-tui.test.ts checks that both agree.
  */
+
+import { COMMON, CHAT_MODEL_KEYS, GROUPS, JSON_KEYS, LONG_TEXT_KEYS, MODULE_DEFAULT_ON, RETIRED, UNION_CHOICES, VOICE_MODEL_KEYS, isRetired, placeOf, unitOf, type GroupId } from "./settings-layout"
+import { groupBlurb, groupTitle, helpOf, localeOf, titleOf, word, type Locale, type Word } from "./settings-text"
 
 /** `personal`: your own file for this project (2.4.15): sensitive keys can be written there. */
 export type SettingsScope = "global" | "project" | "personal"
@@ -55,38 +58,76 @@ export interface SettingRow {
   readonly queryStripped?: boolean
 }
 
-export const GROUPS = [
-  { id: "modules", title: "Modules" },
-  { id: "guard", title: "Guard" },
-  { id: "advisor", title: "Advisor and learning" },
-  { id: "agents", title: "Agents" },
-  { id: "plan", title: "Plan" },
-  { id: "swarm", title: "Swarm tiers" },
-  { id: "credentials", title: "Credentials" },
-  { id: "callbacks", title: "Callbacks and events" },
-  { id: "other", title: "Other" },
-] as const
+export { GROUPS, COMMON, RETIRED, MODULE_DEFAULT_ON, CHAT_MODEL_KEYS, VOICE_MODEL_KEYS, LONG_TEXT_KEYS, JSON_KEYS, UNION_CHOICES, isRetired, placeOf, unitOf, type GroupId }
+export { groupBlurb, groupTitle, helpOf, localeOf, titleOf, word, type Locale, type Word }
 
-export type GroupId = (typeof GROUPS)[number]["id"]
-
-/** The page section a setting belongs to. Model keys (`*.model`) are agents; every other swarm key is a swarm tier. */
-export function groupOf(row: Pick<SettingRow, "path" | "section">): GroupId {
-  const { path, section } = row
-  if (section === "modules") return "modules"
-  if (section === "guard") return "guard"
-  if (section === "plan") return "plan"
-  if (section === "swarm") return "swarm"
-  if (section === "events") return "callbacks"
-  if (section === "cred" || path.startsWith("extras.credentialUse.")) return "credentials"
-  if (section === "advisor") return /(^|\.)model$/.test(path) ? "agents" : "advisor"
-  return "other"
+/** The page section a setting belongs to (settings-layout.ts). A key no rule names lands in "advanced": a test asserts none does. */
+export function groupOf(row: Pick<SettingRow, "path">): GroupId {
+  return placeOf(row.path) ?? "advanced"
 }
 
+/** True when the key is shown before the group's "Advanced" part. */
+export const isCommon = (row: Pick<SettingRow, "path">): boolean => COMMON.has(row.path) || groupOf(row) === "overview"
+
 /** Rows grouped by section, in GROUPS order. Empty groups are left out. Every row appears exactly once. */
-export function groupSettings<T extends Pick<SettingRow, "path" | "section">>(rows: readonly T[]): { id: GroupId; title: string; rows: T[] }[] {
+export function groupSettings<T extends Pick<SettingRow, "path">>(rows: readonly T[]): { id: GroupId; title: string; rows: T[] }[] {
   return GROUPS.map((group) => ({ id: group.id, title: group.title, rows: rows.filter((row) => groupOf(row) === group.id) })).filter(
     (group) => group.rows.length > 0,
   )
+}
+
+/** True when a row's value differs from its default. A secret counts when it holds a reference or a literal. */
+export function isChanged(row: Pick<SettingRow, "value" | "default" | "secret">): boolean {
+  if (row.secret) return secretSummary(row.value) !== "not set"
+  return !sameJson(row.value ?? null, row.default ?? null)
+}
+
+function sameJson(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+
+/** What a module switch shows: its effective state and whether that is the default (the key is not set). */
+export function moduleState(row: Pick<SettingRow, "path" | "value">): { on: boolean; isDefault: boolean } {
+  const set = typeof row.value === "boolean"
+  return { on: set ? row.value === true : MODULE_DEFAULT_ON.has(row.path.slice("modules.".length)), isDefault: !set }
+}
+
+export interface GroupView {
+  readonly id: GroupId
+  readonly title: string
+  readonly blurb: string
+  /** Keys shown first. */
+  readonly common: SettingRow[]
+  /** The keys behind "Advanced": the rest, retired ones last. */
+  readonly advanced: SettingRow[]
+  /** Keys of the group before the filter, and how many of them differ from the default. */
+  readonly total: number
+  readonly changed: number
+}
+
+/**
+ * The page's groups in order, each with its common and advanced keys after the filter (a query over title, help, key and
+ * group; "only changed"). Groups left with no key are dropped. Every key of `rows` is in exactly one group.
+ */
+export function groupViews(rows: readonly SettingRow[], options: { query?: string; onlyChanged?: boolean; locale?: Locale } = {}): GroupView[] {
+  const locale = options.locale ?? "en"
+  const shown = filterRows(rows, options.query ?? "", locale).filter((row) => !options.onlyChanged || isChanged(row))
+  return GROUPS.flatMap((group) => {
+    const all = rows.filter((row) => groupOf(row) === group.id)
+    const mine = shown.filter((row) => groupOf(row) === group.id)
+    if (mine.length === 0) return []
+    return [
+      {
+        id: group.id,
+        title: groupTitle(group.id, locale),
+        blurb: groupBlurb(group.id, locale),
+        common: mine.filter(isCommon),
+        advanced: [...mine.filter((row) => !isCommon(row) && !isRetired(row.path)), ...mine.filter((row) => !isCommon(row) && isRetired(row.path))],
+        total: all.length,
+        changed: all.filter(isChanged).length,
+      },
+    ]
+  })
 }
 
 export interface SearchEntry {
@@ -96,14 +137,17 @@ export interface SearchEntry {
   readonly keywords?: string
 }
 
-/** One search entry per row; its id is the row's path, which the row uses as its SettingsRow id. */
-export function searchEntries(rows: readonly SettingRow[]): SearchEntry[] {
-  return rows.map((row) => ({
-    id: row.path,
-    title: row.path,
-    ...(row.description ? { description: row.description } : {}),
-    keywords: [GROUPS.find((group) => group.id === groupOf(row))?.title ?? "", row.section, row.type, "apex"].join(" "),
-  }))
+/** One search entry per row; its id is the row's path, which the row uses as its SettingsRow id. Titles and help are in the locale; the key and the English title stay searchable. */
+export function searchEntries(rows: readonly SettingRow[], locale: Locale = "en"): SearchEntry[] {
+  return rows.map((row) => {
+    const help = helpOf(row, locale)
+    return {
+      id: row.path,
+      title: titleOf(row.path, locale),
+      ...(help ? { description: help } : {}),
+      keywords: [row.path, titleOf(row.path, "en"), groupTitle(groupOf(row), locale), row.section, row.type, "apex"].join(" "),
+    }
+  })
 }
 
 export type BadgeTone = "default" | "global" | "project" | "file" | "managed" | "deprecated"
@@ -492,23 +536,21 @@ export function callbackCreateInput(name: string): { name: string } {
 /** One line of the TUI list: a group heading, or a key. */
 export type ListItem = { readonly kind: "group"; readonly id: GroupId; readonly title: string } | { readonly kind: "row"; readonly row: SettingRow }
 
-const groupTitleOf = (row: Pick<SettingRow, "path" | "section">): string => GROUPS.find((group) => group.id === groupOf(row))?.title ?? ""
-
-/** Keys whose path, description, group, section, type or choices contain every word of the query (case-insensitive). */
-export function filterRows<T extends SettingRow>(rows: readonly T[], query: string): T[] {
+/** Keys whose path, title, help, group, section, type or choices contain every word of the query (case-insensitive). */
+export function filterRows<T extends SettingRow>(rows: readonly T[], query: string, locale: Locale = "en"): T[] {
   const words = query.toLowerCase().split(/\s+/).filter((word) => word !== "")
   if (words.length === 0) return [...rows]
   return rows.filter((row) => {
-    const text = [row.path, row.description, groupTitleOf(row), row.section, row.type, ...(row.values ?? [])].join(" ").toLowerCase()
+    const text = [row.path, titleOf(row.path, locale), titleOf(row.path, "en"), helpOf(row, locale), row.description, groupTitle(groupOf(row), locale), row.section, row.type, ...(row.values ?? [])].join(" ").toLowerCase()
     return words.every((word) => text.includes(word))
   })
 }
 
 /** Group headings and keys in display order, after the filter. Empty groups are left out. */
-export function listItems(rows: readonly SettingRow[], query: string): ListItem[] {
-  return groupSettings(filterRows(rows, query)).flatMap((group): ListItem[] => [
+export function listItems(rows: readonly SettingRow[], query: string, locale: Locale = "en", onlyChanged = false): ListItem[] {
+  return groupViews(rows, { query, onlyChanged, locale }).flatMap((group): ListItem[] => [
     { kind: "group", id: group.id, title: group.title },
-    ...group.rows.map((row): ListItem => ({ kind: "row", row })),
+    ...[...group.common, ...group.advanced].map((row): ListItem => ({ kind: "row", row })),
   ])
 }
 
@@ -529,10 +571,10 @@ export function shownValue(row: Pick<SettingRow, "value" | "default" | "secret">
   return row.secret ? secretSummary(row.value) : draftOf(row)
 }
 
-/** One line for a key in the TUI list: path, shown value, where it is set, and the read-only and restart marks. */
-export function rowLine(row: SettingRow): string {
-  const marks = [badgeFor(row.origin).label, row.readOnly ? "read-only" : "", row.requiresRestart ? "restart" : ""]
-  return [row.path, `= ${shownValue(row) || "(empty)"}`, ...marks.filter((mark) => mark !== "")].join("  ")
+/** One line for a key in the TUI list: title, key, shown value, where it is set, and the read-only and restart marks. */
+export function rowLine(row: SettingRow, locale: Locale = "en"): string {
+  const marks = [badgeFor(row.origin).label, row.readOnly ? "read-only" : "", row.requiresRestart ? "restart" : "", isRetired(row.path) ? "retired" : ""]
+  return [titleOf(row.path, locale), `${row.path} = ${shownValue(row) || "(empty)"}`, ...marks.filter((mark) => mark !== "")].join("  ·  ")
 }
 
 export interface ChoiceOption {
@@ -576,6 +618,8 @@ export function editKindOf(row: SettingRow, scope: SettingsScope): EditKind {
     }
   }
   if (row.type === "enum") return { kind: "choice", options: [...(row.values ?? []).map((value) => ({ title: value, value })), { title: "default", value: null }] }
+  const union = UNION_CHOICES[row.path]
+  if (union) return { kind: "choice", options: [...union.map((value) => ({ title: String(value), value })), { title: "default", value: null }] }
   return { kind: "text", title: row.path, placeholder: placeholderOf(row), value: row.secret ? "" : draftOf(row) }
 }
 
@@ -587,7 +631,10 @@ export type ChangeDraft =
 /** The change for text typed into a key, parsed as the key's type. Secret keys take references only. */
 export function changeFor(row: SettingRow, text: string): ChangeDraft {
   const parsed = parseDraft(row, text)
-  return parsed.ok ? { ok: true, change: { path: row.path, value: parsed.value } } : { ok: false, message: parsed.message }
+  if (!parsed.ok) return { ok: false, message: parsed.message }
+  // A model key takes one model, or several separated by commas (a fallback list, tried in order).
+  const value = CHAT_MODEL_KEYS.has(row.path) && typeof parsed.value === "string" && parsed.value.includes(",") ? parsed.value.split(",").map((item) => item.trim()).filter((item) => item !== "") : parsed.value
+  return { ok: true, change: { path: row.path, value } }
 }
 
 /** The change for one value of a keyed secret: a reference, or empty to remove it. */
@@ -618,7 +665,7 @@ export function nonceOf(reply: unknown): string | undefined {
 }
 
 export type WriteOutcome =
-  | { readonly kind: "done"; readonly message: string }
+  | { readonly kind: "done"; readonly message: string; readonly applies: "reload" | "restart" | "" }
   | { readonly kind: "review"; readonly pendingID: string; readonly expiresAt: number; readonly lines: string[]; readonly paths: string[] }
   | { readonly kind: "error"; readonly message: string; readonly code: string }
 
@@ -640,5 +687,140 @@ export function outcomeOf(reply: unknown, restartNeeded: boolean): WriteOutcome 
     }
   }
   const note = restartNoteOf((reply as { applies?: unknown } | null | undefined)?.applies, restartNeeded)
-  return { kind: "done", message: note ? `saved · ${note}` : "saved" }
+  return { kind: "done", message: note ? `saved · ${note}` : "saved", applies: restartNeeded || note === appliesNote("restart") ? "restart" : note ? "reload" : "" }
+}
+
+// --- The Desktop page: what control a key gets, how its value reads, and the changes staged before one write ------------
+
+export type FieldKind = "readonly" | "switch" | "select" | "number" | "text" | "long" | "json" | "list" | "model" | "voice-model" | "secret" | "keyed"
+
+/** The control the page gives a key. Read-only wins; then the key's own kind. */
+export function fieldKindOf(row: SettingRow, scope: SettingsScope): FieldKind {
+  if (readOnlyOf(row, scope).readOnly) return "readonly"
+  if (isKeyedSecret(row)) return "keyed"
+  if (row.secret) return "secret"
+  if (row.type === "boolean") return "switch"
+  if (row.type === "enum" || UNION_CHOICES[row.path]) return "select"
+  if (row.type === "number") return "number"
+  if (CHAT_MODEL_KEYS.has(row.path)) return "model"
+  if (VOICE_MODEL_KEYS[row.path]) return "voice-model"
+  if (JSON_KEYS.has(row.path) || row.type === "record") return "json"
+  if (row.type === "array") return "list"
+  if (LONG_TEXT_KEYS.has(row.path)) return "long"
+  return "text"
+}
+
+/** A key's unit in the locale, empty for a plain count. */
+export function unitText(path: string, locale: Locale): string {
+  const unit = unitOf(path)
+  return unit === "days" ? word(locale, "unitDays") : unit
+}
+
+/** The limits of a number key in words, such as "min 0 · max 24". Empty when it has none. */
+export function limitsText(row: Pick<SettingRow, "min" | "max">, locale: Locale): string {
+  return [row.min !== undefined ? word(locale, "min", { v: row.min }) : "", row.max !== undefined ? word(locale, "max", { v: row.max }) : ""].filter((part) => part !== "").join(" · ")
+}
+
+/** The value a row shows, in words: on/off, a number with its unit, a list joined, "empty". A secret shows its summary. */
+export function valueText(row: Pick<SettingRow, "path" | "type" | "value" | "default" | "secret">, locale: Locale): string {
+  if (row.secret) return secretSummary(row.value) === "not set" ? word(locale, "notSet") : secretSummary(row.value)
+  const value = row.value ?? row.default
+  if (typeof value === "boolean") return word(locale, value ? "on" : "off")
+  const text = draftOf(row)
+  if (text === "") return word(locale, "empty")
+  const unit = row.type === "number" ? unitText(row.path, locale) : ""
+  return unit ? `${text} ${unit}` : text
+}
+
+/** The label of an origin badge in the locale. */
+export function badgeText(origin: string | undefined, locale: Locale): string {
+  const keys: Record<string, Word> = {
+    default: "badgeDefault",
+    "opencode.json (global)": "badgeGlobal",
+    "project opencode.json": "badgeProject",
+    "repository .opencode/apex.jsonc": "badgeRepo",
+    "personal project file": "badgePersonal",
+    OPENCODE_CONFIG_CONTENT: "badgeInline",
+    "managed config": "badgeManaged",
+    "opencode-apex.jsonc (deprecated)": "badgeDeprecated",
+  }
+  const key = keys[origin ?? "default"]
+  return key ? word(locale, key) : badgeFor(origin).label
+}
+
+/** One value of a keyed secret, staged by its row. */
+export interface EntryChange {
+  readonly path: string
+  readonly key: string[]
+  readonly value: string | null
+}
+
+export interface Staged {
+  /** The `settings.set` changes, in row order. */
+  readonly changes: { path: string; key?: string[]; value: unknown }[]
+  /** Rows whose typed text is refused, with why. They are left out of `changes`. */
+  readonly invalid: ReadonlyMap<string, string>
+}
+
+/**
+ * What the person has changed on the page and not applied yet: choices (`picks`: a switch, a select, a picked model, null to
+ * reset), typed text (`texts`, only for rows with a field) and keyed-secret entries. A value that equals what the row
+ * already holds is not a change; a reset of a key that is not set is not one either.
+ */
+export function stagedChanges(
+  rows: readonly SettingRow[],
+  picks: ReadonlyMap<string, unknown>,
+  texts: ReadonlyMap<string, string>,
+  entries: ReadonlyMap<string, EntryChange>,
+): Staged {
+  const changes: Staged["changes"] = []
+  const invalid = new Map<string, string>()
+  const same = (row: SettingRow, value: unknown): boolean => (value === null ? row.origin === "default" || row.origin === undefined : !row.secret && sameJson(value, row.value ?? row.default))
+  for (const row of rows) {
+    if (picks.has(row.path)) {
+      const value = picks.get(row.path)
+      if (!same(row, value)) changes.push({ path: row.path, value })
+      continue
+    }
+    const text = texts.get(row.path)
+    if (text === undefined) continue
+    if (text === (row.secret ? "" : draftOf(row))) continue
+    const draft = changeFor(row, text)
+    if (!draft.ok) invalid.set(row.path, draft.message)
+    else if (!same(row, draft.change.value)) changes.push({ path: row.path, value: draft.change.value })
+  }
+  for (const entry of entries.values()) changes.push({ path: entry.path, key: [...entry.key], value: entry.value })
+  return { changes, invalid }
+}
+
+export interface OverviewWarning {
+  readonly id: "ignored" | "retired" | "trust" | "oldFiles" | "reload"
+  readonly text: string
+}
+
+/** The explain reply the overview reads (core/settings.ts `SettingsExplanation`): what was ignored, repository trust, and file changes. */
+export interface ExplainView {
+  readonly project?: { readonly trust?: { readonly mode?: string; readonly state?: string } }
+  readonly ignored?: readonly { readonly layer: string; readonly path?: string; readonly reason: string }[]
+  readonly changedSinceLoad?: boolean
+}
+
+/** The overview's counts and warnings: settings that differ from the default, ignored keys, retired keys still set, untrusted repository settings, old files. */
+export function overviewOf(
+  rows: readonly SettingRow[],
+  explain: ExplainView | undefined,
+  deprecated: DeprecatedFiles | undefined,
+  locale: Locale,
+): { changed: number; total: number; warnings: OverviewWarning[] } {
+  const warnings: OverviewWarning[] = []
+  const ignored = explain?.ignored ?? []
+  if (ignored.length > 0) warnings.push({ id: "ignored", text: [word(locale, "ignored", { n: ignored.length }), ...ignored.slice(0, 3).map((item) => `${item.path ?? item.layer}: ${item.reason}`)].join(" · ") })
+  const retired = rows.filter((row) => (RETIRED.has(row.path) || isRetired(row.path)) && row.origin !== undefined && row.origin !== "default" && isChanged(row)).map((row) => row.path)
+  if (retired.length > 0) warnings.push({ id: "retired", text: word(locale, "retiredSet", { keys: retired.join(", ") }) })
+  const trust = explain?.project?.trust
+  if (trust?.mode === "ask" && trust.state === "pending") warnings.push({ id: "trust", text: word(locale, "trustPending") })
+  if (trust?.mode === "ask" && trust.state === "rejected") warnings.push({ id: "trust", text: word(locale, "trustRejected") })
+  if (migrateBannerVisible(deprecated, false)) warnings.push({ id: "oldFiles", text: word(locale, "oldFiles") })
+  if (explain?.changedSinceLoad === true) warnings.push({ id: "reload", text: word(locale, "changedSinceLoad") })
+  return { changed: rows.filter(isChanged).length, total: rows.length, warnings }
 }

@@ -350,6 +350,8 @@ export const UI_RPC_DEFINITION = {
     "call.mute": { input: ANY, output: ANY },
     /** `{}` → `{ ok }`. */
     "call.stop": { input: ANY, output: ANY },
+    /** `{ lang? }` → `{ ok, action: "started" | "stopped", sessionID?, title? }` or `{ error, code }`: the keyboard shortcut (`apex-call`); starts for the last active session with no window, or hangs up. */
+    "call.toggle": { input: ANY, output: ANY },
   },
   events: {
     /** Tras cada commit correcto del plan de una raíz: `{ rootID, version }`. Solo en vivo (no se repite). */
@@ -369,6 +371,8 @@ export const UI_RPC_DEFINITION = {
     "maint.alert": { schema: ANY },
     "memory.updated": { schema: ANY },
     "proposals.updated": { schema: ANY },
+    /** A voice call started (the shortcut, or another window): open windows pick it up (gui/call.ts). Live only. */
+    "call.changed": { schema: ANY },
   },
 }
 
