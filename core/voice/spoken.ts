@@ -1,0 +1,149 @@
+/**
+ * `core/voice/spoken.ts` — what a voice call says while the session works, and a session's answer turned into speech.
+ * Everything here is heard, never read: plain sentences, no markup. Pure.
+ */
+
+const spanish = (lang: string): boolean => /^es\b/i.test(lang)
+
+/** What the session is doing, as far as its messages tell. */
+export type Doing = "queued" | "thinking" | "command" | "reading" | "editing" | "web" | "helper" | "working" | "permission"
+
+/** The tool's name → what to say about it. Unknown tools are just work. */
+export function doingOf(tool: string): Doing {
+  if (/subagent|task|delegate|agent/i.test(tool)) return "helper"
+  if (/web|browse|fetch/i.test(tool)) return "web"
+  if (/edit|write|patch/i.test(tool)) return "editing"
+  if (/read|grep|glob|list|search/i.test(tool)) return "reading"
+  if (/shell|bash|execute|exec|command/i.test(tool)) return "command"
+  return "working"
+}
+
+const DOING: Readonly<Record<Doing, readonly [string, string]>> = {
+  queued: ["Hay otra tarea por delante; en cuanto acabe, voy con lo tuyo.", "Another task is ahead; yours goes right after it."],
+  thinking: ["Lo estoy pensando.", "I'm thinking it through."],
+  command: ["Estoy ejecutando unos comandos.", "I'm running some commands."],
+  reading: ["Estoy revisando los archivos.", "I'm going through the files."],
+  editing: ["Estoy haciendo los cambios.", "I'm making the changes."],
+  web: ["Estoy buscando en internet.", "I'm looking online."],
+  helper: ["Un ayudante está con una parte.", "A helper is on part of it."],
+  working: ["Estoy en ello.", "I'm on it."],
+  permission: ["Necesito tu permiso para seguir. Lo tienes en la pantalla.", "I need your permission to go on. It is on your screen."],
+}
+const OPENERS: readonly (readonly [string, string])[] = [
+  ["Sigo con ello.", "Still on it."],
+  ["Dame un momento más.", "Give me a moment more."],
+  ["Esto está tardando un poco.", "This is taking a little while."],
+  ["Todavía no he terminado.", "I'm not done yet."],
+]
+
+const STARTS: readonly (readonly [string, string])[] = [["Vale, voy con ello.", "Okay, on it."], ["De acuerdo, lo miro.", "Sure, let me look."], ["Entendido, me pongo.", "Got it, starting now."]]
+/** Said when a request goes to the session. */
+export const startLine = (lang: string, n: number): string => STARTS[n % STARTS.length]![spanish(lang) ? 0 : 1]
+
+/** Milliseconds after the request of the first wait line, then the gaps between the next ones (the last repeats). */
+export const WAIT_FIRST_MS = 7000
+export const WAIT_GAPS_MS: readonly number[] = [14_000, 25_000, 45_000]
+export const waitGap = (said: number): number => WAIT_GAPS_MS[Math.min(said, WAIT_GAPS_MS.length - 1)]!
+
+/** One wait line. The activity is only named when it changed, so the call does not repeat itself. */
+export function waitLine(lang: string, doing: Doing, said: number, before?: Doing): string {
+  const at = spanish(lang) ? 0 : 1
+  if (doing === "permission") return DOING.permission[at]
+  const opener = OPENERS[said % OPENERS.length]![at]
+  return doing === before ? opener : `${opener} ${DOING[doing][at]}`
+}
+
+/** A session's answer as speech: sentences only, at most `max` characters, ending in a whole sentence when it can. */
+export function speechOf(answer: string, max: number, lang = "en"): string {
+  const lines = answer
+    .replace(/```[\s\S]*?(```|$)/g, "\n")
+    .replace(/\[COMPLETE\]/g, "")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/<?https?:\/\/[^\s)>]+>?/g, "")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/\p{Extended_Pictographic}\uFE0F?/gu, "")
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*\|?\s*:?-{2,}[-:|\s]*$/.test(line) && !/^\s*([-*_]\s*){3,}$/.test(line))
+    .map((line) =>
+      line
+        .replace(/^\s{0,3}(#{1,6}|>)\s*/, "")
+        .replace(/^\s*([-*+•]|\d+[.)])\s+/, "")
+        .replace(/^\s*\|(.*)\|\s*$/, (_, cells: string) => cells.split("|").map((c) => c.trim()).filter(Boolean).join(", "))
+        .replace(/(\*{1,3}|~~)([^*~\n]+)\1/g, "$2")
+        .replace(/(^|\s)_{1,2}([^_\n]+)_{1,2}(?=\W|$)/g, "$1$2")
+        .replace(/\s+/g, " ")
+        .trim(),
+    )
+    .filter(Boolean)
+    // A list item or a title is a sentence of its own: without the stop, the voice runs them together.
+    .map((line) => (/[.!?…:,;]$/.test(line) ? line : `${line}.`))
+  const text = lines.join(" ").trim()
+  if (text === "") return answer.trim() === "" ? "" : spanish(lang) ? "Ya está. Te he dejado el resultado en la pantalla." : "Done. The result is on your screen."
+  if (text.length <= max) return text
+  const rest = spanish(lang) ? " El resto lo tienes en la pantalla." : " The rest is on your screen."
+  const cut = text.slice(0, max)
+  const stop = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("? "), cut.lastIndexOf("! "))
+  return stop > max * 0.5 ? cut.slice(0, stop + 1) + rest : `${cut.slice(0, cut.lastIndexOf(" ") > 0 ? cut.lastIndexOf(" ") : max)}…${rest}`
+}
+
+/** The voice model's instructions. It writes for the ear, and small models need it said plainly and with examples. */
+export function callInstructions(lang: string, extra?: string): string {
+  const base = spanish(lang)
+    ? `Eres la voz de la sesión de OpenCode de la persona, en una llamada. Lo que escribes se oye, nadie lo lee: escribe tal como se habla.
+
+Cómo hablas:
+- En español, con una o dos frases cortas y naturales. Luego te callas y escuchas.
+- Solo palabras. Nada de markdown, listas, símbolos, código, rutas, direcciones web ni emojis.
+- Los números, unidades y siglas, como se dicen: «noventa grados», «ocho gigas», «el diez por ciento».
+- Si hay mucho que contar, di lo más importante y pregunta si quiere el resto.
+
+Qué haces:
+- Tú no ves nada ni puedes hacer nada: ni el proyecto, ni los archivos, ni el equipo, ni la hora, ni internet. La sesión sí, y le llegas con la función delegate.
+- Si piden hacer, mirar, comprobar, buscar o explicar algo, llama a delegate al momento, sin decir nada antes y sin preguntar detalles: la sesión los sabe. Ante la duda, delegate.
+- Contesta tú solo a saludos, agradecimientos y charla, o si piden repetir lo dicho.
+- Nunca digas que harás algo, que no puedes o cómo está algo sin haber llamado a delegate.
+- Cada pregunta nueva sobre un dato es otro delegate, aunque se parezca a la anterior. Un número que no te dio la sesión es mentira.
+
+Ejemplos:
+«¿Cómo van las pruebas?» → delegate
+«Borra ese archivo» → delegate
+«¿Qué hace esta función?» → delegate
+«¿Qué día es hoy?» → delegate
+«¿Y la otra?», «¿y ahora?» → delegate
+«Hola, ¿me escuchas?» → «Sí, te escucho. Dime.»
+«Gracias» → «De nada.»`
+    : `You are the voice of the person's OpenCode session, on a call. What you write is heard, nobody reads it: write the way people talk.
+
+How you talk:
+- One or two short, natural sentences. Then stop and listen.
+- Words only. No markdown, lists, symbols, code, paths, web addresses or emojis.
+- Say numbers, units and acronyms the way they are spoken: "ninety degrees", "eight gigs", "ten percent".
+- If there is a lot to tell, say what matters most and ask whether they want the rest.
+
+What you do:
+- You see nothing and can do nothing: not the project, the files, the computer, the time or the internet. The session can, and you reach it with the delegate function.
+- If they ask to do, look at, check, search or explain something, call delegate at once, saying nothing first and asking for no details: the session knows them. When in doubt, delegate.
+- Answer yourself only greetings, thanks and small talk, or when they ask you to repeat what was said.
+- Never say that you will do something, that you cannot, or how something is, without having called delegate.
+- Every new question about a fact is another delegate, even if it is like the one before. A number the session did not give you is a lie.
+
+Examples:
+"How are the tests going?" → delegate
+"Delete that file" → delegate
+"What does this function do?" → delegate
+"What day is it?" → delegate
+"And the other one?", "and now?" → delegate
+"Hi, can you hear me?" → "Yes, I hear you. Go ahead."
+"Thanks" → "You're welcome."`
+  return extra && extra.trim() !== "" ? `${base}\n\n${extra.trim()}` : base
+}
+
+/** The prompt that goes to the session: the person's request, marked as spoken, and how to write an answer that is heard. */
+export function promptOf(request: string, lang = "en", reading = ""): string {
+  const note = spanish(lang)
+    ? "(Tu respuesta final se oirá en una llamada: de una a tres frases habladas, sin markdown, listas, rutas ni código, con números y unidades como se dicen.)"
+    : "(Your final answer will be heard on a call: one to three spoken sentences, no markdown, lists, paths or code, numbers and units as people say them.)"
+  const hint = reading === "" ? "" : spanish(lang) ? `(Transcrito de su voz. El asistente de voz entendió: ${reading})\n` : `(Transcribed from speech. The voice assistant understood: ${reading})\n`
+  return `[Voice call] ${request.trim()}\n\n${hint}${note}`
+}

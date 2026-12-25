@@ -6,9 +6,10 @@ import { mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
-  BUSY_CODE, audioMessage, callInstructions, clock, delegationAck, end, initialState, mapLive, mapRealtime, messagesOf, openMessages, progressOf,
-  promptOf, readable, reduce, requestOf, resultMessages, settled, snapshotOf, speechOf, tail, type CallEvent, type CallState,
+  BUSY_CODE, audioMessage, clock, delegationAck, end, initialState, mapLive, mapRealtime, messagesOf, openMessages, progressOf,
+  readable, reduce, requestOf, sayMessages, settled, snapshotOf, tail, type CallEvent, type CallState,
 } from "../core/voice/call"
+import { callInstructions, doingOf, promptOf, speechOf, waitLine } from "../core/voice/spoken"
 import { publicTarget, resolveCallTarget, substitute, websocketBase } from "../core/voice/call-config"
 
 let passed = 0
@@ -94,21 +95,27 @@ console.log("messages to the server")
   const live = openMessages({ protocol: "openai-live", model: "gpt-live-1.1", instructions: "hi" })[0] as { type: string; session: { delegation: { type: string }; model: string } }
   check("live opens with session.start and client delegation", live.type === "session.start" && live.session.delegation.type === "client" && live.session.model === "gpt-live-1.1")
   check("audio append per protocol", (audioMessage("openai-realtime", "x") as { type: string }).type === "input_audio_buffer.append" && (audioMessage("openai-live", "x") as { type: string }).type === "session.input_audio.append")
-  const out = resultMessages("openai-realtime", "c1", "hecho")
-  check("realtime result: a message then response.create", (out[0] as { type: string }).type === "conversation.item.create" && (out[1] as { type: string }).type === "response.create")
-  check("live result: commentary bound to the delegation", JSON.stringify(resultMessages("openai-live", "d1", "ok")) === JSON.stringify([{ type: "session.commentary.append", delegation_id: "d1", content: "ok" }]))
-  check("realtime ack answers the tool call, live needs none", (delegationAck("openai-realtime", "c1")[0] as { item: { call_id: string } }).item.call_id === "c1" && delegationAck("openai-live", "d1").length === 0)
+  const out = sayMessages("openai-realtime", "c1", "hecho") as Array<{ type: string; response: { instructions: string } }>
+  check("realtime: one response that says exactly the text", out.length === 1 && out[0]!.type === "response.create" && out[0]!.response.instructions.endsWith(": hecho"))
+  check("live: commentary bound to the delegation", JSON.stringify(sayMessages("openai-live", "d1", "ok")) === JSON.stringify([{ type: "session.commentary.append", delegation_id: "d1", content: "ok" }]))
+  check("realtime ack answers the tool call, live needs none", (delegationAck("openai-realtime", "c1", "Voy.")[0] as { item: { call_id: string } }).item.call_id === "c1" && delegationAck("openai-live", "d1", "Voy.").length === 0)
   check("instructions follow the language", /español/.test(callInstructions("es-ES")) && /OpenCode session/.test(callInstructions("en")) && callInstructions("en", "Be formal.").endsWith("Be formal."))
 }
 
 console.log("delegation routing")
 {
   const long = "Primero. " + "palabra ".repeat(300)
-  check("speech drops code blocks and markup", speechOf("## Title\n\nRun `ls` now.\n```sh\nrm -rf x\n```\n- [link](http://x.y) **bold**") === "Title Run ls now. (code omitted) link bold", speechOf("## Title\n\nRun `ls` now.\n```sh\nrm -rf x\n```\n- [link](http://x.y) **bold**"))
-  check("speech is shortened and ends clean", speechOf(long, 200).length <= 210 && speechOf(long, 200).endsWith("…"))
-  check("a short answer is kept", speechOf("Done.") === "Done.")
-  check("the prompt is marked as spoken, and only carries the request", promptOf("  haz esto ") === "[Voice call] haz esto")
-  const sent = promptOf("haz esto")
+  check("speech drops code blocks and markup", speechOf("## Title\n\nRun `ls` now.\n```sh\nrm -rf x\n```\n- [link](http://x.y) **bold**", 900) === "Title. Run ls now. link bold.", speechOf("## Title\n\nRun `ls` now.\n```sh\nrm -rf x\n```\n- [link](http://x.y) **bold**", 900))
+  check("speech is shortened and ends clean", speechOf(long, 200).length <= 240 && speechOf(long, 200).endsWith("… The rest is on your screen."))
+  check("a short answer is kept", speechOf("Done.", 900) === "Done.")
+  check("list items and table rows become sentences", speechOf("Hay dos:\n- **CPU**: 90 °C\n1. RAM\n\n| a | b |\n|---|---|\n| x | 3 |", 900, "es") === "Hay dos: CPU: 90 °C. RAM. a, b. x, 3.", speechOf("Hay dos:\n- **CPU**: 90 °C\n1. RAM\n\n| a | b |\n|---|---|\n| x | 3 |", 900, "es"))
+  check("names with underscores and products survive", speechOf("Usa voice_call y 3 * 4.", 900, "es") === "Usa voice_call y 3 * 4.")
+  check("only code: it says where the result is, in the person's language", /pantalla/.test(speechOf("```sh\nls\n```", 900, "es")) && speechOf("", 900, "es") === "")
+  check("the prompt carries the request first and how to answer for the ear", promptOf("  haz esto ", "es").startsWith("[Voice call] haz esto\n\n(Tu respuesta final se oirá") && /heard on a call/.test(promptOf("x", "en")))
+  check("the model's reading goes along as a hint", promptOf("mira la ram", "es", "Check RAM").includes("mira la ram\n\n(Transcrito de su voz. El asistente de voz entendió: Check RAM)"))
+  check("wait lines: no repeated activity, permission is explicit, both languages", waitLine("es", "command", 0) === "Sigo con ello. Estoy ejecutando unos comandos." && waitLine("es", "command", 1, "command") === "Dame un momento más." && /permiso/.test(waitLine("es", "permission", 3)) && /permission/.test(waitLine("en", "permission", 3)))
+  check("tool names map to what a person would say", doingOf("shell") === "command" && doingOf("read") === "reading" && doingOf("webfetch") === "web" && doingOf("apply_patch") === "editing" && doingOf("subagent") === "helper" && doingOf("foo") === "working")
+  const sent = promptOf("haz esto", "es")
   const msgs = (items: unknown[]) => messagesOf({ data: items })
   check("an unfound prompt is not found", progressOf(msgs([]), sent).found === false)
   const base = [{ type: "user", text: sent, time: { created: 2 } }]

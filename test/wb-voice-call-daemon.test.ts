@@ -3,7 +3,7 @@
  * barge-in, delegation hand-over, busy, watchdog, and that hanging up frees everything. No network, no sound.
  * Run: bun test/wb-voice-call-daemon.test.ts
  */
-import { createCallManager, FRAME_BYTES, WATCHDOG_MS, createCallManager as _c, type CallAudio, type CallDeps, type SocketHandlers } from "../daemon/call"
+import { createCallManager, FRAME_BYTES, WATCHDOG_MS, createCallManager as _c, type CallAudio, type CallDeps, type SocketHandlers, echoCancel, pulseAudio } from "../daemon/call"
 import type { CallTarget } from "../core/voice/call-config"
 import { createVoiceRoute } from "../daemon/voice"
 
@@ -105,16 +105,48 @@ console.log("realtime call")
   r.server({ type: "input_audio_buffer.speech_started" })
   check("two speech starts in a row flush once (nothing playing)", r.log.filter((l) => l === "flush").length === 2)
 
+  r.server({ type: "input_audio_buffer.speech_stopped" })
   r.server({ type: "conversation.item.input_audio_transcription.completed", transcript: "lista los archivos" })
+  r.server({ type: "response.created" })
   r.server({ type: "response.output_item.done", item: { type: "function_call", name: "delegate", call_id: "c1", arguments: '{"request":"lista los archivos"}' } })
   r.server({ type: "response.output_item.done", item: { type: "function_call", name: "delegate", call_id: "c1", arguments: '{"request":"lista los archivos"}' } })
   const first = r.manager.state()
   check("the delegation is handed to the plugin once", first.delegations.length === 1 && first.delegations[0]!.request === "lista los archivos" && first.snapshot?.heard === "lista los archivos")
   check("and drained", r.manager.state().delegations.length === 0)
-  check("the tool call got its output and a response was asked", r.sent.some((m) => (m.item as { type?: string } | undefined)?.type === "function_call_output") && r.types().at(-1) === "response.create")
+  check("the tool call got its output at once; the response waits for the current one", (r.sent.at(-1)!.item as { type?: string } | undefined)?.type === "function_call_output")
+  r.server({ type: "response.done" })
+  check("then the response that says it is on it", r.types().at(-1) === "response.create")
   check("a result for an unknown delegation is refused", r.manager.result("nope", "x") === false)
   const n = r.sent.length
-  check("a result is sent as a message plus response.create", r.manager.result("c1", "hay tres archivos") === true && r.sent.length === n + 2 && r.types().at(-1) === "response.create")
+  check("no wait line while a response is being made", r.manager.progress("c1", "Sigo con ello.") === false && r.sent.length === n)
+  r.server({ type: "response.created" })
+  r.server({ type: "response.output_audio.delta", delta: Buffer.alloc(48_000).toString("base64") })
+  r.server({ type: "response.done" })
+  check("nor while its audio still plays", r.manager.progress("c1", "Sigo con ello.") === false)
+  r.advance(3000)
+  check("a wait line is one response that says exactly it", r.manager.progress("c1", "Sigo con ello.") === true && /Sigo con ello\./.test(JSON.stringify(r.sent.at(-1))) && (r.sent.at(-1)!.response as { tool_choice?: string }).tool_choice === "none")
+  r.server({ type: "response.created" })
+  const m = r.sent.length
+  check("a result that arrives while it talks waits instead of being lost", r.manager.result("c1", "hay tres archivos") === true && r.sent.length === m)
+  r.server({ type: "response.done" })
+  check("then it is said word for word", r.sent.length === m + 1 && r.types().at(-1) === "response.create" && /hay tres archivos/.test(JSON.stringify(r.sent.at(-1))))
+  r.server({ type: "error", error: { code: "conversation_already_has_active_response", message: "x" } })
+  r.server({ type: "response.created" })
+  const k = r.sent.length
+  r.server({ type: "response.done" })
+  check("a refused response is asked again", r.sent.length === k + 1 && r.types().at(-1) === "response.create")
+  r.server({ type: "response.created" })
+  r.server({ type: "response.done" })
+  r.server({ type: "input_audio_buffer.speech_started" })
+  check("nothing is said over the person", r.manager.progress("c1", "x") === false)
+  r.manager.result("c1", "otro")
+  r.server({ type: "input_audio_buffer.speech_stopped" })
+  const w = r.sent.length
+  r.manager.state()
+  check("a turn just heard goes first", r.sent.length === w)
+  r.advance(7000)
+  r.manager.state()
+  check("a turn with no words does not hold the result for ever", r.sent.length === w + 1)
 
   r.advance(5000)
   r.manager.stop()
@@ -231,6 +263,36 @@ console.log("the route")
   await reply("stop")
   check("stopped through the route", (await reply("state") as { snapshot: { phase: string } }).snapshot.phase === "ended")
   check("a path it does not own is null", (await route("POST", "/workbench/voice/other", {})) === null)
+}
+
+console.log("echo cancellation")
+{
+  const calls: string[] = []
+  const fake = (sink: string, load: string | null) => (args: readonly string[]) => {
+    calls.push(args.join(" "))
+    if (args[0] === "list") return "12\tmodule-echo-cancel\tsource_name=apex_call_mic\n13\tmodule-other\t"
+    if (args[0] === "get-default-sink") return sink
+    if (args[0] === "get-default-source") return "mic"
+    return args[0] === "load-module" ? load : ""
+  }
+  const undo = echoCancel(fake("speakers", "77"))
+  check("one left behind is removed, only ours", calls.includes("unload-module 12") && !calls.includes("unload-module 13"))
+  check("it sits between the default devices", calls.some((c) => c.startsWith("load-module module-echo-cancel") && c.includes("source_master=mic") && c.includes("sink_master=speakers")))
+  undo?.()
+  check("and is removed at the end", calls.at(-1) === "unload-module 77")
+  check("not with Bluetooth, and a failure is not fatal", echoCancel(fake("bluez_output.x", "77")) === null && echoCancel(fake("speakers", null)) === null)
+  const argv: string[][] = []
+  let undone = 0
+  const child = () => ({ on() {}, stdout: { on() {} }, stdin: { on() {}, write() {}, destroy() {} }, kill() {} })
+  const spawn = ((_: string, a: string[]) => (argv.push(a), child())) as never
+  const audio = pulseAudio(spawn, () => () => void undone++)
+  audio.startCapture(() => {})
+  audio.play(new Uint8Array(2))
+  audio.stop()
+  check("microphone and voice both go through it", argv[0]!.includes("--device=apex_call_mic") && argv[1]!.includes("--device=apex_call_out") && undone === 1)
+  const own = pulseAudio(spawn, () => { throw new Error("must not run") })
+  own.startCapture(() => {}, "my-mic")
+  check("a source set by hand is used as it is", argv.at(-1)!.includes("--device=my-mic"))
 }
 
 console.log(`\n${passed} ✓ · ${failed} ✗`)

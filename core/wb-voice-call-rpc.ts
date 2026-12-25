@@ -15,7 +15,8 @@
 import type { ApexConfig } from "./config.js"
 import { serverJson } from "./ui-server.js"
 import { callDaemonPort, type CallDaemonPort } from "./voice-call-client.js"
-import { failureSpeech, messagesOf, progressOf, promptOf, settled, speechOf, type CallSnapshot } from "./voice/call.js"
+import { failureSpeech, messagesOf, progressOf, RESULT_SPEECH_MAX, settled, type CallSnapshot } from "./voice/call.js"
+import { doingOf, promptOf, speechOf, WAIT_FIRST_MS, waitGap, waitLine, type Doing } from "./voice/spoken.js"
 import { publicTarget, resolveCallTarget, type ResolveResult } from "./voice/call-config.js"
 import { APEX_VERSION } from "./version.js"
 import type { EmptyInput, WbHandlers } from "./workbench-rpc.js"
@@ -26,6 +27,8 @@ export const PUMP_MS = 500
 /** The window must have asked for the state this recently, or the call hangs up. */
 export const WINDOW_GONE_MS = 15_000
 const POLL_MS = 1500
+/** A delegation that takes longer than this is checked for a permission waiting on the screen. */
+const PERMISSION_AFTER_MS = 3000
 /** A delegation waits for the session up to this long (a queued prompt waits for the one running). */
 const DELEGATION_MAX_MS = 30 * 60_000
 
@@ -35,6 +38,8 @@ export interface SessionPort {
   prompt(sessionID: string, directory: string, text: string): Promise<boolean>
   /** The session's messages (the server's list body), or null. */
   messages(sessionID: string, directory: string): Promise<unknown>
+  /** The session waits for the person's permission. */
+  waiting?(sessionID: string, directory: string): Promise<boolean>
 }
 
 export interface CallRpcDeps {
@@ -76,12 +81,16 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
   }
 
   /** The session's answer to one delegation, spoken form; a failure becomes a short spoken apology. */
-  async function delegate(call: Running, id: string, request: string): Promise<void> {
-    const text = promptOf(request)
+  async function delegate(call: Running, id: string, request: string, reading?: string): Promise<void> {
+    const text = promptOf(request, call.lang, reading)
     let spoken = failureSpeech(call.lang)
     try {
       if (await deps.session.prompt(call.sessionID, call.directory, text)) {
-        const until = deps.now() + DELEGATION_MAX_MS
+        const began = deps.now()
+        const until = began + DELEGATION_MAX_MS
+        let next = began + WAIT_FIRST_MS
+        let said = 0
+        let before: Doing | undefined
         let last = ""
         let unchanged = 0
         while (!call.stopped && deps.now() < until) {
@@ -90,9 +99,19 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
           unchanged = progress.text === last ? unchanged + 1 : 0
           last = progress.text
           if (settled(progress, unchanged)) {
-            spoken = speechOf(progress.text) || spoken
+            spoken = speechOf(progress.text, RESULT_SPEECH_MAX, call.lang) || spoken
             break
           }
+          // Silence sounds like a dropped call: say something true about the work now and then, and a pending permission at once.
+          if (call.stopped || deps.now() - began < PERMISSION_AFTER_MS) continue
+          const asks = (await deps.session.waiting?.(call.sessionID, call.directory)) === true
+          if (deps.now() < next && !(asks && before !== "permission")) continue
+          const doing: Doing = asks ? "permission" : !progress.found ? "queued" : progress.tool === "" ? "thinking" : doingOf(progress.tool)
+          const reply = await deps.daemon.post<{ ok?: boolean }>("progress", { id, text: waitLine(call.lang, doing, said, before) }, false)
+          if (reply?.ok !== true) continue
+          next = deps.now() + waitGap(said)
+          said++
+          before = doing
         }
       }
     } catch {
@@ -109,7 +128,7 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
         call.stopped = true
         break
       }
-      const reply = await deps.daemon.post<{ snapshot: CallSnapshot | null; delegations: Array<{ id: string; request: string }> }>("state", {}, false)
+      const reply = await deps.daemon.post<{ snapshot: CallSnapshot | null; delegations: Array<{ id: string; request: string; reading?: string }> }>("state", {}, false)
       // Hung up while this read was on its way: the ended state stands.
       if (call.stopped) break
       if (!reply) {
@@ -118,7 +137,7 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
         break
       }
       call.snapshot = reply.snapshot
-      for (const d of reply.delegations) void delegate(call, d.id, d.request)
+      for (const d of reply.delegations) void delegate(call, d.id, d.request, d.reading)
       if (!reply.snapshot || reply.snapshot.phase === "ended") {
         call.stopped = true
         break
@@ -193,6 +212,11 @@ export function liveSessionPort(): SessionPort {
     async messages(sessionID, directory) {
       const reply = await serverJson(directory)("GET", `/api/session/${encodeURIComponent(sessionID)}/message?limit=40`)
       return reply && reply.status < 300 ? reply.body : null
+    },
+    async waiting(sessionID, directory) {
+      const reply = await serverJson(directory)("GET", `/api/session/${encodeURIComponent(sessionID)}/permission`)
+      const list = reply && reply.status < 300 ? (reply.body as { data?: unknown } | null)?.data : undefined
+      return Array.isArray(list) && list.length > 0
     },
   }
 }

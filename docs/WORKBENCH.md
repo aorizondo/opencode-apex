@@ -194,7 +194,7 @@ A live voice conversation with a voice model, for the session on screen (Desktop
   connects with it. The key stays in the daemon: not in the window, replies, logs or apex's config. An `http` URL is accepted on loopback only.
 - **Audio.** The window's capture API returns the clip only when it stops, so the daemon records (`parecord`) and plays (`pacat`) at
   24 kHz mono s16. Barge-in kills and restarts the player, dropping everything queued; the rest of the cut answer is ignored until the next
-  one starts. Mute keeps sending silence. There is no echo cancellation: use headphones, or set `voice.call.source` to an echo-cancel source
+  one starts. Mute keeps sending silence. During the call the sound server's echo cancellation (WebRTC) sits between the default microphone and the default output, so speakers work; not with a Bluetooth output, nor when `voice.call.source` is set
   (`pactl load-module module-echo-cancel`, then `pactl list short sources`).
 - **One call.** The voice server allows one session at a time; a second one is refused and shown as busy.
 - **Delegation.** Realtime has one tool, `delegate(request)`; GPT-Live delegates with the user's words since the last delegation. The request

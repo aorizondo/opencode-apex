@@ -13,14 +13,13 @@
  *   - The key of the voice server comes from core/voice/call-config.ts and never leaves this module: not in a reply, a log or an error.
  */
 
-import { spawn as nodeSpawn, type ChildProcess } from "node:child_process"
+import { spawn as nodeSpawn, spawnSync, type ChildProcess } from "node:child_process"
 import { Buffer } from "node:buffer"
 import {
   BUSY_CODE,
   CALL_RATE,
   audioMessage,
   busyText,
-  callInstructions,
   closeMessage,
   delegationAck,
   end,
@@ -31,13 +30,15 @@ import {
   openMessages,
   readable,
   reduce,
-  resultMessages,
+  sayMessages,
   snapshotOf,
+  tail,
   type CallEvent,
   type CallProtocol,
   type CallSnapshot,
   type CallState,
 } from "../core/voice/call.js"
+import { callInstructions, startLine } from "../core/voice/spoken.js"
 import type { CallTarget, ResolveResult } from "../core/voice/call-config.js"
 
 /** 40 ms of pcm16 mono 24 kHz. */
@@ -93,6 +94,8 @@ export type StartReply = { ok: true } | { error: string; code: string }
 export interface Delegation {
   readonly id: string
   readonly request: string
+  /** What the voice model understood, when it is not the same. */
+  readonly reading?: string
 }
 
 export interface StateReply {
@@ -108,6 +111,8 @@ export interface CallManager {
   state(): StateReply
   /** The session's spoken answer for a delegation. False when there is no such call or delegation. */
   result(id: string, spoken: string): boolean
+  /** A line while the session works. False when it is not the moment (someone is talking, or a result waits): ask again later. */
+  progress(id: string, line: string): boolean
   /** The model the config names and whether it resolves, with no secret: for the composer's icon. */
   status(): Promise<{ enabled: boolean; available: boolean; code?: string; error?: string; name?: string; protocol?: CallProtocol }>
   active(): boolean
@@ -115,6 +120,7 @@ export interface CallManager {
 
 interface Call {
   readonly target: CallTarget
+  readonly lang: string
   state: CallState
   socket?: CallSocket
   audio?: CallAudio
@@ -129,7 +135,20 @@ interface Call {
   lastPoll: number
   timers: ReturnType<typeof setTimeout>[]
   closing: boolean
+  /** What the voice model still has to say, one response each: a server refuses a response while another is being made. */
+  readonly outbox: Array<Array<Record<string, unknown>>>
+  /** A response was asked for or is being made. */
+  responding: boolean
+  /** The messages of the response asked for, until the server starts it. */
+  asked: Array<Record<string, unknown>> | undefined
+  lastEvent: number
+  /** When the audio received so far has finished playing. */
+  playUntil: number
 }
+
+/** With no event for this long, a turn that never got its answer (a cough, an empty transcript) stops holding the outbox. */
+const STALE_TURN_MS = 6000
+const STALE_RESPONSE_MS = 20_000
 
 const send = (call: Call, message: Record<string, unknown> | undefined): void => {
   if (message) call.socket?.send(JSON.stringify(message))
@@ -168,8 +187,30 @@ export function createCallManager(deps: CallDeps): CallManager {
     deps.trace?.("ended")
   }
 
+  /** Queues one response for Realtime; GPT-Live orders its own speech. */
+  function say(call: Call, messages: Array<Record<string, unknown>>): void {
+    if (call.target.protocol === "openai-live") for (const message of messages) send(call, message)
+    else {
+      call.outbox.push(messages)
+      flushOutbox(call)
+    }
+  }
+
+  function flushOutbox(call: Call): void {
+    if (call.state.phase === "ended" || call.outbox.length === 0) return
+    const idle = deps.now() - call.lastEvent
+    if (call.responding && idle < STALE_RESPONSE_MS) return
+    if (call.state.phase === "hearing" || (call.state.phase === "thinking" && idle < STALE_TURN_MS)) return
+    const messages = call.outbox.shift()!
+    call.responding = true
+    call.asked = messages
+    call.lastEvent = deps.now()
+    for (const message of messages) send(call, message)
+  }
+
   function apply(call: Call, event: CallEvent): void {
     deps.trace?.(`event:${event.kind}`)
+    call.lastEvent = deps.now()
     const protocol = call.target.protocol
     switch (event.kind) {
       case "created":
@@ -185,32 +226,51 @@ export function createCallManager(deps: CallDeps): CallManager {
         if (call.playing) {
           call.audio?.flush()
           call.playing = false
+          call.playUntil = 0
           deps.trace?.("flush")
         }
         call.dropping = true
         break
       case "response-started":
         call.dropping = false
+        call.responding = true
+        call.asked = undefined
+        break
+      case "response-done":
+        call.responding = false
         break
       case "audio":
         if (!call.dropping && call.audio) {
-          call.audio.play(new Uint8Array(Buffer.from(event.audio, "base64")))
+          const pcm = new Uint8Array(Buffer.from(event.audio, "base64"))
+          call.audio.play(pcm)
+          call.playUntil = Math.max(call.playUntil, deps.now()) + pcm.length / ((CALL_RATE * 2) / 1000)
           call.playing = true
         }
         break
       case "delegation": {
         if (call.seen.has(event.id)) return
         call.seen.add(event.id)
-        // GPT-Live's event has no text: the request is what the person said since the last delegation.
-        const request = event.request !== "" ? event.request : call.state.sinceDelegation.trim()
-        call.delegations.push({ id: event.id, request })
-        for (const message of delegationAck(protocol, event.id)) send(call, message)
+        // What the person said since the last delegation, word for word: the model's version (GPT-Live gives none) is only a hint.
+        const words = tail(call.state.sinceDelegation, 1200)
+        const reading = event.request !== "" && event.request.toLowerCase() !== words.toLowerCase() ? event.request : ""
+        call.delegations.push(words === "" ? { id: event.id, request: event.request } : { id: event.id, request: words, ...(reading ? { reading } : {}) })
+        // The tool's output now; the response that says "on it" once the one that made the call is over.
+        const [output, ...rest] = delegationAck(protocol, event.id, startLine(call.lang, call.seen.size - 1))
+        send(call, output)
+        if (rest.length > 0) say(call, rest)
         break
       }
       case "error":
         if (event.code === BUSY_CODE) {
           call.state = reduce(call.state, event, deps.now())
           finish(call, busyText(), "busy")
+          return
+        }
+        // Refused because the server had started an answer of its own: ask again when that one ends.
+        if (/active_response/.test(event.code) && call.asked) {
+          call.outbox.unshift(call.asked.filter((m) => m.type === "response.create"))
+          call.asked = undefined
+          call.responding = true
           return
         }
         break
@@ -222,6 +282,7 @@ export function createCallManager(deps: CallDeps): CallManager {
         break
     }
     call.state = reduce(call.state, event, deps.now())
+    flushOutbox(call)
   }
 
   function startAudio(call: Call): void {
@@ -266,6 +327,7 @@ export function createCallManager(deps: CallDeps): CallManager {
         model = target.name
         const call: Call = {
           target,
+          lang: request.lang,
           state: initialState(),
           captured: false,
           playing: false,
@@ -276,6 +338,11 @@ export function createCallManager(deps: CallDeps): CallManager {
           lastPoll: deps.now(),
           timers: [],
           closing: false,
+          outbox: [],
+          responding: false,
+          asked: undefined,
+          lastEvent: deps.now(),
+          playUntil: 0,
         }
         const opening = openMessages({ protocol: target.protocol, model: target.model, ...(cfg.voice ? { voice: cfg.voice } : {}), instructions: callInstructions(request.lang, cfg.instructions) })
         current = call
@@ -352,6 +419,7 @@ export function createCallManager(deps: CallDeps): CallManager {
       const call = current
       if (!call) return { snapshot: last?.snapshot ?? null, delegations: [] }
       call.lastPoll = deps.now()
+      flushOutbox(call)
       const delegations = call.delegations.splice(0)
       return { snapshot: snapshot(call), delegations }
     },
@@ -359,7 +427,16 @@ export function createCallManager(deps: CallDeps): CallManager {
     result(id, spoken) {
       const call = current
       if (!call || call.state.phase === "ended" || !call.seen.has(id)) return false
-      for (const message of resultMessages(call.target.protocol, id, spoken)) send(call, message)
+      say(call, sayMessages(call.target.protocol, id, spoken))
+      return true
+    },
+
+    progress(id, line) {
+      const call = current
+      if (!call || !call.seen.has(id) || call.responding || call.outbox.length > 0) return false
+      if (call.state.phase !== "listening" && call.state.phase !== "speaking") return false
+      if (deps.now() < call.playUntil + 1000) return false
+      say(call, sayMessages(call.target.protocol, id, line))
       return true
     },
   }
@@ -377,15 +454,42 @@ export function createCallManager(deps: CallDeps): CallManager {
 
 const PCM_ARGS = ["--raw", "--format=s16le", `--rate=${CALL_RATE}`, "--channels=1"]
 
+const AEC_MIC = "apex_call_mic"
+const AEC_OUT = "apex_call_out"
+
+/** Runs `pactl`; its output, or null when it failed. */
+export type Pactl = (args: readonly string[]) => string | null
+const pactl: Pactl = (args) => {
+  const out = spawnSync("pactl", [...args], { encoding: "utf8", timeout: 2000, env: { ...process.env, LC_ALL: "C" } })
+  return out.status === 0 ? out.stdout.trim() : null
+}
+
+/**
+ * Echo cancellation for the time of the call: the sound server's own (WebRTC's), between the default microphone and the
+ * default output, so the voice coming out of the speakers is not taken for the person. Returns how to remove it, or null
+ * when it is not needed (Bluetooth output: it is in the ears) or not available: the call then uses the plain devices.
+ */
+export function echoCancel(run: Pactl = pactl): (() => void) | null {
+  // One left behind by a process that was killed.
+  for (const line of (run(["list", "short", "modules"]) ?? "").split("\n")) if (line.includes(`source_name=${AEC_MIC}`)) run(["unload-module", line.split("\t")[0]!])
+  const sink = run(["get-default-sink"])
+  const source = run(["get-default-source"])
+  if (!sink || !source || sink.startsWith("bluez_output") || source.endsWith(".monitor")) return null
+  const id = run(["load-module", "module-echo-cancel", "aec_method=webrtc", `source_name=${AEC_MIC}`, `sink_name=${AEC_OUT}`, `source_master=${source}`, `sink_master=${sink}`, "rate=48000", "channels=1"])
+  if (!id || !/^\d+$/.test(id)) return null
+  return () => void run(["unload-module", id])
+}
+
 /** parecord / pacat. `spawn` is injectable for tests of the process handling. */
-export function pulseAudio(spawn: typeof nodeSpawn = nodeSpawn): CallAudio {
+export function pulseAudio(spawn: typeof nodeSpawn = nodeSpawn, cancel: () => (() => void) | null = echoCancel): CallAudio {
+  let endCancel: (() => void) | null = null
   let rec: ChildProcess | undefined
   let play: ChildProcess | undefined
   let rest = Buffer.alloc(0)
   let stopped = false
 
   const startPlayer = (): ChildProcess => {
-    const child = spawn("pacat", ["--playback", ...PCM_ARGS, "--latency-msec=50", "--stream-name=apex-call"], { stdio: ["pipe", "ignore", "ignore"] })
+    const child = spawn("pacat", ["--playback", ...PCM_ARGS, "--latency-msec=50", "--stream-name=apex-call", ...(endCancel ? [`--device=${AEC_OUT}`] : [])], { stdio: ["pipe", "ignore", "ignore"] })
     child.on("error", () => {
       if (play === child) play = undefined
     })
@@ -395,7 +499,10 @@ export function pulseAudio(spawn: typeof nodeSpawn = nodeSpawn): CallAudio {
 
   return {
     startCapture(onFrame, source) {
-      const args = [...PCM_ARGS, "--latency-msec=20", "--stream-name=apex-call-mic", ...(source ? [`--device=${source}`] : [])]
+      // A source set by hand is used as it is.
+      if (!source) endCancel = cancel()
+      const device = source ?? (endCancel ? AEC_MIC : undefined)
+      const args = [...PCM_ARGS, "--latency-msec=20", "--stream-name=apex-call-mic", ...(device ? [`--device=${device}`] : [])]
       const child = spawn("parecord", args, { stdio: ["ignore", "pipe", "ignore"] })
       rec = child
       child.on("error", () => {})
@@ -431,6 +538,8 @@ export function pulseAudio(spawn: typeof nodeSpawn = nodeSpawn): CallAudio {
       kill(play)
       rec = undefined
       play = undefined
+      endCancel?.()
+      endCancel = null
     },
   }
 }
