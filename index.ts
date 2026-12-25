@@ -45,6 +45,7 @@ import { register as registerIdleCompact } from "./idle-compact.js"
 import { register as registerMemorySync } from "./memory-sync.js"
 import { register as registerPlan, type PanelOptions } from "./plan.js"
 import { register as registerUi } from "./ui.js"
+import { ensureCallAgent } from "./core/voice-call-agent.js"
 import { registerShellEnv } from "./core/shell-env.js"
 import { registerMaintenance } from "./maintenance.js"
 import { register as registerEvents, createDefaultEventsConfig, type EventsConfig } from "./events.js"
@@ -388,6 +389,8 @@ export default Plugin.define({
 
       // Opt-in: texto, RPC `apex-ui` y formularios de decisión para el plan (ui.ts, docs/design/UI.md).
       if (validatedConfig.modules?.ui ?? false) {
+        // Apart from the UI: a failure here leaves the call without its brain, not the window without apex.
+        yield* isolate("voice-call-agent", ensureCallAgent(ctx))
         yield* isolate("ui", registerUi(ctx, validatedConfig.ui ?? {}, panel, credUi, workbench))
       }
 
