@@ -37,6 +37,8 @@ const PLACE: readonly (readonly [string, GroupId])[] = [
   ["tour.model", "advanced"],
   ["tour.demos.cred", "advanced"],
   ["extras.credentialUse.", "advanced"],
+  // OpenCode has its own place for MCP servers (`mcp.servers`): this one is for configs shared as one apex block.
+  ["extras.mcp", "advanced"],
   ["advisor.learn.nudge.hidden", "advanced"],
   ["advisor.learn.recall.embeddings.dim", "advanced"],
   ["modules.browser", "advanced"],
@@ -105,7 +107,7 @@ export const COMMON: ReadonlySet<string> = new Set([
   "plan.dependencies", "plan.recite", "plan.bar", "plan.closeCheck", "plan.checks",
   "voice.enabled", "voice.stt.model", "voice.stt.lang", "voice.tts.model", "voice.tts.voice", "voice.tts.speed",
   "voice.call.enabled", "voice.call.model", "voice.call.voice", "voice.call.brain.enabled", "voice.call.silenceSeconds", "voice.call.workMinutes",
-  "events.routing", "events.server.publicUrl", "events.tools.enabled", "extras.astGrep.enabled", "extras.mcp",
+  "events.routing", "events.tools.enabled", "extras.astGrep.enabled",
   "shell.unbuffer", "shell.liveOutput.autoOpen",
   "maintenance.stuck.mode", "maintenance.stuck.busyWarnMin", "maintenance.stuck.busyActMin", "maintenance.stuck.standalone",
   "workbench.enabled", "workbench.autonomy", "ui.forms", "notifications.quietAgents",
