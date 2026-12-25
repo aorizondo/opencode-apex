@@ -15,7 +15,7 @@ export const CALL_RATE = 24000
 /** The longest line of heard / said the state carries (the drawer shortens further). */
 export const CALL_LINE_MAX = 240
 /** The longest answer sent back to the call to be spoken (about 150 words). */
-export const RESULT_SPEECH_MAX = 900
+export const RESULT_SPEECH_MAX = 600
 
 export interface CallSnapshot {
   readonly phase: CallPhase
@@ -247,8 +247,8 @@ export interface CallSessionOptions {
 export const DELEGATE_FUNCTION = {
   type: "function",
   name: DELEGATE_TOOL,
-  description: "Ask the person's OpenCode session to do something (read or change files, run commands, search, answer a question about the project). Pass the whole request in the person's words. The result comes back later as a message.",
-  parameters: { type: "object", properties: { request: { type: "string", description: "What the person asked for, complete and self-contained." } }, required: ["request"] },
+  description: "Ask the person's OpenCode session to do something (read or change files, run commands, search, answer a question about the project or the computer). The result comes back later as a message.",
+  parameters: { type: "object", properties: { request: { type: "string", description: "What the person asked for, in their own words. Add nothing they did not say." } }, required: ["request"] },
 } as const
 
 /** Messages sent right after the socket opens (Live: at once; Realtime: after `session.created`). */
@@ -276,59 +276,27 @@ export function closeMessage(protocol: CallProtocol): Obj | undefined {
   return protocol === "openai-live" ? { type: "session.close" } : undefined
 }
 
-/** What goes to the voice model once the session answered: the spoken text, and the messages that make it speak. */
-export function resultMessages(protocol: CallProtocol, delegationID: string, spoken: string): Obj[] {
-  if (protocol === "openai-live") return [{ type: "session.commentary.append", delegation_id: delegationID, content: spoken }]
-  return [
-    { type: "conversation.item.create", item: { type: "message", role: "system", content: [{ type: "input_text", text: `Result of the request you delegated (say it to the person briefly, in their language): ${spoken}` }] } },
-    { type: "response.create" },
-  ]
+/**
+ * A text the call says word for word: the wait lines and the session's answer, which the session already wrote to be heard.
+ * The voice model does not retell it: a small one changes numbers.
+ */
+export function sayMessages(protocol: CallProtocol, delegationID: string, line: string): Obj[] {
+  if (protocol === "openai-live") return [{ type: "session.commentary.append", delegation_id: delegationID, content: line }]
+  return [{ type: "response.create", response: { tool_choice: "none", instructions: `Say exactly this and nothing else, and call no function: ${line}` } }]
 }
 
-/** Right after a Realtime delegation: the tool call needs an output, and the model says it is working on it. */
-export function delegationAck(protocol: CallProtocol, callID: string): Obj[] {
+/** Right after a Realtime delegation: the tool call needs an output, and then the voice says it is on it. */
+export function delegationAck(protocol: CallProtocol, callID: string, line: string): Obj[] {
   if (protocol === "openai-live") return []
   return [
-    { type: "conversation.item.create", item: { type: "function_call_output", call_id: callID, output: "Sent to the session. The result arrives later as a message; tell the person in a few words that you are on it." } },
-    { type: "response.create" },
+    { type: "conversation.item.create", item: { type: "function_call_output", call_id: callID, output: "Sent to the session. The result arrives later as a message." } },
+    ...sayMessages(protocol, callID, line),
   ]
-}
-
-export function callInstructions(lang: string, extra?: string): string {
-  const spanish = /^es\b/i.test(lang)
-  const base = spanish
-    ? "Eres la voz de la sesión de OpenCode de la persona. Habla en español, breve y natural. No haces el trabajo tú: cuando pida algo sobre su proyecto, archivos, comandos o búsquedas, llama a la función delegate con la petición completa. Di en pocas palabras que te pones con ello. Cuando llegue el resultado, cuéntalo en una o dos frases."
-    : "You are the voice of the person's OpenCode session. Speak briefly and naturally. You do not do the work yourself: when they ask for something about their project, files, commands or searches, call the delegate function with the complete request. Say in a few words that you are on it. When the result arrives, tell it in one or two sentences."
-  return extra && extra.trim() !== "" ? `${base}\n\n${extra.trim()}` : base
 }
 
 // ---------------------------------------------------------------------------
 // Delegation: the session's answer, shortened to be spoken
 // ---------------------------------------------------------------------------
-
-/** The text of the session's answer as speech: no code blocks, no links' addresses, no markup, at most RESULT_SPEECH_MAX. */
-export function speechOf(answer: string, max = RESULT_SPEECH_MAX): string {
-  let text = answer
-    .replace(/```[\s\S]*?```/g, " (code omitted) ")
-    .replace(/`([^`]*)`/g, "$1")
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/^\s{0,3}#{1,6}\s*/gm, "")
-    .replace(/^\s*[-*+]\s+/gm, "")
-    .replace(/[*_~]{1,3}([^*_~\n]+)[*_~]{1,3}/g, "$1")
-    .replace(/\[COMPLETE\]/g, "")
-    .replace(/\s+/g, " ")
-    .trim()
-  if (text.length <= max) return text
-  text = text.slice(0, max)
-  const stop = Math.max(text.lastIndexOf(". "), text.lastIndexOf("? "), text.lastIndexOf("! "))
-  return (stop > max * 0.5 ? text.slice(0, stop + 1) : text.slice(0, text.lastIndexOf(" ") > 0 ? text.lastIndexOf(" ") : max)) + " …"
-}
-
-/** The prompt that goes to the session: the person's request, marked as spoken. */
-export function promptOf(request: string): string {
-  return `[Voice call] ${request.trim()}`
-}
 
 interface MessageLike {
   readonly type?: unknown
@@ -336,7 +304,7 @@ interface MessageLike {
   readonly text?: unknown
   readonly payload?: { readonly text?: unknown }
   readonly time?: { readonly created?: unknown }
-  readonly content?: ReadonlyArray<{ type?: unknown; text?: unknown; state?: { status?: unknown } }>
+  readonly content?: ReadonlyArray<{ type?: unknown; text?: unknown; name?: unknown; tool?: unknown; state?: { status?: unknown } }>
 }
 
 /** The list the server returns, whatever its wrapper (`[..]`, `{ data: [..] }`, `{ items: [..] }`), oldest first when times are present. */
@@ -359,7 +327,7 @@ export interface DelegationProgress {
  * running, and either an `idle` entry came after the prompt or the text did not change for `stable` reads in a row
  * (the caller counts them).
  */
-export function progressOf(messages: readonly MessageLike[], sent: string): { found: boolean; text: string; running: boolean; idleAfter: boolean } {
+export function progressOf(messages: readonly MessageLike[], sent: string): { found: boolean; text: string; running: boolean; idleAfter: boolean; tool: string } {
   let at = -1
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]!
@@ -369,10 +337,11 @@ export function progressOf(messages: readonly MessageLike[], sent: string): { fo
       break
     }
   }
-  if (at < 0) return { found: false, text: "", running: false, idleAfter: false }
+  if (at < 0) return { found: false, text: "", running: false, idleAfter: false, tool: "" }
   let text = ""
   let running = false
   let idleAfter = false
+  let tool = ""
   for (let i = at + 1; i < messages.length; i++) {
     const m = messages[i]!
     if (m.type === "idle") {
@@ -383,10 +352,12 @@ export function progressOf(messages: readonly MessageLike[], sent: string): { fo
     if (m.type !== "assistant" || !Array.isArray(m.content)) continue
     const parts = m.content
     running = parts.some((p) => p?.type === "tool" && (p.state?.status === "running" || p.state?.status === "pending"))
+    const last = parts.findLast((p) => p?.type === "tool")
+    tool = last ? str(last.name) || str(last.tool) || "tool" : ""
     const said = parts.filter((p) => p?.type === "text" && typeof p.text === "string").map((p) => p.text as string).join("\n").trim()
     if (said !== "") text = said
   }
-  return { found: true, text, running, idleAfter }
+  return { found: true, text, running, idleAfter, tool }
 }
 
 /** Reads needed with an unchanged text before it counts as the final answer when no `idle` entry shows. */

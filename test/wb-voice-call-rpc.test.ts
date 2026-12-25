@@ -22,7 +22,7 @@ const check = (name: string, ok: boolean, detail?: unknown) => {
 
 const snap = (phase: CallSnapshot["phase"], extra: Partial<CallSnapshot> = {}): CallSnapshot => ({ phase, muted: false, elapsedMs: 1000, heard: "", said: "", model: "M", ...extra })
 
-function rig(options: { enabled?: boolean; busyTurns?: number } = {}) {
+function rig(options: { enabled?: boolean; busyTurns?: number; tool?: string; asks?: () => boolean; refuse?: () => boolean } = {}) {
   let clock = 0
   const posts: Array<{ action: string; body: Record<string, unknown>; spawn: boolean }> = []
   const prompts: Array<{ sessionID: string; directory: string; text: string }> = []
@@ -41,6 +41,7 @@ function rig(options: { enabled?: boolean; busyTurns?: number } = {}) {
         queued = []
         return out as never
       }
+      if (action === "progress") return { ok: !(options.refuse?.() ?? false) } as never
       if (action === "stop") {
         phase = "ended"
         return { ok: true } as never
@@ -56,10 +57,11 @@ function rig(options: { enabled?: boolean; busyTurns?: number } = {}) {
     async messages() {
       reads++
       const sent = prompts.at(-1)!.text
-      if (reads <= answerAfter) return { data: [{ type: "user", text: sent, time: { created: 5 } }] }
+      if (reads <= answerAfter) return { data: [{ type: "user", text: sent, time: { created: 5 } }, ...(options.tool ? [{ type: "assistant", time: { created: 6 }, content: [{ type: "tool", name: options.tool, state: { status: "running" } }] }] : [])] }
       return { data: [{ type: "user", text: sent, time: { created: 5 } }, { type: "assistant", time: { created: 6 }, content: [{ type: "text", text: "Hay **tres** archivos.\n```sh\nls\n```" }] }, { type: "idle", time: { created: 7 } }] }
     },
   }
+  if (options.asks) session.waiting = async () => options.asks!()
   const handlers = createCallHandlers({
     config: () => ({ enabled: options.enabled ?? true, call: { enabled: options.enabled ?? true, model: "openai/m" } }) as never,
     daemon,
@@ -114,11 +116,41 @@ console.log("delegation")
   await call(r, "call.start", { sessionID: "ses_1", directory: "/proj", lang: "es" })
   r.queue("c1", "lista los archivos")
   await settle(80)
-  check("the request is one user prompt to the call's session, in its directory, marked as voice", r.prompts.length === 1 && r.prompts[0]!.sessionID === "ses_1" && r.prompts[0]!.directory === "/proj" && r.prompts[0]!.text === "[Voice call] lista los archivos", r.prompts)
+  check("the request is one user prompt to the call's session, in its directory, marked as voice", r.prompts.length === 1 && r.prompts[0]!.sessionID === "ses_1" && r.prompts[0]!.directory === "/proj" && r.prompts[0]!.text.startsWith("[Voice call] lista los archivos\n\n("), r.prompts)
   const result = r.posts.find((p) => p.action === "result")
-  check("the answer goes back shortened to speech, after the session finished its queue", result?.body.id === "c1" && result.body.text === "Hay tres archivos. (code omitted)", result)
+  check("the answer goes back shortened to speech, after the session finished its queue", result?.body.id === "c1" && result.body.text === "Hay tres archivos.", result)
   check("only that one session was ever written to", r.prompts.every((p) => p.sessionID === "ses_1"))
   await call(r, "call.stop")
+}
+
+console.log("a slow session")
+{
+  const said = (r: ReturnType<typeof rig>) => r.posts.filter((p) => p.action === "progress").map((p) => p.body.text as string)
+  const quick = rig({ busyTurns: 2 })
+  await call(quick, "call.start", { sessionID: "s", directory: "/p", lang: "es" })
+  quick.queue("c1", "x")
+  await settle(80)
+  check("a quick answer gets no wait line", said(quick).length === 0 && quick.posts.some((p) => p.action === "result"))
+  await call(quick, "call.stop")
+  const slow = rig({ busyTurns: 24, tool: "shell" })
+  await call(slow, "call.start", { sessionID: "s", directory: "/p", lang: "es" })
+  slow.queue("c1", "x")
+  for (let i = 0; i < 90; i++) {
+    await settle(3)
+    await call(slow, "call.state")
+  }
+  check("a slow one says what it is doing, then only that it goes on", said(slow)[0] === "Sigo con ello. Estoy ejecutando unos comandos." && said(slow)[1] === "Dame un momento más." && said(slow).length < 5, said(slow))
+  check("and the result still arrives after them", slow.posts.findLastIndex((p) => p.action === "result") > slow.posts.findLastIndex((p) => p.action === "progress"))
+  await call(slow, "call.stop")
+  const asks = rig({ busyTurns: 14, asks: () => true })
+  await call(asks, "call.start", { sessionID: "s", directory: "/p", lang: "es" })
+  asks.queue("c1", "x")
+  for (let i = 0; i < 40; i++) {
+    await settle(3)
+    await call(asks, "call.state")
+  }
+  check("a pending permission is said once at first, never approved", /permiso/.test(said(asks)[0] ?? "") && asks.prompts.length === 1, said(asks))
+  await call(asks, "call.stop")
 }
 
 console.log("a session that cannot answer")

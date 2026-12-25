@@ -319,6 +319,11 @@ async function callRoute(call: CallManager, action: string, body: Record<string,
         const text = typeof body.text === "string" ? body.text.slice(0, 4000) : ""
         return { status: 200, body: { ok: id !== "" && text !== "" && call.result(id, text) } }
       }
+      case "progress": {
+        const id = typeof body.id === "string" ? body.id : ""
+        const text = typeof body.text === "string" ? body.text.slice(0, 300) : ""
+        return { status: 200, body: { ok: id !== "" && text !== "" && call.progress(id, text) } }
+      }
       default:
         return fail("unsupported", "unknown call action")
     }

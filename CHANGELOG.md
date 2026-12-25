@@ -5,6 +5,19 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.23] — 2026-12-24
+
+### Added
+- Voice call: **it talks while the session works**. After 7 seconds without a result it says in a few words that it goes on and what it is doing (running commands, reading files, searching the web…), then less and less often. A permission waiting on the screen is announced at once; it is never approved by voice.
+- Voice call: **echo cancellation**, so it works with speakers and not only with headphones. The sound server's own (WebRTC), only during the call; skipped with a Bluetooth output or when `voice.call.source` is set.
+
+### Changed
+- Voice call: **text written to be heard**. The voice model and the session are both told to write one to three spoken sentences, with no markup and with numbers and units as people say them. What still comes with markup is turned into sentences: list items and table rows no longer run together, and an answer that is only code says that the result is on the screen, in the language of the call.
+- Voice call: the session gets **what the person said, word for word**; what the voice model understood goes along only as a hint. And the session's answer is said as the session wrote it: the voice model no longer retells it, because a small one changed the numbers.
+
+### Fixed
+- Voice call: a result that arrived while the voice was talking was **lost**, because a voice server refuses a second response. What it has to say now waits its turn.
+
 ## [2.4.22] — 2026-12-24
 
 ### Fixed
