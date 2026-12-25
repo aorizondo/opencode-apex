@@ -208,12 +208,15 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
         const text = s ? (s.error !== undefined ? errorLine(s.errorCode, s.error, say) : "") : message
         const live = !!s && inCall(s)
         const phase: CallWord = s ? phaseWord(s.phase) : starting ? "connecting" : "ended"
-        const dot = failed ? "status-danger" : live ? (s!.phase === "listening" ? "status-success" : "accent") : "text-weak"
+        // A silent microphone is shown before anything else: talking to it is talking to nobody.
+        const deaf = live && !s!.muted && s!.micSilent === true
+        const dot = deaf ? "status-warning" : failed ? "status-danger" : live ? (s!.phase === "listening" ? "status-success" : "accent") : "text-weak"
         return ui.row({ w: "full", justify: "end" }, [
-          ui.frame({ key: "apex-call-drawer", direction: "col", maxW: 380, shrink: true, radius: 8, fill: "surface-1", border: failed ? "status-danger" : "border-weak", borderWidth: 1, clip: true, role: "group", label: say("callDrawer") }, [
+          ui.frame({ key: "apex-call-drawer", direction: "col", maxW: 380, shrink: true, radius: 8, fill: "surface-1", border: failed ? "status-danger" : deaf ? "status-warning" : "border-weak", borderWidth: 1, clip: true, role: "group", label: say("callDrawer") }, [
             ui.row({ minH: 34, pl: 10, pr: 4, gap: 6, align: "center" }, [
               ui.frame({ w: 8, h: 8, radius: 4, fill: dot }, []),
-              ui.text(failed ? text : say(phase) + (s?.muted && live ? ` · ${say("muted")}` : ""), { size: 12, color: failed ? "status-danger" : "text-base", shrink: true, ...(failed ? { wrap: true } : { truncate: true }) }),
+              deaf ? ui.icon("apex-mic-off", { size: 14, color: "status-warning" }) : null,
+              ui.text(failed ? text : deaf ? say(phase === "connecting" ? "micWaiting" : "micQuiet") : say(phase) + (s?.muted && live ? ` · ${say("muted")}` : ""), { size: 12, color: failed ? "status-danger" : deaf ? "status-warning" : "text-base", shrink: true, ...(failed ? { wrap: true } : { truncate: true }) }),
               s && !failed ? ui.text(clock(s.elapsedMs), { size: 11, color: "text-weak" }) : null,
               ui.frame({ grow: 1 }, []),
               live

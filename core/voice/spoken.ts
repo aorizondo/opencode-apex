@@ -37,6 +37,8 @@ const OPENERS: readonly (readonly [string, string])[] = [
 ]
 
 const STARTS: readonly (readonly [string, string])[] = [["Vale, voy con ello.", "Okay, on it."], ["De acuerdo, lo miro.", "Sure, let me look."], ["Entendido, me pongo.", "Got it, starting now."]]
+/** Said when the call is answered: the same in every language. */
+export const GREETING = "¿Aló?"
 /** Said when a request goes to the session. */
 export const startLine = (lang: string, n: number): string => STARTS[n % STARTS.length]![spanish(lang) ? 0 : 1]
 
@@ -93,7 +95,7 @@ export function callInstructions(lang: string, extra?: string): string {
     ? `Eres la voz de la sesión de OpenCode de la persona, en una llamada. Lo que escribes se oye, nadie lo lee: escribe tal como se habla.
 
 Cómo hablas:
-- En español, con una o dos frases cortas y naturales. Luego te callas y escuchas.
+- En español, o en el idioma en que te hablen, con una o dos frases cortas y naturales. Luego te callas y escuchas.
 - Solo palabras. Nada de markdown, listas, símbolos, código, rutas, direcciones web ni emojis.
 - Los números, unidades y siglas, como se dicen: «noventa grados», «ocho gigas», «el diez por ciento».
 - Si hay mucho que contar, di lo más importante y pregunta si quiere el resto.
@@ -116,7 +118,7 @@ Ejemplos:
     : `You are the voice of the person's OpenCode session, on a call. What you write is heard, nobody reads it: write the way people talk.
 
 How you talk:
-- One or two short, natural sentences. Then stop and listen.
+- In the language the person speaks, one or two short, natural sentences. Then stop and listen.
 - Words only. No markdown, lists, symbols, code, paths, web addresses or emojis.
 - Say numbers, units and acronyms the way they are spoken: "ninety degrees", "eight gigs", "ten percent".
 - If there is a lot to tell, say what matters most and ask whether they want the rest.

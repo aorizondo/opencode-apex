@@ -16,6 +16,7 @@ export interface CallSnapshot {
   error?: string
   errorCode?: string
   model: string
+  micSilent?: boolean
 }
 
 /** The `call.status` reply (core/wb-voice-call-rpc.ts). */
@@ -44,6 +45,7 @@ export function snapshotOf(out: unknown): CallSnapshot | null {
     heard: typeof s.heard === "string" ? s.heard : "",
     said: typeof s.said === "string" ? s.said : "",
     model: typeof s.model === "string" ? s.model : "",
+    ...(s.micSilent === true ? { micSilent: true } : {}),
     ...(typeof s.error === "string" ? { error: s.error } : {}),
     ...(typeof s.errorCode === "string" ? { errorCode: s.errorCode } : {}),
   }
@@ -92,7 +94,7 @@ export function clock(ms: number): string {
 export function sameSnapshot(a: CallSnapshot | null, b: CallSnapshot | null): boolean {
   if (a === b) return true
   if (!a || !b) return false
-  return a.phase === b.phase && a.muted === b.muted && a.heard === b.heard && a.said === b.said && a.error === b.error && a.errorCode === b.errorCode
+  return a.phase === b.phase && a.muted === b.muted && a.micSilent === b.micSilent && a.heard === b.heard && a.said === b.said && a.error === b.error && a.errorCode === b.errorCode
 }
 
 /** The call counts as running while its snapshot is not `ended`. */
