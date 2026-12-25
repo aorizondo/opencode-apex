@@ -9,7 +9,11 @@ import {
   BUSY_CODE, audioMessage, clock, delegationAck, end, initialState, mapLive, mapRealtime, messagesOf, openMessages, progressOf,
   readable, reduce, requestOf, sayMessages, settled, snapshotOf, tail, type CallEvent, type CallState,
 } from "../core/voice/call"
-import { callInstructions, doingOf, promptOf, speechOf, waitLine } from "../core/voice/spoken"
+import { langCode, HANG_UP_FUNCTION } from "../core/voice/call"
+import { callInstructions, doingOf, promptOf, speechOf, waitLine, withExtra } from "../core/voice/spoken"
+import { mouthInstructions } from "../core/voice/brain"
+import { apexConfigSchema, isSensitiveConfigPath } from "../core/config"
+import { readFileSync } from "node:fs"
 import { publicTarget, resolveCallTarget, substitute, websocketBase } from "../core/voice/call-config"
 
 let passed = 0
@@ -67,7 +71,10 @@ console.log("realtime events")
   check("empty deltas map to nothing", mapRealtime({ type: "response.output_audio.delta", delta: "" }).length === 0)
   const call = mapRealtime({ type: "response.output_item.done", item: { type: "function_call", name: "delegate", call_id: "c1", arguments: JSON.stringify({ request: "  lista los archivos " }) } })
   check("delegate call → delegation with the request", JSON.stringify(call) === JSON.stringify([{ kind: "delegation", id: "c1", request: "lista los archivos" }]), call)
-  check("another function is not a delegation", mapRealtime({ type: "response.output_item.done", item: { type: "function_call", name: "other", call_id: "c2", arguments: "{}" } }).length === 0)
+  check("another function is a tool call, not a delegation", JSON.stringify(mapRealtime({ type: "response.output_item.done", item: { type: "function_call", name: "other", call_id: "c2", arguments: "{}" } })) === JSON.stringify([{ kind: "tool", id: "c2", name: "other", args: "{}" }]))
+  check("committed turns and failed transcripts are tracked by item", JSON.stringify(mapRealtime({ type: "input_audio_buffer.committed", item_id: "i1" })) === JSON.stringify([{ kind: "committed", id: "i1" }]) && JSON.stringify(mapRealtime({ type: "conversation.item.input_audio_transcription.failed", item_id: "i1" })) === JSON.stringify([{ kind: "transcript-failed", id: "i1" }]))
+  check("a transcript carries its item", (mapRealtime({ type: "conversation.item.input_audio_transcription.completed", item_id: "i1", transcript: "hola" })[0] as { id?: string }).id === "i1")
+  check("an error keeps the field it names", (mapRealtime({ type: "error", error: { code: "unknown_parameter", message: "x", param: "session.audio.input.transcription" } })[0] as { param?: string }).param === "session.audio.input.transcription")
   check("a message item done is nothing", mapRealtime({ type: "response.output_item.done", item: { type: "message" } }).length === 0)
   check("error keeps code and message", JSON.stringify(mapRealtime({ type: "error", error: { code: "session_limit_reached", message: "busy" } })) === JSON.stringify([{ kind: "error", code: "session_limit_reached", message: "busy" }]))
   check("garbage maps to nothing", mapRealtime(null).length === 0 && mapRealtime("x").length === 0 && mapRealtime({}).length === 0)
@@ -100,6 +107,35 @@ console.log("messages to the server")
   check("live: commentary bound to the delegation", JSON.stringify(sayMessages("openai-live", "d1", "ok")) === JSON.stringify([{ type: "session.commentary.append", delegation_id: "d1", content: "ok" }]))
   check("realtime ack answers the tool call, live needs none", (delegationAck("openai-realtime", "c1", "Voy.")[0] as { item: { call_id: string } }).item.call_id === "c1" && delegationAck("openai-live", "d1", "Voy.").length === 0)
   check("instructions follow the language", /español/.test(callInstructions("es-ES")) && /OpenCode session/.test(callInstructions("en")) && callInstructions("en", "Be formal.").endsWith("Be formal."))
+}
+
+console.log("session options (2.4.31)")
+{
+  const session = (options: Parameters<typeof openMessages>[0]) => (openMessages(options)[0] as { session: { tools: Array<{ name: string }>; audio?: { input?: { transcription?: Record<string, unknown>; turn_detection?: Record<string, unknown> }; output?: { voice?: string } } } }).session
+  const base = { protocol: "openai-realtime", model: "m", instructions: "x" } as const
+  check("transcription is asked with the model and, for gpt-transcribe, a list of languages", JSON.stringify(session({ ...base, transcription: { model: "gpt-transcribe", languages: ["es"] } }).audio?.input?.transcription) === '{"model":"gpt-transcribe","languages":["es"]}')
+  check("an older model takes the single language field", JSON.stringify(session({ ...base, transcription: { model: "whisper-1", languages: ["es", "en"] } }).audio?.input?.transcription) === '{"model":"whisper-1","language":"es"}')
+  check("no hint: only the model", JSON.stringify(session({ ...base, transcription: { model: "gpt-transcribe", languages: [] } }).audio?.input?.transcription) === '{"model":"gpt-transcribe"}')
+  check("the voice and the transcription share `audio`", session({ ...base, voice: "marin", transcription: { model: "gpt-transcribe" } }).audio?.output?.voice === "marin")
+  check("turn detection is passed through; silence only with server_vad", JSON.stringify(session({ ...base, turnDetection: { type: "server_vad", silenceMs: 700 } }).audio?.input?.turn_detection) === '{"type":"server_vad","silence_duration_ms":700}' && JSON.stringify(session({ ...base, turnDetection: { type: "semantic_vad", silenceMs: 700 } }).audio?.input?.turn_detection) === '{"type":"semantic_vad"}')
+  check("nothing asked: no audio.input at all", session(base).audio === undefined)
+  const names = session({ ...base, tools: [{ type: "function", name: "delegate", description: "evil", parameters: {} }, HANG_UP_FUNCTION] }).tools.map((t) => t.name)
+  check("delegate is first and cannot be replaced", names.join() === "delegate,hang_up")
+  const live = (openMessages({ protocol: "openai-live", model: "m", instructions: "x", tools: [HANG_UP_FUNCTION], transcription: { model: "gpt-transcribe" }, turnDetection: { type: "server_vad" } })[0] as { session: Record<string, unknown> }).session
+  check("GPT-Live gets none of tools, transcription, turn detection", live.tools === undefined && live.audio === undefined && JSON.stringify(live).indexOf("transcri") < 0)
+  check("the window's language as an ISO code", langCode("es-ES") === "es" && langCode("EN") === "en" && langCode("pt_BR") === "pt" && langCode("") === "" && langCode("auto") === "")
+  check("a prompt is followed by the extra text", withExtra("A", " B ") === "A\n\nB" && withExtra("A") === "A" && withExtra("A", "  ") === "A")
+}
+
+console.log("config and docs (2.4.31)")
+{
+  const call = apexConfigSchema.parse({}).voice.call
+  check("a 2.4.28 config keeps its defaults: no prompt, no tools, transcription on", call.prompt === undefined && !call.tools.hangUp && !call.tools.mute && call.tools.custom.length === 0 && call.transcription.enabled && call.transcription.model === "gpt-transcribe" && call.turnDetection.type === undefined)
+  check("custom tools need a safe name", !apexConfigSchema.safeParse({ voice: { call: { tools: { custom: [{ name: "a b", description: "x" }] } } } }).success && apexConfigSchema.safeParse({ voice: { call: { tools: { custom: [{ name: "lights", description: "x", parameters: { type: "object" } }] } } } }).success)
+  const keys = ["prompt", "tools.hangUp", "tools.mute", "tools.custom", "transcription.model", "transcription.enabled", "transcription.languages", "turnDetection.type", "turnDetection.silenceMs"]
+  check("the keys that change what is sent or what the call may do are global-config only", keys.every((k) => isSensitiveConfigPath(`voice.call.${k}`)) && !isSensitiveConfigPath("voice.call.instructions"), keys.filter((k) => !isSensitiveConfigPath(`voice.call.${k}`)))
+  const docs = readFileSync(new URL("../docs/CONFIG.md", import.meta.url), "utf8")
+  check("the docs carry the built-in prompts to start from, word for word", docs.includes(callInstructions("en")) && docs.includes(mouthInstructions("en")))
 }
 
 console.log("delegation routing")

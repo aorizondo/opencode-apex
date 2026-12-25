@@ -81,8 +81,8 @@ export interface TurnResult {
 }
 
 export interface Brain {
-  /** What the person said. Null: the brain gave no usable answer. */
-  turn(words: string, reading: string): Promise<TurnResult | null>
+  /** What the person said. `heard`: those are their own transcribed words; false: only the voice model's reading, which never allows a permission. Null: no usable answer. */
+  turn(words: string, reading: string, heard?: boolean): Promise<TurnResult | null>
   /** All the work of a turn with `then` is back (told with `done`): the next step. Null: no usable answer. */
   resume(then: string): Promise<TurnResult | null>
   /** A session finished; `told`: the person already heard it. Costs no model call. */
@@ -212,7 +212,7 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
   }
 
   /** One answer of the brain carried out, lookups included. `words` is "" when nobody spoke. */
-  const run = (words: string, prompt: () => string): Promise<TurnResult | null> =>
+  const run = (words: string, prompt: () => string, heard = true): Promise<TurnResult | null> =>
       inTurn(async () => {
         await ready
         let reply = await ask(prompt())
@@ -227,7 +227,7 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
           for (const action of reply.actions) {
             if (closed) return null
             // Nobody spoke: a yes or an answer in the person's name cannot come out of that.
-            const out = words === "" && (action.type === "permission" || action.type === "answer") ? { line: "[failed] the person has not answered", look: false } : await act(action, words)
+            const out = words === "" && (action.type === "permission" || action.type === "answer") ? (heard ? { line: "[failed] the person has not answered", look: false } : { line: "[failed] the person's own words did not come through, only the voice model's reading: this cannot be answered by voice, tell them to answer it on the screen", look: true }) : await act(action, words)
             if (out.sent) sent.push(out.sent)
             if (out.hangUp) hangUp = true
             if (out.look) look = true
@@ -251,7 +251,7 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
   }
 
   return {
-    turn: (words, reading) => run(words, () => turnOf(words, reading, heard())),
+    turn: (words, reading, spoken = true) => run(spoken ? words : "", () => turnOf(words, reading, heard(), spoken), spoken),
     resume: (then) => run("", () => resumeOf(then, heard())),
 
     done(sessionID, spoken, told) {

@@ -6,6 +6,7 @@
  * the body, the audio, what was said or a key.
  */
 
+import { readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { loadApexConfig } from "../core/config.js"
 import { resolveCallTarget } from "../core/voice/call-config.js"
@@ -30,13 +31,27 @@ async function serverCallConfig(): Promise<CallConfig> {
   if (callSource && callSource.until > Date.now()) return callSource.value
   const { config } = await loadApexConfig({ projectDir: homedir(), home: homedir(), env: process.env })
   const call = config.voice.call
-  const value: CallConfig = { enabled: config.voice.enabled && call.enabled, model: call.model, brain: call.brain.enabled, silenceMs: call.silenceSeconds * 1000, workMs: call.workMinutes * 60_000, ...(call.voice ? { voice: call.voice } : {}), ...(call.instructions ? { instructions: call.instructions } : {}), ...(call.source ? { source: call.source } : {}) }
+  const prompt = call.prompt === undefined ? undefined : await promptOf(call.prompt)
+  const value: CallConfig = { enabled: config.voice.enabled && call.enabled, model: call.model, brain: call.brain.enabled, silenceMs: call.silenceSeconds * 1000, workMs: call.workMinutes * 60_000, ...(call.voice ? { voice: call.voice } : {}), ...(call.instructions ? { instructions: call.instructions } : {}), ...(prompt !== undefined ? { prompt } : {}), tools: call.tools, transcription: call.transcription, ...(call.turnDetection.type ? { turnDetection: call.turnDetection } : {}), ...(call.source ? { source: call.source } : {}) }
   callSource = { value, until: Date.now() + CALL_CONFIG_TTL_MS }
   return value
 }
 
+/** `voice.call.prompt`: the text, or the file it names (`file:/path`, `~` allowed). A file that cannot be read leaves apex's own prompt in place. */
+async function promptOf(value: string): Promise<string | undefined> {
+  if (!value.startsWith("file:")) return value.trim() === "" ? undefined : value
+  const spec = value.slice(5).trim()
+  const path = spec === "~" || spec.startsWith("~/") ? homedir() + spec.slice(1) : spec
+  try {
+    const text = (await readFile(path, "utf8")).trim()
+    return text === "" ? undefined : text.slice(0, 16_000)
+  } catch {
+    return undefined
+  }
+}
+
 const callManager = (): CallManager =>
-  (liveCall ??= createCallManager({ config: serverCallConfig, resolve: (ref) => resolveCallTarget(ref), audio: pulseAudio, socket: liveSocket, now: Date.now }))
+  (liveCall ??= createCallManager({ config: serverCallConfig, warn: (text) => void process.stderr.write(`${text}\n`), resolve: (ref) => resolveCallTarget(ref), audio: pulseAudio, socket: liveSocket, now: Date.now }))
 
 /** Hangs up the call, if one runs (the daemon's shutdown and 'exit' handler call it). */
 export function stopCall(): void {

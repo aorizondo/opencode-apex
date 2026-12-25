@@ -111,6 +111,9 @@ export function speechOf(answer: string, max: number, lang = "en"): string {
   return stop > max * 0.5 ? cut.slice(0, stop + 1) + rest : `${cut.slice(0, cut.lastIndexOf(" ") > 0 ? cut.lastIndexOf(" ") : max)}…${rest}`
 }
 
+/** A prompt followed by the person's extra text (`voice.call.instructions`), when there is one. */
+export const withExtra = (base: string, extra?: string): string => (extra && extra.trim() !== "" ? `${base}\n\n${extra.trim()}` : base)
+
 /** The voice model's instructions. It writes for the ear, and small models need it said plainly and with examples. */
 export function callInstructions(lang: string, extra?: string): string {
   const base = spanish(lang)

@@ -64,6 +64,15 @@ export interface CallRpcDeps {
   readonly brain?: (origin: { sessionID: string; directory: string }, lang: string) => Brain | null
 }
 
+/** What the daemon hands over for a request of the voice model (daemon/call.ts `Delegation`). */
+interface Handed {
+  readonly request: string
+  readonly reading?: string
+  /** `request` is the person's own transcribed words; absent (an older daemon) counts as yes. */
+  readonly heard?: boolean
+  readonly tool?: { readonly name: string; readonly arguments: unknown }
+}
+
 /** The one call of this OpenCode process. */
 export interface CallStore {
   running?: Running
@@ -99,8 +108,12 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
   }
 
   /** One request: the brain decides what happens to it, or, without one, the session gets it as it was said. */
-  async function delegate(call: Running, id: string, request: string, reading?: string): Promise<void> {
-    const turn = call.brain ? await call.brain.turn(request, reading ?? "").catch(() => null) : null
+  async function delegate(call: Running, id: string, d: Handed): Promise<void> {
+    // A custom tool call names the tool and its arguments: the brain (or the session) decides what it means. apex runs nothing from it.
+    const named = d.tool ? `the voice model called the tool "${d.tool.name}" with arguments ${JSON.stringify(d.tool.arguments) ?? "{}"}` : ""
+    const request = d.request !== "" ? d.request : named
+    const reading = d.request !== "" ? [d.reading, named].filter(Boolean).join("; ") : (d.reading ?? "")
+    const turn = call.brain ? await call.brain.turn(request, reading, d.heard !== false).catch(() => null) : null
     if (call.stopped) return
     if (!turn) {
       const spoken = await follow(call, id, { sessionID: call.sessionID, directory: call.directory, title: "", text: request }, false, reading)
@@ -225,7 +238,7 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
         call.stopped = true
         break
       }
-      const reply = await deps.daemon.post<{ snapshot: CallSnapshot | null; delegations: Array<{ id: string; request: string; reading?: string }> }>("state", {}, false)
+      const reply = await deps.daemon.post<{ snapshot: CallSnapshot | null; delegations: Array<Handed & { id: string }> }>("state", {}, false)
       // Hung up while this read was on its way: the ended state stands.
       if (call.stopped) break
       if (!reply) {
@@ -234,7 +247,7 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
         break
       }
       call.snapshot = reply.snapshot
-      for (const d of reply.delegations) void delegate(call, d.id, d.request, d.reading)
+      for (const d of reply.delegations) void delegate(call, d.id, d)
       if (!reply.snapshot || reply.snapshot.phase === "ended") {
         call.stopped = true
         break

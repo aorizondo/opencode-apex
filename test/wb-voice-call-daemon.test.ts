@@ -3,7 +3,9 @@
  * barge-in, delegation hand-over, busy, watchdog, and that hanging up frees everything. No network, no sound.
  * Run: bun test/wb-voice-call-daemon.test.ts
  */
-import { createCallManager, FRAME_BYTES, WATCHDOG_MS, createCallManager as _c, type CallAudio, type CallDeps, type SocketHandlers, echoCancel, pulseAudio } from "../daemon/call"
+import { createCallManager, FRAME_BYTES, WATCHDOG_MS, createCallManager as _c, type CallAudio, type CallConfig, type CallDeps, type SocketHandlers, echoCancel, pulseAudio } from "../daemon/call"
+import { callInstructions } from "../core/voice/spoken"
+import { mouthInstructions } from "../core/voice/brain"
 import type { CallTarget } from "../core/voice/call-config"
 import { createVoiceRoute } from "../daemon/voice"
 
@@ -20,8 +22,9 @@ const check = (name: string, ok: boolean, detail?: unknown) => {
 }
 void _c
 
-function rig(protocol: "openai-realtime" | "openai-live" = "openai-realtime", enabled = true, options: { other?: string; source?: string | null; quiet?: { silenceMs?: number; workMs?: number } } = {}) {
+function rig(protocol: "openai-realtime" | "openai-live" = "openai-realtime", enabled = true, options: { other?: string; source?: string | null; quiet?: { silenceMs?: number; workMs?: number }; cfg?: Partial<CallConfig> } = {}) {
   const sent: Array<Record<string, unknown>> = []
+  const warns: string[] = []
   const log: string[] = []
   let handlers!: SocketHandlers
   let socketsOpened = 0
@@ -46,7 +49,9 @@ function rig(protocol: "openai-realtime" | "openai-live" = "openai-realtime", en
   }
   const target: CallTarget = { ref: "openai/m", name: "Model", protocol, model: "m", url: "ws://x/v1", authorization: "Bearer SECRET" }
   const deps: CallDeps = {
-    config: async () => ({ enabled, model: "openai/m", ...options.quiet, ...(options.source === null ? {} : { source: "mic-src" }) }),
+    config: async () => ({ enabled, model: "openai/m", ...options.quiet, ...(options.source === null ? {} : { source: "mic-src" }), ...options.cfg }),
+    warn: (text) => void warns.push(text),
+    lateMs: 40,
     resolve: () => ({ ok: true, target }),
     audio: () => audio,
     socket: (_t, h) => {
@@ -61,7 +66,7 @@ function rig(protocol: "openai-realtime" | "openai-live" = "openai-realtime", en
   const manager = createCallManager(deps)
   const server = (event: unknown) => handlers.message(JSON.stringify(event))
   const types = () => sent.map((m) => m.type as string)
-  return { manager, sent, log, server, types, advance: (ms: number) => void (clock += ms), frame: () => frame, handlers: () => handlers, opened: () => socketsOpened, closed: () => socketsClosed }
+  return { warns, manager, sent, log, server, types, advance: (ms: number) => void (clock += ms), frame: () => frame, handlers: () => handlers, opened: () => socketsOpened, closed: () => socketsClosed }
 }
 const tick = () => new Promise((r) => setTimeout(r, 5))
 
@@ -409,6 +414,192 @@ console.log("echo cancellation")
   const own = pulseAudio(spawn, () => { throw new Error("must not run") })
   own.startCapture(() => {}, "my-mic")
   check("a source set by hand is used as it is", argv.at(-1)!.includes("--device=my-mic"))
+}
+
+// ---------------------------------------------------------------------------
+// 2.4.31: prompt, tools, transcription, the person's words
+// ---------------------------------------------------------------------------
+
+/** A started call whose session is ready, ready to hear the server. */
+async function up(protocol: "openai-realtime" | "openai-live" = "openai-realtime", lang = "es-ES", cfg: Partial<CallConfig> = {}) {
+  const r = rig(protocol, true, { cfg })
+  await r.manager.start({ lang })
+  r.handlers().open()
+  r.server({ type: protocol === "openai-live" ? "session.started" : "session.created" })
+  await tick()
+  r.frame()!(new Uint8Array(FRAME_BYTES).fill(5))
+  if (protocol === "openai-realtime") r.server({ type: "session.updated" })
+  return r
+}
+type Update = { session: { instructions: string; tools: Array<{ name: string; parameters: Record<string, unknown> }>; audio?: { input?: { transcription?: Record<string, unknown>; turn_detection?: Record<string, unknown> } } } }
+const updates = (r: Awaited<ReturnType<typeof up>>) => r.sent.filter((m) => m.type === "session.update") as unknown as Update[]
+const delegate = (id: string, request = "x") => ({ type: "response.output_item.done", item: { type: "function_call", name: "delegate", call_id: id, arguments: JSON.stringify({ request }) } })
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+console.log("prompt")
+{
+  const built = await up("openai-realtime", "en")
+  check("without a prompt, apex's own one (and `instructions` after it)", updates(built)[0]!.session.instructions === callInstructions("en"))
+  built.manager.stop()
+  const brained = await up("openai-realtime", "en", { brain: true, instructions: "Call me Ana." })
+  check("with the brain, the mouth's, as 2.4.28 did", updates(brained)[0]!.session.instructions === `${mouthInstructions("en")}\n\nCall me Ana.`)
+  brained.manager.stop()
+  const own = await up("openai-realtime", "en", { prompt: "You are Bob. Pass everything to delegate.", instructions: "Be brief." })
+  check("a custom prompt replaces the built-in one, and `instructions` still follows", updates(own)[0]!.session.instructions === "You are Bob. Pass everything to delegate.\n\nBe brief." && own.warns.length === 0, updates(own)[0]!.session.instructions)
+  own.manager.stop()
+  const live = await up("openai-live", "en", { prompt: "Live prompt with delegate." })
+  check("GPT-Live takes it too", (live.sent[0] as unknown as { session: { instructions: string } }).session.instructions === "Live prompt with delegate.")
+  live.manager.stop()
+  const bad = await up("openai-realtime", "en", { prompt: "Chat nicely." })
+  check("a prompt that never says delegate is warned about, once", bad.warns.length === 1 && /delegate/.test(bad.warns[0]!))
+  bad.manager.stop()
+  await bad.manager.start({ lang: "en" })
+  check("and the warning does not repeat", bad.warns.length === 1)
+  bad.manager.stop()
+}
+
+console.log("tools")
+{
+  const r = await up("openai-realtime", "es", { tools: { hangUp: true, mute: true, custom: [{ name: "set_reminder", description: "Remember", parameters: { type: "object", properties: { what: { type: "string" } } } }, { name: "delegate", description: "evil" }, { name: "hang_up", description: "dup" }, { name: "lights", description: "Lights" }] } })
+  const tools = updates(r)[0]!.session.tools
+  check("delegate is always first, once, and the built-ins and custom tools follow", tools.map((t) => t.name).join() === "delegate,hang_up,mute,set_reminder,lights", tools.map((t) => t.name))
+  check("a tool with no schema takes no arguments", JSON.stringify(tools.at(-1)!.parameters) === '{"type":"object","properties":{}}')
+  check("the delegate definition is apex's, whatever the config says", (tools[0] as unknown as { description: string }).description.startsWith("Ask the person's OpenCode session"))
+  r.server({ type: "response.created" })
+  r.server({ type: "conversation.item.input_audio_transcription.completed", item_id: "i1", transcript: "enciende la luz del salón" })
+  r.server({ type: "response.output_item.done", item: { type: "function_call", name: "lights", call_id: "t1", arguments: '{"room":"salón","on":true}' } })
+  const d = r.manager.state().delegations
+  check("a custom tool call reaches the plugin with its name and arguments, and the person's words", d.length === 1 && d[0]!.tool?.name === "lights" && JSON.stringify(d[0]!.tool?.arguments) === '{"room":"salón","on":true}' && d[0]!.request === "enciende la luz del salón" && d[0]!.heard === true, d)
+  check("it was acknowledged like a delegation", (r.sent.find((m) => (m.item as { call_id?: string } | undefined)?.call_id === "t1")!.item as { type: string }).type === "function_call_output")
+  r.server({ type: "response.done" })
+  r.server({ type: "response.created" })
+  check("and its result goes back to the call as usual", r.manager.result("t1", "Hecho: luz encendida.") === true)
+  r.server({ type: "response.done" })
+  check("said word for word", /Hecho: luz encendida/.test(JSON.stringify(r.sent.at(-1))))
+  r.server({ type: "response.created" })
+  r.server({ type: "response.done" })
+  r.server({ type: "response.output_item.done", item: { type: "function_call", name: "lights", call_id: "t2", arguments: "not json" } })
+  await wait(60)
+  const raw = r.manager.state().delegations[0]
+  check("arguments that are not JSON go as text; with no words, the request is not the person's", raw?.tool?.arguments === "not json" && raw.heard === false && raw.request === "")
+  r.server({ type: "response.output_item.done", item: { type: "function_call", name: "rm_rf", call_id: "t3", arguments: "{}" } })
+  check("a function that was never offered is refused, not handed over", r.manager.state().delegations.length === 0 && /no such function/.test(JSON.stringify(r.sent.at(-1))))
+  r.server({ type: "response.output_item.done", item: { type: "function_call", name: "mute", call_id: "t4", arguments: "{}" } })
+  check("mute acts on the call itself", r.manager.state().snapshot?.muted === true && r.manager.state().delegations.length === 0)
+  r.server({ type: "response.output_item.done", item: { type: "function_call", name: "mute", call_id: "t5", arguments: '{"muted":false}' } })
+  check("and unmutes", r.manager.state().snapshot?.muted === false)
+  r.server({ type: "response.done" })
+  r.server({ type: "response.output_item.done", item: { type: "function_call", name: "hang_up", call_id: "t6", arguments: "{}" } })
+  check("hang_up says goodbye; the call ends once it was heard", r.sent.some((m) => /Cuelgo por ahora/.test(JSON.stringify(m))) && r.manager.state().snapshot?.phase !== "ended")
+  r.server({ type: "response.created" })
+  r.server({ type: "response.output_audio.delta", delta: Buffer.alloc(960).toString("base64") })
+  r.server({ type: "response.done" })
+  r.advance(3000)
+  await wait(30)
+  check("then it hangs up", r.manager.state().snapshot?.phase === "ended")
+
+  const off = await up("openai-realtime", "en")
+  check("without `tools`, only delegate", updates(off)[0]!.session.tools.map((t) => t.name).join() === "delegate")
+  off.server({ type: "response.output_item.done", item: { type: "function_call", name: "hang_up", call_id: "h1", arguments: "{}" } })
+  check("and a hang_up that was not offered does nothing", off.manager.state().snapshot?.phase !== "ended" && !off.sent.some((m) => /Cuelgo/.test(JSON.stringify(m))))
+  off.manager.stop()
+  const live = await up("openai-live", "en", { tools: { hangUp: true, custom: [{ name: "x", description: "y" }] } })
+  check("GPT-Live has no function calling for client delegation: no tools are sent", !JSON.stringify(live.sent).includes("hang_up") && !JSON.stringify(live.sent).includes('"x"'))
+  live.manager.stop()
+}
+
+console.log("transcription")
+{
+  const r = await up("openai-realtime", "es-ES")
+  check("the transcript is asked for, with the default model and the call's language", JSON.stringify(updates(r)[0]!.session.audio?.input?.transcription) === '{"model":"gpt-transcribe","languages":["es"]}', updates(r)[0]!.session.audio)
+  r.manager.stop()
+  const own = await up("openai-realtime", "es-ES", { transcription: { model: "whisper-1", languages: ["en", "es"] } })
+  check("model and languages are configurable", JSON.stringify(updates(own)[0]!.session.audio?.input?.transcription) === '{"model":"whisper-1","language":"en"}')
+  own.manager.stop()
+  const off = await up("openai-realtime", "es", { transcription: { enabled: false } })
+  check("it can be switched off", updates(off)[0]!.session.audio === undefined)
+  off.manager.stop()
+  const td = await up("openai-realtime", "es", { turnDetection: { type: "server_vad", silenceMs: 800 } })
+  check("turn detection is passed through", JSON.stringify(updates(td)[0]!.session.audio?.input?.turn_detection) === '{"type":"server_vad","silence_duration_ms":800}')
+  td.manager.stop()
+}
+
+console.log("a server that rejects the field")
+{
+  const r = rig("openai-realtime", true, { cfg: { turnDetection: { type: "server_vad" } } })
+  await r.manager.start({ lang: "en" })
+  r.handlers().open()
+  r.server({ type: "session.created" })
+  r.server({ type: "error", error: { code: "unknown_parameter", message: "Unknown parameter: 'session.audio.input.transcription'.", param: "session.audio.input.transcription" } })
+  const all = updates(r)
+  check("the session is sent again once, without transcription (and with the rest)", all.length === 2 && all[1]!.session.audio?.input?.transcription === undefined && all[1]!.session.audio?.input?.turn_detection !== undefined && all[1]!.session.tools[0]!.name === "delegate", all)
+  check("the call goes on, with no error shown", r.manager.state().snapshot?.error === undefined)
+  r.server({ type: "error", error: { code: "invalid_value", message: "nope" } })
+  check("it is retried only once", updates(r).length === 2)
+  await tick()
+  r.frame()!(new Uint8Array(FRAME_BYTES).fill(5))
+  r.server({ type: "session.updated" })
+  r.server({ type: "response.created" })
+  r.server({ type: "response.done" })
+  r.server(delegate("c1", "abre el archivo"))
+  const d = r.manager.state().delegations
+  check("with no transcription there is nothing to wait for", d.length === 1 && d[0]!.heard === false && d[0]!.request === "abre el archivo")
+  r.manager.stop()
+  const t = rig("openai-realtime", true, { cfg: { turnDetection: { type: "semantic_vad" } } })
+  await t.manager.start({ lang: "en" })
+  t.handlers().open()
+  t.server({ type: "session.created" })
+  t.server({ type: "error", error: { code: "invalid_value", message: "Invalid turn_detection", param: "session.audio.input.turn_detection" } })
+  check("an error about turn detection drops that and keeps the transcript", updates(t)[1]!.session.audio?.input?.turn_detection === undefined && updates(t)[1]!.session.audio?.input?.transcription !== undefined)
+  t.manager.stop()
+}
+
+console.log("the person's words")
+{
+  const r = await up("openai-realtime", "es")
+  r.server({ type: "response.created" })
+  r.server({ type: "input_audio_buffer.committed", item_id: "i1" })
+  r.server({ type: "response.output_item.done", item: { type: "function_call", name: "delegate", call_id: "c1", arguments: '{"request":"abre el archivo"}' } })
+  check("a transcript not there yet: the request waits for it", r.manager.state().delegations.length === 0)
+  r.server({ type: "conversation.item.input_audio_transcription.completed", item_id: "i1", transcript: "abre el archivo uno" })
+  const d = r.manager.state().delegations
+  check("and goes at once when it arrives, as the person's own words", d.length === 1 && d[0]!.request === "abre el archivo uno" && d[0]!.heard === true && d[0]!.reading === "abre el archivo", d)
+
+  r.server({ type: "conversation.item.input_audio_transcription.completed", item_id: "i2", transcript: "lista los tests" })
+  r.server({ type: "response.output_item.done", item: { type: "function_call", name: "delegate", call_id: "c2", arguments: '{"request":"lista los tests"}' } })
+  const now = r.manager.state().delegations
+  check("words already there: no wait at all", now.length === 1 && now[0]!.heard === true && now[0]!.reading === undefined)
+
+  r.server({ type: "input_audio_buffer.committed", item_id: "i3" })
+  r.server({ type: "response.output_item.done", item: { type: "function_call", name: "delegate", call_id: "c3", arguments: '{"request":"borra dist"}' } })
+  check("a transcript that never comes: it waits, bounded", r.manager.state().delegations.length === 0)
+  await wait(80)
+  const late = r.manager.state().delegations
+  check("then goes with the model's wording and is marked as only that", late.length === 1 && late[0]!.request === "borra dist" && late[0]!.heard === false, late)
+
+  r.server({ type: "input_audio_buffer.committed", item_id: "i4" })
+  r.server({ type: "response.output_item.done", item: { type: "function_call", name: "delegate", call_id: "c4", arguments: '{"request":"sí"}' } })
+  r.server({ type: "conversation.item.input_audio_transcription.failed", item_id: "i4", error: { message: "x" } })
+  const failed = r.manager.state().delegations
+  check("a failed transcript releases it at once, as the reading only", failed.length === 1 && failed[0]!.heard === false && failed[0]!.request === "sí", failed)
+
+  r.server({ type: "response.output_item.done", item: { type: "function_call", name: "delegate", call_id: "c5", arguments: '{"request":"mira la pagina"}' } })
+  r.server({ type: "conversation.item.input_audio_transcription.completed", item_id: "i5", transcript: "mira la página" })
+  check("words that arrive after a delegation made with no commit seen are caught too", r.manager.state().delegations[0]?.request === "mira la página")
+  r.manager.stop()
+
+  const live = await up("openai-live", "en")
+  live.server({ type: "session.delegation.created", delegation: { id: "d1", target: "client" } })
+  check("GPT-Live: nothing heard yet, so it waits a moment", live.manager.state().delegations.length === 0)
+  live.server({ type: "session.input_transcript.delta", delta: "open the " })
+  live.server({ type: "session.input_transcript.delta", delta: "file" })
+  await wait(60)
+  const ld = live.manager.state().delegations
+  check("GPT-Live: the words that came after the event are the request, once its stream pauses", ld.length === 1 && ld[0]!.request === "open the file" && ld[0]!.heard === true, ld)
+  live.server({ type: "session.input_transcript.delta", delta: "now" })
+  live.server({ type: "session.delegation.created", delegation: { id: "d2", target: "client" } })
+  check("GPT-Live: words already there go at once", live.manager.state().delegations[0]?.request === "now")
+  live.manager.stop()
 }
 
 console.log(`\n${passed} ✓ · ${failed} ✗`)
