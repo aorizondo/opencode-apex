@@ -1,5 +1,5 @@
 /**
- * `core/voice/stream.ts` — streaming read-aloud (2.4.33): the sound starts while the audio is still being made.
+ * `core/voice/stream.ts` — streaming read-aloud (2.4.34): the sound starts while the audio is still being made.
  *
  * OpenCode's speech route streams the bytes as the provider makes them. The window plays them through `Audio.PlayFileAsync`
  * with a URL, which on Linux is `ffplay` (it plays while it downloads). apex serves one read as one live WAV at a loopback
