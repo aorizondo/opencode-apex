@@ -5,6 +5,10 @@ the swarm roles (`build`, `plan`, `explore`, …) and an internal deny-all runne
 and permissions ship as optimal defaults. You keep control: replace the prompt, append to it, or add
 permission rules. Nothing is locked.
 
+Since 2.5.0-beta.1 the careful permissions come with the plugin (`swarm.safeDefaults`, on by default): swarm agents ask before
+`external_directory`, destructive shell commands and MCP tools that write, and the advisor decides. A rule of yours aimed at the
+thing (`"rm -rf node_modules": "allow"`) wins; `"swarm": { "safeDefaults": false }` restores 2.4. See [SWARM.md](SWARM.md).
+
 ## Replace a prompt: OpenCode's `system`
 
 Replacing an agent's prompt is OpenCode's job. In `opencode.json`, set the agent's native `system`:

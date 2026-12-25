@@ -602,7 +602,7 @@ Since 2.4.11. Full guide: [LIVE-OUTPUT.md](LIVE-OUTPUT.md).
 "shell": { "unbuffer": true, "liveOutput": { "autoOpen": false } }
 ```
 
-## Workbench (experimental)
+## Workbench
 
 On by default since 2.5.0-beta.1 (`workbench.enabled`); what is still experimental (voice, embeddings, unattended proposals) has its own option. Guide: [WORKBENCH.md](WORKBENCH.md);
 design: [design/WORKBENCH.md](design/WORKBENCH.md).
