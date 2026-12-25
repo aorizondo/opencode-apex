@@ -9,6 +9,7 @@ import { COMMON, GROUPS, JSON_KEYS, LONG_TEXT_KEYS, CHAT_MODEL_KEYS, VOICE_MODEL
 import { GROUP_TEXT, KEY_TEXT, helpOf, localeOf, titleOf, word } from "../gui/settings-text.js"
 import {
   changeFor,
+  draftOf,
   fieldKindOf,
   groupViews,
   isChanged,
@@ -18,6 +19,7 @@ import {
   rowLine,
   searchEntries,
   stagedChanges,
+  untouchedDrafts,
   valueText,
   type SettingRow,
 } from "../gui/settings-model.js"
@@ -114,6 +116,10 @@ console.log("controls")
 console.log("staged changes")
 {
   const some = [row("grants.enabled"), row("grants.ttlDays"), row("voice.call.silenceSeconds"), row("cred.kdbx.password"), asSet(row("plan.minSteps"), 5), row("plan.bar")]
+  const before = [row("grants.ttlDays"), row("advisor.conversationMessages")]
+  const after = [{ ...before[0]!, value: 7, origin: "opencode.json (global)" }, { ...before[1]!, value: 9, origin: "opencode.json (global)" }]
+  const drafts = new Map([["grants.ttlDays", draftOf(before[0]!)], ["advisor.conversationMessages", "6"]])
+  check("the file changed: an untouched field takes the new value, a typed one stays", JSON.stringify(untouchedDrafts(before as never, after as never, drafts)) === '["grants.ttlDays"]')
   const none = stagedChanges(some, new Map(), new Map([["grants.ttlDays", "14"]]), new Map())
   check("text equal to the current value is not a change", none.changes.length === 0 && none.invalid.size === 0)
   const staged = stagedChanges(

@@ -763,6 +763,17 @@ export interface Staged {
   readonly invalid: ReadonlyMap<string, string>
 }
 
+/** Fields whose row changed in the file and whose text is still the old value: nobody typed in them, so they take the new one. */
+export function untouchedDrafts(before: readonly SettingRow[], after: readonly SettingRow[], texts: ReadonlyMap<string, string>): string[] {
+  const now = new Map(after.map((row) => [row.path, row]))
+  return before.flatMap((row) => {
+    const text = texts.get(row.path)
+    const next = now.get(row.path)
+    if (text === undefined || next === undefined || row.secret) return []
+    return text === draftOf(row) && draftOf(next) !== text ? [row.path] : []
+  })
+}
+
 /**
  * What the person has changed on the page and not applied yet: choices (`picks`: a switch, a select, a picked model, null to
  * reset), typed text (`texts`, only for rows with a field) and keyed-secret entries. A value that equals what the row
