@@ -5,6 +5,19 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.31] — 2026-12-25
+
+### Added
+- **The voice model's whole prompt can be replaced.** `voice.call.prompt` (text or `file:/path`) replaces apex's own; `voice.call.instructions` still appends and works as before. docs/CONFIG.md says what a prompt must still do (pass work on with `delegate`) and carries the built-in prompts to start from. A prompt that never mentions `delegate` is warned about once.
+- **Tools of the voice model.** `delegate` is always there and cannot be replaced. `voice.call.tools.hangUp` and `.mute` give it functions that act on the call itself; `voice.call.tools.custom` defines your own (name, description, JSON Schema). A call to a custom tool is handed over like a delegation, naming the tool and its arguments, so the brain (or the session) decides what it means; apex never runs anything from a tool definition. Realtime only: GPT-Live's client delegation has no function calling.
+- `voice.call.turnDetection` (`type`, `silenceMs`), passed through to Realtime's `audio.input.turn_detection`.
+- All new keys that change what is sent or what the call may do are global-config only, like `voice.call.model`.
+
+### Fixed
+- **The person's words did not reach apex with OpenAI's Realtime API.** apex never asked for the transcript of the speech (`session.audio.input.transcription`), which Realtime only makes when asked: `heard` stayed empty and a request carried only the voice model's wording. It is asked for now (`voice.call.transcription`: model `gpt-transcribe`, the language of the window as hint). A server that refuses the field gets the session again once, without it.
+- The transcript is made apart from the model's answer and can arrive after the function call: a request now waits for it, at most 1.5 seconds and only while it is not there yet.
+- **A permission is never allowed on the voice model's reading alone.** Each request now carries whether it is the person's own transcribed words; with only the reading, the brain is told so and a permission or a question can only be answered on the screen.
+
 ## [2.4.28] — 2026-12-25
 
 ### Added

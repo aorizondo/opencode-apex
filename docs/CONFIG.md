@@ -655,6 +655,15 @@ ignored with a warning.
 | `voice.call.model` | `"openai/gpt-realtime-2.1"` | **Global config only.** The voice model, `providerID/modelID`, declared in `opencode.json` with a `realtime` protocol (`openai-realtime` or `openai-live`). The daemon reads its `settings.baseURL` and `headers.Authorization` from that file; the key is never in apex's config and never reaches the window. |
 | `voice.call.voice` | unset | Voice name the server takes. |
 | `voice.call.instructions` | unset | Extra instructions after apex's own. |
+| `voice.call.prompt` | unset | **Global config only.** The voice model's WHOLE prompt, replacing apex's own: text, or `file:/path` (`~` allowed; a file that cannot be read leaves apex's prompt in place). `instructions` still follows it. It must still tell the model to call `delegate`: see [Voice call prompt and tools](#voice-call-prompt-and-tools). A prompt that never says `delegate` is warned about once in the daemon's log. |
+| `voice.call.tools.hangUp` | `false` | **Global config only.** Gives the voice model a `hang_up` function: it says goodbye and the call ends when it has been heard. Realtime only. |
+| `voice.call.tools.mute` | `false` | **Global config only.** Gives the voice model a `mute` function (`{ muted }`, default true) for your microphone. You unmute from the window. Realtime only. |
+| `voice.call.tools.custom` | `[]` | **Global config only.** Your own functions for the voice model, up to 12: `{ name, description, parameters }`, `parameters` a JSON Schema object. A call to one is handed over like a delegation (to the brain, or to the session when there is none) as a request that names the tool and its arguments; apex never runs anything from the definition. The result returns to the call as usual. `delegate`, `hang_up` and `mute` cannot be used as names. Realtime only. |
+| `voice.call.transcription.enabled` | `true` | **Global config only.** Ask the voice server for the transcript of what you say (`session.audio.input.transcription`). Without it OpenAI's Realtime API sends none, and a request would carry only the voice model's own wording. A server that refuses the field gets the session again without it. |
+| `voice.call.transcription.model` | `"gpt-transcribe"` | **Global config only.** The transcription model. `gpt-transcribe` and `gpt-live-transcribe` take a list of languages; older ones (`whisper-1`, `gpt-4o-transcribe`) take the first as a single `language`. |
+| `voice.call.transcription.languages` | unset | **Global config only.** Expected spoken languages as ISO codes, e.g. `["es", "en"]`. Unset: the language of the window. `[]`: no hint. |
+| `voice.call.turnDetection.type` | unset | **Global config only.** `server_vad` or `semantic_vad`, passed to the server as `audio.input.turn_detection` (Realtime). Unset: the server's default. |
+| `voice.call.turnDetection.silenceMs` | unset | **Global config only.** Silence that ends your turn, 100 to 5000, sent as `silence_duration_ms` with `server_vad`. |
 | `voice.call.brain.enabled` | `true` | **Global config only.** A second, fast model decides what to do with what you say: asks, refuses, rewords, sends it to a session, opens another one, changes a model, answers a permission after your yes, hangs up. It can work with up to 6 sessions at once, chain steps that depend on a result (at most 6 per request) and follow a session that was already running. Off: requests go straight to the session. |
 | `voice.call.brain.model` | `"tier:fast"` | **Global config only.** `tier:<level>`, `providerID/modelID`, or a list in order. |
 | `voice.call.silenceSeconds` | `30` | Silence after which the call asks whether you are there; the same time later it warns, and up to 15 seconds after that it hangs up. `0`: never. |
@@ -662,6 +671,89 @@ ignored with a warning.
 | `voice.call.source` | unset | **Global config only.** Microphone source (`pactl list short sources`), used as it is. Unset: the default one, with echo cancellation during the call. |
 | `voice.maxSeconds` | `60` | Longest dictation clip. The plugin RPC caps clips at 24 s, so higher values are clamped. |
 | `notifications.quietAgents` | `["apex-advisor", "apex-librarian"]` | **Global config only.** Agents whose sessions send no push (attention notices still go out). Their sessions are not archived; only apex's own advisor and librarian sessions are archived after their pass. |
+
+### Voice call prompt and tools
+
+The voice model of a call is ears and mouth: it can do nothing but pass work on with the `delegate` function (and, if you switch them on, the extra functions below). Everything else — files, commands, facts about the project — happens in the session.
+
+**Prompt.** `voice.call.prompt` replaces apex's prompt completely; `voice.call.instructions` is the lighter way to only add text. A custom prompt must still:
+
+- tell the model that it sees and can do nothing by itself, and that it reaches the session with the `delegate` function (without that the call cannot do anything; apex warns once if the prompt never says `delegate`);
+- say that a request goes to `delegate` at once and without preamble, and that it must not state facts it was not given;
+- keep what is said short and free of markdown: it is heard, not read.
+
+`delegate` itself is always offered to the model, whatever the prompt or the tools say. With the call's brain on (`voice.call.brain.enabled`), the prompt must send *everything* the person says to `delegate`, short answers like "yes" included, because the brain decides. The built-in prompts, as a starting point (the first one is used without the brain, the second with it; the language of the window picks the Spanish version):
+
+```text
+You are the voice of the person's OpenCode session, on a call. What you write is heard, nobody reads it: write the way people talk.
+
+How you talk:
+- In the language the person speaks, one or two short, natural sentences. Then stop and listen.
+- Words only. No markdown, lists, symbols, code, paths, web addresses or emojis.
+- Say numbers, units and acronyms the way they are spoken: "ninety degrees", "eight gigs", "ten percent".
+- If there is a lot to tell, say what matters most and ask whether they want the rest.
+
+What you do:
+- You see nothing and can do nothing: not the project, the files, the computer, the time or the internet. The session can, and you reach it with the delegate function.
+- If they ask to do, look at, check, search or explain something, call delegate at once, saying nothing first and asking for no details: the session knows them. When in doubt, delegate.
+- Answer yourself only greetings, thanks and small talk, or when they ask you to repeat what was said.
+- Never say that you will do something, that you cannot, or how something is, without having called delegate.
+- Every new question about a fact is another delegate, even if it is like the one before. A number the session did not give you is a lie.
+
+Examples:
+"How are the tests going?" → delegate
+"Delete that file" → delegate
+"What does this function do?" → delegate
+"What day is it?" → delegate
+"And the other one?", "and now?" → delegate
+"Hi, can you hear me?" → "Yes, I hear you. Go ahead."
+"Thanks" → "You're welcome."
+```
+
+```text
+You are the voice of a call. You listen to the person and pass it on to the one who decides, with the delegate function. You do not decide, you know nothing about the work and you can do nothing.
+
+- Everything the person says goes to delegate, at once and saying nothing first: requests, questions, doubts, and also short answers such as "yes", "no", "the second one", "wait" or "hang up".
+- You answer yourself only a bare greeting, in a few words, or when they ask you to repeat the last thing you said.
+- Talk in the language the person speaks, in short, natural sentences. No markdown, lists, symbols or emojis.
+- Never say that you will do something and never give a fact of your own.
+
+Examples:
+"How are the tests going?" → delegate
+"Yes, go ahead" → delegate
+"No, the other one" → delegate
+"That's all, hang up" → delegate
+"Hello" → "Hi, go ahead."
+```
+
+```jsonc
+{ "voice": { "call": { "prompt": "file:~/.config/opencode/call-prompt.txt", "instructions": "Call me Antonio." } } }
+```
+
+**Tools.** Realtime only: GPT-Live's client delegation has no function calling (the delegation event carries no tool name or arguments, and its custom tools belong to Responses delegation, which hands work to an OpenAI model instead of your session), so with a `openai-live` model `tools` is ignored. `hang_up` and `mute` act on the call itself. A custom tool is only a name, a description and a schema: when the model calls it, the request reaches the brain (or the session) as *the voice model called the tool "name" with arguments {…}*, together with what the person said, and what that means is decided there.
+
+```jsonc
+{
+  "voice": {
+    "call": {
+      "tools": {
+        "hangUp": true,
+        "custom": [
+          {
+            "name": "set_reminder",
+            "description": "Remember something for later, when the person asks for a reminder.",
+            "parameters": { "type": "object", "properties": { "what": { "type": "string" }, "when": { "type": "string" } }, "required": ["what"] }
+          }
+        ]
+      },
+      "transcription": { "model": "gpt-transcribe", "languages": ["es", "en"] },
+      "turnDetection": { "type": "server_vad", "silenceMs": 700 }
+    }
+  }
+}
+```
+
+**Your words.** Each request carries whether it is *your own transcribed words* or only the voice model's reading of them. With only the reading (no transcript came through), the brain is told so and a permission is never allowed by voice: it must be answered on the screen. A transcript is made apart from the model's answer and can arrive after the function call, so a request waits for it up to 1.5 seconds, and only when it is not there yet. GPT-Live always sends transcripts; `transcription` and `turnDetection` are not sent to it (its session start has no such fields; it has `speech_eagerness`, which apex does not expose).
 
 ### Swarm children (the stuck watcher)
 
