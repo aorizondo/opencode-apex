@@ -5,7 +5,7 @@
  * Run: bun test/wb-voice-call-rpc.test.ts
  */
 import type { Brain, TurnResult } from "../core/voice-call-brain.js"
-import { createCallHandlers, WINDOW_GONE_MS, type SessionPort } from "../core/wb-voice-call-rpc"
+import { createCallHandlers, MAX_STEPS, WINDOW_GONE_MS, type SessionPort } from "../core/wb-voice-call-rpc"
 import type { CallDaemonPort } from "../core/voice-call-client"
 import type { CallSnapshot } from "../core/voice/call"
 
@@ -192,15 +192,15 @@ console.log("a brain in between")
   const wait = async () => { for (let i = 0; i < 40; i++) { await call(r, "call.state"); await new Promise((d) => setTimeout(d, 2)) } }
   const notes: string[] = []
   let closed = false
-  let answer: TurnResult | null = { say: "Le pido que lo mire.", sent: [{ sessionID: "ses_2", directory: "/otra", text: "Mira los tests" }], hangUp: false }
+  let answer: TurnResult | null = { say: "Le pido que lo mire.", sent: [{ sessionID: "ses_2", directory: "/otra", title: "Pagos", text: "Mira los tests" }], hangUp: false }
   let question: string | null = "¿Lo permito?"
-  const brain: Brain = { turn: async () => answer, asks: async () => { const q = question; question = null; return q }, note: (l) => void notes.push(l), close: () => void (closed = true) }
+  const brain: Brain = { turn: async () => answer, asks: async () => { const q = question; question = null; return q }, resume: async () => null, done: (_s, l) => void notes.push(l), close: () => void (closed = true) }
   const r = rig({ brain, busyTurns: 4 })
   await r.handlers["call.start"]!({ sessionID: "ses_1", directory: "/w", lang: "es" } as never)
   r.queue("d1", "mira los tes")
   await wait()
   const spoken = r.posts.filter((p) => p.action === "say" || p.action === "result").map((p) => `${p.action}:${p.body.text}`)
-  check("the brain's words, then the session's question, then the answer", spoken[0] === "say:Le pido que lo mire." && spoken[1] === "say:¿Lo permito?" && spoken[2]!.startsWith("result:Hay tres archivos."), spoken)
+  check("the brain's words, then the session's question, then the answer", spoken[0] === "say:Le pido que lo mire." && spoken[1] === "say:¿Lo permito?" && spoken[2]!.startsWith("result:De la sesión Pagos: Hay tres archivos."), spoken)
   check("the work went where the brain said, as it wrote it", r.prompts.length === 1 && r.prompts[0]!.sessionID === "ses_2" && r.prompts[0]!.directory === "/otra" && r.prompts[0]!.text.includes("Mira los tests"))
   check("the brain knows the answer the person heard", notes.length === 1 && notes[0]!.includes("Hay tres archivos"))
   answer = null
@@ -214,6 +214,81 @@ console.log("a brain in between")
   await r.handlers["call.stop"]!({} as never)
   await wait()
   check("the brain goes away with the call", closed)
+}
+
+console.log("several sessions")
+{
+  /** Each session answers after its own number of reads; `long` ones push the request out of the messages read. */
+  const orchestra = (turns: TurnResult[], reads: Record<string, number>, long: string[] = []) => {
+    let clock = 0
+    let ended = false
+    let closed = 0
+    const queue = [{ id: "d1", request: "todo" }]
+    const posts: string[] = []
+    const prompts: Record<string, string[]> = {}
+    const seen: Record<string, number> = {}
+    const done: string[] = []
+    const plans: string[] = []
+    const brain: Brain = { turn: async () => turns.shift() ?? null, resume: async (then) => (plans.push(then), turns.shift() ?? null), done: (s, t, told) => void done.push(`${s}:${told}:${t}`), asks: async () => null, close: () => void closed++ }
+    const over = (s: string) => (seen[s] ?? 0) > (reads[s] ?? 0)
+    const handlers = createCallHandlers({
+      config: () => ({ enabled: true, call: { enabled: true, model: "openai/m" } }) as never,
+      daemon: { async post(action: string, body: Record<string, unknown>) {
+        if (action === "state") return { snapshot: snap(ended ? "ended" : "listening"), delegations: queue.splice(0) } as never
+        if (action !== "start") posts.push(`${action}:${body.text ?? ""}`)
+        if (action === "stop" || action === "bye") ended = true
+        return { ok: true } as never
+      } } as CallDaemonPort,
+      session: {
+        prompt: async (s, _d, text) => ((prompts[s] ??= []).push(text), (seen[s] = 0), true),
+        async messages(s) {
+          seen[s] = (seen[s] ?? 0) + 1
+          const answer = { type: "assistant", content: [{ type: "text", text: `Fin de ${s}.` }] }
+          const lost = long.includes(s) && (seen[s]! > 2 || !prompts[s])
+          return [...(lost ? [] : [{ type: "user", text: prompts[s]!.at(-1) }]), ...(over(s) ? [answer, ...(lost ? [] : [{ type: "idle" }])] : [{ type: "assistant", content: [{ type: "tool", name: "shell", state: { status: "running" } }] }])]
+        },
+        working: async (s) => !over(s),
+      },
+      brain: () => brain,
+      resolve: () => ({ ok: true, target: { ref: "openai/m", name: "M", protocol: "openai-realtime", model: "m", url: "ws://h", authorization: "" } }),
+      now: () => clock,
+      sleep: async (ms) => { clock += ms; await new Promise((r) => setTimeout(r, 0)) },
+    })
+    const go = async (n = 150) => { for (let i = 0; i < n; i++) { await handlers["call.state"]!({} as never); await new Promise((d) => setTimeout(d, 1)) } }
+    return { handlers, posts, prompts, done, plans, go, closed: () => closed, start: () => handlers["call.start"]!({ sessionID: "ses_1", directory: "/w", lang: "es" } as never), heard: () => posts.filter((p) => /^(say|result|bye):/.test(p)) }
+  }
+  const to = (sessionID: string, title: string, text = "x", watch = false) => ({ sessionID, directory: "/w", title, text, ...(watch ? { watch } : {}) })
+
+  const both = orchestra([{ say: "Van las dos.", sent: [to("ses_1", "Api"), to("ses_2", "Web")], hangUp: false }], { ses_1: 6, ses_2: 2 })
+  await both.start(); await both.go()
+  check("both work at once and each result says whose it is, in the order they end", both.heard().join("|") === "say:Van las dos.|say:De la sesión Web: Fin de ses_2.|result:De la sesión Api: Fin de ses_1.", both.heard())
+
+  const chain = orchestra([{ say: "Empiezo por la api.", sent: [to("ses_1", "Api")], hangUp: false, then: "luego la web" }, { say: "", sent: [to("ses_2", "Web")], hangUp: false }], { ses_1: 2, ses_2: 2 })
+  await chain.start(); await chain.go()
+  check("a plan: the first result goes to the brain, not to the person", chain.done[0] === "ses_1:false:Fin de ses_1." && chain.plans[0] === "luego la web" && chain.heard().join("|") === "say:Empiezo por la api.|result:De la sesión Web: Fin de ses_2.", chain.heard())
+
+  const mute = orchestra([{ say: "", sent: [to("ses_1", "Api")], hangUp: false, then: "luego la web" }], { ses_1: 2 })
+  await mute.start(); await mute.go()
+  check("no next step from the brain: the person hears the result anyway", mute.heard().join("|") === "result:Fin de ses_1.", mute.heard())
+
+  const endless = orchestra(Array.from({ length: 20 }, () => ({ say: "", sent: [to("ses_1", "Api")], hangUp: false, then: "otra vez" })), { ses_1: 1 })
+  await endless.start(); await endless.go(400)
+  check("a plan that never ends is cut", endless.plans.length === MAX_STEPS && endless.heard().length === 1, [endless.plans.length, endless.heard()])
+
+  const hung = orchestra([{ say: "", sent: [to("ses_1", "Api")], hangUp: false, then: "luego la web" }, { say: "Voy con la web.", sent: [to("ses_2", "Web", "Publica")], hangUp: false }], { ses_1: 60, ses_2: 1 })
+  await hung.start(); await hung.go(20)
+  await hung.handlers["call.stop"]!({} as never); await hung.go(20)
+  check("hanging up does not end the brain while a plan has steps left", hung.closed() === 0)
+  await hung.go(150)
+  check("the plan goes on in silence, then the brain goes away", hung.prompts.ses_2?.length === 1 && hung.closed() >= 1 && hung.heard().length === 0, [hung.prompts, hung.closed(), hung.heard()])
+
+  const far = orchestra([{ say: "", sent: [to("ses_1", "Api")], hangUp: false }], { ses_1: 8 }, ["ses_1"])
+  await far.start(); await far.go()
+  check("a job so long that its request scrolled away still ends", far.heard().join("|") === "result:Fin de ses_1.", far.heard())
+
+  const eye = orchestra([{ say: "Te aviso.", sent: [to("ses_3", "Pagos", "", true)], hangUp: false }], { ses_3: 4 }, ["ses_3"])
+  await eye.start(); await eye.go()
+  check("a session that was already working is followed without writing to it", eye.prompts.ses_3 === undefined && eye.heard().at(-1) === "result:De la sesión Pagos: Fin de ses_3.", eye.heard())
 }
 
 console.log("the window is gone")

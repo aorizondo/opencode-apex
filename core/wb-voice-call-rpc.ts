@@ -8,16 +8,18 @@
  *
  * Delegation: when the voice model hands work over, the request goes to the OpenCode session of the call as a user prompt
  * (the same endpoint the prompt box uses: a busy session queues it, nothing is interrupted), and the session's last
- * answer, shortened to be spoken, goes back to the call. What the voice model says is only ever a prompt to that one session:
- * permissions, tools and approvals are the session's own, so nothing is bypassed. At most one call at a time.
+ * answer, shortened to be spoken, goes back to the call. With a brain (core/voice-call-brain.ts) the work may go to several
+ * sessions at once, follow one that was already running, and go on in steps (`then`): a step's results return to the brain,
+ * which sends the next one. What is said on the call is only ever a prompt to a session: permissions, tools and approvals are
+ * the session's own, so nothing is bypassed. At most one call at a time.
  */
 
 import type { ApexConfig } from "./config.js"
 import { serverJson } from "./ui-server.js"
-import { createBrain, liveBrainServer, type Brain } from "./voice-call-brain.js"
+import { activeSessions, createBrain, liveBrainServer, type Brain, type Sent, type TurnResult } from "./voice-call-brain.js"
 import { callDaemonPort, type CallDaemonPort } from "./voice-call-client.js"
-import { failureSpeech, messagesOf, progressOf, RESULT_SPEECH_MAX, settled, type CallSnapshot } from "./voice/call.js"
-import { doingOf, promptOf, speechOf, WAIT_FIRST_MS, waitGap, waitLine, type Doing } from "./voice/spoken.js"
+import { failureSpeech, lastSaid, messagesOf, progressOf, RESULT_SPEECH_MAX, settled, type CallSnapshot } from "./voice/call.js"
+import { doingOf, fromSession, promptOf, speechOf, WAIT_FIRST_MS, waitGap, waitLine, type Doing } from "./voice/spoken.js"
 import { publicTarget, resolveCallTarget, type ResolveResult } from "./voice/call-config.js"
 import { APEX_VERSION } from "./version.js"
 import type { EmptyInput, WbHandlers } from "./workbench-rpc.js"
@@ -32,6 +34,10 @@ const POLL_MS = 1500
 const PERMISSION_AFTER_MS = 3000
 /** A delegation waits for the session up to this long (a queued prompt waits for the one running). */
 const DELEGATION_MAX_MS = 30 * 60_000
+/** Steps the brain may take on its own after one request of the person: a plan that never ends spends money. */
+export const MAX_STEPS = 6
+/** With several sessions at work, at least this long between two wait lines for each of them. */
+const WAIT_APART_MS = 10_000
 
 /** What the session is asked and read through. `directory` places the request in the right OpenCode location. */
 export interface SessionPort {
@@ -41,6 +47,8 @@ export interface SessionPort {
   messages(sessionID: string, directory: string): Promise<unknown>
   /** The session waits for the person's permission. */
   waiting?(sessionID: string, directory: string): Promise<boolean>
+  /** The session is running a turn. Null: unknown. */
+  working?(sessionID: string, directory: string): Promise<boolean | null>
 }
 
 export interface CallRpcDeps {
@@ -71,6 +79,12 @@ export interface Running {
   /** The window read the ended state. */
   seenEnded: boolean
   brain?: Brain
+  /** Pieces of work followed right now, in every session. */
+  busy: number
+  /** Plans with steps left: they go on after hanging up, in silence. */
+  plans: number
+  /** No wait line before this, when several sessions work. */
+  quietUntil: number
 }
 
 type Reply = Record<string, unknown>
@@ -89,36 +103,70 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
     const turn = call.brain ? await call.brain.turn(request, reading ?? "").catch(() => null) : null
     if (call.stopped) return
     if (!turn) {
-      const spoken = await follow(call, id, call.sessionID, call.directory, promptOf(request, call.lang, reading))
+      const spoken = await follow(call, id, { sessionID: call.sessionID, directory: call.directory, title: "", text: request }, false, reading)
       if (!call.stopped) await deps.daemon.post("result", { id, text: spoken }, false)
       return
     }
-    if (turn.hangUp) {
-      await deps.daemon.post("bye", { text: turn.say }, false)
-      return
+    await carryOut(call, id, turn)
+  }
+
+  /** Words for the call. Never after it ended: another call may be running by then. */
+  async function tell(call: Running, action: "say" | "result" | "bye", id: string, text: string): Promise<void> {
+    if (!call.stopped && (text !== "" || action !== "say")) await deps.daemon.post(action, action === "bye" ? { text } : { id, text }, false)
+  }
+
+  /** What the brain decided: its work is followed and read out, or handed back to it when it had a plan. */
+  async function carryOut(call: Running, id: string, first: TurnResult): Promise<void> {
+    let turn = first
+    for (let step = 1; ; step++) {
+      if (turn.hangUp && turn.sent.length === 0) return tell(call, "bye", id, turn.say)
+      if (turn.sent.length === 0) return tell(call, "result", id, turn.say)
+      const plan = step <= MAX_STEPS ? turn.then : undefined
+      // Goodbye with work just sent: it goes on in its sessions.
+      await tell(call, turn.hangUp ? "bye" : "say", id, turn.say)
+      if (plan !== undefined) call.plans++
+      let next: TurnResult | null = null
+      let results: string[]
+      try {
+        results = await followAll(call, id, turn.sent, plan !== undefined)
+        if (plan !== undefined) next = (await call.brain?.resume(plan).catch(() => null)) ?? null
+      } finally {
+        if (plan !== undefined) call.plans--
+        if (call.stopped && call.plans === 0) call.brain?.close()
+      }
+      if (plan === undefined) return
+      // The brain gave no next step: the person still hears what came back.
+      if (!next) return tell(call, "result", id, results.join(" "))
+      turn = next
     }
-    if (turn.sent.length === 0) {
-      await deps.daemon.post("result", { id, text: turn.say }, false)
-      return
-    }
-    if (turn.say !== "") await deps.daemon.post("say", { text: turn.say }, false)
-    let left = turn.sent.length
-    await Promise.all(
-      turn.sent.map(async (work) => {
-        const spoken = await follow(call, id, work.sessionID, work.directory, promptOf(work.text, call.lang))
-        call.brain?.note(`[result] session ${work.sessionID}, already told to the person: ${spoken}`)
+  }
+
+  /** Follows every piece of work. `kept`: the brain hears the results, not the person. */
+  async function followAll(call: Running, id: string, sent: readonly Sent[], kept: boolean): Promise<string[]> {
+    let left = sent.length
+    return Promise.all(
+      sent.map(async (work) => {
+        const named = sent.length > 1 || call.busy > 1 || work.sessionID !== call.sessionID
+        const spoken = await follow(call, id, work, kept)
+        const line = named ? fromSession(call.lang, work.title, spoken) : spoken
+        call.brain?.done(work.sessionID, spoken, !kept && !call.stopped)
         left--
         // The request stays open until its last piece of work is back.
-        if (!call.stopped) await deps.daemon.post(left === 0 ? "result" : "say", { id, text: spoken }, false)
+        if (!kept) await tell(call, left === 0 ? "result" : "say", id, line)
+        return line
       }),
     )
   }
 
   /** Sends a prompt to a session and waits for its answer, spoken form; a failure becomes a short spoken apology. */
-  async function follow(call: Running, id: string, sessionID: string, directory: string, text: string): Promise<string> {
+  async function follow(call: Running, id: string, work: Sent, kept: boolean, reading?: string): Promise<string> {
+    const { sessionID, directory } = work
+    const text = promptOf(work.text, call.lang, reading)
     let spoken = failureSpeech(call.lang)
+    let found = work.watch === true
+    call.busy++
     try {
-      if (await deps.session.prompt(sessionID, directory, text)) {
+      if (work.watch || (await deps.session.prompt(sessionID, directory, text))) {
         const began = deps.now()
         const until = began + DELEGATION_MAX_MS
         let next = began + WAIT_FIRST_MS
@@ -126,9 +174,16 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
         let before: Doing | undefined
         let last = ""
         let unchanged = 0
-        while (!call.stopped && deps.now() < until) {
+        while ((!call.stopped || kept) && deps.now() < until) {
           await deps.sleep(POLL_MS)
-          const progress = progressOf(messagesOf(await deps.session.messages(sessionID, directory)), text)
+          const messages = messagesOf(await deps.session.messages(sessionID, directory))
+          const progress = progressOf(messages, text)
+          // Followed only, or so long that the request is no longer among the messages read: over when the session stops.
+          if (found && !progress.found && (await deps.session.working?.(sessionID, directory)) === false) {
+            spoken = speechOf(lastSaid(messagesOf(await deps.session.messages(sessionID, directory))), RESULT_SPEECH_MAX, call.lang) || spoken
+            break
+          }
+          found ||= progress.found
           unchanged = progress.text === last ? unchanged + 1 : 0
           last = progress.text
           if (settled(progress, unchanged)) {
@@ -145,17 +200,20 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
             continue
           }
           const asks = (await deps.session.waiting?.(sessionID, directory)) === true
-          if (deps.now() < next && !(asks && before !== "permission")) continue
-          const doing: Doing = asks ? "permission" : !progress.found ? "queued" : progress.tool === "" ? "thinking" : doingOf(progress.tool)
+          if (!(asks && before !== "permission") && (deps.now() < next || deps.now() < call.quietUntil)) continue
+          const doing: Doing = asks ? "permission" : !found ? "queued" : progress.tool === "" ? "thinking" : doingOf(progress.tool)
           const reply = await deps.daemon.post<{ ok?: boolean }>("progress", { id, text: waitLine(call.lang, doing, said, before) }, false)
           if (reply?.ok !== true) continue
-          next = deps.now() + waitGap(said)
+          next = deps.now() + waitGap(said) * call.busy
+          if (call.busy > 1) call.quietUntil = deps.now() + WAIT_APART_MS
           said++
           before = doing
         }
       }
     } catch {
       // the fixed apology stands
+    } finally {
+      call.busy--
     }
     return spoken
   }
@@ -183,7 +241,7 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
       }
       await deps.sleep(PUMP_MS)
     }
-    call.brain?.close()
+    if (call.plans === 0) call.brain?.close()
     if (store.running === call && call.snapshot?.phase === "ended") {
       // Keep the ended state readable until the window has seen it, then forget the call.
       const seenBy = deps.now() + 5000
@@ -210,7 +268,7 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
       const reply = await deps.daemon.post<{ ok?: boolean; error?: string; code?: string }>("start", { lang }, true)
       if (!reply) return fail("daemon", "The apex daemon is not available.")
       if (reply.ok !== true) return fail(reply.code ?? "failed", reply.error ?? "The call could not start.")
-      const call: Running = { sessionID, directory: typeof input?.directory === "string" ? input.directory : "", lang, lastSeen: deps.now(), snapshot: null, stopped: false, seenEnded: false }
+      const call: Running = { sessionID, directory: typeof input?.directory === "string" ? input.directory : "", lang, lastSeen: deps.now(), snapshot: null, stopped: false, seenEnded: false, busy: 0, plans: 0, quietUntil: 0 }
       call.brain = deps.brain?.({ sessionID, directory: call.directory }, lang) ?? undefined
       store.running = call
       void pump(call)
@@ -258,6 +316,9 @@ export function liveSessionPort(): SessionPort {
       const reply = await serverJson(directory)("GET", `/api/session/${encodeURIComponent(sessionID)}/permission`)
       const list = reply && reply.status < 300 ? (reply.body as { data?: unknown } | null)?.data : undefined
       return Array.isArray(list) && list.length > 0
+    },
+    async working(sessionID, directory) {
+      return (await activeSessions(serverJson(directory)))?.has(sessionID) ?? null
     },
   }
 }

@@ -93,7 +93,7 @@ import { enableStats } from "./core/tour-stats.js"
 const SWARM_SUBAGENTS = SWARM_ROLES.filter((role) => role.mode === "subagent").map((role) => role.id)
 
 // Plugin version
-const VERSION = "2.4.27"
+const VERSION = "2.4.28"
 
 interface ModuleConfigs {
   redact: RedactConfig & { enabled: boolean }

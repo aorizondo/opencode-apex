@@ -362,6 +362,18 @@ export function progressOf(messages: readonly MessageLike[], sent: string): { fo
   return { found: true, text, running, idleAfter, tool }
 }
 
+/** The last thing the session said, wherever its request is: a long job pushes the request out of the messages read. */
+export function lastSaid(messages: readonly MessageLike[]): string {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]!
+    if (m.type === "user") return ""
+    if (m.type !== "assistant" || !Array.isArray(m.content)) continue
+    const said = m.content.filter((p) => p?.type === "text" && typeof p.text === "string").map((p) => p.text as string).join("\n").trim()
+    if (said !== "") return said
+  }
+  return ""
+}
+
 /** Reads needed with an unchanged text before it counts as the final answer when no `idle` entry shows. */
 export const STABLE_READS = 3
 

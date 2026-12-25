@@ -56,6 +56,14 @@ export const longWorkLine = (lang: string): string =>
 /** Said when a request goes to the session. */
 export const startLine = (lang: string, n: number): string => STARTS[n % STARTS.length]![spanish(lang) ? 0 : 1]
 
+/** A result that needs a name because the call has work in more than one session. */
+export function fromSession(lang: string, title: string, spoken: string): string {
+  const flat = title.replace(/[*_`#|<>\[\]{}]/g, " ").replace(/\s+/g, " ").trim()
+  if (flat === "") return spoken
+  const words = flat.length <= 50 ? flat : flat.slice(0, 50).replace(/\s+\S*$/, "")
+  return spanish(lang) ? `De la sesión ${words}: ${spoken}` : `From the session ${words}: ${spoken}`
+}
+
 /** Milliseconds after the request of the first wait line, then the gaps between the next ones (the last repeats). */
 export const WAIT_FIRST_MS = 7000
 export const WAIT_GAPS_MS: readonly number[] = [14_000, 25_000, 45_000]
