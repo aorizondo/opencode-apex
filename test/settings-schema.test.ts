@@ -21,7 +21,7 @@ const check = (name: string, ok: boolean, detail: unknown = "") => {
 /** Independent walk of the zod shape: an object with keys is walked, anything else is a leaf. */
 function zodLeaves(schema: any, prefix: string[] = [], out: string[] = []): string[] {
   let node = schema
-  while (node?._def && ["ZodDefault", "ZodOptional", "ZodNullable"].includes(node._def.typeName)) node = node._def.innerType
+  while (node?._def && ["ZodDefault", "ZodOptional", "ZodNullable", "ZodEffects"].includes(node._def.typeName)) node = node._def.typeName === "ZodEffects" ? node._def.schema : node._def.innerType
   if (node?._def?.typeName === "ZodObject" && Object.keys(node.shape).length > 0) {
     for (const key of Object.keys(node.shape)) zodLeaves(node.shape[key], [...prefix, key], out)
   } else {
@@ -100,34 +100,28 @@ console.log("workbench keys: inert defaults (WORKBENCH.md §3 Phase 0)")
 {
   const d = apexConfigSchema.parse({})
   check("workbench is off, supervised", d.workbench.enabled === false && d.workbench.autonomy === "supervised" && d.workbench.unattendedDailyCap === 3)
-  check("voice is off, no engine, system voice", d.voice.enabled === false && d.voice.stt.engine === "none" && d.voice.tts.engine === "system" && d.voice.maxSeconds === 60)
-  check("read-aloud rate 0.85 by default, bounded 0.5 to 2", d.voice.tts.rate === 0.85 && apexConfigSchema.safeParse({ voice: { tts: { rate: 0.4 } } }).success === false && apexConfigSchema.safeParse({ voice: { tts: { rate: 2.5 } } }).success === false)
+  check("voice is off, no models, wav audio", d.voice.enabled === false && d.voice.stt.model === undefined && d.voice.tts.model === undefined && d.voice.tts.format === "wav" && d.voice.maxSeconds === 60)
   check("stuck detection in shadow mode, thresholds set", d.maintenance.stuck.mode === "shadow" && d.maintenance.stuck.busyActMin === 20 && d.maintenance.stuck.maxActionsPerHour === 2)
   check("recall holdout 0 and embeddings off", d.advisor.learn.recall.holdoutPct === 0 && d.advisor.learn.recall.embeddings.mode === "off")
   check("embedding model and dimensions", d.advisor.learn.recall.embeddings.model === "multilingual-e5-small" && d.advisor.learn.recall.embeddings.dim === 384)
   check("quiet agents default", JSON.stringify(d.notifications.quietAgents) === JSON.stringify(["apex-advisor", "apex-librarian"]))
   check("usage store path auto, rollup 10 min", d.usage.dbPath === "auto" && d.usage.rollupMinutes === 10)
-  check("unattended-capable keys are sensitive", ["maintenance.stuck.mode", "workbench.autonomy", "voice.stt.engine"].every((p) => settingEntry(p)?.sensitive === true))
-  check("credential names are not secret", settingEntry("voice.stt.credential")?.secret === false)
+  check("unattended-capable keys are sensitive", ["maintenance.stuck.mode", "workbench.autonomy", "voice.stt.model"].every((p) => settingEntry(p)?.sensitive === true))
   check("maintenance and voice need a restart", settingEntry("maintenance.stuck.mode")?.requiresRestart === true && settingEntry("voice.enabled")?.requiresRestart === true)
   check("holdoutPct is a number 0 to 100", settingEntry("advisor.learn.recall.holdoutPct")?.type === "number" && settingEntry("advisor.learn.recall.holdoutPct")?.max === 100)
-  check("voice.stt.engine enum", JSON.stringify(settingEntry("voice.stt.engine")?.values) === JSON.stringify(["none", "local-whisper", "deepgram", "openai-realtime"]))
+  check("dictation model and prompt are settings and global-only (the audio leaves the machine)", settingEntry("voice.stt.model")?.sensitive === true && settingEntry("voice.stt.prompt")?.sensitive === true && settingEntry("voice.stt.lang")?.sensitive === false)
 }
 
-console.log("read-aloud keys (2.4): the speech model of OpenCode, system fallback")
+console.log("voice keys (2.4.27): a model OpenCode lists, no engine of apex's own")
 {
-  check("voice.tts.engine enum: system, none, model, openai, piper", JSON.stringify(settingEntry("voice.tts.engine")?.values) === JSON.stringify(["system", "none", "model", "openai", "piper"]))
-  check("voice.tts.openai.url and credential are settings and global-only; the model is not sensitive", settingEntry("voice.tts.openai.url")?.sensitive === true && settingEntry("voice.tts.openai.credential")?.sensitive === true && settingEntry("voice.tts.openai.model")?.sensitive === false)
-  check("voice.tts.voices is a record; openai.model defaults to tts-1", settingEntry("voice.tts.voices")?.type === "record" && apexConfigSchema.parse({}).voice.tts.openai.model === "tts-1")
-  check("voice.tts.model, speed and instructions are settings; the retired credential is not", ["voice.tts.model", "voice.tts.speed", "voice.tts.instructions"].every((p) => settingEntry(p) !== undefined) && settingEntry("voice.tts.credential") === undefined)
-  check("voice.tts.engine and voice.tts.model are global-only (the text leaves the machine)", settingEntry("voice.tts.engine")?.sensitive === true && settingEntry("voice.tts.model")?.sensitive === true)
+  check("voice.tts.format enum: wav, mp3, opus", JSON.stringify(settingEntry("voice.tts.format")?.values) === JSON.stringify(["wav", "mp3", "opus"]))
+  check("voice.tts.voices is a record", settingEntry("voice.tts.voices")?.type === "record")
+  check("voice.tts.model, speed and instructions are settings", ["voice.tts.model", "voice.tts.speed", "voice.tts.instructions", "voice.tts.linked"].every((p) => settingEntry(p) !== undefined))
+  check("the retired keys are not settings", ["voice.stt.engine", "voice.stt.credential", "voice.tts.engine", "voice.tts.credential", "voice.tts.fallback", "voice.tts.rate", "voice.tts.spanglish", "voice.tts.respell", "voice.tts.openai.url", "voice.tts.piper.command"].every((p) => settingEntry(p) === undefined))
+  check("voice.tts.model is global-only (the text leaves the machine)", settingEntry("voice.tts.model")?.sensitive === true)
   check("voice.tts.speed is a number above 0", settingEntry("voice.tts.speed")?.type === "number" && apexConfigSchema.safeParse({ voice: { tts: { speed: 0 } } }).success === false && apexConfigSchema.safeParse({ voice: { tts: { speed: 1.2 } } }).success === true)
-  check("model, voice and instructions are accepted as strings", apexConfigSchema.safeParse({ voice: { tts: { engine: "model", model: "google/gemini-3.8-flash-lite-tts", voice: "Kore", instructions: "calm" } } }).success === true)
-  check("retired deepgram engine and credential still validate, read as system", (() => {
-    const old = apexConfigSchema.safeParse({ voice: { tts: { engine: "deepgram", credential: "dg-cred" } } })
-    return old.success === true && old.data.voice.tts.engine === "system"
-  })())
-  check("an unknown engine is refused", !apexConfigSchema.safeParse({ voice: { tts: { engine: "xai" } } }).success)
+  check("model, voice and instructions are accepted as strings", apexConfigSchema.safeParse({ voice: { stt: { model: "groq/whisper-large-v3-turbo", prompt: "apex" }, tts: { model: "openai/gpt-4o-mini-tts", voice: "alloy", instructions: "calm" } } }).success === true)
+  check("an old config with every retired key still validates", apexConfigSchema.safeParse({ voice: { stt: { engine: "deepgram", credential: "dg" }, tts: { engine: "piper", fallback: ["system"], openai: { url: "http://x" }, piper: {}, rate: 1, spanglish: "respell", respell: { a: "b" }, credential: "dg" } } }).success === true)
 }
 
 console.log(`\n${passed} ✓ · ${failed} ✗`)

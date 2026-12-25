@@ -33,7 +33,6 @@ import {
   RUNTIME_PACKAGE,
   RUNTIME_VERSION,
   STUBBED_PACKAGES,
-  createWhisperRuntime,
   ensureModel,
   installRuntime,
   pruneRuntime,
@@ -127,12 +126,7 @@ console.log("consent and downloads")
   } catch (err) {
     if (err instanceof RuntimeNotAllowed) refused++
   }
-  try {
-    await createWhisperRuntime(false, base).asr("whisper-base")
-  } catch (err) {
-    if (err instanceof RuntimeNotAllowed) refused++
-  }
-  check("consent: install, model download, embedder and whisper refuse without consent", refused === 4)
+  check("consent: install, model download and embedder refuse without consent", refused === 3)
   check("consent: no fetch happened", calls.fetch === before.fetch)
   check("consent: no runtime directory created", !existsSync(runtimeDirectory(base)))
 }
@@ -549,7 +543,6 @@ export async function pipeline(task) {
   appendFileSync(${JSON.stringify(loads)}, task + "\\n")
   return async (input) => {
     if (typeof input === "string" && input.includes("__hang__")) return new Promise(() => {})
-    if (task === "automatic-speech-recognition") return { text: "transcript:" + input.length }
     const v = new Float32Array(384)
     for (const ch of String(input)) v[ch.charCodeAt(0) % 384] += 1
     return { data: v }
@@ -576,10 +569,6 @@ console.log("worker: real worker, fake runtime")
   check("worker: embeddings come back with the model dimension", dim === 384, String(dim))
   check("worker: the pipeline loads once for five queries", readFileSync(loads, "utf8").trim().split("\n").length === 1)
   check("worker: five queries finish well inside a second with the fake model", elapsed < 1000, `${Math.round(elapsed)} ms`)
-
-  const asr = await createWhisperRuntime(true, wRoot, { ensure: async () => 0, runner: client }).asr("whisper-base")
-  const heard = await asr(new Float32Array(10), { task: "transcribe" })
-  check("worker: Whisper inference runs in the worker", heard.text === "transcript:10", heard.text)
 
   let hung = ""
   try {
@@ -617,16 +606,15 @@ console.log("worker: real worker, fake runtime")
   rmSync(wRoot, { recursive: true, force: true })
 }
 
-console.log("reindex: dictation runs between batches (real client, fake worker script)")
+console.log("reindex: a recall query runs between batches (real client, fake worker script)")
 {
   const sRoot = mkdtempSync(join(tmpdir(), "wb-embed-sched-"))
-  // Each text takes 20 ms; a dictation answers at once. A vector's first value is its prefixed text's length.
+  // Each text takes 20 ms. A vector's first value is its prefixed text's length.
   const sWorker = join(sRoot, "sched-worker.ts")
   writeFileSync(
     sWorker,
     `self.onmessage = (event) => {
   const req = event.data
-  if (req.op === "asr") return self.postMessage({ id: req.id, ok: true, value: { text: "dictation" } })
   setTimeout(() => {
     const value = req.texts.map((t) => {
       const v = new Float32Array(384)
@@ -643,7 +631,7 @@ console.log("reindex: dictation runs between batches (real client, fake worker s
   const runner = {
     call: (job: ModelJob, timeoutMs: number, lane?: Lane) =>
       client.call(job, timeoutMs, lane).then((value) => {
-        done.push(job.op === "asr" ? "dictation" : "batch")
+        done.push(job.texts.length === 1 ? "query" : "batch")
         return value
       }),
   }
@@ -662,10 +650,9 @@ console.log("reindex: dictation runs between batches (real client, fake worker s
   })
   while (done.length < 1) await new Promise((resolve) => setTimeout(resolve, 5))
   const at = done.length
-  const asr = await createWhisperRuntime(true, sRoot, { ensure: async () => 0, runner }).asr("whisper-base")
-  const heard = await asr(new Float32Array(10), { task: "transcribe" })
+  const heard = (await runner.call({ op: "embed", base: sRoot, model: MODEL, texts: ["recall query"] }, 20_000, "interactive")) as Float32Array[]
   const batchesDuring = done.slice(at).filter((tag) => tag === "batch").length
-  check("reindex: a dictation queued during the reindex is answered", heard.text === "dictation", heard.text)
+  check("reindex: a recall query queued during the reindex is answered", heard.length === 1)
   check("reindex: it starts after at most one batch in flight", batchesDuring <= 1 && !finished, `${batchesDuring} batches, finished ${finished}`)
 
   const body = await reindex

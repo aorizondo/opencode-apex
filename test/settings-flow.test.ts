@@ -92,15 +92,17 @@ console.log("validation before any nonce or write")
   check("empty change list refused", ((await settings.set({ scope: "global", changes: [] })) as any).code === "empty")
 }
 
-console.log("read-aloud rate: a free number key, bounded 0.5 to 2")
+console.log("read-aloud speed: a free number key above 0; the retired rate key is refused")
 {
   const settings = createSettings(deps())
-  const outOfRange = (await settings.set({ scope: "global", changes: [{ path: "voice.tts.rate", value: 3 }] })) as any
-  check("rate above 2 refused with code invalid", outOfRange.code === "invalid", outOfRange)
-  const ok = (await settings.set({ scope: "global", changes: [{ path: "voice.tts.rate", value: 1.2 }] })) as any
-  check("rate 1.2 accepted without a nonce", ok.status === "accepted", ok)
+  const outOfRange = (await settings.set({ scope: "global", changes: [{ path: "voice.tts.speed", value: 0 }] })) as any
+  check("speed 0 refused with code invalid", outOfRange.code === "invalid", outOfRange)
+  const retired = (await settings.set({ scope: "global", changes: [{ path: "voice.tts.rate", value: 1.2 }] })) as any
+  check("the retired rate key is not a setting", retired.status !== "accepted", retired)
+  const ok = (await settings.set({ scope: "global", changes: [{ path: "voice.tts.speed", value: 1.2 }] })) as any
+  check("speed 1.2 accepted without a nonce", ok.status === "accepted", ok)
   await flush()
-  check("rate 1.2 written to the global config", readGlobal().plugins?.[0]?.options?.voice?.tts?.rate === 1.2, readGlobal())
+  check("speed 1.2 written to the global config", readGlobal().plugins?.[0]?.options?.voice?.tts?.speed === 1.2, readGlobal())
 }
 
 console.log("sensitive keys: pending, then confirm with the nonce (single use)")

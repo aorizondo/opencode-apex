@@ -5,8 +5,8 @@
  */
 import { apexConfigSchema } from "../core/config.js"
 import { guessSpeechLang, speakableText, tidyForSpeech } from "../core/voice/speakable.js"
-import { pcmFmt, SPEECH_PART_MAX, splitSpeechLangParts, splitSpeechLinkedParts, splitSpeechParts, wavWith } from "../core/voice/speech.js"
-import type { PiperSpeakRequest, VoiceDaemonPort } from "../core/voice-client.js"
+import { pcmFmt, SPEECH_MODEL_PART_OPTIONS, SPEECH_PART_MAX, splitSpeechLangParts, splitSpeechLinkedParts, splitSpeechParts, wavWith } from "../core/voice/speech.js"
+import type { SpeechBody } from "../core/voice/speech.js"
 import { createVoiceHandlers, type VoiceDeps } from "../core/wb-voice-rpc.js"
 
 let passed = 0
@@ -119,24 +119,24 @@ console.log("linked off: today's parts")
   check("the mixed text: as before (plain split, ramp)", JSON.stringify(splitSpeechParts(T3).map((p) => p.length)) === JSON.stringify([74, 110, 133, 150, 390, 300]) || splitSpeechParts(T3).length === 6, splitSpeechParts(T3).map((p) => p.length))
 }
 
-// Engine path: what Piper is sent, through the read (voice.speak / voice.part).
+// Model path: what the speech route is sent, through the read (voice.speak / voice.part).
 const WAV = wavWith(pcmFmt(24000), new Uint8Array([1, 2, 3, 4]))
 function read(tts: Record<string, unknown>) {
-  const config = apexConfigSchema.parse({ voice: { enabled: true, tts } }).voice
-  const piper: PiperSpeakRequest[] = []
+  const config = apexConfigSchema.parse({ voice: { enabled: true, tts: { model: "selfhost/tts-local", ...tts } } }).voice
+  const bodies: SpeechBody[] = []
   const deps: VoiceDeps = {
     config: () => config,
-    hasKey: () => true,
-    readKey: () => "k",
     approve: async () => "once",
-    daemon: { piperSpeak: async (call: PiperSpeakRequest) => (piper.push(call), { audio: "AAE=", mime: "audio/wav", ms: 1 }) } as unknown as VoiceDaemonPort,
     redactor: () => (text: string) => text,
-    speech: () => ({ speak: async () => null, models: async () => ({}) }),
-    speechFetch: (async () => new Response(WAV, { status: 200 })) as unknown as typeof fetch,
+    speech: () => ({
+      speak: async (body: SpeechBody) => (bodies.push(body), { status: 200, bytes: WAV }),
+      transcribe: async () => null,
+      models: async () => ({}),
+    }),
   }
   const handlers = createVoiceHandlers(deps)
   return {
-    piper,
+    bodies,
     async all(text: string, lang = "es"): Promise<void> {
       const start = (await handlers["voice.speak"]!({ text, lang, sessionID: "s" } as never)) as { readID: string; parts: number }
       for (let index = 0; index < start.parts; index++) await handlers["voice.part"]!({ readID: start.readID, index } as never)
@@ -144,21 +144,20 @@ function read(tts: Record<string, unknown>) {
   }
 }
 
-console.log("what reaches Piper")
+console.log("what reaches the speech model")
 {
-  const voices = { es: "/m/es.onnx" }
-  const off = read({ engine: "piper", piper: { voices } })
+  const off = read({})
   await off.all(TEXT)
   const spoken = tidyForSpeech(speakableText(TEXT), "es")
-  check("off: Piper gets today's parts of the spoken text", JSON.stringify(off.piper.map((c) => c.text)) === JSON.stringify(splitSpeechLangParts(spoken, () => "es").map((p) => p.text)), off.piper.map((c) => c.text))
-  const on = read({ engine: "piper", linked: true, piper: { voices } })
+  check("off: the model gets the plain parts of the spoken text", JSON.stringify(off.bodies.map((b) => b.text)) === JSON.stringify(splitSpeechParts(spoken, SPEECH_PART_MAX, SPEECH_MODEL_PART_OPTIONS)), off.bodies.map((b) => b.text))
+  const on = read({ linked: true })
   await on.all(TEXT)
-  check("on: Piper gets the linked parts, the newline kept", on.piper[0]?.text === "El diccionario está terminado y activo, y todas las siglas se leen ya con las letras en español," && on.piper[1]?.text.includes("\nPendiente:\n") === true, on.piper.map((c) => c.text))
-  const respelled = read({ engine: "piper", linked: true, spanglish: "respell", piper: { voices: { es: "/m/es.onnx", en: "/m/en.onnx" } } })
-  await respelled.all("Haz el commit.\n\nOtra línea con docker sin punto\nY una más con el deploy.")
-  const text = respelled.piper.map((c) => c.text).join("\n@@\n")
-  check("on with respell: the newline survives the respelling", text.includes("\n") && respelled.piper.some((c) => c.text.includes("\n")), text)
-  check("on with respell: the terms are respelled", text.includes("comít") && text.includes("dóquer"), text)
+  check("on: the model gets the linked parts, the newline kept", on.bodies[0]?.text === "El diccionario está terminado y activo, y todas las siglas se leen ya con las letras en español," && on.bodies[1]?.text.includes("\nPen") === true, on.bodies.map((b) => b.text))
+  const raw = read({ linked: true })
+  await raw.all("Haz el commit.\n\nOtra línea con docker sin punto\nY una más con el deploy.")
+  const text = raw.bodies.map((b) => b.text).join("\n@@\n")
+  check("on: English terms are sent as written (pronunciation is the model's job)", text.includes("commit") && text.includes("docker") && text.includes("deploy") && !text.includes("comít"), text)
+  check("on: the newline survives", raw.bodies.some((b) => b.text.includes("\n")), text)
 }
 
 console.log(`\n${passed} ✓ · ${failed} ✗`)
