@@ -93,7 +93,7 @@ import { enableStats } from "./core/tour-stats.js"
 const SWARM_SUBAGENTS = SWARM_ROLES.filter((role) => role.mode === "subagent").map((role) => role.id)
 
 // Plugin version
-const VERSION = "2.4.28"
+const VERSION = "2.4.29"
 
 interface ModuleConfigs {
   redact: RedactConfig & { enabled: boolean }
@@ -565,8 +565,8 @@ export default Plugin.define({
       // Quiet sessions send no phone pushes: apex's helpers and notifications.quietAgents (core/quiet-sessions.ts).
       yield* isolate("quiet pushes", registerQuietPush(ctx, validatedConfig.notifications.quietAgents))
 
-      // --- Skills que viajan con el paquete (callbacks, webhooks, tools.run) ---
-      if (events) yield* isolate("skills", registerSkills(ctx))
+      // --- Skills que viajan con el paquete (automatizaciones, setup, config de OpenCode…); con events apagado, solo las generales ---
+      yield* isolate("skills", registerSkills(ctx, { events: Boolean(events) }))
 
     }),
 })

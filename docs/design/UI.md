@@ -101,7 +101,7 @@ In the types of `@opencode/plugin` and `@opencode/client` 2.4.3 and in the docum
 | Advisor circuit breaker | One notice per trip | Try again, move to the next model or keep asking me | Pill in `warning` tone |
 | Learning proposals | `/learn pending` | Each proposal with its citation in the description: approve or reject | Panel tab |
 | Tour (`TOUR.md`) | The walkthrough | "Your configuration" step: a `boolean` per module with its explanation; consent for the webhook | `SettingsPage` with the modules |
-| Figures | `/advisor stats`, `apex_stats` | — | Panel tab |
+| Figures | `/advisor-stats`, `apex_stats` | — | Panel tab |
 
 ## Forms: rules
 
@@ -155,7 +155,7 @@ In the types of `@opencode/plugin` and `@opencode/client` 2.4.3 and in the docum
 
 0. **Checks**: consolidated with those of the other documents in `docs/design/ROADMAP.md` (common
    phase 0).
-1. **Text and RPC**: messages, commands (`/apex-plan`, `/learn pending`, `/advisor stats`) and RPC
+1. **Text and RPC**: messages, commands (`/apex-plan`, `/learn-pending`, `/advisor-stats`) and RPC
    methods with events.
 2. **Forms**: approve plan, parallel clash, circuit breaker, learning proposals and tour
    configuration.
