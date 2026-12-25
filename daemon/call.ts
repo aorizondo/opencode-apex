@@ -18,12 +18,18 @@ import { Buffer } from "node:buffer"
 import {
   BUSY_CODE,
   CALL_RATE,
+  DELEGATE_TOOL,
+  HANG_UP_FUNCTION,
+  HANG_UP_TOOL,
+  MUTE_FUNCTION,
+  MUTE_TOOL,
   audioMessage,
   busyText,
   closeMessage,
   delegationAck,
   end,
   initialState,
+  langCode,
   mapLive,
   mapRealtime,
   muteMessage,
@@ -35,10 +41,12 @@ import {
   tail,
   type CallEvent,
   type CallProtocol,
+  type CallSessionOptions,
   type CallSnapshot,
   type CallState,
+  type ToolDef,
 } from "../core/voice/call.js"
-import { callInstructions, GREETING, longWorkLine, quietLine, startLine } from "../core/voice/spoken.js"
+import { callInstructions, GREETING, longWorkLine, quietLine, startLine, withExtra } from "../core/voice/spoken.js"
 import type { CallTarget, ResolveResult } from "../core/voice/call-config.js"
 import { holdLine, mouthInstructions } from "../core/voice/brain.js"
 
@@ -91,6 +99,13 @@ export interface CallConfig {
   readonly model: string
   readonly voice?: string
   readonly instructions?: string
+  /** The voice model's whole prompt, already read (voice.call.prompt): it replaces apex's own, `instructions` still follows it. */
+  readonly prompt?: string
+  /** Functions after `delegate` (Realtime): `hang_up` and `mute` act on the call; a custom one is handed over like a delegation. */
+  readonly tools?: { readonly hangUp?: boolean; readonly mute?: boolean; readonly custom?: ReadonlyArray<{ readonly name: string; readonly description: string; readonly parameters?: Record<string, unknown> }> }
+  /** Realtime: ask for the transcript of the person's speech. Unset: asked, with the default model and the call's language. */
+  readonly transcription?: { readonly enabled?: boolean; readonly model?: string; readonly languages?: readonly string[] }
+  readonly turnDetection?: { readonly type?: "server_vad" | "semantic_vad"; readonly silenceMs?: number }
   readonly source?: string
   /** Another model decides (core/voice/brain.ts): the voice one passes everything on. */
   readonly brain?: boolean
@@ -110,6 +125,10 @@ export interface CallDeps {
   tickMs?: number
   /** Optional: one line per notable moment, for the end-to-end timings. Never carries text or keys. */
   trace?(what: string): void
+  /** A problem with the person's settings, said once per process (never carries text of the call). */
+  warn?(what: string): void
+  /** How long a delegation may wait for the transcript of the person's words (default LATE_WORDS_MS). */
+  readonly lateMs?: number
   readonly silentMicMs?: number
 }
 
@@ -118,8 +137,12 @@ export type StartReply = { ok: true } | { error: string; code: string }
 export interface Delegation {
   readonly id: string
   readonly request: string
+  /** `request` is the person's own transcribed words. False: only the voice model's reading of them (or nothing came through): never enough to answer a permission. */
+  readonly heard: boolean
   /** What the voice model understood, when it is not the same. */
   readonly reading?: string
+  /** A custom tool the voice model called: its name and arguments (parsed when they were JSON). The brain or the session decides what it means. */
+  readonly tool?: { readonly name: string; readonly arguments: unknown }
 }
 
 export interface StateReply {
@@ -191,9 +214,37 @@ interface Call {
   lastTalk: number
   /** How many of the lines for a silent person were said; the last one is the goodbye. */
   nudges: number
+  /** What the first `session.update` asked for, so it can be asked again without what the server refuses. */
+  session: CallSessionOptions
+  retried: boolean
+  /** Names of the functions the voice model has besides `delegate`. */
+  readonly direct: ReadonlySet<string>
+  readonly custom: ReadonlySet<string>
+  /** Turns committed whose transcript has not arrived (Realtime), by the time they were committed. */
+  readonly transcribing: Map<string, number>
+  /** The server sends the person's words as transcripts: Live always, Realtime when asked and not refused. */
+  expectWords: boolean
+  /** Delegations waiting a moment for the person's words. */
+  readonly held: Held[]
   /** The goodbye was said: hang up when it has been heard. */
   bye?: { at: number; error?: string; code?: string }
 }
+
+interface Held {
+  readonly id: string
+  readonly request: string
+  readonly tool?: Delegation["tool"]
+  readonly deadline: number
+  timer?: ReturnType<typeof setTimeout>
+}
+
+/** The most a delegation waits for the transcript of the person's words, which is made apart from the answer and can come after the tool call. */
+export const LATE_WORDS_MS = 1500
+/** GPT-Live sends words in pieces: this long without a new piece and they are all there. */
+const LIVE_GAP_MS = 400
+const MAX_TOOL_ARGS = 2000
+/** The default transcription model: what the docs name for Realtime sessions (realtime-transcription.md). */
+export const DEFAULT_TRANSCRIPTION_MODEL = "gpt-transcribe"
 
 /** With no event for this long, a turn that never got its answer (a cough, an empty transcript) stops holding the outbox. */
 const STALE_TURN_MS = 6000
@@ -203,11 +254,29 @@ const send = (call: Call, message: Record<string, unknown> | undefined): void =>
   if (message) call.socket?.send(JSON.stringify(message))
 }
 
+/** The functions after `delegate`, from the settings. A custom tool cannot take the name of `delegate` or of a built-in one. */
+export function toolsOf(cfg: CallConfig): ToolDef[] {
+  const reserved = new Set([DELEGATE_TOOL, HANG_UP_TOOL, MUTE_TOOL])
+  const custom: ToolDef[] = (cfg.tools?.custom ?? []).filter((tool) => !reserved.has(tool.name)).map((tool) => ({ type: "function", name: tool.name, description: tool.description, parameters: tool.parameters ?? { type: "object", properties: {} } }))
+  return [...(cfg.tools?.hangUp ? [HANG_UP_FUNCTION] : []), ...(cfg.tools?.mute ? [MUTE_FUNCTION] : []), ...custom]
+}
+
+/** A tool call's arguments: the JSON they hold, or the text; never more than MAX_TOOL_ARGS characters. */
+function parsedArgs(args: string): unknown {
+  const text = args.slice(0, MAX_TOOL_ARGS)
+  try {
+    return JSON.parse(text) as unknown
+  } catch {
+    return text
+  }
+}
+
 export function createCallManager(deps: CallDeps): CallManager {
   let current: Call | undefined
   let last: { snapshot: CallSnapshot } | undefined
   let starting = false
   let model = ""
+  let warnedPrompt = false
 
   const snapshot = (call: Call): CallSnapshot => ({
     ...snapshotOf(call.state, call.target.name, deps.now()),
@@ -260,6 +329,73 @@ export function createCallManager(deps: CallDeps): CallManager {
     for (const message of messages) send(call, message)
   }
 
+  /** A request from the voice model (a delegation or a custom tool): acknowledged now, handed to the plugin with the person's words once they are there. */
+  function accept(call: Call, id: string, request: string, tool?: Delegation["tool"]): void {
+    call.seen.add(id)
+    call.pending.add(id)
+    // The tool's output now; the response that says "on it" once the one that made the call is over.
+    const [output, ...rest] = delegationAck(call.target.protocol, id, (call.brain ? holdLine : startLine)(call.lang, call.seen.size - 1))
+    send(call, output)
+    if (rest.length > 0) say(call, rest)
+    if (!wordsComing(call)) return release(call, { id, request, ...(tool ? { tool } : {}), deadline: 0 })
+    const deadline = deps.now() + (deps.lateMs ?? LATE_WORDS_MS)
+    // Out of time: the turns still waited for are given up, so they do not hold the next request too.
+    const timer = setTimeout(() => (call.transcribing.clear(), release(call, held)), deps.lateMs ?? LATE_WORDS_MS)
+    const held: Held = { id, request, ...(tool ? { tool } : {}), deadline, timer }
+    call.held.push(held)
+    call.timers.push(timer)
+  }
+
+  /** A turn that never got its transcript (noise) stops counting after a while. */
+  function pendingWords(call: Call): boolean {
+    for (const [id, at] of call.transcribing) if (deps.now() - at > STALE_TURN_MS * 2) call.transcribing.delete(id)
+    return call.transcribing.size > 0
+  }
+
+  /** The transcript is made apart from the answer: a turn committed and not transcribed yet, or no words at all so far, means they are still on their way. */
+  const wordsComing = (call: Call): boolean => pendingWords(call) || (call.expectWords && call.state.sinceDelegation.trim() === "")
+
+  /** Hands a request to the plugin: the person's words since the last one when there are any (the model's version is only a hint). */
+  function release(call: Call, held: Held): void {
+    const at = call.held.indexOf(held)
+    if (at >= 0) call.held.splice(at, 1)
+    clearTimeout(held.timer)
+    if (call.state.phase === "ended") return
+    const words = tail(call.state.sinceDelegation, 1200)
+    call.state = { ...call.state, sinceDelegation: "" }
+    const reading = held.request !== "" && held.request.toLowerCase() !== words.toLowerCase() ? held.request : ""
+    const tool = held.tool ? { tool: held.tool } : {}
+    call.delegations.push(words === "" ? { id: held.id, request: held.request, heard: false, ...tool } : { id: held.id, request: words, heard: true, ...(reading ? { reading } : {}), ...tool })
+  }
+
+  /** Words arrived (or a transcript failed): the requests that waited for them go now, GPT-Live's after a short gap in its stream. */
+  function settle(call: Call, pieces = false): void {
+    for (const held of [...call.held]) {
+      if (pieces) {
+        clearTimeout(held.timer)
+        held.timer = setTimeout(() => release(call, held), Math.max(0, Math.min(held.deadline - deps.now(), LIVE_GAP_MS)))
+        call.timers.push(held.timer)
+      } else if (!pendingWords(call)) release(call, held)
+    }
+  }
+
+  /** Asks the session again without what the server seems to refuse. True when it did. */
+  function retry(call: Call, event: { message: string; param?: string }): boolean {
+    const text = `${event.param ?? ""} ${event.message}`
+    const dropTurn = call.session.turnDetection !== undefined && /turn.?detection|silence/i.test(text)
+    const dropWords = call.session.transcription !== undefined && (/transcri|language/i.test(text) || !dropTurn)
+    if (!dropTurn && !dropWords) return false
+    call.retried = true
+    if (dropWords) call.expectWords = false
+    const next: { -readonly [K in keyof CallSessionOptions]: CallSessionOptions[K] } = { ...call.session }
+    if (dropWords) delete next.transcription
+    if (dropTurn) delete next.turnDetection
+    call.session = next
+    for (const message of openMessages(call.session)) send(call, message)
+    deps.trace?.("retry")
+    return true
+  }
+
   function apply(call: Call, event: CallEvent): void {
     deps.trace?.(`event:${event.kind}`)
     call.lastEvent = deps.now()
@@ -293,13 +429,25 @@ export function createCallManager(deps: CallDeps): CallManager {
       case "response-done":
         call.responding = false
         break
+      case "committed":
+        call.transcribing.set(event.id, deps.now())
+        break
+      case "transcript-failed":
+        call.transcribing.delete(event.id)
+        call.state = reduce(call.state, event, deps.now())
+        settle(call)
+        return
       case "user-text":
+        if (event.id) call.transcribing.delete(event.id)
         if (/\p{L}|\p{N}/u.test(event.text)) {
           call.lastTalk = deps.now()
           call.nudges = 0
           call.bye = undefined
         }
-        break
+        call.state = reduce(call.state, event, deps.now())
+        settle(call, protocol === "openai-live")
+        flushOutbox(call)
+        return
       case "audio":
         if (!call.dropping && call.audio) {
           const pcm = new Uint8Array(Buffer.from(event.audio, "base64"))
@@ -308,18 +456,31 @@ export function createCallManager(deps: CallDeps): CallManager {
           call.playing = true
         }
         break
-      case "delegation": {
+      case "delegation":
         if (call.seen.has(event.id)) return
+        accept(call, event.id, event.request)
+        // The words may still be on their way: the state keeps them until the request is released.
+        flushOutbox(call)
+        return
+      case "tool": {
+        if (call.seen.has(event.id)) return
+        const args = parsedArgs(event.args)
+        if (call.custom.has(event.name)) {
+          accept(call, event.id, "", { name: event.name, arguments: args })
+          break
+        }
         call.seen.add(event.id)
-        call.pending.add(event.id)
-        // What the person said since the last delegation, word for word: the model's version (GPT-Live gives none) is only a hint.
-        const words = tail(call.state.sinceDelegation, 1200)
-        const reading = event.request !== "" && event.request.toLowerCase() !== words.toLowerCase() ? event.request : ""
-        call.delegations.push(words === "" ? { id: event.id, request: event.request } : { id: event.id, request: words, ...(reading ? { reading } : {}) })
-        // The tool's output now; the response that says "on it" once the one that made the call is over.
-        const [output, ...rest] = delegationAck(protocol, event.id, (call.brain ? holdLine : startLine)(call.lang, call.seen.size - 1))
-        send(call, output)
-        if (rest.length > 0) say(call, rest)
+        const output = (text: string): void => send(call, { type: "conversation.item.create", item: { type: "function_call_output", call_id: event.id, output: text } })
+        if (event.name === HANG_UP_TOOL && call.direct.has(event.name)) {
+          output("Hanging up.")
+          call.pending.clear()
+          call.bye = { at: deps.now() }
+          say(call, sayMessages(protocol, null, quietLine(call.lang, 2, false)))
+        } else if (event.name === MUTE_TOOL && call.direct.has(event.name)) {
+          const muted = !(typeof args === "object" && args !== null && (args as { muted?: unknown }).muted === false)
+          call.state = { ...call.state, muted }
+          output(muted ? "Muted." : "Unmuted.")
+        } else output("There is no such function.")
         break
       }
       case "error":
@@ -335,6 +496,8 @@ export function createCallManager(deps: CallDeps): CallManager {
           call.responding = true
           return
         }
+        // The session was refused, most likely for one of the optional fields (transcription, turn detection): ask once more without it.
+        if (!call.ready && !call.retried && retry(call, event)) return
         break
       case "closed":
         call.state = reduce(call.state, event, deps.now())
@@ -459,6 +622,24 @@ export function createCallManager(deps: CallDeps): CallManager {
         if (!resolved.ok) return { error: resolved.error, code: resolved.code }
         const target = resolved.target
         model = target.name
+        const realtime = target.protocol === "openai-realtime"
+        const tools = realtime ? toolsOf(cfg) : []
+        const asked = realtime && cfg.transcription?.enabled !== false
+        const languages = cfg.transcription?.languages ?? (langCode(request.lang) ? [langCode(request.lang)] : [])
+        const session: CallSessionOptions = {
+          protocol: target.protocol,
+          model: target.model,
+          ...(cfg.voice ? { voice: cfg.voice } : {}),
+          instructions: cfg.prompt !== undefined ? withExtra(cfg.prompt, cfg.instructions) : (cfg.brain ? mouthInstructions : callInstructions)(request.lang, cfg.instructions),
+          ...(tools.length > 0 ? { tools } : {}),
+          ...(asked ? { transcription: { model: cfg.transcription?.model ?? DEFAULT_TRANSCRIPTION_MODEL, languages } } : {}),
+          ...(realtime && cfg.turnDetection?.type ? { turnDetection: { type: cfg.turnDetection.type, ...(cfg.turnDetection.silenceMs ? { silenceMs: cfg.turnDetection.silenceMs } : {}) } } : {}),
+        }
+        // A custom prompt that never says to call delegate leaves the call unable to do anything: say so once.
+        if (cfg.prompt !== undefined && !/delegate/i.test(cfg.prompt) && !warnedPrompt) {
+          warnedPrompt = true
+          deps.warn?.(`[apex] voice.call.prompt never mentions "${DELEGATE_TOOL}": the voice model will not know it must pass work on, and the call will not be able to do anything.`)
+        }
         const call: Call = {
           target,
           lang: request.lang,
@@ -487,8 +668,15 @@ export function createCallManager(deps: CallDeps): CallManager {
           pending: new Set(),
           lastTalk: deps.now(),
           nudges: 0,
+          session,
+          retried: false,
+          direct: new Set([...(realtime && cfg.tools?.hangUp ? [HANG_UP_TOOL] : []), ...(realtime && cfg.tools?.mute ? [MUTE_TOOL] : [])]),
+          custom: new Set(tools.filter((tool) => tool.name !== HANG_UP_TOOL && tool.name !== MUTE_TOOL).map((tool) => tool.name)),
+          transcribing: new Map(),
+          expectWords: !realtime || session.transcription !== undefined,
+          held: [],
         }
-        const opening = openMessages({ protocol: target.protocol, model: target.model, ...(cfg.voice ? { voice: cfg.voice } : {}), instructions: (cfg.brain ? mouthInstructions : callInstructions)(request.lang, cfg.instructions) })
+        const opening = openMessages(call.session)
         current = call
         last = undefined
         // The microphone opens now, not when the server answers: what is said meanwhile is kept.

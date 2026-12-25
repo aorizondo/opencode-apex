@@ -28,7 +28,7 @@ function rig(options: { enabled?: boolean; busyTurns?: number; tool?: string; as
   const posts: Array<{ action: string; body: Record<string, unknown>; spawn: boolean }> = []
   const prompts: Array<{ sessionID: string; directory: string; text: string }> = []
   let phase: CallSnapshot["phase"] = "listening"
-  let queued: Array<{ id: string; request: string }> = []
+  let queued: Array<{ id: string; request: string; heard?: boolean; reading?: string; tool?: { name: string; arguments: unknown } }> = []
   let startReply: Record<string, unknown> = { ok: true }
   /** The session's messages after the prompt: [] while busy with another turn, then the answer. */
   let reads = 0
@@ -75,7 +75,7 @@ function rig(options: { enabled?: boolean; busyTurns?: number; tool?: string; as
       await new Promise((r) => setTimeout(r, 0))
     },
   })
-  return { handlers, posts, prompts, queue: (id: string, request: string) => void queued.push({ id, request }), setStart: (r: Record<string, unknown>) => void (startReply = r), setPhase: (p: CallSnapshot["phase"]) => void (phase = p), advance: (ms: number) => void (clock += ms) }
+  return { handlers, posts, prompts, queue: (id: string, request: string, extra: { heard?: boolean; reading?: string; tool?: { name: string; arguments: unknown } } = {}) => void queued.push({ id, request, ...extra }), setStart: (r: Record<string, unknown>) => void (startReply = r), setPhase: (p: CallSnapshot["phase"]) => void (phase = p), advance: (ms: number) => void (clock += ms) }
 }
 const call = (r: ReturnType<typeof rig>, m: string, input: unknown = {}) => (r.handlers[m]!(input as never) as Promise<Record<string, unknown>>)
 const settle = async (n = 30) => {
@@ -336,6 +336,26 @@ console.log("the call ends")
   check("then the call is forgotten", (await call(r, "call.state")).snapshot === null)
   check("and a new call can start", (await call(r, "call.start", { sessionID: "ses_1" })).ok === true)
   await call(r, "call.stop")
+}
+
+console.log("2.4.31: heard, and custom tools")
+{
+  const turns: Array<[string, string, boolean | undefined]> = []
+  const brain: Brain = { turn: async (w, reading, heard) => (turns.push([w, reading, heard]), null), asks: async () => null, resume: async () => null, done: () => {}, close: () => {} }
+  const r = rig({ brain })
+  const wait = async () => { for (let i = 0; i < 40; i++) { await call(r, "call.state"); await new Promise((d) => setTimeout(d, 2)) } }
+  await r.handlers["call.start"]!({ sessionID: "ses_1", directory: "/w", lang: "es" } as never)
+  r.queue("d1", "sí, dale", { heard: true })
+  r.queue("d2", "sí", { heard: false })
+  r.queue("d3", "", { heard: true, reading: "", tool: { name: "set_reminder", arguments: { what: "leche" } } })
+  r.queue("d4", "apúntame eso", { heard: true, tool: { name: "set_reminder", arguments: { what: "pan" } } })
+  r.queue("d5", "viejo")
+  await wait()
+  check("the brain is told whether the words are the person's own", turns[0]![2] === true && turns[1]![2] === false, turns)
+  check("a daemon that says nothing counts as the person's words (older daemon)", turns[4]![2] === true)
+  check("a tool call is named to the brain with its arguments, as the voice model's reading", turns[2]![0] === 'the voice model called the tool "set_reminder" with arguments {"what":"leche"}' && turns[2]![2] === true, turns[2])
+  check("with the person's words too, the words stay the request and the tool is the reading", turns[3]![0] === "apúntame eso" && turns[3]![1] === 'the voice model called the tool "set_reminder" with arguments {"what":"pan"}', turns[3])
+  check("with no brain the session gets it too: the tool and its arguments in the prompt", r.prompts[2]!.text.includes("set_reminder") && r.prompts[2]!.text.includes("leche") && !r.prompts[2]!.text.includes("Transcrito"), r.prompts.map((p) => p.text))
 }
 
 console.log(`\n${passed} ✓ · ${failed} ✗`)

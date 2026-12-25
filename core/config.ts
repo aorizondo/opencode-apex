@@ -1074,6 +1074,47 @@ const callConfigSchema = z.object({
   voice: z.string().optional(),
   // Added to the call's built-in instructions.
   instructions: z.string().optional(),
+  // The voice model's WHOLE prompt, replacing apex's own (`instructions` still follows it): text, or `file:/path`. It must still tell
+  // the model to call `delegate` (docs/CONFIG.md has the built-in one to start from). Global config only.
+  prompt: z.string().max(16_000).optional(),
+  // The functions of the voice model after `delegate` (which is always there). `hangUp` and `mute` act on the call itself; a custom tool
+  // is handed over like a delegation, naming the tool and its arguments: the brain (or the session) decides what it means. Realtime only:
+  // GPT-Live's client delegation has no function calling. Global config only.
+  tools: z
+    .object({
+      hangUp: z.boolean().default(false),
+      mute: z.boolean().default(false),
+      custom: z
+        .array(
+          z.object({
+            name: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+            description: z.string().min(1).max(1000),
+            // JSON Schema of the arguments (an object). Unset: no arguments.
+            parameters: z.record(z.string(), z.unknown()).optional(),
+          }),
+        )
+        .max(12)
+        .default([]),
+    })
+    .default(() => ({ hangUp: false, mute: false, custom: [] })),
+  // The transcript of what you say, asked of the voice server (Realtime sends none unless asked). Global config only.
+  transcription: z
+    .object({
+      enabled: z.boolean().default(true),
+      // gpt-transcribe is what OpenAI's docs name for Realtime sessions; older ones (`gpt-4o-transcribe`, `whisper-1`) take a single language.
+      model: z.string().min(1).default("gpt-transcribe"),
+      // Expected languages (ISO codes). Unset: the language of the window. `[]`: no hint.
+      languages: z.array(z.string().min(2).max(12)).max(8).optional(),
+    })
+    .default(() => ({ enabled: true, model: "gpt-transcribe" })),
+  // Turn detection of the voice server, passed through (Realtime). Unset: the server's default. Global config only.
+  turnDetection: z
+    .object({
+      type: z.enum(["server_vad", "semantic_vad"]).optional(),
+      // Silence that ends a turn, with `server_vad`.
+      silenceMs: z.number().int().min(100).max(5000).optional(),
+    })
+    .default(() => ({})),
   // PulseAudio/PipeWire source for the microphone (unset: the default; an echo-cancel source if you have one).
   source: z.string().optional(),
   // The brain of the call: a hidden session with a fast model that decides what to do with what you say (ask, refuse, reword, send
@@ -1603,6 +1644,11 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   "voice.call.source",
   "voice.call.brain.enabled",
   "voice.call.brain.model",
+  // What the voice model is told, may call and is asked to transcribe decides what the call can do and what is sent: global only.
+  "voice.call.prompt",
+  "voice.call.tools",
+  "voice.call.transcription",
+  "voice.call.turnDetection",
   "usage.dbPath",
   // Recall embeddings: a mode change starts a local download (runtime ~138 MB plus a ~130 MB model), so only the
   // global config may set it.

@@ -393,5 +393,22 @@ check("screen only: it still says the screen alone", !/decírmelo/.test(waitLine
   await v.brain.asks("ses_2")
   check("and true for one the brain read out", v.brain.canAnswer?.("ses_2") === true)
 }
+// 2.4.31: a yes known only from the voice model's reading allows nothing.
+{
+  const ALLOW = '{"say":"Permitido.","do":[{"type":"permission","id":"p1","allow":true}]}'
+  const r = rig([OPEN, '{"say":"Quiere borrar dist. ¿Lo permito?"}', ALLOW, '{"say":"Eso tiene que ser en la pantalla."}'])
+  r.asks.permissions = [{ id: "p1", sessionID: "ses_1", line: "shell: rm -rf dist" }]
+  await r.brain.asks("ses_1")
+  const out = await r.brain.turn("sí, dale", "yes", false)
+  check("a yes that is only the model's reading allows nothing", r.log.length === 0, r.log)
+  check("the brain is told it was not the person's words and must send them to the screen", r.prompts[2]!.includes("did not come through") && r.prompts[3]!.includes("on the screen") && out?.say.includes("pantalla") === true, r.prompts)
+  const heard = rig([OPEN, '{"say":"Quiere borrar dist. ¿Lo permito?"}', ALLOW], { review: async () => ({ ok: true, reason: "" }) })
+  heard.asks.permissions = [{ id: "p1", sessionID: "ses_1", line: "shell: rm -rf dist" }]
+  await heard.brain.asks("ses_1")
+  await heard.brain.turn("sí, dale", "", true)
+  check("the same words heard from the person do allow it", heard.log.join() === "allow:ses_1:p1:true")
+  const sends = rig([OPEN, '{"say":"Va.","do":[{"type":"send","text":"Lanza los tests"}]}'])
+  check("a request known only by the reading still goes to the session", (await sends.brain.turn("lanza los tests", "", false))?.sent.length === 1)
+}
 console.log(`${pass} ✓ · ${fail} ✗`)
 process.exit(fail > 0 ? 1 : 0)

@@ -39,13 +39,18 @@ export type CallEvent =
   | { readonly kind: "ready" }
   | { readonly kind: "speech-started" }
   | { readonly kind: "speech-stopped" }
-  | { readonly kind: "user-text"; readonly text: string; readonly final: boolean }
+  | { readonly kind: "user-text"; readonly text: string; readonly final: boolean; readonly id?: string }
+  /** Realtime committed a turn of the person's audio: its transcript is on its way (`id` matches `user-text` / `transcript-failed`). */
+  | { readonly kind: "committed"; readonly id: string }
+  | { readonly kind: "transcript-failed"; readonly id: string }
   | { readonly kind: "response-started" }
   | { readonly kind: "assistant-text"; readonly text: string }
   | { readonly kind: "audio"; readonly audio: string }
   | { readonly kind: "response-done" }
   | { readonly kind: "delegation"; readonly id: string; readonly request: string }
-  | { readonly kind: "error"; readonly code: string; readonly message: string }
+  /** The voice model called a function other than `delegate`: a built-in extra or a custom tool (the daemon knows which). */
+  | { readonly kind: "tool"; readonly id: string; readonly name: string; readonly args: string }
+  | { readonly kind: "error"; readonly code: string; readonly message: string; readonly param?: string }
   | { readonly kind: "closed" }
 
 export const BUSY_CODE = "session_limit_reached"
@@ -70,7 +75,12 @@ export function mapRealtime(event: unknown): CallEvent[] {
     case "input_audio_buffer.speech_stopped":
       return [{ kind: "speech-stopped" }]
     case "conversation.item.input_audio_transcription.completed":
-      return str(event.transcript) === "" ? [] : [{ kind: "user-text", text: str(event.transcript), final: true }]
+      return str(event.transcript) === "" ? [] : [{ kind: "user-text", text: str(event.transcript), final: true, ...(str(event.item_id) ? { id: str(event.item_id) } : {}) }]
+    // Transcription is asynchronous: the turn is committed first, its words arrive (or fail) later, possibly after the tool call.
+    case "input_audio_buffer.committed":
+      return str(event.item_id) === "" ? [] : [{ kind: "committed", id: str(event.item_id) }]
+    case "conversation.item.input_audio_transcription.failed":
+      return str(event.item_id) === "" ? [] : [{ kind: "transcript-failed", id: str(event.item_id) }]
     case "response.created":
       return [{ kind: "response-started" }]
     case "response.output_audio_transcript.delta":
@@ -79,7 +89,8 @@ export function mapRealtime(event: unknown): CallEvent[] {
       return str(event.delta) === "" ? [] : [{ kind: "audio", audio: str(event.delta) }]
     case "response.output_item.done": {
       const item = event.item
-      if (!isObj(item) || item.type !== "function_call" || item.name !== DELEGATE_TOOL) return []
+      if (!isObj(item) || item.type !== "function_call") return []
+      if (item.name !== DELEGATE_TOOL) return str(item.name) === "" ? [] : [{ kind: "tool", id: str(item.call_id), name: str(item.name), args: str(item.arguments) }]
       return [{ kind: "delegation", id: str(item.call_id), request: requestOf(str(item.arguments)) }]
     }
     case "response.done":
@@ -121,7 +132,7 @@ export function mapLive(event: unknown): CallEvent[] {
 
 function errorOf(raw: unknown): CallEvent {
   const e = isObj(raw) ? raw : {}
-  return { kind: "error", code: str(e.code), message: str(e.message) }
+  return { kind: "error", code: str(e.code), message: str(e.message), ...(str(e.param) ? { param: str(e.param) } : {}) }
 }
 
 /** The text of the tool call's arguments (`{ request }`), or the raw text when it is not JSON. */
@@ -165,6 +176,9 @@ export function reduce(state: CallState, event: CallEvent, now: number): CallSta
   if (state.phase === "ended") return state
   switch (event.kind) {
     case "created":
+    case "committed":
+    case "transcript-failed":
+    case "tool":
       return state
     case "ready":
       return { ...state, phase: "listening", connectedAt: state.connectedAt ?? now }
@@ -243,6 +257,19 @@ export interface CallSessionOptions {
   readonly model: string
   readonly voice?: string
   readonly instructions: string
+  /** Functions after `delegate` (Realtime only: GPT-Live's client delegation has no function calling, see docs/CONFIG.md). */
+  readonly tools?: readonly ToolDef[]
+  /** Ask for the transcript of the person's speech (Realtime; GPT-Live always sends it). `languages`: ISO codes, the window's first. */
+  readonly transcription?: { readonly model: string; readonly languages?: readonly string[] }
+  /** Realtime only, passed through as given. */
+  readonly turnDetection?: { readonly type: "server_vad" | "semantic_vad"; readonly silenceMs?: number }
+}
+
+export interface ToolDef {
+  readonly type: "function"
+  readonly name: string
+  readonly description: string
+  readonly parameters: Record<string, unknown>
 }
 
 /** The tool of the Realtime call: one function, the whole request in the person's words. */
@@ -253,17 +280,40 @@ export const DELEGATE_FUNCTION = {
   parameters: { type: "object", properties: { request: { type: "string", description: "What the person asked for, in their own words. Add nothing they did not say." } }, required: ["request"] },
 } as const
 
+/** Built-in extras the person can switch on: they act on the call itself, no session involved. */
+export const HANG_UP_TOOL = "hang_up"
+export const MUTE_TOOL = "mute"
+export const HANG_UP_FUNCTION: ToolDef = { type: "function", name: HANG_UP_TOOL, description: "End the call, when the person says goodbye or asks to hang up.", parameters: { type: "object", properties: {} } }
+export const MUTE_FUNCTION: ToolDef = {
+  type: "function",
+  name: MUTE_TOOL,
+  description: "Mute or unmute the person's microphone, only when they ask for it. They unmute from the window.",
+  parameters: { type: "object", properties: { muted: { type: "boolean", description: "true to mute (the default), false to unmute." } } },
+}
+
+/** `es-ES` → `es`: the ISO 639-1 code the transcription model takes. "" when the window's language is not a plain code. */
+export const langCode = (lang: string): string => (/^[a-z]{2,3}(?=$|[-_])/i.exec(lang)?.[0] ?? "").toLowerCase()
+
+/** gpt-transcribe and gpt-live-transcribe take `languages` (a list); older models (`whisper-1`, `gpt-4o-transcribe`) take one `language`. */
+function transcriptionOf(options: NonNullable<CallSessionOptions["transcription"]>): Obj {
+  const languages = options.languages ?? []
+  if (languages.length === 0) return { model: options.model }
+  return /^gpt-(live-)?transcribe(\b|$)/.test(options.model) ? { model: options.model, languages: [...languages] } : { model: options.model, language: languages[0] }
+}
+
 /** Messages sent right after the socket opens (Live: at once; Realtime: after `session.created`). */
 export function openMessages(options: CallSessionOptions): Obj[] {
   if (options.protocol === "openai-live") {
     return [{ type: "session.start", session: { model: options.model, instructions: options.instructions, delegation: { type: "client" }, ...(options.voice ? { audio: { output: { voice: options.voice } } } : {}) } }]
   }
-  return [
-    {
-      type: "session.update",
-      session: { type: "realtime", instructions: options.instructions, tools: [DELEGATE_FUNCTION], tool_choice: "auto", ...(options.voice ? { audio: { output: { voice: options.voice } } } : {}) },
-    },
-  ]
+  // `delegate` is always first and cannot be replaced: a call that cannot pass work on can do nothing.
+  const tools = [DELEGATE_FUNCTION as ToolDef, ...(options.tools ?? []).filter((tool) => tool.name !== DELEGATE_TOOL)]
+  const input = {
+    ...(options.transcription ? { transcription: transcriptionOf(options.transcription) } : {}),
+    ...(options.turnDetection ? { turn_detection: { type: options.turnDetection.type, ...(options.turnDetection.type === "server_vad" && options.turnDetection.silenceMs ? { silence_duration_ms: options.turnDetection.silenceMs } : {}) } } : {}),
+  }
+  const audio = { ...(Object.keys(input).length > 0 ? { input } : {}), ...(options.voice ? { output: { voice: options.voice } } : {}) }
+  return [{ type: "session.update", session: { type: "realtime", instructions: options.instructions, tools, tool_choice: "auto", ...(Object.keys(audio).length > 0 ? { audio } : {}) } }]
 }
 
 export function audioMessage(protocol: CallProtocol, base64: string): Obj {
