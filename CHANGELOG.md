@@ -5,6 +5,19 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.37] — 2026-12-25
+
+The call's super-orchestrator, smarter and smoother (from the first real call: it worked, but needed three yeses to read the person's own messages, four turns to hang up, and said "I have no access" about what a session could do).
+
+### Fixed
+- **One yes settles it.** Three things made confirming take three tries: "lo confirmo" was not in the list of yeses; a held order lived only for the very next turn, so a misheard yes ("sei") let it expire and the brain re-sent it, which the advisor reviewed again from scratch; and the advisor never saw what the person had asked, so it called a read of their own messages "not what was asked". Now apex itself, not the model, releases a held order on any natural yes in Spanish or English (sí, lo confirmo, dale, procede, ok, adelante…), with no model call and no second review. An order that only reads (its words touch credentials) waits three turns and also takes a single word that merely sounds like a yes right after the question; orders that delete, overwrite, publish, push, spend, send or change the system still need the word itself, in the next turn. A "si" inside a sentence is "if", not yes, and a question is never a yes.
+- **The advisor gets the context**: what the person said, in their words, their yes, and the question the call had just asked them. Reading their own data, which they asked for, is no reason to object. "No cambies ni borres nada" no longer counts as an order to delete.
+- **Hanging up is understood at once.** "Cuelga", "colga", "welga la llamada", "hasta luego", "hang up" end the call with no model call, tolerant of near-homophones; when only "la llamada" comes through in a few words, the call asks one "¿Cuelgo la llamada?" and any yes ends it.
+- **It never says something cannot be done when a session could try.** The prompt says sessions have the person's own tools (shell, web, mail, messaging, MCP) and that "search it on Google" or "my unread messages" go to a session; and a refusal ("no tengo acceso", "I can't") with nothing sent is retried once as an order to a session.
+- **A model change is read back** from the session before the brain says it happened; unreadable means it says it asked.
+- **Shorter to listen to**: one or two short sentences, lists of more than three summarised with an offer of the rest, a hard cap on the brain's words, sessions asked for one or two sentences, results capped at 420 characters instead of 600.
+- **The voice model's context stays short and speaks once.** With a brain the voice model's conversation (it grew past 80 messages of repeated "un momento") is trimmed to its last items, and its "one moment" filler only speaks when the brain has not answered in 1.5 seconds. The brain's prompt also tells it the transcript is machine-made and to guess from the sound before asking; a [board] shows when one session works, and pending held orders are repeated to it as [waiting for a yes].
+
 ## [2.4.36] — 2026-12-25
 
 ### Fixed

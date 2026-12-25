@@ -33,6 +33,7 @@ import {
   mapLive,
   mapRealtime,
   muteMessage,
+  forgetMessage,
   openMessages,
   readable,
   reduce,
@@ -129,6 +130,8 @@ export interface CallDeps {
   warn?(what: string): void
   /** How long a delegation may wait for the transcript of the person's words (default LATE_WORDS_MS). */
   readonly lateMs?: number
+  /** How long the brain's filler waits for the brain's own answer (default HOLD_DELAY_MS). */
+  readonly holdMs?: number
   readonly silentMicMs?: number
 }
 
@@ -226,6 +229,10 @@ interface Call {
   expectWords: boolean
   /** Delegations waiting a moment for the person's words. */
   readonly held: Held[]
+  /** The voice model's conversation, oldest first: with a brain only the end of it is kept (the brain holds the rest). */
+  readonly items: Array<{ id: string; itemType: string }>
+  /** When the call last said something. */
+  spokeAt: number
   /** The goodbye was said: hang up when it has been heard. */
   bye?: { at: number; error?: string; code?: string }
 }
@@ -243,6 +250,11 @@ export const LATE_WORDS_MS = 1500
 /** GPT-Live sends words in pieces: this long without a new piece and they are all there. */
 const LIVE_GAP_MS = 400
 const MAX_TOOL_ARGS = 2000
+/** With a brain, the "one moment" filler waits this long for the brain's own answer. */
+export const HOLD_DELAY_MS = 1500
+/** With a brain, the voice model keeps about this many items of the conversation; older ones are deleted once more than KEEP_MAX pile up. */
+export const KEEP_ITEMS = 10
+export const KEEP_MAX = 18
 /** The default transcription model: what the docs name for Realtime sessions (realtime-transcription.md). */
 export const DEFAULT_TRANSCRIPTION_MODEL = "gpt-transcribe"
 
@@ -310,6 +322,7 @@ export function createCallManager(deps: CallDeps): CallManager {
 
   /** Queues one response for Realtime; GPT-Live orders its own speech. */
   function say(call: Call, messages: Array<Record<string, unknown>>): void {
+    call.spokeAt = deps.now()
     if (call.target.protocol === "openai-live") for (const message of messages) send(call, message)
     else {
       call.outbox.push(messages)
@@ -336,7 +349,14 @@ export function createCallManager(deps: CallDeps): CallManager {
     // The tool's output now; the response that says "on it" once the one that made the call is over.
     const [output, ...rest] = delegationAck(call.target.protocol, id, (call.brain ? holdLine : startLine)(call.lang, call.seen.size - 1))
     send(call, output)
-    if (rest.length > 0) say(call, rest)
+    if (call.brain && rest.length > 0) {
+      // With a brain the filler waits a moment: when the brain answers before, the person hears one answer, not two (2.4.37).
+      const at = deps.now()
+      const timer = setTimeout(() => {
+        if (call.state.phase !== "ended" && call.pending.has(id) && call.spokeAt <= at) say(call, rest)
+      }, deps.holdMs ?? HOLD_DELAY_MS)
+      call.timers.push(timer)
+    } else if (rest.length > 0) say(call, rest)
     if (!wordsComing(call)) return release(call, { id, request, ...(tool ? { tool } : {}), deadline: 0 })
     const deadline = deps.now() + (deps.lateMs ?? LATE_WORDS_MS)
     // Out of time: the turns still waited for are given up, so they do not hold the next request too.
@@ -397,6 +417,12 @@ export function createCallManager(deps: CallDeps): CallManager {
   }
 
   function apply(call: Call, event: CallEvent): void {
+    if (event.kind === "item") {
+      // Bookkeeping only: it is no sign of life of a turn.
+      if (call.brain && !call.items.some((i) => i.id === event.id)) call.items.push({ id: event.id, itemType: event.itemType })
+      prune(call)
+      return
+    }
     deps.trace?.(`event:${event.kind}`)
     call.lastEvent = deps.now()
     const protocol = call.target.protocol
@@ -484,6 +510,8 @@ export function createCallManager(deps: CallDeps): CallManager {
         break
       }
       case "error":
+        // A deletion of an item that is already gone: nothing to tell the person.
+        if (/\bitem\b/i.test(event.message) && /delet|not found|does not exist|no such/i.test(event.message)) return
         if (event.code === BUSY_CODE) {
           call.state = reduce(call.state, event, deps.now())
           finish(call, busyText(), "busy")
@@ -508,6 +536,18 @@ export function createCallManager(deps: CallDeps): CallManager {
     }
     call.state = reduce(call.state, event, deps.now())
     flushOutbox(call)
+  }
+
+  /**
+   * With a brain the voice model only passes words on, and the brain keeps the state: a long conversation of fillers and
+   * one-line answers only teaches it to repeat itself and slows it down. Past KEEP_MAX items the oldest go, never
+   * leaving the output of a function call without its call.
+   */
+  function prune(call: Call): void {
+    if (!call.brain || call.responding || call.items.length <= KEEP_MAX) return
+    let cut = call.items.length - KEEP_ITEMS
+    while (cut < call.items.length && call.items[cut]!.itemType === "function_call_output") cut++
+    for (const item of call.items.splice(0, cut)) send(call, forgetMessage(item.id))
   }
 
   /** The call listens once the server is ready and the microphone sounds; only then is it "answered": a tone and a greeting. */
@@ -675,6 +715,8 @@ export function createCallManager(deps: CallDeps): CallManager {
           transcribing: new Map(),
           expectWords: !realtime || session.transcription !== undefined,
           held: [],
+          items: [],
+          spokeAt: 0,
         }
         const opening = openMessages(call.session)
         current = call
