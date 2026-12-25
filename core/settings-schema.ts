@@ -258,7 +258,7 @@ const DESCRIPTIONS: Record<string, string> = {
   "notifications.quietAgents": "Agents whose sessions send no phone push. Attention notices still go out.",
   "voice.enabled": "Turns on voice: dictation, read-aloud and calls. Each part also needs its own setting, and Workbench must be on.",
   "voice.call.enabled": "Adds a call button to talk live with a voice model that passes your requests to this session. Your voice goes to its provider, which usually bills it. Needs Voice.",
-  "voice.call.model": "The voice model as providerID/modelID, declared in your global opencode.json with the openai-realtime or openai-live protocol: OpenAI or any server that speaks it, yours included.",
+  "voice.call.model": "The voice model as providerID/modelID, declared in your global opencode.json with the openai-realtime or openai-live protocol: any server that speaks it, yours included.",
   "voice.call.voice": "Voice name the call's server takes. Empty: the server's default.",
   "voice.call.instructions": "Added to apex's own instructions for the voice model.",
   "voice.call.prompt": "Replaces apex's whole prompt for the voice model: text or file:/path. It must still tell the model to call delegate.",
