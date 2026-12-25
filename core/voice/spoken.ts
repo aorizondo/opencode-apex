@@ -29,6 +29,8 @@ const DOING: Readonly<Record<Doing, readonly [string, string]>> = {
   working: ["Estoy en ello.", "I'm on it."],
   permission: ["Necesito tu permiso para seguir. Lo tienes en la pantalla.", "I need your permission to go on. It is on your screen."],
 }
+/** With a brain that can take the answer by voice (core/voice-call-brain.ts): the person may answer aloud or on the screen. */
+const PERMISSION_BY_VOICE: readonly [string, string] = ["Necesito tu permiso para seguir. Puedes decírmelo ahora, o lo tienes en la pantalla.", "I need your permission to go on. You can tell me now, or it is on your screen."]
 const OPENERS: readonly (readonly [string, string])[] = [
   ["Sigo con ello.", "Still on it."],
   ["Dame un momento más.", "Give me a moment more."],
@@ -69,10 +71,10 @@ export const WAIT_FIRST_MS = 7000
 export const WAIT_GAPS_MS: readonly number[] = [14_000, 25_000, 45_000]
 export const waitGap = (said: number): number => WAIT_GAPS_MS[Math.min(said, WAIT_GAPS_MS.length - 1)]!
 
-/** One wait line. The activity is only named when it changed, so the call does not repeat itself. */
-export function waitLine(lang: string, doing: Doing, said: number, before?: Doing): string {
+/** One wait line. The activity is only named when it changed, so the call does not repeat itself. `byVoice`: a permission can be answered aloud. */
+export function waitLine(lang: string, doing: Doing, said: number, before?: Doing, byVoice = false): string {
   const at = spanish(lang) ? 0 : 1
-  if (doing === "permission") return DOING.permission[at]
+  if (doing === "permission") return (byVoice ? PERMISSION_BY_VOICE : DOING.permission)[at]
   const opener = OPENERS[said % OPENERS.length]![at]
   return doing === before ? opener : `${opener} ${DOING[doing][at]}`
 }

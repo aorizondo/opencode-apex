@@ -216,6 +216,23 @@ console.log("a brain in between")
   check("the brain goes away with the call", closed)
 }
 
+console.log("a permission and a brain")
+{
+  const said = (r: ReturnType<typeof rig>) => r.posts.filter((p) => p.action === "progress").map((p) => p.body.text as string)
+  for (const [byVoice, name] of [[true, "the person may answer aloud"], [false, "screen only"]] as const) {
+    const brain: Brain = { turn: async () => null, asks: async () => null, resume: async () => null, done: () => undefined, close: () => undefined, canAnswer: () => byVoice }
+    const r = rig({ brain, busyTurns: 14, asks: () => true })
+    await call(r, "call.start", { sessionID: "s", directory: "/p", lang: "es" })
+    r.queue("c1", "x")
+    for (let i = 0; i < 40; i++) {
+      await settle(3)
+      await call(r, "call.state")
+    }
+    check(`the wait line for a permission: ${name}`, byVoice ? /decírmelo/.test(said(r)[0] ?? "") && /pantalla/.test(said(r)[0] ?? "") : /pantalla/.test(said(r)[0] ?? "") && !/decírmelo/.test(said(r)[0] ?? ""), said(r))
+    await call(r, "call.stop")
+  }
+}
+
 console.log("several sessions")
 {
   /** Each session answers after its own number of reads; `long` ones push the request out of the messages read. */

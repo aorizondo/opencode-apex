@@ -202,7 +202,7 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
           const asks = (await deps.session.waiting?.(sessionID, directory)) === true
           if (!(asks && before !== "permission") && (deps.now() < next || deps.now() < call.quietUntil)) continue
           const doing: Doing = asks ? "permission" : !found ? "queued" : progress.tool === "" ? "thinking" : doingOf(progress.tool)
-          const reply = await deps.daemon.post<{ ok?: boolean }>("progress", { id, text: waitLine(call.lang, doing, said, before) }, false)
+          const reply = await deps.daemon.post<{ ok?: boolean }>("progress", { id, text: waitLine(call.lang, doing, said, before, asks && call.brain?.canAnswer?.(sessionID) === true) }, false)
           if (reply?.ok !== true) continue
           next = deps.now() + waitGap(said) * call.busy
           if (call.busy > 1) call.quietUntil = deps.now() + WAIT_APART_MS

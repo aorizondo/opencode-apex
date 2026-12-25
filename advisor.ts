@@ -33,6 +33,7 @@ import { contentRelated, createContentCache, mergeRelated, CONTENT_TIMEOUT_MS } 
 import { createHostFlag } from "./core/host-flag.js"
 import { makeToolsRunner, ensureRunnerAgent } from "./core/tools-run.js"
 import { setLearnReviewer } from "./core/learn-reviewer.js"
+import { setCallAdvisor } from "./core/voice-call-hooks.js"
 import { createLearnController, defaultLearnState, liveLearnDeps, registerLearn, type LearnController, type LearnSettings } from "./learn.js"
 import { idleOrderWarning } from "./core/learn-proposals.js"
 import { claimForInstance } from "./core/event-claim.js"
@@ -746,6 +747,10 @@ export function register(
       cap: 50,
       forget: forgetHintRequest,
     })
+    // A voice call asks this advisor about a risky order before it goes out (core/voice-call-brain.ts). Its own count: it does not
+    // eat the session's questions. A little under the call's own 8 s wait, so a timeout still counts as an advisor failure.
+    const callCounts = new Map<string, number>()
+    setCallAdvisor((sessionID, question) => askAdvisor({ ...askDeps(), counts: callCounts, maxPerSession: 30, timeoutMs: 7500 }, sessionID, question))
     yield* registerAdvisorTools(ctx, {
       ask: (sessionID, question) => {
         countStat("advisor", "asks")

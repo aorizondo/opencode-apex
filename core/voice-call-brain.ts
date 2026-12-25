@@ -11,14 +11,16 @@
 
 import { existsSync } from "node:fs"
 import { homedir } from "node:os"
-import { isAbsolute } from "node:path"
+import { basename, isAbsolute } from "node:path"
 import { advisorCandidates, chooseAdvisorModel } from "./advisor-failover.js"
 import { wasForced } from "./forced-ask.js"
 import { ensureHelperDirectory, helpersDirectory } from "./helper-dir.js"
 import { defaultStateFile, readState } from "./model-tiers.js"
 import { serverJson, type ServerJson } from "./ui-server.js"
+import { callHooks, type CallHooks, type CallMemoryInput } from "./voice-call-hooks.js"
 import { messagesOf, progressOf, settled } from "./voice/call.js"
-import { boardOf, BRAIN_AGENT_ID, isYes, openingOf, parseBrain, recentOf, resumeOf, turnOf, type BoardLine, type BrainAction, type BrainReply } from "./voice/brain.js"
+import { boardOf, BRAIN_AGENT_ID, callRecordOf, isYes, openingOf, parseBrain, recentOf, resumeOf, reviewQuestion, turnOf, type BoardLine, type BrainAction, type BrainReply } from "./voice/brain.js"
+import { risksOf } from "./voice/risk.js"
 
 const ASK_POLL_MS = 250
 const ASK_MAX_MS = 20_000
@@ -26,6 +28,30 @@ const ASK_MAX_MS = 20_000
 const MAX_ROUNDS = 3
 /** Sessions at work at the same time in one call: each one spends on its own. */
 export const MAX_BUSY = 6
+/** What the opening may wait for (memory, projects) before it goes without them. */
+const OPENING_EXTRA_MS = 1500
+/** The advisor's time to review a risky order. */
+export const REVIEW_MS = 8000
+/** The librarian's time to take the call's record before the hidden session goes away. */
+const LEARN_MS = 10_000
+
+const clipLine = (text: string, max: number): string => {
+  const flat = text.replace(/\s+/g, " ").trim()
+  return flat.length <= max ? flat : `${flat.slice(0, max)}…`
+}
+/** Said when an order was held back and the brain could not say it itself. */
+const HELD_SAY: readonly [string, string] = ["Esa orden necesita que me la confirmes antes. ¿La hago?", "That order needs your confirmation first. Shall I go ahead?"]
+
+/** The work, or `fallback` when it throws or takes longer than `ms` (real time: it bounds the live server, not the model). */
+async function soft<T>(work: (() => Promise<T>) | undefined, fallback: T, ms: number): Promise<T> {
+  if (!work) return fallback
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([work().catch(() => fallback), new Promise<T>((done) => (timer = setTimeout(() => done(fallback), ms)))])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 export interface Ask {
   readonly id: string
@@ -50,6 +76,14 @@ export interface BrainServer {
   setModel(sessionID: string, model: string): Promise<boolean>
   models(query: string): Promise<string[]>
   sessions(query: string): Promise<string[]>
+  /** `name | folder`, most recent first. Absent or failing: no project list. */
+  projects?(query: string): Promise<string[]>
+  /** What apex remembers (core/voice-call-hooks.ts). "" when the memory module is off or has nothing. */
+  memory?(input: CallMemoryInput): Promise<string>
+  /** The advisor's view of a risky order. Null: it is off or did not answer. */
+  review?(sessionID: string, order: { kind: string; text: string; risks: readonly string[] }): Promise<{ ok: boolean; reason: string } | null>
+  /** Hands the record of the call to the librarian. False: learning is off or it was not taken. */
+  learn?(sessionID: string, label: string, text: string): Promise<boolean>
   stop(sessionID: string): Promise<boolean>
   /** Sessions running a turn right now. Null: unknown. */
   active(): Promise<ReadonlySet<string> | null>
@@ -60,6 +94,8 @@ export interface BrainDeps {
   readonly server: BrainServer
   readonly now: () => number
   readonly sleep: (ms: number) => Promise<void>
+  /** Time the advisor has to review a risky order (default REVIEW_MS). */
+  readonly reviewMs?: number
 }
 
 export interface Sent {
@@ -89,6 +125,8 @@ export interface Brain {
   done(sessionID: string, spoken: string, told: boolean): void
   /** A session waits for the person. The spoken question, or null. Each one is asked once. */
   asks(sessionID: string): Promise<string | null>
+  /** A permission of that session is known and the person may answer it aloud (not screen-only). */
+  canAnswer?(sessionID: string): boolean
   close(): void
 }
 
@@ -98,8 +136,15 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
   const known = new Map<string, Ask & { kind: "permission" | "question"; told: boolean }>()
   const board = new Map<string, BoardLine>()
   const jobs = new Map<string, number>()
+  /** Risky orders the review did not clear: by order key, with the turn of the person they were held in. */
+  const held = new Map<string, { turn: number; reason: string }>()
+  /** What happened, for the librarian when the call ends. */
+  const record: string[] = []
+  let turnNo = 0
   let session: string | null = null
   let closed = false
+  /** An order was held back in the answer being carried out. */
+  let heldNow = false
   let chain: Promise<unknown> = Promise.resolve()
 
   const inTurn = <T>(work: () => Promise<T>): Promise<T> => {
@@ -135,9 +180,18 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
   const ready = inTurn(async () => {
     session = await server.open()
     if (session === null) return
-    const [info, messages, others] = await Promise.all([server.info(origin.sessionID), server.messages(origin.sessionID), listed("", 9).catch(() => [])])
-    board.set(origin.sessionID, { id: origin.sessionID, title: info?.title ?? "", state: "idle", task: "" })
-    await ask(openingOf({ sessionID: origin.sessionID, title: info?.title ?? "", directory: info?.directory || origin.directory, recent: recentOf(messagesOf(messages)), others: others.filter((line) => !line.startsWith(`${origin.sessionID} `)).slice(0, 8) }, lang))
+    const infoNow = server.info(origin.sessionID)
+    // Memory and projects are read together with the rest, and the opening goes without them if they are slow: it must not wait.
+    const [info, messages, others, projects, memory] = await Promise.all([
+      infoNow,
+      server.messages(origin.sessionID),
+      listed("", 9).catch(() => []),
+      soft(server.projects && (() => server.projects!("")), [], OPENING_EXTRA_MS),
+      infoNow.then((i) => soft(server.memory && (() => server.memory!({ sessionID: origin.sessionID, directory: i?.directory || origin.directory, title: i?.title ?? "", query: "" })), "", OPENING_EXTRA_MS)).catch(() => ""),
+    ])
+    const title = info?.title ?? ""
+    board.set(origin.sessionID, { id: origin.sessionID, title, state: "idle", task: "" })
+    await ask(openingOf({ sessionID: origin.sessionID, title, directory: info?.directory || origin.directory, recent: recentOf(messagesOf(messages)), others: others.filter((line) => !line.startsWith(`${origin.sessionID} `)).slice(0, 8), projects: projects.slice(0, 10), memory }, lang))
   }).catch(() => undefined)
 
   const working = (sent: Sent): Sent => {
@@ -148,6 +202,42 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
   const full = (target?: string): boolean => jobs.size >= MAX_BUSY && !(target !== undefined && jobs.has(target))
   const FULL = { line: `[failed] ${MAX_BUSY} sessions are already at work: wait for one to end`, look: true }
 
+  const orderKey = (kind: string, where: string, text: string): string => `${kind}|${where}|${text.toLowerCase().replace(/\s+/g, " ").trim()}`
+  const heldLine = (risks: readonly string[], reason: string): string =>
+    `[held] NOT carried out, it looks risky (${risks.join(", ") || "reviewed"}): ${reason}. Tell the person what it would do and ask. Repeat the same action, unchanged, only after their next words are a clear yes.`
+
+  /**
+   * Risky orders only (core/voice/risk.ts): the advisor reviews them once before they go out. An order is held back when the
+   * advisor objects, does not answer in time, or is off; it goes out only when the person's words of the turn after the hold
+   * are a clear yes and the brain repeats that very order. Null: carry it out. Ordinary orders never get here with a risk, so
+   * they never wait. In a plan step nobody spoke (`words` is ""): a held order stays held.
+   */
+  async function gate(kind: string, where: string, text: string, words: string): Promise<{ line: string; look: true } | null> {
+    const risks = risksOf(text)
+    if (risks.length === 0) return null
+    const key = orderKey(kind, where, text)
+    const hold = held.get(key)
+    if (hold && hold.turn + 1 < turnNo) held.delete(key)
+    else if (hold) {
+      if (words !== "" && hold.turn + 1 === turnNo && isYes(words)) {
+        held.delete(key)
+        return null
+      }
+      return { line: heldLine(risks, hold.reason), look: true }
+    }
+    let verdict: { ok: boolean; reason: string } | null = null
+    if (server.review) {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      verdict = await Promise.race([server.review(origin.sessionID, { kind, text, risks }).catch(() => null), new Promise<null>((done) => (timer = setTimeout(() => done(null), deps.reviewMs ?? REVIEW_MS)))])
+      clearTimeout(timer)
+    }
+    if (verdict?.ok) return null
+    const reason = verdict ? verdict.reason || "the advisor objects" : server.review ? "the advisor did not answer in time" : "the advisor is off"
+    held.set(key, { turn: turnNo, reason })
+    heldNow = true
+    return { line: heldLine(risks, reason), look: true }
+  }
+
   /** Carries one action out. The line for the brain; `sent` when a session got work; `look` when the brain must read it now. */
   async function act(action: BrainAction, words: string): Promise<{ line: string; sent?: Sent; look?: boolean; hangUp?: boolean }> {
     const target = "session" in action && action.session ? action.session : origin.sessionID
@@ -156,6 +246,8 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
         const info = await server.info(target)
         if (!info) return { line: `[failed] there is no session ${target}`, look: true }
         if (full(target)) return FULL
+        const stop = await gate("send", target, action.text, words)
+        if (stop) return stop
         return { line: `[done] sent to ${target}`, sent: working({ sessionID: target, directory: info.directory || origin.directory, title: info.title, text: action.text }) }
       }
       case "watch": {
@@ -174,6 +266,8 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
         if (!isAbsolute(directory) || !existsSync(directory)) return { line: `[failed] the folder ${directory} does not exist`, look: true }
         if (action.model && !(await server.models(action.model)).includes(action.model)) return { line: `[failed] there is no model ${action.model}`, look: true }
         const title = action.title ?? action.text.slice(0, 60)
+        const stop = await gate("new_session", directory, `${title}\n${action.text}`, words)
+        if (stop) return stop
         const id = await server.create({ title, directory, ...(action.model ? { model: action.model } : {}) })
         if (!id) return { line: "[failed] the session could not be created", look: true }
         return { line: `[done] new session ${id} in ${directory}`, sent: working({ sessionID: id, directory, title, text: action.text }) }
@@ -186,6 +280,13 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
         return { line: `[models]\n${(await server.models(action.query)).slice(0, 25).join("\n") || "(none)"}`, look: true }
       case "sessions":
         return { line: `[sessions] id | title | folder\n${(await listed(action.query, 15)).join("\n") || "(none)"}`, look: true }
+      case "projects":
+        return { line: `[projects] name | folder\n${(await soft(server.projects && (() => server.projects!(action.query)), [], OPENING_EXTRA_MS)).slice(0, 15).join("\n") || "(none)"}`, look: true }
+      case "recall": {
+        if (action.query === "") return { line: "[failed] recall needs words to look for", look: true }
+        const found = await soft(server.memory && (() => server.memory!({ sessionID: origin.sessionID, directory: origin.directory, title: board.get(origin.sessionID)?.title ?? "", query: action.query })), "", OPENING_EXTRA_MS)
+        return { line: `[memory] ${found ? `(data)\n${found}` : "nothing found"}`, look: true }
+      }
       case "look":
         return { line: `[session ${target}] ${(await server.active())?.has(target) ? "working" : "not working"}\n${recentOf(messagesOf(await server.messages(target)), 4) || "(empty)"}`, look: true }
       case "stop":
@@ -195,6 +296,8 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
         if (!p || p.kind !== "permission" || !p.told) return { line: `[failed] no permission ${action.id} was read out to the person`, look: true }
         if (action.allow && p.screenOnly) return { line: "[failed] that permission is only for the screen", look: true }
         if (action.allow && !isYes(words)) return { line: "[failed] the person's words are not a clear yes: ask again", look: true }
+        const stop = action.allow ? await gate("permission", p.id, p.line, words) : null
+        if (stop) return stop
         if (!(await server.allow(p.sessionID, p.id, action.allow))) return { line: "[failed] that permission is no longer waiting", look: true }
         known.delete(p.id)
         return { line: `[done] permission ${action.allow ? "allowed once" : "denied"}` }
@@ -215,6 +318,11 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
   const run = (words: string, prompt: () => string): Promise<TurnResult | null> =>
       inTurn(async () => {
         await ready
+        if (words !== "") {
+          turnNo++
+          record.push(`person said (machine transcription, may be misheard): ${clipLine(words, 400)}`)
+        }
+        heldNow = false
         let reply = await ask(prompt())
         const sent: Sent[] = []
         let hangUp = false
@@ -222,28 +330,38 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
         const result = (say: string): TurnResult => ({ say, sent, hangUp, ...(then !== undefined && sent.length > 0 ? { then } : {}) })
         for (let round = 1; reply; round++) {
           then = reply.then ?? then
+          heldNow = false
           const back: string[] = []
           let look = false
           for (const action of reply.actions) {
             if (closed) return null
             // Nobody spoke: a yes or an answer in the person's name cannot come out of that.
             const out = words === "" && (action.type === "permission" || action.type === "answer") ? { line: "[failed] the person has not answered", look: false } : await act(action, words)
-            if (out.sent) sent.push(out.sent)
+            if (out.sent) {
+              sent.push(out.sent)
+              record.push(`work handed to a session (${clipLine(out.sent.title, 60) || out.sent.sessionID}): ${clipLine(out.sent.text, 300) || "followed only"}`)
+            }
             if (out.hangUp) hangUp = true
             if (out.look) look = true
             back.push(out.line)
           }
           if (!look || round >= MAX_ROUNDS) {
             news.push(...back)
-            return result(reply.say)
+            return result(said(look && heldNow ? HELD_SAY[spanish ? 0 : 1] : reply.say))
           }
           const next = await ask(back.join("\n"))
-          // Work that was already sent is not sent twice by a fallback.
-          if (!next) return sent.length > 0 ? result(reply.say) : null
+          // Work that was already sent is not sent twice by a fallback. A held order is never announced as sent.
+          if (!next) return heldNow ? result(said(HELD_SAY[spanish ? 0 : 1])) : sent.length > 0 ? result(said(reply.say)) : null
           reply = next
         }
         return null
       })
+
+  const spanish = /^es\b/i.test(lang)
+  const said = (say: string): string => {
+    if (say !== "") record.push(`the assistant told the person: ${clipLine(say, 300)}`)
+    return say
+  }
 
   const heard = (): string[] => {
     const list = boardOf([...board.values()])
@@ -263,6 +381,7 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
         if (line) board.set(sessionID, { ...line, state: "idle" })
       }
       news.push(`[result] session ${sessionID}, ${told ? "already told to the person" : "the person has not heard it"}: ${spoken}`)
+      record.push(`result from ${clipLine(board.get(sessionID)?.title ?? "", 60) || sessionID}: ${clipLine(spoken, 300)}`)
     },
 
     async asks(sessionID) {
@@ -280,9 +399,21 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
       })
     },
 
+    canAnswer: (sessionID) => [...known.values()].some((a) => a.kind === "permission" && a.sessionID === sessionID && !a.screenOnly),
+
     close() {
+      if (closed) return
       closed = true
-      if (session !== null) void server.remove(session)
+      const id = session
+      const spoken = record.some((line) => line.startsWith("person said"))
+      // The record goes to the librarian first (its own filters, redaction and approval levels decide), then the hidden session goes.
+      void (async () => {
+        try {
+          if (spoken && server.learn) await soft(() => server.learn!(origin.sessionID, "voice call (speech transcribed by a machine)", callRecordOf(record)), false, LEARN_MS)
+        } finally {
+          if (id !== null) await server.remove(id).catch(() => undefined)
+        }
+      })()
     },
   }
 }
@@ -318,7 +449,38 @@ export async function activeSessions(call: ServerJson): Promise<ReadonlySet<stri
   return isObj(data) ? new Set(Object.keys(data)) : null
 }
 
-export function liveBrainServer(model: () => string | readonly string[], json: (directory: string) => ServerJson = serverJson): BrainServer {
+/**
+ * A directory without a project for the brain's session (2.4.30). OpenCode >= 2.6.0 has `POST /api/experimental/location/scratch`
+ * (packages/protocol/src/groups/location.ts): when `experimental.no_project` is on it makes a persistent working directory of its
+ * own (`<data>/scratch/<uuid>`, its own project key `scratch-<uuid>`); when it is off the server answers 403, on an older one 404.
+ * The folder is made once per process and reused by the next calls, so nothing piles up. Undefined: use the helper directory.
+ */
+let scratchFolder: string | undefined
+export const forgetScratch = (): void => void (scratchFolder = undefined)
+export async function scratchDirectory(call: ServerJson): Promise<string | undefined> {
+  if (scratchFolder !== undefined && existsSync(scratchFolder)) return scratchFolder
+  scratchFolder = undefined
+  const reply = await call("POST", "/api/experimental/location/scratch", {})
+  const body = reply && reply.status < 300 ? reply.body : undefined
+  const directory = isObj(body) ? text(body.directory) || (isObj(body.data) ? text(body.data.directory) : "") : ""
+  if (directory !== "" && isAbsolute(directory) && existsSync(directory)) scratchFolder = directory
+  return scratchFolder
+}
+
+/** A project of `GET /api/project` (project.list) as `name | folder`, newest activity first; without archived ones and the scratch folders. */
+export function projectLines(body: unknown, query: string, max = 10): string[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  const at = (p: Obj): number => (isObj(p.time) && typeof p.time.active === "number" ? p.time.active : isObj(p.time) && typeof p.time.updated === "number" ? p.time.updated : 0)
+  return listOf(body)
+    .filter((p) => text(p.canonical) !== "" && !(isObj(p.time) && p.time.archived) && !/\/scratch\/[0-9a-f-]{36}$/i.test(text(p.canonical)))
+    .map((p) => ({ line: `${cut(text(p.name) || basename(text(p.canonical)), 60)} | ${text(p.canonical)}`, at: at(p) }))
+    .filter((p) => words.every((w) => p.line.toLowerCase().includes(w)))
+    .sort((a, b) => b.at - a.at)
+    .slice(0, max)
+    .map((p) => p.line)
+}
+
+export function liveBrainServer(model: () => string | readonly string[], json: (directory: string) => ServerJson = serverJson, hooks: () => CallHooks = callHooks): BrainServer {
   const home = helpersDirectory()
   const call = json(home)
   const ok = (reply: { status: number } | null): boolean => !!reply && reply.status < 300
@@ -371,16 +533,22 @@ export function liveBrainServer(model: () => string | readonly string[], json: (
       ensureHelperDirectory(home)
       const learned = readState(defaultStateFile())
       const ref = chooseAdvisorModel(advisorCandidates(model(), learned), learned, 0)
-      const reply = await call("POST", "/api/session", {
-        title: "apex · call",
-        agent: BRAIN_AGENT_ID,
-        location: { directory: home },
-        metadata: { apexCall: true },
-        // On top of the agent's own: a person's global `allow` must not hand it tools.
-        permissions: [{ action: "*", resource: "*", effect: "deny" }],
-        ...(ref ? { model: modelRef(ref) } : {}),
-      })
-      const id = ok(reply) ? text((reply!.body as { data?: Obj } | null)?.data?.id) : ""
+      // No project when OpenCode offers it (see scratchDirectory); the helper directory otherwise, and when the first try fails.
+      const scratch = await scratchDirectory(call).catch(() => undefined)
+      let id = ""
+      for (const directory of scratch ? [scratch, home] : [home]) {
+        const reply = await call("POST", "/api/session", {
+          title: "apex · call",
+          agent: BRAIN_AGENT_ID,
+          location: { directory },
+          metadata: { apexCall: true },
+          // On top of the agent's own: a person's global `allow` must not hand it tools.
+          permissions: [{ action: "*", resource: "*", effect: "deny" }],
+          ...(ref ? { model: modelRef(ref) } : {}),
+        })
+        id = ok(reply) ? text((reply!.body as { data?: Obj } | null)?.data?.id) : ""
+        if (id !== "") break
+      }
       if (id === "") return null
       await call("PATCH", path(id), { archived: true })
       return id
@@ -419,6 +587,19 @@ export function liveBrainServer(model: () => string | readonly string[], json: (
         .filter((s) => text(s.parentID) === "" && !(isObj(s.time) && s.time.archived))
         .map((s) => `${text(s.id)} | ${cut(text(s.title), 80)} | ${isObj(s.location) ? text(s.location.directory) : ""}`)
     },
+    async projects(query) {
+      const reply = await call("GET", "/api/project")
+      return ok(reply) ? projectLines(reply!.body, query) : []
+    },
+    memory: async (input) => hooks().memory?.(input) ?? "",
+    async review(sessionID, order) {
+      const ask = hooks().advisor
+      if (!ask) return null
+      const answer = await ask(sessionID, reviewQuestion(order.kind, order.text, order.risks))
+      if (!answer.ok) return null
+      return /^\W*ok\b/i.test(answer.answer) ? { ok: true, reason: "" } : { ok: false, reason: cut(answer.answer.replace(/^\W*object:?\s*/i, "").replace(/\s+/g, " ").trim(), 300) }
+    },
+    learn: async (sessionID, label, body) => (await hooks().learn?.({ rootID: sessionID, label, text: body })) === true,
     async stop(sessionID) {
       const reply = await call("POST", `${path(sessionID)}/interrupt`, {})
       return ok(reply)
