@@ -500,7 +500,7 @@ export const KEY_TEXT: Readonly<Record<string, readonly [string, string, string]
   "notifications.quietAgents": ["Agents that stay quiet", "Agentes que no avisan", "Agentes cuyas sesiones no mandan notificación al móvil. Los avisos de atención sí salen."],
   "voice.enabled": ["Voice", "Voz", "Activa la voz: dictado, lectura en voz alta y llamadas. Cada parte necesita además su propio ajuste, y el Banco de trabajo debe estar activo."],
   "voice.call.enabled": ["Voice calls", "Llamadas de voz", "Añade un botón para hablar en directo con un modelo de voz que pasa tus peticiones a esta sesión. Tu voz va a su proveedor, que suele cobrarla. Necesita Voz."],
-  "voice.call.model": ["Call model", "Modelo de la llamada", "El modelo de voz como providerID/modelID, declarado en tu opencode.json global con el protocolo openai-realtime u openai-live: OpenAI o cualquier servidor que lo hable, el tuyo también."],
+  "voice.call.model": ["Call model", "Modelo de la llamada", "El modelo de voz como providerID/modelID, declarado en tu opencode.json global con el protocolo openai-realtime u openai-live: cualquier servidor que lo hable, también el tuyo."],
   "voice.call.voice": ["Call voice", "Voz de la llamada", "Nombre de la voz que acepta el servidor de la llamada. Vacío: la del servidor."],
   "voice.call.instructions": ["Extra call instructions", "Instrucciones extra de la llamada", "Se añaden a las instrucciones propias de apex para el modelo de voz."],
   "voice.call.prompt": ["Call prompt", "Prompt de la llamada", "Sustituye todo el prompt de apex para el modelo de voz: texto o file:/ruta. Debe seguir diciéndole que llame a delegate."],
