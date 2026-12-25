@@ -19,7 +19,10 @@ import type { Scope } from "effect"
 import { featureOff, hostHas, logOnce } from "./compat.js"
 import { pluginLog } from "./plugin-log.js"
 import { isAdvisorSession, markAdvisorSessionRead, type ServerCall } from "./advisor-session.js"
-import { isLibrarianSession } from "./learn-librarian.js"
+import { isLibrarianSession, LIBRARIAN_AGENT_ID } from "./learn-librarian.js"
+import { ADVISOR_AGENT_ID } from "./advisor-agent.js"
+import { RUNNER_AGENT_ID } from "./tools-run.js"
+import { BRAIN_AGENT_ID } from "./voice/brain.js"
 
 /** The session facts the push hook reads: its metadata and its agent (`Session.Info.agent`, optional). */
 type SessionFacts = { metadata: Record<string, unknown> | undefined; agent: string | undefined }
@@ -96,6 +99,10 @@ export async function quietPass(ctx: Plugin.Context, sessionID: string, call: Se
   }
 }
 
+/** apex's own background agents: always quiet, whatever `notifications.quietAgents` says (that list is for the person's agents). */
+// Read when asked, not at load: these modules import each other, and a constant here would run before theirs exist.
+const isOwnAgent = (id: string): boolean => id === ADVISOR_AGENT_ID || id === LIBRARIAN_AGENT_ID || id === RUNNER_AGENT_ID || id === BRAIN_AGENT_ID
+
 /** Quiet for pushes: apex's helper sessions, or a session whose agent is in `quietAgents`. Lookup errors throw. */
 async function isQuietSession(ctx: Plugin.Context, sessionID: string, quietAgents: ReadonlyArray<string>): Promise<boolean> {
   if (isAdvisorSession(sessionID) || isLibrarianSession(sessionID)) return true
@@ -103,7 +110,7 @@ async function isQuietSession(ctx: Plugin.Context, sessionID: string, quietAgent
   if (session.metadata?.apexAdvisorFor !== undefined || session.metadata?.apexLibrarian !== undefined || session.metadata?.apexCall !== undefined) return true
   // The throwaway copy that writes a held compaction summary (core/summary-fork.ts) is apex's helper too.
   if (session.metadata?.apexCompactFork !== undefined) return true
-  return session.agent !== undefined && quietAgents.includes(session.agent)
+  return session.agent !== undefined && (isOwnAgent(session.agent) || quietAgents.includes(session.agent))
 }
 
 /**

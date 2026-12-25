@@ -497,7 +497,7 @@ export const KEY_TEXT: Readonly<Record<string, readonly [string, string, string]
   "maintenance.stuck.gateWindowHours": ["Gate window", "Ventana de la puerta", "Horas en las que la puerta abierta cuenta falsas alarmas."],
   "maintenance.stuck.gateCloseAtFalsePositives": ["Gate closes at", "La puerta se cierra con", "Falsas alarmas en esa ventana que cierran la puerta abierta; vuelve a supervised."],
   "maintenance.stuck.standalone": ["Run without the workbench", "Funcionar sin el banco de trabajo", "Activo: el vigilante funciona solo con su modo. Apagado: necesita además tener activado el banco de trabajo."],
-  "notifications.quietAgents": ["Agents that stay quiet", "Agentes que no avisan", "Agentes cuyas sesiones no mandan notificación al móvil. Los avisos de atención sí salen."],
+  "notifications.quietAgents": ["Agents that stay quiet", "Agentes que no avisan", "Agentes tuyos que no mandan avisos al móvil. Los de apex (advisor, bibliotecario y superorquestador) ya son silenciosos. Los avisos de atención sí salen."],
   "voice.enabled": ["Voice", "Voz", "Activa la voz: dictado, lectura en voz alta y llamadas. Cada parte necesita además su propio ajuste, y el Banco de trabajo debe estar activo."],
   "voice.call.enabled": ["Voice calls", "Llamadas de voz", "Añade un botón para hablar en directo con un modelo de voz que pasa tus peticiones a esta sesión. Tu voz va a su proveedor, que suele cobrarla. Necesita Voz."],
   "voice.call.model": ["Call model", "Modelo de la llamada", "El modelo de voz como providerID/modelID, declarado en tu opencode.json global con el protocolo openai-realtime u openai-live: cualquier servidor que lo hable, también el tuyo."],

@@ -255,7 +255,7 @@ const DESCRIPTIONS: Record<string, string> = {
   "maintenance.stuck.gateWindowHours": "Hours over which the open gate counts false alarms.",
   "maintenance.stuck.gateCloseAtFalsePositives": "False alarms in that window that close the open gate; it falls back to supervised.",
   "maintenance.stuck.standalone": "On: the watcher runs from its mode alone. Off: it also needs the Workbench setting turned on.",
-  "notifications.quietAgents": "Agents whose sessions send no phone push. Attention notices still go out.",
+  "notifications.quietAgents": "Your own agents whose sessions send no phone push. apex's (advisor, librarian, super-orchestrator) are always quiet. Attention notices still go out.",
   "voice.enabled": "Turns on voice: dictation, read-aloud and calls. Each part also needs its own setting, and Workbench must be on.",
   "voice.call.enabled": "Adds a call button to talk live with a voice model that passes your requests to this session. Your voice goes to its provider, which usually bills it. Needs Voice.",
   "voice.call.model": "The voice model as providerID/modelID, declared in your global opencode.json with the openai-realtime or openai-live protocol: any server that speaks it, yours included.",

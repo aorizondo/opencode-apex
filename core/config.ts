@@ -1017,7 +1017,7 @@ const maintenanceConfigSchema = z.object({
 
 const notificationsConfigSchema = z.object({
   // Agents whose sessions send no push (core/quiet-sessions.ts). Archiving is for apex's helper sessions only.
-  quietAgents: z.array(z.string()).default(() => ["apex-advisor", "apex-librarian"]),
+  quietAgents: z.array(z.string()).default(() => []),
 })
 
 const sttConfigSchema = z.object({

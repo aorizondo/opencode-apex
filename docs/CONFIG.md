@@ -673,7 +673,7 @@ ignored with a warning.
 | `voice.call.workMinutes` | `5` | Minutes with work under way and nobody talking after which the call hangs up; the work goes on in the session. `0`: never. |
 | `voice.call.source` | unset | **Global config only.** Microphone source (`pactl list short sources`), used as it is. Unset: the default one, with echo cancellation during the call. |
 | `voice.maxSeconds` | `60` | Longest dictation clip. The plugin RPC caps clips at 24 s, so higher values are clamped. |
-| `notifications.quietAgents` | `["apex-advisor", "apex-librarian"]` | **Global config only.** Agents whose sessions send no push (attention notices still go out). Their sessions are not archived; only apex's own advisor and librarian sessions are archived after their pass. |
+| `notifications.quietAgents` | `[]` | **Global config only.** Your own agents that stay quiet; apex's (`apex-advisor`, `apex-librarian`, `apex-runner`, `apex-call`) always are. Agents whose sessions send no push (attention notices still go out). Their sessions are not archived; only apex's own advisor and librarian sessions are archived after their pass. |
 
 ### Voice call prompt and tools
 

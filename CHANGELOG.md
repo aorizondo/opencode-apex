@@ -5,6 +5,16 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.36] — 2026-12-25
+
+### Fixed
+- **The settings page follows the files.** It read them once, so a change made by hand, by an agent or from another window did not show until the app reopened. While the page is open it now compares its rows with the files every 4 seconds; what you have staged stays, and a field you did not touch takes the new value.
+- "Retired and rarely used" looked empty: its settings were inside a second fold. A group with only Advanced settings now shows them when you open it.
+- `notifications.quietAgents` listed two of apex's agents, as if the others sent notices. apex's own background agents (advisor, librarian, runner and the calls' super-orchestrator) are always quiet, and the list is now empty and only for your agents.
+
+### Docs
+- The README no longer presents the deprecated Browser module. The module still works for those who have it on: [docs/BROWSER.md](docs/BROWSER.md).
+
 ## [2.4.35] — 2026-12-25
 
 ### Fixed

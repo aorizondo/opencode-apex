@@ -24,7 +24,7 @@ const check = (name: string, ok: boolean, detail: unknown = "") => {
 }
 
 /** The config default (settings-schema.test.ts pins it) and a custom agent the person added to the list. */
-const DEFAULT_QUIET = ["apex-advisor", "apex-librarian"]
+const DEFAULT_QUIET: string[] = []
 const CUSTOM_QUIET = [...DEFAULT_QUIET, "pilot-quiet"]
 
 /**
