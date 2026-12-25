@@ -61,7 +61,7 @@ A few OpenCode terms used throughout these docs:
 | **Session** | One conversation with an agent. |
 | **Agent** | A configured assistant (`build`, `plan`, your own…) with its own model, prompt and permissions. |
 | **Tool** | Something an agent can call: `read`, `shell`, `edit`, MCP tools, browser tools… |
-| **Skill** | A Markdown guide an agent can load when a task needs it. apex ships four (`apex-callbacks`, `apex-endpoints`, `apex-swarm-models`, `apex-tour`). |
+| **Skill** | A Markdown guide an agent can load when a task needs it. apex ships six: `apex-automation` (waking agents from outside, public URLs), `apex-setup` (diagnose, configure, update and roll back apex), `opencode-config` (advanced `opencode.json` and how to write it safely), `apex-credentials`, `apex-swarm-models` and `apex-fanout` (these two are registered by their own module: the swarm and the fan-out). |
 | **RPC** | Here, an **authenticated HTTP POST to the OpenCode server** that runs a method a plugin registered: `POST <server>/api/rpc/apex/<method>`. It lets scripts and other programs talk to apex. |
 
 apex is one plugin with independent modules. Each one can be switched on or off.
@@ -194,7 +194,7 @@ The same idea covers any always-on event source: a relay keeps an outbound conne
 chat app, a mailbox (IMAP IDLE), an SSE or WebSocket stream or a queue, and forwards what
 matters.
 
-apex registers a skill, **`apex-callbacks`**, that teaches agents the whole recipe:
+apex registers a skill, **`apex-automation`**, that teaches agents the whole recipe:
 - discovering the server URL;
 - subscribing;
 - designing a relay or watcher in any language and running it on any OS (systemd, launchd,
@@ -414,7 +414,7 @@ opencode-apex/
 │   ├── skills.ts         # registers the skills shipped in skills/
 │   ├── compat.ts         # load-time warnings when versions drift from OpenCode
 │   └── …                 # redact engine, patterns, crypto, conditions, guard, advisor
-├── skills/apex-callbacks/          # agent guide: SKILL.md + references/ (relays, reachability, run-anywhere, examples)
+├── skills/                         # agent guides: SKILL.md + references/ (apex-automation: relays, reachability, run-anywhere, examples, tunnels)
 ├── scripts/check-install.mjs        # pre-publish install check
 ├── test/                 # events, guard, browser suites
 └── docs/                 # CONFIG · REDACT · EVENTS · ADVISOR · GUARD · BROWSER · TROUBLESHOOTING

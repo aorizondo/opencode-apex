@@ -105,9 +105,9 @@ export function webhookDemoBody(now: number = Date.now(), nonce: string = random
   })
 }
 
-/** Solo secretos de webhooks de apex: `<home>/secrets/hook_<id>.secret`. */
+/** Solo secretos de apex: `<home>/secrets/cb_<id>.secret` (apex_callback_create) o el antiguo `hook_<id>.secret`. */
 export function isHookSecretFile(path: string): boolean {
-  return /[\\/]secrets[\\/]hook_[\w-]+\.secret$/.test(path)
+  return /[\\/]secrets[\\/](?:cb|hook)_[\w-]+\.secret$/.test(path)
 }
 
 /** https, o http solo a loopback (para probar en local). */
@@ -132,7 +132,7 @@ export async function sendWebhookDemo(
 ): Promise<{ ok: boolean; status?: number; reason?: string }> {
   if (!isDemoUrl(input.url)) return { ok: false, reason: "url must be https (or loopback http)" }
   if (!isHookSecretFile(input.secretFile)) {
-    return { ok: false, reason: "secretFile must be an apex webhook secret (…/secrets/hook_<id>.secret)" }
+    return { ok: false, reason: "secretFile must be an apex callback secret (…/secrets/cb_<id>.secret)" }
   }
   if (!existsSync(input.secretFile)) return { ok: false, reason: "secretFile not found" }
   const header = (input.header ?? "x-signature").toLowerCase()

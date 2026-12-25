@@ -13,11 +13,20 @@ export function deprecated(key: string, message: string): boolean {
   return true
 }
 
+/** Tools 2.1 deprecated (events module delivery). Skills and the tour must not teach them (test/skills-names.test.ts). */
+export const DEPRECATED_TOOLS = [
+  "apex_subscribe",
+  "apex_unsubscribe",
+  "apex_list_subscriptions",
+  "apex_callback_endpoint",
+  "apex_set_callback_url",
+  "apex_webhook",
+] as const
+
 /** Lo que 2.1 deja obsoleto (entrega por el módulo events, sus herramientas y apex_webhook). */
 export const EVENTS_DEPRECATION_KEY = "apex-2.1-events"
 export const EVENTS_DEPRECATION =
-  "events module delivery (apex_subscribe, apex_unsubscribe, apex_list_subscriptions, apex_callback_endpoint, " +
-  "apex_set_callback_url, apex_webhook, promptTemplate, deliverAs) is deprecated and removed in 3.0. " +
+  `events module delivery (${DEPRECATED_TOOLS.join(", ")}, promptTemplate, deliverAs) is deprecated and removed in 3.0. ` +
   "Use OpenCode automations with the `apex` MCP events and apex_callback_create."
 
 /** Descripción de una herramienta obsoleta (el modelo la lee al elegir). */
