@@ -215,6 +215,7 @@ export async function isUnwatchedSession(ctx: Plugin.Context, sessionID: string)
     meta?.apexTour !== undefined ||
     meta?.apexAdvisorFor !== undefined ||
     meta?.apexLibrarian !== undefined ||
+    meta?.apexCall !== undefined ||
     meta?.apexMemoryFork !== undefined
   )
 }

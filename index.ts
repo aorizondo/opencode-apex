@@ -45,6 +45,7 @@ import { register as registerIdleCompact } from "./idle-compact.js"
 import { register as registerMemorySync } from "./memory-sync.js"
 import { register as registerPlan, type PanelOptions } from "./plan.js"
 import { register as registerUi } from "./ui.js"
+import { ensureCallAgent } from "./core/voice-call-agent.js"
 import { registerShellEnv } from "./core/shell-env.js"
 import { registerMaintenance } from "./maintenance.js"
 import { register as registerEvents, createDefaultEventsConfig, type EventsConfig } from "./events.js"
@@ -92,7 +93,7 @@ import { enableStats } from "./core/tour-stats.js"
 const SWARM_SUBAGENTS = SWARM_ROLES.filter((role) => role.mode === "subagent").map((role) => role.id)
 
 // Plugin version
-const VERSION = "2.4.25"
+const VERSION = "2.4.26"
 
 interface ModuleConfigs {
   redact: RedactConfig & { enabled: boolean }
@@ -388,6 +389,8 @@ export default Plugin.define({
 
       // Opt-in: texto, RPC `apex-ui` y formularios de decisión para el plan (ui.ts, docs/design/UI.md).
       if (validatedConfig.modules?.ui ?? false) {
+        // Apart from the UI: a failure here leaves the call without its brain, not the window without apex.
+        yield* isolate("voice-call-agent", ensureCallAgent(ctx))
         yield* isolate("ui", registerUi(ctx, validatedConfig.ui ?? {}, panel, credUi, workbench))
       }
 

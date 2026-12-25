@@ -14,6 +14,7 @@
 
 import type { ApexConfig } from "./config.js"
 import { serverJson } from "./ui-server.js"
+import { createBrain, liveBrainServer, type Brain } from "./voice-call-brain.js"
 import { callDaemonPort, type CallDaemonPort } from "./voice-call-client.js"
 import { failureSpeech, messagesOf, progressOf, RESULT_SPEECH_MAX, settled, type CallSnapshot } from "./voice/call.js"
 import { doingOf, promptOf, speechOf, WAIT_FIRST_MS, waitGap, waitLine, type Doing } from "./voice/spoken.js"
@@ -51,6 +52,8 @@ export interface CallRpcDeps {
   readonly sleep: (ms: number) => Promise<void>
   /** Where the running call is kept. OpenCode loads the plugin once per folder and the window may ask any of them. */
   readonly shared?: CallStore
+  /** The model that decides (core/voice-call-brain.ts). Absent or null: requests go straight to the session. */
+  readonly brain?: (origin: { sessionID: string; directory: string }, lang: string) => Brain | null
 }
 
 /** The one call of this OpenCode process. */
@@ -67,6 +70,7 @@ export interface Running {
   stopped: boolean
   /** The window read the ended state. */
   seenEnded: boolean
+  brain?: Brain
 }
 
 type Reply = Record<string, unknown>
@@ -80,12 +84,41 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
     return !!cfg && cfg.enabled && cfg.call.enabled
   }
 
-  /** The session's answer to one delegation, spoken form; a failure becomes a short spoken apology. */
+  /** One request: the brain decides what happens to it, or, without one, the session gets it as it was said. */
   async function delegate(call: Running, id: string, request: string, reading?: string): Promise<void> {
-    const text = promptOf(request, call.lang, reading)
+    const turn = call.brain ? await call.brain.turn(request, reading ?? "").catch(() => null) : null
+    if (call.stopped) return
+    if (!turn) {
+      const spoken = await follow(call, id, call.sessionID, call.directory, promptOf(request, call.lang, reading))
+      if (!call.stopped) await deps.daemon.post("result", { id, text: spoken }, false)
+      return
+    }
+    if (turn.hangUp) {
+      await deps.daemon.post("bye", { text: turn.say }, false)
+      return
+    }
+    if (turn.sent.length === 0) {
+      await deps.daemon.post("result", { id, text: turn.say }, false)
+      return
+    }
+    if (turn.say !== "") await deps.daemon.post("say", { text: turn.say }, false)
+    let left = turn.sent.length
+    await Promise.all(
+      turn.sent.map(async (work) => {
+        const spoken = await follow(call, id, work.sessionID, work.directory, promptOf(work.text, call.lang))
+        call.brain?.note(`[result] session ${work.sessionID}, already told to the person: ${spoken}`)
+        left--
+        // The request stays open until its last piece of work is back.
+        if (!call.stopped) await deps.daemon.post(left === 0 ? "result" : "say", { id, text: spoken }, false)
+      }),
+    )
+  }
+
+  /** Sends a prompt to a session and waits for its answer, spoken form; a failure becomes a short spoken apology. */
+  async function follow(call: Running, id: string, sessionID: string, directory: string, text: string): Promise<string> {
     let spoken = failureSpeech(call.lang)
     try {
-      if (await deps.session.prompt(call.sessionID, call.directory, text)) {
+      if (await deps.session.prompt(sessionID, directory, text)) {
         const began = deps.now()
         const until = began + DELEGATION_MAX_MS
         let next = began + WAIT_FIRST_MS
@@ -95,7 +128,7 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
         let unchanged = 0
         while (!call.stopped && deps.now() < until) {
           await deps.sleep(POLL_MS)
-          const progress = progressOf(messagesOf(await deps.session.messages(call.sessionID, call.directory)), text)
+          const progress = progressOf(messagesOf(await deps.session.messages(sessionID, directory)), text)
           unchanged = progress.text === last ? unchanged + 1 : 0
           last = progress.text
           if (settled(progress, unchanged)) {
@@ -104,7 +137,14 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
           }
           // Silence sounds like a dropped call: say something true about the work now and then, and a pending permission at once.
           if (call.stopped || deps.now() - began < PERMISSION_AFTER_MS) continue
-          const asks = (await deps.session.waiting?.(call.sessionID, call.directory)) === true
+          const question = call.brain ? await call.brain.asks(sessionID).catch(() => null) : null
+          if (question && !call.stopped) {
+            await deps.daemon.post("say", { text: question }, false)
+            before = "permission"
+            next = deps.now() + waitGap(1)
+            continue
+          }
+          const asks = (await deps.session.waiting?.(sessionID, directory)) === true
           if (deps.now() < next && !(asks && before !== "permission")) continue
           const doing: Doing = asks ? "permission" : !progress.found ? "queued" : progress.tool === "" ? "thinking" : doingOf(progress.tool)
           const reply = await deps.daemon.post<{ ok?: boolean }>("progress", { id, text: waitLine(call.lang, doing, said, before) }, false)
@@ -117,8 +157,7 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
     } catch {
       // the fixed apology stands
     }
-    if (call.stopped) return
-    await deps.daemon.post("result", { id, text: spoken }, false)
+    return spoken
   }
 
   async function pump(call: Running): Promise<void> {
@@ -144,6 +183,7 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
       }
       await deps.sleep(PUMP_MS)
     }
+    call.brain?.close()
     if (store.running === call && call.snapshot?.phase === "ended") {
       // Keep the ended state readable until the window has seen it, then forget the call.
       const seenBy = deps.now() + 5000
@@ -171,6 +211,7 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
       if (!reply) return fail("daemon", "The apex daemon is not available.")
       if (reply.ok !== true) return fail(reply.code ?? "failed", reply.error ?? "The call could not start.")
       const call: Running = { sessionID, directory: typeof input?.directory === "string" ? input.directory : "", lang, lastSeen: deps.now(), snapshot: null, stopped: false, seenEnded: false }
+      call.brain = deps.brain?.({ sessionID, directory: call.directory }, lang) ?? undefined
       store.running = call
       void pump(call)
       return { ok: true }
@@ -225,8 +266,14 @@ const SHARED = Symbol.for("opencode-apex.voice-call")
 const sharedStore = (): CallStore => ((globalThis as Record<symbol, unknown>)[SHARED] ??= {}) as CallStore
 
 export function callHandlers(config?: () => VoiceConfig | null | undefined): WbHandlers {
+  const settings = config ?? (() => undefined)
   return createCallHandlers({
-    config: config ?? (() => undefined),
+    config: settings,
+    brain: (origin, lang) => {
+      const cfg = settings()?.call.brain
+      if (!cfg?.enabled) return null
+      return createBrain({ server: liveBrainServer(() => settings()?.call.brain.model ?? "tier:fast"), now: Date.now, sleep: (ms) => new Promise((done) => setTimeout(done, ms)) }, origin, lang)
+    },
     daemon: callDaemonPort({ version: APEX_VERSION }),
     session: liveSessionPort(),
     shared: sharedStore(),

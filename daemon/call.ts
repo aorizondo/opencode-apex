@@ -40,6 +40,7 @@ import {
 } from "../core/voice/call.js"
 import { callInstructions, GREETING, longWorkLine, quietLine, startLine } from "../core/voice/spoken.js"
 import type { CallTarget, ResolveResult } from "../core/voice/call-config.js"
+import { holdLine, mouthInstructions } from "../core/voice/brain.js"
 
 /** 40 ms of pcm16 mono 24 kHz. */
 export const FRAME_BYTES = (CALL_RATE * 2 * 40) / 1000
@@ -91,6 +92,8 @@ export interface CallConfig {
   readonly voice?: string
   readonly instructions?: string
   readonly source?: string
+  /** Another model decides (core/voice/brain.ts): the voice one passes everything on. */
+  readonly brain?: boolean
   /** Silence before the call asks whether the person is there (0: never). */
   readonly silenceMs?: number
   /** Work under way with nobody talking, before the call hangs up and leaves it running (0: never). */
@@ -132,6 +135,10 @@ export interface CallManager {
   state(): StateReply
   /** The session's spoken answer for a delegation. False when there is no such call or delegation. */
   result(id: string, spoken: string): boolean
+  /** Something to say that answers no request (the brain's words, a question of a session). */
+  say(line: string): boolean
+  /** Says goodbye and hangs up when it has been heard. */
+  bye(line: string): boolean
   /** A line while the session works. False when it is not the moment (someone is talking, or a result waits): ask again later. */
   progress(id: string, line: string): boolean
   /** The model the config names and whether it resolves, with no secret: for the composer's icon. */
@@ -142,6 +149,7 @@ export interface CallManager {
 interface Call {
   readonly target: CallTarget
   readonly lang: string
+  readonly brain: boolean
   state: CallState
   socket?: CallSocket
   audio?: CallAudio
@@ -184,7 +192,7 @@ interface Call {
   /** How many of the lines for a silent person were said; the last one is the goodbye. */
   nudges: number
   /** The goodbye was said: hang up when it has been heard. */
-  bye?: { at: number; error: string; code: string }
+  bye?: { at: number; error?: string; code?: string }
 }
 
 /** With no event for this long, a turn that never got its answer (a cough, an empty transcript) stops holding the outbox. */
@@ -309,7 +317,7 @@ export function createCallManager(deps: CallDeps): CallManager {
         const reading = event.request !== "" && event.request.toLowerCase() !== words.toLowerCase() ? event.request : ""
         call.delegations.push(words === "" ? { id: event.id, request: event.request } : { id: event.id, request: words, ...(reading ? { reading } : {}) })
         // The tool's output now; the response that says "on it" once the one that made the call is over.
-        const [output, ...rest] = delegationAck(protocol, event.id, startLine(call.lang, call.seen.size - 1))
+        const [output, ...rest] = delegationAck(protocol, event.id, (call.brain ? holdLine : startLine)(call.lang, call.seen.size - 1))
         send(call, output)
         if (rest.length > 0) say(call, rest)
         break
@@ -454,6 +462,7 @@ export function createCallManager(deps: CallDeps): CallManager {
         const call: Call = {
           target,
           lang: request.lang,
+          brain: cfg.brain === true,
           state: initialState(),
           captured: false,
           live: false,
@@ -479,7 +488,7 @@ export function createCallManager(deps: CallDeps): CallManager {
           lastTalk: deps.now(),
           nudges: 0,
         }
-        const opening = openMessages({ protocol: target.protocol, model: target.model, ...(cfg.voice ? { voice: cfg.voice } : {}), instructions: callInstructions(request.lang, cfg.instructions) })
+        const opening = openMessages({ protocol: target.protocol, model: target.model, ...(cfg.voice ? { voice: cfg.voice } : {}), instructions: (cfg.brain ? mouthInstructions : callInstructions)(request.lang, cfg.instructions) })
         current = call
         last = undefined
         // The microphone opens now, not when the server answers: what is said meanwhile is kept.
@@ -571,7 +580,24 @@ export function createCallManager(deps: CallDeps): CallManager {
       call.lastTalk = deps.now()
       call.nudges = 0
       call.bye = undefined
-      say(call, sayMessages(call.target.protocol, id, spoken))
+      if (spoken !== "") say(call, sayMessages(call.target.protocol, id, spoken))
+      return true
+    },
+
+    say(line) {
+      const call = current
+      if (!call || call.state.phase === "ended") return false
+      say(call, sayMessages(call.target.protocol, null, line))
+      return true
+    },
+
+    bye(line) {
+      const call = current
+      if (!call || call.state.phase === "ended") return false
+      call.pending.clear()
+      call.bye = { at: deps.now() }
+      if (line !== "") say(call, sayMessages(call.target.protocol, null, line))
+      else hangup(call)
       return true
     },
 

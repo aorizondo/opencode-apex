@@ -6,7 +6,7 @@
 import type { DaemonPaths } from "../daemon/shared.js"
 import { ensureDaemon } from "./daemon-client.js"
 
-export type CallAction = "start" | "stop" | "mute" | "state" | "result" | "progress"
+export type CallAction = "start" | "stop" | "mute" | "state" | "result" | "progress" | "say" | "bye"
 
 export interface CallDaemonPort {
   /** `spawn`: start the daemon when it is not running (only a call being started does). Null: the daemon is not there. */

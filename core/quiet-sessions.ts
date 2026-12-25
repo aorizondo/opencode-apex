@@ -46,7 +46,7 @@ export async function isHelperSession(ctx: Plugin.Context, sessionID: string): P
   if (isAdvisorSession(sessionID) || isLibrarianSession(sessionID)) return true
   try {
     const meta = (await sessionFacts(ctx, sessionID)).metadata
-    return meta?.apexAdvisorFor !== undefined || meta?.apexLibrarian !== undefined
+    return meta?.apexAdvisorFor !== undefined || meta?.apexLibrarian !== undefined || meta?.apexCall !== undefined
   } catch {
     return false
   }
@@ -100,7 +100,7 @@ export async function quietPass(ctx: Plugin.Context, sessionID: string, call: Se
 async function isQuietSession(ctx: Plugin.Context, sessionID: string, quietAgents: ReadonlyArray<string>): Promise<boolean> {
   if (isAdvisorSession(sessionID) || isLibrarianSession(sessionID)) return true
   const session = await sessionFacts(ctx, sessionID)
-  if (session.metadata?.apexAdvisorFor !== undefined || session.metadata?.apexLibrarian !== undefined) return true
+  if (session.metadata?.apexAdvisorFor !== undefined || session.metadata?.apexLibrarian !== undefined || session.metadata?.apexCall !== undefined) return true
   // The throwaway copy that writes a held compaction summary (core/summary-fork.ts) is apex's helper too.
   if (session.metadata?.apexCompactFork !== undefined) return true
   return session.agent !== undefined && quietAgents.includes(session.agent)

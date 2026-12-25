@@ -4,6 +4,7 @@
  * interrupted; a window that stops asking hangs the call up. Time is a fake clock.
  * Run: bun test/wb-voice-call-rpc.test.ts
  */
+import type { Brain, TurnResult } from "../core/voice-call-brain.js"
 import { createCallHandlers, WINDOW_GONE_MS, type SessionPort } from "../core/wb-voice-call-rpc"
 import type { CallDaemonPort } from "../core/voice-call-client"
 import type { CallSnapshot } from "../core/voice/call"
@@ -22,7 +23,7 @@ const check = (name: string, ok: boolean, detail?: unknown) => {
 
 const snap = (phase: CallSnapshot["phase"], extra: Partial<CallSnapshot> = {}): CallSnapshot => ({ phase, muted: false, elapsedMs: 1000, heard: "", said: "", model: "M", ...extra })
 
-function rig(options: { enabled?: boolean; busyTurns?: number; tool?: string; asks?: () => boolean; refuse?: () => boolean } = {}) {
+function rig(options: { enabled?: boolean; busyTurns?: number; tool?: string; asks?: () => boolean; refuse?: () => boolean; brain?: Brain } = {}) {
   let clock = 0
   const posts: Array<{ action: string; body: Record<string, unknown>; spawn: boolean }> = []
   const prompts: Array<{ sessionID: string; directory: string; text: string }> = []
@@ -66,6 +67,7 @@ function rig(options: { enabled?: boolean; busyTurns?: number; tool?: string; as
     config: () => ({ enabled: options.enabled ?? true, call: { enabled: options.enabled ?? true, model: "openai/m" } }) as never,
     daemon,
     session,
+    ...(options.brain ? { brain: () => options.brain! } : {}),
     resolve: () => ({ ok: true, target: { ref: "openai/m", name: "M", protocol: "openai-realtime", model: "m", url: "ws://secret-host/v1", authorization: "Bearer SECRET" } }),
     now: () => clock,
     sleep: async (ms) => {
@@ -183,6 +185,35 @@ console.log("a session that cannot answer")
   check("a refused prompt becomes a short spoken apology in the call's language", apology?.id === "d9" && /No pude/.test(String(apology.text)), apology)
   await spy["call.stop"]!({} as never)
   await call(r, "call.stop")
+}
+
+console.log("a brain in between")
+{
+  const wait = async () => { for (let i = 0; i < 40; i++) { await call(r, "call.state"); await new Promise((d) => setTimeout(d, 2)) } }
+  const notes: string[] = []
+  let closed = false
+  let answer: TurnResult | null = { say: "Le pido que lo mire.", sent: [{ sessionID: "ses_2", directory: "/otra", text: "Mira los tests" }], hangUp: false }
+  let question: string | null = "¿Lo permito?"
+  const brain: Brain = { turn: async () => answer, asks: async () => { const q = question; question = null; return q }, note: (l) => void notes.push(l), close: () => void (closed = true) }
+  const r = rig({ brain, busyTurns: 4 })
+  await r.handlers["call.start"]!({ sessionID: "ses_1", directory: "/w", lang: "es" } as never)
+  r.queue("d1", "mira los tes")
+  await wait()
+  const spoken = r.posts.filter((p) => p.action === "say" || p.action === "result").map((p) => `${p.action}:${p.body.text}`)
+  check("the brain's words, then the session's question, then the answer", spoken[0] === "say:Le pido que lo mire." && spoken[1] === "say:¿Lo permito?" && spoken[2]!.startsWith("result:Hay tres archivos."), spoken)
+  check("the work went where the brain said, as it wrote it", r.prompts.length === 1 && r.prompts[0]!.sessionID === "ses_2" && r.prompts[0]!.directory === "/otra" && r.prompts[0]!.text.includes("Mira los tests"))
+  check("the brain knows the answer the person heard", notes.length === 1 && notes[0]!.includes("Hay tres archivos"))
+  answer = null
+  r.queue("d2", "tal cual")
+  await wait()
+  check("without an answer the words go straight to the session of the call", r.prompts[1]?.sessionID === "ses_1" && r.prompts[1].text.includes("tal cual"))
+  answer = { say: "Hasta luego.", sent: [], hangUp: true }
+  r.queue("d3", "cuelga")
+  await wait()
+  check("hanging up says goodbye first", r.posts.some((p) => p.action === "bye" && p.body.text === "Hasta luego."))
+  await r.handlers["call.stop"]!({} as never)
+  await wait()
+  check("the brain goes away with the call", closed)
 }
 
 console.log("the window is gone")
