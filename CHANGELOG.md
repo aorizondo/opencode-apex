@@ -5,6 +5,36 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.5.0-beta.1] — 2026-12-25
+
+First beta of 2.5: installing the plugin is enough. What was built opt-in during 2.4.x is on by default, with no extra settings. A key you wrote keeps your value. [docs/MIGRATION-2.5.md](docs/MIGRATION-2.5.md) has the table, how to go back to 2.4 for each item and one block that restores all of it; [docs/design/DEFAULTS-2.5.md](docs/design/DEFAULTS-2.5.md) has every key with its cost and why it is on or off. Published to npm as `next`.
+
+### Changed (new defaults)
+- **The stuck-agent watcher acts.** `maintenance.stuck.mode` `unattended` (was `shadow`), `gate` `open` (was `earned`), `standalone` `true` (was `false`): it runs without the workbench switch, acts on rungs 1 to 3 and closes itself after 2 false positives in 24 hours.
+- **Workbench on** (`workbench.enabled`) and **`modules.ui` on**. Voice, embeddings and unattended proposals keep their own options.
+- **Agent safe defaults** (`swarm.safeDefaults`), **compaction agent on the fast tier** (`swarm.compactionAgent`) and **fan-out** (`swarm.fanout.enabled`: `apex_agent`, `apex_worker`) on.
+- **Idle compaction** on, in `hold` mode (`idleCompact.mode`, was `eager`; sessions of 100k tokens or more).
+- **Memory**: `advisor.learn.nudge.enabled`, `advisor.learn.daily.enabled` and `memory.import.claude.enabled` on.
+- **Plan**: `plan.checks`, `plan.progress`, `plan.todoAlias`, `plan.bar` on.
+- **Shell**: `shell.unbuffer` and `shell.liveOutput.autoOpen` on. **Secrets**: `cred.env.inject` and `redact.source.enabled` on.
+- **`projectConfig.trust` is `ask`** (was `always`): the first time a repository carries apex settings you are asked, and until you accept they do not count. With no way to ask, they do not count.
+- A 2.4 config keeps its meaning where it set one key and left out its companion: `modules.idleCompact: true` without a mode stays `eager`; `swarm.fanout.enabled: true` keeps `apex_llm`; a `maintenance.stuck.mode` set by hand (or `workbench.enabled: false`) keeps `standalone: false`, and a mode set by hand keeps `gate: "earned"`.
+- `swarm.fanout.llm.enabled` is `false` by default (`apex_llm` was never checked live).
+
+### Stays off
+Voice (`voice.*`: nothing chosen is off), model downloads (`advisor.learn.recall.embeddings.mode`), `cred.env.mirror` (plain text), `cred.kdbx.enabled`, `extras.astGrep.enabled`, `modules.memorySync`, `modules.agentRequest`, `workbench.autonomy: "unattended"`, `advisor.learn.autoApply: "wiki"`, `swarm.explore.enabled`, `memory.store: "opencode"`.
+
+### Added
+- One-time news for 2.5.0-beta.1 in the welcome notice and in `/apex-tour news`, three lines: what is on and where to turn it off.
+- Tests for an empty config (a coherent setup), for a 2.4 config with everything off written out, and for one with many keys on (`test/defaults-2-5.test.ts`).
+
+### Fixed
+- **Pre-release versions.** The daemon handshake (`newerVersion`) and the notice (`compareVersions`) now sort `2.5.0-beta.2` after `2.5.0-beta.1` and any beta before `2.5.0`; before, a running beta daemon was never replaced by the next beta or the final release. The publish workflow sends any version with a hyphen to the `next` tag even if the GitHub Release is not marked as a pre-release.
+- With no loaded config the workbench view is off (the schema default is on now), so a caller that registers without a config still starts nothing.
+
+### Notes for the later betas
+Not started: apex managing OpenCode's experimental flags, sharing the memory folder with `home_memory`, removing deprecated keys (`unattendedMinDetections` and `unattendedMaxFalsePositives` only matter with `gate: "earned"` now), AGENTS.md and SECURITY.md, one autonomy setting.
+
 ## [2.4.31] — 2026-12-25
 
 ### Added

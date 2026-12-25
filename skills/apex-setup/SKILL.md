@@ -39,7 +39,7 @@ Lowest to highest, for a non-sensitive key: defaults; the apex entry of the glob
 
 ## 3. Turn features on or off
 
-The opt-in features, what each is for, and its cost: `references/features.md`. Recommended OpenCode experimental flags and the ones not to combine with apex: `references/flags.md`. Method: read the current value with `apex_stats` or `/apex-config`, explain the gain and cost in two lines, show the diff (rule zero).
+Which features are on or off by default, what each is for, and its cost: `references/features.md`. Recommended OpenCode experimental flags and the ones not to combine with apex: `references/flags.md`. Method: read the current value with `apex_stats` or `/apex-config`, explain the gain and cost in two lines, show the diff (rule zero).
 
 ## 4. Update apex
 

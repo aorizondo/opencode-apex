@@ -89,7 +89,7 @@ A repository's files are untrusted input. In 2.4.x the default keeps today's beh
 non-sensitive apex settings count. To change that, set in the global config or the personal file:
 
 ```jsonc
-{ "projectConfig": { "trust": "ask" } }   // "always" (default) or "ask"; never from a repository
+{ "projectConfig": { "trust": "always" } }   // "ask" (default since 2.5.0-beta.1) or "always"; never from a repository
 ```
 
 With `ask`, the first time a repository brings apex settings the person gets a form that lists the **keys**
@@ -191,7 +191,7 @@ Not marked in 2.4.15 because marking would change what a 2.4.14 repository setup
 Each module has exactly one switch, under `modules`:
 
 ```jsonc
-"modules": { "redact": true, "cred": true, "extras": true, "agentRequest": false, "swarm": true, "idleCompact": false, "memorySync": false, "events": true, "advisor": true, "guard": true, "browser": false, "tempAccess": true, "endpoints": true, "automations": true }
+"modules": { "redact": true, "cred": true, "extras": true, "agentRequest": false, "swarm": true, "ui": true, "idleCompact": true, "memorySync": false, "events": true, "advisor": true, "guard": true, "browser": false, "tempAccess": true, "endpoints": true, "automations": true }
 ```
 
 | Module | Default when the key is omitted |
@@ -200,7 +200,7 @@ Each module has exactly one switch, under `modules`:
 | `cred` | on |
 | `extras` | on (adds nothing unless a preset is on or `extras.mcp` has entries, see [EXTRAS.md](EXTRAS.md)) |
 | `agentRequest` | **off** (sends `agents.<x>.request` headers and body, which OpenCode 2.x drops, see [AGENT-REQUEST.md](AGENT-REQUEST.md)) |
-| `idleCompact` | **off** (compacts idle top-level sessions, see [Idle compact](#idle-compact)) |
+| `idleCompact` | on since 2.5.0-beta.1, mode `hold` (prepares the summary of idle top-level sessions, see [Idle compact](#idle-compact)) |
 | `memorySync` | **off** (keeps the wiki in a git repo shared with other machines; needs `memorySync.repo`, sensitive key, see [MEMORY-SYNC.md](MEMORY-SYNC.md)) |
 | `plan` | **on** since 2.0; `false` turns it off (task list kept by code from the swarm's delegations, see [Plan](#plan)) |
 | `ui` | **off** (text, the `apex-ui` RPC namespace and OpenCode forms for decisions, see [UI](#ui)) |
@@ -346,11 +346,11 @@ model spends no turns maintaining it. Design: [docs/design/PLAN.md](design/PLAN.
   to update the plan every N root turns; the note rides the next turn, never wakes the model. `0` = never.
 
 - 2.4.12 keys, all off by default (a 2.4.11 config behaves the same, and the prompts do not change while they are off):
-  - `checks` (default `false`, **global config only**: it runs commands). A step may carry `files` and `check`, a shell command that proves it done. At the end of the turn apex runs the checks of the steps whose files were edited or that were marked done, without the model: pass → verified; fail → the step reopens with the last lines of the output (redacted) in the recitation, and the agent is woken once. A check goes through the same permission path as a shell command the agent runs itself, under the rules of the agent that wrote it; a check that those rules deny or would ask about is not run (the step says why). It comes only from the plan the agent wrote, never from a project file. One at a time per session, never while the session runs again, killed with its children at the timeout, and a failing check is not rerun until a file of the step changes.
+  - `checks` (default `true` since 2.5.0-beta.1, **global config only**: it runs commands). A step may carry `files` and `check`, a shell command that proves it done. At the end of the turn apex runs the checks of the steps whose files were edited or that were marked done, without the model: pass → verified; fail → the step reopens with the last lines of the output (redacted) in the recitation, and the agent is woken once. A check goes through the same permission path as a shell command the agent runs itself, under the rules of the agent that wrote it; a check that those rules deny or would ask about is not run (the step says why). It comes only from the plan the agent wrote, never from a project file. One at a time per session, never while the session runs again, killed with its children at the timeout, and a failing check is not rerun until a file of the step changes.
   - `checkTimeoutSec` (5–600, default `120`, global config only): how long a check may run.
-  - `progress` (default `false`): an edit (`write`, `edit`, `patch`) on a pending step's `files` moves it to in progress.
-  - `todoAlias` (default `false`): registers a `todowrite` tool (OpenCode's input shape) that keeps the plan, so models that know `todowrite` use it and OpenCode's own sidebar shows the list. Not registered when OpenCode's own is on (`experimental.todo`): one log line says so. Mapping in [PLAN.md](design/PLAN.md#todowrite-alias-2412).
-  - `bar` (default `false`): apex's Plan bar in the TUI sidebar (goal, steps with state, `verified`, `NEEDS`, ready steps, elapsed time). Needs `modules.ui`; it draws nothing while the session has no plan, and refreshes on the `plan.updated` event.
+  - `progress` (default `true` since 2.5.0-beta.1): an edit (`write`, `edit`, `patch`) on a pending step's `files` moves it to in progress.
+  - `todoAlias` (default `true` since 2.5.0-beta.1): registers a `todowrite` tool (OpenCode's input shape) that keeps the plan, so models that know `todowrite` use it and OpenCode's own sidebar shows the list. Not registered when OpenCode's own is on (`experimental.todo`): one log line says so. Mapping in [PLAN.md](design/PLAN.md#todowrite-alias-2412).
+  - `bar` (default `true` since 2.5.0-beta.1): apex's Plan bar in the TUI sidebar (goal, steps with state, `verified`, `NEEDS`, ready steps, elapsed time). Needs `modules.ui`; it draws nothing while the session has no plan, and refreshes on the `plan.updated` event.
 - The agent registers the list once with `apex_plan_set` (goal + steps with their specialist). With the swarm on, the
   orchestrator's prompt tells it to.
 - Delegations start with `[step N]`; apex reads it on the `subagent` call and moves the step `pending → in-progress →
@@ -463,7 +463,7 @@ are described in [ADVISOR.md](ADVISOR.md#model-choice-and-failover). In short:
   secret or the masked text still reads as an order (override or weakening wording). The prompt hook is bounded at
   1500 ms: a recall that times out is skipped for
   that prompt. Details: [ADVISOR.md](ADVISOR.md#hints-and-recall).
-- `advisor.learn.nudge` (`enabled: false` by default): the memory nudge. When on, it fires after
+- `advisor.learn.nudge` (`enabled: true` by default since 2.5.0-beta.1): the memory nudge. When on, it fires after
   `maxTurns` (60) turns or `maxToolCalls` (400) tool calls without a memory write, at most once per
   `cooldownMinutes` (240). The note is model-only: the person gets no copy, so `hidden` has no effect since 2026-12-20 (5f8431c).
 - `advisor.librarian.nightly` (unset by default): a 5-field cron (local time) for the nightly pass. It counts
@@ -495,7 +495,7 @@ sessions and sessions already compacted since their last turn. Each decision is 
 
 ### Hold mode: prepare while idle, apply only if it is worth it
 
-`idleCompact.mode` is `"eager"` by default: everything above, byte for byte as in 2.4.8. With `"hold"`, apex does not compact
+`idleCompact.mode` is `"hold"` by default since 2.5.0-beta.1 (`"eager"` is everything above, byte for byte as in 2.4.8; a config with `modules.idleCompact: true` and no mode stays `eager`). With `"hold"`, apex does not compact
 after N idle minutes. Shortly before the provider's prompt cache expires it **prepares** the summary and **holds** it; the
 session does not change. If you come back while the cache is warm, the summary is thrown away and nothing happened. If you
 come back when the cache is cold, the summary is applied before your message is processed, so its first step does not resend
@@ -589,9 +589,9 @@ before it in the session.
 
 Since 2.4.11. Full guide: [LIVE-OUTPUT.md](LIVE-OUTPUT.md).
 
-- `shell.unbuffer` (default `false`): adds `PYTHONUNBUFFERED=1` and `GIT_FLUSH=1` to the environment of every shell command, so
+- `shell.unbuffer` (default `true` since 2.5.0-beta.1): adds `PYTHONUNBUFFERED=1` and `GIT_FLUSH=1` to the environment of every shell command, so
   programs that buffer when stdout is not a terminal show their output sooner. A variable already set is never changed.
-- `shell.liveOutput.autoOpen` (default `false`): the Desktop window and the TUI open the Live output view when a command starts
+- `shell.liveOutput.autoOpen` (default `true` since 2.5.0-beta.1): the Desktop window and the TUI open the Live output view when a command starts
   in the session you are looking at. The view itself (panel in Desktop, `/apex-live-output` in the TUI) is always available with
   `modules.ui`; it does not need `workbench.enabled`.
 - Both are ordinary keys: a project file may set them (neither weakens a protection). They are read when the plugin loads.
@@ -604,7 +604,7 @@ Since 2.4.11. Full guide: [LIVE-OUTPUT.md](LIVE-OUTPUT.md).
 
 ## Workbench (experimental)
 
-Everything here is experimental and inert until `workbench.enabled` is `true`. Guide: [WORKBENCH.md](WORKBENCH.md);
+On by default since 2.5.0-beta.1 (`workbench.enabled`); what is still experimental (voice, embeddings, unattended proposals) has its own option. Guide: [WORKBENCH.md](WORKBENCH.md);
 design: [design/WORKBENCH.md](design/WORKBENCH.md).
 
 Keys marked **global config only** are sensitive (`SENSITIVE_CONFIG_PATHS` in `core/config.ts`): they count only from the
@@ -613,14 +613,14 @@ ignored with a warning.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `workbench.enabled` | `false` | The one switch of the workbench. Off: every `usage.*`, `maint.*`, `voice.*` and `plan.gantt` call answers `disabled`, and the daemon's `/workbench/*` routes answer 404. |
+| `workbench.enabled` | `true` | The one switch of the workbench. Off: every `usage.*`, `maint.*`, `voice.*` and `plan.gantt` call answers `disabled`, and the daemon's `/workbench/*` routes answer 404. |
 | `workbench.autonomy` | `"supervised"` | **Global config only.** `manual`: view only, nothing is applied. `supervised`: each change waits for the person. `unattended`: changes apply alone within each kind's ceiling (see [WORKBENCH.md](WORKBENCH.md#proposals)). |
 | `workbench.unattendedDailyCap` | `3` | **Global config only.** Unattended applies allowed per day. `0` stops them. |
 | `workbench.watchDays` | `7` | **Global config only.** Days an applied change stays under watch; a regression inside that window reverts it (automatically when unattended, proposed to the person when supervised). |
 | `usage.dbPath` | `"auto"` | **Global config only.** OpenCode database that the daemon opens read-only. `"auto"` uses OpenCode's data directory. The daemon reads this value itself (the global config; the `APEX_USAGE_DB` environment variable of the daemon wins): a path in a request is ignored. |
 | `usage.rollupMinutes` | `10` | Minutes between incremental usage rollups in the daemon. |
 | `maintenance.stuck` (whole block) | | **Global config only.** Every key below is sensitive: a project file cannot change the mode, the gates, the caps or the thresholds. |
-| `maintenance.stuck.mode` | `"shadow"` | **Global config only.** `off`: nothing. `shadow`: logs what it would do, no action. `supervised`: reports rung 6 and records rungs 1 to 3 as pending for the person. `unattended`: runs rungs 1 to 3 alone, only while the gate is open. |
+| `maintenance.stuck.mode` | `"unattended"` | **Global config only.** `off`: nothing. `shadow`: logs what it would do, no action. `supervised`: reports rung 6 and records rungs 1 to 3 as pending for the person. `unattended`: runs rungs 1 to 3 alone, only while the gate is open. |
 | `maintenance.stuck.unattendedMinDetections` | `50` | **Global config only.** Reviewed shadow detections needed before the unattended gate can open. Minimum `1`: `0` is refused by the schema. |
 | `maintenance.stuck.unattendedMaxFalsePositives` | `1` | **Global config only.** False positives allowed per `unattendedMinDetections` reviewed detections. |
 | `maintenance.stuck.maxActionsPerHour` | `2` | **Global config only.** Ladder actions per session per hour. |
@@ -629,8 +629,8 @@ ignored with a warning.
 | `maintenance.stuck.pendingMin` | `5` | Minutes a permission or form may stay pending before a notice. Never answered automatically. |
 | `maintenance.stuck.drainMax` / `drainWindowMin` | `3` / `30` | Failures in the window on one session before the watcher stops and reports. |
 | `maintenance.stuck.mcpRetrySec` | `60` | Seconds of MCP retries before a warning. |
-| `maintenance.stuck.standalone` | `false` | **Global config only.** `false` (as in 2.4.6): the watcher also needs `workbench.enabled`. `true`: the mode alone decides, with the workbench off; the `maint.*` methods answer too. Alerts go to the log and the bus, and to the GUI if one is connected. |
-| `maintenance.stuck.gate` | `"earned"` | **Global config only.** Which gate `unattended` mode needs for rungs 1 to 3. `earned` (2.4.6): `unattendedMinDetections` reviewed shadow detections with few false positives. `open`: acts from the first day, and closes itself when false positives pass `gateCloseAtFalsePositives` inside `gateWindowHours`. A closed gate is supervised: rungs 1 to 3 wait for the person as `pending` rows, one alert and one log line say so, and it stays closed across restarts until `maint.gate` reopens it. See [Swarm children](#swarm-children-the-stuck-watcher). |
+| `maintenance.stuck.standalone` | `true` | **Global config only.** `false` (as in 2.4.6): the watcher also needs `workbench.enabled`. `true` (default since 2.5.0-beta.1): the mode alone decides, with the workbench off; the `maint.*` methods answer too. Alerts go to the log and the bus, and to the GUI if one is connected. |
+| `maintenance.stuck.gate` | `"open"` | **Global config only.** Which gate `unattended` mode needs for rungs 1 to 3. `earned` (2.4.6): `unattendedMinDetections` reviewed shadow detections with few false positives. `open` (default since 2.5.0-beta.1): acts from the first day, and closes itself when false positives pass `gateCloseAtFalsePositives` inside `gateWindowHours`. A closed gate is supervised: rungs 1 to 3 wait for the person as `pending` rows, one alert and one log line say so, and it stays closed across restarts until `maint.gate` reopens it. See [Swarm children](#swarm-children-the-stuck-watcher). |
 | `maintenance.stuck.gateWindowHours` / `gateCloseAtFalsePositives` | `24` / `2` | **Global config only.** The open gate closes when this many of the watcher's own actions inside the window were false positives. One alone is noise (a person can stop a session for any reason); two inside a day is a pattern. |
 | `maintenance.stuck.childBusyWarnMin` / `childBusyActMin` | `5` / `10` | **Global config only.** The busy rule for swarm children (a session with a parent): minutes with no event before a warning / before the child's own note. Half the root values: a child has no person watching it, and one stalled child stalls the whole plan. |
 | `maintenance.stuck.childJobSilentMin` | `15` | **Global config only.** Minutes a busy child's background job may stay silent before a cancel is on the ladder (after the child's own note). A child that is idle keeps `jobSilentMin`: it is waiting on its own work. |
@@ -771,7 +771,7 @@ Never flagged: a child waiting for a permission, form or question; one with a ru
 
 **Gate `open`.** `unattended` normally earns its right to act from reviewed shadow detections. With `gate: "open"` it acts from the first day and watches itself: a false positive is an action you marked with `maint.review`, or one you answered within about 2 minutes by stopping the session, reverting it or writing in it (a prompt the orchestrator's own `subagent` call sent does not count). When `gateCloseAtFalsePositives` pile up inside `gateWindowHours` it closes, says so once, and falls back to `supervised` until `maint.gate` reopens it. It is opt-in: the default is `earned`.
 
-`maintenance.stuck.standalone: true` lets the watcher run with `workbench.enabled` off (default `false`, as in 2.4.6, where it did not run at all without the workbench).
+`maintenance.stuck.standalone: true` lets the watcher run with `workbench.enabled` off (default `true` since 2.5.0-beta.1; `false` is 2.4.6, where it did not run at all without the workbench).
 
 ### Retired voice keys (2.4.27)
 

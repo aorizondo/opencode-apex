@@ -1,7 +1,7 @@
 # Workbench (experimental)
 
 The workbench shows what apex sees in your OpenCode data (usage, failures, stuck sessions, memory and proposed
-changes), and lets you act on it. It is **experimental and off by default**. Settings: [CONFIG.md](CONFIG.md#workbench-experimental).
+changes), and lets you act on it. It is **on by default since 2.5.0-beta.1** (`workbench.enabled: false` turns it off); voice, embeddings and unattended proposals keep their own options. Settings: [CONFIG.md](CONFIG.md#workbench-experimental).
 Design and decisions: [design/WORKBENCH.md](design/WORKBENCH.md).
 
 ## Turn it on

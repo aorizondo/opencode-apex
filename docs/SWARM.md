@@ -59,13 +59,13 @@ Override a tier, or one agent:
 The log shows the choice once the catalog loads: `[apex.swarm] modelos: build=… explore=…`. If no candidate of a
 tier is left (not in the catalog, or blocked by quota), that agent keeps the session's model and a warning is logged.
 
-### The compaction agent (`swarm.compactionAgent`, opt-in)
+### The compaction agent (`swarm.compactionAgent`, on by default since 2.5.0-beta.1)
 
 OpenCode writes the summaries it decides on itself (automatic compaction, `/compact`) with an agent called `compaction`. With
 `"swarm": { "compactionAgent": true }` that agent runs on the `fast` tier, only when nothing set a model for it: a model you gave
 the `compaction` agent in OpenCode's config always wins, and the swarm replaces only a model it put there itself. It follows the
-tier like any role (catalog check, quota failover). It is its own key and off by default because `safeDefaults` is about
-permissions (and is on by default from 2.5.0), while this is a cost choice: a fast model reads the whole history at its full
+tier like any role (catalog check, quota failover). It is its own key (`false` restores 2.4) because `safeDefaults` is about
+permissions, while this is a cost choice: a fast model reads the whole history at its full
 price, and that summary no longer reads the session's prompt cache. It does not touch the held summaries of
 [idle compact's hold mode](CONFIG.md#idle-compact), which always use the session's own model so that they share its cache.
 
@@ -214,7 +214,7 @@ commands. Force-push, `reset --hard`, `clean`, `rebase` and the other destructiv
 "swarm": { "strictLanes": true }
 ```
 
-### Safe defaults (`swarm.safeDefaults`, opt-in in 2.4.8)
+### Safe defaults (`swarm.safeDefaults`, opt-in in 2.4.8, on by default since 2.5.0-beta.1)
 
 The permissions a careful person tunes by hand in `opencode.json`, shipped with the plugin. Off by default in 2.4.8 (it
 comes on by default in 2.5.0). One switch, **global config only**: a repository's config can neither turn it on nor off.
@@ -323,12 +323,13 @@ and a provider blocked by quota. It works the other way too, to lower the effort
 A definition of the same agent in your OpenCode config is applied after apex's and wins. Remove your own `build`,
 `plan` and `explore` prompts when you turn this on, or keep them on purpose.
 
-## Fan-out from Code Mode (`swarm.fanout`, opt-in in 2.4.13)
+## Fan-out from Code Mode (`swarm.fanout`, opt-in in 2.4.13, on by default since 2.5.0-beta.1)
 
 OpenCode's own `experimental.codemode_agents` lets a Code Mode script start subagents with `agent()` on any model, outside the
 swarm's rules. apex keeps that flag out of the picture and offers its own tools, which go through the roles, the lanes, the
-permissions and the quota. Everything below is **off** until `swarm.fanout.enabled` is `true` (global config only: it spends
-money and widens what runs). While it is off no tool, skill or prompt changes.
+permissions and the quota. Everything below is **on** since 2.5.0-beta.1 (`swarm.fanout.enabled: false` turns it off; global config only: it spends
+money and widens what runs), except `apex_llm`, which needs `swarm.fanout.llm.enabled: true` because it was never checked live.
+While it is off no tool, skill or prompt changes.
 
 ```jsonc
 "swarm": { "fanout": { "enabled": true } }
