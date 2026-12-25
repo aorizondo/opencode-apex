@@ -97,7 +97,9 @@ no values here: the page reads them with `settings.get`.
 
 ### `settings.get` `{ scope? }`
 
-→ `{ scope, target: { file, pkg, exists, createIfMissing, needsCreateOk, refused? }, deprecated: { global, local }, watcher, entries[] }`
+→ `{ scope, target: { file, pkg, exists, createIfMissing, needsCreateOk, refused? }, deprecated: { global, local }, watcher, version, entries[] }`
+
+`version` is the plugin's own (2.4.33): the page's overview shows it.
 
 `target` is the file a write goes to (see "Write targets"). `needsCreateOk` means the first write needs
 `createEntry: true`; `refused` is `{ code: "no-entry" | "unparsable", message }` and makes every row read-only.
@@ -292,3 +294,18 @@ against an agent or another local process.
 
 Pending changes live in `ctx.storage` under `apex:settings:pending`, not in memory: a plugin reload (which a
 config save causes) keeps them. The nonce is stored only as a SHA-256 hash.
+
+
+## The Desktop page (2.4.33)
+
+Settings › Plugins › apex, `gui/settings.ts`. The layout is data: `gui/settings-layout.ts` (groups, which keys show first, which control a key gets), the words `gui/settings-text.ts` (English and Spanish), the logic `gui/settings-model.ts`, which the TUI list shares. The page follows the window language (`App.Locale()`: Spanish for `es…`, English for everything else).
+
+**Overview.** Version, the file changes are written to (and a tick box to create it when no apex entry exists yet), the scope (Global, Project, Personal), how many settings differ from their default with a switch that lists only those, warnings, and the modules as a grid of switches with their state (`on · default`, `off`). Warnings come from `settings.explain`: ignored keys, retired keys still set, repository settings that are pending or rejected under `projectConfig.trust: "ask"`, an old `opencode-apex.jsonc`, and files changed since apex loaded.
+
+**Groups**, in this order, each collapsed until opened (the open ones are remembered; search reveals the group of a key): Agents and models, Swarm, Permissions and safety, Permission advisor, Secrets, Memory and learning, Compaction, Plan, Voice and calls, Automations and tools, Live output, Stuck sessions, Interface and workbench, Retired and rarely used. A group shows the keys people change (`COMMON`) and keeps the rest under a collapsed **Advanced** part. Every key is in exactly one group (`test/settings-layout.test.ts`).
+
+**Rows.** A short title, one sentence of help (English: the schema `description`; Spanish: `KEY_TEXT`), and under it the technical key, the default when changed, where the value comes from and the restart, read-only and retired marks. Controls by kind: switch (boolean), select (enum and `extras.credentialUse.enabled`), a field with unit and limits (numbers), a field (short text), a multi-line field (prompts), a list field (comma-separated or JSON), a multi-line JSON field that says whether the JSON parses (structured keys such as `agents`, `memory.sources`, `voice.call.tools.custom`), a model picker with a typed value always allowed (chat models from OpenCode's catalog; `voice.stt.model` and `voice.tts.model` from the `voice.models` RPC), a reference field for secrets, and an entry list for keyed secrets. A comma-separated value in a chat model key is a fallback list.
+
+**One write.** Nothing is written as you click. Switches, choices, typed text, references and secret entries are staged; a bar says "N changes ready" and **Apply** sends them in one `settings.set`. A value equal to what the row holds is not a change. Sensitive ones come back `pending` and open the confirm card (the rest is already written); a refused text row blocks Apply and says why. Saving `opencode.json` makes OpenCode reload its plugins in every window, which is why the page applies together.
+
+Keys still edited in the file: none of them needs it. Long JSON definitions (`events.subscriptions`, `memory.sources`, `swarm.agents`) are editable in the page but easier in the file, and the page says so.
