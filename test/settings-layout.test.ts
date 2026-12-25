@@ -92,7 +92,7 @@ console.log("search, list and values")
   const items = listItems(rows, "", "en", false)
   check("the TUI list has a heading per group and every key", items.filter((item) => item.kind === "row").length === rows.length && items.filter((item) => item.kind === "group").length === groupViews(rows).length)
   check("a TUI line carries title and key", rowLine(row("grants.ttlDays")).startsWith("Grants last  ·  grants.ttlDays = 14"))
-  check("module state: unset follows the default, set wins", moduleState({ path: "modules.swarm", value: null }).on && !moduleState({ path: "modules.ui", value: null }).on && !moduleState({ path: "modules.swarm", value: false }).on)
+  check("module state: unset follows the default, set wins", moduleState({ path: "modules.swarm", value: null }).on && !moduleState({ path: "modules.memorySync", value: null }).on && !moduleState({ path: "modules.swarm", value: false }).on)
   check("numbers show their unit, booleans on/off", valueText(row("grants.ttlDays"), "en") === "14 days" && valueText(row("grants.ttlDays"), "es") === "14 días" && valueText(row("grants.enabled"), "es") === "activo")
 }
 
