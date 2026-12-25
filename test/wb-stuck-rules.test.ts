@@ -80,10 +80,10 @@ const base = (sessionID: string, extra: Partial<SessionEvidence> = {}): SessionE
 const fold = (events: StuckEvent[], marks: Record<string, boolean> = {}) => foldSessions(events, marks)
 
 console.log("\n-- options and modes --")
-check("defaults match WORKBENCH §3 W0", DEFAULT_STUCK_OPTIONS.busyWarnMin === 10 && DEFAULT_STUCK_OPTIONS.busyActMin === 20 &&
+check("defaults match WORKBENCH §3 W0 (mode, gate and standalone as of 2.5.0-beta.1)", DEFAULT_STUCK_OPTIONS.busyWarnMin === 10 && DEFAULT_STUCK_OPTIONS.busyActMin === 20 &&
   DEFAULT_STUCK_OPTIONS.jobSilentMin === 30 && DEFAULT_STUCK_OPTIONS.pendingMin === 5 && DEFAULT_STUCK_OPTIONS.drainMax === 3 &&
   DEFAULT_STUCK_OPTIONS.drainWindowMin === 30 && DEFAULT_STUCK_OPTIONS.mcpRetrySec === 60 &&
-  DEFAULT_STUCK_OPTIONS.maxActionsPerHour === 2 && DEFAULT_STUCK_OPTIONS.mode === "shadow")
+  DEFAULT_STUCK_OPTIONS.maxActionsPerHour === 2 && DEFAULT_STUCK_OPTIONS.mode === "unattended" && DEFAULT_STUCK_OPTIONS.gate === "open" && DEFAULT_STUCK_OPTIONS.standalone === true)
 check("unknown mode reads as shadow", resolveOptions({ mode: "yolo" as never }).mode === "shadow")
 
 const silentBusy = fold([ev("session.execution.started", 25, "ses_a")])
@@ -92,7 +92,7 @@ check("mode off returns nothing", run(silentBusy, [], { mode: "off" }).length ==
 console.log("\n-- busy-silent --")
 {
   const warn = fold([ev("session.execution.started", 12, "ses_w")])
-  const out = only(run(warn), "busy-silent")
+  const out = only(run(warn, [], { mode: "shadow" }), "busy-silent")
   check("warn at 12 min: rung 6, wouldAct, not acted in shadow", out.length === 1 && out[0]?.rung === 6 && out[0]?.wouldAct === true && out[0]?.act === false, out)
   check("warn in unattended: report acts", only(run(warn, [], { mode: "unattended" }), "busy-silent")[0]?.act === true)
   check("sinceMs is the silence, not the total", out[0]?.sinceMs === 12 * MIN, out[0]?.sinceMs)
@@ -102,7 +102,7 @@ console.log("\n-- busy-silent --")
 }
 {
   const act20 = fold([ev("session.execution.started", 25, "ses_a")])
-  const shadow = only(run(act20), "busy-silent")[0]
+  const shadow = only(run(act20, [], { mode: "shadow" }), "busy-silent")[0]
   check("25 min silent: nudge (rung 1), wouldAct", shadow?.rung === 1 && shadow?.wouldAct === true && shadow?.act === false, shadow)
   check("supervised: nudge needs the person (wouldAct, not act)", only(run(act20, [], { mode: "supervised" }), "busy-silent")[0]?.act === false)
   check("unattended: nudge acts", only(run(act20, [], { mode: "unattended" }), "busy-silent")[0]?.act === true)
@@ -189,7 +189,7 @@ console.log("\n-- job-silent --")
   const out = run([parent, child], [], { mode: "unattended" })
   const j = only(out, "job-silent")[0]
   check("job silent 35 min: rung 3 (job.cancel), target job_1", j?.rung === 3 && j?.target === "job_1" && j?.wouldAct === true && j?.act === true, j)
-  check("job-silent in shadow: not acted", only(run([parent, child]), "job-silent")[0]?.act === false)
+  check("job-silent in shadow: not acted", only(run([parent, child], [], { mode: "shadow" }), "job-silent")[0]?.act === false)
   const jobDone = only(run([parent, child], [act("ses_jp", "job-silent", 3, 5, "ok", "job_1")]), "job-silent")[0]
   check("job cancelled: next is the report", jobDone?.rung === 6 && jobDone?.target === "job_1", jobDone)
 
@@ -302,7 +302,7 @@ console.log("\n-- global invariants --")
   )
   check("rung 5 is never produced", all.every((d) => d.rung !== 5))
   check("rungs 4 and 5 never act unattended", all.every((d) => !(d.act && (d.rung === 4 || d.rung === 5))))
-  check("shadow never acts", run(fold([ev("session.execution.started", 40, "ses_sh")])).every((d) => d.act === false))
+  check("shadow never acts", run(fold([ev("session.execution.started", 40, "ses_sh")]), [], { mode: "shadow" }).every((d) => d.act === false))
 }
 
 console.log("\n-- fold --")

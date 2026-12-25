@@ -100,7 +100,7 @@ console.log("\n[a] workbench.enabled through ui.ts")
   check("while off, a gated method answers the disabled reply", isDisabled(await call(off, "voice.status", {})))
 
   const defaults = await startUi(await loadedConfig({}), "a-default")
-  check("no workbench block: off by default", ((await call(defaults, "workbench.status", {})) as { enabled: boolean }).enabled === false)
+  check("no workbench block: on by default (2.5.0-beta.1; it was off)", ((await call(defaults, "workbench.status", {})) as { enabled: boolean }).enabled === true)
 }
 
 // --- (b) Two instances, different configs --------------------------------------------------

@@ -53,7 +53,7 @@ export function createDefaultCredConfig(): CredConfigInput {
     group: "credential-use",
     approval: { minutes: 15, uses: 0 },
     mobile: { enabled: true, mode: "fallback", showSeconds: 60 },
-    env: { inject: false, mirror: false },
+    env: { inject: true, mirror: false },
     kdbx: {
       enabled: false,
       path: DEFAULT_KDBX_PATH,

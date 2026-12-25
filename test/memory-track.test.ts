@@ -75,12 +75,12 @@ check("wiki por defecto: apply", JSON.stringify(learn?.wiki) === JSON.stringify(
 check("forzado y consolidación por defecto", learn?.beforeCompact?.timeoutMinutes === 3 && learn?.afterCompact?.enabled === true && learn?.consolidate?.maxLinesPerPage === 25 && learn?.memoryPaths?.[0] === "**/MEMORY.md", learn)
 const custom = apexConfigSchema.parse({ advisor: { learn: { nudge: { hidden: true, maxTurns: 5 } } } }).advisor?.learn?.nudge
 check("nudge parcial completa el resto", custom?.hidden === true && custom?.maxTurns === 5 && custom?.maxToolCalls === 400, custom)
-check("nudge apagado por defecto", learn?.nudge?.enabled === false && S.enabled === false)
+check("nudge encendido por defecto (2.5.0-beta.1; antes apagado)", learn?.nudge?.enabled === true && S.enabled === true)
 {
   const { memoryGates } = MEM
   const on = { ...S, enabled: true }
   check("puertas: aprendizaje y codazo → rastreo y codazo", JSON.stringify(memoryGates(true, on)) === JSON.stringify({ track: true, nudge: true }))
-  check("puertas: codazo apagado → rastreo sigue, codazo no", JSON.stringify(memoryGates(true, S)) === JSON.stringify({ track: true, nudge: false }))
+  check("puertas: codazo apagado → rastreo sigue, codazo no", JSON.stringify(memoryGates(true, { ...S, enabled: false })) === JSON.stringify({ track: true, nudge: false }))
   check("puertas: aprendizaje apagado → nada", JSON.stringify(memoryGates(false, on)) === JSON.stringify({ track: false, nudge: false }))
 }
 

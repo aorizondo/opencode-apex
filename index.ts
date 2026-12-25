@@ -93,7 +93,7 @@ import { enableStats } from "./core/tour-stats.js"
 const SWARM_SUBAGENTS = SWARM_ROLES.filter((role) => role.mode === "subagent").map((role) => role.id)
 
 // Plugin version
-const VERSION = "2.4.31"
+const VERSION = "2.5.0-beta.1"
 
 interface ModuleConfigs {
   redact: RedactConfig & { enabled: boolean }
@@ -387,23 +387,23 @@ export default Plugin.define({
         yield* isolate("plan", registerPlan(ctx, validatedConfig.plan ?? {}, panel))
       }
 
-      // Opt-in: texto, RPC `apex-ui` y formularios de decisión para el plan (ui.ts, docs/design/UI.md).
-      if (validatedConfig.modules?.ui ?? false) {
+      // texto, RPC `apex-ui` y formularios de decisión para el plan (ui.ts, docs/design/UI.md). Activado por defecto desde 2.5.0-beta.1.
+      if (validatedConfig.modules?.ui ?? true) {
         // Apart from the UI: a failure here leaves the call without its brain, not the window without apex.
         yield* isolate("voice-call-agent", ensureCallAgent(ctx))
         yield* isolate("ui", registerUi(ctx, validatedConfig.ui ?? {}, panel, credUi, workbench))
       }
 
-      // Opt-in: variables that make programs flush their output sooner (core/shell-env.ts). Independent of every module.
-      if (validatedConfig.shell?.unbuffer ?? false) {
+      // Variables that make programs flush their output sooner (core/shell-env.ts). Independent of every module.
+      if (validatedConfig.shell?.unbuffer ?? true) {
         yield* isolate("shell unbuffer", registerShellEnv(ctx))
       }
 
       // Vigilante de agentes atascados (maintenance.ts, WORKBENCH D7). Con maintenance.stuck.mode "off" no hace nada.
       yield* isolate("stuck watcher", registerMaintenance(ctx, validatedConfig.maintenance, workbench.enabled))
 
-      // Opt-in: compacta las sesiones raíz inactivas antes de que caduque la caché de prompt.
-      if (validatedConfig.modules?.idleCompact ?? false) {
+      // Compacta las sesiones raíz inactivas antes de que caduque la caché de prompt (modo `hold` por defecto desde 2.5.0-beta.1).
+      if (validatedConfig.modules?.idleCompact ?? true) {
         // Volcado a memoria antes de compactar (apexlearn): solo si el aprendizaje del advisor está activo.
         const learn = moduleConfigs.advisor.enabled ? moduleConfigs.advisor.learn : undefined
         const beforeCompact = learn && (learn.enabled ?? true) ? learn.beforeCompact : undefined
@@ -458,7 +458,7 @@ export default Plugin.define({
       yield* isolate("tour", registerTour(ctx, validatedConfig.tour ?? {}, {
         version: VERSION,
         // Forms are settled by registerUi (ui.ts), which runs only with modules.ui.
-        forms: (validatedConfig.modules?.ui ?? false) && (validatedConfig.ui?.forms ?? true),
+        forms: (validatedConfig.modules?.ui ?? true) && (validatedConfig.ui?.forms ?? true),
         decisive: moduleConfigs.advisor.decisive,
         modules: {
           redact: moduleConfigs.redact.enabled,
@@ -467,7 +467,7 @@ export default Plugin.define({
           agentRequest: validatedConfig.modules?.agentRequest ?? false,
           swarm: swarmOn,
           plan: planOn,
-          idleCompact: validatedConfig.modules?.idleCompact ?? false,
+          idleCompact: validatedConfig.modules?.idleCompact ?? true,
           events: moduleConfigs.events.enabled,
           advisor: moduleConfigs.advisor.enabled,
           guard: moduleConfigs.guard.enabled,
@@ -487,7 +487,7 @@ export default Plugin.define({
       if (moduleConfigs.advisor.enabled) {
         // Formularios de choque y cortacircuitos: solo con el módulo ui (ui.ts los contesta) y con ui.forms.
         const uiForms =
-          (validatedConfig.modules?.ui ?? false)
+          (validatedConfig.modules?.ui ?? true)
             ? { clash: validatedConfig.ui.forms && validatedConfig.ui.clashForm, breaker: validatedConfig.ui.forms && validatedConfig.ui.breakerForm }
             : undefined
         yield* isolate("advisor", registerAdvisor(ctx, moduleConfigs.advisor, { grants: grantsConfig, forms: uiForms, plan: planOn }))
@@ -521,7 +521,7 @@ export default Plugin.define({
           setMemoryOrdersProvider(memoryOrdersFor)
           yield* isolate("memory import", registerMemoryImport(ctx, {
             wikiDir: moduleConfigs.advisor.learn?.wiki?.dir ?? defaultWikiDir(),
-            claude: validatedConfig.memory?.import?.claude ?? { enabled: false, intervalMinutes: 60 },
+            claude: validatedConfig.memory?.import?.claude ?? { enabled: true, intervalMinutes: 60 },
             sources: validatedConfig.memory?.sources ?? [],
             ...(homeStore ? { homeStore } : {}),
           }))

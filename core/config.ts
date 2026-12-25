@@ -273,15 +273,15 @@ const redactConfigSchema = z.object({
       toolInput: z.boolean().default(true),
     })
     .default(() => ({ toolInput: true })),
-  // 2.4.14, opt-in. Redact tool results and the person's messages before they are stored. Global config only (the whole
-  // `redact` block is in SENSITIVE_CONFIG_PATHS).
+  // 2.4.14. Redact tool results and the person's messages before they are stored; on by default since 2.5.0-beta.1. Global
+  // config only (the whole `redact` block is in SENSITIVE_CONFIG_PATHS).
   source: z
     .object({
-      enabled: z.boolean().default(false),
+      enabled: z.boolean().default(true),
       // Only with `enabled`: a per-session watermark in plugin storage instead of a scan of the whole history on each send.
       incremental: z.boolean().default(true),
     })
-    .default(() => ({ enabled: false, incremental: true })),
+    .default(() => ({ enabled: true, incremental: true })),
 })
 
 const DEFAULT_CRED_KDBX = {
@@ -321,15 +321,16 @@ const credConfigSchema = z.object({
       allowTyped: z.boolean().optional(),
     })
     .default(() => ({ enabled: true, mode: "fallback" as const, showSeconds: 60 })),
-  // 2.4.14, both opt-in, both need `kdbx.enabled`. An entry names a variable with its custom field `apex:env`.
+  // 2.4.14, both need `kdbx.enabled`. An entry names a variable with its custom field `apex:env`. `inject` is on by default
+  // since 2.5.0-beta.1 (inert without a .kdbx); `mirror` stays off: it writes secrets in plain text.
   env: z
     .object({
       // Put those entries into the environment of the agent's shell commands (names in the prompt, values hidden).
-      inject: z.boolean().default(false),
+      inject: z.boolean().default(true),
       // Keep those entries and OpenCode's `env_secret` table in step. The table is PLAIN TEXT in OpenCode's database.
       mirror: z.boolean().default(false),
     })
-    .default(() => ({ inject: false, mirror: false })),
+    .default(() => ({ inject: true, mirror: false })),
 })
 
 const envRecordSchema = z.record(z.string(), z.string())
@@ -520,14 +521,14 @@ const advisorConfigSchema = z.object({
       // Codazo de memoria (core/memory-track.ts): tras N turnos o M llamadas sin escribir en memoria.
       nudge: z
         .object({
-          enabled: z.boolean().default(false),
+          enabled: z.boolean().default(true),
           maxTurns: z.number().int().positive().default(60),
           maxToolCalls: z.number().int().positive().default(400),
           cooldownMinutes: z.number().positive().default(240),
           // false: el codazo va como prompt (lo ven persona y modelo); true: solo al modelo.
           hidden: z.boolean().default(false),
         })
-        .default(() => ({ enabled: false, maxTurns: 60, maxToolCalls: 400, cooldownMinutes: 240, hidden: false })),
+        .default(() => ({ enabled: true, maxTurns: 60, maxToolCalls: 400, cooldownMinutes: 240, hidden: false })),
       // Wiki de apex (core/wiki.ts): dir por defecto el de core/learn-librarian.ts; apply: lo aprobado
       // (lección, preferencia, corrección) lo escribe apex en la wiki; false: se entrega a la sesión de origen.
       wiki: z.object({ dir: z.string().optional(), apply: z.boolean().default(true) }).default(() => ({ apply: true })),
@@ -562,14 +563,14 @@ const advisorConfigSchema = z.object({
       // idle), across projects. Bounded, one run at a time across OpenCode processes, skipped when OpenCode's home_memory is on.
       daily: z
         .object({
-          enabled: z.boolean().default(false),
+          enabled: z.boolean().default(true),
           // Local hour (0-23) from which the day's run may start; a machine that was off catches up once.
           hour: z.number().int().min(0).max(23).default(3),
           maxSessions: z.number().int().min(1).max(50).default(8),
           // Characters of transcript sent in one run, over all sessions (about a quarter of this in tokens).
           maxChars: z.number().int().min(2000).max(400000).default(60000),
         })
-        .default(() => ({ enabled: false, hour: 3, maxSessions: 8, maxChars: 60000 })),
+        .default(() => ({ enabled: true, hour: 3, maxSessions: 8, maxChars: 60000 })),
       // Compactación nativa o manual: el resumen guarda «Pending memory» y luego se fuerza el volcado.
       afterCompact: z.object({ enabled: z.boolean().default(true) }).default(() => ({ enabled: true })),
       // Pase de consolidación del bibliotecario sobre la wiki (duplicados, tope de líneas, perfil).
@@ -592,14 +593,14 @@ const advisorConfigSchema = z.object({
       minUserTurns: 6,
       minToolCalls: 12,
       memoryTools: ["hindsight_*", "*memory*", "*ingest*", "*notes*", "*wiki*"],
-      nudge: { enabled: false, maxTurns: 60, maxToolCalls: 400, cooldownMinutes: 240, hidden: false },
+      nudge: { enabled: true, maxTurns: 60, maxToolCalls: 400, cooldownMinutes: 240, hidden: false },
       wiki: { apply: true },
       autoApply: "quoted" as const,
       recall: { enabled: true, maxItems: 3, maxChars: 1200, maxSessionChars: 8000, sessions: "root" as const },
       memoryPaths: ["**/MEMORY.md"],
       beforeCompact: { enabled: true, timeoutMinutes: 3 },
       afterCompact: { enabled: true },
-      daily: { enabled: false, hour: 3, maxSessions: 8, maxChars: 60000 },
+      daily: { enabled: true, hour: 3, maxSessions: 8, maxChars: 60000 },
       consolidate: { enabled: true, everyHours: 24, maxLinesPerPage: 25 },
       promote: {},
       deliver: "session" as const,
@@ -707,23 +708,25 @@ const swarmConfigSchema = z.object({
   // Carriles estrictos: oracle sin web y la shell de git-ops solo con git, gh, consultas de paquetes e inspección.
   strictLanes: z.boolean().default(false),
   // Safe defaults (core/safe-defaults.ts): the permissions the maintainer tuned by hand, shipped with the plugin. Opt-in in
-  // 2.4.8, on by default in 2.5.0. Global config only (SENSITIVE_CONFIG_PATHS).
-  safeDefaults: z.boolean().default(false),
+  // 2.4.8, on by default since 2.5.0-beta.1. Global config only (SENSITIVE_CONFIG_PATHS).
+  safeDefaults: z.boolean().default(true),
   // The agent OpenCode calls `compaction` (it writes the summaries OpenCode itself decides on) runs on the `fast` tier unless
-  // the person gave it a model. Opt-in and its own key: safeDefaults is about permissions, and a model change is a cost choice.
-  compactionAgent: z.boolean().default(false),
+  // the person gave it a model. Its own key (safeDefaults is about permissions, a model change is a cost choice); on by
+  // default since 2.5.0-beta.1.
+  compactionAgent: z.boolean().default(true),
   // Lo que guarda el orquestador; por defecto <XDG_STATE_HOME>/opencode/apex-swarm.json.
   stateFile: z.string().optional(),
   // Low-risk exploration (METRICS §7, F4): sends a share of `low` delegations to the next candidate. Off by default.
   explore: z
     .object({ enabled: z.boolean().default(false), rate: z.number().min(0).max(1).default(0.05) })
     .default(() => ({})),
-  // 2.4.13, opt-in. Code Mode scripts fan work out to swarm subagents (apex_agent, apex_llm, apex_worker; core/fanout.ts). It spends
-  // money and widens what runs, so the whole block is global only (SENSITIVE_CONFIG_PATHS). Every number has a default in
-  // core/fanout-core.ts (resolveFanout), which also clamps it: a value left out here stays undefined.
+  // 2.4.13. Code Mode scripts fan work out to swarm subagents (apex_agent, apex_llm, apex_worker; core/fanout.ts); on by default
+  // since 2.5.0-beta.1, except apex_llm (never seen generating live). It spends money and widens what runs, so the whole block is
+  // global only (SENSITIVE_CONFIG_PATHS). Every number has a default in core/fanout-core.ts (resolveFanout), which also clamps
+  // it: a value left out here stays undefined.
   fanout: z
     .object({
-      enabled: z.boolean().default(false),
+      enabled: z.boolean().default(true),
       // Children running at once per root session; the rest queue (overflow "queue") or fail at once (overflow "fail").
       maxConcurrent: z.number().int().min(1).max(16).default(4),
       // Children started per root session in a rolling hour.
@@ -731,8 +734,8 @@ const swarmConfigSchema = z.object({
       // Minutes one child may run before it is stopped.
       deadlineMinutes: z.number().positive().max(240).default(15),
       overflow: z.enum(["queue", "fail"]).default("queue"),
-      // apex_llm: one text generation, no tools.
-      llm: z.object({ enabled: z.boolean().default(true), maxPerHour: z.number().int().min(1).max(2000).default(60) }).default(() => ({})),
+      // apex_llm: one text generation, no tools. Off by default: never checked live (2.4.13 notes).
+      llm: z.object({ enabled: z.boolean().default(false), maxPerHour: z.number().int().min(1).max(2000).default(60) }).default(() => ({})),
       // apex_worker: a child that keeps its context over several asks.
       workers: z.object({ enabled: z.boolean().default(true), idleMinutes: z.number().positive().max(240).default(10) }).default(() => ({})),
     })
@@ -753,17 +756,17 @@ const planConfigSchema = z.object({
   projectDir: z.boolean().default(true),
   // Turnos de la raíz con plan abierto y sin delegar tras los que se recuerda el plan (0 = nunca).
   reminderEvery: z.number().int().min(0).default(6),
-  // 2.4.12, opt-in. A step may carry `check`, a shell command apex runs at the end of the turn (no model) under the
-  // permission rules of the agent that wrote it. Global config only (SENSITIVE_CONFIG_PATHS): it runs commands.
-  checks: z.boolean().default(false),
+  // 2.4.12 (on by default since 2.5.0-beta.1). A step may carry `check`, a shell command apex runs at the end of the turn (no
+  // model) under the permission rules of the agent that wrote it. Global config only (SENSITIVE_CONFIG_PATHS): it runs commands.
+  checks: z.boolean().default(true),
   // Seconds a check may run before it is stopped (a hung check is killed with its children).
   checkTimeoutSec: z.number().int().min(5).max(600).default(120),
-  // 2.4.12, opt-in. Edits on a step's `files` move it to in progress, without the model.
-  progress: z.boolean().default(false),
-  // 2.4.12, opt-in. Registers a `todowrite` tool over the plan (core/plan-todo.ts); not when OpenCode's own is on.
-  todoAlias: z.boolean().default(false),
-  // 2.4.12, opt-in. apex's own Plan bar beside the conversation (TUI sidebar). Invisible while the session has no plan.
-  bar: z.boolean().default(false),
+  // 2.4.12 (all four on by default since 2.5.0-beta.1). Edits on a step's `files` move it to in progress, without the model.
+  progress: z.boolean().default(true),
+  // Registers a `todowrite` tool over the plan (core/plan-todo.ts); not when OpenCode's own is on.
+  todoAlias: z.boolean().default(true),
+  // apex's own Plan bar beside the conversation (TUI sidebar). Invisible while the session has no plan.
+  bar: z.boolean().default(true),
 })
 
 // Apex notes (core/notes.ts, core/ephemeral-notes.ts): a wake note's turn leaves the model context once done.
@@ -777,10 +780,10 @@ const idleCompactConfigSchema = z.object({
   afterMinutes: z.number().positive().default(50),
   // Tamaño del contexto del último mensaje completado (entrada + caché + salida); sin recuento, compacta igual.
   minContextTokens: z.number().int().nonnegative().optional(),
-  // "eager" (default, the 2.4.8 behaviour): compacts after `afterMinutes` idle, always. "hold": prepares the summary in a
-  // copy of the session shortly before the prompt cache expires, holds it, and applies it only if the person comes back
-  // with a cold cache (core/hold-compactor.ts). `afterMinutes` and `minContextTokens` belong to "eager" only.
-  mode: z.enum(["eager", "hold"]).default("eager"),
+  // "hold" (default since 2.5.0-beta.1): prepares the summary in a copy of the session shortly before the prompt cache
+  // expires, holds it, and applies it only if the person comes back with a cold cache (core/hold-compactor.ts). "eager" (the
+  // 2.4.8 behaviour): compacts after `afterMinutes` idle, always. `afterMinutes` and `minContextTokens` belong to "eager" only.
+  mode: z.enum(["eager", "hold"]).default("hold"),
   // Only for "hold": nothing is prepared for a context smaller than this (tokens of the last completed response).
   minTokens: z.number().int().positive().default(100_000),
   // Only for "hold": how long the provider keeps the prompt cache, in minutes. Unset: the model's own `cache.ttl`, else 60.
@@ -794,15 +797,17 @@ const idleCompactConfigSchema = z.object({
 
 // Shell commands (2.4.11): live output view and early output. Neither key weakens anything, so a project file may set them.
 const shellConfigSchema = z.object({
-  // Opt-in. Adds harmless variables to the environment of every shell command so programs that buffer when stdout is not a
-  // terminal show their output sooner (PYTHONUNBUFFERED, GIT_FLUSH; core/shell-env.ts). A variable already set is never changed.
-  unbuffer: z.boolean().default(false),
+  // Adds harmless variables to the environment of every shell command so programs that buffer when stdout is not a
+  // terminal show their output sooner (PYTHONUNBUFFERED, GIT_FLUSH; core/shell-env.ts). A variable already set is never
+  // changed. On by default since 2.5.0-beta.1.
+  unbuffer: z.boolean().default(true),
   liveOutput: z
     .object({
-      // Opt-in. The Desktop window and the TUI open the Live output view when a command of the session you are looking at starts.
-      autoOpen: z.boolean().default(false),
+      // The Desktop window and the TUI open the Live output view when a command of the session you are looking at starts.
+      // On by default since 2.5.0-beta.1.
+      autoOpen: z.boolean().default(true),
     })
-    .default(() => ({ autoOpen: false })),
+    .default(() => ({ autoOpen: true })),
 })
 
 // Memory sync (memory-sync.ts, docs/MEMORY-SYNC.md): keeps the wiki in a git repo the person chooses.
@@ -852,12 +857,12 @@ const memoryConfigSchema = z.object({
         .object({
           // Incremental import of Claude Code's `~/.claude/projects/<slug>/memory/*.md` (by mtime + hash, in the background).
           // `/apex-memory-import claude` works without it.
-          enabled: z.boolean().default(false),
+          enabled: z.boolean().default(true),
           intervalMinutes: z.number().min(5).default(60),
         })
-        .default(() => ({ enabled: false, intervalMinutes: 60 })),
+        .default(() => ({ enabled: true, intervalMinutes: 60 })),
     })
-    .default(() => ({ claude: { enabled: false, intervalMinutes: 60 } })),
+    .default(() => ({ claude: { enabled: true, intervalMinutes: 60 } })),
   // Notes you already have, used as memory. index (default): recall reads the files in place, nothing is copied.
   // ingest: the librarian processes new or changed files into the wiki through the normal proposal path.
   sources: z
@@ -924,7 +929,7 @@ const panelConfigSchema = z.object({
   backend: z.enum(["daemon", "artifact", "off"]).default("daemon"),
 })
 
-// Interfaz (ui.ts, docs/design/UI.md): formularios de decisión. El módulo es opt-in (`modules.ui`).
+// Interfaz (ui.ts, docs/design/UI.md): formularios de decisión. El módulo `modules.ui` está activado por defecto desde 2.5.0-beta.1.
 const uiConfigSchema = z.object({
   // Formularios de OpenCode para aprobar los pasos del plan. Con false, el comando responde en texto.
   forms: z.boolean().default(true),
@@ -936,11 +941,11 @@ const uiConfigSchema = z.object({
 })
 
 // 2.4.15: how a repository's apex settings are admitted. Global or personal config only (the whole block is in
-// SENSITIVE_CONFIG_PATHS). `trust: "always"` (default) is the behaviour of 2.4.14: the repository's settings count.
-// `"ask"`: they count only after the person accepts them (a form, once per content), see core/project-trust.ts.
+// SENSITIVE_CONFIG_PATHS). `trust: "ask"` (default since 2.5.0-beta.1): the repository's settings count only after the person
+// accepts them (a form, once per content), see core/project-trust.ts. `"always"` is the behaviour of 2.4.14: they count.
 // `accepted` / `rejected` hold the hash of the repository config the person decided on; apex writes them into the personal file.
 const projectConfigSchema = z.object({
-  trust: z.enum(["ask", "always"]).default("always"),
+  trust: z.enum(["ask", "always"]).default("ask"),
   accepted: z.string().optional(),
   rejected: z.string().optional(),
 })
@@ -949,11 +954,12 @@ const agentPromptSchema = z.object({
   promptAppend: z.string().optional(),
 })
 
-// Workbench (docs/design/WORKBENCH.md §1 and §3 "Phase 0"). Every key is inert by default: no panel, no watcher,
-// no voice, no embeddings, no holdout. Sensitive keys (SENSITIVE_CONFIG_PATHS) count only from the global sources.
+// Workbench (docs/design/WORKBENCH.md §1 and §3 "Phase 0"). On by default since 2.5.0-beta.1; what is still experimental
+// has its own option (voice, embeddings, unattended proposals). Sensitive keys (SENSITIVE_CONFIG_PATHS) count only from the
+// global sources.
 const workbenchConfigSchema = z.object({
-  // Turns the workbench surfaces on. Off by default; the modules that read it say what they do with it.
-  enabled: z.boolean().default(false),
+  // Turns the workbench surfaces on (usage store, dashboards, plan views, settings page, memory manager, proposals).
+  enabled: z.boolean().default(true),
   // manual: viewer only. supervised: each change asks the person. unattended: only within the autonomy ceilings (D10).
   autonomy: z.enum(["manual", "supervised", "unattended"]).default("supervised"),
   // Changes applied per day without asking, when autonomy is unattended.
@@ -971,8 +977,9 @@ const usageConfigSchema = z.object({
 
 // Stuck-agent detection (maintenance.ts, core/stuck-rules.ts; WORKBENCH D7). Thresholds in minutes unless the key says otherwise.
 const stuckConfigSchema = z.object({
-  // off: nothing. shadow: log what would happen. supervised: act on the ladder with the person. unattended: rungs 1–3 alone.
-  mode: z.enum(["off", "shadow", "supervised", "unattended"]).default("shadow"),
+  // off: nothing. shadow: log what would happen. supervised: act on the ladder with the person. unattended (default since
+  // 2.5.0-beta.1): rungs 1–3 alone, rung 6 only reports.
+  mode: z.enum(["off", "shadow", "supervised", "unattended"]).default("unattended"),
   busyWarnMin: z.number().positive().default(10),
   busyActMin: z.number().positive().default(20),
   jobSilentMin: z.number().positive().default(30),
@@ -1002,13 +1009,14 @@ const stuckConfigSchema = z.object({
   // Ladder actions per child per hour, and for all children together (besides maxActionsPerHour per session).
   childMaxActionsPerHour: z.number().int().nonnegative().default(2),
   childMaxActionsPerHourAll: z.number().int().nonnegative().default(6),
-  // earned: unattended acts only after reviewed shadow detections (the keys above). open: unattended acts from the
-  // first day and closes itself when false positives reach gateCloseAtFalsePositives within gateWindowHours.
-  gate: z.enum(["earned", "open"]).default("earned"),
+  // open (default since 2.5.0-beta.1): unattended acts from the first day and closes itself when false positives reach
+  // gateCloseAtFalsePositives within gateWindowHours. earned: unattended acts only after reviewed shadow detections (the
+  // unattendedMin* keys above).
+  gate: z.enum(["earned", "open"]).default("open"),
   gateWindowHours: z.number().positive().default(24),
   gateCloseAtFalsePositives: z.number().int().min(1).default(2),
-  // false: the watcher also needs workbench.enabled (as in 2.4.6). true: the mode alone decides.
-  standalone: z.boolean().default(false),
+  // true (default since 2.5.0-beta.1): the mode alone decides. false: the watcher also needs workbench.enabled (as in 2.4.6).
+  standalone: z.boolean().default(true),
 })
 
 const maintenanceConfigSchema = z.object({
@@ -1143,7 +1151,7 @@ const voiceConfigSchema = z.object({
 
 
 export const apexConfigSchema = z.object({
-  redact: redactConfigSchema.default(() => ({ mode: "strict" as const, patterns: [], bundles: [...DEFAULT_BUNDLES], minConfidence: "medium" as const, allowlist: [], prefix: "[SECRET:", suffix: "]", key: "", restore: { toolInput: true }, source: { enabled: false, incremental: true } })),
+  redact: redactConfigSchema.default(() => ({ mode: "strict" as const, patterns: [], bundles: [...DEFAULT_BUNDLES], minConfidence: "medium" as const, allowlist: [], prefix: "[SECRET:", suffix: "]", key: "", restore: { toolInput: true }, source: { enabled: true, incremental: true } })),
   cred: credConfigSchema.default(() => credConfigSchema.parse({})),
   extras: extrasConfigSchema.default(() => extrasConfigSchema.parse({})),
   events: eventsConfigSchema.default(() => ({ routing: "all" as const, subscriptions: [], server: {}, tools: defaultEventsTools() })),
@@ -1172,7 +1180,7 @@ export const apexConfigSchema = z.object({
       minUserTurns: 6,
       minToolCalls: 12,
       memoryTools: ["hindsight_*", "*memory*", "*ingest*", "*notes*", "*wiki*"],
-      nudge: { enabled: false, maxTurns: 60, maxToolCalls: 400, cooldownMinutes: 240, hidden: false },
+      nudge: { enabled: true, maxTurns: 60, maxToolCalls: 400, cooldownMinutes: 240, hidden: false },
       wiki: { apply: true },
       autoApply: "quoted" as const,
       recall: { enabled: true, maxItems: 3, maxChars: 1200, maxSessionChars: 8000, sessions: "root" as const },
@@ -1207,7 +1215,7 @@ export const apexConfigSchema = z.object({
   notifications: notificationsConfigSchema.default(() => notificationsConfigSchema.parse({})),
   voice: voiceConfigSchema.default(() => voiceConfigSchema.parse({})),
   agents: z.record(z.string(), agentPromptSchema).default(() => ({})),
-  projectConfig: projectConfigSchema.default(() => ({ trust: "always" as const })),
+  projectConfig: projectConfigSchema.default(() => ({ trust: "ask" as const })),
   browser: browserConfigSchema.default(() => ({
     mode: "auto" as const,
     cdpUrl: "auto",
@@ -1228,13 +1236,13 @@ export const apexConfigSchema = z.object({
       agentRequest: z.boolean().optional(),
       // Activado por defecto desde 1.6.0 (index.ts): build orquestador + subagentes con modelo por nivel (swarm.ts). `false` lo apaga.
       swarm: z.boolean().optional(),
-      // Desactivado por defecto: compacta las sesiones raíz tras `idleCompact.afterMinutes` inactivas.
+      // Activado por defecto desde 2.5.0-beta.1 (modo `hold`): prepara el resumen de las sesiones raíz inactivas y lo aplica al volver.
       idleCompact: z.boolean().optional(),
       // Off by default: syncs the wiki with a git repo (`memorySync`, docs/MEMORY-SYNC.md). Sensitive.
       memorySync: z.boolean().optional(),
       // Activado por defecto desde 2.0 (index.ts): lista de tareas del plan, mantenida por apex (plan.ts). `false` lo apaga.
       plan: z.boolean().optional(),
-      // Desactivado por defecto: texto, RPC `apex-ui` y formularios de decisión (ui.ts, docs/design/UI.md).
+      // Activado por defecto desde 2.5.0-beta.1: texto, RPC `apex-ui` y formularios de decisión (ui.ts, docs/design/UI.md).
       ui: z.boolean().optional(),
       events: z.boolean().optional(),
       advisor: z.boolean().optional(),
@@ -2103,8 +2111,9 @@ export async function loadApexConfig(input: {
   const repoKeys = configLeaves(repoMerged).map(([path, value]) => ({ path, value }))
   const repoHash = repoKeys.length > 0 ? repoConfigHash(repoMerged) : undefined
   const modeRaw = valueAt(trusted, ["projectConfig", "trust"])
-  // An unknown value fails closed: the gate stays on (zod rejects it anyway, and the trusted-only fallback keeps `ask`).
-  const trustMode: "always" | "ask" = modeRaw === undefined || modeRaw === "always" ? "always" : "ask"
+  // Unset or unknown: the gate is on (2.5.0-beta.1 asks by default; zod rejects an unknown value anyway, and the trusted-only
+  // fallback keeps `ask`).
+  const trustMode: "always" | "ask" = modeRaw === "always" ? "always" : "ask"
   const decided = isPlainObject(personalRaw.projectConfig) ? personalRaw.projectConfig : {}
   const trustState: ProjectTrustState = !repoHash ? "none" : trustMode === "always" ? "always" : decided.accepted === repoHash ? "accepted" : decided.rejected === repoHash ? "rejected" : "pending"
   const ignoredSensitive = [...new Set(repoLayers.flatMap((layer) => layer.ignored))]
@@ -2158,7 +2167,7 @@ export async function loadApexConfig(input: {
 
   let config: ApexConfig
   if (parsed) {
-    config = parsed
+    config = keepTwoFourMeaning(parsed, merged)
     for (const message of legacyWarnings(merged)) configWarn(message)
   } else {
     // Last resort: the trusted sensitive values alone; the schema defaults if they do not validate either.
@@ -2237,6 +2246,30 @@ export async function loadApexConfig(input: {
       signatures: Object.fromEntries(configLeaves(parsed ? merged : chosenTrusted).map(([path, value]) => [path, signatureOf(value)])),
     },
   }
+}
+
+/**
+ * 2.5.0-beta.1 turned most opt-in features on. A config that already said what it wanted keeps meaning it: where the person
+ * set one key and left out its companion, the companion stays what 2.4 made it. `raw` is the merged config as written.
+ * Only keys the person did not set are touched; nothing here lowers a safeguard.
+ */
+export function keepTwoFourMeaning(config: ApexConfig, raw: Record<string, unknown>): ApexConfig {
+  const at = (...path: string[]): unknown => valueAt(raw, path)
+  const out: ApexConfig = { ...config }
+  // idleCompact: the module was opt-in and its default mode was eager. Someone who turned it on chose that.
+  if (at("modules", "idleCompact") === true && at("idleCompact", "mode") === undefined) out.idleCompact = { ...out.idleCompact, mode: "eager" }
+  // fanout: apex_llm used to come with `enabled`; it is its own opt-in now (never checked live).
+  if (at("swarm", "fanout", "enabled") === true && at("swarm", "fanout", "llm", "enabled") === undefined) {
+    out.swarm = { ...out.swarm, fanout: { ...out.swarm.fanout, llm: { ...out.swarm.fanout.llm, enabled: true } } }
+  }
+  // stuck watcher: it needed the workbench switch, and waited for reviewed detections. A mode set by hand, or a workbench
+  // switched off by hand, keeps that.
+  const stuckSet = at("maintenance", "stuck", "mode") !== undefined
+  const stuck = { ...out.maintenance.stuck }
+  if (at("maintenance", "stuck", "standalone") === undefined && (stuckSet || at("workbench", "enabled") === false)) stuck.standalone = false
+  if (stuckSet && at("maintenance", "stuck", "gate") === undefined) stuck.gate = "earned"
+  out.maintenance = { ...out.maintenance, stuck }
+  return out
 }
 
 /** Whether `loaded` is `written` after OpenCode replaced its `{env:NAME}` and `{file:path}` texts (inside strings). */
@@ -2358,7 +2391,7 @@ export async function loadConfig(path: string): Promise<ApexConfig> {
     const issues = result.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")
     throw new Error(`Invalid configuration in ${path}: ${issues}`)
   }
-  return result.data
+  return keepTwoFourMeaning(result.data, raw)
 }
 
 // ============================================================================

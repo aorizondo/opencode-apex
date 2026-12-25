@@ -99,9 +99,9 @@ console.log("advisor.learn.autoApply: a preprocessed enum shows as an enum contr
 console.log("workbench keys: inert defaults (WORKBENCH.md §3 Phase 0)")
 {
   const d = apexConfigSchema.parse({})
-  check("workbench is off, supervised", d.workbench.enabled === false && d.workbench.autonomy === "supervised" && d.workbench.unattendedDailyCap === 3)
+  check("workbench is on (2.5.0-beta.1), supervised", d.workbench.enabled === true && d.workbench.autonomy === "supervised" && d.workbench.unattendedDailyCap === 3)
   check("voice is off, no models, wav audio", d.voice.enabled === false && d.voice.stt.model === undefined && d.voice.tts.model === undefined && d.voice.tts.format === "wav" && d.voice.maxSeconds === 60)
-  check("stuck detection in shadow mode, thresholds set", d.maintenance.stuck.mode === "shadow" && d.maintenance.stuck.busyActMin === 20 && d.maintenance.stuck.maxActionsPerHour === 2)
+  check("stuck watcher unattended, gate open, standalone (2.5.0-beta.1), thresholds set", d.maintenance.stuck.mode === "unattended" && d.maintenance.stuck.gate === "open" && d.maintenance.stuck.standalone === true && d.maintenance.stuck.busyActMin === 20 && d.maintenance.stuck.maxActionsPerHour === 2)
   check("recall holdout 0 and embeddings off", d.advisor.learn.recall.holdoutPct === 0 && d.advisor.learn.recall.embeddings.mode === "off")
   check("embedding model and dimensions", d.advisor.learn.recall.embeddings.model === "multilingual-e5-small" && d.advisor.learn.recall.embeddings.dim === 384)
   check("quiet agents default", JSON.stringify(d.notifications.quietAgents) === JSON.stringify(["apex-advisor", "apex-librarian"]))

@@ -25,15 +25,32 @@ export class DaemonError extends Error {
   }
 }
 
-/** a > b en semver simple (x.y.z); lo demás cuenta como igual. */
+/** a > b en semver simple (x.y.z[-pre.N]); una pre-release va antes de su versión final; lo demás cuenta como igual. */
 export function newerVersion(a: string, b: string): boolean {
-  const parse = (v: string) => v.split(/[.-]/).slice(0, 3).map((n) => Number(n))
+  const parse = (v: string) => {
+    const [core = "", ...pre] = v.split("-")
+    return { nums: core.split(".").slice(0, 3).map((n) => Number(n)), pre: pre.join("-") }
+  }
   const [x, y] = [parse(a), parse(b)]
   for (let i = 0; i < 3; i++) {
-    const l = x[i] ?? 0
-    const r = y[i] ?? 0
+    const l = x.nums[i] ?? 0
+    const r = y.nums[i] ?? 0
     if (!Number.isFinite(l) || !Number.isFinite(r)) return false
     if (l !== r) return l > r
+  }
+  if (x.pre === y.pre) return false
+  if (x.pre === "") return true
+  if (y.pre === "") return false
+  // beta.2 > beta.1 > alpha.9: dotted parts, numbers as numbers
+  const px = x.pre.split("."), py = y.pre.split(".")
+  for (let i = 0; i < Math.max(px.length, py.length); i++) {
+    const l = px[i], r = py[i]
+    if (l === r) continue
+    if (l === undefined) return false
+    if (r === undefined) return true
+    const [ln, rn] = [Number(l), Number(r)]
+    if (Number.isFinite(ln) && Number.isFinite(rn)) return ln > rn
+    return l > r
   }
   return false
 }

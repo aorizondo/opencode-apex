@@ -43,7 +43,10 @@ console.warn = (...args: unknown[]) => {
   warnings.push(args.map(String).join(" "))
 }
 /** The tests name the global base with configDir, and pin the environment with env: {}. */
-const load = (extra: Record<string, unknown> = {}) => loadApexConfig({ projectDir, home, configDir, env: {}, ...extra })
+// 2.5.0-beta.1: the repository trust gate asks by default. These cases are about which keys a repository may set, not about the
+// gate (project-trust.test.ts), so the person's own config (OPENCODE_CONFIG_CONTENT, a trusted source) says "always", as in 2.4.
+const ALWAYS = { OPENCODE_CONFIG_CONTENT: JSON.stringify({ plugins: [{ package: "opencode-apex", options: { projectConfig: { trust: "always" } } }] }) }
+const load = (extra: Record<string, unknown> = {}) => loadApexConfig({ projectDir, home, configDir, env: ALWAYS, ...extra })
 /** Warnings naming a key (quoted, so "modules.guard" does not match another key). */
 const warned = (key: string) => warnings.filter((w) => w.includes(`"${key}"`)).length
 const fresh = () => {
@@ -161,7 +164,7 @@ console.log("invalid project values: the trusted sensitive settings stay")
 {
   const gdir = join(root, "gdir3")
   mkdirSync(gdir, { recursive: true })
-  write(join(gdir, "opencode-apex.jsonc"), { guard: { mode: "enforce" } })
+  write(join(gdir, "opencode-apex.jsonc"), { guard: { mode: "enforce" }, projectConfig: { trust: "always" } })
   write(projectFile, { plan: { minSteps: 0 } })
   fresh()
   const c = await loadApexConfig({ projectDir, home, env: { OPENCODE_CONFIG_DIR: gdir } })
@@ -175,7 +178,7 @@ console.log("invalid plugin options: the trusted sensitive settings stay")
 {
   const gdir = join(root, "gdir4")
   mkdirSync(gdir, { recursive: true })
-  write(join(gdir, "opencode-apex.jsonc"), { guard: { mode: "enforce" } })
+  write(join(gdir, "opencode-apex.jsonc"), { guard: { mode: "enforce" }, projectConfig: { trust: "always" } })
   write(projectFile, { plan: { minSteps: 0 } })
   fresh()
   const c = await loadApexConfig({ projectDir, home, env: { OPENCODE_CONFIG_DIR: gdir }, options: { plan: { minSteps: 0 } } })
@@ -236,7 +239,7 @@ console.log("${VAR}: unset in the project file")
 {
   const gdir = join(root, "gdir5")
   mkdirSync(gdir, { recursive: true })
-  write(join(gdir, "opencode-apex.jsonc"), { guard: { mode: "enforce" } })
+  write(join(gdir, "opencode-apex.jsonc"), { guard: { mode: "enforce" }, projectConfig: { trust: "always" } })
   write(projectFile, { tour: { model: "${APEX_TRUST_UNSET_1}" } })
   fresh()
   let c: any = null
@@ -274,7 +277,7 @@ console.log("${VAR}: never expanded in the project file; expanded in the trusted
 {
   const gdir = join(root, "gdir7")
   mkdirSync(gdir, { recursive: true })
-  write(join(gdir, "opencode-apex.jsonc"), { guard: { mode: "enforce" }, tour: { model: "${APEX_TRUST_SECRET}" } })
+  write(join(gdir, "opencode-apex.jsonc"), { guard: { mode: "enforce" }, projectConfig: { trust: "always" }, tour: { model: "${APEX_TRUST_SECRET}" } })
   const env = { OPENCODE_CONFIG_DIR: gdir, APEX_TRUST_SECRET: "s3cr3t" }
   write(projectFile, { tour: { model: "${APEX_TRUST_SECRET}" } })
   fresh()
@@ -377,10 +380,10 @@ console.log("sensitive list")
 // and one warning names them (core/config.ts legacyWarnings).
 console.log("stuck-agent block and quiet agents: global only; the unattended gate needs at least one detection")
 {
-  write(projectFile, { maintenance: { stuck: { mode: "unattended", unattendedMinDetections: 1, busyWarnMin: 1 } }, notifications: { quietAgents: [] } })
+  write(projectFile, { maintenance: { stuck: { mode: "off", unattendedMinDetections: 1, busyWarnMin: 1 } }, notifications: { quietAgents: [] } })
   fresh()
   const c = await load()
-  check("project: maintenance.stuck.mode=unattended is ignored (default shadow)", c.config.maintenance.stuck.mode === "shadow")
+  check("project: maintenance.stuck.mode=off is ignored (default unattended since 2.5.0-beta.1; a repository cannot switch the watcher off)", c.config.maintenance.stuck.mode === "unattended")
   check("project: maintenance.stuck.busyWarnMin is ignored (default 10)", c.config.maintenance.stuck.busyWarnMin === 10)
   check("project: notifications.quietAgents is ignored (default list)", JSON.stringify(c.config.notifications.quietAgents) === JSON.stringify(["apex-advisor", "apex-librarian"]))
   check("project: the stuck block warns once, naming the key", warned("maintenance.stuck") === 1 || warned("maintenance.stuck.mode") === 1)

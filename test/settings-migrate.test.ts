@@ -206,7 +206,8 @@ console.log("global migrate: extras.mcp in both files merges per server, the ent
 console.log("project migrate: values are deep-merged into what the project entry already has")
 {
   const c = makeCase()
-  writeJson(join(c.globalDir, "opencode.json"), entry({ tour: { model: "global-model" } }))
+  // 2.5.0-beta.1: the trust gate asks by default; this case is about merging repository files, so the person says "always" (as in 2.4).
+  writeJson(join(c.globalDir, "opencode.json"), entry({ tour: { model: "global-model" }, projectConfig: { trust: "always" } }))
   writeJson(join(c.proj, "opencode.json"), entry({ plan: { minSteps: 7 }, agents: { a: { promptAppend: "proj-a" } }, swarm: { agents: { fixer: { model: "proj/fixer" } } } }))
   mkdirSync(join(c.proj, ".opencode"), { recursive: true })
   writeFileSync(

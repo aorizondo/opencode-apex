@@ -250,7 +250,7 @@ console.log("through the cred module with a real .kdbx")
 console.log("the settings")
 {
   const d = apexConfigSchema.parse({})
-  check("off by default", d.cred.env.inject === false && d.cred.env.mirror === false)
+  check("inject is on by default (2.5.0-beta.1, inert without a .kdbx), mirror stays off", d.cred.env.inject === true && d.cred.env.mirror === false)
   check("a 2.4.13 cred block parses as before", apexConfigSchema.parse({ cred: { minLength: 8 } }).cred.minLength === 8)
   const { isSensitiveConfigPath } = await import(`${APEX}/core/config.ts`)
   check("global only: cred.env.* is sensitive", isSensitiveConfigPath("cred.env.inject") && isSensitiveConfigPath("cred.env.mirror"))
