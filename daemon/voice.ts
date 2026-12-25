@@ -46,6 +46,7 @@ async function promptOf(value: string): Promise<string | undefined> {
     const text = (await readFile(path, "utf8")).trim()
     return text === "" ? undefined : text.slice(0, 16_000)
   } catch {
+    console.error(`[apex] voice.call.prompt: ${value.slice(5)} cannot be read, the call uses apex's own prompt`)
     return undefined
   }
 }
