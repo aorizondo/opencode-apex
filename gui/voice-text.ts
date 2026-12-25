@@ -17,9 +17,8 @@ const EN = {
   selectFirst: "Select some text of this message first, then choose Read selection aloud.",
   nothingToRead: "No assistant message to read.",
   unavailable: "Read aloud is not available.",
-  off: "Read aloud is off (voice.tts.engine).",
+  off: "Read aloud is off (voice.tts.model).",
   noPlay: "The audio could not play.",
-  noVoice: "Read aloud failed: no system voice spoke. On Linux, install speech-dispatcher or espeak-ng.",
 }
 
 export type VoiceWord = keyof typeof EN
@@ -41,9 +40,8 @@ const ES: Record<VoiceWord, string> = {
   selectFirst: "Selecciona primero un texto de este mensaje y elige Leer la selección en voz alta.",
   nothingToRead: "No hay ninguna respuesta que leer.",
   unavailable: "La lectura en voz alta no está disponible.",
-  off: "La lectura en voz alta está apagada (voice.tts.engine).",
+  off: "La lectura en voz alta está apagada (voice.tts.model).",
   noPlay: "No se pudo reproducir el audio.",
-  noVoice: "No se pudo leer: ninguna voz del sistema habló. En Linux, instala speech-dispatcher o espeak-ng.",
 }
 
 /** `locale` is Desktop's id for the interface language, such as `"es"` or `"en"`. */

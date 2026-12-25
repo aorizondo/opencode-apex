@@ -84,7 +84,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 export interface DaemonClient {
   readonly info: DaemonInfo
-  /** `timeoutMs`: how long to wait for the reply (default 10 s); a Piper start is slower. */
+  /** `timeoutMs`: how long to wait for the reply (default 10 s); a call start is slower. */
   readonly request: <T = Record<string, unknown>>(method: string, path: string, body?: unknown, timeoutMs?: number) => Promise<T>
 }
 

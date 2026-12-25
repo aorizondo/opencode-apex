@@ -9,13 +9,12 @@
  *                                                    against its pinned sha256 and size before it is renamed into place
  *
  * Every entry point takes `allowed`: false throws `RuntimeNotAllowed` before any download or install. The daemon has
- * no plugin config (daemon/routes.ts), so the plugin sends `consent: true` only when the embeddings mode is not off or
- * a local speech engine is chosen.
+ * no plugin config (daemon/routes.ts), so the plugin sends `consent: true` only when the embeddings mode is not off.
  *
  * Races: one flight per runtime install and per model file (`singleFlight`), so concurrent callers share one npm run
  * or one download. Temp files get unique names. The install child gets a stripped environment (`installEnv`).
  *
- * Inference: embeddings and Whisper run in a Worker (daemon/model-worker.ts), never on the daemon's main thread. The
+ * Inference: embeddings run in a Worker (daemon/model-worker.ts), never on the daemon's main thread. The
  * embedder is built once per model and reused. Loading: the web build of transformers.js with onnxruntime-web (WASM).
  * Bun reports `process.release.name === "node"`, which makes the build pick the node binding (no WASM device), so the
  * name is swapped for the import only.
@@ -30,7 +29,6 @@ import { readdir, stat } from "node:fs/promises"
 import { pipeline } from "node:stream/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { stateDirectory } from "../core/server-endpoint.js"
-import type { WhisperOutput, WhisperPipeline, WhisperRuntime } from "../core/voice/local-whisper.js"
 import type { Lane, ModelJob } from "./model-worker.js"
 
 /** Rough download of the runtime itself (npm ci of transformers.js + onnxruntime-web), for the consent text only. An estimate, not a pin. */
@@ -66,7 +64,7 @@ export interface RuntimeIO {
   readonly installTimeoutMs?: number
   readonly fileTimeoutMs?: number
   readonly callTimeoutMs?: number
-  /** Replaces `ensureModel` inside `createEmbedder` and `createWhisperRuntime`. */
+  /** Replaces `ensureModel` inside `createEmbedder`. */
   readonly ensure?: (id: string, allowed: boolean, base: string) => Promise<unknown>
   /** Runs the inference jobs (default: the shared worker, daemon/model-worker.ts). */
   readonly runner?: ModelRunner
@@ -84,11 +82,11 @@ export interface FileSum {
 }
 
 export interface ModelSpec {
-  /** Name used in config (`advisor.learn.recall.embeddings.model`, the local whisper model). */
+  /** Name used in config (`advisor.learn.recall.embeddings.model`). */
   readonly id: string
   /** Hugging Face repo. The revision is `main`: no commit SHA is pinned, the per-file sums below are the check. */
   readonly repo: string
-  readonly task: "feature-extraction" | "automatic-speech-recognition"
+  readonly task: "feature-extraction"
   readonly dtype: "q8" | "q4" | "fp32"
   /** Files fetched into `models/<repo>/`, relative to the repo root. */
   readonly files: readonly string[]
@@ -140,30 +138,6 @@ export const MODELS: Readonly<Record<string, ModelSpec>> = {
     },
     dim: 384,
     prefix: { query: "", passage: "" },
-  },
-  "whisper-base": {
-    id: "whisper-base",
-    repo: "onnx-community/whisper-base",
-    task: "automatic-speech-recognition",
-    dtype: "q4",
-    files: [
-      "config.json",
-      "generation_config.json",
-      "preprocessor_config.json",
-      "tokenizer.json",
-      "tokenizer_config.json",
-      "onnx/encoder_model_q4.onnx",
-      "onnx/decoder_model_merged_q4.onnx",
-    ],
-    sums: {
-      "config.json": { size: 2243, sha256: "f4d0608f7d918166da7edb3e188de5ef1bfe70d9802e785d271fd88111e9cf4b" },
-      "generation_config.json": { size: 3832, sha256: "61070cf8de25b1e9256e8e102ded49d8d24a8369ed36ef84fdf21549e68125a0" },
-      "preprocessor_config.json": { size: 339, sha256: "a6a76d28c93edb273669eb9e0b0636a2bddbb1272c3261e47b7ca6dfdbac1b8d" },
-      "tokenizer.json": { size: 2480466, sha256: "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566" },
-      "tokenizer_config.json": { size: 282682, sha256: "2e036e4dbacfdeb7242c7d4ec4149f4a16e86026048f94d1637e3a8ee9c6a573" },
-      "onnx/encoder_model_q4.onnx": { size: 18772451, sha256: "9d4e9c31e8559e71de3e0e49d60b830951484699ef53747a4a06261bbbc8cb88" },
-      "onnx/decoder_model_merged_q4.onnx": { size: 123602419, sha256: "09f83b71ceedc97dab1d90b914715dc532a646a147abda11d83c64867b7c319c" },
-    },
   },
 }
 
@@ -507,7 +481,7 @@ export async function loadPipeline(id: string, base: string = stateDirectory()):
 export interface Embedder {
   readonly model: string
   readonly dim: number
-  /** `lane`: `bulk` for reindex batches, so a queued dictation runs first (daemon/model-worker.ts). Default: interactive. */
+  /** `lane`: `bulk` for reindex batches, so a queued recall query runs first (daemon/model-worker.ts). Default: interactive. */
   embed(texts: readonly string[], kind: "query" | "passage", lane?: Lane): Promise<Float32Array[]>
 }
 
@@ -548,19 +522,4 @@ export async function createEmbedder(id: string, allowed: boolean, base: string 
     if (embedders.get(key) === made) embedders.delete(key)
   })
   return made
-}
-
-/** The local Whisper runtime: `asr(model)` returns a pipeline, for core/voice/local-whisper.ts (runtimeWhisperLoader). */
-export function createWhisperRuntime(allowed: boolean, base: string = stateDirectory(), io: RuntimeIO = {}): WhisperRuntime {
-  return {
-    async asr(id: string): Promise<WhisperPipeline> {
-      assertAllowed(allowed)
-      const spec = modelSpec(id)
-      if (spec.task !== "automatic-speech-recognition") throw new Error(`model "${id}" is not a speech model`)
-      await (io.ensure ?? ((i, a, b) => ensureModel(i, a, b, io)))(id, allowed, base)
-      const runner = io.runner ?? (await defaultRunner())
-      const timeout = io.callTimeoutMs ?? CALL_TIMEOUT_MS
-      return (audio, opts) => runner.call({ op: "asr", base, model: id, audio, opts: { ...opts } }, timeout) as Promise<WhisperOutput>
-    },
-  }
 }

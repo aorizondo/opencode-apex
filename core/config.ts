@@ -1021,76 +1021,47 @@ const notificationsConfigSchema = z.object({
 })
 
 const sttConfigSchema = z.object({
-  // none: no dictation. local-whisper: on the daemon, downloaded on consent. deepgram and openai-realtime: remote, opt-in.
-  engine: z.enum(["none", "local-whisper", "deepgram", "openai-realtime"]).default("none"),
-  lang: z.string().default("auto"),
-  // Name of the apex credential that holds the provider key (remote engines). The key itself is never in config.
-  credential: z.string().optional(),
-})
-
-// The read-aloud engines that can be listed as a fallback (`none` is not one: it turns read-aloud off).
-const TTS_FALLBACK_ENGINES = ["system", "model", "openai", "piper"] as const
-
-const piperConfigSchema = z.object({
-  // The program that starts Piper's HTTP server; apex appends --host 127.0.0.1 --port N -m <voice> (and --data-dir). A path
-  // to a Python that has piper-tts[http], or `["py","-3","-m","piper_tts.http_server"]` on Windows. Global config only.
-  command: z.array(z.string()).default(() => ["python3", "-m", "piper_tts.http_server"]),
-  // The .onnx voice file of each language (absolute or ~ path). A language without one is read with the other's voice.
-  voices: z.object({ es: z.string().optional(), en: z.string().optional() }).default(() => ({})),
-  // Minutes without a read before the daemon stops the Piper process.
-  idleMinutes: z.number().positive().default(10),
-})
-
-const ttsConfigSchema = z.object({
-  // system: the operating system voice (no network). none: read-aloud off. model: a speech model OpenCode connects
-  // (voice.tts.model); openai: any server with OpenAI's speech route (voice.tts.openai); the text leaves the machine.
-  // piper: Piper on this machine (voice.tts.piper), started by the apex daemon; nothing leaves the machine.
-  // 2.4 retired `deepgram`: read as system (legacyWarnings says so).
-  engine: z.preprocess((value) => (value === "deepgram" ? "system" : value), z.enum(["system", "none", "model", "openai", "piper"]).default("system")),
-  // Engines to continue with, in order, when a part cannot be read by the engine in use (core/wb-voice-rpc.ts). Empty: no fallback.
-  fallback: z.array(z.enum(TTS_FALLBACK_ENGINES)).default(() => []),
-  piper: piperConfigSchema.default(() => piperConfigSchema.parse({})),
-  // providerID/modelID of a speech model connected in OpenCode, e.g. google/gemini-3.8-flash-lite-tts.
+  // Dictation model as providerID/modelID, as OpenCode lists it (a `transcription` model of a provider connected in OpenCode, or a
+  // self-hosted server declared there). OpenCode holds the key. Unset: no dictation button. Global config only.
   model: z.string().optional(),
-  // Voice name of the speech model, when it has several. Unset: the model's default.
-  voice: z.string().optional(),
-  // Speaking speed of the speech model, where 1 is normal.
-  speed: z.number().positive().optional(),
-  // Speaking speed per language (`es`, `en`) for the model and openai engines. A language not listed uses speed.
-  speeds: z.record(z.string(), z.number().positive()).optional(),
-  // How the speech model should speak (a tone, an accent). Models that take no instructions ignore it.
-  instructions: z.string().optional(),
-  // English terms inside a Spanish read, for the openai and piper engines (core/voice/respell.ts). off: as written. respell:
-  // spelled as a Spanish speaker says them ("commit" → "comít"), for voices that only know Spanish. Wins over openai.mixed.
-  spanglish: z.enum(["off", "respell"]).default("off"),
-  // Whole sentences per part for the openai and piper engines (core/voice/speech.ts splitSpeechLinkedParts): parts end at sentence ends,
-  // a part whose paragraph goes on ends with ",", and a newline is sent as a paragraph break (the server must read it as one).
-  linked: z.boolean().default(false),
-  // Your own spellings for respell, as term to spelling: { "github": "guítjab" }. They win over the built-in ones.
-  respell: z.record(z.string(), z.string()).default(() => ({})),
-  // Voice per language (`es`, `en`) for the model and openai engines. Used when the call names no voice.
-  voices: z.record(z.string(), z.string()).optional(),
-  // The openai engine: a server with OpenAI's speech route. url is the base (`/v1` optional); https only, http for
-  // loopback. credential names the apex credential that holds its Bearer key (unset: no key is sent).
-  openai: z.object({
-    url: z.string().optional(),
-    model: z.string().default("tts-1"),
-    // Audio format asked from the server: mp3 (default), opus (Ogg), or wav (sizes repaired when streamed).
-    format: z.enum(["mp3", "opus", "wav"]).default("mp3"),
-    credential: z.string().optional(),
-    // Mixed Spanish and English (Spanish reads only): English words get English sounds from the server's phoneme routes
-    // (Kokoro-FastAPI `/dev/phonemize`, `/dev/generate_from_phonemes`). accent es-419 (Latin American, seseo) or es-ES; english a (US) or b (UK);
-    // terms: extra English words. Off by default; the text leaves the machine as with the rest of the engine.
-    mixed: z.object({
-      enabled: z.boolean().default(false),
-      accent: z.enum(["es-419", "es-ES"]).default("es-419"),
-      english: z.enum(["a", "b"]).default("a"),
-      terms: z.array(z.string()).default([]),
-    }).default(() => ({ enabled: false, accent: "es-419" as const, english: "a" as const, terms: [] as string[] })),
-  }).default(() => ({ model: "tts-1" })),
-  // Speaking speed of the system voice, where 1 is the platform's normal speed.
-  rate: z.number().min(0.5).max(2).default(0.85),
+  lang: z.string().default("auto"),
+  // Names and terms the model should spell right (sent as the transcription prompt). Global config only.
+  prompt: z.string().optional(),
 })
+
+// An old config that names another engine (system, openai, piper, none) keeps no read-aloud: its `model` was set for something else
+// (maybe unused) and must not start receiving the text now. Only `engine: "model"` (or no engine) keeps the model.
+function withoutLeftoverModel(value: unknown): unknown {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return value
+  const tts = value as Record<string, unknown>
+  if (tts.engine === undefined || tts.engine === "model" || tts.model === undefined) return tts
+  const { model: _left, ...rest } = tts
+  return rest
+}
+
+const ttsConfigSchema = z.preprocess(
+  withoutLeftoverModel,
+  z.object({
+    // Speech model as providerID/modelID, as OpenCode lists it, e.g. openai/gpt-4o-mini-tts or a self-hosted server declared in
+    // OpenCode. OpenCode holds the key. Unset: no read-aloud. Global config only.
+    model: z.string().optional(),
+    // Voice name of the speech model, when it has several. Unset: the model's default.
+    voice: z.string().optional(),
+    // Voice per language (`es`, `en`). Used when the call names no voice.
+    voices: z.record(z.string(), z.string()).optional(),
+    // Speaking speed of the speech model, where 1 is normal.
+    speed: z.number().positive().optional(),
+    // Speaking speed per language (`es`, `en`). A language not listed uses speed.
+    speeds: z.record(z.string(), z.number().positive()).optional(),
+    // How the speech model should speak (a tone, an accent). Models that take no instructions ignore it.
+    instructions: z.string().optional(),
+    // Audio asked from the model. Google's models only answer raw PCM, so the format is not sent to them.
+    format: z.enum(["wav", "mp3", "opus"]).default("wav"),
+    // Whole sentences per part (core/voice/speech.ts splitSpeechLinkedParts): parts end at sentence ends, a part whose paragraph
+    // goes on ends with ",", and a newline is sent as a paragraph break (the model must read it as one).
+    linked: z.boolean().default(false),
+  }),
+)
 
 // Voice calls (2.4.20): a live conversation with a voice model (OpenAI Realtime or GPT-Live), audio owned by the daemon.
 const callConfigSchema = z.object({
@@ -1610,7 +1581,7 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   // A check is a shell command apex runs by itself at the end of a turn: only a global config may switch it on.
   "plan.checks",
   "plan.checkTimeoutSec",
-  // Workbench: unattended actions, their gates and caps, remote speech engines (audio or text leaves the machine),
+  // Workbench: unattended actions, their gates and caps, speech models (audio or text leaves the machine),
   // the credentials they use and the database the usage store opens count only from global sources.
   // The whole stuck-agent block: its mode, gates, caps and thresholds (a project file cannot loosen any of them).
   "maintenance.stuck",
@@ -1619,20 +1590,13 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   "workbench.autonomy",
   "workbench.unattendedDailyCap",
   "workbench.watchDays",
-  "voice.stt.engine",
-  "voice.stt.credential",
-  // The speech model decides which provider receives the reply's text: global only, like the dictation engine.
-  "voice.tts.engine",
+  // The dictation and speech models decide which provider receives the audio or the reply's text: global only. The prompt is text
+  // the dictation model receives with the audio.
+  "voice.stt.model",
+  "voice.stt.prompt",
   "voice.tts.model",
-  // The openai engine sends the text to this URL with the key of this credential: global only, so a project file
-  // cannot redirect the text or swap the key.
-  "voice.tts.openai.url",
-  "voice.tts.openai.credential",
-  // Piper: the command is a program apex runs and the voices are files it reads: a repository must never choose either.
-  "voice.tts.piper.command",
-  "voice.tts.piper.voices",
-  // The fallback list decides where the text goes when the main engine fails (a remote engine may cost money): global only.
-  "voice.tts.fallback",
+  // Retired in 2.4.27, kept here so a repository cannot switch an old read-aloud engine on or off.
+  "voice.tts.engine",
   // The call model decides which server receives the microphone audio, and the microphone source what is captured: global only.
   "voice.call.enabled",
   "voice.call.model",
@@ -2262,6 +2226,22 @@ function warnDeprecatedOnce(paths: { global: string; local: string }): void {
   )
 }
 
+const RETIRED_STT_KEYS = ["engine", "credential"] as const
+const RETIRED_TTS_KEYS = ["fallback", "openai", "piper", "rate", "spanglish", "respell", "credential"] as const
+
+/** The retired voice keys a merged config still holds (`voice.tts.engine` counts unless it is `model`, which still works). */
+function retiredVoiceKeys(voice: { stt?: Record<string, unknown>; tts?: Record<string, unknown> } | undefined): string[] {
+  const out: string[] = []
+  const stt = voice?.stt
+  const tts = voice?.tts
+  if (typeof stt === "object" && stt !== null) for (const key of RETIRED_STT_KEYS) if (stt[key] !== undefined) out.push(`voice.stt.${key}`)
+  if (typeof tts === "object" && tts !== null) {
+    if (tts.engine !== undefined && tts.engine !== "model") out.push("voice.tts.engine")
+    for (const key of RETIRED_TTS_KEYS) if (tts[key] !== undefined) out.push(`voice.tts.${key}`)
+  }
+  return out
+}
+
 /** Warnings for obsolete keys in a merged config. Pure: the caller logs them. */
 function legacyWarnings(merged: Record<string, unknown>): string[] {
   const warnings: string[] = []
@@ -2288,10 +2268,18 @@ function legacyWarnings(merged: Record<string, unknown>): string[] {
   if (mobile?.allowTyped !== undefined) {
     warnings.push(`[apex] "cred.mobile.allowTyped" is retired (2.4) and ignored: the phone only takes secrets on the secure page`)
   }
-  // 2.4: the Deepgram read-aloud engine and its credential are gone; read-aloud uses the speech models of OpenCode.
-  const tts = (merged.voice as { tts?: Record<string, unknown> } | undefined)?.tts
-  if (tts?.engine === "deepgram" || tts?.credential !== undefined) {
-    warnings.push(`[apex] "voice.tts.engine" deepgram and "voice.tts.credential" are retired (2.4) and ignored: read-aloud uses the system voice; set voice.tts.engine "model" and voice.tts.model to use a speech model`)
+  // 2.4.27: apex ships no speech engine. Dictation and read-aloud call a model OpenCode lists; the old engine keys are ignored.
+  const voice = merged.voice as { stt?: Record<string, unknown>; tts?: Record<string, unknown> } | undefined
+  const retired = retiredVoiceKeys(voice)
+  if (retired.length > 0) {
+    const engine = voice?.tts?.engine
+    const left = engine !== undefined && engine !== "model" && voice?.tts?.model !== undefined
+    warnings.push(
+      `[apex] voice: ${retired.join(", ")} ${retired.length === 1 ? "is" : "are"} retired (2.4.27) and ignored: apex has no speech engine of its own. ` +
+        `Write voice.stt.model (dictation) and voice.tts.model (read-aloud) as providerID/modelID, as OpenCode lists them (RPC voice.models); a local server is an OpenCode provider with a speech or transcription model (docs/CONFIG.md). ` +
+        `Pronunciation is the speech model's job, so apex sends the plain text.` +
+        (left ? ` voice.tts.model is NOT used while voice.tts.engine is "${String(engine)}": remove voice.tts.engine to use it.` : ""),
+    )
   }
   return warnings
 }

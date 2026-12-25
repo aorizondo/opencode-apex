@@ -324,17 +324,17 @@ export const UI_RPC_DEFINITION = {
     "proposals.decide": { input: ANY, output: ANY },
     /** `{ id }` (w) → `{ status }`: restores the snapshot (W12). */
     "proposals.revert": { input: ANY, output: ANY },
-    /** `{}` → `{ stt, tts, ready }` (V1). */
+    /** `{}` → `{ enabled, stt, tts, ready, maxSeconds, lang }`: `stt` and `tts` are the model refs, or "none" (V1). */
     "voice.status": { input: ANY, output: ANY },
-    /** `{ audio, rate, lang? }` (base64 PCM16) → `{ text }` (V1). */
+    /** `{ audio, rate, lang?, sessionID?, directory? }` (base64 PCM16) → `{ text, lang?, ms }`: OpenCode's transcription route, consent once per session and model (V1). */
     "voice.transcribe": { input: ANY, output: ANY },
-    /** `{ text, lang?, voice?, sessionID?, directory? }` → `{ engine: "system", text, lang, rate }` (system voice), or `{ engine: "model", readID, parts, lang }` (speech model: parts are fetched with voice.part). Model failures → `{ error, code }`, never the system voice. */
+    /** `{ text, lang?, voice?, sessionID?, directory? }` → `{ engine: "model", readID, parts, lang }` (parts are fetched with voice.part), `{ audio: null, engine: "none" }` without voice.tts.model, or `{ error, code }`. */
     "voice.speak": { input: ANY, output: ANY },
     /** `{ readID, index }` → `{ audio, mime }` (base64, one part of a model read), or `{ error, code }`. The last part ends the read. */
     "voice.part": { input: ANY, output: ANY },
     /** `{ readID }` → `{ stopped }`: ends a model read and aborts its requests. */
     "voice.stop": { input: ANY, output: ANY },
-    /** `{ directory? }` → `{ models: [{ ref: "providerID/modelID", name }] }`: the speech models OpenCode connects (for voice.tts.model). */
+    /** `{ directory? }` → `{ models: [{ ref: "providerID/modelID", name, kind: "speech" | "transcription" }] }`: the voice models OpenCode lists (for voice.tts.model and voice.stt.model). */
     "voice.models": { input: ANY, output: ANY },
     /** Voice call (core/wb-voice-call-rpc.ts). `{}` → `{ enabled, available, name?, protocol?, code?, error? }`. */
     "call.status": { input: ANY, output: ANY },
