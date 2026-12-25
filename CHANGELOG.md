@@ -5,6 +5,12 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.39] — 2026-12-25
+
+### Fixed
+- **Weak passwords of the credential store no longer mask ordinary text.** An entry whose password was `postgres` turned "010_postgres" into "010_[SECRET:…]" everywhere. A default password (`postgres`, `changeme`, `admin123`…) or one equal to its own user name is now masked only where a password goes: after `password=`, `PGPASSWORD=`, `--password`, `-p`, `IDENTIFIED BY`, or between `user:` and `@host` in a URL. Any other plain word or short name is masked as a whole word, not in the middle of another one. Strong passwords are masked anywhere, as before.
+- apex says once in the log which entry holds such a password (never the value), so it can be changed.
+
 ## [2.4.38] — 2026-12-25
 
 ### Added

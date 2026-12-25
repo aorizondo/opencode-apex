@@ -32,6 +32,29 @@ const warnings: string[] = []
 const realWarn = console.warn
 console.warn = (...args: unknown[]) => void warnings.push(args.map(String).join(" "))
 
+console.log("[default passwords and plain words]")
+{
+  const store = createCredStore({ key: KEY, minLength: 6 })
+  store.setEntry({ name: "pg", username: "someone", password: "postgres" })
+  store.setEntry({ name: "same", username: "billing", password: "billing" })
+  store.setEntry({ name: "word", username: "x", password: "tiburon" })
+  store.setEntry({ name: "strong", username: "x", password: "Zq8!vN3#kLp2" })
+  const engine = engineOf(store)
+  const same = (text: string) => engine.redactText(text) === text
+  const masked = (text: string, value: string) => { const out = engine.redactText(text); return out !== text && !out.includes(value) && engine.restoreText(out) === text }
+  for (const text of ["un servicio de postgres quedaria como 010_postgres", "n8n-mig-postgres.md", 'FATAL: role "postgres" does not exist', "docker pull postgres:17", "/var/lib/postgresql/data", "the billing service", "postgres://postgres@db/app"])
+    check(`ordinary text stays: ${text}`, same(text), engine.redactText(text))
+  for (const text of ["POSTGRES_PASSWORD=postgres", 'password: "postgres"', "PGPASSWORD=postgres psql", "postgres://user:postgres@db:5432/app", "mysql -ppostgres", "--password postgres", "ALTER USER x IDENTIFIED BY 'postgres'", '{"password":"postgres"}'])
+    check(`where a password goes it is masked: ${text}`, engine.redactText(text) !== text && engine.restoreText(engine.redactText(text)) === text, engine.redactText(text))
+  check("the user name in the same URL stays", engine.redactText("postgres://postgres:postgres@db").startsWith("postgres://postgres:[SECRET:"))
+  check("a plain word is masked as a whole word", masked("la clave del wifi: tiburon.", "tiburon") && masked("usa tiburon aqui", "tiburon"))
+  check("a plain word is not cut out of another one", same("adulttiburonfinder.com tiburones"))
+  check("mysql -p glued to a plain word is masked", masked("mysql -ptiburon", "tiburon"))
+  check("a strong password is masked anywhere, also glued", masked("xxZq8!vN3#kLp2yy", "Zq8!vN3#kLp2"))
+  store.remove("pg")
+  check("a removed default password does not come back to ordinary text", same("010_postgres"))
+}
+
 console.log("[machine names are not indexed as secrets]")
 {
   const user = userInfo().username
