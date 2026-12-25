@@ -38,18 +38,26 @@ import {
   type CallSnapshot,
   type CallState,
 } from "../core/voice/call.js"
-import { callInstructions, startLine } from "../core/voice/spoken.js"
+import { callInstructions, GREETING, startLine } from "../core/voice/spoken.js"
 import type { CallTarget, ResolveResult } from "../core/voice/call-config.js"
 
 /** 40 ms of pcm16 mono 24 kHz. */
 export const FRAME_BYTES = (CALL_RATE * 2 * 40) / 1000
 export const CONNECT_TIMEOUT_MS = 20_000
+/** A microphone with no sound at all for this long is taken for dead. */
+export const SILENT_MIC_MS = 4000
+/** The window shows a silent microphone after this long. */
+const MIC_QUIET_MS = 600
+/** Up to 30 s of speech kept while the server gets ready (frames of 40 ms). */
+const EARLY_FRAMES = 750
 export const WATCHDOG_MS = 25_000
 export const MAX_CALL_MS = 55 * 60_000
 
 export interface CallAudio {
-  /** Starts the microphone; `onFrame` gets frames of FRAME_BYTES. Throws when no program or no device. */
+  /** Starts the microphone (again, with another source); `onFrame` gets frames of FRAME_BYTES. Throws when no program or no device. */
   startCapture(onFrame: (pcm: Uint8Array) => void, source?: string): void
+  /** Another microphone to try when the default one gives no sound. */
+  otherMic?(): string | undefined
   /** Queues pcm16 for the speakers. */
   play(pcm: Uint8Array): void
   /** Drops everything queued and playing, at once. */
@@ -87,6 +95,7 @@ export interface CallDeps {
   tickMs?: number
   /** Optional: one line per notable moment, for the end-to-end timings. Never carries text or keys. */
   trace?(what: string): void
+  readonly silentMicMs?: number
 }
 
 export type StartReply = { ok: true } | { error: string; code: string }
@@ -125,6 +134,14 @@ interface Call {
   socket?: CallSocket
   audio?: CallAudio
   captured: boolean
+  /** The microphone gave real sound: a Bluetooth one sends a second or more of nothing while it wakes up. */
+  live: boolean
+  /** The last frame that was not dead silence: a working microphone always has some noise. */
+  lastSound: number
+  /** The server took the session. */
+  ready: boolean
+  /** What the person said before the session was ready; it is sent then, so the first words are not lost. */
+  readonly early: Buffer[]
   /** Audio played since the last flush. */
   playing: boolean
   /** After a barge-in, the old response's audio is dropped until the next response starts. */
@@ -160,7 +177,10 @@ export function createCallManager(deps: CallDeps): CallManager {
   let starting = false
   let model = ""
 
-  const snapshot = (call: Call): CallSnapshot => snapshotOf(call.state, call.target.name, deps.now())
+  const snapshot = (call: Call): CallSnapshot => ({
+    ...snapshotOf(call.state, call.target.name, deps.now()),
+    ...(call.state.phase !== "ended" && deps.now() - call.lastSound > MIC_QUIET_MS ? { micSilent: true } : {}),
+  })
 
   function teardown(call: Call): void {
     for (const t of call.timers) clearTimeout(t)
@@ -219,8 +239,9 @@ export function createCallManager(deps: CallDeps): CallManager {
         call.open.length = 0
         break
       case "ready":
-        startAudio(call)
-        break
+        call.ready = true
+        begin(call)
+        return
       case "speech-started":
         // Barge-in: what is playing stops now, and the old answer's remaining audio is dropped.
         if (call.playing) {
@@ -285,6 +306,18 @@ export function createCallManager(deps: CallDeps): CallManager {
     flushOutbox(call)
   }
 
+  /** The call listens once the server is ready and the microphone sounds; only then is it "answered": a tone and a greeting. */
+  function begin(call: Call): void {
+    if (!call.ready || !call.live || call.state.connectedAt !== undefined) return
+    call.state = reduce(call.state, { kind: "ready" }, deps.now())
+    const talking = call.early.filter((pcm) => loud(pcm)).length >= 5
+    while (call.early.length > 0) send(call, audioMessage(call.target.protocol, Buffer.concat(call.early.splice(0, 10)).toString("base64")))
+    call.audio?.play(READY_TONE)
+    // Whoever is already talking gets an answer, not a greeting over their words.
+    if (!talking) say(call, sayMessages(call.target.protocol, null, GREETING))
+    deps.trace?.("listening")
+  }
+
   function startAudio(call: Call): void {
     if (call.captured || call.state.phase === "ended") return
     call.captured = true
@@ -292,15 +325,41 @@ export function createCallManager(deps: CallDeps): CallManager {
     call.audio = audio
     void deps.config().then((cfg) => {
       if (current !== call) return
-      try {
-        audio.startCapture((frame) => {
-          if (call.state.phase === "ended") return
-          const data = call.state.muted ? new Uint8Array(frame.length) : frame
-          send(call, audioMessage(call.target.protocol, Buffer.from(data).toString("base64")))
-        }, cfg.source)
-      } catch {
-        finish(call, "The microphone could not start (is PulseAudio or PipeWire running?).", "mic")
+      const onFrame = (frame: Uint8Array): void => {
+        if (call.state.phase === "ended") return
+        if (frame.some((byte) => byte !== 0)) {
+          call.live = true
+          call.lastSound = deps.now()
+        } else if (!call.live) return
+        const data = Buffer.from(call.state.muted ? new Uint8Array(frame.length) : frame)
+        if (call.state.connectedAt !== undefined) return send(call, audioMessage(call.target.protocol, data.toString("base64")))
+        call.early.push(data)
+        if (call.early.length > EARLY_FRAMES) call.early.shift()
+        begin(call)
       }
+      const open = (source?: string): boolean => {
+        try {
+          audio.startCapture(onFrame, source)
+          return true
+        } catch {
+          finish(call, "The microphone could not start (is PulseAudio or PipeWire running?).", "mic")
+          return false
+        }
+      }
+      const giveUp = (): void => {
+        if (current === call && !call.live) finish(call, "The microphone gives no sound. Check which one is selected and that it is not muted.", "silent-mic")
+      }
+      if (!open(cfg.source)) return
+      const silence = deps.silentMicMs ?? SILENT_MIC_MS
+      call.timers.push(
+        setTimeout(() => {
+          if (current !== call || call.live) return
+          const other = cfg.source ? undefined : audio.otherMic?.()
+          if (other === undefined) return giveUp()
+          deps.trace?.("other-mic")
+          if (open(other)) call.timers.push(setTimeout(giveUp, silence))
+        }, silence),
+      )
     })
   }
 
@@ -330,6 +389,10 @@ export function createCallManager(deps: CallDeps): CallManager {
           lang: request.lang,
           state: initialState(),
           captured: false,
+          live: false,
+          lastSound: deps.now(),
+          ready: false,
+          early: [],
           playing: false,
           dropping: false,
           delegations: [],
@@ -347,6 +410,8 @@ export function createCallManager(deps: CallDeps): CallManager {
         const opening = openMessages({ protocol: target.protocol, model: target.model, ...(cfg.voice ? { voice: cfg.voice } : {}), instructions: callInstructions(request.lang, cfg.instructions) })
         current = call
         last = undefined
+        // The microphone opens now, not when the server answers: what is said meanwhile is kept.
+        startAudio(call)
         const map = target.protocol === "openai-live" ? mapLive : mapRealtime
         call.socket = deps.socket(target, {
           open() {
@@ -373,13 +438,13 @@ export function createCallManager(deps: CallDeps): CallManager {
             if (call.state.phase === "ended") return
             if (call.closing) return finish(call)
             if (info.status === 429 || info.code === 1013) return finish(call, busyText(), "busy")
-            const connected = call.state.connectedAt !== undefined
+            const connected = call.ready
             finish(call, connected ? "The call was cut: the voice server closed the connection." : "Could not connect to the voice server (is it running? is it busy?).", connected ? "closed" : "connect")
           },
         })
         call.timers.push(
           setTimeout(() => {
-            if (current === call && call.state.connectedAt === undefined) finish(call, "The voice server did not answer in time.", "connect")
+            if (current === call && !call.ready) finish(call, "The voice server did not answer in time.", "connect")
           }, CONNECT_TIMEOUT_MS),
           setTimeout(() => {
             if (current === call) hangup(call)
@@ -454,6 +519,23 @@ export function createCallManager(deps: CallDeps): CallManager {
 
 const PCM_ARGS = ["--raw", "--format=s16le", `--rate=${CALL_RATE}`, "--channels=1"]
 
+/** Speech close to the microphone, not the noise of a room. */
+const loud = (pcm: Buffer): boolean => {
+  for (let i = 0; i + 1 < pcm.length; i += 2) if (Math.abs(pcm.readInt16LE(i)) > 2500) return true
+  return false
+}
+
+/** Two soft rising notes: the call was answered. */
+const READY_TONE = ((): Uint8Array => {
+  const note = Math.round(CALL_RATE * 0.09)
+  const pcm = new Int16Array(note * 2)
+  for (let i = 0; i < pcm.length; i++) {
+    const at = i % note
+    pcm[i] = Math.round(Math.sin((2 * Math.PI * (i < note ? 660 : 880) * at) / CALL_RATE) * Math.sin((Math.PI * at) / note) * 5000)
+  }
+  return new Uint8Array(pcm.buffer)
+})()
+
 const AEC_MIC = "apex_call_mic"
 const AEC_OUT = "apex_call_out"
 
@@ -469,11 +551,11 @@ const pactl: Pactl = (args) => {
  * default output, so the voice coming out of the speakers is not taken for the person. Returns how to remove it, or null
  * when it is not needed (Bluetooth output: it is in the ears) or not available: the call then uses the plain devices.
  */
-export function echoCancel(run: Pactl = pactl): (() => void) | null {
+export function echoCancel(run: Pactl = pactl, mic?: string): (() => void) | null {
   // One left behind by a process that was killed.
   for (const line of (run(["list", "short", "modules"]) ?? "").split("\n")) if (line.includes(`source_name=${AEC_MIC}`)) run(["unload-module", line.split("\t")[0]!])
   const sink = run(["get-default-sink"])
-  const source = run(["get-default-source"])
+  const source = mic ?? run(["get-default-source"])
   if (!sink || !source || sink.startsWith("bluez_output") || source.endsWith(".monitor")) return null
   const id = run(["load-module", "module-echo-cancel", "aec_method=webrtc", `source_name=${AEC_MIC}`, `sink_name=${AEC_OUT}`, `source_master=${source}`, `sink_master=${sink}`, "rate=48000", "channels=1"])
   if (!id || !/^\d+$/.test(id)) return null
@@ -481,12 +563,13 @@ export function echoCancel(run: Pactl = pactl): (() => void) | null {
 }
 
 /** parecord / pacat. `spawn` is injectable for tests of the process handling. */
-export function pulseAudio(spawn: typeof nodeSpawn = nodeSpawn, cancel: () => (() => void) | null = echoCancel): CallAudio {
+export function pulseAudio(spawn: typeof nodeSpawn = nodeSpawn, cancel: (mic?: string) => (() => void) | null = (mic) => echoCancel(pactl, mic), run: Pactl = pactl): CallAudio {
   let endCancel: (() => void) | null = null
   let rec: ChildProcess | undefined
   let play: ChildProcess | undefined
   let rest = Buffer.alloc(0)
   let stopped = false
+  let fallback: string | undefined
 
   const startPlayer = (): ChildProcess => {
     const child = spawn("pacat", ["--playback", ...PCM_ARGS, "--latency-msec=50", "--stream-name=apex-call", ...(endCancel ? [`--device=${AEC_OUT}`] : [])], { stdio: ["pipe", "ignore", "ignore"] })
@@ -499,9 +582,14 @@ export function pulseAudio(spawn: typeof nodeSpawn = nodeSpawn, cancel: () => ((
 
   return {
     startCapture(onFrame, source) {
+      const before = rec
+      rec = undefined
+      before?.kill("SIGKILL")
+      rest = Buffer.alloc(0)
+      endCancel?.()
       // A source set by hand is used as it is.
-      if (!source) endCancel = cancel()
-      const device = source ?? (endCancel ? AEC_MIC : undefined)
+      endCancel = !source || source === fallback ? cancel(source) : null
+      const device = (source === fallback && endCancel ? undefined : source) ?? (endCancel ? AEC_MIC : undefined)
       const args = [...PCM_ARGS, "--latency-msec=20", "--stream-name=apex-call-mic", ...(device ? [`--device=${device}`] : [])]
       const child = spawn("parecord", args, { stdio: ["ignore", "pipe", "ignore"] })
       rec = child
@@ -513,6 +601,12 @@ export function pulseAudio(spawn: typeof nodeSpawn = nodeSpawn, cancel: () => ((
           rest = rest.subarray(FRAME_BYTES)
         }
       })
+    },
+    otherMic() {
+      const now = run(["get-default-source"])
+      const names = (run(["list", "short", "sources"]) ?? "").split("\n").map((line) => line.split("\t")[1] ?? "")
+      fallback = names.find((name) => name.startsWith("alsa_input") && name !== now)
+      return fallback
     },
     play(pcm) {
       if (stopped) return

@@ -20,7 +20,7 @@ const check = (name: string, ok: boolean, detail?: unknown) => {
 }
 void _c
 
-function rig(protocol: "openai-realtime" | "openai-live" = "openai-realtime", enabled = true) {
+function rig(protocol: "openai-realtime" | "openai-live" = "openai-realtime", enabled = true, options: { other?: string; source?: string | null } = {}) {
   const sent: Array<Record<string, unknown>> = []
   const log: string[] = []
   let handlers!: SocketHandlers
@@ -29,6 +29,7 @@ function rig(protocol: "openai-realtime" | "openai-live" = "openai-realtime", en
   let frame: ((pcm: Uint8Array) => void) | undefined
   let clock = 1_000_000
   const audio: CallAudio = {
+    otherMic: () => options.other,
     startCapture(onFrame, source) {
       frame = onFrame
       log.push(`capture:${source ?? ""}`)
@@ -45,7 +46,7 @@ function rig(protocol: "openai-realtime" | "openai-live" = "openai-realtime", en
   }
   const target: CallTarget = { ref: "openai/m", name: "Model", protocol, model: "m", url: "ws://x/v1", authorization: "Bearer SECRET" }
   const deps: CallDeps = {
-    config: async () => ({ enabled, model: "openai/m", source: "mic-src" }),
+    config: async () => ({ enabled, model: "openai/m", ...(options.source === null ? {} : { source: "mic-src" }) }),
     resolve: () => ({ ok: true, target }),
     audio: () => audio,
     socket: (_t, h) => {
@@ -55,6 +56,7 @@ function rig(protocol: "openai-realtime" | "openai-live" = "openai-realtime", en
     },
     now: () => clock,
     tickMs: 10,
+    silentMicMs: 30,
   }
   const manager = createCallManager(deps)
   const server = (event: unknown) => handlers.message(JSON.stringify(event))
@@ -71,10 +73,19 @@ console.log("realtime call")
   check("nothing is sent before session.created", r.sent.length === 0)
   r.server({ type: "session.created" })
   check("then session.update with the tool", r.types()[0] === "session.update")
-  check("no capture before the session is configured", r.log.length === 0)
-  r.server({ type: "session.updated" })
   await tick()
-  check("session.updated starts the microphone with the configured source", r.log.includes("capture:mic-src"), r.log)
+  check("the microphone opens at once, with the configured source", r.log.includes("capture:mic-src"), r.log)
+  const early = new Uint8Array(FRAME_BYTES).fill(5)
+  r.frame()!(new Uint8Array(FRAME_BYTES))
+  r.frame()!(early)
+  r.frame()!(early)
+  check("nothing is sent before the session is ready, and it does not claim to listen", r.types().length === 1 && r.manager.state().snapshot?.phase === "connecting")
+  r.server({ type: "session.updated" })
+  const kept = r.sent.find((m) => m.type === "input_audio_buffer.append") as { type: string; audio: string }
+  check("what was said meanwhile is sent then, without the dead start", kept.type === "input_audio_buffer.append" && Buffer.from(kept.audio, "base64").length === FRAME_BYTES * 2 && Buffer.from(kept.audio, "base64").every((b) => b === 5))
+  check("and it is answered like a call: a tone and a greeting", r.log.at(-1)!.startsWith("play:") && /Aló/.test(JSON.stringify(r.sent.at(-1))))
+  r.server({ type: "response.created" })
+  r.server({ type: "response.done" })
   check("a second start is refused (one call at a time)", (await r.manager.start({ lang: "es" }) as { code: string }).code === "in-call" && r.opened() === 1)
   check("state is listening", r.manager.state().snapshot?.phase === "listening")
   const pcm = new Uint8Array(FRAME_BYTES).fill(7)
@@ -166,9 +177,9 @@ console.log("live call")
   check("live sends session.start at once", r.types()[0] === "session.start")
   r.server({ type: "session.started" })
   await tick()
-  check("capture starts on session.started", r.log.some((l) => l.startsWith("capture")))
-  r.frame()!(new Uint8Array(FRAME_BYTES))
-  check("frames go as session.input_audio.append", r.types().at(-1) === "session.input_audio.append")
+  check("the microphone is open", r.log.some((l) => l.startsWith("capture")))
+  r.frame()!(new Uint8Array(FRAME_BYTES).fill(1))
+  check("frames go as session.input_audio.append, and the greeting as commentary", r.types().at(-2) === "session.input_audio.append" && r.types().at(-1) === "session.commentary.append")
   r.manager.mute(true)
   check("mute is sent to a live server", r.types().at(-1) === "session.input_audio.mute")
   r.server({ type: "session.input_transcript.delta", delta: "abre el " })
@@ -190,7 +201,7 @@ console.log("failures")
   busy.handlers().close({ code: 1006, status: 429 })
   const s = busy.manager.state().snapshot
   check("an HTTP 429 refusal is busy", s?.phase === "ended" && s.errorCode === "busy", s)
-  check("busy frees the slot and the microphone was never opened", busy.log.length === 0 && (await busy.manager.start({ lang: "en" }) as { ok?: boolean }).ok === true)
+  check("busy frees the slot and closes the microphone", busy.log.at(-1) === "audio-stop" && (await busy.manager.start({ lang: "en" }) as { ok?: boolean }).ok === true)
   busy.manager.stop()
 
   const ev = rig()
@@ -218,6 +229,8 @@ console.log("failures")
   soft.handlers().open()
   soft.server({ type: "session.created" })
   soft.server({ type: "session.updated" })
+  await tick()
+  soft.frame()!(new Uint8Array(FRAME_BYTES).fill(1))
   soft.server({ type: "error", error: { code: "x", message: "audio too short" } })
   const sf = soft.manager.state().snapshot
   check("a non-fatal error stays readable and the call goes on", sf?.phase === "listening" && sf.error === "audio too short")
@@ -263,6 +276,46 @@ console.log("the route")
   await reply("stop")
   check("stopped through the route", (await reply("state") as { snapshot: { phase: string } }).snapshot.phase === "ended")
   check("a path it does not own is null", (await route("POST", "/workbench/voice/other", {})) === null)
+}
+
+console.log("a microphone that does not sound")
+{
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+  const zero = new Uint8Array(FRAME_BYTES)
+  const slow = rig()
+  await slow.manager.start({ lang: "es" })
+  slow.handlers().open()
+  slow.server({ type: "session.created" })
+  slow.server({ type: "session.updated" })
+  await tick()
+  slow.frame()!(zero)
+  check("server ready but microphone asleep: still connecting", slow.manager.state().snapshot?.phase === "connecting")
+  slow.frame()!(new Uint8Array(FRAME_BYTES).fill(1))
+  check("it listens with the first real sound", slow.manager.state().snapshot?.phase === "listening")
+  check("no warning while it sounds", slow.manager.state().snapshot?.micSilent === undefined)
+  slow.advance(700)
+  slow.frame()!(zero)
+  check("a microphone that goes silent during the call is shown", slow.manager.state().snapshot?.micSilent === true)
+  slow.manager.stop()
+  const eager = rig()
+  await eager.manager.start({ lang: "es" })
+  eager.handlers().open()
+  eager.server({ type: "session.created" })
+  await tick()
+  for (let i = 0; i < 6; i++) eager.frame()!(new Uint8Array(FRAME_BYTES).fill(40))
+  eager.server({ type: "session.updated" })
+  check("whoever is already talking is not greeted over", !/Aló/.test(JSON.stringify(eager.sent)) && eager.types().includes("input_audio_buffer.append"))
+  eager.manager.stop()
+  const swap = rig("openai-realtime", true, { other: "laptop", source: null })
+  await swap.manager.start({ lang: "es" })
+  await wait(45)
+  check("a dead default microphone gives way to the computer's", swap.log.includes("capture:laptop"), swap.log)
+  await wait(45)
+  check("both dead: the call ends and says why", swap.manager.state().snapshot?.errorCode === "silent-mic")
+  const own = rig("openai-realtime", true, { other: "laptop" })
+  await own.manager.start({ lang: "es" })
+  await wait(45)
+  check("a source set by hand is never replaced", !own.log.includes("capture:laptop") && own.manager.state().snapshot?.errorCode === "silent-mic")
 }
 
 console.log("echo cancellation")

@@ -29,6 +29,8 @@ export interface CallSnapshot {
   /** `busy` when the voice server already has a call. */
   readonly errorCode?: string
   readonly model: string
+  /** The microphone gives no sound right now (asleep, or muted outside the call). */
+  readonly micSilent?: boolean
 }
 
 /** The common events of both protocols. */
@@ -280,7 +282,7 @@ export function closeMessage(protocol: CallProtocol): Obj | undefined {
  * A text the call says word for word: the wait lines and the session's answer, which the session already wrote to be heard.
  * The voice model does not retell it: a small one changes numbers.
  */
-export function sayMessages(protocol: CallProtocol, delegationID: string, line: string): Obj[] {
+export function sayMessages(protocol: CallProtocol, delegationID: string | null, line: string): Obj[] {
   if (protocol === "openai-live") return [{ type: "session.commentary.append", delegation_id: delegationID, content: line }]
   return [{ type: "response.create", response: { tool_choice: "none", instructions: `Say exactly this and nothing else, and call no function: ${line}` } }]
 }
