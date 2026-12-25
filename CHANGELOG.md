@@ -5,6 +5,13 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.26] — 2026-12-24
+
+### Added
+- Voice call: **a brain behind the voice**. The voice model only listens and speaks now; a second, fast model in a hidden session with no project and no tools decides what to do with what you say. It knows the session you called from (its title, folder and last messages), corrects what was misheard, asks when it is unclear, refuses or warns when it should, and sends the work, well written, to the session. It can also open another session, find sessions and models, change a session's model, stop a session, answer a session's question and hang up.
+- Voice call: **permissions by voice**. What a session wants to do is read out and it is allowed, once, only after your own words are a clear yes: apex checks them, not the model. What a guard rule wants you to look at stays on the screen.
+- `voice.call.brain.enabled` and `voice.call.brain.model` (`tier:fast` by default). Without an answer from the brain, the request goes straight to the session, as before.
+
 ## [2.4.25] — 2026-12-24
 
 ### Added

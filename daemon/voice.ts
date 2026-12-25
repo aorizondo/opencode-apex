@@ -231,7 +231,7 @@ async function serverCallConfig(): Promise<CallConfig> {
   if (callSource && callSource.until > Date.now()) return callSource.value
   const { config } = await loadApexConfig({ projectDir: homedir(), home: homedir(), env: process.env })
   const call = config.voice.call
-  const value: CallConfig = { enabled: config.voice.enabled && call.enabled, model: call.model, silenceMs: call.silenceSeconds * 1000, workMs: call.workMinutes * 60_000, ...(call.voice ? { voice: call.voice } : {}), ...(call.instructions ? { instructions: call.instructions } : {}), ...(call.source ? { source: call.source } : {}) }
+  const value: CallConfig = { enabled: config.voice.enabled && call.enabled, model: call.model, brain: call.brain.enabled, silenceMs: call.silenceSeconds * 1000, workMs: call.workMinutes * 60_000, ...(call.voice ? { voice: call.voice } : {}), ...(call.instructions ? { instructions: call.instructions } : {}), ...(call.source ? { source: call.source } : {}) }
   callSource = { value, until: Date.now() + CALL_CONFIG_TTL_MS }
   return value
 }
@@ -317,12 +317,17 @@ async function callRoute(call: CallManager, action: string, body: Record<string,
       case "result": {
         const id = typeof body.id === "string" ? body.id : ""
         const text = typeof body.text === "string" ? body.text.slice(0, 4000) : ""
-        return { status: 200, body: { ok: id !== "" && text !== "" && call.result(id, text) } }
+        return { status: 200, body: { ok: id !== "" && call.result(id, text) } }
       }
       case "progress": {
         const id = typeof body.id === "string" ? body.id : ""
         const text = typeof body.text === "string" ? body.text.slice(0, 300) : ""
         return { status: 200, body: { ok: id !== "" && text !== "" && call.progress(id, text) } }
+      }
+      case "say":
+      case "bye": {
+        const text = typeof body.text === "string" ? body.text.slice(0, 4000) : ""
+        return { status: 200, body: { ok: action === "bye" ? call.bye(text) : text !== "" && call.say(text) } }
       }
       default:
         return fail("unsupported", "unknown call action")

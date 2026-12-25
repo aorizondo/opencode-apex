@@ -15,7 +15,7 @@ export interface ServerReply {
 }
 
 /** Llamada JSON al servidor; null si no hay servidor alcanzable o password. */
-export type ServerJson = (method: "GET" | "POST" | "DELETE", path: string, body?: unknown) => Promise<ServerReply | null>
+export type ServerJson = (method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown) => Promise<ServerReply | null>
 
 /** Cliente para el directorio dado (la dirección y el password se resuelven en cada llamada). */
 export function serverJson(directory: string): ServerJson {

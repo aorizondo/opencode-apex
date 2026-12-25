@@ -1105,6 +1105,15 @@ const callConfigSchema = z.object({
   instructions: z.string().optional(),
   // PulseAudio/PipeWire source for the microphone (unset: the default; an echo-cancel source if you have one).
   source: z.string().optional(),
+  // The brain of the call: a hidden session with a fast model that decides what to do with what you say (ask, refuse, reword, send
+  // it to a session, open another, answer a permission after your yes, hang up). Off: requests go straight to the session.
+  brain: z
+    .object({
+      enabled: z.boolean().default(true),
+      // Like advisor.model: `tier:fast`, a providerID/modelID, or a list in order.
+      model: z.union([z.string(), z.array(z.string())]).default("tier:fast"),
+    })
+    .default(() => ({ enabled: true, model: "tier:fast" })),
   // A forgotten call must not go on spending: after this silence it asks, warns and then hangs up. 0: never.
   silenceSeconds: z.number().int().min(0).max(1800).default(30),
   // With work under way and nobody talking for this long, it hangs up and leaves the work running. 0: never.
@@ -1628,6 +1637,8 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   "voice.call.enabled",
   "voice.call.model",
   "voice.call.source",
+  "voice.call.brain.enabled",
+  "voice.call.brain.model",
   "usage.dbPath",
   // Recall embeddings: a mode change starts a local download (runtime ~138 MB plus a ~130 MB model), so only the
   // global config may set it.

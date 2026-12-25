@@ -17,6 +17,7 @@
  * contestarlo deja el plan como estaba; el texto (`/apex-plan`) sigue disponible.
  */
 
+import { ensureCallAgent } from "./core/voice-call-agent.js"
 import { shadow } from "./core/shadow.js"
 import { noteFor } from "./core/silent-sentinel.js"
 import { Effect, Stream } from "effect"
@@ -721,6 +722,7 @@ export function register(
       Stream.runForEach((event) => Effect.promise(() => shellLive.onEvent(event as never, (data) => emitShellLive(data as never)))),
       Effect.forkScoped,
     )
+    yield* ensureCallAgent(ctx)
     const apexUi = yield* ctx.rpc.register(UI_RPC_DEFINITION as never, {
       ...effectHandlers(settingsRpc.handlers),
       ...effectHandlers(shellLive.handlers),
