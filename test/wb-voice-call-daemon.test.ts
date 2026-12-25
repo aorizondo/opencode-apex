@@ -20,7 +20,7 @@ const check = (name: string, ok: boolean, detail?: unknown) => {
 }
 void _c
 
-function rig(protocol: "openai-realtime" | "openai-live" = "openai-realtime", enabled = true, options: { other?: string; source?: string | null } = {}) {
+function rig(protocol: "openai-realtime" | "openai-live" = "openai-realtime", enabled = true, options: { other?: string; source?: string | null; quiet?: { silenceMs?: number; workMs?: number } } = {}) {
   const sent: Array<Record<string, unknown>> = []
   const log: string[] = []
   let handlers!: SocketHandlers
@@ -46,7 +46,7 @@ function rig(protocol: "openai-realtime" | "openai-live" = "openai-realtime", en
   }
   const target: CallTarget = { ref: "openai/m", name: "Model", protocol, model: "m", url: "ws://x/v1", authorization: "Bearer SECRET" }
   const deps: CallDeps = {
-    config: async () => ({ enabled, model: "openai/m", ...(options.source === null ? {} : { source: "mic-src" }) }),
+    config: async () => ({ enabled, model: "openai/m", ...options.quiet, ...(options.source === null ? {} : { source: "mic-src" }) }),
     resolve: () => ({ ok: true, target }),
     audio: () => audio,
     socket: (_t, h) => {
@@ -325,6 +325,60 @@ console.log("a microphone that does not sound")
   await own.manager.start({ lang: "es" })
   await wait(45)
   check("a source set by hand is never replaced", !own.log.includes("capture:laptop") && own.manager.state().snapshot?.errorCode === "silent-mic")
+}
+
+console.log("a forgotten call")
+{
+  const wait = (ms = 25) => new Promise((r) => setTimeout(r, ms))
+  const open = async (cfg: { silenceMs?: number; workMs?: number }) => {
+    const r = rig("openai-realtime", true, { quiet: cfg })
+    await r.manager.start({ lang: "es" })
+    r.handlers().open()
+    r.server({ type: "session.created" })
+    r.server({ type: "session.updated" })
+    await tick()
+    r.frame()!(new Uint8Array(FRAME_BYTES).fill(1))
+    return r
+  }
+  const spoken = (r: ReturnType<typeof rig>) => { r.server({ type: "response.created" }); r.server({ type: "response.output_audio.delta", delta: Buffer.alloc(4800).toString("base64") }); r.server({ type: "response.done" }) }
+  const pass = async (r: ReturnType<typeof rig>, ms: number) => { for (let left = ms; left > 0; left -= 20_000) { r.manager.state(); r.advance(Math.min(left, 20_000)); r.manager.state(); await wait() } }
+  const heard = (r: ReturnType<typeof rig>, text: string) => r.sent.some((m) => JSON.stringify(m).includes(text))
+  const r = await open({ silenceMs: 30_000, workMs: 300_000 })
+  spoken(r)
+  await pass(r, 25_000)
+  check("a short silence is left alone", !heard(r, "Sigues"))
+  await pass(r, 10_000)
+  check("a long one gets a question", heard(r, "¿Sigues ahí?"))
+  spoken(r)
+  r.server({ type: "input_audio_buffer.speech_started" })
+  r.server({ type: "input_audio_buffer.speech_stopped" })
+  r.server({ type: "conversation.item.input_audio_transcription.completed", transcript: "Sí, dime" })
+  spoken(r)
+  await pass(r, 35_000)
+  check("an answer starts the count again: it asks, it does not warn", !heard(r, "cuelgo en unos"))
+  spoken(r)
+  r.server({ type: "conversation.item.input_audio_transcription.completed", transcript: "..." })
+  await pass(r, 35_000)
+  check("a noise is no answer: the warning", heard(r, "cuelgo en unos segundos"))
+  spoken(r)
+  await pass(r, 20_000)
+  check("then the goodbye, still on the line", heard(r, "Hasta luego") && r.manager.state().snapshot?.phase !== "ended")
+  spoken(r)
+  await pass(r, 1000)
+  check("and it hangs up saying why", r.manager.state().snapshot?.errorCode === "silence" && r.log.includes("audio-stop"), r.manager.state().snapshot)
+  const w = await open({ silenceMs: 30_000, workMs: 300_000 })
+  spoken(w)
+  w.server({ type: "response.output_item.done", item: { type: "function_call", name: "delegate", call_id: "c1", arguments: '{"request":"x"}' } })
+  spoken(w)
+  await pass(w, 200_000)
+  check("work under way: no question", !heard(w, "Sigues") && w.manager.state().snapshot?.phase !== "ended")
+  await pass(w, 160_000)
+  check("work that takes long: it says so and hangs up", heard(w, "va para largo") && w.manager.state().snapshot?.errorCode === "long-work", w.manager.state().snapshot)
+  const never = await open({ silenceMs: 0, workMs: 0 })
+  spoken(never)
+  await pass(never, 600_000)
+  check("0 turns it off", never.manager.state().snapshot?.phase === "listening")
+  never.manager.stop()
 }
 
 console.log("echo cancellation")

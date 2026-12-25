@@ -39,6 +39,20 @@ const OPENERS: readonly (readonly [string, string])[] = [
 const STARTS: readonly (readonly [string, string])[] = [["Vale, voy con ello.", "Okay, on it."], ["De acuerdo, lo miro.", "Sure, let me look."], ["Entendido, me pongo.", "Got it, starting now."]]
 /** Said when the call is answered: the same in every language. */
 export const GREETING = "¿Aló?"
+/** What the call says to someone who stopped talking, in order: a question, a warning, a goodbye. */
+const QUIET: readonly (readonly [string, string])[] = [
+  ["¿Sigues ahí?", "Are you still there?"],
+  ["Si no dices nada, cuelgo en unos segundos.", "If you don't say anything, I'll hang up in a few seconds."],
+  ["Cuelgo por ahora. Hasta luego.", "Hanging up for now. Bye."],
+]
+export function quietLine(lang: string, asked: number, muted: boolean): string {
+  const at = spanish(lang) ? 0 : 1
+  const line = QUIET[Math.min(asked, QUIET.length - 1)]![at]
+  return muted && asked === 0 ? `${line} ${["Tienes el micrófono silenciado.", "Your microphone is muted."][at]}` : line
+}
+/** Said before hanging up on work that takes long: the session goes on without the call. */
+export const longWorkLine = (lang: string): string =>
+  spanish(lang) ? "Esto va para largo, así que cuelgo. El trabajo sigue y tendrás el resultado en la pantalla." : "This will take a while, so I'm hanging up. The work goes on and the result will be on your screen."
 /** Said when a request goes to the session. */
 export const startLine = (lang: string, n: number): string => STARTS[n % STARTS.length]![spanish(lang) ? 0 : 1]
 

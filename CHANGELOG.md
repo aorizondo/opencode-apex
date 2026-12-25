@@ -5,6 +5,12 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.25] — 2026-12-24
+
+### Added
+- Voice call: **a forgotten call hangs up by itself**. After 30 seconds with nobody talking it asks whether you are still there, 30 seconds later it warns, and 15 seconds after that it says goodbye and ends, so a paid voice server does not go on charging. Any word keeps the call open; a noise does not. `voice.call.silenceSeconds` sets the time (0: never).
+- Voice call: with work under way and nobody talking for 5 minutes (`voice.call.workMinutes`), the call ends and the work goes on in the session.
+
 ## [2.4.24] — 2026-12-24
 
 ### Fixed
