@@ -136,8 +136,11 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
   const known = new Map<string, Ask & { kind: "permission" | "question"; told: boolean }>()
   const board = new Map<string, BoardLine>()
   const jobs = new Map<string, number>()
-  /** Risky orders the review did not clear: by order key, with the turn of the person they were held in. */
-  const held = new Map<string, { turn: number; reason: string }>()
+  /** Risky orders the review did not clear: by order key, with the turn of the person they were held in and the order itself. */
+  const held = new Map<string, { id: string; turn: number; reason: string; action: BrainAction }>()
+  let holds = 0
+  /** The order the person has just confirmed: it passes the gate once. */
+  let cleared = ""
   /** What happened, for the librarian when the call ends. */
   const record: string[] = []
   let turnNo = 0
@@ -203,19 +206,23 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
   const FULL = { line: `[failed] ${MAX_BUSY} sessions are already at work: wait for one to end`, look: true }
 
   const orderKey = (kind: string, where: string, text: string): string => `${kind}|${where}|${text.toLowerCase().replace(/\s+/g, " ").trim()}`
-  const heldLine = (risks: readonly string[], reason: string): string =>
-    `[held] NOT carried out, it looks risky (${risks.join(", ") || "reviewed"}): ${reason}. Tell the person what it would do and ask. Repeat the same action, unchanged, only after their next words are a clear yes.`
+  const heldLine = (id: string, risks: readonly string[], reason: string): string =>
+    `[held] id ${id}: NOT carried out, it looks risky (${risks.join(", ") || "reviewed"}): ${reason}. Tell the person what it would do and ask. Only after their next words are a clear yes: {"type":"confirm","id":"${id}"}.`
 
   /**
    * Risky orders only (core/voice/risk.ts): the advisor reviews them once before they go out. An order is held back when the
    * advisor objects, does not answer in time, or is off; it goes out only when the person's words of the turn after the hold
-   * are a clear yes and the brain repeats that very order. Null: carry it out. Ordinary orders never get here with a risk, so
+   * are a clear yes and the brain confirms it by id (or repeats that very order). Null: carry it out. Ordinary orders never get here with a risk, so
    * they never wait. In a plan step nobody spoke (`words` is ""): a held order stays held.
    */
-  async function gate(kind: string, where: string, text: string, words: string): Promise<{ line: string; look: true } | null> {
+  async function gate(action: BrainAction, kind: string, where: string, text: string, words: string): Promise<{ line: string; look: true } | null> {
     const risks = risksOf(text)
     if (risks.length === 0) return null
     const key = orderKey(kind, where, text)
+    if (key === cleared) {
+      cleared = ""
+      return null
+    }
     const hold = held.get(key)
     if (hold && hold.turn + 1 < turnNo) held.delete(key)
     else if (hold) {
@@ -223,7 +230,7 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
         held.delete(key)
         return null
       }
-      return { line: heldLine(risks, hold.reason), look: true }
+      return { line: heldLine(hold.id, risks, hold.reason), look: true }
     }
     let verdict: { ok: boolean; reason: string } | null = null
     if (server.review) {
@@ -233,9 +240,10 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
     }
     if (verdict?.ok) return null
     const reason = verdict ? verdict.reason || "the advisor objects" : server.review ? "the advisor did not answer in time" : "the advisor is off"
-    held.set(key, { turn: turnNo, reason })
+    const id = `h${++holds}`
+    held.set(key, { id, turn: turnNo, reason, action })
     heldNow = true
-    return { line: heldLine(risks, reason), look: true }
+    return { line: heldLine(id, risks, reason), look: true }
   }
 
   /** Carries one action out. The line for the brain; `sent` when a session got work; `look` when the brain must read it now. */
@@ -246,7 +254,7 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
         const info = await server.info(target)
         if (!info) return { line: `[failed] there is no session ${target}`, look: true }
         if (full(target)) return FULL
-        const stop = await gate("send", target, action.text, words)
+        const stop = await gate(action, "send", target, action.text, words)
         if (stop) return stop
         return { line: `[done] sent to ${target}`, sent: working({ sessionID: target, directory: info.directory || origin.directory, title: info.title, text: action.text }) }
       }
@@ -266,7 +274,7 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
         if (!isAbsolute(directory) || !existsSync(directory)) return { line: `[failed] the folder ${directory} does not exist`, look: true }
         if (action.model && !(await server.models(action.model)).includes(action.model)) return { line: `[failed] there is no model ${action.model}`, look: true }
         const title = action.title ?? action.text.slice(0, 60)
-        const stop = await gate("new_session", directory, `${title}\n${action.text}`, words)
+        const stop = await gate(action, "new_session", directory, `${title}\n${action.text}`, words)
         if (stop) return stop
         const id = await server.create({ title, directory, ...(action.model ? { model: action.model } : {}) })
         if (!id) return { line: "[failed] the session could not be created", look: true }
@@ -296,7 +304,7 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
         if (!p || p.kind !== "permission" || !p.told) return { line: `[failed] no permission ${action.id} was read out to the person`, look: true }
         if (action.allow && p.screenOnly) return { line: "[failed] that permission is only for the screen", look: true }
         if (action.allow && !isYes(words)) return { line: "[failed] the person's words are not a clear yes: ask again", look: true }
-        const stop = action.allow ? await gate("permission", p.id, p.line, words) : null
+        const stop = action.allow ? await gate(action, "permission", p.id, p.line, words) : null
         if (stop) return stop
         if (!(await server.allow(p.sessionID, p.id, action.allow))) return { line: "[failed] that permission is no longer waiting", look: true }
         known.delete(p.id)
@@ -308,6 +316,16 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
         if (!(await server.answer(q.sessionID, q.id, action.answer))) return { line: "[failed] the answer does not fit the question's fields, or it is no longer waiting", look: true }
         known.delete(q.id)
         return { line: "[done] answered" }
+      }
+      case "confirm": {
+        const [key, hold] = [...held].find(([, h]) => h.id === action.id) ?? []
+        if (key === undefined || !hold || hold.turn + 1 !== turnNo) return { line: `[failed] no order ${action.id} waits for a yes`, look: true }
+        if (!isYes(words)) return { line: "[failed] the person's words are not a clear yes: ask again", look: true }
+        held.delete(key)
+        cleared = key
+        const out = await act(hold.action, words)
+        cleared = ""
+        return out
       }
       case "hang_up":
         return { line: "[done] hanging up", hangUp: true }

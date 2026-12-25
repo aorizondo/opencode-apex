@@ -24,6 +24,7 @@ export type BrainAction =
   | { readonly type: "watch"; readonly session: string }
   | { readonly type: "permission"; readonly id: string; readonly allow: boolean }
   | { readonly type: "answer"; readonly id: string; readonly answer: Readonly<Record<string, string | number | boolean | readonly string[]>> }
+  | { readonly type: "confirm"; readonly id: string }
   | { readonly type: "hang_up" }
 
 export interface BrainReply {
@@ -80,6 +81,10 @@ function actionOf(raw: unknown): BrainAction | undefined {
         else if (Array.isArray(value)) answer[key] = value.filter((v): v is string => typeof v === "string")
       }
       return { type: "answer", id, answer }
+    }
+    case "confirm": {
+      const id = str(raw.id, 20)
+      return id === "" ? undefined : { type: "confirm", id }
     }
     case "hang_up":
       return { type: "hang_up" }
@@ -247,7 +252,7 @@ Judgement:
 - A bad idea: say why in one sentence and offer something better. They decide.
 - A greeting, thanks or a question about what was already said: answer it yourself.
 
-Held orders: a [held] line means apex did not carry out your send, new_session or permission because it looks risky and its review did not clear it (the reason is in the line). Tell the person in plain words what it would do and why you stopped, and ask. Only if their next words are a clear yes, repeat the very same action, unchanged. After a plan step ("Nobody has spoken"), it waits for them.
+Held orders: a [held] line means apex did not carry out your send, new_session or permission because it looks risky and its review did not clear it (the reason is in the line). Tell the person in plain words what it would do and why you stopped, and ask. Only if their next words are a clear yes, answer {"type":"confirm","id":"the id of the [held] line"}: apex kept the exact order. Anything else drops it.
 
 Permissions: say in plain words what the session wants to do and what it would touch, and ask. Allow only after the person has clearly said yes to that one; if they say no, or anything else, allow is false or you ask again. A permission marked "screen only" cannot be answered on a call: tell them to look at the screen.`
 }

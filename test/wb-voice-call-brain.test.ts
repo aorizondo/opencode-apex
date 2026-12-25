@@ -177,10 +177,26 @@ const ASK_FIRST = '{"say":"Eso borra la carpeta dist. ¿Lo hago?"}'
   const object = async (_s: string, order: { kind: string; text: string; risks: readonly string[] }) => (reviews++, asked.push(`${order.kind}:${order.risks.join("+")}`), { ok: false, reason: "dist may hold the only build" })
   const r = rig([OPEN, SEND_RISKY, ASK_FIRST, SEND_RISKY, '{"say":"Hecho, lo mando."}'], { review: object })
   const first = await r.brain.turn("sí, borra dist", "")
-  check("the advisor objects: nothing is sent, the brain gets the reason and asks", sent(first) === 0 && r.prompts[2]!.includes("[held] NOT carried out") && r.prompts[2]!.includes("dist may hold the only build") && first?.say.includes("¿Lo hago?") === true, r.prompts[2])
+  check("the advisor objects: nothing is sent, the brain gets the reason and asks", sent(first) === 0 && r.prompts[2]!.includes("[held] id h1: NOT carried out") && r.prompts[2]!.includes("dist may hold the only build") && first?.say.includes("¿Lo hago?") === true, r.prompts[2])
   check("even a yes in the same turn does not release it", reviews === 1 && asked[0] === "send:deletes")
   const second = await r.brain.turn("sí, hazlo", "")
   check("the person's yes on the next turn releases that very order, with no second review", sent(second) === 1 && second?.sent[0]?.text === "Borra la carpeta dist" && reviews === 1)
+}
+{
+  let reviews = 0
+  const YES_H1 = '{"say":"Hecho, lo mando.","do":[{"type":"confirm","id":"h1"}]}'
+  const review = async () => (reviews++, { ok: false, reason: "no" })
+  const r = rig([OPEN, SEND_RISKY, ASK_FIRST, YES_H1, YES_H1, ASK_FIRST], { review })
+  await r.brain.turn("borra dist", "")
+  const yes = await r.brain.turn("sí, dale", "")
+  check("a yes confirms the kept order by its id, word for word and without a second review", sent(yes) === 1 && yes?.sent[0]?.text === "Borra la carpeta dist" && reviews === 1)
+  check("and only once", sent(await r.brain.turn("sí", "")) === 0 && r.prompts[5]!.includes("no order h1 waits"))
+  const vague = rig([OPEN, SEND_RISKY, ASK_FIRST, YES_H1, ASK_FIRST], { review })
+  await vague.brain.turn("borra dist", "")
+  check("the brain cannot confirm without a clear yes", sent(await vague.brain.turn("¿y qué hay dentro?", "")) === 0 && vague.prompts[4]!.includes("not a clear yes"))
+  const plan = rig([OPEN, SEND_RISKY, ASK_FIRST, YES_H1, ASK_FIRST], { review })
+  await plan.brain.turn("borra dist", "")
+  check("nor in a plan step, where nobody spoke", sent(await plan.brain.resume("sigue")) === 0)
 }
 {
   let reviews = 0
