@@ -456,6 +456,10 @@ Where it is read | verdict | what was wrong. "vague:" = true but unclear or inco
 | `modules.endpoints` | index.ts:534; endpoints.ts; docs/ENDPOINTS.md:1-30 | fixed | Does not say the addresses are public Internet URLs and that a background helper process runs. |
 | `modules.automations` | index.ts:539; docs/AUTOMATIONS.md:1-10 | fixed | vague: Does not say it needs the events and tunnels modules on, or that it works through a local MCP server named apex. |
 
+## Later additions
+
+- `voice.call.brain.enabled` / `model` renamed in the page texts to "Super-orchestrator" (checked in `core/voice/brain.ts` and `core/voice-call-brain.ts`: it directs up to 6 sessions at once, chains steps, watches sessions, reads memory, risky orders go to the advisor); `voice.call.model` help says any OpenAI Realtime or GPT-Live compatible server works.
+
 ## Layout changes
 
 - `extras.credentialUse.*`, `tour.model`, `tour.demos.cred`, `advisor.learn.nudge.hidden`, `advisor.learn.recall.embeddings.dim` and `plan.minSteps` do nothing: they count as retired (`RETIRED`/`isRetired` in `gui/settings-layout.ts`). The `extras.credentialUse.*`, `tour.*`, `nudge.hidden` and `embeddings.dim` keys moved to "Retired and rarely used"; `plan.minSteps` stays in Plan (a test quotes its group) but is flagged retired.
