@@ -39,11 +39,17 @@ export function readDaily(file: string): DailyState {
   return {}
 }
 
-/** Due when the hour of today has come and no run finished today. A machine that was off for days runs once, not once per day. */
+/**
+ * Due when the last planned time (today at `hour`, or yesterday's while that has not come) passed with no run since that day.
+ * A machine that was off then catches up as soon as it is on, whatever the hour; off for days, it runs once, not once per day.
+ */
 export function dailyDue(state: DailyState, now: number, hour: number): boolean {
   const at = new Date(now)
-  if (at.getHours() < hour) return false
-  return state.lastRunDay !== dayKey(now)
+  if (at.getHours() >= hour) return state.lastRunDay !== dayKey(now)
+  // Before today's hour: only to make up for a day that was missed, never on a first install.
+  if (state.lastRunDay === undefined) return false
+  at.setDate(at.getDate() - 1)
+  return state.lastRunDay < dayKey(at.getTime())
 }
 
 /** Takes the pass for `lockMs` if nobody holds it. False: another run is in progress. */
