@@ -9,6 +9,7 @@ Defaults checked against the schema of 2.4.29 (`apexConfigSchema` and the module
 | `modules.ui` | the person uses the Desktop settings page, apex forms (plan approval, tour setup, advisor questions) or live output | none; needs a plugin reload |
 | `modules.idleCompact` | long sessions on a provider with a long prompt cache; `idleCompact.mode: "hold"` prepares the summary while the cache is warm and applies it only on a cold return | model calls: one summary per idle period, at most `idleCompact.maxSummariesPerDay` a day. Do not combine with OpenCode's `idle_compaction` flag |
 | `modules.memorySync` | one wiki shared by several machines through a git repo (`memorySync.repo`, global) | the wiki is pushed to that repo: use a private one; secret scan on, no force push |
+| `modules.hexTuning` | the person dictates with Hex and wants it to learn their names (`hexTuning.transcriber` must name a transcription model OpenCode lists; global) | their saved dictations go, as short clips, to that model and only to it; `supervised` (default) applies nothing without their approval. Docs: docs/HEX.md |
 | `modules.agentRequest` | `agents.<id>.request` headers or body (OpenCode 2.x drops them) must reach the provider | temporary workaround until OpenCode sends them itself |
 
 ## Keys that are off by default (global unless noted)

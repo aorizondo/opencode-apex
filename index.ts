@@ -94,7 +94,7 @@ import { enableStats } from "./core/tour-stats.js"
 const SWARM_SUBAGENTS = SWARM_ROLES.filter((role) => role.mode === "subagent").map((role) => role.id)
 
 // Plugin version
-const VERSION = "2.4.37"
+const VERSION = "2.4.38"
 
 interface ModuleConfigs {
   redact: RedactConfig & { enabled: boolean }
@@ -423,6 +423,14 @@ export default Plugin.define({
           ...(validatedConfig.memorySync ?? {}),
           wikiDir: moduleConfigs.advisor.learn?.wiki?.dir ?? defaultWikiDir(),
           ...(homeStore ? { docsDir: homeStore.docsDir } : {}),
+        }))
+      }
+
+      // Opt-in: teaches the Hex dictation app the person's vocabulary (hex-tuning.ts, docs/HEX.md). Loaded only when on.
+      if (validatedConfig.modules?.hexTuning ?? false) {
+        yield* isolate("hex tuning", Effect.gen(function* () {
+          const { register: registerHexTuning } = yield* Effect.promise(() => import("./hex-tuning.js"))
+          yield* registerHexTuning(ctx, validatedConfig.hexTuning)
         }))
       }
 
