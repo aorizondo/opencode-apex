@@ -6,6 +6,11 @@
  * the plugin relays (RPC `call.status`, `call.start`, `call.state`, `call.mute`, `call.stop`; core/wb-voice-call-rpc.ts).
  * This window starts the call for the session on screen, polls its state twice a second while it runs, and hangs up on the
  * button. A window that is closed stops polling and the plugin hangs the call up after 15 s.
+ *
+ * A call this window did not start (the keyboard shortcut, `apex-call`, 2.4.32; another window) is picked up the same way as one
+ * that was running when the window opened: `adopt()` reads `call.state`. It runs on load, on every route change and when the plugin
+ * emits `call.changed` (the call started): no timer while idle. An adopted call has no session of its own to draw in, so the drawer
+ * shows on every session, with mute and hang up. The plugin does not hang such a call up when the window goes away.
  */
 
 import plugin from "@opencode/plugin"
@@ -44,6 +49,8 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
   let snap: CallSnapshot | null = null
   /** The session the call (or the failed start) belongs to. */
   let callSession = ""
+  /** The call was picked up, not started here: its drawer and hang-up button show on every session. */
+  let anywhere = false
   let starting = false
   let polling = false
   /** A start that failed before there was a call, shown in the drawer. */
@@ -85,6 +92,7 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
     if (next && inCall(next) && isObj(out) && out.active === true) {
       snap = next
       callSession = typeof out.sessionID === "string" ? out.sessionID : ""
+      anywhere = true
       dismissed = false
       changed.Fire()
       void poll()
@@ -138,6 +146,7 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
     message = ""
     dismissed = false
     callSession = sessionID
+    anywhere = false
     changed.Fire()
     const res = await Server.RpcAsync(RPC_ID, "call.start", { sessionID, directory, lang: App.Locale() }, { directory: directory || undefined, timeout: START_TIMEOUT_S }).catch(() => undefined)
     const out = outputOf(res)
@@ -176,10 +185,10 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
   }
 
   bridge.callActive = calling
-  bridge.callKey = () => `${usable()}:${calling()}:${callSession}:${App.Locale()}`
+  bridge.callKey = () => `${usable()}:${calling()}:${callSession}:${anywhere}:${App.Locale()}`
   bridge.callIcon = (sid, dir) => {
     if (!usable() || sid === "") return null
-    const busyElsewhere = calling() && callSession !== sid
+    const busyElsewhere = calling() && !anywhere && callSession !== sid
     const active = calling() && !busyElsewhere
     return ui.iconButton({
       key: "apex-call",
@@ -201,7 +210,7 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
     render: (view, props) =>
       view.Memo("apex-call", `${props.sessionId ?? ""}:${changed.Version()}:${ticked.Version()}`, () => {
         const sid = props.sessionId ?? ""
-        if (sid === "" || callSession !== sid || dismissed) return null
+        if (sid === "" || (callSession !== sid && !anywhere) || dismissed) return null
         const s = snap
         if (!s && message === "" && !starting) return null
         const failed = s ? s.phase === "ended" && !!s.error : message !== ""
@@ -257,6 +266,10 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
       }),
   })
 
+  // The plugin says a call started (maybe from the shortcut): look once. Nothing polls while idle.
+  Server.OnEvent("rpc.apex-ui.call.changed", { server: "*" }).Connect(() => {
+    if (usable() && !calling()) void adopt()
+  })
   App.LocaleChanged.Connect(() => changed.Fire())
   void refresh()
   App.RouteChanged.Connect(() => void refresh())

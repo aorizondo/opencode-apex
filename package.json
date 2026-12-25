@@ -1,6 +1,6 @@
 {
   "name": "opencode-apex",
-  "version": "2.4.31",
+  "version": "2.4.32",
   "description": "Modular plugin for OpenCode V2 (>= 2.1): secret redaction, RPC callbacks/webhooks/watchers that wake agents, OpenTunnel endpoints + verified webhooks (cross-platform daemon), tools.run, AI permission advisor, guard meta-permissions, temp-directory access",
   "license": "MIT",
   "author": "Antonio Orizondo Leyva",
@@ -34,6 +34,9 @@
   },
   "type": "module",
   "main": "index.ts",
+  "bin": {
+    "apex-call": "bin/apex-call.mjs"
+  },
   "exports": {
     ".": "./index.ts",
     "./tui": "./dist/tui.js",
@@ -41,6 +44,7 @@
     "./gui-experimental": "./gui/plugin.toml"
   },
   "files": [
+    "bin",
     "gui",
     "index.ts",
     "rpc-ui.ts",

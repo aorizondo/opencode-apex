@@ -5,6 +5,10 @@
  *   - call.start `{ sessionID, directory, lang }`: starts the call in the daemon (audio and socket live there) and a pump here.
  *   - call.state: the pump's last snapshot, `{ snapshot, active, sessionID }`. A window that stops asking for 15 s hangs the call up.
  *   - call.mute `{ muted }`, call.stop.
+ *   - call.toggle `{ lang? }` (2.4.32, the keyboard shortcut through `apex-call`, bin/apex-call.mjs): a call running → hangs it up; none →
+ *     starts one for the last active session (or with none, if there is a brain), with no window: that call is not hung up for lack of
+ *     polls. The silence and long-work hang-ups and the daemon's MAX_CALL_MS bound it; a backstop here covers a daemon that never does.
+ *     `call.changed` (event) tells the open windows to pick the call up.
  *
  * Delegation: when the voice model hands work over, the request goes to the OpenCode session of the call as a user prompt
  * (the same endpoint the prompt box uses: a busy session queues it, nothing is interrupted), and the session's last
@@ -15,8 +19,9 @@
  */
 
 import type { ApexConfig } from "./config.js"
+import { helpersDirectory } from "./helper-dir.js"
 import { serverJson } from "./ui-server.js"
-import { activeSessions, createBrain, liveBrainServer, type Brain, type Sent, type TurnResult } from "./voice-call-brain.js"
+import { activeSessions, createBrain, lastActiveSession, liveBrainServer, type Brain, type Sent, type TurnResult } from "./voice-call-brain.js"
 import { callDaemonPort, type CallDaemonPort } from "./voice-call-client.js"
 import { failureSpeech, lastSaid, messagesOf, progressOf, RESULT_SPEECH_MAX, settled, type CallSnapshot } from "./voice/call.js"
 import { doingOf, fromSession, promptOf, speechOf, uncheckedLine, WAIT_FIRST_MS, waitGap, waitLine, type Doing } from "./voice/spoken.js"
@@ -30,6 +35,10 @@ type VoiceConfig = ApexConfig["voice"]
 export const PUMP_MS = 500
 /** The window must have asked for the state this recently, or the call hangs up. */
 export const WINDOW_GONE_MS = 15_000
+/** A call without a window ends at the latest after this: MAX_CALL_MS of the daemon (55 min, daemon/call.ts) plus a minute of margin. */
+export const HEADLESS_MAX_MS = 56 * 60_000
+/** A toggle that starts a call waits this long to see it connect, so a voice server that is off is reported to the person. */
+const CONNECT_WAIT_MS = 8000
 const POLL_MS = 1500
 /** A delegation that takes longer than this is checked for a permission waiting on the screen. */
 const PERMISSION_AFTER_MS = 3000
@@ -63,6 +72,12 @@ export interface CallRpcDeps {
   readonly shared?: CallStore
   /** The model that decides (core/voice-call-brain.ts). Absent or null: requests go straight to the session. */
   readonly brain?: (origin: { sessionID: string; directory: string }, lang: string) => Brain | null
+  /** Whether a brain would be made (a call may start with no session only then). Default: `brain` is given. */
+  readonly brainOn?: () => boolean
+  /** The session the person used last (2.4.32). Null or absent: none. */
+  readonly lastSession?: () => Promise<{ sessionID: string; directory: string; title: string } | null>
+  /** The running call changed (started or ended): the open windows look again. */
+  readonly changed?: () => void
 }
 
 /** What the daemon hands over for a request of the voice model (daemon/call.ts `Delegation`). */
@@ -77,12 +92,17 @@ interface Handed {
 /** The one call of this OpenCode process. */
 export interface CallStore {
   running?: Running
+  /** A toggle is starting a call (before it exists in `running`): OpenCode loads the plugin once per folder, so this is shared too. */
+  starting?: boolean
 }
 
 export interface Running {
   readonly sessionID: string
   readonly directory: string
   readonly lang: string
+  /** Started by the shortcut: no window is needed (no hang-up for lack of polls), bounded by HEADLESS_MAX_MS. */
+  readonly headless: boolean
+  readonly startedAt: number
   lastSeen: number
   snapshot: CallSnapshot | null
   stopped: boolean
@@ -118,6 +138,11 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
     if (call.stopped) return
     if (!turn && call.brain && isRisky(request)) {
       await tell(call, "result", id, uncheckedLine(call.lang))
+      return
+    }
+    // A call from the shortcut with no session has nowhere to send a request the brain did not take.
+    if (!turn && call.sessionID === "") {
+      await tell(call, "result", id, failureSpeech(call.lang))
       return
     }
     if (!turn) {
@@ -236,9 +261,29 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
     return spoken
   }
 
+  /** A call is going (a session id may be empty only with a brain, for a call from the shortcut). Starts the daemon's call and the pump. */
+  async function begin(sessionID: string, directory: string, lang: string, headless: boolean): Promise<Reply> {
+    const reply = await deps.daemon.post<{ ok?: boolean; error?: string; code?: string }>("start", { lang }, true)
+    if (!reply) return fail("daemon", "The apex daemon is not available.")
+    if (reply.ok !== true) return fail(reply.code ?? "failed", reply.error ?? "The call could not start.")
+    const call: Running = { sessionID, directory, lang, headless, startedAt: deps.now(), lastSeen: deps.now(), snapshot: null, stopped: false, seenEnded: false, busy: 0, plans: 0, quietUntil: 0 }
+    call.brain = deps.brain?.({ sessionID, directory }, lang) ?? undefined
+    store.running = call
+    void pump(call)
+    deps.changed?.()
+    return { ok: true }
+  }
+
+  async function hangUp(call: Running): Promise<void> {
+    call.stopped = true
+    // The window draws what `call.state` says: without this it kept showing the last live phase after hanging up.
+    call.snapshot = { ...(call.snapshot ?? { muted: false, elapsedMs: 0, heard: "", said: "", model: "" }), phase: "ended" }
+    await deps.daemon.post("stop", {}, false)
+  }
+
   async function pump(call: Running): Promise<void> {
     while (!call.stopped) {
-      if (deps.now() - call.lastSeen > WINDOW_GONE_MS) {
+      if (call.headless ? deps.now() - call.startedAt > HEADLESS_MAX_MS : deps.now() - call.lastSeen > WINDOW_GONE_MS) {
         await deps.daemon.post("stop", {}, false)
         call.stopped = true
         break
@@ -283,14 +328,38 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
       if (sessionID === "") return fail("no-session", "Open a session first.")
       if (store.running && !store.running.stopped) return fail("in-call", "A call is already running.")
       const lang = typeof input?.lang === "string" && input.lang !== "" ? input.lang : "en"
-      const reply = await deps.daemon.post<{ ok?: boolean; error?: string; code?: string }>("start", { lang }, true)
-      if (!reply) return fail("daemon", "The apex daemon is not available.")
-      if (reply.ok !== true) return fail(reply.code ?? "failed", reply.error ?? "The call could not start.")
-      const call: Running = { sessionID, directory: typeof input?.directory === "string" ? input.directory : "", lang, lastSeen: deps.now(), snapshot: null, stopped: false, seenEnded: false, busy: 0, plans: 0, quietUntil: 0 }
-      call.brain = deps.brain?.({ sessionID, directory: call.directory }, lang) ?? undefined
-      store.running = call
-      void pump(call)
-      return { ok: true }
+      return begin(sessionID, typeof input?.directory === "string" ? input.directory : "", lang, false)
+    },
+
+    "call.toggle": async (input: { lang?: string } | undefined) => {
+      if (!enabled()) return fail("off", "Voice calls are off.")
+      const running = store.running
+      // A call in any phase (connecting too) is hung up by the next press.
+      if (running && !running.stopped) {
+        await hangUp(running)
+        return { ok: true, action: "stopped", ...(running.sessionID !== "" ? { sessionID: running.sessionID } : {}) }
+      }
+      // Two quick presses: the second one finds the first still starting and does nothing (it never starts a second call nor kills the first).
+      if (store.starting) return fail("starting", "A call is starting.")
+      store.starting = true
+      try {
+        const resolved = deps.resolve(deps.config()!.call.model)
+        if (!resolved.ok) return fail(resolved.code, resolved.error)
+        const last = (await deps.lastSession?.().catch(() => null)) ?? null
+        if (!last && !(deps.brainOn?.() ?? deps.brain !== undefined)) return fail("no-session", "There is no session to call from and the call brain is off: open a session in OpenCode first.")
+        const lang = typeof input?.lang === "string" && input.lang !== "" ? input.lang : "en"
+        const started = await begin(last?.sessionID ?? "", last?.directory ?? "", lang, true)
+        if (started.ok !== true) return started
+        store.starting = false
+        // The voice server may be off or wrong: that shows a few seconds later in the first states, and nobody is looking at a window.
+        const call = store.running
+        const until = deps.now() + CONNECT_WAIT_MS
+        while (call && !call.stopped && call.snapshot?.phase !== "ended" && (call.snapshot === null || call.snapshot.phase === "connecting") && deps.now() < until) await deps.sleep(200)
+        if (call?.snapshot?.phase === "ended" && call.snapshot.error) return fail(call.snapshot.errorCode ?? "failed", call.snapshot.error)
+        return { ok: true, action: "started", ...(last ? { sessionID: last.sessionID, title: last.title } : {}) }
+      } finally {
+        store.starting = false
+      }
     },
 
     "call.state": async (_input: EmptyInput) => {
@@ -308,12 +377,8 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
 
     "call.stop": async (_input: EmptyInput) => {
       const call = store.running
-      if (call) {
-        call.stopped = true
-        // The window draws what `call.state` says: without this it kept showing the last live phase after hanging up.
-        call.snapshot = { ...(call.snapshot ?? { muted: false, elapsedMs: 0, heard: "", said: "", model: "" }), phase: "ended" }
-      }
-      await deps.daemon.post("stop", {}, false)
+      if (call) await hangUp(call)
+      else await deps.daemon.post("stop", {}, false)
       return { ok: true }
     },
   }
@@ -344,7 +409,13 @@ export function liveSessionPort(): SessionPort {
 const SHARED = Symbol.for("opencode-apex.voice-call")
 const sharedStore = (): CallStore => ((globalThis as Record<symbol, unknown>)[SHARED] ??= {}) as CallStore
 
-export function callHandlers(config?: () => VoiceConfig | null | undefined): WbHandlers {
+/** The session the person used last, from the live server (core/voice-call-brain.ts `lastActiveSession`). */
+export async function liveLastSession(): Promise<{ sessionID: string; directory: string; title: string } | null> {
+  const reply = await serverJson(helpersDirectory())("GET", "/api/session?parentID=null&archived=false&order=desc&limit=30")
+  return reply && reply.status < 300 ? lastActiveSession(reply.body) : null
+}
+
+export function callHandlers(config?: () => VoiceConfig | null | undefined, changed?: () => void): WbHandlers {
   const settings = config ?? (() => undefined)
   return createCallHandlers({
     config: settings,
@@ -353,6 +424,9 @@ export function callHandlers(config?: () => VoiceConfig | null | undefined): WbH
       if (!cfg?.enabled) return null
       return createBrain({ server: liveBrainServer(() => settings()?.call.brain.model ?? "tier:fast"), now: Date.now, sleep: (ms) => new Promise((done) => setTimeout(done, ms)) }, origin, lang)
     },
+    brainOn: () => settings()?.call.brain.enabled === true,
+    lastSession: liveLastSession,
+    ...(changed ? { changed } : {}),
     daemon: callDaemonPort({ version: APEX_VERSION }),
     session: liveSessionPort(),
     shared: sharedStore(),

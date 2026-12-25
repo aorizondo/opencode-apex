@@ -62,6 +62,7 @@ import { registerCentralRpc } from "./core/rpc.js"
 import { registerProjectTrust } from "./core/project-trust.js"
 import { rememberLoaded } from "./core/loaded-config.js"
 import { registerConfigCommands } from "./core/config-commands.js"
+import { registerCallShortcut } from "./core/call-shortcut-command.js"
 import { registerSkills } from "./core/skills.js"
 import { registerHiddenCheckpoint, registerHiddenMessages } from "./core/hidden-messages.js"
 import { registerEphemeralNotes } from "./core/ephemeral-notes.js"
@@ -93,7 +94,7 @@ import { enableStats } from "./core/tour-stats.js"
 const SWARM_SUBAGENTS = SWARM_ROLES.filter((role) => role.mode === "subagent").map((role) => role.id)
 
 // Plugin version
-const VERSION = "2.4.31"
+const VERSION = "2.4.32"
 
 interface ModuleConfigs {
   redact: RedactConfig & { enabled: boolean }
@@ -248,6 +249,7 @@ export default Plugin.define({
 
       // /apex-config (where each setting comes from) and /apex-config-migrate (the obsolete opencode-apex.jsonc files).
       yield* isolate("config commands", registerConfigCommands(ctx, { directory: projectDir }))
+      yield* isolate("call shortcut", registerCallShortcut(ctx, { directory: projectDir }))
 
       // --- Bus: feed OpenCode events into the apex event buffer ---
       yield* ctx.event.subscribe().pipe(
