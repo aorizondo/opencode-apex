@@ -46,6 +46,7 @@ import {
   searchEntries,
   secretEntries,
   stagedChanges,
+  untouchedDrafts,
   titleOf,
   unitText,
   valueText,
@@ -91,6 +92,8 @@ interface VoiceModels {
 
 /** The most models a picker lists: the catalog can hold hundreds. */
 const PICKER_MAX = 400
+/** How often an open page compares its rows with the files. */
+const WATCH_MS = 4000
 
 function isObj(value: unknown): value is Obj {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -137,6 +140,9 @@ export function attachSettings(ctx: WindowCtx): void {
   let page: Page | undefined
   let revealed: string | undefined
   let rev = 0
+  /** When the page was last drawn, and whether the loop that follows the files runs. */
+  let lastDrawn = 0
+  let watching = false
   /** Open groups (`id`) and open Advanced parts (`adv:id`), remembered between visits. */
   const open = new Set<string>(openValue.Get().split(",").filter((id) => id !== ""))
   /** Rows whose edit area is open. */
@@ -193,6 +199,40 @@ export function attachSettings(ctx: WindowCtx): void {
     touch()
   }
 
+  /**
+   * Keeps the rows equal to the files while the page is on screen: opencode.json can change by hand, from another window or
+   * from an agent. Staged choices stay; a field nobody touched takes the new value.
+   */
+  async function refreshRows(): Promise<void> {
+    if (!loaded || busy) return
+    const asked = scope
+    const reply = await rpc("settings.get", { scope: asked })
+    // A failure is not shown: the plugin is briefly away while OpenCode reloads it, and the next round asks again.
+    if (errorOf(reply) || asked !== scope || busy) return
+    const next = (reply.entries as SettingRow[] | undefined) ?? []
+    if (loadError === undefined && JSON.stringify(next) === JSON.stringify(rows)) return
+    for (const path of untouchedDrafts(rows, next, new Map([...editors].map(([key, editor]) => [key, editor.Text()])))) editors.delete(path)
+    await load()
+  }
+
+  async function watchFiles(): Promise<void> {
+    if (watching) return
+    watching = true
+    try {
+      for (;;) {
+        await new Promise<void>((done) => setTimeout(done, WATCH_MS))
+        const before = Date.now()
+        changed.Fire()
+        await new Promise<void>((done) => setTimeout(done, 250))
+        // Not drawn after a change: the page is closed or another one is open. The next draw starts the loop again.
+        if (lastDrawn < before) return
+        await refreshRows()
+      }
+    } finally {
+      watching = false
+    }
+  }
+
   async function loadSchema(): Promise<void> {
     if (schemaLoaded) return
     const reply = await rpc("settings.schema")
@@ -242,6 +282,9 @@ export function attachSettings(ctx: WindowCtx): void {
       entries: entriesNow,
       render: (view, props) => {
         if (props?.target && props.target !== revealed) reveal(props.target)
+        lastDrawn = Date.now()
+        // The page's `changed` is what draws it again, so the watch loop can tell a page someone looks at from a closed one.
+        if (!watching) void watchFiles()
         return view.Memo("apex-settings", `${rev}:${editorsVersion()}:${scope}:${locale()}`, () => body())
       },
     })
@@ -310,7 +353,7 @@ export function attachSettings(ctx: WindowCtx): void {
   /** Shows a finished or failed write. A finished one clears what was staged and reloads the rows. */
   function report(outcome: WriteOutcome): void {
     if (outcome.kind === "done") {
-      const text = say(outcome.applies === "restart" ? "savedRestart" : outcome.applies === "reload" ? "savedReload" : "saved")
+      const text = say(outcome.applies === "restart" ? "savedRestart" : outcome.applies === "command" ? "savedCommand" : outcome.applies === "reload" ? "savedReload" : "saved")
       clearStaged()
       notice = text
       Toast.Success("apex", text)
@@ -463,7 +506,10 @@ export function attachSettings(ctx: WindowCtx): void {
       children.push(groupHeader(group.id, group.title, group.blurb, group.total, group.changed, isOpen))
       if (!isOpen) continue
       if (group.common.length > 0) children.push(ui.settingsList({ key: `list-${group.id}` }, group.common.flatMap((row) => rowNodes(row, dirty))))
-      if (group.advanced.length > 0) {
+      // A group with nothing but Advanced keys shows them at once: a second fold inside would look empty.
+      if (group.advanced.length > 0 && group.common.length === 0) {
+        children.push(ui.settingsList({ key: `list-${group.id}` }, group.advanced.flatMap((row) => rowNodes(row, dirty))))
+      } else if (group.advanced.length > 0) {
         const advOpen = open.has(`adv:${group.id}`) || onlyChanged
         const advanced = ui.collapsible(
           { key: `adv-${group.id}`, title: `${say("advancedPart")} (${group.advanced.length})`, open: advOpen, arrow: "start", ghost: true, size: "small", onToggle: () => toggleOpen(`adv:${group.id}`) },

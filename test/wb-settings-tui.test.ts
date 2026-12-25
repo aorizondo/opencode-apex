@@ -218,15 +218,15 @@ console.log("outcome of a write")
   check("the nonce is read from the reply", nonceOf({ pending: { nonce: NONCE } }) === NONCE && nonceOf({ status: "accepted" }) === undefined)
 
   const reloaded = outcomeOf({ status: "accepted", applies: "reload" }, false)
-  check("a reload-only write says so", reloaded.kind === "done" && reloaded.message === "saved · applies on reload", reloaded)
+  check("a reload-only write says so", reloaded.kind === "done" && reloaded.message === "saved · applies by itself", reloaded)
   const restarted = outcomeOf({ status: "accepted", applies: "reload" }, true)
-  check("the schema's restart need beats the reply", restarted.kind === "done" && restarted.message.includes("restart needed"), restarted)
+  check("the schema's restart need beats the reply", restarted.kind === "done" && restarted.message.includes("restart the OpenCode service"), restarted)
   const applied = outcomeOf({ status: "accepted", applies: "restart" }, false)
-  check("a reply that says restart is a restart note", applied.kind === "done" && applied.message.includes("restart needed"), applied)
+  check("a reply that says restart is a restart note", applied.kind === "done" && applied.message.includes("restart the OpenCode service"), applied)
   const plain = outcomeOf({ status: "accepted" }, false)
   check("a reply without applies is just saved", plain.kind === "done" && plain.message === "saved", plain)
 
-  check("restartNoteOf names both states", restartNoteOf("reload") === "applies on reload" && restartNoteOf(undefined, true) === "restart needed" && restartNoteOf(undefined) === "")
+  check("restartNoteOf names both states", restartNoteOf("reload") === "applies by itself" && restartNoteOf(undefined, true) === "restart the OpenCode service" && restartNoteOf(undefined) === "")
   check("a restart key is found by its path", restartNeededFor(rows, [restartRow.path]) === true && restartNeededFor(rows, [plainRow.path]) === false)
 }
 

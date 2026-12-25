@@ -195,8 +195,8 @@ console.log("secret summaries and applies")
   check("reference secret shows its reference", secretSummary({ set: true, kind: "reference", reference: "env:TOKEN" }) === "reference: env:TOKEN")
   check("literal secret never shows a value", !secretSummary({ set: true, kind: "literal" }).includes("hunter2"))
   check("object secret lists paths only", secretSummary({ set: true, kind: "reference", entries: [{ path: "Authorization", kind: "reference", reference: "Bearer ${T}" }] }).startsWith("Authorization: "))
-  check("applies reload note", appliesNote("reload") === "applies on reload")
-  check("applies restart note", appliesNote("restart") === "restart needed")
+  check("applies reload note", appliesNote("reload") === "applies by itself" && appliesNote("command") === "run opencode reload")
+  check("applies restart note", appliesNote("restart") === "restart the OpenCode service")
   check("no applies note when unknown", appliesNote(undefined) === "")
 }
 
@@ -249,7 +249,7 @@ console.log("apex-ui RPC not registered (modules.ui off)")
   check("rpc.unavailable (RPC not registered) is detected", isRpcUnavailable({ error: "RPC is unavailable: apex-ui", code: "rpc.unavailable" }))
   check("rpc.method_not_found is detected", isRpcUnavailable({ error: "Unknown RPC method: apex-ui.settings.get", code: "rpc.method_not_found" }))
   check("other errors are not", !isRpcUnavailable({ error: "x", code: "rpc" }) && !isRpcUnavailable({ error: "x", code: "conflict" }) && !isRpcUnavailable({ status: "accepted" }) && !isRpcUnavailable(undefined) && !isRpcUnavailable(null))
-  check("the notice names modules.ui, opencode.json and the restart", MODULE_UI_NOTICE.includes("modules.ui") && MODULE_UI_NOTICE.includes("opencode.json") && MODULE_UI_NOTICE.includes("restart"))
+  check("the notice names modules.ui, opencode.json and the restart", MODULE_UI_NOTICE.includes("modules.ui") && MODULE_UI_NOTICE.includes("opencode.json") && MODULE_UI_NOTICE.includes("reload"))
 }
 
 console.log("banner, credentials and callbacks")

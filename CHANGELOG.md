@@ -5,6 +5,10 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.5.0-beta.2] — 2026-12-25
+
+With everything of 2.4.35 and 2.4.36.
+
 ### Changed (new defaults)
 - **`modules.agentRequest` on**: the headers and body you set per agent (`agents.<id>.request`) reach the provider without turning anything on. It does nothing when no agent has a `request`, and no harm when OpenCode sends them itself. Back to 2.4: `modules.agentRequest: false`.
 - **`voice.call.model` is empty** (it was `openai/gpt-realtime-2.1`): the call button appears once you choose a voice model, and the microphone
@@ -42,6 +46,32 @@ Voice (`voice.*`: nothing chosen is off), model downloads (`advisor.learn.recall
 
 ### Notes for the later betas
 Not started: apex managing OpenCode's experimental flags, sharing the memory folder with `home_memory`, removing deprecated keys (`unattendedMinDetections` and `unattendedMaxFalsePositives` only matter with `gate: "earned"` now), AGENTS.md and SECURITY.md, one autonomy setting.
+
+## [2.4.36] — 2026-12-25
+
+### Fixed
+- **The settings page follows the files.** It read them once, so a change made by hand, by an agent or from another window did not show until the app reopened. While the page is open it now compares its rows with the files every 4 seconds; what you have staged stays, and a field you did not touch takes the new value.
+- "Retired and rarely used" looked empty: its settings were inside a second fold. A group with only Advanced settings now shows them when you open it.
+- `notifications.quietAgents` listed two of apex's agents, as if the others sent notices. apex's own background agents (advisor, librarian, runner and the calls' super-orchestrator) are always quiet, and the list is now empty and only for your agents.
+
+### Docs
+- The README no longer presents the deprecated Browser module. The module still works for those who have it on: [docs/BROWSER.md](docs/BROWSER.md).
+
+## [2.4.35] — 2026-12-25
+
+### Fixed
+Every title and help text of the settings page was checked against the code that reads the key ([docs/design/SETTINGS-AUDIT.md](docs/design/SETTINGS-AUDIT.md)); 58 were false or misleading, 114 were true but unclear, 13 describe keys nothing reads. These said something that is not true:
+- `swarm.resumeOnQuota` said it waits for the quota to come back; it restarts the build or plan session at once on a model of another provider. `swarm.reviewDays` said empty means no limit; empty means 7 days. `swarm.house` said every swarm agent gets it; only `build` and `plan` do. `swarm.fallbackProviders`, `swarm.safeDefaults`, `swarm.agents` and `agents` (it sets no model, only extra prompt text) were described wrongly.
+- `advisor.ask.timeoutMs` and `advisor.ask.maxPerSession` described the advisor asking you; they are about a working agent asking the advisor. `advisor.failover.*` said one model is skipped; the whole advisor pauses. `advisor.feed.*`, `advisor.processContext` and `advisor.silentSentinel` said things they do not do.
+- `advisor.learn.minUserTurns` / `minToolCalls` said both are needed (either is enough), and `memoryTools`, `memoryPaths`, `beforeCompact.*`, `afterCompact.enabled`, `promote.dir`, `deliver` and `librarian.nightly` (an example that is not valid cron) were wrong.
+- `cred.approval.uses` said 0 means no limit (it gives 20 requests); `cred.group`, `redact.key` ("vault"), `redact.allowlist` (regular expressions), `redact.prefix` and `redact.suffix` (part of the marker) were wrong.
+- `events.tools.enabled` said it gives agents `tools.run`; it is a call for programs outside OpenCode. `plan.closeCheck`, `plan.reminderEvery`, `grants.enabled`, `notes.ephemeral`, `voice.stt.lang`, `tour.notice`, `modules.redact`, `modules.advisor`, `modules.endpoints`, `ui.forms`, `usage.dbPath` and the `maintenance.stuck` thresholds `drainMax`, `mcpRetrySec`, `unattendedMinDetections`, `unattendedMaxFalsePositives` and `personQuietMin` were corrected.
+- `extras.credentialUse.*` said it starts a credential-use server (nothing does, since 2.1), and `browser.*` / `modules.browser` said "retired" while the module still works when on. Keys no code reads (`extras.credentialUse.*`, `tour.model`, `tour.demos.cred`, `plan.minSteps`, `advisor.learn.nudge.hidden`, `advisor.learn.recall.embeddings.dim`, `cred.mobile.allowTyped`, `advisor.hints.manyCallsThreshold`) now say so and sit with the retired keys.
+- `voice.call.brain.*` are now titled "Super-orchestrator of the call" and "Super-orchestrator model" (key names unchanged) and say what it does: it directs several sessions of any project, chains and watches jobs, remembers, asks or refuses, and the advisor reviews risky orders. `voice.call.model` says any server that speaks the OpenAI Realtime or GPT-Live protocol works, your own included.
+- "Needs restart" under the keys of 10 blocks was wrong: closing the window does nothing because the OpenCode service keeps running. Saving `opencode.json` reloads apex by itself; the personal and repository `apex.jsonc` files need `opencode reload`; only `modules.redact` and `modules.endpoints` need `opencode service restart`. The page, the terminal list, `docs/SETTINGS.md`, `docs/CONFIG.md`, `docs/TROUBLESHOOTING.md` and the README say so, in English and Spanish. The `settings.set` reply has a new `applies: "command"`.
+- `events.server.publicUrl` suggested typing a tunnel's address, which is random and set by itself. It now says to leave it empty unless you have a fixed address, and moved under Advanced.
+- `extras.mcp` left the visible settings: OpenCode has its own place for MCP servers (`mcp.servers`). It still works for configs that use it.
+- The daily memory review (`advisor.learn.daily`) never ran when its hour was late and the machine was off by then; it is now made up for the next time the machine is on.
 
 ## [2.4.34] — 2026-12-25
 

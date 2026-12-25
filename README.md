@@ -5,9 +5,7 @@
 - event-driven automations (callbacks, webhooks, scheduled watchers that wake an agent up);
 - AI-assisted permission decisions;
 - per-agent meta-permissions;
-- access to OpenCode's temporary directory without prompts;
-- (deprecated) `browser.*` tools driven by a headless or remote Chromium over CDP. To let
-  agents use your own browser, use OpenCode's [browse](https://opencode.ai/product/browse).
+- access to OpenCode's temporary directory without prompts.
 
 > [!IMPORTANT]
 > **OpenCode V2 only (OpenCode ≥ 2.1).** apex is written against the V2 plugin runtime
@@ -82,7 +80,6 @@ apex is one plugin with independent modules. Each one can be switched on or off.
 | **Events** | Lets programs outside OpenCode (scripts, cron jobs, webhooks, n8n…) notify an agent. **Subscriptions** decide which session receives what. `tools.run` lets those programs use OpenCode tools. | on | [docs/EVENTS.md](docs/EVENTS.md) |
 | **Advisor** | When a tool call needs permission ("ask"), a small dedicated agent decides `allow` or `deny`, so you aren't asked about every step (`advisor.decisive`, on by default since 1.6.0, lets it resolve the prompt; `false` only annotates it). It sees the recent activity of the session tree (your messages, the agent's final texts, tool calls without outputs), and for `kill`/`pkill` it is told whose process each target is (read from `/proc`). Its model can be a tier or a list of candidates; quota failures and repeated failures move it to the next one, or send permissions straight to you for a while. It also gives background hints with a source, answers the questions of work agents, and asks you (not the advisor) when two sessions would write the same resource at the same time. `/advisor-stats` shows its numbers. In sessions of the ACP bridge, silent notes ask for a single invisible character as the only output (`advisor.silentSentinel`, on). | on | [docs/ADVISOR.md](docs/ADVISOR.md) |
 | **Guard** | Meta-permissions per agent, tool and path, with a report of what was attempted and decided. | **on** (enforce mode) | [docs/GUARD.md](docs/GUARD.md) |
-| **Browser** *(deprecated)* | Serves OpenCode's `browser.*` tools against an **external** Chromium over CDP. Superseded by OpenCode's [browse](https://opencode.ai/product/browse) for your own browser; kept for a headless or remote Chromium and for `browser.*` performance captures. | **off** | [docs/BROWSER.md](docs/BROWSER.md) |
 | **Temp access** | Allows `external_directory` in OpenCode's temporary directory (`<tmpdir>/opencode`, `/tmp/opencode` on Linux) without asking. OpenCode tells the model to use it but no rule approves it. A deny you configure for that path still wins. | on | — |
 | **Grants** | Remembers what you allow once and what the advisor allows, as narrow grants per project (`/apex-grants` lists, revokes or clears them). Folders that could run code (shell and tool configs, package managers, `/etc`…) are never granted. | on (`grants.enabled`) | [docs/CONFIG.md](docs/CONFIG.md) |
 | **Endpoints** | Public URLs through [OpenTunnel](https://opentunnel.xyz) (same device tunnel as OpenCode remote access, own routes) and **verified webhooks** (GitHub, Stripe, Slack, HMAC, token) that wake agents without exposing the server password. Optional TTL. Kept by a per-user apex daemon that outlives the plugin; Linux, macOS, Windows, no tunnel CLI. The daemon starts on first use (an endpoint tool, an event ingest, or a registry entry from earlier), not at plugin load. | on | [docs/ENDPOINTS.md](docs/ENDPOINTS.md) |
@@ -90,7 +87,7 @@ apex is one plugin with independent modules. Each one can be switched on or off.
 Turn modules on or off in `modules`. That is the only switch: there is no `<module>.enabled`.
 
 ```jsonc
-"modules": { "redact": true, "cred": true, "extras": true, "agentRequest": true, "swarm": true, "plan": true, "ui": false, "idleCompact": false, "memorySync": false, "events": true, "advisor": true, "guard": true, "browser": false, "tempAccess": true, "endpoints": true, "automations": true }
+"modules": { "redact": true, "cred": true, "extras": true, "agentRequest": true, "swarm": true, "plan": true, "ui": true, "idleCompact": true, "memorySync": false, "events": true, "advisor": true, "guard": true, "tempAccess": true, "endpoints": true, "automations": true }
 ```
 
 ## Requirements
@@ -98,9 +95,7 @@ Turn modules on or off in `modules`. That is the only switch: there is no `<modu
 - **OpenCode ≥ 2.1** (V2). Nothing else: OpenCode downloads the plugin and its dependencies
   itself.
 - For the automation examples, a shell with `curl` and `sed`.
-- Optional: `bun` if you want to hack on apex. For browsers, OpenCode's
-  [browse](https://opencode.ai/product/browse); apex's deprecated Browser module needs a
-  Chromium with remote debugging.
+- Optional: `bun` if you want to hack on apex.
 
 ## Install
 
@@ -122,7 +117,7 @@ Add apex to the `plugins` list of your OpenCode config:
 }
 ```
 
-Restart OpenCode (close and reopen the desktop app, or `opencode service restart`). The first
+Reload OpenCode with `opencode reload` (closing and reopening the desktop app does nothing: the service keeps running; `opencode service restart` restarts it). The first
 time a project uses apex, OpenCode installs it from npm. That takes a few seconds; the first
 request may fail while the install finishes, so retry it.
 
@@ -271,7 +266,6 @@ curl -sS -u "opencode:$PW" -H 'content-type: application/json' \
 | `plan_view` | MCP server `apex` | Shows the session's plan as an MCP App (`ui://apex/plan`), with a Refresh button that calls the app-only `plan_refresh`. See [MCP App](#mcp-app-plan_view) |
 | `apex_advisor_decide` | advisor | The advisor agent's only tool: `allow` / `deny` + reason |
 | `apex_guard_report` | guard | Report of what each agent attempted and what was decided. Offered only when you wrote your own `guard.agents` rules |
-| `browser_target` | browser (deprecated, off by default) | Chooses which browser serves `browser.*`: `external` (CDP), `in-app` (desktop app) or `auto` |
 
 apex also registers two hidden agents: `apex-advisor` for the Advisor and `apex-runner`, the
 technical session behind `tools.run`.
@@ -383,7 +377,6 @@ To run the local checkout instead of the npm package, point OpenCode at the dire
 ```bash
 bun test/events.test.ts                    # events, RPC, server discovery, tools.run, skills
 bun test test/guard.test.ts                # guard
-TEST_CDP_URL=9333 bun test test/browser.test.ts   # browser (needs Chromium with --remote-debugging-port=9333)
 npm run typecheck                          # tsc --noEmit
 npm run check:install                      # installs the package like OpenCode does; fails on duplicate `effect`
 ```
@@ -404,8 +397,7 @@ dependencies.
 ```
 opencode-apex/
 ├── index.ts              # entry point: Plugin.define, config loading, module registration
-├── redact.ts · cred.ts · extras.ts · agent-request.ts · swarm.ts · events.ts · advisor.ts · guard.ts · browser.ts · endpoints.ts   # the modules
-├── browser/              # CDP client, endpoint discovery, the 45 browser actions
+├── redact.ts · cred.ts · extras.ts · agent-request.ts · swarm.ts · events.ts · advisor.ts · guard.ts · endpoints.ts   # the modules
 ├── core/
 │   ├── config.ts         # config hierarchy, merge, comments, Zod schema
 │   ├── rpc.ts            # the "apex" RPC namespace
@@ -416,8 +408,8 @@ opencode-apex/
 │   └── …                 # redact engine, patterns, crypto, conditions, guard, advisor
 ├── skills/                         # agent guides: SKILL.md + references/ (apex-automation: relays, reachability, run-anywhere, examples, tunnels)
 ├── scripts/check-install.mjs        # pre-publish install check
-├── test/                 # events, guard, browser suites
-└── docs/                 # CONFIG · REDACT · EVENTS · ADVISOR · GUARD · BROWSER · TROUBLESHOOTING
+├── test/                 # events, guard and the other suites
+└── docs/                 # CONFIG · REDACT · EVENTS · ADVISOR · GUARD · TROUBLESHOOTING
 ```
 
 Changes: [CHANGELOG.md](CHANGELOG.md).

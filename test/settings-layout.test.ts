@@ -10,6 +10,7 @@ import { COMMON, GROUPS, JSON_KEYS, LONG_TEXT_KEYS, CHAT_MODEL_KEYS, VOICE_MODEL
 import { GROUP_TEXT, KEY_TEXT, helpOf, localeOf, titleOf, word } from "../gui/settings-text.js"
 import {
   changeFor,
+  draftOf,
   fieldKindOf,
   groupViews,
   isChanged,
@@ -19,6 +20,7 @@ import {
   rowLine,
   searchEntries,
   stagedChanges,
+  untouchedDrafts,
   valueText,
   type SettingRow,
 } from "../gui/settings-model.js"
@@ -50,7 +52,7 @@ console.log("layout")
   check("groups come in GROUPS order", views.map((view) => view.id).join() === GROUPS.map((group) => group.id).join())
   check("every group has words in both languages", GROUPS.every((group) => GROUP_TEXT[group.id]?.every((text) => text.length > 0)))
   const advanced = views.find((view) => view.id === "advanced")!
-  check("the retired group holds only retired or internal keys", advanced.advanced.every((item) => /^(browser\.|usage\.|modules\.browser|cred\.mobile\.allowTyped|advisor\.hints\.manyCallsThreshold)/.test(item.path)), advanced.advanced.map((item) => item.path))
+  check("the retired group holds only retired or internal keys", advanced.advanced.every((item) => /^(browser\.|usage\.|modules\.browser|cred\.mobile\.allowTyped|advisor\.hints\.manyCallsThreshold|extras\.credentialUse\.|extras\.mcp|tour\.model|tour\.demos\.cred|advisor\.learn\.nudge\.hidden|advisor\.learn\.recall\.embeddings\.dim)/.test(item.path)), advanced.advanced.map((item) => item.path))
   check("COMMON names only real keys", [...COMMON].every((path) => paths.has(path)), [...COMMON].filter((path) => !paths.has(path)))
   check("layout tables name only real keys", [...JSON_KEYS, ...LONG_TEXT_KEYS, ...CHAT_MODEL_KEYS, ...Object.keys(VOICE_MODEL_KEYS)].every((path) => paths.has(path)))
   check("module defaults name real modules", [...MODULE_DEFAULT_ON].every((name) => paths.has(`modules.${name}`)))
@@ -122,6 +124,10 @@ console.log("module defaults")
 console.log("staged changes")
 {
   const some = [row("grants.enabled"), row("grants.ttlDays"), row("voice.call.silenceSeconds"), row("cred.kdbx.password"), asSet(row("plan.minSteps"), 5), row("plan.bar")]
+  const before = [row("grants.ttlDays"), row("advisor.conversationMessages")]
+  const after = [{ ...before[0]!, value: 7, origin: "opencode.json (global)" }, { ...before[1]!, value: 9, origin: "opencode.json (global)" }]
+  const drafts = new Map([["grants.ttlDays", draftOf(before[0]!)], ["advisor.conversationMessages", "6"]])
+  check("the file changed: an untouched field takes the new value, a typed one stays", JSON.stringify(untouchedDrafts(before as never, after as never, drafts)) === '["grants.ttlDays"]')
   const none = stagedChanges(some, new Map(), new Map([["grants.ttlDays", "14"]]), new Map())
   check("text equal to the current value is not a change", none.changes.length === 0 && none.invalid.size === 0)
   const staged = stagedChanges(

@@ -290,7 +290,7 @@ export function setupSettings(ctx: Context): () => void {
         </scrollbox>
         <Show when={selected()}>
           <text fg={ctx.theme.text.muted} flexShrink={0}>
-            {`${selected() ? helpOf(selected()!, LOCALE) : ""}${selected()?.requiresRestart ? " · restart needed" : ""}`}
+            {`${selected() ? helpOf(selected()!, LOCALE) : ""}${selected()?.requiresRestart ? " · restart the OpenCode service" : ""}`}
           </text>
         </Show>
         <Show when={notice()}>

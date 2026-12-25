@@ -23,6 +23,10 @@ try {
   check("after the hour, never run: due", D.dailyDue({}, at(10, 4), 3))
   check("already ran today: not due", !D.dailyDue({ lastRunDay: D.dayKey(at(10, 4)) }, at(10, 20), 3))
   check("machine off for 5 days: due once (one run, not five)", D.dailyDue({ lastRunDay: D.dayKey(at(5, 4)) }, at(10, 9), 3))
+  const late = (lastDay: number, day: number, hour: number) => D.dailyDue({ lastRunDay: D.dayKey(at(lastDay, 23)) }, at(day, hour), 22)
+  check("late hour, machine off every night: made up for the next morning", late(8, 10, 9))
+  check("ran last night: not due in the morning", !late(9, 10, 9))
+  check("made up for in the morning: not again that night", !late(10, 10, 23))
 
   console.log("\n## Lock")
   const f = join(root, "daily.json")
