@@ -216,6 +216,7 @@ export interface ApexConfig {
   idleCompact: z.infer<typeof idleCompactConfigSchema>
   shell: z.infer<typeof shellConfigSchema>
   memorySync: z.infer<typeof memorySyncConfigSchema>
+  hexTuning: z.infer<typeof hexTuningConfigSchema>
   memory: z.infer<typeof memoryConfigSchema>
   notes?: z.infer<typeof notesConfigSchema>
   plan: z.infer<typeof planConfigSchema>
@@ -845,6 +846,26 @@ const memorySyncConfigSchema = z.object({
   machine: z.string().min(1).max(64).optional(),
 })
 
+// Hex tuning (2.4.38, docs/HEX.md). Off by default (`modules.hexTuning`). Global config only: it reads the person's dictations and sends
+// short clips to the transcription model named in `transcriber`. With no `transcriber` it does nothing.
+const hexTuningConfigSchema = z.object({
+  // supervised: each proposal waits for the person. unsupervised: applies what passes every check and undoes it if the figures drop.
+  mode: z.enum(["supervised", "unsupervised"]).default("supervised"),
+  // providerID/modelID of the model that transcribes the clips again (OpenCode holds its key). Empty: the module does nothing.
+  transcriber: z.string().default(""),
+  // The model of the hidden `apex-hex` agent: `tier:fast`, a providerID/modelID, or a list in order.
+  model: z.union([z.string(), z.array(z.string())]).default("tier:fast"),
+  // A term is learned only after it failed in this many different recordings.
+  minFailures: z.number().int().min(2).max(50).default(3),
+  // Each request counts at least 10 s. The defaults sit under the free Groq plan (30 minutes of audio per hour and model).
+  maxAudioMinutesPerHour: z.number().min(1).max(600).default(20),
+  maxAudioMinutesPerDay: z.number().min(1).max(5000).default(120),
+  // Optional extra folder of samples: `*.jsonl` lines {t, file, dur_s, text} next to their WAV files (the voice call's recordings).
+  extraSamples: z.string().default(""),
+  // Allow the work while the computer runs on battery (Linux only; elsewhere it cannot tell).
+  onBattery: z.boolean().default(false),
+})
+
 // Memory sources and stores (2.4.16). The whole block is sensitive: it makes apex read paths and choose where memory lives.
 const memoryConfigSchema = z.object({
   // Where apex keeps its memory. apex (default): <state>/apex/wiki. opencode: the layout of OpenCode's home_memory
@@ -1209,6 +1230,7 @@ export const apexConfigSchema = z.object({
   idleCompact: idleCompactConfigSchema.default(() => idleCompactConfigSchema.parse({})),
   shell: shellConfigSchema.default(() => shellConfigSchema.parse({})),
   memorySync: memorySyncConfigSchema.default(() => memorySyncConfigSchema.parse({})),
+  hexTuning: hexTuningConfigSchema.default(() => hexTuningConfigSchema.parse({})),
   memory: memoryConfigSchema.default(() => memoryConfigSchema.parse({})),
   notes: notesConfigSchema.default(() => notesConfigSchema.parse({})),
   plan: planConfigSchema.default(() => planConfigSchema.parse({})),
@@ -1245,6 +1267,8 @@ export const apexConfigSchema = z.object({
       idleCompact: z.boolean().optional(),
       // Off by default: syncs the wiki with a git repo (`memorySync`, docs/MEMORY-SYNC.md). Sensitive.
       memorySync: z.boolean().optional(),
+      // Off by default: learns vocabulary for the Hex dictation app from its saved recordings (`hexTuning`, docs/HEX.md). Sensitive.
+      hexTuning: z.boolean().optional(),
       // Activado por defecto desde 2.0 (index.ts): lista de tareas del plan, mantenida por apex (plan.ts). `false` lo apaga.
       plan: z.boolean().optional(),
       // Activado por defecto desde 2.5.0-beta.1: texto, RPC `apex-ui` y formularios de decisión (ui.ts, docs/design/UI.md).
@@ -1608,6 +1632,8 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   "modules.browser",
   // Memory leaves the machine and synced orders become standing instructions everywhere (docs/MEMORY-SYNC.md)
   "modules.memorySync",
+  // Dictations are private: the module reads them and sends short clips to the model chosen in hexTuning.transcriber (docs/HEX.md)
+  "modules.hexTuning",
   // Whole blocks
   "redact",
   "cred",
@@ -1616,6 +1642,7 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   "grants",
   "extras",
   "memorySync",
+  "hexTuning",
   // Memory sources and stores (2.4.16): paths apex reads and where memory lives. Global or personal config only.
   "memory",
   // Parts of blocks

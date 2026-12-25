@@ -5,6 +5,10 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.5.0-beta.3] — 2026-12-25
+
+With everything of 2.4.37 (a smarter call) and 2.4.38 (Hex learns your vocabulary; off by default, as it sends dictations to the transcription model you choose).
+
 ## [2.5.0-beta.2] — 2026-12-25
 
 With everything of 2.4.35 and 2.4.36.
@@ -46,6 +50,13 @@ Voice (`voice.*`: nothing chosen is off), model downloads (`advisor.learn.recall
 
 ### Notes for the later betas
 Not started: apex managing OpenCode's experimental flags, sharing the memory folder with `home_memory`, removing deprecated keys (`unattendedMinDetections` and `unattendedMaxFalsePositives` only matter with `gate: "earned"` now), AGENTS.md and SECURITY.md, one autonomy setting.
+
+## [2.4.38] — 2026-12-25
+
+### Added
+- **Hex tuning** (optional module, `modules.hexTuning`, off by default): helps the [Hex](https://github.com/anomalyco/hex) dictation app understand you better over time. It takes the recordings Hex keeps, transcribes them again with the model you choose in `hexTuning.transcriber` (through OpenCode: no key in apex), finds the known names Hex keeps getting wrong and teaches Hex the fix as a vocabulary entry. A hidden agent, `apex-hex`, reads the figures and word pairs and proposes; code checks, tries the change on your own recordings and applies it. Two modes: `supervised` (default, every proposal waits for you in the Proposals tab or `/apex-hex approve`) and `unsupervised` (applies what passes every check and undoes it if the figures drop). `/apex-hex` shows words dictated, the estimated error rate by week, the most repeated failures, what was learned and how much it helped, and can run now, undo and stop. Does nothing, and says nothing, if Hex is not installed or no transcription model is chosen. See [docs/HEX.md](docs/HEX.md).
+- A new proposal kind, `hex` ("Hex vocabulary"), in the workbench Proposals tab (list, approve, roll back). Its unattended applies do not count toward the workbench daily cap.
+- The agent `apex-hex` is always quiet (no unread mark, no phone push), like the advisor and the librarian.
 
 ## [2.4.37] — 2026-12-25
 

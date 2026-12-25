@@ -21,6 +21,7 @@ Defaults checked against the schema of 2.5.0-beta.1 (`apexConfigSchema` and the 
 | `cred.env.inject` (`false`) | `.kdbx` entries must not reach shell commands | inert without `cred.kdbx.enabled` |
 | `redact.source.enabled` (`false`) | the extra scan is unwanted | secrets are cleaned before OpenCode stores them |
 | `projectConfig.trust` (`"always"`) | repositories are all trusted | `ask`: one form per repository config; until accepted it does not count |
+| `modules.hexTuning` | the person dictates with Hex and wants it to learn their names (`hexTuning.transcriber` must name a transcription model OpenCode lists; global) | their saved dictations go, as short clips, to that model and only to it; `supervised` (default) applies nothing without their approval. Docs: docs/HEX.md |
 
 ## Off by default (turn on when)
 

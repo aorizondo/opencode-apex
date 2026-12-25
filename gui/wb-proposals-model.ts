@@ -7,7 +7,7 @@
  * The TUI copy of these helpers (client/tui-wb-proposals.tsx) cannot import gui/, so keep them in step by hand.
  */
 
-export const PROPOSAL_KINDS = ["memory", "route", "prompt", "userFile", "maintenance"] as const
+export const PROPOSAL_KINDS = ["memory", "route", "prompt", "userFile", "maintenance", "hex"] as const
 export type ProposalKind = (typeof PROPOSAL_KINDS)[number]
 export const KIND_LABEL: Record<ProposalKind, string> = {
   memory: "Memory",
@@ -15,6 +15,7 @@ export const KIND_LABEL: Record<ProposalKind, string> = {
   prompt: "Prompt",
   userFile: "User file",
   maintenance: "Maintenance",
+  hex: "Hex vocabulary",
 }
 
 export type Autonomy = "manual" | "supervised" | "unattended"

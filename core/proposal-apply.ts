@@ -50,6 +50,17 @@ export interface ProposalAdapter {
 /** A restore the adapter refuses on purpose (later edits would be lost): not a failure, nothing is retried. */
 export class RevertRefused extends Error {}
 
+/**
+ * Adapters that optional modules add when they load (the Hex tuner, core/hex-adapter.ts): a leaf registry, so the engine
+ * does not import them. `deps.adapters` wins.
+ */
+const extraAdapters: Partial<Record<ProposalKind, ProposalAdapter>> = {}
+export function registerProposalAdapter(kind: ProposalKind, adapter: ProposalAdapter | undefined): void {
+  if (adapter) extraAdapters[kind] = adapter
+  else delete extraAdapters[kind]
+}
+const adapterOf = (deps: ApplyDeps, kind: ProposalKind): ProposalAdapter | undefined => deps.adapters[kind] ?? extraAdapters[kind]
+
 export interface ApplyDeps {
   readonly dir: string
   readonly autonomy: () => Autonomy
@@ -99,7 +110,7 @@ async function applyNow(id: string, by: "person" | "auto", deps: ApplyDeps, all:
   const ceiling = effectiveCeiling(proposal, autonomy)
   // Invariant: the mode used never exceeds the ceiling or the autonomy setting.
   if (!ceiling || rank(decision.mode) > rank(ceiling) || rank(decision.mode) > rank(proposal.ceiling)) return fail("ceiling", "over the autonomy ceiling")
-  const adapter = deps.adapters[proposal.kind]
+  const adapter = adapterOf(deps, proposal.kind)
   if (!adapter) return fail("no-adapter", `no adapter for ${proposal.kind}; the change stays pending`)
   let snapshot: Snapshot
   try {
@@ -138,7 +149,7 @@ export function applyProposal(id: string, by: "person" | "auto", deps: ApplyDeps
 }
 
 async function restoreNow(proposal: Proposal, reason: string, deps: ApplyDeps): Promise<EngineResult> {
-  const adapter = deps.adapters[proposal.kind]
+  const adapter = adapterOf(deps, proposal.kind)
   if (!adapter) return fail("no-adapter", `no adapter for ${proposal.kind}`)
   try {
     await adapter.restore(proposal, proposal.snapshot)

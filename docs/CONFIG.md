@@ -157,6 +157,7 @@ Sensitive paths (`SENSITIVE_CONFIG_PATHS` in `core/config.ts`; a path covers its
 | `modules.guard`, `guard` | turns the guard off or changes its allow, deny and ask rules |
 | `modules.advisor`, `advisor` | turns the permission advisor off or changes its decisions and auto-apply |
 | `modules.tempAccess` | turns off the temp-directory rule |
+| `modules.hexTuning`, `hexTuning` | your dictations are private: the module reads them and sends short clips to the model in `hexTuning.transcriber` (see [HEX.md](HEX.md)) |
 | `modules.endpoints`, `modules.automations` | exposes tunnels, webhooks and event automations |
 | `modules.events`, `events.server` | exposes the event and callback endpoint and its public URL |
 | `events.tools` | lets external callers run OpenCode tools (RPC `tools.run`) |
@@ -202,6 +203,7 @@ Each module has exactly one switch, under `modules`:
 | `agentRequest` | on (sends `agents.<x>.request` headers and body, which OpenCode 2.x drops, see [AGENT-REQUEST.md](AGENT-REQUEST.md)) |
 | `idleCompact` | on since 2.5.0-beta.1, mode `hold` (prepares the summary of idle top-level sessions, see [Idle compact](#idle-compact)) |
 | `memorySync` | **off** (keeps the wiki in a git repo shared with other machines; needs `memorySync.repo`, sensitive key, see [MEMORY-SYNC.md](MEMORY-SYNC.md)) |
+| `hexTuning` | **off** (learns vocabulary for the Hex dictation app from its saved recordings; needs `hexTuning.transcriber`, sensitive keys, see [HEX.md](HEX.md)) |
 | `plan` | **on** since 2.0; `false` turns it off (task list kept by code from the swarm's delegations, see [Plan](#plan)) |
 | `ui` | **off** (text, the `apex-ui` RPC namespace and OpenCode forms for decisions, see [UI](#ui)) |
 | `swarm` | **on** since 1.6.0; `false` turns it off (build as orchestrator plus specialist subagents with model tiers, see [SWARM.md](SWARM.md)) |

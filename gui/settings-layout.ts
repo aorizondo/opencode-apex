@@ -42,6 +42,7 @@ const PLACE: readonly (readonly [string, GroupId])[] = [
   ["advisor.learn.nudge.hidden", "advanced"],
   ["advisor.learn.recall.embeddings.dim", "advanced"],
   ["modules.browser", "advanced"],
+  ["modules.hexTuning", "voice"],
   ["browser.", "advanced"],
   ["usage.", "advanced"],
   ["modules.", "overview"],
@@ -74,6 +75,7 @@ const PLACE: readonly (readonly [string, GroupId])[] = [
   ["plan.", "plan"],
   ["ui.panel.", "plan"],
   ["voice.", "voice"],
+  ["hexTuning.", "voice"],
   ["events.", "automations"],
   ["extras.", "automations"],
   ["shell.", "live"],
@@ -107,6 +109,7 @@ export const COMMON: ReadonlySet<string> = new Set([
   "plan.dependencies", "plan.recite", "plan.bar", "plan.closeCheck", "plan.checks",
   "voice.enabled", "voice.stt.model", "voice.stt.lang", "voice.tts.model", "voice.tts.voice", "voice.tts.speed",
   "voice.call.enabled", "voice.call.model", "voice.call.voice", "voice.call.brain.enabled", "voice.call.silenceSeconds", "voice.call.workMinutes",
+  "modules.hexTuning", "hexTuning.mode", "hexTuning.transcriber",
   "events.routing", "events.tools.enabled", "extras.astGrep.enabled",
   "shell.unbuffer", "shell.liveOutput.autoOpen",
   "maintenance.stuck.mode", "maintenance.stuck.busyWarnMin", "maintenance.stuck.busyActMin", "maintenance.stuck.standalone",
@@ -128,13 +131,14 @@ export const MODULE_DEFAULT_ON: ReadonlySet<string> = new Set(["redact", "cred",
 /** Model keys of the helper agents: pick from the models OpenCode lists, or type `providerID/modelID`, `tier:fast` or a comma-separated fallback list. */
 export const CHAT_MODEL_KEYS: ReadonlySet<string> = new Set([
   "advisor.model", "advisor.librarian.model", "swarm.tiers.orchestrator", "swarm.tiers.fast", "swarm.tiers.specialist",
-  "swarm.tiers.deep", "swarm.tiers.vision", "tour.model", "voice.call.brain.model",
+  "swarm.tiers.deep", "swarm.tiers.vision", "tour.model", "voice.call.brain.model", "hexTuning.model",
 ])
 
 /** Speech and transcription model keys: the picker lists what the `voice.models` RPC returns for the kind. */
 export const VOICE_MODEL_KEYS: Readonly<Record<string, "speech" | "transcription">> = {
   "voice.tts.model": "speech",
   "voice.stt.model": "transcription",
+  "hexTuning.transcriber": "transcription",
 }
 
 /** Text keys that hold a prompt or a paragraph: edited in a multi-line field. */
