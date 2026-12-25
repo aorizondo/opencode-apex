@@ -52,7 +52,7 @@ stays that way (`SENSITIVE_CONFIG_PATHS` is unchanged). Every flipped feature de
 | `voice.enabled`, `voice.call.enabled` | `false` | Needs a voice model the person picks (none chosen = off); the call default is a paid realtime model | paid model, microphone |
 | `voice.stt.model`, `voice.tts.model` | unset | Same: nothing chosen, no button | provider calls |
 | `modules.memorySync` | off | Needs a git repo the person owns; sends the wiki to it | network, third party |
-| `modules.agentRequest` | off | Polyfill for an OpenCode bug (#49550); would double-send once the host fixes it | none |
+| `modules.agentRequest` | on since beta.2 | Sends what OpenCode drops (#49550). Inert without `agents.<id>.request`, and harmless once the host sends it too: headers and body come out the same | the owner, 2026-12-25 |
 | `modules.browser` | off | Deprecated (OpenCode's `browse` replaces it) | Chromium over CDP |
 | `memory.store` | `apex` | `opencode` moves the wiki: out of scope for this beta | a migration |
 | `memory.sources` | `[]` | Paths only the person knows | disk reads |

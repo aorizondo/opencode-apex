@@ -13,6 +13,7 @@ The beta goes to the npm tag `next` (`opencode-apex@next`); `latest` stays on 2.
 | Stuck-agent watcher | `maintenance.stuck.mode: "shadow"` (log only), needed the workbench | `unattended`, gate `open`, `standalone: true`: acts on stuck sessions (note, interrupt and resume, cancel job) | `maintenance.stuck.mode: "shadow"` (or `"off"`) |
 | Workbench | `workbench.enabled: false` | `true` (usage dashboards, plan views, settings page, memory manager; proposals stay `supervised`) | `workbench.enabled: false` |
 | UI module | `modules.ui: false` | `true` | `modules.ui: false` |
+| Agent request headers and body | `modules.agentRequest: false` | `true` (inert without `agents.<id>.request`) | `modules.agentRequest: false` |
 | Agent safe defaults | `swarm.safeDefaults: false` | `true`: swarm agents ask before destructive shell, `external_directory` and writing MCP tools; advisor `timeoutMs` 45000, `conversationMessages` 5, `actions`; `strictLanes` | `swarm.safeDefaults: false` |
 | Compaction model | `swarm.compactionAgent: false` | `true` (fast tier, unless you gave `compaction` a model) | `swarm.compactionAgent: false` |
 | Fan-out | `swarm.fanout.enabled: false` | `true`: `apex_agent`, `apex_worker` (not `apex_llm`) | `swarm.fanout.enabled: false` |
@@ -39,7 +40,7 @@ personal config, never from a repository.
 
 ```jsonc
 {
-  "modules": { "ui": false, "idleCompact": false },
+  "modules": { "ui": false, "idleCompact": false, "agentRequest": false },
   "workbench": { "enabled": false },
   "maintenance": { "stuck": { "mode": "shadow", "gate": "earned", "standalone": false } },
   "swarm": {

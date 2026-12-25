@@ -90,7 +90,7 @@ apex is one plugin with independent modules. Each one can be switched on or off.
 Turn modules on or off in `modules`. That is the only switch: there is no `<module>.enabled`.
 
 ```jsonc
-"modules": { "redact": true, "cred": true, "extras": true, "agentRequest": false, "swarm": true, "plan": true, "ui": false, "idleCompact": false, "memorySync": false, "events": true, "advisor": true, "guard": true, "browser": false, "tempAccess": true, "endpoints": true, "automations": true }
+"modules": { "redact": true, "cred": true, "extras": true, "agentRequest": true, "swarm": true, "plan": true, "ui": false, "idleCompact": false, "memorySync": false, "events": true, "advisor": true, "guard": true, "browser": false, "tempAccess": true, "endpoints": true, "automations": true }
 ```
 
 ## Requirements

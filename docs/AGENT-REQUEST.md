@@ -7,7 +7,7 @@ proposed in [#68039](https://github.com/anomalyco/opencode/pull/68039). Until Op
 module sends them.
 
 ```jsonc
-"modules": { "agentRequest": true }   // off by default
+"modules": { "agentRequest": false }   // on by default since 2.5; it does nothing until an agent has a `request`
 ```
 
 ```jsonc

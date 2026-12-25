@@ -5,6 +5,12 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+### Changed (new defaults)
+- **`modules.agentRequest` on**: the headers and body you set per agent (`agents.<id>.request`) reach the provider without turning anything on. It does nothing when no agent has a `request`, and no harm when OpenCode sends them itself. Back to 2.4: `modules.agentRequest: false`.
+
+### Fixed
+- The Desktop settings page showed `modules.ui` and `modules.idleCompact` as off by default, as in 2.4. Its list of modules that are on is now checked against the code by a test.
+
 ## [2.5.0-beta.1] — 2026-12-25
 
 First beta of 2.5: installing the plugin is enough. What was built opt-in during 2.4.x is on by default, with no extra settings. A key you wrote keeps your value. [docs/MIGRATION-2.5.md](docs/MIGRATION-2.5.md) has the table, how to go back to 2.4 for each item and one block that restores all of it; [docs/design/DEFAULTS-2.5.md](docs/design/DEFAULTS-2.5.md) has every key with its cost and why it is on or off. Published to npm as `next`.

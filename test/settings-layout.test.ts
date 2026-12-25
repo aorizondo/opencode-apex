@@ -4,6 +4,7 @@
  * common keys exist, the groups split into common and advanced, staged changes, the overview and the Spanish
  * and English search. Run: bun test/settings-layout.test.ts
  */
+import { readFileSync } from "node:fs"
 import { settingsSchemaEntries } from "../core/settings-schema.js"
 import { COMMON, GROUPS, JSON_KEYS, LONG_TEXT_KEYS, CHAT_MODEL_KEYS, VOICE_MODEL_KEYS, MODULE_DEFAULT_ON, placeOf } from "../gui/settings-layout.js"
 import { GROUP_TEXT, KEY_TEXT, helpOf, localeOf, titleOf, word } from "../gui/settings-text.js"
@@ -109,6 +110,13 @@ console.log("controls")
   check("a model key takes one model as text", JSON.stringify((changeFor(row("swarm.tiers.fast"), "a/b") as any).change.value) === '"a/b"')
   check("JSON that does not parse is refused", !changeFor(row("agents"), "{nope").ok)
   check("a number beyond its limits is refused", !changeFor(row("voice.call.silenceSeconds"), "5000").ok)
+}
+
+console.log("module defaults")
+{
+  const source = readFileSync(new URL("../index.ts", import.meta.url), "utf8")
+  const on = new Set([...source.matchAll(/modules\?\.(\w+) \?\? (true|false)/g)].filter((m) => m[2] === "true").map((m) => m[1]!))
+  check("the page shows as on exactly the modules index.ts turns on by default", on.size > 5 && on.size === MODULE_DEFAULT_ON.size && [...on].every((name) => MODULE_DEFAULT_ON.has(name)), [...on])
 }
 
 console.log("staged changes")

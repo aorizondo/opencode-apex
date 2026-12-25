@@ -6,7 +6,7 @@
  * - cred: apex manages the credential KDBX (single writer; apex_cred_* tools, headless capture,
  *   redaction of its secrets, credentials.changed)
  * - extras: injects MCP servers into OpenCode's config (ast-grep-edit-mcp, any other)
- * - agentRequest: (opt-in) sends agents.<name>.request headers/body, which OpenCode 2.x ignores
+ * - agentRequest: sends agents.<name>.request headers/body, which OpenCode 2.x ignores
  * - swarm: (opt-in) build as orchestrator plus specialist subagents, each with its model tier
  * - events: RPC event ingestion (callbacks/webhooks), subscriptions, delivery, tools.run
  * - advisor: allow/deny permission decisions via a dedicated agent + side session
@@ -324,7 +324,7 @@ export default Plugin.define({
 
       // Opt-in: envía agents.<x>.request (headers/body), que OpenCode 2.x acepta y no envía
       // (anomalyco/opencode#49550). Retirar cuando OpenCode lo haga solo.
-      if (validatedConfig.modules?.agentRequest ?? false) {
+      if (validatedConfig.modules?.agentRequest ?? true) {
         yield* isolate("agentRequest", registerAgentRequest(ctx))
       }
 
@@ -466,7 +466,7 @@ export default Plugin.define({
           redact: moduleConfigs.redact.enabled,
           cred: moduleConfigs.cred.enabled,
           extras: validatedConfig.modules?.extras ?? true,
-          agentRequest: validatedConfig.modules?.agentRequest ?? false,
+          agentRequest: validatedConfig.modules?.agentRequest ?? true,
           swarm: swarmOn,
           plan: planOn,
           idleCompact: validatedConfig.modules?.idleCompact ?? true,

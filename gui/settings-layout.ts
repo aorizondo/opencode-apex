@@ -113,9 +113,7 @@ export const RETIRED: ReadonlySet<string> = new Set(["cred.mobile.allowTyped", "
 export const isRetired = (path: string): boolean => RETIRED.has(path) || path.startsWith("browser.")
 
 /** What a module does when its key is not set (index.ts: `modules.x ?? default`). */
-export const MODULE_DEFAULT_ON: ReadonlySet<string> = new Set([
-  "redact", "cred", "extras", "swarm", "plan", "events", "advisor", "guard", "tempAccess", "endpoints", "automations",
-])
+export const MODULE_DEFAULT_ON: ReadonlySet<string> = new Set(["redact", "cred", "extras", "swarm", "plan", "events", "advisor", "guard", "tempAccess", "endpoints", "automations", "agentRequest", "idleCompact", "ui"])
 
 /** Model keys of the helper agents: pick from the models OpenCode lists, or type `providerID/modelID`, `tier:fast` or a comma-separated fallback list. */
 export const CHAT_MODEL_KEYS: ReadonlySet<string> = new Set([
