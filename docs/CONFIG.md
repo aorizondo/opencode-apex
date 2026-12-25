@@ -672,6 +672,8 @@ ignored with a warning.
 | `voice.call.model` | `"openai/gpt-realtime-2.1"` | **Global config only.** The voice model, `providerID/modelID`, declared in `opencode.json` with a `realtime` protocol (`openai-realtime` or `openai-live`). The daemon reads its `settings.baseURL` and `headers.Authorization` from that file; the key is never in apex's config and never reaches the window. |
 | `voice.call.voice` | unset | Voice name the server takes. |
 | `voice.call.instructions` | unset | Extra instructions after apex's own. |
+| `voice.call.silenceSeconds` | `30` | Silence after which the call asks whether you are there; the same time later it warns, and up to 15 seconds after that it hangs up. `0`: never. |
+| `voice.call.workMinutes` | `5` | Minutes with work under way and nobody talking after which the call hangs up; the work goes on in the session. `0`: never. |
 | `voice.call.source` | unset | **Global config only.** Microphone source (`pactl list short sources`), used as it is. Unset: the default one, with echo cancellation during the call. |
 | `voice.maxSeconds` | `60` | Longest dictation clip. The daemon's request size caps clips at 24 s, so higher values are clamped. |
 | `notifications.quietAgents` | `["apex-advisor", "apex-librarian"]` | **Global config only.** Agents whose sessions send no push (attention notices still go out). Their sessions are not archived; only apex's own advisor and librarian sessions are archived after their pass. |

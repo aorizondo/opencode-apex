@@ -316,6 +316,8 @@ const DESCRIPTIONS: Record<string, string> = {
   "voice.call.model": "Voice model of the call as providerID/modelID, e.g. openai/gpt-realtime-2.1 or openai/gpt-live-1.1; apex reads its URL and key from that model's entry in opencode.json (global config only)",
   "voice.call.voice": "Voice name the call's server takes (unset: the server's default)",
   "voice.call.instructions": "Extra instructions for the call's voice model, after apex's own",
+  "voice.call.silenceSeconds": "Silence after which the call asks whether you are still there; then it warns and hangs up, so a forgotten call does not go on spending (0: never)",
+  "voice.call.workMinutes": "Minutes with work under way and nobody talking after which the call hangs up and leaves the work running (0: never)",
   "voice.call.source": "Microphone source of the call (a PulseAudio/PipeWire source name, e.g. an echo-cancel source); unset: the default source (global config only)",
   "voice.maxSeconds": "Longest recording sent to a speech engine, in seconds",
 }

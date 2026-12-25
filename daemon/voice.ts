@@ -231,7 +231,7 @@ async function serverCallConfig(): Promise<CallConfig> {
   if (callSource && callSource.until > Date.now()) return callSource.value
   const { config } = await loadApexConfig({ projectDir: homedir(), home: homedir(), env: process.env })
   const call = config.voice.call
-  const value: CallConfig = { enabled: config.voice.enabled && call.enabled, model: call.model, ...(call.voice ? { voice: call.voice } : {}), ...(call.instructions ? { instructions: call.instructions } : {}), ...(call.source ? { source: call.source } : {}) }
+  const value: CallConfig = { enabled: config.voice.enabled && call.enabled, model: call.model, silenceMs: call.silenceSeconds * 1000, workMs: call.workMinutes * 60_000, ...(call.voice ? { voice: call.voice } : {}), ...(call.instructions ? { instructions: call.instructions } : {}), ...(call.source ? { source: call.source } : {}) }
   callSource = { value, until: Date.now() + CALL_CONFIG_TTL_MS }
   return value
 }

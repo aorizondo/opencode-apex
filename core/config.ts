@@ -1105,6 +1105,10 @@ const callConfigSchema = z.object({
   instructions: z.string().optional(),
   // PulseAudio/PipeWire source for the microphone (unset: the default; an echo-cancel source if you have one).
   source: z.string().optional(),
+  // A forgotten call must not go on spending: after this silence it asks, warns and then hangs up. 0: never.
+  silenceSeconds: z.number().int().min(0).max(1800).default(30),
+  // With work under way and nobody talking for this long, it hangs up and leaves the work running. 0: never.
+  workMinutes: z.number().int().min(0).max(50).default(5),
 })
 
 const voiceConfigSchema = z.object({

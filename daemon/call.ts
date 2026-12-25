@@ -38,7 +38,7 @@ import {
   type CallSnapshot,
   type CallState,
 } from "../core/voice/call.js"
-import { callInstructions, GREETING, startLine } from "../core/voice/spoken.js"
+import { callInstructions, GREETING, longWorkLine, quietLine, startLine } from "../core/voice/spoken.js"
 import type { CallTarget, ResolveResult } from "../core/voice/call-config.js"
 
 /** 40 ms of pcm16 mono 24 kHz. */
@@ -46,6 +46,10 @@ export const FRAME_BYTES = (CALL_RATE * 2 * 40) / 1000
 export const CONNECT_TIMEOUT_MS = 20_000
 /** A microphone with no sound at all for this long is taken for dead. */
 export const SILENT_MIC_MS = 4000
+/** After the warning. */
+const LAST_CHANCE_MS = 15_000
+const BYE_MAX_MS = 10_000
+const STUCK_MS = 120_000
 /** 160 ms: the pop of a Bluetooth microphone lasts 100. */
 const POP_FRAMES = 4
 /** The tone, the greeting and the delay of a Bluetooth output. */
@@ -87,6 +91,10 @@ export interface CallConfig {
   readonly voice?: string
   readonly instructions?: string
   readonly source?: string
+  /** Silence before the call asks whether the person is there (0: never). */
+  readonly silenceMs?: number
+  /** Work under way with nobody talking, before the call hangs up and leaves it running (0: never). */
+  readonly workMs?: number
 }
 
 export interface CallDeps {
@@ -169,6 +177,14 @@ interface Call {
   lastEvent: number
   /** When the audio received so far has finished playing. */
   playUntil: number
+  /** Requests whose answer has not come back. */
+  readonly pending: Set<string>
+  /** When the person last said words (a noise is not words), or got an answer. */
+  lastTalk: number
+  /** How many of the lines for a silent person were said; the last one is the goodbye. */
+  nudges: number
+  /** The goodbye was said: hang up when it has been heard. */
+  bye?: { at: number; error: string; code: string }
 }
 
 /** With no event for this long, a turn that never got its answer (a cough, an empty transcript) stops holding the outbox. */
@@ -269,6 +285,13 @@ export function createCallManager(deps: CallDeps): CallManager {
       case "response-done":
         call.responding = false
         break
+      case "user-text":
+        if (/\p{L}|\p{N}/u.test(event.text)) {
+          call.lastTalk = deps.now()
+          call.nudges = 0
+          call.bye = undefined
+        }
+        break
       case "audio":
         if (!call.dropping && call.audio) {
           const pcm = new Uint8Array(Buffer.from(event.audio, "base64"))
@@ -280,6 +303,7 @@ export function createCallManager(deps: CallDeps): CallManager {
       case "delegation": {
         if (call.seen.has(event.id)) return
         call.seen.add(event.id)
+        call.pending.add(event.id)
         // What the person said since the last delegation, word for word: the model's version (GPT-Live gives none) is only a hint.
         const words = tail(call.state.sinceDelegation, 1200)
         const reading = event.request !== "" && event.request.toLowerCase() !== words.toLowerCase() ? event.request : ""
@@ -326,6 +350,35 @@ export function createCallManager(deps: CallDeps): CallManager {
     if (!talking) call.greetingUntil = deps.now() + GREETING_MS
     if (!talking) say(call, sayMessages(call.target.protocol, null, GREETING))
     deps.trace?.("listening")
+  }
+
+  /** A call left open spends money with nobody on it: ask, warn, say goodbye and hang up. */
+  function checkSilence(call: Call, silenceMs: number, workMs: number): void {
+    if (call.state.connectedAt === undefined) return
+    const now = deps.now()
+    const free = !call.responding && call.outbox.length === 0 && now >= call.playUntil
+    if (call.bye) {
+      // Heard to the end, or the server never said it.
+      if ((free && call.playUntil > call.bye.at) || now - call.bye.at > BYE_MAX_MS) hangup(call, call.bye.error, call.bye.code)
+      return
+    }
+    const goodbye = (line: string, error: string, code: string): void => {
+      call.bye = { at: now, error, code }
+      say(call, sayMessages(call.target.protocol, null, line))
+    }
+    if (call.pending.size > 0) {
+      if (workMs > 0 && now - call.lastTalk > workMs) goodbye(longWorkLine(call.lang), "The call ended to save cost. The work goes on in the session.", "long-work")
+      return
+    }
+    if (silenceMs === 0) return
+    const quiet = now - Math.max(call.lastTalk, call.state.connectedAt, call.playUntil)
+    const over = "The call ended because nobody was talking."
+    // A noise can keep the server "hearing" for ever: past this, hang up without a word.
+    if (quiet > silenceMs * 2 + STUCK_MS) return hangup(call, over, "silence")
+    if (!free || call.state.phase !== "listening" || quiet < (call.nudges === 2 ? Math.min(silenceMs, LAST_CHANCE_MS) : silenceMs)) return
+    const line = quietLine(call.lang, call.nudges, call.state.muted)
+    if (++call.nudges > 2) goodbye(line, over, "silence")
+    else say(call, sayMessages(call.target.protocol, null, line))
   }
 
   function startAudio(call: Call): void {
@@ -422,6 +475,9 @@ export function createCallManager(deps: CallDeps): CallManager {
           asked: undefined,
           lastEvent: deps.now(),
           playUntil: 0,
+          pending: new Set(),
+          lastTalk: deps.now(),
+          nudges: 0,
         }
         const opening = openMessages({ protocol: target.protocol, model: target.model, ...(cfg.voice ? { voice: cfg.voice } : {}), instructions: callInstructions(request.lang, cfg.instructions) })
         current = call
@@ -470,9 +526,10 @@ export function createCallManager(deps: CallDeps): CallManager {
           if (current !== call) return clearInterval(watchdog)
           if (deps.now() - call.lastPoll > WATCHDOG_MS) {
             clearInterval(watchdog)
-            hangup(call, "The call ended: the window stopped asking for it.", "abandoned")
+            return hangup(call, "The call ended: the window stopped asking for it.", "abandoned")
           }
-        }, deps.tickMs ?? 5000)
+          checkSilence(call, cfg.silenceMs ?? 0, cfg.workMs ?? 0)
+        }, deps.tickMs ?? 1000)
         ;(watchdog as { unref?: () => void }).unref?.()
         call.timers.push(watchdog as unknown as ReturnType<typeof setTimeout>)
         return { ok: true }
@@ -510,6 +567,10 @@ export function createCallManager(deps: CallDeps): CallManager {
     result(id, spoken) {
       const call = current
       if (!call || call.state.phase === "ended" || !call.seen.has(id)) return false
+      call.pending.delete(id)
+      call.lastTalk = deps.now()
+      call.nudges = 0
+      call.bye = undefined
       say(call, sayMessages(call.target.protocol, id, spoken))
       return true
     },
