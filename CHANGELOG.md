@@ -5,6 +5,18 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.30] — 2026-12-25
+
+### Added
+- **The brain of a voice call works from anywhere.** On OpenCode 2.6.0 or later with `experimental.no_project` on, its hidden session has no project of its own (a scratch folder, made once per OpenCode process and reused); with the flag off, or on an older server, it keeps using apex's helper folder as before. It stays archived and out of your session list, and it is deleted when the call ends.
+- **Any project.** The brain starts the call knowing your ten most recent projects (name and folder) and can look for any project OpenCode knows (`projects`), not only the folders of recent sessions. `new_session` takes the folder of any of them.
+- **Memory.** At the start the brain is given, in about 2 000 characters, your standing orders, your preferences and what is known about the project of the session you called from; during the call it can search again (`recall`). It is the same wiki, orders and filters that recall uses for normal sessions, redacted the same way; nothing is added when the memory module is off. It is data: it never widens a permission.
+- **Learning from calls.** When a call ends, the librarian gets what you said (marked as machine-transcribed speech, so a misheard word is not stored as a fact), what was decided and what was done. It goes through the same door as other texts (`advisor.learn`): off, or nothing said, and nothing is sent; the same filters, redaction and approval levels apply. No audio is ever kept.
+- **The advisor reviews risky orders only.** An order that sends work (`send`, `new_session`) or allows a permission is checked by code for risk (deletes, overwrites, publishes or deploys, pushes, spends money, credentials, messages to other people, system settings; Spanish and English). If it looks risky, the advisor reviews it once, up to 8 seconds. It says fine: the order goes out. It objects, does not answer or is off: the order is not carried out, the brain tells you why and asks, and the same order goes out only if your next words are a clear yes. In a plan step (nobody spoke) it waits for you. Ordinary orders never wait. The target session's own advisor and permissions still apply afterwards.
+
+### Fixed
+- While a session waited for a permission, the call said it was "on the screen" even when you could answer it aloud. With a brain it now says you can tell it, unless the permission is for the screen only.
+
 ## [2.4.28] — 2026-12-25
 
 ### Added
