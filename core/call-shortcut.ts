@@ -67,6 +67,11 @@ bin=$(find_apex) || fail "apex 2.4.32 or later was not found. Start OpenCode onc
 if [ "\${1:-}" = "--which" ]; then printf '%s\\n' "$bin"; exit 0; fi
 if command -v node >/dev/null 2>&1; then exec node "$bin" "$@"; fi
 if command -v bun >/dev/null 2>&1; then exec bun "$bin" "$@"; fi
+# A desktop shortcut does not read the shell's profile, so version managers and Homebrew are not on its PATH.
+for js in "$(ls -d "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | sort -V | tail -n 1)" "$HOME/.volta/bin/node" "$HOME/.local/share/mise/shims/node" \\
+  "$HOME/.asdf/shims/node" /usr/local/bin/node /opt/homebrew/bin/node /home/linuxbrew/.linuxbrew/bin/node "$HOME/.bun/bin/bun"; do
+  if [ -x "$js" ]; then exec "$js" "$bin" "$@"; fi
+done
 fail "neither node nor bun is installed."
 `
 }

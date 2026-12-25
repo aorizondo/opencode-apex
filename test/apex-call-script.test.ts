@@ -53,7 +53,7 @@ const record = (url: string, pid = process.pid) => writeFileSync(join(state, "op
 function run(args: string[] = [], env: Record<string, string> = {}): Promise<{ code: number | null; out: string; err: string; ms: number }> {
   return new Promise((done) => {
     const began = performance.now()
-    const child = spawn("node", [SCRIPT, ...args], { env: { PATH: `${bins}:/usr/bin`, HOME: root, XDG_STATE_HOME: state, LANG: "es_ES.UTF-8", ...env }, stdio: ["ignore", "pipe", "pipe"] })
+    const child = spawn(Bun.which("node") ?? "node", [SCRIPT, ...args], { env: { PATH: `${bins}:/usr/bin`, HOME: root, XDG_STATE_HOME: state, LANG: "es_ES.UTF-8", ...env }, stdio: ["ignore", "pipe", "pipe"] })
     let out = ""
     let err = ""
     child.stdout.on("data", (c) => (out += c))
