@@ -13,6 +13,8 @@
  *   - `language` is not sent: the OpenAI-compatible speech protocol answers 400 "does not support language".
  */
 
+import type { Upstream } from "./stream.js"
+
 /** How long one part may take before the read ends with a notice. */
 export const SPEECH_TIMEOUT_MS = 60_000
 /** Longest text sent in one request. Above this, text is split at sentence ends. */
@@ -488,6 +490,8 @@ export function speechModelsOf(body: unknown): SpeechModelOption[] {
 export interface SpeechPort {
   /** POST the speech route for one chunk. `null`: the OpenCode server is not reachable. Stops at `signal`. */
   speak(body: SpeechBody, signal: AbortSignal): Promise<{ status: number; bytes: Uint8Array } | null>
+  /** POST the speech route and hand the audio over as it arrives (streaming read-aloud). Absent: no streaming. `null`: not reachable. */
+  stream?(body: SpeechBody, signal: AbortSignal): Promise<Upstream | null>
   /** POST the transcription route for one clip. `null`: the OpenCode server is not reachable (or did not answer in time). */
   transcribe(body: TranscriptionBody): Promise<{ status: number; body: unknown } | null>
   /** GET the speech and transcription models. `null`: not reachable, or the server answered with an error. */

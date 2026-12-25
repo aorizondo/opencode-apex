@@ -74,12 +74,65 @@ export function ttsOn(status: { tts: string }): boolean {
 }
 
 /** A read's start reply (`voice.speak`): its read ID and part count. Undefined for any other reply. */
-export function modelReadOf(out: unknown): { readID: string; parts: number } | undefined {
+export function modelReadOf(out: unknown): { readID: string; parts: number; stream?: unknown } | undefined {
   if (typeof out !== "object" || out === null) return undefined
   const reply = out as Record<string, unknown>
   if (reply.engine !== "model" || typeof reply.readID !== "string" || typeof reply.parts !== "number") return undefined
   if (reply.parts < 1) return undefined
-  return { readID: reply.readID, parts: reply.parts }
+  return { readID: reply.readID, parts: reply.parts, ...(reply.stream === undefined ? {} : { stream: reply.stream }) }
+}
+
+/** Whether the window may play a read as a live stream (`voice.speak` offers `stream: "auto" | "on"`): `auto` only where the player is known to take a URL (Linux, ffplay). */
+export function streamAllowed(offer: unknown, platform: string): boolean {
+  return offer === "on" || (offer === "auto" && platform === "linux")
+}
+
+/** The stream URL of `voice.stream`: loopback http only, nothing else is ever handed to the player. */
+export function streamUrlOf(out: unknown): string | undefined {
+  if (typeof out !== "object" || out === null) return undefined
+  const url = (out as Record<string, unknown>).url
+  return typeof url === "string" && /^http:\/\/127\.0\.0\.1:\d{1,5}\/[\w-]{16,}$/.test(url) ? url : undefined
+}
+
+/** `voice.streamState`: where the sound is, and where the part-by-part path goes on if the stream stopped. */
+export interface StreamState {
+  state: "running" | "done" | "broke"
+  part: number
+  frac: number
+  started: boolean
+  contacted: boolean
+  resume: { part: number; offset: number }
+  /** A quota or rate limit that ended the read (its notice and code). */
+  error?: string
+  code?: string
+}
+
+export function streamStateOf(out: unknown): StreamState | undefined {
+  if (typeof out !== "object" || out === null) return undefined
+  const r = out as Record<string, unknown>
+  const at = typeof r.resume === "object" && r.resume !== null ? (r.resume as Record<string, unknown>) : {}
+  if (r.state !== "running" && r.state !== "done" && r.state !== "broke") return undefined
+  if (typeof r.part !== "number" || typeof at.part !== "number" || typeof at.offset !== "number") return undefined
+  return {
+    state: r.state,
+    part: r.part,
+    frac: typeof r.frac === "number" ? Math.max(0, Math.min(1, r.frac)) : 0,
+    started: r.started === true,
+    contacted: r.contacted === true,
+    resume: { part: at.part, offset: Math.max(0, at.offset) },
+    ...(typeof r.error === "string" ? { error: r.error } : {}),
+    ...(typeof r.code === "string" ? { code: r.code } : {}),
+  }
+}
+
+/** What the window does once the player of a stream has stopped by itself (not paused, not stopped by the person). */
+export type StreamNext = { kind: "done" } | { kind: "notice"; text: string } | { kind: "parts"; part: number; offset: number }
+
+export function streamNext(state: StreamState | undefined, played: boolean, fallbackPart: number): StreamNext {
+  if (!state) return { kind: "parts", part: fallbackPart, offset: 0 }
+  if (state.error && (state.code === "quota" || state.code === "rate-limit")) return { kind: "notice", text: state.error }
+  if (state.state === "done" && played) return { kind: "done" }
+  return { kind: "parts", part: state.resume.part, offset: state.resume.offset }
 }
 
 /** One part of a read (`voice.part`): its audio and MIME, or the reason it has none. */

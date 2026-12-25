@@ -57,24 +57,68 @@ export type ServerBytes = (path: string, body: unknown, signal?: AbortSignal) =>
 /** Cliente binario (POST JSON, respuesta en bytes) para el directorio dado. El signal lo para el llamador. */
 export function serverBytes(directory: string): ServerBytes {
   return async (path, body, signal) => {
-    const endpoint = resolveServerEndpoint({ directory })
-    const password = readServerPassword(endpoint.auth.password)
-    if (!endpoint.baseUrl || !password) return null
-    const separator = path.includes("?") ? "&" : "?"
-    const url = `${endpoint.baseUrl.replace(/\/+$/, "")}${path}${separator}location%5Bdirectory%5D=${encodeURIComponent(directory)}`
+    const response = await postJson(directory, path, body, signal)
+    if (!response) return null
     try {
-      const response = await fetch(url, {
-        method: "POST",
-        headers: {
-          authorization: `Basic ${Buffer.from(`${endpoint.auth.username}:${password}`).toString("base64")}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify(body),
-        signal,
-      })
       return await binaryReply(response)
     } catch {
       return null
+    }
+  }
+}
+
+/** The POST of `serverBytes` and `serverStream`: the reply, not yet read. Null when no server or password, or the call failed. */
+async function postJson(directory: string, path: string, body: unknown, signal?: AbortSignal): Promise<Response | null> {
+  const endpoint = resolveServerEndpoint({ directory })
+  const password = readServerPassword(endpoint.auth.password)
+  if (!endpoint.baseUrl || !password) return null
+  const separator = path.includes("?") ? "&" : "?"
+  const url = `${endpoint.baseUrl.replace(/\/+$/, "")}${path}${separator}location%5Bdirectory%5D=${encodeURIComponent(directory)}`
+  try {
+    return await fetch(url, {
+      method: "POST",
+      headers: {
+        authorization: `Basic ${Buffer.from(`${endpoint.auth.username}:${password}`).toString("base64")}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(body),
+      signal,
+    })
+  } catch {
+    return null
+  }
+}
+
+/** A binary reply as it arrives: the status, the content type, and the body's chunks (read them all, or abort `signal`). */
+export interface ServerStreamReply {
+  status: number
+  type: string
+  chunks: AsyncIterable<Uint8Array>
+}
+
+export type ServerStream = (path: string, body: unknown, signal: AbortSignal) => Promise<ServerStreamReply | null>
+
+/** Like `serverBytes`, but hands over the body chunk by chunk (the speech route streams the audio as the provider makes it). */
+export function serverStream(directory: string): ServerStream {
+  return async (path, body, signal) => {
+    const response = await postJson(directory, path, body, signal)
+    if (!response) return null
+    const reader = response.body?.getReader()
+    return {
+      status: response.status,
+      type: response.headers.get("content-type") ?? "",
+      chunks: (async function* () {
+        if (!reader) return
+        try {
+          for (;;) {
+            const { done, value } = await reader.read()
+            if (done) return
+            if (value.byteLength > 0) yield value
+          }
+        } finally {
+          void reader.cancel().catch(() => {})
+        }
+      })(),
     }
   }
 }
