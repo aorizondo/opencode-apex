@@ -15,6 +15,11 @@
  *     `voice.tts.model` it is `{ audio: null, engine: "none" }`.
  *   - voice.part: `{ readID, index }` → `{ audio: b64, mime }`, one part through the speech route. A part asked again while it
  *     is generated shares that request. The last part frees the read.
+ *   - voice.stream: `{ readID, container? }` → `{ url }`: the read as one live WAV at a one-time loopback URL for the window's player (core/voice/stream.ts),
+ *     the parts joined and asked for ahead. Asked again after a pause it goes on where the playhead stopped. `voice.speak` offers it
+ *     with `stream: "auto" | "on"` (voice.tts.stream) when the speech port can stream and the format can be joined.
+ *   - voice.streamState: `{ readID, played?, end? }` → `{ state, part, frac, started, contacted, resume: { part, offset }, error?, code? }`: where
+ *     the sound is, and where the part-by-part path (voice.part) goes on if the stream stopped (`played`: the player heard all it got; `end`: the stream ends, the read stays).
  *   - voice.stop: `{ readID }` frees a read and aborts its requests. A read also expires after READ_TTL_MS.
  *   - voice.models: the speech and transcription models OpenCode lists, `{ models: [{ ref: "providerID/modelID", name, kind }] }`.
  */
@@ -23,7 +28,7 @@ import { randomUUID } from "node:crypto"
 import type { ApexConfig } from "./config.js"
 import { getCredRedactor } from "./cred.js"
 import type { CredUiPort } from "./cred-ui.js"
-import { serverBytes, serverJson } from "./ui-server.js"
+import { serverBytes, serverJson, serverStream } from "./ui-server.js"
 import { VoiceError, assertPcm16, base64ToBytes, baseLang, bytesToBase64, pcm16ToWav } from "./voice/engine.js"
 import { speakableText, tidyForSpeech, speechLangOf } from "./voice/speakable.js"
 import {
@@ -46,6 +51,7 @@ import {
   type SpeechModelRef,
   type SpeechPort,
 } from "./voice/speech.js"
+import { Relay, StreamSession, type Broke } from "./voice/stream.js"
 import type { EmptyInput, WbHandlers } from "./workbench-rpc.js"
 
 /**
@@ -86,6 +92,16 @@ export interface VoiceStopInput {
   readID?: string
 }
 
+export interface VoiceStreamInput {
+  readID?: string
+  /** `voice.streamState`: the player heard everything it was given (it ended by itself). */
+  played?: boolean
+  /** `voice.stream`: the container the player takes: `caf` (ffplay: starts to sound sooner) or `wav` (default). */
+  container?: string
+  /** `voice.streamState`: the window goes on without the stream (part by part): the stream ends, the read stays. */
+  end?: boolean
+}
+
 type VoiceConfig = ApexConfig["voice"]
 type Reply = Record<string, unknown>
 
@@ -114,6 +130,8 @@ export interface VoiceDeps {
   readonly readTtlMs?: number
   /** The clock of the cooldown after a quota limit (ms). Default Date.now; tests move it. */
   readonly now?: () => number
+  /** Seconds of audio left ahead of the playhead when the next part is asked for (streaming). Default 8; tests shorten it. */
+  readonly streamLeadSeconds?: number
 }
 
 /** Longest text `voice.speak` accepts. */
@@ -166,6 +184,10 @@ interface ReadState {
   readonly consented: Set<string>
   /** Model ref → its limit with a known retry time. */
   readonly cooldown: Map<string, Cooldown>
+  /** The loopback server of the streams. */
+  readonly relay: Relay
+  /** Models whose streaming attempt failed for good (answered 4xx or a format that cannot be joined): not streamed again until the plugin reloads. */
+  readonly noStream: Set<string>
 }
 
 /** A model's limit with a known retry time: it is not asked again before `until` (in memory, per plugin instance). */
@@ -373,6 +395,8 @@ interface Run {
   readonly voice: string | undefined
   readonly instructions: string | undefined
   readonly format: string
+  /** What the stream asks for: voice.tts.format, or `pcm` when it is unset (the audio that can be played while it is made). */
+  readonly streamFormat: string
 }
 
 /** One read: the parts (fixed when it starts), and the requests in flight. */
@@ -388,6 +412,10 @@ interface Read {
   readonly made: Map<number, Promise<Reply>>
   readonly abort: AbortController
   timer?: ReturnType<typeof setTimeout>
+  /** The live stream of this read, once the window asked for it. */
+  stream?: StreamSession
+  /** The quota or rate limit that ended the stream, for the window's notice. */
+  limit?: Reply
 }
 
 function endRead(state: ReadState, readID: string): void {
@@ -395,6 +423,7 @@ function endRead(state: ReadState, readID: string): void {
   if (!read) return
   clearTimeout(read.timer)
   read.abort.abort()
+  if (read.stream) state.relay.drop(read.stream)
   state.reads.delete(readID)
 }
 
@@ -467,13 +496,23 @@ async function speak(deps: VoiceDeps, state: ReadState, input: VoiceSpeakInput |
   if (parts.length === 0) return fail("unsupported", "nothing to read after redaction")
   const readID = addRead(deps, state, {
     directory,
-    run: { ref, model, voice: voiceOf(cfg, input, lang), instructions: cfg.tts.instructions, format: cfg.tts.format },
+    run: { ref, model, voice: voiceOf(cfg, input, lang), instructions: cfg.tts.instructions, format: cfg.tts.format ?? "wav", streamFormat: cfg.tts.format ?? "pcm" },
     lang,
     speed: cfg.tts.speed,
     speeds: cfg.tts.speeds,
     parts,
   })
-  return { engine: "model", readID, parts: parts.length, lang }
+  return { engine: "model", readID, parts: parts.length, lang, ...(streamOffer(deps, state, cfg, ref, directory) ? { stream: cfg.tts.stream ?? "auto" } : {}) }
+}
+
+/** Streaming is offered when it is not turned off, the speech port can stream, the format can be joined (PCM or WAV) and the model did not refuse it before. */
+function streamOffer(deps: VoiceDeps, state: ReadState, cfg: VoiceConfig, ref: string, directory: string): boolean {
+  if (cfg.tts.stream === "off" || state.noStream.has(ref) || !["pcm", "wav", undefined].includes(cfg.tts.format)) return false
+  try {
+    return typeof deps.speech(directory).stream === "function"
+  } catch {
+    return false
+  }
 }
 
 /** The speed of a read: voice.tts.speeds for its language, then voice.tts.speed. Undefined: no speed is sent. */
@@ -531,6 +570,73 @@ async function part(deps: VoiceDeps, state: ReadState, input: VoicePartInput | u
   return plain
 }
 
+/** A stream that stopped before its last part: what the old path needs, and what is remembered about the model. */
+function streamBroke(deps: VoiceDeps, state: ReadState, read: Read, broke: Broke): void {
+  const { run } = read
+  if (broke.reason === "http") {
+    console.warn(`[apex] read-aloud: speech model ${run.ref} answered HTTP ${broke.status} (stream)`)
+    const limit = providerLimitOf(broke.status ?? 0, broke.body ?? new Uint8Array(0))
+    if (limit) {
+      read.limit = limitFail(limit)
+      if (limit.retryMs !== undefined) state.cooldown.set(run.ref, { until: clockOf(deps) + limit.retryMs, code: limit.code, notice: limit.notice })
+    } else if ([400, 404, 415, 422].includes(broke.status ?? 0)) state.noStream.add(run.ref)
+  } else if (broke.reason === "format" && broke.clip) {
+    // The reply is a whole clip of a kind that cannot be joined: it is the part, kept for voice.part (no second request).
+    state.noStream.add(run.ref)
+    const joined = joinSpeech([{ bytes: broke.clip, kind: audioKindOf(broke.clip, run.model.providerID) }])
+    read.made.set(broke.part, Promise.resolve(joined ? { audio: bytesToBase64(joined.bytes), mime: joined.mime } : fail("provider", NOTICE.mixed)))
+  } else console.warn(`[apex] read-aloud: speech model ${run.ref} stream stopped (${broke.reason})`)
+}
+
+/** The read as one live stream: the URL for the window's player. Asked again after a pause, it goes on where the playhead stopped. */
+async function openStream(deps: VoiceDeps, state: ReadState, input: VoiceStreamInput | undefined): Promise<Reply> {
+  const readID = input?.readID ?? ""
+  const read = state.reads.get(readID)
+  if (!read) return fail("gone", "the read has ended")
+  keepRead(deps, state, readID, read)
+  let from = 0
+  if (!read.stream) {
+    let port: SpeechPort
+    try {
+      port = deps.speech(read.directory)
+    } catch {
+      return fail("provider", NOTICE.unreachable)
+    }
+    if (!port.stream) return fail("unsupported", "streaming is not available")
+    const { run } = read
+    const open = port.stream.bind(port)
+    read.stream = new StreamSession({
+      parts: read.parts.length,
+      providerID: run.model.providerID,
+      signal: read.abort.signal,
+      idleMs: deps.speechTimeoutMs ?? SPEECH_TIMEOUT_MS,
+      ...(deps.streamLeadSeconds === undefined ? {} : { leadSeconds: deps.streamLeadSeconds }),
+      open: (index, signal) => open(speechBody({ model: run.model, text: read.parts[index] ?? "", voice: run.voice, speed: speedOf(read), instructions: run.instructions, format: run.streamFormat }), signal),
+      onBroke: (broke) => streamBroke(deps, state, read, broke),
+    })
+  } else {
+    const back = read.stream.resumeByte()
+    if (back === undefined) return fail("unsupported", "the stream cannot go back that far")
+    from = back
+  }
+  return { url: await state.relay.issue(read.stream, from, input?.container === "caf" ? "caf" : "wav") }
+}
+
+async function streamState(deps: VoiceDeps, state: ReadState, input: VoiceStreamInput | undefined): Promise<Reply> {
+  const readID = input?.readID ?? ""
+  const read = state.reads.get(readID)
+  const session = read?.stream
+  if (!read || !session) return fail("gone", "the read has no stream")
+  keepRead(deps, state, readID, read)
+  const reply: Reply = { state: session.state, part: session.where().part, frac: session.fraction(), started: session.started, contacted: session.contacted, resume: session.resume(input?.played === true) }
+  if (session.broke && read.limit) Object.assign(reply, read.limit)
+  if (input?.end) {
+    state.relay.drop(session)
+    read.stream = undefined
+  }
+  return reply
+}
+
 function stop(state: ReadState, input: VoiceStopInput | undefined): Reply {
   const readID = input?.readID ?? ""
   const stopped = state.reads.has(readID)
@@ -540,7 +646,7 @@ function stop(state: ReadState, input: VoiceStopInput | undefined): Reply {
 
 /** Handler map over the given deps. `voiceHandlers()` is this with the live deps. */
 export function createVoiceHandlers(deps: VoiceDeps): WbHandlers {
-  const state: ReadState = { reads: new Map(), consented: new Set(), cooldown: new Map() }
+  const state: ReadState = { reads: new Map(), consented: new Set(), cooldown: new Map(), relay: new Relay(), noStream: new Set() }
   return {
     "voice.status": async (_input: EmptyInput) => {
       const cfg = enabledConfig(deps)
@@ -569,6 +675,20 @@ export function createVoiceHandlers(deps: VoiceDeps): WbHandlers {
         return await part(deps, state, input)
       } catch {
         return fail("provider", "read-aloud part failed")
+      }
+    },
+    "voice.stream": async (input: VoiceStreamInput) => {
+      try {
+        return await openStream(deps, state, input)
+      } catch {
+        return fail("provider", "read-aloud stream failed")
+      }
+    },
+    "voice.streamState": async (input: VoiceStreamInput) => {
+      try {
+        return await streamState(deps, state, input)
+      } catch {
+        return fail("provider", "read-aloud stream failed")
       }
     },
     "voice.stop": async (input: VoiceStopInput) => stop(state, input),
@@ -636,9 +756,13 @@ function livePort(directory: string): SpeechPort {
   const bytes = serverBytes(directory)
   const json = serverJson(directory)
   const slowJson = serverJson(directory, TRANSCRIPTION_TIMEOUT_MS)
+  const streamed = serverStream(directory)
   return {
     async speak(body, signal) {
       return bytes(SPEECH_PATH, body, signal)
+    },
+    async stream(body, signal) {
+      return streamed(SPEECH_PATH, body, signal)
     },
     async transcribe(body) {
       return slowJson("POST", TRANSCRIPTION_PATH, body)

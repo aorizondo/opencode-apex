@@ -24,6 +24,8 @@ import {
   isRpcUnavailable,
   keyedChangeFor,
   listItems,
+  localeOf,
+  helpOf,
   type ListItem,
   MODULE_UI_NOTICE,
   moveCursor,
@@ -42,6 +44,9 @@ type ReviewOutcome = Extract<WriteOutcome, { kind: "review" }>
 
 /** The router page's name (`ui.router.navigate({ type: "plugin", name })`). */
 const PAGE = "apex.settings"
+
+/** The terminal reads the environment language: Spanish for es, else English. */
+const LOCALE = localeOf(process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG)
 
 /** Placeholder of a secret's reference prompt. */
 const REFERENCE_HINT = "env:NAME, {env:NAME}, ${NAME}, file:PATH or {file:PATH}"
@@ -62,11 +67,12 @@ export function setupSettings(ctx: Context): () => void {
     const [scope, setScope] = createSignal<SettingsScope>("global")
     const [rows, setRows] = createSignal<SettingRow[]>([])
     const [filter, setFilter] = createSignal("")
+    const [onlyChanged, setOnlyChanged] = createSignal(false)
     const [cursor, setCursor] = createSignal<string | undefined>(undefined)
     const [notice, setNotice] = createSignal<string | undefined>(undefined)
     const [loadError, setLoadError] = createSignal<string | undefined>(undefined)
 
-    const items = (): ListItem[] => listItems(rows(), filter())
+    const items = (): ListItem[] => listItems(rows(), filter(), LOCALE, onlyChanged())
     /** The key under the cursor, kept when it is still listed. */
     const active = () => moveCursor(items(), cursor(), 0)
     const selected = (): SettingRow | undefined => {
@@ -201,7 +207,7 @@ export function setupSettings(ctx: Context): () => void {
     const askFilter = async () => {
       const text = await ctx.ui.dialog.prompt({
         title: "Filter keys",
-        description: "Every word must match a key's name, description, group or choices. Empty clears it.",
+        description: "Every word must match a key's title, help, name, group or choices. Empty clears it.",
         value: filter(),
       })
       if (text === undefined) return
@@ -241,6 +247,14 @@ export function setupSettings(ctx: Context): () => void {
             setCursor(moveCursor(items(), undefined, 1))
           },
         },
+        {
+          bind: "d",
+          title: "Only changed",
+          run: () => {
+            setOnlyChanged(!onlyChanged())
+            setCursor(moveCursor(items(), undefined, 1))
+          },
+        },
         { bind: "s", title: "Switch scope", run: () => switchScope() },
         { bind: "r", title: "Reload", run: () => void load() },
         { bind: "escape", title: "Back", run: () => ctx.ui.router.navigate({ type: "home" }) },
@@ -252,7 +266,7 @@ export function setupSettings(ctx: Context): () => void {
     return (
       <box flexDirection="column" flexGrow={1} minHeight={0} paddingLeft={2} paddingRight={2} paddingTop={1}>
         <text fg={ctx.theme.text.base} attributes={TextAttributes.BOLD}>
-          {`apex settings · ${scope()}${filter() === "" ? "" : ` · filter: ${filter()}`} · ${rows().length} keys`}
+          {`apex settings · ${scope()}${filter() === "" ? "" : ` · filter: ${filter()}`}${onlyChanged() ? " · only changed" : ""} · ${rows().length} keys`}
         </text>
         <Show when={loadError()}>
           <text fg={ctx.theme.text.feedback.warning.base}>{loadError()}</text>
@@ -267,7 +281,7 @@ export function setupSettings(ctx: Context): () => void {
                   </text>
                 ) : (
                   <text fg={active() === item.row.path ? ctx.theme.text.action.primary.focused : ctx.theme.text.base}>
-                    {`${active() === item.row.path ? "› " : "  "}${rowLine(item.row)}`}
+                    {`${active() === item.row.path ? "› " : "  "}${rowLine(item.row, LOCALE)}`}
                   </text>
                 )
               }
@@ -276,7 +290,7 @@ export function setupSettings(ctx: Context): () => void {
         </scrollbox>
         <Show when={selected()}>
           <text fg={ctx.theme.text.muted} flexShrink={0}>
-            {`${selected()?.description ?? ""}${selected()?.requiresRestart ? " · restart needed" : ""}`}
+            {`${selected() ? helpOf(selected()!, LOCALE) : ""}${selected()?.requiresRestart ? " · restart needed" : ""}`}
           </text>
         </Show>
         <Show when={notice()}>
@@ -285,7 +299,7 @@ export function setupSettings(ctx: Context): () => void {
           </text>
         </Show>
         <text fg={ctx.theme.text.muted} flexShrink={0} paddingTop={1}>
-          ↑↓ key · enter edit · / filter · c clear · s scope · r reload · esc back
+          ↑↓ key · enter edit · / filter · c clear · d only changed · s scope · r reload · esc back
         </text>
       </box>
     )

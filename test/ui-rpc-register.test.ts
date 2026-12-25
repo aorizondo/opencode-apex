@@ -133,8 +133,8 @@ console.log("\n[workbench methods: the switch is off by default, so every method
   const GATED = [
     "usage.summary", "usage.models", "usage.tools", "usage.timeseries", "usage.audit",
     "maint.stuck", "maint.act", "maint.review", "maint.history",
-    "voice.status", "voice.transcribe", "voice.speak", "voice.part", "voice.stop", "voice.models",
-    "call.status", "call.start", "call.state", "call.mute", "call.stop",
+    "voice.status", "voice.transcribe", "voice.speak", "voice.part", "voice.stream", "voice.streamState", "voice.stop", "voice.models",
+    "call.status", "call.start", "call.state", "call.mute", "call.stop", "call.toggle",
     "usage.failures",
     "memory.list", "memory.get", "memory.update", "memory.supersede", "memory.restore", "memory.effect", "memory.label",
     "memory.embeddings.status", "memory.embeddings.eval", "memory.embeddings.remove",

@@ -100,7 +100,7 @@ console.log("workbench keys: inert defaults (WORKBENCH.md §3 Phase 0)")
 {
   const d = apexConfigSchema.parse({})
   check("workbench is on (2.5.0-beta.1), supervised", d.workbench.enabled === true && d.workbench.autonomy === "supervised" && d.workbench.unattendedDailyCap === 3)
-  check("voice is off, no models, wav audio", d.voice.enabled === false && d.voice.stt.model === undefined && d.voice.tts.model === undefined && d.voice.tts.format === "wav" && d.voice.maxSeconds === 60)
+  check("voice is off, no models, no set audio format, streaming auto", d.voice.enabled === false && d.voice.stt.model === undefined && d.voice.tts.model === undefined && d.voice.tts.format === undefined && d.voice.tts.stream === "auto" && d.voice.maxSeconds === 60)
   check("stuck watcher unattended, gate open, standalone (2.5.0-beta.1), thresholds set", d.maintenance.stuck.mode === "unattended" && d.maintenance.stuck.gate === "open" && d.maintenance.stuck.standalone === true && d.maintenance.stuck.busyActMin === 20 && d.maintenance.stuck.maxActionsPerHour === 2)
   check("recall holdout 0 and embeddings off", d.advisor.learn.recall.holdoutPct === 0 && d.advisor.learn.recall.embeddings.mode === "off")
   check("embedding model and dimensions", d.advisor.learn.recall.embeddings.model === "multilingual-e5-small" && d.advisor.learn.recall.embeddings.dim === 384)
@@ -114,7 +114,8 @@ console.log("workbench keys: inert defaults (WORKBENCH.md §3 Phase 0)")
 
 console.log("voice keys (2.4.27): a model OpenCode lists, no engine of apex's own")
 {
-  check("voice.tts.format enum: wav, mp3, opus", JSON.stringify(settingEntry("voice.tts.format")?.values) === JSON.stringify(["wav", "mp3", "opus"]))
+  check("voice.tts.format enum: wav, mp3, opus, pcm", JSON.stringify(settingEntry("voice.tts.format")?.values) === JSON.stringify(["wav", "mp3", "opus", "pcm"]))
+  check("voice.tts.stream enum: auto, on, off", JSON.stringify(settingEntry("voice.tts.stream")?.values) === JSON.stringify(["auto", "on", "off"]))
   check("voice.tts.voices is a record", settingEntry("voice.tts.voices")?.type === "record")
   check("voice.tts.model, speed and instructions are settings", ["voice.tts.model", "voice.tts.speed", "voice.tts.instructions", "voice.tts.linked"].every((p) => settingEntry(p) !== undefined))
   check("the retired keys are not settings", ["voice.stt.engine", "voice.stt.credential", "voice.tts.engine", "voice.tts.credential", "voice.tts.fallback", "voice.tts.rate", "voice.tts.spanglish", "voice.tts.respell", "voice.tts.openai.url", "voice.tts.piper.command"].every((p) => settingEntry(p) === undefined))

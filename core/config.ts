@@ -1063,8 +1063,12 @@ const ttsConfigSchema = z.preprocess(
     speeds: z.record(z.string(), z.number().positive()).optional(),
     // How the speech model should speak (a tone, an accent). Models that take no instructions ignore it.
     instructions: z.string().optional(),
-    // Audio asked from the model. Google's models only answer raw PCM, so the format is not sent to them.
-    format: z.enum(["wav", "mp3", "opus"]).default("wav"),
+    // Audio asked from the model. Google's models only answer raw PCM, so the format is not sent to them. Unset: wav, and pcm when
+    // the read streams (2.4.33: only PCM and WAV can be played while they are made).
+    format: z.enum(["wav", "mp3", "opus", "pcm"]).optional(),
+    // Read-aloud that sounds while the audio is still being made (2.4.33). auto: where the player is known to take a URL (Linux);
+    // on: also on macOS and Windows (tried, with the old path as the fallback); off: each part is played whole.
+    stream: z.enum(["auto", "on", "off"]).default("auto"),
     // Whole sentences per part (core/voice/speech.ts splitSpeechLinkedParts): parts end at sentence ends, a part whose paragraph
     // goes on ends with ",", and a newline is sent as a paragraph break (the model must read it as one).
     linked: z.boolean().default(false),

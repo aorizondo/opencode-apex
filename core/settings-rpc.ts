@@ -41,7 +41,8 @@ export function createSettingsRpc(options: SettingsRpcOptions): SettingsRpcHandl
 
   const handlers: Record<string, (input: any) => Promise<Record<string, unknown>>> = {
     "settings.schema": async () => settings.schema(),
-    "settings.get": async (input) => settings.get(input ?? {}),
+    // The version is the plugin's own: the settings page shows it in its overview.
+    "settings.get": async (input) => ({ ...(await settings.get(input ?? {})), version: options.version }),
     "settings.set": async (input) => settings.set(input ?? {}),
     "settings.confirm": async (input) => settings.confirm(input ?? {}),
     "settings.cancel": async (input) => settings.cancel(input ?? {}),

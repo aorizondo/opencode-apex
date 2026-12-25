@@ -20,6 +20,8 @@ const out = join(root, "dist")
 const SIBLINGS = {
   "../rpc-ui.js": "./rpc-ui.js",
   "../gui/settings-model.js": "./settings-model.js",
+  "./settings-layout": "./settings-layout.js",
+  "./settings-text": "./settings-text.js",
   "../gui/live-output-model.js": "./live-output-model.js",
   "../gui/plan-bar-model.js": "./plan-bar-model.js",
 }
@@ -39,6 +41,8 @@ const jobs = [
   { input: join(here, "tui-wb-memory.tsx"), output: "tui-wb-memory.js", solid: true },
   { input: join(here, "tui-wb-proposals.tsx"), output: "tui-wb-proposals.js", solid: true },
   { input: join(root, "gui", "settings-model.ts"), output: "settings-model.js", solid: false },
+  { input: join(root, "gui", "settings-layout.ts"), output: "settings-layout.js", solid: false },
+  { input: join(root, "gui", "settings-text.ts"), output: "settings-text.js", solid: false },
   { input: join(root, "gui", "live-output-model.ts"), output: "live-output-model.js", solid: false },
   { input: join(root, "gui", "plan-bar-model.ts"), output: "plan-bar-model.js", solid: false },
   { input: join(root, "rpc-ui.ts"), output: "rpc-ui.js", solid: false },
