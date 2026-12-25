@@ -15,12 +15,12 @@ comes with the person's own figures.
 
 | Topic | Decision |
 |---|---|
-| Format | Guided tour run by an agent: command `/apex-tour` + packaged skill `apex-tour`. Prompt and tools, like the rest of apex. |
+| Format | Guided tour run by an agent: command `/apex-tour`, which sends the script itself (`core/tour-script.ts`; it was a packaged skill until 2.4.28). Prompt and tools, like the rest of apex. |
 | Proof | Live demonstrations in the person's environment and figures of what apex has already done for them. |
 | Notice | Once per machine and version, after installing or updating. |
 | Version | Inside 2.0.0, with a "What changed" step for those who update. |
 | Scope now | Design only. |
-| Where it runs (implementation, 2026-12-08) | **Current session.** There is no new-session option: `/apex-tour` loads the skill in the person's session, with their model. `tour.session` does not exist and `tour.model` stays **inert** (documented in `core/config.ts`). |
+| Where it runs (implementation, 2026-12-08) | **Current session.** There is no new-session option: `/apex-tour` sends the script to the person's session, with their model. `tour.session` does not exist and `tour.model` stays **inert** (documented in `core/config.ts`). |
 | Demos (implementation, 2026-12-08) | `tour.demos.webhook` active (`apex_tour_webhook`, with consent; `off` blocks it). `tour.demos.cred` **inert**: the credentials demo is only explained. |
 
 ## Principles
@@ -45,7 +45,7 @@ comes with the person's own figures.
   `/browser-target` in `browser.ts`.
 - Optional argument: the step (`/apex-tour redact`, `/apex-tour news`, `/apex-tour stats`; the Spanish names `novedades` and `cifras` are silent aliases).
 - When run, it prepares the state (modules, version, new install or update, figures) and starts the
-  tour with a message asking to load the `apex-tour` skill.
+  tour with the script as a message (`tourScript` in `core/tour-script.ts`): the rules, then every step, or only the step asked for. A whole tour skips `stats` on a first run and shows `news` only after an update.
 - Where it runs (see "Open questions"):
   - **New session** "apex · tour" with `tier:fast` (recommended): does not dirty the working session
     and does not spend its model, which may be expensive.
@@ -54,9 +54,10 @@ comes with the person's own figures.
   do not watch it (`LEARN.md`), so the fake secret and the demo webhook do not end up in cards or
   proposals.
 
-### Skill `apex-tour`
+### Script (`core/tour-script.ts`)
 
-- `skills/apex-tour/SKILL.md`, registered by `registerSkills` like the package's other skills.
+- Not a skill since 2.4.29: a command that already knows the mode and the step has no use for a skill the model must load first, and the message carries only the step asked for.
+- `test/skills-names.test.ts` checks every tool, command, config key and skill it names against the code.
 - Holds the script: order of steps, what to say (little), which tool to use in each demonstration,
   how to check that it worked and what to do if a module is off.
 - Carries no figures or state: `apex_stats` provides those at the moment.
@@ -65,7 +66,7 @@ comes with the person's own figures.
 
 | Tool | What for |
 |---|---|
-| `apex_stats` | Read only: modules on and off, version, figures per module, model in use per role. Used by the tour and by `/advisor stats` (`LEARN.md`). |
+| `apex_stats` | Read only: modules on and off, version, figures per module, model in use per role. Used by the tour and by `/advisor-stats` (`LEARN.md`). |
 | `apex_tour_probe` | Does nothing. apex puts it at `ask` with its permission hook (as guard does) for the advisor demonstration; it goes before the advisor in the hook order (the real chain is swarm → guard → tempAccess → advisor, in registration order). |
 | `apex_tour_fake_secret` | Two modes. `create`: generates a fake token in a format redact recognizes, stores it in `<tmpdir>/opencode/apex-tour/` and returns its hash. `hash`: receives a value and returns its hash, to show that the tool received the real value even though the model only saw `[SECRET:…]`. |
 
@@ -117,11 +118,11 @@ and names of tools or models, never content. Today only the advisor audit (last 
 | 2. Redact | `apex_tour_fake_secret` (`create`) creates a fake token; the agent reads the file and only sees `[SECRET:…]`; it passes it to `apex_tour_fake_secret` (`hash`), which returns a hash that matches the one in the file: the tool received the real value and the model never saw it | Explained, and it says how to turn it on |
 | 3. Advisor | `apex_tour_probe` asks for permission and the advisor resolves it with a reason, without asking (`decisive: true`, the 2.0.0 default; with `decisive: false` the tour shows the annotation and explains the difference) | The question reaches the person: exactly what the advisor would have saved them |
 | 4. Swarm | A small, read-only question about the project, delegated to `explore` with a fast model; model table per role (`apex_swarm_models`); what only `autoAllow` permits; the plan list (`/apex-plan`) if one is active (`docs/design/PLAN.md`) | Explained; in 2.0 it comes on |
-| 5. Automations (optional) | With consent: `apex_webhook` creates a verified webhook with a 5-minute TTL; the tour's own tool signs and sends the test request (the HMAC secret never goes through the model or `shell`) and the event wakes the agent in this same session; it is deleted when done | Without consent or endpoints: an explained example |
+| 5. Automations (optional) | With consent: `apex_callback_create` (HMAC, public) creates a verified callback; the tour's own tool signs and sends the test request (the HMAC secret never goes through the model or `shell`) and an automation wakes the agent in this same session; both are deleted when done | Without consent or endpoints: an explained example |
 | 6. Credentials (if credential-use is present; 2.1 note: apex's own `apex_cred_*` tools replace it, see docs/CRED.md) | A form with a fake secret that the agent never sees; it is deleted afterwards | Omitted |
 | 7. What's new (only when updating) | Swarm on by default with `autoAllow` (what is now allowed alone and how to go back); advisor with hints, query and related sessions; model failures | — |
 | 8. Your configuration | Modules off, what they would gain with each and what they cost or risk (includes idle compact and guard, which have no demonstration); an OpenCode form with a yes/no per module (`docs/design/UI.md`); changes only with a diff and approval, warning that applying the change asks to reload the plugin or restart the server | — |
-| 9. Close | Where to read more, `/apex-tour <step>`, `/advisor stats` | — |
+| 9. Close | Where to read more, `/apex-tour <step>`, `/advisor-stats` | — |
 
 - **New install**: 0, 2, 3, 4, 5, 6, 8, 9.
 - **Update**: 0, 1, 7, 8, 9; the demonstrations, on request.
@@ -140,8 +141,8 @@ Before "What is this, in plain words":
 - A short recording of the tour (redact, advisor and webhook).
 - "Try it: `/apex-tour`".
 
-Incidentally: the README says apex "ships one" skill and today it ships three (`apex-callbacks`,
-`apex-endpoints`, `apex-swarm-models`); with the tour there will be four.
+Incidentally: since 2.4.29 apex ships six skills (`apex-automation`, `apex-setup`, `opencode-config`, `apex-credentials`,
+`apex-swarm-models`, `apex-fanout`); the tour is no longer one of them.
 
 ## Cost and risks
 

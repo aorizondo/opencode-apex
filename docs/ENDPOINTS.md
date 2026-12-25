@@ -1,6 +1,6 @@
 # Endpoints: OpenTunnel routes and verified webhooks
 
-This module lets agents receive webhooks and publish local ports on public HTTPS URLs. Each one can be temporary (it has a TTL) or permanent. The agent-facing guide is the packaged skill `apex-endpoints`.
+This module lets agents receive webhooks and publish local ports on public HTTPS URLs. Each one can be temporary (it has a TTL) or permanent. The agent-facing guide is the packaged skill `apex-automation`.
 
 ## Architecture
 

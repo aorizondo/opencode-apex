@@ -254,7 +254,7 @@ OpenCode can reach (an MCP server such as Easypanel, the browser tools…).
 
 A webhook is a callback with an **intermediate process**: the external service calls a
 relay over HTTP (n8n, a small daemon), and the relay turns that call into `events.ingest`.
-OpenCode itself does not expose a webhook URL. The `apex-callbacks` skill includes a
+OpenCode itself does not expose a webhook URL. The `apex-automation` skill includes a
 minimal Node relay (token and GitHub signature checks) and an n8n recipe. To receive webhooks
 from the Internet, expose the relay (with its own token), never the OpenCode server. A relay
 behind NAT needs the provider's outbound mode, a tunnel, a reverse connection or a public
@@ -310,7 +310,7 @@ yourself takes precedence and the bridge stays off. Turn it off with
 - `apex_callback_endpoint` — server address, RPC URLs and auth (see above).
 - `apex_set_callback_url` — sets/clears the server's public URL (tunnel/proxy); `null` clears it.
 
-The **`apex-callbacks`** skill ships with the package (`skills/apex-callbacks/SKILL.md`) and
+The **`apex-automation`** skill ships with the package (`skills/apex-automation/SKILL.md`) and
 registers itself wherever apex loads. `SKILL.md` holds the model and the steps. Its
 `references/` cover relay design for any source (`relays.md`), reachability and tunnels
 (`reachability.md`), running on Linux, macOS, Windows or containers (`run-anywhere.md`) and

@@ -18,6 +18,40 @@ All notable changes to `opencode-apex`. Format based on
 - The transcript is made apart from the model's answer and can arrive after the function call: a request now waits for it, at most 1.5 seconds and only while it is not there yet.
 - **A permission is never allowed on the voice model's reading alone.** Each request now carries whether it is the person's own transcribed words; with only the reading, the brain is told so and a permission or a question can only be answered on the screen.
 
+## [2.4.30] — 2026-12-25
+
+### Added
+- **The brain of a voice call works from anywhere.** On OpenCode 2.6.0 or later with `experimental.no_project` on, its hidden session has no project of its own (a scratch folder, made once per OpenCode process and reused); with the flag off, or on an older server, it keeps using apex's helper folder as before. It stays archived and out of your session list, and it is deleted when the call ends.
+- **Any project.** The brain starts the call knowing your ten most recent projects (name and folder) and can look for any project OpenCode knows (`projects`), not only the folders of recent sessions. `new_session` takes the folder of any of them.
+- **Memory.** At the start the brain is given, in about 2 000 characters, your standing orders, your preferences and what is known about the project of the session you called from; during the call it can search again (`recall`). It is the same wiki, orders and filters that recall uses for normal sessions, redacted the same way; nothing is added when the memory module is off. It is data: it never widens a permission.
+- **Learning from calls.** When a call ends, the librarian gets what you said (marked as machine-transcribed speech, so a misheard word is not stored as a fact), what was decided and what was done. It goes through the same door as other texts (`advisor.learn`): off, or nothing said, and nothing is sent; the same filters, redaction and approval levels apply. No audio is ever kept.
+- **The advisor reviews risky orders only.** An order that sends work (`send`, `new_session`) or allows a permission is checked by code for risk (deletes, overwrites, publishes or deploys, pushes, spends money, credentials, messages to other people, system settings; Spanish and English). If it looks risky, the advisor reviews it once, up to 8 seconds. It says fine: the order goes out. It objects, does not answer or is off: the order is not carried out, the brain tells you why and asks, and that exact order, kept by apex, goes out only if your next words are a clear yes. In a plan step (nobody spoke) it waits for you. Ordinary orders never wait. The target session's own advisor and permissions still apply afterwards.
+
+### Fixed
+- The brain sometimes asked something back in plain words instead of its JSON, which counted as no answer, so your words went straight to the session. A question is now said as it is, and other plain words are asked for once more in the right form. If the brain really fails, an order that looks risky is not sent: the call asks you to repeat it.
+- While a session waited for a permission, the call said it was "on the screen" even when you could answer it aloud. With a brain it now says you can tell it, unless the permission is for the screen only.
+
+## [2.4.29] — 2026-12-25
+
+The packaged skills, rewritten to be accurate and short. Six skills now: `apex-automation`, `apex-setup`, `opencode-config`, `apex-credentials`, `apex-swarm-models`, `apex-fanout`. A config that worked on 2.4.28 works the same.
+
+### Added
+- **Skill `apex-setup`**: the agent can diagnose apex (`apex_stats`, `/apex-config`, the log and its failure signs), explain where a setting comes from, tell which opt-in feature to turn on and when, update apex, roll a change back and clean up retired keys. It always shows the exact diff and waits for a yes before writing any config.
+- **Skill `opencode-config`**: advanced `opencode.json`, as a complement to OpenCode's built-in skill `opencode`: custom providers with typed models, `providers` versus `provider`, permission rule order, agents that override plugin agents, experimental flags (a plugin cannot change them), MCP servers. Its main point: OpenCode's file watcher is on by default, so a save reloads the config and the plugins at once in every loaded project. It teaches one atomic write with the final content, a backup first, a syntax check before writing, and the diff and a yes first. Checked against OpenCode v2.6.6; it points to the live schema (`https://opencode.ai/config.json`) and to the built-in skill instead of shipping a copy that would go stale.
+- Both are registered even with `modules.events` off.
+- **A test that keeps the skills honest** (`test/skills-names.test.ts`, in `npm test`): no skill, skill reference or tour script may name a tool, command, config key, skill or file that does not exist, or one that is retired or deprecated outside a "retired" section. The names come from the code (registered tools, the settings schema, the RPC definition, `DEPRECATED_TOOLS`, `RETIRED_CONFIG_KEYS`), not from a list copied by hand. It also checks each `SKILL.md` stays under about 7 KB and that every reference is linked.
+
+### Changed
+- **`apex-callbacks` and `apex-endpoints` are one skill, `apex-automation`**: waking an agent from outside (callbacks, automations and their triggers, scripts and watchers, handshakes) and publishing a local port. The references moved with it (`relays`, `reachability`, `run-anywhere`, `examples`, and a new `tunnels`). They no longer tell you to call the deprecated `apex_callback_endpoint` and `apex_set_callback_url`: a script finds the server in the service record or with `opencode api`, and a public address goes in `events.server.publicUrl`.
+- **`/apex-tour` is no longer a skill.** The command sends the script itself (`core/tour-script.ts`), and a named step sends only that step. The webhook demo now uses `apex_callback_create` (it used the deprecated `apex_webhook`), and the news step lists what changed from 2.0 to 2.4 with the opt-in features marked.
+
+### Fixed
+- The tour's webhook demo tool refused the secret file of a callback (only the old `hook_<id>.secret` name passed); it takes `cb_<id>.secret` now.
+- `apex_stats` and the tour named a command `/advisor stats` that does not exist; it is `/advisor-stats`.
+
+### Removed
+- The skills `apex-callbacks`, `apex-endpoints` and `apex-tour` (see above for what replaces each).
+
 ## [2.4.28] — 2026-12-25
 
 ### Added

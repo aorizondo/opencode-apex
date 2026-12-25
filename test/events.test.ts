@@ -162,10 +162,11 @@ console.log("\nSkills del paquete")
   check("contenido sin frontmatter", parsed.content === "# Cuerpo\n")
   check("sin frontmatter: id como nombre", parseSkillFile("x", "/p", "solo cuerpo").name === "x")
   const skills = loadPackagedSkills()
-  const callbacks = skills.find((s: any) => s.id === "apex-callbacks")
-  check("apex-callbacks viaja con el paquete", !!callbacks && (callbacks.description ?? "").length > 50)
-  check("habla de tools.run y del endpoint", !!callbacks && callbacks.content.includes("tools.run") &&
-    callbacks.content.includes("apex_callback_endpoint"))
+  const callbacks = skills.find((s: any) => s.id === "apex-automation")
+  check("apex-automation viaja con el paquete", !!callbacks && (callbacks.description ?? "").length > 50)
+  check("habla de tools.run y del RPC", !!callbacks && callbacks.content.includes("tools.run") &&
+    callbacks.content.includes("events.ingest"))
+  check("las skills viejas ya no viajan", !skills.some((s: any) => ["apex-callbacks", "apex-endpoints", "apex-tour"].includes(s.id)))
   check("sin listener HTTP", !!callbacks && !callbacks.content.includes("4599"))
   // El agente abre las referencias por ruta relativa a SKILL.md: si una falta, la guía queda rota.
   const referenced = [...new Set((callbacks?.content ?? "").match(/references\/[\w-]+\.md/g) ?? [])]

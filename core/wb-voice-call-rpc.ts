@@ -19,7 +19,8 @@ import { serverJson } from "./ui-server.js"
 import { activeSessions, createBrain, liveBrainServer, type Brain, type Sent, type TurnResult } from "./voice-call-brain.js"
 import { callDaemonPort, type CallDaemonPort } from "./voice-call-client.js"
 import { failureSpeech, lastSaid, messagesOf, progressOf, RESULT_SPEECH_MAX, settled, type CallSnapshot } from "./voice/call.js"
-import { doingOf, fromSession, promptOf, speechOf, WAIT_FIRST_MS, waitGap, waitLine, type Doing } from "./voice/spoken.js"
+import { doingOf, fromSession, promptOf, speechOf, uncheckedLine, WAIT_FIRST_MS, waitGap, waitLine, type Doing } from "./voice/spoken.js"
+import { isRisky } from "./voice/risk.js"
 import { publicTarget, resolveCallTarget, type ResolveResult } from "./voice/call-config.js"
 import { APEX_VERSION } from "./version.js"
 import type { EmptyInput, WbHandlers } from "./workbench-rpc.js"
@@ -115,6 +116,10 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
     const reading = d.request !== "" ? [d.reading, named].filter(Boolean).join("; ") : (d.reading ?? "")
     const turn = call.brain ? await call.brain.turn(request, reading, d.heard !== false).catch(() => null) : null
     if (call.stopped) return
+    if (!turn && call.brain && isRisky(request)) {
+      await tell(call, "result", id, uncheckedLine(call.lang))
+      return
+    }
     if (!turn) {
       const spoken = await follow(call, id, { sessionID: call.sessionID, directory: call.directory, title: "", text: request }, false, reading)
       if (!call.stopped) await deps.daemon.post("result", { id, text: spoken }, false)
@@ -215,7 +220,7 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
           const asks = (await deps.session.waiting?.(sessionID, directory)) === true
           if (!(asks && before !== "permission") && (deps.now() < next || deps.now() < call.quietUntil)) continue
           const doing: Doing = asks ? "permission" : !found ? "queued" : progress.tool === "" ? "thinking" : doingOf(progress.tool)
-          const reply = await deps.daemon.post<{ ok?: boolean }>("progress", { id, text: waitLine(call.lang, doing, said, before) }, false)
+          const reply = await deps.daemon.post<{ ok?: boolean }>("progress", { id, text: waitLine(call.lang, doing, said, before, asks && call.brain?.canAnswer?.(sessionID) === true) }, false)
           if (reply?.ok !== true) continue
           next = deps.now() + waitGap(said) * call.busy
           if (call.busy > 1) call.quietUntil = deps.now() + WAIT_APART_MS

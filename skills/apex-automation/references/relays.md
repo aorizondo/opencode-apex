@@ -32,7 +32,7 @@ Rules that keep a relay out of trouble:
   - Notify on changes, not on every check.
   - Drop what the user sends themselves.
   - After downtime, do not replay a flood. Skip items older than a few minutes, or send one `*.backlog` summary event.
-- **Read the OpenCode URL and password on every call**, from the place `apex_callback_endpoint` named. They change when OpenCode restarts.
+- **Read the OpenCode URL and password on every call**, from the service record (`examples.md`). They change when OpenCode restarts.
 - **Log one line per event**: `type eventID delivered=[…]`. Never log the password, tokens, the sender's secret or full payloads.
 - Give it a **dry-run flag** that prints the normalized event instead of sending it.
 
@@ -41,8 +41,8 @@ Rules that keep a relay out of trouble:
 | Source | Transport | Direction | Resume after a disconnect | Notes |
 | --- | --- | --- | --- | --- |
 | Chat apps with a socket API (Beeper Desktop `/v1/ws`, Discord Gateway, Slack Socket Mode, Home Assistant) | WebSocket | outbound | ids or timestamps you saved | Answer pings; the server closes idle sockets |
-| Your own services, MCP servers that publish a stream (`/events`) | SSE (`text/event-stream`) | outbound | `Last-Event-ID` header | A blank line ends one event; `:` lines are keep-alives |
-| Telegram Bot API `getUpdates`, Matrix `/sync`, many REST APIs | long polling | outbound | `offset`, `since` or `next_batch` token | Simplest to get right |
+| Your own services, MCP servers that publish a stream (`GET /events`) | SSE (`text/event-stream`) | outbound | `Last-Event-ID` header | A blank line ends one event; `:` lines are keep-alives |
+| Telegram Bot API `getUpdates`, Matrix `GET /sync`, many REST APIs | long polling | outbound | `offset`, `since` or `next_batch` token | Simplest to get right |
 | Email | IMAP IDLE (or polling `UID SEARCH`) | outbound | `UIDVALIDITY` + last `UID` | Re-issue IDLE at least every 29 min (RFC 2177); JMAP has push too |
 | Any API with "list since" | polling (watcher) | outbound | timestamp or id | Respect rate limits; poll at the slowest acceptable pace |
 | Queues and brokers (MQTT, Redis Streams, NATS, AMQP, Google Pub/Sub pull, SQS) | consumer | outbound | the broker keeps the offset; ack after delivery | Best for store-and-forward from a public receiver |
@@ -101,7 +101,7 @@ Put them in a per-user state directory: `~/.local/state/<relay>/` on Linux, `~/L
 
 ```
 function runTool(tool, input):
-    reply = POST rpc.toolsRun {"input": {"tool": tool, "input": input, "timeoutMs": 60000}}
+    reply = POST TOOLS_RUN url {"input": {"tool": tool, "input": input, "timeoutMs": 60000}}
     if not reply.output.ok: return error(reply.output.error)   // denied, unknown, MCP down, timeout
     return reply.output.content                                // text; parse it yourself
 
@@ -111,7 +111,7 @@ on message event:
     else:     ingest {type: "message.received", payload: {...event, context: lastLines(details)}}
 ```
 
-- Get the exact tool id by asking the agent for its tool list. MCP tools are `<server>_<tool>`. Try the call by hand with the `curl` from `apex_callback_endpoint.examples.toolsRun` first, and copy its `input`.
+- Get the exact tool id by asking the agent for its tool list. MCP tools are `<server>_<tool>`. Try the call by hand with `curl` first (see `examples.md`), and copy its `input`.
 - `tools.run` executes **one** tool with the permissions of `events.tools.agent` (default `build`):
   - `ask` tools stall because nobody is there to approve, so keep writes out of the relay;
   - `execute` (code mode), `question`, `subagent` and `apex_*` are denied by default;

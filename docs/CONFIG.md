@@ -392,8 +392,9 @@ With `modules.ui` on (design: `docs/design/UI.md`, phases 1–2):
 ## Tour
 
 `/apex-tour` walks you through apex in your own environment: your figures (`apex_stats`), live demos of redaction, the
-advisor and the swarm, an optional webhook demo, and what changed in 2.0. `/apex-tour <step>` teaches one step
-(`redact`, `news`, `stats`). The demos use only a fake secret in OpenCode's temporary directory and a no-op tool
+advisor and the swarm, an optional callback demo, and what changed since 2.0. `/apex-tour <step>` teaches one step
+(`stats`, `redact`, `advisor`, `swarm`, `automations`, `credentials`, `news`, `config`). The command sends the script itself
+(`core/tour-script.ts`); it is no longer a skill. The demos use only a fake secret in OpenCode's temporary directory and a no-op tool
 whose permission goes to the advisor.
 
 ```jsonc
@@ -404,7 +405,7 @@ whose permission goes to the advisor.
   the first idle root session. It logs once per machine and version; no message reaches the session. `false` turns
   it off. The `/apex-tour` command still works and gives the same news on request.
 - `demos.webhook` (default `"ask"`): `"off"` blocks the webhook demo (`apex_tour_webhook`). With `"ask"` the tour asks
-  for consent before creating the 5-minute public URL.
+  for consent before publishing the demo callback URL, which it deletes at the end.
 - `demos.cred`: **inert.** The credentials step is only explained; there is no demo tool.
 - `model`: **inert.** The tour runs in the current session, with that session's model (no separate session).
 - The figures are kept in `<XDG_STATE_HOME>/opencode/apex-stats.json`: counts and names only, never content. Nothing is
@@ -666,6 +667,7 @@ ignored with a warning.
 | `voice.call.turnDetection.silenceMs` | unset | **Global config only.** Silence that ends your turn, 100 to 5000, sent as `silence_duration_ms` with `server_vad`. |
 | `voice.call.brain.enabled` | `true` | **Global config only.** A second, fast model decides what to do with what you say: asks, refuses, rewords, sends it to a session, opens another one, changes a model, answers a permission after your yes, hangs up. It can work with up to 6 sessions at once, chain steps that depend on a result (at most 6 per request) and follow a session that was already running. Off: requests go straight to the session. |
 | `voice.call.brain.model` | `"tier:fast"` | **Global config only.** `tier:<level>`, `providerID/modelID`, or a list in order. |
+| `voice.call.brain.*` (2.4.30) | | No new keys. The brain's session has no project when OpenCode's `experimental.no_project` is on (2.6.0+); it reads your memory (needs `advisor.learn`, which is on by default), asks the advisor about risky orders (needs `modules.advisor`; without it risky orders are held for your yes), and hands the call to the librarian when it ends (`advisor.learn.enabled`). See [WORKBENCH.md](WORKBENCH.md#voice-call). |
 | `voice.call.silenceSeconds` | `30` | Silence after which the call asks whether you are there; the same time later it warns, and up to 15 seconds after that it hangs up. `0`: never. |
 | `voice.call.workMinutes` | `5` | Minutes with work under way and nobody talking after which the call hangs up; the work goes on in the session. `0`: never. |
 | `voice.call.source` | unset | **Global config only.** Microphone source (`pactl list short sources`), used as it is. Unset: the default one, with echo cancellation during the call. |

@@ -1,9 +1,10 @@
 # Copyable examples
 
-Values come from the tools:
+Values:
 - `apex_callback_create` → `url` (callback) and `secretFile` (the sender's secret);
-- `apex_callback_endpoint` → `INGEST` = `rpc.ingest`, `TOOLS_RUN` = `rpc.toolsRun`, `PASSWORD_FILE` = `auth.password.file`.
-  If `auth.password.kind` is `env`, set `OPENCODE_SERVER_PASSWORD` instead.
+- `BASE`, `PASSWORD_FILE`: the service record `<state>/opencode/service.json` (`$XDG_STATE_HOME`, else `~/.local/state`; `service-<channel>.json` on other channels) has `url` and `password`. A fixed address can also be set in `events.server.url`;
+- `INGEST` = `$BASE/api/rpc/apex/events.ingest?location%5Bdirectory%5D=<project dir, URL-encoded>`; `TOOLS_RUN` is the same with `tools.run`. `?directory=` is ignored.
+  When `opencode` is installed, `opencode api post '<path and query>' --data '{"input":{…}}'` finds the server and signs in by itself: use it for a local script that does not need to be portable.
 
 They read the password on every call and never print it. Pick the language the machine already has. The contract is the same everywhere.
 
@@ -15,8 +16,8 @@ Notifies only when a URL goes from up to down, and back:
 #!/bin/sh
 # watch-http.sh — tells apex when a URL goes from up to down (and when it recovers).
 TARGET="https://my-server.example.com/health"
-INGEST='<rpc.ingest>'
-PASSWORD_FILE='<auth.password.file>'
+INGEST='<BASE>/api/rpc/apex/events.ingest?location%5Bdirectory%5D=<project dir, encoded>'
+PASSWORD_FILE='<state>/opencode/service.json'
 pw() { sed -n 's/.*"password" *: *"\([^"]*\)".*/\1/p' "$PASSWORD_FILE"; }   # env kind: printf %s "$OPENCODE_SERVER_PASSWORD"
 STATE="$HOME/.local/state/apex-watch/$(printf %s "$TARGET" | cksum | cut -d' ' -f1)"
 mkdir -p "$(dirname "$STATE")"
@@ -43,7 +44,7 @@ Automation side: `trigger: { type: "event", server: "apex", event: "apex.event",
 **With an OpenCode or MCP tool as the check** (`tools.run`, needs `jq`):
 
 ```sh
-TOOLS_RUN='<rpc.toolsRun>'
+TOOLS_RUN='<BASE>/api/rpc/apex/tools.run?location%5Bdirectory%5D=<project dir, encoded>'
 out=$(curl -sS --max-time 150 -X POST "$TOOLS_RUN" -u "opencode:$(pw)" \
   -H 'content-type: application/json' \
   -d '{"input":{"tool":"<exact tool id, e.g. easypanel_list_services>","input":{ },"timeoutMs":60000}}')
@@ -65,8 +66,8 @@ import base64, hashlib, json, os, pathlib, sys, time, urllib.request
 
 STREAM = os.environ["STREAM_URL"]                      # the source's text/event-stream endpoint
 STREAM_TOKEN = os.environ.get("STREAM_TOKEN", "")      # its own credential, if any
-INGEST = os.environ["INGEST"]                          # rpc.ingest
-PASSWORD_FILE = os.environ.get("PASSWORD_FILE")        # auth.password.file (or OPENCODE_SERVER_PASSWORD)
+INGEST = os.environ["INGEST"]                          # the INGEST url above
+PASSWORD_FILE = os.environ.get("PASSWORD_FILE")        # the service record (or OPENCODE_SERVER_PASSWORD)
 SOURCE = os.environ.get("SOURCE", "sse")
 STATE = pathlib.Path(os.environ.get("STATE_DIR", pathlib.Path.home() / ".local" / "state" / "sse-relay"))
 DRY_RUN = os.environ.get("DRY_RUN") == "1"
@@ -232,8 +233,8 @@ createServer(async (req, res) => {
 ## 4. Ingest from PowerShell (Windows PowerShell 5.1 and PowerShell 7) → events.ingest
 
 ```powershell
-$ingest = '<rpc.ingest>'
-$pwFile = '<auth.password.file>'
+$ingest = '<BASE>/api/rpc/apex/events.ingest?location%5Bdirectory%5D=<project dir, encoded>'
+$pwFile = '<state>\opencode\service.json'
 $pw     = (Get-Content -Raw $pwFile | ConvertFrom-Json).password      # env kind: $env:OPENCODE_SERVER_PASSWORD
 $auth   = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("opencode:$pw"))
 $event  = @{ input = @{
@@ -251,10 +252,10 @@ $reply = Invoke-RestMethod -Method Post -Uri $ingest -Headers @{ Authorization =
 
 Use a *Webhook* node, then an *HTTP Request* node that delivers the call:
 - **To a callback** (apex stores it until read): `POST <callback url>` with header `X-Apex-Token` set from the callback secret, a credential you store in n8n as the sender's own secret. Body: the original payload.
-- **To events.ingest**: `POST <rpc.ingest>` with Basic auth (credential `opencode` + password) and this body:
+- **To events.ingest**: `POST <INGEST url>` with Basic auth (credential `opencode` + password) and this body:
 
 ```
 {"input":{"source":"github","type":"{{$json.headers['x-github-event']}}","eventID":"github:{{$json.headers['x-github-delivery']}}","payload":{{JSON.stringify($json.body)}}}}
 ```
 
-If n8n runs on another machine, it cannot reach OpenCode's loopback. Either turn on OpenCode's remote access and use `publicRpc.ingest` from `apex_callback_endpoint` (`reachability.md`, last section), or let n8n store events while a local relay pulls them (`reachability.md`, option D).
+If n8n runs on another machine, it cannot reach OpenCode's loopback. Either turn on OpenCode's remote access and use the public INGEST url (`reachability.md`, last section), or let n8n store events while a local relay pulls them (`reachability.md`, option D).
