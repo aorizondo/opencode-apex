@@ -5,6 +5,16 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.28] — 2026-12-25
+
+### Added
+- **The brain of a voice call directs several sessions at once.** It gives work to up to 6 sessions at the same time and knows which ones are working. When more than one is involved, each result says which session it comes from. It gets your recent sessions when the call starts, so you can name them.
+- **Work in steps**: "change the field in the API and, when it is done, have the web adapt". The result of a step goes back to the brain, which sends the next one or stops and tells you what failed. At most 6 steps in a row after one request. No permission or question is ever answered in a step, because nobody has spoken. If you hang up, the steps left go on in silence.
+- **Follow a session that is already working**: "tell me when the docs one ends". Nothing is sent to it.
+
+### Fixed
+- A job of more than 40 messages lost sight of its request, and the call could wait up to 30 minutes without reading the result out.
+
 ## [2.4.27] — 2026-12-24
 
 ### Changed
