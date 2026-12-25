@@ -402,7 +402,7 @@ check("screen only: it still says the screen alone", !/decírmelo/.test(waitLine
   const out = await r.brain.turn("sí, dale", "yes", false)
   check("a yes that is only the model's reading allows nothing", r.log.length === 0, r.log)
   check("the brain is told it was not the person's words and must send them to the screen", r.prompts[2]!.includes("did not come through") && r.prompts[3]!.includes("on the screen") && out?.say.includes("pantalla") === true, r.prompts)
-  const heard = rig([OPEN, '{"say":"Quiere borrar dist. ¿Lo permito?"}', ALLOW])
+  const heard = rig([OPEN, '{"say":"Quiere borrar dist. ¿Lo permito?"}', ALLOW], { review: async () => ({ ok: true, reason: "" }) })
   heard.asks.permissions = [{ id: "p1", sessionID: "ses_1", line: "shell: rm -rf dist" }]
   await heard.brain.asks("ses_1")
   await heard.brain.turn("sí, dale", "", true)
