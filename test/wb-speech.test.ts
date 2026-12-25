@@ -58,14 +58,14 @@ console.log("\n## Model reference")
 console.log("\n## Request body per provider")
 {
   const model = { providerID: "google", id: "gemini-3.8-flash-lite-tts" }
-  check("google: no format, no language, even when asked", JSON.stringify(speechBody({ model, text: "hola", language: "es" })) === JSON.stringify({ model, text: "hola" }))
-  check("google: voice, speed and instructions when set", JSON.stringify(speechBody({ model, text: "hola", voice: "Kore", speed: 0.9, instructions: "calm" })) === JSON.stringify({ model, text: "hola", voice: "Kore", speed: 0.9, instructions: "calm" }))
+  check("google: no format, even when one is set (it only answers raw PCM)", JSON.stringify(speechBody({ model, text: "hola", format: "mp3" })) === JSON.stringify({ model, text: "hola" }))
+  check("google: voice, speed and instructions when set", JSON.stringify(speechBody({ model, text: "hola", format: "wav", voice: "Kore", speed: 0.9, instructions: "calm" })) === JSON.stringify({ model, text: "hola", voice: "Kore", speed: 0.9, instructions: "calm" }))
 }
 {
   const model = { providerID: "opencode", id: "kokoro-82m" }
-  check("other provider: format wav", JSON.stringify(speechBody({ model, text: "hola" })) === JSON.stringify({ model, text: "hola", format: "wav" }))
-  check("other provider: language when the person asked for one", JSON.stringify(speechBody({ model, text: "hola", language: "es" })) === JSON.stringify({ model, text: "hola", format: "wav", language: "es" }))
-  check("other provider: speed only when set", speechBody({ model, text: "x", speed: 1 }).speed === 1 && !("speed" in speechBody({ model, text: "x" })))
+  check("other provider: the configured format", JSON.stringify(speechBody({ model, text: "hola", format: "wav" })) === JSON.stringify({ model, text: "hola", format: "wav" }) && speechBody({ model, text: "hola", format: "mp3" }).format === "mp3")
+  check("no provider gets a language (the OpenAI-compatible speech route refuses it)", !("language" in speechBody({ model, text: "hola", format: "wav" })))
+  check("other provider: speed only when set", speechBody({ model, text: "x", format: "wav", speed: 1 }).speed === 1 && !("speed" in speechBody({ model, text: "x", format: "wav" })))
 }
 
 console.log("\n## Audio kind by magic bytes")
@@ -155,17 +155,20 @@ console.log("\n## Model list")
     location: {},
     data: [
       { id: "gemini-3.8-flash-lite-tts", providerID: "google", name: "Gemini 3.8 Flash Lite TTS", type: "speech" },
-      { id: "kokoro-82m", providerID: "opencode" },
-      { id: "chat-model", providerID: "opencode", type: "chat" },
+      { id: "kokoro-82m", providerID: "opencode", type: "speech" },
+      { id: "whisper-large-v3-turbo", providerID: "groq", name: "Whisper Turbo", type: "transcription" },
+      { id: "chat-model", providerID: "opencode" },
+      { id: "image-model", providerID: "opencode", type: "image" },
       { providerID: "x" },
       { id: "", providerID: "x" },
     ],
   })
   check("models: data array mapped to ref and name", JSON.stringify(listed) === JSON.stringify([
-    { ref: "google/gemini-3.8-flash-lite-tts", name: "Gemini 3.8 Flash Lite TTS" },
-    { ref: "opencode/kokoro-82m", name: "kokoro-82m" },
+    { ref: "google/gemini-3.8-flash-lite-tts", name: "Gemini 3.8 Flash Lite TTS", kind: "speech" },
+    { ref: "opencode/kokoro-82m", name: "kokoro-82m", kind: "speech" },
+    { ref: "groq/whisper-large-v3-turbo", name: "Whisper Turbo", kind: "transcription" },
   ]), JSON.stringify(listed))
-  check("models: a bare array works too", speechModelsOf([{ id: "a", providerID: "p", name: "A" }])[0]?.ref === "p/a")
+  check("models: a bare array works too", speechModelsOf([{ id: "a", providerID: "p", name: "A", type: "speech" }])[0]?.ref === "p/a")
   check("models: anything else is an empty list", speechModelsOf(null).length === 0 && speechModelsOf("x").length === 0)
 }
 
@@ -173,17 +176,13 @@ console.log("\n## voice.models RPC")
 {
   const deps = (listed: unknown): VoiceDeps => ({
     config: () => undefined,
-    hasKey: () => false,
-    readKey: () => undefined,
     approve: async () => "denied",
-    daemon: {
-      transcribe: async () => ({ error: "unused", code: "unsupported" }),
-      localStatus: async () => ({ state: "unknown", bytes: 0, totalBytes: 0, message: "" }),
-      piperSpeak: async () => ({ error: "unused", code: "unsupported" }),
-    },
     redactor: () => null,
     speech: () => ({
       async speak() {
+        return null
+      },
+      async transcribe() {
         return null
       },
       async models() {
@@ -192,7 +191,7 @@ console.log("\n## voice.models RPC")
     }),
   })
   const ok = await createVoiceHandlers(deps({ data: [{ id: "gemini-3.8-flash-tts", providerID: "google", name: "Gemini Flash TTS", type: "speech" }] }))["voice.models"]!({})
-  check("voice.models: answers the mapped list", JSON.stringify(ok) === JSON.stringify({ models: [{ ref: "google/gemini-3.8-flash-tts", name: "Gemini Flash TTS" }] }), JSON.stringify(ok))
+  check("voice.models: answers the mapped list", JSON.stringify(ok) === JSON.stringify({ models: [{ ref: "google/gemini-3.8-flash-tts", name: "Gemini Flash TTS", kind: "speech" }] }), JSON.stringify(ok))
   const down = (await createVoiceHandlers(deps(null))["voice.models"]!({})) as Record<string, unknown>
   check("voice.models: server not reachable → a provider error, no list", down.code === "provider" && typeof down.error === "string" && !Array.isArray(down))
 }

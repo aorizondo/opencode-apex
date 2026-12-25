@@ -3,56 +3,6 @@
  * gui/ as-is (gui/README.md). Test: test/wb-voice-model.test.ts.
  */
 
-/** The fields of an `Audio.VoicesAsync` entry that the voice choice needs. */
-export interface SystemVoice {
-  id: string
-  locale: string
-}
-
-/**
- * Whether Desktop's `Audio.SpeakAsync` takes this voice id. It refuses an id that is empty, longer than 128
- * characters, starts with "-", holds "..", "/", "\", "?" or a control character, and then answers false at once
- * (OpenCode 2.6.6 plugin-runtime audio/native.rs `validate_voice`).
- */
-export function voiceAccepted(id: string): boolean {
-  const v = id.trim()
-  if (v === "" || v.length > 128 || v.startsWith("-") || v.includes("..")) return false
-  for (const c of v) {
-    const code = c.charCodeAt(0)
-    if (c === "/" || c === "\\" || c === "?" || code < 32 || code === 127) return false
-  }
-  return true
-}
-
-/**
- * The voice to pass for `language` ("es" or "en"), or undefined for the platform default. On Linux without
- * speech-dispatcher, Desktop lists espeak-ng voices by file ("roa/es"), an id its own SpeakAsync refuses: then the
- * voice's language ("es") is passed, which espeak-ng takes with -v.
- */
-export function pickSystemVoice(voices: readonly SystemVoice[], language: string | undefined): string | undefined {
-  if (language !== "es" && language !== "en") return undefined
-  const voice = voices.find((v) => typeof v.locale === "string" && v.locale.toLowerCase().startsWith(language))
-  if (!voice) return undefined
-  if (voiceAccepted(voice.id)) return voice.id
-  const lang = voice.locale.split(/[-_]/)[0]?.toLowerCase() ?? ""
-  return voiceAccepted(lang) ? lang : undefined
-}
-
-/** The options of `Audio.SpeakAsync` (OpenCode 2.6.6 typings: `AudioSpeakOptions`). */
-export interface SpeakOptions {
-  voice?: string
-  /** Speech rate multiplier, 1 is the platform's normal speed (voice.tts.rate). */
-  rate?: number
-}
-
-/** The options to pass: only the fields that are set, or undefined when neither is. */
-export function speakOptions(voice: string | undefined, rate: number | undefined): SpeakOptions | undefined {
-  const options: SpeakOptions = {}
-  if (voice !== undefined) options.voice = voice
-  if (rate !== undefined) options.rate = rate
-  return Object.keys(options).length === 0 ? undefined : options
-}
-
 /**
  * The base64 alphabet, built from char codes: A-Z, a-z, the ten digits, "+" and "/". (Written out, its run of digits
  * reads like a stored secret to apex's redaction and gets masked wherever the file is shown.)
@@ -110,7 +60,7 @@ export function base64Decoder(text: string): { step(maxChars: number): boolean; 
   }
 }
 
-/** The MIME types a speech-model part can carry (core/voice/speech.ts keeps one of these per part). */
+/** The MIME types a speech part can carry (core/voice/speech.ts keeps one of these per part). */
 const PLAYABLE_MIMES: readonly string[] = ["audio/wav", "audio/mpeg", "audio/ogg"]
 
 /** The MIME to play a model part with (`Audio.PlayBytesAsync`): its own when playable, else WAV, the usual reply. */
@@ -118,48 +68,27 @@ export function playableMime(value: unknown): string {
   return typeof value === "string" && PLAYABLE_MIMES.includes(value) ? value : "audio/wav"
 }
 
-/** Read-aloud is on unless the engine is none: the model, openai and piper engines read the reply on the server (core/wb-voice-rpc.ts), the system voice here. */
+/** Read-aloud is on when a speech model is set (`voice.status` answers `tts: "none"` without one). */
 export function ttsOn(status: { tts: string }): boolean {
   return status.tts !== "none"
 }
 
-/**
- * A server-side read's start reply (`voice.speak`, engine model, openai or piper): its read ID and part count, and the
- * notice when another engine than the main one is reading from the start. Undefined for any other reply.
- */
-export function modelReadOf(out: unknown): { readID: string; parts: number; notice?: string } | undefined {
+/** A read's start reply (`voice.speak`): its read ID and part count. Undefined for any other reply. */
+export function modelReadOf(out: unknown): { readID: string; parts: number } | undefined {
   if (typeof out !== "object" || out === null) return undefined
   const reply = out as Record<string, unknown>
-  if ((reply.engine !== "model" && reply.engine !== "openai" && reply.engine !== "piper") || typeof reply.readID !== "string" || typeof reply.parts !== "number") return undefined
+  if (reply.engine !== "model" || typeof reply.readID !== "string" || typeof reply.parts !== "number") return undefined
   if (reply.parts < 1) return undefined
-  return typeof reply.notice === "string" && reply.notice !== "" ? { readID: reply.readID, parts: reply.parts, notice: reply.notice } : { readID: reply.readID, parts: reply.parts }
+  return { readID: reply.readID, parts: reply.parts }
 }
 
-/** What the system voice speaks for a part the server handed over (a fallback to the system voice). */
-export interface SystemPart {
-  text: string
-  lang?: string
-  rate?: number
-}
-
-/**
- * One part of a server read (`voice.part`): its audio and MIME; or, when the read fell back to the system voice, the
- * text for this window to speak (it never left the machine); or the reason it has none. `notice` (once per read) says
- * that another voice is reading and why. An older server sends neither a notice nor a system part.
- */
-export type PartResult = { audio: string; mime: string; notice?: string } | { system: SystemPart; notice?: string } | { error: string; code?: string }
+/** One part of a read (`voice.part`): its audio and MIME, or the reason it has none. */
+export type PartResult = { audio: string; mime: string } | { error: string; code?: string }
 
 export function partOf(out: unknown): PartResult {
   if (typeof out === "object" && out !== null) {
     const reply = out as Record<string, unknown>
-    const notice = typeof reply.notice === "string" && reply.notice !== "" ? { notice: reply.notice } : {}
-    if (typeof reply.audio === "string" && reply.audio !== "") return { audio: reply.audio, mime: playableMime(reply.mime), ...notice }
-    if (reply.engine === "system" && typeof reply.text === "string" && reply.text !== "") {
-      const system: SystemPart = { text: reply.text }
-      if (typeof reply.lang === "string") system.lang = reply.lang
-      if (typeof reply.rate === "number") system.rate = reply.rate
-      return { system, ...notice }
-    }
+    if (typeof reply.audio === "string" && reply.audio !== "") return { audio: reply.audio, mime: playableMime(reply.mime) }
     if (typeof reply.error === "string") return typeof reply.code === "string" ? { error: reply.error, code: reply.code } : { error: reply.error }
   }
   return { error: "Read aloud did not return the audio." }
@@ -248,21 +177,6 @@ export function resumeAt(offset: number, played: number): number {
   return Math.max(0, offset + Math.max(0, played) - RESUME_BACK)
 }
 
-/** Text for the system voice in pieces of whole sentences (about `max` characters): a pause resumes at the piece it cut. */
-export function speechChunks(text: string, max = 240): string[] {
-  const out: string[] = []
-  let chunk = ""
-  for (const sentence of text.match(/[^.!?\n]+[.!?]*\s*|[.!?\n]+\s*/g) ?? []) {
-    if (chunk.trim() !== "" && chunk.length + sentence.length > max) {
-      out.push(chunk.trim())
-      chunk = ""
-    }
-    chunk += sentence
-  }
-  if (chunk.trim() !== "") out.push(chunk.trim())
-  return out
-}
-
 /** Letters and digits only, lower case: the same words match whatever their markdown, quotes or line ends. */
 function wordsOnly(text: string): string {
   return text.replace(/\]\([^)\s]*\)/g, "]").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "")
@@ -270,7 +184,7 @@ function wordsOnly(text: string): string {
 
 /**
  * Whether `selected` (the desktop's selected text, which may be from another program) is part of this message.
- * Text from anywhere else is never read, nor sent to a speech engine.
+ * Text from anywhere else is never read, nor sent to a speech model.
  */
 export function selectionIn(selected: string, message: string): boolean {
   const words = wordsOnly(selected)

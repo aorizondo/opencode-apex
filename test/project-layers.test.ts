@@ -122,10 +122,10 @@ check("explain: the winner of plan.minSteps is the personal file", origin?.kind 
 check("explain: plan.reminderEvery comes from the global opencode.json", r.explain?.origins.find((o: { path: string }) => o.path === "plan.reminderEvery")?.layer === "global opencode.json plugin options")
 
 clean()
-j(join(globalDir, "opencode.json"), entry({ voice: { tts: { openai: { mixed: { terms: ["a", "b"] } } } } }))
-w(join(projectDir, ".opencode", "apex.jsonc"), `{ "voice": { "tts": { "openai": { "mixed": { "terms": ["c"] } } } } }`)
+j(join(globalDir, "opencode.json"), entry({ events: { subscriptions: [{ agent: "a" }, { agent: "b" }] } }))
+w(join(projectDir, ".opencode", "apex.jsonc"), `{ "events": { "subscriptions": [{ "agent": "c" }] } }`)
 r = await load()
-check("lists are replaced, not concatenated", JSON.stringify(r.config.voice.tts.openai.mixed.terms) === '["c"]')
+check("lists are replaced, not concatenated", JSON.stringify(r.config.events.subscriptions.map((sub: { agent?: string }) => sub.agent)) === '["c"]')
 
 console.log("  -- nearest folder wins")
 clean()

@@ -3,7 +3,7 @@
  * stop the strip from reading. Pure: no host, no audio.
  * Run: bun test/wb-voice-model.test.ts
  */
-import { BASE64_ALPHABET, base64Decoder, lastSpokenText, modelReadOf, partOf, pickSystemVoice, playableMime, readingTitle, readProgress, resumeAt, selectionIn, selectionToRead, speakOptions, speechChunks, statusRetrySeconds, ttsOn, voiceAccepted, wavFrom, wavInfo } from "../gui/voice-model.js"
+import { BASE64_ALPHABET, base64Decoder, lastSpokenText, modelReadOf, partOf, playableMime, readingTitle, readProgress, resumeAt, selectionIn, selectionToRead, statusRetrySeconds, ttsOn, wavFrom, wavInfo } from "../gui/voice-model.js"
 import { voiceWord } from "../gui/voice-text"
 
 let passed = 0
@@ -49,37 +49,6 @@ console.log("read aloud pick")
     { role: "user", text: "x" },
   ]) === "")
   check("the text is returned as it is (not trimmed)", lastSpokenText([{ role: "assistant", text: " hola " }]) === " hola ")
-}
-
-console.log("system voice pick (Desktop's SpeakAsync refuses ids with '/', as espeak-ng lists them on Linux)")
-{
-  // `espeak-ng --voices` on Linux without speech-dispatcher: Desktop lists the file ("roa/es") as the id.
-  const espeak = [
-    { id: "gmw/af", locale: "af" },
-    { id: "gmw/en", locale: "en" },
-    { id: "roa/es", locale: "es" },
-  ]
-  check("an espeak id with '/' is refused by the host rule", voiceAccepted("roa/es") === false)
-  check("Spanish on espeak passes the language instead of the file id", pickSystemVoice(espeak, "es") === "es", pickSystemVoice(espeak, "es"))
-  check("English on espeak passes 'en'", pickSystemVoice(espeak, "en") === "en", pickSystemVoice(espeak, "en"))
-  // speech-dispatcher, macOS and Windows ids have no '/': kept as they are.
-  check("a plain id is kept", pickSystemVoice([{ id: "Monica", locale: "es-ES" }], "es") === "Monica")
-  check("an id with spaces is kept", pickSystemVoice([{ id: "Microsoft Helena Desktop", locale: "es-ES" }], "es") === "Microsoft Helena Desktop")
-  check("no voice in the language: the platform default", pickSystemVoice(espeak, "fr" as never) === undefined)
-  check("no voice for es: the platform default", pickSystemVoice([{ id: "gmw/en", locale: "en" }], "es") === undefined)
-  check("auto (no language) picks no voice", pickSystemVoice(espeak, undefined) === undefined)
-  check("refused: leading dash, '..', '\\\\', '?', control, empty, too long", [
-    "-v", "a..b", "a\\b", "a?b", "a\nb", "", "x".repeat(129),
-  ].every((id) => !voiceAccepted(id)))
-  check("accepted: plain names", ["es", "en-us", "Spanish_(Spain)", "Microsoft Helena Desktop"].every(voiceAccepted))
-}
-
-console.log("speak options (Audio.SpeakAsync)")
-{
-  check("voice and rate both set", JSON.stringify(speakOptions("es", 0.85)) === JSON.stringify({ voice: "es", rate: 0.85 }))
-  check("rate only: no voice key", JSON.stringify(speakOptions(undefined, 0.85)) === JSON.stringify({ rate: 0.85 }))
-  check("voice only: no rate key (reply without rate)", JSON.stringify(speakOptions("es", undefined)) === JSON.stringify({ voice: "es" }))
-  check("neither: no options", speakOptions(undefined, undefined) === undefined)
 }
 
 console.log("model reply MIME (Audio.PlayBytesAsync)")
@@ -132,18 +101,15 @@ console.log("base64 decoder in steps (Desktop's VM decodes a part's audio a fram
   })())
 }
 
-console.log("read-aloud on, and the remote read's start reply")
+console.log("read-aloud on, and the read's start reply")
 {
-  check("read start: engine piper is a server read", JSON.stringify(modelReadOf({ engine: "piper", readID: "r2", parts: 2, lang: "es" })) === JSON.stringify({ readID: "r2", parts: 2 }))
-  check("read start: a notice (another engine reads from the start) comes through", modelReadOf({ engine: "piper", readID: "r2", parts: 2, notice: "Reading with Piper: x" })?.notice === "Reading with Piper: x")
-  check("part: a system part (fallback) carries its text, lang and rate", JSON.stringify(partOf({ audio: null, engine: "system", text: "hola", lang: "es", rate: 0.85, notice: "n" })) === JSON.stringify({ system: { text: "hola", lang: "es", rate: 0.85 }, notice: "n" }))
-  check("part: a system part without text is an error", "error" in partOf({ audio: null, engine: "system", text: "" }))
-  check("part: the notice rides on an audio part", JSON.stringify(partOf({ audio: "AAE=", mime: "audio/wav", notice: "n" })) === JSON.stringify({ audio: "AAE=", mime: "audio/wav", notice: "n" }))
-  check("part: an older server's part (no notice, no system) reads as before", JSON.stringify(partOf({ audio: "AAE=", mime: "audio/wav" })) === JSON.stringify({ audio: "AAE=", mime: "audio/wav" }))
-  check("ttsOn: piper is on", ttsOn({ tts: "piper" }))
-  check("ttsOn: none is off; system, model and openai are on", ttsOn({ tts: "none" }) === false && ttsOn({ tts: "system" }) && ttsOn({ tts: "model" }) && ttsOn({ tts: "openai" }))
-  check("modelReadOf: an openai read start is taken like a model one", JSON.stringify(modelReadOf({ engine: "openai", readID: "r1", parts: 2, lang: "es" })) === JSON.stringify({ readID: "r1", parts: 2 }))
-  check("modelReadOf: a system reply or a zero-part read is not a read", modelReadOf({ engine: "system", text: "x" }) === undefined && modelReadOf({ engine: "openai", readID: "r1", parts: 0 }) === undefined)
+  check("read start: engine model with readID and parts", JSON.stringify(modelReadOf({ engine: "model", readID: "r1", parts: 3, lang: "es" })) === JSON.stringify({ readID: "r1", parts: 3 }))
+  check("read start: no engine is no read (the retired ones too)", modelReadOf({ engine: "system", text: "hola" }) === undefined && modelReadOf({ engine: "piper", readID: "r2", parts: 2 }) === undefined && modelReadOf({ engine: "openai", readID: "r1", parts: 2 }) === undefined)
+  check("read start: zero parts or no readID is not a read", modelReadOf({ engine: "model", readID: "r1", parts: 0 }) === undefined && modelReadOf({ engine: "model", parts: 2 }) === undefined)
+  check("part: audio and mime", JSON.stringify(partOf({ audio: "AAE=", mime: "audio/wav" })) === JSON.stringify({ audio: "AAE=", mime: "audio/wav" }))
+  check("part: a system reply is an error now, never spoken here", "error" in partOf({ audio: null, engine: "system", text: "hola", lang: "es", rate: 0.85 }))
+  check("part: an error keeps its code", JSON.stringify(partOf({ error: "x", code: "quota" })) === JSON.stringify({ error: "x", code: "quota" }))
+  check("ttsOn: a model is on, none is off", ttsOn({ tts: "openai/gpt-4o-mini-tts" }) && ttsOn({ tts: "none" }) === false)
 }
 
 console.log("pause and resume, selected text")
@@ -168,9 +134,6 @@ console.log("pause and resume, selected text")
   check("wav: a cut never splits a sample", (wavFrom(clip, info, 0.10003).length - 56) % 2 === 0)
   check("wav: past the end leaves no sound", wavInfo(wavFrom(clip, info, 9))?.dataLength === 0)
   check("resume goes half a second back, never below zero", resumeAt(2, 3) === 4.5 && resumeAt(0, 0.2) === 0)
-  const chunks = speechChunks("Uno dos. Tres cuatro! Cinco\nseis siete.", 16)
-  check("system voice: whole sentences per piece, nothing lost", chunks.join(" ").replace(/\s+/g, " ") === "Uno dos. Tres cuatro! Cinco seis siete." && chunks.length === 4, chunks)
-  check("system voice: no text, no pieces", speechChunks(" \n ").length === 0)
   const message = "Haz un **deploy** del [backend](https://x.dev/a) y mira `voz-local`.\n\n- Listo, ¿sí?"
   check("selection: matches across markdown and lines", selectionIn("deploy del backend y mira voz-local.\nListo", message))
   check("selection: text from another place is refused", !selectionIn("contraseña", message) && !selectionIn("", message) && !selectionIn(" ** ", message))

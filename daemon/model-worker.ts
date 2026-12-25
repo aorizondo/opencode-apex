@@ -1,10 +1,9 @@
 /**
- * Worker of the local model runtime (WORKBENCH D9, W14): embeddings and Whisper inference run here, never on the
+ * Worker of the local model runtime (WORKBENCH D9, W14): embedding inference runs here, never on the
  * daemon's main thread (daemon/usage-worker.ts has the same reason: a WASM call would stall the tunnels and the
  * callbacks). One job in, one reply out (`id` pairs them).
  *
- * The client (`ModelWorkerClient`, the shared one is `modelWorker`) runs one job at a time. Interactive jobs (a dictation,
- * a recall query) run before the bulk ones (reindex batches) that wait; a job in flight is never interrupted, so an
+ * The client (`ModelWorkerClient`, the shared one is `modelWorker`) runs one job at a time. Interactive jobs (a recall query) run before the bulk ones (reindex batches) that wait; a job in flight is never interrupted, so an
  * interactive job waits for at most the bulk job in flight. Each job has a timeout; a
  * timeout or a crash ends the worker, the jobs waiting on it fail, and the next job starts a new worker (a WASM call
  * cannot be interrupted, so a stuck worker is replaced, not waited for). Pipelines are cached per model inside the
@@ -18,7 +17,6 @@ import { loadPipeline, modelSpec, type Pipe } from "./model-runtime.js"
 
 export type ModelJob =
   | { readonly op: "embed"; readonly base: string; readonly model: string; readonly texts: readonly string[] }
-  | { readonly op: "asr"; readonly base: string; readonly model: string; readonly audio: Float32Array; readonly opts: Record<string, unknown> }
 
 export type ModelRequest = ModelJob & { readonly id: number }
 
@@ -47,10 +45,9 @@ function pipeFor(base: string, model: string): Promise<Pipe> {
   return loading
 }
 
-/** One job, in the worker: an embedding batch (vectors cut to the model's dimension) or one Whisper clip. */
+/** One job, in the worker: an embedding batch (vectors cut to the model's dimension). */
 export async function handleJob(job: ModelJob): Promise<unknown> {
   const pipe = await pipeFor(job.base, job.model)
-  if (job.op === "asr") return pipe(job.audio, job.opts)
   const dim = modelSpec(job.model).dim!
   const out: Float32Array[] = []
   for (const text of job.texts) {
@@ -67,7 +64,7 @@ interface Waiting {
   readonly timer: ReturnType<typeof setTimeout>
 }
 
-/** `interactive`: a dictation or a recall query, a person waits for it. `bulk`: reindex batches, which wait for nobody. */
+/** `interactive`: a recall query, a person waits for it. `bulk`: reindex batches, which wait for nobody. */
 export type Lane = "interactive" | "bulk"
 
 interface Queued {

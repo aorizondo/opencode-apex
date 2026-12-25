@@ -17,8 +17,8 @@ export interface ServerReply {
 /** Llamada JSON al servidor; null si no hay servidor alcanzable o password. */
 export type ServerJson = (method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown) => Promise<ServerReply | null>
 
-/** Cliente para el directorio dado (la dirección y el password se resuelven en cada llamada). */
-export function serverJson(directory: string): ServerJson {
+/** Cliente para el directorio dado (la dirección y el password se resuelven en cada llamada). `timeoutMs`: espera máxima por llamada. */
+export function serverJson(directory: string, timeoutMs = 5000): ServerJson {
   return async (method, path, body) => {
     const endpoint = resolveServerEndpoint({ directory })
     const password = readServerPassword(endpoint.auth.password)
@@ -33,7 +33,7 @@ export function serverJson(directory: string): ServerJson {
           "content-type": "application/json",
         },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(timeoutMs),
       })
       const text = await response.text()
       let parsed: unknown = undefined

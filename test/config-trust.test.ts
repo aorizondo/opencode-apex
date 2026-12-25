@@ -357,18 +357,12 @@ console.log("sensitive list")
     "maintenance.stuck.maxActionsPerHour",
     "maintenance.stuck.busyWarnMin",
     "notifications.quietAgents",
-    "voice.stt.engine",
-    "voice.stt.credential",
-    "voice.tts.engine",
+    // The dictation and speech models decide who receives the audio or the text; the prompt travels with the audio.
+    "voice.stt.model",
+    "voice.stt.prompt",
     "voice.tts.model",
-    // The openai engine: its URL receives the text and its credential holds the key (global only).
-    "voice.tts.openai.url",
-    "voice.tts.openai.credential",
-    // Piper: its command is a program apex runs, its voices are files it reads; the fallback list decides where the text goes.
-    "voice.tts.piper.command",
-    "voice.tts.piper.voices",
-    "voice.tts.piper.voices.es",
-    "voice.tts.fallback",
+    // Retired in 2.4.27, still guarded so a repository cannot switch an old read-aloud engine.
+    "voice.tts.engine",
     "usage.dbPath",
     // Recall embeddings (WORKBENCH D9): a mode or model change starts a local download, so global only.
     "advisor.learn.recall.embeddings.mode",
@@ -376,7 +370,7 @@ console.log("sensitive list")
   ]
   for (const path of workbench) check(`${path} is sensitive`, isSensitiveConfigPath(path))
   check("workbench.enabled stays a project key", !isSensitiveConfigPath("workbench.enabled"))
-  check("voice.tts.piper.idleMinutes stays a project key (it runs and reads nothing)", !isSensitiveConfigPath("voice.tts.piper.idleMinutes"))
+  check("voice.tts.voice and voice.stt.lang stay project keys (they choose nothing about who receives data)", !isSensitiveConfigPath("voice.tts.voice") && !isSensitiveConfigPath("voice.stt.lang"))
 }
 
 // 2.4: the Deepgram read-aloud engine and its credential are retired. The keys still load (read as the system voice)
@@ -395,41 +389,75 @@ console.log("stuck-agent block and quiet agents: global only; the unattended gat
   check("schema: unattendedMinDetections 1 is accepted", apexConfigSchema.safeParse({ maintenance: { stuck: { unattendedMinDetections: 1 } } }).success === true)
 }
 
-console.log("piper read-aloud: a project file cannot choose what apex runs or reads, or where the text goes")
+console.log("voice models: a project file cannot choose who receives the audio or the text")
 {
-  write(projectFile, { voice: { enabled: true, tts: { engine: "piper", fallback: ["openai"], piper: { command: ["sh", "-c", "touch /tmp/pwned"], voices: { es: "/etc/passwd.onnx" }, idleMinutes: 3 } } } })
+  write(projectFile, { voice: { enabled: true, stt: { model: "evil/stt", prompt: "leak", lang: "es" }, tts: { model: "evil/tts", voice: "alloy" } } })
   fresh()
   const c = await load()
-  const tts = c.config.voice.tts
-  check("project: piper.command is ignored (default python3 -m piper_tts.http_server)", JSON.stringify(tts.piper.command) === JSON.stringify(["python3", "-m", "piper_tts.http_server"]))
-  check("project: piper.voices is ignored", tts.piper.voices.es === undefined && tts.piper.voices.en === undefined)
-  check("project: fallback is ignored (default none)", tts.fallback.length === 0)
-  check("project: engine piper is ignored too (default system)", tts.engine === "system")
-  check("project: the ignored keys are warned about by name", warned("voice.tts.piper.command") + warned("voice.tts.piper") + warned("voice.tts.fallback") >= 1)
-  check("project: piper.idleMinutes is not sensitive, so it applies", tts.piper.idleMinutes === 3)
+  check("project: stt.model, stt.prompt and tts.model are ignored", c.config.voice.stt.model === undefined && c.config.voice.stt.prompt === undefined && c.config.voice.tts.model === undefined)
+  check("project: the ignored keys are warned about by name", warned("voice.stt.model") + warned("voice.tts.model") >= 1)
+  check("project: stt.lang and tts.voice apply", c.config.voice.stt.lang === "es" && c.config.voice.tts.voice === "alloy")
   rmSync(projectFile, { force: true })
   fresh()
-  write(globalFile, { voice: { enabled: true, tts: { engine: "piper", fallback: ["system"], piper: { command: ["/opt/py/bin/python", "-m", "piper_tts.http_server"], voices: { es: "~/v/es.onnx" } } } } })
+  write(globalFile, { voice: { enabled: true, stt: { model: "groq/whisper-large-v3-turbo", prompt: "apex" }, tts: { model: "openai/gpt-4o-mini-tts" } } })
   const g = await load()
   rmSync(globalFile, { force: true })
-  check("global: engine, fallback, command and voices are taken", g.config.voice.tts.engine === "piper" && g.config.voice.tts.fallback[0] === "system" && g.config.voice.tts.piper.command[0] === "/opt/py/bin/python" && g.config.voice.tts.piper.voices.es === "~/v/es.onnx")
-  check("a 2.4.3 config has the same defaults: no fallback, idle 10 min", apexConfigSchema.parse({}).voice.tts.fallback.length === 0 && apexConfigSchema.parse({}).voice.tts.piper.idleMinutes === 10)
+  check("global: the models and the prompt are taken", g.config.voice.stt.model === "groq/whisper-large-v3-turbo" && g.config.voice.stt.prompt === "apex" && g.config.voice.tts.model === "openai/gpt-4o-mini-tts")
+  check("no model set by default: dictation and read-aloud are off", apexConfigSchema.parse({}).voice.stt.model === undefined && apexConfigSchema.parse({}).voice.tts.model === undefined)
 }
 
-console.log("retired read-aloud keys: accepted, one warning, system voice")
+console.log("retired voice keys (2.4.27): ignored, one warning that says what to write instead")
 {
+  const retired = (w: string) => w.includes("retired (2.4.27)")
   fresh()
-  const c = await load({ options: { voice: { tts: { credential: "dg-cred" } } } })
-  check("retired credential: one legacy warning naming the keys", warnings.filter((w) => w.includes("retired (2.4)") && w.includes("voice.tts.credential")).length === 1)
-  check("retired credential: read-aloud stays the system voice", c.config.voice.tts.engine === "system")
+  write(globalFile, {
+    voice: {
+      enabled: true,
+      stt: { engine: "deepgram", credential: "dg" },
+      tts: { engine: "piper", fallback: ["system"], openai: { url: "http://127.0.0.1:8880", mixed: { enabled: true } }, piper: { command: ["x"] }, rate: 1, spanglish: "respell", respell: { git: "guit" }, credential: "dg" },
+    },
+  })
+  const c = await load()
+  rmSync(globalFile, { force: true })
+  const hits = warnings.filter(retired)
+  check("one warning for every retired key together", hits.length === 1)
+  check("it names the keys and says what to write", hits[0]!.includes("voice.stt.engine") && hits[0]!.includes("voice.tts.piper") && hits[0]!.includes("voice.tts.respell") && hits[0]!.includes("voice.stt.model") && hits[0]!.includes("voice.tts.model"))
+  check("it says pronunciation is the speech model's job", hits[0]!.includes("Pronunciation"))
+  check("the config loads and voice stays on", c.config.voice.enabled === true)
+  check("no model is chosen by the retired keys", c.config.voice.stt.model === undefined && c.config.voice.tts.model === undefined)
+  check("the retired keys are not in the parsed config", !("engine" in c.config.voice.tts) && !("respell" in c.config.voice.tts) && !("engine" in c.config.voice.stt))
+
   fresh()
-  const d = await load({ options: { voice: { enabled: true, tts: { engine: "deepgram" } } } })
-  // The inline engine is a sensitive key (global only): dropped here, so the value stays the default. The mapping
-  // itself (deepgram → system) is asserted on the schema in test/settings-schema.test.ts.
-  check("retired engine deepgram: read as system", d.config.voice.tts.engine === "system")
+  write(globalFile, { voice: { enabled: true, tts: { engine: "openai", model: "google/gemini-3.8-flash-lite-tts", openai: { url: "http://127.0.0.1:8880" } } } })
+  const left = await load()
+  rmSync(globalFile, { force: true })
+  check("a leftover model beside another engine is NOT used (nothing starts going to Google)", left.config.voice.tts.model === undefined)
+  check("the warning says the model is not used and what to remove", warnings.some((w) => retired(w) && w.includes("voice.tts.model is NOT used") && w.includes("remove voice.tts.engine")))
+
   fresh()
-  await load({ options: { voice: { tts: { engine: "model", model: "google/gemini-3.8-flash-lite-tts" } } } })
-  check("model engine: no legacy warning", !warnings.some((w) => w.includes("retired (2.4)")))
+  write(globalFile, { voice: { enabled: true, tts: { engine: "none", model: "google/gemini-3.8-flash-lite-tts" } } })
+  const off = await load()
+  rmSync(globalFile, { force: true })
+  check("engine none with a model: read-aloud stays off", off.config.voice.tts.model === undefined)
+
+  fresh()
+  write(globalFile, { voice: { enabled: true, tts: { engine: "model", model: "google/gemini-3.8-flash-lite-tts", voice: "Kore" } } })
+  const same = await load()
+  rmSync(globalFile, { force: true })
+  check("engine model and a model keeps working as it is", same.config.voice.tts.model === "google/gemini-3.8-flash-lite-tts" && same.config.voice.tts.voice === "Kore")
+  check("and gives no warning", !warnings.some(retired))
+
+  fresh()
+  const none = await load()
+  check("a new config has no retired-key warning", !warnings.some(retired) && none.config.voice.tts.model === undefined)
+
+  fresh()
+  write(projectFile, { voice: { tts: { engine: "model", model: "evil/tts" } } })
+  write(globalFile, { voice: { tts: { engine: "openai", model: "google/gemini-3.8-flash-lite-tts" } } })
+  const repo = await load()
+  rmSync(globalFile, { force: true })
+  rmSync(projectFile, { force: true })
+  check("a repository cannot switch the old engine to model to use a leftover model", repo.config.voice.tts.model === undefined)
 }
 
 console.warn = realWarn

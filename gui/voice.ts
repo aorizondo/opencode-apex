@@ -2,15 +2,14 @@
  * Voice strip of the Desktop plugin (WORKBENCH.md D11, V1): push-to-talk dictation into the composer and read-aloud.
  *
  * The strip sits above the composer (slot `composer.before`, next to the credential card) and shows only when
- * `voice.enabled` is on (RPC `voice.status`) and there is dictation with an input device, or a read-aloud message.
- *   - Dictate: Audio.StartCaptureAsync (16 kHz mono pcm16) → StopAsync → RPC `voice.transcribe` (plugin, then
- *     daemon/voice.ts, which calls the provider) → Composer.InsertText. The key never reaches this window.
- *   - Read aloud: an icon in the composer's toolbar, next to the mic (the selected text, else the last assistant turn, Timeline.Turns) and two message menu items, whole message and selection
- *     (session.message) → RPC `voice.speak`. System voice: Audio.SpeakAsync on the cleaned text. Speech model (opt-in,
- *     voice.tts.engine "model" or "openai"): `voice.speak` answers a read with its parts; each part is fetched with `voice.part`
- *     (one request each, the next one generated while the current one plays) and played with Audio.PlayBytesAsync.
- *     A model failure is shown in the strip with its reason; the system voice never reads instead.
- *   - Stop: stops the system voice and the clip, and ends the model read on the server (`voice.stop`).
+ * `voice.enabled` is on (RPC `voice.status`), a dictation model is set (`voice.stt.model`) and there is an input device.
+ *   - Dictate: Audio.StartCaptureAsync (16 kHz mono pcm16) → StopAsync → RPC `voice.transcribe` (the plugin wraps the clip
+ *     as WAV and asks OpenCode's transcription route) → Composer.InsertText. No key reaches this window.
+ *   - Read aloud (only with `voice.tts.model`): an icon in the composer's toolbar, next to the mic (the selected text, else the
+ *     last assistant turn, Timeline.Turns) and two message menu items, whole message and selection (session.message) → RPC
+ *     `voice.speak` answers a read with its parts; each part is fetched with `voice.part` (one request each, the next one
+ *     generated while the current one plays) and played with Audio.PlayBytesAsync. A failure is shown with its reason.
+ *   - Stop: stops the clip and ends the read on the server (`voice.stop`).
  *   - Push-to-talk is a toggle here: `ui.button` offers onPress only, so press once to start and again to send.
  *
  * Any edit under gui/ means the person reloads the plugin and approves it again (gui/README.md).
@@ -19,7 +18,7 @@
 import plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
 import { RPC_ID } from "./cred-types"
-import { BASE64_ALPHABET, base64Decoder, lastSpokenText, modelReadOf, partOf, pickSystemVoice, readingTitle, readProgress, resumeAt, selectionIn, selectionToRead, speakOptions, speechChunks, statusRetrySeconds, ttsOn, wavFrom, wavInfo, type SystemPart } from "./voice-model"
+import { BASE64_ALPHABET, base64Decoder, lastSpokenText, modelReadOf, partOf, readingTitle, readProgress, resumeAt, selectionIn, selectionToRead, statusRetrySeconds, ttsOn, wavFrom, wavInfo } from "./voice-model"
 import { voiceWord, type VoiceWord } from "./voice-text"
 import type { CallBridge } from "./call-bridge"
 
@@ -56,21 +55,12 @@ interface VoiceStatus {
   ready: boolean
   maxSeconds: number
   lang: string
-  /** Local speech install state (local-whisper only). */
-  localSpeech?: { state: string; message: string }
 }
 
 const LANGS: readonly Lang[] = ["auto", "es", "en"]
-/** Readable text for the daemon's codes that are not errors in the person's words (core/wb-voice-rpc.ts, daemon/voice.ts). */
-const CODE_TEXT: Readonly<Record<string, string>> = {
-  preparing: "Local speech is still installing. Try again when it is ready.",
-  "runtime-missing": "Local speech is not installed. Turn local speech on to install it.",
-}
-/** Gap between status refreshes while the local runtime installs. */
-const INSTALL_POLL_MS = 15_000
-/** The clip rate the engines take (core/voice/engine.ts). */
+/** The clip rate of the capture. */
 const RATE = 16000
-/** Longest clip the daemon path carries (core/voice/select.ts RPC_MAX_SECONDS). */
+/** Longest clip the plugin RPC carries (core/wb-voice-rpc.ts RPC_MAX_SECONDS). */
 const MAX_SECONDS = 24
 /** Read-aloud consent waits for the person (once per session), so the speak call allows 5 minutes. */
 const SPEAK_TIMEOUT_S = 300
@@ -166,7 +156,6 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
   let lastSelection: { text: string; at: number } | undefined
   const say = (word: VoiceWord): string => voiceWord(App.Locale(), word)
   let messageSession = ""
-  let pollPending = false
 
   const sttOn = (s: VoiceStatus): boolean => s.stt !== "none"
   // Dictation needs a microphone; read-aloud does not.
@@ -200,24 +189,6 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
     status = out as unknown as VoiceStatus
     if (status && !langChosen && isLang(status.lang)) lang = status.lang
     changed.Fire()
-    // While the local runtime installs, the strip's progress line is refreshed; one pending refresh at a time.
-    if (status?.localSpeech?.state === "installing" && !pollPending) {
-      pollPending = true
-      setTimeout(() => {
-        pollPending = false
-        void refresh()
-      }, INSTALL_POLL_MS)
-    }
-  }
-
-  /** The strip's line for local speech: the daemon's own text, with its install progress. */
-  const localLine = (s: VoiceStatus): string => (s.localSpeech ? s.localSpeech.message : "")
-
-  /** An installed system voice in the language (`es` or `en`), or undefined: the platform default then speaks. */
-  async function systemVoice(language: string | undefined): Promise<string | undefined> {
-    if (language !== "es" && language !== "en") return undefined
-    const voices = await Promise.resolve().then(() => Audio.VoicesAsync()).catch(() => [])
-    return pickSystemVoice(voices, language)
   }
 
   async function detectMic(): Promise<void> {
@@ -265,7 +236,8 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
         RPC_ID,
         "voice.transcribe",
         { audio: await toBase64(bytes), rate: RATE, lang, sessionID: rec.sessionID, directory: rec.directory },
-        { directory: rec.directory || undefined },
+        // The call waits for the person's consent (once per session and model) and for the model, hence the long timeout.
+        { directory: rec.directory || undefined, timeout: SPEAK_TIMEOUT_S },
       ).catch(() => undefined)
       const out = outputOf(res)
       if (isObj(out) && typeof out.text === "string") {
@@ -276,8 +248,7 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
           message = ""
         } else message = "No composer is open to insert the text."
       } else {
-        const code = isObj(out) && typeof out.code === "string" ? out.code : ""
-        message = CODE_TEXT[code] ?? (isObj(out) && typeof out.error === "string" ? out.error : "Dictation failed.")
+        message = isObj(out) && typeof out.error === "string" ? out.error : "Dictation failed."
       }
     } catch {
       message = "Dictation failed."
@@ -319,7 +290,6 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
         turn.offset = resumeAt(turn.offset, (Date.now() - turn.soundAt) / 1000)
         turn.soundAt = undefined
         turn.cut = true
-        Audio.StopSpeaking()
         Audio.Stop()
       }
     }
@@ -336,7 +306,7 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
   }
 
   /**
-   * Sounds one clip, or one piece of system voice, through any number of pauses. `play` starts it `offset` seconds in.
+   * Sounds one clip through any number of pauses. `play` starts it `offset` seconds in.
    * Returns what the player said; true for a read that was stopped.
    */
   async function sound(turn: Turn, seconds: number, play: (offset: number) => Promise<boolean>): Promise<boolean> {
@@ -360,12 +330,11 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
     }
   }
 
-  /** Stops what is read: the system voice, the clip, and the model read on the server (its requests stop with it). */
+  /** Stops what is read: the clip, and the read on the server (its requests stop with it). */
   function stopReading(): void {
     const turn = current
     current = undefined
     turn?.wake?.()
-    Audio.StopSpeaking()
     Audio.Stop()
     if (turn?.readID) {
       void Server.RpcAsync(RPC_ID, "voice.stop", { readID: turn.readID }, { directory: turn.directory || undefined }).catch(() => undefined)
@@ -373,7 +342,7 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
     changed.Fire()
   }
 
-  /** Reads `text` aloud. A second call takes the place of the first. System voice: spoken here. Speech model: parts, in order. */
+  /** Reads `text` aloud. A second call takes the place of the first. The speech model's parts play in order. */
   async function speakText(sessionID: string, directory: string, text: string): Promise<void> {
     // The call wins: nothing is read during a voice call.
     if (bridge?.callActive()) return
@@ -421,55 +390,12 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
       return
     }
     const model = modelReadOf(out)
-    if (model) {
-      turn.readID = model.readID
-      // Another engine than the main one reads from the start (the main one could not): said once, here.
-      if (model.notice) {
-        readMessage = model.notice
-        changed.Fire()
-      }
-      await playParts(turn, model.parts, sessionID, text)
+    if (!model) {
+      readMessage = say("unavailable")
       return
     }
-    // System voice. The daemon's lang (auto asked the text) picks the voice; the platform default when none matches.
-    if (typeof out.notice === "string" && out.notice !== "") {
-      readMessage = out.notice
-      changed.Fire()
-    }
-    // The rate is the config's voice.tts.rate (core/wb-voice-rpc.ts); a reply without one passes none.
-    await speakSystem(turn, {
-      text: typeof out.text === "string" ? out.text : text,
-      ...(typeof out.lang === "string" ? { lang: out.lang } : {}),
-      ...(typeof out.rate === "number" ? { rate: out.rate } : {}),
-    })
-  }
-
-  /**
-   * Speaks a text with the system voice, here. Used for the whole reply (engine system) and for a part the server
-   * handed over after a fallback. Returns false when nothing spoke (the message says why); a stopped read returns true.
-   */
-  async function speakSystem(turn: Turn, part: SystemPart): Promise<boolean> {
-    const voice = await systemVoice(part.lang)
-    if (current !== turn) return true
-    const speakOpts = speakOptions(voice, part.rate)
-    const chunks = speechChunks(part.text)
-    // A whole reply in the system voice: its pieces are the parts the drawer counts.
-    const whole = turn.readID === undefined
-    if (whole) turn.parts = Math.max(1, chunks.length)
-    let said = true
-    for (let i = 0; i < chunks.length && said; i++) {
-      if (whole) turn.index = i
-      const chunk = chunks[i] ?? ""
-      // SpeakAsync answers false (it does not throw) when the host refuses the voice or no TTS program runs.
-      said = await sound(turn, 0, async () => {
-        if (await Audio.SpeakAsync(chunk, speakOpts)) return true
-        if (current !== turn || turn.cut || speakOpts?.voice === undefined) return false
-        return Audio.SpeakAsync(chunk, speakOptions(undefined, part.rate))
-      })
-      if (current !== turn) return true
-    }
-    if (!said) readMessage = say("noVoice")
-    return said
+    turn.readID = model.readID
+    await playParts(turn, model.parts, sessionID, text)
   }
 
   /**
@@ -479,7 +405,7 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
   async function playParts(turn: Turn, parts: number, sessionID: string, text: string): Promise<void> {
     turn.parts = parts
     // A part is fetched and decoded together, so the next part's decoding also runs while the current one plays.
-    type Fetched = { bytes: Uint8Array; mime: string; notice?: string } | { system: SystemPart; notice?: string } | { error: string; code?: string }
+    type Fetched = { bytes: Uint8Array; mime: string } | { error: string; code?: string }
     const fetchPart = async (index: number): Promise<Fetched> => {
       const part = await askPart(index)
       if (!("code" in part) || part.code !== "gone" || current !== turn) return part
@@ -494,8 +420,8 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
       const readID = turn.readID ?? ""
       const res = await Server.RpcAsync(RPC_ID, "voice.part", { readID, index }, { directory: turn.directory || undefined, timeout: PART_TIMEOUT_S }).catch(() => undefined)
       const part = partOf(outputOf(res))
-      if ("error" in part || "system" in part) return part
-      return { bytes: await fromBase64(part.audio), mime: part.mime, ...(part.notice ? { notice: part.notice } : {}) }
+      if ("error" in part) return part
+      return { bytes: await fromBase64(part.audio), mime: part.mime }
     }
     // A failed read ends on the server now, not at its TTL: `voice.stop` is fire and forget, as in stopReading.
     const endRead = (): void => {
@@ -512,20 +438,6 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
       }
       turn.index = index
       if (index + 1 < parts) pending = fetchPart(index + 1)
-      // Said once per read: another voice is reading, and why (the server sends it with the first part after the switch).
-      if (part.notice) {
-        readMessage = part.notice
-        changed.Fire()
-      }
-      if ("system" in part) {
-        // The read fell back to the system voice: this part's text is spoken here, and never left the machine.
-        if (!(await speakSystem(turn, part.system))) {
-          endRead()
-          return
-        }
-        if (current !== turn) return
-        continue
-      }
       const info = wavInfo(part.bytes)
       const played = await sound(turn, info ? info.dataLength / info.byteRate : 0, (offset) => Audio.PlayBytesAsync(info && offset > 0 ? wavFrom(part.bytes, info, offset) : part.bytes, part.mime))
       if (current !== turn) return
@@ -613,7 +525,6 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
                 },
               })
             : null,
-          s.localSpeech && sttOn(s) ? ui.text(localLine(s), { size: 12, color: "text-weak" }) : null,
           message ? ui.text(message, { size: 12, color: "text-weak" }) : null,
         ])
       }),

@@ -1,20 +1,19 @@
 /**
- * `core/voice/speech.ts` — read-aloud through the speech models OpenCode connects (`voice.tts.engine` = model).
+ * `core/voice/speech.ts` — read-aloud and dictation through the models OpenCode lists (`voice.tts.model`, `voice.stt.model`).
  *
  * apex holds no speech key: OpenCode resolves the provider's key for `POST /api/experimental/generate/speech`
- * (SpeechRequest in @opencode/schema generate.ts). The reply is the audio bytes, one request per chunk of at most
- * SPEECH_MAX_CHARS characters. This module is pure: the request body, the audio kind by magic bytes, the joining
+ * (SpeechRequest in @opencode/schema generate.ts) and `.../generate/transcription`. The speech reply is the audio
+ * bytes, one request per part. This module is pure: the request bodies, the audio kind by magic bytes, the joining
  * of the chunks and the list of models. The HTTP calls live behind `SpeechPort` (core/wb-voice-rpc.ts), so tests
  * fake them. Nothing here logs text or audio.
  *
- * Provider traps (checked live 2026-12-22 against OpenCode 2.6.6):
+ * Provider traps (checked against OpenCode 2.6.6 to 2.6.7, 2026-12-24):
  *   - google: the body is raw 16-bit little-endian mono PCM at 24 kHz under `content-type: audio/mpeg`. Google
- *     rejects an explicit `format` ("only accepts raw PCM as an explicit format; omit it"), so google gets no
- *     `format` and no `language`.
- *   - other providers: `format: "wav"`, and `language` only when the person asked for one.
+ *     rejects an explicit `format` ("only accepts raw PCM as an explicit format; omit it"), so google gets no `format`.
+ *   - `language` is not sent: the OpenAI-compatible speech protocol answers 400 "does not support language".
  */
 
-/** How long one chunk may take before the reply falls back to the system voice. */
+/** How long one part may take before the read ends with a notice. */
 export const SPEECH_TIMEOUT_MS = 60_000
 /** Longest text sent in one request. Above this, text is split at sentence ends. */
 export const SPEECH_MAX_CHARS = 2000
@@ -43,6 +42,10 @@ export const SPEECH_GROWTH = 1.4
 export const GOOGLE_PCM_RATE = 24000
 /** The speech route, relative to the OpenCode server. */
 export const SPEECH_PATH = "/api/experimental/generate/speech"
+/** The transcription route. */
+export const TRANSCRIPTION_PATH = "/api/experimental/generate/transcription"
+/** One dictated clip: the model reads up to 24 s of audio (a self-hosted one may be slow). */
+export const TRANSCRIPTION_TIMEOUT_MS = 60_000
 
 export interface SpeechModelRef {
   providerID: string
@@ -65,7 +68,6 @@ export interface SpeechBody {
   speed?: number
   instructions?: string
   format?: string
-  language?: string
 }
 
 export interface SpeechBodyOptions {
@@ -74,8 +76,8 @@ export interface SpeechBodyOptions {
   voice?: string
   speed?: number
   instructions?: string
-  /** The language the person asked for (es, en…). Undefined for auto: the model detects it. */
-  language?: string
+  /** The audio asked from the model (voice.tts.format). */
+  format: string
 }
 
 /** The JSON body of one speech request. Pure. */
@@ -84,10 +86,23 @@ export function speechBody(opts: SpeechBodyOptions): SpeechBody {
   if (opts.voice) body.voice = opts.voice
   if (opts.speed !== undefined) body.speed = opts.speed
   if (opts.instructions) body.instructions = opts.instructions
-  if (opts.model.providerID !== "google") {
-    body.format = "wav"
-    if (opts.language) body.language = opts.language
-  }
+  if (opts.model.providerID !== "google") body.format = opts.format
+  return body
+}
+
+/** The JSON body of one transcription request (TranscriptionRequest in @opencode/schema generate.ts). */
+export interface TranscriptionBody {
+  model: SpeechModelRef
+  audio: { data: string; mime: string; name: string }
+  language?: string
+  prompt?: string
+}
+
+/** `wavBase64`: the clip as a WAV file, base64. `language`: an explicit code (es, en…), undefined for auto. Pure. */
+export function transcriptionBody(opts: { model: SpeechModelRef; wavBase64: string; language?: string; prompt?: string }): TranscriptionBody {
+  const body: TranscriptionBody = { model: { providerID: opts.model.providerID, id: opts.model.id }, audio: { data: opts.wavBase64, mime: "audio/wav", name: "dictation.wav" } }
+  if (opts.language) body.language = opts.language
+  if (opts.prompt) body.prompt = opts.prompt
   return body
 }
 
@@ -176,7 +191,7 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
  * Joins the chunks of one reply into one playable file. One chunk passes through (WAV and MP3 as they are; raw
  * PCM is wrapped in a 24 kHz mono 16-bit WAV). Several WAV or PCM chunks with the same format become one WAV; several
  * MP3 chunks are concatenated. Anything else (mixed kinds, differing formats, several Ogg files) cannot be joined:
- * undefined, and the caller falls back to the system voice with a notice.
+ * undefined, and the caller ends the read with a notice.
  */
 export function joinSpeech(parts: readonly SpeechPart[]): { bytes: Uint8Array; mime: string } | undefined {
   if (parts.length === 0) return undefined
@@ -438,15 +453,17 @@ function cutHead(text: string, limit: number): [string, string] {
   return [text.slice(0, at).trim(), text.slice(at).trim()]
 }
 
-/** One speech model of the list (`voice.models`). */
+/** One model of the list (`voice.models`): a speech model (read-aloud) or a transcription model (dictation). */
 export interface SpeechModelOption {
   ref: string
   name: string
+  kind: "speech" | "transcription"
 }
 
 /**
- * The speech models of a `GET /api/model?types=speech` reply (`{ location, data: [...] }`, or a bare array).
- * Pure: entries without a provider or an ID are dropped; the ref is `providerID/id`, the form `voice.tts.model` takes.
+ * The voice models of a `GET /api/model?types=speech&types=transcription` reply (`{ location, data: [...] }`, or a bare array).
+ * Pure: entries without a provider or an ID are dropped; the ref is `providerID/id`, the form `voice.tts.model` and
+ * `voice.stt.model` take.
  */
 export function speechModelsOf(body: unknown): SpeechModelOption[] {
   const list: unknown[] = Array.isArray(body)
@@ -458,11 +475,11 @@ export function speechModelsOf(body: unknown): SpeechModelOption[] {
   for (const item of list) {
     if (typeof item !== "object" || item === null) continue
     const entry = item as Record<string, unknown>
-    if (typeof entry.type === "string" && entry.type !== "speech") continue
+    if (entry.type !== "speech" && entry.type !== "transcription") continue
     if (typeof entry.providerID !== "string" || typeof entry.id !== "string") continue
     if (entry.providerID === "" || entry.id === "") continue
     const name = typeof entry.name === "string" && entry.name.trim() !== "" ? entry.name : entry.id
-    out.push({ ref: `${entry.providerID}/${entry.id}`, name })
+    out.push({ ref: `${entry.providerID}/${entry.id}`, name, kind: entry.type })
   }
   return out
 }
@@ -471,6 +488,8 @@ export function speechModelsOf(body: unknown): SpeechModelOption[] {
 export interface SpeechPort {
   /** POST the speech route for one chunk. `null`: the OpenCode server is not reachable. Stops at `signal`. */
   speak(body: SpeechBody, signal: AbortSignal): Promise<{ status: number; bytes: Uint8Array } | null>
-  /** GET the speech models. `null`: not reachable, or the server answered with an error. */
+  /** POST the transcription route for one clip. `null`: the OpenCode server is not reachable (or did not answer in time). */
+  transcribe(body: TranscriptionBody): Promise<{ status: number; body: unknown } | null>
+  /** GET the speech and transcription models. `null`: not reachable, or the server answered with an error. */
   models(): Promise<unknown>
 }

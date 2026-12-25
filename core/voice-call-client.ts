@@ -1,6 +1,6 @@
 /**
  * Plugin side of the voice call (2.4.20): the daemon's `/workbench/voice/call/<action>` routes (daemon/call.ts). Same shape as
- * core/voice-client.ts. Replies carry fixed text only; the daemon holds the audio, the socket and the voice server's key.
+ * the daemon voice lane (daemon/voice.ts). Replies carry fixed text only; the daemon holds the audio, the socket and the voice server's key.
  */
 
 import type { DaemonPaths } from "../daemon/shared.js"

@@ -5,6 +5,21 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.27] — 2026-12-24
+
+### Changed
+- **Voice is simpler: apex ships no speech engine.** Dictation and read-aloud only call OpenCode's own routes (`/api/experimental/generate/transcription` and `/generate/speech`, OpenCode 2.6.0 and later), and you pick the provider in the config: `voice.stt.model` and `voice.tts.model`, both as `providerID/modelID` the way OpenCode lists it. OpenCode holds the provider keys; apex holds none. Voice calls are unchanged.
+- No model set means the feature is off, not an error: no `voice.stt.model`, no dictation button; no `voice.tts.model`, no read-aloud button or menu item. Read-aloud used to default to the system voice, so it is now off until you set a model.
+- Dictation consent: asked **once per session and model**, like read-aloud (it used to ask on every clip, when the key was apex's).
+- New `voice.stt.prompt` (names and terms for the transcription) and `voice.tts.format` (`wav` by default, `mp3`, `opus`). New `voice.models` entries say whether a model is `speech` or `transcription`.
+- apex no longer sends a `language` to speech models: OpenCode's OpenAI-compatible speech route refuses it (HTTP 400). Use `voice.tts.voices` for a voice per language.
+
+### Removed — and what to write instead
+- Dictation engines: Deepgram, OpenAI batch, local Whisper (`voice.stt.engine`, `voice.stt.credential`). Write `voice.stt.model`, e.g. `"groq/whisper-large-v3-turbo"`. The `whisper-base` model, its install and the `/workbench/voice/transcribe` and `/workbench/voice/local-status` daemon routes are gone; recall embeddings keep the same runtime.
+- Read-aloud engines: the operating-system voice, Piper (`daemon/piper.ts`), the OpenAI-compatible URL engine and the fallback list (`voice.tts.engine`, `voice.tts.fallback`, `voice.tts.openai.*`, `voice.tts.piper.*`, `voice.tts.rate`, `voice.tts.credential`). Write `voice.tts.model`. To keep it local, run your own OpenAI-compatible server and declare it as an OpenCode provider: a verified example is in [docs/CONFIG.md](docs/CONFIG.md#self-hosted-speech-as-an-opencode-provider).
+- English respelling: `voice.tts.spanglish` and `voice.tts.respell`, with the built-in list of about 735 spellings. Nothing to write: pronunciation is the speech server's job, and apex sends the plain cleaned text.
+- Old configs keep working: these keys are ignored, with **one** warning at load that says what to write instead. `"engine": "model"` with `voice.tts.model` keeps working as it is. With any other old `engine`, a leftover `voice.tts.model` is **not** used (read-aloud stays off and the warning says so), so text never starts going to a provider you did not choose. `voice.stt.model`, `voice.stt.prompt` and `voice.tts.model` are global-config-only keys.
+
 ## [2.4.26] — 2026-12-24
 
 ### Added

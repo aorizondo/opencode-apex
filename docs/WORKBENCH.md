@@ -15,11 +15,11 @@ Design and decisions: [design/WORKBENCH.md](design/WORKBENCH.md).
 ```
 
 With `workbench.enabled` off, every workbench call answers `disabled`, the daemon's `/workbench/*` routes answer 404,
-and no usage store, watcher or voice engine starts. Nothing is read from OpenCode's database until the first usage
+and no usage store or watcher starts. Nothing is read from OpenCode's database until the first usage
 request.
 
-Keys that let something act without you (`workbench.autonomy`, the stuck-agent gate and caps, the remote speech
-engines and their credentials, `usage.dbPath`) count only from your global config. A project file cannot raise them.
+Keys that let something act without you (`workbench.autonomy`, the stuck-agent gate and caps, the speech
+models `voice.stt.model` and `voice.tts.model`, `usage.dbPath`) count only from your global config. A project file cannot raise them.
 
 ## Where to see it
 
@@ -137,10 +137,11 @@ text is also kept in the proposal's `reason`, so the Proposals tab shows what th
 
 Needs `workbench.enabled` and `voice.enabled`. The voice strip sits in the Desktop composer.
 
-- **Dictation**: push to talk; the text goes into the composer. `voice.stt.engine`: `none` (off), or a remote engine
-  (`deepgram`, or `openai-realtime` for OpenAI batch transcription). Remote engines send the clip to the provider, and
-  the key comes from an apex credential (`voice.stt.credential`). `local-whisper` runs on the daemon; see
-  [Local speech](#local-speech). Clips are capped at 24 s (the daemon's request size); a longer `voice.maxSeconds` is clamped.
+- **Dictation**: push to talk; the text goes into the composer. `voice.stt.model` names a transcription model OpenCode
+  lists (`providerID/modelID`, e.g. `groq/whisper-large-v3-turbo`); unset, there is no dictation button. apex wraps the
+  clip as WAV and posts it to OpenCode's transcription route; OpenCode holds the provider key, apex never sees it.
+  **Consent is once per session and model**: the first clip asks (**Allow this session**); later clips do not. The reply
+  waits up to 60 s. Clips are capped at 24 s (the plugin RPC's size); a longer `voice.maxSeconds` is clamped.
 - **Reader controls**: while a reply is read, the icon next to the mic pauses and resumes it, and a small drawer above it
   shows the text, the progress, pause/resume and stop. On Linux, with text of the
   conversation selected, the icon reads only that text (without a selection, the last reply), and so does **Read selection
@@ -148,35 +149,25 @@ Needs `workbench.enabled` and `voice.enabled`. The voice strip sits in the Deskt
   selection (`wl-paste`, `xclip` or `xsel`) and ignores text from anywhere else. The desktop remembers a selection after it
   is gone from the screen: one the icon already read counts again for 2 minutes. These controls are in Spanish or English.
 - **Read-aloud**: the **Read whole message aloud** item in an assistant message's menu, or the icon next to the mic in the composer. Code blocks are
-  skipped. The default voice is the operating system's (no network). `voice.tts.engine: "model"` reads with a speech
-  model that OpenCode connects (`voice.tts.model`, e.g. `google/gemini-3.8-flash-lite-tts`): OpenCode holds the key,
-  apex never sees it. `voice.tts.engine: "openai"` posts the parts to any server with OpenAI's speech route
-  (`voice.tts.openai.url`, e.g. a local Kokoro-FastAPI): apex sends the request itself, with the key of
-  `voice.tts.openai.credential`, and only to that URL (see [CONFIG.md](CONFIG.md#read-aloud-with-an-openai-compatible-server)).
-  The text is redacted and cut into **parts** on sentence ends: 250 to 400 characters for the speech model (one request each,
-  no prefetch); for the openai engine, ramped from about 80 characters up to 400. Each part
-  is one request to the provider (see [CONFIG.md](CONFIG.md#read-aloud-with-a-speech-model)). The GUI asks for part 0,
-  plays it, and asks for the next part while the current one plays, so speech starts in seconds and does not wait for
-  the whole reply. **Consent is once per session**: the first read in a session asks (the form names the model and says
-  the text is redacted); later reads in that session do not ask. The consent is kept until the plugin reloads.
-  The speech model detects the language itself: the strip's language is sent only when it is set to Spanish or English,
-  and never to Google. **No system-voice fallback for the model**: if the model does not read (none set, not connected,
-  redaction off, refused, HTTP error, no answer within 60 s for a part), the strip shows the reason and nothing is spoken.
-  Stop ends the read: it stops the playing clip and calls `voice.stop`, which aborts the requests still in flight.
-  A read expires after 10 minutes; at most 8 reads are kept. The settings page takes the model as free text; the RPC
-  `voice.models` lists the speech models OpenCode offers.
-- **Local read-aloud with Piper** (`voice.tts.engine: "piper"`, 2.4.4): the daemon starts and owns one Piper HTTP server
-  process (`daemon/piper.ts`: loopback port, no shell, reduced environment, stopped after `voice.tts.piper.idleMinutes`,
-  with the daemon, or when its config changes). The plugin posts each part's text to the daemon route
-  `/workbench/voice/piper` and gets WAV back. Piper is GPL-3 and is never bundled or installed by apex. No consent, no
-  redaction: nothing leaves the machine. Setup, install commands and the orphan limit: [CONFIG.md](CONFIG.md#read-aloud-with-piper-local).
-- **Fallback** (`voice.tts.fallback`, 2.4.4): when an engine cannot read a part, the read continues with the next listed
-  engine from that same part. Part count and indexes are fixed when the read starts. A `voice.part` reply may carry
-  `notice` (said once per read) and, for the system voice, `{ audio: null, engine: "system", text, lang, rate }`: the window
-  speaks `text`. `voice.speak` replies `engine: "piper"` for Piper and may carry `notice` when the main engine could not
-  start. An older window with a newer server shows its generic "did not return the audio" error for a system part and
-  reads a Piper read with the system voice; a newer window with an older server sees no change. Rules for remote engines
-  in the list: [CONFIG.md](CONFIG.md#fallback-between-read-aloud-engines).
+  skipped. `voice.tts.model` names a speech model OpenCode lists (`providerID/modelID`, e.g. `openai/gpt-4o-mini-tts`);
+  unset, there is no read-aloud button or menu item. OpenCode holds the key, apex never sees it. A model you run
+  yourself works the same way once declared as an OpenCode provider (verified example:
+  [CONFIG.md](CONFIG.md#self-hosted-speech-as-an-opencode-provider)).
+  The text is redacted, sent as the plain cleaned text (pronunciation is the speech server's job) and cut into **parts**
+  on sentence ends: 250 to 400 characters, one request each (see [CONFIG.md](CONFIG.md#dictation-and-read-aloud-with-a-model)).
+  The GUI asks for part 0, plays it, and asks for the next part while the current one plays, so speech starts in seconds
+  and does not wait for the whole reply. **Consent is once per session and model**: the first read asks (the form names
+  the model and says the text is redacted); later reads in that session do not. The consent is kept until the plugin
+  reloads. apex sends no language to the speech model (OpenCode's OpenAI-compatible route refuses it); pick a voice per
+  language with `voice.tts.voices`. **No system voice, no fallback**: if the model does not read (none set, not
+  connected, redaction off, refused, HTTP error, no answer within 60 s for a part), the strip shows the reason and
+  nothing is spoken. A quota or rate limit that names a retry time rests the model until then. Stop ends the read: it
+  stops the playing clip and calls `voice.stop`, which aborts the requests still in flight. A read expires after 10
+  minutes; at most 8 reads are kept. The settings page takes the model as free text; the RPC `voice.models` lists the
+  speech and transcription models OpenCode offers.
+- **Retired in 2.4.27**: the dictation engines (Deepgram, OpenAI, local Whisper), the system voice, Piper, the
+  OpenAI-compatible URL engine, the fallback list and the English respelling. See
+  [CONFIG.md](CONFIG.md#retired-voice-keys-2427) for what to write instead.
 
 ## Voice call
 
@@ -204,22 +195,6 @@ A live voice conversation with a voice model, for the session on screen (Desktop
 - **RPC** (`apex-ui`): `call.status`, `call.start`, `call.state`, `call.mute`, `call.stop`. Daemon: `/workbench/voice/call/*`.
 - **Limits.** A window that stops asking for the state for 15 s, a plugin reload and the daemon stopping all hang up. A call lasts at most 55 minutes.
 
-## Local speech
-
-`voice.stt.engine: "local-whisper"` runs `whisper-base` (q4, about 138 MiB) in the daemon, in WASM, inside a worker.
-Nothing is installed until you choose the engine: choosing it is the consent, and the plugin sends it for that engine only.
-
-- The runtime and the model install in one background job. A dictation during the install answers `preparing` with the
-  progress; a dictation with nothing installed and no consent answers `runtime-missing`. No request waits for a download.
-- A dictation never waits behind a recall reindex for more than the batch in flight: the reindex runs in batches of at
-  most 8 entries, and a dictation goes ahead of the queued batches in the worker. The bound is by entry count; it was not
-  timed on the real model.
-- The Desktop strip reads the progress from `/workbench/voice/local-status`.
-- Clips are capped at 24 s, and the clip stays on the machine.
-- Accuracy is limited, above all in Spanish: a probe measured about one word in three wrong on a synthetic Spanish clip
-  (real voices usually do better). For accurate dictation use a remote engine (`deepgram`). A larger local model is
-  planned for a later release.
-
 ## Recall embeddings
 
 Wiki recall can rank entries by meaning as well as by words. It is experimental and off by default. The keys are in
@@ -227,7 +202,7 @@ Wiki recall can rank entries by meaning as well as by words. It is experimental 
 
 - **Install**: the local model (`multilingual-e5-small`, WASM, 384 dimensions) is installed into `<state>/apex/runtime/`
   and downloaded only once the mode is not `off`. The runtime is about 138 MiB, the model about 129 MiB. Every file is
-  checked against its pinned size and sha256. The runtime (shared with local Whisper) is installed with
+  checked against its pinned size and sha256. The runtime is installed with
   `npm ci --ignore-scripts` from a pinned lockfile, so `npm` must be on the daemon's PATH. It was tested with npm 11;
   Debian's packaged npm 9.2 fails on the lockfile's local stubs (`Invalid comparator: file:./stubs/…`).
 - **Budget**: the semantic query has 300 ms, for the whole call. The query never starts the daemon, so a cold daemon gives
