@@ -46,6 +46,7 @@ const risky: Array<[string, string]> = [
 for (const [text, kind] of risky) check(`risky (${kind}): ${text}`, risksOf(text).includes(kind), risksOf(text))
 for (const text of ["Revisa por qué fallan los tests de login", "mira los logs del servidor", "explica qué hace esta función", "renombra la función foo a bar", "run the unit tests", "¿cómo va la compilación?", "add a field to the form", "shell: ls -la", "lee el README y resúmelo", "mira los reembolsos de pagos", "fix the payment form"])
   check(`ordinary: ${text}`, !isRisky(text), risksOf(text))
+check("a limit is no order", !isRisky("No borres nada, solo busca") && !isRisky("míralo sin borrar nada") && isRisky("no borres A, pero elimina B"))
 check("accents do not matter", isRisky("elimína la carpeta") && isRisky("PUBLICA ESTO"))
 check("only the first part of a huge text is read", !isRisky(`${"x ".repeat(3000)} borra todo`))
 

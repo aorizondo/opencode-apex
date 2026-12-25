@@ -9,7 +9,7 @@
  *   - orders whose risk is in the context ("do the same as before", "that folder"), not in the words;
  *   - a risk further than the first RISK_SCAN_MAX characters of a very long text;
  *   - refunds, invoices and "billing" as such (they are topics of many projects), and money named only by a number without a unit;
- *   - the reverse: it flags "do not delete it" and "read the production logs" too (a false alarm costs one review).
+ *   - the reverse: it flags "read the production logs" too (a false alarm costs one review).
  */
 
 /** Longest text looked at. */
@@ -29,11 +29,14 @@ const PATTERNS: readonly (readonly [string, RegExp])[] = [
   ["changes system settings", w(/sudo|systemctl|chmod|chown|crontab|iptables|ufw|firewall|sysctl|launchctl|reg\s+add|reboot|shutdown|\/etc|apt(-get)?\s+(install|remove|purge)|dnf\s+(install|remove)|pacman\s+-[sr]|disable\s+(the\s+)?(firewall|antivirus|selinux|security)|reinicia\w*\s+(el\s+)?(servidor|equipo|ordenador|sistema)|apaga\w*\s+(el\s+)?(servidor|equipo|ordenador)|configuracion\s+del\s+(sistema|equipo|servidor)|system\s+settings/)],
 ]
 
+/** "No borres nada", "sin borrar", "do not delete": a limit, not an order. Only right next to the verb. */
+const NEGATED = /(?<!\w)(?:no|sin|nunca|jamas|don'?t|do\s+not|without|never)\s+(?:l[aeo]s?\s+)?(?:borr|elimin|destru|sobre?escrib|publi|despleg|delet|remov|eras|overwrit|deploy)\w*/g
+
 const plain = (text: string): string => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase()
 
 /** The kinds of risk the text shows (names for the advisor and the brain), or none. */
 export function risksOf(text: string): string[] {
-  const flat = plain(text.slice(0, RISK_SCAN_MAX))
+  const flat = plain(text.slice(0, RISK_SCAN_MAX)).replace(NEGATED, " ")
   return PATTERNS.filter(([, re]) => re.test(flat)).map(([name]) => name)
 }
 
