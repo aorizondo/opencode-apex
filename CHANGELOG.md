@@ -7,6 +7,8 @@ All notable changes to `opencode-apex`. Format based on
 
 ### Changed (new defaults)
 - **`modules.agentRequest` on**: the headers and body you set per agent (`agents.<id>.request`) reach the provider without turning anything on. It does nothing when no agent has a `request`, and no harm when OpenCode sends them itself. Back to 2.4: `modules.agentRequest: false`.
+- **`voice.call.model` is empty** (it was `openai/gpt-realtime-2.1`): the call button appears once you choose a voice model, and the microphone
+  never goes to a provider you did not pick. If you used the old default, set `"model": "openai/gpt-realtime-2.1"`.
 
 ### Fixed
 - The Desktop settings page showed `modules.ui` and `modules.idleCompact` as off by default, as in 2.4. Its list of modules that are on is now checked against the code by a test.

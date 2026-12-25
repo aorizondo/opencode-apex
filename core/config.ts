@@ -1081,7 +1081,8 @@ const callConfigSchema = z.object({
   enabled: z.boolean().default(false),
   // The voice model as providerID/modelID, as OpenCode lists it (provider `openai`, `realtime` protocol in opencode.json). apex reads its
   // base URL and Authorization from that file in the daemon; the key never reaches the window or this config.
-  model: z.string().default("openai/gpt-realtime-2.1"),
+  // Empty since 2.5.0-beta.2: nobody's microphone goes to a provider they did not choose, and there is no call button until they do.
+  model: z.string().default(""),
   // Voice name the server takes (unset: the server's default).
   voice: z.string().optional(),
   // Added to the call's built-in instructions.
