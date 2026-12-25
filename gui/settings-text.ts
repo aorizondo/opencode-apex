@@ -4,7 +4,7 @@
  * Desktop page (gui/settings.ts) and the TUI list (through gui/settings-model.ts). Desktop loads gui/ raw, so this file
  * imports nothing. The English help of a key is the schema's own `description` (core/settings-schema.ts), so settings.get
  * carries it; this table holds the titles in both languages and the Spanish help. test/settings-text.test.ts checks that no
- * key lacks one. GENERATED ONCE from the 2.4.34 review of every key: edit it by hand from here on.
+ * key lacks one. GENERATED ONCE from the 2.4.33 review of every key: edit it by hand from here on.
  */
 
 export type Locale = "en" | "es"
@@ -412,7 +412,7 @@ export const KEY_TEXT: Readonly<Record<string, readonly [string, string, string]
   "swarm.resumeOnQuota": ["Resume when quota returns", "Reanudar al volver la cuota", "Retoma el trabajo cuando vuelve la cuota de un modelo."],
   "swarm.autoAllow": ["Allow swarm permissions", "Permisos del enjambre sin preguntar", "Deja que los agentes del enjambre usen sus herramientas sin preguntar cada vez."],
   "swarm.strictLanes": ["Strict lanes", "Carriles estrictos", "El agente oráculo no tiene web y el agente de git solo ejecuta git y gh."],
-  "swarm.safeDefaults": ["Safe defaults", "Valores seguros", "Los comandos destructivos, las rutas fuera del proyecto y los MCP que escriben preguntan antes; el asesor queda bloqueado."],
+  "swarm.safeDefaults": ["Safe defaults", "Valores seguros", "Los comandos destructivos, las rutas fuera del proyecto y los MCP que escriben preguntan antes, y el agente asesor no puede usar otras herramientas."],
   "swarm.compactionAgent": ["Compact on the fast model", "Compactar con el modelo rápido", "Hace la compactación de OpenCode con el nivel rápido, salvo que le hayas dado un modelo."],
   "swarm.stateFile": ["Swarm state file", "Archivo de estado del enjambre", "Dónde guarda el enjambre su estado entre ejecuciones."],
   "swarm.explore.enabled": ["Explore subagent", "Subagente de exploración", "Añade un subagente que busca en el código para los demás."],

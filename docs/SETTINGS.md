@@ -99,7 +99,7 @@ no values here: the page reads them with `settings.get`.
 
 → `{ scope, target: { file, pkg, exists, createIfMissing, needsCreateOk, refused? }, deprecated: { global, local }, watcher, version, entries[] }`
 
-`version` is the plugin's own (2.4.34): the page's overview shows it.
+`version` is the plugin's own (2.4.33): the page's overview shows it.
 
 `target` is the file a write goes to (see "Write targets"). `needsCreateOk` means the first write needs
 `createEntry: true`; `refused` is `{ code: "no-entry" | "unparsable", message }` and makes every row read-only.
@@ -296,7 +296,7 @@ Pending changes live in `ctx.storage` under `apex:settings:pending`, not in memo
 config save causes) keeps them. The nonce is stored only as a SHA-256 hash.
 
 
-## The Desktop page (2.4.34)
+## The Desktop page (2.4.33)
 
 Settings › Plugins › apex, `gui/settings.ts`. The layout is data: `gui/settings-layout.ts` (groups, which keys show first, which control a key gets), the words `gui/settings-text.ts` (English and Spanish), the logic `gui/settings-model.ts`, which the TUI list shares. The page follows the window language (`App.Locale()`: Spanish for `es…`, English for everything else).
 

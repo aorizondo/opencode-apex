@@ -5,7 +5,7 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
-## [2.4.34] — 2026-12-25
+## [2.4.33] — 2026-12-25
 
 ### Changed
 - **The apex settings page in Desktop is reorganised.** It opens on an Overview (version, the file changes go to, how many settings differ from the default with an "only changed" switch, warnings for ignored and retired keys, untrusted repository settings and old files, and the modules as a grid of switches). Below it are 14 collapsed groups by what you want to do (Agents and models, Swarm, Permissions and safety, Permission advisor, Secrets, Memory and learning, Compaction, Plan, Voice and calls, Automations and tools, Live output, Stuck sessions, Interface and workbench, Retired and rarely used). Each shows the keys people change and keeps the rest under a collapsed Advanced part. Before, 126 of 288 keys sat in one "Other" group.

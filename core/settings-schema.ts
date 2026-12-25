@@ -172,7 +172,7 @@ const DESCRIPTIONS: Record<string, string> = {
   "swarm.resumeOnQuota": "Picks the work up again when a model's quota comes back.",
   "swarm.autoAllow": "Lets swarm agents use their own tools without asking each time.",
   "swarm.strictLanes": "The oracle agent gets no web access and the git agent runs only git and gh.",
-  "swarm.safeDefaults": "Destructive commands, paths outside the project and MCP writers ask first; the advisor is locked.",
+  "swarm.safeDefaults": "Destructive commands, paths outside the project and MCP writers ask first, and the advisor agent gets no tools beyond its own.",
   "swarm.compactionAgent": "Runs OpenCode's compaction on the fast tier unless you chose a model for it.",
   "swarm.stateFile": "Where the swarm keeps its state between runs.",
   "swarm.explore.enabled": "Adds a subagent that searches the codebase for the others.",
