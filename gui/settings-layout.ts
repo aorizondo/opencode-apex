@@ -34,6 +34,13 @@ const PLACE: readonly (readonly [string, GroupId])[] = [
   // Retired or deprecated keys and the internals nobody tunes: their own group, with the reason in their help.
   ["cred.mobile.allowTyped", "advanced"],
   ["advisor.hints.manyCallsThreshold", "advanced"],
+  ["tour.model", "advanced"],
+  ["tour.demos.cred", "advanced"],
+  ["extras.credentialUse.", "advanced"],
+  // OpenCode has its own place for MCP servers (`mcp.servers`): this one is for configs shared as one apex block.
+  ["extras.mcp", "advanced"],
+  ["advisor.learn.nudge.hidden", "advanced"],
+  ["advisor.learn.recall.embeddings.dim", "advanced"],
   ["modules.browser", "advanced"],
   ["browser.", "advanced"],
   ["usage.", "advanced"],
@@ -92,25 +99,28 @@ export const COMMON: ReadonlySet<string> = new Set([
   "swarm.safeDefaults", "swarm.strictLanes", "swarm.autoAllow", "projectConfig.trust",
   "advisor.evaluate", "advisor.decisive", "advisor.hints.enabled", "advisor.timeoutMs",
   "redact.mode", "redact.source.enabled", "cred.kdbx.enabled", "cred.kdbx.path", "cred.kdbx.password",
-  "cred.env.inject", "cred.env.mirror", "cred.mobile.enabled", "extras.credentialUse.enabled",
+  "cred.env.inject", "cred.env.mirror", "cred.mobile.enabled",
   "advisor.learn.enabled", "advisor.learn.autoApply", "advisor.learn.recall.enabled", "advisor.learn.nudge.enabled",
   "advisor.learn.daily.enabled", "memory.store", "memory.sources", "memory.import.claude.enabled",
   "memorySync.repo", "memorySync.intervalMinutes",
   "idleCompact.mode", "idleCompact.afterMinutes", "swarm.compactionAgent",
-  "plan.minSteps", "plan.dependencies", "plan.recite", "plan.bar", "plan.closeCheck", "plan.checks",
+  "plan.dependencies", "plan.recite", "plan.bar", "plan.closeCheck", "plan.checks",
   "voice.enabled", "voice.stt.model", "voice.stt.lang", "voice.tts.model", "voice.tts.voice", "voice.tts.speed",
   "voice.call.enabled", "voice.call.model", "voice.call.voice", "voice.call.brain.enabled", "voice.call.silenceSeconds", "voice.call.workMinutes",
-  "events.routing", "events.server.publicUrl", "events.tools.enabled", "extras.astGrep.enabled", "extras.mcp",
+  "events.routing", "events.tools.enabled", "extras.astGrep.enabled",
   "shell.unbuffer", "shell.liveOutput.autoOpen",
-  "maintenance.stuck.mode", "maintenance.stuck.busyWarnMin", "maintenance.stuck.busyActMin", "maintenance.stuck.personQuietMin", "maintenance.stuck.standalone",
-  "workbench.enabled", "workbench.autonomy", "ui.forms", "tour.notice", "notifications.quietAgents",
+  "maintenance.stuck.mode", "maintenance.stuck.busyWarnMin", "maintenance.stuck.busyActMin", "maintenance.stuck.standalone",
+  "workbench.enabled", "workbench.autonomy", "ui.forms", "notifications.quietAgents",
 ])
 
 /** Retired or deprecated keys: still accepted so old files validate, but they do nothing (core/config.ts warns about them). */
-export const RETIRED: ReadonlySet<string> = new Set(["cred.mobile.allowTyped", "advisor.hints.manyCallsThreshold", "modules.browser"])
+export const RETIRED: ReadonlySet<string> = new Set([
+  "cred.mobile.allowTyped", "advisor.hints.manyCallsThreshold", "modules.browser", "tour.model", "tour.demos.cred",
+  "advisor.learn.nudge.hidden", "advisor.learn.recall.embeddings.dim", "plan.minSteps",
+])
 
-/** Keys of the retired browser module: deprecated as a whole. */
-export const isRetired = (path: string): boolean => RETIRED.has(path) || path.startsWith("browser.")
+/** Keys of the deprecated browser module and of the retired credential-use server: deprecated as a whole. */
+export const isRetired = (path: string): boolean => RETIRED.has(path) || path.startsWith("browser.") || path.startsWith("extras.credentialUse.")
 
 /** What a module does when its key is not set (index.ts: `modules.x ?? default`). */
 export const MODULE_DEFAULT_ON: ReadonlySet<string> = new Set([

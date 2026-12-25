@@ -162,7 +162,7 @@ console.log("## Settings page: the personal scope")
   const after = readFileSync(c.personal, "utf8")
   check("a normal key is written, comments and other keys kept", set.status === "accepted" && after.includes("// my file") && after.includes("// keep") && after.includes('"minSteps": 8') && after.includes('"reminderEvery": 4'))
   check("a .apex.bak backup holds the previous file", existsSync(`${c.personal}.apex.bak`) && !readFileSync(`${c.personal}.apex.bak`, "utf8").includes("minSteps"))
-  check("it says it applies after a restart (nothing reloads on this file)", set.applies === "restart")
+  check("it says to run opencode reload (nothing reloads on this file)", set.applies === "command")
   const sensitive = (await c.settings.set({ scope: "personal", changes: [{ path: "guard.mode", value: "report" }] })) as { status: string; pending: { pendingID: string; nonce: string } }
   check("a sensitive key in the personal scope asks for the confirmation", sensitive.status === "pending" && typeof sensitive.pending.nonce === "string")
   const done = (await c.settings.confirm({ pendingID: sensitive.pending.pendingID, nonce: sensitive.pending.nonce })) as { status: string }

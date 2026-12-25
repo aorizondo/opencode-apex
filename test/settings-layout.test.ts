@@ -49,7 +49,7 @@ console.log("layout")
   check("groups come in GROUPS order", views.map((view) => view.id).join() === GROUPS.map((group) => group.id).join())
   check("every group has words in both languages", GROUPS.every((group) => GROUP_TEXT[group.id]?.every((text) => text.length > 0)))
   const advanced = views.find((view) => view.id === "advanced")!
-  check("the retired group holds only retired or internal keys", advanced.advanced.every((item) => /^(browser\.|usage\.|modules\.browser|cred\.mobile\.allowTyped|advisor\.hints\.manyCallsThreshold)/.test(item.path)), advanced.advanced.map((item) => item.path))
+  check("the retired group holds only retired or internal keys", advanced.advanced.every((item) => /^(browser\.|usage\.|modules\.browser|cred\.mobile\.allowTyped|advisor\.hints\.manyCallsThreshold|extras\.credentialUse\.|extras\.mcp|tour\.model|tour\.demos\.cred|advisor\.learn\.nudge\.hidden|advisor\.learn\.recall\.embeddings\.dim)/.test(item.path)), advanced.advanced.map((item) => item.path))
   check("COMMON names only real keys", [...COMMON].every((path) => paths.has(path)), [...COMMON].filter((path) => !paths.has(path)))
   check("layout tables name only real keys", [...JSON_KEYS, ...LONG_TEXT_KEYS, ...CHAT_MODEL_KEYS, ...Object.keys(VOICE_MODEL_KEYS)].every((path) => paths.has(path)))
   check("module defaults name real modules", [...MODULE_DEFAULT_ON].every((name) => paths.has(`modules.${name}`)))

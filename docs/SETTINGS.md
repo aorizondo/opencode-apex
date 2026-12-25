@@ -11,11 +11,11 @@ Code: `core/settings.ts` (service), `core/settings-schema.ts` (keys), `core/sett
 ## Requirements
 
 The page and its RPC need **`modules.ui: true`** in the apex options of `opencode.json` (`modules.ui` is off by
-default), then a restart of OpenCode. The `apex-ui` RPC (`settings.*`, `cred.list`, `callbacks.*`) is registered only
+default); saving `opencode.json` reloads apex by itself (or run `opencode reload`). The `apex-ui` RPC (`settings.*`, `cred.list`, `callbacks.*`) is registered only
 with that module, while the Desktop app still serves the page. Without it every call fails: the server answers HTTP
 400 with an RpcError, `rpc.unavailable` ("RPC is unavailable: apex-ui", opencode `core/src/rpc.ts:110-112`) or
 `rpc.method_not_found` (`rpc.ts:113-114`). The page recognises both (`isRpcUnavailable`,
-`client/settings-model.ts`) and shows one notice telling the person to turn on `modules.ui` and restart, instead of
+`client/settings-model.ts`) and shows one notice telling the person to turn on `modules.ui` and reload, instead of
 failing on every row.
 
 ## Where settings live
@@ -187,10 +187,17 @@ pending IDs. `conflict` means the file changed between the plan and the write: n
 
 ## Applying changes
 
-No in-process hot apply. After a write the reply says `applies: "reload"`: the config watcher reloads apex on save.
-When the watcher is off (`OPENCODE_FILEWATCHER_DISABLE` or `OPENCODE_DISABLE_FILEWATCHER` set; OpenCode
-`server-process.ts:145`, `routes.ts:197`), it says `applies: "restart"`. Keys with `requiresRestart` (the
-`modules`, `redact`, `cred`, `extras`, `events` and `browser` blocks) always say `restart`.
+No in-process hot apply. After a write the reply says `applies`:
+
+- `"reload"`: the config watcher reloads apex by itself on save (the apex entry's options are part of the plugin's
+  revision, so editing the global or project `opencode.json` is enough).
+- `"command"`: nothing reloads apex by itself; the person runs `opencode reload`. It is the answer for the personal file
+  and for the repository `apex.jsonc` files (not watched), and when the watcher is off (`OPENCODE_FILEWATCHER_DISABLE` or
+  `OPENCODE_DISABLE_FILEWATCHER` set; OpenCode `server-process.ts:145`, `routes.ts:197`).
+- `"restart"`: only for keys with `requiresRestart`, which are `modules.redact` and `modules.endpoints`: a plugin reload does
+  not undo them (the old redaction engine stays in the service process; the apex daemon keeps the tunnels, webhooks
+  and panels it opened). The OpenCode service must be restarted: `opencode service restart`. Closing the window is not
+  enough, the service keeps running. Evidence per block: `docs/design/SETTINGS-AUDIT.md`.
 
 ## Writes
 

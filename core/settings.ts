@@ -467,10 +467,13 @@ export function createSettings(deps: SettingsDeps): SettingsService {
   /** A fresh read of every layer, without repeating the load-time warnings. */
   const freshLoad = (): Promise<ApexConfigLoadResult> => withoutConfigWarnings(() => loadApexConfig(loadInput))
 
-  /** `reload` when the config watcher is on and no changed key needs a restart; otherwise `restart`. */
-  const appliesTo = (paths: string[], scope?: SettingsScope): "reload" | "restart" =>
-    // The personal file is not one of OpenCode's config files: nothing reloads apex when it changes (docs/CONFIG.md).
-    scope === "personal" || !watcherEnabled || paths.some((path) => settingEntry(path)?.requiresRestart === true) ? "restart" : "reload"
+  /**
+   * `restart`: a changed key needs the OpenCode service restarted (RESTART_KEYS). `command`: the plugin reloads only when
+   * the person runs `opencode reload` (the personal file is not one of OpenCode's config files, or the watcher is off).
+   * `reload`: saving opencode.json reloads apex by itself.
+   */
+  const appliesTo = (paths: string[], scope?: SettingsScope): "reload" | "command" | "restart" =>
+    paths.some((path) => settingEntry(path)?.requiresRestart === true) ? "restart" : scope === "personal" || !watcherEnabled ? "command" : "reload"
 
   const readEntries = () => readApexEntries({ projectDir: deps.projectDir, home: deps.home, configDir: deps.configDir, env, systemDir, projectless })
 
@@ -901,7 +904,7 @@ export function createSettings(deps: SettingsDeps): SettingsService {
       return {
         entries: settingsSchemaEntries(),
         sections: [...new Set(settingsSchemaEntries().map((entry) => entry.section))],
-        watcher: { enabled: watcherEnabled, applies: watcherEnabled ? "reload" : "restart" },
+        watcher: { enabled: watcherEnabled, applies: watcherEnabled ? "reload" : "command" },
         files: { global: paths.global, local: paths.local, ...(personalFile ? { personal: personalFile } : {}) },
       }
     },
@@ -962,7 +965,7 @@ export function createSettings(deps: SettingsDeps): SettingsService {
         },
         deprecated: { global: (await readFileObject(paths.global)) ? paths.global : null, local: !projectless && (await readFileObject(paths.local)) ? paths.local : null },
         project: { ...(deps.projectId ? { id: deps.projectId } : {}), projectless, ...(personalFile ? { personalFile } : {}) },
-        watcher: { enabled: watcherEnabled, applies: watcherEnabled ? "reload" : "restart" },
+        watcher: { enabled: watcherEnabled, applies: watcherEnabled ? "reload" : "command" },
         entries,
       }
     },

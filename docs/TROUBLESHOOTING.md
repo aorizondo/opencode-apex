@@ -176,8 +176,8 @@ apex merges three sources. Each one overrides the previous:
 - Keys that no longer exist are ignored with a warning: `events.enabled` (use
   `modules.events`), `events.listener` (removed in 0.2.0).
 - Modules are switched on and off **only** in `modules` (`"modules": { "guard": true }`).
-- Config is read when the plugin loads: after editing, restart OpenCode or wait for the
-  directory to reload.
+- Config is read when the plugin loads: after editing `opencode.json` apex reloads by itself; after editing an
+  `apex.jsonc` file run `opencode reload`. Closing the window does not restart the OpenCode service.
 
 ## A credential request does not show up
 

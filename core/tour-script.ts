@@ -47,7 +47,7 @@ const STEPS: Record<(typeof TOUR_STEPS)[number], string> = {
   - Plan (2.4.12), all opt-in: \`plan.checks\`, \`plan.progress\`, \`plan.todoAlias\`, \`plan.bar\`.
   - Redaction at the source (2.4.14, opt-in): \`redact.source.enabled\` keeps secrets out of the stored history.
   - Live output of shell commands (2.4.11): Desktop panel and \`/apex-live-output\` in the TUI.
-  - Voice (2.4.20 to 2.4.28, opt-in): \`voice.enabled\`; dictation \`voice.stt.model\` and read-aloud \`voice.tts.model\` use OpenCode providers, apex has no speech engine of its own; \`voice.call.enabled\` is a live voice call whose brain can direct several sessions.
+  - Voice (2.4.20 to 2.4.28, opt-in): \`voice.enabled\`; dictation \`voice.stt.model\` and read-aloud \`voice.tts.model\` use OpenCode providers, apex has no speech engine of its own; \`voice.call.enabled\` is a live voice call whose super-orchestrator can direct several sessions.
   - Workbench (2.4.0, experimental, opt-in): \`workbench.enabled\`, usage dashboards, stuck-session watcher (\`maintenance.stuck.mode\`).
   - Fixes for load time, notices and desktop plugin trust are in CHANGELOG.md. Migration notes: docs/MIGRATION-2.0.md and docs/MIGRATION-2.1.md in the package.`,
 

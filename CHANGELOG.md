@@ -5,6 +5,22 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.35] — 2026-12-25
+
+### Fixed
+Every title and help text of the settings page was checked against the code that reads the key ([docs/design/SETTINGS-AUDIT.md](docs/design/SETTINGS-AUDIT.md)); 58 were false or misleading, 114 were true but unclear, 13 describe keys nothing reads. These said something that is not true:
+- `swarm.resumeOnQuota` said it waits for the quota to come back; it restarts the build or plan session at once on a model of another provider. `swarm.reviewDays` said empty means no limit; empty means 7 days. `swarm.house` said every swarm agent gets it; only `build` and `plan` do. `swarm.fallbackProviders`, `swarm.safeDefaults`, `swarm.agents` and `agents` (it sets no model, only extra prompt text) were described wrongly.
+- `advisor.ask.timeoutMs` and `advisor.ask.maxPerSession` described the advisor asking you; they are about a working agent asking the advisor. `advisor.failover.*` said one model is skipped; the whole advisor pauses. `advisor.feed.*`, `advisor.processContext` and `advisor.silentSentinel` said things they do not do.
+- `advisor.learn.minUserTurns` / `minToolCalls` said both are needed (either is enough), and `memoryTools`, `memoryPaths`, `beforeCompact.*`, `afterCompact.enabled`, `promote.dir`, `deliver` and `librarian.nightly` (an example that is not valid cron) were wrong.
+- `cred.approval.uses` said 0 means no limit (it gives 20 requests); `cred.group`, `redact.key` ("vault"), `redact.allowlist` (regular expressions), `redact.prefix` and `redact.suffix` (part of the marker) were wrong.
+- `events.tools.enabled` said it gives agents `tools.run`; it is a call for programs outside OpenCode. `plan.closeCheck`, `plan.reminderEvery`, `grants.enabled`, `notes.ephemeral`, `voice.stt.lang`, `tour.notice`, `modules.redact`, `modules.advisor`, `modules.endpoints`, `ui.forms`, `usage.dbPath` and the `maintenance.stuck` thresholds `drainMax`, `mcpRetrySec`, `unattendedMinDetections`, `unattendedMaxFalsePositives` and `personQuietMin` were corrected.
+- `extras.credentialUse.*` said it starts a credential-use server (nothing does, since 2.1), and `browser.*` / `modules.browser` said "retired" while the module still works when on. Keys no code reads (`extras.credentialUse.*`, `tour.model`, `tour.demos.cred`, `plan.minSteps`, `advisor.learn.nudge.hidden`, `advisor.learn.recall.embeddings.dim`, `cred.mobile.allowTyped`, `advisor.hints.manyCallsThreshold`) now say so and sit with the retired keys.
+- `voice.call.brain.*` are now titled "Super-orchestrator of the call" and "Super-orchestrator model" (key names unchanged) and say what it does: it directs several sessions of any project, chains and watches jobs, remembers, asks or refuses, and the advisor reviews risky orders. `voice.call.model` says any server that speaks the OpenAI Realtime or GPT-Live protocol works, your own included.
+- "Needs restart" under the keys of 10 blocks was wrong: closing the window does nothing because the OpenCode service keeps running. Saving `opencode.json` reloads apex by itself; the personal and repository `apex.jsonc` files need `opencode reload`; only `modules.redact` and `modules.endpoints` need `opencode service restart`. The page, the terminal list, `docs/SETTINGS.md`, `docs/CONFIG.md`, `docs/TROUBLESHOOTING.md` and the README say so, in English and Spanish. The `settings.set` reply has a new `applies: "command"`.
+- `events.server.publicUrl` suggested typing a tunnel's address, which is random and set by itself. It now says to leave it empty unless you have a fixed address, and moved under Advanced.
+- `extras.mcp` left the visible settings: OpenCode has its own place for MCP servers (`mcp.servers`). It still works for configs that use it.
+- The daily memory review (`advisor.learn.daily`) never ran when its hour was late and the machine was off by then; it is now made up for the next time the machine is on.
+
 ## [2.4.34] — 2026-12-25
 
 ### Added
