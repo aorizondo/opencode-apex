@@ -100,7 +100,8 @@ export async function quietPass(ctx: Plugin.Context, sessionID: string, call: Se
 }
 
 /** apex's own background agents: always quiet, whatever `notifications.quietAgents` says (that list is for the person's agents). */
-const OWN_AGENTS: ReadonlySet<string> = new Set([ADVISOR_AGENT_ID, LIBRARIAN_AGENT_ID, RUNNER_AGENT_ID, BRAIN_AGENT_ID])
+// Read when asked, not at load: these modules import each other, and a constant here would run before theirs exist.
+const isOwnAgent = (id: string): boolean => id === ADVISOR_AGENT_ID || id === LIBRARIAN_AGENT_ID || id === RUNNER_AGENT_ID || id === BRAIN_AGENT_ID
 
 /** Quiet for pushes: apex's helper sessions, or a session whose agent is in `quietAgents`. Lookup errors throw. */
 async function isQuietSession(ctx: Plugin.Context, sessionID: string, quietAgents: ReadonlyArray<string>): Promise<boolean> {
@@ -109,7 +110,7 @@ async function isQuietSession(ctx: Plugin.Context, sessionID: string, quietAgent
   if (session.metadata?.apexAdvisorFor !== undefined || session.metadata?.apexLibrarian !== undefined || session.metadata?.apexCall !== undefined) return true
   // The throwaway copy that writes a held compaction summary (core/summary-fork.ts) is apex's helper too.
   if (session.metadata?.apexCompactFork !== undefined) return true
-  return session.agent !== undefined && (OWN_AGENTS.has(session.agent) || quietAgents.includes(session.agent))
+  return session.agent !== undefined && (isOwnAgent(session.agent) || quietAgents.includes(session.agent))
 }
 
 /**
