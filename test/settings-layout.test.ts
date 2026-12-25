@@ -118,12 +118,12 @@ console.log("staged changes")
   check("text equal to the current value is not a change", none.changes.length === 0 && none.invalid.size === 0)
   const staged = stagedChanges(
     some,
-    new Map<string, unknown>([["grants.enabled", false], ["plan.bar", true]]),
+    new Map<string, unknown>([["grants.enabled", false], ["plan.bar", false]]),
     new Map([["grants.ttlDays", "30"], ["voice.call.silenceSeconds", "abc"], ["cred.kdbx.password", "env:KEY"], ["plan.minSteps", ""]]),
     new Map([["x", { path: "browser.headers", key: ["X-Key"], value: "env:H" }]]),
   )
   const byPath = Object.fromEntries(staged.changes.map((change) => [change.path + (change.key ? `/${change.key.join()}` : ""), change.value]))
-  check("choices, text, references, resets and entries are staged", byPath["grants.enabled"] === false && byPath["plan.bar"] === true && byPath["grants.ttlDays"] === 30 && byPath["cred.kdbx.password"] === "env:KEY" && byPath["plan.minSteps"] === null && byPath["browser.headers/X-Key"] === "env:H", byPath)
+  check("choices, text, references, resets and entries are staged", byPath["grants.enabled"] === false && byPath["plan.bar"] === false && byPath["grants.ttlDays"] === 30 && byPath["cred.kdbx.password"] === "env:KEY" && byPath["plan.minSteps"] === null && byPath["browser.headers/X-Key"] === "env:H", byPath)
   check("refused text is reported and left out", staged.invalid.has("voice.call.silenceSeconds") && !("voice.call.silenceSeconds" in byPath))
   const reset = stagedChanges([row("grants.ttlDays")], new Map<string, unknown>([["grants.ttlDays", null]]), new Map(), new Map())
   check("resetting a key that is not set is not a change", reset.changes.length === 0)
