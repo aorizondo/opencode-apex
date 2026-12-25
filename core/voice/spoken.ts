@@ -174,8 +174,8 @@ Examples:
 /** The prompt that goes to the session: the person's request, marked as spoken, and how to write an answer that is heard. */
 export function promptOf(request: string, lang = "en", reading = ""): string {
   const note = spanish(lang)
-    ? "(Tu respuesta final se oirá en una llamada: de una a tres frases habladas, sin markdown, listas, rutas ni código, con números y unidades como se dicen.)"
-    : "(Your final answer will be heard on a call: one to three spoken sentences, no markdown, lists, paths or code, numbers and units as people say them.)"
+    ? "(Tu respuesta final se oirá en una llamada: una o dos frases cortas habladas, sin markdown, listas, rutas ni código, con números y unidades como se dicen. Si hay más de tres cosas, di cuántas hay y las tres principales, y ofrece el resto.)"
+    : "(Your final answer will be heard on a call: one or two short spoken sentences, no markdown, lists, paths or code, numbers and units as people say them. With more than three things, say how many and the main three, and offer the rest.)"
   const hint = reading === "" ? "" : spanish(lang) ? `(Transcrito de su voz. El asistente de voz entendió: ${reading})\n` : `(Transcribed from speech. The voice assistant understood: ${reading})\n`
   return `[Voice call] ${request.trim()}\n\n${hint}${note}`
 }

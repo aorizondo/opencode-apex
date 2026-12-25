@@ -15,7 +15,7 @@ export const CALL_RATE = 24000
 /** The longest line of heard / said the state carries (the drawer shortens further). */
 export const CALL_LINE_MAX = 240
 /** The longest answer sent back to the call to be spoken (about 150 words). */
-export const RESULT_SPEECH_MAX = 600
+export const RESULT_SPEECH_MAX = 420
 
 export interface CallSnapshot {
   readonly phase: CallPhase
@@ -50,6 +50,8 @@ export type CallEvent =
   | { readonly kind: "delegation"; readonly id: string; readonly request: string }
   /** The voice model called a function other than `delegate`: a built-in extra or a custom tool (the daemon knows which). */
   | { readonly kind: "tool"; readonly id: string; readonly name: string; readonly args: string }
+  /** An item entered the voice model's conversation (its own, the person's or a function's): the daemon keeps that conversation short. */
+  | { readonly kind: "item"; readonly id: string; readonly itemType: string }
   | { readonly kind: "error"; readonly code: string; readonly message: string; readonly param?: string }
   | { readonly kind: "closed" }
 
@@ -81,6 +83,11 @@ export function mapRealtime(event: unknown): CallEvent[] {
       return str(event.item_id) === "" ? [] : [{ kind: "committed", id: str(event.item_id) }]
     case "conversation.item.input_audio_transcription.failed":
       return str(event.item_id) === "" ? [] : [{ kind: "transcript-failed", id: str(event.item_id) }]
+    case "conversation.item.added":
+    case "conversation.item.created": {
+      const item = event.item
+      return isObj(item) && str(item.id) !== "" ? [{ kind: "item", id: str(item.id), itemType: str(item.type) }] : []
+    }
     case "response.created":
       return [{ kind: "response-started" }]
     case "response.output_audio_transcript.delta":
@@ -176,6 +183,7 @@ export function reduce(state: CallState, event: CallEvent, now: number): CallSta
   if (state.phase === "ended") return state
   switch (event.kind) {
     case "created":
+    case "item":
     case "committed":
     case "transcript-failed":
     case "tool":
@@ -336,6 +344,9 @@ export function sayMessages(protocol: CallProtocol, delegationID: string | null,
   if (protocol === "openai-live") return [{ type: "session.commentary.append", delegation_id: delegationID, content: line }]
   return [{ type: "response.create", response: { tool_choice: "none", instructions: `Say exactly this and nothing else, and call no function: ${line}` } }]
 }
+
+/** Takes an item out of the voice model's conversation. */
+export const forgetMessage = (id: string): Obj => ({ type: "conversation.item.delete", item_id: id })
 
 /** Right after a Realtime delegation: the tool call needs an output, and then the voice says it is on it. */
 export function delegationAck(protocol: CallProtocol, callID: string, line: string): Obj[] {
