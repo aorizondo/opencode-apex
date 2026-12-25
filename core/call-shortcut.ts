@@ -128,7 +128,8 @@ export function clashOf(sys: Sys, keys: string): string | null {
   if (!free.ok || /true/.test(free.out)) return null
   const who = gdbus(sys, "getGlobalShortcutsByKey", String(code))
   const names = [...who.out.matchAll(/'([^']*)'/g)].map((m) => m[1]!)
-  return names.length >= 4 ? `${names[3]} (${names[2]})` : "another global shortcut"
+  // KGlobalShortcutInfo as (ssssssaiai): action id, action name, component id, component name, context…
+  return names.length >= 4 ? `${names[1]} (${names[3]})` : "another global shortcut"
 }
 
 export interface ShortcutPlan {
@@ -146,7 +147,7 @@ export interface ShortcutPlan {
 /** Manual steps for the desktops this does not drive. `command`: what to run. */
 function manualSteps(desktop: Desktop, command: string, keys: string): string[] {
   if (desktop === "mac") return [`Shortcuts app → New Shortcut → "Run Shell Script": \`${command}\` → Details → Add Keyboard Shortcut → ${keys} (macOS has no way to set it from a file).`, "If the apex plugin lives in OpenCode's cache the folder name changes with each version: use `apex-call` from a global npm install, or update the path."]
-  if (desktop === "win") return [`Right-click the desktop → New → Shortcut → target: \`${command}\` → name it "apex call".`, `Right-click it → Properties → Shortcut key → press ${keys.replace("Meta", "Ctrl+Alt")} (Windows only accepts Ctrl+Alt+<key> there; Win+<key> cannot be set).`]
+  if (desktop === "win") return [`Right-click the desktop → New → Shortcut → target: \`${command}\` → name it "apex call".`, `Right-click it → Properties → Shortcut key → press Ctrl+Alt+${keys.split("+").pop()} (Windows only takes Ctrl+Alt+<key> there; Win+<key> cannot be set).`]
   return [`GNOME: Settings → Keyboard → View and Customize Shortcuts → Custom Shortcuts → "+" → Name "apex call", Command \`${command}\`, press ${keys}.`, "Other desktops: bind that command to a key in their keyboard settings."]
 }
 

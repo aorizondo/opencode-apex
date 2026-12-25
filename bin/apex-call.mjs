@@ -10,10 +10,8 @@
 // Exit codes: 0 done (or ignored press while a call is starting) · 1 the call could not start/stop (reason shown)
 // · 2 no OpenCode server reachable · 3 apex did not understand call.toggle · 64 bad arguments.
 
-import { spawn } from "node:child_process"
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
 import http from "node:http"
-import https from "node:https"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -51,7 +49,9 @@ export function serverRecords(env = process.env, home = homedir()) {
 }
 
 /** POST of the RPC. Resolves `{ status, body }`, or null when nothing answers. The password only goes in the header. */
-function post(record, directory, body) {
+async function post(record, directory, body) {
+  // https only when the record says so, and child_process only on an error: both cost start time.
+  const client = record.url.startsWith("https:") ? (await import("node:https")).default : http
   return new Promise((done) => {
     let url
     try {
@@ -59,7 +59,7 @@ function post(record, directory, body) {
     } catch {
       return done(null)
     }
-    const request = (url.protocol === "https:" ? https : http).request(
+    const request = client.request(
       url,
       { method: "POST", timeout: TIMEOUT_MS, headers: { authorization: `Basic ${Buffer.from(`opencode:${record.password}`).toString("base64")}`, "content-type": "application/json" } },
       (res) => {
@@ -87,8 +87,9 @@ function post(record, directory, body) {
 const outputOf = (body) => (body && typeof body === "object" ? ("output" in body ? body.output : body.data && typeof body.data === "object" && "output" in body.data ? body.data.output : body) : undefined)
 
 /** A desktop notification, best effort and fire and forget. */
-export function notify(message, env = process.env, platform = process.platform) {
+export async function notify(message, env = process.env, platform = process.platform) {
   const title = "apex call"
+  const { spawn } = await import("node:child_process")
   const quiet = (command, args) => {
     try {
       const child = spawn(command, args, { stdio: "ignore", detached: true })
@@ -116,13 +117,13 @@ export async function main(argv = process.argv.slice(2), env = process.env, io =
       return 64
     }
   }
-  const fail = (code, message) => {
+  const fail = async (code, message) => {
     io.err(`apex-call: ${message}`)
-    io.notify(message, env)
+    await io.notify(message, env)
     return code
   }
   const records = serverRecords(env)
-  if (records.length === 0) return fail(2, "OpenCode is not running (no server found). Start OpenCode first.")
+  if (records.length === 0) return await fail(2, "OpenCode is not running (no server found). Start OpenCode first.")
   // The locale the window would send; the call's language follows it (`en` when unknown).
   const guess = (env.LC_ALL || env.LC_MESSAGES || env.LANG || "en").split(/[._]/)[0]
   const input = { lang: lang || (guess && guess !== "C" && guess !== "POSIX" ? guess : "en") }
@@ -131,14 +132,14 @@ export async function main(argv = process.argv.slice(2), env = process.env, io =
     const reply = await post(record, directory, input)
     if (!reply) continue
     const out = outputOf(reply.body)
-    if (reply.status >= 300 || !out || typeof out !== "object") return fail(3, "apex did not answer call.toggle: update the apex plugin (2.4.32 or later) and check that it is loaded.")
+    if (reply.status >= 300 || !out || typeof out !== "object") return await fail(3, "apex did not answer call.toggle: update the apex plugin (2.4.32 or later) and check that it is loaded.")
     if (out.ok === true) return 0
     // A second press while the first one is still starting a call: nothing to say.
     if (out.code === "starting") return 0
-    if (typeof out.error === "string") return fail(1, out.error.slice(0, 300))
-    return fail(3, "apex did not answer call.toggle: update the apex plugin (2.4.32 or later) and check that it is loaded.")
+    if (typeof out.error === "string") return await fail(1, out.error.slice(0, 300))
+    return await fail(3, "apex did not answer call.toggle: update the apex plugin (2.4.32 or later) and check that it is loaded.")
   }
-  return fail(2, "OpenCode did not answer. Is it running?")
+  return await fail(2, "OpenCode did not answer. Is it running?")
 }
 
 // Run directly or through a symlink (node_modules/.bin, ~/.local/bin), not when imported by a test.
