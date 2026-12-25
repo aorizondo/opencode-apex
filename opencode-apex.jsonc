@@ -224,7 +224,7 @@
     // HTTP Basic auth). There is no listener of its own: OpenCode unloads plugins
     // after 60 min without activity, and an RPC call loads the project again.
     // Webhooks → a relay (n8n, a small daemon) that turns the HTTP call into
-    // events.ingest (see the apex-callbacks skill and docs/EVENTS.md).
+    // events.ingest (see the apex-automation skill and docs/EVENTS.md).
     "server": {
       // Base URL of the server for local scripts. Empty = discover it (the
       // background service record, or --port of `opencode serve`). Set it when

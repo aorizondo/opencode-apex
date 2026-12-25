@@ -392,8 +392,9 @@ With `modules.ui` on (design: `docs/design/UI.md`, phases 1–2):
 ## Tour
 
 `/apex-tour` walks you through apex in your own environment: your figures (`apex_stats`), live demos of redaction, the
-advisor and the swarm, an optional webhook demo, and what changed in 2.0. `/apex-tour <step>` teaches one step
-(`redact`, `news`, `stats`). The demos use only a fake secret in OpenCode's temporary directory and a no-op tool
+advisor and the swarm, an optional callback demo, and what changed since 2.0. `/apex-tour <step>` teaches one step
+(`stats`, `redact`, `advisor`, `swarm`, `automations`, `credentials`, `news`, `config`). The command sends the script itself
+(`core/tour-script.ts`); it is no longer a skill. The demos use only a fake secret in OpenCode's temporary directory and a no-op tool
 whose permission goes to the advisor.
 
 ```jsonc
@@ -404,7 +405,7 @@ whose permission goes to the advisor.
   the first idle root session. It logs once per machine and version; no message reaches the session. `false` turns
   it off. The `/apex-tour` command still works and gives the same news on request.
 - `demos.webhook` (default `"ask"`): `"off"` blocks the webhook demo (`apex_tour_webhook`). With `"ask"` the tour asks
-  for consent before creating the 5-minute public URL.
+  for consent before publishing the demo callback URL, which it deletes at the end.
 - `demos.cred`: **inert.** The credentials step is only explained; there is no demo tool.
 - `model`: **inert.** The tour runs in the current session, with that session's model (no separate session).
 - The figures are kept in `<XDG_STATE_HOME>/opencode/apex-stats.json`: counts and names only, never content. Nothing is

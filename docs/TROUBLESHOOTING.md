@@ -140,7 +140,7 @@ survive is the **RPC**: the server waits for the directory's plugins and loads t
 needed, as part of the call itself.
 
 **Rule:** keep the clock (cron, systemd timer) and the door (webhook relay, n8n)
-**outside** OpenCode, and have them call the RPC. The bundled `apex-callbacks` skill
+**outside** OpenCode, and have them call the RPC. The bundled `apex-automation` skill
 explains the pattern step by step.
 
 ## The first call is slow

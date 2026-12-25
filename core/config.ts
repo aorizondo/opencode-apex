@@ -906,7 +906,7 @@ const tourConfigSchema = z.object({
     .object({
       // Activo: `apex_tour_webhook` envía la petición firmada. `off` la bloquea.
       webhook: z.enum(["ask", "off"]).default("ask"),
-      // Inerte: la demo de credenciales solo se explica (skills/apex-tour), no hay herramienta.
+      // Inerte: la demo de credenciales solo se explica (core/tour-script.ts), no hay herramienta.
       cred: z.enum(["ask", "off"]).default("ask"),
     })
     .default(() => ({ webhook: "ask" as const, cred: "ask" as const })),
@@ -2228,6 +2228,26 @@ function warnDeprecatedOnce(paths: { global: string; local: string }): void {
 
 const RETIRED_STT_KEYS = ["engine", "credential"] as const
 const RETIRED_TTS_KEYS = ["fallback", "openai", "piper", "rate", "spanglish", "respell", "credential"] as const
+
+/**
+ * Keys that are retired, deprecated or inert: still accepted so old configs validate, but they do nothing.
+ * Skills and the tour may name them only to say so (test/skills-names.test.ts).
+ */
+export const RETIRED_CONFIG_KEYS: readonly string[] = [
+  ...RETIRED_STT_KEYS.map((key) => `voice.stt.${key}`),
+  ...RETIRED_TTS_KEYS.map((key) => `voice.tts.${key}`),
+  "voice.tts.engine",
+  "cred.mobile.allowTyped",
+  "cred.llm",
+  "advisor.hints.manyCallsThreshold",
+  "events.listener",
+  "events.enabled",
+  "events.subscriptions",
+  "tour.model",
+  "tour.demos.cred",
+  "modules.browser",
+  "extras.credentialUse",
+]
 
 /** The retired voice keys a merged config still holds (`voice.tts.engine` counts unless it is `model`, which still works). */
 function retiredVoiceKeys(voice: { stt?: Record<string, unknown>; tts?: Record<string, unknown> } | undefined): string[] {

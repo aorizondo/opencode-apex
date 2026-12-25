@@ -2,8 +2,8 @@
  * apex tour — `/apex-tour`, `apex_stats`, las demostraciones y el aviso de bienvenida.
  *
  * Diseño: docs/design/TOUR.md (fases 1–2). Decisiones clave:
- *   - El recorrido lo guía un agente con la skill empaquetada `apex-tour`; este módulo
- *     solo prepara el estado (instalación, actualización, cifras) y lo entrega.
+ *   - El recorrido lo guía un agente con el guion de core/tour-script.ts (ya no es una skill);
+ *     este módulo solo prepara el estado (instalación, actualización, cifras) y lo entrega.
  *   - Las cifras salen de `core/tour-stats.ts`; solo números, nunca contenido.
  *   - El aviso sale una vez por máquina y versión, como mensaje sintético sin reanudar
  *     la sesión, en la primera sesión raíz que queda ociosa (`session.hook("experimental.idle")`).
@@ -19,6 +19,7 @@ import { readStats, statsFile, statsReport } from "./core/tour-stats.js"
 import { requestTourConfig } from "./ui.js"
 import { pluginLog } from "./core/plugin-log.js"
 import { commandArgument } from "./core/command-args.js"
+import { tourScript } from "./core/tour-script.js"
 import {
   claimNotice,
   isNoticeSession,
@@ -78,7 +79,7 @@ export function register(
       editor.add({
         name: "apex_stats",
         description:
-          "Read-only: apex figures on this machine (per module, days, version) and modules on/off. Use in the tour and for `/advisor stats`.",
+          "Read-only: apex figures on this machine (per module, days, version) and modules on/off. Use in the tour and for `/advisor-stats`.",
         input: { type: "object", properties: {}, additionalProperties: false },
         output: {
           type: "object",
@@ -104,13 +105,13 @@ export function register(
       editor.add({
         name: "apex_tour_webhook",
         description:
-          "Tour demo: send SIGNED test request to a webhook from apex_webhook (create). Pass `url` and `secretFile`; " +
+          "Tour demo: send SIGNED test request to a callback from apex_callback_create (verify hmac). Pass `url` and `secretFile`; " +
           "signs from file, never returns the secret. Only with person's consent.",
         input: {
           type: "object",
           properties: {
             url: { type: "string" },
-            secretFile: { type: "string", description: "Path from create (not its content)" },
+            secretFile: { type: "string", description: "Path from apex_callback_create (not its content)" },
             header: { type: "string", description: "Signature header; default x-signature" },
             encoding: { type: "string", enum: ["hex", "base64"] },
           },
@@ -204,7 +205,7 @@ export function register(
         editor.add({
           name: "apex_tour_config",
           description:
-            "Tour step 8: opens apex setup form (modules on/off, advisor decisive or annotate). Applies nothing; change needs approval.",
+            "Tour step config: opens apex setup form (modules on/off, advisor decisive or annotate). Applies nothing; change needs approval.",
           input: { type: "object", properties: {}, additionalProperties: false },
           output: {
             type: "object",
@@ -280,10 +281,7 @@ export function register(
             // Convención de apex: respuesta de comando por sintético, aquí reanudando para que el tour arranque.
             yield* ctx.session.synthetic({
               sessionID: sessionID as never,
-              text:
-                `[apex · tour] Load the skill \`apex-tour\` and follow its script. ` +
-                `Mode: ${mode}. Requested step: ${step || "all"}. apex ${deps.version}. ` +
-                `Start with apex_stats for the figures. Answer in the person's language.`,
+              text: tourScript({ mode, step, version: deps.version }),
               resume: true,
             } as never)
           }).pipe(

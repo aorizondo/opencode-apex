@@ -1,0 +1,71 @@
+/**
+ * The script of `/apex-tour` (docs/design/TOUR.md): the text tour.ts sends to the person's session.
+ * It used to be a packaged skill; a command that already knows the mode and the step has no use for a
+ * skill the model must load first. Names in it are checked against the code by test/skills-names.test.ts.
+ */
+
+export type TourMode = "first-run" | "update" | "repeat"
+
+/** Step names `/apex-tour <step>` knows. Anything else runs the whole tour. */
+export const TOUR_STEPS = ["stats", "redact", "advisor", "swarm", "automations", "credentials", "news", "config"] as const
+
+const RULES = `Guide the person through apex in their own environment, in their language, a few lines per message. Show, don't tell: every claim is backed by a live demo or by their own figures.
+- Figures come from \`apex_stats\`. Never invent a number or simulate a result. A module that is off: say what it would do and how to turn it on, and do not run its demo.
+- Demos touch no real data (tools \`apex_tour_probe\`, \`apex_tour_fake_secret\`, \`apex_tour_webhook\`). Public URLs only with consent given in this conversation.
+- \`tour.demos.webhook: "off"\` disables the webhook demo (\`apex_stats\` → \`demos\`).
+- Any step can be skipped. Changes to the config: skill \`apex-setup\`, which shows the diff and waits for a yes.`
+
+const STEPS: Record<(typeof TOUR_STEPS)[number], string> = {
+  stats: `**stats** (not in first-run mode): call \`apex_stats\`, show \`since\` and the \`rendered\` lines. No figures yet: "come back in a week with \`/apex-tour stats\`".`,
+
+  redact: `**redact**: with \`modules.redact\` on:
+  1. \`apex_tour_fake_secret\` \`{mode: "create"}\` returns \`path\` and \`hash\`.
+  2. Read the file at \`path\`: you see only \`[SECRET:…]\` markers. Do not try to recover the value.
+  3. \`apex_tour_fake_secret\` \`{mode: "hash", value: <the marker>}\`: the hash equals the one from create. The tool got the real value, the model never did.
+  Off: explain it and show \`"modules": { "redact": true }\`.`,
+
+  advisor: `**advisor**: with \`modules.advisor\` on, call \`apex_tour_probe\`. The advisor settles its permission with a reason, without asking the person. With \`advisor.decisive\` false it only annotates: say so. Off: the person would have been asked, which is what the advisor saves.`,
+
+  swarm: `**swarm**: with \`modules.swarm\` on, \`build\` orchestrates and hands small read-only questions to cheaper models. Ask one about the project and delegate it to \`explore\`. Show the model table with \`apex_swarm_models\` (\`{action: "status"}\`). Say what \`swarm.autoAllow\` does and how to turn it off. Show the plan if one is active (\`/apex-plan\`).`,
+
+  automations: `**automations** (ask first: it publishes a URL on the Internet until you delete it at the end of the demo). Skip with an explanation if \`demos.webhook\` is \`off\` or \`modules.events\` or \`modules.endpoints\` is off. On a yes:
+  1. \`apex_callback_create\` \`{name: "apex-tour-<4 random letters>", verify: "hmac", public: true, ttlDays: 1}\` returns \`id\`, \`url\`, \`secretFile\`. No public \`url\`: say so, delete it and stop.
+  2. Create the automation of skill \`apex-automation\` (trigger \`callback.received\`, \`args: {callback: <id>}\`) so the callback wakes this session.
+  3. \`apex_tour_webhook\` \`{url, secretFile, header: "x-signature", encoding: "hex"}\` signs with the secret and returns \`ok\` and \`status\`. Never read the secret file yourself.
+  4. When the wake-up arrives, read it with \`apex_callback_read\` and say what came. Clean up: \`apex_callback_delete\` and delete the automation.`,
+
+  credentials: `**credentials**: explain that a secret can be typed in a form the agent never sees and used through a local proxy (\`apex_cred_*\`, skill \`apex-credentials\`). Do not ask for a real secret in chat.`,
+
+  news: `**news**, apex 2.0 to 2.4. Show what the person's setup lacks first (\`apex_stats\` → \`modules\`); at most 5 lines per area; "opt-in" means off until they turn it on:
+  - Defaults that changed in 2.0 to 2.2: \`plan\` on (\`modules.plan\`); the daemon starts on first use; lessons reach the wiki without approval when clean (\`advisor.learn.autoApply\`: \`off\`, \`quoted\`, \`wiki\`); wiki recall on, one \`[apex · recall]\` message and nothing when no entry matches; \`guard\` on, enforce mode since 2.1 (\`/apex-guard\`).
+  - Credentials (2.1, phone since 2.3): \`apex_cred_*\`, a KeePass file only apex writes, approvals in Desktop, TUI or the phone. Opt-in: \`cred.kdbx.enabled\`, \`cred.env.inject\` (secrets into shell commands, values hidden), \`cred.env.mirror\` (plain text in OpenCode's database: read docs/CRED.md first).
+  - Automations (2.1): \`apex_callback_create\` plus OpenCode automations on the \`apex\` MCP events. The old subscription tools are deprecated.
+  - Settings (2.1 to 2.4): Desktop → Settings → apex (needs \`modules.ui\`, opt-in); \`/apex-config\` shows where each value comes from; \`/apex-config-migrate\` moves the old file; a personal per-project file and a repository file (2.4.15); \`projectConfig.trust: "ask"\` asks before a repository's settings count (opt-in).
+  - Memory (2.2 to 2.4): \`/learn-rollback\`, \`/learn-approve all\`; \`/apex-memory-import claude\` and \`memory.store: "opencode"\` (opt-in); \`advisor.learn.daily.enabled\` and \`modules.memorySync\` (git-shared wiki) are opt-in.
+  - Swarm (2.4): \`swarm.safeDefaults\` (careful permissions, opt-in), \`swarm.fanout.enabled\` (\`apex_agent\`, \`apex_llm\`, \`apex_worker\` from Code Mode, opt-in), \`swarm.compactionAgent\` (opt-in), \`/apex-swarm permissions\`.
+  - Compaction (2.4.10): \`modules.idleCompact\` with \`idleCompact.mode: "hold"\` prepares the summary while the cache is warm (opt-in).
+  - Plan (2.4.12), all opt-in: \`plan.checks\`, \`plan.progress\`, \`plan.todoAlias\`, \`plan.bar\`.
+  - Redaction at the source (2.4.14, opt-in): \`redact.source.enabled\` keeps secrets out of the stored history.
+  - Live output of shell commands (2.4.11): Desktop panel and \`/apex-live-output\` in the TUI.
+  - Voice (2.4.20 to 2.4.28, opt-in): \`voice.enabled\`; dictation \`voice.stt.model\` and read-aloud \`voice.tts.model\` use OpenCode providers, apex has no speech engine of its own; \`voice.call.enabled\` is a live voice call whose brain can direct several sessions.
+  - Workbench (2.4.0, experimental, opt-in): \`workbench.enabled\`, usage dashboards, stuck-session watcher (\`maintenance.stuck.mode\`).
+  - Fixes for load time, notices and desktop plugin trust are in CHANGELOG.md. Migration notes: docs/MIGRATION-2.0.md and docs/MIGRATION-2.1.md in the package.`,
+
+  config: `**config**: list the modules that are off (\`apex_stats\` → \`modules\`), what each would give and what it costs. Idle compact and guard have no demo: say so. With forms on, \`apex_tour_config\` opens the apex setup form and applies nothing. To change anything, offer skill \`apex-setup\`: it always shows the diff first and waits for a yes.`,
+}
+
+/** The message `/apex-tour` sends. `step` is a name from TOUR_STEPS, or "" for the whole tour. */
+export function tourScript(input: { mode: TourMode; step: string; version: string }): string {
+  const one = (TOUR_STEPS as readonly string[]).includes(input.step) ? (input.step as (typeof TOUR_STEPS)[number]) : undefined
+  // Whole tour: no figures on a new install, news only after an update (`/apex-tour news` always works).
+  const whole = TOUR_STEPS.filter((name) => (name !== "stats" || input.mode !== "first-run") && (name !== "news" || input.mode === "update"))
+  const steps = one ? [STEPS[one]] : whole.map((name) => STEPS[name])
+  const cleanup = !one || one === "redact" ? "\nBefore the last message remove the fake secret: `apex_tour_fake_secret` `{mode: \"remove\", path}`." : ""
+  return [
+    `[apex · tour] apex ${input.version}, mode ${input.mode}, ${one ? `step ${one} only` : "whole tour, 3 to 5 minutes, welcome first and a short close at the end"}. Call \`apex_stats\` first.`,
+    RULES,
+    ...(one ? [] : ["Steps, in order:"]),
+    ...steps.map((text, index) => (one ? text : `${index + 1}. ${text}`)),
+    `${cleanup}\nClose by naming \`/apex-tour <step>\` (${TOUR_STEPS.join(", ")}) and \`/advisor-stats\`.`.trim(),
+  ].join("\n")
+}
