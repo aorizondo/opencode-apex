@@ -21,12 +21,13 @@ const KIND_LABEL: Record<ProposalKind, string> = {
   prompt: "Prompt",
   userFile: "User file",
   maintenance: "Maintenance",
+  hex: "Hex vocabulary",
 }
-const KINDS: ProposalKind[] = ["memory", "route", "prompt", "userFile", "maintenance"]
+const KINDS: ProposalKind[] = ["memory", "route", "prompt", "userFile", "maintenance", "hex"]
 const STATUSES: ProposalStatus[] = ["pending", "applied", "rejected", "reverted"]
 const RANK: Record<Autonomy, number> = { manual: 0, supervised: 1, unattended: 2 }
 
-type ProposalKind = "memory" | "route" | "prompt" | "userFile" | "maintenance"
+type ProposalKind = "memory" | "route" | "prompt" | "userFile" | "maintenance" | "hex"
 type Autonomy = "manual" | "supervised" | "unattended"
 type Mode = "supervised" | "unattended"
 type ProposalStatus = "pending" | "applied" | "rejected" | "reverted"

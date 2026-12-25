@@ -7,7 +7,7 @@
  *
  * Ceilings (the highest mode a kind may be applied at, before the `workbench.autonomy` cap):
  *   memory → unattended (daily cap); route and prompt → unattended only with canary data and n ≥ 15 (METRICS §10),
- *   otherwise supervised; userFile and maintenance → supervised, never higher.
+ *   otherwise supervised; userFile, maintenance and hex (Hex vocabulary, core/hex-adapter.ts) → supervised, never higher.
  */
 
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs"
@@ -17,7 +17,7 @@ import { stateDirectory } from "./server-endpoint.js"
 import { MIN_CONCLUSION_N } from "./metrics-stats.js"
 import type { RouteFinding } from "./metrics-proposals.js"
 
-export const PROPOSAL_KINDS = ["memory", "route", "prompt", "userFile", "maintenance"] as const
+export const PROPOSAL_KINDS = ["memory", "route", "prompt", "userFile", "maintenance", "hex"] as const
 export type ProposalKind = (typeof PROPOSAL_KINDS)[number]
 
 /** `workbench.autonomy`. `manual` is viewer only. */
@@ -99,7 +99,7 @@ export function effectiveCeiling(proposal: Pick<Proposal, "ceiling">, autonomy: 
 /** Unattended applies made on the UTC day of `now`. */
 export function appliedTodayUnattended(all: readonly Proposal[], now: number): number {
   const start = Math.floor(now / DAY_MS) * DAY_MS
-  return all.filter((p) => p.mode === "unattended" && p.appliedAt !== undefined && p.appliedAt >= start && p.appliedAt < start + DAY_MS).length
+  return all.filter((p) => p.kind !== "hex" && p.mode === "unattended" && p.appliedAt !== undefined && p.appliedAt >= start && p.appliedAt < start + DAY_MS).length
 }
 
 export type ApplyDecision = { readonly ok: true; readonly mode: ApplyMode } | { readonly ok: false; readonly code: string; readonly reason: string }
