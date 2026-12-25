@@ -22,7 +22,7 @@ Before any write to a config file (even one key, even "just a comma"):
 3. Log: `~/.local/share/opencode/log/opencode.log` (`role=server`). Read-only searches:
    `grep -a "\[apex" LOG | tail -40` · `grep -a "failed to load plugin" LOG | tail` · `grep -a "normalization diagnostic" LOG | tail`.
    Each load writes `[apex] config: inline=… global=… local=… project=… personal=…`: which sources apex found.
-4. For the person: `/apex-guard`, `/apex-grants`, `/apex-swarm permissions`, `/advisor-stats`. For you: `apex_daemon` and `apex_swarm_models` with `{action: "status"}`.
+4. For the person: `/apex-guard`, `/apex-grants`, `/apex-swarm permissions`, `/advisor-stats`, `/apex-call-shortcut status` (the voice-call key). For you: `apex_daemon` and `apex_swarm_models` with `{action: "status"}`.
 
 Signs in the log (failed plugin load, duplicate plugin ID, an ignored sensitive key, an invalid layer, a config file OpenCode skipped because it does not parse, retired-key warnings) and what to do about each: `references/signs.md`.
 

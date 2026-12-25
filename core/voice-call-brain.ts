@@ -188,17 +188,18 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
   const ready = inTurn(async () => {
     session = await server.open()
     if (session === null) return
-    const infoNow = server.info(origin.sessionID)
+    // No origin session (a call from the keyboard shortcut with no session at all, 2.4.32): nothing to read about it.
+    const infoNow = origin.sessionID === "" ? Promise.resolve(null) : server.info(origin.sessionID)
     // Memory and projects are read together with the rest, and the opening goes without them if they are slow: it must not wait.
     const [info, messages, others, projects, memory] = await Promise.all([
       infoNow,
-      server.messages(origin.sessionID),
+      origin.sessionID === "" ? Promise.resolve(null) : server.messages(origin.sessionID),
       listed("", 9).catch(() => []),
       soft(server.projects && (() => server.projects!("")), [], OPENING_EXTRA_MS),
-      infoNow.then((i) => soft(server.memory && (() => server.memory!({ sessionID: origin.sessionID, directory: i?.directory || origin.directory, title: i?.title ?? "", query: "" })), "", OPENING_EXTRA_MS)).catch(() => ""),
+      infoNow.then((i) => soft(origin.sessionID !== "" ? server.memory && (() => server.memory!({ sessionID: origin.sessionID, directory: i?.directory || origin.directory, title: i?.title ?? "", query: "" })) : undefined, "", OPENING_EXTRA_MS)).catch(() => ""),
     ])
     const title = info?.title ?? ""
-    board.set(origin.sessionID, { id: origin.sessionID, title, state: "idle", task: "" })
+    if (origin.sessionID !== "") board.set(origin.sessionID, { id: origin.sessionID, title, state: "idle", task: "" })
     await ask(openingOf({ sessionID: origin.sessionID, title, directory: info?.directory || origin.directory, recent: recentOf(messagesOf(messages)), others: others.filter((line) => !line.startsWith(`${origin.sessionID} `)).slice(0, 8), projects: projects.slice(0, 10), memory }, lang))
   }).catch(() => undefined)
 
@@ -254,6 +255,7 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
   /** Carries one action out. The line for the brain; `sent` when a session got work; `look` when the brain must read it now. */
   async function act(action: BrainAction, words: string): Promise<{ line: string; sent?: Sent; look?: boolean; hangUp?: boolean }> {
     const target = "session" in action && action.session ? action.session : origin.sessionID
+    if (target === "" && (action.type === "send" || action.type === "watch" || action.type === "model")) return { line: "[failed] this call has no session of its own: name the session (see [sessions]) or open one with new_session", look: true }
     switch (action.type) {
       case "send": {
         const info = await server.info(target)
@@ -275,7 +277,8 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
       }
       case "new_session": {
         if (full()) return FULL
-        const directory = action.directory ? action.directory.replace(/^~(?=\/|$)/, homedir()) : (await server.info(origin.sessionID))?.directory || origin.directory
+        const directory = action.directory ? action.directory.replace(/^~(?=\/|$)/, homedir()) : (origin.sessionID === "" ? "" : (await server.info(origin.sessionID))?.directory) || origin.directory
+        if (directory === "") return { line: "[failed] there is no folder to take: give one from the projects list", look: true }
         if (!isAbsolute(directory) || !existsSync(directory)) return { line: `[failed] the folder ${directory} does not exist`, look: true }
         if (action.model && !(await server.models(action.model)).includes(action.model)) return { line: `[failed] there is no model ${action.model}`, look: true }
         const title = action.title ?? action.text.slice(0, 60)
@@ -432,7 +435,7 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
       // The record goes to the librarian first (its own filters, redaction and approval levels decide), then the hidden session goes.
       void (async () => {
         try {
-          if (spoken && server.learn) await soft(() => server.learn!(origin.sessionID, "voice call (speech transcribed by a machine)", callRecordOf(record)), false, LEARN_MS)
+          if (spoken && origin.sessionID !== "" && server.learn) await soft(() => server.learn!(origin.sessionID, "voice call (speech transcribed by a machine)", callRecordOf(record)), false, LEARN_MS)
         } finally {
           if (id !== null) await server.remove(id).catch(() => undefined)
         }
@@ -488,6 +491,20 @@ export async function scratchDirectory(call: ServerJson): Promise<string | undef
   const directory = isObj(body) ? text(body.directory) || (isObj(body.data) ? text(body.data.directory) : "") : ""
   if (directory !== "" && isAbsolute(directory) && existsSync(directory)) scratchFolder = directory
   return scratchFolder
+}
+
+/**
+ * The session a call from the keyboard shortcut starts in (2.4.32): the root session the person used last, from `GET /api/session`
+ * (`parentID=null&archived=false`). Not apex's own hidden ones (metadata `apex…`: call brain, advisor, librarian, tour, forks).
+ * Most recent `time.updated` first. Null: none.
+ */
+export function lastActiveSession(body: unknown): { sessionID: string; directory: string; title: string } | null {
+  const ms = (value: unknown): number => (typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) || 0 : 0)
+  const best = listOf(body)
+    .filter((s) => text(s.id) !== "" && text(s.parentID) === "" && !(isObj(s.time) && s.time.archived) && !(isObj(s.metadata) && Object.keys(s.metadata).some((key) => key.startsWith("apex"))))
+    .map((s) => ({ s, at: isObj(s.time) ? ms(s.time.updated) || ms(s.time.created) : 0 }))
+    .sort((a, b) => b.at - a.at)[0]?.s
+  return best ? { sessionID: text(best.id), directory: isObj(best.location) ? text(best.location.directory) : "", title: text(best.title) } : null
 }
 
 /** A project of `GET /api/project` (project.list) as `name | folder`, newest activity first; without archived ones and the scratch folders. */

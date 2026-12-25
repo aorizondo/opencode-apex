@@ -5,6 +5,14 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.32] — 2026-12-25
+
+### Added
+- **A keyboard shortcut for the voice call.** One key starts a call for your last active session (most recently updated root session, not apex's hidden ones) and the next press hangs it up, from anywhere on the desktop. With no session at all the call still starts when the brain is on (work goes to a session you name, or a new one); without a brain it says there is nothing to call from. A call started this way needs no window: it ends by the silence and long-work hang-ups, the daemon's 55-minute limit or a 56-minute backstop in the plugin, not by a window that stopped polling.
+- **`apex-call`**, the command the desktop runs (`bin` of the package; plain Node or Bun, no dependencies, about 0.14 s). It finds the running OpenCode server like the rest of apex, calls the new RPC `call.toggle`, is silent on success and shows a desktop notification on error (a voice server that is off, a model that is not set up). It never starts OpenCode and never prints the password.
+- **`/apex-call-shortcut install [keys] | remove | status`.** OpenCode has no global shortcuts for plugins, so the desktop does it: `install` shows what it will write, asks in a form, writes `~/.local/bin/apex-call-launcher` (finds the current apex at run time) and, on KDE Plasma 6, an `apex-call.desktop` with `X-KDE-Shortcuts` registered through kglobalaccel's D-Bus methods (default `Meta+Shift+L`; a key already in use is refused). GNOME, Plasma 5, macOS and Windows get the exact manual steps. `remove` undoes all of it. apex never listens to the keyboard.
+- An open Desktop window picks up a call it did not start (event `call.changed`, no polling while idle) and draws it on every session with mute and hang up.
+
 ## [2.4.31] — 2026-12-25
 
 ### Added

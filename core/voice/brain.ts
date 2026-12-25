@@ -158,14 +158,19 @@ export function recentOf(messages: ReadonlyArray<{ type?: unknown; text?: unknow
 
 /** First message of the call: where it started. It also wakes the model up before the person has finished talking. */
 export function openingOf(origin: BrainOrigin, lang: string): string {
-  return `[call started] Language of the window: ${spanish(lang) ? "Spanish" : lang}. The person called from this session, which is where work goes unless they say otherwise:
+  // From a keyboard shortcut with no session at all (2.4.32): work goes to a session the person names or to a new one.
+  const where = origin.sessionID === ""
+    ? `The person called with no session open, so there is no default session: send work to a session they name (see the list) or open one with new_session, giving a folder from the projects list.
+`
+    : `The person called from this session, which is where work goes unless they say otherwise:
 session: ${origin.sessionID}
 title: ${origin.title || "(untitled)"}
 folder: ${origin.directory || "(none)"}
 <recent_conversation>
 ${origin.recent || "(empty)"}
 </recent_conversation>
-${origin.others && origin.others.length > 0 ? `Other recent sessions (id | title | folder):\n${origin.others.join("\n")}\n` : ""}${origin.projects && origin.projects.length > 0 ? `Projects (name | folder), most recent first:\n${origin.projects.join("\n")}\n` : ""}${origin.memory ? `<memory>\n${origin.memory}\n</memory>\n` : ""}Nobody has spoken yet. Answer {"say":""}.`
+`
+  return `[call started] Language of the window: ${spanish(lang) ? "Spanish" : lang}. ${where}${origin.others && origin.others.length > 0 ? `Other recent sessions (id | title | folder):\n${origin.others.join("\n")}\n` : ""}${origin.projects && origin.projects.length > 0 ? `Projects (name | folder), most recent first:\n${origin.projects.join("\n")}\n` : ""}${origin.memory ? `<memory>\n${origin.memory}\n</memory>\n` : ""}Nobody has spoken yet. Answer {"say":""}.`
 }
 
 /** One session the call has work in, for the brain's list. */

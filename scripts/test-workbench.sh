@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.." || exit 1
 #   test/browser.test.ts  needs `bun test` and a Chromium for its CDP tests; CI installs no browser.
 
 # Suites outside the wb-* glob that no npm script ran (cred-pages needs the 300 s timeout below).
-EXTRA="test/cred-model.test.ts test/cred-pages.test.ts test/mcp-app.test.ts test/ui-presence.test.ts"
+EXTRA="test/cred-model.test.ts test/cred-pages.test.ts test/mcp-app.test.ts test/ui-presence.test.ts test/call-shortcut.test.ts test/apex-call-script.test.ts"
 
 files="$(ls test/wb-*.test.ts test/quiet-sessions.test.ts 2>/dev/null) $EXTRA"
 
