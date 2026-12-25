@@ -207,6 +207,9 @@ console.log("a brain in between")
   r.queue("d2", "tal cual")
   await wait()
   check("without an answer the words go straight to the session of the call", r.prompts[1]?.sessionID === "ses_1" && r.prompts[1].text.includes("tal cual"))
+  r.queue("d2b", "borra la carpeta dist")
+  await wait()
+  check("a risky order never goes to the session unchecked when the brain fails", r.prompts.length === 2 && r.posts.some((p) => p.action === "result" && String(p.body.text).startsWith("No he podido revisar")), r.prompts.length)
   answer = { say: "Hasta luego.", sent: [], hangUp: true }
   r.queue("d3", "cuelga")
   await wait()
@@ -214,6 +217,23 @@ console.log("a brain in between")
   await r.handlers["call.stop"]!({} as never)
   await wait()
   check("the brain goes away with the call", closed)
+}
+
+console.log("a permission and a brain")
+{
+  const said = (r: ReturnType<typeof rig>) => r.posts.filter((p) => p.action === "progress").map((p) => p.body.text as string)
+  for (const [byVoice, name] of [[true, "the person may answer aloud"], [false, "screen only"]] as const) {
+    const brain: Brain = { turn: async () => null, asks: async () => null, resume: async () => null, done: () => undefined, close: () => undefined, canAnswer: () => byVoice }
+    const r = rig({ brain, busyTurns: 14, asks: () => true })
+    await call(r, "call.start", { sessionID: "s", directory: "/p", lang: "es" })
+    r.queue("c1", "x")
+    for (let i = 0; i < 40; i++) {
+      await settle(3)
+      await call(r, "call.state")
+    }
+    check(`the wait line for a permission: ${name}`, byVoice ? /decírmelo/.test(said(r)[0] ?? "") && /pantalla/.test(said(r)[0] ?? "") : /pantalla/.test(said(r)[0] ?? "") && !/decírmelo/.test(said(r)[0] ?? ""), said(r))
+    await call(r, "call.stop")
+  }
 }
 
 console.log("several sessions")

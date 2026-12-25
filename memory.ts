@@ -22,6 +22,8 @@ import { addOrder, ORDER_SCOPES, ordersFor, ordersText, removeOrder, type OrderS
 import { outboundRedact, redactHandler } from "./redact.js"
 import type { RecallConfig } from "./core/config.js"
 import { registerRecall, type RecallEmbeddings } from "./core/wiki-recall-hook.js"
+import { setCallMemory } from "./core/voice-call-hooks.js"
+import { callMemoryText } from "./core/voice-call-memory.js"
 import { isSupersededLine, loadRecallIndex, renderEntryLine, searchRecall, type RecallExtra } from "./core/wiki-recall.js"
 
 /** Motor de redacción: devuelve el texto limpio y los hallazgos (como `redactHandler`). */
@@ -87,6 +89,11 @@ export function register(
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     activeWikiDir = options.wikiDir
+    // The call's brain reads the same memory (core/voice-call-memory.ts). Off with the memory module: the hook stays empty.
+    setCallMemory((input) => {
+      const projects = readRecord(input.sessionID).projects ?? []
+      return callMemoryText(options.wikiDir, { ...input, project: projects[projects.length - 1]?.directory ?? input.directory }, (text) => outboundRedact?.(text), options.extra?.())
+    })
     try {
       wikiBootstrap(options.wikiDir)
     } catch (error) {
