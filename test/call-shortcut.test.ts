@@ -5,7 +5,7 @@
  * Run: bun test/call-shortcut.test.ts
  */
 import { spawnSync } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { applyPlan, clashOf, describePlan, desktopFile, desktopPath, launcherPath, launcherScript, normalizeKeys, planInstall, qtKey, removeAll, statusLines, type Sys } from "../core/call-shortcut"
@@ -137,12 +137,24 @@ console.log("the launcher, run for real")
   put("2.4.9", "1"); const newest = put("2.4.32", "2"); put("2.4.10", "3")
   const sh = join(h, "launcher")
   mkdirSync(h, { recursive: true })
+  // CI has node outside /usr/bin: a folder with only that one link stands for "node is on PATH".
+  const jsDir = join(h, "js")
+  mkdirSync(jsDir, { recursive: true })
+  symlinkSync(Bun.which("node") ?? process.execPath, join(jsDir, "node"))
   const write = (local: string) => (writeFileSync(sh, launcherScript(local)), chmodSync(sh, 0o755))
-  const go = (args: string[], env: Record<string, string> = {}) => spawnSync("sh", [sh, ...args], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", HOME: h, ...env } })
+  const go = (args: string[], env: Record<string, string> = {}) => spawnSync("sh", [sh, ...args], { encoding: "utf8", env: { PATH: `${jsDir}:/usr/bin:/bin`, HOME: h, ...env } })
   write("")
   check("with nothing else it picks the newest apex in the cache by version, not by name", go(["--which"]).stdout.trim() === newest, go(["--which"]))
   const run = go(["--lang", "es"])
   check("and runs it with node, passing the arguments through", run.status === 0 && run.stdout.trim() === "v2.4.32 --lang,es", run)
+  // Only the few programs the script needs, and no node on PATH: like a desktop shortcut on a machine with nvm.
+  const bare = join(h, "bare")
+  const nvm = join(h, ".nvm", "versions", "node", "v24.1.0", "bin")
+  mkdirSync(bare); mkdirSync(nvm, { recursive: true })
+  for (const name of ["ls", "sort", "tail"]) symlinkSync(Bun.which(name)!, join(bare, name))
+  symlinkSync(Bun.which("node") ?? process.execPath, join(nvm, "node"))
+  const viaNvm = spawnSync("/bin/sh", [sh, "x"], { encoding: "utf8", env: { PATH: bare, HOME: h } })
+  check("node only in nvm, not on PATH: found", viaNvm.stdout.trim() === "v2.4.32 x", viaNvm)
   const local = join(h, "mine.mjs")
   writeFileSync(local, 'console.log("local")\n')
   write(local)
