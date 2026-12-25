@@ -183,6 +183,15 @@ const ASK_FIRST = '{"say":"Eso borra la carpeta dist. ¿Lo hago?"}'
   check("the person's yes on the next turn releases that very order, with no second review", sent(second) === 1 && second?.sent[0]?.text === "Borra la carpeta dist" && reviews === 1)
 }
 {
+  const q = rig([OPEN, "¿Borro la carpeta **backups**? No se puede deshacer."])
+  const asked = await q.brain.turn("borra los backups", "")
+  check("a question in plain words is said as it is, clean for the ear", asked?.say === "¿Borro la carpeta backups? No se puede deshacer." && sent(asked) === 0, asked)
+  const w = rig([OPEN, "Vale, se lo paso a la API.", '{"say":"Se lo paso.","do":[{"type":"send","text":"Pasa los tests"}]}'])
+  check("plain words that are no question are asked for again, so no work is lost", sent(await w.brain.turn("pasa los tests", "")) === 1 && w.prompts[2]!.includes("not the JSON"))
+  const twice = rig([OPEN, "No tengo nada guardado.", "No tengo nada guardado."])
+  check("the second time they are said", (await twice.brain.turn("¿te acuerdas?", ""))?.say === "No tengo nada guardado.")
+}
+{
   let reviews = 0
   const YES_H1 = '{"say":"Hecho, lo mando.","do":[{"type":"confirm","id":"h1"}]}'
   const review = async () => (reviews++, { ok: false, reason: "no" })

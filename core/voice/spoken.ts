@@ -55,6 +55,9 @@ export function quietLine(lang: string, asked: number, muted: boolean): string {
 /** Said before hanging up on work that takes long: the session goes on without the call. */
 export const longWorkLine = (lang: string): string =>
   spanish(lang) ? "Esto va para largo, así que cuelgo. El trabajo sigue y tendrás el resultado en la pantalla." : "This will take a while, so I'm hanging up. The work goes on and the result will be on your screen."
+/** The brain failed on an order that looks risky: it does not go to the session unchecked. */
+export const uncheckedLine = (lang: string): string =>
+  spanish(lang) ? "No he podido revisar esa orden, así que no la he enviado. ¿Me la repites?" : "I could not check that order, so I did not send it. Can you say it again?"
 /** Said when a request goes to the session. */
 export const startLine = (lang: string, n: number): string => STARTS[n % STARTS.length]![spanish(lang) ? 0 : 1]
 

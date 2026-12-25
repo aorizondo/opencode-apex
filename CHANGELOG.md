@@ -15,6 +15,7 @@ All notable changes to `opencode-apex`. Format based on
 - **The advisor reviews risky orders only.** An order that sends work (`send`, `new_session`) or allows a permission is checked by code for risk (deletes, overwrites, publishes or deploys, pushes, spends money, credentials, messages to other people, system settings; Spanish and English). If it looks risky, the advisor reviews it once, up to 8 seconds. It says fine: the order goes out. It objects, does not answer or is off: the order is not carried out, the brain tells you why and asks, and that exact order, kept by apex, goes out only if your next words are a clear yes. In a plan step (nobody spoke) it waits for you. Ordinary orders never wait. The target session's own advisor and permissions still apply afterwards.
 
 ### Fixed
+- The brain sometimes asked something back in plain words instead of its JSON, which counted as no answer, so your words went straight to the session. A question is now said as it is, and other plain words are asked for once more in the right form. If the brain really fails, an order that looks risky is not sent: the call asks you to repeat it.
 - While a session waited for a permission, the call said it was "on the screen" even when you could answer it aloud. With a brain it now says you can tell it, unless the permission is for the screen only.
 
 ## [2.4.29] — 2026-12-25

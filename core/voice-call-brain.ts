@@ -19,8 +19,9 @@ import { defaultStateFile, readState } from "./model-tiers.js"
 import { serverJson, type ServerJson } from "./ui-server.js"
 import { callHooks, type CallHooks, type CallMemoryInput } from "./voice-call-hooks.js"
 import { messagesOf, progressOf, settled } from "./voice/call.js"
-import { boardOf, BRAIN_AGENT_ID, callRecordOf, isYes, openingOf, parseBrain, recentOf, resumeOf, reviewQuestion, turnOf, type BoardLine, type BrainAction, type BrainReply } from "./voice/brain.js"
+import { boardOf, BRAIN_AGENT_ID, callRecordOf, FORMAT_REMINDER, isProse, isYes, openingOf, parseBrain, recentOf, resumeOf, reviewQuestion, turnOf, type BoardLine, type BrainAction, type BrainReply } from "./voice/brain.js"
 import { risksOf } from "./voice/risk.js"
+import { speechOf } from "./voice/spoken.js"
 
 const ASK_POLL_MS = 250
 const ASK_MAX_MS = 20_000
@@ -156,7 +157,7 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
     return next
   }
 
-  async function ask(text: string): Promise<BrainReply | null> {
+  async function ask(text: string, again = true): Promise<BrainReply | null> {
     if (session === null || closed || !(await server.prompt(session, text))) return null
     const until = deps.now() + ASK_MAX_MS
     let last = ""
@@ -167,6 +168,10 @@ export function createBrain(deps: BrainDeps, origin: { sessionID: string; direct
       if (progress.text !== "" && !progress.running) {
         const reply = parseBrain(progress.text)
         if (reply) return reply
+        if (progress.idleAfter && isProse(progress.text)) {
+          if (again && !progress.text.includes("?")) return ask(FORMAT_REMINDER, false)
+          return { say: speechOf(progress.text, 800, lang), actions: [] }
+        }
       }
       same = progress.text === last ? same + 1 : 0
       last = progress.text

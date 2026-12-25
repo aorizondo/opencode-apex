@@ -19,7 +19,8 @@ import { serverJson } from "./ui-server.js"
 import { activeSessions, createBrain, liveBrainServer, type Brain, type Sent, type TurnResult } from "./voice-call-brain.js"
 import { callDaemonPort, type CallDaemonPort } from "./voice-call-client.js"
 import { failureSpeech, lastSaid, messagesOf, progressOf, RESULT_SPEECH_MAX, settled, type CallSnapshot } from "./voice/call.js"
-import { doingOf, fromSession, promptOf, speechOf, WAIT_FIRST_MS, waitGap, waitLine, type Doing } from "./voice/spoken.js"
+import { doingOf, fromSession, promptOf, speechOf, uncheckedLine, WAIT_FIRST_MS, waitGap, waitLine, type Doing } from "./voice/spoken.js"
+import { isRisky } from "./voice/risk.js"
 import { publicTarget, resolveCallTarget, type ResolveResult } from "./voice/call-config.js"
 import { APEX_VERSION } from "./version.js"
 import type { EmptyInput, WbHandlers } from "./workbench-rpc.js"
@@ -102,6 +103,10 @@ export function createCallHandlers(deps: CallRpcDeps): WbHandlers {
   async function delegate(call: Running, id: string, request: string, reading?: string): Promise<void> {
     const turn = call.brain ? await call.brain.turn(request, reading ?? "").catch(() => null) : null
     if (call.stopped) return
+    if (!turn && call.brain && isRisky(request)) {
+      await tell(call, "result", id, uncheckedLine(call.lang))
+      return
+    }
     if (!turn) {
       const spoken = await follow(call, id, { sessionID: call.sessionID, directory: call.directory, title: "", text: request }, false, reading)
       if (!call.stopped) await deps.daemon.post("result", { id, text: spoken }, false)
