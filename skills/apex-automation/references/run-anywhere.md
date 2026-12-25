@@ -3,7 +3,7 @@
 Requirements on every OS:
 - **Relays:** start at boot or login, restart on crash, keep logs.
 - **Watchers:** a scheduler that runs them every N minutes.
-- Run as the **same user as OpenCode**, so the program can read the password record named by `apex_callback_endpoint` (and the callback `secretFile` from `apex_callback_create`).
+- Run as the **same user as OpenCode**, so the program can read the service record with the password (`examples.md`) (and the callback `secretFile` from `apex_callback_create`).
 - Configuration goes in a file or environment file with mode `0600`, never in the unit or command line. Process lists are visible to other users.
 - Tell the user how to see logs, stop it and remove it.
 
@@ -104,7 +104,7 @@ Unregister-ScheduledTask -TaskName "my-relay" -Confirm:$false     # remove
 
 ```sh
 # --network host: on Linux, OpenCode is on the host's 127.0.0.1
-# first -v: the folder of the password record named by apex_callback_endpoint (read-only)
+# first -v: the folder of the service record with the password (read-only)
 docker run -d --name my-relay --restart unless-stopped \
   --network host \
   -v ~/.local/state/opencode:/opencode-state:ro \
@@ -113,7 +113,7 @@ docker run -d --name my-relay --restart unless-stopped \
 ```
 
 - A container on the default bridge network **cannot reach the host's `127.0.0.1`**. On Linux use `--network host`.
-- On Docker Desktop (macOS/Windows), `host.docker.internal` reaches the host. The `rpc.*` URLs then use that host instead of `127.0.0.1`.
+- On Docker Desktop (macOS/Windows), `host.docker.internal` reaches the host. The INGEST and TOOLS_RUN urls then use that host instead of `127.0.0.1`.
 - Inside the container, the password-file path differs from the host's. Pass the mounted path to the program.
 - Containers only make sense if the user already runs Docker on that machine. A user service is simpler.
 

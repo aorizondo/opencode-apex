@@ -18,6 +18,9 @@ const SKILLS_DIR = fileURLToPath(new URL("../skills", import.meta.url))
 /** Skills que registra su propio módulo, solo cuando está activo. */
 const OWNED_BY_MODULE = new Set(["apex-swarm-models", "apex-fanout"])
 
+/** Skills about apex and OpenCode themselves: registered with the events module off too (2.4.29). */
+const WITHOUT_EVENTS = new Set(["apex-setup", "opencode-config"])
+
 export interface PackagedSkill {
   readonly id: string
   readonly name: string
@@ -55,9 +58,9 @@ export function loadPackagedSkills(dir: string = SKILLS_DIR): PackagedSkill[] {
     })
 }
 
-export function registerSkills(ctx: Plugin.Context): Effect.Effect<void, never, Scope.Scope> {
+export function registerSkills(ctx: Plugin.Context, input: { events: boolean } = { events: true }): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
-    const skills = loadPackagedSkills()
+    const skills = loadPackagedSkills().filter((skill) => input.events || WITHOUT_EVENTS.has(skill.id))
     if (skills.length === 0) return
     yield* ctx.skill.transform((editor) => {
       for (const skill of skills) if (!OWNED_BY_MODULE.has(skill.id)) editor.add(skill as never)

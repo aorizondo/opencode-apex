@@ -25,7 +25,7 @@ Look for it before reaching for a tunnel:
 | Slack | Socket Mode (WebSocket) |
 | Discord | Gateway (WebSocket) |
 | Telegram Bot API | `getUpdates` long polling (instead of `setWebhook`) |
-| Matrix (incl. bridges) | client `/sync` long polling |
+| Matrix (incl. bridges) | client `GET /sync` long polling |
 | Gmail | `users.watch` to a Pub/Sub topic with a **pull** subscription, or IMAP IDLE |
 | Any mailbox | IMAP IDLE / JMAP push |
 | GitHub | `gh webhook forward` (extension `cli/gh-webhook`) forwards a repo's or org's webhooks to `localhost` over a socket. Meant for development, needs admin rights, one forwarder per hook. Polling the REST API or `gh run watch` also works |
@@ -37,7 +37,7 @@ The tunnel client connects **out** to the provider. The provider gives you a pub
 
 **OpenTunnel (first choice)**: by Anomaly, the makers of OpenCode. No account. TLS ends on your machine, so the relay server cannot read the traffic.
 
-**With apex you do not need the CLI.** `apex_tunnel({action:"open", port})` publishes a port. `apex_callback_create({public: true})` gives a verified callback URL with no relay code (`verify: "github"`, `"stripe"`, `"slack"` or `"hmac"` for signed senders). Both work on Linux, macOS and Windows, live in the apex daemon and accept a TTL (skill `apex-endpoints`). The CLI below is for machines without apex. It ships prebuilt for Linux and macOS.
+**With apex you do not need the CLI.** `apex_tunnel({action:"open", port})` publishes a port. `apex_callback_create({public: true})` gives a verified callback URL with no relay code (`verify: "github"`, `"stripe"`, `"slack"` or `"hmac"` for signed senders). Both work on Linux, macOS and Windows, live in the apex daemon and accept a TTL (skill `apex-automation`). The CLI below is for machines without apex. It ships prebuilt for Linux and macOS.
 - Install: `curl -fsSL https://opentunnel.xyz/install | sh`, `brew install anomalyco/tap/opentunnel`, or `npm install -g opentunnel`.
 - Publish the relay:
   ```sh
@@ -107,17 +107,16 @@ Prefer running the relay next to OpenCode. Only a sender **you control** may cal
 
 **OpenCode's remote access (preferred).** The background service publishes itself through OpenTunnel:
 1. The user runs `opencode service set remote true` or `opencode pair --remote`. It is a change to their machine, so ask first. It works only when OpenCode runs as the background service (`opencode service`), not with `opencode serve` in a terminal.
-2. Call `apex_callback_endpoint`. It finds the URL on its own: `publicUrlSource: "service-remote"`, `publicUrl: https://<secret route>.<id>.opentunnel.xyz`, and the sender uses `publicRpc.*` (`publicRpc.ingest` for events.ingest). Auth is the same Basic `opencode:<password>`: without it the server answers 401.
-3. The sender stores the password as its own secret, for example an n8n credential. It is the password from `auth.password` on this machine. It changes if the service password is reset.
-4. Remote access tells you it is configured, not that it is connected right now. Check with `curl -u … <publicRpc.status>` and expect HTTP 200.
+2. The address is `https://<secret route>.<id>.opentunnel.xyz`. The route is as sensitive as the password: ask the person to run `opencode pair --remote` and read the address there. Never print it in chat. The sender calls `<address>/api/rpc/apex/events.ingest?location%5Bdirectory%5D=<project dir, encoded>`. Auth is Basic `opencode:<password>`: without it the server answers 401.
+3. The sender stores the password as its own secret, for example an n8n credential. It is the `password` of the service record on this machine (`examples.md`). It changes if the service password is reset.
+4. Remote access tells you it is configured, not that it is connected right now. Call the `status` method of the same namespace (`…/api/rpc/apex/status?…`) with Basic auth and expect HTTP 200.
 5. To turn it off: `opencode service set remote false`.
 
 The tunnel lives in the OpenCode service, not in apex. It keeps working while apex is unloaded after 60 minutes idle, and the first RPC loads apex again.
 
 **Any other tunnel or reverse proxy to the server** (Cloudflare, Tailscale, your own nginx):
 1. Use TLS, and restrict access at the edge if you can (IP allowlist, Access policy).
-2. Announce the URL with `apex_set_callback_url({url})`. `apex_callback_endpoint` then reports it as `publicUrl`, and it wins over remote access.
-3. Clear it with `apex_set_callback_url({url: null})` when done.
+2. Put its base URL in `events.server.publicUrl` (global config, sensitive key: `apex-setup` shows the diff first). It wins over remote access. Remove the key when done.
 
 ## Securing an inbound relay
 

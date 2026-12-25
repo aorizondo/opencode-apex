@@ -222,6 +222,7 @@ const hookServer = Bun.serve({
 const localUrl = `http://127.0.0.1:${hookServer.port}/hooks/apex`
 
 check("ruta de secreto de apex reconocida", demo.isHookSecretFile(secretPath) === true)
+check("secreto de un callback (cb_<id>.secret) reconocido", demo.isHookSecretFile(join(secretsDir, "cb_0123456789abcdef.secret")) === true)
 check("otra ruta no es secreto de apex", demo.isHookSecretFile(join(base, "outside.env")) === false)
 check("url https aceptada", demo.isDemoUrl("https://abc.example.com/hooks/x") === true)
 check("http fuera de loopback rechazada", demo.isDemoUrl("http://example.com/x") === false)
