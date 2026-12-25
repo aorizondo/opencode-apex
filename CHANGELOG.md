@@ -8,7 +8,7 @@ All notable changes to `opencode-apex`. Format based on
 ## [2.4.24] — 2026-12-24
 
 ### Fixed
-- Voice call: **the first words were lost**. The window said "listening" while the microphone was still closed or, with Bluetooth, still waking up (a second or more of nothing). The microphone now opens when the button is pressed, what is said before the server is ready is kept and sent, and the call is "answered", with a tone and a short greeting, only when the microphone really sounds. Whoever is already talking gets an answer instead of the greeting.
+- Voice call: **the first words were lost**. The window said "listening" while the microphone was still closed or, with Bluetooth, still waking up (a second or more of nothing). The microphone now opens when the button is pressed, what is said before the server is ready is kept and sent, and the call is "answered", with a tone and a short greeting, only when the microphone really sounds. Whoever is already talking gets an answer instead of the greeting. The loud pop of a Bluetooth microphone waking up is dropped: it was taken for a voice and cut the greeting.
 - Voice call: **a silent microphone is shown**, in amber and with its icon, while it wakes up and at any time during the call.
 - Voice call: a microphone that gives no sound at all for 4 seconds is replaced by the computer's own; when there is none, the call ends and says why, instead of listening to nothing.
 

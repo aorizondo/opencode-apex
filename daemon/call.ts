@@ -46,6 +46,10 @@ export const FRAME_BYTES = (CALL_RATE * 2 * 40) / 1000
 export const CONNECT_TIMEOUT_MS = 20_000
 /** A microphone with no sound at all for this long is taken for dead. */
 export const SILENT_MIC_MS = 4000
+/** 160 ms: the pop of a Bluetooth microphone lasts 100. */
+const POP_FRAMES = 4
+/** The tone, the greeting and the delay of a Bluetooth output. */
+const GREETING_MS = 2500
 /** The window shows a silent microphone after this long. */
 const MIC_QUIET_MS = 600
 /** Up to 30 s of speech kept while the server gets ready (frames of 40 ms). */
@@ -138,6 +142,10 @@ interface Call {
   live: boolean
   /** The last frame that was not dead silence: a working microphone always has some noise. */
   lastSound: number
+  /** Frames still to drop: a microphone that slept (Bluetooth) wakes up with a loud pop, which is not a voice. */
+  pop: number
+  /** Until then nothing cuts the greeting: the person has not heard yet that somebody answered. */
+  greetingUntil: number
   /** The server took the session. */
   ready: boolean
   /** What the person said before the session was ready; it is sent then, so the first words are not lost. */
@@ -244,6 +252,7 @@ export function createCallManager(deps: CallDeps): CallManager {
         return
       case "speech-started":
         // Barge-in: what is playing stops now, and the old answer's remaining audio is dropped.
+        if (deps.now() < call.greetingUntil) break
         if (call.playing) {
           call.audio?.flush()
           call.playing = false
@@ -314,6 +323,7 @@ export function createCallManager(deps: CallDeps): CallManager {
     while (call.early.length > 0) send(call, audioMessage(call.target.protocol, Buffer.concat(call.early.splice(0, 10)).toString("base64")))
     call.audio?.play(READY_TONE)
     // Whoever is already talking gets an answer, not a greeting over their words.
+    if (!talking) call.greetingUntil = deps.now() + GREETING_MS
     if (!talking) say(call, sayMessages(call.target.protocol, null, GREETING))
     deps.trace?.("listening")
   }
@@ -328,9 +338,13 @@ export function createCallManager(deps: CallDeps): CallManager {
       const onFrame = (frame: Uint8Array): void => {
         if (call.state.phase === "ended") return
         if (frame.some((byte) => byte !== 0)) {
-          call.live = true
           call.lastSound = deps.now()
-        } else if (!call.live) return
+          if (call.pop > 0 && call.pop-- > 0) return
+          call.live = true
+        } else if (!call.live) {
+          call.pop = POP_FRAMES
+          return
+        }
         const data = Buffer.from(call.state.muted ? new Uint8Array(frame.length) : frame)
         if (call.state.connectedAt !== undefined) return send(call, audioMessage(call.target.protocol, data.toString("base64")))
         call.early.push(data)
@@ -391,6 +405,8 @@ export function createCallManager(deps: CallDeps): CallManager {
           captured: false,
           live: false,
           lastSound: deps.now(),
+          pop: 0,
+          greetingUntil: 0,
           ready: false,
           early: [],
           playing: false,
@@ -485,6 +501,8 @@ export function createCallManager(deps: CallDeps): CallManager {
       if (!call) return { snapshot: last?.snapshot ?? null, delegations: [] }
       call.lastPoll = deps.now()
       flushOutbox(call)
+      // Heard something that was no words: nobody is thinking about it.
+      if (call.state.phase === "thinking" && !call.responding && deps.now() - call.lastEvent > STALE_TURN_MS) call.state = { ...call.state, phase: "listening" }
       const delegations = call.delegations.splice(0)
       return { snapshot: snapshot(call), delegations }
     },
@@ -519,10 +537,11 @@ export function createCallManager(deps: CallDeps): CallManager {
 
 const PCM_ARGS = ["--raw", "--format=s16le", `--rate=${CALL_RATE}`, "--channels=1"]
 
-/** Speech close to the microphone, not the noise of a room. */
+/** Speech close to the microphone, not the noise of a room (which has peaks, but little energy). */
 const loud = (pcm: Buffer): boolean => {
-  for (let i = 0; i + 1 < pcm.length; i += 2) if (Math.abs(pcm.readInt16LE(i)) > 2500) return true
-  return false
+  let sum = 0
+  for (let i = 0; i + 1 < pcm.length; i += 2) sum += pcm.readInt16LE(i) ** 2
+  return Math.sqrt(sum / Math.max(1, pcm.length >> 1)) > 1800
 }
 
 /** Two soft rising notes: the call was answered. */
