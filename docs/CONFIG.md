@@ -98,7 +98,7 @@ separately) with *reject* and *accept*. Until accepted, the layer does not count
 personal file together with a hash of the repository's apex settings (`projectConfig.accepted` / `rejected`);
 if the settings change, apex asks again. It never waits for the answer: startup and turns go on without the
 layer, and a run with nobody to answer (headless) counts as not accepted. Limits: an accepted answer applies at the
-next apex load (restart OpenCode, or `POST /api/location/reload`); with `ask`, options that
+next apex load (save `opencode.json`, or run `opencode reload`; closing the window does nothing); with `ask`, options that
 OpenCode hands to apex (`ctx.options`) and match none of your own config files do not count, because they may be the
 repository's entry after a substitution: set them in your global or personal config.
 
@@ -357,7 +357,7 @@ model spends no turns maintaining it. Design: [docs/design/PLAN.md](design/PLAN.
   delivered` (or `failed`, or `blocked` with the `NEEDS` kind) from the child session's events. `apex_plan_update` is only
   for changing the plan itself. `apex_plan_get` and `/apex-plan` show it. `/apex-plan`'s output is queued without
   waking the agent, so it appears at the next turn.
-- `minSteps` (default `3`): the prompt asks for a list from this many steps. `closeCheck` (default `true`): when the
+- `minSteps` (default `3`): accepted but read by no code today; the agent prompt asks for a plan on "several steps" without this number. `closeCheck` (default `true`): when the
   root goes idle with steps unfinished, one note says which; the list closes itself once every step is done.
 - `projectDir` (default `true`): Plan mode's plan files also go in the project. The `plan` agent gets an `edit` allow on `.opencode/plan/*` of the project (after OpenCode's own rules), its Plan-mode text names both the project folder and HOME's as the default, and the plan board follows the `.md` Plan writes in either folder (`core/plan-path.ts`). `false` keeps OpenCode's behaviour.
 - State: `<XDG_STATE_HOME>/opencode/apex/sessions/<root session id>.json`, keyed by the ROOT session so it survives
@@ -642,7 +642,7 @@ ignored with a warning.
 | `maintenance.stuck.childMaxActionsPerHour` / `childMaxActionsPerHourAll` | `2` / `6` | **Global config only.** Ladder actions about one child per hour (its own rows, and `job-silent` rows on its job) / about all children together. Besides `maxActionsPerHour`, which counts per session. The second stops a storm: after a server hiccup every child looks idle at once. |
 | `voice.enabled` | `false` | Turns the voice strip on (needs `workbench.enabled` too). |
 | `voice.stt.model` | unset | **Global config only.** Dictation model as `providerID/modelID`, e.g. `groq/whisper-large-v3-turbo`, a model of type `transcription` that OpenCode lists. OpenCode holds the provider key; apex never sees it. Unset: no dictation button (not an error). The first clip of a session asks once (**Allow this session**), per session and model. |
-| `voice.stt.lang` | `"auto"` | Language hint for dictation (`es`, `en-US`, … the base code is sent). `auto`: none, the model detects it. |
+| `voice.stt.lang` | `"auto"` | Starting language of dictation: `auto` (none sent, the model detects it), `es` or `en`; the composer strip only offers those three, so another code is ignored there. The strip can change it. |
 | `voice.stt.prompt` | unset | **Global config only.** Names and terms the model should spell right (sent as the transcription `prompt`). |
 | `voice.tts.model` | unset | **Global config only.** Read-aloud model as `providerID/modelID`, e.g. `openai/gpt-4o-mini-tts` or `google/gemini-3.8-flash-lite-tts`, a model of type `speech`. OpenCode holds the provider key (connect the provider there with `/connect`); apex never sees it. Unset: no read-aloud button or menu item (not an error). RPC `voice.models` lists the speech and transcription models OpenCode offers. |
 | `voice.tts.voice` | unset | Voice of the speech model, when it has several (a name such as `Kore`). Unset: the model's default. |

@@ -310,7 +310,7 @@ export function attachSettings(ctx: WindowCtx): void {
   /** Shows a finished or failed write. A finished one clears what was staged and reloads the rows. */
   function report(outcome: WriteOutcome): void {
     if (outcome.kind === "done") {
-      const text = say(outcome.applies === "restart" ? "savedRestart" : outcome.applies === "reload" ? "savedReload" : "saved")
+      const text = say(outcome.applies === "restart" ? "savedRestart" : outcome.applies === "command" ? "savedCommand" : outcome.applies === "reload" ? "savedReload" : "saved")
       clearStaged()
       notice = text
       Toast.Success("apex", text)

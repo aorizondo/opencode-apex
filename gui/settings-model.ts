@@ -338,8 +338,9 @@ export function entryChange(path: string, key: readonly string[], text: string):
 
 /** Text for the result of settings.set / confirm / migrate: where the change takes effect. */
 export function appliesNote(applies: string | undefined): string {
-  if (applies === "reload") return "applies on reload"
-  if (applies === "restart") return "restart needed"
+  if (applies === "reload") return "applies by itself"
+  if (applies === "command") return "run opencode reload"
+  if (applies === "restart") return "restart the OpenCode service"
   return ""
 }
 
@@ -360,7 +361,7 @@ export function isRpcUnavailable(reply: unknown): boolean {
 
 /** The one notice the page shows instead of failing on every row when the RPC is not registered. */
 export const MODULE_UI_NOTICE =
-  "The apex settings need the ui module. Turn it on by setting modules.ui to true in the apex options of opencode.json, then restart OpenCode."
+  "The apex settings need the ui module. Turn it on by setting modules.ui to true in the apex options of opencode.json and save it: OpenCode reloads by itself (or run opencode reload)."
 
 /** Row-level error from an RPC reply, or undefined when the reply is not an error. */
 export function errorOf(reply: unknown): { message: string; code: string; conflict: boolean } | undefined {
@@ -645,7 +646,7 @@ export function keyedChangeFor(path: string, key: readonly string[], text: strin
   return { ok: true, change: { path, key: key.map((part) => part.trim()), value: check.kind === "clear" ? null : text.trim() } }
 }
 
-/** The restart note: a key that needs a restart (the schema), else the reply's `applies` ("restart" or "reload"). */
+/** The restart note: a key that needs the service restarted (the schema), else the reply's `applies` ("restart", "command" or "reload"). */
 export function restartNoteOf(applies: unknown, requiresRestart = false): string {
   return requiresRestart ? appliesNote("restart") : appliesNote(typeof applies === "string" ? applies : undefined)
 }
@@ -665,7 +666,7 @@ export function nonceOf(reply: unknown): string | undefined {
 }
 
 export type WriteOutcome =
-  | { readonly kind: "done"; readonly message: string; readonly applies: "reload" | "restart" | "" }
+  | { readonly kind: "done"; readonly message: string; readonly applies: "reload" | "command" | "restart" | "" }
   | { readonly kind: "review"; readonly pendingID: string; readonly expiresAt: number; readonly lines: string[]; readonly paths: string[] }
   | { readonly kind: "error"; readonly message: string; readonly code: string }
 
@@ -687,7 +688,7 @@ export function outcomeOf(reply: unknown, restartNeeded: boolean): WriteOutcome 
     }
   }
   const note = restartNoteOf((reply as { applies?: unknown } | null | undefined)?.applies, restartNeeded)
-  return { kind: "done", message: note ? `saved · ${note}` : "saved", applies: restartNeeded || note === appliesNote("restart") ? "restart" : note ? "reload" : "" }
+  return { kind: "done", message: note ? `saved · ${note}` : "saved", applies: restartNeeded || note === appliesNote("restart") ? "restart" : note === appliesNote("command") ? "command" : note ? "reload" : "" }
 }
 
 // --- The Desktop page: what control a key gets, how its value reads, and the changes staged before one write ------------

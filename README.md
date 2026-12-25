@@ -122,7 +122,7 @@ Add apex to the `plugins` list of your OpenCode config:
 }
 ```
 
-Restart OpenCode (close and reopen the desktop app, or `opencode service restart`). The first
+Reload OpenCode with `opencode reload` (closing and reopening the desktop app does nothing: the service keeps running; `opencode service restart` restarts it). The first
 time a project uses apex, OpenCode installs it from npm. That takes a few seconds; the first
 request may fail while the install finishes, so retry it.
 
