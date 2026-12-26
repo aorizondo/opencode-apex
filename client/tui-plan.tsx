@@ -39,9 +39,15 @@ import {
   type PlanViewOutput,
   type PlanViewStep,
 } from "../rpc-ui.js"
-import { barRows, type BarRow } from "../gui/plan-bar-model.js"
+import { barRows, stateWord, type BarRow } from "../gui/plan-bar-model.js"
+import { formatDuration as formatDurationIn, localeFromEnv, localeOf } from "../gui/i18n.js"
+import { say as sayText, type EN } from "../gui/plan-text.js"
 
 type Context = Plugin.Context
+
+/** The words follow the terminal's language (LC_ALL, LC_MESSAGES, LANG), read once. */
+const locale = localeOf(localeFromEnv())
+const say = (key: keyof typeof EN, vars?: Record<string, string | number>): string => sayText(locale, key, vars)
 
 const ICON: Record<PlanStepStatus, string> = {
   pending: "·",
@@ -153,16 +159,8 @@ interface Entry {
   offset: number
 }
 
-/** Estructura pura: duración legible, «3m 12s», «1h 4m». */
-export function formatDuration(ms: number): string {
-  const total = Math.max(0, Math.floor(ms / 1000))
-  const seconds = total % 60
-  const minutes = Math.floor(total / 60) % 60
-  const hours = Math.floor(total / 3600)
-  if (hours > 0) return `${hours}h ${minutes}m`
-  if (minutes > 0) return `${minutes}m ${seconds}s`
-  return `${seconds}s`
-}
+/** Duración legible en el idioma del terminal: «3 min», «1 h 04 min», «42 s». */
+export const formatDuration = (ms: number): string => formatDurationIn(locale, ms)
 
 /** Barra de avance en texto: █ por hecho, ░ por el resto. */
 export function progressBar(done: number, total: number, width = 20): string {
@@ -275,9 +273,9 @@ export function setupPlan(ctx: Context): () => void {
     if (!step) return
     const text = `[plan v${view.version} · step ${step.id}] ${step.title}`
     if (ctx.renderer.copyToClipboardOSC52(text)) {
-      ctx.ui.toast.show({ message: `Copied: step ${step.id} — paste it in the prompt`, variant: "success" })
+      ctx.ui.toast.show({ message: say("citeCopied", { id: step.id }), variant: "success" })
     } else {
-      ctx.ui.toast.show({ message: `No pude copiar. Texto: ${text}`, variant: "warning" })
+      ctx.ui.toast.show({ message: say("citeFailed", { text }), variant: "warning" })
     }
   }
 
@@ -287,19 +285,19 @@ export function setupPlan(ctx: Context): () => void {
    */
   async function openDetail(rootID: string, view: PlanView): Promise<void> {
     if (!view.detail) {
-      ctx.ui.toast.show({ message: "This plan has no detail file", variant: "info" })
+      ctx.ui.toast.show({ message: say("noDetail"), variant: "info" })
       return
     }
     let detail: PlanDetail
     try {
       const out = (await apex()["plan.detail"]({ sessionID: rootID }, { location: ctx.location })) as PlanDetail | { error: string }
       if ("error" in out) {
-        ctx.ui.toast.show({ message: `could not read plan detail: ${out.error}`, variant: "warning" })
+        ctx.ui.toast.show({ message: say("detailFailed"), variant: "warning" })
         return
       }
       detail = out
     } catch (error) {
-      ctx.ui.toast.show({ message: `could not read plan detail: ${errorText(error)}`, variant: "warning" })
+      ctx.ui.toast.show({ message: say("detailFailed"), variant: "warning" })
       return
     }
 
@@ -316,17 +314,17 @@ export function setupPlan(ctx: Context): () => void {
         await ctx.renderer.resume()
       }
       if (result.error) {
-        ctx.ui.toast.show({ message: `could not open editor: ${result.error.message}`, variant: "warning" })
+        ctx.ui.toast.show({ message: say("editorFailed"), variant: "warning" })
       } else if (result.status !== 0 && result.status !== null) {
-        ctx.ui.toast.show({ message: `editor exited with code ${result.status}`, variant: "warning" })
+        ctx.ui.toast.show({ message: say("editorExit", { code: result.status }), variant: "warning" })
       } else if (!pager) {
         ctx.ui.toast.show({
-          message: "Plan detail: read-only copy; changes do not go back to the plan",
+          message: say("detailReadOnly"),
           variant: "info",
         })
       }
     } catch (error) {
-      ctx.ui.toast.show({ message: `could not open editor: ${errorText(error)}`, variant: "warning" })
+      ctx.ui.toast.show({ message: say("editorFailed"), variant: "warning" })
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -348,7 +346,7 @@ export function setupPlan(ctx: Context): () => void {
       const view = views[ctx.data.session.root(props.sessionID)]?.view
       if (!view || !view.steps.some((step) => OPEN.has(step.status))) return undefined
       const { done, total, current } = view.progress
-      return `plan ${done}/${total}${current ? ` · ▶ ${current.id}` : ""}`
+      return current ? say("footerCurrent", { done, total, id: current.id }) : say("footer", { done, total })
     }
     return (
       <Show when={line()}>
@@ -383,7 +381,7 @@ export function setupPlan(ctx: Context): () => void {
       if (!barOn() || !current) return null
       const view = current.view
       // Server time: local clock offset corrected, as in the panel.
-      return barRows({ ...view, now: view.closedAt === undefined ? tick() + current.offset : view.now }, 34)
+      return barRows({ ...view, now: view.closedAt === undefined ? tick() + current.offset : view.now }, 34, 8, locale)
     })
     const toneColor = (tone: BarRow["tone"]): string => {
       const text = ctx.theme.text
@@ -409,11 +407,10 @@ export function setupPlan(ctx: Context): () => void {
 
   /** Dueño de un paso: la persona, build, o el subagente con su estado real (generando, ocioso, NEEDS, terminado). */
   const ownerLabel = (step: PlanViewStep): string => {
-    if (step.owner === "person") return "waiting on you"
-    if (step.owner === "build") return "build"
-    const who = step.specialist ?? "subagent"
-    const state = step.ownerState === "needs" ? "NEEDS" : (step.ownerState ?? "")
-    return state ? `${who} · ${state}` : who
+    if (step.owner === "person") return say("waitingOnYou")
+    if (step.owner === "build") return say("owner.agent")
+    const who = step.specialist ?? say("subagent")
+    return step.ownerState ? say("ownerStateDot", { who, state: stateWord(step.ownerState, locale) }) : who
   }
 
   /** Color del icono según el estado, con los colores del tema. */
@@ -468,7 +465,7 @@ export function setupPlan(ctx: Context): () => void {
           </text>
           <Show when={props.step.unverified}>
             <text fg={ctx.theme.text.feedback.warning.base} flexShrink={0}>
-              {" · unverified"}
+              {` · ${say("unverified")}`}
             </text>
           </Show>
           <Show when={ms() !== undefined}>
@@ -488,7 +485,7 @@ export function setupPlan(ctx: Context): () => void {
           </Show>
         </box>
         <Show when={props.step.question}>
-          <text fg={ctx.theme.text.feedback.warning.base}>{`${" ".repeat(4 + prefix().length)}question: ${props.step.question}`}</text>
+          <text fg={ctx.theme.text.feedback.warning.base}>{`${" ".repeat(4 + prefix().length)}${say("question", { question: props.step.question ?? "" })}`}</text>
         </Show>
         <Show when={props.step.note}>
           <text fg={ctx.theme.text.muted}>{`${" ".repeat(4 + prefix().length)}${props.step.note}`}</text>
@@ -502,22 +499,22 @@ export function setupPlan(ctx: Context): () => void {
     const lines = createMemo(() => {
       const got = gantts[props.rootID]
       if (!got || got.version !== props.viewVersion) return undefined
-      if (!got.layout) return { error: got.error ?? "This plan has no Gantt.", lines: [] as string[] }
+      if (!got.layout) return { error: got.error ? say("ganttFailed") : say("ganttNone"), lines: [] as string[] }
       return { error: undefined, lines: tuiGanttText(got.layout, Math.max(20, props.width - 2)) }
     })
     return (
       <Show
         when={lines()}
-        fallback={<text fg={ctx.theme.text.muted}>loading Gantt…</text>}
+        fallback={<text fg={ctx.theme.text.muted}>{say("ganttLoading")}</text>}
       >
         {(got: () => { error: string | undefined; lines: string[] }) => (
           <Show
             when={!got().error}
-            fallback={<text fg={ctx.theme.text.feedback.warning.base}>{`could not read the Gantt: ${got().error}`}</text>}
+            fallback={<text fg={ctx.theme.text.feedback.warning.base}>{got().error}</text>}
           >
             <box flexDirection="column" flexShrink={0}>
               <For each={got().lines}>{(line) => <text fg={ctx.theme.text.base}>{line}</text>}</For>
-              <text fg={ctx.theme.text.muted}>{`█ run · ░ blocked${got().lines.some((line: string) => line.includes("░")) ? " (approximate)" : ""}`}</text>
+              <text fg={ctx.theme.text.muted}>{say(got().lines.some((line: string) => line.includes("░")) ? "ganttTuiApprox" : "ganttTui")}</text>
             </box>
           </Show>
         )}
@@ -629,13 +626,13 @@ export function setupPlan(ctx: Context): () => void {
       mode: "global",
       enabled: () => props.focused,
       commands: [
-        { bind: "up", title: "Previous step", run: () => move(-1) },
-        { bind: "k", title: "Previous step", run: () => move(-1) },
-        { bind: "down", title: "Next step", run: () => move(1) },
-        { bind: "j", title: "Next step", run: () => move(1) },
+        { bind: "up", title: say("keyPrevious"), run: () => move(-1) },
+        { bind: "k", title: say("keyPrevious"), run: () => move(-1) },
+        { bind: "down", title: say("keyNext"), run: () => move(1) },
+        { bind: "j", title: say("keyNext"), run: () => move(1) },
         {
           bind: "c",
-          title: "Quote step",
+          title: say("keyQuote"),
           run: () => {
             const v = view()
             const step = steps().find((candidate) => candidate.id === cursorId())
@@ -644,15 +641,15 @@ export function setupPlan(ctx: Context): () => void {
         },
         {
           bind: "d",
-          title: "Plan detail",
+          title: say("keyDetail"),
           run: () => {
             const v = view()
             if (v) void openDetail(root(), v)
           },
         },
-        { bind: "f", title: "Fullscreen", run: () => props.toggleFullscreen() },
-        { bind: "g", title: "Cycle view: list, compact, Gantt", run: cycleMode },
-        { bind: "escape", title: "Close panel", run: () => props.close() },
+        { bind: "f", title: say("keyFullscreen"), run: () => props.toggleFullscreen() },
+        { bind: "g", title: say("keyCycle"), run: cycleMode },
+        { bind: "escape", title: say("keyClose"), run: () => props.close() },
       ],
     }))
 
@@ -667,12 +664,12 @@ export function setupPlan(ctx: Context): () => void {
       <box flexDirection="column" flexGrow={1} minHeight={0} paddingLeft={1} paddingRight={1}>
         <Show
           when={view()}
-          fallback={<text fg={ctx.theme.text.muted}>{loaded() ? "This session has no plan" : "loading plan…"}</text>}
+          fallback={<text fg={ctx.theme.text.muted}>{loaded() ? say("noPlan") : say("planLoading")}</text>}
         >
           <box flexDirection="column" flexGrow={1} minHeight={0}>
             <box flexDirection="column" flexShrink={0}>
               <text fg={ctx.theme.text.base} attributes={TextAttributes.BOLD}>
-                {`Plan v${view()?.version ?? ""}`}
+                {say("planVersion", { version: view()?.version ?? "" })}
               </text>
               <text fg={ctx.theme.text.base}>{view()?.goal ?? ""}</text>
               <Show when={view()?.header}>
@@ -680,12 +677,12 @@ export function setupPlan(ctx: Context): () => void {
               </Show>
               <Show when={(view()?.processes.length ?? 0) > 0}>
                 <text fg={ctx.theme.text.muted}>
-                  {`background: ${(view()?.processes ?? []).map((proc) => `pid ${proc.pid} ${proc.head}`).join(" · ")}`}
+                  {say("background", { list: (view()?.processes ?? []).map((proc) => say("process", { pid: proc.pid, head: proc.head })).join(" · ") })}
                 </text>
               </Show>
               <box flexDirection="row">
                 <text fg={ctx.theme.text.muted}>
-                  {`${progressBar(view()?.progress.done ?? 0, view()?.progress.total ?? 0)} ${view()?.progress.done ?? 0}/${view()?.progress.total ?? 0} done`}
+                  {say("progressLine", { bar: progressBar(view()?.progress.done ?? 0, view()?.progress.total ?? 0), done: view()?.progress.done ?? 0, total: view()?.progress.total ?? 0 })}
                 </text>
                 <text fg={ctx.theme.text.muted}>{` · ${formatDuration(totalMs())}`}</text>
               </box>
@@ -725,7 +722,7 @@ export function setupPlan(ctx: Context): () => void {
               </box>
             </scrollbox>
             <text fg={ctx.theme.text.muted} flexShrink={0} paddingTop={1}>
-              {`view: ${mode()} · ↑↓ step · c quote · d detail · f fullscreen · g view · Esc close`}
+              {say("viewLine", { mode: say(`mode.${mode()}`) })}
             </text>
           </box>
         </Show>
@@ -755,7 +752,7 @@ export function setupPlan(ctx: Context): () => void {
     commands: [
       {
         id: "apex-tui-plan.panel",
-        title: "apex: plan",
+        title: say("tuiCommand"),
         group: "apex",
         palette: true,
         slash: { name: "plan" },
@@ -766,7 +763,7 @@ export function setupPlan(ctx: Context): () => void {
             return
           }
           if (ctx.ui.router.current().type !== "session" || !ctx.ui.panel.open("apex.plan")) {
-            ctx.ui.toast.show({ message: "Open a session first", variant: "info" })
+            ctx.ui.toast.show({ message: say("openSessionFirst"), variant: "info" })
           }
         },
       },

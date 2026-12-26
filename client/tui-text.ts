@@ -1,0 +1,140 @@
+/**
+ * The words of the terminal screens in client/tui.tsx (credentials), client/tui-settings.tsx and client/tui-workbench.tsx,
+ * in English and Spanish. The terminal reads the language from the environment (`LOCALE`); every language but Spanish
+ * reads English. Same keys and `{placeholders}` in both; plurals are `key.one` / `key.other` (sayCount).
+ * The workbench tabs keep theirs in client/tui-wb-text.ts. Text for the model is not here: it stays English.
+ */
+import { localeFromEnv, localeOf, makeSay } from "../gui/i18n.js"
+
+export const EN = {
+  // Palette and slash commands
+  "cmd.workbench": "apex: workbench",
+  "cmd.settings": "apex: settings",
+
+  // Credentials (client/tui.tsx)
+  "cred.edit": "Edit credential · {name}",
+  "cred.add": "Add credential · {name}",
+  "cred.choose": "(←/→ to choose)",
+  "cred.phoneOpen": "This request is also open on your phone. Answering here closes it.",
+  "cred.entryHint": "tab / ↑↓ next field · ←/→ choose option · enter send · esc cancel",
+  "cred.showHint": "enter or esc to close · hidden after 5 min",
+  "cred.notAccepted": "The value was not accepted. Check it and try again.",
+  "cred.sendFailed": "Could not send the value. Check the connection and try again.",
+  "cred.showTitle": "Show secrets",
+  "cred.approvalTitle": "Approval",
+  "cred.writesTitle": "Allow writes?",
+  "cred.answeredElsewhere": "This credential request was answered on another device (phone or desktop app).",
+
+  // Workbench page (client/tui-workbench.tsx)
+  "wb.title": "apex · workbench",
+  "wb.prevTab": "Previous tab",
+  "wb.nextTab": "Next tab",
+  "wb.tabN": "Tab {n}",
+  "wb.back": "Back",
+  "wb.hint": "←/→ tab · 1-6 pick a tab · esc back",
+  "wb.experimental": "The workbench is experimental. Set workbench.enabled to true in the apex options to open it.",
+  "wb.noAnswer": "The apex server did not answer. Try again in a moment.",
+
+  // Settings page (client/tui-settings.tsx)
+  "settings.title": "apex settings",
+  "settings.filterTag": "filter: {filter}",
+  "settings.onlyChangedTag": "only changed",
+  "settings.count.one": "{count} setting",
+  "settings.count.other": "{count} settings",
+  "settings.hint": "↑↓ move · enter edit · / filter · c clear filter · d only changed · s scope · r reload · esc back",
+  "settings.prev": "Previous setting",
+  "settings.next": "Next setting",
+  "settings.edit": "Edit setting",
+  "settings.filter": "Filter settings",
+  "settings.clearFilter": "Clear filter",
+  "settings.onlyChanged": "Only changed",
+  "settings.scope": "Switch scope",
+  "settings.reload": "Reload",
+  "settings.back": "Back",
+  "settings.confirmTitle": "Confirm the change",
+  "settings.confirmNote": "Nothing is saved until you confirm.",
+  "settings.confirm": "Confirm",
+  "settings.cancel": "Cancel",
+  "settings.cancelled": "Change cancelled.",
+  "settings.expired": "The change expired. Change the value again.",
+  "settings.notConfirmed": "The change could not be confirmed. Nothing was saved.",
+  "settings.readOnly": "{title} is read-only: {reason}",
+  "settings.entriesTitle": "{title} · entries",
+  "settings.entryPlain": "plain value: replace it with a reference",
+  "settings.entryRef": "reference",
+  "settings.addEntry": "+ add entry",
+  "settings.nameTitle": "{title} · name",
+  "settings.nameHelp": "Name of the header or variable",
+  "settings.refHelp": "A reference, or leave it empty to remove it",
+  "settings.refHint": "env:NAME, {env:NAME}, ${NAME}, file:PATH or {file:PATH}",
+  "settings.filterHelp": "Every word must match a setting's title, help, name, group or choices. Leave it empty to clear the filter.",
+  "settings.experimental": "The settings page is experimental. Set workbench.enabled to true in the apex options to open it.",
+  "settings.noAnswer": "The apex server did not answer. Try again in a moment.",
+}
+
+export const ES: Record<keyof typeof EN, string> = {
+  "cmd.workbench": "apex: banco de trabajo",
+  "cmd.settings": "apex: ajustes",
+
+  "cred.edit": "Editar credencial · {name}",
+  "cred.add": "Añadir credencial · {name}",
+  "cred.choose": "(←/→ para elegir)",
+  "cred.phoneOpen": "Esta petición también está abierta en tu móvil. Si respondes aquí, se cierra allí.",
+  "cred.entryHint": "tab / ↑↓ campo siguiente · ←/→ elegir opción · enter enviar · esc cancelar",
+  "cred.showHint": "enter o esc para cerrar · se oculta a los 5 min",
+  "cred.notAccepted": "No se aceptó el valor. Revísalo e inténtalo de nuevo.",
+  "cred.sendFailed": "No se pudo enviar el valor. Revisa la conexión e inténtalo de nuevo.",
+  "cred.showTitle": "Mostrar secretos",
+  "cred.approvalTitle": "Aprobación",
+  "cred.writesTitle": "¿Permitir escrituras?",
+  "cred.answeredElsewhere": "Esta petición de credenciales se respondió en otro dispositivo (móvil o aplicación de escritorio).",
+
+  "wb.title": "apex · banco de trabajo",
+  "wb.prevTab": "Pestaña anterior",
+  "wb.nextTab": "Pestaña siguiente",
+  "wb.tabN": "Pestaña {n}",
+  "wb.back": "Volver",
+  "wb.hint": "←/→ pestaña · 1-6 elegir pestaña · esc volver",
+  "wb.experimental": "El banco de trabajo es experimental. Pon workbench.enabled en true en las opciones de apex para abrirlo.",
+  "wb.noAnswer": "El servidor de apex no respondió. Inténtalo de nuevo en un momento.",
+
+  "settings.title": "Ajustes de apex",
+  "settings.filterTag": "filtro: {filter}",
+  "settings.onlyChangedTag": "solo los cambiados",
+  "settings.count.one": "{count} ajuste",
+  "settings.count.other": "{count} ajustes",
+  "settings.hint": "↑↓ mover · enter editar · / filtrar · c quitar filtro · d solo cambiados · s ámbito · r recargar · esc volver",
+  "settings.prev": "Ajuste anterior",
+  "settings.next": "Ajuste siguiente",
+  "settings.edit": "Editar ajuste",
+  "settings.filter": "Filtrar ajustes",
+  "settings.clearFilter": "Quitar filtro",
+  "settings.onlyChanged": "Solo cambiados",
+  "settings.scope": "Cambiar ámbito",
+  "settings.reload": "Recargar",
+  "settings.back": "Volver",
+  "settings.confirmTitle": "Confirma el cambio",
+  "settings.confirmNote": "No se guarda nada hasta que confirmes.",
+  "settings.confirm": "Confirmar",
+  "settings.cancel": "Cancelar",
+  "settings.cancelled": "Cambio cancelado.",
+  "settings.expired": "El cambio caducó. Vuelve a cambiar el valor.",
+  "settings.notConfirmed": "No se pudo confirmar el cambio. No se guardó nada.",
+  "settings.readOnly": "{title} es de solo lectura: {reason}",
+  "settings.entriesTitle": "{title} · entradas",
+  "settings.entryPlain": "valor en claro: cámbialo por una referencia",
+  "settings.entryRef": "referencia",
+  "settings.addEntry": "+ añadir entrada",
+  "settings.nameTitle": "{title} · nombre",
+  "settings.nameHelp": "Nombre de la cabecera o de la variable",
+  "settings.refHelp": "Una referencia, o déjalo vacío para quitarla",
+  "settings.refHint": "env:NAME, {env:NAME}, ${NAME}, file:PATH o {file:PATH}",
+  "settings.filterHelp": "Cada palabra debe coincidir con el título, la ayuda, el nombre, el grupo o las opciones de un ajuste. Déjalo vacío para quitar el filtro.",
+  "settings.experimental": "La página de ajustes es experimental. Pon workbench.enabled en true en las opciones de apex para abrirla.",
+  "settings.noAnswer": "El servidor de apex no respondió. Inténtalo de nuevo en un momento.",
+}
+
+/** The language of this terminal: Spanish for es*, English for everything else. */
+export const LOCALE = localeOf(localeFromEnv())
+
+export const say = makeSay(EN, ES)

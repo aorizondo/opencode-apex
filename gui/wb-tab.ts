@@ -6,7 +6,8 @@
  *   - gui/wb-proposals.ts: `wbProposalsTab`, the Proposals tab (W13).
  *
  * Desktop loads gui/ as-is (gui/README.md), so this file has types and one constant only. The events are the names the
- * server sends as `rpc.apex-ui.<name>` (the panel strips the prefix before it calls onEvent).
+ * server sends as `rpc.apex-ui.<name>` (the panel strips the prefix before it calls onEvent). Only the tab on screen
+ * gets `show` and events, so a hidden tab never reads.
  */
 import type ui from "@opencode/ui"
 
@@ -41,17 +42,24 @@ export interface WbTabHost {
   width(): number
   /** The session the window shows, if any. */
   sessionID(): string | undefined
+  /** The interface language as the window reports it (`App.Locale()`); the catalogues read Spanish for `es*`, English otherwise. */
+  locale(): string
 }
 
 export interface WbTab {
   id: WbTabId
-  /** The label on the tab bar. */
-  title: string
+  /** The label on the tab bar, in the interface language. */
+  title(locale: string): string
   /**
-   * Starts the tab: timers, first loads. Called once when the switch (`workbench.enabled`) turns on. Returns the
-   * disposer, which the panel calls when the switch turns off.
+   * Starts the tab: sets up its state. Called once when the switch (`workbench.enabled`) turns on. Returns the disposer,
+   * which the panel calls when the switch turns off. It reads and polls nothing: a hidden tab does no work.
    */
   mount(host: WbTabHost): () => void
+  /**
+   * The tab became the one the person looks at (the panel opened on it, or it was picked): load its data here. Called
+   * again each time the panel is shown again. `onEvent` reaches the tab only while it is shown.
+   */
+  show?(host: WbTabHost): void
   /** The tab body for the current state. Called on each draw; it must not block. */
   render(host: WbTabHost): WbNode
   /** Optional: a workbench event arrived. Refresh the tab's data here, then call `host.redraw()`. */

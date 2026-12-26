@@ -131,7 +131,7 @@ replaces the built-in rules for the advisor.
 ## The report
 
 - **For you:** `/apex-guard [allow|deny|ask] [agent] [N]`. A number is the limit; `allow`, `deny` or `ask` filter by the applied
-  effect; any other word is an agent name. The reply is in Spanish, goes only to you (the model does not see it) and costs no
+  effect; any other word is an agent name. The reply goes only to you (the model does not see it) and costs no
   model call. It is always registered.
 - **For the model:** the tool `apex_guard_report` (English text, inputs `limit` default 40, `agent`, `effect`). It is
   registered **only when you wrote guard rules** (`guard.agents` in your own config), so the default setup adds no tool schema.

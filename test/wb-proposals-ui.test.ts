@@ -99,20 +99,23 @@ test("evidenceLines trims, drops blank lines and counts the cut", () => {
   expect(ev.hidden).toBe(1)
 })
 
-test("watchText says what the watch window is doing", () => {
+test("watchText says what the watch window is doing, in both languages", () => {
   const now = Date.UTC(2026, 11, 21)
-  expect(watchText(null, now)).toBe(undefined)
-  expect(watchText({ until: now - 1, revertProposed: false }, now)).toContain("closed")
-  expect(watchText({ until: now + 86400000, revertProposed: true }, now)).toContain("revert proposed")
-  expect(watchText({ until: now + 86400000, revertProposed: false }, now)).toContain("2026-12-22")
+  expect(watchText("en", null, now)).toBe(undefined)
+  expect(watchText("en", { until: now - 1, revertProposed: false }, now)).toContain("ended")
+  expect(watchText("en", { until: now + 86400000, revertProposed: true }, now)).toContain("undoing it is suggested")
+  expect(watchText("en", { until: now + 86400000, revertProposed: false }, now)).toContain("2026")
+  expect(watchText("es-ES", { until: now - 1, revertProposed: false }, now)).toContain("terminó")
+  expect(watchText("es", { until: now + 86400000, revertProposed: false }, now)).toContain("dic")
 })
 
 test("pendingReason explains why a pending proposal does not apply by itself", () => {
-  expect(pendingReason(item({ kind: "userFile" }), "unattended")).toContain("apply it yourself")
-  expect(pendingReason(item(), "manual")).toContain("viewer only")
-  expect(pendingReason(item({ ceiling: "supervised" }), "unattended")).toContain("ceiling is supervised")
-  expect(pendingReason(item({ ceiling: "unattended" }), "unattended")).toContain("waits for you")
-  expect(pendingReason(item({ status: "applied" }), "supervised")).toBe(undefined)
+  expect(pendingReason("en", item({ kind: "userFile" }), "unattended")).toContain("Apply this one yourself")
+  expect(pendingReason("en", item(), "manual")).toContain("view only")
+  expect(pendingReason("en", item({ ceiling: "supervised" }), "unattended")).toContain("always waits for your approval")
+  expect(pendingReason("en", item({ ceiling: "unattended" }), "unattended")).toContain("Waits for your approval")
+  expect(pendingReason("en", item({ status: "applied" }), "supervised")).toBe(undefined)
+  expect(pendingReason("es", item(), "manual")).toContain("solo ver")
 })
 
 test("row actions: approve only when pending, not user files, not manual; revert only when applied", () => {
@@ -127,17 +130,22 @@ test("row actions: approve only when pending, not user files, not manual; revert
 })
 
 test("replyText shows the server's words: error, status, or no answer", () => {
-  expect(replyText({ error: "workbench.autonomy is manual: viewer only", code: "manual" })).toBe("workbench.autonomy is manual: viewer only")
-  expect(replyText({ status: "applied" })).toBe("Status: applied")
-  expect(replyText({})).toBe("Done.")
+  expect(replyText("en", { error: "workbench.autonomy is manual: viewer only", code: "manual" })).toBe("workbench.autonomy is manual: viewer only")
+  expect(replyText("en", { status: "applied" })).toBe("Status: applied")
+  expect(replyText("es", { status: "applied" })).toBe("Estado: aplicada")
+  expect(replyText("en", {})).toBe("Done.")
+  expect(replyText("es", undefined)).toContain("apex no respondió")
 })
 
-test("describeItem shows configured autonomy next to the effective ceiling", () => {
-  const d = describeItem(item({ ceiling: "unattended" }), "manual", Date.now())
-  expect(d.autonomy).toBe("workbench.autonomy: manual")
-  expect(d.ceiling).toBe("ceiling unattended · effective none (manual)")
-  expect(d.pending).toContain("viewer only")
-  expect(describeItem(item(), undefined, Date.now()).ceiling).toBe("ceiling supervised")
+test("describeItem shows configured autonomy next to the effective limit", () => {
+  const d = describeItem("en", item({ ceiling: "unattended" }), "manual", Date.now())
+  expect(d.autonomy).toBe("Autonomy: view only")
+  expect(d.ceiling).toBe("Limit: can apply on its own · now: none (view only)")
+  expect(d.pending).toContain("view only")
+  expect(describeItem("en", item(), undefined, Date.now()).ceiling).toBe("Limit: needs your approval")
+  expect(describeItem("en", item(), undefined, Date.now()).autonomy).toBe("Autonomy: unknown")
+  expect(describeItem("es", item(), "supervised", Date.now()).title).toBe("Ruta de modelo · pendiente")
+  expect(describeItem("fr-FR", item(), "supervised", Date.now()).title).toBe("Model route · pending")
 })
 
 let failed = 0

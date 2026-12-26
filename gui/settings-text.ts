@@ -2,17 +2,13 @@
  * The words of the apex settings page: group names and blurbs, the page's own texts, and a title and a one-sentence help
  * for every key, in English and Spanish (any other language reads English). Pure data and tiny functions, shared by the
  * Desktop page (gui/settings.ts) and the TUI list (through gui/settings-model.ts). Desktop loads gui/ raw, so this file
- * imports nothing. The English help of a key is the schema's own `description` (core/settings-schema.ts), so settings.get
+ * imports only gui/i18n.ts. The English help of a key is the schema's own `description` (core/settings-schema.ts), so settings.get
  * carries it; this table holds the titles in both languages and the Spanish help. test/settings-text.test.ts checks that no
  * key lacks one. Written from the 2.4.33 review and corrected against the code in 2.4.35 (docs/design/SETTINGS-AUDIT.md): edit it by hand from here on.
  */
 
-export type Locale = "en" | "es"
-
-/** The page language for a locale tag (`es`, `es-ES`…): Spanish, else English. */
-export function localeOf(tag: string | undefined): Locale {
-  return (tag ?? "").toLowerCase().startsWith("es") ? "es" : "en"
-}
+import { localeOf, type Locale } from "./i18n"
+export { localeOf, type Locale }
 
 /** Group name and blurb, [en title, es title, en blurb, es blurb]. */
 export const GROUP_TEXT: Readonly<Record<string, readonly [string, string, string, string]>> = {
@@ -33,7 +29,7 @@ export const GROUP_TEXT: Readonly<Record<string, readonly [string, string, strin
   advanced: ["Retired and rarely used", "Retirado y poco usado", "Keys that no longer do anything, and internals almost nobody changes.", "Claves que ya no hacen nada y ajustes internos que casi nadie cambia."],
 }
 
-const EN = {
+export const EN = {
   phText: "empty restores the default",
   phList: "values separated by commas, or a JSON list",
   phJson: "a JSON object",
@@ -143,12 +139,30 @@ const EN = {
   searchHint: "Use Settings search to find any setting by name or key.",
   keyLabel: "Key",
   secretHelp: "Takes a reference such as env:NAME. The value is never shown.",
+  errReference: "references only: env:NAME, {env:NAME}, ${NAME}, file:PATH or {file:PATH}, optionally after Bearer, Basic or Token",
+  errNumber: "not a number",
+  errMin: "minimum {v}",
+  errMax: "maximum {v}",
+  errOneOf: "one of {list}",
+  errBoolean: "boolean rows use a switch",
+  errJson: "expected a JSON {want}",
+  errName: "a name is required",
+  wantArray: "array",
+  wantObject: "object",
+  wantJson: "value",
+  secretLiteral: "literal value present: replace it with a reference",
+  secretLiteralEntry: "literal, replace with a reference",
+  secretReference: "reference: {ref}",
+  noteReload: "applies by itself",
+  noteCommand: "run opencode reload",
+  noteRestart: "restart the OpenCode service",
+  overriddenBy: "overridden by {file} (deprecated)",
   restartNote: "Needs the OpenCode service restarted (opencode service restart); closing the window is not enough.",
 }
 
 export type Word = keyof typeof EN
 
-const ES: Record<Word, string> = {
+export const ES: Record<Word, string> = {
   phText: "vacío restablece el valor por defecto",
   phList: "valores separados por comas, o una lista JSON",
   phJson: "un objeto JSON",
@@ -258,6 +272,24 @@ const ES: Record<Word, string> = {
   searchHint: "Usa la búsqueda de Ajustes para encontrar cualquier ajuste por su nombre o clave.",
   keyLabel: "Clave",
   secretHelp: "Lleva una referencia como env:NOMBRE. El valor nunca se muestra.",
+  errReference: "solo referencias: env:NOMBRE, {env:NOMBRE}, ${NOMBRE}, file:RUTA o {file:RUTA}, a veces tras Bearer, Basic o Token",
+  errNumber: "no es un número",
+  errMin: "mínimo {v}",
+  errMax: "máximo {v}",
+  errOneOf: "uno de: {list}",
+  errBoolean: "las claves de sí o no usan un interruptor",
+  errJson: "se esperaba {want} en JSON",
+  errName: "hace falta un nombre",
+  wantArray: "una lista",
+  wantObject: "un objeto",
+  wantJson: "un valor",
+  secretLiteral: "hay un valor escrito tal cual: cámbialo por una referencia",
+  secretLiteralEntry: "valor escrito tal cual, cámbialo por una referencia",
+  secretReference: "referencia: {ref}",
+  noteReload: "se aplica solo",
+  noteCommand: "ejecuta opencode reload",
+  noteRestart: "reinicia el servicio de OpenCode",
+  overriddenBy: "lo anula {file} (obsoleto)",
   restartNote: "Necesita reiniciar el servicio de OpenCode (opencode service restart); cerrar la ventana no basta.",
 }
 
@@ -559,10 +591,10 @@ export const KEY_TEXT: Readonly<Record<string, readonly [string, string, string]
   "modules.memorySync": ["Memory sync", "Sincronizar la memoria", "Copia tu wiki de memoria a un repositorio git que elijas y de vuelta, para que varias máquinas la compartan. Necesita el repositorio en los ajustes de sincronización."],
   "modules.hexTuning": ["Teach Hex your vocabulary", "Enseñar a Hex tu vocabulario", "Enseña a la app de dictado Hex tus nombres y términos desde tus dictados guardados, con el modelo que elijas. No hace nada si Hex no está instalado."],
   "modules.plan": ["Task plan", "Plan de tareas", "Mantiene una lista de tareas en el trabajo de varios pasos y la comprueba al avanzar."],
-  "modules.ui": ["Windows and forms (apex-ui)", "Ventanas y formularios (apex-ui)", "Activa las ventanas y formularios de apex en OpenCode: esta página de ajustes, los formularios de decisión y de credenciales y la salida en vivo del shell."],
-  "modules.events": ["Events and callbacks", "Eventos y callbacks", "Permite que programas ajenos a OpenCode envíen eventos a apex, despierten agentes y ejecuten herramientas sin modelo. Las automatizaciones y el enlace al plan lo necesitan."],
+  "modules.ui": ["Windows and forms", "Ventanas y formularios", "Activa las ventanas y formularios de apex en OpenCode: esta página de ajustes, los formularios de decisión y de credenciales y la salida en vivo del shell."],
+  "modules.events": ["Events and callbacks", "Eventos y avisos automáticos", "Permite que programas ajenos a OpenCode envíen eventos a apex, despierten agentes y ejecuten herramientas sin modelo. Las automatizaciones y el enlace al plan lo necesitan."],
   "modules.advisor": ["Permission advisor", "Asesor de permisos", "Un modelo revisa cada petición de permiso y, salvo que advisor.decisive esté apagado, responde permitir o denegar por ti. También aloja las herramientas de memoria de apex."],
-  "modules.guard": ["Guard", "Guardia", "Aplica reglas de permitir, denegar y preguntar por agente a las llamadas a herramientas: las integradas de apex más las que añadas. En modo report solo las registra."],
+  "modules.guard": ["Agent rules (guard)", "Reglas por agente (guardia)", "Aplica reglas de permitir, denegar y preguntar por agente a las llamadas a herramientas: las integradas de apex más las que añadas. En modo «report» solo las registra."],
   "modules.browser": ["Browser (deprecated)", "Navegador (obsoleto)", "Deja que las herramientas de navegador de OpenCode usen un Chromium sin ventana o remoto. Para usar tu propio navegador, usa browse de OpenCode."],
   "modules.tempAccess": ["Temp folder access", "Acceso a la carpeta temporal", "Deja que los agentes usen la carpeta temporal de OpenCode sin preguntar."],
   "modules.endpoints": ["Tunnels and webhooks", "Túneles y webhooks", "Deja que los agentes publiquen puertos locales y direcciones de webhook en URL públicas de Internet (mediante OpenTunnel), con un proceso auxiliar en segundo plano."],

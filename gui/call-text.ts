@@ -1,6 +1,6 @@
 /** The words of the voice call controls, in the interface language (Spanish or English; anything else reads English). */
 
-const EN = {
+export const EN = {
   call: "Call",
   callHelp: "Start a voice call with this session",
   hangUp: "Hang up",
@@ -40,7 +40,7 @@ const EN = {
 
 export type CallWord = keyof typeof EN
 
-const ES: Record<CallWord, string> = {
+export const ES: Record<CallWord, string> = {
   call: "Llamar",
   callHelp: "Iniciar una llamada de voz con esta sesión",
   hangUp: "Colgar",

@@ -14,15 +14,13 @@ import { createSignal, For, onCleanup, Show } from "solid-js"
 import type { JSX } from "solid-js"
 import { TextAttributes } from "@opentui/core"
 import type { WbTuiHost, WbTuiTab } from "./tui-wb-tab.js"
+import { formatDateTime, sayCount } from "../gui/i18n.js"
+import { LOCALE, say } from "./tui-wb-text.js"
 
-const KIND_LABEL: Record<ProposalKind, string> = {
-  memory: "Memory",
-  route: "Route",
-  prompt: "Prompt",
-  userFile: "User file",
-  maintenance: "Maintenance",
-  hex: "Hex vocabulary",
-}
+type Key = Parameters<typeof say>[1]
+const t = (key: string, vars?: Record<string, string | number>): string => say(LOCALE, key as Key, vars)
+
+const kindLabel = (kind: ProposalKind): string => t(`proposals.kind.${kind}`)
 const KINDS: ProposalKind[] = ["memory", "route", "prompt", "userFile", "maintenance", "hex"]
 const STATUSES: ProposalStatus[] = ["pending", "applied", "rejected", "reverted"]
 const RANK: Record<Autonomy, number> = { manual: 0, supervised: 1, unattended: 2 }
@@ -103,18 +101,18 @@ function evidenceLines(evidence: string, max = 6): { lines: string[]; hidden: nu
 
 function watchText(watch: ProposalItem["watch"], now: number): string | undefined {
   if (!watch) return undefined
-  if (watch.revertProposed) return "Regressed in the watch window: revert proposed"
-  if (watch.until <= now) return "Watch window closed: the change is kept"
-  return `Watched until ${new Date(watch.until).toISOString().slice(0, 10)}`
+  if (watch.revertProposed) return t("proposals.watch.regressed")
+  if (watch.until <= now) return t("proposals.watch.closed")
+  return t("proposals.watch.until", { date: formatDateTime(LOCALE, watch.until) })
 }
 
 /** Why a pending proposal does not apply by itself. */
 function pendingReason(item: ProposalItem, autonomy: Autonomy | undefined): string | undefined {
   if (item.status !== "pending") return undefined
-  if (item.kind === "userFile") return "apex never applies user files (AGENTS.md, skills): apply it yourself, from the diff"
-  if (autonomy === "manual") return "workbench.autonomy is manual: viewer only, nothing is applied"
-  if (autonomy === "unattended" && item.ceiling === "supervised") return "ceiling is supervised: waits for you to approve"
-  return "waits for you to approve"
+  if (item.kind === "userFile") return t("proposals.reason.userFile")
+  if (autonomy === "manual") return t("proposals.reason.manual")
+  if (autonomy === "unattended" && item.ceiling === "supervised") return t("proposals.reason.ceiling")
+  return t("proposals.reason.waits")
 }
 
 const canApprove = (item: ProposalItem, autonomy: Autonomy | undefined): boolean =>
@@ -125,8 +123,8 @@ const canRevert = (item: ProposalItem): boolean => item.status === "applied"
 /** The reply of a decide or revert call in words. */
 function replyText(reply: Record<string, unknown>): string {
   if (typeof reply.error === "string") return reply.error
-  if (typeof reply.status === "string") return `Status: ${reply.status}`
-  return "Done."
+  if (typeof reply.status === "string") return t("proposals.status", { status: (STATUSES as string[]).includes(reply.status) ? t(`proposals.status.${reply.status}`) : reply.status })
+  return t("proposals.done")
 }
 
 /** Next value of a cycle, wrapping around. */
@@ -172,11 +170,11 @@ function ProposalsBody(props: { host: WbTuiHost }): JSX.Element {
   /** Approve and revert ask first; reject is immediate. The reply is shown as its words. */
   const act = async (action: "approve" | "reject" | "revert", item: ProposalItem): Promise<void> => {
     if (action !== "reject") {
-      const verb = action === "approve" ? "Approve" : "Revert"
+      const verb = t(action === "approve" ? "proposals.approve" : "proposals.revert")
       const sure = await ctx.ui.dialog.confirm({
-        title: `${verb} ${KIND_LABEL[item.kind]} proposal`,
-        message: `${diffRows(item.diff).rows.join("\n") || "(no diff)"}\n\n${action === "approve" ? "It is watched after applying." : "The change goes back to its snapshot."}`,
-        label: { confirm: verb, cancel: "Cancel" },
+        title: t(action === "approve" ? "proposals.approveTitle" : "proposals.revertTitle", { kind: kindLabel(item.kind) }),
+        message: `${diffRows(item.diff).rows.join("\n") || t("proposals.noDiff")}\n\n${t(action === "approve" ? "proposals.approveNote" : "proposals.revertNote")}`,
+        label: { confirm: verb, cancel: t("proposals.cancel") },
       })
       if (sure !== true) return
     }
@@ -203,13 +201,13 @@ function ProposalsBody(props: { host: WbTuiHost }): JSX.Element {
   ctx.keymap.layer(() => ({
     mode: "global",
     commands: [
-      { bind: "up", title: "Previous proposal", run: () => move(-1) },
-      { bind: "k", title: "Previous proposal", run: () => move(-1) },
-      { bind: "down", title: "Next proposal", run: () => move(1) },
-      { bind: "j", title: "Next proposal", run: () => move(1) },
+      { bind: "up", title: t("proposals.keyPrev"), run: () => move(-1) },
+      { bind: "k", title: t("proposals.keyPrev"), run: () => move(-1) },
+      { bind: "down", title: t("proposals.keyNext"), run: () => move(1) },
+      { bind: "j", title: t("proposals.keyNext"), run: () => move(1) },
       {
         bind: "a",
-        title: "Approve",
+        title: t("proposals.keyApprove"),
         run: () => {
           const item = selected()
           if (item && canApprove(item, autonomy())) void act("approve", item)
@@ -217,7 +215,7 @@ function ProposalsBody(props: { host: WbTuiHost }): JSX.Element {
       },
       {
         bind: "x",
-        title: "Reject",
+        title: t("proposals.keyReject"),
         run: () => {
           const item = selected()
           if (item && canReject(item)) void act("reject", item)
@@ -225,7 +223,7 @@ function ProposalsBody(props: { host: WbTuiHost }): JSX.Element {
       },
       {
         bind: "v",
-        title: "Revert",
+        title: t("proposals.keyRevert"),
         run: () => {
           const item = selected()
           if (item && canRevert(item)) void act("revert", item)
@@ -233,7 +231,7 @@ function ProposalsBody(props: { host: WbTuiHost }): JSX.Element {
       },
       {
         bind: "f",
-        title: "Filter by status",
+        title: t("proposals.keyStatus"),
         run: () => {
           setStatus(next<ProposalFilter["status"]>(["all", ...STATUSES], status()))
           setCursor(0)
@@ -241,13 +239,13 @@ function ProposalsBody(props: { host: WbTuiHost }): JSX.Element {
       },
       {
         bind: "g",
-        title: "Filter by kind",
+        title: t("proposals.keyKind"),
         run: () => {
           setKind(next<ProposalFilter["kind"]>(["all", ...KINDS], kind()))
           setCursor(0)
         },
       },
-      { bind: "r", title: "Reload", run: () => void load() },
+      { bind: "r", title: t("proposals.keyReload"), run: () => void load() },
     ],
   }))
 
@@ -261,15 +259,20 @@ function ProposalsBody(props: { host: WbTuiHost }): JSX.Element {
     return (
       <box flexDirection="column" paddingTop={1}>
         <text fg={ctx.theme.text.muted}>
-          {`workbench.autonomy: ${autonomy() ?? "unknown"} · ceiling ${item.ceiling}${autonomy() ? ` · effective ${eff ?? "none (manual)"}` : ""} · mode ${item.mode ?? "not applied"}`}
+          {t("proposals.autonomyLine", {
+            autonomy: autonomy() ? t(`proposals.autonomy.${autonomy()}`) : t("proposals.unknown"),
+            ceiling: t(`proposals.autonomy.${item.ceiling}`),
+            effective: autonomy() ? (eff ? t(`proposals.autonomy.${eff}`) : t("proposals.noneManual")) : t("proposals.unknown"),
+            mode: item.mode ? t(`proposals.autonomy.${item.mode}`) : t("proposals.notApplied"),
+          })}
         </text>
         <For each={evidence.lines}>{(line) => <text fg={ctx.theme.text.base}>{line}</text>}</For>
         <Show when={evidence.hidden > 0}>
-          <text fg={ctx.theme.text.muted}>{`… ${evidence.hidden} more lines of evidence`}</text>
+          <text fg={ctx.theme.text.muted}>{sayCount(say, LOCALE, "proposals.moreEvidence", evidence.hidden)}</text>
         </Show>
         <For each={diff.rows}>{(line) => <text fg={ctx.theme.text.base}>{line}</text>}</For>
         <Show when={diff.hidden > 0}>
-          <text fg={ctx.theme.text.muted}>{`… ${diff.hidden} more lines of diff`}</text>
+          <text fg={ctx.theme.text.muted}>{sayCount(say, LOCALE, "proposals.moreDiff", diff.hidden)}</text>
         </Show>
         <Show when={watch}>
           <text fg={ctx.theme.text.muted}>{watch}</text>
@@ -286,11 +289,11 @@ function ProposalsBody(props: { host: WbTuiHost }): JSX.Element {
 
   return (
     <box flexDirection="column" flexGrow={1} minHeight={0}>
-      <text fg={ctx.theme.text.muted}>{`status: ${status()} · kind: ${kind()} · f status · g kind`}</text>
-      <Show when={loaded()} fallback={<text fg={ctx.theme.text.muted}>Loading proposals…</text>}>
+      <text fg={ctx.theme.text.muted}>{t("proposals.filters", { status: t(`proposals.status.${status()}`), kind: t(`proposals.kind.${kind()}`) })}</text>
+      <Show when={loaded()} fallback={<text fg={ctx.theme.text.muted}>{t("proposals.loading")}</text>}>
         <Show
           when={visible().length > 0}
-          fallback={<text fg={ctx.theme.text.muted}>{items().length ? "No proposals match the filter." : "No proposals yet."}</text>}
+          fallback={<text fg={ctx.theme.text.muted}>{items().length ? t("proposals.noMatch") : t("proposals.none")}</text>}
         >
           <For each={visible()}>
             {(item, index) => (
@@ -298,7 +301,7 @@ function ProposalsBody(props: { host: WbTuiHost }): JSX.Element {
                 fg={index() === cursor() ? ctx.theme.text.action.primary.focused : ctx.theme.text.base}
                 attributes={index() === cursor() ? TextAttributes.BOLD : undefined}
               >
-                {`${index() === cursor() ? "›" : " "} ${KIND_LABEL[item.kind]} · ${item.status} · ${firstLine(item.evidence)}`}
+                {`${index() === cursor() ? "›" : " "} ${kindLabel(item.kind)} · ${t(`proposals.status.${item.status}`)} · ${firstLine(item.evidence)}`}
               </text>
             )}
           </For>
@@ -309,13 +312,13 @@ function ProposalsBody(props: { host: WbTuiHost }): JSX.Element {
         <text fg={ctx.theme.text.base}>{error()}</text>
       </Show>
       <Show when={busy()}>
-        <text fg={ctx.theme.text.muted}>Working…</text>
+        <text fg={ctx.theme.text.muted}>{t("proposals.working")}</text>
       </Show>
       <Show when={notice()}>
         <text fg={ctx.theme.text.muted}>{notice()}</text>
       </Show>
       <text fg={ctx.theme.text.muted} paddingTop={1}>
-        ↑/↓ move · a approve · x reject · v revert · r reload
+        {t("proposals.hint")}
       </text>
     </box>
   )
@@ -323,6 +326,6 @@ function ProposalsBody(props: { host: WbTuiHost }): JSX.Element {
 
 export const wbProposalsTuiTab: WbTuiTab = {
   id: "proposals",
-  title: "Proposals",
+  title: say(LOCALE, "tab.proposals"),
   Body: (props) => <ProposalsBody host={props.host} />,
 }

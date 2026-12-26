@@ -133,7 +133,7 @@ console.log("\nwhat a repository may not set stays that way")
 console.log("\npre-release versions")
 {
   const pkg = JSON.parse(readFileSync(join(APEX, "package.json"), "utf8")).version as string
-  check("package.json is 2.5.0-beta.4", pkg === "2.5.0-beta.4", pkg)
+  check("package.json is 2.5.0-beta.5", pkg === "2.5.0-beta.5", pkg)
   check("index.ts VERSION is the same", readFileSync(join(APEX, "index.ts"), "utf8").includes(`const VERSION = "${pkg}"`))
   check("gui/plugin.toml version is the same", readFileSync(join(APEX, "gui/plugin.toml"), "utf8").includes(`version = "${pkg}"`))
   check("core/version.ts reads it as is", (await import(`${APEX}/core/version.ts`)).APEX_VERSION === pkg)

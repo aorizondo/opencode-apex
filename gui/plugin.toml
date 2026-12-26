@@ -1,10 +1,15 @@
-# OpenCode Desktop (Psychoscript 2.6.x) plugin: apex credential dialogs (entry, show, approve).
-# Sin [[page]] ni [[settings]]: el plan y los ajustes siguen en client/ (Desktop 1.x) hasta portarlos.
+# apex for OpenCode Desktop (contract 1.22). One window half (init.ts) that attaches: the settings page, the plan panel and
+# bar, the live output panel, the workbench tabs, credential dialogs, read aloud and the voice call. Everything it shows
+# follows the app language (gui/i18n.ts) and the app theme (semantic tokens only).
 
 id = "opencode-apex-cred"
 name = "apex"
-version = "2.5.0-beta.4"
+version = "2.5.0-beta.5"
 contract = "1.22"
 entry = "init.ts"
-description = "apex for Desktop: credential dialogs (OpenCode server RPC apex-ui)"
+description = "Settings, plan, live command output, workbench, credential prompts and voice for apex, the OpenCode plugin"
+authors = ["Antonio Orizondo Leyva"]
+homepage = "https://github.com/aorizondo/opencode-apex"
+license = "MIT"
+# server-rpc: talk to apex on the OpenCode server. microphone: voice messages and calls. process: read the selected text on Linux.
 capabilities = ["server-rpc", "microphone", "process"]

@@ -11,21 +11,23 @@
  *
  * Desktop loads gui/ as-is (gui/README.md), so the types below are a copy of rpc-ui.ts, and `ganttGeometry` is a copy
  * of `ganttSvg` (core/plan-views.ts) for the canvas. Keep them in step.
+ * Every sentence comes from gui/plan-text.ts (English or Spanish, by `App.Locale()`).
  */
 import plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
 import { RPC_ID } from "./cred-types"
+import { formatDuration } from "./i18n"
+import { stateWord } from "./plan-bar-model"
+import { say as sayText, type EN } from "./plan-text"
 
 const PANEL_ID = "plan"
 const VIEW_STORE = "apex.plan.view"
 const PLAN_UPDATED = "rpc.apex-ui.plan.updated"
 /** Failed `plan.view` reads retried in a row before the view waits for the Retry button. */
 const PLAN_RETRY_MAX = 10
-/** Shown while `workbench.enabled` is off (the panel's list, compact and Gantt views belong to the workbench). */
-const OFF_TEXT = "The plan panel is experimental and off by default. Set workbench.enabled to true to use it."
 const MODES = ["list", "compact", "gantt"] as const
 type Mode = (typeof MODES)[number]
-const MODE_LABEL: Record<Mode, string> = { list: "List", compact: "Compact", gantt: "Gantt" }
+type Say = (key: keyof typeof EN, vars?: Record<string, string | number>) => string
 
 /** Gantt layout of the canvas, in points. Same numbers as the MCP App (core/plan-views.ts). */
 const LABEL_WIDTH = 130
@@ -120,13 +122,13 @@ function outputOf(res: { ok: boolean; json?: unknown } | undefined): Obj | undef
   return isObj(output) ? output : undefined
 }
 
-/** Why an RPC gave no result, in one line: the host's `type: message` (an RpcError is a plain object), or the status. */
+/** Why an RPC gave no result, for the log only: the host's `type: message` (an RpcError is a plain object), or the status. The panel shows a fixed sentence. */
 function failureOf(res: { ok: boolean; json?: unknown; error?: string } | undefined): string {
-  if (!res) return "no answer"
+  if (!res) return "no-reply"
   if (isObj(res.json) && typeof res.json.message === "string") {
     return typeof res.json.type === "string" ? `${res.json.type}: ${res.json.message}` : res.json.message
   }
-  return res.error ?? "no answer"
+  return res.error ?? "no-reply"
 }
 
 /** Seconds before retry number `tries` (1, 2, 4, 8, then every 15 s). */
@@ -134,28 +136,20 @@ export function retryDelaySeconds(tries: number): number {
   return Math.min(15, 2 ** Math.max(0, tries - 1))
 }
 
-function duration(ms: number): string {
-  const s = Math.floor(ms / 1000)
-  if (s < 60) return `${s}s`
-  const m = Math.floor(s / 60)
-  if (m < 60) return `${m} min`
-  return `${Math.floor(m / 60)} h ${m % 60} min`
-}
-
-function ownerOf(step: PlanStep): string {
-  if (step.owner === "person") return "you"
-  if (step.owner === "build") return "build"
-  const who = step.specialist ?? "subagent"
-  return step.ownerState ? `${who} (${step.ownerState})` : who
+function ownerOf(step: PlanStep, say: Say, locale: string): string {
+  if (step.owner === "person") return say("owner.person")
+  if (step.owner === "build") return say("owner.agent")
+  const who = step.specialist ?? say("subagent")
+  return step.ownerState ? say("ownerState", { who, state: stateWord(step.ownerState, locale) }) : who
 }
 
 /** Second line of a step: owner, question, note, unverified and duration, joined with ` · `. */
-function subOf(step: PlanStep): string {
-  const parts = [ownerOf(step)]
-  if (step.question) parts.push(`asks: ${step.question}`)
+function subOf(step: PlanStep, say: Say, locale: string): string {
+  const parts = [ownerOf(step, say, locale)]
+  if (step.question) parts.push(say("asks", { question: step.question }))
   if (step.note) parts.push(step.note)
-  if (step.unverified) parts.push("unverified")
-  if (step.durationMs !== undefined) parts.push(duration(step.durationMs))
+  if (step.unverified) parts.push(say("unverified"))
+  if (step.durationMs !== undefined) parts.push(formatDuration(locale, step.durationMs))
   return parts.join(" · ")
 }
 
@@ -195,6 +189,8 @@ export function attachPlanPanel(ctx: WindowCtx): void {
   const App = ctx.GetService("App")
   const Layout = ctx.GetService("Layout")
   const Server = ctx.GetService("Server")
+  const locale = (): string => App.Locale()
+  const say: Say = (key, vars) => sayText(locale(), key, vars)
   const mode = ctx.GetService("Store").Value<string>(VIEW_STORE, "list")
   const changed = ctx.CreateSignal()
   const entries = new Map<string, Entry>()
@@ -285,7 +281,7 @@ export function attachPlanPanel(ctx: WindowCtx): void {
     if (!entry?.plan) return
     const res = await Server.RpcAsync(RPC_ID, "plan.gantt", { sessionID }, { server: entry.server, directory: entry.directory }).catch(() => undefined)
     const out = outputOf(res)
-    if (!out) entry.layoutError = "no answer"
+    if (!out) entry.layoutError = "no-reply"
     else if (out.code === "no-plan") entry.layout = null
     else if (typeof out.error === "string") entry.layoutError = out.error
     else {
@@ -304,7 +300,7 @@ export function attachPlanPanel(ctx: WindowCtx): void {
   // --- Views ---------------------------------------------------------------------------------------
 
   function listView(plan: PlanData) {
-    if (plan.steps.length === 0) return ui.text("No steps yet.", { color: "text-weak" })
+    if (plan.steps.length === 0) return ui.text(say("noSteps"), { color: "text-weak" })
     return ui.col(
       { gap: 8, w: "full" },
       plan.steps.map((step) =>
@@ -312,7 +308,7 @@ export function attachPlanPanel(ctx: WindowCtx): void {
           ui.text(ICON[step.status], { color: toneOf(step.status), w: 14 }),
           ui.col({ gap: 2, w: "full" }, [
             ui.text(`${step.id}. ${step.title}`, { weight: step.status === "in-progress" ? "semibold" : "regular" }),
-            ui.text(subOf(step), { size: 12, color: "text-weak" }),
+            ui.text(subOf(step, say, locale()), { size: 12, color: "text-weak" }),
           ]),
         ]),
       ),
@@ -320,14 +316,14 @@ export function attachPlanPanel(ctx: WindowCtx): void {
   }
 
   function compactView(plan: PlanData) {
-    if (plan.steps.length === 0) return ui.text("No steps yet.", { color: "text-weak" })
+    if (plan.steps.length === 0) return ui.text(say("noSteps"), { color: "text-weak" })
     return ui.col(
       { gap: 3, w: "full" },
       plan.steps.map((step) =>
         ui.row({ gap: 6, pl: Math.min(step.depth, 6) * 12 }, [
           ui.text(ICON[step.status], { color: toneOf(step.status), w: 14 }),
           ui.text(`${step.id}. ${step.title}`, { shrink: true }),
-          ui.text(ownerOf(step), { size: 12, color: "text-weak" }),
+          ui.text(ownerOf(step, say, locale()), { size: 12, color: "text-weak" }),
         ]),
       ),
     )
@@ -335,9 +331,9 @@ export function attachPlanPanel(ctx: WindowCtx): void {
 
   function ganttView(entry: Entry, width: number) {
     if (entry.layout === undefined) {
-      return ui.text(entry.layoutError ? `Could not read the Gantt: ${entry.layoutError}` : "Loading the Gantt…", { color: "text-weak" })
+      return ui.text(entry.layoutError ? say("ganttFailed") : say("ganttLoading"), { color: entry.layoutError ? "status-danger" : "text-weak" })
     }
-    if (entry.layout === null) return ui.text("This plan has no Gantt.", { color: "text-weak" })
+    if (entry.layout === null) return ui.text(say("ganttNone"), { color: "text-weak" })
     const layout = entry.layout
     const chartWidth = Math.max(160, width - 24 - LABEL_WIDTH)
     const geometry = ganttGeometry(layout, chartWidth)
@@ -355,43 +351,44 @@ export function attachPlanPanel(ctx: WindowCtx): void {
         ui.col({ w: LABEL_WIDTH, gap: 0 }, [ui.text(" ", { h: HEADER }), ...labels]),
         ui.col({ gap: 0 }, [
           ui.text(layout.ticks.map((tick) => tick.label).join(" "), { h: HEADER, size: 10, color: "text-weak" }),
-          ui.canvas({ w: chartWidth, h: geometry.height, shapes: geometry.shapes }),
+          ui.canvas({ w: chartWidth, h: geometry.height, shapes: geometry.shapes, label: say("ganttCanvasLabel") }),
         ]),
       ]),
-      ui.text("Blue: running. Amber: blocked (the closed part is approximate).", { size: 12, color: "text-weak" }),
-      ...(idle > 0 ? [ui.text(`${idle} of ${layout.rows.length} steps have no start time (older plan): no bar`, { size: 12, color: "text-weak" })] : []),
+      ui.text(say("ganttLegend"), { size: 12, color: "text-weak" }),
+      ...(idle > 0 ? [ui.text(say("ganttNoStart", { idle, total: layout.rows.length }), { size: 12, color: "text-weak" })] : []),
     ])
   }
 
   /** The picker stays at the top; the plan (goal, progress, steps or Gantt) scrolls inside the panel's height. */
   function body(sessionID: string, width: number, height: number) {
     // The panel is part of the workbench (experimental, off by default): with the switch off it says so and reads nothing.
-    if (!workbenchOn) return ui.col({ gap: 8, px: 12, py: 10, w: "full" }, [ui.text(OFF_TEXT, { color: "text-weak" })])
+    if (!workbenchOn) return ui.col({ gap: 8, px: 12, py: 10, w: "full" }, [ui.text(say("off"), { color: "text-weak" })])
     const entry = entries.get(sessionID)
     const current = currentMode()
     const picker = ui.segmented({
-      items: MODES.map((item) => ({ id: item, label: MODE_LABEL[item] })),
+      items: MODES.map((item) => ({ id: item, label: say(`mode.${item}`) })),
       value: current,
+      label: say("modeLabel"),
       onChange: (event) => setMode(isMode(event.value) ? event.value : "list", sessionID),
     })
     if (!entry) {
       const failed = failures.get(sessionID)
       if (failed && failed.tries >= PLAN_RETRY_MAX) {
-        const retry = ui.button({ text: "Retry", variant: "ghost", size: "small", onPress: () => retryPlan(sessionID) })
-        return ui.col({ gap: 8, px: 12, py: 10, w: "full" }, [picker, ui.text(`Could not read the plan (${failed.error}).`, { color: "text-weak" }), retry])
+        const retry = ui.button({ text: say("retry"), help: say("retryHelp"), variant: "ghost", size: "small", onPress: () => retryPlan(sessionID) })
+        return ui.col({ gap: 8, px: 12, py: 10, w: "full" }, [picker, ui.text(say("planFailed"), { color: "status-danger" }), retry])
       }
-      const text = failed ? `Could not read the plan (${failed.error}). Trying again…` : "Loading the plan…"
+      const text = failed ? say("planRetrying") : say("planLoading")
       return ui.col({ gap: 8, px: 12, py: 10, w: "full" }, [picker, ui.text(text, { color: "text-weak" })])
     }
-    if (!entry.plan) return ui.col({ gap: 8, px: 12, py: 10, w: "full" }, [picker, ui.text("This session has no plan.", { color: "text-weak" })])
+    if (!entry.plan) return ui.col({ gap: 8, px: 12, py: 10, w: "full" }, [picker, ui.text(say("noPlan"), { color: "text-weak" })])
     const plan = entry.plan
     const progress = plan.progress
-    const parts = [`${progress.done} of ${progress.total} delivered`]
-    if (plan.closedAt !== undefined) parts.push("closed")
-    parts.push(duration(plan.elapsedMs))
+    const parts = [say("progress", { done: progress.done, total: progress.total })]
+    if (plan.closedAt !== undefined) parts.push(say("closed"))
+    parts.push(formatDuration(locale(), plan.elapsedMs))
     const content = current === "list" ? listView(plan) : current === "compact" ? compactView(plan) : ganttView(entry, width)
     const scroller = ui.col({ gap: 10, grow: 1, shrink: true, scrollY: true, w: "full", minH: 0 }, [
-      ui.text(plan.goal || "(no goal)", { weight: "semibold" }),
+      ui.text(plan.goal || say("noGoal"), { weight: "semibold" }),
       ui.text(parts.join(" · "), { size: 12, color: "text-weak" }),
       ...(plan.header ? [ui.text(plan.header, { size: 12, color: "status-warning" })] : []),
       content,
@@ -401,23 +398,31 @@ export function attachPlanPanel(ctx: WindowCtx): void {
 
   // --- Panel, command and events -------------------------------------------------------------------
 
-  ctx.AddPanel({
-    id: PANEL_ID,
-    title: "Plan",
-    description: "The session's plan: list, compact or Gantt",
-    render: (view, props) =>
-      view.Memo("apex-plan", `${props.sessionId}:${mode.Version()}:${changed.Version()}:${props.width}:${props.height}`, () =>
-        body(props.sessionId, props.width, props.height),
-      ),
-  })
-
-  ctx.AddCommand({
-    id: "plan.open",
-    title: "apex: open plan",
-    description: "Opens the session's plan panel",
-    group: "apex",
-    enabled: () => App.Route().kind === "session",
-    run: () => Layout.OpenPanel(PANEL_ID),
+  // A panel's title and a command's title are fixed when they are added: another interface language adds them again.
+  const register = () => [
+    ctx.AddPanel({
+      id: PANEL_ID,
+      title: say("panelTitle"),
+      description: say("panelDescription"),
+      render: (view, props) =>
+        view.Memo("apex-plan", `${locale()}:${props.sessionId}:${mode.Version()}:${changed.Version()}:${props.width}:${props.height}`, () =>
+          body(props.sessionId, props.width, props.height),
+        ),
+    }),
+    ctx.AddCommand({
+      id: "plan.open",
+      title: say("openCommand"),
+      description: say("openCommandDescription"),
+      group: "apex",
+      enabled: () => App.Route().kind === "session",
+      run: () => Layout.OpenPanel(PANEL_ID),
+    }),
+  ]
+  let contributions = register()
+  App.LocaleChanged.Connect(() => {
+    for (const item of contributions) item.Withdraw()
+    contributions = register()
+    changed.Fire()
   })
 
   App.RouteChanged.Connect(() => {

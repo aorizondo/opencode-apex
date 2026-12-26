@@ -2,10 +2,13 @@
  * Pure layout and text of the workbench charts (WORKBENCH.md D5, W7): bar rows, scatter dots, sparkline points, and the
  * number text next to them. No `@opencode/ui`, no canvas: every function is a pure function of its numbers. The shape
  * builders that turn these layouts into `ui.canvas` shapes stay in gui/charts.ts. Desktop loads gui/ as-is
- * (gui/README.md), so this file imports nothing. Test: test/wb-gui-charts.test.ts.
+ * (gui/README.md), so this file imports only gui/i18n.ts and the catalogue. Test: test/wb-gui-charts.test.ts.
  *
  * Risk 4: a rate is always shown as `k of n` with its interval; nothing here ranks models as "best".
  */
+
+import { formatNumber } from "./i18n"
+import { say } from "./workbench-text"
 
 export interface Rect {
   x: number
@@ -79,9 +82,11 @@ export interface Dot {
 export function scatterDots(points: readonly DotInput[], width: number, height: number, pad = 8): (Dot | null)[] {
   const xMax = scaleMax(points.map((p) => p.x))
   const sizeMax = scaleMax(points.map((p) => p.size))
+  const rMax = Math.max(MIN_DOT, Math.min(width, height) / DOT_MAX_FRACTION)
+  // The edge dots (the largest, at the far right or top) must fit whole: the margin is at least the largest radius.
+  pad = Math.max(pad, rMax + 1)
   const innerW = Math.max(1, width - 2 * pad)
   const innerH = Math.max(1, height - 2 * pad)
-  const rMax = Math.max(MIN_DOT, Math.min(width, height) / DOT_MAX_FRACTION)
   const yAt = (y: number) => pad + (1 - Math.min(1, Math.max(0, y))) * innerH
   return points.map((p) => {
     if (!finite(p.x) || !finite(p.y) || !finite(p.lo) || !finite(p.hi) || !finite(p.size) || p.x < 0 || p.size < 0) return null
@@ -111,25 +116,27 @@ export function sparkPoints(values: readonly (number | null | undefined)[], widt
 }
 
 /** `k of n` with the Wilson interval, as text: never a bare rate (risk 4). `n` 0 reads as no data. */
-export function kOfN(k: number, n: number, lo: number, hi: number): string {
-  if (!finite(n) || n <= 0) return "no attempts"
-  return `${k} of ${n} (${pct(lo)}–${pct(hi)})`
+export function kOfN(locale: string | undefined | null, k: number, n: number, lo: number, hi: number): string {
+  if (!finite(n) || n <= 0) return say(locale, "chart.noAttempts")
+  return say(locale, "chart.kOfN", { k: formatNumber(locale, k), n: formatNumber(locale, n), lo: pct(locale, lo), hi: pct(locale, hi) })
 }
 
 /** A 0..1 rate as a whole percent. */
-export function pct(value: number): string {
-  return finite(value) ? `${Math.round(value * 100)}%` : "–"
+export function pct(locale: string | undefined | null, value: number): string {
+  // No `style: "percent"`: the window's Intl ignores it. The sign's spacing is the language's (catalogue).
+  return finite(value) ? say(locale, "chart.percent", { value: formatNumber(locale, Math.round(value * 100)) }) : "–"
 }
 
 /** Milliseconds as seconds with one decimal, or a dash. */
-export function secs(ms: number | null | undefined): string {
-  return finite(ms) ? `${(ms / 1000).toFixed(1)} s` : "–"
+export function secs(locale: string | undefined | null, ms: number | null | undefined): string {
+  return finite(ms) ? `${formatNumber(locale, ms / 1000, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s` : "–"
 }
 
-/** Compact count: 1234 as 1.2k. */
-export function count(value: number | null | undefined): string {
+/** Compact count: 1234 as 1.2k (1,2k in Spanish). Done by hand: the window's Intl ignores `notation: "compact"`. */
+export function count(locale: string | undefined | null, value: number | null | undefined): string {
   if (!finite(value)) return "–"
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`
-  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`
-  return String(Math.round(value))
+  const one = { maximumFractionDigits: 1 }
+  if (value >= 1_000_000) return `${formatNumber(locale, value / 1_000_000, one)}M`
+  if (value >= 1_000) return `${formatNumber(locale, value / 1_000, one)}k`
+  return formatNumber(locale, Math.round(value))
 }

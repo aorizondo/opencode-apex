@@ -2,7 +2,8 @@
  * Proposals tab of the Desktop workbench (WORKBENCH.md §3 W13). Lists every proposal of the envelope store (D10) with its
  * kind, mode, ceiling, evidence, diff, status and watch window, and lets the person approve, reject or revert it.
  *
- *   - Reads `proposals.list`, and `settings.get` for `workbench.autonomy`. Refreshes on mount and on `proposals.updated`.
+ *   - Reads `proposals.list`, and `settings.get` for `workbench.autonomy`. Refreshes when the tab is shown and on `proposals.updated` (only while shown).
+ *   - Words come from gui/wb-proposals-text.ts in the window's language.
  *   - Approve and revert ask first, in the card (Confirm / Cancel). Reject is immediate.
  *   - A pending proposal says why it waits: user files are never applied by apex (apply them yourself, from the diff),
  *     `manual` applies nothing, and a `supervised` ceiling waits for the person.
@@ -11,7 +12,9 @@
  * The pure model (types, parsing, filters, card lines) is gui/wb-proposals-model.ts; this file only draws it.
  */
 import ui from "@opencode/ui"
+import { sayCount } from "./i18n"
 import type { WbNode, WbTab, WbTabHost } from "./wb-tab"
+import { say } from "./wb-proposals-text"
 import {
   autonomyOf,
   type Autonomy,
@@ -20,7 +23,7 @@ import {
   canRevert,
   describeItem,
   filterProposals,
-  KIND_LABEL,
+  kindLabel,
   PROPOSAL_KINDS,
   type ProposalFilter,
   type ProposalItem,
@@ -50,8 +53,8 @@ interface State {
 const state: State = { items: [], loaded: false, filter: { status: "pending", kind: "all" }, busy: false }
 let active = false
 
-const STATUS_ITEMS = [{ id: "all", label: "All" }, ...STATUSES.map((s) => ({ id: s, label: s[0]?.toUpperCase() + s.slice(1) }))]
-const KIND_ITEMS = [{ value: "all", label: "All kinds" }, ...PROPOSAL_KINDS.map((k) => ({ value: k, label: KIND_LABEL[k] }))]
+const statusItems = (locale: string) => [{ id: "all", label: say(locale, "filter.all") }, ...STATUSES.map((s) => ({ id: s, label: say(locale, `filter.${s}`) }))]
+const kindItems = (locale: string) => [{ value: "all", label: say(locale, "filter.allKinds") }, ...PROPOSAL_KINDS.map((k) => ({ value: k, label: kindLabel(locale, k) }))]
 
 function isStatusFilter(value: unknown): value is ProposalFilter["status"] {
   return value === "all" || (STATUSES as readonly unknown[]).includes(value)
@@ -83,42 +86,41 @@ async function act(host: WbTabHost, action: "approve" | "reject" | "revert", id:
       ? await host.call("proposals.revert", { id })
       : await host.call("proposals.decide", { id, decision: action })
   state.busy = false
-  state.notice = replyText(reply)
+  state.notice = replyText(host.locale(), reply)
   host.redraw()
   await load(host)
 }
 
 function card(item: ProposalItem, host: WbTabHost): WbNode {
-  const d = describeItem(item, state.autonomy, Date.now())
+  const locale = host.locale()
+  const d = describeItem(locale, item, state.autonomy, Date.now())
   const armed = state.armed?.id === item.id ? state.armed : undefined
   const body: WbNode[] = [
     ui.row({ gap: 8, align: "center" }, [
-      ui.badge({ text: "apex", variant: "accent" }),
-      ui.text(d.title, { weight: "semibold" }),
+      ui.badge({ text: say(locale, "card.badge"), variant: "accent" }),
+      ui.text(d.title, { weight: "semibold", grow: 1, truncate: true, help: d.title }),
     ]),
-    ui.text(`${d.autonomy} · ${d.ceiling} · mode ${d.mode}`, { size: 12, color: "text-weak" }),
+    ui.text([d.autonomy, d.ceiling, d.mode].filter((part) => part !== undefined).join(" · "), { size: 12, color: "text-weak", wrap: true }),
     ...d.evidence.lines.map((line) => ui.text(line, { size: 12, wrap: true })),
-    ...(d.evidence.hidden > 0 ? [ui.text(`… ${d.evidence.hidden} more lines of evidence`, { size: 12, color: "text-weak" })] : []),
+    ...(d.evidence.hidden > 0 ? [ui.text(sayCount(say, locale, "card.moreEvidence", d.evidence.hidden), { size: 12, color: "text-weak" })] : []),
     ...d.diff.rows.map((row) =>
       ui.text(row.text, { mono: true, wrap: true, size: 12, color: row.tone === "add" ? "status-success" : row.tone === "del" ? "status-danger" : undefined }),
     ),
-    ...(d.diff.hidden > 0 ? [ui.text(`… ${d.diff.hidden} more lines of diff`, { size: 12, color: "text-weak" })] : []),
-    ...(d.watch ? [ui.text(d.watch, { size: 12, color: "text-weak" })] : []),
-    ...(d.pending ? [ui.text(d.pending, { size: 12, color: "text-weak" })] : []),
-    ...(d.reason ? [ui.text(d.reason, { size: 12, color: "status-danger" })] : []),
+    ...(d.diff.hidden > 0 ? [ui.text(sayCount(say, locale, "card.moreDiff", d.diff.hidden), { size: 12, color: "text-weak" })] : []),
+    ...(d.watch ? [ui.text(d.watch, { size: 12, color: "text-weak", wrap: true })] : []),
+    ...(d.pending ? [ui.text(d.pending, { size: 12, color: "text-weak", wrap: true })] : []),
+    ...(d.reason ? [ui.text(d.reason, { size: 12, color: "status-danger", wrap: true })] : []),
   ]
   if (armed) {
     body.push(
       ui.text(
-        armed.action === "approve"
-          ? "Apply this change now? It is watched after applying, and a regression asks you to revert."
-          : "Revert this change to its snapshot?",
-        { weight: "semibold" },
+        say(locale, armed.action === "approve" ? "confirm.approve" : "confirm.revert"),
+        { weight: "semibold", wrap: true },
       ),
-      ui.row({ gap: 8, justify: "end" }, [
-        ui.button({ text: "Cancel", variant: "ghost", size: "small", onPress: () => { state.armed = undefined; host.redraw() } }),
+      ui.row({ gap: 8, align: "center", justify: "end", wrap: true }, [
+        ui.button({ text: say(locale, "action.cancel"), variant: "ghost", size: "small", onPress: () => { state.armed = undefined; host.redraw() } }),
         ui.button({
-          text: "Confirm",
+          text: say(locale, "action.confirm"),
           variant: "submit",
           size: "small",
           onPress: () => void act(host, armed.action, item.id),
@@ -127,14 +129,14 @@ function card(item: ProposalItem, host: WbTabHost): WbNode {
     )
   } else {
     const buttons: WbNode[] = []
-    if (canReject(item)) buttons.push(ui.button({ text: "Reject", variant: "ghost", size: "small", onPress: () => void act(host, "reject", item.id) }))
+    if (canReject(item)) buttons.push(ui.button({ text: say(locale, "action.reject"), variant: "ghost", size: "small", onPress: () => void act(host, "reject", item.id) }))
     if (canApprove(item, state.autonomy)) {
-      buttons.push(ui.button({ text: "Approve", variant: "submit", size: "small", onPress: () => { state.armed = { id: item.id, action: "approve" }; host.redraw() } }))
+      buttons.push(ui.button({ text: say(locale, "action.approve"), variant: "submit", size: "small", onPress: () => { state.armed = { id: item.id, action: "approve" }; host.redraw() } }))
     }
     if (canRevert(item)) {
-      buttons.push(ui.button({ text: "Revert", variant: "ghost", size: "small", onPress: () => { state.armed = { id: item.id, action: "revert" }; host.redraw() } }))
+      buttons.push(ui.button({ text: say(locale, "action.revert"), variant: "ghost", size: "small", onPress: () => { state.armed = { id: item.id, action: "revert" }; host.redraw() } }))
     }
-    if (buttons.length > 0) body.push(ui.row({ gap: 8, justify: "end" }, buttons))
+    if (buttons.length > 0) body.push(ui.row({ gap: 8, align: "center", justify: "end", wrap: true }, buttons))
   }
   return ui.frame(
     { direction: "col", w: "full", px: 12, py: 10, gap: 8, fill: "surface-1", border: "border-weak", borderWidth: 1, radius: 8 },
@@ -143,54 +145,60 @@ function card(item: ProposalItem, host: WbTabHost): WbNode {
 }
 
 function body(host: WbTabHost): WbNode {
-  if (!state.loaded) return ui.col({ gap: 8, px: 12, py: 10, w: "full" }, [ui.text("Loading proposals…", { color: "text-weak" })])
+  const locale = host.locale()
+  if (!state.loaded) return ui.col({ gap: 8, px: 12, py: 10, w: "full" }, [ui.text(say(locale, "loading"), { color: "text-weak" })])
   const filtered = filterProposals(state.items, state.filter)
   const head: WbNode[] = [
-    ui.row({ gap: 8, align: "center" }, [
-      ui.segmented({
+    ui.row({ gap: 8, align: "center", wrap: true }, [
+      ui.select({
         key: "proposal-status",
-        items: STATUS_ITEMS,
         value: state.filter.status,
+        options: statusItems(locale).map((item) => ({ value: item.id, label: item.label })),
+        label: say(locale, "filter.statusLabel"),
         onChange: (event: { value?: unknown }) => {
           if (!isStatusFilter(event.value)) return
           state.filter = { ...state.filter, status: event.value }
           host.redraw()
         },
       }),
-    ]),
-    ui.row({ gap: 8, align: "center" }, [
       ui.select({
         key: "proposal-kind",
         value: state.filter.kind,
-        options: KIND_ITEMS,
+        options: kindItems(locale),
+        label: say(locale, "filter.kindLabel"),
         onChange: (event: { value?: unknown }) => {
           if (!isKindFilter(event.value)) return
           state.filter = { ...state.filter, kind: event.value }
           host.redraw()
         },
       }),
-      ui.text(`workbench.autonomy: ${state.autonomy ?? "unknown"}`, { size: 12, color: "text-weak" }),
+      ui.text(state.autonomy ? say(locale, "card.autonomy", { level: say(locale, `level.${state.autonomy}`) }) : say(locale, "card.autonomyUnknown"), { size: 12, color: "text-weak" }),
     ]),
   ]
-  if (state.error) head.push(ui.text(state.error, { color: "status-danger" }))
-  if (state.notice) head.push(ui.text(state.notice, { size: 12, color: "text-weak" }))
-  if (state.busy) head.push(ui.text("Working…", { size: 12, color: "text-weak" }))
+  if (state.error) {
+    head.push(
+      ui.text(say(locale, "error", { error: state.error }), { color: "status-danger", wrap: true }),
+      ui.button({ text: say(locale, "retry"), variant: "neutral", size: "small", onPress: () => void load(host) }),
+    )
+  }
+  if (state.notice) head.push(ui.text(state.notice, { size: 12, color: "text-weak", wrap: true }))
+  if (state.busy) head.push(ui.text(say(locale, "working"), { size: 12, color: "text-weak" }))
   const cards: WbNode[] = filtered.length
     ? filtered.map((item) => card(item, host))
-    : [ui.text(state.items.length ? "No proposals match the filter." : "No proposals yet.", { color: "text-weak" })]
+    : [ui.text(say(locale, state.items.length ? "emptyFiltered" : "empty"), { color: "text-weak", wrap: true })]
   return ui.col({ gap: 10, px: 12, py: 10, w: "full" }, [...head, ...cards])
 }
 
 export const wbProposalsTab: WbTab = {
   id: "proposals",
-  title: "Proposals",
-  mount: (host) => {
+  title: (locale) => say(locale, "tab.title"),
+  mount: () => {
     active = true
-    void load(host)
     return () => {
       active = false
     }
   },
+  show: (host) => void load(host),
   render: (host) => body(host),
   onEvent: (event, host) => {
     if (event === "proposals.updated" && active) void load(host)

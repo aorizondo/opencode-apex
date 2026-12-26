@@ -43,9 +43,10 @@ console.log("metrics")
   check("a number keeps its digits", metricText(12.345, 1) === "12.3" && metricText(0.5, 3) === "0.500")
   check("zero is a number, not no data", metricText(0) === "0.0")
   check("a null interval reads no data yet", intervalText(null) === "no data yet")
+  check("Spanish reads aún sin datos and uses a decimal comma", metricText(null, 1, "es") === "aún sin datos" && metricText(12.5, 1, "es_CU.UTF-8") === "12,5")
   check(
     "an interval shows difference and bounds",
-    intervalText({ diff: -10, lo: -20, hi: 0 }) === "-10.0 tokens/step (95 %: -20.0 to 0.0)",
+    intervalText({ diff: -10, lo: -20, hi: 0 }) === "-10.0 tokens per step (95% range: -20.0 to 0.0)",
     intervalText({ diff: -10, lo: -20, hi: 0 }),
   )
 }
@@ -59,9 +60,10 @@ console.log("scope")
 
 console.log("labels")
 {
-  check("no label reads unlabelled", labelText(null, null) === "unlabelled")
-  check("relevant person label", labelText(true, "person") === "relevant (person)")
-  check("not relevant judge label", labelText(false, "judge") === "not relevant (judge)")
+  check("no label reads not rated yet", labelText(null, null) === "not rated yet")
+  check("relevant person label", labelText(true, "person") === "relevant (you)")
+  check("not relevant judge label", labelText(false, "judge") === "not relevant (automatic)")
+  check("labels read Spanish", labelText(true, "person", "es") === "relevante (tú)" && labelText(null, null, "es") === "sin valorar")
 }
 
 console.log("restore")
@@ -97,11 +99,12 @@ console.log("diff")
 console.log("rows")
 {
   const base: MemoryRow = { id: "b:1", title: "Deploy", source: "user", kind: "fact", deliveries: 3, lastDelivered: null, stale: false, chars: 10, at: 0 }
-  check("a plain row shows its delivery count", rowLine(base) === "  Deploy · 3 delivered", rowLine(base))
+  check("a plain row shows its delivery count", rowLine(base) === "  Deploy · recalled 3 times", rowLine(base))
   check("a superseded row carries the ⊘ mark", rowLine({ ...base, superseded: "x" }).startsWith("⊘ "))
   check("a stale row carries the ◌ mark", rowLine({ ...base, stale: true }).startsWith("◌ "))
+  check("a row counts once and in Spanish", rowLine({ ...base, deliveries: 1 }) === "  Deploy · recalled once" && rowLine(base, "es") === "  Deploy · recordada 3 veces")
   const long = rowLine({ ...base, title: "x".repeat(400) })
-  check("a long title is cut so the row stays on one line", long.includes("…") && long.length < 140 && long.endsWith("· 3 delivered"), long.length)
+  check("a long title is cut so the row stays on one line", long.includes("…") && long.length < 140 && long.endsWith("· recalled 3 times"), long.length)
 }
 
 console.log(`\n${passed} passed, ${failed} failed`)

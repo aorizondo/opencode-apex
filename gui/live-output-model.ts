@@ -2,8 +2,11 @@
  * Live output view, the pure part (2.4.11), shared by the Desktop panel (gui/live-output.ts) and the TUI page
  * (client/tui-live-output.tsx): what the `shell.list` and `shell.read` replies of `apex-ui` (rpc-ui.ts) become on screen.
  * No host, no Solid, no `@opencode/ui`: Desktop loads gui/ as it is (gui/README.md), and the TUI build copies this file
- * to dist/ (client/build.mjs). Test: test/wb-live-output-model.test.ts.
+ * to dist/ (client/build.mjs). Every text goes through gui/live-output-text.ts with the interface language (`locale`).
+ * Test: test/wb-live-output-model.test.ts.
  */
+import { formatBytes, formatDuration } from "./i18n"
+import { say } from "./live-output-text"
 
 export interface LiveCommand {
   id: string
@@ -30,7 +33,7 @@ export interface LiveBuffer {
   done: boolean
   /** Older text was dropped here (a jump to the tail, or the view's own cap). */
   trimmed: boolean
-  /** Why the last read failed, in one line. Cleared by the next good read. */
+  /** The last read failed (the reason is the server's, not shown). Cleared by the next good read. */
   error?: string
 }
 
@@ -82,8 +85,8 @@ export function pickCommand(commands: readonly LiveCommand[], picked: string | u
  * Folds one `shell.read` reply into the buffer. A reply with an `error` keeps the text and says why. A reply that
  * skipped bytes (a first look at a big file, or a reader that fell behind) says so in the text, once.
  */
-export function applyRead(buffer: LiveBuffer, reply: unknown): LiveBuffer {
-  if (!isObj(reply)) return { ...buffer, error: "no answer from apex" }
+export function applyRead(buffer: LiveBuffer, reply: unknown, locale = ""): LiveBuffer {
+  if (!isObj(reply)) return { ...buffer, error: "no-reply" }
   if (typeof reply.error === "string") return { ...buffer, error: reply.error }
   const text = typeof reply.text === "string" ? reply.text : ""
   const skipped = typeof reply.skipped === "number" && reply.skipped > 0 ? reply.skipped : 0
@@ -118,33 +121,38 @@ export const shown = (buffer: LiveBuffer): string => buffer.text + buffer.partia
 export const shouldRead = (command: LiveCommand | undefined, buffer: LiveBuffer): boolean =>
   command !== undefined && !buffer.done && buffer.error === undefined
 
-export function bytesLabel(bytes: number | null | undefined): string {
-  if (typeof bytes !== "number") return "–"
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+export function bytesLabel(bytes: number | null | undefined, locale = ""): string {
+  return typeof bytes === "number" ? formatBytes(locale, bytes) : "–"
 }
 
-export function durationLabel(ms: number): string {
-  const s = Math.max(0, Math.floor(ms / 1000))
-  if (s < 60) return `${s}s`
-  const m = Math.floor(s / 60)
-  return m < 60 ? `${m}m ${s % 60}s` : `${Math.floor(m / 60)}h ${m % 60}m`
+export const durationLabel = (ms: number, locale = ""): string => formatDuration(locale, ms)
+
+/** `Running · 12 s`, `Finished · 3 s`, `Failed (code 2) · 3 s`, `Stopped · 3 s`, `Timed out · 3 s`. `now` is the server's clock of the reply. */
+export function statusLabel(command: LiveCommand, now: number, locale = ""): string {
+  const time = durationLabel((command.ended ?? now) - command.started, locale)
+  if (command.status === "running") return say(locale, "status.running", { time })
+  if (command.status === "killed") return say(locale, "status.stopped", { time })
+  if (command.status === "timeout") return say(locale, "status.timeout", { time })
+  if (command.exit !== undefined && command.exit !== 0) return say(locale, "status.failed", { time, code: command.exit })
+  return say(locale, "status.finished", { time })
 }
 
-/** `running 12s`, `exit 0 · 3s`, `exit 2 · 3s`, `stopped · 3s`, `timed out · 3s`. `now` is the server's clock of the reply. */
-export function statusLabel(command: LiveCommand, now: number): string {
-  const took = durationLabel((command.ended ?? now) - command.started)
-  if (command.status === "running") return `running ${took}`
-  if (command.status === "killed") return `stopped · ${took}`
-  if (command.status === "timeout") return `timed out · ${took}`
-  return `exit ${command.exit ?? "?"} · ${took}`
+/** The state without the time, only when something went wrong (a failed, stopped or timed out command). Empty otherwise. */
+export function problemLabel(command: LiveCommand, locale = ""): string {
+  if (command.status === "killed") return say(locale, "short.stopped")
+  if (command.status === "timeout") return say(locale, "short.timeout")
+  if (command.status === "exited" && command.exit !== undefined && command.exit !== 0) return say(locale, "short.failed", { code: command.exit })
+  return ""
 }
+
+/** Who ran it: this session, or the subagent's name. */
+export const ownerLabel = (command: LiveCommand, locale = ""): string =>
+  command.own ? say(locale, "thisSession") : command.agent ? say(locale, "subagentNamed", { agent: command.agent }) : say(locale, "subagent")
 
 /** One line for the picker: who ran it, the state and the command. */
-export function commandLine(command: LiveCommand, now: number, width = 80): string {
-  const who = command.own ? "" : `${command.agent ?? "subagent"} · `
-  const line = `${who}${statusLabel(command, now)} · $ ${command.command}`
+export function commandLine(command: LiveCommand, now: number, width = 80, locale = ""): string {
+  const who = command.own ? "" : `${command.agent ?? say(locale, "subagent")} · `
+  const line = `${who}${statusLabel(command, now, locale)} · $ ${command.command}`
   return line.length > width ? `${line.slice(0, Math.max(1, width - 1))}…` : line
 }
 
@@ -163,9 +171,9 @@ export function opensView(event: unknown, shownRootID: string | undefined): { id
 }
 
 /** The text one draw shows: the last `max` characters, from a line start (the full text stays for Copy). */
-export function drawText(buffer: LiveBuffer, max = 60_000): string {
+export function drawText(buffer: LiveBuffer, max = 60_000, locale = ""): string {
   const all = shown(buffer)
   if (all.length <= max) return all
   const cut = all.indexOf("\n", all.length - max)
-  return `… earlier output not drawn (Copy has it) …\n${all.slice(cut < 0 ? all.length - max : cut + 1)}`
+  return `${say(locale, "earlier")}\n${all.slice(cut < 0 ? all.length - max : cut + 1)}`
 }

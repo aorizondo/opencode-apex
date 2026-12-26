@@ -1,7 +1,8 @@
 /**
  * Pure helpers of the credential card (gui/cred.ts): how a claim reply reads, and when a claim or the card is
- * stale. No host API here, so the tests run under plain Bun (test/cred-model.test.ts).
+ * stale. No host API here, so the tests run under plain Bun (test/cred-model.test.ts). Texts come from gui/cred-text.ts.
  */
+import { say } from "./cred-text"
 
 /** A claim that gets no answer in this time is given up: the card asks again on the next pump. */
 export const CLAIM_TIMEOUT_SECONDS = 10
@@ -67,7 +68,7 @@ export function isRefusedReply(reply: { status?: string } | undefined): boolean 
 }
 
 /** The notice when a settle reply is `refused`. Never carries values. */
-export const REFUSED_NOTICE = "This window no longer holds the credential request; answer it in the window that shows it."
+export const refusedNotice = (locale = ""): string => say(locale, "refused")
 
 /**
  * Whether a settle reply (`cred.submit` or `cred.cancel`) closes the card: `accepted` (answered), `cancelled` (the
@@ -79,7 +80,7 @@ export function replyClosesCard(reply: { status?: string } | undefined): boolean
 }
 
 /** The line under the title when a phone page or form is also open for the request (`cred.claim` `phoneOpen`). */
-export const PHONE_OPEN_NOTE = "A phone page is also open; answering here closes it."
+export const phoneOpenNote = (locale = ""): string => say(locale, "phoneOpen")
 
 /** True only when the claim reply says so (`phoneOpen: true`). Absent or any other value: no line. */
 export function phoneOpenOf(granted: { phoneOpen?: unknown } | undefined): boolean {
@@ -111,8 +112,15 @@ export function dismissOutcome(source: "dismiss" | "cancel"): "hide" | "cancel" 
 }
 
 /** The strip's line above the composer while the request's dialog is hidden or open. */
-export function stripLabelOf(name: string): string {
-  return `apex: credential request «${name}» · Open`
+export function stripLabelOf(name: string, locale = ""): string {
+  return say(locale, "strip", { name })
+}
+
+/** What a settle reply that did not close the card says to the person (the server's own wording is not shown). */
+export function replyErrorOf(reply: { status?: string } | undefined, locale = ""): string {
+  if (reply?.status === "invalid") return say(locale, "errInvalid")
+  if (reply?.status === "error" || reply === undefined) return say(locale, "errSend")
+  return say(locale, "errRejected")
 }
 
 /** The field that takes focus first: the first required text field still empty, else the first field (index 0). */

@@ -4,8 +4,9 @@
  */
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { TextAttributes } from "@opentui/core"
-import { bar, cell, count, ms, pct, row, sparkline, windowLabel } from "./tui-wb-format.js"
+import { bar, cell, count, errorText, ms, pct, row, sparkline, windowLabel } from "./tui-wb-format.js"
 import type { WbTuiHost, WbTuiTab } from "./tui-wb-tab.js"
+import { LOCALE, say } from "./tui-wb-text.js"
 
 interface ToolRow {
   tool: string
@@ -30,7 +31,7 @@ function ToolsBody(props: { host: WbTuiHost }) {
     void props.host.call("usage.tools", { days: days() }).then((out) => {
       if (!alive) return
       if (typeof out.error === "string") {
-        setError(`${out.error}${typeof out.code === "string" ? ` (${out.code})` : ""}`)
+        setError(errorText(out))
         setRows([])
       } else {
         setError(undefined)
@@ -55,23 +56,31 @@ function ToolsBody(props: { host: WbTuiHost }) {
 
   ctx.keymap.layer(() => ({
     mode: "global",
-    commands: [{ bind: "d", title: "Switch window: 7 or 30 days", run: cycle }],
+    commands: [{ bind: "d", title: say(LOCALE, "tools.switch"), run: cycle }],
   }))
 
-  // Columns: tool 22 · calls 6 · errors 6 · policy 6 · error bar 8 · rate 4 · p50 6 · p95 6 = 64 cells + 7 spaces = 71.
+  // Columns: tool 20 · calls 8 · errors 7 · blocked 8 · error bar 8 + rate 4 (13 with its space) · median 7 · p95 7 = 70 cells + 6 spaces = 76.
   const header = () =>
-    row([cell("tool", 22), cell("calls", 6, true), cell("errors", 6, true), cell("policy", 6, true), cell("error rate", 8), cell("", 4), cell("p50", 6, true), cell("p95", 6, true)])
+    row([
+      cell(say(LOCALE, "tools.tool"), 20),
+      cell(say(LOCALE, "tools.calls"), 8, true),
+      cell(say(LOCALE, "tools.errors"), 7, true),
+      cell(say(LOCALE, "tools.blocked"), 8, true),
+      cell(say(LOCALE, "tools.errorRate"), 13),
+      cell(say(LOCALE, "tools.median"), 7, true),
+      cell("p95", 7, true),
+    ])
 
   return (
     <box flexDirection="column" flexGrow={1} minHeight={0}>
       <text fg={ctx.theme.text.base} attributes={TextAttributes.BOLD}>
-        {`Tools · last ${windowLabel(days())} · d switches window`}
+        {say(LOCALE, "tools.title", { period: windowLabel(days(), LOCALE) })}
       </text>
       <Show when={error()}>
-        <text fg={ctx.theme.text.feedback.warning.base}>{`could not read tools: ${error()}`}</text>
+        <text fg={ctx.theme.text.feedback.warning.base}>{say(LOCALE, "tools.error", { error: error() ?? "" })}</text>
       </Show>
       <Show when={loaded() && !error() && rows().length === 0}>
-        <text fg={ctx.theme.text.muted}>No tool calls in this window</text>
+        <text fg={ctx.theme.text.muted}>{say(LOCALE, "tools.empty")}</text>
       </Show>
       <Show when={rows().length > 0}>
         <text fg={ctx.theme.text.muted}>{header()}</text>
@@ -79,22 +88,21 @@ function ToolsBody(props: { host: WbTuiHost }) {
           {(item) => (
             <text fg={ctx.theme.text.base}>
               {row([
-                cell(item.tool, 22),
-                cell(count(item.calls), 6, true),
-                cell(count(item.errors), 6, true),
-                cell(count(item.policy), 6, true),
-                bar(item.errorRate, 8),
-                cell(pct(item.errorRate), 4, true),
-                cell(ms(item.ms.p50), 6, true),
-                cell(ms(item.ms.p95), 6, true),
+                cell(item.tool, 20),
+                cell(count(item.calls, LOCALE), 8, true),
+                cell(count(item.errors, LOCALE), 7, true),
+                cell(count(item.policy, LOCALE), 8, true),
+                `${bar(item.errorRate, 8)} ${cell(pct(item.errorRate, LOCALE), 4, true)}`,
+                cell(ms(item.ms.p50, LOCALE), 7, true),
+                cell(ms(item.ms.p95, LOCALE), 7, true),
               ])}
             </text>
           )}
         </For>
-        <text fg={ctx.theme.text.muted}>{`calls per tool ${sparkline(rows().map((item) => item.calls))}`}</text>
+        <text fg={ctx.theme.text.muted}>{say(LOCALE, "tools.spark", { spark: sparkline(rows().map((item) => item.calls)) })}</text>
       </Show>
       <text fg={ctx.theme.text.muted} paddingTop={1}>
-        error rate counts tool, env, provider and other errors; policy blocks are shown apart. █ errors, ░ the rest.
+        {say(LOCALE, "tools.foot")}
       </text>
     </box>
   )
@@ -102,6 +110,6 @@ function ToolsBody(props: { host: WbTuiHost }) {
 
 export const wbToolsTuiTab: WbTuiTab = {
   id: "tools",
-  title: "Tools",
+  title: say(LOCALE, "tab.tools"),
   Body: ToolsBody,
 }

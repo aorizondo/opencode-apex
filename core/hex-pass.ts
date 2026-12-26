@@ -325,7 +325,7 @@ export async function runPass(deps: PassDeps): Promise<PassResult> {
 
 // ---------- unsupervised: undo when the figures drop ----------
 
-/** Weeks an unsupervised change is watched. */
+/** Days an unsupervised change is watched. */
 export const WATCH_DAYS = 14
 
 /**
