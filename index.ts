@@ -7,10 +7,10 @@
  *   redaction of its secrets, credentials.changed)
  * - extras: injects MCP servers into OpenCode's config (ast-grep-edit-mcp, any other)
  * - agentRequest: (opt-in) sends agents.<name>.request headers/body, which OpenCode 2.x ignores
- * - swarm: (opt-in) build as orchestrator plus specialist subagents, each with its model tier
+ * - swarm: (on by default) build as orchestrator plus specialist subagents, each with its model tier
  * - events: RPC event ingestion (callbacks/webhooks), subscriptions, delivery, tools.run
  * - advisor: allow/deny permission decisions via a dedicated agent + side session
- * - guard: meta-permissions per agent/tool/path (opt-in)
+ * - guard: meta-permissions per agent/tool/path (on by default, enforce mode)
  * - browser: (deprecated, off by default; OpenCode's browse replaces it) browser.* tools
  *   against a headless or remote Chromium over CDP (attach on request)
  * - tempAccess: external_directory without prompts in OpenCode's temp directory
@@ -25,7 +25,7 @@ import { Plugin } from "@opencode/plugin/effect"
 import { Effect, Stream } from "effect"
 import { homedir } from "node:os"
 import { existsSync } from "node:fs"
-import { apexConfigSchema, loadApexConfig, type ApexConfig, type ApexConfigLoadResult } from "./core/config.js"
+import { apexConfigSchema, loadApexConfig, IDLE_COMPACT_AFTER_MINUTES_DEFAULT, IDLE_COMPACT_MODULE_DEFAULT, type ApexConfig, type ApexConfigLoadResult } from "./core/config.js"
 import { mapCredentialUse } from "./core/cred-migrate.js"
 import { createCredUi } from "./core/cred-ui.js"
 import { credProxyPort } from "./core/cred-proxy-client.js"
@@ -94,7 +94,7 @@ import { enableStats } from "./core/tour-stats.js"
 const SWARM_SUBAGENTS = SWARM_ROLES.filter((role) => role.mode === "subagent").map((role) => role.id)
 
 // Plugin version
-const VERSION = "2.4.40"
+const VERSION = "2.4.41"
 
 interface ModuleConfigs {
   redact: RedactConfig & { enabled: boolean }
@@ -128,11 +128,14 @@ function getModuleConfigs(userConfig: ApexConfig): ModuleConfigs {
       tiers: userConfig.swarm?.tiers,
       // With the swarm off, the advisor module blocks a librarian quota failure (one owner per failure).
       swarmOn: userConfig.modules?.swarm ?? true,
-      // Aviso de orden: la revisión de aprendizaje debe correr antes de idle-compact (LEARN.md).
-      idleCompactAfterMinutes: userConfig.modules?.idleCompact ? (userConfig.idleCompact?.afterMinutes ?? 50) : undefined,
+      // Order warning: the learning review must run before idle compaction (LEARN.md). Only the "eager" mode compacts after
+      // `afterMinutes` of idleness ("hold" works from the cache lifetime), and the module has its own default.
+      idleCompactAfterMinutes:
+        (userConfig.modules?.idleCompact ?? IDLE_COMPACT_MODULE_DEFAULT) && (userConfig.idleCompact?.mode ?? "eager") === "eager"
+          ? (userConfig.idleCompact?.afterMinutes ?? IDLE_COMPACT_AFTER_MINUTES_DEFAULT)
+          : undefined,
     },
-    // Opt-in: sin reglas no hace nada útil, y con reglas mal puestas bloquea al
-    // agente, así que se activa a mano.
+    // On by default (modules.guard); `false` turns it off. Without rules of the person it applies only apex's own defaults.
     // `agents` se mezcla por agente: la config validada siempre trae `agents: {}` y,
     // con un spread plano, borraba las reglas por defecto de apex-advisor.
     guard: {
@@ -330,7 +333,7 @@ export default Plugin.define({
 
       const events = moduleConfigs.events.enabled ? yield* isolate("events", registerEvents(ctx, validatedConfig), null) : null
 
-      // Opt-in: build orquestador y subagentes por nivel de modelo. Su hook de permisos va
+      // Build orquestador y subagentes por nivel de modelo. Su hook de permisos va
       // ANTES del guard: el guard es la config explícita del usuario y debe decir la última
       // palabra sobre lo que el enjambre endurece o suelta. Y antes del advisor, que solo
       // juzga lo que siga en "ask".
@@ -405,7 +408,7 @@ export default Plugin.define({
       yield* isolate("stuck watcher", registerMaintenance(ctx, validatedConfig.maintenance, workbench.enabled))
 
       // Opt-in: compacta las sesiones raíz inactivas antes de que caduque la caché de prompt.
-      if (validatedConfig.modules?.idleCompact ?? false) {
+      if (validatedConfig.modules?.idleCompact ?? IDLE_COMPACT_MODULE_DEFAULT) {
         // Volcado a memoria antes de compactar (apexlearn): solo si el aprendizaje del advisor está activo.
         const learn = moduleConfigs.advisor.enabled ? moduleConfigs.advisor.learn : undefined
         const beforeCompact = learn && (learn.enabled ?? true) ? learn.beforeCompact : undefined
@@ -477,7 +480,7 @@ export default Plugin.define({
           agentRequest: validatedConfig.modules?.agentRequest ?? false,
           swarm: swarmOn,
           plan: planOn,
-          idleCompact: validatedConfig.modules?.idleCompact ?? false,
+          idleCompact: validatedConfig.modules?.idleCompact ?? IDLE_COMPACT_MODULE_DEFAULT,
           events: moduleConfigs.events.enabled,
           advisor: moduleConfigs.advisor.enabled,
           guard: moduleConfigs.guard.enabled,

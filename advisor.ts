@@ -1610,7 +1610,7 @@ export function register(
     yield* ctx.command.transform((editor) => {
       editor.add({
         name: "advisor-stats",
-        description: "Shows permission advisor figures: decisions, model in use, breaker and quota blocks",
+        description: "Show the permission advisor's figures: decisions, model in use, pauses and quota limits",
         execute: (input) =>
           Effect.gen(function* () {
             const sessionID = String(input.sessionID)

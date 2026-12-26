@@ -1084,7 +1084,7 @@ export function register(
     yield* ctx.command.transform((editor) => {
       editor.add({
         name: "apex-swarm",
-        description: "Swarm figures: stats by member and class, baseline <member>, canary <models…> (prints how to run it), or permissions (what each agent may do, and why)",
+        description: "Show swarm figures, or what each agent may do [permissions | baseline <member> | canary <models…>]",
         execute: (input) =>
           Effect.gen(function* () {
             const sessionID = String(input.sessionID)

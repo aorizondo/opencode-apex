@@ -22,20 +22,26 @@ import { attachCred } from "./cred"
 import { attachLiveOutput } from "./live-output"
 import { attachPlanPanel } from "./plan-panel"
 import { attachPresence } from "./presence"
+import { useHostFormats } from "./i18n"
 import { attachSettings } from "./settings"
 import { attachVoice } from "./voice"
 import { attachWorkbenchPanel } from "./wb-panel"
+import { say, type WorkbenchKey } from "./workbench-text"
 
 type WindowCtx = Parameters<Parameters<typeof plugin.defineWindow>[0]>[0]
 
-/** Attaches one part of the window. A failure is logged to the plugin console and toasted; it never stops the others. */
-function guarded(ctx: WindowCtx, name: string, attach: () => void): void {
+/**
+ * Attaches one part of the window. A failure is logged to the plugin console (English, for logs) and toasted in the
+ * interface language; it never stops the others.
+ */
+function guarded(ctx: WindowCtx, name: string, part: WorkbenchKey, attach: () => void): void {
   try {
     attach()
   } catch (error) {
     console.error(`apex: ${name} did not attach: ${error instanceof Error ? error.message : String(error)}`)
     try {
-      ctx.GetService("Toast").Error(`apex: ${name} is unavailable`, `${error instanceof Error ? error.message : String(error)}. The rest of apex still works.`)
+      const locale = ctx.GetService("App").Locale()
+      ctx.GetService("Toast").Error(say(locale, "init.unavailable", { name: say(locale, part) }), say(locale, "init.unavailableBody"))
     } catch {
       // no toast: the console line is enough
     }
@@ -43,13 +49,19 @@ function guarded(ctx: WindowCtx, name: string, attach: () => void): void {
 }
 
 export default plugin.defineWindow((ctx) => {
-  guarded(ctx, "credentials", () => attachCred(ctx))
-  guarded(ctx, "presence", () => attachPresence(ctx))
-  guarded(ctx, "settings", () => attachSettings(ctx))
-  guarded(ctx, "plan panel", () => attachPlanPanel(ctx))
+  // The window has no `Intl`: numbers and dates come from the host, in the interface language.
+  try {
+    useHostFormats(ctx.GetService("I18n") as never)
+  } catch {
+    // older host: the plain formatters in gui/i18n.ts stay
+  }
+  guarded(ctx, "credentials", "init.part.credentials", () => attachCred(ctx))
+  guarded(ctx, "presence", "init.part.presence", () => attachPresence(ctx))
+  guarded(ctx, "settings", "init.part.settings", () => attachSettings(ctx))
+  guarded(ctx, "plan panel", "init.part.plan", () => attachPlanPanel(ctx))
   const callBridge = createCallBridge()
-  guarded(ctx, "voice", () => attachVoice(ctx, callBridge))
-  guarded(ctx, "voice call", () => attachCall(ctx, callBridge))
-  guarded(ctx, "workbench", () => attachWorkbenchPanel(ctx))
-  guarded(ctx, "live output", () => attachLiveOutput(ctx))
+  guarded(ctx, "voice", "init.part.voice", () => attachVoice(ctx, callBridge))
+  guarded(ctx, "voice call", "init.part.call", () => attachCall(ctx, callBridge))
+  guarded(ctx, "workbench", "init.part.workbench", () => attachWorkbenchPanel(ctx))
+  guarded(ctx, "live output", "init.part.live", () => attachLiveOutput(ctx))
 })

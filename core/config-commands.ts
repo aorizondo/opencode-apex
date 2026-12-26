@@ -110,8 +110,8 @@ export function registerConfigCommands(ctx: Plugin.Context, input: { directory: 
               yield* Effect.promise(() => sayHidden(ctx, String(command.sessionID), text))
             }).pipe(Effect.catchCause((cause) => Effect.sync(() => console.error(`[apex.config] /${name} failed: ${String(cause)}`)))),
         })
-      run("apex-config", "Show where each apex setting comes from (layer), what is ignored and why", async () => renderExplanation(await settings.explain()))
-      run("apex-config-migrate", "Move the obsolete opencode-apex.jsonc files to their new places (global | project | project-file | personal)", (argument) => runMigrate(settings, argument))
+      run("apex-config", "Show where each apex setting comes from, and what is ignored and why", async () => renderExplanation(await settings.explain()))
+      run("apex-config-migrate", "Move the old opencode-apex.jsonc files to their new places [global|project|project-file|personal]", (argument) => runMigrate(settings, argument))
     })
   })
 }

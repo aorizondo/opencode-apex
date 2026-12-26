@@ -124,7 +124,7 @@ export function register(ctx: Plugin.Context, options: MemoryImportOptions): Eff
     yield* ctx.command.transform((editor) => {
       editor.add({
         name: "apex-memory-import",
-        description: "Import Claude Code memories into the wiki: `claude [--project <dir>] [--dry-run]`, `claude --undo` (apex only reads ~/.claude)",
+        description: "Import Claude Code memories into apex memory [claude [--project <dir>] [--dry-run] | claude --undo]",
         execute: (input) =>
           Effect.gen(function* () {
             const sessionID = String(input.sessionID)
@@ -143,7 +143,7 @@ export function register(ctx: Plugin.Context, options: MemoryImportOptions): Eff
     yield* ctx.command.transform((editor) => {
       editor.add({
         name: "apex-memory-store",
-        description: "Copy apex's memory to OpenCode's home_memory layout or back: `migrate opencode|apex [--dry-run]`, `undo` (never moves or deletes the original)",
+        description: "Copy apex memory to OpenCode's memory folder, or back [migrate opencode|apex [--dry-run] | undo]",
         execute: (input) =>
           Effect.gen(function* () {
             const sessionID = String(input.sessionID)

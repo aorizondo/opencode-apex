@@ -58,7 +58,8 @@ console.log("scatter")
   const a = dots[0]
   const b = dots[1]
   check("x runs left to right, from 0 to the largest value", a !== undefined && b !== undefined && a !== null && b !== null && a.cx < b.cx)
-  check("the largest x sits at the right edge", b !== null && b !== undefined && Math.abs(b.cx - (400 - 8)) < 1e-9)
+  // The margin is the largest bubble radius (height / 8 = 25) plus 1, so the edge bubble is drawn whole.
+  check("the largest x sits at the right edge, a whole bubble inside", b !== null && b !== undefined && Math.abs(b.cx - (400 - 26)) < 1e-9 && b.cx + b.r <= 400)
   check("higher rate sits higher (smaller y)", a !== null && b !== null && a !== undefined && b !== undefined && b.cy < a.cy)
   check("interval ends map above and below the point", a !== null && a !== undefined && a.yLo > a.cy && a.yHi < a.cy)
   check("bubble radius grows with size", a !== null && b !== null && a !== undefined && b !== undefined && b.r > a.r)
@@ -82,12 +83,13 @@ console.log("sparkline")
 
 console.log("text")
 {
-  check("kOfN shows k of n with the interval", kOfN(7, 9, 0.45, 0.93) === "7 of 9 (45%–93%)")
-  check("kOfN with no attempts says so", kOfN(0, 0, 0, 1) === "no attempts")
-  check("pct rounds to whole percent", pct(0.456) === "46%")
-  check("pct of NaN is a dash", pct(Number.NaN) === "–")
-  check("secs shows one decimal", secs(2500) === "2.5 s" && secs(null) === "–")
-  check("count abbreviates thousands", count(1234) === "1.2k" && count(12) === "12" && count(undefined) === "–")
+  check("kOfN shows k of n with the interval", kOfN("en", 7, 9, 0.45, 0.93) === "7 of 9 (45%–93%)")
+  check("kOfN reads Spanish", kOfN("es", 7, 9, 0.45, 0.93).startsWith("7 de 9 ("))
+  check("kOfN with no attempts says so", kOfN("en", 0, 0, 0, 1) === "no attempts" && kOfN("es", 0, 0, 0, 1) === "sin intentos")
+  check("pct rounds to whole percent", pct("en", 0.456) === "46%")
+  check("pct of NaN is a dash", pct("en", Number.NaN) === "–")
+  check("secs shows one decimal, with the language's separator", secs("en", 2500) === "2.5 s" && secs("es", 2500) === "2,5 s" && secs("en", null) === "–")
+  check("count abbreviates thousands", count("en", 1234) === "1.2k" && count("en", 12) === "12" && count("en", undefined) === "–" && count("es", 1234) === "1,2k" && count("en", 2_500_000) === "2.5M")
 }
 
 console.log(`\n${passed} ✓ · ${failed} ✗`)

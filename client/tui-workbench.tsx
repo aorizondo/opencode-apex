@@ -22,6 +22,7 @@ import { wbProposalsTuiTab } from "./tui-wb-proposals.js"
 import { wbStuckTuiTab } from "./tui-wb-stuck.js"
 import { wbToolsTuiTab } from "./tui-wb-tools.js"
 import type { WbTuiEvent, WbTuiHost, WbTuiTab } from "./tui-wb-tab.js"
+import { LOCALE, say } from "./tui-text.js"
 
 type Context = Plugin.Context
 type Reply = Record<string, unknown>
@@ -60,7 +61,7 @@ export function rpcFailure(error: unknown): Reply {
     const { type, message } = error as { type?: unknown; message?: unknown }
     if (typeof message === "string") return { error: typeof type === "string" ? `${type}: ${message}` : message, code: "rpc" }
   }
-  return { error: typeof error === "string" ? error : "the apex server did not answer", code: "rpc" }
+  return { error: typeof error === "string" ? error : say(LOCALE, "wb.noAnswer"), code: "rpc" }
 }
 
 /** The page: the tab bar and the open tab. Keys live while the page is shown: the layer goes with the component. */
@@ -92,17 +93,17 @@ function WorkbenchPage(ctx: Context): JSX.Element {
   ctx.keymap.layer(() => ({
     mode: "global",
     commands: [
-      { bind: "left", title: "Previous tab", run: () => pick(current() - 1) },
-      { bind: "right", title: "Next tab", run: () => pick(current() + 1) },
-      ...TABS.map((_, index) => ({ bind: String(index + 1), title: `Tab ${index + 1}`, run: () => pick(index) })),
-      { bind: "escape", title: "Back", run: () => ctx.ui.router.navigate({ type: "home" }) },
+      { bind: "left", title: say(LOCALE, "wb.prevTab"), run: () => pick(current() - 1) },
+      { bind: "right", title: say(LOCALE, "wb.nextTab"), run: () => pick(current() + 1) },
+      ...TABS.map((_, index) => ({ bind: String(index + 1), title: say(LOCALE, "wb.tabN", { n: index + 1 }), run: () => pick(index) })),
+      { bind: "escape", title: say(LOCALE, "wb.back"), run: () => ctx.ui.router.navigate({ type: "home" }) },
     ],
   }))
 
   return (
     <box flexDirection="column" flexGrow={1} minHeight={0} paddingLeft={2} paddingRight={2} paddingTop={1}>
       <text fg={ctx.theme.text.base} attributes={TextAttributes.BOLD}>
-        apex workbench
+        {say(LOCALE, "wb.title")}
       </text>
       <box flexDirection="row" gap={2} paddingTop={1} flexShrink={0}>
         <For each={TABS}>
@@ -126,7 +127,7 @@ function WorkbenchPage(ctx: Context): JSX.Element {
         </For>
       </box>
       <text fg={ctx.theme.text.muted} flexShrink={0} paddingTop={1}>
-        ←/→ tab · 1-6 pick · esc back
+        {say(LOCALE, "wb.hint")}
       </text>
     </box>
   )
@@ -142,7 +143,7 @@ export function openWorkbench(ctx: Context): void {
   void Promise.resolve(ctx.client.rpc(UI_RPC_DEFINITION)["workbench.status"]({}, { location: ctx.location }))
     .then((out) => {
       if ((out as { enabled?: unknown }).enabled === true) ctx.ui.router.navigate({ type: "plugin", name: WORKBENCH_PAGE })
-      else ctx.ui.toast.show({ message: "/apex-workbench is experimental: set workbench.enabled to true", variant: "warning" })
+      else ctx.ui.toast.show({ message: say(LOCALE, "wb.experimental"), variant: "warning" })
     })
-    .catch(() => ctx.ui.toast.show({ message: "/apex-workbench: the apex server did not answer", variant: "warning" }))
+    .catch(() => ctx.ui.toast.show({ message: say(LOCALE, "wb.noAnswer"), variant: "warning" }))
 }

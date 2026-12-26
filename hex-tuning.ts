@@ -96,7 +96,7 @@ export function register(ctx: Plugin.Context, config: HexTuningConfig): Effect.E
     yield* ctx.command.transform((editor) => {
       editor.add({
         name: "apex-hex",
-        description: "Hex vocabulary tuning: `status`, `run`, `proposals`, `approve <n>`, `reject <n>`, `undo`, `stop`",
+        description: "Tune the Hex dictation vocabulary [status|run|proposals|approve <n>|reject <n>|undo|stop]",
         execute: (input) =>
           Effect.gen(function* () {
             const sessionID = String(input.sessionID)

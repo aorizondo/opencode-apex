@@ -626,7 +626,7 @@ export function register(
     yield* ctx.command.transform((editor) => {
       editor.add({
         name: "apex-plan-approve",
-        description: "Ask to approve the plan's pending steps in a form (uncheck any you don't want)",
+        description: "Approve the plan's pending steps in a form (uncheck any you do not want)",
         execute: (input) =>
           Effect.gen(function* () {
             const sessionID = String(input.sessionID)

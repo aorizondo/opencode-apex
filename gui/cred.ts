@@ -32,8 +32,6 @@ import { CRED_REQUEST_EVENT, CRED_SETTLED_EVENT, RPC_ID } from "./cred-types"
 import type { CredClaimGranted, CredReply, CredRequestField } from "./cred-types"
 import {
   CLAIM_TIMEOUT_SECONDS,
-  PHONE_OPEN_NOTE,
-  REFUSED_NOTICE,
   SWEEP_SECONDS,
   claimStatusOf,
   fieldGroups,
@@ -44,12 +42,16 @@ import {
   isGoneReply,
   isHeldRequest,
   isRefusedReply,
+  phoneOpenNote,
   phoneOpenOf,
+  refusedNotice,
   replyClosesCard,
+  replyErrorOf,
   routeShowsSession,
   stripLabelOf,
   surfaceOf,
 } from "./cred-model"
+import { say as sayText, type EN } from "./cred-text"
 
 /** One host editor per input field. A request with more fields than this is cancelled by the server. */
 const MAX_FIELDS = 8
@@ -138,6 +140,8 @@ export function attachCred(ctx: WindowCtx): void {
   const App = ctx.GetService("App")
   const Server = ctx.GetService("Server")
   const Toast = ctx.GetService("Toast")
+  const locale = (): string => App.Locale()
+  const say = (key: keyof typeof EN, vars?: Record<string, string | number>): string => sayText(locale(), key, vars)
   const changed = ctx.CreateSignal()
   const editors = Array.from({ length: MAX_FIELDS }, () => ctx.CreateEditor())
 
@@ -155,19 +159,36 @@ export function attachCred(ctx: WindowCtx): void {
   // The dialog that opens by itself with the form. Absent (no AddDialog, no Dialog service, or either throws): the
   // card is drawn above the composer instead.
   let dialog: DialogLike | undefined
-  try {
-    dialog = ctx.GetService("Dialog")
-    ctx.AddDialog({
+  let dialogContribution: { Withdraw(): void } | undefined
+  let dialogLocale = ""
+  // The dialog's title is fixed when it is added: another interface language adds it again.
+  const addDialog = (): void => {
+    dialogLocale = locale()
+    dialogContribution = ctx.AddDialog({
       id: DIALOG_ID,
-      title: "apex: credential",
+      title: say("dialogTitle"),
       size: "normal",
       render: () => dialogBody(),
       onDismiss: () => dismissed(),
     })
+  }
+  try {
+    dialog = ctx.GetService("Dialog")
+    addDialog()
   } catch (e) {
     dialog = undefined
     console.warn(`apex: dialog unavailable, the credential card is drawn instead: ${errorText(e)}`)
   }
+  /** Adds the dialog again when the language changed since it was added (not while it is open). */
+  const refreshDialog = (): void => {
+    if (!dialog || dialogLocale === locale() || dialog.IsOpen(DIALOG_ID)) return
+    dialogContribution?.Withdraw()
+    addDialog()
+  }
+  App.LocaleChanged.Connect(() => {
+    refreshDialog()
+    changed.Fire()
+  })
 
   async function call(c: Current, method: "cred.submit" | "cred.cancel", fields?: Obj): Promise<CredReply> {
     c.answered = true
@@ -180,7 +201,7 @@ export function attachCred(ctx: WindowCtx): void {
     const out = outputOf(res)
     if (!isObj(out)) {
       console.warn(`apex: ${method} failed for request ${c.requestID}: ${res.error ?? "no reply"}`)
-      return { status: "error", error: res.error ?? "could not send" }
+      return { status: "error", error: res.error ?? "no-reply" }
     }
     return out as unknown as CredReply
   }
@@ -189,6 +210,7 @@ export function attachCred(ctx: WindowCtx): void {
   function openDialog(c: Current): boolean {
     if (!dialog) return false
     try {
+      refreshDialog()
       dialog.Open(DIALOG_ID, { requestID: c.requestID })
       return true
     } catch (e) {
@@ -232,12 +254,12 @@ export function attachCred(ctx: WindowCtx): void {
     // be open in another UI, and `cred.pending` can bring it back (it is not remembered as settled).
     if (isRefusedReply(reply)) {
       c.answered = false
-      Toast.Info(REFUSED_NOTICE)
+      Toast.Info(refusedNotice(locale()))
       finish(c)
       return
     }
     c.answered = false
-    c.error = reply.error ?? "not accepted"
+    c.error = replyErrorOf(reply, locale())
     changed.Fire()
   }
 
@@ -272,7 +294,7 @@ export function attachCred(ctx: WindowCtx): void {
     if (isGoneReply(reply)) {
       console.warn(`apex: request ${c.requestID} is no longer open; its card closes`)
       // Usually the phone page saved first: say so, or the person thinks their typed values were saved.
-      Toast.Info("This credential request was already answered elsewhere; the values typed here were not used.")
+      Toast.Info(say("alreadyAnswered"))
       finish(c)
       return
     }
@@ -280,7 +302,7 @@ export function attachCred(ctx: WindowCtx): void {
     if (reply.status !== "accepted") {
       // Not accepted (a missing field): the request is still open, so a later settle is another UI's.
       c.answered = false
-      c.error = reply.error ?? "not accepted"
+      c.error = replyErrorOf(reply, locale())
       changed.Fire()
       return
     }
@@ -369,8 +391,8 @@ export function attachCred(ctx: WindowCtx): void {
     if (current.granted.kind === "entry") focusField(focusIndexOf(current.granted.fields ?? []))
     Toast.Info(
       current.surface === "dialog"
-        ? `apex: credential request «${current.granted.name}» is open in a dialog`
-        : `apex: credential request «${current.granted.name}» above the composer`,
+        ? say("openedDialog", { name: current.granted.name })
+        : say("openedCard", { name: current.granted.name }),
     )
   }
 
@@ -428,7 +450,7 @@ export function attachCred(ctx: WindowCtx): void {
     const c = current
     if (!c || c.requestID !== requestID || c.settled || c.answered) return
     finish(c)
-    Toast.Info("A credential request was answered elsewhere (mobile app or another window).")
+    Toast.Info(say("answeredElsewhere"))
   }
 
   // --- Pieces (shared by the dialog and the card) -------------------------------------------------
@@ -442,7 +464,7 @@ export function attachCred(ctx: WindowCtx): void {
 
   function header(c: Current, title: string) {
     return ui.row({ gap: 8, align: "center" }, [
-      ui.badge({ text: "apex", variant: "accent" }),
+      ui.badge({ text: say("brand"), variant: "accent" }),
       ui.text(title, { weight: "semibold" }),
       ...(c.granted.reason ? [ui.text(c.granted.reason, { size: 12, color: "text-weak" })] : []),
     ])
@@ -450,14 +472,14 @@ export function attachCred(ctx: WindowCtx): void {
 
   /** The title of the request: the card's header and the dialog's title. */
   function titleOf(c: Current): string {
-    if (c.granted.kind === "entry") return `${c.granted.mode === "edit" ? "Edit" : "Add"} credential · ${c.granted.name}`
+    if (c.granted.kind === "entry") return say(c.granted.mode === "edit" ? "entryEdit" : "entryAdd", { name: c.granted.name })
     if (c.granted.kind === "show") return c.shown ? c.granted.name : (c.granted.title ?? c.granted.name)
-    return c.granted.title ?? "Approval"
+    return c.granted.title ?? say("approval")
   }
 
   /** The line under the title when a phone page or form is also open for the request. */
   function phoneOf(c: Current): Node[] {
-    return phoneOpenOf(c.granted) ? [ui.text(PHONE_OPEN_NOTE, { size: 12, color: "text-weak" })] : []
+    return phoneOpenOf(c.granted) ? [ui.text(phoneOpenNote(locale()), { size: 12, color: "text-weak" })] : []
   }
 
   function errorOf(c: Current): Node[] {
@@ -483,6 +505,7 @@ export function attachCred(ctx: WindowCtx): void {
           ui.text(label, { size: 12, color: "text-weak" }),
           ui.select({
             key: `cred-${i}`,
+            label: field.title,
             w: "full",
             value: picks[i] ?? "",
             options: field.oneOf.map((value) => ({ value, label: value })),
@@ -500,7 +523,7 @@ export function attachCred(ctx: WindowCtx): void {
     return [
       ui.col({ gap: 4, w: "full" }, [
         ui.text(label, { size: 12, color: "text-weak" }),
-        ui.field({ editor, w: "full", secure: field.secret, placeholder: field.required ? "required" : undefined, onSubmit: () => void save(c) }),
+        ui.field({ editor, w: "full", secure: field.secret, label: field.title, placeholder: field.required ? say("required") : undefined, onSubmit: () => void save(c) }),
       ]),
     ]
   }
@@ -509,7 +532,7 @@ export function attachCred(ctx: WindowCtx): void {
   function fieldsOf(c: Current): Node[] {
     const groups = fieldGroups(c.granted.fields ?? [])
     const optionalHead: Node[] =
-      groups.required.length > 0 && groups.optional.length > 0 ? [ui.text("Optional", { size: 12, color: "text-weak", weight: "semibold" })] : []
+      groups.required.length > 0 && groups.optional.length > 0 ? [ui.text(say("optional"), { size: 12, color: "text-weak", weight: "semibold" })] : []
     return [...groups.required.flatMap((i) => fieldNode(c, i)), ...optionalHead, ...groups.optional.flatMap((i) => fieldNode(c, i))]
   }
 
@@ -519,7 +542,7 @@ export function attachCred(ctx: WindowCtx): void {
   }
 
   function cancelButton(c: Current) {
-    return ui.button({ text: "Cancel", variant: "ghost", size: "small", onPress: () => void cancel(c) })
+    return ui.button({ text: say("cancel"), variant: "ghost", size: "small", onPress: () => void cancel(c) })
   }
 
   /** Entry (add or edit): the fields, the error above the buttons, Cancel and Save. */
@@ -527,7 +550,7 @@ export function attachCred(ctx: WindowCtx): void {
     return [
       ...fieldsOf(c),
       ...errorOf(c),
-      actions([ui.button({ text: "Save", variant: "submit", size: "small", onPress: () => void save(c) })], [cancelButton(c)]),
+      actions([ui.button({ text: say("save"), variant: "submit", size: "small", onPress: () => void save(c) })], [cancelButton(c)]),
     ]
   }
 
@@ -553,7 +576,7 @@ export function attachCred(ctx: WindowCtx): void {
           ui.text(item.value, { mono: true, selectable: true, wrap: true }),
         ]),
       ),
-      actions([], [ui.button({ text: "Close", variant: "ghost", size: "small", onPress: () => finish(c) })]),
+      actions([], [ui.button({ text: say("close"), variant: "ghost", size: "small", onPress: () => finish(c) })]),
     ]
   }
 
@@ -563,7 +586,7 @@ export function attachCred(ctx: WindowCtx): void {
       ...(c.granted.writesCheckbox
         ? [
             ui.checkbox({
-              text: "Allow writes (POST, PUT, PATCH, DELETE)",
+              text: say("writes"),
               checked: c.writes,
               onChange: (event) => {
                 c.writes = event.checked === true
@@ -597,7 +620,7 @@ export function attachCred(ctx: WindowCtx): void {
     const c = current
     if (!c || c.surface !== "dialog" || c.settled || c.hidden) return null
     return ui.col({ gap: 12, w: "full" }, [
-      ui.dialogHeader({ title: titleOf(c), badge: "apex", description: c.granted.reason }),
+      ui.dialogHeader({ title: titleOf(c), badge: say("brand"), description: c.granted.reason }),
       ui.col({ gap: 12, w: "full", px: 16, pb: 16 }, [...phoneOf(c), ...bodyOf(c)]),
     ])
   }
@@ -606,7 +629,7 @@ export function attachCred(ctx: WindowCtx): void {
   function strip(c: Current) {
     return frame([
       ui.row({ gap: 8, align: "center" }, [
-        ui.button({ text: stripLabelOf(c.granted.name), variant: "ghost", size: "small", onPress: () => reopen(c) }),
+        ui.button({ text: stripLabelOf(c.granted.name, locale()), help: say("stripHelp"), variant: "ghost", size: "small", onPress: () => reopen(c) }),
       ]),
     ])
   }
@@ -655,7 +678,7 @@ export function attachCred(ctx: WindowCtx): void {
     at: "composer.before",
     // Editor versions change with text, caret and focus: without them in the key the fields never redraw.
     render: (view, props) =>
-      view.Memo("apex-cred", `${props.sessionId ?? ""}:${props.draft}:${changed.Version()}:${editors.map((e) => e.Version()).join(",")}`, () => {
+      view.Memo("apex-cred", `${locale()}:${props.sessionId ?? ""}:${props.draft}:${changed.Version()}:${editors.map((e) => e.Version()).join(",")}`, () => {
         if (props.draft) return null
         const c = current
         if (!c || c.sessionID !== props.sessionId) return null

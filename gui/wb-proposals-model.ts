@@ -3,20 +3,21 @@
  * reply, the filters, the effective ceiling, why a proposal waits, the row actions, and the card lines. No `@opencode/ui`,
  * no RPC, no host: gui/wb-proposals.ts draws it, and test/wb-proposals-ui.test.ts reads it.
  *
+ * Words come from gui/wb-proposals-text.ts; every function that builds text takes the interface `locale`.
+ *
  * Desktop loads gui/ as-is (gui/README.md), so the types are a copy of core/proposals.ts and the RPC shapes of rpc-ui.ts.
  * The TUI copy of these helpers (client/tui-wb-proposals.tsx) cannot import gui/, so keep them in step by hand.
  */
 
+import { formatDateTime } from "./i18n"
+import { say } from "./wb-proposals-text"
+
 export const PROPOSAL_KINDS = ["memory", "route", "prompt", "userFile", "maintenance", "hex"] as const
 export type ProposalKind = (typeof PROPOSAL_KINDS)[number]
-export const KIND_LABEL: Record<ProposalKind, string> = {
-  memory: "Memory",
-  route: "Route",
-  prompt: "Prompt",
-  userFile: "User file",
-  maintenance: "Maintenance",
-  hex: "Hex vocabulary",
-}
+/** The kind's name in the interface language. */
+export const kindLabel = (locale: string | undefined | null, kind: ProposalKind): string => say(locale, `kind.${kind}`)
+/** The status' word in the interface language (lower case, for a card title). */
+export const statusLabel = (locale: string | undefined | null, status: ProposalStatus): string => say(locale, `status.${status}`)
 
 export type Autonomy = "manual" | "supervised" | "unattended"
 /** How a change is applied, and the highest mode a proposal may reach. */
@@ -105,20 +106,20 @@ export function evidenceLines(evidence: string, max = 6): { lines: string[]; hid
 }
 
 /** The watch window in words, or undefined when the proposal has none. */
-export function watchText(watch: ProposalItem["watch"], now: number): string | undefined {
+export function watchText(locale: string | undefined | null, watch: ProposalItem["watch"], now: number): string | undefined {
   if (!watch) return undefined
-  if (watch.revertProposed) return "Regressed in the watch window: revert proposed"
-  if (watch.until <= now) return "Watch window closed: the change is kept"
-  return `Watched until ${new Date(watch.until).toISOString().slice(0, 10)}`
+  if (watch.revertProposed) return say(locale, "watch.regressed")
+  if (watch.until <= now) return say(locale, "watch.closed")
+  return say(locale, "watch.until", { time: formatDateTime(locale, watch.until) })
 }
 
 /** Why a pending proposal does not apply by itself. Undefined when it is not pending. */
-export function pendingReason(item: ProposalItem, autonomy: Autonomy | undefined): string | undefined {
+export function pendingReason(locale: string | undefined | null, item: ProposalItem, autonomy: Autonomy | undefined): string | undefined {
   if (item.status !== "pending") return undefined
-  if (item.kind === "userFile") return "apex never applies user files (AGENTS.md, skills): apply it yourself, from the diff"
-  if (autonomy === "manual") return "workbench.autonomy is manual: viewer only, nothing is applied"
-  if (autonomy === "unattended" && item.ceiling === "supervised") return "ceiling is supervised: waits for you to approve"
-  return "waits for you to approve"
+  if (item.kind === "userFile") return say(locale, "pending.userFile")
+  if (autonomy === "manual") return say(locale, "pending.manual")
+  if (autonomy === "unattended" && item.ceiling === "supervised") return say(locale, "pending.ceiling")
+  return say(locale, "pending.default")
 }
 
 export const canApprove = (item: ProposalItem, autonomy: Autonomy | undefined): boolean =>
@@ -127,25 +128,32 @@ export const canReject = (item: ProposalItem): boolean => item.status === "pendi
 export const canRevert = (item: ProposalItem): boolean => item.status === "applied"
 
 /** The reply of a decide or revert call in words: the error text, or the new status. */
-export function replyText(reply: Record<string, unknown> | undefined): string {
-  if (!reply) return "No answer from the apex server."
+export function replyText(locale: string | undefined | null, reply: Record<string, unknown> | undefined): string {
+  if (!reply) return say(locale, "reply.noAnswer")
   if (typeof reply.error === "string") return reply.error
-  if (typeof reply.status === "string") return `Status: ${reply.status}`
-  return "Done."
+  if (typeof reply.status === "string") {
+    const known = (STATUSES as readonly string[]).includes(reply.status)
+    return say(locale, "reply.status", { status: known ? statusLabel(locale, reply.status as ProposalStatus) : reply.status })
+  }
+  return say(locale, "reply.done")
 }
 
 /** The lines of one card, as the tab shows them. Pure, so the tests can read it. */
-export function describeItem(item: ProposalItem, autonomy: Autonomy | undefined, now: number) {
+export function describeItem(locale: string | undefined | null, item: ProposalItem, autonomy: Autonomy | undefined, now: number) {
   const eff = autonomy ? effectiveCeiling(item.ceiling, autonomy) : undefined
+  const ceiling = say(locale, `level.${item.ceiling}`)
   return {
-    title: `${KIND_LABEL[item.kind]} · ${item.status}`,
-    mode: item.mode ?? "not applied",
-    autonomy: autonomy ? `workbench.autonomy: ${autonomy}` : "workbench.autonomy: unknown",
-    ceiling: `ceiling ${item.ceiling}${autonomy ? ` · effective ${eff ?? "none (manual)"}` : ""}`,
+    title: say(locale, "card.title", { kind: kindLabel(locale, item.kind), status: statusLabel(locale, item.status) }),
+    /** How it was applied; undefined while nothing was applied. */
+    mode: item.mode ? say(locale, "card.mode", { mode: say(locale, `mode.${item.mode}`) }) : undefined,
+    autonomy: autonomy ? say(locale, "card.autonomy", { level: say(locale, `level.${autonomy}`) }) : say(locale, "card.autonomyUnknown"),
+    ceiling: autonomy
+      ? say(locale, "card.ceilingNow", { ceiling, effective: say(locale, eff ? `level.${eff}` : "level.none") })
+      : say(locale, "card.ceiling", { ceiling }),
     evidence: evidenceLines(item.evidence),
     diff: diffRows(item.diff),
-    watch: watchText(item.watch, now),
-    pending: pendingReason(item, autonomy),
+    watch: watchText(locale, item.watch, now),
+    pending: pendingReason(locale, item, autonomy),
     reason: item.reason,
   }
 }

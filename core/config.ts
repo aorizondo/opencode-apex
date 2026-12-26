@@ -773,9 +773,14 @@ const notesConfigSchema = z.object({
   ephemeral: z.boolean().default(true),
 })
 
+/** The module is off unless `modules.idleCompact` says otherwise (one place for index.ts and the advisor warning). */
+export const IDLE_COMPACT_MODULE_DEFAULT = false
+/** Default `idleCompact.afterMinutes`. */
+export const IDLE_COMPACT_AFTER_MINUTES_DEFAULT = 50
+
 const idleCompactConfigSchema = z.object({
   // Acepta fracciones (0.5 = 30 s). Con la caché de prompt de 1 h, 50 deja margen.
-  afterMinutes: z.number().positive().default(50),
+  afterMinutes: z.number().positive().default(IDLE_COMPACT_AFTER_MINUTES_DEFAULT),
   // Tamaño del contexto del último mensaje completado (entrada + caché + salida); sin recuento, compacta igual.
   minContextTokens: z.number().int().nonnegative().optional(),
   // "eager" (default, the 2.4.8 behaviour): compacts after `afterMinutes` idle, always. "hold": prepares the summary in a

@@ -7,6 +7,9 @@
  * Shapes are declared here, not imported from core/, because client/build.mjs does not bundle core/.
  */
 
+import { formatNumber, sayCount } from "../gui/i18n.js"
+import { say } from "./tui-wb-text.js"
+
 export type MemoryScope = "global" | "project"
 export type MemoryState = "all" | "active" | "superseded" | "stale"
 export type MemorySort = "recent" | "deliveries" | "title"
@@ -64,25 +67,25 @@ export function nextOf<T>(list: readonly T[], current: T): T {
 }
 
 /** A metric as text: "no data yet" for null (the backend sends null until the stats are wired), else fixed digits. */
-export function metricText(value: number | null | undefined, digits = 1): string {
-  return value === null || value === undefined ? "no data yet" : value.toFixed(digits)
+export function metricText(value: number | null | undefined, digits = 1, locale?: string): string {
+  return value === null || value === undefined ? say(locale, "noData") : formatNumber(locale, value, { minimumFractionDigits: digits, maximumFractionDigits: digits })
 }
 
-/** The tokens-per-step difference with its 95 % interval, or "no data yet". */
-export function intervalText(ci: { diff: number; lo: number; hi: number } | null | undefined): string {
-  if (!ci) return "no data yet"
-  return `${ci.diff.toFixed(1)} tokens/step (95 %: ${ci.lo.toFixed(1)} to ${ci.hi.toFixed(1)})`
+/** The tokens-per-step difference with its 95% interval, or "no data yet". */
+export function intervalText(ci: { diff: number; lo: number; hi: number } | null | undefined, locale?: string): string {
+  if (!ci) return say(locale, "noData")
+  return say(locale, "memory.interval", { diff: metricText(ci.diff, 1, locale), lo: metricText(ci.lo, 1, locale), hi: metricText(ci.hi, 1, locale) })
 }
 
 /** Shown when the person asks for the project scope but the backend answers the global one. */
-export function scopeNotice(requested: MemoryScope, applied: string): string | undefined {
-  return requested === "project" && applied !== "project" ? "Project filter not wired yet: showing every entry (global)." : undefined
+export function scopeNotice(requested: MemoryScope, applied: string, locale?: string): string | undefined {
+  return requested === "project" && applied !== "project" ? say(locale, "memory.scopeNotice") : undefined
 }
 
 /** A delivery's label as text. */
-export function labelText(label: boolean | null, source: "person" | "judge" | null): string {
-  if (label === null) return "unlabelled"
-  return `${label ? "relevant" : "not relevant"} (${source ?? "person"})`
+export function labelText(label: boolean | null, source: "person" | "judge" | null, locale?: string): string {
+  if (label === null) return say(locale, "memory.label.none")
+  return say(locale, label ? "memory.label.yes" : "memory.label.no", { source: say(locale, source === "judge" ? "memory.source.judge" : "memory.source.person") })
 }
 
 /** The versions a restore can go back to: 0 .. versions-1 (the latest write is `versions`). */
@@ -129,9 +132,9 @@ export function diffText(lines: readonly DiffLine[]): string {
 /** Longest title a list row shows: some titles are a whole log line, and 100 wrapped rows made the tab slow. */
 export const ROW_TITLE_MAX = 100
 
-/** A list row: a mark for superseded (⊘) or stale (◌) entries, the title (cut), and the delivery count. */
-export function rowLine(row: MemoryRow): string {
+/** A list row: a mark for superseded (⊘) or stale (◌) entries, the title (cut), and how often it was recalled. */
+export function rowLine(row: MemoryRow, locale?: string): string {
   const mark = row.superseded !== undefined ? "⊘ " : row.stale ? "◌ " : "  "
   const title = row.title.length > ROW_TITLE_MAX ? `${row.title.slice(0, ROW_TITLE_MAX - 1)}…` : row.title
-  return `${mark}${title} · ${row.deliveries} delivered`
+  return `${mark}${title} · ${sayCount(say, locale, "memory.row", row.deliveries)}`
 }

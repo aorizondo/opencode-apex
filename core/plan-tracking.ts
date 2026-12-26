@@ -365,7 +365,7 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
       editor.add({
         name: "apex-plan",
         description:
-          "Show this task's plan. With `list`, the machine's plans; with an ID (last 8 from /apex-plan list), that plan",
+          "Show this task's plan [list | <id>] (list shows every plan on this machine)",
         execute: (input) =>
           Effect.gen(function* () {
             const sessionID = String(input.sessionID)

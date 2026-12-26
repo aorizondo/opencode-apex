@@ -7,8 +7,9 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { TextAttributes } from "@opentui/core"
 import type { FailureCluster, FailuresResult } from "../core/usage-failures.js"
-import { cell, count, rateChange, row, sparkline, windowLabel } from "./tui-wb-format.js"
+import { cell, count, errorText, rateChange, row, sparkline, windowLabel } from "./tui-wb-format.js"
 import type { WbTuiHost, WbTuiTab } from "./tui-wb-tab.js"
+import { LOCALE, say } from "./tui-wb-text.js"
 
 const GROUPS = ["instruction", "agent", "tool"] as const
 const DAYS = 7
@@ -25,7 +26,7 @@ function FailuresBody(props: { host: WbTuiHost }) {
     void props.host.call("usage.failures", { days: DAYS, by: group() }).then((out) => {
       if (!alive) return
       if (typeof out.error === "string") {
-        setError(`${out.error}${typeof out.code === "string" ? ` (${out.code})` : ""}`)
+        setError(errorText(out))
         setResult(undefined)
       } else {
         setError(undefined)
@@ -51,7 +52,7 @@ function FailuresBody(props: { host: WbTuiHost }) {
 
   ctx.keymap.layer(() => ({
     mode: "global",
-    commands: [{ bind: "b", title: "Group by: instruction, agent or tool", run: cycle }],
+    commands: [{ bind: "b", title: say(LOCALE, "failures.switch"), run: cycle }],
   }))
 
   /** Two lines per cluster: the key line, then the sample (and the rate change when the group is an instruction hash). */
@@ -60,9 +61,9 @@ function FailuresBody(props: { host: WbTuiHost }) {
 
   const lines = (cluster: FailureCluster): string[] => {
     const who = [...cluster.agents, ...cluster.tools].join(", ") || "–"
-    const head = row([cell(cluster.key, 16), cell(cluster.cls, 12), cell(count(cluster.n), 5, true), cell(who, 40)])
+    const head = row([cell(cluster.key, 16), cell(cluster.cls, 12), cell(count(cluster.n, LOCALE), 5, true), cell(who, 40)])
     const detail = cluster.instruction
-      ? `  ${cluster.instruction.key} ${rateChange(cluster.instruction.rateBefore, cluster.instruction.rateAfter)}`
+      ? `  ${cluster.instruction.key} ${rateChange(cluster.instruction.rateBefore, cluster.instruction.rateAfter, LOCALE)}`
       : `  ${cluster.sample.msg60}`
     return [head, cell(detail, 78)]
   }
@@ -70,17 +71,22 @@ function FailuresBody(props: { host: WbTuiHost }) {
   return (
     <box flexDirection="column" flexGrow={1} minHeight={0}>
       <text fg={ctx.theme.text.base} attributes={TextAttributes.BOLD}>
-        {`Failures · last ${windowLabel(DAYS)} · by ${group()} · b switches grouping`}
+        {say(LOCALE, "failures.title", { period: windowLabel(DAYS, LOCALE), group: say(LOCALE, `failures.by.${group()}`) })}
       </text>
       <Show when={error()}>
-        <text fg={ctx.theme.text.feedback.warning.base}>{`could not read failures: ${error()}`}</text>
+        <text fg={ctx.theme.text.feedback.warning.base}>{say(LOCALE, "failures.error", { error: error() ?? "" })}</text>
       </Show>
       <Show when={shown()}>
         <text fg={ctx.theme.text.muted}>
-          {`${count(shown()?.failures)} failures of ${count(shown()?.calls)} calls · ${count(shown()?.policy)} policy · ${count(shown()?.aborted)} aborted`}
+          {say(LOCALE, "failures.summary", {
+            failures: count(shown()?.failures, LOCALE),
+            calls: count(shown()?.calls, LOCALE),
+            policy: count(shown()?.policy, LOCALE),
+            aborted: count(shown()?.aborted, LOCALE),
+          })}
         </text>
-        <Show when={clusters().length > 0} fallback={<text fg={ctx.theme.text.muted}>No failures in this window</text>}>
-          <text fg={ctx.theme.text.muted}>{`${row([cell("key", 16), cell("class", 12), cell("n", 5, true), cell("agents / tools", 40)])} · n ${sparkline(clusters().map((c) => c.n))}`}</text>
+        <Show when={clusters().length > 0} fallback={<text fg={ctx.theme.text.muted}>{say(LOCALE, "failures.empty")}</text>}>
+          <text fg={ctx.theme.text.muted}>{`${row([cell(say(LOCALE, "failures.group"), 16), cell(say(LOCALE, "failures.type"), 12), cell(say(LOCALE, "failures.count"), 5, true), cell(say(LOCALE, "failures.who"), 40)])} · ${sparkline(clusters().map((c) => c.n))}`}</text>
           <For each={clusters()}>
             {(cluster) => (
               <box flexDirection="column" flexShrink={0}>
@@ -91,7 +97,7 @@ function FailuresBody(props: { host: WbTuiHost }) {
         </Show>
       </Show>
       <text fg={ctx.theme.text.muted} paddingTop={1}>
-        clusters by class; policy and aborted calls are not failures. Rates are k of n, never a ranking.
+        {say(LOCALE, "failures.foot")}
       </text>
     </box>
   )
@@ -99,6 +105,6 @@ function FailuresBody(props: { host: WbTuiHost }) {
 
 export const wbFailuresTuiTab: WbTuiTab = {
   id: "failures",
-  title: "Failures",
+  title: say(LOCALE, "tab.failures"),
   Body: FailuresBody,
 }
