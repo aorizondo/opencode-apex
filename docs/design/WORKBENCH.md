@@ -1,3 +1,5 @@
+> Internal design notes, not user documentation. Mostly built: the workbench ships, on by default; some lanes were left out. For users: [WORKBENCH.md](../WORKBENCH.md).
+
 # WORKBENCH: opencode-apex as a local workbench
 
 Status: design, 2026-12-20, branch `feat/workbench`. Sources: the research digest

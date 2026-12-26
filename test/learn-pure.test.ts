@@ -145,7 +145,7 @@ check("propuesta ya decidida rechaza", LIB.stageDecision({ ...queued, status: "s
   check("petición de consolidación: el cierre es la última línea, una sola vez", LIB.renderConsolidationRequest("consolidate_x", [], 25).endsWith(`\n${REQUEST_CLOSE}`) && LIB.renderConsolidationRequest("consolidate_x", [], 25).split(REQUEST_CLOSE).length === 2)
   const lib = LIB.renderLibrarianRequest([{ id: "prop_1", type: "lesson", title: "Regla", project: "p", confidence: "high", evidence: "cita", flags: [], body: "b" }])
   check("petición del bibliotecario: el cierre es la última línea, una sola vez", lib.endsWith(`\n${REQUEST_CLOSE}`) && lib.split(REQUEST_CLOSE).length === 2 && !/end turn|zero text/i.test(lib), lib)
-  check("plantilla de entidad con sus secciones en orden", LIB.entityPageTemplate("Antonio\n") === "# Antonio\n\n## facts\n\n## prefers\n\n## avoid\n\n## links\n")
+  check("plantilla de entidad con sus secciones en orden", LIB.entityPageTemplate("Sam\n") === "# Sam\n\n## facts\n\n## prefers\n\n## avoid\n\n## links\n")
   const { mkdtempSync, existsSync, readFileSync, writeFileSync } = await import("node:fs")
   const { tmpdir } = await import("node:os")
   const dir = mkdtempSync(`${tmpdir()}/apex-wiki-`)

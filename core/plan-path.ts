@@ -1,5 +1,5 @@
 /**
- * Planes del modo Plan en la carpeta del proyecto (decisión de Antonio, 2026-12-09: «los planes van en el
+ * Planes del modo Plan en la carpeta del proyecto (decisión del mantenedor, 2026-12-09: «los planes van en el
  * .opencode del proyecto» y «permisos a Plan para escribir en .opencode/plan del proyecto»). OpenCode guarda
  * los planes en `<HOME>/.opencode/plan`: su texto del modo Plan nombra esa carpeta y su permiso `edit` solo
  * deja escribir ahí. Con `plan.projectDir` (true por defecto), en el proyecto distinto de HOME:

@@ -6,7 +6,7 @@
  *   - The first candidate is the one in use. Neither it nor a challenger is proposed on fewer than
  *     `MIN_CONCLUSION_N` attempts (§13 risk 1; canary data does not exist yet, F4).
  *   - A challenger is proposed only when its 80 % interval lies entirely above the first candidate's.
- *   - Proposals are text for Build's note. Nothing is applied: Antonio decides with `apex_swarm_models`
+ *   - Proposals are text for Build's note. Nothing is applied: the maintainer decides with `apex_swarm_models`
  *     action `set`. The structured form (`routeFindings`) feeds the proposals engine (WORKBENCH D10, W12).
  */
 
@@ -93,12 +93,12 @@ export function watchInterval(k: number, n: number, m: number): { lo: number; hi
   return posterior(k, n, m)
 }
 
-/** Note for Build: the proposals, and that they wait for Antonio. Empty if there are none. */
+/** Note for Build: the proposals, and that they wait for the maintainer. Empty if there are none. */
 export function proposalText(proposals: readonly string[], setTool: string): string {
   if (proposals.length === 0) return ""
   return [
     "[apex · swarm] tier proposals from the data (not applied):",
     ...proposals.map((line) => `- ${line}`),
-    `Tell Antonio in one line. Apply only if he approves: ${setTool} action "set" with those tiers.`,
+    `Tell the person in one line. Apply only if they approve: ${setTool} action "set" with those tiers.`,
   ].join("\n")
 }

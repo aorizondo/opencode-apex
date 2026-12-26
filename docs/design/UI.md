@@ -1,3 +1,5 @@
+> Internal design notes, not user documentation. Built: forms and the `apex-ui` RPC ship; the status line below is out of date.
+
 # Design: how apex shows information (text, forms, RPC and interface)
 
 Status: **design, no code** (2026-12-08). None of this is implemented. It is used by
@@ -12,7 +14,7 @@ That the plan, the advisor's notices, related sessions, learning proposals and t
 visible **everywhere OpenCode is used**: TUI, desktop app, web, and sessions on a remote server
 (like opencode2 from the desktop app on another machine).
 
-## Decisions (Antonio, 2026-12-08)
+## Decisions (the maintainer, 2026-12-08)
 
 | Topic | Decision |
 |---|---|
@@ -96,7 +98,7 @@ In the types of `@opencode/plugin` and `@opencode/client` 2.4.3 and in the docum
 | Information | 1. Text | 2. Form | 4. Live state |
 |---|---|---|---|
 | Plan (`PLAN.md`) | `/apex-plan`; one line when the step changes; note on close with pending steps | Approve the plan: steps as `multiselect` (specialist and files in the description); uncheck the ones not wanted | Pill "Plan 2/5 · Migrate schema" with the steps in the menu; `sidebar.content` in the TUI |
-| Parallel clash (`LEARN.md`) | The notice with the session, the resource and the time | "Session X changed solverius/pgsql 2 min ago": continue, wait or see its card | Mark in `session.header` |
+| Parallel clash (`LEARN.md`) | The notice with the session, the resource and the time | "Session X changed acme/pgsql 2 min ago": continue, wait or see its card | Mark in `session.header` |
 | Hints and background | Synthetic message | — | "apex" tab in the side panel |
 | Advisor circuit breaker | One notice per trip | Try again, move to the next model or keep asking me | Pill in `warning` tone |
 | Learning proposals | `/learn pending` | Each proposal with its citation in the description: approve or reject | Panel tab |
@@ -178,7 +180,7 @@ In the types of `@opencode/plugin` and `@opencode/client` 2.4.3 and in the docum
 
 ## History
 
-- **2026-12-08**: first version. Antonio asks what exists for the desktop app and the web, besides
+- **2026-12-08**: first version. The maintainer asks what exists for the desktop app and the web, besides
   the TUI, and proposes using elicitation forms to present information.
 - **2026-12-08 (revision)**: `form.*` events are ephemeral, so apex persists the `formID` and
   reconciles at startup with `session.form.list`/`get`; it is noted that `session.form.*` is only

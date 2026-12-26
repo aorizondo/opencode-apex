@@ -38,12 +38,12 @@ check("edit: escribe en filePath", same(R.footprintOfCall("edit", { filePath: "/
 check("read: lee en path", same(R.footprintOfCall("read", { path: "/p/a.ts" }).reads, ["/p/a.ts"]))
 check("bash: no extrae nada", R.footprintOfCall("bash", { command: "rm -rf /" }).writes.length === 0)
 
-const svc = R.footprintOfCall("bf-easypanel_getService", { projectName: "solverius", serviceName: "pgsql" }, [])
-check("MCP sin extractor: valores de los argumentos con nombre", same(svc.reads, ["solverius/pgsql"]), JSON.stringify(svc))
+const svc = R.footprintOfCall("bf-easypanel_getService", { projectName: "acmeco", serviceName: "pgsql" }, [])
+check("MCP sin extractor: valores de los argumentos con nombre", same(svc.reads, ["acmeco/pgsql"]), JSON.stringify(svc))
 check("MCP: nombre que no modifica → lectura", svc.writes.length === 0)
 
-const mut = R.footprintOfCall("bf-easypanel_restartService", { projectName: "solverius", serviceName: "pgsql" }, [])
-check("MCP: nombre de reinicio → escritura", same(mut.writes, ["solverius/pgsql"]), JSON.stringify(mut))
+const mut = R.footprintOfCall("bf-easypanel_restartService", { projectName: "acmeco", serviceName: "pgsql" }, [])
+check("MCP: nombre de reinicio → escritura", same(mut.writes, ["acmeco/pgsql"]), JSON.stringify(mut))
 
 const ext = R.footprintOfCall("tool_x", { a: "1", b: "2" }, [{ tool: "tool_*", keys: ["b"], mutates: ["tool_*"] }])
 check("extractor: keys y mutates propios", same(ext.writes, ["2"]))
@@ -82,11 +82,11 @@ try {
 console.log("\n## Choques")
 
 const cards = [
-  { rootID: "ses_b", title: "Migración pgsql", hints: { count: 0, hashes: [] }, footprint: { reads: [], writes: [{ resource: "solverius/pgsql", at: NOW - 10 * MIN }] } },
-  { rootID: "ses_c", title: "Vieja", hints: { count: 0, hashes: [] }, footprint: { reads: [], writes: [{ resource: "solverius/pgsql", at: NOW - 90 * MIN }] } },
-  { rootID: "ses_self", title: "Yo", hints: { count: 0, hashes: [] }, footprint: { reads: [], writes: [{ resource: "solverius/pgsql", at: NOW }] } },
+  { rootID: "ses_b", title: "Migración pgsql", hints: { count: 0, hashes: [] }, footprint: { reads: [], writes: [{ resource: "acmeco/pgsql", at: NOW - 10 * MIN }] } },
+  { rootID: "ses_c", title: "Vieja", hints: { count: 0, hashes: [] }, footprint: { reads: [], writes: [{ resource: "acmeco/pgsql", at: NOW - 90 * MIN }] } },
+  { rootID: "ses_self", title: "Yo", hints: { count: 0, hashes: [] }, footprint: { reads: [], writes: [{ resource: "acmeco/pgsql", at: NOW }] } },
 ]
-const conflicts = R.findConflicts(cards, "ses_self", ["solverius/pgsql"], NOW, 30 * MIN)
+const conflicts = R.findConflicts(cards, "ses_self", ["acmeco/pgsql"], NOW, 30 * MIN)
 check("choque: otro árbol dentro de la ventana", conflicts.length === 1 && conflicts[0].rootID === "ses_b", JSON.stringify(conflicts))
 check("choque: fuera de la ventana no cuenta", !conflicts.some((c: { rootID: string }) => c.rootID === "ses_c"))
 check("choque: la propia raíz no cuenta", !conflicts.some((c: { rootID: string }) => c.rootID === "ses_self"))
@@ -98,29 +98,29 @@ console.log("\n## Títulos y grupos")
 check("titleWords: sin acentos, sin palabras cortas ni vacías", same([...R.titleWords("Migración del Postgres")].sort(), ["migracion", "postgres"]))
 check("jaccard idéntico = 1", R.jaccard(R.titleWords("migrar postgres"), R.titleWords("migrar postgres")) === 1)
 check("jaccard sin palabras = 0", R.jaccard(new Set(), R.titleWords("algo")) === 0)
-check("sameGroup: mismo proyecto", R.sameGroup("solverius", "solverius", []))
-check("sameGroup: en el mismo grupo", R.sameGroup("solverius", "opencode-apex", [["solverius", "opencode-apex"]]))
-check("sameGroup: fuera del grupo", !R.sameGroup("solverius", "cliente-x", [["solverius", "opencode-apex"]]))
+check("sameGroup: mismo proyecto", R.sameGroup("acmeco", "acmeco", []))
+check("sameGroup: en el mismo grupo", R.sameGroup("acmeco", "opencode-apex", [["acmeco", "opencode-apex"]]))
+check("sameGroup: fuera del grupo", !R.sameGroup("acmeco", "cliente-x", [["acmeco", "opencode-apex"]]))
 
 // ===========================================================================
 console.log("\n## Relacionadas")
 
 const related = [
-  { rootID: "ses_act", title: "Migrar Hindsight a pgsql", project: "solverius", lastActivityAt: NOW - 5 * MIN, hints: { count: 0, hashes: [] }, footprint: { reads: ["solverius/pgsql"], writes: [] } },
-  { rootID: "ses_old", title: "Revisar pgsql", project: "solverius", lastActivityAt: NOW - 3 * 60 * MIN, hints: { count: 0, hashes: [] }, footprint: { reads: [], writes: [] } },
-  { rootID: "ses_other", title: "Migrar Hindsight a pgsql", project: "cliente-x", lastActivityAt: NOW - 2 * MIN, hints: { count: 0, hashes: [] }, footprint: { reads: ["solverius/pgsql"], writes: [] } },
-  { rootID: "ses_none", title: "Otra cosa", project: "solverius", lastActivityAt: NOW, hints: { count: 0, hashes: [] }, footprint: { reads: [], writes: [] } },
+  { rootID: "ses_act", title: "Migrar Hindsight a pgsql", project: "acmeco", lastActivityAt: NOW - 5 * MIN, hints: { count: 0, hashes: [] }, footprint: { reads: ["acmeco/pgsql"], writes: [] } },
+  { rootID: "ses_old", title: "Revisar pgsql", project: "acmeco", lastActivityAt: NOW - 3 * 60 * MIN, hints: { count: 0, hashes: [] }, footprint: { reads: [], writes: [] } },
+  { rootID: "ses_other", title: "Migrar Hindsight a pgsql", project: "cliente-x", lastActivityAt: NOW - 2 * MIN, hints: { count: 0, hashes: [] }, footprint: { reads: ["acmeco/pgsql"], writes: [] } },
+  { rootID: "ses_none", title: "Otra cosa", project: "acmeco", lastActivityAt: NOW, hints: { count: 0, hashes: [] }, footprint: { reads: [], writes: [] } },
 ]
 const opts = { now: NOW, activeWindowMs: 60 * MIN, similarity: 0.5, maxResults: 3, groups: [] }
-const hits = R.findRelated(related, "ses_self", { resources: ["solverius/pgsql"], title: "Migrar Hindsight a pgsql", project: "solverius" }, opts)
+const hits = R.findRelated(related, "ses_self", { resources: ["acmeco/pgsql"], title: "Migrar Hindsight a pgsql", project: "acmeco" }, opts)
 const ids = hits.map((h: { rootID: string }) => h.rootID)
 check("relacionadas: por recurso y por título", ids.includes("ses_act") && ids.includes("ses_old") === false, JSON.stringify(ids))
 check("relacionadas: activas primero, la más reciente antes", hits[0].rootID === "ses_other" && hits[0].active === true && hits[1].rootID === "ses_act")
 check("relacionadas: fuera del grupo, sin recursos pero con título", hits.some((h: { rootID: string; shared: string[] }) => h.rootID === "ses_other" && h.shared.length === 0))
 check("relacionadas: ninguna sin nada en común", !ids.includes("ses_none"))
-check("relacionadas: tope", R.findRelated(related, "ses_self", { resources: ["solverius/pgsql"], title: "Migrar Hindsight a pgsql", project: "solverius" }, { ...opts, maxResults: 1 }).length === 1)
+check("relacionadas: tope", R.findRelated(related, "ses_self", { resources: ["acmeco/pgsql"], title: "Migrar Hindsight a pgsql", project: "acmeco" }, { ...opts, maxResults: 1 }).length === 1)
 
-const grouped = R.findRelated(related, "ses_self", { resources: ["solverius/pgsql"], project: "solverius" }, { ...opts, groups: [["solverius", "cliente-x"]], similarity: 2 })
+const grouped = R.findRelated(related, "ses_self", { resources: ["acmeco/pgsql"], project: "acmeco" }, { ...opts, groups: [["acmeco", "cliente-x"]], similarity: 2 })
 check("relacionadas: en el grupo comparten recursos", grouped.some((h: { rootID: string; shared: string[] }) => h.rootID === "ses_other" && h.shared.length === 1))
 
 check("clave de relacionadas estable", R.relatedKey(hits) === R.relatedKey([...hits].reverse()))
@@ -146,7 +146,7 @@ check(
   R.safeResource("https://user:pw@api.example.io/v1/items?token=abc#frag") === "https://api.example.io/v1/items",
   R.safeResource("https://user:pw@api.example.io/v1/items?token=abc#frag"),
 )
-check("valor con secreto: el motor de redact lo enmascara", R.safeResource("solverius/SECRET-42", fakeRedact) === "solverius/[REDACTED]")
+check("valor con secreto: el motor de redact lo enmascara", R.safeResource("acmeco/SECRET-42", fakeRedact) === "acmeco/[REDACTED]")
 const fp = R.footprintOfCall(
   "bf-fetch_item",
   { url: "https://u:SECRET-7@host.io/x?key=SECRET-8", projectName: "SECRET-9" },

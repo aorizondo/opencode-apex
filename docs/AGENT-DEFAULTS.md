@@ -1,144 +1,118 @@
-# apex agents — defaults you can replace or extend
+# Agent defaults: prompts, models and permissions
 
-apex defines four kinds of agent: `apex-librarian` (learning), `apex-advisor` (permission decisions),
-the swarm roles (`build`, `plan`, `explore`, …) and an internal deny-all runner. Their prompts, models
-and permissions ship as optimal defaults. You keep control: replace the prompt, append to it, or add
-permission rules. Nothing is locked.
+apex adds agents to OpenCode: the swarm roles (`build`, `plan`, `explore`, `researcher`, `fixer`, `oracle`, `git-ops`,
+`observer`) and hidden helpers (`apex-advisor`, `apex-librarian`, and a few internal ones such as `apex-runner` and the voice
+call's `apex-call`). Their prompts, models and permissions ship with sensible defaults. This page shows how to replace a
+prompt, append to it, or change its permissions. Nothing is locked.
 
-## Replace a prompt: OpenCode's `system`
+## Turn it on or off
 
-Replacing an agent's prompt is OpenCode's job. In `opencode.json`, set the agent's native `system`:
+There is nothing to switch on for the prompts and models: the defaults apply once apex is installed. Only the careful swarm permissions are opt-in.
+
+- Prompt text you add (`agents.<id>.promptAppend`, `swarm.house`) is **unset** by default.
+- The careful permissions of the swarm agents come from `swarm.safeDefaults`, **off** by default. Turn it on with
+  `"swarm": { "safeDefaults": true }`: swarm agents then ask before `external_directory`, destructive shell commands and MCP
+  tools that write. It also fills advisor `timeoutMs` (45000), `conversationMessages` (5), `actions` and
+  `swarm.strictLanes`, only for the keys you did not set. A rule of yours aimed at the thing (`"rm -rf node_modules": "allow"`)
+  wins over it; a blanket `shell: allow` does not. The key is global-only (see
+  [CONFIG.md](CONFIG.md#sensitive-keys-global-sources-only)). More in [SWARM.md](SWARM.md).
+
+## Example
+
+Append a rule to the advisor and a house rule to `build` and `plan` (apex settings):
+
+```jsonc
+{
+  "agents": {
+    "apex-advisor": { "promptAppend": "Answer in English." },
+    "apex-librarian": { "promptAppend": "Keep wiki entries under five lines." }
+  },
+  "swarm": { "house": "Always run the tests before saying a task is done." }
+}
+```
+
+To **replace** a prompt, use OpenCode's own `system` in `opencode.json`:
 
 ```jsonc
 // opencode.json
-"agents": {
-  "build": { "system": "Your complete build prompt. apex's rules are not added." }
+{
+  "agents": {
+    "build": { "system": "Your complete build prompt. apex's rules are not added." }
+  }
 }
 ```
 
-OpenCode V1's `prompt` is still accepted: OpenCode migrates it to `system`. A native `system` replaces the
-prompt apex wrote for that agent, so apex's own rules for it (for example the tool rules and the plan list
-rules of `build` and `plan`) go with it. That is user control.
+## Options
 
-## Append to a prompt: apex's `promptAppend`
+| Where | Key | What it does |
+| --- | --- | --- |
+| OpenCode | `agents.<id>.system` | Replaces the whole prompt. apex's own rules for that agent (for `build` and `plan`: the tool rules and the plan list rules) go with it. OpenCode V1's `prompt` is migrated to `system`. |
+| OpenCode | `agents.<id>.model` | Pins the model. It wins over apex's model, including the swarm's failover. |
+| OpenCode | `agents.<id>.permissions` | Your rules are appended after apex's. The last matching rule wins. |
+| apex | `agents.<id>.promptAppend` | Text added at the end of the agent's system prompt. |
+| apex | `swarm.house` | House text added to `build` and `plan` only. |
+| apex | `advisor.system` | Replaces the advisor's prompt (same as the native `system`). |
 
-Appending is apex's job, and it works with or without a native `system`. In `opencode-apex.jsonc`:
+Order of the appended text for `build` and `plan`: `swarm.house`, then the one-line wiki pointer (only when recall can deliver),
+then `agents.<id>.promptAppend`, each separated by a blank line. Subagents get no house text. All keys:
+[CONFIG.md](CONFIG.md#all-settings).
 
-```jsonc
-// opencode-apex.jsonc
-"agents": {
-  "apex-librarian": { "promptAppend": "Extra house rule for the wiki." },
-  "apex-advisor": { "promptAppend": "Answer in English." },
-  "build": { "promptAppend": "Always answer in English." }
-}
-```
+`promptAppend` goes in as its own system part, at the end, so it survives a native `system` replacement. It also applies to
+compaction and title generation requests. The text is fixed for the life of the process, so the prompt cache prefix does not
+change from request to request. Only `promptAppend` is read inside `agents.<id>` in apex settings; other keys are dropped.
 
-apex adds the text as its own system part, at the END of the agent's system parts, from a `context` hook
-(also `compaction` and `generate`). It is applied AFTER any `system`, so it survives a native replacement.
-The text is fixed for the life of the process, so the prompt cache prefix stays the same from request to
-request. Unknown keys inside `agents.<id>` are dropped. Only `promptAppend` is read.
+## Limits
 
-Two more apex options exist for the advisor and the swarm, and they replace apex's own default prompt:
-`advisor.system` (advisor) is the existing advisor replacement and stays as it was.
-
-## Swarm house text
-
-`swarm.house` is your house text. apex adds it as an append to `build` and `plan`, after any native
-`system`, so it survives a replacement. For `build` and `plan` the order is: `swarm.house`, then
-`agents.<id>.promptAppend`, each separated by a blank line. Subagents get no house text.
-
-## Per agent
-
-| Agent | Default prompt does | Replace | Append |
-|---|---|---|---|
-| `apex-librarian` | Decides learning proposals: create, update, discard. Read-only on the wiki. | native `agents.apex-librarian.system` | `agents.apex-librarian.promptAppend` |
-| `apex-advisor` | Judges permission requests of other sessions: allow or deny. | native `agents.apex-advisor.system` (or `advisor.system`) | `agents.apex-advisor.promptAppend` |
-| swarm roles | Role instructions. `build` and `plan` also get apex's tool rules and plan list rules. | native `agents.<role>.system` | `agents.<role>.promptAppend`, after `swarm.house` for `build` and `plan` |
+- **A rule that widens a hidden agent needs the guard.** The guard's built-in rules lower an incoming `allow` to `deny`
+  for `apex-advisor` and `apex-librarian`, because OpenCode adds your global top-level `permissions` to every agent after
+  apex's. A native `agents.<id>.permissions` allow or a global `shell: allow` does not widen them while the guard is on. Write
+  a `guard.agents.<id>` allow rule. See [GUARD.md](GUARD.md#built-in-rules).
+- **Replacing a prompt removes apex's rules for that agent.** That is your choice, but the agent may then ignore apex tools.
+- **Prompt edits are seen after a restart.** apex reads the effective agent once per instance, as with any `opencode.json`
+  change.
+- **Changing the effective prompt rotates the helper sessions.** The advisor and librarian sessions are replaced when the
+  `system` or the `promptAppend` text changes.
+- **Swarm roles are not hidden agents.** They do not use the hidden-agent hook or the toolset modes below.
+- **A pinned native `model` beats apex's model choice** for that agent.
 
 ## Permission merge
 
-apex's rules come first. Your native `agents.<id>.permissions` rules are appended after them. OpenCode
-uses the last matching rule, so your rules can override anything apex sets in OpenCode's own rule list.
-
-With the guard in `enforce` mode (the default since 2.1), the hidden agents have one more layer: the guard's
-built-in rules for `apex-advisor` and `apex-librarian` lower an incoming `allow` to `deny` for everything outside
-their small allowlist. OpenCode also adds your GLOBAL top-level `permissions` rules to every agent after apex's, so
-a global `shell: allow` or `edit: allow` would otherwise reach these agents. To widen a hidden agent you need a
-`guard.agents.<id>` allow rule (see [GUARD.md](GUARD.md)): a native `agents.<id>.permissions` allow or a global
-allow is not enough while the guard is on.
+apex's rules come first. Your native `agents.<id>.permissions` rules are appended after them. OpenCode uses the last matching
+rule, so your rules can override anything apex sets in OpenCode's own rule list. The guard adds one more layer for the hidden
+agents, described in the first limit above.
 
 ## Hidden agents: how an `ask` is decided
 
-`apex-librarian` and `apex-advisor` run in hidden sessions. Nobody can answer an `ask` there, so apex
-decides every `ask` they get (`core/hidden-agent.ts`, `permission.evaluate` hook):
+`apex-librarian` and `apex-advisor` run in hidden sessions, where nobody can answer an `ask`. So apex decides every `ask` they
+get, in the `permission.evaluate` hook:
 
-- A `deny` from a guard rule is never touched. A forced `ask` (an explicit guard rule, `core/forced-ask.ts`)
-  always resolves to `deny`, even if the allowlist would cover it.
-- The request matches that agent's apex allowlist → `allow`. The librarian's list is `execute`, its
-  decision tools, and `read`/`glob`/`grep`/`list`/`external_directory` under the wiki root. The advisor's
-  list is `execute` and its decision and answer tools.
-- Anything else → `deny`.
+- A `deny` from a guard rule is never touched. An `ask` forced by an explicit guard rule always resolves to `deny`.
+- The request matches the agent's allowlist: `allow`. The librarian's list is `execute`, its decision tools, and
+  `read`, `glob`, `grep`, `list`, `external_directory` under the wiki folder. The advisor's list is `execute` and its decision
+  and answer tools.
+- Anything else: `deny`.
 - Every decision is logged with its reason (`[apex.hidden] …`).
 
-So: `allow` grants, `deny` blocks, and `ask` means "apex decides". With the guard off, a user `allow` reaches
-the hook as `allow` and is left alone. With the guard on (enforce), the guard runs first and its built-in rules
-lower an `allow` that is outside the agent's allowlist to `deny`, so a native or global allow does not widen a
-hidden agent: write a `guard.agents.<id>` allow instead. A user `deny` never reaches the hook. The hook also
-works with `modules.guard` off, and it only touches what is still `ask`.
+A user `deny` never reaches the hook. With the guard in `enforce`, the guard runs first. The hook also works with
+`modules.guard` off, and it only touches what is still `ask`.
 
 ## Toolset mode: strip or zen-safe
 
 Each hidden agent has a mode:
 
-- `strip` (default, cheapest): `*` deny, then apex's allows. Native tools outside the allows leave the toolset.
-- `zen-safe`: `*` deny, then every native tool as an `ask`, then apex's allows. No native tool is denied in
-  config, so the free OpenCode Zen tier still accepts the agent. The hook above decides each `ask`.
-  Used when a free OpenCode Zen model (provider `opencode`, input and output cost 0 in the catalog) runs
-  the agent.
+- **`strip`** (default, cheapest): `*` deny, then apex's allows. Native tools outside the allows leave the toolset.
+- **`zen-safe`**: `*` deny, then every native tool as an `ask`, then apex's allows. No native tool is denied in config, so the
+  free OpenCode Zen models still accept the agent (see [GUARD.md](GUARD.md#why-not-just-write-deny-rules-in-the-config)).
+  The hook above decides each `ask`.
 
-The mode follows the model the hidden session ACTUALLY runs on:
+The mode follows the model the hidden session actually runs on: `zen-safe` when it is a free Zen model (provider `opencode`,
+input and output cost 0 in the catalog), otherwise `strip`. A model outside the catalog, or a Zen model with no known price,
+stays in `strip`. With several advisor sessions, `zen-safe` wins while any of them runs a free Zen model. A note about a
+session expires after 30 minutes without a request. The librarian never switches model, so it uses its agent's effective
+model (apex's `model` option or a native `agents.apex-librarian.model`).
 
-- **Advisor.** The advisor's sessions change model with `switchModel` (`applyAdvisorModel`). apex records
-  the requested model BEFORE switching and sets the mode first, so a free Zen model gets `zen-safe`
-  before its first prompt. If the switch fails, the record is undone. With several advisor sessions,
-  `zen-safe` wins while any of them runs a free Zen model. The mode goes back to `strip` once none does.
-  A session's record is renewed on every request, removed when its advisor session rotates or is deleted
-  (then the mode is reconciled), and dropped after 30 minutes without a request as a backstop.
-- **Librarian.** It never switches model (no fallback in `learn`), so it runs on its agent's effective
-  model: the `model` option of apex, or a native `agents.apex-librarian.model`.
+A mode change rewrites the agent's permissions and reloads agents once per plugin instance.
 
-A mode change rewrites the agent's permissions and calls `ctx.agent.reload()`, once per plugin instance.
-No change, no reload. A Zen model with no known price, or a model outside the catalog, stays in `strip`.
-An empty or failed model catalog is not cached, so the next reconcile reads it again.
-
-Cost of `zen-safe`: it puts the native tool schemas back in the toolset. Measured on OpenCode 2.4.5: the 28
-native tools come to about 28k characters of tool schema and description (roughly 7k tokens, chars/4).
-`zen-safe` adds about 25 of them (about 25k characters, roughly 6k tokens) per model call. The `strip`
-default adds none of it. The native tool list is a constant (`core/native-tools.ts`); a warning is logged
-when OpenCode stops listing one of them.
-
-## Reading the effective agent once
-
-On the first session ensure of each instance, apex reads the agent with `ctx.agent.get` (after the native
-merge): the effective `system` and `model`, plus the model catalog. Later ensures use that cached result, so
-the hot path makes no calls. A native edit is seen when the server restarts, as with any opencode.json change.
-
-Measured on OpenCode 2.4.5 without any `agents` config: `ctx.agent.get("apex-librarian").system` equals byte
-for byte what apex writes. See the CHANGELOG for the one-time session rotation this causes on upgrade.
-
-## Model pinning
-
-A native `model` in `agents.<id>` (opencode.json) is the user's pin. It wins over apex's model, including
-the swarm's failover: apex still switches a role's model, but a pinned native model keeps the user's
-choice. This is deliberate user control.
-
-## Session rotation
-
-The librarian and advisor sessions rotate when the effective prompt changes. The effective prompt is the
-`system` (native or apex's) followed by the `promptAppend` text, so an edit to either rotates the session.
-A native `agents.<id>.system` edit rotates them at restart.
-
-## Not yet done
-
-- Swarm roles do not use the hidden-agent hook or the toolset modes (they are not hidden).
-- An advisor session that never goes through `applyAdvisorModel` (none today) would not be counted.
+**Cost of `zen-safe`:** it puts the native tool schemas back. OpenCode lists 28 native tools; `zen-safe` adds about 25 of them,
+about 25 000 characters (roughly 6 000 tokens) per model call. `strip` adds none. apex logs a warning when OpenCode stops listing
+one of the tools it knows.

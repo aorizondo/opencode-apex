@@ -426,6 +426,9 @@ export function createCallManager(deps: CallDeps): CallManager {
     deps.trace?.(`event:${event.kind}`)
     call.lastEvent = deps.now()
     const protocol = call.target.protocol
+    // GPT-Live has no "response started": the first sound or word after the person spoke is it.
+    if (protocol === "openai-live" && call.state.phase === "hearing" && (event.kind === "audio" || event.kind === "assistant-text"))
+      call.state = reduce({ ...call.state, phase: "thinking" }, { kind: "response-started" }, deps.now())
     switch (event.kind) {
       case "created":
         // Realtime: the session is configured once it exists (the voice route must come before any audio).
@@ -445,7 +448,8 @@ export function createCallManager(deps: CallDeps): CallManager {
           call.playUntil = 0
           deps.trace?.("flush")
         }
-        call.dropping = true
+        // GPT-Live stops its own answer when the person speaks and never says when the next one starts, so nothing is dropped there.
+        call.dropping = protocol !== "openai-live"
         break
       case "response-started":
         call.dropping = false

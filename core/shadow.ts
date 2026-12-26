@@ -1,5 +1,5 @@
 /**
- * Notas en la sombra (decisión de Antonio, 2026-12-09): los mensajes automáticos de apex al modelo
+ * Notas en la sombra (decisión del mantenedor, 2026-12-09): los mensajes automáticos de apex al modelo
  * ([apex·memory], [apex · plan], pistas…) no se contestan ni se mencionan. Una nota nunca corta el
  * trabajo: el modelo la atiende en silencio y sigue donde estaba (otro input → lo atiende; trabajo
  * pendiente → lo termina y da su respuesta final de siempre). OpenCode 2.4 no deja que un plugin
