@@ -345,7 +345,7 @@ export function attachSettings(ctx: WindowCtx): void {
   function staged() {
     const texts = new Map<string, string>()
     for (const [path, editor] of editors) texts.set(path, editor.Text())
-    return stagedChanges(rows, picks, texts, entries)
+    return stagedChanges(rows, picks, texts, entries, locale())
   }
 
   // --- Writes ------------------------------------------------------------------------------------------------------
@@ -379,7 +379,7 @@ export function attachSettings(ctx: WindowCtx): void {
     touch()
     const reply = await rpc("settings.set", { scope, changes: now.changes, ...(createOk ? { createEntry: true } : {}) })
     busy = false
-    const outcome = outcomeOf(reply, restartNeededFor(rows, now.changes.map((change) => change.path)))
+    const outcome = outcomeOf(reply, restartNeededFor(rows, now.changes.map((change) => change.path)), locale())
     if (outcome.kind === "review") {
       const nonce = nonceOf(reply)
       if (!nonce) return fail(say("noConfirm"))
@@ -400,7 +400,7 @@ export function attachSettings(ctx: WindowCtx): void {
       return fail(say("expired"))
     }
     const reply = await rpc("settings.confirm", { pendingID: current.pendingID, nonce: current.nonce })
-    const outcome = outcomeOf(reply, restartNeededFor(rows, current.paths))
+    const outcome = outcomeOf(reply, restartNeededFor(rows, current.paths), locale())
     // A retryable failure leaves the change pending in the backend, so the card stays open for another Confirm.
     if (outcome.kind === "error" && isRetryable(outcome.code)) return report(outcome)
     review = undefined
@@ -827,7 +827,7 @@ export function attachSettings(ctx: WindowCtx): void {
 
   function saveEntry(row: SettingRow): void {
     const key = entryEdit?.key ?? [nameEditor.Text()]
-    const draft = keyedChangeFor(row.path, key, entryEditor.Text())
+    const draft = keyedChangeFor(row.path, key, entryEditor.Text(), locale())
     if (!draft.ok) return fail(draft.message)
     stageEntry(row, draft.change.key ?? key, (draft.change.value as string | null) ?? null)
   }

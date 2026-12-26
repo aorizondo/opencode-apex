@@ -15,6 +15,7 @@
 import { createSignal, For, Show } from "solid-js"
 import type { Plugin } from "@opencode/plugin/tui"
 import { TextAttributes } from "@opentui/core"
+import { sayCount } from "../gui/i18n.js"
 import { UI_RPC_DEFINITION } from "../rpc-ui.js"
 import {
   changeFor,
@@ -24,19 +25,20 @@ import {
   isRpcUnavailable,
   keyedChangeFor,
   listItems,
-  localeOf,
   helpOf,
   type ListItem,
-  MODULE_UI_NOTICE,
   moveCursor,
   nonceOf,
   outcomeOf,
   restartNeededFor,
   rowLine,
+  titleOf,
+  word,
   type SettingRow,
   type SettingsScope,
   type WriteOutcome,
 } from "../gui/settings-model.js"
+import { LOCALE, say } from "./tui-text.js"
 
 type Context = Plugin.Context
 type Reply = Record<string, unknown>
@@ -45,11 +47,6 @@ type ReviewOutcome = Extract<WriteOutcome, { kind: "review" }>
 /** The router page's name (`ui.router.navigate({ type: "plugin", name })`). */
 const PAGE = "apex.settings"
 
-/** The terminal reads the environment language: Spanish for es, else English. */
-const LOCALE = localeOf(process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG)
-
-/** Placeholder of a secret's reference prompt. */
-const REFERENCE_HINT = "env:NAME, {env:NAME}, ${NAME}, file:PATH or {file:PATH}"
 
 /** An RPC reply as a plain object. A rejected call becomes `{ error, code }`, never a throw. */
 function reply(promise: unknown): Promise<Reply> {
@@ -92,7 +89,7 @@ export function setupSettings(ctx: Context): () => void {
       const failure = errorOf(out)
       if (failure) {
         setRows([])
-        setLoadError(isRpcUnavailable(out) ? MODULE_UI_NOTICE : failure.message)
+        setLoadError(isRpcUnavailable(out) ? word(LOCALE, "moduleUi") : failure.message)
         return
       }
       setLoadError(undefined)
@@ -113,17 +110,17 @@ export function setupSettings(ctx: Context): () => void {
     /** The confirm dialog of a sensitive change. Confirm sends the nonce; a retryable failure asks again. */
     const confirmFlow = async (pending: ReviewOutcome, nonce: string): Promise<void> => {
       const sure = await ctx.ui.dialog.confirm({
-        title: "Confirm the change",
-        message: `${pending.lines.join("\n")}\n\nNothing is written until you confirm.`,
-        label: { confirm: "Confirm", cancel: "Cancel" },
+        title: say(LOCALE, "settings.confirmTitle"),
+        message: `${pending.lines.join("\n")}\n\n${say(LOCALE, "settings.confirmNote")}`,
+        label: { confirm: say(LOCALE, "settings.confirm"), cancel: say(LOCALE, "settings.cancel") },
       })
       if (sure !== true) {
         await reply(apex()["settings.cancel"]({ pendingID: pending.pendingID }, { location: ctx.location }))
-        return show("Change cancelled.")
+        return show(say(LOCALE, "settings.cancelled"))
       }
-      if (Date.now() >= pending.expiresAt) return show("The pending change expired: change the value again.", "warning")
+      if (Date.now() >= pending.expiresAt) return show(say(LOCALE, "settings.expired"), "warning")
       const out = await reply(apex()["settings.confirm"]({ pendingID: pending.pendingID, nonce }, { location: ctx.location }))
-      const outcome = outcomeOf(out, restartNeededFor(rows(), pending.paths))
+      const outcome = outcomeOf(out, restartNeededFor(rows(), pending.paths), LOCALE)
       if (outcome.kind === "error" && isRetryable(outcome.code)) {
         show(outcome.message, "warning")
         return confirmFlow(pending, nonce)
@@ -133,10 +130,10 @@ export function setupSettings(ctx: Context): () => void {
 
     /** Settles a settings.set reply: a finished write, a sensitive change to confirm, or a failure. */
     const settle = async (row: SettingRow, out: Reply): Promise<void> => {
-      const outcome = outcomeOf(out, restartNeededFor(rows(), [row.path]))
+      const outcome = outcomeOf(out, restartNeededFor(rows(), [row.path]), LOCALE)
       if (outcome.kind === "review") {
         const nonce = nonceOf(out)
-        if (!nonce) return show("The change could not be confirmed: nothing was written.", "warning")
+        if (!nonce) return show(say(LOCALE, "settings.notConfirmed"), "warning")
         return confirmFlow(outcome, nonce)
       }
       report(outcome)
@@ -150,10 +147,10 @@ export function setupSettings(ctx: Context): () => void {
     /** Edits the key: a choice or a text draft through a dialog; a keyed secret one entry at a time. */
     const edit = async (row: SettingRow): Promise<void> => {
       const kind = editKindOf(row, scope())
-      if (kind.kind === "readonly") return show(`${row.path} is read-only: ${kind.reason}`, "warning")
+      if (kind.kind === "readonly") return show(say(LOCALE, "settings.readOnly", { title: titleOf(row.path, LOCALE), reason: kind.reason }), "warning")
       if (kind.kind === "choice") {
         const picked = await ctx.ui.dialog.select<unknown>({
-          title: row.path,
+          title: titleOf(row.path, LOCALE),
           options: kind.options.map((option) => ({ title: option.title, value: option.value })),
         })
         if (picked === undefined) return
@@ -161,25 +158,25 @@ export function setupSettings(ctx: Context): () => void {
       }
       if (kind.kind === "text") {
         const text = await ctx.ui.dialog.prompt({
-          title: row.path,
-          description: `${row.description}\n${kind.placeholder}`,
+          title: titleOf(row.path, LOCALE),
+          description: `${helpOf(row, LOCALE)}\n${kind.placeholder}`,
           value: kind.value,
         })
         if (text === undefined) return
-        const draft = changeFor(row, text)
+        const draft = changeFor(row, text, LOCALE)
         if (!draft.ok) return show(draft.message, "warning")
         return save(row, draft.change)
       }
       const entries = kind.entries
       const pick = await ctx.ui.dialog.select<number>({
-        title: `${row.path} · entries`,
+        title: say(LOCALE, "settings.entriesTitle", { title: titleOf(row.path, LOCALE) }),
         options: [
           ...entries.map((entry, index) => ({
             title: entry.label,
             value: index,
-            description: entry.kind === "literal" ? "literal: replace it with a reference" : (entry.reference ?? "reference"),
+            description: entry.kind === "literal" ? say(LOCALE, "settings.entryPlain") : (entry.reference ?? say(LOCALE, "settings.entryRef")),
           })),
-          { title: "+ add entry", value: -1 },
+          { title: say(LOCALE, "settings.addEntry"), value: -1 },
         ],
       })
       if (pick === undefined) return
@@ -188,26 +185,26 @@ export function setupSettings(ctx: Context): () => void {
       if (existing) {
         key = existing.key
       } else {
-        const name = await ctx.ui.dialog.prompt({ title: `${row.path} · name`, description: "header or variable name" })
+        const name = await ctx.ui.dialog.prompt({ title: say(LOCALE, "settings.nameTitle", { title: titleOf(row.path, LOCALE) }), description: say(LOCALE, "settings.nameHelp") })
         if (name === undefined) return
         key = [name]
       }
       const text = await ctx.ui.dialog.prompt({
-        title: `${row.path} · ${key.join(" · ")}`,
-        description: "a reference, or empty to remove it",
-        placeholder: REFERENCE_HINT,
+        title: `${titleOf(row.path, LOCALE)} · ${key.join(" · ")}`,
+        description: say(LOCALE, "settings.refHelp"),
+        placeholder: say(LOCALE, "settings.refHint"),
         value: existing?.reference ?? "",
       })
       if (text === undefined) return
-      const draft = keyedChangeFor(row.path, key, text)
+      const draft = keyedChangeFor(row.path, key, text, LOCALE)
       if (!draft.ok) return show(draft.message, "warning")
       return save(row, draft.change)
     }
 
     const askFilter = async () => {
       const text = await ctx.ui.dialog.prompt({
-        title: "Filter keys",
-        description: "Every word must match a key's title, help, name, group or choices. Empty clears it.",
+        title: say(LOCALE, "settings.filter"),
+        description: say(LOCALE, "settings.filterHelp"),
         value: filter(),
       })
       if (text === undefined) return
@@ -226,22 +223,22 @@ export function setupSettings(ctx: Context): () => void {
     ctx.keymap.layer(() => ({
       mode: "global",
       commands: [
-        { bind: "up", title: "Previous key", run: () => setCursor(moveCursor(items(), active(), -1)) },
-        { bind: "k", title: "Previous key", run: () => setCursor(moveCursor(items(), active(), -1)) },
-        { bind: "down", title: "Next key", run: () => setCursor(moveCursor(items(), active(), 1)) },
-        { bind: "j", title: "Next key", run: () => setCursor(moveCursor(items(), active(), 1)) },
+        { bind: "up", title: say(LOCALE, "settings.prev"), run: () => setCursor(moveCursor(items(), active(), -1)) },
+        { bind: "k", title: say(LOCALE, "settings.prev"), run: () => setCursor(moveCursor(items(), active(), -1)) },
+        { bind: "down", title: say(LOCALE, "settings.next"), run: () => setCursor(moveCursor(items(), active(), 1)) },
+        { bind: "j", title: say(LOCALE, "settings.next"), run: () => setCursor(moveCursor(items(), active(), 1)) },
         {
           bind: "return",
-          title: "Edit key",
+          title: say(LOCALE, "settings.edit"),
           run: () => {
             const row = selected()
             if (row) void edit(row)
           },
         },
-        { bind: "/", title: "Filter keys", run: () => void askFilter() },
+        { bind: "/", title: say(LOCALE, "settings.filter"), run: () => void askFilter() },
         {
           bind: "c",
-          title: "Clear filter",
+          title: say(LOCALE, "settings.clearFilter"),
           run: () => {
             setFilter("")
             setCursor(moveCursor(items(), undefined, 1))
@@ -249,15 +246,15 @@ export function setupSettings(ctx: Context): () => void {
         },
         {
           bind: "d",
-          title: "Only changed",
+          title: say(LOCALE, "settings.onlyChanged"),
           run: () => {
             setOnlyChanged(!onlyChanged())
             setCursor(moveCursor(items(), undefined, 1))
           },
         },
-        { bind: "s", title: "Switch scope", run: () => switchScope() },
-        { bind: "r", title: "Reload", run: () => void load() },
-        { bind: "escape", title: "Back", run: () => ctx.ui.router.navigate({ type: "home" }) },
+        { bind: "s", title: say(LOCALE, "settings.scope"), run: () => switchScope() },
+        { bind: "r", title: say(LOCALE, "settings.reload"), run: () => void load() },
+        { bind: "escape", title: say(LOCALE, "settings.back"), run: () => ctx.ui.router.navigate({ type: "home" }) },
       ],
     }))
 
@@ -266,7 +263,13 @@ export function setupSettings(ctx: Context): () => void {
     return (
       <box flexDirection="column" flexGrow={1} minHeight={0} paddingLeft={2} paddingRight={2} paddingTop={1}>
         <text fg={ctx.theme.text.base} attributes={TextAttributes.BOLD}>
-          {`apex settings · ${scope()}${filter() === "" ? "" : ` · filter: ${filter()}`}${onlyChanged() ? " · only changed" : ""} · ${rows().length} keys`}
+          {[
+            say(LOCALE, "settings.title"),
+            word(LOCALE, scope()),
+            ...(filter() === "" ? [] : [say(LOCALE, "settings.filterTag", { filter: filter() })]),
+            ...(onlyChanged() ? [say(LOCALE, "settings.onlyChangedTag")] : []),
+            sayCount(say, LOCALE, "settings.count", rows().length),
+          ].join(" · ")}
         </text>
         <Show when={loadError()}>
           <text fg={ctx.theme.text.feedback.warning.base}>{loadError()}</text>
@@ -290,7 +293,7 @@ export function setupSettings(ctx: Context): () => void {
         </scrollbox>
         <Show when={selected()}>
           <text fg={ctx.theme.text.muted} flexShrink={0}>
-            {`${selected() ? helpOf(selected()!, LOCALE) : ""}${selected()?.requiresRestart ? " · restart the OpenCode service" : ""}`}
+            {`${selected() ? helpOf(selected()!, LOCALE) : ""}${selected()?.requiresRestart ? ` · ${word(LOCALE, "restartNote")}` : ""}`}
           </text>
         </Show>
         <Show when={notice()}>
@@ -299,7 +302,7 @@ export function setupSettings(ctx: Context): () => void {
           </text>
         </Show>
         <text fg={ctx.theme.text.muted} flexShrink={0} paddingTop={1}>
-          ↑↓ key · enter edit · / filter · c clear · d only changed · s scope · r reload · esc back
+          {say(LOCALE, "settings.hint")}
         </text>
       </box>
     )
@@ -311,7 +314,7 @@ export function setupSettings(ctx: Context): () => void {
     commands: [
       {
         id: "apex-tui-settings.open",
-        title: "apex: settings",
+        title: say(LOCALE, "cmd.settings"),
         group: "apex",
         palette: true,
         slash: { name: "apex-settings" },
@@ -320,9 +323,9 @@ export function setupSettings(ctx: Context): () => void {
           void Promise.resolve(apex()["workbench.status"]({}, { location: ctx.location }))
             .then((out) => {
               if ((out as { enabled?: unknown }).enabled === true) ctx.ui.router.navigate({ type: "plugin", name: PAGE })
-              else ctx.ui.toast.show({ message: "/apex-settings is experimental: set workbench.enabled to true", variant: "warning" })
+              else ctx.ui.toast.show({ message: say(LOCALE, "settings.experimental"), variant: "warning" })
             })
-            .catch(() => ctx.ui.toast.show({ message: "/apex-settings: the apex server did not answer", variant: "warning" })),
+            .catch(() => ctx.ui.toast.show({ message: say(LOCALE, "settings.noAnswer"), variant: "warning" })),
       },
     ],
   }))

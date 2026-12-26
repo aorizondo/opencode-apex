@@ -201,8 +201,8 @@ export function badgeFor(origin: string | undefined): Badge {
 }
 
 /** `overridden by <file> (deprecated)` when a deprecated file wins over another source of this key. */
-export function overrideNote(row: Pick<SettingRow, "overriddenBy">): string | undefined {
-  return row.overriddenBy ? `overridden by ${row.overriddenBy} (deprecated)` : undefined
+export function overrideNote(row: Pick<SettingRow, "overriddenBy">, locale: Locale = "en"): string | undefined {
+  return row.overriddenBy ? word(locale, "overriddenBy", { file: row.overriddenBy }) : undefined
 }
 
 /** Which scope the "move to opencode.json" action migrates: the project file or the global one. */
@@ -249,13 +249,13 @@ export type ReferenceCheck = { kind: "clear" } | { kind: "reference" } | { kind:
  * auth scheme (`Bearer `, `Basic `, `Token `). Empty clears the key. Anything else is a literal and is refused here
  * too. The pattern is the backend's own (core/settings-reference.ts, copied above).
  */
-export function classifyReference(text: string): ReferenceCheck {
+export function classifyReference(text: string, locale: Locale = "en"): ReferenceCheck {
   const trimmed = text.trim()
   if (trimmed === "") return { kind: "clear" }
   if (isReferenceText(trimmed)) return { kind: "reference" }
   return {
     kind: "invalid",
-    message: "references only: env:NAME, {env:NAME}, ${NAME}, file:PATH or {file:PATH}, optionally after Bearer, Basic or Token",
+    message: word(locale, "errReference"),
   }
 }
 
@@ -265,10 +265,10 @@ const fail = (message: string): Parsed => ({ ok: false, message })
 const ok = (value: unknown): Parsed => ({ ok: true, value })
 
 /** Turns the text of a row's input into the value settings.set takes. Empty means reset to the default (null). */
-export function parseDraft(row: Pick<SettingRow, "type" | "values" | "min" | "max" | "secret">, text: string): Parsed {
+export function parseDraft(row: Pick<SettingRow, "type" | "values" | "min" | "max" | "secret">, text: string, locale: Locale = "en"): Parsed {
   const trimmed = text.trim()
   if (row.secret) {
-    const check = classifyReference(trimmed)
+    const check = classifyReference(trimmed, locale)
     if (check.kind === "invalid") return fail(check.message)
     return ok(check.kind === "clear" ? null : trimmed)
   }
@@ -276,54 +276,54 @@ export function parseDraft(row: Pick<SettingRow, "type" | "values" | "min" | "ma
   switch (row.type) {
     case "number": {
       const n = Number(trimmed)
-      if (!Number.isFinite(n)) return fail("not a number")
-      if (row.min !== undefined && n < row.min) return fail(`minimum ${row.min}`)
-      if (row.max !== undefined && n > row.max) return fail(`maximum ${row.max}`)
+      if (!Number.isFinite(n)) return fail(word(locale, "errNumber"))
+      if (row.min !== undefined && n < row.min) return fail(word(locale, "errMin", { v: row.min }))
+      if (row.max !== undefined && n > row.max) return fail(word(locale, "errMax", { v: row.max }))
       return ok(n)
     }
     case "enum":
-      return row.values?.includes(trimmed) ? ok(trimmed) : fail(`one of ${(row.values ?? []).join(", ")}`)
+      return row.values?.includes(trimmed) ? ok(trimmed) : fail(word(locale, "errOneOf", { list: (row.values ?? []).join(", ") }))
     case "string":
       return ok(trimmed)
     case "array": {
-      if (trimmed.startsWith("[") || trimmed.startsWith("{")) return parseJson(trimmed, "array", Array.isArray)
+      if (trimmed.startsWith("[") || trimmed.startsWith("{")) return parseJson(trimmed, "wantArray", Array.isArray, locale)
       return ok(trimmed.split(",").map((item) => item.trim()).filter((item) => item !== ""))
     }
     case "record":
-      return parseJson(trimmed, "object", (value) => typeof value === "object" && value !== null && !Array.isArray(value))
+      return parseJson(trimmed, "wantObject", (value) => typeof value === "object" && value !== null && !Array.isArray(value), locale)
     case "union":
-      return trimmed.startsWith("[") || trimmed.startsWith("{") ? parseJson(trimmed, "JSON", () => true) : ok(trimmed)
+      return trimmed.startsWith("[") || trimmed.startsWith("{") ? parseJson(trimmed, "wantJson", () => true, locale) : ok(trimmed)
     default:
-      return fail("boolean rows use a switch")
+      return fail(word(locale, "errBoolean"))
   }
 }
 
-function parseJson(text: string, want: string, accept: (value: unknown) => boolean): Parsed {
+function parseJson(text: string, want: "wantArray" | "wantObject" | "wantJson", accept: (value: unknown) => boolean, locale: Locale): Parsed {
   try {
     const value: unknown = JSON.parse(text)
-    return accept(value) ? ok(value) : fail(`expected a JSON ${want}`)
+    return accept(value) ? ok(value) : fail(word(locale, "errJson", { want: word(locale, want) }))
   } catch {
-    return fail(`expected a JSON ${want}`)
+    return fail(word(locale, "errJson", { want: word(locale, want) }))
   }
 }
 
 /** Short text for a secret key's summary, as settings.get returns it. Never a value. */
-export function secretSummary(value: unknown): string {
-  if (!value || typeof value !== "object") return "not set"
+export function secretSummary(value: unknown, locale: Locale = "en"): string {
+  if (!value || typeof value !== "object") return word(locale, "notSet")
   const summary = value as {
     kind?: string
     reference?: string
     entries?: { path: string; kind: string; reference?: string }[]
   }
   if (Array.isArray(summary.entries)) {
-    if (summary.entries.length === 0) return "not set"
+    if (summary.entries.length === 0) return word(locale, "notSet")
     return summary.entries
-      .map((entry) => `${entry.path}: ${entry.kind === "literal" ? "literal, replace with a reference" : (entry.reference ?? entry.kind)}`)
+      .map((entry) => `${entry.path}: ${entry.kind === "literal" ? word(locale, "secretLiteralEntry") : (entry.reference ?? entry.kind)}`)
       .join("; ")
   }
-  if (summary.kind === "literal") return "literal value present: replace it with a reference"
-  if (summary.kind === "reference") return `reference: ${summary.reference ?? ""}`
-  return "not set"
+  if (summary.kind === "literal") return word(locale, "secretLiteral")
+  if (summary.kind === "reference") return word(locale, "secretReference", { ref: summary.reference ?? "" })
+  return word(locale, "notSet")
 }
 
 export interface SecretEntry {
@@ -362,10 +362,10 @@ export function entryChange(path: string, key: readonly string[], text: string):
 }
 
 /** Text for the result of settings.set / confirm / migrate: where the change takes effect. */
-export function appliesNote(applies: string | undefined): string {
-  if (applies === "reload") return "applies by itself"
-  if (applies === "command") return "run opencode reload"
-  if (applies === "restart") return "restart the OpenCode service"
+export function appliesNote(applies: string | undefined, locale: Locale = "en"): string {
+  if (applies === "reload") return word(locale, "noteReload")
+  if (applies === "command") return word(locale, "noteCommand")
+  if (applies === "restart") return word(locale, "noteRestart")
   return ""
 }
 
@@ -593,14 +593,14 @@ export function moveCursor(items: readonly ListItem[], current: string | undefin
 }
 
 /** The value a key shows now: its effective value, or its default. A secret shows its summary, never a value. */
-export function shownValue(row: Pick<SettingRow, "value" | "default" | "secret">): string {
-  return row.secret ? secretSummary(row.value) : draftOf(row)
+export function shownValue(row: Pick<SettingRow, "value" | "default" | "secret">, locale: Locale = "en"): string {
+  return row.secret ? secretSummary(row.value, locale) : draftOf(row)
 }
 
 /** One line for a key in the TUI list: title, key, shown value, where it is set, and the read-only and restart marks. */
 export function rowLine(row: SettingRow, locale: Locale = "en"): string {
-  const marks = [badgeFor(row.origin).label, row.readOnly ? "read-only" : "", row.requiresRestart ? "restart" : "", isRetired(row.path) ? "retired" : ""]
-  return [titleOf(row.path, locale), `${row.path} = ${shownValue(row) || "(empty)"}`, ...marks.filter((mark) => mark !== "")].join("  ·  ")
+  const marks = [badgeText(row.origin, locale), row.readOnly ? word(locale, "readOnly") : "", row.requiresRestart ? word(locale, "restart") : "", isRetired(row.path) ? word(locale, "retired") : ""]
+  return [titleOf(row.path, locale), `${row.path} = ${shownValue(row, locale) || `(${word(locale, "empty")})`}`, ...marks.filter((mark) => mark !== "")].join("  ·  ")
 }
 
 export interface ChoiceOption {
@@ -655,8 +655,8 @@ export type ChangeDraft =
   | { readonly ok: false; readonly message: string }
 
 /** The change for text typed into a key, parsed as the key's type. Secret keys take references only. */
-export function changeFor(row: SettingRow, text: string): ChangeDraft {
-  const parsed = parseDraft(row, text)
+export function changeFor(row: SettingRow, text: string, locale: Locale = "en"): ChangeDraft {
+  const parsed = parseDraft(row, text, locale)
   if (!parsed.ok) return { ok: false, message: parsed.message }
   // A model key takes one model, or several separated by commas (a fallback list, tried in order).
   const value = CHAT_MODEL_KEYS.has(row.path) && typeof parsed.value === "string" && parsed.value.includes(",") ? parsed.value.split(",").map((item) => item.trim()).filter((item) => item !== "") : parsed.value
@@ -664,16 +664,16 @@ export function changeFor(row: SettingRow, text: string): ChangeDraft {
 }
 
 /** The change for one value of a keyed secret: a reference, or empty to remove it. */
-export function keyedChangeFor(path: string, key: readonly string[], text: string): ChangeDraft {
-  if (key.length === 0 || key.some((part) => part.trim() === "")) return { ok: false, message: "a name is required" }
-  const check = classifyReference(text)
+export function keyedChangeFor(path: string, key: readonly string[], text: string, locale: Locale = "en"): ChangeDraft {
+  if (key.length === 0 || key.some((part) => part.trim() === "")) return { ok: false, message: word(locale, "errName") }
+  const check = classifyReference(text, locale)
   if (check.kind === "invalid") return { ok: false, message: check.message }
   return { ok: true, change: { path, key: key.map((part) => part.trim()), value: check.kind === "clear" ? null : text.trim() } }
 }
 
 /** The restart note: a key that needs the service restarted (the schema), else the reply's `applies` ("restart", "command" or "reload"). */
-export function restartNoteOf(applies: unknown, requiresRestart = false): string {
-  return requiresRestart ? appliesNote("restart") : appliesNote(typeof applies === "string" ? applies : undefined)
+export function restartNoteOf(applies: unknown, requiresRestart = false, locale: Locale = "en"): string {
+  return requiresRestart ? appliesNote("restart", locale) : appliesNote(typeof applies === "string" ? applies : undefined, locale)
 }
 
 /** Whether any of these keys needs a restart, by the schema's requiresRestart. */
@@ -699,7 +699,7 @@ export type WriteOutcome =
  * What a settings reply means for a page: a finished write (with its restart note), a sensitive change to confirm (its
  * lines and keys, never the nonce), or a failure (message and code, never a value). Also the answer of settings.confirm.
  */
-export function outcomeOf(reply: unknown, restartNeeded: boolean): WriteOutcome {
+export function outcomeOf(reply: unknown, restartNeeded: boolean, locale: Locale = "en"): WriteOutcome {
   const failure = errorOf(reply)
   if (failure) return { kind: "error", message: failure.message, code: failure.code }
   const pending = pendingOf(reply)
@@ -712,8 +712,9 @@ export function outcomeOf(reply: unknown, restartNeeded: boolean): WriteOutcome 
       paths: pending.changes.map((change) => change.path),
     }
   }
-  const note = restartNoteOf((reply as { applies?: unknown } | null | undefined)?.applies, restartNeeded)
-  return { kind: "done", message: note ? `saved · ${note}` : "saved", applies: restartNeeded || note === appliesNote("restart") ? "restart" : note === appliesNote("command") ? "command" : note ? "reload" : "" }
+  const note = restartNoteOf((reply as { applies?: unknown } | null | undefined)?.applies, restartNeeded, locale)
+  const saved = word(locale, "saved")
+  return { kind: "done", message: note ? `${saved} · ${note}` : saved, applies: restartNeeded || note === appliesNote("restart", locale) ? "restart" : note === appliesNote("command", locale) ? "command" : note ? "reload" : "" }
 }
 
 // --- The Desktop page: what control a key gets, how its value reads, and the changes staged before one write ------------
@@ -749,7 +750,7 @@ export function limitsText(row: Pick<SettingRow, "min" | "max">, locale: Locale)
 
 /** The value a row shows, in words: on/off, a number with its unit, a list joined, "empty". A secret shows its summary. */
 export function valueText(row: Pick<SettingRow, "path" | "type" | "value" | "default" | "secret">, locale: Locale): string {
-  if (row.secret) return secretSummary(row.value) === "not set" ? word(locale, "notSet") : secretSummary(row.value)
+  if (row.secret) return secretSummary(row.value, locale)
   const value = row.value ?? row.default
   if (typeof value === "boolean") return word(locale, value ? "on" : "off")
   const text = draftOf(row)
@@ -809,6 +810,7 @@ export function stagedChanges(
   picks: ReadonlyMap<string, unknown>,
   texts: ReadonlyMap<string, string>,
   entries: ReadonlyMap<string, EntryChange>,
+  locale: Locale = "en",
 ): Staged {
   const changes: Staged["changes"] = []
   const invalid = new Map<string, string>()
@@ -822,7 +824,7 @@ export function stagedChanges(
     const text = texts.get(row.path)
     if (text === undefined) continue
     if (text === (row.secret ? "" : draftOf(row))) continue
-    const draft = changeFor(row, text)
+    const draft = changeFor(row, text, locale)
     if (!draft.ok) invalid.set(row.path, draft.message)
     else if (!same(row, draft.change.value)) changes.push({ path: row.path, value: draft.change.value })
   }
