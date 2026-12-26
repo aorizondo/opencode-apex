@@ -208,7 +208,7 @@ linear shopify square docker kubernetes cohere huggingface discord
 
 ## Redact from outside: RPC `apex/redact.process`
 
-The same engine is available on the OpenCode server's RPC endpoint (see [EVENTS.md](EVENTS.md#entry-point-the-server-rpc)).
+The same engine is available on the OpenCode server's RPC endpoint (see [EVENTS.md](EVENTS.md#the-rpc-methods)).
 It uses your detectors, allowlist, key and marker format.
 
 ```text
