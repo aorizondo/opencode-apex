@@ -1,7 +1,7 @@
 {
   "name": "opencode-apex",
   "version": "2.5.0-beta.3",
-  "description": "Modular plugin for OpenCode V2 (>= 2.1): secret redaction, RPC callbacks/webhooks/watchers that wake agents, OpenTunnel endpoints + verified webhooks (cross-platform daemon), tools.run, AI permission advisor, guard meta-permissions, temp-directory access",
+  "description": "Plugin for OpenCode V2 that adds what OpenCode lacks or leaves off: secret redaction, a permission advisor, a plan bar and live shell output, specialist subagents, memory, automations and voice. Install it and it works; no settings needed.",
   "license": "MIT",
   "author": "Antonio Orizondo Leyva",
   "repository": {
@@ -17,17 +17,21 @@
     "opencode-plugin",
     "opencode-v2",
     "plugin",
-    "redaction",
+    "ai-agents",
+    "coding-agent",
+    "secret-redaction",
     "secrets",
-    "webhooks",
-    "callbacks",
-    "rpc",
-    "automation",
+    "credentials",
     "permissions",
-    "cdp",
-    "browser",
+    "permission-advisor",
+    "subagents",
+    "plan",
+    "memory",
+    "automation",
+    "webhooks",
     "opentunnel",
-    "tunnel"
+    "voice",
+    "dictation"
   ],
   "engines": {
     "opencode": ">=2.1.0"
@@ -76,10 +80,14 @@
     "core",
     "docs",
     "!docs/design/research",
+    "!docs/images",
     "canary",
     "scripts/canary.ts",
     "opencode-apex.jsonc",
     "skills",
+    "README.es.md",
+    "SECURITY.md",
+    "AGENTS.md",
     "CHANGELOG.md",
     "LICENSE"
   ],
