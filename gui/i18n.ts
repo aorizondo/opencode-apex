@@ -47,21 +47,59 @@ function tagOf(locale: string | undefined | null): string {
   const raw = (locale ?? "").trim().replace(/[._].*$/, "").replace(/@.*$/, "")
   const tag = raw === "" || raw === "C" || raw === "POSIX" ? "en" : raw
   try {
-    return Intl.getCanonicalLocales(tag)[0] ?? "en"
+    return hasIntl ? (Intl.getCanonicalLocales(tag)[0] ?? "en") : tag
   } catch {
     return "en"
   }
 }
 
+/** Desktop's plugin sandbox has no `Intl` (the host answers "Unknown identifier 'Intl'"): the formatters then write the digits themselves. */
+const hasIntl = typeof Intl !== "undefined"
+
+function plainNumber(locale: string | undefined | null, value: number, maxDigits: number): string {
+  const es = localeOf(locale) === "es"
+  const fixed = Math.abs(value).toFixed(Math.max(0, maxDigits))
+  const [whole = "0", fraction = ""] = fixed.split(".")
+  // Spanish groups thousands only from five digits (1000, 10.000); English from four (1,000).
+  const group = !es || whole.length > 4 ? whole.replace(/\B(?=(\d{3})+(?!\d))/g, es ? "." : ",") : whole
+  const decimals = fraction.replace(/0+$/, "")
+  return `${value < 0 ? "-" : ""}${group}${decimals ? (es ? "," : ".") + decimals : ""}`
+}
+
+/** The host's own formatters (Desktop's `I18n` service): digits, separators and dates as OpenCode writes them in the interface language. */
+export interface HostFormats {
+  Number(value: number, format?: { maxFraction?: number }): string
+  Date(ms: number, style: "time" | "monthDayYearTime"): string
+}
+let host: HostFormats | undefined
+/** Desktop calls this once with `ctx.GetService("I18n")`; the window has no `Intl`, so the host writes numbers and dates. */
+export function useHostFormats(service: HostFormats | undefined): void {
+  host = service
+}
+
 export function formatNumber(locale: string | undefined | null, value: number, options?: Intl.NumberFormatOptions): string {
+  if (!hasIntl && host) return host.Number(value, { maxFraction: options?.maximumFractionDigits ?? 3 })
+  if (!hasIntl) return plainNumber(locale, value, options?.maximumFractionDigits ?? 3)
   return new Intl.NumberFormat(tagOf(locale), options).format(value)
 }
 
+const pad2 = (n: number): string => String(n).padStart(2, "0")
+
 export function formatDateTime(locale: string | undefined | null, ms: number): string {
+  if (!hasIntl && host) return host.Date(ms, "monthDayYearTime")
+  if (!hasIntl) {
+    const d = new Date(ms)
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+  }
   return new Intl.DateTimeFormat(tagOf(locale), { dateStyle: "medium", timeStyle: "short" }).format(new Date(ms))
 }
 
 export function formatTime(locale: string | undefined | null, ms: number): string {
+  if (!hasIntl && host) return host.Date(ms, "time")
+  if (!hasIntl) {
+    const d = new Date(ms)
+    return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+  }
   return new Intl.DateTimeFormat(tagOf(locale), { timeStyle: "short" }).format(new Date(ms))
 }
 

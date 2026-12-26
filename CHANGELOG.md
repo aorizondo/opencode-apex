@@ -5,6 +5,28 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.41] — 2026-12-26
+
+Interface review: everything a person sees now follows OpenCode's language and theme, and reads the same way everywhere. The review and its rules are in `docs/design/UI-REVIEW.md`.
+
+### Fixed
+- **The settings page could stop with "failed to render".** With many groups open (the full schema is about 300 keys) the page grouped the keys once per group and compared every value as text; in the plugin's interpreter that passed the host's 250 ms script limit. It groups in one pass now.
+- **Live output, the plan panel and bar, the credential dialog, the workbench tabs and every terminal screen** were English only. They now follow the app language (Spanish for `es*`, English otherwise), change live when the language changes, and write numbers, dates, durations and sizes the way OpenCode does (Desktop reads them from the host's `I18n` service; the plugin window has no `Intl`). The terminal reads `LC_ALL`, `LC_MESSAGES` or `LANG`.
+- **The settings page was half Spanish on a Spanish page:** validation messages, secret summaries, "saved · applies by itself" and the terminal list marks were English.
+- **`/apex-guard` always answered in Spanish.** Server text cannot know the person's language, so it is English like every other command reply.
+- **Live output header:** the status, "this session · size" and Copy now line up; the status is shown once.
+- **Narrow windows:** the settings module cards no longer run off the page; the workbench tab bar becomes a menu and its segmented controls become dropdowns when they do not fit; Memory and Stuck rows stack.
+- **Hidden workbench tabs did work.** All six tabs loaded when the panel opened and every event refreshed all of them. Only the tab on screen loads now.
+- **Wording:** no module ids (`apex-ui`), RPC names, config keys or debug words ("no answer", "rung", "shadow") in what people read; errors say what to do; one name for each thing (workbench, permission advisor, live output, command).
+- **Slash commands:** one description style, with argument hints in brackets (`[allow|deny|ask] [agent] [count]`).
+- **The idle-compact warning** (learning must run before compaction) ignored the module default and fired in `hold` mode, where `afterMinutes` does not apply.
+- **Hex:** the supervised path watched an applied change for 7 days while the unattended pass uses 14; both use `WATCH_DAYS` now. Stale "opt-in" comments on modules that are on by default were corrected.
+- `plugin.toml` describes the whole Desktop plugin (it still said "credential dialogs") and lists authors, homepage and licence.
+
+### Added
+- `gui/i18n.ts`: one module for the words and formats of Desktop and terminal screens; one catalogue per screen (`gui/*-text.ts`, `client/tui-*text.ts`).
+- Tests that fail when a catalogue key lacks a language or a placeholder (`ui-text-*.test.ts`) and when a visible string is hardcoded in `gui/` or `client/` (`ui-text-scan.test.ts`).
+
 ## [2.4.39] — 2026-12-25
 
 ### Fixed

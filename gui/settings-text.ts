@@ -29,7 +29,7 @@ export const GROUP_TEXT: Readonly<Record<string, readonly [string, string, strin
   advanced: ["Retired and rarely used", "Retirado y poco usado", "Keys that no longer do anything, and internals almost nobody changes.", "Claves que ya no hacen nada y ajustes internos que casi nadie cambia."],
 }
 
-const EN = {
+export const EN = {
   phText: "empty restores the default",
   phList: "values separated by commas, or a JSON list",
   phJson: "a JSON object",
@@ -162,7 +162,7 @@ const EN = {
 
 export type Word = keyof typeof EN
 
-const ES: Record<Word, string> = {
+export const ES: Record<Word, string> = {
   phText: "vacío restablece el valor por defecto",
   phList: "valores separados por comas, o una lista JSON",
   phJson: "un objeto JSON",

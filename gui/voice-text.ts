@@ -1,6 +1,6 @@
 /** The words of the read-aloud controls, in the interface language (Spanish or English; anything else reads English). */
 
-const EN = {
+export const EN = {
   readAloud: "Read aloud",
   readMessage: "Read whole message aloud",
   readSelection: "Read selection aloud",
@@ -23,7 +23,7 @@ const EN = {
 
 export type VoiceWord = keyof typeof EN
 
-const ES: Record<VoiceWord, string> = {
+export const ES: Record<VoiceWord, string> = {
   readAloud: "Leer en voz alta",
   readMessage: "Leer todo el mensaje en voz alta",
   readSelection: "Leer la selección en voz alta",

@@ -569,7 +569,8 @@ export function attachSettings(ctx: WindowCtx): void {
     for (const warning of overview.warnings) parts.push(callout(warning.text, "warning"))
     if (modules.length > 0) {
       parts.push(ui.text(say("modulesTitle"), { size: 11, weight: "semibold", color: "text-weaker" }))
-      parts.push(ui.frame({ w: "full", cols: 2, gap: 8 }, modules.map((row) => moduleChip(row, dirty))))
+      // A wrapping row, not fixed columns: two columns overflowed the page in a narrow window.
+      parts.push(ui.row({ w: "full", gap: 8, wrap: true }, modules.map((row) => moduleChip(row, dirty))))
     }
     void dirtyAny
     return card(parts)
@@ -583,7 +584,7 @@ export function attachSettings(ctx: WindowCtx): void {
     const on = typeof staged === "boolean" ? staged : state.on
     const note = dirty.has(row.path) ? say("edited") : say(on ? (state.isDefault ? "onDefault" : "on") : state.isDefault ? "offDefault" : "off")
     return ui.frame(
-      { key: `module-${row.path}`, direction: "row", gap: 10, px: 10, py: 8, align: "center", border: dirty.has(row.path) ? "accent" : "border-weak", borderWidth: 1, radius: 8, help: helpOf(row, locale()) },
+      { key: `module-${row.path}`, direction: "row", w: 250, grow: 1, gap: 10, px: 10, py: 8, align: "center", border: dirty.has(row.path) ? "accent" : "border-weak", borderWidth: 1, radius: 8, help: helpOf(row, locale()) },
       [
         ui.switch({ key: row.path, checked: on, disabled: readOnly, label: titleOf(row.path, locale()), onChange: (event) => pick(row, event.checked === true) }),
         ui.col({ gap: 1, grow: 1, shrink: true }, [
