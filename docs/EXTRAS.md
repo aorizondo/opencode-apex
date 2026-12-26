@@ -1,53 +1,60 @@
-# Extras — MCP servers that apex adds to OpenCode
+# Extras: MCP servers that apex adds to OpenCode
 
-The Extras module adds MCP servers to OpenCode's configuration when the plugin loads, so one apex config brings
-them along. It has two presets and room for any other server.
+When the plugin loads, apex can add MCP servers to OpenCode's configuration, so one apex config brings them along. There is one
+ready-made server (ast-grep) and room for any other.
 
-| Preset | Server name | Package | Default |
-| --- | --- | --- | --- |
-| `extras.astGrep` | `ast-grep` | [ast-grep-edit-mcp](https://github.com/aorizondo/ast-grep-edit-mcp) | off |
+## Turn it on or off
 
-The credential-use preset is gone since 2.1: apex manages the credential file itself, see [CRED.md](CRED.md).
-`extras.credentialUse` is accepted for old configs and only warns; [MIGRATION-2.1.md](MIGRATION-2.1.md) lists the steps.
+The module is on by default (`modules.extras`), but with no server chosen it adds nothing. Choosing one is a setting of yours:
 
-A server you configured yourself under the same name in `opencode.json` wins: apex leaves it alone and logs a
-warning. The switch is `modules.extras` (on by default; with no preset on and no `extras.mcp`, it adds nothing).
+- `extras.astGrep.enabled: true` adds the ast-grep server. It is off by default.
+- `extras.mcp.<name>` adds any server you describe.
 
-## Credentials (moved to apex)
+The whole `extras` block and `modules.extras` are sensitive (they start programs): they count only from your global or
+personal config, never from a repository ([CONFIG.md](CONFIG.md)). To turn the module off: `"modules": { "extras": false }`.
 
-Since 2.1 apex manages the credential file itself, with no MCP server: see [CRED.md](CRED.md) and [MIGRATION-2.1.md](MIGRATION-2.1.md).
-The `extras.credentialUse` block is no longer used; it is accepted for old configs and only warns.
+## Example
+
+```jsonc
+{
+  "extras": {
+    "astGrep": { "enabled": true },
+    "mcp": {
+      "docs": { "type": "remote", "url": "https://mcp.example.com/mcp" },
+      "everything": { "type": "local", "command": ["npx", "-y", "@modelcontextprotocol/server-everything"] }
+    }
+  }
+}
+```
+
+Each entry of `extras.mcp` has the shape of an entry of `mcp.servers` in `opencode.json`: `type` is `local` or `remote`.
+
+## Options
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `extras.astGrep.enabled` | `false` | adds the `ast-grep` server |
+| `extras.astGrep.package` | `ast-grep-edit-mcp@0` | npm package started with `npx -y` |
+| `extras.astGrep.root` | empty | folder the server searches; empty means the project |
+| `extras.astGrep.environment` | `{}` | environment variables for the server, for example `{ "AST_GREP_BIN": "/opt/bin/ast-grep" }` |
+| `extras.mcp` | `{}` | any other server; an entry named `ast-grep` replaces the preset |
+
+All settings: [CONFIG.md](CONFIG.md#all-settings).
 
 ## ast-grep
 
-Structural search and rewrite with [ast-grep](https://ast-grep.github.io) patterns (`ast_grep_search`,
-`ast_grep_edit`; edits are a preview until `apply: true`). It needs the `ast-grep` binary
+[ast-grep-edit-mcp](https://github.com/aorizondo/ast-grep-edit-mcp) searches and rewrites code by its structure with
+[ast-grep](https://ast-grep.github.io) patterns. Its tools are `ast_grep_search` and `ast_grep_edit`; an edit is only a preview
+until you pass `apply: true` (this comes from that package, not from apex). It needs the `ast-grep` program on your machine
 (`npm i -g @ast-grep/cli`, `brew install ast-grep` or `cargo install ast-grep`).
 
-```jsonc
-"extras": {
-  "astGrep": {
-    "enabled": true,
-    "package": "ast-grep-edit-mcp@0",
-    "root": "",          // paths are resolved from here; empty: the project directory
-    "environment": {}    // e.g. { "AST_GREP_BIN": "/opt/bin/ast-grep" }
-  }
-}
-```
+## Limits
 
-## Any other server
-
-Each entry of `extras.mcp` has the same shape as an entry of `mcp.servers` in `opencode.json`. An entry with a
-preset's name replaces that preset.
-
-```jsonc
-"extras": {
-  "mcp": {
-    "docs": { "type": "remote", "url": "https://mcp.example.com/mcp" },
-    "everything": { "type": "local", "command": ["npx", "-y", "@modelcontextprotocol/server-everything"] }
-  }
-}
-```
-
-Presets start through `npx`, which downloads the package the first time, so they get a 120 s startup timeout.
-Pin a version (`"package": "credential-use-mcp@0.1.0"`) if you want to update on your own schedule.
+- A server you already configured under the same name in `opencode.json` wins. apex leaves it alone and logs a warning.
+- The ast-grep server starts through `npx`, which downloads the package the first time (startup timeout 120 s). Only name a
+  package you trust in `extras.astGrep.package`. Pin a version (`ast-grep-edit-mcp@0.1.0`) to update on your own schedule.
+- Servers you add in `extras.mcp` are not checked by apex. They run with your rights.
+- It needs an OpenCode that lets plugins change the MCP config. Without that, apex logs that the servers were not added.
+- `extras.credentialUse` is retired: apex keeps the credential file itself, see [CRED.md](CRED.md). The key is still accepted
+  and only logs a warning. A server named `credential-use` in `extras.mcp` is never added, and while OpenCode's own config
+  has one, apex does not write the credential file ([MIGRATION-2.1.md](MIGRATION-2.1.md)).

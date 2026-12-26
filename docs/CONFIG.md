@@ -1,12 +1,12 @@
 # Configuring apex
 
-> **OpenCode V2 only (2.1 or newer).** apex is built on the OpenCode V2 plugin API
-> (`@opencode/plugin`). It does not load in OpenCode V1.
+> apex needs OpenCode V2, 2.6.0 or later ([COMPAT.md](COMPAT.md)). It does not load in OpenCode V1.
 
-This page covers where apex's settings live, which source wins when several define the
-same key, and the details that trip people up: environment variables, comments, merge
-rules and prompt template files. Every key, with its default, is listed in the annotated
-template [`opencode-apex.jsonc`](../opencode-apex.jsonc).
+You do not need any setting to use apex. This page is for when you want to change something. It covers where the
+settings live, which source wins when several define the same key, and the details that trip people up:
+environment variables, comments, merge rules and prompt template files. Every key, with its default, is in
+[All settings](#all-settings) at the end. The annotated template [`opencode-apex.jsonc`](../opencode-apex.jsonc) is
+a file you can copy.
 
 ## Background: how OpenCode loads a plugin
 
@@ -53,7 +53,7 @@ apex accepts its settings through these *channels* (see the table below for thei
    - **local**: `<project>/.opencode/opencode-apex.jsonc`.
 2. **Inline options**: the `options` object of the apex entry in `opencode.json`
    (example above).
-3. **`apex.jsonc` files** (2.4.15): `<project>/.opencode/apex.jsonc` (the repository's) and
+3. **`apex.jsonc` files**: `<project>/.opencode/apex.jsonc` (the repository's) and
    `<global dir>/project/<id>/apex.jsonc` (yours, for one project).
 
 All of them are optional. With none of them, apex starts with the defaults.
@@ -83,13 +83,13 @@ If both the global and a repository `opencode.json` declare apex, OpenCode keeps
 replaces the earlier as a whole, see above); apex reads the files itself, so it still sees the global options.
 It warns when the repository's entry changes the `package` of apex (a different copy of the plugin would load).
 
-### Repository trust (opt-in)
+### Repository trust
 
-A repository's files are untrusted input. In 2.4.x the default keeps today's behaviour: a repository's
-non-sensitive apex settings count. To change that, set in the global config or the personal file:
+A repository's files are untrusted input. By default (`ask`), a repository's apex settings count only after you accept
+them. To trust every repository, set this in the global config or the personal file (never from a repository):
 
 ```jsonc
-{ "projectConfig": { "trust": "always" } }   // "ask" (default since 2.5.0-beta.1) or "always"; never from a repository
+{ "projectConfig": { "trust": "always" } }   // "ask" is the default
 ```
 
 With `ask`, the first time a repository brings apex settings the person gets a form that lists the **keys**
@@ -124,7 +124,7 @@ Limit: project skills are not covered by archive, usage counts, pin or promote. 
 Some keys weaken protection or widen what agents may do. They count **only** from the
 trusted sources, lowest to highest:
 
-0. the personal project file `<global dir>/project/<id>/apex.jsonc` (2.4.15; it wins over the rest of this list);
+0. the personal project file `<global dir>/project/<id>/apex.jsonc` (it wins over the rest of this list);
 1. the global file `<global dir>/opencode-apex.jsonc`;
 2. the apex entry of `<global dir>/opencode.json(c)`. Both `plugins: [{ "package", "options" }]`
    and the legacy `plugin: [name, { … }]` forms count;
@@ -153,7 +153,7 @@ Sensitive paths (`SENSITIVE_CONFIG_PATHS` in `core/config.ts`; a path covers its
 | --- | --- |
 | `modules.redact`, `redact` | turns redaction off or changes what is hidden from the model |
 | `modules.cred`, `cred` | turns off the credential store or changes its secrets and minimum length |
-| `cred.mobile.allowTyped` | retired in 2.4: accepted and ignored, with one warning at load (typing a secret on the phone is gone; see [CRED.md](CRED.md#opencode-mobile-app)). The `cred` block stays global-only |
+| `cred.mobile.allowTyped` | retired: accepted and ignored, with one warning at load (typing a secret on the phone is gone; see [CRED.md](CRED.md#opencode-mobile-app)). The `cred` block stays global-only |
 | `modules.guard`, `guard` | turns the guard off or changes its allow, deny and ask rules |
 | `modules.advisor`, `advisor` | turns the permission advisor off or changes its decisions and auto-apply |
 | `modules.tempAccess` | turns off the temp-directory rule |
@@ -178,7 +178,7 @@ Sensitive paths (`SENSITIVE_CONFIG_PATHS` in `core/config.ts`; a path covers its
 
 #### Keys that are not sensitive but a hostile repository could abuse
 
-Not marked in 2.4.15 because marking would change what a 2.4.14 repository setup does; they are flagged in the trust form and listed for 2.5: `events.subscriptions` (prompt template files and wake-up text chosen by the repository), `agents.<id>.promptAppend`, `swarm.house`, `swarm.tiers`, `swarm.agents`, `modules.swarm`, `modules.idleCompact` and `idleCompact.*` (spends model calls), `modules.agentRequest`, `modules.ui`, `workbench.enabled`, `voice.enabled`, `tour.model`. With `projectConfig.trust: "ask"` none of them applies before you accept.
+Not marked sensitive (so that repository setups keep working), but flagged in the trust form: `events.subscriptions` (prompt template files and wake-up text chosen by the repository), `agents.<id>.promptAppend`, `swarm.house`, `swarm.tiers`, `swarm.agents`, `modules.swarm`, `modules.idleCompact` and `idleCompact.*` (spends model calls), `modules.agentRequest`, `modules.ui`, `workbench.enabled`, `voice.enabled`, `tour.model`. With `projectConfig.trust: "ask"` none of them applies before you accept.
 
 ### How sources are merged
 
@@ -189,40 +189,25 @@ Not marked in 2.4.15 because marking would change what a 2.4.14 repository setup
 
 ## Turning modules on and off
 
-Each module has exactly one switch, under `modules`:
+Each module has exactly one switch, under `modules`. There is no `<module>.enabled` key. Write only what you want to change:
 
 ```jsonc
-"modules": { "redact": true, "cred": true, "extras": true, "agentRequest": true, "swarm": true, "ui": true, "idleCompact": true, "memorySync": false, "events": true, "advisor": true, "guard": true, "browser": false, "tempAccess": true, "endpoints": true, "automations": true }
+{ "modules": { "swarm": false, "memorySync": true } }
 ```
 
-| Module | Default when the key is omitted |
-| --- | --- |
-| `redact` | on |
-| `cred` | on |
-| `extras` | on (adds nothing unless a preset is on or `extras.mcp` has entries, see [EXTRAS.md](EXTRAS.md)) |
-| `agentRequest` | on (sends `agents.<x>.request` headers and body, which OpenCode 2.x drops, see [AGENT-REQUEST.md](AGENT-REQUEST.md)) |
-| `idleCompact` | on since 2.5.0-beta.1, mode `hold` (prepares the summary of idle top-level sessions, see [Idle compact](#idle-compact)) |
-| `memorySync` | **off** (keeps the wiki in a git repo shared with other machines; needs `memorySync.repo`, sensitive key, see [MEMORY-SYNC.md](MEMORY-SYNC.md)) |
-| `hexTuning` | **off** (learns vocabulary for the Hex dictation app from its saved recordings; needs `hexTuning.transcriber`, sensitive keys, see [HEX.md](HEX.md)) |
-| `plan` | **on** since 2.0; `false` turns it off (task list kept by code from the swarm's delegations, see [Plan](#plan)) |
-| `ui` | **off** (text, the `apex-ui` RPC namespace and OpenCode forms for decisions, see [UI](#ui)) |
-| `swarm` | **on** since 1.6.0; `false` turns it off (build as orchestrator plus specialist subagents with model tiers, see [SWARM.md](SWARM.md)) |
-| `events` | on |
-| `advisor` | on |
-| `guard` | **on** since 2.0.1, in `enforce` mode since 2.1: with no rules of yours only the built-in advisor and librarian rules act. `"guard": false` turns it off; `guard.mode: "report"` only records each decision and changes none (rules that are wrong can block the agent under `enforce`) |
-| `browser` | **off** since 0.3.0 (deprecated: use OpenCode's [browse](https://opencode.ai/product/browse)) |
-| `tempAccess` | on |
-| `grants` | on: top-level block, not a module flag (see below) |
-| `endpoints` | on (the daemon starts only when an `apex_webhook` / `apex_tunnel` tool is used, see [ENDPOINTS.md](ENDPOINTS.md)) |
-| `automations` | on when `events` and `endpoints` are on: adds the MCP server `apex` whose `apex.event` triggers OpenCode automations. The daemon starts on first use, not on load (see [EVENTS.md](EVENTS.md#automations-apexevent-as-a-trigger-opencode--241)) |
+On when you write nothing: `redact`, `cred`, `extras`, `agentRequest`, `swarm`, `plan`, `ui`, `idleCompact`, `events`, `advisor`, `guard`,
+`tempAccess`, `endpoints`, `automations`. Off: `memorySync`, `hexTuning`, `browser`. The first table of
+[All settings](#all-settings) lists them. What each does, and what it needs, is in the README's table of modules.
 
-`grants` (`core/grants.ts`) makes apex remember what you allow with "once" and what the advisor allows, as narrow grants applied in `permission.evaluate` (ask → allow). Defaults: `{ "enabled": true, "fromUser": true, "fromAdvisor": true, "ttlDays": 14, "maxPerProject": 200, "profile": "safe", "profileTests": false }`. `ttlDays` is sliding (each use extends it); `0` means no expiry. Only `shell`, `external_directory`, `webfetch` and `read`/`edit`/`write`/`patch` can be granted: shell as the exact command or `<cmd> *` for plain read-only commands with simple arguments, external_directory as the project root (never the session directory or a parent of it), file tools as the exact file (`FILE_GRANT_SCOPE` in `core/grants.ts` switches them to the project root), webfetch as the URL's origin, or the exact URL when the host is `localhost`, private, `*.internal` or an IP literal. Destructive commands, commands with quotes, `$`, `*` or shell wrappers, secret-looking names and any other action are never granted; a deny, an `ask` forced by a guard rule or a parallel-session brake, and a command with `metadata.reason` are never turned into allow. "Always" creates the same narrow grants as "once"; then apex removes, in the background, from the rules OpenCode saved in that answer (and that belong to this project) only the `shell` and `external_directory` ones apex would not grant as they are: a bare `*`, a shell pattern apex would derive differently (`rm *`, `sed *`, `sort *`, `find *`, `curl *`…), an `external_directory` folder that apex would not derive (`/*`, `/workspace/*`), or one that contains or is the session directory (`/workspace/x` saved as `/workspace/*` is removed), and logs which ones it took out (plugin log only: no message reaches you). Every other action (MCP, file tools, webfetch, task…) is kept: that is the person's explicit choice. Rules that were not saved by that answer are never touched. Rejecting creates nothing. `/apex-grants` lists them, `/apex-grants revoke <id>` removes one and `/apex-grants clear` removes all for the project; no model tool creates or deletes grants. A folder where writing means running code is never granted, whether as a root, as a covered resource, or under a broader root: Claude Code's config and install (`~/.claude`, `$CLAUDE_CONFIG_DIR`, `~/.local/share/claude`, `~/.local/bin`), autostart and git config, the package managers' and runtimes' homes (npm, bun, cargo, rustup, nvm, deno, pyenv, `~/.local/lib`), the whole cache (also `$XDG_CACHE_HOME`), and the system trees (`/usr`, `/bin`, `/sbin`, `/lib*`, `/opt`, `/boot`, `/var/lib`, `/var/spool/cron`, `/etc`). `/srv` and `/data` are not blocked as a whole.
+- `extras` adds nothing unless a preset is on or `extras.mcp` has entries ([EXTRAS.md](EXTRAS.md)).
+- `agentRequest` sends `agents.<x>.request` headers and body, which OpenCode drops ([AGENT-REQUEST.md](AGENT-REQUEST.md)); it does nothing with no `request`.
+- `guard` runs in `enforce` mode: with no rules of yours only the built-in advisor and librarian rules act. `guard.mode: "report"` only records each decision.
+- `endpoints` starts its daemon only when an `apex_webhook` or `apex_tunnel` tool is used ([ENDPOINTS.md](ENDPOINTS.md)).
+- `automations` needs `events` and `endpoints`: it adds the MCP server `apex` whose `apex.event` triggers OpenCode automations ([EVENTS.md](EVENTS.md)).
+- `memorySync` needs `memorySync.repo` ([MEMORY-SYNC.md](MEMORY-SYNC.md)); `hexTuning` needs `hexTuning.transcriber` ([HEX.md](HEX.md)); both are global-only.
+- `browser` is deprecated: use OpenCode's own `browse` ([BROWSER.md](BROWSER.md)).
 
-**Safe profile (`grants.profile`, default `"safe"`; `"off"` disables it).** Before a request reaches the advisor or you, the plugin lets through, without asking: read-only shell (`<cmd> *` with simple arguments, the same classification as the grants) whose path arguments stay inside the project root (relative paths resolve against the session directory; `~`, `$`, `/proc`, `/sys`, `/dev`, `.git` and sensitive folders are refused; `cd` without arguments is refused), and read-only git subcommands only when the repo's `.git/config`, `.gitattributes` or `.git/info/attributes` contain no `fsmonitor`, `external`, `textconv`, `filter.`, `pager` or `command` (case-insensitive). The project's tests are **not** in the default profile: `grants.profileTests: true` (opt-in, default `false`) lets the exact forms `npm test`, `npm run test`, `bun test`, `bun run test`, `pnpm test`, `yarn test`, `pytest`, `go test ./...`, `cargo test` pass without prior approval, with no tracking of edits to test definitions. The profile never covers a command with `metadata.reason`, a forced ask, a sub-agent of the advisor or memory copies, and it does not save what it allows as grants. `grants.allow` extends the profile with `{ "action", "pattern" }` entries, validated with the same rules as the grants (a bare `*`, destructive or sensitive rules, and folders apex would not grant are ignored with a log line; webfetch accepts `https://host/*` for public hosts or an exact URL). `grants.allow` and `grants.profileTests` are sensitive keys: they count only from the trusted global sources (see "Sensitive keys" above), never from the inline options or the project's `.opencode/opencode-apex.jsonc`, which the agent can write. A project-local `opencode.json` is not separated from the inline options: an agent that can write it can already change OpenCode's own permissions, which is outside apex's scope. What reaches the advisor is decided by `advisor.actions`, as before.
-
-**Counter (`/apex-grants stats`).** Per project and day (30 days kept): `profile`, `grants`, `advisor` (requests not covered by a grant or the profile that the advisor resolved without reaching you), `you` (requests that reached you), and the answers "once", "always" and "reject" (the labels of the prompt). The last column is the share that never reached you. Counts are flushed at most once a minute, and at shutdown. A flush tries the store lock once and never waits: if it is busy the flush is skipped and the counts stay pending for the next one. A failed attempt also counts as the flush, so it is not retried on every request.
-
-The swarm's options are in [SWARM.md](SWARM.md). Three of them concern quota: `swarm.quotaCooldownMinutes` (default 60) sets how long a provider that ran out of quota or balance stays out of the swarm; `swarm.fallbackProviders` (default `[]`) lists the providers `build` may pick as replacements without asking; `swarm.resumeOnQuota` (default `true`) resumes the root `build` or `plan` session on its new model when its provider runs out. `swarm.autoAllow` (default `true`) lets each role's policy lift harmless calls from `ask` to `allow`; set it to `false` to only tighten (see [SWARM.md § Permissions](SWARM.md#permissions)). `swarm.strictLanes` (default `false`) takes the web from `oracle` and limits the `git-ops` shell to `git`, `gh`, package-registry queries and inspection. `swarm.safeDefaults` (default `false`, global config only; on by default in 2.5.0) ships the permissions a careful person tunes by hand: external directories, destructive shell commands (a download piped into an interpreter included) and MCP tools that write ask, and it fills in `swarm.strictLanes: true` and the advisor's `timeoutMs` 45000, `conversationMessages` 5 and `actions` for the keys you did not set. Your own explicit rules win; details in [SWARM.md § Safe defaults](SWARM.md#safe-defaults-swarmsafedefaults-opt-in-in-248). `swarm.compactionAgent` (default `false`) runs OpenCode's `compaction` agent on the `fast` tier when you gave it no model ([SWARM.md](SWARM.md#the-compaction-agent-swarmcompactionagent-opt-in)). `swarm.explore` (`{ "enabled": false, "rate": 0.05 }`) sends a share of `low` delegations to the next candidate model, to measure it; off by default. `swarm.fanout` (opt-in, global config only, 2.4.13) lets Code Mode scripts fan work out to swarm subagents: `enabled` (default `false`), `maxConcurrent` (4), `maxPerHour` (30), `deadlineMinutes` (15), `overflow` (`queue` or `fail`), `llm.enabled`/`llm.maxPerHour` (60), `workers.enabled`/`workers.idleMinutes` (10); see [SWARM.md § Fan-out](SWARM.md#fan-out-from-code-mode-swarmfanout-opt-in-in-2413). Case cards and the `/apex-swarm stats` figures cost no model tokens.
+Remembered permissions (`grants`) are a block of their own, not a module: see [GRANTS.md](GRANTS.md). The swarm's options, including quota and fallback providers, safe defaults, the compaction agent and fan-out, are in [SWARM.md](SWARM.md).
 
 There is no `<module>.enabled` key. A legacy `events.enabled` is ignored and logs a
 warning. So does `events.listener`: the HTTP listener was removed in 0.2.0, see
@@ -230,7 +215,7 @@ warning. So does `events.listener`: the HTTP listener was removed in 0.2.0, see
 
 ## Wake notes
 
-- `notes.ephemeral` (default `true`): a wake note apex sends (`idle` or wake-suffix `now` mode) and its turn leave the model context once the turn is over. Memory notes are already saved by then. The person does not see them either: they have no description, so Desktop and the TUI paint nothing. `false` keeps them in context, as in 1.6.0.
+- `notes.ephemeral` (default `true`): a wake note apex sends (`idle` or wake-suffix `now` mode) and its turn leave the model context once the turn is over. Memory notes are already saved by then. The person does not see them either: they have no description, so Desktop and the TUI paint nothing. `false` keeps them in context.
 
 ## Environment variables
 
@@ -866,3 +851,439 @@ Both keys are **global config only** (sensitive): a mode change starts a local m
 - Eval gate (`memory.embeddings.eval`): see [WORKBENCH.md](WORKBENCH.md#recall-embeddings). A stored pass counts only for the same model, for 30 days, and while the index changes by 20 % or less.
 - `memory.embeddings.remove` deletes `<state>/apex/runtime/` (the runtime and the downloaded models). It keeps the index and the gate file. Set `mode` back to `"off"` too: while the mode is on, the next plugin start installs and downloads the runtime again.
 - The key `advisor.learn.recall.embeddings.dim` is in the schema (384) but the code does not read it: the dimension comes from the model.
+
+## All settings
+
+<!-- all-settings:start (generated by scripts/docs-config.ts: do not edit by hand) -->
+
+298 settings. **Global** in the last column means the key counts only from your global config or your personal project file, never from a repository (see [Sensitive keys](#sensitive-keys-global-sources-only)). "unset" means no value: apex decides at run time, as the help says. Module switches show whether the module is on when you write nothing. Four keys have a second default while `swarm.safeDefaults` is on (it is, unless you turn it off): the table shows both.
+
+### Redaction (`redact`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `redact.mode` | `"strict"` | `strict`, `warn` | Global | Strict replaces secrets with markers in everything sent to the model; warn leaves the text as it is and only writes a note in the log. |
+| `redact.patterns` | `[]` | array | Global | Your own regular expressions for secrets, on top of the built-in ones. |
+| `redact.bundles` | 38 items: "aws", "github", "gitlab", … | array | Global | Which built-in sets of secret patterns are on (aws, github, jwt…). This list replaces the default one; sets such as pii or network are only used if you add them. |
+| `redact.minConfidence` | `"medium"` | `low`, `medium`, `high` | Global | Lowest confidence of a match that is hidden: low, medium or high. |
+| `redact.allowlist` | `[]` | array | Global | Regular expressions: a detected secret that matches any of them is left visible. |
+| `redact.prefix` | `"[SECRET:"` | string | Global | Text that opens the marker put in place of a hidden value. Changing it stops older markers from being restored. |
+| `redact.suffix` | `"]"` | string | Global | Text that closes the marker put in place of a hidden value. Changing it stops older markers from being restored. |
+| `redact.key` | empty | string | Global | Key that encrypts hidden values, as env:NAME or file:PATH. Empty: apex keeps its own key. Changing it makes old markers unreadable. Never shown. |
+| `redact.restore.toolInput` | `true` | boolean | Global | Puts the real value back in a tool's input before the tool runs. |
+| `redact.source.enabled` | `true` | boolean | Global | Hides secrets in tool results and your messages before they are stored, so saved history holds markers only. Works only in strict mode. |
+| `redact.source.incremental` | `true` | boolean | Global | Only with 'Hide before saving': remembers how far each session was scanned so it is not scanned again on every send. |
+
+### Credential store (`cred`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `cred.minLength` | `6` | 0… | Global | Shortest secret apex will store and hide. Shorter ones are refused when added, and not hidden when read from the file. |
+| `cred.group` | `"credential-use"` | string | Global | Name of the group inside the KeePassXC file where new credentials are saved. Existing entries in other groups are still used. |
+| `cred.approval.minutes` | `15` | 0… | Global | When you allow the agent to use a credential through a local proxy for a time, minutes that permission lasts. |
+| `cred.approval.uses` | `0` | 0… | Global | When you allow the agent to use a credential through a local proxy for a number of requests, how many. 0: 20 requests. |
+| `cred.kdbx.enabled` | `false` | boolean | Global | Stores credentials in a KeePassXC (KDBX) file. |
+| `cred.kdbx.path` | `"~/.config/opencode/apex-creds.kdbx"` | string | Global | Where the KDBX file is. |
+| `cred.kdbx.password` | `"env:APEX_CRED_KDBX_PASSWORD"` | string | Global | Master password of the KDBX file, as a reference such as env:NAME. Never shown. |
+| `cred.kdbx.keyFile` | empty | string | Global | Key file of the KDBX database, if it uses one. |
+| `cred.kdbx.createIfMissing` | `true` | boolean | Global | Creates the KDBX file when it does not exist. |
+| `cred.kdbx.watch` | `true` | boolean | Global | Reloads the KDBX file when it changes on disk. |
+| `cred.mobile.enabled` | `true` | boolean | Global | Lets the OpenCode mobile app answer credential requests through a one-time page. Off: a request no apex window answers is cancelled. |
+| `cred.mobile.mode` | `"fallback"` | `fallback`, `always` | Global | Fallback: the phone form opens only if no apex window answers within about 3 seconds. Always: it opens at once beside the windows; the first answer wins. |
+| `cred.mobile.showSeconds` | `60` | 5…600 | Global | Seconds the phone page shows secret values. |
+| `cred.mobile.allowTyped` | unset | boolean | Global | Retired and ignored: the phone uses the secure page only. |
+| `cred.env.inject` | `true` | boolean | Global | Entries with an apex:env field become variables in the agent's shell commands; only their names reach the prompt. Needs the KeePassXC file and strict redaction. |
+| `cred.env.mirror` | `false` | boolean | Global | Copies entries with an apex:env field to OpenCode's own env_secret table and back, keeping both in step. Warning: that table stores values as plain text. |
+
+### Extra MCP servers (`extras`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `extras.credentialUse.enabled` | `"auto"` | union | Global | Retired: apex no longer starts a credential-use server; it manages credentials itself. Setting true or auto only logs a warning. |
+| `extras.credentialUse.package` | `"credential-use-mcp@0"` | string | Global | Retired: apex no longer starts a credential-use server; it manages credentials itself. This setting does nothing. |
+| `extras.credentialUse.secretInput` | `"form"` | `form`, `url` | Global | Retired: apex no longer starts a credential-use server; it manages credentials itself. This setting does nothing. |
+| `extras.credentialUse.urlAccess` | `"loopback"` | `loopback`, `opentunnel`, `both` | Global | Retired: apex no longer starts a credential-use server; it manages credentials itself. This setting does nothing. |
+| `extras.credentialUse.approvalMinutes` | `15` | 0… | Global | Retired and ignored: apex no longer starts a credential-use server. Use the approval minutes of the credential store. |
+| `extras.credentialUse.approvalUses` | `0` | 0… | Global | Retired and ignored: apex no longer starts a credential-use server. Use the approval uses of the credential store. |
+| `extras.credentialUse.environment` | `{}` | record | Global | Retired: apex starts no credential-use server. Only the CREDUSE_KDBX_* variables are still read, to find a credential file. Never shown. |
+| `extras.astGrep.enabled` | `false` | boolean | Global | Adds the ast-grep MCP server, which finds and rewrites code by its structure. It is fetched with npx the first time and needs the ast-grep program installed. |
+| `extras.astGrep.package` | `"ast-grep-edit-mcp@0"` | string | Global | npm package that provides the ast-grep server. It is downloaded and run with npx, so only name a package you trust. |
+| `extras.astGrep.root` | empty | string | Global | Folder the ast-grep server searches. Empty: the project. |
+| `extras.astGrep.environment` | `{}` | record | Global | Environment variables for the server. Each value is a reference; never shown. |
+| `extras.mcp` | `{}` | record | Global | Rarely needed: OpenCode has mcp.servers in opencode.json. Only useful to share servers inside one apex config. |
+
+### Events, tools.run and subscriptions (`events`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `events.routing` | `"all"` | `first`, `all` | Any | First: only the matching subscription with the highest priority gets the event; all: every matching subscription does. |
+| `events.subscriptions` | `[]` | array | Any | Rules that send matching events to a session, as a JSON list. Long lists are easier to edit in the file. |
+| `events.server.url` | unset | string | Global | Address of this OpenCode server as scripts on this machine reach it. Leave empty to let apex find it. |
+| `events.server.publicUrl` | unset | string | Global | Leave it empty: tunnel and remote-access addresses are found by themselves. Only for a fixed address of yours, like a domain behind a proxy. |
+| `events.tools.enabled` | `true` | boolean | Global | Lets programs outside OpenCode run one OpenCode tool and get its result (the tools.run call), with no model involved. |
+| `events.tools.allow` | `["*"]` | array | Global | Tools that tools.run may call. * means all. |
+| `events.tools.deny` | `["question","subagent","execute","apex_*"]` | array | Global | Tools that tools.run may never call. |
+| `events.tools.agent` | `"build"` | string | Global | The agent whose permissions apply to tools.run calls, unless a call names another one. |
+| `events.tools.timeoutMs` | `120000` | 0… | Global | Milliseconds one tools.run call may take before it is stopped; a call can set its own. |
+
+### Permission advisor and learning (`advisor`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `advisor.model` | unset | union | Global | The model that judges permission requests, answers questions and reviews sessions: provider/model, tier:fast or a list tried in order. Empty: OpenCode's model. |
+| `advisor.silentSentinel` | `true` | boolean | Global | In Claude Code (ACP bridge) sessions, apex's silent notes ask for an invisible character as the reply, so no filler sentence is added. No effect on other providers. |
+| `advisor.failover.breakerAfterFailures` | `3` | 0… | Global | Failures in a row (no answer, errors) after which the advisor is paused and permission prompts come straight to you. |
+| `advisor.failover.breakerMinutes` | `10` | 0… | Global | Minutes the advisor stays paused after too many failures; prompts come to you meanwhile. Then it tries again, with the next model if you listed several. |
+| `advisor.feed.maxPermissionChars` | `1500` | 0… | Global | Most characters of recent session activity attached to one permission request. It never goes above the recent-activity limit. |
+| `advisor.feed.maxChars` | `12000` | 0… | Global | Most characters of new session activity read in one background review or one learning pass. |
+| `advisor.feed.maxActivityChars` | `4000` | 0… | Global | Most characters of recent activity sent to the advisor. |
+| `advisor.related.enabled` | `true` | boolean | Global | Keeps track of what each session touches. A write to something another session just changed becomes a question for you, and the advisor is shown related sessions. |
+| `advisor.related.content` | `true` | boolean | Global | Also finds related sessions by what they say, not only by title, when OpenCode's session search is available. Needs related sessions turned on. |
+| `advisor.related.conflictWindowMinutes` | `30` | 0… | Global | A write to something another session changed less than this many minutes ago becomes a question for you. |
+| `advisor.related.activeWindowMinutes` | `60` | 0… | Global | Minutes a related session counts as still active. |
+| `advisor.related.similarity` | `0.5` | 0…1 | Global | How alike the titles of two sessions must be (0 to 1) to count as related when they touch nothing in common. |
+| `advisor.related.maxResults` | `3` | 0… | Global | Most related sessions shown to the advisor. |
+| `advisor.related.groups` | `[]` | array | Global | Groups of project folder names whose sessions may share details (what they touched, summaries) with each other. A list of lists, as JSON. |
+| `advisor.related.extractors` | `[]` | array | Global | Per tool, which arguments name what it touches and which tools change things, as a JSON list. |
+| `advisor.hints.enabled` | `true` | boolean | Global | In the background, the advisor reviews a session that clashes with another or whose plan slips, and may send a hint. Each review uses a model call. |
+| `advisor.hints.minIntervalMinutes` | `15` | 0… | Global | Fewest minutes between two advisor reviews of a session. |
+| `advisor.hints.maxPerSession` | `5` | 0… | Global | Most hints sent to one session. |
+| `advisor.hints.manyCallsThreshold` | `12` | 0… | Global | Retired: does nothing. Kept only so old settings files still load. |
+| `advisor.learn.enabled` | `true` | boolean | Global | Main switch: when a session has been idle a while, the librarian (a model) saves what is worth keeping in your wiki. Off also stops recall. |
+| `advisor.learn.afterIdleMinutes` | `10` | 0… | Global | Minutes a session must be idle before it is learned from. |
+| `advisor.learn.minUserTurns` | `6` | 0… | Global | Fewest of your messages since the last review for a session to be learned from. Enough tool calls also qualifies it. |
+| `advisor.learn.minToolCalls` | `12` | 0… | Global | Fewest tool calls since the last review for a session to be learned from. Enough of your messages also qualifies it. |
+| `advisor.learn.memoryTools` | `["hindsight_*","*memory*","*ingest*","*notes*","*wiki*"]` | array | Global | Name patterns of the tools that read or write memory. Apex counts a call with a save-like name (save, write, ingest…) as the agent having saved. |
+| `advisor.learn.nudge.enabled` | `true` | boolean | Global | In long sessions, reminds the agent to save what it learned. |
+| `advisor.learn.nudge.maxTurns` | `60` | 0… | Global | Turns without saving to memory after which the reminder can fire. |
+| `advisor.learn.nudge.maxToolCalls` | `400` | 0… | Global | Tool calls without saving to memory after which the reminder can fire. |
+| `advisor.learn.nudge.cooldownMinutes` | `240` | 0… | Global | Minutes between two reminders. |
+| `advisor.learn.nudge.hidden` | `false` | boolean | Global | Does nothing: reminders always go to the model only. |
+| `advisor.learn.wiki.dir` | unset | string | Global | Folder of the learned wiki. Empty: apex's own folder. |
+| `advisor.learn.wiki.apply` | `true` | boolean | Global | Lets apex write approved lessons, corrections and preferences into the wiki. Off: they go back to the session to save itself, and nothing is written automatically. |
+| `advisor.learn.autoApply` | `"quoted"` | `off`, `quoted`, `wiki` | Global | Off: all waits for your approval. Quoted: saves what a quote of your own message backs. Wiki: also what agents and tools showed, up to a daily limit. |
+| `advisor.learn.recall.enabled` | `true` | boolean | Global | Sends the agent the wiki entries that fit each message. No model call; a few tokens per turn. |
+| `advisor.learn.recall.maxItems` | `3` | 0…10 | Global | Most wiki entries and hints sent per turn (0 to 10). 0 turns recall off. |
+| `advisor.learn.recall.maxChars` | `1200` | 200…4000 | Global | Most characters of recall per turn (200 to 4000). |
+| `advisor.learn.recall.maxSessionChars` | `8000` | 200… | Global | Most characters of recall per session until it is compacted. |
+| `advisor.learn.recall.sessions` | `"root"` | `root`, `all` | Global | Root: only the main session; all: subagent sessions too. |
+| `advisor.learn.recall.holdoutPct` | `0` | 0…100 | Global | Share of sessions (0 to 100) that get no recall, to measure its effect. Only applies while the workbench is on; 0: everyone gets it. |
+| `advisor.learn.recall.embeddings.mode` | `"off"` | `off`, `shadow`, `hybrid` | Global | Off: keywords only; shadow: also rank by meaning but only log it; hybrid: mix both once a quality check passes. Needs the workbench on. |
+| `advisor.learn.recall.embeddings.model` | `"multilingual-e5-small"` | string | Global | Embedding model: multilingual-e5-small or hs-embed-1. Changing it rebuilds the index; the first use asks before downloading. |
+| `advisor.learn.recall.embeddings.dim` | `384` | 0… | Global | Does nothing: the size comes from the model. |
+| `advisor.learn.memoryPaths` | `["**/MEMORY.md"]` | array | Global | Patterns of files that count as memory: when the agent edits one with its file tools, apex counts it as saved. |
+| `advisor.learn.beforeCompact.enabled` | `true` | boolean | Global | Before an idle compaction, asks the agent to save what matters to memory. Only applies with idle compact on. |
+| `advisor.learn.beforeCompact.timeoutMinutes` | `3` | 0… | Global | Minutes to wait for that save before compacting anyway. |
+| `advisor.learn.daily.enabled` | `true` | boolean | Global | Once a day the librarian (a model) reviews sessions it has not processed, across projects. Skipped when OpenCode's home memory is on. |
+| `advisor.learn.daily.hour` | `3` | 0…23 | Global | Hour of the day (0-23) from which it may start. After the machine was off it runs once, not once per missed day. |
+| `advisor.learn.daily.maxSessions` | `8` | 1…50 | Global | Most sessions reviewed in one daily run. |
+| `advisor.learn.daily.maxChars` | `60000` | 2000…400000 | Global | Most characters of conversation sent to the librarian in one daily run. |
+| `advisor.learn.afterCompact.enabled` | `true` | boolean | Global | When a session is compacted, the summary lists what was pending for memory and the agent is asked to save it. |
+| `advisor.learn.consolidate.enabled` | `true` | boolean | Global | From time to time the librarian merges duplicates and trims long pages in the wiki, only if it changed since the last time. |
+| `advisor.learn.consolidate.everyHours` | `24` | 0… | Global | Fewest hours between two tidy-ups (it only runs if the wiki changed). |
+| `advisor.learn.consolidate.maxLinesPerPage` | `25` | 0… | Global | Most lines a tidied page keeps. |
+| `advisor.learn.promote.dir` | unset | string | Global | Folder where /learn-promote copies a learned skill. Empty: the skills folder in OpenCode's config. |
+| `advisor.learn.deliver` | `"session"` | `session`, `fork` | Global | Where memory reminders go. Session: the session itself; fork: a throwaway copy, so your session gets no extra turn (Claude Code bridge only; otherwise session). |
+| `advisor.librarian.model` | `"tier:fast"` | union | Global | The model the librarian uses to write your memory wiki: a provider/model name, a tier such as tier:fast, or a list tried in order. |
+| `advisor.librarian.location` | unset | string | Global | Folder where the librarian's own session runs. |
+| `advisor.librarian.rotateAfterPasses` | `20` | 0… | Global | Learning passes before the librarian starts a fresh session. 0: never. |
+| `advisor.librarian.nightly` | unset | string | Global | Schedule of the librarian's nightly pass: a 5-field cron expression in local time, such as 0 3 * * *. It retires unused learned skills and tidies the wiki. Empty: none. |
+| `advisor.ask.timeoutMs` | `60000` | 0… | Global | How long, in milliseconds, a working agent waits for the advisor to answer a question it asked. When time runs out, the agent gets an error. |
+| `advisor.ask.maxPerSession` | `10` | 0… | Global | Most questions one working session may ask the advisor. After that, further questions are refused. |
+| `advisor.system` | unset | string | Global | Replaces the advisor's built-in instructions. |
+| `advisor.promptTemplate` | unset | string | Global | Template of the message the advisor gets for each permission request. Placeholders such as {{action}} and {{resources}} are filled in. |
+| `advisor.promptTemplateFile` | unset | string | Global | A file with the permission-request template, inside the project or your home folder. It is created with the default text if missing, and wins over the template above. |
+| `advisor.actions` | `["shell","execute","write","edit","external_directory"]` with safe defaults, otherwise `[]` | array | Global | Exact names (no wildcards) of the tools the advisor judges; other tools are left as OpenCode decided. Empty: all of them. |
+| `advisor.decisive` | `true` | boolean | Global | On: the advisor's allow or deny is applied, and a deny blocks the call. Off: you still get the prompt, with the advisor's opinion shown next to it. |
+| `advisor.evaluate` | `"ask-only"` | `ask-only`, `all` | Global | ask-only: the advisor judges only requests that would have asked you. all: it also judges those already allowed, which is slower and uses the model on every tool call. |
+| `advisor.timeoutMs` | `45000` with safe defaults, otherwise `10000` | 0… | Global | How long to wait, in milliseconds, for the advisor's answer on one permission. If it runs out, you get the normal prompt. |
+| `advisor.location` | unset | string | Global | Folder where the advisor's own session runs. Empty: a private temporary folder outside your projects, so your project's instruction files are not loaded. |
+| `advisor.processContext` | `true` | boolean | Global | For a kill, pkill or killall request, tells the advisor which processes would be hit and whether this conversation started them. Linux only. |
+| `advisor.conversationContext` | `true` | boolean | Global | Sends the advisor your most recent messages (only yours, with secrets masked) so it can see permissions you gave in the chat. |
+| `advisor.conversationMessages` | `5` with safe defaults, otherwise `4` | 0… | Global | How many of your most recent messages (not the model's) the advisor gets. Needs sharing the conversation turned on. |
+| `advisor.markRead` | `true` | boolean | Global | Marks the advisor's and librarian's sessions read and archived after each pass. |
+
+### Guard (`guard`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `guard.mode` | `"enforce"` | `enforce`, `report` | Global | Enforce applies the rules (allow, deny, ask); report only logs what they would do and changes nothing. |
+| `guard.fallback` | `"keep"` | `allow`, `deny`, `ask`, `keep` | Global | What to do with a request no rule covers: allow, deny, ask, or leave OpenCode's answer. |
+| `guard.keep` | `500` | 0… | Global | How many recent decisions the guard report keeps. |
+| `guard.agents` | `{}` | record | Global | Allow, deny and ask rules for each agent, as JSON. The * key holds rules for every agent. |
+
+### Remembered permissions (`grants`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `grants.enabled` | `true` | boolean | Global | Remembers permissions so they are not asked again. Off also turns off the safe profile. |
+| `grants.fromUser` | `true` | boolean | Global | Remembers what you allow (once or always) as a narrow permission. |
+| `grants.fromAdvisor` | `true` | boolean | Global | Remembers what the advisor allows as a narrow permission. |
+| `grants.ttlDays` | `14` | 0… | Global | Days a remembered permission stays valid; each use extends it. 0: no expiry. |
+| `grants.maxPerProject` | `200` | 0… | Global | Most remembered permissions kept for one project. |
+| `grants.profile` | `"safe"` | `safe`, `off` | Global | Safe lets read-only commands inside the project through without asking; off turns it off. |
+| `grants.profileTests` | `false` | boolean | Global | Also lets the exact test commands (npm test, pytest, cargo test…) through without asking. |
+| `grants.allow` | `[]` | array | Global | Extra rules for the safe profile, as a JSON list of action and pattern. They need the profile on and count only from your global settings. |
+
+### Swarm (`swarm`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `swarm.tiers.orchestrator` | unset | union | Any | Model of the build agent, which splits the work, hands it out and checks it. One model or a list; the first available is used, after any the orchestrator saved. |
+| `swarm.tiers.fast` | unset | union | Any | Model for the quick, cheap agents (explore, git-ops). One model or a list; the first available is used, after any the orchestrator saved itself. |
+| `swarm.tiers.specialist` | unset | union | Any | Model of the agents that research and do focused coding (researcher, fixer). One model or a list; the first available is used, after any the orchestrator saved. |
+| `swarm.tiers.deep` | unset | union | Any | Model for the agents that reason through hard problems (plan, oracle). One model or a list; the first available is used, after any the orchestrator saved itself. |
+| `swarm.tiers.vision` | unset | union | Any | Model for the agent that reads images, screenshots and PDFs (observer). One model or a list; the first available is used, after any the orchestrator saved itself. |
+| `swarm.agents` | `{}` | record | Any | Pins a model for single swarm agents, or turns them off, as a JSON object keyed by agent name (model, disabled). |
+| `swarm.house` | unset | string | Any | Text added at the end of the prompts of the build and plan agents. The other swarm agents do not get it. |
+| `swarm.reviewDays` | unset | 0… | Any | When new models appear, apex asks the orchestrator to re-pick models at most once in this many days. A model that disappears is handled at once. |
+| `swarm.quotaCooldownMinutes` | `60` | 0… | Any | How long a provider stays out of use after it runs out of quota or balance. All its models are skipped meanwhile. |
+| `swarm.fallbackProviders` | `[]` | array | Global | Providers the orchestrator may switch to, without asking you, when a provider runs out of quota. For any other replacement it asks you first. |
+| `swarm.resumeOnQuota` | `true` | boolean | Any | When a provider runs out of quota, restarts your build or plan session right away on a model from another provider, instead of leaving it stopped. |
+| `swarm.autoAllow` | `true` | boolean | Global | Lets each swarm agent do the harmless things of its job (reading, inspection commands, edits in its own lane) without asking. Off: the swarm only adds restrictions. |
+| `swarm.strictLanes` | `true` with safe defaults, otherwise `false` | boolean | Any | The oracle agent loses web access, and the git-ops agent's shell is limited to git, gh, package-registry queries and inspection commands. |
+| `swarm.safeDefaults` | `true` | boolean | Global | Swarm agents ask before destructive commands, paths outside the project and MCP writers. Also turns on strict lanes and tightens the advisor, where unset. |
+| `swarm.compactionAgent` | `true` | boolean | Any | Runs OpenCode's compaction on the fast tier unless you chose a model. That model reads the whole history at full price, without the session's prompt cache. |
+| `swarm.stateFile` | unset | string | Global | File where the swarm saves, between runs, the models it learned and the providers blocked by quota. |
+| `swarm.explore.enabled` | `false` | boolean | Any | Now and then tries another model of the same role in low-risk plan steps, to compare results. |
+| `swarm.explore.rate` | `0.05` | 0…1 | Any | Share of low-risk steps that try another model, from 0 (never) to 1 (all); 0.05 is 5 in 100. Only used with Try other models on. |
+| `swarm.fanout.enabled` | `true` | boolean | Global | Lets Code Mode scripts start swarm subagents. It spends model quota. |
+| `swarm.fanout.maxConcurrent` | `4` | 1…16 | Global | Most fan-out subagents running at the same time per session. |
+| `swarm.fanout.maxPerHour` | `30` | 1…500 | Global | Most fan-out subagents a session may start in an hour. |
+| `swarm.fanout.deadlineMinutes` | `15` | 0…240 | Global | Minutes a fan-out subagent may run before it is stopped. |
+| `swarm.fanout.overflow` | `"queue"` | `queue`, `fail` | Global | When too many fan-out subagents are already running: wait for a free slot (up to ten minutes), or fail the call at once. The hourly limit always fails. |
+| `swarm.fanout.llm.enabled` | `false` | boolean | Global | With Fan-out from scripts on, offers apex_llm: one text answer from a model, with no tools. |
+| `swarm.fanout.llm.maxPerHour` | `60` | 1…2000 | Global | Most apex_llm calls a session may make in an hour. |
+| `swarm.fanout.workers.enabled` | `true` | boolean | Global | With Fan-out from scripts on, offers apex_worker: a helper that keeps its context across several asks. |
+| `swarm.fanout.workers.idleMinutes` | `10` | 0…240 | Global | Minutes an idle worker stays open before it is closed. |
+
+### Idle compaction (`idleCompact`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `idleCompact.afterMinutes` | `50` | 0… | Any | Eager mode: minutes a main session sits idle before it is compacted. Needs Compact idle sessions on. |
+| `idleCompact.minContextTokens` | unset | 0… | Any | Eager mode: context size below which a session is not compacted. Empty: always compacts. |
+| `idleCompact.mode` | `"hold"` | `eager`, `hold` | Any | Eager compacts as soon as the idle time passes; hold prepares the summary and applies it only if the cache has gone cold. |
+| `idleCompact.minTokens` | `100000` | 0… | Any | Hold mode: context size from which a summary is prepared. |
+| `idleCompact.cacheMinutes` | unset | 0… | Any | Hold mode: minutes the provider keeps the prompt cache. Empty: the model's own, else 60. |
+| `idleCompact.applyOn` | `"resume"` | `resume`, `expiry` | Any | Hold mode: when you return to a cold cache (resume), or when the cache expires (expiry). |
+| `idleCompact.maxSummariesPerDay` | `6` | 0… | Any | Hold mode: most summaries prepared in a day. Each one costs a model call over the whole context; 0 prepares none. |
+
+### Shell commands (`shell`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `shell.unbuffer` | `true` | boolean | Any | Adds PYTHONUNBUFFERED and GIT_FLUSH to shell commands so their output arrives sooner. A variable you already set wins. |
+| `shell.liveOutput.autoOpen` | `true` | boolean | Any | Opens the Live output view when a command starts in the session you are looking at. |
+
+### Memory sync (`memorySync`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `memorySync.repo` | unset | string | Global | Git address of the repository where your memory wiki is uploaded to share it between machines, without credentials in it. Required for memory sync. |
+| `memorySync.branch` | `"main"` | string | Global | Branch of the memory repository. |
+| `memorySync.dir` | `"wiki"` | string | Global | Folder of the repository that holds the wiki. |
+| `memorySync.intervalMinutes` | `15` | 5… | Global | Minutes between two syncs (at least 5). |
+| `memorySync.machine` | unset | string | Global | Name used in sync commits. Empty: the host name. |
+
+### Hex tuning (`hexTuning`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `hexTuning.mode` | `"supervised"` | `supervised`, `unsupervised` | Global | supervised: each change waits for your approval in Proposals. unsupervised: applies what passes every check and undoes it if your figures drop. |
+| `hexTuning.transcriber` | empty | string | Global | Model (providerID/modelID) that listens again to your Hex dictations. Your clips go only to it. Empty: Hex tuning does nothing. |
+| `hexTuning.model` | `"tier:fast"` | union | Global | Model of the hidden apex-hex agent, which sees word pairs and counts, never sentences or audio: provider/model, tier:fast or a list. |
+| `hexTuning.minFailures` | `3` | 2…50 | Global | A term is learned only after Hex got it wrong in this many different recordings. |
+| `hexTuning.maxAudioMinutesPerHour` | `20` | 1…600 | Global | Most minutes of audio sent to the transcription model in an hour. At the limit the work waits. |
+| `hexTuning.maxAudioMinutesPerDay` | `120` | 1…5000 | Global | Most minutes of audio sent to the transcription model in a day. |
+| `hexTuning.extraSamples` | empty | string | Global | Optional folder of more recordings: *.jsonl lines {t, file, dur_s, text} next to their WAV files, as voice calls save them. Empty: Hex's own only. |
+| `hexTuning.onBattery` | `false` | boolean | Global | Work while the computer runs on battery. Off: it waits for the charger (Linux only: elsewhere apex cannot tell). |
+
+### Memory (`memory`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `memory.store` | `"apex"` | `apex`, `opencode` | Global | Apex: apex's own folder; opencode: the layout of OpenCode's home memory. /apex-memory-store moves it by copy. |
+| `memory.import.claude.enabled` | `true` | boolean | Global | Copies Claude Code memories into the wiki in the background. It never writes into ~/.claude. |
+| `memory.import.claude.intervalMinutes` | `60` | 5… | Global | Minutes between two imports (at least 5). |
+| `memory.sources` | `[]` | array | Global | Folders or files of notes used as memory, as a JSON list of path, optional glob and mode. Index reads them in place; ingest sends changes to the librarian for the wiki. |
+
+### Notes (`notes`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `notes.ephemeral` | `true` | boolean | Any | After apex wakes an idle agent with a note and it has answered, that note and answer are left out of what the model reads next. |
+
+### Plan (`plan`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `plan.minSteps` | `3` | 1… | Any | Does nothing for now: apex asks for a plan on multi-step tasks without using this number. |
+| `plan.closeCheck` | `true` | boolean | Any | When the main agent stops with plan steps still open, apex reminds it which ones; the plan closes by itself once every step is done. |
+| `plan.dependencies` | `"warn"` | `warn`, `block`, `off` | Any | When the agent delegates a step whose earlier steps are unfinished: warn tells it and delegates anyway, block refuses, off does nothing. |
+| `plan.recite` | `"after-compaction"` | `always`, `after-compaction`, `off` | Any | Adds the open plan to the end of each request of the main agent: always every time, after-compaction only after the conversation is compacted, off never. |
+| `plan.projectDir` | `true` | boolean | Any | Plan mode's plan files are also kept in the project's .opencode/plan folder, not only in your home folder. |
+| `plan.reminderEvery` | `6` | 0… | Any | Turns of the main agent, with an open plan and no delegation, before it is reminded to update the plan. 0: never. |
+| `plan.checks` | `true` | boolean | Global | Lets plan steps carry a shell command that apex runs at the end of the turn to prove the step done, with the writing agent's permissions. Global settings only. |
+| `plan.checkTimeoutSec` | `120` | 5…600 | Global | Seconds a step check may run before it is stopped. |
+| `plan.progress` | `true` | boolean | Any | Moves a step to in progress when its files are edited, without asking the model. |
+| `plan.todoAlias` | `true` | boolean | Any | Registers a todowrite tool that keeps the plan. Leave off when OpenCode's own todo list is on. |
+| `plan.bar` | `true` | boolean | Any | Shows the plan in the terminal sidebar: goal, steps and time. Needs the UI module and shows nothing until a plan exists. |
+
+### Tour (`tour`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `tour.notice` | `true` | boolean | Any | After an install or update, writes one line to apex's log, once per version. It shows nothing in the chat; /apex-tour still works. |
+| `tour.model` | `"tier:fast"` | string | Any | Does nothing: the tour runs in the current session, with that session's model. |
+| `tour.demos.webhook` | `"ask"` | `ask`, `off` | Global | Ask: the tour may offer a demo that publishes a temporary public web address, and only does it if you say yes. Off: that demo is blocked. |
+| `tour.demos.cred` | `"ask"` | `ask`, `off` | Global | Does nothing: the credentials step of the tour is only explained, there is no demo. |
+
+### Forms and interface (`ui`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `ui.forms` | `true` | boolean | Any | Asks for decisions in forms in the window (plan approval, clashes, advisor stopped, tour setup) instead of plain text. Needs the windows and forms module on. |
+| `ui.clashForm` | `true` | boolean | Any | When two sessions write to the same thing, offers a form: continue, wait or see the other session. Needs the form switch and the advisor on. |
+| `ui.breakerForm` | `true` | boolean | Any | Shows a form when the advisor stops after repeated failures. |
+| `ui.panel.backend` | `"daemon"` | `daemon`, `artifact`, `off` | Any | Plan link of /apex-plan. Daemon: interactive page by apex (needs events and tunnels). Artifact: read-only page by OpenCode (needs its artifacts option). Off: none. |
+
+### Workbench (`workbench`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `workbench.enabled` | `true` | boolean | Any | Turns on the experimental workbench: usage dashboards, stuck-session watcher, memory manager and proposed changes. Off, none of it runs. |
+| `workbench.autonomy` | `"supervised"` | `manual`, `supervised`, `unattended` | Global | Manual: view only, nothing is applied. Supervised: each proposed change waits for your approval. Unattended: some kinds of change apply on their own, up to a daily limit. |
+| `workbench.unattendedDailyCap` | `3` | 0… | Global | How many changes apex may apply on its own per day, when autonomy is unattended. 0 means none. |
+| `workbench.watchDays` | `7` | 0… | Global | Days an applied proposal stays under watch, so it can be undone if things get worse. |
+
+### Usage store (`usage`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `usage.dbPath` | `"auto"` | string | Global | OpenCode's database file; auto finds it. Usage figures only read it; the credential env mirror, if on, also writes to it. |
+| `usage.rollupMinutes` | `10` | 0… | Any | How often, in minutes, the background service refreshes the usage summary. Only runs while the workbench is on; at most 1440 (a day). |
+
+### Stuck-session watcher (`maintenance`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `maintenance.stuck.mode` | `"unattended"` | `off`, `shadow`, `supervised`, `unattended` | Global | Off: nothing. Shadow: only records. Supervised: warns you and prepares fixes for you to approve. Unattended: also nudges, interrupts and cancels jobs itself. |
+| `maintenance.stuck.busyWarnMin` | `10` | 0… | Global | Minutes a session may be busy with no event before it is reported as stuck. Subagents have their own limit. |
+| `maintenance.stuck.busyActMin` | `20` | 0… | Global | Minutes a session may be busy with no event before apex steps in: first a note to the agent, then an interrupt. Subagents have their own limit. |
+| `maintenance.stuck.jobSilentMin` | `30` | 0… | Global | Minutes a background job may stay silent before it can be cancelled. |
+| `maintenance.stuck.pendingMin` | `5` | 0… | Global | Minutes a permission or form may wait before you are told. |
+| `maintenance.stuck.drainMax` | `3` | 0… | Global | Failed runs in one session, within the window below, before apex tells you about a failure loop. It does not interrupt the session: that would not fix it. |
+| `maintenance.stuck.drainWindowMin` | `30` | 0… | Global | Minutes over which the failures of one session are counted. |
+| `maintenance.stuck.mcpRetrySec` | `60` | 0… | Global | Seconds an MCP server may keep failing before apex offers to reconnect it. It never reconnects it without your approval. |
+| `maintenance.stuck.maxActionsPerHour` | `2` | 0… | Global | Most recovery actions per session in an hour. |
+| `maintenance.stuck.unattendedMinDetections` | `50` | 1… | Global | Detections you have reviewed that unattended mode needs before it may nudge, interrupt or cancel on its own. Only used with the earned gate. |
+| `maintenance.stuck.unattendedMaxFalsePositives` | `1` | 0… | Global | False alarms you may have marked for every batch of reviewed detections (the number above) before unattended mode stays off. Only used with the earned gate. |
+| `maintenance.stuck.childBusyWarnMin` | `5` | 0… | Global | Minutes a subagent may be busy with no event before it is reported. |
+| `maintenance.stuck.childBusyActMin` | `10` | 0… | Global | Minutes a subagent may be busy with no event before a note and an interrupt. |
+| `maintenance.stuck.childJobSilentMin` | `15` | 0… | Global | Minutes a busy subagent's background job may stay silent before apex steps in: the subagent gets a note first, and the job can be cancelled later. |
+| `maintenance.stuck.childIdleMin` | `4` | 0… | Global | Minutes a subagent may sit idle after its run with no report in its parent's inbox. |
+| `maintenance.stuck.postCompactionMin` | `5` | 0… | Global | Minutes a subagent may stay quiet after a compaction before it is nudged. |
+| `maintenance.stuck.orphanMin` | `10` | 0… | Global | Minutes the orchestrator may sit idle with an unread subagent report, or a stalled subagent, before it gets a note. |
+| `maintenance.stuck.childEscalateMin` | `8` | 0… | Global | Minutes between a subagent's own note and the next step. |
+| `maintenance.stuck.personQuietMin` | `5` | 0… | Global | Subagents and orchestrators you wrote in within this many minutes are left alone. It does not apply to other sessions. |
+| `maintenance.stuck.childMaxActionsPerHour` | `2` | 0… | Global | Most recovery actions about one subagent in an hour. |
+| `maintenance.stuck.childMaxActionsPerHourAll` | `6` | 0… | Global | Most recovery actions about all subagents together in an hour. |
+| `maintenance.stuck.gate` | `"open"` | `earned`, `open` | Global | Unattended mode only. Earned: acts after enough detections you reviewed with few false alarms. Open: acts from day one and closes itself on false alarms. |
+| `maintenance.stuck.gateWindowHours` | `24` | 0… | Global | Hours over which the open gate counts false alarms. |
+| `maintenance.stuck.gateCloseAtFalsePositives` | `2` | 1… | Global | False alarms in that window that close the open gate; it falls back to supervised. |
+| `maintenance.stuck.standalone` | `true` | boolean | Global | On: the watcher runs from its mode alone. Off: it also needs the Workbench setting turned on. |
+
+### Notifications (`notifications`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `notifications.quietAgents` | `[]` | array | Global | Your own agents whose sessions send no phone push. apex's (advisor, librarian, super-orchestrator) are always quiet. Attention notices still go out. |
+
+### Voice, read-aloud and calls (`voice`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `voice.enabled` | `false` | boolean | Any | Turns on voice: dictation, read-aloud and calls. Each part also needs its own setting, and Workbench must be on. |
+| `voice.call.enabled` | `false` | boolean | Global | Adds a call button to talk live with a voice model that passes your requests to this session. Your voice goes to its provider, which usually bills it. Needs Voice. |
+| `voice.call.model` | empty | string | Global | The voice model as providerID/modelID, declared in your global opencode.json with the openai-realtime or openai-live protocol: any server that speaks it, yours included. |
+| `voice.call.voice` | unset | string | Any | Voice name the call's server takes. Empty: the server's default. |
+| `voice.call.instructions` | unset | string | Any | Added to apex's own instructions for the voice model. |
+| `voice.call.prompt` | unset | string | Global | Replaces apex's whole prompt for the voice model: text or file:/path. It must still tell the model to call delegate. |
+| `voice.call.tools.hangUp` | `false` | boolean | Global | Gives the voice model a hang_up function: it says goodbye and the call ends. Only for OpenAI Realtime models, not GPT-Live. |
+| `voice.call.tools.mute` | `false` | boolean | Global | Gives the voice model a function to mute your microphone. You unmute from the window. Only for OpenAI Realtime models, not GPT-Live. |
+| `voice.call.tools.custom` | `[]` | array | Global | Up to 12 extra functions for the voice model, as a JSON list of name, description and parameters. apex passes a call on to the session. OpenAI Realtime only. |
+| `voice.call.transcription.enabled` | `true` | boolean | Global | Asks the voice server for a transcript of your speech. Without it requests carry only the model's wording. Only for OpenAI Realtime models, not GPT-Live. |
+| `voice.call.transcription.model` | `"gpt-transcribe"` | string | Global | Transcription model asked of the voice server, such as gpt-transcribe. Used only with Transcribe what you say on, for OpenAI Realtime models. |
+| `voice.call.transcription.languages` | unset | array | Global | Expected languages as codes, such as es, en. Not set: the language of the window. An empty list []: no hint. Only for OpenAI Realtime models. |
+| `voice.call.turnDetection.type` | unset | `server_vad`, `semantic_vad` | Global | How the server decides you finished speaking: server_vad (silence) or semantic_vad (meaning). Empty: the server's default. Only for OpenAI Realtime models. |
+| `voice.call.turnDetection.silenceMs` | unset | 100…5000 | Global | Milliseconds of silence that end your turn. Used only when Turn detection is server_vad. |
+| `voice.call.source` | unset | string | Global | A PulseAudio or PipeWire source name. Empty: the default microphone, with echo cancellation. A name set here is used as is, without apex's echo cancellation. |
+| `voice.call.brain.enabled` | `true` | boolean | Global | Directs several sessions of any project, chains and watches jobs, remembers, asks or refuses; the advisor reviews risky orders. Off: words go to the call's session. |
+| `voice.call.brain.model` | `"tier:fast"` | union | Global | Model of the super-orchestrator: tier:fast (a quick, cheap model apex picks), a providerID/modelID, or a list tried in order. |
+| `voice.call.silenceSeconds` | `30` | 0…1800 | Any | Seconds of silence, with no work under way, before the call asks if you are there. If you stay quiet it warns you and then hangs up. 0: never. |
+| `voice.call.workMinutes` | `5` | 0…50 | Any | Minutes with work under way and nobody talking before the call hangs up. The work goes on. 0: never. |
+| `voice.stt.model` | unset | string | Global | A transcription model as providerID/modelID, as OpenCode lists it. OpenCode holds its key and the clip leaves this machine. Empty: no dictation. |
+| `voice.stt.lang` | `"auto"` | string | Any | Starting language of dictation: es, en, or auto (the model detects it). You can change it from the strip in the composer. |
+| `voice.stt.prompt` | unset | string | Global | Names and terms the dictation model should spell right. |
+| `voice.tts.model` | unset | string | Global | A speech model as providerID/modelID, as OpenCode lists it. The reply text leaves this machine, secrets hidden first (needs apex redaction on). Empty: no read-aloud. |
+| `voice.tts.voice` | unset | string | Any | Voice name of the speech model, when it has several. Empty: the model's default. |
+| `voice.tts.voices` | unset | record | Any | A voice for each language, as JSON: {"es": "ef_dora", "en": "af_heart"}. Only es and en are used, and they win over Read-aloud voice. |
+| `voice.tts.speed` | unset | 0… | Any | 1 is normal speed. Above 0. |
+| `voice.tts.speeds` | unset | record | Any | A speed for each language, as JSON: {"es": 1, "en": 0.85}. Only es and en are used; others read at the general speed. |
+| `voice.tts.instructions` | unset | string | Any | How the speech model should speak, for models that take instructions: a tone, an accent. |
+| `voice.tts.format` | unset | `wav`, `mp3`, `opus`, `pcm` | Any | Audio asked from the speech model. Unset: wav, and pcm when the reading streams. mp3 and opus are never streamed. Google models only give raw audio. |
+| `voice.tts.stream` | `"auto"` | `auto`, `on`, `off` | Any | Start reading while the audio is still being made. auto: where the player can (Linux with ffplay); on: also try macOS and Windows; off: wait for each part. |
+| `voice.tts.linked` | `false` | boolean | Any | Reads in whole sentences so the voice does not stop mid-sentence. |
+| `voice.maxSeconds` | `60` | 0…600 | Any | Longest dictation recording, in seconds. Values above 24 count as 24. |
+
+### Per-agent prompts and requests (`agents`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `agents` | `{}` | record | Any | Extra text added at the end of each agent's prompt, as a JSON object keyed by agent name (promptAppend). It does not set models. |
+
+### Repository settings trust (`projectConfig`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `projectConfig.trust` | `"ask"` | `ask`, `always` | Global | Always: apex uses the apex settings a repository carries. Ask: it ignores them until you accept them in a form, and asks again if they change. |
+| `projectConfig.accepted` | unset | string | Global | Fingerprint of the repository settings you accepted. apex writes it; leave it alone. |
+| `projectConfig.rejected` | unset | string | Global | Fingerprint of the repository settings you rejected. apex writes it; leave it alone. |
+
+### Browser (deprecated) (`browser`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `browser.mode` | `"auto"` | `in-app`, `external`, `auto` | Any | Only with the browser module on. In-app: apex never attaches a browser. External: attaches your Chromium when asked. Auto: waits to be asked, then acts as external. |
+| `browser.cdpUrl` | `"auto"` | string | Global | Only used with the browser module on. Where to find Chromium's remote-debugging port: auto, a port such as 9222, or a ws:// or wss:// address. |
+| `browser.profile` | empty | string | Any | Only used with the browser module on. Chromium profile folder to take the debugging port from; it wins over the address. Empty uses the address. |
+| `browser.connectTimeoutMs` | `90000` | 0… | Any | Only used with the browser module on. Milliseconds to wait for each connection attempt to the browser. |
+| `browser.reconnectSeconds` | `15` | 0… | Any | Only used with the browser module on. Seconds to wait before attaching the browser again after it was lost; 0 means at once. |
+| `browser.headers` | `{}` | record | Global | Only used with the browser module on. Extra headers sent when connecting to a remote browser behind a proxy. Values are references; never shown. |
+| `browser.caFile` | empty | string | Global | Only used with the browser module on and a wss:// address. Certificate file of the authority that signed the proxy's certificate; empty uses the system's. |
+| `browser.insecureSkipVerify` | `false` | boolean | Global | Only with the browser module on and a wss:// address. Turns off the certificate check, so anyone could pose as the browser; for a quick test only. |
+
+### Modules (switches) (`modules`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `modules.redact` | on | boolean | Global | Hides secrets from the model: they become markers, restored when a tool needs them. The saved conversation keeps originals unless source redaction is on. |
+| `modules.cred` | on | boolean | Global | Keeps passwords and tokens in a KeePass file the agent can use without seeing them. The file itself must be turned on in the credentials settings. |
+| `modules.extras` | on | boolean | Global | Adds the extra MCP tool servers you configure to OpenCode. |
+| `modules.agentRequest` | on | boolean | Any | Sends the headers and body you set per agent to the model provider. |
+| `modules.swarm` | on | boolean | Any | An orchestrator plus helper agents, each on the model of its tier. |
+| `modules.idleCompact` | on | boolean | Any | Summarises a session left idle for the time you set, to keep its context small. Each summary costs one model call. |
+| `modules.memorySync` | off | boolean | Global | Copies your memory wiki to a git repository you choose and back, so several machines share it. Needs the repository set in the memory sync settings. |
+| `modules.hexTuning` | off | boolean | Global | Teaches the Hex dictation app your names and terms from your saved dictations, with the model you choose. Does nothing if Hex is not installed. |
+| `modules.plan` | on | boolean | Any | Keeps a task list for multi-step work and checks it as the agent goes. |
+| `modules.ui` | on | boolean | Any | Turns on apex's windows and forms in OpenCode: this settings page, the decision and credential forms and the live shell output. |
+| `modules.events` | on | boolean | Global | Lets programs outside OpenCode send events to apex, wake agents and run OpenCode tools without a model. Automations and the plan link need it on. |
+| `modules.advisor` | on | boolean | Global | A model reviews each permission request and, unless advisor.decisive is off, answers allow or deny for you. It also hosts apex's memory tools. |
+| `modules.guard` | on | boolean | Global | Applies allow, deny and ask rules per agent to tool calls: apex's built-in ones plus any you add. In report mode it only records. |
+| `modules.browser` | off | boolean | Global | Lets OpenCode's browser tools use a headless or remote Chromium. To use your own browser, use OpenCode's browse instead. |
+| `modules.tempAccess` | on | boolean | Global | Lets agents use OpenCode's temporary folder without asking. |
+| `modules.endpoints` | on | boolean | Global | Lets agents publish local ports and webhook addresses on public Internet URLs (through OpenTunnel), using a background helper process. |
+| `modules.automations` | on | boolean | Global | Lets apex events trigger OpenCode automations, through a local apex server. Needs the events and tunnels modules on. |
+
+<!-- all-settings:end -->
