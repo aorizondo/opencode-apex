@@ -1,3 +1,5 @@
+> Internal history of the 2.0 plan, not user documentation. Built; kept only as a record.
+
 # Roadmap 2.0.0: common phase 0 and phase order
 
 Status: **design, no code** (2026-12-08). It consolidates the phase 0 items that were repeated

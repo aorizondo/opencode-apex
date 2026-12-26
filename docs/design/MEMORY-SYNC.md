@@ -1,3 +1,5 @@
+> Internal design notes, not user documentation. Built: `modules.memorySync` ships, off by default. For users: [MEMORY-SYNC.md](../MEMORY-SYNC.md).
+
 # Memory sync (design, 2.3)
 
 Opt-in module that keeps the wiki (apex memory) in sync with a git repo the person chooses, so several machines

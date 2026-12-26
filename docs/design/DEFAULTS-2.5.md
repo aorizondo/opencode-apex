@@ -1,3 +1,5 @@
+> Internal notes, not user documentation: the inventory behind the defaults of 2.5. Built. For users: [MIGRATION-2.5.md](../MIGRATION-2.5.md).
+
 # Defaults in 2.5.0-beta.1
 
 Inventory of every key whose default was off, `shadow`, `eager`, manual or otherwise conservative in 2.4.31, taken from the

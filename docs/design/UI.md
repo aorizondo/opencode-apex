@@ -1,3 +1,5 @@
+> Internal design notes, not user documentation. Built: forms and the `apex-ui` RPC ship; the status line below is out of date.
+
 # Design: how apex shows information (text, forms, RPC and interface)
 
 Status: **design, no code** (2026-12-08). None of this is implemented. It is used by

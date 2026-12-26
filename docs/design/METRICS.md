@@ -1,3 +1,5 @@
+> Internal design notes, not user documentation. Built: phases F1 to F4 ship; the status line below is out of date. For users: [SWARM.md](../SWARM.md).
+
 # Design: swarm metrics (attempt log, statistics and playbook)
 
 Status: **design, no code** (2026-12-09). None of this is implemented. It relies on

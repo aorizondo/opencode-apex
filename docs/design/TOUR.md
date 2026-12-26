@@ -1,3 +1,5 @@
+> Internal design notes, not user documentation. Built: `/apex-tour` ships; the status line below is out of date.
+
 # Design: apex welcome tour (`/apex-tour`)
 
 Status: **design, no code** (2026-12-08). None of this is implemented. It ships in

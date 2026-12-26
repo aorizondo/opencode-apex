@@ -1,3 +1,5 @@
+> Internal design notes, not user documentation. Built: the plan module ships; the status line below is out of date.
+
 # Design: task plan and task list for the swarm and the advisor
 
 Status: **design, no code** (2026-12-08). None of this is implemented. Related to

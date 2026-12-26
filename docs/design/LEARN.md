@@ -1,3 +1,5 @@
+> Internal design notes, not user documentation. Built: phases 1 to 4 ship; the status line below is out of date. For users: [ADVISOR.md](../ADVISOR.md).
+
 # Design: extended advisor — permissions, hints, query, learning and related sessions
 
 Status: **design, no code** (2026-12-08). None of this is implemented.

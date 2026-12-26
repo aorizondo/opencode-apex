@@ -1,3 +1,5 @@
+> Internal audit notes, not user documentation. Done: the texts of the settings page were corrected; the audit is kept as a record.
+
 # Settings texts audit (2.4.35)
 
 Every title and help of the 289 config keys of the Desktop settings page was checked against the code that reads the key (and the feature's `docs/*.md`), by reading the consuming code, not the old descriptions. Texts live in `core/settings-schema.ts` (English help) and `gui/settings-text.ts` (titles, Spanish help).
