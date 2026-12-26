@@ -45,7 +45,7 @@ const DELIVER_KEY = "b:"
 
 const SAMPLE_ENTITY = [
   "## facts",
-  "- Deploy target: Easypanel on solverius ⟨src:user⟩",
+  "- Deploy target: Easypanel on acmeco ⟨src:user⟩",
   "- Backup schedule: nightly at three ⟨src:user⟩",
   "",
   "## prefers",
@@ -161,11 +161,11 @@ async function main() {
     const sup = (await h["memory.supersede"]!({ id, by: "Deploy target: Coolify" })) as any
     check("supersede answers ok with version 1", sup.status === "ok" && sup.version === 1, sup)
     const text = readFileSync(join(f.wiki, "entities", "Infra.md"), "utf8")
-    check("the mark sits inside the item, before the src tag", text.includes("- Deploy target: Easypanel on solverius ⟨sup:Deploy target: Coolify⟩ ⟨src:user⟩"), text)
+    check("the mark sits inside the item, before the src tag", text.includes("- Deploy target: Easypanel on acmeco ⟨sup:Deploy target: Coolify⟩ ⟨src:user⟩"), text)
     check("a superseded entry is never delivered", !ranked(f, "deploy target easypanel").includes(id))
     const session = createRecallSession()
     const picked = selectRecall({ index: buildRecallIndex(readPages(f.wiki)), session, query: "deploy target easypanel", now: NOW })
-    check("selectRecall does not render the superseded text", !picked.text.includes("Easypanel on solverius"), picked.text)
+    check("selectRecall does not render the superseded text", !picked.text.includes("Easypanel on acmeco"), picked.text)
     const listed = (await h["memory.list"]!({ scope: "global", state: "superseded" })) as any
     check("the superseded entry stays listed under state superseded", listed.entries.length === 1 && listed.entries[0].superseded !== undefined, listed)
 
