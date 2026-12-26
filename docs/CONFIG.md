@@ -734,7 +734,7 @@ Examples:
 ```
 
 ```jsonc
-{ "voice": { "call": { "prompt": "file:~/.config/opencode/call-prompt.txt", "instructions": "Call me Antonio." } } }
+{ "voice": { "call": { "prompt": "file:~/.config/opencode/call-prompt.txt", "instructions": "Call me Sam." } } }
 ```
 
 **Tools.** Realtime only: GPT-Live's client delegation has no function calling (the delegation event carries no tool name or arguments, and its custom tools belong to Responses delegation, which hands work to an OpenAI model instead of your session), so with a `openai-live` model `tools` is ignored. `hang_up` and `mute` act on the call itself. A custom tool is only a name, a description and a schema: when the model calls it, the request reaches the brain (or the session) as *the voice model called the tool "name" with arguments {…}*, together with what the person said, and what that means is decided there.

@@ -16,7 +16,7 @@ Hex gets some of your words wrong, always the same way: a project name, a tool, 
 
 Your dictations are private. **They leave this machine only for the transcription model you chose in `hexTuning.transcriber`** (a model that OpenCode lists; OpenCode holds its key, apex holds none). With no model chosen the module does nothing at all, and nothing is sent anywhere.
 
-- The agent `apex-hex` never sees a sentence or any audio. It sees word pairs ("Hex wrote *solverious* for *Solverius*, 4 recordings") and counts. Its model is `hexTuning.model` (default `tier:fast`), so those words go to that model.
+- The agent `apex-hex` never sees a sentence or any audio. It sees word pairs ("Hex wrote *acmee* for *Acme*, 4 recordings") and counts. Its model is `hexTuning.model` (default `tier:fast`), so those words go to that model.
 - apex's notes live in its state folder (`<state>/apex/hex-tuning/`), files readable only by you (0600). Texts older than 30 days are deleted; only numbers stay.
 - Nothing from a dictation is written to a log.
 - Hex's own files are only read. The vocabulary changes only through the `hex vocabulary add` and `remove` commands.

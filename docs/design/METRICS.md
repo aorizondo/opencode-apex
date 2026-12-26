@@ -370,7 +370,7 @@ Target latency: under 50 ms, with the record in memory. No model tokens.
 - **Today:** `assess()` (`swarm.ts:172-190`) warns about new models every `reviewDays`
   (`swarm.ts:186-187`, default 7). The warning has no data.
 - **With data:** the review proposes level changes with the table of the level's members (n,
-  `firstTry`, calibration, cost) and the proposal. Antonio approves with `apex_swarm_models`
+  `firstTry`, calibration, cost) and the proposal. The maintainer approves with `apex_swarm_models`
   (`swarm.ts:728-730`, action `set`). It is never applied on its own.
 - **Paired canary: the main route to compare models.** 5 to 10 past real tasks, with a known result,
   anonymized and stored in the repository (proposed folder `canary/`), with an executable done-when.
@@ -379,7 +379,7 @@ Target latency: under 50 ms, with the record in memory. No model tokens.
 - **Live data:** calibrates times (§6) and watches that each member does not get worse against its own
   baseline. A drop is warned about, not applied.
 - **Change rule:** a level change needs canary data and at least 15 live attempts of the proposed member
-  (§13, risk 1), or explicit approval from Antonio.
+  (§13, risk 1), or explicit approval from the maintainer.
 
 ## 11. Cost
 
@@ -416,7 +416,7 @@ Target latency: under 50 ms, with the record in memory. No model tokens.
 **F3. Cards, proposals and rework.** Cards at close; level proposals from data; rework as an experimental
 measure.
 
-- **Exit:** at least 20 cards; one proposal decided by Antonio; the calibration error goes down or is
+- **Exit:** at least 20 cards; one proposal decided by the maintainer; the calibration error goes down or is
   explained in the proposal.
 
 **F4. Paired canary and exploration.** Battery of 5 to 10 tasks; random exploration at low risk.
@@ -456,7 +456,7 @@ measure.
 8. **Unverified in F1:** tokens and cost from `session.get` (accumulated or from the last step?) and the
    order of `session.execution.*` against `session.step.ended` with dependencies.
 
-**Open questions for Antonio**
+**Open questions for the maintainer**
 
 - Do case cards go to apex memory (wiki), to Hindsight, or to both?
 - Size thresholds (S ≤ 10 min, M 10–40, L > 40) and default minutes?

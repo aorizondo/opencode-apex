@@ -127,7 +127,7 @@ that event is not relied on.
 - Check in phase 0 that the ephemeral block does not break the cache: where OpenCode puts
   its cache points and how many cache reads there are with and without the block.
 
-### Tree and dependencies (Antonio's decision, 2026-12-09)
+### Tree and dependencies (the maintainer's decision, 2026-12-09)
 
 Steps form a tree with dependencies:
 
@@ -294,7 +294,7 @@ This is what OpenCode did not publish when it removed the list.
 
 ## History
 
-- **2026-12-08**: first version. Antonio doubts that removing the task list adds nothing; a list
+- **2026-12-08**: first version. The maintainer doubts that removing the task list adds nothing; a list
   attached to the plan is designed, maintained by apex in code, shared by swarm and advisor, with
   measurement before fixing the default value.
 - **2026-12-11 (apex 2.1, change 5)**: the plan follows reality without the orchestrator's memory. Drift notes

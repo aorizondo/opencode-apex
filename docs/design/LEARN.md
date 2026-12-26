@@ -23,7 +23,7 @@ That apex's advisor, which today only decides permissions, accompanies each task
 All of this **without depending on any memory backend**, with low token use and without losing
 quality in what it remembers, even when sessions last days.
 
-## Decisions (Antonio, 2026-12-08)
+## Decisions (the maintainer, 2026-12-08)
 
 | Topic | Decision |
 |---|---|
@@ -272,7 +272,7 @@ pass (revisit if the `recall.empty` counter shows a miss rate above about 30%).
 ## Related sessions
 
 The real case that motivates it (2026-12-08): a conversation forked and the two copies were going to run the
-same migration on `solverius/pgsql`. The copy had to check by hand that the Postgres had already restarted at
+same migration on `acme/pgsql`. The copy had to check by hand that the Postgres had already restarted at
 02:46 and that the other one was exporting. This mechanism would have warned before anything was touched.
 
 ### Session registry
@@ -305,7 +305,7 @@ Resource extraction:
 
 | Case | How it is detected | What happens |
 |---|---|---|
-| **Parallel clash** | Two active trees **modify** the same resource within `related.conflictWindowMinutes` (file, deployment, schema change, service configuration change) | Immediately and without an LLM: direct question to the person with the reason ("session X changed solverius/pgsql 2 min ago"), and both sessions receive a notice. The advisor receives it only as a note in its activity: **it never re-decides a clash**, not even with `decisive`. It does not count toward hint limits. |
+| **Parallel clash** | Two active trees **modify** the same resource within `related.conflictWindowMinutes` (file, deployment, schema change, service configuration change) | Immediately and without an LLM: direct question to the person with the reason ("session X changed acme/pgsql 2 min ago"), and both sessions receive a notice. The advisor receives it only as a note in its activity: **it never re-decides a clash**, not even with `decisive`. It does not count toward hint limits. |
 | **Same topic in parallel** | Shared resources or names with another active tree, or summaries similar above `related.similarity` | Attached to the advisor's next activation, which decides whether to give the hint |
 | **Background** | When starting a task or changing goal: search of the registry by resources and names, by embeddings if there are any, and by title with OpenCode's `session.list({ search })` | The `related.maxResults` most similar, with their age, are attached to that activation; the advisor gives the hint if they are relevant |
 
@@ -339,8 +339,8 @@ resources again. It enters in phase 2.
 Format of the hints in the working session:
 
 ```
-[apex · in parallel] "Migrate Hindsight to solverius_pgsql" (another session, active 2 min ago)
-is changing solverius/pgsql: it changed its image at 02:46. Coordinate before touching it.
+[apex · in parallel] "Migrate Hindsight to acme_pgsql" (another session, active 2 min ago)
+is changing acme/pgsql: it changed its image at 02:46. Coordinate before touching it.
 
 [apex · background] 3 days ago, "…" (project X). Decided: … Left pending: …
 Card: apex_session_card ses_…
@@ -413,7 +413,7 @@ applicable, and a confidence.
 - Approval is expressed with permissions, but **in its hidden session nobody would answer an `ask`**: write
   tools in `allow` go through by themselves, and those the user has in `ask` apex treats as `deny` inside that
   session; the proposal stays in the `/learn pending` queue, where the person approves or rejects it (with an
-  OpenCode form: `docs/design/UI.md`). Antonio's decision, 2026-12-08.
+  OpenCode form: `docs/design/UI.md`). the maintainer's decision, 2026-12-08.
 
 ### Learned skills
 
@@ -451,7 +451,7 @@ In a separate session (clean context, no cache to look after), scheduled:
 - counts uses of learned skills (`ctx.tool.hook("execute.after")` on the `skill` tool): unused for 14 days →
   `stale`; 30 days → archived (leaves the load, stays on disk). It never deletes; pinned ones (`pin`) are skipped.
 
-## apexlearn: memory managed by the agent (Antonio, 2026-12-09)
+## apexlearn: memory managed by the agent (the maintainer, 2026-12-09)
 
 > Note (2.0): the memory nudge is off by default; compaction is the main save path.
 
@@ -488,7 +488,7 @@ does not wake the root. Pending live test.
 
 > Note (2.0): English is primary everywhere, including person-facing text; this supersedes the 2026-12-09 rule.
 
-**Language and shadow notes (Antonio, 2026-12-09).** What the model reads (tool descriptions, apex agents'
+**Language and shadow notes (the maintainer, 2026-12-09).** What the model reads (tool descriptions, apex agents'
 prompts, notices, results) goes in terse English: it costs fewer tokens. What only the person reads stays in
 Spanish. A text that both see is split in two: a Spanish copy for the person (`sayHidden`) and an English
 version for the model. apex's automatic notices to the model are **shadow notes** (`core/shadow.ts`): the model
@@ -579,7 +579,7 @@ Form in the opencode configuration (V2, **checked in the phase 0 bench on 2026-1
       "conflictWindowMinutes": 30,
       "similarity": 0.8,                // only if there are embeddings
       "maxResults": 3,
-      "groups": [["solverius", "opencode-apex"]],   // projects that share the summary
+      "groups": [["acme", "opencode-apex"]],   // projects that share the summary
       "extractors": [
         { "tool": "bf-easypanel*", "keys": ["projectName", "serviceName"], "mutates": ["*mutation*", "*destructive*"] }
       ]
@@ -653,7 +653,7 @@ they are not urgent. Permissions move to the next candidate, and if there is non
 
 ## Default values
 
-Antonio wants `modules.swarm` to come on by default (decision of 2026-12-08).
+The maintainer wants `modules.swarm` to come on by default (decision of 2026-12-08).
 
 `advisor.decisive` becomes **`true`** (delivered in 1.6.0; previously `false` in `core/config.ts` and `advisor.ts`;
 decision of 2026-12-08, in this design's review): the advisor resolves `ask`s instead of only annotating the decision.
@@ -736,17 +736,17 @@ To publish it:
   its own store of skills and lessons, and preferences in Hindsight (a separate profile bank, in Honcho style). Phase 0 was
   to clean up Hindsight; it was done the same day (1.3.1, Haiku via the `acp` gateway, without consolidations or failing pages)
   and is no longer a requirement of this design.
-- **2026-12-08 (this version)**: Antonio drops tying learning to Hindsight; the library becomes any tool the agent is allowed to
+- **2026-12-08 (this version)**: The maintainer drops tying learning to Hindsight; the library becomes any tool the agent is allowed to
   use. The advisor is taken as the base, with one advisor per tree and a single writer, and cost is controlled with
   event-based activation, input filtering and a context ceiling.
 - **2026-12-08 (extension)**: machine session registry with a card per tree, parallel clash detection, parallel topics and
   background, and the rule of tying everything to the root session ID so that moving a session between projects breaks nothing.
 - **2026-12-08 (model failures)**: it is checked that the swarm's model maintenance does not cover the advisor; candidates, shared
   blocks, circuit breaker and turn-without-answer detection are added to phase 1.
-- **2026-12-08 (default values)**: Antonio decides to turn `modules.swarm` on by default, with `swarm.autoAllow` `true`, and to
+- **2026-12-08 (default values)**: The maintainer decides to turn `modules.swarm` on by default, with `swarm.autoAllow` `true`, and to
   publish all this design as 2.0.0 together with the welcome tour.
 - **2026-12-08 (plan)**: the task list attached to the plan is added, in a separate document (`docs/design/PLAN.md`).
-- **2026-12-08 (review)**: review pass against the code and the OpenCode 2.4.3 types. Antonio's decisions: `advisor.decisive` to
+- **2026-12-08 (review)**: review pass against the code and the OpenCode 2.4.3 types. the maintainer's decisions: `advisor.decisive` to
   `true` by default and librarian approval through `/learn pending`. Corrections: collector with a single owner per process (the bus
   is global and there is one instance per location), priority of permissions over background work in the advisor session, clash
   brake as an `ask` in `considerRelated` (advisor.ts), not as an `apex_conflict` tool (implemented in 1.6.0), clashes are never

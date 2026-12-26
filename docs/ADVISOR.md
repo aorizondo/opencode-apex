@@ -316,7 +316,7 @@ apex keeps one **session card** per session tree in the machine registry
 project (last directory the root was in), last activity, and a **footprint**: the resources
 the tree read and modified, with the time of each change. Resources come from file tools
 (`edit`, `write`… paths) and from the named arguments of MCP and plugin tools (`projectName`,
-`serviceName`… joined with `/`, e.g. `solverius/pgsql`). Shell commands are not read.
+`serviceName`… joined with `/`, e.g. `acme/pgsql`). Shell commands are not read.
 `related.extractors` sets, per tool, which arguments form the resource and which tools modify
 (`mutates`; by default names such as `*create*`, `*update*`, `*delete*`, `*restart*`).
 
