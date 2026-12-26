@@ -21,6 +21,8 @@ import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js"
 import type { Plugin } from "@opencode/plugin/tui"
 import { TextAttributes } from "@opentui/core"
 import { UI_RPC_DEFINITION } from "../rpc-ui.js"
+import { localeFromEnv, localeOf } from "../gui/i18n.js"
+import { say as sayText, type EN } from "../gui/live-output-text.js"
 import {
   READ_EVERY_SECONDS,
   applyRead,
@@ -38,6 +40,10 @@ import {
   type LiveCommand,
 } from "../gui/live-output-model.js"
 
+/** The words follow the terminal's language (LC_ALL, LC_MESSAGES, LANG), read once. */
+const locale = localeOf(localeFromEnv())
+const say = (key: keyof typeof EN, vars?: Record<string, string | number>): string => sayText(locale, key, vars)
+
 type Context = Plugin.Context
 type Reply = Record<string, unknown>
 
@@ -46,11 +52,11 @@ const PANEL = "apex.live-output"
 /** An RPC reply as a plain object. A rejected call becomes `{ error }`, never a throw. */
 function reply(promise: unknown): Promise<Reply> {
   return Promise.resolve(promise as Promise<unknown>).then(
-    (value) => (value && typeof value === "object" ? (value as Reply) : { error: "no answer from apex" }),
+    (value) => (value && typeof value === "object" ? (value as Reply) : { error: "no-reply" }),
     (error: unknown) => {
       const { type, message } = (error ?? {}) as { type?: unknown; message?: unknown }
       if (typeof message === "string") return { error: typeof type === "string" ? `${type}: ${message}` : message }
-      return { error: error instanceof Error ? error.message : "the apex server did not answer" }
+      return { error: error instanceof Error ? error.message : "no-reply" }
     },
   )
 }
@@ -124,7 +130,7 @@ export function setupLiveOutput(ctx: Context): () => void {
             const input = { sessionID: props.sessionID, id, ...(have.next !== undefined ? { offset: have.next } : {}) }
             const out = await call("shell.read", input)
             if (!mine || !alive) return
-            const next = applyRead(buffers()[id] ?? have, out)
+            const next = applyRead(buffers()[id] ?? have, out, locale)
             setBuffers((all) => ({ ...all, [id]: next }))
             setClock(Date.now())
             if (next.error !== undefined) return
@@ -157,8 +163,8 @@ export function setupLiveOutput(ctx: Context): () => void {
       const text = copyText(current(), buffer())
       ctx.ui.toast.show(
         ctx.renderer.copyToClipboardOSC52(text)
-          ? { message: "Copied the command and its output", variant: "success" }
-          : { message: "Could not copy: this terminal does not accept the clipboard", variant: "warning" },
+          ? { message: say("copied"), variant: "success" }
+          : { message: say("copyFailed"), variant: "warning" },
       )
     }
 
@@ -166,27 +172,27 @@ export function setupLiveOutput(ctx: Context): () => void {
       mode: "global",
       enabled: () => props.focused,
       commands: [
-        { bind: "left", title: "Previous command", run: () => move(-1) },
-        { bind: "h", title: "Previous command", run: () => move(-1) },
-        { bind: "right", title: "Next command", run: () => move(1) },
-        { bind: "l", title: "Next command", run: () => move(1) },
-        { bind: "c", title: "Copy command and output", run: copy },
-        { bind: "r", title: "Reload the list", run: () => void load() },
-        { bind: "f", title: "Fullscreen", run: () => props.toggleFullscreen() },
-        { bind: "escape", title: "Close panel", run: () => props.close() },
+        { bind: "left", title: say("keyPrevious"), run: () => move(-1) },
+        { bind: "h", title: say("keyPrevious"), run: () => move(-1) },
+        { bind: "right", title: say("keyNext"), run: () => move(1) },
+        { bind: "l", title: say("keyNext"), run: () => move(1) },
+        { bind: "c", title: say("keyCopy"), run: copy },
+        { bind: "r", title: say("keyReload"), run: () => void load() },
+        { bind: "f", title: say("keyFullscreen"), run: () => props.toggleFullscreen() },
+        { bind: "escape", title: say("keyClose"), run: () => props.close() },
       ],
     }))
 
     return (
       <box flexDirection="column" flexGrow={1} minHeight={0} paddingLeft={1} paddingRight={1}>
         <text fg={ctx.theme.text.base} attributes={TextAttributes.BOLD} flexShrink={0}>
-          Live output
+          {say("panelTitle")}
         </text>
         <Show when={listError()}>
-          <text fg={ctx.theme.text.feedback.warning.base} flexShrink={0}>{`could not read the commands: ${listError()}`}</text>
+          <text fg={ctx.theme.text.feedback.warning.base} flexShrink={0}>{say("listLoadFailed")}</text>
         </Show>
         <Show when={loaded() && !listError() && commands().length === 0}>
-          <text fg={ctx.theme.text.muted}>No shell command runs in this session or its subagents, and none ended in the last 15 minutes. New ones appear here by themselves.</text>
+          <text fg={ctx.theme.text.muted}>{`${say("empty")} ${say("emptyHint")}`}</text>
         </Show>
         <Show when={commands().length > 0}>
           <box flexDirection="column" flexShrink={0}>
@@ -197,7 +203,7 @@ export function setupLiveOutput(ctx: Context): () => void {
                   attributes={item.id === picked() ? TextAttributes.BOLD : TextAttributes.NONE}
                   flexShrink={0}
                 >
-                  {`${item.id === picked() ? "›" : " "} ${commandLine(item, serverNow(), Math.max(20, props.width - 6))}`}
+                  {`${item.id === picked() ? "›" : " "} ${commandLine(item, serverNow(), Math.max(20, props.width - 6), locale)}`}
                 </text>
               )}
             </For>
@@ -205,19 +211,19 @@ export function setupLiveOutput(ctx: Context): () => void {
           <Show when={current()}>
             {(command: () => LiveCommand) => (
               <text fg={ctx.theme.text.muted} flexShrink={0}>
-                {`${statusLabel(command(), serverNow())} · ${bytesLabel(command().bytes)}${buffer().trimmed ? " · older output not shown" : ""}`}
+                {`${statusLabel(command(), serverNow(), locale)} · ${bytesLabel(command().bytes, locale)}${buffer().trimmed ? ` · ${say("olderHidden")}` : ""}`}
               </text>
             )}
           </Show>
           <Show when={buffer().error}>
-            <text fg={ctx.theme.text.feedback.warning.base} flexShrink={0}>{`could not read the output: ${buffer().error}`}</text>
+            <text fg={ctx.theme.text.feedback.warning.base} flexShrink={0}>{say("readFailed")}</text>
           </Show>
           <scrollbox flexGrow={1} minHeight={0} paddingTop={1} stickyScroll={true} stickyStart="bottom">
-            <text fg={ctx.theme.text.base}>{drawText(buffer(), 20_000) || (current()?.status === "running" ? "waiting for output…" : "no output")}</text>
+            <text fg={ctx.theme.text.base}>{drawText(buffer(), 20_000, locale) || (current()?.status === "running" ? say("waiting") : say("noOutput"))}</text>
           </scrollbox>
         </Show>
         <text fg={ctx.theme.text.muted} flexShrink={0} paddingTop={1}>
-          ←/→ command · c copy · r reload · f fullscreen · Esc close
+          {say("keysLine")}
         </text>
       </box>
     )
@@ -237,14 +243,14 @@ export function setupLiveOutput(ctx: Context): () => void {
     commands: [
       {
         id: "apex-tui-live-output.panel",
-        title: "apex: live output",
+        title: say("openCommand"),
         group: "apex",
         palette: true,
         slash: { name: "apex-live-output" },
         run: () => {
           // With the panel open, the command closes it.
           if (ctx.ui.panel.current()?.name === PANEL) return ctx.ui.panel.close()
-          if (ctx.ui.router.current().type !== "session" || !ctx.ui.panel.open(PANEL)) ctx.ui.toast.show({ message: "Open a session first", variant: "info" })
+          if (ctx.ui.router.current().type !== "session" || !ctx.ui.panel.open(PANEL)) ctx.ui.toast.show({ message: say("openSessionFirst"), variant: "info" })
         },
       },
     ],

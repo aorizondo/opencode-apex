@@ -88,18 +88,18 @@ check("sin AddDialog o sin servicio: tarjeta", model.surfaceOf(false, true) === 
 console.log("\n[teléfono abierto]")
 check("phoneOpen true: aviso", model.phoneOpenOf({ phoneOpen: true }) === true)
 check("phoneOpen ausente, false o texto: sin aviso", model.phoneOpenOf({}) === false && model.phoneOpenOf({ phoneOpen: false }) === false && model.phoneOpenOf({ phoneOpen: "true" }) === false && model.phoneOpenOf(undefined) === false)
-check("texto del aviso", model.PHONE_OPEN_NOTE === "A phone page is also open; answering here closes it.")
+check("texto del aviso", model.phoneOpenNote("en") === "A phone page is also open. Answering here closes it." && model.phoneOpenNote("es").startsWith("También"))
 
 console.log("\n[Esc, X o clic fuera: ocultar, no cancelar]")
 check("dismiss oculta y conserva la reclamación", model.dismissOutcome("dismiss") === "hide")
 check("cancel (botón Cancelar) cancela", model.dismissOutcome("cancel") === "cancel")
-check("la tira dice el nombre y Open", model.stripLabelOf("api-key") === "apex: credential request «api-key» · Open")
+check("la tira dice el nombre y Open", model.stripLabelOf("api-key", "en") === "Credential request «api-key» · Open" && model.stripLabelOf("api-key", "es") === "Petición de credencial «api-key» · Abrir")
 
 console.log("\n[refused: la ventana perdió la reclamación]")
 check("refused es definitivo", model.isRefusedReply({ status: "refused" }) === true)
 check("gone, accepted, error o sin respuesta no son refused", ["gone", "accepted", "error"].every((s) => model.isRefusedReply({ status: s }) === false) && model.isRefusedReply(undefined) === false)
 check("refused no cuenta como respuesta que cierra por éxito", model.replyClosesCard({ status: "refused" }) === false)
-check("el aviso de refused no lleva valores", !/[:=]/.test(model.REFUSED_NOTICE))
+check("el aviso de refused no lleva valores", !/[:=]/.test(model.refusedNotice("en")) && !/[:=]/.test(model.refusedNotice("es")))
 
 console.log(`\n${passed} ok, ${failed} fallos`)
 if (failed > 0) process.exit(1)
