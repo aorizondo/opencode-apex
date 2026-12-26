@@ -2,7 +2,7 @@
  * The words of the apex settings page: group names and blurbs, the page's own texts, and a title and a one-sentence help
  * for every key, in English and Spanish (any other language reads English). Pure data and tiny functions, shared by the
  * Desktop page (gui/settings.ts) and the TUI list (through gui/settings-model.ts). Desktop loads gui/ raw, so this file
- * imports nothing. The English help of a key is the schema's own `description` (core/settings-schema.ts), so settings.get
+ * imports only gui/i18n.ts. The English help of a key is the schema's own `description` (core/settings-schema.ts), so settings.get
  * carries it; this table holds the titles in both languages and the Spanish help. test/settings-text.test.ts checks that no
  * key lacks one. Written from the 2.4.33 review and corrected against the code in 2.4.35 (docs/design/SETTINGS-AUDIT.md): edit it by hand from here on.
  */

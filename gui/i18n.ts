@@ -20,7 +20,7 @@ export function localeOf(tag: string | undefined | null): Locale {
 }
 
 /** The terminal reads the language from the environment (LC_ALL, then LC_MESSAGES, then LANG), like any CLI tool. */
-export function localeFromEnv(env: Record<string, string | undefined> = typeof process !== "undefined" ? process.env : {}): string {
+export function localeFromEnv(env: Record<string, string | undefined> = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {}): string {
   return env.LC_ALL || env.LC_MESSAGES || env.LANG || ""
 }
 
