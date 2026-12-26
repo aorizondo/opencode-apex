@@ -27,7 +27,7 @@ const NOW = Date.parse("2026-12-08T10:00:00Z")
 function samplePlan(overrides: Record<string, unknown> = {}) {
   const base = plan.createPlan(
     {
-      goal: "Migrar el esquema de solverius",
+      goal: "Migrar el esquema de acmeco",
       steps: [
         { title: "Exportar tablas", specialist: "explore", files: ["db/export.sql"] },
         { title: "Crear índices" },
@@ -53,7 +53,7 @@ check("al menos una selección (minItems 1)", field?.minItems === 1 && field?.re
 check("todos marcados por defecto", field?.default?.join(",") === "1,2,3", field?.default)
 check("opciones con valor = ID del paso, más «Ninguno»", field?.options.map((o: { value: string }) => o.value).join(",") === "1,2,3,none")
 check("la descripción lleva especialista y ficheros", field?.options[0]?.description === "explore, db/export.sql", field?.options[0])
-check("título con el objetivo", built?.draft.title === "Approve plan: Migrar el esquema de solverius", built?.draft.title)
+check("título con el objetivo", built?.draft.title === "Approve plan: Migrar el esquema de acmeco", built?.draft.title)
 
 const onlyDone = samplePlan({
   steps: base.steps.map((step: { status: string }, index: number) => ({ ...step, status: index === 0 ? "delivered" : step.status })),

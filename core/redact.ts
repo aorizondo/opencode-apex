@@ -83,7 +83,7 @@ function isWholePathSegment(text: string, start: number, end: number): boolean {
  *  - 12+ characters with a digit or both letter cases, and Shannon entropy ≥ 3.0 bits/char (hex and base64 tokens, API
  *    keys). Separators alone (`-`, `_`, `.`) do not count: `billing-service` is a name, `a1b2c3d4e5f6` is not, or
  *  - 20+ characters of any kind (names of users, hosts and directories do not get that long; a passphrase does).
- * Everything else (`antonio`, `correct-horse` style single words, short names) counts as a plain name.
+ * Everything else (`alice`, `correct-horse` style single words, short names) counts as a plain name.
  */
 export function looksHighEntropy(value: string): boolean {
   const classes =

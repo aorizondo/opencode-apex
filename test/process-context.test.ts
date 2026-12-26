@@ -66,7 +66,7 @@ check("ruta absoluta", t("/bin/kill 8")[0]?.pid === 8)
   check("pkill -9 nombre: la señal no es el patrón", p?.pattern === "node" && p.full === false, show(p))
 }
 {
-  const p = t("pkill -u antonio -f vite")[0]
+  const p = t("pkill -u alice -f vite")[0]
   check("pkill -u usuario: el valor no es el patrón", p?.pattern === "vite", show(p))
 }
 {

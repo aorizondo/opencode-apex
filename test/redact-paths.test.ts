@@ -98,7 +98,7 @@ console.log("[a literal that is a whole path segment]")
   check("a random token in a path is masked", !engine.redactText("/var/tmp/Xk9fQ2mZ7LpR4vTn/out").includes("Xk9fQ2mZ7LpR4vTn"))
   check("a random token in a URL is masked", !engine.redactText("https://h.example/api/Xk9fQ2mZ7LpR4vTn?x=1").includes("Xk9fQ2mZ7LpR4vTn"))
   check("a short mixed password in a path is masked", !engine.redactText("/tmp/aB3$xY9!/z").includes("aB3$xY9!"))
-  check("high entropy rule", looksHighEntropy("Xk9fQ2mZ7LpR4vTn") && looksHighEntropy("0123456789abcdef0123456789abcdef") && looksHighEntropy("aB3$xY9!") && !looksHighEntropy("billing-service") && !looksHighEntropy("antonio") && !looksHighEntropy("correcthorse"))
+  check("high entropy rule", looksHighEntropy("Xk9fQ2mZ7LpR4vTn") && looksHighEntropy("0123456789abcdef0123456789abcdef") && looksHighEntropy("aB3$xY9!") && !looksHighEntropy("billing-service") && !looksHighEntropy("alice") && !looksHighEntropy("correcthorse"))
 }
 
 console.log("[the same secret gives the same marker]")

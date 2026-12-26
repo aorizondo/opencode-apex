@@ -27,7 +27,7 @@ const check = (name: string, ok: boolean, detail?: unknown) => {
 }
 
 const NOW = new Date(2026, 11, 21, 12, 0).getTime()
-const PAGE = ["## facts", "- Deploy target: Easypanel on solverius ⟨src:user⟩", "", "## prefers", "- Terse replies ⟨src:agent⟩", ""].join("\n")
+const PAGE = ["## facts", "- Deploy target: Easypanel on acmeco ⟨src:user⟩", "", "## prefers", "- Terse replies ⟨src:agent⟩", ""].join("\n")
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "revert-guard-"))

@@ -36,7 +36,7 @@ const check = (name: string, ok: boolean, detail?: unknown) => {
 const DAY = 86_400_000
 const NOW = new Date(2026, 11, 21, 12, 0).getTime()
 
-const SAMPLE_ENTITY = ["## facts", "- Deploy target: Easypanel on solverius ⟨src:user⟩", "", "## prefers", "- Terse replies ⟨src:agent⟩", ""].join("\n")
+const SAMPLE_ENTITY = ["## facts", "- Deploy target: Easypanel on acmeco ⟨src:user⟩", "", "## prefers", "- Terse replies ⟨src:agent⟩", ""].join("\n")
 const SAMPLE_LOG = [
   "## 2026-12-10 09:00 · Rollback procedure",
   "Source: user · p",

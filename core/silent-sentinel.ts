@@ -1,5 +1,5 @@
 /**
- * Texto invisible en los turnos silenciosos de las sesiones del puente acp (decisión de Antonio: solo en
+ * Texto invisible en los turnos silenciosos de las sesiones del puente acp (decisión del mantenedor: solo en
  * apex, sin tocar el puente).
  *
  * Las notas de apex piden acabar el turno sin texto. Claude Code, si el turno termina sin texto visible
