@@ -4,7 +4,7 @@
  * text of the commands. Pure of OpenCode: everything outside comes in through `ControlDeps`.
  */
 import { hexAdapter, type HexContext } from "./hex-adapter.js"
-import { regressions, repeatedFailures, runPass, type HexConfig, type PassDeps } from "./hex-pass.js"
+import { regressions, repeatedFailures, runPass, WATCH_DAYS, type HexConfig, type PassDeps } from "./hex-pass.js"
 import { report } from "./hex-report.js"
 import type { Dictation, Hex } from "./hex-source.js"
 import { changeState, readState } from "./hex-store.js"
@@ -45,8 +45,10 @@ export function createController(deps: ControlDeps): Controller {
   const applyDeps = (): ApplyDeps => ({
     dir: deps.proposals,
     autonomy: () => "supervised",
+    // Always supervised here: a change waits for the person, so nothing is applied on its own (cap 0). The watch window is
+    // the one the unattended pass uses (hex-pass.ts), so a change is judged over the same time either way.
     cap: () => 0,
-    watchDays: () => 7,
+    watchDays: () => WATCH_DAYS,
     adapters: { hex: adapter },
     emit: deps.emit ?? (() => undefined),
     note: async () => undefined,
