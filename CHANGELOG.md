@@ -12,6 +12,9 @@ All notable changes to `opencode-apex`. Format based on
 - `engines.opencode` is `>=2.6.0`, the oldest version CI typechecks against; `docs/COMPAT.md` says the same.
 - Examples in tests and comments use invented names.
 
+### Fixed
+- Voice calls over the GPT-Live protocol went silent after the first time you spoke over the answer. The next answers are heard again, and the call shows them as speaking.
+
 ## [2.4.39] — 2026-12-25
 
 ### Fixed
