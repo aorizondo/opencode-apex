@@ -1,19 +1,15 @@
 # Migrating to apex 2.5
 
-2.5.0-beta.1 is the first beta of 2.5. The idea: installing the plugin is enough. What was built opt-in during 2.4.x is on
-by default, with no extra settings. A key you set yourself keeps your value. The full table, with costs and the decision
-behind each line, is [design/DEFAULTS-2.5.md](design/DEFAULTS-2.5.md).
-
-The beta goes to the npm tag `next` (`opencode-apex@next`); `latest` stays on 2.4.x.
+In 2.5, installing the plugin is enough. What was opt-in during 2.4.x is on by default, with no extra settings. A key you wrote yourself keeps your value. This page lists what changed, how to go back, and what still stays off. The table with the cost and the reason for each line is [design/DEFAULTS-2.5.md](design/DEFAULTS-2.5.md).
 
 ## What changes by default
 
 | Area | 2.4 | 2.5 | Back to 2.4 |
 |---|---|---|---|
 | Stuck-agent watcher | `maintenance.stuck.mode: "shadow"` (log only), needed the workbench | `unattended`, gate `open`, `standalone: true`: acts on stuck sessions (note, interrupt and resume, cancel job) | `maintenance.stuck.mode: "shadow"` (or `"off"`) |
-| Workbench | `workbench.enabled: false` | `true` (usage dashboards, plan views, settings page, memory manager; proposals stay `supervised`) | `workbench.enabled: false` |
+| Workbench | `workbench.enabled: false` | `true`: usage dashboards, plan views, settings page, memory manager. Proposals stay `supervised` | `workbench.enabled: false` |
 | UI module | `modules.ui: false` | `true` | `modules.ui: false` |
-| Agent request headers and body | `modules.agentRequest: false` | `true` (inert without `agents.<id>.request`) | `modules.agentRequest: false` |
+| Agent request headers and body | `modules.agentRequest: false` | `true` (does nothing without `agents.<id>.request`) | `modules.agentRequest: false` |
 | `voice.call.model` | `openai/gpt-realtime-2.1` | empty: choose one | `"voice": { "call": { "model": "openai/gpt-realtime-2.1" } }` |
 | Agent safe defaults | `swarm.safeDefaults: false` | `true`: swarm agents ask before destructive shell, `external_directory` and writing MCP tools; advisor `timeoutMs` 45000, `conversationMessages` 5, `actions`; `strictLanes` | `swarm.safeDefaults: false` |
 | Compaction model | `swarm.compactionAgent: false` | `true` (fast tier, unless you gave `compaction` a model) | `swarm.compactionAgent: false` |
@@ -24,20 +20,21 @@ The beta goes to the npm tag `next` (`opencode-apex@next`); `latest` stays on 2.
 | Import Claude Code memory | `memory.import.claude.enabled: false` | `true` (nothing happens without `~/.claude/projects`) | `memory.import.claude.enabled: false` |
 | Plan | `plan.checks`, `progress`, `todoAlias`, `bar`: `false` | all `true` | each one `false` |
 | Shell output | `shell.unbuffer`, `shell.liveOutput.autoOpen`: `false` | both `true` | each one `false` |
-| Secrets in the shell | `cred.env.inject: false` | `true` (inert without `cred.kdbx.enabled`) | `cred.env.inject: false` |
+| Secrets in the shell | `cred.env.inject: false` | `true` (does nothing without `cred.kdbx.enabled`) | `cred.env.inject: false` |
 | Redaction at the source | `redact.source.enabled: false` | `true` | `redact.source.enabled: false` |
 | Repository settings | `projectConfig.trust: "always"` | `"ask"`: asked the first time a repository carries apex settings; until you accept, they do not count | `projectConfig.trust: "always"` |
 
-If you wrote a key down, nothing above applies to it. Where you set one key and left out its companion, the companion keeps
-its 2.4 meaning: `modules.idleCompact: true` without `idleCompact.mode` stays `eager`; `swarm.fanout.enabled: true` without
-`fanout.llm.enabled` keeps `apex_llm`; `maintenance.stuck.mode` set by hand (or `workbench.enabled: false`) keeps
-`standalone: false`, and a mode set by hand keeps `gate: "earned"`.
+## A 2.4 config keeps its meaning
 
-## Restore everything to 2.4
+If you wrote one key and left out its companion, the companion keeps its 2.4 meaning:
 
-Put this in your own config (the global plugin options in `opencode.json`, or your personal project file). Sensitive keys
-(`swarm.*`, `plan.checks`, `redact`, `cred`, `projectConfig`, `workbench.enabled`, ...) only count from your own global or
-personal config, never from a repository.
+- `modules.idleCompact: true` without `idleCompact.mode` stays `eager`.
+- `swarm.fanout.enabled: true` without `fanout.llm.enabled` keeps `apex_llm` on.
+- A `maintenance.stuck.mode` set by hand (or `workbench.enabled: false`) keeps `standalone: false`. A mode set by hand keeps `gate: "earned"`.
+
+## Go back to 2.4
+
+Put this in your own config: the apex options of the global `opencode.json`, or your personal project file. Keys such as `swarm.safeDefaults`, `swarm.fanout`, `maintenance.stuck`, `advisor`, `redact`, `cred`, `plan.checks` and `projectConfig` count only from your global or personal config, never from a repository ([CONFIG.md](CONFIG.md#sensitive-keys-global-sources-only)).
 
 ```jsonc
 {
@@ -60,24 +57,59 @@ personal config, never from a repository.
 }
 ```
 
-(`fanout.llm.enabled: true` only matters if you turn fan-out back on.)
+`fanout.llm.enabled: true` only matters if you turn fan-out back on. If you used the 2.4 default voice call model, also set `voice.call.model` (see the table).
 
-## What stays off, and how to turn it on
+## What stays off
 
 | Feature | Key | Why it stays off |
 |---|---|---|
 | Model downloads (recall embeddings) | `advisor.learn.recall.embeddings.mode: "hybrid"` | downloads a model; asks first |
-| Voice dictation, read-aloud, calls | `voice.enabled`, `voice.stt.model`, `voice.tts.model`, `voice.call.enabled` | nothing chosen = off; calls default to a paid model |
+| Voice dictation, read-aloud, calls | `voice.enabled`, `voice.stt.model`, `voice.tts.model`, `voice.call.enabled` | nothing chosen is off; a call default would be a paid model |
 | Credentials file | `cred.kdbx.enabled: true` | needs your password and creates a file |
-| Plain-text mirror of secrets | `cred.env.mirror: true` | writes secrets unencrypted in OpenCode's database; read docs/CRED.md first |
+| Plain-text mirror of secrets | `cred.env.mirror: true` | writes secrets unencrypted in OpenCode's database; read [CRED.md](CRED.md) first |
 | `apex_llm` | `swarm.fanout.llm.enabled: true` | never checked live |
 | ast-grep MCP | `extras.astGrep.enabled: true` | downloads a package |
 | Unattended proposals | `workbench.autonomy: "unattended"` | applies changes without asking |
 | Wiki auto-write | `advisor.learn.autoApply: "wiki"` | writes more without approval |
-| Git-shared memory | `modules.memorySync: true` + `memorySync.repo` | sends the wiki to a repo |
+| Git-shared memory | `modules.memorySync: true` and `memorySync.repo` | sends the wiki to a repo |
+| Hex tuning | `modules.hexTuning: true` | sends your dictations to the transcription model you choose ([HEX.md](HEX.md)) |
 | Low-risk exploration | `swarm.explore.enabled: true` | experimental |
+| Browser module | `modules.browser: true` | deprecated: OpenCode's `browse` replaces it |
 
-## Pre-release
+## Beta channel
 
-`2.5.0-beta.1` is a semver pre-release: it sorts before 2.5.0. The daemon is replaced when the plugin is newer
-(`2.5.0-beta.2` replaces `2.5.0-beta.1`, `2.5.0` replaces any beta). To try it: `"opencode-apex@next"` as the plugin package.
+apex publishes to two npm tags:
+
+| Tag | What it holds | Use it for |
+|---|---|---|
+| `latest` | the stable release | normal use |
+| `next` | the newest pre-release (a version with a hyphen, such as `2.5.0-beta.2`) | trying a change before it is stable |
+
+The publish workflow (`.github/workflows/publish.yml`) picks the tag from the version: any version containing a hyphen goes to `next`, whatever the GitHub Release says, so a pre-release is never `latest`. A stable version goes to `latest`, unless it is lower than the current `latest` (a maintenance branch), which goes to `legacy-X.Y`. `CHANGELOG.md` lists every version, pre-releases included.
+
+A pre-release sorts before its final version: `2.5.0-beta.2` is newer than `2.5.0-beta.1` and older than `2.5.0`. The apex daemon is replaced when the plugin is newer, so a newer beta replaces an older one, and `2.5.0` replaces any `2.5.0` beta.
+
+### Pin or follow a version
+
+The string in the `plugins` entry of `opencode.json` decides what OpenCode installs. Use the same string in every config file that lists apex, or OpenCode reports `Duplicate plugin ID`.
+
+| String | Result |
+|---|---|
+| `opencode-apex` | stays on what is installed |
+| `opencode-apex@latest` or a range such as `opencode-apex@^2.5` | OpenCode updates it by itself |
+| `opencode-apex@next` | follows the pre-release tag |
+| `opencode-apex@2.5.0` | pinned to that exact version |
+
+```jsonc
+// opencode.json
+{ "plugins": [{ "package": "opencode-apex@next" }] }
+```
+
+Changing that string is a write to a config file. Saving `opencode.json` reloads apex by itself.
+
+### Upgrade, check and go back
+
+1. See the installed version: the `apex_stats` tool, or the Version line on the [settings page](SETTINGS.md). The newest on a tag: `npm view opencode-apex dist-tags`.
+2. To force a reinstall (OpenCode does not refresh a cached plugin on its own): stop OpenCode (`opencode service stop`, or close the app), delete `~/.cache/opencode/npm/opencode-apex@*`, start OpenCode. Do not do it while a session is working. [TROUBLESHOOTING.md](TROUBLESHOOTING.md#version-mismatch-with-opencode-effect) has the details.
+3. Check with `apex_stats` that the new version is the one running. A version that fails to load leaves the running one in place, and the log says so.
+4. To go back, pin the previous version (`opencode-apex@2.4.39`, for example). Your settings keep working: the new defaults only apply to keys you did not write, and the block above restores the 2.4 behaviour.
