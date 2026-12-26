@@ -34,7 +34,7 @@
     "dictation"
   ],
   "engines": {
-    "opencode": ">=2.1.0"
+    "opencode": ">=2.6.0"
   },
   "type": "module",
   "main": "index.ts",

@@ -1,6 +1,6 @@
 # Compatibility with OpenCode versions
 
-apex loads and works on **OpenCode 2.6.0 and later**. `engines.opencode` stays `>=2.1.0`: earlier 2.x versions load but are not tested. What a version lacks turns off only the feature that needs it, with one log line (`[apex] <feature> is off: <reason>`), never the whole plugin.
+apex loads and works on **OpenCode 2.6.0 and later**. `engines.opencode` says `>=2.6.0`: CI typechecks against 2.6.0, 2.6.3 and the latest release, and nothing older is tested. What a version lacks turns off only the feature that needs it, with one log line (`[apex] <feature> is off: <reason>`), never the whole plugin.
 
 ## How apex copes
 

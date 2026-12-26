@@ -45,19 +45,15 @@
 
 ## Install
 
-1. Add the plugin:
+1. Add the plugin. This installs it from npm and writes `"opencode-apex"` into the `plugins` list of your global `opencode.json`:
 
    ```sh
    opencode plugin add opencode-apex
    ```
 
-2. Reload OpenCode so it loads the plugin:
+2. OpenCode reloads its plugins by itself when `opencode.json` changes. If apex does not show up, run `opencode reload`.
 
-   ```sh
-   opencode reload
-   ```
-
-   OpenCode downloads apex the first time. That takes a few seconds.
+   The first load downloads apex's dependencies and takes a few seconds.
 
 **Check that it works.** Start a session and type `/apex-tour`. If the command exists, apex is loaded. You can also ask an agent to run the `apex_stats` tool: it prints the version and which modules are on.
 
@@ -161,8 +157,8 @@ You can leave all of this alone. When you need it:
 ## Upgrading, and the beta channel
 
 - From 2.4: read [MIGRATION-2.5.md](docs/MIGRATION-2.5.md). A key you wrote keeps its value. What was opt-in in 2.4 is now on.
-- Update: OpenCode does not refresh a cached plugin by itself. The steps are in [MIGRATION-2.5.md](docs/MIGRATION-2.5.md#upgrade-check-and-go-back). `apex_stats` shows the version that runs.
-- Channels: `latest` is the stable release. `next` carries pre-releases (`2.5.0-beta.N` style). Use `opencode-apex@next` as the package name to follow it, or `opencode-apex@latest` to stay stable.
+- Update: `opencode plugin check` shows whether a newer version exists; `opencode plugin update opencode-apex` installs it; then `opencode reload`. `apex_stats` shows the version that runs. If that fails, see [MIGRATION-2.5.md](docs/MIGRATION-2.5.md#upgrade-check-and-go-back).
+- Channels: `latest` is the stable release. `next` carries pre-releases (`2.5.0-beta.N` style). To follow it, install with `opencode plugin add opencode-apex@next`; use `opencode-apex@latest` to stay stable.
 - Every change is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Development

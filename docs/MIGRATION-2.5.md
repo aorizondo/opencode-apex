@@ -110,6 +110,6 @@ Changing that string is a write to a config file. Saving `opencode.json` reloads
 ### Upgrade, check and go back
 
 1. See the installed version: the `apex_stats` tool, or the Version line on the [settings page](SETTINGS.md). The newest on a tag: `npm view opencode-apex dist-tags`.
-2. To force a reinstall (OpenCode does not refresh a cached plugin on its own): stop OpenCode (`opencode service stop`, or close the app), delete `~/.cache/opencode/npm/opencode-apex@*`, start OpenCode. Do not do it while a session is working. [TROUBLESHOOTING.md](TROUBLESHOOTING.md#version-mismatch-with-opencode-effect) has the details.
+2. Update with `opencode plugin check`, `opencode plugin update opencode-apex` and `opencode reload` (OpenCode 2.6.6 and later; it installs the newest version of the tag in your config). To force a reinstall instead: stop OpenCode (`opencode service stop`, or close the app), delete `~/.cache/opencode/npm/opencode-apex@*`, start OpenCode. Do not do it while a session is working. [TROUBLESHOOTING.md](TROUBLESHOOTING.md#version-mismatch-with-opencode-effect) has the details.
 3. Check with `apex_stats` that the new version is the one running. A version that fails to load leaves the running one in place, and the log says so.
 4. To go back, pin the previous version (`opencode-apex@2.4.39`, for example). Your settings keep working: the new defaults only apply to keys you did not write, and the block above restores the 2.4 behaviour.

@@ -39,13 +39,21 @@ apex and OpenCode are both written with the [`effect`](https://effect.website) l
 
 apex keeps them aligned: `@opencode/plugin` and `@opencode/plugin-browser` are `^2.6.4` dependencies, `effect` is only an optional peer (`^4.0.0`), and on load apex warns in the log when OpenCode is a newer minor version than the `@opencode/plugin` installed with apex, or when two copies of `effect` exist. Before each publish, `scripts/check-install.mjs` installs the package the way OpenCode does.
 
-**What you have to do yourself.** OpenCode caches installed plugins and does not refresh them on its own. After upgrading OpenCode, or to move to a new apex release, force a reinstall:
+**What you have to do yourself.** OpenCode caches installed plugins and does not move to a new release on its own. After upgrading OpenCode, or to move to a new apex release, update the plugin (OpenCode 2.6.6 and later):
+
+```sh
+opencode plugin check                  # lists plugins and says "update available"
+opencode plugin update opencode-apex   # installs the newest version
+opencode reload
+```
+
+If that does not work (an older OpenCode, or a spec that is not a plain package name), force a reinstall:
 
 1. Stop OpenCode: `opencode service stop` for the background service, or close the app. Never with a session working.
 2. Delete the cached copy: `rm -rf ~/.cache/opencode/npm/opencode-apex@*`.
 3. Start OpenCode again. The first time a directory is used, it installs apex again (a few seconds).
 
-`opencode plugin update` manages only TUI plugins (those in `cli.json`; checked on 2.1). For apex it answers `Plugin is not configured`. More on versions and release channels: [MIGRATION-2.5.md](MIGRATION-2.5.md#beta-channel).
+More on versions and release channels: [MIGRATION-2.5.md](MIGRATION-2.5.md#beta-channel).
 
 ## RPC calls fail
 

@@ -47,19 +47,15 @@
 
 ## Instalación
 
-1. Añade el plugin:
+1. Añade el plugin. Lo instala desde npm y escribe `"opencode-apex"` en la lista `plugins` de tu `opencode.json` global:
 
    ```sh
    opencode plugin add opencode-apex
    ```
 
-2. Recarga OpenCode para que lo cargue:
+2. OpenCode recarga sus plugins solo cuando `opencode.json` cambia. Si apex no aparece, ejecuta `opencode reload`.
 
-   ```sh
-   opencode reload
-   ```
-
-   OpenCode descarga apex la primera vez. Tarda unos segundos.
+   La primera carga descarga las dependencias de apex y tarda unos segundos.
 
 **Comprueba que funciona.** Inicia una sesión y escribe `/apex-tour`. Si el comando existe, apex está cargado. También puedes pedirle a un agente que ejecute la herramienta `apex_stats`: muestra la versión y qué módulos están activos.
 
@@ -163,8 +159,8 @@ Puedes dejar todo esto como está. Cuando lo necesites:
 ## Actualizar y el canal beta
 
 - Desde 2.4: lee [MIGRATION-2.5.md](docs/MIGRATION-2.5.md). Una clave que escribiste conserva su valor. Lo que era opcional en 2.4 ahora está activo.
-- Actualizar: OpenCode no refresca solo un plugin que ya tiene en caché. Los pasos están en [MIGRATION-2.5.md](docs/MIGRATION-2.5.md#upgrade-check-and-go-back). `apex_stats` muestra la versión que corre.
-- Canales: `latest` es la versión estable. `next` lleva las preversiones (`2.5.0-beta.N`). Usa `opencode-apex@next` como nombre del paquete para seguirlo, o `opencode-apex@latest` para quedarte en estable.
+- Actualizar: `opencode plugin check` dice si hay una versión nueva; `opencode plugin update opencode-apex` la instala; luego `opencode reload`. `apex_stats` muestra la versión que corre. Si falla, mira [MIGRATION-2.5.md](docs/MIGRATION-2.5.md#upgrade-check-and-go-back).
+- Canales: `latest` es la versión estable. `next` lleva las preversiones (`2.5.0-beta.N`). Para seguirlo, instala con `opencode plugin add opencode-apex@next`; usa `opencode-apex@latest` para quedarte en estable.
 - Todos los cambios están en [CHANGELOG.md](CHANGELOG.md).
 
 ## Desarrollo
