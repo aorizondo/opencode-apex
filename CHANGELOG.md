@@ -5,6 +5,10 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.5.0-beta.4] — 2026-12-26
+
+With everything of 2.4.39 and 2.4.40.
+
 ### Docs
 - README rewritten (English and Spanish), with screenshots; new AGENTS.md, SECURITY.md, `docs/README.md` (index by task) and `docs/GRANTS.md`. Every page of `docs/` was checked against the code and cut to what is true now; `docs/CONFIG.md` lists every setting with its default, generated from the schema (`bun scripts/docs-config.ts --write`). New tests check that reference, the links and the JSON examples.
 - `engines.opencode` is `>=2.6.0`, the oldest version CI typechecks against; `docs/COMPAT.md` says the same.
@@ -55,6 +59,16 @@ Voice (`voice.*`: nothing chosen is off), model downloads (`advisor.learn.recall
 
 ### Notes for the later betas
 Not started: apex managing OpenCode's experimental flags, sharing the memory folder with `home_memory`, removing deprecated keys (`unattendedMinDetections` and `unattendedMaxFalsePositives` only matter with `gate: "earned"` now), AGENTS.md and SECURITY.md, one autonomy setting.
+
+## [2.4.40] — 2026-12-26
+
+### Docs
+- README rewritten (English and Spanish), with screenshots and a short block of what to turn on first. New AGENTS.md, SECURITY.md, `docs/README.md` (index by task) and `docs/GRANTS.md`. Every page of `docs/` was checked against the code and cut to what is true now; `docs/CONFIG.md` lists every setting with its default, generated from the schema (`bun scripts/docs-config.ts --write`). New tests check that reference, the links and the JSON examples.
+- `engines.opencode` is `>=2.6.0`, the oldest version CI typechecks against; `docs/COMPAT.md` says the same.
+- Examples in tests and comments use invented names.
+
+### Fixed
+- Voice calls over the GPT-Live protocol went silent after the first time you spoke over the answer. The next answers are heard again, and the call shows them as speaking.
 
 ## [2.4.39] — 2026-12-25
 

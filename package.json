@@ -1,6 +1,6 @@
 {
   "name": "opencode-apex",
-  "version": "2.5.0-beta.3",
+  "version": "2.5.0-beta.4",
   "description": "Plugin for OpenCode V2 that adds what OpenCode lacks or leaves off: secret redaction, a permission advisor, a plan bar and live shell output, specialist subagents, memory, automations and voice. Install it and it works; no settings needed.",
   "license": "MIT",
   "author": "Antonio Orizondo Leyva",
