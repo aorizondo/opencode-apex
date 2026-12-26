@@ -1533,7 +1533,7 @@ export function registerGrants(
     yield* ctx.command.transform((editor) => {
       editor.add({
         name: "apex-grants",
-        description: "Lists, revokes or deletes the permissions apex remembers, and shows the counter (/apex-grants [revoke <id> | clear | stats])",
+        description: "List or revoke the permissions apex remembers [revoke <id> | clear | stats]",
         execute: (input) =>
           Effect.promise(async () => {
             try {

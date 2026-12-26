@@ -89,9 +89,9 @@ console.log("## the command answers the person in Spanish, through sayHidden, wi
   const text = String(msg.text)
   check("message is for the person: resume false, apexHidden flag", msg.resume === false && (msg.metadata as Record<string, unknown>)?.apexHidden === true)
   check("starts with [apex · guard] (the person-only prefix)", text.startsWith("[apex · guard]"))
-  check("Spanish labels: modo, decisiones anotadas, resumen", text.includes("modo=report") && text.includes("decisiones anotadas") && text.includes("resumen"))
+  check("English labels: mode, decisions recorded, summary", text.includes("mode=report") && text.includes("decisions recorded") && text.includes("summary"))
   check("lists the recorded decisions", text.includes("build write") && text.includes("build shell") && text.includes("explore read"))
-  check("report mode note in Spanish", text.includes("el permiso no se tocó"))
+  check("report mode note in English", text.includes("the permission was not touched"))
   check("no tool call, no model: only the prompt went out", Object.keys(rec.tools).length === 0 && rec.prompts.every((p) => p.resume === false))
 }
 
@@ -109,7 +109,7 @@ console.log("## filters: effect, agent, limit")
   check("agent: keeps that agent", agent.includes("explore read"))
   check("agent: drops the others", !agent.includes("build write"))
   const limited = await run("/apex-guard 1")
-  check("limit: says how many it shows", limited.includes("últimas 1"))
+  check("limit: says how many it shows", limited.includes("last 1"))
 }
 
 console.log("## the model tool keeps its English text when it is offered")
@@ -120,12 +120,12 @@ console.log("## the model tool keeps its English text when it is offered")
   check("tool text in English for the model", out.output.report.includes("apex.guard · mode=report") && out.output.report.includes("decisions recorded"))
 }
 
-console.log("## renderer, pure: Spanish and English wording, empty report")
+console.log("## renderer, pure: tool and command wording, empty report")
 {
   const core = await import(`${APEX}/core/guard.ts`)
   const empty = new core.GuardReport(500)
-  const es = guard.renderGuardReport(bare, empty, {}, guard.REPORT_LABELS_ES)
-  check("empty report in Spanish", es.includes("todavía no hay decisiones anotadas"))
+  const person = guard.renderGuardReport(bare, empty, {}, guard.REPORT_LABELS_PERSON)
+  check("the command's report is in English with the apex tag", person.includes("[apex · guard] mode=") && person.includes("no decisions recorded yet"))
   const en = guard.renderGuardReport(bare, empty, {}, guard.REPORT_LABELS_EN)
   check("empty report in English", en.includes("no decisions recorded yet"))
   check("parse: numbers are the limit, effects, else the agent", JSON.stringify(guard.parseReportWords(["5", "deny", "build"])) === JSON.stringify({ limit: 5, effect: "deny", agent: "build" }))

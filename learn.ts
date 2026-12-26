@@ -1261,19 +1261,19 @@ export function registerLearn(
               yield* say(sessionID, text)
             }).pipe(Effect.catchCause((cause) => Effect.sync(() => console.error(`[apex.learn] ${name} failed: ${String(cause)}`)))),
         })
-      run("learn-pending", "Ask to approve queued learning proposals with a form", (rootID) => controller.pendingText(rootID))
-      run("learn-approve", "Approve a learning proposal by id, or `all` (/learn-pending lists them)", (rootID, arg) =>
+      run("learn-pending", "Approve queued learning proposals in a form", (rootID) => controller.pendingText(rootID))
+      run("learn-approve", "Approve a learning proposal [<id>|all] (/learn-pending lists them)", (rootID, arg) =>
         controller.approve(rootID, arg.split(/\s+/).filter(Boolean)),
       )
-      run("learn-reject", "Reject a learning proposal by id, or `all`", (rootID, arg) =>
+      run("learn-reject", "Reject a learning proposal [<id>|all]", (rootID, arg) =>
         controller.reject(rootID, arg.split(/\s+/).filter(Boolean)),
       )
-      run("learn-rollback", "Undo the last write of a learned skill or of the wiki (id, wiki or last)", (_rootID, arg) => controller.rollback(arg))
-      run("learn-show", "Show a full proposal (body, evidence, flags) by id", async (_rootID, arg) => controller.show(arg))
-      run("learn-consolidate", "Force a wiki consolidation pass (no candidates means no model use)", () => controller.consolidateNow())
-      run("learn-promote", "Copy a learned skill to learn.promote.dir (--force replaces it, keeping a copy)", (_rootID, arg) => controller.promote(arg))
-      run("learn-pin", "Pin a learned skill: the nightly pass never archives it", (_rootID, arg) => controller.pin(arg, true))
-      run("learn-unpin", "Unpin a learned skill: the nightly pass applies its age rules again", (_rootID, arg) => controller.pin(arg, false))
+      run("learn-rollback", "Undo the last write of a learned skill or of memory [<id>|wiki|last]", (_rootID, arg) => controller.rollback(arg))
+      run("learn-show", "Show a whole learning proposal [<id>]", async (_rootID, arg) => controller.show(arg))
+      run("learn-consolidate", "Tidy apex memory now (uses a model only when there is something to tidy)", () => controller.consolidateNow())
+      run("learn-promote", "Copy a learned skill to your skills folder [<id>] [--force]", (_rootID, arg) => controller.promote(arg))
+      run("learn-pin", "Keep a learned skill: the nightly tidy-up never archives it [<id>]", (_rootID, arg) => controller.pin(arg, true))
+      run("learn-unpin", "Stop keeping a learned skill: the nightly tidy-up may archive it again [<id>]", (_rootID, arg) => controller.pin(arg, false))
     })
 
     // Pase de consolidación: el temporizador mira cada hora y solo actúa si toca (intervalo cumplido
