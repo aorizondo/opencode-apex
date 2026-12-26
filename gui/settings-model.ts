@@ -111,20 +111,45 @@ export interface GroupView {
  */
 export function groupViews(rows: readonly SettingRow[], options: { query?: string; onlyChanged?: boolean; locale?: Locale } = {}): GroupView[] {
   const locale = options.locale ?? "en"
-  const shown = filterRows(rows, options.query ?? "", locale).filter((row) => !options.onlyChanged || isChanged(row))
+  // One pass: Desktop runs this in an interpreter with a 250 ms budget per draw, so each key's group and "changed" state are
+  // worked out once (a loop per group over all keys took the page down with the full schema open).
+  const changedOf = new Map<SettingRow, boolean>()
+  const isChangedRow = (row: SettingRow): boolean => {
+    let value = changedOf.get(row)
+    if (value === undefined) {
+      value = isChanged(row)
+      changedOf.set(row, value)
+    }
+    return value
+  }
+  const shown = new Set(filterRows(rows, options.query ?? "", locale).filter((row) => !options.onlyChanged || isChangedRow(row)))
+  const buckets = new Map<GroupId, { total: number; changed: number; mine: SettingRow[] }>()
+  for (const row of rows) {
+    const id = groupOf(row)
+    let bucket = buckets.get(id)
+    if (!bucket) {
+      bucket = { total: 0, changed: 0, mine: [] }
+      buckets.set(id, bucket)
+    }
+    bucket.total += 1
+    if (isChangedRow(row)) bucket.changed += 1
+    if (shown.has(row)) bucket.mine.push(row)
+  }
   return GROUPS.flatMap((group) => {
-    const all = rows.filter((row) => groupOf(row) === group.id)
-    const mine = shown.filter((row) => groupOf(row) === group.id)
-    if (mine.length === 0) return []
+    const bucket = buckets.get(group.id)
+    if (!bucket || bucket.mine.length === 0) return []
+    const mine = bucket.mine
+    const common = mine.filter(isCommon)
+    const rest = mine.filter((row) => !isCommon(row))
     return [
       {
         id: group.id,
         title: groupTitle(group.id, locale),
         blurb: groupBlurb(group.id, locale),
-        common: mine.filter(isCommon),
-        advanced: [...mine.filter((row) => !isCommon(row) && !isRetired(row.path)), ...mine.filter((row) => !isCommon(row) && isRetired(row.path))],
-        total: all.length,
-        changed: all.filter(isChanged).length,
+        common,
+        advanced: [...rest.filter((row) => !isRetired(row.path)), ...rest.filter((row) => isRetired(row.path))],
+        total: bucket.total,
+        changed: bucket.changed,
       },
     ]
   })
