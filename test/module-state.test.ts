@@ -100,13 +100,13 @@ await Effect.runPromise(
   ),
 )
 const stats = tools.find((t) => t.name === "apex_stats")
-let out: any = (await Effect.runPromise(stats.execute({}))).output
+let out: any = ((await Effect.runPromise(stats.execute({}))) as any).output
 check("apex_stats: modules keep their shape ({on, off})", Array.isArray(out.modules.on) && Array.isArray(out.modules.off))
 check("apex_stats: ui, memorySync on; every schema module is listed", out.modules.on.includes("ui") && out.modules.on.includes("memorySync") && out.modules.on.length + out.modules.off.length === schemaKeys.length)
 check("apex_stats: features on/off/modes", out.features.on.includes("plan.bar") && out.features.off.includes("shell.unbuffer") && out.features.modes["maintenance.stuck"] === "supervised")
 check("apex_stats: no failed field when nothing failed", out.failed === undefined)
 failedNow = ["swarm"]
-out = (await Effect.runPromise(stats.execute({}))).output
+out = ((await Effect.runPromise(stats.execute({}))) as any).output
 check("apex_stats: a failed module is listed off and named in failed", out.modules.off.includes("swarm") && out.failed?.includes("swarm") && !out.features.on.includes("swarm.fanout"))
 
 // The setup form offers only switches that do what they say
