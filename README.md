@@ -40,7 +40,7 @@
 
 **Beyond the chat**
 - **Wake an agent from outside.** Scripts, cron jobs and webhooks can send events that start work in a session, with public URLs when you ask for them. [Events](docs/EVENTS.md), [automations](docs/AUTOMATIONS.md), [endpoints](docs/ENDPOINTS.md).
-- **Talk to it.** Dictation, read-aloud and voice calls, with a speech model you choose. [Voice](docs/WORKBENCH.md#voice-dictation-and-read-aloud).
+- **Talk to it.** Read-aloud and voice calls, with a speech model you choose; dictation is Hex's job. [Voice](docs/WORKBENCH.md#voice-read-aloud).
 - **One place for settings.** A settings page in the Desktop app and a list in the terminal show every setting, its default and where it comes from. [Settings](docs/SETTINGS.md).
 
 ## Install

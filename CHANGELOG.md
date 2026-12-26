@@ -14,6 +14,12 @@ All notable changes to `opencode-apex`. Format based on
 ### Fixed
 - **`apex_stats` and the tour did not list everything that is on.** `modules` was a hand-written list that lacked `ui`, `memorySync` and `hexTuning`. It now comes from one source with every `modules.*` key of the schema and its effective value (default included, off when it depends on another module that is off, off when it failed to load); a test fails when the schema gets a module that is missing there. A new `features` field (`on`, `off`, `modes`) lists what is switched on by its own key: voice (call, read aloud, dictation), workbench, the stuck-session watcher, learning and memory options, swarm and plan options, shell options, secrets options and the OpenCode flags mode, each already off when its module is off. A new `failed` field names features that turned themselves off while loading. Names and states only, never values, paths or secrets. The shape of `modules` did not change. The tour steps (stats, news, config) read both, and the setup form offers only modules whose switch does what it says (not a failed one, nor one that depends on a module that is off).
 
+### Removed
+- **Apex's own dictation.** Dictating is Hex's job now. `voice.stt.model`, `voice.stt.lang`, `voice.stt.prompt` and `voice.maxSeconds` (the dictation clip length) are retired: a config that still has them loads, they are ignored, and one warning says to use Hex. The dictation button and language strip in the Desktop composer, the `voice.transcribe` RPC with its consent form and notices, the dictation helpers (clip check, WAV wrapping), their settings, texts and tests are gone, and `apex_stats` and the tour no longer mention it. `voice.status` keeps its shape (`stt` is always `"none"`, `ready` `false`), so a window that is already open shows no dictation strip. Read-aloud (`voice.tts.*`), voice calls, Hex tuning and its `hexTuning.transcriber` are untouched. Read-aloud no longer takes its language hint from the old dictation setting: it sends `auto`.
+
+### Changed
+- **The tour presents cautious options as options.** `cred.env.mirror`, `memory.store` and `memory.import.claude` are off on purpose; `apex_stats` lists them in `features.optional` with their catch in a few words, and the tour says so instead of listing them as missing.
+
 ## [2.4.41] — 2026-12-26
 
 Interface review: everything a person sees now follows OpenCode's language and theme, and reads the same way everywhere. The review and its rules are in `docs/design/UI-REVIEW.md`.

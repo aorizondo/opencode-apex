@@ -1,14 +1,12 @@
 /**
- * `voice.*` methods of `apex-ui` (WORKBENCH.md §2, D11; V1 push-to-talk and read-aloud).
+ * `voice.*` methods of `apex-ui` (WORKBENCH.md §2, D11; read-aloud).
  *
- * apex ships no speech engine and holds no speech key. Dictation and read-aloud ask OpenCode's own server routes
- * (`generate/transcription`, `generate/speech`), which resolve the provider's base URL and key; the person picks the models
- * in the config (`voice.stt.model`, `voice.tts.model`, as `providerID/modelID`). A local server is an OpenCode provider.
+ * apex ships no speech engine and holds no speech key. Read-aloud asks OpenCode's own server route (`generate/speech`), which
+ * resolves the provider's base URL and key; the person picks the model in the config (`voice.tts.model`, as `providerID/modelID`).
+ * A local server is an OpenCode provider. Dictation is not apex's job any more (2.4.42: Hex does it).
  *
- *   - voice.status: config only: `{ enabled, stt, tts, ready, maxSeconds, lang }`, `stt` and `tts` the model refs or "none".
- *   - voice.transcribe: checks the clip, asks the person once per session and model (the audio leaves the machine), wraps
- *     the clip as WAV and posts it to the transcription route. Reply `{ text, lang?, ms, engine }`, or `{ error, code }` with
- *     fixed text (never what the provider said).
+ *   - voice.status: config only: `{ enabled, stt, tts, ready, maxSeconds, lang }`. `stt` is always "none", `ready` false, `maxSeconds` 0 and
+ *     `lang` "auto": the shape a 2.4.41 window already reads, which then shows no dictation strip. `tts` is the model ref or "none".
  *   - voice.speak: the text is cleaned of code blocks (core/voice/speakable.ts), redacted, and split into short parts
  *     (core/voice/speech.ts); the person allows read-aloud once per session and model (kept until the plugin reloads), and
  *     the reply is at once `{ engine: "model", readID, parts, lang }`. No text and no audio come back. Without
@@ -21,21 +19,19 @@
  *   - voice.streamState: `{ readID, played?, end? }` → `{ state, part, frac, started, contacted, resume: { part, offset }, error?, code? }`: where
  *     the sound is, and where the part-by-part path (voice.part) goes on if the stream stopped (`played`: the player heard all it got; `end`: the stream ends, the read stays).
  *   - voice.stop: `{ readID }` frees a read and aborts its requests. A read also expires after READ_TTL_MS.
- *   - voice.models: the speech and transcription models OpenCode lists, `{ models: [{ ref: "providerID/modelID", name, kind }] }`.
+ *   - voice.models: the speech and transcription models OpenCode lists (the second kind is for hexTuning.transcriber), `{ models: [{ ref: "providerID/modelID", name, kind }] }`.
  */
 
 import { randomUUID } from "node:crypto"
 import type { ApexConfig } from "./config.js"
 import { getCredRedactor } from "./cred.js"
 import type { CredUiPort } from "./cred-ui.js"
+import { bytesToBase64 } from "./voice/engine.js"
 import { serverBytes, serverJson, serverStream } from "./ui-server.js"
-import { VoiceError, assertPcm16, base64ToBytes, baseLang, bytesToBase64, pcm16ToWav } from "./voice/engine.js"
 import { speakableText, tidyForSpeech, speechLangOf } from "./voice/speakable.js"
 import {
   SPEECH_PATH,
   SPEECH_TIMEOUT_MS,
-  TRANSCRIPTION_PATH,
-  TRANSCRIPTION_TIMEOUT_MS,
   audioKindOf,
   joinSpeech,
   parseModelRef,
@@ -45,7 +41,6 @@ import {
   SPEECH_MODEL_PART_OPTIONS,
   SPEECH_PART_MAX,
   splitSpeechParts,
-  transcriptionBody,
   type AudioKind,
   type SpeechBody,
   type SpeechModelRef,
@@ -53,25 +48,6 @@ import {
 } from "./voice/speech.js"
 import { Relay, StreamSession, type Broke } from "./voice/stream.js"
 import type { EmptyInput, WbHandlers } from "./workbench-rpc.js"
-
-/**
- * Longest clip the plugin RPC carries. The control server caps a request body at 1 MiB; base64 of 24 s of pcm16 at 16 kHz is
- * 1,024,000 characters. `voice.maxSeconds` above this is clamped (WORKBENCH.md §4 risk 3).
- */
-export const RPC_MAX_SECONDS = 24
-/** Largest base64 audio string the plugin accepts (about 24.4 s of 16 kHz pcm16). */
-export const RPC_MAX_AUDIO_BASE64 = 1_040_000
-
-export interface VoiceTranscribeInput {
-  /** Base64 of PCM16 mono audio. */
-  audio: string
-  rate: number
-  lang?: string
-  /** The session the strip sits in: the approval form is shown there. */
-  sessionID?: string
-  /** Its workspace folder. */
-  directory?: string
-}
 
 export interface VoiceSpeakInput {
   /** The text to read: the GUI takes it from the assistant reply. Code blocks are skipped here. */
@@ -110,7 +86,7 @@ export interface VoiceApprovalRequest {
   readonly directory: string
   /** The model (`providerID/modelID`) that receives the audio or the text (OpenCode holds its key). */
   readonly model: string
-  readonly purpose: "dictation" | "read-aloud"
+  readonly purpose: "read-aloud"
 }
 
 /** "once": the person allowed this session and model. "no-ui": nobody could be asked. Anything else is a refusal. */
@@ -122,7 +98,7 @@ export interface VoiceDeps {
   readonly approve: (request: VoiceApprovalRequest) => Promise<VoiceApprovalAnswer>
   /** apex's redactor (core/cred.ts). Null when redaction is off: read-aloud is then refused. */
   readonly redactor: () => ((text: string) => string) | null
-  /** The speech and transcription routes of the OpenCode server that serves a directory. */
+  /** The speech route and the model list of the OpenCode server that serves a directory. */
   readonly speech: (directory: string) => SpeechPort
   /** Per-request timeout of the speech model. Default SPEECH_TIMEOUT_MS; tests shorten it. */
   readonly speechTimeoutMs?: number
@@ -148,11 +124,7 @@ const fail = (code: string, error: string): Reply => ({ error, code })
 /** A provider limit as a failure. `retryMs` (when the provider said when to retry) is for the cooldown and is dropped before the reply leaves. */
 const limitFail = (limit: { code: string; notice: string; retryMs?: number }): Reply => ({ error: limit.notice, code: limit.code, ...(limit.retryMs === undefined ? {} : { retryMs: limit.retryMs }) })
 
-/** The clip cap: the config value, clamped to what the plugin RPC carries. */
-export function effectiveMaxSeconds(cfg: VoiceConfig): number {
-  return Math.min(cfg.maxSeconds, RPC_MAX_SECONDS)
-}
-
+/** The 2.4.41 shape of `voice.status`, kept so a window that is already open reads it: no dictation (`stt` "none"). */
 const DISABLED: Reply = { enabled: false, stt: "none", tts: "none", ready: false, maxSeconds: 0, lang: "auto" }
 
 function enabledConfig(deps: VoiceDeps): VoiceConfig | undefined {
@@ -162,8 +134,6 @@ function enabledConfig(deps: VoiceDeps): VoiceConfig | undefined {
 
 /** Why a voice model cannot be used. One line each; they never carry the text, the audio or a key. */
 const NOTICE = {
-  noSttModel: "Dictation is off: no dictation model is set (voice.stt.model).",
-  badSttModel: "voice.stt.model must be providerID/modelID.",
   noModel: "No speech model is set (voice.tts.model).",
   badModel: "voice.tts.model must be providerID/modelID.",
   noRedaction: "apex redaction is off, so the speech model is not used.",
@@ -172,10 +142,6 @@ const NOTICE = {
   failed: "The speech model did not read the text.",
   noAudio: "The speech model returned no audio.",
   mixed: "The speech model returned audio that cannot be played.",
-  sttUnreachable: "OpenCode's transcription route did not answer.",
-  sttMissing: "OpenCode does not list the dictation model (voice.stt.model); check the provider and the model in OpenCode.",
-  sttRefused: "The dictation model refused the request: its provider key is missing or wrong in OpenCode.",
-  sttFailed: "The dictation model did not transcribe the clip.",
 } as const
 
 /** The state of one plugin instance: its reads, the consent given, and the models resting from a limit. */
@@ -206,83 +172,11 @@ const clockOf = (deps: VoiceDeps): number => (deps.now ?? Date.now)()
 async function consentOf(deps: VoiceDeps, state: ReadState, sessionID: string, consentKey: string, request: VoiceApprovalRequest): Promise<Reply | undefined> {
   if (sessionID !== "" && state.consented.has(consentKey)) return undefined
   const answer = await deps.approve(request)
-  const what = request.purpose === "dictation" ? "dictation" : "read-aloud"
+  const what = "read-aloud"
   if (answer === "no-ui") return fail("no-ui", `nobody can approve the ${what} request right now`)
   if (answer !== "once") return fail("denied", `the person did not allow ${what}`)
   if (sessionID !== "") state.consented.add(consentKey)
   return undefined
-}
-
-// ============================================================================
-// Dictation
-// ============================================================================
-
-/**
- * The status code and body of a failed OpenCode route as a fixed notice. A 429 (or a body that says rate limit) is a
- * limit; a quota or rate-limit message is never echoed.
- */
-function sttFailure(status: number, body: unknown): Reply {
-  if (status === 401 || status === 403) return fail("denied", NOTICE.sttRefused)
-  if (status === 404) return fail("no-model", NOTICE.sttMissing)
-  const reply = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {}
-  const limit = limitOf(status, reply)
-  return limit ? fail(limit.code, limit.notice.replace("speech model", "dictation model")) : fail("provider", NOTICE.sttFailed)
-}
-
-async function transcribe(deps: VoiceDeps, state: ReadState, input: VoiceTranscribeInput | undefined): Promise<Reply> {
-  const cfg = enabledConfig(deps)
-  if (!cfg) return fail("disabled", "voice is off (voice.enabled)")
-  if (!cfg.stt.model) return fail("unsupported", NOTICE.noSttModel)
-  const model = parseModelRef(cfg.stt.model)
-  if (!model) return fail("bad-model", NOTICE.badSttModel)
-
-  const audio = input?.audio
-  if (typeof audio !== "string") return fail("unsupported", "audio must be a base64 string")
-  if (audio.length > RPC_MAX_AUDIO_BASE64) return fail("too-long", `audio clip is longer than ${effectiveMaxSeconds(cfg)} s`)
-  let pcm16: Uint8Array
-  try {
-    pcm16 = base64ToBytes(audio)
-  } catch {
-    return fail("unsupported", "audio must be base64 pcm16")
-  }
-  try {
-    assertPcm16(pcm16, input?.rate as number, effectiveMaxSeconds(cfg))
-  } catch (err) {
-    if (err instanceof VoiceError) return fail(err.code, err.message)
-    throw err
-  }
-
-  // The audio leaves the machine for the model's provider: asked once per session and model, like read-aloud.
-  const sessionID = input?.sessionID ?? ""
-  const refused = await consentOf(deps, state, sessionID, `${sessionID}\u0000stt:${cfg.stt.model}`, { sessionID, directory: input?.directory ?? "", model: cfg.stt.model, purpose: "dictation" })
-  if (refused) return refused
-
-  // Only an explicit language is sent; `auto` (or unset) lets the model detect it.
-  const language = baseLang(input?.lang ?? cfg.stt.lang)
-  const body = transcriptionBody({ model, wavBase64: bytesToBase64(pcm16ToWav(pcm16, input?.rate as number)), ...(language ? { language } : {}), ...(cfg.stt.prompt ? { prompt: cfg.stt.prompt } : {}) })
-  const started = clockOf(deps)
-  let port: SpeechPort
-  try {
-    port = deps.speech(input?.directory ?? "")
-  } catch {
-    return fail("network", NOTICE.sttUnreachable)
-  }
-  const reply = await port.transcribe(body)
-  if (reply === null) {
-    console.warn(`[apex] dictation: OpenCode's transcription route did not answer (model ${cfg.stt.model})`)
-    return fail("network", NOTICE.sttUnreachable)
-  }
-  if (reply.status < 200 || reply.status >= 300) {
-    console.warn(`[apex] dictation: model ${cfg.stt.model} answered HTTP ${reply.status}`)
-    return sttFailure(reply.status, reply.body)
-  }
-  const data = typeof reply.body === "object" && reply.body !== null ? (reply.body as { data?: unknown }).data : undefined
-  const result = typeof data === "object" && data !== null ? (data as Record<string, unknown>) : {}
-  if (typeof result.text !== "string") return fail("provider", NOTICE.sttFailed)
-  const ms = Math.max(0, clockOf(deps) - started)
-  return typeof result.language === "string" && result.language !== ""
-    ? { text: result.text, lang: result.language, ms, engine: "model" }
-    : { text: result.text, ms, engine: "model" }
 }
 
 // ============================================================================
@@ -651,16 +545,7 @@ export function createVoiceHandlers(deps: VoiceDeps): WbHandlers {
     "voice.status": async (_input: EmptyInput) => {
       const cfg = enabledConfig(deps)
       if (!cfg) return { ...DISABLED }
-      const stt = cfg.stt.model ?? "none"
-      return { enabled: true, stt, tts: cfg.tts.model ?? "none", ready: cfg.stt.model !== undefined && parseModelRef(cfg.stt.model) !== undefined, maxSeconds: effectiveMaxSeconds(cfg), lang: cfg.stt.lang }
-    },
-    "voice.transcribe": async (input: VoiceTranscribeInput) => {
-      try {
-        return await transcribe(deps, state, input)
-      } catch {
-        // Fixed text: the cause may carry a transcript.
-        return fail("provider", "dictation failed")
-      }
+      return { enabled: true, stt: "none", tts: cfg.tts.model ?? "none", ready: false, maxSeconds: 0, lang: "auto" }
     },
     "voice.speak": async (input: VoiceSpeakInput) => {
       try {
@@ -692,7 +577,7 @@ export function createVoiceHandlers(deps: VoiceDeps): WbHandlers {
       }
     },
     "voice.stop": async (input: VoiceStopInput) => stop(state, input),
-    // The voice models OpenCode lists, for choosing voice.stt.model and voice.tts.model. Not gated by voice.enabled: the list is
+    // The voice models OpenCode lists, for choosing voice.tts.model (and hexTuning.transcriber). Not gated by voice.enabled: the list is
     // what the person sets up before turning voice on. `{ models: [{ ref, name, kind }] }`, or `{ error, code }`.
     "voice.models": async (input: { directory?: string } | undefined) => {
       const listed = await deps.speech(typeof input?.directory === "string" ? input.directory : "").models().catch(() => null)
@@ -708,22 +593,19 @@ export function createVoiceHandlers(deps: VoiceDeps): WbHandlers {
 
 let approvalPort: CredUiPort | undefined
 
-/** Wires the credential UI port that asks the person to allow dictation and read-aloud. Without it, both refuse (`no-ui`). */
+/** Wires the credential UI port that asks the person to allow read-aloud. Without it, it refuses (`no-ui`). */
 export function setVoiceApproval(ui: CredUiPort | undefined): void {
   approvalPort = ui
 }
 
 async function askApproval(request: VoiceApprovalRequest): Promise<VoiceApprovalAnswer> {
   if (!approvalPort) return "no-ui"
-  const dictation = request.purpose === "dictation"
   try {
     const answer = await approvalPort.askApproval({
       sessionID: request.sessionID,
       directory: request.directory,
-      title: dictation ? "Allow dictation in this session" : "Allow read-aloud in this session",
-      description: dictation
-        ? `Send the voice clips you dictate in this session to the dictation model ${request.model} (OpenCode holds its key). Asked once per session.`
-        : `Send the text of this session's replies, redacted, to the speech model ${request.model} (OpenCode holds its key). Asked once per session.`,
+      title: "Allow read-aloud in this session",
+      description: `Send the text of this session's replies, redacted, to the speech model ${request.model} (OpenCode holds its key). Asked once per session.`,
       options: [
         { id: "deny", label: "Deny" },
         { id: "once", label: "Allow this session" },
@@ -748,14 +630,13 @@ export function defaultVoiceDeps(config: () => VoiceConfig | null | undefined = 
 }
 
 /**
- * The voice routes of the OpenCode server that serves `directory`: the speech POST (binary reply, the audio's bytes), the
- * transcription POST (JSON reply) and the model list. All use apex's own server address and password (core/ui-server.ts); the
+ * The voice routes of the OpenCode server that serves `directory`: the speech POST (binary reply, the audio's bytes) and the
+ * model list. All use apex's own server address and password (core/ui-server.ts); the
  * provider key stays in OpenCode. Unreachable server: null.
  */
 function livePort(directory: string): SpeechPort {
   const bytes = serverBytes(directory)
   const json = serverJson(directory)
-  const slowJson = serverJson(directory, TRANSCRIPTION_TIMEOUT_MS)
   const streamed = serverStream(directory)
   return {
     async speak(body, signal) {
@@ -763,9 +644,6 @@ function livePort(directory: string): SpeechPort {
     },
     async stream(body, signal) {
       return streamed(SPEECH_PATH, body, signal)
-    },
-    async transcribe(body) {
-      return slowJson("POST", TRANSCRIPTION_PATH, body)
     },
     async models() {
       const reply = await json("GET", "/api/model?types=speech&types=transcription")

@@ -108,7 +108,7 @@ export const COMMON: ReadonlySet<string> = new Set([
   "memorySync.repo", "memorySync.intervalMinutes",
   "idleCompact.mode", "idleCompact.afterMinutes", "swarm.compactionAgent",
   "plan.dependencies", "plan.recite", "plan.bar", "plan.closeCheck", "plan.checks",
-  "voice.enabled", "voice.stt.model", "voice.stt.lang", "voice.tts.model", "voice.tts.voice", "voice.tts.speed",
+  "voice.enabled", "voice.tts.model", "voice.tts.voice", "voice.tts.speed",
   "voice.call.enabled", "voice.call.model", "voice.call.voice", "voice.call.brain.enabled", "voice.call.silenceSeconds", "voice.call.workMinutes",
   "modules.hexTuning", "hexTuning.mode", "hexTuning.transcriber", "hostFlags.mode",
   "events.routing", "events.tools.enabled", "extras.astGrep.enabled",
@@ -140,13 +140,12 @@ export const CHAT_MODEL_KEYS: ReadonlySet<string> = new Set([
 /** Speech and transcription model keys: the picker lists what the `voice.models` RPC returns for the kind. */
 export const VOICE_MODEL_KEYS: Readonly<Record<string, "speech" | "transcription">> = {
   "voice.tts.model": "speech",
-  "voice.stt.model": "transcription",
   "hexTuning.transcriber": "transcription",
 }
 
 /** Text keys that hold a prompt or a paragraph: edited in a multi-line field. */
 export const LONG_TEXT_KEYS: ReadonlySet<string> = new Set([
-  "voice.call.prompt", "voice.call.instructions", "voice.tts.instructions", "voice.stt.prompt", "advisor.system", "advisor.promptTemplate", "swarm.house",
+  "voice.call.prompt", "voice.call.instructions", "voice.tts.instructions", "advisor.system", "advisor.promptTemplate", "swarm.house",
 ])
 
 /** Keys whose value is structured JSON (objects, or lists of objects): edited in a multi-line code field that checks the JSON. */

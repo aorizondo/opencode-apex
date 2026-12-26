@@ -314,7 +314,7 @@ export default Plugin.define({
           proxy: credProxyPort({ version: VERSION, paths: daemonPaths() }),
           dbPath: validatedConfig.usage?.dbPath,
         })
-        // Dictado (voice.transcribe): cada clip pide aprobación por la misma puerta antes de leer la clave.
+        // Lectura en voz alta (voice.speak): pide aprobación por la misma puerta antes de enviar el texto.
         setVoiceApproval(credUi.port)
         setEmbedApproval(credUi.port)
       }

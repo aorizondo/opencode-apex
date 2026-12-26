@@ -89,6 +89,13 @@ export function effectiveModules(states: Record<string, ModuleState>): Record<st
 const bool = (value: unknown, fallback = false) => (typeof value === "boolean" ? value : fallback)
 const set = (value: unknown) => typeof value === "string" && value.trim() !== ""
 
+/** Options that are off on purpose: a catch comes with them, so the tour offers them instead of listing them as missing. */
+export const CAUTIOUS_FEATURES: Readonly<Record<string, string>> = {
+  "cred.env.mirror": "keeps your credentials in OpenCode's own table, which is plain text",
+  "memory.store": "moves where memory lives (a copy, and the old folder stays)",
+  "memory.import.claude": "copies Claude Code memories into your wiki",
+}
+
 export function featureStates(config: Cfg, modules: Record<string, boolean>): FeatureState[] {
   const list: FeatureState[] = []
   const add = (name: string, on: boolean, mode?: string) => list.push({ name, on, ...(mode !== undefined ? { mode } : {}) })
@@ -96,7 +103,6 @@ export function featureStates(config: Cfg, modules: Record<string, boolean>): Fe
   add("voice", voice)
   add("voice.call", voice && bool(config.voice?.call?.enabled))
   add("voice.tts", voice && set(config.voice?.tts?.model))
-  add("voice.stt", voice && set(config.voice?.stt?.model))
   add("workbench", bool(config.workbench?.enabled), config.workbench?.enabled ? String(config.workbench?.autonomy ?? "supervised") : undefined)
   const stuck = String(config.maintenance?.stuck?.mode ?? "shadow")
   add("maintenance.stuck", stuck !== "off", stuck)
@@ -110,6 +116,8 @@ export function featureStates(config: Cfg, modules: Record<string, boolean>): Fe
   const embeddings = String(l.recall?.embeddings?.mode ?? "off")
   add("advisor.learn.recall.embeddings", learn && bool(l.recall?.enabled, true) && embeddings !== "off", embeddings !== "off" ? embeddings : undefined)
   add("memory.import.claude", learn && bool(config.memory?.import?.claude?.enabled))
+  const store = String(config.memory?.store ?? "apex")
+  add("memory.store", store !== "apex", store !== "apex" ? store : undefined)
   const swarm = modules.swarm === true
   add("swarm.safeDefaults", swarm && bool(config.swarm?.safeDefaults))
   add("swarm.compactionAgent", swarm && bool(config.swarm?.compactionAgent))

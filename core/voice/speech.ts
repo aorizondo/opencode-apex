@@ -1,5 +1,5 @@
 /**
- * `core/voice/speech.ts` — read-aloud and dictation through the models OpenCode lists (`voice.tts.model`, `voice.stt.model`).
+ * `core/voice/speech.ts` — read-aloud through the model OpenCode lists (`voice.tts.model`), plus the transcription request body that Hex tuning sends (`hexTuning.transcriber`).
  *
  * apex holds no speech key: OpenCode resolves the provider's key for `POST /api/experimental/generate/speech`
  * (SpeechRequest in @opencode/schema generate.ts) and `.../generate/transcription`. The speech reply is the audio
@@ -46,7 +46,7 @@ export const GOOGLE_PCM_RATE = 24000
 export const SPEECH_PATH = "/api/experimental/generate/speech"
 /** The transcription route. */
 export const TRANSCRIPTION_PATH = "/api/experimental/generate/transcription"
-/** One dictated clip: the model reads up to 24 s of audio (a self-hosted one may be slow). */
+/** One clip of Hex tuning (hex-tuning.ts): a self-hosted model may be slow. */
 export const TRANSCRIPTION_TIMEOUT_MS = 60_000
 
 export interface SpeechModelRef {
@@ -465,7 +465,7 @@ export interface SpeechModelOption {
 /**
  * The voice models of a `GET /api/model?types=speech&types=transcription` reply (`{ location, data: [...] }`, or a bare array).
  * Pure: entries without a provider or an ID are dropped; the ref is `providerID/id`, the form `voice.tts.model` and
- * `voice.stt.model` take.
+ * `hexTuning.transcriber` take.
  */
 export function speechModelsOf(body: unknown): SpeechModelOption[] {
   const list: unknown[] = Array.isArray(body)
@@ -492,8 +492,6 @@ export interface SpeechPort {
   speak(body: SpeechBody, signal: AbortSignal): Promise<{ status: number; bytes: Uint8Array } | null>
   /** POST the speech route and hand the audio over as it arrives (streaming read-aloud). Absent: no streaming. `null`: not reachable. */
   stream?(body: SpeechBody, signal: AbortSignal): Promise<Upstream | null>
-  /** POST the transcription route for one clip. `null`: the OpenCode server is not reachable (or did not answer in time). */
-  transcribe(body: TranscriptionBody): Promise<{ status: number; body: unknown } | null>
   /** GET the speech and transcription models. `null`: not reachable, or the server answered with an error. */
   models(): Promise<unknown>
 }

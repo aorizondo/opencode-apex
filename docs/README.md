@@ -44,7 +44,7 @@ Start with the [README](../README.md) for what apex is and how to install it. Th
 - get a public URL or a verified webhook: [ENDPOINTS.md](ENDPOINTS.md).
 
 **Use voice**
-- dictation, read-aloud and phone-style calls: [WORKBENCH.md, voice](WORKBENCH.md#voice-dictation-and-read-aloud);
+- read-aloud and phone-style calls: [WORKBENCH.md, voice](WORKBENCH.md#voice-read-aloud);
 - teach the Hex dictation app your names: [HEX.md](HEX.md).
 
 **Extend or tune OpenCode**

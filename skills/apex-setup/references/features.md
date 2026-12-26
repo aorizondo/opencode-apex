@@ -32,7 +32,7 @@ Defaults checked against the schema of 2.4.29 (`apexConfigSchema` and the module
 | `grants.profileTests` | `npm test`, `pytest`, `cargo test` and the like pass without a prompt | runs the project's tests unprompted |
 | `projectConfig.trust: "ask"` | repositories you do not control may bring apex settings | one form per repository |
 | `shell.liveOutput.autoOpen`, `shell.unbuffer` | the live output panel opens by itself; Python and git flush their output | `unbuffer` adds two environment variables to every shell command |
-| `voice.enabled`, `voice.stt.model`, `voice.tts.model`, `voice.call.enabled` | dictation, read-aloud (OpenCode providers; apex has no engine) and a live voice call | audio or text goes to the provider named: a global-only choice |
+| `voice.enabled`, `voice.tts.model`, `voice.call.enabled` | read-aloud (an OpenCode provider; apex has no engine) and a live voice call (apex does not dictate: Hex does) | audio or text goes to the provider named: a global-only choice |
 | `workbench.enabled`, `maintenance.stuck.mode` | experimental dashboards and the stuck-session watcher (`shadow` only logs) | experimental; `unattended` acts without the person |
 
 ## On by default, tunable

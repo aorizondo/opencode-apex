@@ -42,7 +42,7 @@
 
 **Más allá del chat**
 - **Despierta a un agente desde fuera.** Scripts, tareas cron y webhooks pueden enviar eventos que ponen a trabajar a una sesión, con URL públicas cuando las pides. [Eventos](docs/EVENTS.md), [automatizaciones](docs/AUTOMATIONS.md), [endpoints](docs/ENDPOINTS.md).
-- **Háblale.** Dictado, lectura en voz alta y llamadas de voz, con el modelo de voz que elijas. [Voz](docs/WORKBENCH.md#voice-dictation-and-read-aloud).
+- **Háblale.** Lectura en voz alta y llamadas de voz, con el modelo de voz que elijas; de dictar se encarga Hex. [Voz](docs/WORKBENCH.md#voice-read-aloud).
 - **Un solo sitio para los ajustes.** Una página de ajustes en la app de escritorio y una lista en la terminal muestran cada ajuste, su valor por defecto y de dónde viene. [Ajustes](docs/SETTINGS.md).
 
 ## Instalación

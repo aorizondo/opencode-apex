@@ -11,5 +11,5 @@ description = "Settings, plan, live command output, workbench, credential prompt
 authors = ["Antonio Orizondo Leyva"]
 homepage = "https://github.com/aorizondo/opencode-apex"
 license = "MIT"
-# server-rpc: talk to apex on the OpenCode server. microphone: voice messages and calls. process: read the selected text on Linux.
+# server-rpc: talk to apex on the OpenCode server. microphone: voice calls. process: read the selected text on Linux.
 capabilities = ["server-rpc", "microphone", "process"]

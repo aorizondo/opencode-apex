@@ -10,6 +10,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { stateDirectory } from "./server-endpoint.js"
 import { withFileLock } from "./registry.js"
+import { CAUTIOUS_FEATURES } from "./module-state.js"
 
 /** Días de contadores que se conservan; lo anterior se poda al escribir. */
 export const KEEP_DAYS = 120
@@ -301,7 +302,7 @@ export interface StatsReport {
   /** Módulos sin cifra propia todavía (ver STAT_LABELS). */
   rendered: string[]
   /** 2.4.42: functions switched on by their own key (voice, workbench, plan options…), effective values; `modes` for the ones with a mode. */
-  features?: { on: string[]; off: string[]; modes: Record<string, string> }
+  features?: { on: string[]; off: string[]; modes: Record<string, string>; optional: Record<string, string> }
   /** 2.4.42: modules that turned themselves off while loading (not counted as on). */
   failed?: string[]
 }
@@ -334,6 +335,8 @@ export function statsReport(input: {
         on: input.features.filter((f) => f.on).map((f) => f.name),
         off: input.features.filter((f) => !f.on).map((f) => f.name),
         modes: Object.fromEntries(input.features.filter((f) => f.mode !== undefined).map((f) => [f.name, f.mode as string])),
+        // Off on purpose, each with its catch: options to offer, not gaps to list.
+        optional: Object.fromEntries(input.features.filter((f) => !f.on && f.name in CAUTIOUS_FEATURES).map((f) => [f.name, CAUTIOUS_FEATURES[f.name] as string])),
       }
     : undefined
   return {

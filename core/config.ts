@@ -1054,15 +1054,6 @@ const notificationsConfigSchema = z.object({
   quietAgents: z.array(z.string()).default(() => []),
 })
 
-const sttConfigSchema = z.object({
-  // Dictation model as providerID/modelID, as OpenCode lists it (a `transcription` model of a provider connected in OpenCode, or a
-  // self-hosted server declared there). OpenCode holds the key. Unset: no dictation button. Global config only.
-  model: z.string().optional(),
-  lang: z.string().default("auto"),
-  // Names and terms the model should spell right (sent as the transcription prompt). Global config only.
-  prompt: z.string().optional(),
-})
-
 // An old config that names another engine (system, openai, piper, none) keeps no read-aloud: its `model` was set for something else
 // (maybe unused) and must not start receiving the text now. Only `engine: "model"` (or no engine) keeps the model.
 function withoutLeftoverModel(value: unknown): unknown {
@@ -1173,10 +1164,7 @@ const callConfigSchema = z.object({
 const voiceConfigSchema = z.object({
   enabled: z.boolean().default(false),
   call: callConfigSchema.default(() => callConfigSchema.parse({})),
-  stt: sttConfigSchema.default(() => sttConfigSchema.parse({})),
   tts: ttsConfigSchema.default(() => ttsConfigSchema.parse({})),
-  // Longest clip sent to a speech engine, in seconds.
-  maxSeconds: z.number().int().positive().max(600).default(60),
 })
 
 
@@ -1678,10 +1666,7 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   "workbench.autonomy",
   "workbench.unattendedDailyCap",
   "workbench.watchDays",
-  // The dictation and speech models decide which provider receives the audio or the reply's text: global only. The prompt is text
-  // the dictation model receives with the audio.
-  "voice.stt.model",
-  "voice.stt.prompt",
+  // The speech model decides which provider receives the reply's text: global only.
   "voice.tts.model",
   // Retired in 2.4.27, kept here so a repository cannot switch an old read-aloud engine on or off.
   "voice.tts.engine",
@@ -2319,7 +2304,8 @@ function warnDeprecatedOnce(paths: { global: string; local: string }): void {
   )
 }
 
-const RETIRED_STT_KEYS = ["engine", "credential"] as const
+// 2.4.42: apex no longer dictates (Hex does); model, lang and prompt join the keys retired in 2.4.27.
+const RETIRED_STT_KEYS = ["engine", "credential", "model", "lang", "prompt"] as const
 const RETIRED_TTS_KEYS = ["fallback", "openai", "piper", "rate", "spanglish", "respell", "credential"] as const
 
 /**
@@ -2330,6 +2316,7 @@ export const RETIRED_CONFIG_KEYS: readonly string[] = [
   ...RETIRED_STT_KEYS.map((key) => `voice.stt.${key}`),
   ...RETIRED_TTS_KEYS.map((key) => `voice.tts.${key}`),
   "voice.tts.engine",
+  "voice.maxSeconds",
   "cred.mobile.allowTyped",
   "cred.llm",
   "advisor.hints.manyCallsThreshold",
@@ -2343,8 +2330,9 @@ export const RETIRED_CONFIG_KEYS: readonly string[] = [
 ]
 
 /** The retired voice keys a merged config still holds (`voice.tts.engine` counts unless it is `model`, which still works). */
-function retiredVoiceKeys(voice: { stt?: Record<string, unknown>; tts?: Record<string, unknown> } | undefined): string[] {
+function retiredVoiceKeys(voice: { stt?: Record<string, unknown>; tts?: Record<string, unknown>; maxSeconds?: unknown } | undefined): string[] {
   const out: string[] = []
+  if (voice?.maxSeconds !== undefined) out.push("voice.maxSeconds")
   const stt = voice?.stt
   const tts = voice?.tts
   if (typeof stt === "object" && stt !== null) for (const key of RETIRED_STT_KEYS) if (stt[key] !== undefined) out.push(`voice.stt.${key}`)
@@ -2381,15 +2369,20 @@ function legacyWarnings(merged: Record<string, unknown>): string[] {
   if (mobile?.allowTyped !== undefined) {
     warnings.push(`[apex] "cred.mobile.allowTyped" is retired (2.4) and ignored: the phone only takes secrets on the secure page`)
   }
-  // 2.4.27: apex ships no speech engine. Dictation and read-aloud call a model OpenCode lists; the old engine keys are ignored.
-  const voice = merged.voice as { stt?: Record<string, unknown>; tts?: Record<string, unknown> } | undefined
+  // 2.4.27: apex ships no speech engine; 2.4.42: it no longer dictates either (Hex does). Retired keys are accepted and ignored.
+  const voice = merged.voice as { stt?: Record<string, unknown>; tts?: Record<string, unknown>; maxSeconds?: unknown } | undefined
   const retired = retiredVoiceKeys(voice)
-  if (retired.length > 0) {
+  const dictation = retired.filter((key) => key.startsWith("voice.stt.") || key === "voice.maxSeconds")
+  if (dictation.length > 0) {
+    warnings.push(`[apex] voice: ${dictation.join(", ")} ${dictation.length === 1 ? "is" : "are"} retired (2.4.42) and ignored: apex no longer dictates. Use Hex for dictation (docs/HEX.md).`)
+  }
+  const speech = retired.filter((key) => !dictation.includes(key))
+  if (speech.length > 0) {
     const engine = voice?.tts?.engine
     const left = engine !== undefined && engine !== "model" && voice?.tts?.model !== undefined
     warnings.push(
-      `[apex] voice: ${retired.join(", ")} ${retired.length === 1 ? "is" : "are"} retired (2.4.27) and ignored: apex has no speech engine of its own. ` +
-        `Write voice.stt.model (dictation) and voice.tts.model (read-aloud) as providerID/modelID, as OpenCode lists them (RPC voice.models); a local server is an OpenCode provider with a speech or transcription model (docs/CONFIG.md). ` +
+      `[apex] voice: ${speech.join(", ")} ${speech.length === 1 ? "is" : "are"} retired (2.4.27) and ignored: apex has no speech engine of its own. ` +
+        `Write voice.tts.model (read-aloud) as providerID/modelID, as OpenCode lists it (RPC voice.models); a local server is an OpenCode provider with a speech model (docs/CONFIG.md). ` +
         `Pronunciation is the speech model's job, so apex sends the plain text.` +
         (left ? ` voice.tts.model is NOT used while voice.tts.engine is "${String(engine)}": remove voice.tts.engine to use it.` : ""),
     )

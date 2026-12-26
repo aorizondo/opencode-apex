@@ -44,7 +44,7 @@ check("modules: ui, idleCompact, memorySync, agentRequest on", mods.ui && mods.i
 const features = featureStates(config, mods)
 const on = (name: string) => features.find((f: any) => f.name === name)?.on
 const mode = (name: string) => features.find((f: any) => f.name === name)?.mode
-check("features: voice, call and tts on; stt off (no model)", on("voice") && on("voice.call") && on("voice.tts") && on("voice.stt") === false)
+check("features: voice, call and tts on; no dictation feature at all", on("voice") && on("voice.call") && on("voice.tts") && !features.some((f: any) => f.name.includes("stt")))
 check("features: workbench on with its mode", on("workbench") && mode("workbench") === "supervised")
 check("features: stuck watcher shows its mode", on("maintenance.stuck") && mode("maintenance.stuck") === "supervised")
 check("features: swarm fanout on, safeDefaults off", on("swarm.fanout") && on("swarm.safeDefaults") === false)
@@ -70,7 +70,7 @@ check("a module that failed to load is off, and says why", !failedStates.swarm.e
 check("automations off when events is off", moduleStates(apexConfigSchema.parse({ modules: { events: false } })).automations.why === "needs-events")
 
 // No secret value or path in the report: only names and states
-const secretConfig = apexConfigSchema.parse({ voice: { enabled: true, tts: { model: "SECRET-MODEL-ID" }, stt: { model: "x/y" } }, cred: { kdbx: { enabled: true, path: "/home/someone/private.kdbx" } } })
+const secretConfig = apexConfigSchema.parse({ voice: { enabled: true, tts: { model: "SECRET-MODEL-ID" } }, cred: { kdbx: { enabled: true, path: "/home/someone/private.kdbx" } } })
 const text = JSON.stringify(featureStates(secretConfig, effectiveModules(moduleStates(secretConfig))))
 check("report holds no model id, path or secret", !text.includes("SECRET-MODEL-ID") && !text.includes("private.kdbx") && !text.includes("/home"))
 
@@ -108,6 +108,13 @@ check("apex_stats: no failed field when nothing failed", out.failed === undefine
 failedNow = ["swarm"]
 out = ((await Effect.runPromise(stats.execute({}))) as any).output
 check("apex_stats: a failed module is listed off and named in failed", out.modules.off.includes("swarm") && out.failed?.includes("swarm") && !out.features.on.includes("swarm.fanout"))
+
+// Cautious options are reported as options with their catch, and nothing mentions dictation by Apex
+out = ((await Effect.runPromise(stats.execute({}))) as any).output
+check("apex_stats: features.optional names the cautious options that are off, with a catch", Object.keys(out.features.optional).includes("cred.env.mirror") && Object.keys(out.features.optional).includes("memory.import.claude") && Object.keys(out.features.optional).includes("memory.store") && Object.values(out.features.optional).every((t: any) => t.length > 10 && t.length < 90), out.features.optional)
+check("apex_stats: no STT in the report", ![...out.features.on, ...out.features.off, ...out.modules.on, ...out.modules.off].some((n: string) => /(^|\.)stt(\.|$)|dictat/i.test(n)))
+check("script: optional options are not gaps", tourScript({ mode: "update", step: "news", version: "x" }).includes("features.optional"))
+check("script: no dictation by apex suggested", !/voice\.stt/.test(tourScript({ mode: "update", step: "", version: "x" })))
 
 // The setup form offers only switches that do what they say
 const draft = tourConfigDraft({ plan: true }, true)

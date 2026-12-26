@@ -1,6 +1,6 @@
 # Workbench
 
-The workbench shows what apex sees in your OpenCode data (usage, failures, stuck sessions, memory and proposed changes) and lets you act on it. It also holds dictation, read-aloud and the voice call.
+The workbench shows what apex sees in your OpenCode data (usage, failures, stuck sessions, memory and proposed changes) and lets you act on it. It also holds read-aloud and the voice call.
 
 ## Turn it on or off
 
@@ -14,24 +14,24 @@ Parts that act or send data keep their own switches, and most of them are off or
 | --- | --- | --- |
 | Stuck-agent watcher | `maintenance.stuck.mode` | `shadow` (only records; needs the workbench on) |
 | Proposals apply alone | `workbench.autonomy` | `supervised` |
-| Dictation and read-aloud | `voice.enabled`, `voice.stt.model`, `voice.tts.model` | off, nothing chosen |
+| Read-aloud | `voice.enabled`, `voice.tts.model` | off, nothing chosen |
 | Voice call | `voice.call.enabled`, `voice.call.model` | off (the model key defaults to `openai/gpt-realtime-2.1`) |
 | Recall embeddings | `advisor.learn.recall.embeddings.mode` | `off` |
 
-These keys count only from your global config, never from a repository file: `workbench.autonomy`, `workbench.unattendedDailyCap`, `workbench.watchDays`, `maintenance.stuck.*`, `voice.stt.model`, `voice.tts.model`, `voice.call.*` (the model, source, prompt, tools), `usage.dbPath`, `advisor.learn.recall.embeddings.mode`.
+These keys count only from your global config, never from a repository file: `workbench.autonomy`, `workbench.unattendedDailyCap`, `workbench.watchDays`, `maintenance.stuck.*`, `voice.tts.model`, `voice.call.*` (the model, source, prompt, tools), `usage.dbPath`, `advisor.learn.recall.embeddings.mode`.
 
 ## Example
 
 Open it. Desktop and OpenCode Web: the "apex workbench" panel. TUI: `/apex-workbench`.
 
-Turn the workbench on, let the stuck-agent watcher report and prepare fixes for you, and turn on dictation:
+Turn the workbench on, let the stuck-agent watcher report and prepare fixes for you, and turn on read-aloud:
 
 ```jsonc
 {
   "workbench": { "enabled": true },
   "modules": { "ui": true },
   "maintenance": { "stuck": { "mode": "supervised" } },
-  "voice": { "enabled": true, "stt": { "model": "groq/whisper-large-v3-turbo" } }
+  "voice": { "enabled": true, "tts": { "model": "openai/gpt-4o-mini-tts" } }
 }
 ```
 
@@ -46,7 +46,7 @@ Turn the workbench on, let the stuck-agent watcher report and prepare fixes for 
 | `usage.dbPath` | `auto` | OpenCode database the usage store opens (read-only). |
 | `usage.rollupMinutes` | `10` | Minutes between usage rollups in the daemon. |
 | `maintenance.stuck.*` | see below | The stuck-agent watcher. |
-| `voice.*` | off | Dictation, read-aloud, call. |
+| `voice.*` | off | Read-aloud, call. |
 
 All keys: [CONFIG.md](CONFIG.md#all-settings). Workbench section: [CONFIG.md](CONFIG.md#workbench).
 
@@ -55,7 +55,7 @@ All keys: [CONFIG.md](CONFIG.md#all-settings). Workbench section: [CONFIG.md](CO
 - The Models and Failures views are evidence, not a ranking: a few steps give a wide interval.
 - Proposals: apex produces only route proposals (from swarm metrics) and Hex vocabulary proposals today. Memory, prompt, user-file and maintenance proposals can exist, but nothing creates them yet except by hand.
 - Nothing is applied alone unless `workbench.autonomy` is `unattended`.
-- Dictation, read-aloud and the voice call send audio or text to the provider you choose. Dictation and read-aloud ask first, once per session and model.
+- Read-aloud and the voice call send text or audio to the provider you choose. Read-aloud asks first, once per session and model.
 - Recall embeddings download a model and ask first.
 - Recall embeddings are local only. There is no remote embedding option.
 
@@ -131,16 +131,15 @@ Ceilings per kind:
 
 Every apply stores a snapshot, so you can revert. Each applied change is watched for `workbench.watchDays`. A route change is compared with live attempts: once the promoted model has 15 closed attempts, a regression reverts an unattended apply automatically and marks a supervised one "revert proposed". Memory, prompt, user-file and maintenance changes have no live check: revert them from the Proposals tab. A memory change is not reverted over a later edit: the revert is refused with the reason, and you restore the version you want from the entry's history. An unattended apply or automatic revert leaves one quiet note in the newest root session of the project. The engine that decides and applies runs every 10 minutes.
 
-## Voice (dictation and read-aloud)
+## Voice (read-aloud)
 
-Needs `workbench.enabled` and `voice.enabled` (default `false`). The voice strip sits in the Desktop composer. apex has no voice engine of its own: OpenCode holds the provider key, apex never sees it.
+Needs `workbench.enabled` and `voice.enabled` (default `false`). Read-aloud is in the Desktop composer and in a message's menu. Dictation is not part of apex any more (2.4.42): use Hex, and [Hex tuning](HEX.md) to teach it your words. apex has no voice engine of its own: OpenCode holds the provider key, apex never sees it.
 
-- **Dictation**: push to talk; the text goes into the composer. `voice.stt.model` is a transcription model OpenCode lists (`providerID/modelID`, e.g. `groq/whisper-large-v3-turbo`). Unset: no dictation button. Clips are capped at 24 s even if `voice.maxSeconds` is larger. The reply waits up to 60 s.
-- **Read-aloud**: the icon next to the mic, or **Read whole message aloud** in a message's menu. `voice.tts.model` is a speech model (`providerID/modelID`, e.g. `openai/gpt-4o-mini-tts`). Unset: no read-aloud. A model you run yourself works once declared as an OpenCode provider ([CONFIG.md](CONFIG.md#self-hosted-speech-as-an-opencode-provider)). Code blocks are skipped; the text is redacted first. With text selected (Linux: `wl-paste`, `xclip` or `xsel`), the icon and **Read selection aloud** read only that. A pause/resume icon and a small drawer show progress; Stop aborts the requests in flight.
+- **Read-aloud**: the icon in the composer's toolbar, or **Read whole message aloud** in a message's menu. `voice.tts.model` is a speech model (`providerID/modelID`, e.g. `openai/gpt-4o-mini-tts`). Unset: no read-aloud. A model you run yourself works once declared as an OpenCode provider ([CONFIG.md](CONFIG.md#self-hosted-speech-as-an-opencode-provider)). Code blocks are skipped; the text is redacted first. With text selected (Linux: `wl-paste`, `xclip` or `xsel`), the icon and **Read selection aloud** read only that. A pause/resume icon and a small drawer show progress; Stop aborts the requests in flight.
 - **Streaming**: `voice.tts.stream` (default `auto`, Linux) plays the read while it is being made; where that is not possible it falls back to part by part. See [CONFIG.md](CONFIG.md#streaming-read-aloud).
-- **Consent** is asked once per session and model: the first clip or read asks, later ones do not. It is kept until the plugin reloads.
+- **Consent** is asked once per session and model: the first read asks, later ones do not. It is kept until the plugin reloads.
 - **No fallback voice**: if the model does not read (none set, not connected, redaction off, refused, HTTP error, no answer in 60 s) the strip shows the reason and nothing is spoken. A quota or rate limit that names a retry time rests the model until then. Pick a voice per language with `voice.tts.voices`; apex sends no language to the speech model.
-- Old dictation and speech engines (Deepgram, local Whisper, system voice, Piper) are gone: see [CONFIG.md](CONFIG.md#retired-voice-keys).
+- Apex's own dictation (`voice.stt.*`, `voice.maxSeconds`) and the old speech engines (Deepgram, local Whisper, system voice, Piper) are gone: see [CONFIG.md](CONFIG.md#retired-voice-keys).
 
 ## Voice call
 

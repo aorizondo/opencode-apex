@@ -68,9 +68,6 @@ function fake(opts: { stream?: boolean; everyMs?: number; seconds?: number; repl
       // The part-by-part path answers a WAV of the same sound (24 kHz mono, as the model's PCM is wrapped).
       return { status: 200, bytes: wavWith(pcmFmt(RATE, 1), soundOf(body.text, opts.seconds)) }
     },
-    async transcribe() {
-      return null
-    },
     async models() {
       return null
     },
@@ -101,7 +98,7 @@ function fake(opts: { stream?: boolean; everyMs?: number; seconds?: number; repl
 function handlersOf(f: Fake, tts: Record<string, unknown> = {}, over: Partial<VoiceDeps> = {}) {
   let approvals = 0
   const deps: VoiceDeps = {
-    config: () => ({ enabled: true, stt: { lang: "auto" }, tts: { model: MODEL, linked: false, stream: "auto", ...tts }, maxSeconds: 60 }) as unknown as ReturnType<VoiceDeps["config"]>,
+    config: () => ({ enabled: true, tts: { model: MODEL, linked: false, stream: "auto", ...tts } }) as unknown as ReturnType<VoiceDeps["config"]>,
     approve: async () => (approvals++, "once"),
     redactor: () => (text: string) => text.split(SECRET).join("[SECRET:hidden]"),
     speech: () => f.port,

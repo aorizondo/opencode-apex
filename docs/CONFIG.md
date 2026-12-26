@@ -172,7 +172,7 @@ Sensitive paths (`SENSITIVE_CONFIG_PATHS` in `core/config.ts`; a path covers its
 | `maintenance.stuck` (whole block) | the stuck-agent watcher: its mode, standalone switch, unattended gate, caps and thresholds, for roots and for swarm children (the keys in the workbench table below) |
 | `notifications.quietAgents` | which agents' sessions send no push |
 | `workbench.autonomy`, `workbench.unattendedDailyCap`, `workbench.watchDays` | how far changes apply without the person, and how long they are watched |
-| `voice.stt.model`, `voice.stt.prompt`, `voice.tts.model` | which model receives the audio or the text (a repository must not choose who gets them) |
+| `voice.tts.model` | which model receives the text (a repository must not choose who gets it) |
 | `usage.dbPath` | which database the usage store opens |
 
 `projectConfig` (the trust gate) is sensitive too. Set these in the global `opencode.json` or in the personal file.
@@ -607,13 +607,10 @@ The watcher only logs by default (`mode: "shadow"`), and needs `workbench.enable
 
 ### Voice keys
 
-`voice.enabled` turns the voice strip on (it needs `workbench.enabled` too). Dictation and read-aloud are described in [Dictation and read-aloud with a model](#dictation-and-read-aloud-with-a-model).
+`voice.enabled` turns the voice strip on (it needs `workbench.enabled` too). Read-aloud is described in [Read-aloud with a model](#read-aloud-with-a-model). Apex does not dictate: use Hex.
 
 | Key | Meaning |
 | --- | --- |
-| `voice.stt.model` | **Global config only.** Dictation model as `providerID/modelID`, e.g. `groq/whisper-large-v3-turbo`, a model of type `transcription` that OpenCode lists. OpenCode holds the provider key; apex never sees it. Unset: no dictation button (not an error). The first clip of a session asks once (**Allow this session**), per session and model. |
-| `voice.stt.lang` | Starting language of dictation: `auto` (none sent, the model detects it), `es` or `en`; the composer strip only offers those three, so another code is ignored there. The strip can change it. |
-| `voice.stt.prompt` | **Global config only.** Names and terms the model should spell right (sent as the transcription `prompt`). |
 | `voice.tts.model` | **Global config only.** Read-aloud model as `providerID/modelID`, e.g. `openai/gpt-4o-mini-tts` or `google/gemini-3.8-flash-lite-tts`, a model of type `speech`. OpenCode holds the provider key (connect the provider there with `/connect`); apex never sees it. Unset: no read-aloud button or menu item (not an error). RPC `voice.models` lists the speech and transcription models OpenCode offers. |
 | `voice.tts.voice` | Voice of the speech model, when it has several (a name such as `Kore`). Unset: the model's default. |
 | `voice.tts.voices` | Voice per language, e.g. `{ "es": "ef_dora", "en": "af_heart" }`. Order: a voice named by the call, then `voices[lang]`, then `voice.tts.voice`, then the model's default. |
@@ -623,7 +620,6 @@ The watcher only logs by default (`mode: "shadow"`), and needs `workbench.enable
 | `voice.tts.format` | Audio asked from the model: `wav`, `mp3`, `opus` or `pcm`. Unset: `wav` part by part, and `pcm` when the read streams (see [Streaming read-aloud](#streaming-read-aloud)). `mp3` and `opus` cannot be streamed. (Google models always answer raw PCM, which apex wraps itself.) |
 | `voice.tts.stream` | Read-aloud that sounds while the audio is still being made: `auto` (default; where the player is known to take a URL: Linux with `ffplay`), `on` (also macOS and Windows, with the part-by-part path as the fallback), `off`. See [Streaming read-aloud](#streaming-read-aloud). |
 | `voice.tts.linked` | Read-aloud in whole sentences (off by default). See [Linked read-aloud](#linked-read-aloud). |
-| `voice.maxSeconds` | Longest dictation clip. The plugin RPC caps clips at 24 s, so higher values are clamped. |
 
 ### Voice call keys
 
@@ -754,19 +750,19 @@ Never flagged: a child waiting for a permission, form or question; one with a ru
 
 ### Retired voice keys
 
-apex has no speech engine of its own. Dictation and read-aloud call OpenCode's own speech and transcription routes, so the key and the server belong to OpenCode. These keys are **ignored**, with one warning at load that says what to write instead; they no longer fail validation:
+apex has no speech engine of its own, and since 2.4.42 it does not dictate either (Hex does). Read-aloud calls OpenCode's own speech route, so the key and the server belong to OpenCode. These keys are **ignored**, with one warning at load that says what to do instead; they no longer fail validation:
 
 | Retired | Write instead |
 | --- | --- |
-| `voice.stt.engine`, `voice.stt.credential` (Deepgram, OpenAI, local Whisper) | `voice.stt.model`, e.g. `"groq/whisper-large-v3-turbo"` |
+| `voice.stt.*` (`engine`, `credential`, `model`, `lang`, `prompt`) and `voice.maxSeconds` (dictation, 2.4.42) | nothing: dictate with Hex ([HEX.md](HEX.md)) |
 | `voice.tts.engine` (`system`, `openai`, `piper`, `model`, `none`), `voice.tts.fallback`, `voice.tts.openai.*`, `voice.tts.piper.*`, `voice.tts.rate`, `voice.tts.credential` | `voice.tts.model`, e.g. `"openai/gpt-4o-mini-tts"`; no system voice, no fallback |
 | `voice.tts.spanglish`, `voice.tts.respell` | nothing: pronunciation is the speech server's job, apex sends the plain cleaned text |
 
 An old config with `"engine": "model"` and `voice.tts.model` keeps working as it is. With any other old `engine`, a leftover `voice.tts.model` is **not** used (it could start sending text to a provider you never chose): read-aloud stays off and the warning says so; remove `voice.tts.engine` to use the model.
 
-### Dictation and read-aloud with a model
+### Read-aloud with a model
 
-Both keys name a model the way OpenCode lists it (`providerID/modelID`). apex asks OpenCode's server (`/api/experimental/generate/speech` and `/generate/transcription`, which need OpenCode 2.6.0 or later), which resolves the provider's address and key. The **reply text** (redacted, code blocks removed) or the **audio clip** goes to that provider; it never gets your apex credentials. The person is asked once per session and model (**Allow this session**), the first time they dictate or read aloud; later uses in that session do not ask, until the plugin reloads.
+`voice.tts.model` names a model the way OpenCode lists it (`providerID/modelID`). apex asks OpenCode's server (`/api/experimental/generate/speech`, which needs OpenCode 2.6.0 or later), which resolves the provider's address and key. The **reply text** (redacted, code blocks removed) goes to that provider; it never gets your apex credentials. The person is asked once per session and model (**Allow this session**), the first time they read aloud; later uses in that session do not ask, until the plugin reloads.
 
 Free test: connect Google with an AI Studio key in OpenCode (`/connect`), then set, in the global config:
 
@@ -776,7 +772,7 @@ Free test: connect Google with an AI Studio key in OpenCode (`/connect`), then s
 
 Google's free tier may use the content it receives to improve its products. Use a paid tier for text you do not want Google to keep.
 
-Read-aloud cuts the text into parts, one request each; the window asks for the next part while the current one plays. A quota or rate limit ends the read with the retry time when the provider names one, and the model rests until then (no request is sent; in memory only). Nothing is read when the model is not connected, or a part fails or takes more than 60 s; the strip shows why. Dictation waits up to 60 s for the transcription.
+Read-aloud cuts the text into parts, one request each; the window asks for the next part while the current one plays. A quota or rate limit ends the read with the retry time when the provider names one, and the model rests until then (no request is sent; in memory only). Nothing is read when the model is not connected, or a part fails or takes more than 60 s; the strip shows why.
 
 ### Self-hosted speech as an OpenCode provider
 
@@ -792,17 +788,13 @@ To keep the audio on your machine, run any OpenAI-compatible speech server (Koko
         "type": "speech", "name": "Local TTS",
         "package": "@opencode/ai/providers/openai-compatible/speech",
         "body": { "stream_format": "audio" }
-      },
-      "stt-local": {
-        "type": "transcription", "name": "Local STT",
-        "package": "@opencode/ai/providers/openai-compatible/transcriptions"
       }
     }
   }
 }
 ```
 
-and, in apex's config: `"voice": { "enabled": true, "stt": { "model": "selfhost/stt-local" }, "tts": { "model": "selfhost/tts-local" } }`.
+and, in apex's config: `"voice": { "enabled": true, "tts": { "model": "selfhost/tts-local" } }`.
 
 What each line is for:
 
@@ -845,7 +837,7 @@ Both keys are **global config only** (sensitive): a mode change starts a local m
 
 <!-- all-settings:start (generated by scripts/docs-config.ts: do not edit by hand) -->
 
-299 settings. **Global** in the last column means the key counts only from your global config or your personal project file, never from a repository (see [Sensitive keys](#sensitive-keys-global-sources-only)). "unset" means no value: apex decides at run time, as the help says. Module switches show whether the module is on when you write nothing. Four keys have a second default while `swarm.safeDefaults` is on (it is, unless you turn it off): the table shows both.
+295 settings. **Global** in the last column means the key counts only from your global config or your personal project file, never from a repository (see [Sensitive keys](#sensitive-keys-global-sources-only)). "unset" means no value: apex decides at run time, as the help says. Module switches show whether the module is on when you write nothing. Four keys have a second default while `swarm.safeDefaults` is on (it is, unless you turn it off): the table shows both.
 
 ### Redaction (`redact`)
 
@@ -1199,7 +1191,7 @@ Both keys are **global config only** (sensitive): a mode change starts a local m
 
 | Key | Default | Values | Scope | What it does |
 | --- | --- | --- | --- | --- |
-| `voice.enabled` | `false` | boolean | Any | Turns on voice: dictation, read-aloud and calls. Each part also needs its own setting, and Workbench must be on. |
+| `voice.enabled` | `false` | boolean | Any | Turns on voice: read-aloud and calls. Each part also needs its own setting, and Workbench must be on. |
 | `voice.call.enabled` | `false` | boolean | Global | Adds a call button to talk live with a voice model that passes your requests to this session. Your voice goes to its provider, which usually bills it. Needs Voice. |
 | `voice.call.model` | `"openai/gpt-realtime-2.1"` | string | Global | The voice model as providerID/modelID, declared in your global opencode.json with the openai-realtime or openai-live protocol: any server that speaks it, yours included. |
 | `voice.call.voice` | unset | string | Any | Voice name the call's server takes. Empty: the server's default. |
@@ -1218,9 +1210,6 @@ Both keys are **global config only** (sensitive): a mode change starts a local m
 | `voice.call.brain.model` | `"tier:fast"` | union | Global | Model of the super-orchestrator: tier:fast (a quick, cheap model apex picks), a providerID/modelID, or a list tried in order. |
 | `voice.call.silenceSeconds` | `30` | 0…1800 | Any | Seconds of silence, with no work under way, before the call asks if you are there. If you stay quiet it warns you and then hangs up. 0: never. |
 | `voice.call.workMinutes` | `5` | 0…50 | Any | Minutes with work under way and nobody talking before the call hangs up. The work goes on. 0: never. |
-| `voice.stt.model` | unset | string | Global | A transcription model as providerID/modelID, as OpenCode lists it. OpenCode holds its key and the clip leaves this machine. Empty: no dictation. |
-| `voice.stt.lang` | `"auto"` | string | Any | Starting language of dictation: es, en, or auto (the model detects it). You can change it from the strip in the composer. |
-| `voice.stt.prompt` | unset | string | Global | Names and terms the dictation model should spell right. |
 | `voice.tts.model` | unset | string | Global | A speech model as providerID/modelID, as OpenCode lists it. The reply text leaves this machine, secrets hidden first (needs apex redaction on). Empty: no read-aloud. |
 | `voice.tts.voice` | unset | string | Any | Voice name of the speech model, when it has several. Empty: the model's default. |
 | `voice.tts.voices` | unset | record | Any | A voice for each language, as JSON: {"es": "ef_dora", "en": "af_heart"}. Only es and en are used, and they win over Read-aloud voice. |
@@ -1230,7 +1219,6 @@ Both keys are **global config only** (sensitive): a mode change starts a local m
 | `voice.tts.format` | unset | `wav`, `mp3`, `opus`, `pcm` | Any | Audio asked from the speech model. Unset: wav, and pcm when the reading streams. mp3 and opus are never streamed. Google models only give raw audio. |
 | `voice.tts.stream` | `"auto"` | `auto`, `on`, `off` | Any | Start reading while the audio is still being made. auto: where the player can (Linux with ffplay); on: also try macOS and Windows; off: wait for each part. |
 | `voice.tts.linked` | `false` | boolean | Any | Reads in whole sentences so the voice does not stop mid-sentence. |
-| `voice.maxSeconds` | `60` | 0…600 | Any | Longest dictation recording, in seconds. Values above 24 count as 24. |
 
 ### Per-agent prompts and requests (`agents`)
 
