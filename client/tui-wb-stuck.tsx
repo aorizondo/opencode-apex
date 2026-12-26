@@ -8,8 +8,10 @@
  */
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { TextAttributes } from "@opentui/core"
-import { cell, gateLine, row, rungLabel, sinceLabel } from "./tui-wb-format.js"
+import { cell, errorText, gateLine, row, rungLabel, sinceLabel } from "./tui-wb-format.js"
 import type { WbTuiHost, WbTuiTab } from "./tui-wb-tab.js"
+import { LOCALE, say } from "./tui-wb-text.js"
+import { formatNumber, sayCount } from "../gui/i18n.js"
 
 interface StuckSession {
   sessionID: string
@@ -48,23 +50,20 @@ interface History {
 type Action = "nudge" | "report" | "interrupt" | "job-cancel"
 
 const CONFIRMED: ReadonlyArray<Action> = ["interrupt", "job-cancel"]
-const ACTION_NAME: Record<Action, string> = {
-  nudge: "Nudge",
-  report: "Report",
-  interrupt: "Interrupt",
-  "job-cancel": "Cancel the job of",
-}
 
-/** A failed call's message: its text and code, never a value. */
-function failure(out: Record<string, unknown>): string | undefined {
-  if (typeof out.error !== "string") return undefined
-  return `${out.error}${typeof out.code === "string" ? ` (${out.code})` : ""}`
-}
+/** A failed call's message: its text, never a code or a value. */
+const failure = errorText
+
+/** The words of a signal or next step the watcher reports; a name this build does not know shows as it came. */
+const KNOWN_SIGNALS = ["busy-silent", "job-silent", "pending-human", "drain-loop", "mcp-retry", "busy-after-terminal", "idle-no-report", "post-compaction-stall", "orphaned-children"]
+const signalText = (signal: string): string => (KNOWN_SIGNALS.includes(signal) ? say(LOCALE, `stuck.signal.${signal}` as Parameters<typeof say>[1]) : signal)
+const nextText = (rung: number, raw: string): string => (rung >= 1 && rung <= 6 ? say(LOCALE, `stuck.next.${rung}` as Parameters<typeof say>[1]) : raw)
+const MODES = ["off", "shadow", "supervised", "unattended"]
 
 function StuckBody(props: { host: WbTuiHost }) {
   const { ctx } = props.host
   const [sessions, setSessions] = createSignal<StuckSession[]>([])
-  const [mode, setMode] = createSignal<string | undefined>(undefined)
+  const [mode_, setMode] = createSignal<string | undefined>(undefined)
   const [history, setHistory] = createSignal<History | undefined>(undefined)
   const [cursor, setCursor] = createSignal(0)
   const [pending, setPending] = createSignal<{ action: Action; sessionID: string } | undefined>(undefined)
@@ -95,7 +94,7 @@ function StuckBody(props: { host: WbTuiHost }) {
 
   const pendingLine = (): string => {
     const p = pending()
-    return p ? `${ACTION_NAME[p.action]} ${p.sessionID}? enter confirms, x cancels` : ""
+    return p ? say(LOCALE, p.action === "interrupt" ? "stuck.pending.interrupt" : "stuck.pending.job-cancel", { id: p.sessionID }) : ""
   }
 
   const move = (step: number) => {
@@ -108,7 +107,7 @@ function StuckBody(props: { host: WbTuiHost }) {
     void props.host.call("maint.act", { sessionID, action }).then((out) => {
       if (!alive) return
       const failed = failure(out)
-      setNote(failed ? `${ACTION_NAME[action]} failed: ${failed}` : `${ACTION_NAME[action]} sent to ${sessionID.slice(0, 12)}`)
+      setNote(failed ? say(LOCALE, `stuck.fail.${action}` as Parameters<typeof say>[1], { error: failed }) : say(LOCALE, `stuck.done.${action}` as Parameters<typeof say>[1], { id: sessionID.slice(0, 12) }))
       load()
     })
   }
@@ -127,14 +126,14 @@ function StuckBody(props: { host: WbTuiHost }) {
     const detections = (history()?.rows ?? []).filter((r) => r.mode === "shadow" && r.sessionID === session.sessionID)
     const latest = detections.reduce<HistoryRow | undefined>((best, r) => (best === undefined || r.at > best.at ? r : best), undefined)
     if (!latest) {
-      setNote("no shadow detection of this session in the last 7 days to review")
+      setNote(say(LOCALE, "stuck.noDetection"))
       return
     }
     const args = { sessionID: session.sessionID, at: latest.at, verdict, signal: latest.signal, rung: latest.rung, target: latest.target }
     void props.host.call("maint.review", args).then((out) => {
       if (!alive) return
-      const failed = out.code === "ambiguous" ? "several detections of this session share this time, so nothing was saved" : failure(out)
-      setNote(failed ? `review failed: ${failed}` : `reviewed as ${verdict}`)
+      const failed = failure(out)
+      setNote(out.code === "ambiguous" ? say(LOCALE, "stuck.ambiguous") : failed ? say(LOCALE, "stuck.reviewFailed", { error: failed }) : say(LOCALE, `stuck.reviewed.${verdict}` as Parameters<typeof say>[1]))
       load()
     })
   }
@@ -150,38 +149,53 @@ function StuckBody(props: { host: WbTuiHost }) {
   ctx.keymap.layer(() => ({
     mode: "global",
     commands: [
-      { bind: "up", title: "Previous session", run: () => move(-1) },
-      { bind: "k", title: "Previous session", run: () => move(-1) },
-      { bind: "down", title: "Next session", run: () => move(1) },
-      { bind: "j", title: "Next session", run: () => move(1) },
-      { bind: "a", title: "Nudge", run: () => requestAct("nudge") },
-      { bind: "p", title: "Report", run: () => requestAct("report") },
-      { bind: "i", title: "Interrupt (asks first)", run: () => requestAct("interrupt") },
-      { bind: "c", title: "Cancel job (asks first)", run: () => requestAct("job-cancel") },
-      { bind: "return", title: "Confirm", run: () => {
+      { bind: "up", title: say(LOCALE, "stuck.prev"), run: () => move(-1) },
+      { bind: "k", title: say(LOCALE, "stuck.prev"), run: () => move(-1) },
+      { bind: "down", title: say(LOCALE, "stuck.nextSession"), run: () => move(1) },
+      { bind: "j", title: say(LOCALE, "stuck.nextSession"), run: () => move(1) },
+      { bind: "a", title: say(LOCALE, "stuck.keyNudge"), run: () => requestAct("nudge") },
+      { bind: "p", title: say(LOCALE, "stuck.keyReport"), run: () => requestAct("report") },
+      { bind: "i", title: say(LOCALE, "stuck.keyInterrupt"), run: () => requestAct("interrupt") },
+      { bind: "c", title: say(LOCALE, "stuck.keyJobCancel"), run: () => requestAct("job-cancel") },
+      { bind: "return", title: say(LOCALE, "stuck.keyConfirm"), run: () => {
         const p = pending()
         if (p) act(p.action, p.sessionID)
       } },
-      { bind: "x", title: "Cancel the pending action", run: () => setPending(undefined) },
-      { bind: "t", title: "Review: true positive", run: () => review("true-positive") },
-      { bind: "f", title: "Review: false positive", run: () => review("false-positive") },
-      { bind: "r", title: "Reload", run: load },
+      { bind: "x", title: say(LOCALE, "stuck.keyCancelPending"), run: () => setPending(undefined) },
+      { bind: "t", title: say(LOCALE, "stuck.keyTrue"), run: () => review("true-positive") },
+      { bind: "f", title: say(LOCALE, "stuck.keyFalse"), run: () => review("false-positive") },
+      { bind: "r", title: say(LOCALE, "stuck.keyReload"), run: load },
     ],
   }))
 
-  // Columns: session 14 · agent 10 · signal 14 · stuck 6 · rung 7 · next 16 · auto 4 = 71 cells + 6 spaces = 77.
-  const header = () => row([cell("session", 14), cell("agent", 10), cell("signal", 14), cell("for", 6, true), cell("rung", 7), cell("next", 16), cell("auto", 4)])
+  // Columns: session 10 · agent 8 · signal 20 · stuck for 10 · level 7 · next step 14 · auto 4 = 73 cells + 6 spaces = 79.
+  const header = () =>
+    row([
+      cell(say(LOCALE, "stuck.session"), 10),
+      cell(say(LOCALE, "stuck.agent"), 8),
+      cell(say(LOCALE, "stuck.signal"), 20),
+      cell(say(LOCALE, "stuck.for"), 10, true),
+      cell(say(LOCALE, "stuck.level"), 7),
+      cell(say(LOCALE, "stuck.next"), 14),
+      cell(say(LOCALE, "stuck.auto"), 4),
+    ])
+
+  const title = () => {
+    const mode = mode_()
+    const modeText = mode === undefined ? say(LOCALE, "stuck.modeUnknown") : MODES.includes(mode) ? say(LOCALE, `stuck.mode.${mode}` as Parameters<typeof say>[1]) : mode
+    return say(LOCALE, "stuck.title", { mode: modeText, flagged: sayCount(say, LOCALE, "stuck.flagged", sessions().length) })
+  }
 
   return (
     <box flexDirection="column" flexGrow={1} minHeight={0}>
       <text fg={ctx.theme.text.base} attributes={TextAttributes.BOLD}>
-        {`Stuck · ${mode() ? `mode ${mode()}` : "watcher state unknown"} · ${sessions().length} flagged`}
+        {title()}
       </text>
       <Show when={error()}>
-        <text fg={ctx.theme.text.feedback.warning.base}>{`could not read stuck sessions: ${error()}`}</text>
+        <text fg={ctx.theme.text.feedback.warning.base}>{say(LOCALE, "stuck.error", { error: error() ?? "" })}</text>
       </Show>
       <Show when={loaded() && !error() && sessions().length === 0}>
-        <text fg={ctx.theme.text.muted}>No session is flagged</text>
+        <text fg={ctx.theme.text.muted}>{say(LOCALE, "stuck.empty")}</text>
       </Show>
       <Show when={sessions().length > 0}>
         <text fg={ctx.theme.text.muted}>{header()}</text>
@@ -189,13 +203,13 @@ function StuckBody(props: { host: WbTuiHost }) {
           {(item, index) => (
             <text fg={index() === cursor() ? ctx.theme.text.action.primary.focused : ctx.theme.text.base} attributes={index() === cursor() ? TextAttributes.BOLD : undefined}>
               {row([
-                cell(`${index() === cursor() ? ">" : " "}${item.sessionID}`, 14),
-                cell(item.agent, 10),
-                cell(item.signal, 14),
-                cell(sinceLabel(item.sinceMs), 6, true),
-                cell(rungLabel(item.rung), 7),
-                cell(item.next, 16),
-                cell(item.auto ? "yes" : "no", 4),
+                cell(`${index() === cursor() ? ">" : " "}${item.sessionID}`, 10),
+                cell(item.agent, 8),
+                cell(signalText(item.signal), 20),
+                cell(sinceLabel(item.sinceMs, LOCALE), 10, true),
+                cell(rungLabel(item.rung, LOCALE), 7),
+                cell(nextText(item.rung, item.next), 14),
+                cell(say(LOCALE, item.auto ? "yes" : "no"), 4),
               ])}
             </text>
           )}
@@ -210,14 +224,19 @@ function StuckBody(props: { host: WbTuiHost }) {
         <text fg={ctx.theme.text.muted}>{note()}</text>
       </Show>
       <text fg={ctx.theme.text.muted} paddingTop={1}>
-        {`${gateLine(history()?.gate)} · shadow ${history()?.shadow.detections ?? 0} detections, ${history()?.shadow.falsePositiveMarks ?? 0} false positive marks, ${history()?.shadow.wouldAct ?? 0} would act`}
+        {`${gateLine(history()?.gate, LOCALE)} · ${say(LOCALE, "stuck.shadow", {
+          detections: formatNumber(LOCALE, history()?.shadow.detections ?? 0),
+          marks: formatNumber(LOCALE, history()?.shadow.falsePositiveMarks ?? 0),
+          wouldAct: formatNumber(LOCALE, history()?.shadow.wouldAct ?? 0),
+        })}`}
       </text>
+      <text fg={ctx.theme.text.muted}>{say(LOCALE, "stuck.hint")}</text>
     </box>
   )
 }
 
 export const wbStuckTuiTab: WbTuiTab = {
   id: "stuck",
-  title: "Stuck",
+  title: say(LOCALE, "tab.stuck"),
   Body: StuckBody,
 }

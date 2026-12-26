@@ -23,6 +23,7 @@ import { setupPlan } from "./tui-plan.js"
 import { setupLiveOutput } from "./tui-live-output.js"
 import { setupSettings } from "./tui-settings.js"
 import { openWorkbench, WORKBENCH_PAGE, workbenchPage } from "./tui-workbench.js"
+import { LOCALE, say } from "./tui-text.js"
 
 /** Peticiones de credenciales que esta TUI reclamó y aún no ha contestado (para avisar de `cred.settled`). */
 const tuiOpenRequests = new Set<string>()
@@ -52,7 +53,7 @@ export default Plugin.define({
       commands: [
         {
           id: "apex-tui-workbench.open",
-          title: "apex: workbench",
+          title: say(LOCALE, "cmd.workbench"),
           group: "apex",
           palette: true,
           slash: { name: "apex-workbench" },
@@ -96,12 +97,12 @@ export default Plugin.define({
         const values = Object.fromEntries(fields().map((field, i) => [field.key, texts()[i] ?? ""]))
         try {
           const ack = await credCall("cred.submit", props.requestID, props.token, values)
-          if (ack.status !== "accepted") return setError(ack.error ?? "not accepted")
+          if (ack.status !== "accepted") return setError(ack.error ?? say(LOCALE, "cred.notAccepted"))
           settled = true
           tuiOpenRequests.delete(props.requestID)
           ctx.ui.dialog.clear()
         } catch {
-          setError("could not send the value")
+          setError(say(LOCALE, "cred.sendFailed"))
         }
       }
       // Cerrar sin enviar (Esc, clic fuera): se cancela y no queda nada en memoria.
@@ -130,7 +131,7 @@ export default Plugin.define({
       return (
         <box flexDirection="column" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1}>
           <text fg={ctx.theme.text.base} attributes={TextAttributes.BOLD}>
-            {props.granted.mode === "edit" ? "Edit" : "Add"} credential · {props.granted.name}
+            {say(LOCALE, props.granted.mode === "edit" ? "cred.edit" : "cred.add", { name: props.granted.name })}
           </text>
           <For each={fields()}>
             {(field, i) => (
@@ -141,7 +142,7 @@ export default Plugin.define({
                 </text>
                 <text fg={i() === index() ? ctx.theme.text.action.primary.focused : ctx.theme.text.base}>
                   {field.oneOf
-                    ? `‹ ${texts()[i()] ?? ""} ›${i() === index() ? "  (←/→ to choose)" : ""}`
+                    ? `‹ ${texts()[i()] ?? ""} ›${i() === index() ? `  ${say(LOCALE, "cred.choose")}` : ""}`
                     : (field.secret ? maskText(texts()[i()] ?? "") : (texts()[i()] ?? "")) + (i() === index() ? "▏" : "")}
                 </text>
               </box>
@@ -153,10 +154,10 @@ export default Plugin.define({
             </text>
           </Show>
           <Show when={props.granted.phoneOpen === true}>
-            <text fg={ctx.theme.text.muted}>A phone page is also open; answering here closes it.</text>
+            <text fg={ctx.theme.text.muted}>{say(LOCALE, "cred.phoneOpen")}</text>
           </Show>
           <text fg={ctx.theme.text.muted} marginTop={1}>
-            tab / ↑↓ next field · ←/→ choose option · enter submit · esc cancel
+            {say(LOCALE, "cred.entryHint")}
           </text>
         </box>
       )
@@ -188,7 +189,7 @@ export default Plugin.define({
             )}
           </For>
           <text fg={ctx.theme.text.muted} marginTop={1}>
-            enter or esc to close · hidden after 5 min
+            {say(LOCALE, "cred.showHint")}
           </text>
         </box>
       )
@@ -196,7 +197,7 @@ export default Plugin.define({
 
     /** Descripción de una elección: la del servidor y, si hay una página del móvil abierta, la línea que lo dice. */
     const phoneDescription = (granted: { description?: string; phoneOpen?: boolean }) =>
-      [granted.phoneOpen === true ? "A phone page is also open; answering here closes it." : undefined, granted.description].filter(Boolean).join("\n")
+      [granted.phoneOpen === true ? say(LOCALE, "cred.phoneOpen") : undefined, granted.description].filter(Boolean).join("\n")
 
     /** Reclama la petición y abre su caja. Solo la primera UI la obtiene; las demás reciben `claimed`. */
     async function openCredRequest(request: CredRequestEvent): Promise<void> {
@@ -214,7 +215,7 @@ export default Plugin.define({
       if (granted.kind === "show") {
         // Deny first (the server sends it first): Enter or Esc declines. Only "show" gets the values back.
         const choice = await ctx.ui.dialog.select({
-          title: granted.title ?? "Show secrets",
+          title: granted.title ?? say(LOCALE, "cred.showTitle"),
           options: (granted.options ?? []).map((item) => ({ title: item.label, value: item.id, description: phoneDescription(granted) })),
         })
         tuiOpenRequests.delete(requestID)
@@ -229,7 +230,7 @@ export default Plugin.define({
       }
       // Aprobación: opciones del servidor; la elección y las escrituras son de la persona.
       const option = await ctx.ui.dialog.select({
-        title: granted.title ?? "Approval",
+        title: granted.title ?? say(LOCALE, "cred.approvalTitle"),
         options: (granted.options ?? []).map((item) => ({ title: item.label, value: item.id, description: phoneDescription(granted) })),
       })
       tuiOpenRequests.delete(requestID)
@@ -237,7 +238,7 @@ export default Plugin.define({
         await credCall("cred.cancel", requestID, token).catch(() => undefined)
         return
       }
-      const writes = granted.writesCheckbox ? (await ctx.ui.dialog.confirm({ title: "Allow writes?", message: granted.name })) === true : false
+      const writes = granted.writesCheckbox ? (await ctx.ui.dialog.confirm({ title: say(LOCALE, "cred.writesTitle"), message: granted.name })) === true : false
       await credCall("cred.submit", requestID, token, { option, writes }).catch(() => undefined)
     }
 
@@ -282,7 +283,7 @@ export default Plugin.define({
         } catch {
           // la caja ya estaba cerrada
         }
-        ctx.ui.toast.show({ message: "A credential request was answered elsewhere (mobile app or desktop).", variant: "info" })
+        ctx.ui.toast.show({ message: say(LOCALE, "cred.answeredElsewhere"), variant: "info" })
       }
     })
 
