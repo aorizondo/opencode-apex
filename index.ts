@@ -76,6 +76,7 @@ import { defaultGrantsConfig } from "./core/config.js"
 import { register as registerEndpoints, MCP_SERVER as APEX_MCP_SERVER } from "./endpoints.js"
 import { register as registerTour } from "./tour.js"
 import { register as registerHostFlags, hostFlagModules } from "./host-flags.js"
+import { effectiveModules, featureStates, moduleStates } from "./core/module-state.js"
 import { register as registerMemory, memoryOrdersFor } from "./memory.js"
 import { register as registerMemoryImport } from "./memory-import.js"
 import { createSourceIndex } from "./core/memory-sources.js"
@@ -474,21 +475,11 @@ export default Plugin.define({
         // Forms are settled by registerUi (ui.ts), which runs only with modules.ui.
         forms: (validatedConfig.modules?.ui ?? false) && (validatedConfig.ui?.forms ?? true),
         decisive: moduleConfigs.advisor.decisive,
-        modules: {
-          redact: moduleConfigs.redact.enabled,
-          cred: moduleConfigs.cred.enabled,
-          extras: validatedConfig.modules?.extras ?? true,
-          agentRequest: validatedConfig.modules?.agentRequest ?? false,
-          swarm: swarmOn,
-          plan: planOn,
-          idleCompact: validatedConfig.modules?.idleCompact ?? IDLE_COMPACT_MODULE_DEFAULT,
-          events: moduleConfigs.events.enabled,
-          advisor: moduleConfigs.advisor.enabled,
-          guard: moduleConfigs.guard.enabled,
-          browser: moduleConfigs.browser.enabled,
-          tempAccess: validatedConfig.modules?.tempAccess ?? true,
-          endpoints: validatedConfig.modules?.endpoints ?? true,
-          automations: validatedConfig.modules?.automations ?? true,
+        modules: effectiveModules(moduleStates(validatedConfig)),
+        live: () => {
+          const states = moduleStates(validatedConfig, failedFeatures())
+          const modules = effectiveModules(states)
+          return { modules: states, features: featureStates(validatedConfig, modules), failed: [...failedFeatures()] }
         },
       }))
 

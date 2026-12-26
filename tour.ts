@@ -53,6 +53,11 @@ export interface TourDeps {
   version: string
   /** Módulo → encendido, para el paso «Tu configuración» y `apex_stats`. */
   modules: Record<string, boolean>
+  /**
+   * 2.4.42: the live view, read at each call (a module can fail after load). With it, `apex_stats` reports `modules` from the effective
+   * values, adds `features` and `failed`, and the setup form offers only modules whose switch does what it says (effective = configured).
+   */
+  live?: () => { modules: Record<string, { effective: boolean; configured: boolean }>; features: readonly { name: string; on: boolean; mode?: string }[]; failed: readonly string[] }
   /** `ui.forms`: con false, el paso 8 se explica en texto (apex_tour_config no abre formulario). */
   forms?: boolean
   /** `advisor.decisive`: valor actual, marcado por defecto en el formulario del paso 8. */
@@ -79,13 +84,15 @@ export function register(
       editor.add({
         name: "apex_stats",
         description:
-          "Read-only: apex figures on this machine (per module, days, version) and modules on/off. Use in the tour and for `/advisor-stats`.",
+          "Read-only: apex figures on this machine (per module, days, version), modules and features on/off (names and states only). Use in the tour and for `/advisor-stats`.",
         input: { type: "object", properties: {}, additionalProperties: false },
         output: {
           type: "object",
           properties: {
             version: { type: "string" },
             modules: { type: "object" },
+            features: { type: "object" },
+            failed: { type: "array", items: { type: "string" } },
             since: { type: "string" },
             totals: { type: "object" },
             gauges: { type: "object" },
@@ -96,7 +103,13 @@ export function register(
         },
         execute: () =>
           Effect.promise(async () => {
-            const report = statsReport({ version: deps.version, modules: deps.modules, stats: readStats(statsFile()) })
+            const live = deps.live?.()
+            const report = statsReport({
+              version: deps.version,
+              modules: live ? Object.fromEntries(Object.entries(live.modules).map(([name, state]) => [name, state.effective])) : deps.modules,
+              stats: readStats(statsFile()),
+              ...(live ? { features: live.features, failed: live.failed } : {}),
+            })
             // La config de demos viaja aquí para que el guion sepa si puede ofrecer cada demo.
             return { output: { ...report, demos: { webhook: demos.webhook, cred: demos.cred } } }
           }),
@@ -217,7 +230,12 @@ export function register(
               if (!toolCtx?.sessionID) return { output: { text: "[apex · tour] No session for the form." } }
               const text = await requestTourConfig(ctx, toolCtx.sessionID, {
                 formsOn: true,
-                modules: deps.modules,
+                // Only switches that do what they say: a module that is off because another is off, or failed, is not offered.
+                modules: (() => {
+                  const live = deps.live?.()
+                  if (!live) return deps.modules
+                  return Object.fromEntries(Object.entries(live.modules).filter(([, state]) => state.effective === state.configured).map(([name, state]) => [name, state.effective]))
+                })(),
                 decisive: deps.decisive ?? true,
               })
               return { output: { text } }

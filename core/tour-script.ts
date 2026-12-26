@@ -16,7 +16,7 @@ const RULES = `Guide the person through apex in their own environment, in their 
 - Any step can be skipped. Changes to the config: skill \`apex-setup\`, which shows the diff and waits for a yes.`
 
 const STEPS: Record<(typeof TOUR_STEPS)[number], string> = {
-  stats: `**stats** (not in first-run mode): call \`apex_stats\`, show \`since\` and the \`rendered\` lines. No figures yet: "come back in a week with \`/apex-tour stats\`".`,
+  stats: `**stats** (not in first-run mode): call \`apex_stats\`, show \`since\` and the \`rendered\` lines, then what is on: \`modules\` and \`features\` (\`modes\` has the mode of each); a module in \`failed\` is off. No figures yet: "come back in a week with \`/apex-tour stats\`".`,
 
   redact: `**redact**: with \`modules.redact\` on:
   1. \`apex_tour_fake_secret\` \`{mode: "create"}\` returns \`path\` and \`hash\`.
@@ -36,7 +36,7 @@ const STEPS: Record<(typeof TOUR_STEPS)[number], string> = {
 
   credentials: `**credentials**: explain that a secret can be typed in a form the agent never sees and used through a local proxy (\`apex_cred_*\`, skill \`apex-credentials\`). Do not ask for a real secret in chat.`,
 
-  news: `**news**, apex 2.0 to 2.4. Show what the person's setup lacks first (\`apex_stats\` → \`modules\`); at most 5 lines per area; "opt-in" means off until they turn it on:
+  news: `**news**, apex 2.0 to 2.4. Show what the person's setup lacks first (\`apex_stats\` → \`modules\` and \`features\`); at most 5 lines per area; "opt-in" means off until they turn it on:
   - Defaults that changed in 2.0 to 2.2: \`plan\` on (\`modules.plan\`); the daemon starts on first use; lessons reach the wiki without approval when clean (\`advisor.learn.autoApply\`: \`off\`, \`quoted\`, \`wiki\`); wiki recall on, one \`[apex · recall]\` message and nothing when no entry matches; \`guard\` on, enforce mode since 2.1 (\`/apex-guard\`).
   - Credentials (2.1, phone since 2.3): \`apex_cred_*\`, a KeePass file only apex writes, approvals in Desktop, TUI or the phone. Opt-in: \`cred.kdbx.enabled\`, \`cred.env.inject\` (secrets into shell commands, values hidden), \`cred.env.mirror\` (plain text in OpenCode's database: read docs/CRED.md first).
   - Automations (2.1): \`apex_callback_create\` plus OpenCode automations on the \`apex\` MCP events. The old subscription tools are deprecated.
@@ -52,7 +52,7 @@ const STEPS: Record<(typeof TOUR_STEPS)[number], string> = {
   - Workbench (2.4.0, experimental, opt-in): \`workbench.enabled\`, usage dashboards, stuck-session watcher (\`maintenance.stuck.mode\`).
   - Fixes for load time, notices and desktop plugin trust are in CHANGELOG.md. Migration notes: docs/MIGRATION-2.0.md and docs/MIGRATION-2.1.md in the package.`,
 
-  config: `**config**: list the modules that are off (\`apex_stats\` → \`modules\`), what each would give and what it costs. Idle compact and guard have no demo: say so. With forms on, \`apex_tour_config\` opens the apex setup form and applies nothing. To change anything, offer skill \`apex-setup\`: it always shows the diff first and waits for a yes.`,
+  config: `**config**: list the modules and features that are off (\`apex_stats\` → the off lists of \`modules\` and \`features\`; \`failed\` ones broke while loading: say so, do not offer them), what each would give and what it costs. Idle compact and guard have no demo: say so. With forms on, \`apex_tour_config\` opens the apex setup form and applies nothing. To change anything, offer skill \`apex-setup\`: it always shows the diff first and waits for a yes.`,
 }
 
 /** The message `/apex-tour` sends. `step` is a name from TOUR_STEPS, or "" for the whole tour. */

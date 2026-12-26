@@ -300,6 +300,10 @@ export interface StatsReport {
   gauges: Record<string, Record<string, number>>
   /** Módulos sin cifra propia todavía (ver STAT_LABELS). */
   rendered: string[]
+  /** 2.4.42: functions switched on by their own key (voice, workbench, plan options…), effective values; `modes` for the ones with a mode. */
+  features?: { on: string[]; off: string[]; modes: Record<string, string> }
+  /** 2.4.42: modules that turned themselves off while loading (not counted as on). */
+  failed?: string[]
 }
 
 /** Informe para `apex_stats` y para el paso 1 del tour. Sin contenido, solo números. */
@@ -307,6 +311,8 @@ export function statsReport(input: {
   version: string
   modules: Record<string, boolean>
   stats: StatsFile
+  features?: readonly { name: string; on: boolean; mode?: string }[]
+  failed?: readonly string[]
 }): StatsReport {
   const on = Object.entries(input.modules).filter(([, enabled]) => enabled).map(([name]) => name)
   const off = Object.entries(input.modules).filter(([, enabled]) => !enabled).map(([name]) => name)
@@ -323,5 +329,21 @@ export function statsReport(input: {
     ]
     rendered.push(`${label}: ${parts.join(", ")}`)
   }
-  return { version: input.version, modules: { on, off }, since, totals, gauges: input.stats.gauges, rendered }
+  const features = input.features
+    ? {
+        on: input.features.filter((f) => f.on).map((f) => f.name),
+        off: input.features.filter((f) => !f.on).map((f) => f.name),
+        modes: Object.fromEntries(input.features.filter((f) => f.mode !== undefined).map((f) => [f.name, f.mode as string])),
+      }
+    : undefined
+  return {
+    version: input.version,
+    modules: { on, off },
+    since,
+    totals,
+    gauges: input.stats.gauges,
+    rendered,
+    ...(features ? { features } : {}),
+    ...(input.failed && input.failed.length > 0 ? { failed: [...input.failed] } : {}),
+  }
 }
