@@ -4,7 +4,10 @@
 
 **apex is a plugin for OpenCode V2 that adds useful functions OpenCode does not have, or does not turn on by default. Install it and it works: no settings needed.**
 
-<!-- IMAGE:hero -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/aorizondo/opencode-apex/main/docs/images/settings-overview-dark.png">
+  <img src="https://raw.githubusercontent.com/aorizondo/opencode-apex/main/docs/images/settings-overview-light.png" alt="The apex settings page in OpenCode Desktop: an overview with one switch for each module, and groups of settings below it." width="720">
+</picture>
 
 ## What you get
 
@@ -12,9 +15,25 @@
 - **Secrets stay out of the model.** API keys, tokens and private keys are replaced by markers before the model sees them, and put back only for the tool that needs them. Passwords can live in an encrypted file. [Redaction](docs/REDACT.md), [credentials](docs/CRED.md).
 - **Fewer permission prompts, each with a reason.** A small model decides routine requests, apex remembers narrow permissions, and you can write rules per agent, tool and path. [Advisor](docs/ADVISOR.md), [remembered permissions](docs/GRANTS.md), [guard](docs/GUARD.md).
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/aorizondo/opencode-apex/main/docs/images/approval-dark.png">
+  <img src="https://raw.githubusercontent.com/aorizondo/opencode-apex/main/docs/images/approval-light.png" alt="A credential approval dialog with the buttons Cancel, Allow once, Allow for this session and Deny." width="420">
+</picture>
+
+
 **Getting work done**
 - **A team instead of one agent.** `build` plans and delegates; subagents search, research, fix, review and handle git, each on a model that fits the job. [Swarm](docs/SWARM.md).
 - **You see what is going on.** A plan bar shows the steps of the current task, and a panel shows a shell command's output while it runs. Stuck sessions are noticed and nudged. [Plan](docs/CONFIG.md#plan), [live output](docs/LIVE-OUTPUT.md), [workbench](docs/WORKBENCH.md).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/aorizondo/opencode-apex/main/docs/images/plan-dark.png">
+  <img src="https://raw.githubusercontent.com/aorizondo/opencode-apex/main/docs/images/plan-light.png" alt="The plan panel: a six-step plan with finished, running, waiting and pending steps." width="360">
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/aorizondo/opencode-apex/main/docs/images/live-output-dark.png">
+  <img src="https://raw.githubusercontent.com/aorizondo/opencode-apex/main/docs/images/live-output-light.png" alt="The live output panel following an npm test command while it runs." width="360">
+</picture>
+
 
 **Memory**
 - **It remembers.** Lessons from your sessions are kept in a wiki and offered back when they fit. Claude Code memories can be imported. [Learning](docs/ADVISOR.md), [import](docs/MEMORY-IMPORT.md).

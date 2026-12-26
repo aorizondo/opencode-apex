@@ -4,7 +4,10 @@
 
 **apex es un plugin para OpenCode V2 que añade funciones útiles que OpenCode no tiene, o que no activa por defecto. Instálalo y funciona: no hace falta configurar nada.**
 
-<!-- IMAGE:hero -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/aorizondo/opencode-apex/main/docs/images/settings-overview-dark.png">
+  <img src="https://raw.githubusercontent.com/aorizondo/opencode-apex/main/docs/images/settings-overview-light.png" alt="La página de ajustes de apex en OpenCode Desktop: un resumen con un interruptor por módulo y grupos de ajustes debajo." width="720">
+</picture>
 
 > Las páginas de `docs/` están en inglés.
 
@@ -14,9 +17,25 @@
 - **Los secretos no llegan al modelo.** Las claves de API, los tokens y las claves privadas se sustituyen por marcadores antes de que el modelo los vea, y se restauran solo para la herramienta que los necesita. Las contraseñas pueden vivir en un archivo cifrado. [Redacción](docs/REDACT.md), [credenciales](docs/CRED.md).
 - **Menos avisos de permisos, cada decisión con su motivo.** Un modelo pequeño decide las peticiones rutinarias, apex recuerda permisos acotados y puedes escribir reglas por agente, herramienta y ruta. [Asesor](docs/ADVISOR.md), [permisos recordados](docs/GRANTS.md), [guard](docs/GUARD.md).
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/aorizondo/opencode-apex/main/docs/images/approval-dark.png">
+  <img src="https://raw.githubusercontent.com/aorizondo/opencode-apex/main/docs/images/approval-light.png" alt="Un diálogo de aprobación de credenciales con los botones Cancel, Allow once, Allow for this session y Deny." width="420">
+</picture>
+
+
 **Hacer el trabajo**
 - **Un equipo en lugar de un solo agente.** `build` planifica y delega; los subagentes buscan, investigan, arreglan, revisan y se ocupan de git, cada uno con un modelo adecuado. [Swarm](docs/SWARM.md).
 - **Ves lo que pasa.** Una barra de plan muestra los pasos de la tarea y un panel muestra la salida de un comando de shell mientras corre. Las sesiones atascadas se detectan y se reactivan. [Plan](docs/CONFIG.md#plan), [salida en vivo](docs/LIVE-OUTPUT.md), [workbench](docs/WORKBENCH.md).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/aorizondo/opencode-apex/main/docs/images/plan-dark.png">
+  <img src="https://raw.githubusercontent.com/aorizondo/opencode-apex/main/docs/images/plan-light.png" alt="El panel del plan: un plan de seis pasos con pasos terminados, en curso, en espera y pendientes." width="360">
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/aorizondo/opencode-apex/main/docs/images/live-output-dark.png">
+  <img src="https://raw.githubusercontent.com/aorizondo/opencode-apex/main/docs/images/live-output-light.png" alt="El panel de salida en vivo siguiendo un comando npm test mientras corre." width="360">
+</picture>
+
 
 **Memoria**
 - **Recuerda.** Las lecciones de tus sesiones se guardan en un wiki y se ofrecen de nuevo cuando vienen al caso. Se pueden importar las memorias de Claude Code. [Aprendizaje](docs/ADVISOR.md), [importar](docs/MEMORY-IMPORT.md).
