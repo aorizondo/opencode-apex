@@ -9,11 +9,16 @@
  *   - Server events `rpc.apex-ui.<name>` for the names in WB_EVENTS reach every mounted tab's `onEvent`.
  *   - A command («apex: open workbench») opens the panel. The model is not asked.
  *
+ *   - Only the tab on screen reads: a tab loads when it is shown (`show`) and gets events only while it is shown; hidden
+ *     tabs do no work. The panel title, description and command are added again when the interface language changes.
+ *   - Words come from gui/workbench-text.ts (and each tab's catalogue) in `App.Locale()`.
+ *
  * Desktop loads gui/ as-is (gui/README.md), so `outputOf` and the RPC id handling are copies of gui/plan-panel.ts.
  */
 import plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
 import { RPC_ID } from "./cred-types"
+import { say } from "./workbench-text"
 import { workbenchTabs } from "./workbench"
 import { SWITCH_RETRY_MAX, switchReadOf, switchRetrySeconds } from "./wb-panel-model"
 import { wbMemoryTab } from "./wb-memory"
@@ -23,8 +28,6 @@ import { WB_EVENTS, type WbEvent, type WbNode, type WbTab, type WbTabHost, type 
 const PANEL_ID = "workbench"
 const TAB_STORE = "apex.workbench.tab"
 const EVENT_PREFIX = "rpc.apex-ui."
-/** Shown while `workbench.enabled` is off. */
-const OFF_TEXT = "The workbench is experimental and off by default. Set workbench.enabled to true to use it."
 const DEFAULT_TAB: WbTabId = "models"
 
 /** The tabs in bar order: Models, Tools, Failures, Stuck, Memory, Proposals. */
@@ -47,12 +50,12 @@ function outputOf(res: { ok: boolean; json?: unknown } | undefined): Obj | undef
  * A failed call as `{ error, code }`: OpenCode's RpcError body (`{ type, message }`) shown as `type: message`, so the
  * person reads the cause and not "[object Object]" or "no answer". Transport failures keep their own text.
  */
-function failureOf(res: { ok?: boolean; json?: unknown; error?: string } | undefined): Obj {
+function failureOf(locale: string, res: { ok?: boolean; json?: unknown; error?: string } | undefined): Obj {
   if (res?.ok === false && isObj(res.json) && typeof res.json.message === "string") {
     const type = typeof res.json.type === "string" ? `${res.json.type}: ` : ""
     return { error: `${type}${res.json.message}`, code: "rpc" }
   }
-  return { error: res?.error ?? "no answer from apex", code: "rpc" }
+  return { error: res?.error ?? say(locale, "panel.noAnswer"), code: "rpc" }
 }
 
 function isTabId(value: unknown): value is WbTabId {
@@ -75,11 +78,15 @@ export function attachWorkbenchPanel(ctx: WindowCtx): void {
   let workbenchOn = false
   /** Why the last switch read failed, one line; empty when the last read worked. The last state stays meanwhile. */
   let switchError = ""
+  /** The panel is the selected tab of its pane (its last render or `onFocus` said so; `onClose` clears it). */
+  let panelOn = false
   /** The mounted tabs' disposers; empty while the switch is off. */
   let disposers: (() => void)[] = []
   /** Set on each draw, so the host answers with the last size and session. */
   let width = 480
   let sessionID: string | undefined
+  /** The tab on screen: set while the panel is the selected tab, undefined while it is hidden or the switch is off. */
+  let shown: WbTabId | undefined
 
   /** Server and directory of the routed session; undefined when the window shows no session. */
   function where(): { server: string; directory: string } | undefined {
@@ -97,12 +104,26 @@ export function attachWorkbenchPanel(ctx: WindowCtx): void {
         ok: false,
         error: e instanceof Error ? e.message : String(e),
       }))
-      return outputOf(res) ?? failureOf(res)
+      return outputOf(res) ?? failureOf(App.Locale(), res)
     },
     redraw: () => changed.Fire(),
     width: () => width,
     sessionID: () => sessionID,
     editor: (initial) => ctx.CreateEditor(initial),
+    locale: () => App.Locale(),
+  }
+
+  /** The panel is on screen with this tab: loads it once (again each time the panel comes back) and sends it events. */
+  function showTab(id: WbTabId | undefined): void {
+    if (id === shown) return
+    shown = id
+    if (id === undefined || !workbenchOn) return
+    const tab = TABS.find((item) => item.id === id)
+    try {
+      tab?.show?.(host)
+    } catch (error) {
+      console.error(`apex: workbench tab ${id} failed to show: ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
   function mountAll(): void {
@@ -113,6 +134,7 @@ export function attachWorkbenchPanel(ctx: WindowCtx): void {
   function unmountAll(): void {
     const done = disposers
     disposers = []
+    shown = undefined
     for (const dispose of done) {
       try {
         dispose()
@@ -136,7 +158,7 @@ export function attachWorkbenchPanel(ctx: WindowCtx): void {
     }))
     const read = switchReadOf(outputOf(res))
     if (read.kind === "failed") {
-      switchError = `Could not read the workbench switch (${String(failureOf(res).error)}).`
+      switchError = say(App.Locale(), "panel.switchFailed", { error: String(failureOf(App.Locale(), res).error) })
       changed.Fire()
       if (tries < SWITCH_RETRY_MAX) task.delay(switchRetrySeconds(tries + 1), () => void refreshSwitch(tries + 1))
       return
@@ -152,6 +174,12 @@ export function attachWorkbenchPanel(ctx: WindowCtx): void {
     if (on) mountAll()
     else unmountAll()
     changed.Fire()
+    // The panel may be open already: the switch came on while it showed the off text.
+    if (on && panelOn) {
+      const id = currentTab().id
+      shown = undefined
+      showTab(id)
+    }
   }
 
   function currentTab(): WbTab {
@@ -162,40 +190,76 @@ export function attachWorkbenchPanel(ctx: WindowCtx): void {
 
   /** The tab bar stays at the top; the tab's body scrolls inside the panel's height. */
   function body(height: number): WbNode {
-    const note = switchError ? [ui.text(switchError, { color: "text-weak" })] : []
-    if (!workbenchOn) return ui.col({ gap: 8, px: 12, py: 10, w: "full" }, [...note, ui.text(OFF_TEXT, { color: "text-weak" })])
+    const locale = App.Locale()
+    const note = switchError ? [ui.text(switchError, { color: "text-weak", wrap: true })] : []
+    if (!workbenchOn) return ui.col({ gap: 8, px: 12, py: 10, w: "full" }, [...note, ui.text(say(locale, "panel.off"), { color: "text-weak", wrap: true })])
     const current = currentTab()
-    const bar = ui.segmented({
-      items: TABS.map((tab) => ({ id: tab.id, label: tab.title })),
-      value: current.id,
-      onChange: (event) => {
-        const next = isTabId(event.value) ? event.value : DEFAULT_TAB
-        tabStore.Set(next)
-        changed.Fire()
-      },
-    })
+    const pick = (value: unknown): void => {
+      const next = isTabId(value) ? value : DEFAULT_TAB
+      tabStore.Set(next)
+      showTab(next)
+      changed.Fire()
+    }
+    // Six tabs in a row need about 8 points a letter and 24 around each label; a narrower panel gets a menu instead.
+    const need = TABS.reduce((sum, tab) => sum + tab.title(locale).length * 8 + 24, 0)
+    const bar =
+      need <= width - 24
+        ? ui.segmented({
+            items: TABS.map((tab) => ({ id: tab.id, label: tab.title(locale) })),
+            value: current.id,
+            label: say(locale, "panel.tabsLabel"),
+            onChange: (event) => pick(event.value),
+          })
+        : ui.select({
+            options: TABS.map((tab) => ({ value: tab.id, label: tab.title(locale) })),
+            value: current.id,
+            label: say(locale, "panel.tabsLabel"),
+            onChange: (event) => pick(event.value),
+          })
     const scroller = ui.col({ grow: 1, shrink: true, scrollY: true, w: "full", minH: 0 }, [current.render(host)])
     return ui.col({ h: height > 0 ? height : "full", gap: 10, px: 12, py: 10, w: "full" }, [...note, bar, scroller])
   }
 
-  ctx.AddPanel({
-    id: PANEL_ID,
-    title: "apex workbench",
-    description: "Models, tools, failures, stuck agents, memory and proposals",
-    render: (view, props) => {
-      width = props.width
-      sessionID = props.sessionId
-      return view.Memo("apex-workbench", `${tabStore.Version()}:${changed.Version()}:${props.width}:${props.height}`, () => body(props.height))
-    },
-  })
-
-  ctx.AddCommand({
-    id: "workbench.open",
-    title: "apex: open workbench",
-    description: "Opens the apex workbench panel",
-    group: "apex",
-    enabled: () => App.Route().kind === "session",
-    run: () => Layout.OpenPanel(PANEL_ID),
+  // A title is fixed when the panel or command is added: another interface language adds them again.
+  const register = (): { Withdraw(): void }[] => {
+    const locale = App.Locale()
+    return [
+      ctx.AddPanel({
+        id: PANEL_ID,
+        title: say(locale, "panel.title"),
+        description: say(locale, "panel.description"),
+        render: (view, props) => {
+          width = props.width
+          sessionID = props.sessionId
+          panelOn = props.active
+          showTab(props.active && workbenchOn ? currentTab().id : undefined)
+          return view.Memo("apex-workbench", `${tabStore.Version()}:${changed.Version()}:${props.width}:${props.height}:${App.Locale()}`, () => body(props.height))
+        },
+        onFocus: () => {
+          panelOn = true
+          shown = undefined
+          showTab(workbenchOn ? currentTab().id : undefined)
+        },
+        onClose: () => {
+          panelOn = false
+          shown = undefined
+        },
+      }),
+      ctx.AddCommand({
+        id: "workbench.open",
+        title: say(locale, "panel.command"),
+        description: say(locale, "panel.commandHelp"),
+        group: "apex",
+        enabled: () => App.Route().kind === "session",
+        run: () => Layout.OpenPanel(PANEL_ID),
+      }),
+    ]
+  }
+  let registered = register()
+  App.LocaleChanged.Connect(() => {
+    for (const item of registered) item.Withdraw()
+    registered = register()
+    changed.Fire()
   })
 
   App.RouteChanged.Connect(() => {
@@ -204,15 +268,15 @@ export function attachWorkbenchPanel(ctx: WindowCtx): void {
   void refreshSwitch()
 
   Server.OnEvent(EVENT_PREFIX, { server: "*" }).Connect((event) => {
-    if (!workbenchOn || !event.type.startsWith(EVENT_PREFIX)) return
+    if (!workbenchOn || shown === undefined || !event.type.startsWith(EVENT_PREFIX)) return
     const name = event.type.slice(EVENT_PREFIX.length)
     if (!isWbEvent(name)) return
-    for (const tab of TABS) {
-      try {
-        tab.onEvent?.(name, host)
-      } catch (error) {
-        console.error(`apex: workbench tab ${tab.id} failed on ${name}: ${error instanceof Error ? error.message : String(error)}`)
-      }
+    // Only the tab on screen reads; the others load again when they are shown.
+    const tab = TABS.find((item) => item.id === shown)
+    try {
+      tab?.onEvent?.(name, host)
+    } catch (error) {
+      console.error(`apex: workbench tab ${shown} failed on ${name}: ${error instanceof Error ? error.message : String(error)}`)
     }
   })
 }
