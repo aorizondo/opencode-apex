@@ -62,6 +62,9 @@ really a name would turn ordinary paths into `/home/[SECRET:…]/x`. Two rules p
   OS username, the hostname, or a segment of the home or project directory is not masked. apex
   logs one warning per entry and field (the entry and field names, never the value). The value
   still works as a credential: only the masking is skipped.
+- **A default password is masked only where a password goes.** `postgres`, `changeme` or a password equal to its own user name
+  stay readable in ordinary text (`010_postgres`), and are masked after `password=`, `PGPASSWORD=`, `--password`, `-p` or inside
+  `user:…@host`. Another plain word (`tiburon`) is masked as a whole word only. apex logs once which entry has one: change it.
 - **A whole path segment that reads like a name is not masked.** A literal match that is exactly
   one segment of a filesystem path (between `/` or `\`, in a word that starts like a path: `/`,
   `~`, `C:\`; never inside a URL) stays readable, unless the value looks like a random token:

@@ -27,6 +27,7 @@
 import { decryptSecret, encryptMarkerPayload, encryptSecret, escapeRegExp } from "./crypto.js"
 import { homedir, hostname, userInfo } from "node:os"
 import type { PatternDefinition } from "./patterns.js"
+import { looksHighEntropy } from "./redact.js"
 import { pluginLog } from "./plugin-log.js"
 
 export interface CredEntry {
@@ -148,6 +149,31 @@ export function notSecretReason(value: string): string | undefined {
   return machineNames().has(lower) || projectNames.has(lower) ? "equals the OS username, the hostname or a home/project path segment" : undefined
 }
 
+/**
+ * Words that ship as a default password or name a product. As a password they protect nothing, and masking them everywhere broke
+ * ordinary text (the real case: a pgAdmin entry whose password is `postgres` turned "010_postgres" into "010_[SECRET:…]").
+ */
+const COMMON_WORDS: ReadonlySet<string> = new Set(
+  (
+    "postgres postgresql pgadmin mysql mariadb mongodb mongo redis rabbitmq memcached elastic elasticsearch kibana grafana prometheus " +
+    "influxdb clickhouse minio nginx apache traefik caddy docker portainer easypanel jenkins gitlab gitea keycloak wordpress nextcloud " +
+    "ubuntu debian alpine centos fedora raspberry oracle sqlserver tomcat manager webmaster support operator superuser superadmin admin " +
+    "administrator administrador usuario user users guest invitado public private default example ejemplo localhost server servidor " +
+    "service servicio database password passwd contrasena contraseña changeme changeit letmein welcome bienvenido secret secreto " +
+    "testing tester prueba pruebas master production produccion development staging system sistema access login qwerty dragon monkey " +
+    "football friend friends iloveyou sunshine princess hello123 admin123 password1 password123 test1234 root1234 qwerty123 123456 1234567 12345678 " +
+    "123456789 1234567890 111111 000000 654321 abc123"
+  ).split(" "),
+)
+
+/** Values found equal to their own entry's user name, which is not secret: the user name would be masked everywhere. */
+const sameAsUser = new Set<string>()
+
+/** A value that is also ordinary text: masked only where a password goes (see `patternFor`). */
+export function isCommonValue(value: string): boolean {
+  return COMMON_WORDS.has(value.toLowerCase()) || sameAsUser.has(value)
+}
+
 /** entry+field already warned about: once per process, never the value. */
 const warnedNotSecret = new Set<string>()
 
@@ -156,6 +182,13 @@ function warnNotSecret(entryName: string, field: string, reason: string): void {
   if (warnedNotSecret.has(id)) return
   warnedNotSecret.add(id)
   pluginLog("warn", `[apex.cred] entry "${entryName}", field "${field}": ${reason}; not masked (it would break paths). It still works as a credential.`)
+}
+
+function warnCommon(entryName: string, field: string): void {
+  const id = `${entryName}\u0000${field}`
+  if (warnedNotSecret.has(id)) return
+  warnedNotSecret.add(id)
+  pluginLog("warn", `[apex.cred] entry "${entryName}", field "${field}" holds a default password or its own user name: masked only where a password goes, not in ordinary text. Change it for a strong one.`)
 }
 
 /** Metadatos públicos (seguros para el agente/modelo). */
@@ -285,7 +318,28 @@ export function activeCredPatterns(): PatternDefinition[] {
   return [...liveStores].flatMap((store) => store.entryPatterns()).concat(processValuePatterns())
 }
 
+/**
+ * Where a password goes: after `password=`, `"pass": "`, `--password `, `PGPASSWORD=`, `IDENTIFIED BY '`; or between `user:` and `@host`
+ * in a URL. `-p` glued to the value is the mysql form.
+ */
+const BEFORE_PASSWORD =
+  "(?:(?:pass(?:word|wd|phrase)?|pwd|contrase(?:ñ|n)a|clave|secret|token|api_?key)[\\w-]*[\"'`]?(?:\\s*(?::=|=>|[:=])\\s*|\\s+)[\"'`]?|identified by\\s+[\"'`]|(?:^|\\s)-p[\"']?|:\\/\\/[^\\s:/@]*:)"
+
 function patternFor(name: string, value: string): PatternDefinition {
+  if (isCommonValue(value)) {
+    return {
+      name,
+      regex: new RegExp(`(?<=${BEFORE_PASSWORD})${escapeRegExp(value)}(?![\\w-])`, "gi"),
+      confidence: "high" as const,
+      source: "apex" as const,
+    }
+  }
+  // A plain word or a short name ("tiburon", "casa12"): masked as a whole word, not in the middle of another one.
+  if (/^[\p{L}\p{N}]{1,11}$/u.test(value) && !looksHighEntropy(value)) {
+    const encoded = variantsOf(value).filter((v) => v !== value).map(escapeRegExp)
+    const whole = `(?:(?<![\\p{L}\\p{N}])|(?<=${BEFORE_PASSWORD}))${escapeRegExp(value)}(?![\\p{L}\\p{N}])`
+    return { name, regex: new RegExp([...encoded, whole].join("|"), "gu"), confidence: "high" as const, source: "apex" as const }
+  }
   const alternatives = variantsOf(value)
     .map(escapeRegExp)
     .sort((a, b) => b.length - a.length)
@@ -324,6 +378,8 @@ export function createCredStore(options: CredStoreOptions): CredStore {
           warnNotSecret(name, secrets[i]!.field, reason)
           continue
         }
+        if (entry.username !== undefined && entry.username === secrets[i]!.value) sameAsUser.add(secrets[i]!.value)
+        if (isCommonValue(secrets[i]!.value)) warnCommon(name, secrets[i]!.field)
         patterns.push(patternFor(secrets.length === 1 ? `cred:${name}` : `cred:${name}:${i + 1}`, secrets[i]!.value))
       }
     }
