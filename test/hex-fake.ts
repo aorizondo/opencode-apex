@@ -3,7 +3,7 @@
  * place of the binary; run as a script (`bun test/hex-fake.ts <args>`, state in $FAKE_HEX_STATE) it is the command itself.
  *
  * State file: { vocab: [{term, sounds_like?}], capture: "idle", model: "m1", calls: [..mutations..] }.
- * Fake recordings are JSON files named .wav: { say: "what was said", hear: { "Solverius": "solverious" } }: Hex "hears" the
+ * Fake recordings are JSON files named .wav: { say: "what was said", hear: { "Acmeco": "acmeko" } }: Hex "hears" the
  * wrong spelling unless the term is in the vocabulary, and the "sounds like" spellings replace whole words in the output, as Hex's do.
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs"

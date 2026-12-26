@@ -195,6 +195,14 @@ console.log("live call")
   check("no tool output for live", !r.sent.some((m) => (m.item as { type?: string } | undefined)?.type === "function_call_output"))
   r.manager.result("d1", "listo")
   check("live result is commentary on that delegation", JSON.stringify(r.sent.at(-1)) === JSON.stringify({ type: "session.commentary.append", delegation_id: "d1", content: "listo" }))
+  // The person interrupts, then the next answer is heard (GPT-Live never says "response started").
+  const played = () => r.log.filter((l) => l.startsWith("play")).length
+  r.server({ type: "session.output_audio.delta", delta: Buffer.alloc(480).toString("base64") })
+  r.server({ type: "session.input_transcript.delta", delta: "espera" })
+  const before = played()
+  r.server({ type: "session.output_audio.delta", delta: Buffer.alloc(480).toString("base64") })
+  check("after an interruption the next live answer is played", played() === before + 1, r.log.slice(-6))
+  check("and the call shows it as speaking", r.manager.state().snapshot?.phase === "speaking", r.manager.state().snapshot?.phase)
   r.manager.stop()
   check("hang up asks the live session to close", r.sent.some((m) => m.type === "session.close"))
 }

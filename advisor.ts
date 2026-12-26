@@ -876,7 +876,7 @@ export function register(
         // Solo el modelo: el recuerdo es estado automático, sin burbuja para la persona. No wake: the note waits
         // for the person's next turn (core/notes.ts, next-turn mode).
         // "fork": la nota va a una copia que se borra al acabar; la sesión del usuario no recibe nada (ni la
-        // copia en español: es la razón del modo, decisión de Antonio 2026-12-09). No se espera aquí: el fin
+        // copia en español: es la razón del modo, decisión del mantenedor 2026-12-09). No se espera aquí: el fin
         // de turno de la copia llega por este mismo stream y bloquearía la espera.
         if ((await effectiveRoute(ctx, deliverMode, rootID)) === "fork") {
           void deliverViaFork(liveForkIO(ctx), rootID, text)

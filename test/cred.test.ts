@@ -200,7 +200,7 @@ console.log("\n6. KDBX: nada del fichero se queda sin redactar")
     const path = join(dir, "t.kdbx")
     const file = new CredFile({ path, password: "master-pass", createIfMissing: true, group: "apex", watch: false })
     await file.write((kdbx: any) => {
-      kdbx.set({ name: "srv", username: "antonio", password: "qweasd123", url: "ssh://server.example.com:22022", notes: "", fields: { token: "tok_abcdef123456" }, protectedFields: ["token"], kind: "ssh" })
+      kdbx.set({ name: "srv", username: "alice", password: "qweasd123", url: "ssh://server.example.com:22022", notes: "", fields: { token: "tok_abcdef123456" }, protectedFields: ["token"], kind: "ssh" })
     })
 
     // Otra app añade dos entradas: una con el MISMO título y otra sin título.

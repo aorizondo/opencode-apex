@@ -1,114 +1,66 @@
 # Live output of shell commands
 
-Since 2.4.11. Follow what a shell command prints while it runs, for your session and its subagents, in one place:
-a **Live output** panel in Desktop, `/apex-live-output` in the TUI. Plus an opt-in setting that makes programs
-print sooner (`shell.unbuffer`).
+Follow what a shell command prints while it runs, in one place, for your session and its subagents. Desktop has a **Live output** panel; the TUI has `/apex-live-output`. A second setting makes programs print sooner (`shell.unbuffer`).
 
-Needs `modules.ui` (the `apex-ui` RPC lives there). It does **not** need `workbench.enabled`.
+## Turn it on or off
 
-## What OpenCode already shows
+Off by default. Nothing to install. Turn it on with `"modules": { "ui": true }`.
 
-Checked in OpenCode's source (tag v2.6.6) and on a live 2.6.7 server; the windows themselves were not looked at by the
-author of this feature (see "Not checked" below).
+| What | Key | Default |
+| --- | --- | --- |
+| The panel and its RPC | `modules.ui` | off |
+| The panel opens by itself when a command starts | `shell.liveOutput.autoOpen` | `false` |
+| Programs flush their output sooner | `shell.unbuffer` | `false` |
 
-| Where | What it shows while a command runs |
-| --- | --- |
-| Desktop | The command's row in the timeline opens by itself while it runs and streams the output into a console card. |
-| TUI | The command's row in the transcript reads the output every second while it runs. The subagent popup opens a shell output dialog (paging, live follow, copy). |
-| OpenCode Web | Not looked at. |
+The panel does not need `workbench.enabled`, but it does need `modules.ui`. Set the keys in the apex options of `opencode.json` or on the Desktop settings page (Live output group). A repository file may set them too: they weaken nothing.
 
-Those views belong to **one transcript row** each. A command a subagent started is in the child session's transcript, not
-yours; a command that scrolled away is not in front of you. OpenCode has no list of "what is running now in this
-session tree". That list, and following one entry of it, is what apex adds. apex does not redraw the rows OpenCode has.
+## Example
 
-## Use it
+Turn the panel on, open it by itself when a command starts, and make programs print sooner:
 
-- **Desktop:** the "apex: open live output" command, or the **Live output** panel from the panel launcher.
-  Pick a command in the list at the top (yours, or `explore · running 12s · $ make` for a subagent's). The output follows
-  by itself and stops following when you scroll up. **Copy** puts the command and its output on the clipboard.
-- **TUI:** `/apex-live-output` opens a panel beside the session (the same command closes it). `←`/`→` pick a command,
-  `c` copies, `r` reloads the list, `f` fullscreen, `Esc` closes. The output sticks to the bottom until you scroll up.
-- **Open by itself:** `shell.liveOutput.autoOpen: true` (default `false`) opens the panel on the new command when a
-  command starts in the session you are looking at (or one of its subagents). Nothing opens unless you ask for it.
+```jsonc
+{
+  "modules": { "ui": true },
+  "shell": { "liveOutput": { "autoOpen": true }, "unbuffer": true }
+}
+```
 
-The list holds the commands that run now and those that ended in the last 15 minutes (at most 40), with the agent that ran
-them, state, exit code and size. It refreshes when a command starts or ends. The output is read once a second while the
-command runs **and the panel is open**; a hidden or closed panel stops asking within a few seconds.
+In a session that runs a long command:
 
-Opening a very long log starts near its end (the last 64 KB, from the start of a line) and says how much it skipped.
+- **Desktop:** the panel opens by itself with `autoOpen`; otherwise run the command "apex: open live output", or open **Live output** from the panel launcher. Pick a command in the list at the top (yours, or a subagent's, such as `explore · running 12s · $ make`). The output follows by itself and stops when you scroll up. **Copy** puts the command and its output on the clipboard.
+- **TUI:** type `/apex-live-output` (the same command closes the panel). `←`/`→` (or `h`/`l`) pick a command, `c` copies, `r` reloads the list, `f` is fullscreen, `Esc` closes.
 
-## What you see is cleaned
+## Options
 
-- Terminal escapes are removed (colours, cursor moves, window titles, other control characters). Nothing raw reaches a UI.
-- A line a program rewrites with carriage returns (a progress bar) shows its last state, not every frame.
-- A line is shown when it is complete. The line being written is held back (so nothing is cut in the middle of a word, a
-  character or a secret), except that a progress frame ended with `\r` shows as the "current line". A prompt without a
-  newline (`Password: `) therefore appears when the command ends or the line is finished.
-- A long unfinished line (over 16 KB) is released in pieces; a PEM key block (`-----BEGIN …`) is held until its end.
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `shell.liveOutput.autoOpen` | `false` | Open the panel on a new command in the session on screen (or one of its subagents). |
+| `shell.unbuffer` | `false` | Add `PYTHONUNBUFFERED=1` and `GIT_FLUSH=1` to every shell command OpenCode starts. |
 
-## Secrets and paths
+All keys: [CONFIG.md](CONFIG.md#all-settings).
 
-- Output and command lines go through apex's redactor before they leave the server, with the same strict engine apex
-  uses for text it injects into the model's context. It runs even with `modules.redact` off (the redact module still loads
-  its engine). With no engine at all (apex's redact module never loaded) **nothing is returned**: the reply is
-  `{ code: "no-redactor" }` and the view says so. This is stricter than `plan.view` (which shows `[redacted]`) and
-  `ui.ts` titles (which fall back to the raw text).
-- Only complete lines are redacted and sent, so a secret cannot straddle two reads. One limit: a single line longer than
-  16 KB is released in pieces, cut after a comma, a semicolon or a space. Only a value with none of them for 8 KB can be cut
-  in two, and then its halves are redacted apart.
-- The client never sends a path. It names a command by its id (`sh_…`), and apex only knows the ids OpenCode reported
-  for **this project's** sessions. The file path comes from OpenCode's own `shell.created` event and is checked again on
-  every read: OpenCode's output file name, inside `<XDG_DATA_HOME or ~/.local/share>/opencode/shell/<project>/`, the real
-  path inside the real shell directory, not a link (opened with `O_NOFOLLOW`), a regular file. The command's session must
-  be in the same session tree as the one asking, and its project folder must be the project of that session.
+## Limits
+
+- apex adds a list of what runs now in the whole session tree, and following one entry of it. It does not redraw the rows OpenCode already shows in its own transcript.
+- The list holds commands that run now and those that ended in the last 15 minutes, at most 40, with agent, state, exit code and size. Commands that ended before apex loaded are not listed.
+- The output is read once a second, only while the command runs **and the panel is open**. Opening a very long log starts at its last 64 KB and says how much it skipped. A reader more than 256 KB behind jumps to the end.
+- The view is cleaned: terminal escapes are removed, and a line rewritten with carriage returns (a progress bar) shows its last state. A line is shown when it is complete, so a prompt without a newline (`Password: `) appears when the command ends. A line over 16 KB is released in pieces; a PEM key block is held until its end.
+- Only complete lines leave the server, and all of them go through apex's strict redactor, even with `modules.redact` off. If no redactor exists at all, nothing is returned (`code: "no-redactor"`).
+- The client never sends a path. It names a command by id (`sh_…`), and apex only knows commands OpenCode reported for this project's sessions. Each read checks the output file again (inside OpenCode's `shell` data folder, a regular file, no link, same session tree).
+- `shell.unbuffer` never changes a variable that is already set, and a command's own inline assignment wins. It does not help C programs that buffer in libc (`grep`, `sed`, `awk`, most coreutils): run them as `stdbuf -oL grep …`, or use their flag (`grep --line-buffered`, `sed -u`). Node, Go, Rust and Java already write as they go.
+- The Desktop and TUI panels are typechecked and their logic is tested, but nobody has checked them by eye in a real window.
 
 ## Reference: the RPC
 
-`apex-ui` (`POST <server>/api/rpc/apex-ui/<method>?location[directory]=<dir>`, body `{"input": …}`), always available
-with `modules.ui`:
+`apex-ui` (`POST <server>/api/rpc/apex-ui/<method>?location[directory]=<dir>`, body `{"input": …}`), available with `modules.ui`:
 
 | Method | Input | Reply |
 | --- | --- | --- |
 | `shell.list` | `{ sessionID }` | `{ rootID, now, commands: [{ id, command, sessionID, agent, own, status, started, ended?, exit?, bytes }] }` |
 | `shell.read` | `{ sessionID, id, offset? }` | `{ text, partial, next, size, from, skipped, done, status, exit? }` |
 
-`shell.read`: with no `offset` it starts near the end. `text` is complete lines to append, `partial` is the unfinished
-progress line (it replaces the previous one), continue from `next`. At most 64 KB are read per call; a reader more than
-256 KB behind jumps to the tail (`skipped` says by how much). `done` is true when the command ended and everything was
-delivered. A read that returns `next` equal to the offset while `size` is larger means a line is still being written:
-wait, do not read again at once.
+`shell.read`: with no `offset` it starts near the end. `text` is complete lines to append, `partial` is the unfinished progress line (it replaces the previous one), continue from `next`. `done` is true when the command ended and everything was delivered. If `next` equals the offset while `size` is larger, a line is still being written: wait.
 
-Event `shell.live` `{ rootID, sessionID, id, change: "started" | "ended", autoOpen }`: ids only, to every subscriber.
+Event `shell.live` `{ rootID, sessionID, id, change: "started" | "ended", autoOpen }`: ids only.
 
-Where the commands come from: OpenCode's `shell.created` / `shell.exited` / `shell.deleted` events (a push: nothing polls
-while nobody looks), plus `GET /api/shell` when the list is asked (commands that began before apex loaded). The job list
-(`/api/experimental/job`) does not do: a foreground command is not a job. Commands that ended before apex loaded are not
-listed.
-
-## Make programs print sooner: `shell.unbuffer`
-
-OpenCode captures a command's output through a file, not a terminal. Many programs buffer their output when stdout is not a
-terminal, so lines arrive late and in a block (a Python script printing once a second showed its first line when it ended).
-
-`shell.unbuffer: true` (default `false`) adds these variables to every shell command OpenCode starts, with the `shell`
-hook `create.before`:
-
-| Variable | Why |
-| --- | --- |
-| `PYTHONUNBUFFERED=1` | Python (and pip, pytest, ansible…) flushes on each write. |
-| `GIT_FLUSH=1` | git flushes its output after each write (documented in git(1)). |
-
-A variable that is already set (by you, the session or another hook) is never changed, and a command's own inline
-assignment (`PYTHONUNBUFFERED=0 python x.py`) wins as usual. Left out on purpose: `FORCE_COLOR` and anything that changes
-what is printed, `NODE_OPTIONS`, `RUBYOPT`, `LD_PRELOAD` and `stdbuf` wrappers.
-
-Not covered: C programs that buffer in libc (`grep`, `sed`, `awk`, most coreutils). Run them by hand as
-`stdbuf -oL grep …` (GNU coreutils; Linux) or use their own flag (`grep --line-buffered`, `sed -u`, `awk -W interactive`).
-Node, Go, Rust and Java already write as they go. On Linux you can also watch a buffering process write with
-`strace -f -e trace=write -p <pid>` to see when it really writes; apex does nothing with pipe internals.
-
-## Not checked
-
-The Desktop panel (`gui/live-output.ts`) and the TUI panel (`client/tui-live-output.tsx`) were typechecked and their pure
-part is tested, and the server half was proven on a live isolated server, but no one has looked at them in a real window.
-To check by eye, see the list in [CHANGELOG.md](../CHANGELOG.md) under 2.4.11.
+The list comes from OpenCode's `shell.created`, `shell.exited` and `shell.deleted` events (nothing polls while nobody looks) plus `GET /api/shell` when the list is asked.

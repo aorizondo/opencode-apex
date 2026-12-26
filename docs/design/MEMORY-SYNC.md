@@ -1,3 +1,5 @@
+> Internal design notes, not user documentation. Built: `modules.memorySync` ships, off by default. For users: [MEMORY-SYNC.md](../MEMORY-SYNC.md).
+
 # Memory sync (design, 2.3)
 
 Opt-in module that keeps the wiki (apex memory) in sync with a git repo the person chooses, so several machines
@@ -91,7 +93,7 @@ Rejected push: 3 retries then next tick. Invalid remote orders.json: skip orders
 delete and reclone, keep state. Case-only name clash: merge into the existing local name, warn. Run consolidation
 on one machine only when two machines share a repo (document it).
 
-## First sync (aorizondo/apex-memory)
+## First sync (your-user/apex-memory)
 
 The person keeps the existing private repo. The module ignores everything outside `wiki/` (the old snapshot under
 `state/` stays untouched). Enable on the server first (its pages go to `wiki/`), then on the PC (union, no
