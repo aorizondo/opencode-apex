@@ -7,12 +7,8 @@
  * key lacks one. Written from the 2.4.33 review and corrected against the code in 2.4.35 (docs/design/SETTINGS-AUDIT.md): edit it by hand from here on.
  */
 
-export type Locale = "en" | "es"
-
-/** The page language for a locale tag (`es`, `es-ES`…): Spanish, else English. */
-export function localeOf(tag: string | undefined): Locale {
-  return (tag ?? "").toLowerCase().startsWith("es") ? "es" : "en"
-}
+import { localeOf, type Locale } from "./i18n"
+export { localeOf, type Locale }
 
 /** Group name and blurb, [en title, es title, en blurb, es blurb]. */
 export const GROUP_TEXT: Readonly<Record<string, readonly [string, string, string, string]>> = {

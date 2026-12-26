@@ -24,6 +24,8 @@ const SIBLINGS = {
   "./settings-text": "./settings-text.js",
   "../gui/live-output-model.js": "./live-output-model.js",
   "../gui/plan-bar-model.js": "./plan-bar-model.js",
+  "../gui/i18n.js": "./i18n.js",
+  "./i18n": "./i18n.js",
 }
 
 const jobs = [
@@ -45,6 +47,7 @@ const jobs = [
   { input: join(root, "gui", "settings-text.ts"), output: "settings-text.js", solid: false },
   { input: join(root, "gui", "live-output-model.ts"), output: "live-output-model.js", solid: false },
   { input: join(root, "gui", "plan-bar-model.ts"), output: "plan-bar-model.js", solid: false },
+  { input: join(root, "gui", "i18n.ts"), output: "i18n.js", solid: false },
   { input: join(root, "rpc-ui.ts"), output: "rpc-ui.js", solid: false },
 ]
 
