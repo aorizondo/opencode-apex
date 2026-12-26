@@ -200,6 +200,7 @@ const DESCRIPTIONS: Record<string, string> = {
   "memorySync.dir": "Folder of the repository that holds the wiki.",
   "memorySync.intervalMinutes": "Minutes between two syncs (at least 5).",
   "memorySync.machine": "Name used in sync commits. Empty: the host name.",
+  "hostFlags.mode": "OpenCode's experimental flags: off (hands off), suggest (shows them, you run /apex-flags apply) or manage (sets them when idle, never over yours).",
   "hexTuning.mode": "supervised: each change waits for your approval in Proposals. unsupervised: applies what passes every check and undoes it if your figures drop.",
   "hexTuning.transcriber": "Model (providerID/modelID) that listens again to your Hex dictations. Your clips go only to it. Empty: Hex tuning does nothing.",
   "hexTuning.model": "Model of the hidden apex-hex agent, which sees word pairs and counts, never sentences or audio: provider/model, tier:fast or a list.",

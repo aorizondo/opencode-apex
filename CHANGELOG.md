@@ -5,6 +5,12 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.42] — 2026-12-26
+
+### Added
+- **OpenCode flags (`hostFlags.mode`, off by default).** Apex can propose or set OpenCode's `experimental.*` flags: on the ones that add something apex does not do, off the ones apex already does (task list, idle compaction, memory, credential injection, agent scripts), each off flag only while the apex module that does the work is really on. `suggest` tells you once and writes on `/apex-flags apply`; `manage` writes by itself when no session works. It never changes a flag you wrote, obeys `OPENCODE_FLAGS`, writes only flags your OpenCode version knows, and only in the global user file, in one write with the settings page's care (comments kept, backup, lock, hash check, read-back). `/apex-flags` shows the table (now, recommended, who set it, why) and has `apply` and `undo` (gives back exactly what apex wrote, keeps your later edits). It lists obsolete keys you have, without deleting them. With `off` nothing is read or written. See [docs/HOST-FLAGS.md](docs/HOST-FLAGS.md).
+- On OpenCode 2.6.7 the flags `idle_compaction`, `env_secrets`, `codemode_wait` and `identity_status` are gone from the flag list, and the published schema no longer lists `subagent_join`, `compaction_jobs` and `codemode_shell_timeout`: apex writes none of them there.
+
 ## [2.4.41] — 2026-12-26
 
 Interface review: everything a person sees now follows OpenCode's language and theme, and reads the same way everywhere. The review and its rules are in `docs/design/UI-REVIEW.md`.

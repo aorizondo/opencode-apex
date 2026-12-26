@@ -1,0 +1,47 @@
+# OpenCode flags
+
+OpenCode has experimental flags (`experimental.*` in `opencode.json`). Some do work apex already does better, so they should be off; others add something useful that apex does not do. Apex can show you the difference, or set them for you. It is **off by default**.
+
+## Turn it on or off
+
+`hostFlags.mode`, in your **global** config (a repository can never set it):
+
+| Mode | What happens |
+| --- | --- |
+| `off` (default) | Nothing is read or written. Same as before 2.4.42. `/apex-flags` only says the mode is off. |
+| `suggest` | Apex tells you once when a session goes idle that some flags could be set. It writes only when you run `/apex-flags apply`. |
+| `manage` | Apex writes by itself when no session is working, at most one attempt every 10 minutes. |
+
+With `modules.ui` on, the key is on the settings page (group **Permissions and safety**).
+
+## Commands
+
+- `/apex-flags` (or `view`): a table with the flag, its value now, the recommended value, who set it (you, apex, the environment), what would happen and why.
+- `/apex-flags apply`: writes every pending change in one go.
+- `/apex-flags undo`: gives back exactly what apex wrote.
+
+## Rules
+
+- **Never over your own flags.** A flag you wrote stays, whatever its value; apex only reports the difference. Apex remembers what it wrote (value and a hash of the file after the write) in `<state>/opencode/apex-host-flags.json`. If you change one of those, it becomes yours. If you delete one, apex does not put it back.
+- **`OPENCODE_FLAGS` wins.** A flag it names (`name`, `-name`, or `all` for flags that are not opt-in only) is not written.
+- **Only flags your OpenCode knows.** Each flag has the first release that has it and the last one that lists it (`core/host-flags-table.ts`). With an unknown OpenCode version nothing is written. The published config schema rejects unknown keys in `experimental`, so a wrong key could make the config invalid.
+- **Flags that are off in every release** unless named (`todo`, `idle_compaction`, `env_secrets`, `codemode_wait`) are not written as `false`: they are already off.
+- **Off flags only while apex does the work.** `todo` follows the plan module; `compaction_jobs` and `idle_compaction` follow idle compaction; `home_memory` follows the memory tools; `env_secrets` follows credential injection with strict redaction; `codemode_agents` and `codemode_wait` follow the swarm. If that module is off (or failed to load), the flag is not touched. If apex had turned a flag off and the module is later switched off, apex removes its own line again.
+- **Flags it never touches:** `portkey`, `location_idle_timeout`, `subagent_depth`. `bifrost` is never proposed: apex cannot tell reliably whether you use it.
+- **Obsolete keys** you have in `experimental` (a flag your OpenCode no longer lists, or a deprecated key) are listed by `/apex-flags`. They are never deleted.
+
+## The file
+
+Only the **global** user file, `opencode.json` or `opencode.jsonc` in OpenCode's config folder. A repository's files are never written. With both files, the one that already has an `experimental` block (the later one if both); else the last that exists; else a new `opencode.json`. A symlink is followed to the real file. A file that does not parse, or an `experimental` that is not an object, is left untouched and apex says so.
+
+One write per batch, with the same care as the settings page: comments and layout kept, a copy next to the file (`opencode.json.apex.bak`), a lock, a check that the file did not change meanwhile, and a read-back. OpenCode reloads its config when the file changes; with nothing to write apex does not write, so there is no loop. An automatic write waits while any session of the process works.
+
+A project file with its own `experimental` block can hide the one in the global file: OpenCode 2.6 reads the block of the last config file that has one, as a whole.
+
+## Table
+
+The recommendation lives in one file, `core/host-flags-table.ts`: value, short reason in English and Spanish, the apex module, `since` and `lastSeen`. On: `media_blob`, `model_speeds`, `session_asset`, `artifacts`, `full_codemode`, `codemode_repl`, `codemode_shell_timeout`, `subagent_join`, `project_overlay`, `sqlite_fts`, `model_promotions`, `mcp_apps`, `console_watches`, `identity_status`, `browser_stream_tunnel`, `rich_media`, `sidebar_multi_select`, `machines`, `no_project`. Off: `todo`, `idle_compaction`, `compaction_jobs`, `home_memory`, `env_secrets`, `codemode_agents`, `codemode_wait`.
+
+OpenCode 2.6.7 no longer has `idle_compaction`, `env_secrets`, `codemode_wait` and `identity_status` in its flag list, and the published schema no longer lists `subagent_join`, `compaction_jobs` and `codemode_shell_timeout`. Apex does not write them on those versions. A feature that became stable has no flag, so apex cannot turn it off from here.
+
+Related: [CONFIG.md](CONFIG.md#hostflags-hostflags), [COMPAT.md](COMPAT.md).

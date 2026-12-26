@@ -69,12 +69,13 @@ import { registerEphemeralNotes } from "./core/ephemeral-notes.js"
 import { registerQuietPush } from "./core/quiet-sessions.js"
 import { setVoiceApproval } from "./core/wb-voice-rpc.js"
 import { setEmbedApproval } from "./core/embed-consent.js"
-import { compatibilityWarnings, isolate } from "./core/compat.js"
+import { compatibilityWarnings, failedFeatures, isolate } from "./core/compat.js"
 import { registerTempAccess } from "./core/temp-access.js"
 import { registerGrants } from "./core/grants.js"
 import { defaultGrantsConfig } from "./core/config.js"
 import { register as registerEndpoints, MCP_SERVER as APEX_MCP_SERVER } from "./endpoints.js"
 import { register as registerTour } from "./tour.js"
+import { register as registerHostFlags, hostFlagModules } from "./host-flags.js"
 import { register as registerMemory, memoryOrdersFor } from "./memory.js"
 import { register as registerMemoryImport } from "./memory-import.js"
 import { createSourceIndex } from "./core/memory-sources.js"
@@ -94,7 +95,7 @@ import { enableStats } from "./core/tour-stats.js"
 const SWARM_SUBAGENTS = SWARM_ROLES.filter((role) => role.mode === "subagent").map((role) => role.id)
 
 // Plugin version
-const VERSION = "2.4.41"
+const VERSION = "2.4.42"
 
 interface ModuleConfigs {
   redact: RedactConfig & { enabled: boolean }
@@ -489,6 +490,12 @@ export default Plugin.define({
           endpoints: validatedConfig.modules?.endpoints ?? true,
           automations: validatedConfig.modules?.automations ?? true,
         },
+      }))
+
+      // OpenCode flags (host-flags.ts, docs/HOST-FLAGS.md): `/apex-flags`; with hostFlags.mode "off" nothing is read or written.
+      yield* isolate("host flags", registerHostFlags(ctx, {
+        mode: validatedConfig.hostFlags?.mode ?? "off",
+        modules: () => hostFlagModules(validatedConfig, IDLE_COMPACT_MODULE_DEFAULT, failedFeatures()),
       }))
 
       // Notas silenciosas con texto invisible en las sesiones del puente acp (core/silent-sentinel.ts).

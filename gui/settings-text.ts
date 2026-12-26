@@ -474,6 +474,7 @@ export const KEY_TEXT: Readonly<Record<string, readonly [string, string, string]
   "memorySync.dir": ["Folder in the repository", "Carpeta en el repositorio", "Carpeta del repositorio donde está el wiki."],
   "memorySync.intervalMinutes": ["Sync every", "Sincronizar cada", "Minutos entre dos sincronizaciones (mínimo 5)."],
   "memorySync.machine": ["This machine's name", "Nombre de este equipo", "Nombre que se usa en los commits de sincronización. Vacío: el nombre del equipo."],
+  "hostFlags.mode": ["OpenCode flags", "Opciones experimentales de OpenCode", "off: no toca nada. suggest: te las enseña y aplicas con /apex-flags apply. manage: las ajusta en reposo, sin pisar nunca una tuya."],
   "hexTuning.mode": ["Hex tuning: mode", "Ajuste de Hex: modo", "supervised: cada cambio espera tu aprobación en Propuestas. unsupervised: aplica lo que pasa todas las comprobaciones y lo deshace si tus cifras empeoran."],
   "hexTuning.transcriber": ["Hex tuning: transcription model", "Ajuste de Hex: modelo de transcripción", "Modelo (proveedor/modelo) que vuelve a escuchar tus dictados de Hex. Tus clips van solo a él. Vacío: el ajuste de Hex no hace nada."],
   "hexTuning.model": ["Hex tuning: agent model", "Ajuste de Hex: modelo del agente", "Modelo del agente oculto apex-hex, que ve pares de palabras y cifras, nunca frases ni audio: proveedor/modelo, tier:fast o una lista."],

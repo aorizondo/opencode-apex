@@ -217,6 +217,7 @@ export interface ApexConfig {
   shell: z.infer<typeof shellConfigSchema>
   memorySync: z.infer<typeof memorySyncConfigSchema>
   hexTuning: z.infer<typeof hexTuningConfigSchema>
+  hostFlags: z.infer<typeof hostFlagsConfigSchema>
   memory: z.infer<typeof memoryConfigSchema>
   notes?: z.infer<typeof notesConfigSchema>
   plan: z.infer<typeof planConfigSchema>
@@ -866,6 +867,13 @@ const hexTuningConfigSchema = z.object({
   onBattery: z.boolean().default(false),
 })
 
+// Host flags (2.4.42, docs/HOST-FLAGS.md): apex proposes or writes OpenCode's `experimental.*` flags in the person's global opencode.json.
+// Global config only (it writes a file outside apex's own). off: nothing is read or written. suggest: shows the differences, writes on
+// /apex-flags apply. manage: applies by itself when no session works, never over a flag the person wrote.
+const hostFlagsConfigSchema = z.object({
+  mode: z.enum(["off", "suggest", "manage"]).default("off"),
+})
+
 // Memory sources and stores (2.4.16). The whole block is sensitive: it makes apex read paths and choose where memory lives.
 const memoryConfigSchema = z.object({
   // Where apex keeps its memory. apex (default): <state>/apex/wiki. opencode: the layout of OpenCode's home_memory
@@ -1227,6 +1235,7 @@ export const apexConfigSchema = z.object({
   shell: shellConfigSchema.default(() => shellConfigSchema.parse({})),
   memorySync: memorySyncConfigSchema.default(() => memorySyncConfigSchema.parse({})),
   hexTuning: hexTuningConfigSchema.default(() => hexTuningConfigSchema.parse({})),
+  hostFlags: hostFlagsConfigSchema.default(() => hostFlagsConfigSchema.parse({})),
   memory: memoryConfigSchema.default(() => memoryConfigSchema.parse({})),
   notes: notesConfigSchema.default(() => notesConfigSchema.parse({})),
   plan: planConfigSchema.default(() => planConfigSchema.parse({})),
@@ -1639,6 +1648,8 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   "extras",
   "memorySync",
   "hexTuning",
+  // Writes OpenCode's own config file (docs/HOST-FLAGS.md): a repository must never turn it on
+  "hostFlags",
   // Memory sources and stores (2.4.16): paths apex reads and where memory lives. Global or personal config only.
   "memory",
   // Parts of blocks

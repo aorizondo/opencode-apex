@@ -147,6 +147,7 @@ Each module has one switch, `modules.<name>`. The default is the state when you 
 | `agentRequest` | Per-agent request headers and body | off | [AGENT-REQUEST](docs/AGENT-REQUEST.md) |
 | `memorySync` | Share the wiki through a git repository | off | [MEMORY-SYNC](docs/MEMORY-SYNC.md) |
 | `hexTuning` | Teach the Hex dictation app your words | off | [HEX](docs/HEX.md) |
+| `hostFlags` (a mode, not a module) | Propose or set OpenCode's experimental flags, never over yours | off | [HOST-FLAGS](docs/HOST-FLAGS.md) |
 
 Voice and the workbench (`workbench.enabled`, off) are not modules: they have their own keys (`voice.*`, `workbench.enabled`). Voice is off until you choose a speech model.
 
