@@ -1,0 +1,63 @@
+# Security
+
+## Report a vulnerability
+
+Use GitHub's private vulnerability reporting: open the repository's **Security** tab, choose **Report a vulnerability**, and describe the problem. Only the maintainers see it. Please do not open a public issue for a vulnerability, and do not send secrets: describe how to reproduce it with fake values.
+
+Include the apex version (`apex_stats` prints it), the OpenCode version (`opencode --version`), and the settings that matter. You will get an answer in the report. Fixes ship as a normal release; the changelog says what was fixed once users have had time to update.
+
+## What apex is, from a security view
+
+apex runs inside the OpenCode server process, with the rights of your user. It is not a sandbox. It adds protections around what agents see and do, and each one has limits. This page says what each covers and what it does not. Treat apex as one layer, not as the only one.
+
+Supported versions: the latest release on `latest`.
+
+## Threat model
+
+What apex tries to stop:
+
+- a model, or text it reads, leaking a secret to a provider or into stored history;
+- an agent doing a risky action without a person or a rule deciding;
+- a repository you open changing apex's behaviour through its own files;
+- another program on your machine, or the Internet, reaching your OpenCode server through apex's endpoints.
+
+What apex does not try to stop: a process already running as your user with your server password; a malicious OpenCode, provider or model host; a person who approves everything.
+
+## Each protection
+
+| Protection | Covers | Does not cover |
+| --- | --- | --- |
+| **Redaction** ([REDACT.md](docs/REDACT.md)) | Secrets that match a known shape, and every value in your credential file, in the system prompt, messages, tool results and tool definitions sent to the model. Optionally cleaned before OpenCode stores them (`redact.source.enabled`, off by default). | Secrets with no known shape; text the model splits or re-encodes; detectors that are off by default (`pii`, `network`, low confidence); model answers (they keep markers); the real value a tool receives; stored synthetic messages, attachments and raw shell output files. `warn` mode only logs. |
+| **Credential store** ([CRED.md](docs/CRED.md)) | An encrypted KeePass (`.kdbx`) file only apex writes. Every add, edit, remove, show, reveal and proxy open asks you first, in a Desktop or TUI dialog or on a one-time phone page. Local proxies add HTTP authentication so the model never sees the secret. | A process running as your user that knows the server password can answer a request. `apex_cred_reveal` hands the value to the next tool. Shell variables are plain text while a command runs. `cred.env.mirror` (off) writes plain text into OpenCode's database. No proxy for SSH or databases. |
+| **Guard** ([GUARD.md](docs/GUARD.md)) | Allow, deny and ask rules per agent, tool and path, applied on every permission check. Only your own config can set them. | Calls that never reach the permission hook. A config `deny` is final and never reaches apex, so it cannot be refined or logged. Report mode records only. It does not hide tools from the model. |
+| **Permission advisor** ([ADVISOR.md](docs/ADVISOR.md)) | A model judges permission requests, with a timeout, a cache and a circuit breaker; it falls back to asking you. Only your messages count as authority. | It is a model: a wrong allow is possible. It sends commands and recent redacted activity to the advisor model. Use guard rules for what must never bend. |
+| **Remembered permissions** ([GRANTS.md](docs/GRANTS.md)) | Narrow grants for read-only or exact actions, with expiry; never destructive commands, shell wrappers, secret-like names or folders where writing runs code. | A grant is as safe as your answer to the first prompt. The project's own `opencode.json` is not separated from your settings. |
+| **Repository trust** ([CONFIG.md](docs/CONFIG.md#repository-trust)) | Keys that weaken protection or spend money (the sensitive keys) never count from a repository. With `projectConfig.trust: "ask"` (opt-in; the default is `always`) the other keys count only after you accept them, per content hash. | By default (`trust: "always"`) there is no gate: a repository's non-sensitive keys apply, including prompt additions. With `ask`, they apply after you accept. Open only repositories you trust, or set `ask`. |
+| **Tunnels, callbacks and webhooks** ([ENDPOINTS.md](docs/ENDPOINTS.md), [EVENTS.md](docs/EVENTS.md)) | Public URLs exist only when an agent or you create one. Webhooks are verified (GitHub, Stripe, Slack, HMAC or token) and wake a session without exposing the server password. They can have a time limit. | A public URL is public: anyone who has it can send requests, and only verified or token-bearing ones are accepted. The tunnel provider relays the traffic. `tools.run` lets outside programs run the tools you allow: keep `events.tools.allow` short. |
+| **Plugin UI** ([SETTINGS.md](docs/SETTINGS.md)) | Off by default (`modules.ui`). Windows and forms talk to the server through an authenticated RPC. Changes to sensitive keys ask for confirmation. Secret values are never shown. | A confirmation is a usability step, not a boundary against code that holds the server password. Writes go to your config files (a `.apex.bak` copy is kept). |
+| **Hex tuning and voice** ([HEX.md](docs/HEX.md), [WORKBENCH.md](docs/WORKBENCH.md#voice-dictation-and-read-aloud)) | Off until you choose a model. Dictation, read-aloud and calls go only to the provider you chose; Hex tuning sends short clips of your own recordings to the transcription model you set and applies nothing without approval (`supervised`). Streamed read-aloud uses a one-time loopback URL. | Audio or text reaches that provider. The call model may be a paid, remote service. Another process on your machine could try the loopback URL during its few seconds of life. |
+
+## Where data goes
+
+| Data | Goes to | When |
+| --- | --- | --- |
+| Prompts, tool results (redacted) | Your model provider, through OpenCode | Always, as without apex |
+| Permission request, command, recent session activity (redacted) | The advisor model | When a permission is asked |
+| Transcript text | The librarian model | The daily review and learning, when on |
+| Audio, speech text | The provider of the voice model you chose | Only after you choose one |
+| Your Hex recordings (short clips) | The transcription model you set | Only with `hexTuning` on and a model set |
+| The wiki | A git repository you name | Only with `modules.memorySync` on |
+| Requests from the Internet | Your OpenCode server, through a tunnel | Only for endpoints you create |
+| A model file (roughly 130 to 190 MB) | Downloaded from a public model host | Only after you agree, for recall by meaning |
+| An npm package | Downloaded with `npx` | Only with `extras.astGrep.enabled` |
+| Anything else | Nowhere: apex has no telemetry and no account | |
+
+apex reads `~/.claude/projects/*/memory` only to import memories (read only), and never writes there.
+
+## Reduce the exposure
+
+- Keep `modules.redact` and `modules.guard` on, and set `projectConfig.trust: "ask"` (the default is `always`).
+- Consider `redact.source.enabled: true`, so stored history holds markers instead of secrets (off by default).
+- Put `cred.kdbx.enabled` and a strong master password on a machine you control; do not turn on `cred.env.mirror`.
+- Give `events.tools.allow` the shortest list that works, and set a time limit on public URLs.
+- Sensitive keys count only from your global config or personal file. Keep those files private.

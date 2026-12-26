@@ -1,3 +1,5 @@
+> Internal design notes, not user documentation. Built: `/apex-tour` ships; the status line below is out of date.
+
 # Design: apex welcome tour (`/apex-tour`)
 
 Status: **design, no code** (2026-12-08). None of this is implemented. It ships in
@@ -11,7 +13,7 @@ That whoever installs or updates apex sees in a few minutes, in their own enviro
 does and what they gain from it. **Show instead of tell**: each advantage is demonstrated live and
 comes with the person's own figures.
 
-## Decisions (Antonio, 2026-12-08)
+## Decisions (the maintainer, 2026-12-08)
 
 | Topic | Decision |
 |---|---|
@@ -189,7 +191,7 @@ Incidentally: since 2.4.29 apex ships six skills (`apex-automation`, `apex-setup
 
 ## History
 
-- **2026-12-08**: first version. Antonio asks for a tour that shows users what apex gives them; it is
+- **2026-12-08**: first version. The maintainer asks for a tour that shows users what apex gives them; it is
   designed as a guided walkthrough with live demonstrations and their own figures, shipped in 2.0.0.
 - **2026-12-08 (revision)**: `apex_tour_fake_secret` with two modes (`create`/`hash`); the webhook
   request is signed and sent by the tool, not by an agent `curl`; hook chain corrected (swarm → guard
