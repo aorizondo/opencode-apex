@@ -1,8 +1,8 @@
 # Features: when to turn each on or off
 
-Defaults checked against the schema of 2.5.0-beta.1 (`apexConfigSchema` and the module switches in `index.ts`; the full table is `docs/design/DEFAULTS-2.5.md`). "Global" means the key counts only from the global config or the personal file. Change one only when the person has the need in the middle column; show the diff first (rule zero of `SKILL.md`). A key the person wrote keeps its value.
+Defaults checked against the schema of 2.5 (`apexConfigSchema` and the module switches in `index.ts`; the full table is `docs/design/DEFAULTS-2.5.md`). "Global" means the key counts only from the global config or the personal file. Change one only when the person has the need in the middle column; show the diff first (rule zero of `SKILL.md`). A key the person wrote keeps its value.
 
-## On by default since 2.5.0-beta.1 (turn off with the value in the middle column)
+## On by default (turn off with the value in the middle column)
 
 | Key | Turn off (value) when | What it does and costs |
 | --- | --- | --- |
@@ -21,14 +21,14 @@ Defaults checked against the schema of 2.5.0-beta.1 (`apexConfigSchema` and the 
 | `cred.env.inject` (`false`) | `.kdbx` entries must not reach shell commands | inert without `cred.kdbx.enabled` |
 | `redact.source.enabled` (`false`) | the extra scan is unwanted | secrets are cleaned before OpenCode stores them |
 | `projectConfig.trust` (`"always"`) | repositories are all trusted | `ask`: one form per repository config; until accepted it does not count |
-| `modules.hexTuning` | the person dictates with Hex and wants it to learn their names (`hexTuning.transcriber` must name a transcription model OpenCode lists; global) | their saved dictations go, as short clips, to that model and only to it; `supervised` (default) applies nothing without their approval. Docs: docs/HEX.md |
+| `modules.agentRequest` (`false`) | headers or body per agent (`agents.<id>.request`) must not reach the provider | does nothing while no agent has a `request`; temporary workaround until OpenCode sends them itself |
 
 ## Off by default (turn on when)
 
 | Key | Turn on when | Cost or risk |
 | --- | --- | --- |
 | `modules.memorySync` | one wiki shared by several machines through a git repo (`memorySync.repo`, global) | the wiki is pushed to that repo: use a private one |
-| `modules.agentRequest` | `agents.<id>.request` headers or body (OpenCode 2.x drops them) must reach the provider | temporary workaround until OpenCode sends them itself |
+| `modules.hexTuning` | the person dictates with Hex and wants it to learn their names (`hexTuning.transcriber` must name a transcription model OpenCode lists; global) | their saved dictations go, as short clips, to that model and only to it; `supervised` (default) applies nothing without their approval. Docs: docs/HEX.md |
 | `swarm.fanout.llm.enabled` | `apex_llm` (one generation, no tools) is wanted | never checked live; model calls |
 | `swarm.explore.enabled` | low-risk delegations may go to a second model | experimental |
 | `cred.kdbx.enabled` | credentials in a KeePassXC file apex alone writes | needs a password and creates a file |

@@ -102,7 +102,7 @@ const LOCK_WAIT_MS = 5000
 const LOCK_STALE_MS = 10000
 
 /**
- * Alcance de las acciones de fichero. "file": el fichero exacto (por defecto, decisión de Antonio).
+ * Alcance de las acciones de fichero. "file": el fichero exacto (por defecto, decisión del mantenedor).
  * "project": la raíz del proyecto del fichero, como external_directory. Cambiar aquí basta.
  */
 export const FILE_GRANT_SCOPE: "file" | "project" = "file"

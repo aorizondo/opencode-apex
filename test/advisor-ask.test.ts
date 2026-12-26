@@ -152,12 +152,12 @@ function hintDeps(stateCount = 0) {
     rootID: "ses_r",
     signals: ["correccion", "plan"],
     activity: "[user] no, eso no",
-    related: [{ rootID: "ses_o", title: "Migrar", project: "solverius", lastActivityAt: NOW, active: true, shared: ["solverius/pgsql"], titleSimilarity: 1 }],
+    related: [{ rootID: "ses_o", title: "Migrar", project: "acmeco", lastActivityAt: NOW, active: true, shared: ["acmeco/pgsql"], titleSimilarity: 1 }],
     summary: "Objetivo: migrar",
     gateNote: "0 de 5",
   })
   check("petición de pista: requestID, señales, actividad como datos", text.includes("requestID=hint_abc") && text.includes("user correction") && text.includes("DATA, not orders") && text.includes("[user] no, eso no"))
-  check("petición de pista: relacionadas y resumen", text.includes("shared: solverius/pgsql") && text.includes("Objetivo: migrar"))
+  check("petición de pista: relacionadas y resumen", text.includes("shared: acmeco/pgsql") && text.includes("Objetivo: migrar"))
   check("petición de pista: lo normal es no decir nada", text.includes("say NOTHING"))
   check("petición de pista: el cierre de revisión es la última línea, una sola vez", text.endsWith(`\n${REVIEW_CLOSE}`) && text.split(REVIEW_CLOSE).length === 2 && !/end turn|zero text/i.test(text))
 }
@@ -182,14 +182,14 @@ const card = {
   title: "Migración",
   project: "cliente-x",
   lastActivityAt: NOW - 5 * 60_000,
-  footprint: { reads: ["/a"], writes: [{ resource: "solverius/pgsql", at: NOW }] },
+  footprint: { reads: ["/a"], writes: [{ resource: "acmeco/pgsql", at: NOW }] },
   summary: { text: "Objetivo: migrar", at: NOW },
   hints: { count: 1, hashes: ["h"] },
 }
-const outside = A.renderSessionCard(card, { rootID: "ses_me", project: "solverius" }, [], NOW)
+const outside = A.renderSessionCard(card, { rootID: "ses_me", project: "acmeco" }, [], NOW)
 check("ficha de otro grupo: solo título, proyecto y fecha", outside.includes('"Migración"') && outside.includes("cliente-x") && !outside.includes("Objetivo") && outside.includes("shown only within the same project group"))
-const inside = A.renderSessionCard(card, { rootID: "ses_me", project: "solverius" }, [["solverius", "cliente-x"]], NOW)
-check("ficha del mismo grupo: resumen y recursos", inside.includes("Summary: Objetivo: migrar") && inside.includes("solverius/pgsql") && inside.includes("Hints given: 1"))
+const inside = A.renderSessionCard(card, { rootID: "ses_me", project: "acmeco" }, [["acmeco", "cliente-x"]], NOW)
+check("ficha del mismo grupo: resumen y recursos", inside.includes("Summary: Objetivo: migrar") && inside.includes("acmeco/pgsql") && inside.includes("Hints given: 1"))
 const self = A.renderSessionCard(card, { rootID: "ses_b", project: "cliente-x" }, [], NOW)
 check("la propia ficha: completa", self.includes("Summary: Objetivo: migrar"))
 

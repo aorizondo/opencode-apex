@@ -1,3 +1,5 @@
+> Internal history of the 2.0 plan, not user documentation. Built; kept only as a record.
+
 # Roadmap 2.0.0: common phase 0 and phase order
 
 Status: **design, no code** (2026-12-08). It consolidates the phase 0 items that were repeated
@@ -27,7 +29,7 @@ What is missing for 2.0.0 to be a complete, clean delivery. None of it is in 1.6
 
 ## Scope of 2.0.0 (provisional, review 2026-12-10)
 
-Split of what remains, pending Antonio's confirmation:
+Split of what remains, pending the maintainer's confirmation:
 
 | Pending for 2.0.0 (full delivery) | Can wait for a 2.x |
 |---|---|
@@ -196,4 +198,4 @@ costs a turn) or accept the wait; how the TUI shows it is pending a look (#10).
   external_directory).
 - **2026-12-08 (night)**: isolated test bench in `/tmp/apex-f0` (OpenCode 2.4.5 + probe plugin) and two
   rounds of verdicts: resolved 1–6, 9, 15, 17, 18 and 20; partial 7, 10, 11, 14 and 19; 8, 12, 13, 16 and
-  the visual 21–23 remain (the visuals and the spend on `acp` need Antonio).
+  the visual 21–23 remain (the visuals and the spend on `acp` need the maintainer).

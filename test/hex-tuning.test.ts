@@ -21,17 +21,17 @@ const check = (name: string, ok: boolean, detail = "") => {
     console.log(`  ✗ ${name}${detail ? ` — ${detail}` : ""}`)
   }
 }
-const KNOWN: [string, string][] = [["solverius", "Solverius"], ["bifrost", "Bifrost"]]
+const KNOWN: [string, string][] = [["acmeco", "Acmeco"], ["bifrost", "Bifrost"]]
 const roots: string[] = []
 const mk = (o: Parameters<typeof world>[0] = {}) => {
   const w = world({ known: KNOWN, ...o })
   roots.push(w.root)
   return w
 }
-/** Five recordings where Hex writes "solverious" for Solverius, and three that do not mention it. */
+/** Five recordings where Hex writes "acmeko" for Acmeco, and three that do not mention it. */
 const fill = (w: ReturnType<typeof mk>, failures = 5, stubborn: string[] = []) => {
-  const says = ["abre el panel de Solverius ahora", "entra en Solverius y revisa el despliegue", "check the Solverius dashboard before lunch", "mañana hablamos de Solverius con calma", "the Solverius billing page is slow today"]
-  for (const say of says.slice(0, failures)) w.addClip({ say, hear: { Solverius: "solverious" }, stubborn })
+  const says = ["abre el panel de Acmeco ahora", "entra en Acmeco y revisa el despliegue", "check the Acmeco dashboard before lunch", "mañana hablamos de Acmeco con calma", "the Acmeco billing page is slow today"]
+  for (const say of says.slice(0, failures)) w.addClip({ say, hear: { Acmeco: "acmeko" }, stubborn })
   for (const say of ["revisa el correo de la tarde", "please update the readme before friday", "el tren sale a las siete"]) w.addClip({ say })
 }
 const vocabText = (w: ReturnType<typeof mk>) => JSON.stringify(w.fake().vocab)
@@ -39,7 +39,7 @@ const vocabText = (w: ReturnType<typeof mk>) => JSON.stringify(w.fake().vocab)
 try {
   console.log("\n## Nothing chosen, nothing happens")
   {
-    const w = mk({ ask: proposing("Solverius", ["solverious"]) })
+    const w = mk({ ask: proposing("Acmeco", ["acmeko"]) })
     fill(w)
     w.config.transcriber = ""
     const text = await w.controller.run("command")
@@ -50,7 +50,7 @@ try {
 
   console.log("\n## Supervised: a proposal waits, nothing changes until the person approves")
   {
-    const w = mk({ ask: proposing("Solverius", ["solverious"]) })
+    const w = mk({ ask: proposing("Acmeco", ["acmeko"]) })
     fill(w)
     const before = vocabText(w)
     const text = await w.controller.run("command")
@@ -59,18 +59,18 @@ try {
     check("Hex's vocabulary is exactly as it was (the trial put it back)", vocabText(w) === before)
     check("the crash snapshot is gone", !existsSync(restoreFile(w.dir)))
     check("the trial changed Hex only through add and remove", w.fake().calls.length > 0 && w.fake().calls.every((c) => /^(add|remove) /.test(c)))
-    check("evidence has counts and words, no sentence", /“solverious” for Solverius in 5 recordings/.test(list[0]!.evidence) && !/panel|despliegue|dashboard/.test(list[0]!.evidence + list[0]!.diff))
+    check("evidence has counts and words, no sentence", /“acmeko” for Acmeco in 5 recordings/.test(list[0]!.evidence) && !/panel|despliegue|dashboard/.test(list[0]!.evidence + list[0]!.diff))
     check("the second transcriber saw each clip once", w.secondCalls.length === 8)
     const again = await w.controller.run("command")
     check("a second pass asks the transcriber for nothing new", w.secondCalls.length === 8, again)
     check("and does not propose it twice", readProposals(w.proposals).filter((p) => p.kind === "hex").length === 1)
-    check("the agent saw word pairs, not sentences", w.asked.length >= 1 && /solverious/.test(w.asked[0]!) && !/panel|despliegue|dashboard|correo/.test(w.asked[0]!))
+    check("the agent saw word pairs, not sentences", w.asked.length >= 1 && /acmeko/.test(w.asked[0]!) && !/panel|despliegue|dashboard|correo/.test(w.asked[0]!))
     // Approve
     registerProposalAdapter("hex", hexAdapter(() => ({ dir: w.dir, hex: w.hex, now: w.clock })))
     const out = await w.controller.approve("1")
     check("approve applies it", /applied/.test(out), out)
-    const entry = w.fake().vocab.find((e) => e.term === "Solverius")
-    check("Hex now has the term with the spelling", entry?.sounds_like?.includes("solverious") === true)
+    const entry = w.fake().vocab.find((e) => e.term === "Acmeco")
+    check("Hex now has the term with the spelling", entry?.sounds_like?.includes("acmeko") === true)
     check("the learned list and a backup are kept", readState(w.dir).learned.length === 1 && readState(w.dir).backups.length === 1)
     // Undo
     const undone = await w.controller.undo()
@@ -83,12 +83,12 @@ try {
 
   console.log("\n## Unsupervised: applies what passes, undoes it if the figures drop")
   {
-    const w = mk({ mode: "unsupervised", ask: proposing("Solverius", ["solverious"]) })
+    const w = mk({ mode: "unsupervised", ask: proposing("Acmeco", ["acmeko"]) })
     fill(w)
     await w.controller.run("command")
     const proposal = readProposals(w.proposals).find((p) => p.kind === "hex")
     check("applied at once, recorded as applied", proposal?.status === "applied" && proposal.mode === "unattended")
-    check("Hex has the term", w.fake().vocab.some((e) => e.term === "Solverius"))
+    check("Hex has the term", w.fake().vocab.some((e) => e.term === "Acmeco"))
     // The figures drop afterwards: many new recordings with more wrong words than before.
     const state = readState(w.dir)
     const learnedAt = state.learned[0]!.at
@@ -100,21 +100,21 @@ try {
     })
     w.advance(2 * 3_600_000)
     const text = await w.controller.run("command")
-    check("undone because the figures dropped", /undone because the figures dropped/.test(text) && !w.fake().vocab.some((e) => e.term === "Solverius"), text)
+    check("undone because the figures dropped", /undone because the figures dropped/.test(text) && !w.fake().vocab.some((e) => e.term === "Acmeco"), text)
     check("marked undone and never again", readState(w.dir).learned[0]!.undoneAt !== undefined && readState(w.dir).rejected.length === 1)
   }
 
   console.log("\n## Minimum failures and known terms")
   {
-    const w = mk({ ask: proposing("Solverius", ["solverious"]) })
+    const w = mk({ ask: proposing("Acmeco", ["acmeko"]) })
     fill(w, 2)
     await w.controller.run("command")
     check("2 failures: not enough (default 3)", readProposals(w.proposals).length === 0 && w.asked.length === 0)
-    const configurable = mk({ ask: proposing("Solverius", ["solverious"]), minFailures: 2 })
+    const configurable = mk({ ask: proposing("Acmeco", ["acmeko"]), minFailures: 2 })
     fill(configurable, 2)
     await configurable.controller.run("command")
     check("minFailures is configurable", readProposals(configurable.proposals).length === 1)
-    const u = world({ known: [], ask: proposing("Solverius", ["solverious"]) })
+    const u = world({ known: [], ask: proposing("Acmeco", ["acmeko"]) })
     roots.push(u.root)
     fill(u as any)
     await u.controller.run("command")
@@ -127,7 +127,7 @@ try {
     fill(w)
     const text = await w.controller.run("command")
     check("a pair that is not in the figures is refused", readProposals(w.proposals).length === 0 && /not in the figures/.test(text), text)
-    const bad = mk({ ask: async () => "I think you should add Solverius" })
+    const bad = mk({ ask: async () => "I think you should add Acmeco" })
     fill(bad)
     const t2 = await bad.controller.run("command")
     check("an unreadable answer waits for the next pass", /did not answer/.test(t2) && readProposals(bad.proposals).length === 0)
@@ -153,12 +153,12 @@ try {
 
   console.log("\n## Broken references are dropped")
   {
-    const w = mk({ ask: proposing("Solverius", ["solverious"]) })
+    const w = mk({ ask: proposing("Acmeco", ["acmeko"]) })
     fill(w)
     // The second transcriber cuts words at the accent, loops, and invents sentences.
-    w.setSecond(1, { kind: "text", text: "abre el pan de Solverius ahora y tambi qu pas con la configuraci de hoy" })
-    w.setSecond(2, { kind: "text", text: "entra entra entra entra entra en Solverius" })
-    w.setSecond(3, { kind: "text", text: "check the Solverius dashboard before lunch and then we will talk about the quarterly plan of the whole department in great detail tomorrow" })
+    w.setSecond(1, { kind: "text", text: "abre el pan de Acmeco ahora y tambi qu pas con la configuraci de hoy" })
+    w.setSecond(2, { kind: "text", text: "entra entra entra entra entra en Acmeco" })
+    w.setSecond(3, { kind: "text", text: "check the Acmeco dashboard before lunch and then we will talk about the quarterly plan of the whole department in great detail tomorrow" })
     await w.controller.run("command")
     const clips = Object.values(readState(w.dir).clips)
     check("cut, looping and invented references are marked broken", clips.filter((c) => c.status === "broken").length >= 2, JSON.stringify(clips.map((c) => c.note)))
@@ -168,7 +168,7 @@ try {
 
   console.log("\n## Quota: only that model rests, then it goes on")
   {
-    const w = mk({ ask: proposing("Solverius", ["solverious"]) })
+    const w = mk({ ask: proposing("Acmeco", ["acmeko"]) })
     fill(w)
     w.setSecond(4, { kind: "limit", retryAfterMs: 5 * 60_000 })
     const first = await w.controller.run("command")
@@ -184,14 +184,14 @@ try {
     check("another model is not paused", w.secondCalls.length > calls)
     w.config.transcriber = "groq/whisper-large-v3"
     w.advance(5 * 60_000 + 1)
-    w.setSecond(4, { kind: "text", text: "mañana hablamos de Solverius con calma" })
+    w.setSecond(4, { kind: "text", text: "mañana hablamos de Acmeco con calma" })
     await w.controller.run("command")
     check("later it goes on and nothing is lost", Object.values(readState(w.dir).clips).every((c) => c.status !== "queued"))
   }
 
   console.log("\n## Budgets, battery, one at a time")
   {
-    const w = mk({ ask: proposing("Solverius", ["solverious"]), perHour: 1 })
+    const w = mk({ ask: proposing("Acmeco", ["acmeko"]), perHour: 1 })
     fill(w)
     const text = await w.controller.run("command")
     check("the hour budget (10 s minimum per request) stops it", w.secondCalls.length === 6 && /hour budget/.test(text), `${w.secondCalls.length} ${text}`)
@@ -258,7 +258,7 @@ try {
   {
     const full = Array.from({ length: 128 }, (_, i) => ({ term: `Term${String(i).padStart(3, "0")}` }))
     const mine = (w: ReturnType<typeof mk>) => w.fake().vocab.map((e) => e.term)
-    const w = mk({ vocab: full, ask: proposing("Solverius", ["solverious"]) })
+    const w = mk({ vocab: full, ask: proposing("Acmeco", ["acmeko"]) })
     fill(w)
     const before = vocabText(w)
     await w.controller.run("command")
@@ -268,34 +268,34 @@ try {
     registerProposalAdapter("hex", hexAdapter(() => ({ dir: w.dir, hex: w.hex, now: w.clock })))
     await w.controller.approve("1")
     const after = mine(w)
-    check("approved: still 128, the new term is among the first 128", after.length === 128 && after.indexOf("Solverius") >= 0 && after.indexOf("Solverius") < 128, String(after.length))
-    check("the other terms keep their order", after.filter((t) => t !== "Solverius").join() === mine({ fake: () => ({ vocab: full }) } as any).filter((t) => after.includes(t)).join())
+    check("approved: still 128, the new term is among the first 128", after.length === 128 && after.indexOf("Acmeco") >= 0 && after.indexOf("Acmeco") < 128, String(after.length))
+    check("the other terms keep their order", after.filter((t) => t !== "Acmeco").join() === mine({ fake: () => ({ vocab: full }) } as any).filter((t) => after.includes(t)).join())
     await w.controller.undo()
     check("undo brings the replaced term back where it was", vocabText(w) === before)
     registerProposalAdapter("hex", undefined)
     // Unsupervised never takes a term of the person's.
-    const u = mk({ vocab: full, mode: "unsupervised", ask: proposing("Solverius", ["solverious"]) })
+    const u = mk({ vocab: full, mode: "unsupervised", ask: proposing("Acmeco", ["acmeko"]) })
     fill(u)
     await u.controller.run("command")
     const pu = readProposals(u.proposals).find((x) => x.kind === "hex")
-    check("unsupervised: the person's term needs their yes (a proposal, not applied)", pu?.status === "pending" && !u.fake().vocab.some((e) => e.term === "Solverius"))
+    check("unsupervised: the person's term needs their yes (a proposal, not applied)", pu?.status === "pending" && !u.fake().vocab.some((e) => e.term === "Acmeco"))
     // A term apex added itself may make room without asking.
-    const own = mk({ vocab: full.slice(0, 127).concat([{ term: "Apexterm" }]), mode: "unsupervised", ask: proposing("Solverius", ["solverious"]) })
+    const own = mk({ vocab: full.slice(0, 127).concat([{ term: "Apexterm" }]), mode: "unsupervised", ask: proposing("Acmeco", ["acmeko"]) })
     fill(own)
     changeState(own.dir, (s) => void s.owned.push("apexterm"))
     await own.controller.run("command")
     const po = readProposals(own.proposals).find((x) => x.kind === "hex")
-    check("unsupervised: the term apex added is replaced by itself", po?.status === "applied" && !own.fake().vocab.some((e) => e.term === "Apexterm") && own.fake().vocab.some((e) => e.term === "Solverius"), po?.evidence)
+    check("unsupervised: the term apex added is replaced by itself", po?.status === "applied" && !own.fake().vocab.some((e) => e.term === "Apexterm") && own.fake().vocab.some((e) => e.term === "Acmeco"), po?.evidence)
   }
 
   console.log("\n## A known term only gains a spelling (no slot used)")
   {
-    const w = mk({ vocab: [{ term: "Solverius" }, { term: "Zeta" }], ask: proposing("Solverius", ["solverious"]) })
-    fill(w, 5, ["Solverius"])
+    const w = mk({ vocab: [{ term: "Acmeco" }, { term: "Zeta" }], ask: proposing("Acmeco", ["acmeko"]) })
+    fill(w, 5, ["Acmeco"])
     await w.controller.run("command")
     registerProposalAdapter("hex", hexAdapter(() => ({ dir: w.dir, hex: w.hex, now: w.clock })))
     await w.controller.approve("1")
-    check("same two terms, one new spelling", w.fake().vocab.length === 2 && w.fake().vocab[0]!.sounds_like?.join() === "solverious")
+    check("same two terms, one new spelling", w.fake().vocab.length === 2 && w.fake().vocab[0]!.sounds_like?.join() === "acmeko")
     await w.controller.undo()
     check("undo takes the spelling out again", w.fake().vocab[0]!.sounds_like === undefined || w.fake().vocab[0]!.sounds_like!.length === 0)
     registerProposalAdapter("hex", undefined)
@@ -303,7 +303,7 @@ try {
 
   console.log("\n## Privacy and files")
   {
-    const w = mk({ ask: proposing("Solverius", ["solverious"]) })
+    const w = mk({ ask: proposing("Acmeco", ["acmeko"]) })
     fill(w)
     await w.controller.run("command")
     const mode = (f: string) => statSync(f).mode & 0o777

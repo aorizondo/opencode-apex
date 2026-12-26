@@ -30,15 +30,15 @@ const valuesOf = (draft: { fields: unknown[] }) => fieldOf(draft).options.map((o
 
 // --- Formulario del choque -----------------------------------------------------------
 const clash = advisorForms.clashDraft(
-  [{ rootID: "ses_other", title: "Migrar pgsql", resource: "solverius/pgsql", minutesAgo: 2 }],
-  ["solverius/pgsql"],
+  [{ rootID: "ses_other", title: "Migrar pgsql", resource: "acmeco/pgsql", minutesAgo: 2 }],
+  ["acmeco/pgsql"],
 )
 check("choque: una pregunta de elección única", clash.fields.length === 1 && fieldOf(clash).type === "string")
 check("choque: opciones continuar, esperar y ver la ficha", JSON.stringify(valuesOf(clash)) === JSON.stringify(["continue", "wait", "card"]))
 check("choque: la pregunta es obligatoria", fieldOf(clash).required === true)
 check("choque: el título nombra la otra sesión", clash.title.includes("Migrar pgsql"), clash.title)
 const clashText = JSON.stringify(clash)
-check("choque: la descripción lleva el recurso y los minutos", clashText.includes("solverius/pgsql changed 2 min ago"), clashText)
+check("choque: la descripción lleva el recurso y los minutos", clashText.includes("acmeco/pgsql changed 2 min ago"), clashText)
 const redacted = advisorForms.clashDraft(
   [{ rootID: "ses_other", title: "token-secreto-abc", resource: "x", minutesAgo: 0 }],
   ["x"],
@@ -59,8 +59,8 @@ check("respuesta: opción desconocida rechazada", advisorForms.parseChoice({ cho
 check("respuesta: sin el campo rechazada", advisorForms.parseChoice({}, ["wait"]) === null)
 check("respuesta: no objeto rechazada", advisorForms.parseChoice("wait", ["wait"]) === null)
 
-const clashWait = advisorForms.clashNotice("wait", "solverius/pgsql")
-check("aviso choque: la persona y el modelo ven los recursos", clashWait.person.includes("solverius/pgsql") && clashWait.model.includes("hold writes"))
+const clashWait = advisorForms.clashNotice("wait", "acmeco/pgsql")
+check("aviso choque: la persona y el modelo ven los recursos", clashWait.person.includes("acmeco/pgsql") && clashWait.model.includes("hold writes"))
 check("aviso choque: ver la ficha usa la ficha escrita", advisorForms.clashNotice("card", "x", "Card ses_other").person === "Card ses_other")
 check("aviso choque: ficha vacía tiene texto de respaldo", advisorForms.clashNotice("card", "x", "").person.length > 0)
 const breakerOff = advisorForms.breakerNotice("off", "12:10")
@@ -76,7 +76,7 @@ const parcel = forms.addForm(undefined, {
   createdAt: NOW,
   state: "pending",
   offered: ["ses_other"],
-  detail: "solverius/pgsql",
+  detail: "acmeco/pgsql",
 })
 check("ficha: hay un choque pendiente", advisorForms.hasPendingKind(parcel, forms.CLASH_KIND))
 check("ficha: no hay cortacircuitos pendiente", !advisorForms.hasPendingKind(parcel, forms.BREAKER_KIND))
