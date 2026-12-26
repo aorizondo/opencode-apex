@@ -68,7 +68,7 @@ console.log("plan.view carries the check")
 console.log("setting")
 {
   const entry = settingEntry("plan.bar")
-  check("plan.bar is a described boolean, off by default, not sensitive", entry?.type === "boolean" && entry.default === false && !entry.sensitive, entry)
+  check("plan.bar is a described boolean, on by default since 2.5.0-beta.1, not sensitive", entry?.type === "boolean" && entry.default === true && !entry.sensitive, entry)
 }
 
 console.log(`\n${passed} ✓ · ${failed} ✗`)

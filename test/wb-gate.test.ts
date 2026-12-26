@@ -43,9 +43,12 @@ const METHODS = [
 
 console.log("switch")
 const offPath = join(root, "off.jsonc")
-writeFileSync(offPath, "{}")
+writeFileSync(offPath, JSON.stringify({ workbench: { enabled: false } }))
 const offConfig = await loadConfig(offPath)
-check("default config: workbench.enabled is false", offConfig.workbench.enabled === false && workbenchInstance(offConfig).enabled() === false)
+check("workbench.enabled: false is off", offConfig.workbench.enabled === false && workbenchInstance(offConfig).enabled() === false)
+const defaultPath = join(root, "default.jsonc")
+writeFileSync(defaultPath, "{}")
+check("default config: workbench.enabled is true (2.5.0-beta.1; it was false)", (await loadConfig(defaultPath)).workbench.enabled === true)
 const onPath = join(root, "on.jsonc")
 writeFileSync(onPath, JSON.stringify({ workbench: { enabled: true } }))
 const onConfig = await loadConfig(onPath)
@@ -87,7 +90,7 @@ console.log("watcher")
 {
   // With the switch off, registerMaintenance returns before it touches the plugin context: an empty context would throw
   // if the gate were missing (ctx.event.subscribe).
-  const config = { stuck: { mode: "shadow" } } as never
+  const config = { stuck: { mode: "shadow", standalone: false } } as never
   let started = true
   try {
     await Effect.runPromise(registerMaintenance({} as never, config, () => false).pipe(Effect.scoped))

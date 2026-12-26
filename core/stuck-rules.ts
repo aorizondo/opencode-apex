@@ -96,7 +96,7 @@ export interface StuckOptions {
 }
 
 export const DEFAULT_STUCK_OPTIONS: StuckOptions = {
-  mode: "shadow",
+  mode: "unattended",
   busyWarnMin: 10,
   busyActMin: 20,
   jobSilentMin: 30,
@@ -118,10 +118,10 @@ export const DEFAULT_STUCK_OPTIONS: StuckOptions = {
   personQuietMin: 5,
   childMaxActionsPerHour: 2,
   childMaxActionsPerHourAll: 6,
-  gate: "earned",
+  gate: "open",
   gateWindowHours: 24,
   gateCloseAtFalsePositives: 2,
-  standalone: false,
+  standalone: true,
 }
 
 /** unattended rung 3 (job.cancel quiet) waits this long in silence, whatever `jobSilentMin` says (WORKBENCH §2). */

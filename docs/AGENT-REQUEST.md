@@ -7,11 +7,11 @@ drops them, so the values never reach the model provider
 
 ## Turn it on or off
 
-Off by default: turn it on with `modules.agentRequest`. Even on, it does nothing until an agent has a `request`. Leave it off
-once your OpenCode sends the agent's request itself. (Running both is harmless: headers and body come out the same.)
+On by default: `modules.agentRequest`. It does nothing until an agent has a `request`. Set it to `false` once your
+OpenCode sends the agent's request itself. (Running both is harmless: headers and body come out the same.)
 
 ```jsonc
-{ "modules": { "agentRequest": true } }
+{ "modules": { "agentRequest": false } }
 ```
 
 The key is not sensitive: any config layer can set it (see [CONFIG.md](CONFIG.md)).

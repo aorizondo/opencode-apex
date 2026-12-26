@@ -7,14 +7,14 @@ prompt, append to it, or change its permissions. Nothing is locked.
 
 ## Turn it on or off
 
-There is nothing to switch on for the prompts and models: the defaults apply once apex is installed. Only the careful swarm permissions are opt-in.
+There is nothing to switch on: the defaults apply once apex is installed.
 
 - Prompt text you add (`agents.<id>.promptAppend`, `swarm.house`) is **unset** by default.
-- The careful permissions of the swarm agents come from `swarm.safeDefaults`, **off** by default. Turn it on with
-  `"swarm": { "safeDefaults": true }`: swarm agents then ask before `external_directory`, destructive shell commands and MCP
-  tools that write. It also fills advisor `timeoutMs` (45000), `conversationMessages` (5), `actions` and
-  `swarm.strictLanes`, only for the keys you did not set. A rule of yours aimed at the thing (`"rm -rf node_modules": "allow"`)
-  wins over it; a blanket `shell: allow` does not. The key is global-only (see
+- The careful permissions of the swarm agents come from `swarm.safeDefaults`, **on** by default: swarm agents ask before
+  `external_directory`, destructive shell commands and MCP tools that write. It also fills advisor `timeoutMs` (45000),
+  `conversationMessages` (5), `actions` and `swarm.strictLanes`, only for the keys you did not set. A rule of yours aimed at
+  the thing (`"rm -rf node_modules": "allow"`) wins over it; a blanket `shell: allow` does not.
+  `"swarm": { "safeDefaults": false }` turns it off. The key is global-only (see
   [CONFIG.md](CONFIG.md#sensitive-keys-global-sources-only)). More in [SWARM.md](SWARM.md).
 
 ## Example

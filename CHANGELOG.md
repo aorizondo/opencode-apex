@@ -5,6 +5,65 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.5.0-beta.5] — 2026-12-26
+
+With everything of 2.4.41: the interface review (languages, texts, narrow windows) and the fix of the settings page that could stop with "failed to render".
+
+## [2.5.0-beta.4] — 2026-12-26
+
+With everything of 2.4.39 and 2.4.40.
+
+### Docs
+- README rewritten (English and Spanish), with screenshots; new AGENTS.md, SECURITY.md, `docs/README.md` (index by task) and `docs/GRANTS.md`. Every page of `docs/` was checked against the code and cut to what is true now; `docs/CONFIG.md` lists every setting with its default, generated from the schema (`bun scripts/docs-config.ts --write`). New tests check that reference, the links and the JSON examples.
+- `engines.opencode` is `>=2.6.0`, the oldest version CI typechecks against; `docs/COMPAT.md` says the same.
+- Examples in tests and comments use invented names.
+
+## [2.5.0-beta.3] — 2026-12-25
+
+With everything of 2.4.37 (a smarter call) and 2.4.38 (Hex learns your vocabulary; off by default, as it sends dictations to the transcription model you choose).
+
+## [2.5.0-beta.2] — 2026-12-25
+
+With everything of 2.4.35 and 2.4.36.
+
+### Changed (new defaults)
+- **`modules.agentRequest` on**: the headers and body you set per agent (`agents.<id>.request`) reach the provider without turning anything on. It does nothing when no agent has a `request`, and no harm when OpenCode sends them itself. Back to 2.4: `modules.agentRequest: false`.
+- **`voice.call.model` is empty** (it was `openai/gpt-realtime-2.1`): the call button appears once you choose a voice model, and the microphone
+  never goes to a provider you did not pick. If you used the old default, set `"model": "openai/gpt-realtime-2.1"`.
+
+### Fixed
+- The Desktop settings page showed `modules.ui` and `modules.idleCompact` as off by default, as in 2.4. Its list of modules that are on is now checked against the code by a test.
+
+## [2.5.0-beta.1] — 2026-12-25
+
+First beta of 2.5: installing the plugin is enough. What was built opt-in during 2.4.x is on by default, with no extra settings. A key you wrote keeps your value. [docs/MIGRATION-2.5.md](docs/MIGRATION-2.5.md) has the table, how to go back to 2.4 for each item and one block that restores all of it; [docs/design/DEFAULTS-2.5.md](docs/design/DEFAULTS-2.5.md) has every key with its cost and why it is on or off. Published to npm as `next`.
+
+### Changed (new defaults)
+- **The stuck-agent watcher acts.** `maintenance.stuck.mode` `unattended` (was `shadow`), `gate` `open` (was `earned`), `standalone` `true` (was `false`): it runs without the workbench switch, acts on rungs 1 to 3 and closes itself after 2 false positives in 24 hours.
+- **Workbench on** (`workbench.enabled`) and **`modules.ui` on**. Voice, embeddings and unattended proposals keep their own options.
+- **Agent safe defaults** (`swarm.safeDefaults`), **compaction agent on the fast tier** (`swarm.compactionAgent`) and **fan-out** (`swarm.fanout.enabled`: `apex_agent`, `apex_worker`) on.
+- **Idle compaction** on, in `hold` mode (`idleCompact.mode`, was `eager`; sessions of 100k tokens or more).
+- **Memory**: `advisor.learn.nudge.enabled`, `advisor.learn.daily.enabled` and `memory.import.claude.enabled` on.
+- **Plan**: `plan.checks`, `plan.progress`, `plan.todoAlias`, `plan.bar` on.
+- **Shell**: `shell.unbuffer` and `shell.liveOutput.autoOpen` on. **Secrets**: `cred.env.inject` and `redact.source.enabled` on.
+- **`projectConfig.trust` is `ask`** (was `always`): the first time a repository carries apex settings you are asked, and until you accept they do not count. With no way to ask, they do not count.
+- A 2.4 config keeps its meaning where it set one key and left out its companion: `modules.idleCompact: true` without a mode stays `eager`; `swarm.fanout.enabled: true` keeps `apex_llm`; a `maintenance.stuck.mode` set by hand (or `workbench.enabled: false`) keeps `standalone: false`, and a mode set by hand keeps `gate: "earned"`.
+- `swarm.fanout.llm.enabled` is `false` by default (`apex_llm` was never checked live).
+
+### Stays off
+Voice (`voice.*`: nothing chosen is off), model downloads (`advisor.learn.recall.embeddings.mode`), `cred.env.mirror` (plain text), `cred.kdbx.enabled`, `extras.astGrep.enabled`, `modules.memorySync`, `modules.agentRequest`, `workbench.autonomy: "unattended"`, `advisor.learn.autoApply: "wiki"`, `swarm.explore.enabled`, `memory.store: "opencode"`.
+
+### Added
+- One-time news for 2.5.0-beta.1 in the welcome notice and in `/apex-tour news`, three lines: what is on and where to turn it off.
+- Tests for an empty config (a coherent setup), for a 2.4 config with everything off written out, and for one with many keys on (`test/defaults-2-5.test.ts`).
+
+### Fixed
+- **Pre-release versions.** The daemon handshake (`newerVersion`) and the notice (`compareVersions`) now sort `2.5.0-beta.2` after `2.5.0-beta.1` and any beta before `2.5.0`; before, a running beta daemon was never replaced by the next beta or the final release. The publish workflow sends any version with a hyphen to the `next` tag even if the GitHub Release is not marked as a pre-release.
+- With no loaded config the workbench view is off (the schema default is on now), so a caller that registers without a config still starts nothing.
+
+### Notes for the later betas
+Not started: apex managing OpenCode's experimental flags, sharing the memory folder with `home_memory`, removing deprecated keys (`unattendedMinDetections` and `unattendedMaxFalsePositives` only matter with `gate: "earned"` now), AGENTS.md and SECURITY.md, one autonomy setting.
+
 ## [2.4.41] — 2026-12-26
 
 Interface review: everything a person sees now follows OpenCode's language and theme, and reads the same way everywhere. The review and its rules are in `docs/design/UI-REVIEW.md`.

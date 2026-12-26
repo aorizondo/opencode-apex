@@ -98,6 +98,7 @@ export function websocketBase(baseURL: string): string | undefined {
  * live file.
  */
 export function resolveCallTarget(ref: string, config: unknown = readGlobalConfig(), env: NodeJS.ProcessEnv = process.env, home = homedir()): ResolveResult {
+  if (ref.trim() === "") return { ok: false, code: "no-model", error: "choose a voice model in voice.call.model" }
   const slash = ref.indexOf("/")
   if (slash <= 0 || slash === ref.length - 1) return { ok: false, code: "bad-model", error: "voice.call.model must be providerID/modelID" }
   const providerID = ref.slice(0, slash)

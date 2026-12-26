@@ -8,6 +8,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+// 2.5.0-beta.1: the repository trust gate asks by default. This test is about layering, not the gate (project-trust.test.ts has it), so
+// the person's own config (OPENCODE_CONFIG_CONTENT, a trusted source) says "always", as in 2.4.
+const ALWAYS: Record<string, string | undefined> = { OPENCODE_CONFIG_CONTENT: JSON.stringify({ plugins: [{ package: "opencode-apex", options: { projectConfig: { trust: "always" } } }] }) }
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 const { loadApexConfig } = await import(`${APEX}/core/config.ts`)
 const { createSettings } = await import(`${APEX}/core/settings.ts`)
@@ -32,7 +35,7 @@ const realWarn = console.warn
 console.warn = (...args: unknown[]) => void warnings.push(args.map(String).join(" "))
 const ID = "1111222233334444555566667777888899990000"
 let counter = 0
-function makeCase(projectId: string | undefined = ID) {
+function makeCase(projectId: string | undefined = ID, gate = false) {
   const root = join(base, `case-${++counter}`)
   const home = join(root, "home")
   const configDir = join(root, "xdg")
@@ -47,7 +50,7 @@ function makeCase(projectId: string | undefined = ID) {
     projectId,
     home,
     configDir,
-    env: {},
+    env: gate ? {} : ALWAYS,
     systemDir: null,
     storage: { get: async (key: string) => storage.get(key), set: async (key: string, value: unknown) => void storage.set(key, value) },
     schedule: (job: () => Promise<void>) => queue.push(job),
@@ -58,7 +61,7 @@ function makeCase(projectId: string | undefined = ID) {
     flush: async () => {
       for (const job of queue.splice(0)) await job()
     },
-    load: () => loadApexConfig({ projectDir: proj, home, configDir, env: {}, systemDir: null, projectId }),
+    load: () => loadApexConfig({ projectDir: proj, home, configDir, env: gate ? {} : ALWAYS, systemDir: null, projectId }),
   }
 }
 const entry = (options: Record<string, unknown>) => ({ plugins: [{ package: "opencode-apex", options }] })
@@ -90,14 +93,14 @@ console.log("## settings.explain")
 {
   const c = makeCase()
   j(join(c.globalDir, "opencode.json"), entry({ plan: { minSteps: 2, reminderEvery: 6 }, guard: { mode: "report" }, redact: { key: "env:SECRET_KEY_NAME" } }))
-  w(join(c.proj, ".opencode", "apex.jsonc"), `{ "plan": { "minSteps": 5 }, "guard": { "mode": "enforce" }, "modules": { "redact": false }, "shell": { "unbuffer": true } }`)
-  j(c.personal, { shell: { unbuffer: false }, idleCompact: { afterMinutes: 33 } })
+  w(join(c.proj, ".opencode", "apex.jsonc"), `{ "plan": { "minSteps": 5 }, "guard": { "mode": "enforce" }, "modules": { "redact": false }, "shell": { "unbuffer": false } }`)
+  j(c.personal, { shell: { unbuffer: true }, idleCompact: { afterMinutes: 33 } })
   const view = await c.settings.explain()
   const by = (path: string) => view.settings.find((s: { path: string }) => s.path === path)
   check("plan.minSteps: the repository's value wins over global, from the repository file", by("plan.minSteps")?.value === 5 && by("plan.minSteps")?.layer === "repository .opencode/apex.jsonc")
   check("idleCompact.afterMinutes: from the personal file", by("idleCompact.afterMinutes")?.value === 33 && by("idleCompact.afterMinutes")?.layer === "personal project file")
   check("a key set to its default is not listed (plan.reminderEvery = 6)", by("plan.reminderEvery") === undefined)
-  check("shell.unbuffer: the personal file (false = default) is not listed", by("shell.unbuffer") === undefined)
+  check("shell.unbuffer: the personal file (true = default since 2.5.0-beta.1) is not listed", by("shell.unbuffer") === undefined)
   check("a sensitive key is listed with its layer and NO value", by("guard.mode")?.hidden === true && by("guard.mode")?.value === undefined && by("guard.mode")?.layer === "global opencode.json plugin options")
   check("a secret key is hidden too", by("redact.key")?.hidden === true && !JSON.stringify(view).includes("SECRET_KEY_NAME"))
   check("the repository's sensitive keys are reported as ignored, with the reason, no values", view.ignored.some((i: { path?: string; reason: string }) => i.path === "modules.redact" && /never from a repository/.test(i.reason)) && view.ignored.some((i: { path?: string }) => i.path === "guard.mode"))
@@ -109,7 +112,7 @@ console.log("## settings.explain")
 
 console.log("  -- the trust gate shows in explain")
 {
-  const c = makeCase()
+  const c = makeCase(ID, true)
   j(join(c.globalDir, "opencode.json"), entry({ projectConfig: { trust: "ask" } }))
   w(join(c.proj, ".opencode", "apex.jsonc"), `{ "plan": { "minSteps": 5 } }`)
   const view = await c.settings.explain()

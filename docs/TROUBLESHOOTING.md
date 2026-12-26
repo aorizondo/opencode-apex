@@ -53,6 +53,8 @@ If that does not work (an older OpenCode, or a spec that is not a plain package 
 2. Delete the cached copy: `rm -rf ~/.cache/opencode/npm/opencode-apex@*`.
 3. Start OpenCode again. The first time a directory is used, it installs apex again (a few seconds).
 
+More on versions and release channels: [MIGRATION-2.5.md](MIGRATION-2.5.md#beta-channel).
+
 ## RPC calls fail
 
 apex's RPC methods are HTTP endpoints of the OpenCode server:
@@ -65,7 +67,7 @@ Content-Type: application/json
 {"input": { … }}
 ```
 
-The `apex_callback_endpoint` tool prints the exact URLs for the current project and says where the password is stored. The settings and workbench methods live in the `apex-ui` namespace and exist only with `modules.ui` (off by default: set `"modules": { "ui": true }`).
+The `apex_callback_endpoint` tool prints the exact URLs for the current project and says where the password is stored. The settings and workbench methods live in the `apex-ui` namespace and exist only with `modules.ui`.
 
 | Response | Cause | Fix |
 | --- | --- | --- |
@@ -114,7 +116,7 @@ Scripts should use generous timeouts and retry with backoff on that first call.
 
 1. Run `/apex-config`: it lists the layers apex read, every non-default setting with the layer it came from, what was ignored and why, and whether files changed since apex loaded. Layers and order: [CONFIG.md](CONFIG.md#where-apex-reads-settings-from).
 2. **A key you set in a repository does nothing.** Keys that weaken protection or spend money (`guard`, `advisor`, `cred`, `redact`, `swarm.fanout`, the voice models…) count only from your global config or your personal file; a repository that sets one is warned about and ignored ([CONFIG.md](CONFIG.md#sensitive-keys-global-sources-only)).
-3. **None of a repository's apex settings count.** By default (`projectConfig.trust` is `"always"`) a repository's non-sensitive settings count at once. If you set `"ask"`, the first time a repository brings apex settings you are asked, and until you accept they do not count; with nobody to ask (headless) they do not count at all. An accepted answer applies at the next load ([CONFIG.md](CONFIG.md#repository-trust)).
+3. **None of a repository's apex settings count.** `projectConfig.trust` is `"ask"` by default: the first time a repository brings apex settings you are asked, and until you accept they do not count. With nobody to ask (headless) they do not count at all. An accepted answer applies at the next load ([CONFIG.md](CONFIG.md#repository-trust)).
 4. **When it loads.** Saving `opencode.json` reloads apex by itself. `apex.jsonc` files (repository and personal) are not watched: run `opencode reload`. `modules.redact` and `modules.endpoints` need `opencode service restart`. Closing the window does not restart the service.
 5. **A module switch goes in `modules` only**: `"modules": { "guard": true }`.
 6. **An invalid value.** apex logs `[apex] config invalid (…): <layer> ignored` and drops the layer that broke validation. If even the trusted layers are invalid it logs `defaults used`. A file OpenCode cannot parse is skipped with `[apex] config <label> invalid` or `opencode config invalid`.
@@ -126,7 +128,6 @@ The paths and the phone form are explained in [CRED.md](CRED.md#which-client-ans
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| The Desktop dialog never appears | `modules.ui` is off (default) | Set `"modules": { "ui": true }`, or answer in the TUI or on the phone. |
 | The Desktop dialog is missing after apex's `gui/` files changed | The plugin's trust is a hash of its files; a changed plugin is not trusted yet | Reload, then approve the plugin in Settings › Extensions › Plugins ([CRED.md](CRED.md#desktop-dialog)). |
 | The tool answers `no-ui` | `cred.mobile.enabled` is `false` and no Desktop or TUI claimed the request, or `modules.ui` is off | Turn it on, or open the Desktop app or the TUI. |
 | The tool answers `no-tunnel` | Entry and show need the tunnel for the one-time page | Run `apex_tunnel` once. Approvals still work with the phone form. |

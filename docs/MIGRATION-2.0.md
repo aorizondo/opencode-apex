@@ -18,7 +18,7 @@ Coming from apex 1.6: what to check. If you accept the new defaults, nothing nee
 | A wake note and its turn leave the model context once they end | `"notes": { "ephemeral": false }` |
 | `advisor.feed.maxPermissionChars` is `1500` (was `3000`) | `"advisor": { "feed": { "maxPermissionChars": 3000 } }` |
 | `advisor.conversationMessages` is `4` (was `10`) | `"advisor": { "conversationMessages": 10 }` |
-| The memory nudge (off by default; `advisor.learn.nudge.enabled`) used 15 turns, 20 tool calls, 30 minutes; it now uses 60, 400 and 240 | `"advisor": { "learn": { "nudge": { "enabled": true, "maxTurns": 15, "maxToolCalls": 20, "cooldownMinutes": 30 } } }` |
+| The memory nudge used 15 turns, 20 tool calls, 30 minutes; it now uses 60, 400 and 240 | `"advisor": { "learn": { "nudge": { "maxTurns": 15, "maxToolCalls": 20, "cooldownMinutes": 30 } } }` |
 | `advisor.librarian.rotateAfterPasses` is `20` | `"advisor": { "librarian": { "rotateAfterPasses": 0 } }` (never rotate) |
 | `modules.plan` is on (was off) | `"modules": { "plan": false }` |
 

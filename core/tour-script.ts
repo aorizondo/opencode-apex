@@ -36,20 +36,21 @@ const STEPS: Record<(typeof TOUR_STEPS)[number], string> = {
 
   credentials: `**credentials**: explain that a secret can be typed in a form the agent never sees and used through a local proxy (\`apex_cred_*\`, skill \`apex-credentials\`). Do not ask for a real secret in chat.`,
 
-  news: `**news**, apex 2.0 to 2.4. Show what the person's setup lacks first (\`apex_stats\` → \`modules\`); at most 5 lines per area; "opt-in" means off until they turn it on:
+  news: `**news**, apex 2.0 to 2.5. Show what the person's setup lacks first (\`apex_stats\` → \`modules\`); at most 5 lines per area; "opt-in" means off until they turn it on, and everything marked "on since 2.5" is on unless they turned it off (docs/MIGRATION-2.5.md):
+  - 2.5.0-beta.1, on by default: the stuck-agent watcher acts (\`maintenance.stuck.mode\`), workbench, \`swarm.safeDefaults\`, \`swarm.fanout\`, \`swarm.compactionAgent\`, idle compaction in hold mode, memory nudge, daily pass, Claude memory import, plan checks/progress/todowrite alias/bar, live shell output, \`cred.env.inject\`, \`redact.source.enabled\`; \`projectConfig.trust\` asks before a repository's settings count. Still off: voice, model downloads, \`cred.env.mirror\`, \`apex_llm\`, the .kdbx file, memory sync.
   - Defaults that changed in 2.0 to 2.2: \`plan\` on (\`modules.plan\`); the daemon starts on first use; lessons reach the wiki without approval when clean (\`advisor.learn.autoApply\`: \`off\`, \`quoted\`, \`wiki\`); wiki recall on, one \`[apex · recall]\` message and nothing when no entry matches; \`guard\` on, enforce mode since 2.1 (\`/apex-guard\`).
-  - Credentials (2.1, phone since 2.3): \`apex_cred_*\`, a KeePass file only apex writes, approvals in Desktop, TUI or the phone. Opt-in: \`cred.kdbx.enabled\`, \`cred.env.inject\` (secrets into shell commands, values hidden), \`cred.env.mirror\` (plain text in OpenCode's database: read docs/CRED.md first).
+  - Credentials (2.1, phone since 2.3): \`apex_cred_*\`, a KeePass file only apex writes, approvals in Desktop, TUI or the phone. Opt-in: \`cred.kdbx.enabled\`, \`cred.env.mirror\` (plain text in OpenCode's database: read docs/CRED.md first); \`cred.env.inject\` (secrets into shell commands, values hidden) is on since 2.5 and works once the .kdbx is on.
   - Automations (2.1): \`apex_callback_create\` plus OpenCode automations on the \`apex\` MCP events. The old subscription tools are deprecated.
-  - Settings (2.1 to 2.4): Desktop → Settings → apex (needs \`modules.ui\`, opt-in); \`/apex-config\` shows where each value comes from; \`/apex-config-migrate\` moves the old file; a personal per-project file and a repository file (2.4.15); \`projectConfig.trust: "ask"\` asks before a repository's settings count (opt-in).
-  - Memory (2.2 to 2.4): \`/learn-rollback\`, \`/learn-approve all\`; \`/apex-memory-import claude\` and \`memory.store: "opencode"\` (opt-in); \`advisor.learn.daily.enabled\` and \`modules.memorySync\` (git-shared wiki) are opt-in.
-  - Swarm (2.4): \`swarm.safeDefaults\` (careful permissions, opt-in), \`swarm.fanout.enabled\` (\`apex_agent\`, \`apex_llm\`, \`apex_worker\` from Code Mode, opt-in), \`swarm.compactionAgent\` (opt-in), \`/apex-swarm permissions\`.
-  - Compaction (2.4.10): \`modules.idleCompact\` with \`idleCompact.mode: "hold"\` prepares the summary while the cache is warm (opt-in).
-  - Plan (2.4.12), all opt-in: \`plan.checks\`, \`plan.progress\`, \`plan.todoAlias\`, \`plan.bar\`.
-  - Redaction at the source (2.4.14, opt-in): \`redact.source.enabled\` keeps secrets out of the stored history.
+  - Settings (2.1 to 2.4): Desktop → Settings → apex (\`modules.ui\`, on since 2.5); \`/apex-config\` shows where each value comes from; \`/apex-config-migrate\` moves the old file; a personal per-project file and a repository file (2.4.15); \`projectConfig.trust\` asks before a repository's settings count (since 2.5).
+  - Memory (2.2 to 2.4): \`/learn-rollback\`, \`/learn-approve all\`; \`/apex-memory-import claude\` (background import on since 2.5) and \`memory.store: "opencode"\` (opt-in); \`advisor.learn.daily.enabled\` is on since 2.5; \`modules.memorySync\` (git-shared wiki) is opt-in.
+  - Swarm (2.4, on since 2.5): \`swarm.safeDefaults\` (careful permissions), \`swarm.fanout.enabled\` (\`apex_agent\`, \`apex_worker\` from Code Mode; \`apex_llm\` needs \`swarm.fanout.llm.enabled\`), \`swarm.compactionAgent\`, \`/apex-swarm permissions\`.
+  - Compaction (2.4.10): \`modules.idleCompact\` in \`hold\` mode prepares the summary while the cache is warm (on since 2.5).
+  - Plan (2.4.12), all on since 2.5: \`plan.checks\`, \`plan.progress\`, \`plan.todoAlias\`, \`plan.bar\`.
+  - Redaction at the source (2.4.14, on since 2.5): \`redact.source.enabled\` keeps secrets out of the stored history.
   - Live output of shell commands (2.4.11): Desktop panel and \`/apex-live-output\` in the TUI.
   - Voice (2.4.20 to 2.4.28, opt-in): \`voice.enabled\`; dictation \`voice.stt.model\` and read-aloud \`voice.tts.model\` use OpenCode providers, apex has no speech engine of its own; \`voice.call.enabled\` is a live voice call whose super-orchestrator can direct several sessions.
-  - Workbench (2.4.0, experimental, opt-in): \`workbench.enabled\`, usage dashboards, stuck-session watcher (\`maintenance.stuck.mode\`).
-  - Fixes for load time, notices and desktop plugin trust are in CHANGELOG.md. Migration notes: docs/MIGRATION-2.0.md and docs/MIGRATION-2.1.md in the package.`,
+  - Workbench (2.4.0, on since 2.5): \`workbench.enabled\`, usage dashboards, stuck-session watcher (\`maintenance.stuck.mode\`, \`unattended\` since 2.5).
+  - Fixes for load time, notices and desktop plugin trust are in CHANGELOG.md. Migration notes: docs/MIGRATION-2.0.md, docs/MIGRATION-2.1.md and docs/MIGRATION-2.5.md in the package.`,
 
   config: `**config**: list the modules that are off (\`apex_stats\` → \`modules\`), what each would give and what it costs. Idle compact and guard have no demo: say so. With forms on, \`apex_tour_config\` opens the apex setup form and applies nothing. To change anything, offer skill \`apex-setup\`: it always shows the diff first and waits for a yes.`,
 }

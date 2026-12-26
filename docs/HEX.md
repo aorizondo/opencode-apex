@@ -11,7 +11,7 @@ Off by default. Two things turn it on, both in your **global** config (these key
 - `modules.hexTuning: true`
 - `hexTuning.transcriber`: the model that listens to your clips again. With no model chosen the module does nothing and sends nothing.
 
-Then reload apex (`opencode reload`). With `modules.ui` on, the keys are also on the settings page, group **Voice and calls** ([SETTINGS.md](SETTINGS.md)). To turn it off, remove
+Then reload apex (`opencode reload`). The keys are also on the settings page, group **Voice and calls**. To turn it off, remove
 `modules.hexTuning` or set it to `false`. `/apex-hex stop` pauses the work until `/apex-hex run`.
 
 In Hex, turn on **Keep recordings**: apex works from the dictations and audio Hex keeps.
@@ -57,7 +57,7 @@ All settings: [CONFIG.md](CONFIG.md#all-settings).
 | --- | --- |
 | `status` | words compared, estimated error rate by week, most repeated failures, what was learned and what it improved, queue and quota |
 | `run` | runs a pass now (also starts it again after `stop`) |
-| `proposals` | lists the proposals waiting (also in the workbench **Proposals** tab, kind "Hex vocabulary", with `workbench.enabled` on: [WORKBENCH.md](WORKBENCH.md)) |
+| `proposals` | lists the proposals waiting (also in the workbench **Proposals** tab, kind "Hex vocabulary") |
 | `approve <n>` / `reject <n>` | decides one |
 | `undo` | undoes the last change |
 | `stop` | stops the work until `run` |

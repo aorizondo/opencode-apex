@@ -11,8 +11,7 @@ librarian model saves what is worth keeping in a wiki, and the next prompts get 
   project file, never from a repository. See [CONFIG.md](CONFIG.md#sensitive-keys-global-sources-only).
 - Parts you can switch off on their own: `advisor.decisive` (only advise, never decide), `advisor.related.enabled`,
   `advisor.hints.enabled`, `advisor.learn.enabled` (learning **and** recall), `advisor.learn.recall.enabled`,
-  `advisor.learn.nudge.enabled`, `advisor.learn.daily.enabled`. The last two are **off** by default: turn them on with
-  `"advisor": { "learn": { "nudge": { "enabled": true }, "daily": { "enabled": true } } }`.
+  `advisor.learn.nudge.enabled`, `advisor.learn.daily.enabled`.
 - With `modules.advisor` off there is no permission advisor and no learning. The guard and the swarm's own rules still apply.
 
 ## Example
@@ -39,14 +38,14 @@ prompt. `/advisor-stats` shows what it decided.
 | `advisor.model` | unset | `"providerID/modelID"`, `"tier:fast"` (also `orchestrator`, `specialist`, `deep`, `vision`) or a list tried in order. Unset: OpenCode's default model. |
 | `advisor.decisive` | `true` | `true`: the advisor's allow or deny replaces the effect, and a deny blocks the call. `false`: you still get the prompt, with `⚖ apex.advisor: <decision> — <reason>` added. |
 | `advisor.evaluate` | `"ask-only"` | `all` also judges calls that were already allowed. Much slower: every tool call waits for a model. |
-| `advisor.timeoutMs` | `10000` (`45000` with `swarm.safeDefaults` on) | How long to wait for an answer before you get the normal prompt. |
-| `advisor.actions` | all tools (`shell, execute, write, edit, external_directory` only with `swarm.safeDefaults` on) | Exact tool names the advisor judges. Others stay as OpenCode decided. |
-| `advisor.conversationContext` / `conversationMessages` | `true` / `4` (`5` with `swarm.safeDefaults` on) | Include your last chat messages. See [below](#permission-granted-in-plain-chat). |
+| `advisor.timeoutMs` | `45000` (`10000` with `swarm.safeDefaults` off) | How long to wait for an answer before you get the normal prompt. |
+| `advisor.actions` | `shell, execute, write, edit, external_directory` (all tools with `swarm.safeDefaults` off) | Exact tool names the advisor judges. Others stay as OpenCode decided. |
+| `advisor.conversationContext` / `conversationMessages` | `true` / `5` (`4` with `swarm.safeDefaults` off) | Include your last chat messages. See [below](#permission-granted-in-plain-chat). |
 | `advisor.processContext` | `true` | Describe the processes a `kill` would hit (Linux). |
 | `advisor.failover.*` | 3 failures, 10 minutes | Circuit breaker. See [Model choice and failover](#model-choice-and-failover). |
 | `advisor.feed.maxPermissionChars` / `maxChars` / `maxActivityChars` | `1500` / `12000` / `4000` | Caps on the recent activity sent with a permission / a background review / any request. The lowest applies. |
 | `advisor.related.*`, `advisor.hints.*` | on | See [Related sessions](#related-sessions-and-clashes) and [Hints and recall](#hints-and-recall). |
-| `advisor.learn.*`, `advisor.librarian.*` | on, except the memory nudge and the daily pass (off) | See [Learning](#learning). |
+| `advisor.learn.*`, `advisor.librarian.*` | on | See [Learning](#learning). |
 | `advisor.ask.timeoutMs` / `maxPerSession` | `60000` / `10` | How long a work agent waits for `apex_advisor_ask`, and how many questions one session may ask. |
 | `advisor.location` | unset | Folder of the advisor's session. Unset: a private folder outside your projects. |
 | `advisor.markRead` | `true` | Mark the helper sessions read and archived after each pass. |
@@ -357,13 +356,13 @@ guessed: apex says they must be removed by hand and carries on. Library writes m
 `advisor.learn.promote.dir`). `/learn-approve all` skips flagged proposals and skill proposals and says how many; approve those
 by id after reading them in `/learn-show`.
 
-**Other automatic parts (each with its own switch; the nudge and the daily pass are off by default):**
+**Other automatic parts (all on by default, each with its own switch):**
 
-- **Memory nudge** (`advisor.learn.nudge`, **off**; turn it on with `advisor.learn.nudge.enabled: true`): after 60 turns or 400 tool calls without a memory write, one reminder to the model,
+- **Memory nudge** (`advisor.learn.nudge`): after 60 turns or 400 tool calls without a memory write, one reminder to the model,
   at most once every 240 minutes.
-- **Before and after compaction** (`beforeCompact`, `afterCompact`; the idle part only runs with `modules.idleCompact` on, which is off by default): ask the agent to save what matters before an idle
+- **Before and after compaction** (`beforeCompact`, `afterCompact`): ask the agent to save what matters before an idle
   compaction (waits up to 3 minutes), and list what was pending for memory in a summary.
-- **Daily pass** (`advisor.learn.daily`, **off**; turn it on with `advisor.learn.daily.enabled: true`): once a day, from 03:00 local, the librarian reviews up to 8 sessions it has not
+- **Daily pass** (`advisor.learn.daily`): once a day, from 03:00 local, the librarian reviews up to 8 sessions it has not
   processed, with at most 60000 characters of transcript. Skipped when OpenCode's home memory is on.
 - **Consolidation** (`advisor.learn.consolidate`): every 24 hours at most, and only if the wiki changed, the librarian merges
   duplicates and trims pages to 25 lines.

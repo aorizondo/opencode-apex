@@ -127,6 +127,14 @@ const VERSION_NEWS: ReadonlyArray<{ readonly version: string; readonly lines: re
       "`/learn-approve all` and `/learn-reject all` decide every staged proposal at once (approve skips flagged and skill ones)",
     ],
   },
+  {
+    version: "2.5.0-beta.1",
+    lines: [
+      "on now: the stuck-agent watcher acts, workbench, safe agent defaults, fan-out tools, idle compaction (hold), memory nudge, daily pass, plan checks and bar, live shell output, redaction at the source",
+      "a repository's apex settings now ask once before they count (`projectConfig.trust`); every key you set yourself keeps its value",
+      "turn one off with its key (docs/MIGRATION-2.5.md has the table and a block that restores 2.4); voice, downloads, plain-text secret mirrors and paid models stay off",
+    ],
+  },
 ]
 
 /** The 2.0 default changes, shown once to whoever upgrades from before 2.0.0 (docs/MIGRATION-2.0.md). */
@@ -138,13 +146,28 @@ const LEGACY_2_0_LINES = [
   "lessons go to the wiki without approval when clean: `\"advisor\": { \"learn\": { \"autoApply\": false } }` restores approval",
 ]
 
-/** Compares dotted numeric versions: negative when a is older than b. */
+/** Compares versions (x.y.z[-pre.N]): negative when a is older than b; a pre-release is older than its final version. */
 export function compareVersions(a: string, b: string): number {
-  const pa = a.split(".").map((part) => Number.parseInt(part, 10) || 0)
-  const pb = b.split(".").map((part) => Number.parseInt(part, 10) || 0)
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const diff = (pa[i] ?? 0) - (pb[i] ?? 0)
+  const split = (v: string) => {
+    const [core = "", ...pre] = v.split("-")
+    return { nums: core.split(".").map((part) => Number.parseInt(part, 10) || 0), pre: pre.join("-") }
+  }
+  const [x, y] = [split(a), split(b)]
+  for (let i = 0; i < Math.max(x.nums.length, y.nums.length); i++) {
+    const diff = (x.nums[i] ?? 0) - (y.nums[i] ?? 0)
     if (diff !== 0) return diff
+  }
+  if (x.pre === y.pre) return 0
+  if (x.pre === "") return 1
+  if (y.pre === "") return -1
+  const px = x.pre.split("."), py = y.pre.split(".")
+  for (let i = 0; i < Math.max(px.length, py.length); i++) {
+    if (px[i] === py[i]) continue
+    if (px[i] === undefined) return -1
+    if (py[i] === undefined) return 1
+    const [ln, rn] = [Number(px[i]), Number(py[i])]
+    if (Number.isFinite(ln) && Number.isFinite(rn)) return ln - rn
+    return px[i]! < py[i]! ? -1 : 1
   }
   return 0
 }

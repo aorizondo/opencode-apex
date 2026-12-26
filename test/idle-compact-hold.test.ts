@@ -8,7 +8,7 @@ const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 const S = await import(`${APEX}/core/hold-summary.ts`)
 const { createHoldCompactor } = await import(`${APEX}/core/hold-compactor.ts`)
 const F = await import(`${APEX}/core/summary-fork.ts`)
-const { apexConfigSchema } = await import(`${APEX}/core/config.ts`)
+const { apexConfigSchema, keepTwoFourMeaning } = await import(`${APEX}/core/config.ts`)
 const { contextTokensOf } = await import(`${APEX}/idle-compact.ts`)
 
 let passed = 0
@@ -769,14 +769,16 @@ console.log("\n16. Wiring: the hooks the module registers")
 console.log("\n17. Config: additive")
 {
   const cfg = apexConfigSchema.parse({})
-  check("default mode is eager: 2.4.8 behaviour", cfg.idleCompact.mode === "eager" && cfg.idleCompact.afterMinutes === 50)
+  check("default mode is hold (2.5.0-beta.1; it was eager)", cfg.idleCompact.mode === "hold" && cfg.idleCompact.afterMinutes === 50)
   check("hold defaults: 100k tokens, resume, 6 a day", cfg.idleCompact.minTokens === 100_000 && cfg.idleCompact.applyOn === "resume" && cfg.idleCompact.maxSummariesPerDay === 6 && cfg.idleCompact.cacheMinutes === undefined)
   const old = apexConfigSchema.parse({ idleCompact: { afterMinutes: 9, minContextTokens: 500 } })
-  check("a 2.4.8 idleCompact block parses unchanged", old.idleCompact.afterMinutes === 9 && old.idleCompact.minContextTokens === 500 && old.idleCompact.mode === "eager")
+  check("a 2.4.8 idleCompact block parses; its mode is the new default unless the loader keeps eager", old.idleCompact.afterMinutes === 9 && old.idleCompact.minContextTokens === 500 && old.idleCompact.mode === "hold")
+  const kept = keepTwoFourMeaning(old, { modules: { idleCompact: true }, idleCompact: { afterMinutes: 9, minContextTokens: 500 } })
+  check("modules.idleCompact: true with no mode keeps eager (the 2.4 meaning)", kept.idleCompact.mode === "eager" && keepTwoFourMeaning(old, { idleCompact: { afterMinutes: 9 } }).idleCompact.mode === "hold" && keepTwoFourMeaning(old, { modules: { idleCompact: true }, idleCompact: { mode: "hold" } }).idleCompact.mode === "hold")
   const hold = apexConfigSchema.parse({ idleCompact: { mode: "hold", cacheMinutes: 45, applyOn: "expiry", minTokens: 50_000 } })
   check("hold options parse", hold.idleCompact.mode === "hold" && hold.idleCompact.cacheMinutes === 45 && hold.idleCompact.applyOn === "expiry" && hold.idleCompact.minTokens === 50_000)
   check("a bad mode is refused", !apexConfigSchema.safeParse({ idleCompact: { mode: "sometimes" } }).success)
-  check("swarm.compactionAgent is off by default", cfg.swarm.compactionAgent === false)
+  check("swarm.compactionAgent is on by default (2.5.0-beta.1; it was off)", cfg.swarm.compactionAgent === true)
 }
 
 console.log(`\n${passed} passed, ${failed} failed`)

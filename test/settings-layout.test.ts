@@ -4,6 +4,7 @@
  * common keys exist, the groups split into common and advanced, staged changes, the overview and the Spanish
  * and English search. Run: bun test/settings-layout.test.ts
  */
+import { readFileSync } from "node:fs"
 import { settingsSchemaEntries } from "../core/settings-schema.js"
 import { COMMON, GROUPS, JSON_KEYS, LONG_TEXT_KEYS, CHAT_MODEL_KEYS, VOICE_MODEL_KEYS, MODULE_DEFAULT_ON, placeOf } from "../gui/settings-layout.js"
 import { GROUP_TEXT, KEY_TEXT, helpOf, localeOf, titleOf, word } from "../gui/settings-text.js"
@@ -93,7 +94,7 @@ console.log("search, list and values")
   const items = listItems(rows, "", "en", false)
   check("the TUI list has a heading per group and every key", items.filter((item) => item.kind === "row").length === rows.length && items.filter((item) => item.kind === "group").length === groupViews(rows).length)
   check("a TUI line carries title and key", rowLine(row("grants.ttlDays")).startsWith("Grants last  ·  grants.ttlDays = 14"))
-  check("module state: unset follows the default, set wins", moduleState({ path: "modules.swarm", value: null }).on && !moduleState({ path: "modules.ui", value: null }).on && !moduleState({ path: "modules.swarm", value: false }).on)
+  check("module state: unset follows the default, set wins", moduleState({ path: "modules.swarm", value: null }).on && !moduleState({ path: "modules.memorySync", value: null }).on && !moduleState({ path: "modules.swarm", value: false }).on)
   check("numbers show their unit, booleans on/off", valueText(row("grants.ttlDays"), "en") === "14 days" && valueText(row("grants.ttlDays"), "es") === "14 días" && valueText(row("grants.enabled"), "es") === "activo")
 }
 
@@ -113,6 +114,13 @@ console.log("controls")
   check("a number beyond its limits is refused", !changeFor(row("voice.call.silenceSeconds"), "5000").ok)
 }
 
+console.log("module defaults")
+{
+  const source = readFileSync(new URL("../index.ts", import.meta.url), "utf8")
+  const on = new Set([...source.matchAll(/modules\?\.(\w+) \?\? (true|false)/g)].filter((m) => m[2] === "true").map((m) => m[1]!))
+  check("the page shows as on exactly the modules index.ts turns on by default", on.size > 5 && on.size === MODULE_DEFAULT_ON.size && [...on].every((name) => MODULE_DEFAULT_ON.has(name)), [...on])
+}
+
 console.log("staged changes")
 {
   const some = [row("grants.enabled"), row("grants.ttlDays"), row("voice.call.silenceSeconds"), row("cred.kdbx.password"), asSet(row("plan.minSteps"), 5), row("plan.bar")]
@@ -124,12 +132,12 @@ console.log("staged changes")
   check("text equal to the current value is not a change", none.changes.length === 0 && none.invalid.size === 0)
   const staged = stagedChanges(
     some,
-    new Map<string, unknown>([["grants.enabled", false], ["plan.bar", true]]),
+    new Map<string, unknown>([["grants.enabled", false], ["plan.bar", false]]),
     new Map([["grants.ttlDays", "30"], ["voice.call.silenceSeconds", "abc"], ["cred.kdbx.password", "env:KEY"], ["plan.minSteps", ""]]),
     new Map([["x", { path: "browser.headers", key: ["X-Key"], value: "env:H" }]]),
   )
   const byPath = Object.fromEntries(staged.changes.map((change) => [change.path + (change.key ? `/${change.key.join()}` : ""), change.value]))
-  check("choices, text, references, resets and entries are staged", byPath["grants.enabled"] === false && byPath["plan.bar"] === true && byPath["grants.ttlDays"] === 30 && byPath["cred.kdbx.password"] === "env:KEY" && byPath["plan.minSteps"] === null && byPath["browser.headers/X-Key"] === "env:H", byPath)
+  check("choices, text, references, resets and entries are staged", byPath["grants.enabled"] === false && byPath["plan.bar"] === false && byPath["grants.ttlDays"] === 30 && byPath["cred.kdbx.password"] === "env:KEY" && byPath["plan.minSteps"] === null && byPath["browser.headers/X-Key"] === "env:H", byPath)
   check("refused text is reported and left out", staged.invalid.has("voice.call.silenceSeconds") && !("voice.call.silenceSeconds" in byPath))
   const reset = stagedChanges([row("grants.ttlDays")], new Map<string, unknown>([["grants.ttlDays", null]]), new Map(), new Map())
   check("resetting a key that is not set is not a change", reset.changes.length === 0)

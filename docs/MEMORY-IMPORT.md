@@ -7,17 +7,16 @@ Claude Code's memory files, your own notes, and OpenCode's `home_memory` layout.
 
 | What | Default | Key |
 | --- | --- | --- |
-| Background import of Claude Code memories | off | `memory.import.claude.enabled` |
+| Background import of Claude Code memories | on | `memory.import.claude.enabled` |
 | The `/apex-memory-import` command | always available | none |
 | Your own notes as memory | off (empty list) | `memory.sources` |
 | Store in OpenCode's `home_memory` layout | `apex` | `memory.store` |
-| Daily review pass | off | `advisor.learn.daily.enabled` |
+| Daily review pass | on | `advisor.learn.daily.enabled` |
 
 The whole `memory` block and the `advisor` block are sensitive: they count only from your global or personal config, never from
 a repository, so a repository cannot point apex at a file or change where memory lives ([CONFIG.md](CONFIG.md)).
 
-Both background jobs are off until you turn them on (keys above). The background import does nothing when `~/.claude/projects`
-does not exist.
+The background import does nothing when `~/.claude/projects` does not exist.
 
 ## Example
 
@@ -29,8 +28,7 @@ does not exist.
       { "path": "~/notes/runbooks", "glob": "**/*.md", "mode": "index" },
       { "path": "~/notes/people.md", "mode": "ingest", "project": "Acme" }
     ]
-  },
-  "advisor": { "learn": { "daily": { "enabled": true } } }
+  }
 }
 ```
 
@@ -46,11 +44,11 @@ One-off import from a chat:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `memory.import.claude.enabled` | `false` | background import of Claude Code memories |
+| `memory.import.claude.enabled` | `true` | background import of Claude Code memories |
 | `memory.import.claude.intervalMinutes` | `60` | minutes between imports (at least 5) |
 | `memory.sources` | `[]` | list of `{ path, glob?, mode, project? }` |
 | `memory.store` | `"apex"` | `"apex"` or `"opencode"` |
-| `advisor.learn.daily.enabled` | `false` | daily review pass |
+| `advisor.learn.daily.enabled` | `true` | daily review pass |
 | `advisor.learn.daily.hour` | `3` | local hour the day's run may start |
 | `advisor.learn.daily.maxSessions` | `8` | sessions per run |
 | `advisor.learn.daily.maxChars` | `60000` | transcript characters per run |
@@ -59,7 +57,7 @@ All settings: [CONFIG.md](CONFIG.md#all-settings).
 
 ## Import Claude Code memories
 
-`/apex-memory-import claude [--project <dir>] [--dry-run]`. `--undo` reverts the last run. With `memory.import.claude.enabled` on, the background import runs 20 s after
+`/apex-memory-import claude [--project <dir>] [--dry-run]`. `--undo` reverts the last run. The background import runs 20 s after
 load, then every `intervalMinutes`. It is never on the startup path, and one process owns it.
 
 - Source: `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/<slug>/memory/*.md`. apex only reads there, it never writes.
@@ -101,7 +99,7 @@ Each entry has a `path` (folder or file; `~` works), an optional `glob`, a `mode
 
 ## Daily review pass
 
-With `advisor.learn.daily.enabled` on, once a local day, from `advisor.learn.daily.hour`, the librarian reviews sessions it has not processed (after restarts, or sessions
+Once a local day, from `advisor.learn.daily.hour`, the librarian reviews sessions it has not processed (after restarts, or sessions
 that never went idle), across projects. It skips apex's own helper sessions and sessions apex does not watch. It skips sessions with
 too little work (the `minUserTurns` and `minToolCalls` of the idle review) and sends at most `maxSessions` and `maxChars` of
 transcript per run. Results go through the usual path: scanner, redaction, `autoApply` level, approval and `/learn-rollback`.

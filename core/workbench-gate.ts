@@ -1,5 +1,5 @@
 /**
- * The one switch of the workbench (`workbench.enabled`, default false; docs/design/WORKBENCH.md §1, D12).
+ * The one switch of the workbench (`workbench.enabled`, default true since 2.5.0-beta.1; docs/design/WORKBENCH.md §1, D12).
  *
  * Phase 1 ships off by default and marked experimental. With the switch off: no usage rollup, no stuck watcher,
  * no recall or attempt recording beyond what 2.3 already wrote, every `usage.*`, `maint.*`, `voice.*` and
@@ -36,9 +36,9 @@ export function workbenchInstance(config: ApexConfig): WorkbenchInstance {
   return { enabled: () => workbenchEnabled(config), config: () => config }
 }
 
-/** The view with schema defaults (switch off). Used when a caller registers without a loaded config. */
+/** The view of no loaded config: the switch is off (the schema default is on since 2.5.0-beta.1). */
 export function defaultWorkbenchInstance(): WorkbenchInstance {
-  return workbenchInstance(apexConfigSchema.parse({}) as ApexConfig)
+  return workbenchInstance(apexConfigSchema.parse({ workbench: { enabled: false }, maintenance: { stuck: { standalone: false } } }) as ApexConfig)
 }
 
 /** One live plugin instance of this server process. `start` is set only by an instance that can own the proposals timer. */

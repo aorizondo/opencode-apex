@@ -54,7 +54,7 @@ To try a checkout, point OpenCode at the directory: `{ "plugins": [{ "package": 
 | `docs-config` | `docs/CONFIG.md` lists every setting with its schema default. After a change in `core/config.ts` or the texts of the settings page, run `bun scripts/docs-config.ts --write` and commit the result. |
 | `docs-links` | Every relative link and `#anchor` in the Markdown files resolves. |
 | `docs-examples` | JSON examples that hold apex settings use real keys and values the schema accepts. |
-| `defaults`, `settings-layout`, `skills-names` | Module defaults in `index.ts`, the list of modules the settings page shows as on, and skill names. |
+| `defaults`, `defaults-2-5`, `settings-layout`, `skills-names` | Module defaults in `index.ts`, the 2.5 defaults, the list of modules the settings page shows as on, and skill names. |
 
 ## Rules learned the hard way
 
@@ -73,9 +73,9 @@ To try a checkout, point OpenCode at the directory: `{ "plugins": [{ "package": 
 - Check that a name you import really exists (grep). Run the load smoke test and `npm run typecheck` before you call a change done.
 
 **Defaults**
-- Defaults live in three places that must agree: the zod schema in `core/config.ts`, the fallbacks in `index.ts` (`?? true`), and the duplicated objects (`core/stuck-rules.ts`, `core/memory-track.ts`, `redact.ts`, `cred.ts`). The tests `defaults`, `safe-defaults-equivalence` and `settings-layout` read them; change all copies together.
+- Defaults live in three places that must agree: the zod schema in `core/config.ts`, the fallbacks in `index.ts` (`?? true`), and the duplicated objects (`core/stuck-rules.ts`, `core/memory-track.ts`, `redact.ts`, `cred.ts`). The tests `defaults`, `defaults-2-5`, `safe-defaults-equivalence` and `settings-layout` read them; change all copies together.
 - Which modules are on by default is also written in `gui/settings-layout.ts` (`MODULE_DEFAULT_ON`) for the settings page. A test compares it with `index.ts`.
-- Installing the plugin must be enough. A new feature is on by default only when it is local, cheap, reversible and tested. It stays off when it needs a download, a paid model, a third party, a plain-text secret or a decision of the person. A key the person wrote must keep its value.
+- Installing the plugin must be enough. A new feature is on by default only when it is local, cheap, reversible and tested. It stays off when it needs a download, a paid model, a third party, a plain-text secret or a decision of the person (see `docs/design/DEFAULTS-2.5.md` for the reasoning). A key the person wrote must keep its value; where a new default changes the meaning of an old config, keep the old meaning (`keepTwoFourMeaning` in `core/config.ts`).
 
 **Config keys**
 - Every new key needs: a zod entry with a default, an English description in `core/settings-schema.ts` (`DESCRIPTIONS`), a title and a Spanish help text in `gui/settings-text.ts`, and a place in `gui/settings-layout.ts`. `settings-schema`, `settings-layout` and `docs-config` fail when one is missing. The limits on text length are enforced by `settings-layout`.
@@ -94,12 +94,12 @@ To try a checkout, point OpenCode at the directory: `{ "plugins": [{ "package": 
 - History goes to `CHANGELOG.md`, not to the pages. `docs/design/` keeps the design notes of features; each file says at the top that it is internal and whether it was built.
 - Images are in `docs/images/` and are referenced from the README by absolute `raw.githubusercontent.com` URLs on `main`, so they also show on npm. Use invented data only.
 
-## Release
+## Release and beta
 
 1. Work on a branch `feat/<version>` or `docs/<topic>`; merge through a pull request into `main`. Local checks first: `npm run build && npm run typecheck && npm run typecheck:client && npm test`.
 2. Bump the version in `package.json` **and** in the `VERSION` constant in `index.ts` (the publish workflow checks both and the tag). Add `## [x.y.z] — date` to `CHANGELOG.md` (the workflow fails without it). Put new work under `## [Unreleased]` until then.
-3. Publishing is a GitHub Release with tag `vX.Y.Z`. `.github/workflows/publish.yml` publishes with npm Trusted Publishing (no token in the repository) and picks the dist-tag: a release marked as a pre-release on GitHub goes to `next` (give it a hyphen version, such as `2.6.0-rc.1`); a normal release, such as a 2.4.x, goes to `latest`; a version lower than `latest` goes to `legacy-X.Y`. Never publish by hand.
-4. A pre-release is a semver version with a hyphen: `2.6.0-rc.1` sorts before `2.6.0`. The daemon is replaced when the plugin is newer, and pre-releases compare correctly (`compareVersions`, `newerVersion`).
+3. Publishing is a GitHub Release with tag `vX.Y.Z`. `.github/workflows/publish.yml` publishes with npm Trusted Publishing (no token in the repository) and picks the dist-tag: any version with a hyphen (`2.5.0-beta.3`) goes to `next`; a normal version goes to `latest`; a version lower than `latest` goes to `legacy-X.Y`. Never publish by hand.
+4. A beta is a semver pre-release: `2.5.0-beta.1` sorts before `2.5.0`. The daemon is replaced when the plugin is newer, and betas compare correctly (`compareVersions`, `newerVersion`).
 5. After publishing, check that `npm view opencode-apex version` (or `opencode-apex@next`) shows the version before you reload a running OpenCode: it installs the package from npm when it reloads.
 
 ## Commits and pull requests

@@ -4,38 +4,37 @@ Follow what a shell command prints while it runs, in one place, for your session
 
 ## Turn it on or off
 
-Off by default. Nothing to install. Turn it on with `"modules": { "ui": true }`.
+On by default. Nothing to install.
 
 | What | Key | Default |
 | --- | --- | --- |
-| The panel and its RPC | `modules.ui` | off |
-| The panel opens by itself when a command starts | `shell.liveOutput.autoOpen` | `false` |
-| Programs flush their output sooner | `shell.unbuffer` | `false` |
+| The panel and its RPC | `modules.ui` | on |
+| The panel opens by itself when a command starts | `shell.liveOutput.autoOpen` | `true` |
+| Programs flush their output sooner | `shell.unbuffer` | `true` |
 
-The panel does not need `workbench.enabled`, but it does need `modules.ui`. Set the keys in the apex options of `opencode.json` or on the Desktop settings page (Live output group). A repository file may set them too: they weaken nothing.
+The panel does not need `workbench.enabled`. Set the keys in the apex options of `opencode.json` or on the Desktop settings page (Live output group). A repository file may set them too: they weaken nothing.
 
 ## Example
 
-Turn the panel on, open it by itself when a command starts, and make programs print sooner:
+Keep the panel, but open it only when you ask:
 
 ```jsonc
 {
-  "modules": { "ui": true },
-  "shell": { "liveOutput": { "autoOpen": true }, "unbuffer": true }
+  "shell": { "liveOutput": { "autoOpen": false } }
 }
 ```
 
-In a session that runs a long command:
+Then, in a session that runs a long command:
 
-- **Desktop:** the panel opens by itself with `autoOpen`; otherwise run the command "apex: open live output", or open **Live output** from the panel launcher. Pick a command in the list at the top (yours, or a subagent's, such as `explore · running 12s · $ make`). The output follows by itself and stops when you scroll up. **Copy** puts the command and its output on the clipboard.
+- **Desktop:** run the command "apex: open live output", or open **Live output** from the panel launcher. Pick a command in the list at the top (yours, or a subagent's, such as `explore · running 12s · $ make`). The output follows by itself and stops when you scroll up. **Copy** puts the command and its output on the clipboard.
 - **TUI:** type `/apex-live-output` (the same command closes the panel). `←`/`→` (or `h`/`l`) pick a command, `c` copies, `r` reloads the list, `f` is fullscreen, `Esc` closes.
 
 ## Options
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `shell.liveOutput.autoOpen` | `false` | Open the panel on a new command in the session on screen (or one of its subagents). |
-| `shell.unbuffer` | `false` | Add `PYTHONUNBUFFERED=1` and `GIT_FLUSH=1` to every shell command OpenCode starts. |
+| `shell.liveOutput.autoOpen` | `true` | Open the panel on a new command in the session on screen (or one of its subagents). |
+| `shell.unbuffer` | `true` | Add `PYTHONUNBUFFERED=1` and `GIT_FLUSH=1` to every shell command OpenCode starts. |
 
 All keys: [CONFIG.md](CONFIG.md#all-settings).
 

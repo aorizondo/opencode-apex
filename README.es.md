@@ -25,7 +25,7 @@
 
 **Hacer el trabajo**
 - **Un equipo en lugar de un solo agente.** `build` planifica y delega; los subagentes buscan, investigan, arreglan, revisan y se ocupan de git, cada uno con un modelo adecuado. [Swarm](docs/SWARM.md).
-- **Ves lo que pasa.** Con las ventanas activadas (mira Primeros pasos), una barra de plan muestra los pasos de la tarea y un panel muestra la salida de un comando de shell mientras corre. Las sesiones atascadas se pueden detectar y reactivar. [Plan](docs/CONFIG.md#plan), [salida en vivo](docs/LIVE-OUTPUT.md), [workbench](docs/WORKBENCH.md).
+- **Ves lo que pasa.** Una barra de plan muestra los pasos de la tarea y un panel muestra la salida de un comando de shell mientras corre. Las sesiones atascadas se detectan y se reactivan. [Plan](docs/CONFIG.md#plan), [salida en vivo](docs/LIVE-OUTPUT.md), [workbench](docs/WORKBENCH.md).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/aorizondo/opencode-apex/main/docs/images/plan-dark.png">
@@ -38,7 +38,7 @@
 
 
 **Memoria**
-- **Recuerda.** Las lecciones de tus sesiones se guardan en un wiki y se ofrecen de nuevo cuando vienen al caso. Se pueden importar las memorias de Claude Code (apagado hasta que lo actives). [Aprendizaje](docs/ADVISOR.md), [importar](docs/MEMORY-IMPORT.md).
+- **Recuerda.** Las lecciones de tus sesiones se guardan en un wiki y se ofrecen de nuevo cuando vienen al caso. Se pueden importar las memorias de Claude Code. [Aprendizaje](docs/ADVISOR.md), [importar](docs/MEMORY-IMPORT.md).
 
 **Más allá del chat**
 - **Despierta a un agente desde fuera.** Scripts, tareas cron y webhooks pueden enviar eventos que ponen a trabajar a una sesión, con URL públicas cuando las pides. [Eventos](docs/EVENTS.md), [automatizaciones](docs/AUTOMATIONS.md), [endpoints](docs/ENDPOINTS.md).
@@ -65,40 +65,26 @@ Sin ningún ajuste, en una instalación nueva:
 
 | Qué ocurre | Cómo se desactiva |
 | --- | --- |
-| Los secretos se ocultan en todo lo que ve el modelo | `modules.redact: false` |
-| `build` pasa a ser orquestador con subagentes especialistas | `modules.swarm: false` |
+| Los secretos se ocultan al modelo y se limpian antes de que OpenCode los guarde | `modules.redact: false`, `redact.source.enabled: false` |
+| `build` pasa a ser orquestador con subagentes especialistas; los agentes preguntan antes de comandos destructivos, de escribir fuera del proyecto y de usar herramientas MCP que escriben | `modules.swarm: false`, `swarm.safeDefaults: false` |
 | Un modelo pequeño responde a las peticiones de permiso; se aplican las reglas del guard; se recuerdan permisos acotados | `modules.advisor: false`, `modules.guard: false`, `grants.enabled: false` |
-| Se mantiene una lista de tareas en el trabajo de varios pasos | `modules.plan: false` |
-| Las lecciones de tus sesiones se guardan en un wiki y se ofrecen de nuevo cuando vienen al caso | `advisor.learn.enabled: false` |
-| Eventos, URL públicas y webhooks están listos; nada arranca hasta que los usas | `modules.events`, `modules.endpoints`: `false` |
+| Aparece una barra de plan en el trabajo de varios pasos; la salida del shell se abre en un panel en vivo | `plan.bar: false`, `shell.liveOutput.autoOpen: false` |
+| Las sesiones atascadas se avisan, se interrumpen y reanudan, o se cancela su tarea | `maintenance.stuck.mode: "shadow"` (solo registra) o `"off"` |
+| De las sesiones largas e inactivas se prepara un resumen que se aplica cuando vuelves | `modules.idleCompact: false` |
+| Aprendizaje: un recordatorio de memoria en sesiones largas, una revisión diaria, e importación de las memorias de Claude Code si existe `~/.claude` | `advisor.learn.nudge.enabled`, `advisor.learn.daily.enabled`, `memory.import.claude.enabled`: `false` |
+| Los ajustes de apex que trae un repositorio cuentan solo después de que los aceptes | `projectConfig.trust: "always"` |
 
 Para desactivar una parte, escribe su clave en las opciones de la entrada de apex en `opencode.json`:
 
 ```jsonc
 {
   "plugins": [
-    { "package": "opencode-apex", "options": { "modules": { "swarm": false } } }
+    { "package": "opencode-apex", "options": { "modules": { "swarm": false }, "plan": { "bar": false } } }
   ]
 }
 ```
 
-## Primeros pasos: activa más
-
-Las ventanas, la barra de plan, la salida en vivo y los vigilantes están apagados hasta que los pidas. Este bloque activa lo que la mayoría quiere. Ponlo en las mismas `options`; puedes borrar cualquier línea:
-
-```jsonc
-{
-  "modules": { "ui": true, "idleCompact": true },
-  "workbench": { "enabled": true },
-  "plan": { "bar": true, "progress": true, "todoAlias": true },
-  "shell": { "unbuffer": true, "liveOutput": { "autoOpen": true } },
-  "redact": { "source": { "enabled": true } },
-  "swarm": { "safeDefaults": true, "compactionAgent": true },
-  "maintenance": { "stuck": { "mode": "unattended", "standalone": true } }
-}
-```
-
-Qué hace cada línea: `modules.ui` y `workbench.enabled` añaden la página de ajustes, los formularios, el panel del plan y los paneles de datos; `plan.*` y `shell.*` añaden la barra de plan y un panel en vivo para la salida del shell; `redact.source` limpia los secretos antes de que OpenCode los guarde; `swarm.safeDefaults` hace que los agentes pregunten antes de comandos destructivos; `idleCompact` prepara resúmenes de las sesiones inactivas; el vigilante de atascos interrumpe y reanuda las sesiones paradas. Las claves que debilitan la protección (`redact`, `swarm.safeDefaults`) cuentan solo desde tu configuración global.
+Para volver de golpe al comportamiento de 2.4, mira [MIGRATION-2.5.md](docs/MIGRATION-2.5.md).
 
 ## Requisitos
 
@@ -109,10 +95,10 @@ Qué hace cada línea: `modules.ui` y `workbench.enabled` añaden la página de 
 ## Privacidad y seguridad
 
 - apex no tiene telemetría. No envía nada a sus autores.
-- Lo que sale de tu máquina va adonde ya envías datos: tus proveedores de modelos, a través de OpenCode. El asesor de permisos envía el comando y la actividad reciente de la sesión al modelo del asesor, y el aprendizaje envía texto de las transcripciones al modelo del bibliotecario. Ambos usan tus proveedores de OpenCode, y el texto se redacta antes.
+- Lo que sale de tu máquina va adonde ya envías datos: tus proveedores de modelos, a través de OpenCode. El asesor de permisos envía el comando y la actividad reciente de la sesión al modelo del asesor, y la revisión diaria envía texto de las transcripciones al modelo del bibliotecario. Ambos usan tus proveedores de OpenCode, y el texto se redacta antes.
 - La voz envía audio o texto al proveedor que elijas, y solo después de que elijas uno. Una URL pública, un repositorio git para la memoria y la descarga de un modelo existen solo si los creas o los activas, y la descarga pregunta antes.
-- Pregunta antes de: credenciales (un diálogo o un formulario en tu teléfono) y todo lo que el asesor no permite. Con `swarm.safeDefaults` activo pregunta también antes de comandos destructivos; con `projectConfig.trust: "ask"`, antes de usar los ajustes de un repositorio.
-- Nunca guarda un secreto en texto plano salvo que actives `cred.env.mirror`, nunca lee `~/.claude` salvo para importar memorias cuando lo activas (solo lectura) y nunca abre una URL pública por su cuenta.
+- Pregunta antes de: credenciales (un diálogo o un formulario en tu teléfono), comandos destructivos, los ajustes de un repositorio y todo lo que el asesor no permite.
+- Nunca guarda un secreto en texto plano salvo que actives `cred.env.mirror`, nunca lee `~/.claude` salvo para importar memorias (solo lectura) y nunca abre una URL pública por su cuenta.
 - La redacción se basa en patrones: detecta los secretos que conoce. Lee [SECURITY.md](SECURITY.md) para saber qué cubre cada protección y qué no, y cómo informar de un problema.
 
 ## Los primeros cinco minutos
@@ -124,10 +110,10 @@ Qué hace cada línea: `modules.ui` y `workbench.enabled` añaden la página de 
 /apex-grants               permisos que apex recuerda (revoca uno con: /apex-grants revoke <id>)
 /apex-swarm permissions    qué puede hacer cada agente y por qué
 /apex-guard                lo que el guard permitió, denegó y preguntó
-/apex-live-output          salida del shell en la terminal (necesita modules.ui)
+/apex-live-output          salida del shell en la terminal
 ```
 
-Con `modules.ui` activo, abre **Settings, luego Plugins, luego apex** en escritorio. En la terminal, `/apex-settings` muestra la misma lista.
+En escritorio, abre **Settings, luego Plugins, luego apex**. En la terminal, `/apex-settings` muestra la misma lista.
 
 ## Módulos
 
@@ -141,16 +127,16 @@ Cada módulo tiene un interruptor, `modules.<nombre>`. El valor por defecto es e
 | `advisor` | Un modelo decide permisos; aprendizaje y recuerdo | activo | [ADVISOR](docs/ADVISOR.md) |
 | `swarm` | Orquestador y subagentes especialistas | activo | [SWARM](docs/SWARM.md) |
 | `plan` | Lista de tareas que mantiene apex, barra de plan | activo | [CONFIG](docs/CONFIG.md#plan) |
-| `ui` | Formularios, página de ajustes, salida en vivo | apagado | [SETTINGS](docs/SETTINGS.md) |
-| `idleCompact` | Resumen de las sesiones inactivas | apagado | [CONFIG](docs/CONFIG.md#idle-compact) |
+| `ui` | Formularios, página de ajustes, salida en vivo | activo | [SETTINGS](docs/SETTINGS.md) |
+| `idleCompact` | Resumen de las sesiones inactivas | activo | [CONFIG](docs/CONFIG.md#idle-compact) |
 | `events`, `endpoints`, `automations` | Eventos, URL públicas, webhooks, automatizaciones de OpenCode | activo (nada arranca hasta que se usa) | [EVENTS](docs/EVENTS.md), [ENDPOINTS](docs/ENDPOINTS.md) |
 | `tempAccess` | La carpeta temporal de OpenCode sin preguntar | activo | [CONFIG](docs/CONFIG.md#turning-modules-on-and-off) |
 | `extras` | Servidores MCP adicionales (ast-grep está apagado) | activo | [EXTRAS](docs/EXTRAS.md) |
-| `agentRequest` | Cabeceras y cuerpo de petición por agente | apagado | [AGENT-REQUEST](docs/AGENT-REQUEST.md) |
+| `agentRequest` | Cabeceras y cuerpo de petición por agente | activo (no hace nada sin `agents.<id>.request`) | [AGENT-REQUEST](docs/AGENT-REQUEST.md) |
 | `memorySync` | Compartir el wiki mediante un repositorio git | apagado | [MEMORY-SYNC](docs/MEMORY-SYNC.md) |
 | `hexTuning` | Enseñar tus palabras a la app de dictado Hex | apagado | [HEX](docs/HEX.md) |
 
-La voz y el workbench (`workbench.enabled`, apagado) no son módulos: tienen sus propias claves (`voice.*`, `workbench.enabled`). La voz está apagada hasta que eliges un modelo de voz.
+La voz y el workbench no son módulos: tienen sus propias claves (`voice.*`, `workbench.enabled`). La voz está apagada hasta que eliges un modelo de voz.
 
 ## Dónde están los ajustes
 
@@ -170,11 +156,12 @@ Puedes dejar todo esto como está. Cuando lo necesites:
 - Una petición de credenciales no aparece: se abre en la app de escritorio o en la TUI, o como página de un solo uso para la app móvil de OpenCode (`cred.mobile`). Si nada la responde, se cancela.
 - Más: [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
-## Actualizar
+## Actualizar y el canal beta
 
-- Actualizar: `opencode plugin check` dice si hay una versión nueva; `opencode plugin update opencode-apex` la instala; luego `opencode reload`. `apex_stats` muestra la versión que corre. Si falla, mira [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md#version-mismatch-with-opencode-effect).
-- Canales: `latest` es la versión estable. `next` lleva las preversiones de la siguiente versión: `opencode plugin add opencode-apex@next`.
-- Todos los cambios están en [CHANGELOG.md](CHANGELOG.md). Una versión menor nueva solo añade: tu configuración sigue funcionando.
+- Desde 2.4: lee [MIGRATION-2.5.md](docs/MIGRATION-2.5.md). Una clave que escribiste conserva su valor. Lo que era opcional en 2.4 ahora está activo.
+- Actualizar: `opencode plugin check` dice si hay una versión nueva; `opencode plugin update opencode-apex` la instala; luego `opencode reload`. `apex_stats` muestra la versión que corre. Si falla, mira [MIGRATION-2.5.md](docs/MIGRATION-2.5.md#upgrade-check-and-go-back).
+- Canales: `latest` es la versión estable. `next` lleva las preversiones (`2.5.0-beta.N`). Para seguirlo, instala con `opencode plugin add opencode-apex@next`; usa `opencode-apex@latest` para quedarte en estable.
+- Todos los cambios están en [CHANGELOG.md](CHANGELOG.md).
 
 ## Desarrollo
 

@@ -9,8 +9,6 @@ agent adds, changes and removes credentials with `apex_cred_*` tools, and every 
 - `modules.cred` is **on** by default. On its own it does little: the credential file is **off** until you turn it on.
 - `cred.kdbx.enabled` is **off** by default. Set it to `true` to let apex read, write and hide the secrets of the file.
   Off: only secrets kept by apex 1.x are hidden.
-- The forms and approvals need `modules.ui` (**off** by default): `"modules": { "ui": true }`. Without it no window opens, and
-  a credential request is cancelled.
 - The module switch and the whole `cred` block are sensitive: they count only from your global config or your personal
   project file, never from a repository. See [CONFIG.md](CONFIG.md#sensitive-keys-global-sources-only).
 - The file's password comes from the environment variable `APEX_CRED_KDBX_PASSWORD` unless you change `cred.kdbx.password`.
@@ -20,7 +18,6 @@ agent adds, changes and removes credentials with `apex_cred_*` tools, and every 
 
 ```jsonc
 {
-  "modules": { "ui": true },
   "cred": {
     "kdbx": {
       "enabled": true,
@@ -55,7 +52,7 @@ files keep working.
 | `cred.mobile.enabled` | `true` | Answer credential requests in the OpenCode mobile app. Off: if no desktop or TUI window answers, the request is refused (`no-ui`). |
 | `cred.mobile.mode` | `"fallback"` | `fallback`: the phone opens when nothing else answers. `always`: the phone form opens at once, next to the others; the first answer wins. |
 | `cred.mobile.showSeconds` | `60` | Seconds the phone page shows values before it clears them. |
-| `cred.env.inject` | `false` | Entries with an `apex:env` field become variables in the agent's shell commands. Turn it on with `cred.env.inject: true`. Inert without `cred.kdbx.enabled`. |
+| `cred.env.inject` | `true` | Entries with an `apex:env` field become variables in the agent's shell commands. Inert without `cred.kdbx.enabled`. |
 | `cred.env.mirror` | `false` | Copy those entries to OpenCode's plain-text `env_secret` table. Read [the warning](#mirror-with-opencodes-env_secret-table) first. |
 
 All keys and texts: [CONFIG.md](CONFIG.md#all-settings). `extras.credentialUse` and `cred.mobile.allowTyped` are retired:
@@ -136,7 +133,7 @@ Desktop reports "focused" as "visible": the plugin API has no window-focus signa
 
 ### Desktop dialog
 
-The dialog is a GUI plugin (needs `modules.ui`) that opens by itself when a request arrives. After a change to the plugin's files, reload it and
+The dialog is a GUI plugin that opens by itself when a request arrives. After a change to the plugin's files, reload it and
 approve it again in Settings › Extensions › Plugins: its trust is a hash of its files.
 
 ## Adding and changing secrets
@@ -150,7 +147,7 @@ form open with a message.
 
 ## OpenCode mobile app
 
-The mobile app shows native forms but no apex dialogs. With `modules.ui` on and `cred.mobile.enabled` (default on):
+The mobile app shows native forms but no apex dialogs. With `cred.mobile.enabled` (default on):
 
 - **Approvals** (remove, reveal, proxy open): one native form, one required choice, refusal first, no default. A proxy form adds
   a box for writes, off by default. The form names the credential, the host, whether writes are asked, and the limits.
@@ -204,7 +201,7 @@ the session.
 An entry names an environment variable with a plain (not protected) custom field `apex:env`. The variable's value is the
 entry's first secret: its password, else `value`, else its first protected custom field. The entry's kind does not matter.
 
-With `cred.env.inject: true` (**off** by default; needs `cred.kdbx.enabled`), every such entry goes into the environment of the **agent's shell
+With `cred.env.inject` (needs `cred.kdbx.enabled`), every such entry goes into the environment of the **agent's shell
 commands**. The prompt gets only the names, in an `<env-secrets>` block; the model never sees a value, and what a command
 prints comes back as a `[SECRET:…]` marker.
 

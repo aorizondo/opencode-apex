@@ -4,18 +4,18 @@ The workbench shows what apex sees in your OpenCode data (usage, failures, stuck
 
 ## Turn it on or off
 
-Off by default (experimental). Turn it on with `"workbench": { "enabled": true }` in the apex options of `opencode.json` (or on the settings page). The Desktop panels also need `"modules": { "ui": true }`.
+On by default: `workbench.enabled` is `true`. Set it to `false` in the apex options of `opencode.json` (or on the settings page) to turn it off.
 
 With it off, every workbench call answers `disabled`, the daemon's `/workbench/*` routes answer 404, and no usage store starts. Nothing is read from OpenCode's database until the first usage request.
 
-Parts that act or send data keep their own switches, and most of them are off or only record:
+Parts that act or send data keep their own switches, and most of them are off:
 
 | Part | Key | Default |
 | --- | --- | --- |
-| Stuck-agent watcher | `maintenance.stuck.mode` | `shadow` (only records; needs the workbench on) |
+| Stuck-agent watcher | `maintenance.stuck.mode` | `unattended` (works even with the workbench off) |
 | Proposals apply alone | `workbench.autonomy` | `supervised` |
 | Dictation and read-aloud | `voice.enabled`, `voice.stt.model`, `voice.tts.model` | off, nothing chosen |
-| Voice call | `voice.call.enabled`, `voice.call.model` | off (the model key defaults to `openai/gpt-realtime-2.1`) |
+| Voice call | `voice.call.enabled`, `voice.call.model` | off, nothing chosen |
 | Recall embeddings | `advisor.learn.recall.embeddings.mode` | `off` |
 
 These keys count only from your global config, never from a repository file: `workbench.autonomy`, `workbench.unattendedDailyCap`, `workbench.watchDays`, `maintenance.stuck.*`, `voice.stt.model`, `voice.tts.model`, `voice.call.*` (the model, source, prompt, tools), `usage.dbPath`, `advisor.learn.recall.embeddings.mode`.
@@ -24,12 +24,10 @@ These keys count only from your global config, never from a repository file: `wo
 
 Open it. Desktop and OpenCode Web: the "apex workbench" panel. TUI: `/apex-workbench`.
 
-Turn the workbench on, let the stuck-agent watcher report and prepare fixes for you, and turn on dictation:
+Keep the workbench but let the stuck-agent watcher only report, and turn on dictation:
 
 ```jsonc
 {
-  "workbench": { "enabled": true },
-  "modules": { "ui": true },
   "maintenance": { "stuck": { "mode": "supervised" } },
   "voice": { "enabled": true, "stt": { "model": "groq/whisper-large-v3-turbo" } }
 }
@@ -39,7 +37,7 @@ Turn the workbench on, let the stuck-agent watcher report and prepare fixes for 
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `workbench.enabled` | `false` | The whole workbench. |
+| `workbench.enabled` | `true` | The whole workbench. |
 | `workbench.autonomy` | `supervised` | `manual` (viewer only), `supervised` (you approve each proposal), `unattended` (a proposal applies alone within its ceiling). |
 | `workbench.unattendedDailyCap` | `3` | Proposals applied alone per day. |
 | `workbench.watchDays` | `7` | Days an applied proposal stays under watch. |
@@ -88,12 +86,12 @@ The watcher looks at busy sessions with no step or tool event, pending permissio
 
 `maintenance.stuck.mode`:
 
-- `shadow` (default): records what it would do, does nothing else.
-- `unattended`: runs rungs 1 to 3 alone, reports rung 6. `maintenance.stuck.gate` is `earned` by default: it acts only after `unattendedMinDetections` (50) reviewed detections with at most `unattendedMaxFalsePositives` (1) wrong. A false positive is a detection you marked wrong in the Stuck tab. With `gate: "open"` it acts from the first day and closes itself after 2 false positives in 24 hours, then waits for you like `supervised`.
+- `unattended` (default): runs rungs 1 to 3 alone, reports rung 6. `maintenance.stuck.gate` is `open`: it acts from the first day and closes itself after 2 false positives in 24 hours, then waits for you like `supervised`. A false positive is a detection you marked wrong in the Stuck tab. With `gate: "earned"` it acts only after `unattendedMinDetections` (50) reviewed detections with at most `unattendedMaxFalsePositives` (1) wrong.
 - `supervised`: reports rung 6 and records rungs 1 to 3 as pending for you. The Stuck tab's buttons run them; interrupt and cancel take two presses.
+- `shadow`: records what it would do, does nothing else.
 - `off`: nothing.
 
-`maintenance.stuck.standalone` (default `false`): the watcher also needs `workbench.enabled`. With `true` the mode alone decides. A pending permission or form, a running job or shell, a held report, and a session you wrote in during the last 5 minutes (`personQuietMin`) are never touched. A child job running inside a tool call is never cancelled while the tool is within its timeout. At most 2 actions per hour per session (`maxActionsPerHour`).
+`maintenance.stuck.standalone` (default `true`) means the mode alone decides. With `false` the watcher also needs `workbench.enabled`. A pending permission or form, a running job or shell, a held report, and a session you wrote in during the last 5 minutes (`personQuietMin`) are never touched. A child job running inside a tool call is never cancelled while the tool is within its timeout. At most 2 actions per hour per session (`maxActionsPerHour`).
 
 ## Memory
 
@@ -144,7 +142,7 @@ Needs `workbench.enabled` and `voice.enabled` (default `false`). The voice strip
 
 ## Voice call
 
-A live voice conversation with a voice model, for the session on screen. Desktop only; the TUI is not wired. Needs `workbench.enabled`, `voice.enabled`, `voice.call.enabled` and `voice.call.model` (the last three global config). Off by default. `voice.call.model` is preset to `openai/gpt-realtime-2.1`, but the call button appears only once that model is declared in your global `opencode.json` (see below).
+A live voice conversation with a voice model, for the session on screen. Desktop only; the TUI is not wired. Needs `workbench.enabled`, `voice.enabled`, `voice.call.enabled` and `voice.call.model` (the last three global config). Off, and no model chosen, by default.
 
 ```jsonc
 {

@@ -85,7 +85,8 @@ function busy(f: Fake, id: string, startedMin: number): void {
 
 function depsOf(f: Fake, options: Partial<StuckOptions>, ledgerDir: string): WatcherDeps {
   return {
-    options: resolveOptions(options),
+    // The earned gate (2.4.6) is what most cases exercise; 2.5.0-beta.1 made `open` the default, so a case that wants it says so.
+    options: resolveOptions({ gate: "earned", ...options }),
     now,
     listSessions: async () => {
       f.listCalls++
