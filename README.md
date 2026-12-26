@@ -161,7 +161,7 @@ You can leave all of this alone. When you need it:
 ## Upgrading, and the beta channel
 
 - From 2.4: read [MIGRATION-2.5.md](docs/MIGRATION-2.5.md). A key you wrote keeps its value. What was opt-in in 2.4 is now on.
-- Update: `opencode plugin check`, then `opencode plugin update opencode-apex`.
+- Update: OpenCode does not refresh a cached plugin by itself. The steps are in [MIGRATION-2.5.md](docs/MIGRATION-2.5.md#upgrade-check-and-go-back). `apex_stats` shows the version that runs.
 - Channels: `latest` is the stable release. `next` carries pre-releases (`2.5.0-beta.N` style). Use `opencode-apex@next` as the package name to follow it, or `opencode-apex@latest` to stay stable.
 - Every change is in [CHANGELOG.md](CHANGELOG.md).
 

@@ -5,6 +5,9 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+### Docs
+- README rewritten (English and Spanish), with screenshots; new AGENTS.md, SECURITY.md, `docs/README.md` (index by task) and `docs/GRANTS.md`. Every page of `docs/` was checked against the code and cut to what is true now; `docs/CONFIG.md` lists every setting with its default, generated from the schema (`bun scripts/docs-config.ts --write`). New tests check that reference, the links and the JSON examples.
+
 ## [2.5.0-beta.3] — 2026-12-25
 
 With everything of 2.4.37 (a smarter call) and 2.4.38 (Hex learns your vocabulary; off by default, as it sends dictations to the transcription model you choose).

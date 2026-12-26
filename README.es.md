@@ -163,7 +163,7 @@ Puedes dejar todo esto como está. Cuando lo necesites:
 ## Actualizar y el canal beta
 
 - Desde 2.4: lee [MIGRATION-2.5.md](docs/MIGRATION-2.5.md). Una clave que escribiste conserva su valor. Lo que era opcional en 2.4 ahora está activo.
-- Actualizar: `opencode plugin check`, luego `opencode plugin update opencode-apex`.
+- Actualizar: OpenCode no refresca solo un plugin que ya tiene en caché. Los pasos están en [MIGRATION-2.5.md](docs/MIGRATION-2.5.md#upgrade-check-and-go-back). `apex_stats` muestra la versión que corre.
 - Canales: `latest` es la versión estable. `next` lleva las preversiones (`2.5.0-beta.N`). Usa `opencode-apex@next` como nombre del paquete para seguirlo, o `opencode-apex@latest` para quedarte en estable.
 - Todos los cambios están en [CHANGELOG.md](CHANGELOG.md).
 
