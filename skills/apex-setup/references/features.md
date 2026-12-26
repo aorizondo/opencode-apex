@@ -1,6 +1,6 @@
 # Features: when to turn each on or off
 
-Defaults checked against the schema of 2.5.0-beta.1 (`apexConfigSchema` and the module switches in `index.ts`; the full table is `docs/design/DEFAULTS-2.5.md`). "Global" means the key counts only from the global config or the personal file. Change one only when the person has the need in the middle column; show the diff first (rule zero of `SKILL.md`). A key the person wrote keeps its value.
+Defaults checked against the schema of 2.5 (`apexConfigSchema` and the module switches in `index.ts`; the full table is `docs/design/DEFAULTS-2.5.md`). "Global" means the key counts only from the global config or the personal file. Change one only when the person has the need in the middle column; show the diff first (rule zero of `SKILL.md`). A key the person wrote keeps its value.
 
 ## On by default (turn off with the value in the middle column)
 

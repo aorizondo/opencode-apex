@@ -139,7 +139,6 @@ Cada módulo tiene un interruptor, `modules.<nombre>`. El valor por defecto es e
 | `agentRequest` | Cabeceras y cuerpo de petición por agente | activo (no hace nada sin `agents.<id>.request`) | [AGENT-REQUEST](docs/AGENT-REQUEST.md) |
 | `memorySync` | Compartir el wiki mediante un repositorio git | apagado | [MEMORY-SYNC](docs/MEMORY-SYNC.md) |
 | `hexTuning` | Enseñar tus palabras a la app de dictado Hex | apagado | [HEX](docs/HEX.md) |
-| `browser` | Obsoleto: usa `browse` de OpenCode | apagado | [BROWSER](docs/BROWSER.md) |
 
 La voz y el workbench no son módulos: tienen sus propias claves (`voice.*`, `workbench.enabled`). La voz está apagada hasta que eliges un modelo de voz.
 

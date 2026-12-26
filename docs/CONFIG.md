@@ -314,145 +314,141 @@ mv apex.jsonc .opencode/opencode-apex.jsonc
 
 ## Plan
 
-With `modules.plan` on (the default since 2.0), a multi-step task gets a task list that apex keeps by code, so the
+With `modules.plan` on (the default), a multi-step task gets a task list that apex keeps by code, so the
 model spends no turns maintaining it. Design: [docs/design/PLAN.md](design/PLAN.md).
 
 ```jsonc
 "modules": { "plan": true },
-"plan": { "minSteps": 3, "closeCheck": true, "dependencies": "warn", "recite": "after-compaction", "projectDir": true, "reminderEvery": 6 }
+"plan": { "closeCheck": true, "recite": "after-compaction", "reminderEvery": 6, "checks": true }
 ```
 
-- `recite` (default `"after-compaction"`): `"always"` or `"after-compaction"` adds the plan to the end of each model request
-  of the root session, as a block of at most 10 lines (goal, open steps). It is redacted first (also with `modules.redact` off) and never stored
-  in the conversation. `"after-compaction"` adds it only after a compaction, until the plan closes. `"off"` turns it off.
-  Measurement counters are in `apex-stats.json` (module `plan`). After any compaction the same block also carries one note
-  (`core/open-work.ts`) that lists the session's own subagents and background jobs still running (OpenCode
-  `GET /api/experimental/job`), so the model does not forget them; it lasts for the turn that follows the compaction, is added to
-  the block even without an open plan, and is nothing when none are open. With `recite: "off"` there is no note.
-- `reminderEvery` (integer ≥ 0, default `6`): a root session with an open plan and no subagent delegation is reminded
-  to update the plan every N root turns; the note rides the next turn, never wakes the model. `0` = never.
-
-- 2.4.12 keys, all off by default (a 2.4.11 config behaves the same, and the prompts do not change while they are off):
-  - `checks` (default `true` since 2.5.0-beta.1, **global config only**: it runs commands). A step may carry `files` and `check`, a shell command that proves it done. At the end of the turn apex runs the checks of the steps whose files were edited or that were marked done, without the model: pass → verified; fail → the step reopens with the last lines of the output (redacted) in the recitation, and the agent is woken once. A check goes through the same permission path as a shell command the agent runs itself, under the rules of the agent that wrote it; a check that those rules deny or would ask about is not run (the step says why). It comes only from the plan the agent wrote, never from a project file. One at a time per session, never while the session runs again, killed with its children at the timeout, and a failing check is not rerun until a file of the step changes.
-  - `checkTimeoutSec` (5–600, default `120`, global config only): how long a check may run.
-  - `progress` (default `true` since 2.5.0-beta.1): an edit (`write`, `edit`, `patch`) on a pending step's `files` moves it to in progress.
-  - `todoAlias` (default `true` since 2.5.0-beta.1): registers a `todowrite` tool (OpenCode's input shape) that keeps the plan, so models that know `todowrite` use it and OpenCode's own sidebar shows the list. Not registered when OpenCode's own is on (`experimental.todo`): one log line says so. Mapping in [PLAN.md](design/PLAN.md#todowrite-alias-2412).
-  - `bar` (default `true` since 2.5.0-beta.1): apex's Plan bar in the TUI sidebar (goal, steps with state, `verified`, `NEEDS`, ready steps, elapsed time). Needs `modules.ui`; it draws nothing while the session has no plan, and refreshes on the `plan.updated` event.
 - The agent registers the list once with `apex_plan_set` (goal + steps with their specialist). With the swarm on, the
   orchestrator's prompt tells it to.
 - Delegations start with `[step N]`; apex reads it on the `subagent` call and moves the step `pending → in-progress →
   delivered` (or `failed`, or `blocked` with the `NEEDS` kind) from the child session's events. `apex_plan_update` is only
   for changing the plan itself. `apex_plan_get` and `/apex-plan` show it. `/apex-plan`'s output is queued without
   waking the agent, so it appears at the next turn.
-- `minSteps` (default `3`): accepted but read by no code today; the agent prompt asks for a plan on "several steps" without this number. `closeCheck` (default `true`): when the
-  root goes idle with steps unfinished, one note says which; the list closes itself once every step is done.
-- `projectDir` (default `true`): Plan mode's plan files also go in the project. The `plan` agent gets an `edit` allow on `.opencode/plan/*` of the project (after OpenCode's own rules), its Plan-mode text names both the project folder and HOME's as the default, and the plan board follows the `.md` Plan writes in either folder (`core/plan-path.ts`). `false` keeps OpenCode's behaviour.
+- `recite`: `"always"` or `"after-compaction"` (the default) adds the plan to the end of each model request
+  of the root session, as a block of at most 10 lines (goal, open steps). It is redacted first (also with `modules.redact` off) and never stored
+  in the conversation. `"after-compaction"` adds it only after a compaction, until the plan closes. `"off"` turns it off.
+  Measurement counters are in `apex-stats.json` (module `plan`). After any compaction the same block also carries one note
+  (`core/open-work.ts`) that lists the session's own subagents and background jobs still running (OpenCode
+  `GET /api/experimental/job`), so the model does not forget them; it lasts for the turn that follows the compaction, is added to
+  the block even without an open plan, and is nothing when none are open. With `recite: "off"` there is no note.
+- `reminderEvery` (integer ≥ 0): a root session with an open plan and no subagent delegation is reminded
+  to update the plan every N root turns; the note rides the next turn, never wakes the model. `0` = never.
+- `closeCheck`: when the root goes idle with steps unfinished, one note says which; the list closes itself once every step is done.
+- `checks` (**global config only**: it runs commands). A step may carry `files` and `check`, a shell command that proves it done. At the end of the turn apex runs the checks of the steps whose files were edited or that were marked done, without the model: pass → verified; fail → the step reopens with the last lines of the output (redacted) in the recitation, and the agent is woken once. A check goes through the same permission path as a shell command the agent runs itself, under the rules of the agent that wrote it; a check that those rules deny or would ask about is not run (the step says why). It comes only from the plan the agent wrote, never from a project file. One at a time per session, never while the session runs again, killed with its children at the timeout, and a failing check is not rerun until a file of the step changes. `checkTimeoutSec` (5–600, **global config only**) is how long a check may run.
+- `progress`: an edit (`write`, `edit`, `patch`) on a pending step's `files` moves it to in progress.
+- `todoAlias`: registers a `todowrite` tool (OpenCode's input shape) that keeps the plan, so models that know `todowrite` use it and OpenCode's own sidebar shows the list. Not registered when OpenCode's own is on (`experimental.todo`): one log line says so. Mapping in [PLAN.md](design/PLAN.md#todowrite-alias-2412).
+- `bar`: apex's Plan bar in the TUI sidebar (goal, steps with state, `verified`, `NEEDS`, ready steps, elapsed time). Needs `modules.ui`; it draws nothing while the session has no plan, and refreshes on the `plan.updated` event.
+- `projectDir`: Plan mode's plan files also go in the project. The `plan` agent gets an `edit` allow on `.opencode/plan/*` of the project (after OpenCode's own rules), its Plan-mode text names both the project folder and HOME's as the default, and the plan board follows the `.md` Plan writes in either folder (`core/plan-path.ts`). `false` keeps OpenCode's behaviour.
+- `minSteps` is accepted but read by no code: the agent prompt asks for a plan on "several steps" without a number.
 - State: `<XDG_STATE_HOME>/opencode/apex/sessions/<root session id>.json`, keyed by the ROOT session so it survives
   compaction, restarts and `session.move`. Writes are locked across processes.
 
 ## UI
 
-With `modules.ui` on (design: `docs/design/UI.md`, phases 1–2):
+With `modules.ui` on (the default):
 
 - `/apex-plan-approve` opens an OpenCode form (a multiselect) with the pending steps of the root's plan, all ticked.
   Unticked steps become `skipped`; the others are not touched. The result is left in the session as a note that does
   not wake the agent. A pending form does not block the agent; cancelling it leaves the plan as it was.
 - Answers are applied once. The form state lives in the root's registry record, so a reply that reaches several
   processes, or one that arrives while apex was down, is applied only once (apex reconciles pending forms at startup).
-- `ui.forms` (default `true`): `false` makes `/apex-plan-approve` answer in text only (`/apex-plan` still works).
-- `ui.clashForm` (default `true`): a single-choice form (continue / wait / show their card) when two sessions write
+- `ui.forms`: `false` makes `/apex-plan-approve` answer in text only (`/apex-plan` still works).
+- `ui.clashForm`: a single-choice form (continue / wait / show their card) when two sessions write
   the same resource at once. The answer goes back to the asking session as a next-turn note.
-- `ui.breakerForm` (default `true`): a form when the advisor's circuit breaker opens (wait / next model / advisor off
+- `ui.breakerForm`: a form when the advisor's circuit breaker opens (wait / next model / advisor off
   for this session). Both forms need `modules.ui` and `ui.forms`; neither blocks the agent, and an unanswered form
   changes nothing.
+- `ui.panel.backend` (`"daemon"`, `"artifact"` or `"off"`): where the plan link of `/apex-plan` points. `daemon`: an interactive page served by apex (needs events and tunnels). `artifact`: a read-only page made by OpenCode (needs its artifacts option). `off`: no link.
 - RPC namespace `apex-ui` (`POST <server>/api/rpc/apex-ui/<method>?location[directory]=<dir>`, read only):
   `shell.list` / `shell.read` (live output of shell commands, [LIVE-OUTPUT.md](LIVE-OUTPUT.md));
   `plan.get` `{ sessionID }` → `{ rootID, plan }`; `plan.view` `{ sessionID }` → `{ rootID, plan }` (the plan ready to show: steps with `depth`, `waitingOn`, `progress`, `markdown`); `forms.pending` `{ sessionID }` → `{ rootID, forms }`.
-- Event `plan.updated` `{ rootID, version }` after each commit of a plan (live only; ask `plan.view` for the state). The TUI's `/plan` and footer use it, see [README](../README.md#tui-plan).
-  It is a separate namespace from `apex` for now, so the methods are not under `/api/rpc/apex/`.
+- Event `plan.updated` `{ rootID, version }` after each commit of a plan (live only; ask `plan.view` for the state). The TUI plan view and the Desktop plan bar use it.
+  It is a separate namespace from `apex`, so the methods are not under `/api/rpc/apex/`.
 
 ```jsonc
 "modules": { "ui": true },
-"ui": { "forms": true }
+"ui": { "forms": true, "panel": { "backend": "daemon" } }
 ```
 
 ## Tour
 
 `/apex-tour` walks you through apex in your own environment: your figures (`apex_stats`), live demos of redaction, the
-advisor and the swarm, an optional callback demo, and what changed since 2.0. `/apex-tour <step>` teaches one step
+advisor and the swarm, an optional callback demo, and what is new after an update. `/apex-tour <step>` teaches one step
 (`stats`, `redact`, `advisor`, `swarm`, `automations`, `credentials`, `news`, `config`). The command sends the script itself
-(`core/tour-script.ts`); it is no longer a skill. The demos use only a fake secret in OpenCode's temporary directory and a no-op tool
+(`core/tour-script.ts`). The demos use only a fake secret in OpenCode's temporary directory and a no-op tool
 whose permission goes to the advisor.
 
 ```jsonc
-"tour": { "notice": true, "demos": { "webhook": "ask", "cred": "ask" }, "model": "tier:fast" }
+"tour": { "notice": true, "demos": { "webhook": "ask" } }
 ```
 
-- `notice` (default `true`): after installing or updating, apex writes one line to the plugin log (`[apex.tour]`) in
+- `notice`: after installing or updating, apex writes one line to the plugin log (`[apex.tour]`) in
   the first idle root session. It logs once per machine and version; no message reaches the session. `false` turns
   it off. The `/apex-tour` command still works and gives the same news on request.
-- `demos.webhook` (default `"ask"`): `"off"` blocks the webhook demo (`apex_tour_webhook`). With `"ask"` the tour asks
+- `demos.webhook` (**global config only**): `"off"` blocks the webhook demo (`apex_tour_webhook`). With `"ask"` (the default) the tour asks
   for consent before publishing the demo callback URL, which it deletes at the end.
-- `demos.cred`: **inert.** The credentials step is only explained; there is no demo tool.
-- `model`: **inert.** The tour runs in the current session, with that session's model (no separate session).
+- `demos.cred` and `model` do nothing: the credentials step is only explained, and the tour runs in the current session with that session's model.
 - The figures are kept in `<XDG_STATE_HOME>/opencode/apex-stats.json`: counts and names only, never content. Nothing is
   sent anywhere.
 
 ## Advisor model, failover and activity
 
-The advisor's keys (`advisor.model`, `advisor.failover`, `advisor.feed.maxPermissionChars`)
+The whole `advisor` block is **global config only**: a project file cannot set any of it. The advisor's main keys (`advisor.model`, `advisor.failover`, `advisor.feed.*`)
 are described in [ADVISOR.md](ADVISOR.md#model-choice-and-failover). In short:
 
 - `advisor.model` accepts `"providerID/modelID"`, `"tier:fast"` or a list of candidates. The
   quota blocks it causes are written to the shared state file (`apex-swarm.json` in the state
-  directory, the same one the swarm uses).
-- `advisor.failover.breakerAfterFailures` (3) and `breakerMinutes` (10) set the circuit breaker.
-- `advisor.silentSentinel` (`true`) makes the silent notes in sessions of the ACP bridge ask for a
+  directory, the same one the swarm uses), and the advisor uses `swarm.quotaCooldownMinutes` and `swarm.stateFile` too, so one quota block
+  applies to both.
+- `advisor.failover.breakerAfterFailures` and `breakerMinutes` set the circuit breaker.
+- `advisor.silentSentinel` makes the silent notes in sessions of the ACP bridge ask for a
   single U+200B character as the only output, instead of «no text». Claude Code then does not ask
   for a visible reply after a turn that ended with a tool and no text, so the model writes no
   filler line; apex drops text blocks that hold only invisible characters. `false` keeps the notes
   as they were. Only the ACP bridge (`acpbridge` package) is affected.
-- `advisor.feed.maxPermissionChars` (1500) caps the recent activity attached to each permission;
-  `advisor.feed.maxChars` (12000) caps the one attached to background reviews; and
-  `advisor.feed.maxActivityChars` (4000) is a hard cap on the new activity of every request to the
+- `advisor.feed.maxPermissionChars` caps the recent activity attached to each permission;
+  `advisor.feed.maxChars` caps the one attached to background reviews; and
+  `advisor.feed.maxActivityChars` is a hard cap on the new activity of every request to the
   advisor. The lowest of the caps applies. Only what is new since the last request to the same
   advisor session goes out, most recent first; older items are marked `… +N earlier`. The learning
   pass is not an advisor request: it reads up to `advisor.feed.maxChars` of the new transcript.
 - `advisor.related` (enabled, conflictWindowMinutes, activeWindowMinutes, similarity, maxResults,
   groups, extractors), `advisor.hints` (enabled, minIntervalMinutes, maxPerSession) and
-  `advisor.ask.timeoutMs`: see [ADVISOR.md](ADVISOR.md#related-sessions-and-clashes). Since 2.2 `advisor.hints`
-  governs a narrower review (a clash with another session, or a plan slip); `hints.manyCallsThreshold` is accepted,
-  ignored and logged once as deprecated (removed in 3.0). Hints arrive as `[apex · recall]`; when recall cannot
-  deliver they go out as 2.1 silent notes. See [ADVISOR.md](ADVISOR.md#hints-and-recall).
-- The advisor uses `swarm.quotaCooldownMinutes` and `swarm.stateFile` too, so one quota block
-  applies to both.
+  `advisor.ask.timeoutMs`: see [ADVISOR.md](ADVISOR.md#related-sessions-and-clashes). `advisor.hints`
+  governs a narrow review (a clash with another session, or a plan slip); `hints.manyCallsThreshold` is accepted,
+  ignored and logged once as deprecated (it will be removed in 3.0). Hints arrive as `[apex · recall]`; when recall cannot
+  deliver they go out as silent notes. See [ADVISOR.md](ADVISOR.md#hints-and-recall).
 - `advisor.learn` (enabled, afterIdleMinutes, minUserTurns, minToolCalls) and
-  `advisor.librarian.model` (`tier:fast` by default): see [ADVISOR.md](ADVISOR.md#learning).
-- `advisor.librarian.rotateAfterPasses` (20; 0 = never): after this many learning passes the librarian
+  `advisor.librarian.model`: see [ADVISOR.md](ADVISOR.md#learning).
+- `advisor.librarian.rotateAfterPasses` (0 = never): after this many learning passes the librarian
   gets a fresh session, so its context does not grow without bound. The count is stored with the
   session ID. Rotation never happens during a consolidation pass.
-- `advisor.learn.autoApply` (`"quoted"` by default; global configuration only): what learning writes to the
+- `advisor.learn.autoApply`: what learning writes to the
   wiki without approval, when `advisor.learn.wiki.apply` is on and the scanner raises no warning. `"off"`:
-  nothing, everything goes to `/learn-pending`. `"quoted"`: lessons and corrections with target `log` that
-  quote you. `"wiki"` (opt-in): also entities and `skill.suggest`, vouched by an `[agent]` or `[tool]` line too,
+  nothing, everything goes to `/learn-pending`. `"quoted"` (the default): lessons and corrections with target `log` that
+  quote you. `"wiki"`: also entities and `skill.suggest`, vouched by an `[agent]` or `[tool]` line too,
   at most 10 such writes a day, with the directive warning as an extra gate; it also writes everything `"quoted"`
   would. Skills are never written automatically. The old booleans still work: `true` is `"quoted"`, `false` is
   `"off"`; the settings page shows a legacy boolean as the level it loads as. Every write records its source and
   `/learn-rollback` undoes it (when later writes sit on an entity page, only that proposal's bullet is removed);
   details in [ADVISOR.md](ADVISOR.md#learning).
-- `advisor.learn.recall` (global configuration only; **on by default, adds tokens**): wiki entries sent to the agent as
-  one synthetic message per turn, with no model call. `enabled` (`true`), `maxItems` (3; 0 to 10; entries and hints
-  together), `maxChars` (1200; 200 to 4000, per turn), `maxSessionChars` (8000, per root session until it is compacted),
-  `sessions` (`"root"` by default; `"all"` also covers subagent sessions). Roughly 300 tokens per turn at the defaults,
+- `advisor.learn.recall` (**on by default, adds tokens**): wiki entries sent to the agent as
+  one synthetic message per turn, with no model call. Keys: `enabled`, `maxItems` (0 to 10; entries and hints
+  together), `maxChars` (200 to 4000, per turn), `maxSessionChars` (per root session until it is compacted),
+  `sessions` (`"root"`; `"all"` also covers subagent sessions). Roughly 300 tokens per turn at the defaults,
   and nothing when no entry matches. `enabled: false` removes the hook and the one-line pointer in the build and plan
   prompts; the pointer is also left out when recall cannot deliver (`maxItems: 0`). Recall does not depend on `modules.redact`: with the module off its text still goes through the redactor first. An entry
   whose only scanner warning is an external URL is sent with the URL replaced by its host (`‹host›`) unless it names a
   secret or the masked text still reads as an order (override or weakening wording). The prompt hook is bounded at
   1500 ms: a recall that times out is skipped for
   that prompt. Details: [ADVISOR.md](ADVISOR.md#hints-and-recall).
-- `advisor.learn.nudge` (`enabled: true` by default since 2.5.0-beta.1): the memory nudge. When on, it fires after
-  `maxTurns` (60) turns or `maxToolCalls` (400) tool calls without a memory write, at most once per
-  `cooldownMinutes` (240). The note is model-only: the person gets no copy, so `hidden` has no effect since 2026-12-20 (5f8431c).
+- `advisor.learn.nudge`: the memory nudge. It fires after
+  `maxTurns` turns or `maxToolCalls` tool calls without a memory write, at most once per
+  `cooldownMinutes`. The note is model-only: the person gets no copy, so `hidden` has no effect.
 - `advisor.librarian.nightly` (unset by default): a 5-field cron (local time) for the nightly pass. It counts
   learned-skill use, marks unused skills `stale` (14 days) or `archived` (30 days; archived skills leave the
   load but stay on disk), skips pinned skills and deletes nothing. Unset: no timer, no model use.
@@ -465,41 +461,31 @@ are described in [ADVISOR.md](ADVISOR.md#model-choice-and-failover). In short:
 
 ## Idle compact
 
-With `modules.idleCompact` on, a top-level session that has been idle for `idleCompact.afterMinutes` is compacted once,
-while the 1 h prompt cache is still alive (through `claude-acp` it lasts about an hour). It only compacts; it does not
-warm the cache.
-
-```jsonc
-"modules": { "idleCompact": true },
-"idleCompact": { "afterMinutes": 50, "minContextTokens": 20000 }
-```
-
-- `afterMinutes` (default `50`, fractions allowed): idle time before compacting.
-- `minContextTokens` (optional): skip smaller contexts. The size is input + cache read + cache write + output of the last completed assistant message. If it can't be read, the session is compacted anyway.
-
-The timer starts when the session goes idle and resets on any new activity. It skips subagents, archived and deleted
-sessions and sessions already compacted since their last turn. Each decision is one `[apex.idle-compact]` log line.
-
-### Hold mode: prepare while idle, apply only if it is worth it
-
-`idleCompact.mode` is `"hold"` by default since 2.5.0-beta.1 (`"eager"` is everything above, byte for byte as in 2.4.8; a config with `modules.idleCompact: true` and no mode stays `eager`). With `"hold"`, apex does not compact
-after N idle minutes. Shortly before the provider's prompt cache expires it **prepares** the summary and **holds** it; the
-session does not change. If you come back while the cache is warm, the summary is thrown away and nothing happened. If you
-come back when the cache is cold, the summary is applied before your message is processed, so its first step does not resend
-the whole history (and you pay one summary that was already written, at cache-read prices).
+With `modules.idleCompact` on (the default), a top-level session that stays idle is compacted before the provider's prompt cache runs out, so the first message after a long break does not resend the whole history at full price. Only root sessions count: it skips subagents, archived and deleted sessions and sessions already compacted since their last turn. Each decision is one `[apex.idle-compact]` log line.
 
 ```jsonc
 "modules": { "idleCompact": true },
 "idleCompact": { "mode": "hold", "minTokens": 100000, "applyOn": "resume", "maxSummariesPerDay": 6 }
 ```
 
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `mode` | `"eager"` | `"eager"`: compact after `afterMinutes` idle, always (`afterMinutes`, `minContextTokens`). `"hold"`: the rest of this table. |
-| `minTokens` | `100000` | Hold only. Nothing is prepared for a context smaller than this (input + cache + output of the last completed response). |
-| `cacheMinutes` | unset | Hold only. How long your provider keeps the prompt cache. Unset: the model's own `cache.ttl` from OpenCode's catalog, else 60. |
-| `applyOn` | `"resume"` | Hold only. `"resume"`: apply when you come back with a cold cache. `"expiry"`: the fallback, apply when the cache expires whether or not you are back. |
-| `maxSummariesPerDay` | `6` | Hold only. Summaries prepared per UTC day and process; each costs a model call over the whole context. `0` turns preparing off. |
+`idleCompact.mode` is `"hold"` by default. A config that turns `modules.idleCompact` on and sets no `mode` keeps `"eager"`, the old behaviour.
+
+- `"eager"`: after `afterMinutes` idle (default 50, fractions allowed) the session is compacted, always. `minContextTokens` (optional) skips smaller contexts; the size is input + cache read + cache write + output of the last completed assistant message, and if it cannot be read the session is compacted anyway. The timer resets on any new activity. It only compacts; it does not warm the cache.
+- `"hold"`: apex does not compact after N idle minutes. Shortly before the provider's prompt cache expires it **prepares** the summary and **holds** it; the
+  session does not change. If you come back while the cache is warm, the summary is thrown away and nothing happened. If you
+  come back when the cache is cold, the summary is applied before your message is processed, so its first step does not resend
+  the whole history (and you pay one summary that was already written, at cache-read prices).
+
+The keys of hold mode:
+
+| Key | Meaning |
+| --- | --- |
+| `minTokens` | Nothing is prepared for a context smaller than this (input + cache + output of the last completed response). |
+| `cacheMinutes` | How long your provider keeps the prompt cache. Unset: the model's own `cache.ttl` from OpenCode's catalog, else 60. |
+| `applyOn` | `"resume"`: apply when you come back with a cold cache. `"expiry"`: the fallback, apply when the cache expires whether or not you are back. |
+| `maxSummariesPerDay` | Summaries prepared per UTC day and process; each costs a model call over the whole context. `0` turns preparing off. |
+
+### Hold mode: how it works
 
 **What is prepared, and when.** At 90 % of the cache life (54 min of 60) after the session went idle, for a root session
 (not a subagent, helper or archived one) whose context has at least `minTokens` tokens, whose last response used the prompt cache, with the same model as its last response, and with
@@ -511,77 +497,61 @@ starts with a compaction). One per idle period, `maxSummariesPerDay` a day, one 
 cache; the compaction that follows skips its own dump.
 
 **Cache life, and where it comes from.** OpenCode sends the model's `cache.ttl` (`"5m"`, `"1h"`, `"24h"`…) to the provider as
-is (`packages/schema/src/provider.ts`, `CacheTTL`); apex reads it from `ctx.model.list()` (`settings.cache.ttl`, the provider's
-setting already merged in). `cacheMinutes` overrides it. With neither, apex assumes 60 min, which is what OpenCode's own idle
+is; apex reads it from `ctx.model.list()`. `cacheMinutes` overrides it. With neither, apex assumes 60 min, which is what OpenCode's own idle
 compaction assumes without a signal and what Anthropic's 1 h cache gives. The default errs on the long side on purpose: the
 summary is applied only once the cache is *surely* cold, so a too-long guess only delays applying it, while a too-short one
 would compact (and lose detail) with the cache still warm. A cache life under 30 minutes (Anthropic's default 5 minutes
-included) prepares nothing: a dump and a summary do not fit before it expires (the floor OpenCode's own idle compaction uses).
+included) prepares nothing: a dump and a summary do not fit before it expires.
 To use hold mode with Anthropic directly, give the model a one-hour `cache.ttl` in OpenCode's provider settings (OpenCode then asks for the 1 h cache), or set `idleCompact.cacheMinutes`.
 
 **OpenCode's own `idle_compaction` flag.** OpenCode has an experimental flag that does the same inside the core (off unless
 named: `OPENCODE_FLAGS=idle_compaction` or `experimental.idle_compaction: true`). When it is on, apex prepares nothing, so the
-work is not done twice. The server only reports its UI flags, so apex repeats OpenCode's resolution for this one key: the
-`OPENCODE_FLAGS` of the server process (the plugin runs inside it), then `experimental.idle_compaction` from `GET /api/config`
-(`packages/core/src/flag/resolve.ts`). If neither can be read, apex cannot tell and prepares nothing, and says so once.
+work is not done twice. apex reads the `OPENCODE_FLAGS` of the server process, then `experimental.idle_compaction` from `GET /api/config`.
+If neither can be read, apex cannot tell and prepares nothing, and says so once.
 
-**How it is applied, and the order with your message.** OpenCode runs a `prompt` hook *before* it admits your message
-(`SessionPrompt.prepare`, `packages/core/src/session/prompt.ts`; `Session.prompt` calls it ahead of `admission.admit`,
-`session.ts`). When the cache is cold and a summary is held, that hook asks for a compaction with `delivery: "steer"`
-(`ctx.session.compact`). The inbox is ordered by admission, and at every boundary OpenCode takes a steered compaction
-*before any prompt*, "so their text stays verbatim after the checkpoint, not inside its summary" (`plan` in
-`packages/core/src/session/inbox.ts`; `packages/core/src/session/runner/llm.ts` handles the control before `inbox.promote`).
-So the compaction was admitted first and runs first; your message is promoted after it, as the first input of the new
-context. The `compaction` hook (`SessionCompaction.result`, `packages/plugin/src/effect/session.ts`) then hands OpenCode the held
+**How it is applied.** OpenCode runs a `prompt` hook *before* it admits your message. When the cache is cold and a summary is held, that hook asks for a compaction with `delivery: "steer"` (`ctx.session.compact`).
+OpenCode takes a steered compaction before any prompt, so the compaction runs first and your message is the first input of the new
+context. The `compaction` hook then hands OpenCode the held
 text and the model call is skipped. The same hook serves any other compaction of a session that holds a summary: OpenCode's automatic
-one, or `/compact`. (This version has no way to give `/compact` extra instructions, so a compaction without them is the only kind.)
-If the held summary no longer applies, or anything fails, nothing is handed over and OpenCode summarizes as usual.
+one, or `/compact`. If the held summary no longer applies, or anything fails, nothing is handed over and OpenCode summarizes as usual.
 
 **The boundary.** A held summary covers the messages up to the last one that existed when it was prepared (its id, the number
 of messages before it, and a hash of all their ids are kept). It is applied only if the history up to that message is still
-exactly that. Anything after it stays verbatim: the compaction's `keepID` is set to the first message after the boundary
-(OpenCode rebuilds every message from `keepID` to the compaction marker as text beside the summary,
-`history.ts` `withRecentText`), up to 40 messages or about 30k tokens; more than that and the summary is not used. With nothing
-after the boundary (the usual cold resume, since your message is not admitted yet), OpenCode picks its own recent tail, which
-lies inside the covered range.
+exactly that. Anything after it stays verbatim, up to 40 messages or about 30k tokens; more than that and the summary is not used.
 
 **What discards a held summary** (each logs its reason and what it cost): you come back while the cache is warm; a revert; an edit or
 any change before the boundary; another compaction (OpenCode's own included); a model change; the session archived, deleted, moved
 or turned into a subagent; a failed compaction; a reply of the copy that is empty, much shorter than 300 characters, without at
 least three of the template's headings, longer than half the history, with a tool call, or an error; messages that arrived while it was
-written; text that cannot be redacted (no redaction engine: it is stored through the same redaction as any text apex stores, and only
-in memory). Any doubt (something unreadable) discards.
+written; text that cannot be redacted. Any doubt (something unreadable) discards.
 
-**Reloads and restarts.** The held summary lives only in memory, in a process-wide cell (never on disk, so a secret in the summary is
-never at rest anywhere the history is not). A plugin reload keeps it: the new instance can still hand it over, but it does not re-arm
+**Reloads and restarts.** The held summary lives only in memory (never on disk, so a secret in the summary is
+never at rest anywhere the history is not). A plugin reload keeps it, but does not re-arm
 a session that was already idle, so that idle period prepares nothing new. A server restart discards it; the cost is one summary.
 
 **The fallback.** `applyOn: "expiry"` applies the held summary when the cache expires, whether or not you are back (one steered
-compaction, no second model call). It exists in case your OpenCode orders the `prompt` hook differently from the sources above;
-it never reads your message.
+compaction, no second model call). It exists in case your OpenCode orders the `prompt` hook differently; it never reads your message.
 
-**Cost guard and counters.** At most one summary per idle period, `maxSummariesPerDay`, and a log line each time with the tokens it
+**Cost guard and counters.** At most one summary per idle period and `maxSummariesPerDay` a day, and a log line each time with the tokens it
 cost (input, cache read, cache write, output) and whether it was used or discarded. The module's counters in the tour stats
 (`idleCompact`): `prepared`, `used`, `discarded`, `fallback`, `summaryTokens`. The `cache read` figure in the "held" line tells you
 whether the provider really shared the root's cache with the copy; if it is near 0, the copy paid full price.
 
-**What was not verified live.** That a provider reads the root's cache from the copy (fork ids differ; the system prompt may carry
-the session id); that the `prompt` hook of a real OpenCode runs before admission exactly as the sources say; that `ctx.session.compact`
-inside the hook neither blocks nor deadlocks; that `OPENCODE_FLAGS` of the server is visible to the plugin; the real `cache.ttl` of your
-provider in the catalog. How to check each: set `idleCompact.cacheMinutes` low in a throwaway project (31), let a session of 100k+ tokens idle for 28
+**Not verified live:** that a provider reads the root's cache from the copy (fork ids differ), and the real `cache.ttl` of your
+provider in the catalog. To check, set `idleCompact.cacheMinutes` to 31 in a throwaway project, let a session of 100k+ tokens idle for 28
 minutes, read the `[apex.idle-compact]` lines in `opencode.log`, then send a message after 31 minutes and see the compaction marker
 before it in the session.
 
 ## Shell commands: live output and early output
 
-Since 2.4.11. Full guide: [LIVE-OUTPUT.md](LIVE-OUTPUT.md).
+Full guide: [LIVE-OUTPUT.md](LIVE-OUTPUT.md).
 
-- `shell.unbuffer` (default `true` since 2.5.0-beta.1): adds `PYTHONUNBUFFERED=1` and `GIT_FLUSH=1` to the environment of every shell command, so
+- `shell.unbuffer`: adds `PYTHONUNBUFFERED=1` and `GIT_FLUSH=1` to the environment of every shell command, so
   programs that buffer when stdout is not a terminal show their output sooner. A variable already set is never changed.
-- `shell.liveOutput.autoOpen` (default `true` since 2.5.0-beta.1): the Desktop window and the TUI open the Live output view when a command starts
+- `shell.liveOutput.autoOpen`: the Desktop window and the TUI open the Live output view when a command starts
   in the session you are looking at. The view itself (panel in Desktop, `/apex-live-output` in the TUI) is always available with
   `modules.ui`; it does not need `workbench.enabled`.
-- Both are ordinary keys: a project file may set them (neither weakens a protection). They are read when the plugin loads.
+- Both are on by default and ordinary keys: a project file may set them (neither weakens a protection). They are read when the plugin loads.
 - RPC `apex-ui`: `shell.list` and `shell.read`, event `shell.live` (see [LIVE-OUTPUT.md](LIVE-OUTPUT.md#reference-the-rpc)).
 
 ```jsonc
@@ -591,77 +561,91 @@ Since 2.4.11. Full guide: [LIVE-OUTPUT.md](LIVE-OUTPUT.md).
 
 ## Workbench
 
-On by default since 2.5.0-beta.1 (`workbench.enabled`); what is still experimental (voice, embeddings, unattended proposals) has its own option. Guide: [WORKBENCH.md](WORKBENCH.md);
-design: [design/WORKBENCH.md](design/WORKBENCH.md).
+On by default (`workbench.enabled`); what is still experimental (voice, embeddings, unattended proposals) has its own option. Guide: [WORKBENCH.md](WORKBENCH.md);
+design: [design/WORKBENCH.md](design/WORKBENCH.md). Every key with its default is in [All settings](#all-settings); this section keeps what the table cannot say.
 
 Keys marked **global config only** are sensitive (`SENSITIVE_CONFIG_PATHS` in `core/config.ts`): they count only from the
 trusted global sources, never from the inline options or the project's `.opencode/opencode-apex.jsonc`. A value there is
 ignored with a warning.
 
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `workbench.enabled` | `true` | The one switch of the workbench. Off: every `usage.*`, `maint.*`, `voice.*` and `plan.gantt` call answers `disabled`, and the daemon's `/workbench/*` routes answer 404. |
-| `workbench.autonomy` | `"supervised"` | **Global config only.** `manual`: view only, nothing is applied. `supervised`: each change waits for the person. `unattended`: changes apply alone within each kind's ceiling (see [WORKBENCH.md](WORKBENCH.md#proposals)). |
-| `workbench.unattendedDailyCap` | `3` | **Global config only.** Unattended applies allowed per day. `0` stops them. |
-| `workbench.watchDays` | `7` | **Global config only.** Days an applied change stays under watch; a regression inside that window reverts it (automatically when unattended, proposed to the person when supervised). |
-| `usage.dbPath` | `"auto"` | **Global config only.** OpenCode database that the daemon opens read-only. `"auto"` uses OpenCode's data directory. The daemon reads this value itself (the global config; the `APEX_USAGE_DB` environment variable of the daemon wins): a path in a request is ignored. |
-| `usage.rollupMinutes` | `10` | Minutes between incremental usage rollups in the daemon. |
-| `maintenance.stuck` (whole block) | | **Global config only.** Every key below is sensitive: a project file cannot change the mode, the gates, the caps or the thresholds. |
-| `maintenance.stuck.mode` | `"unattended"` | **Global config only.** `off`: nothing. `shadow`: logs what it would do, no action. `supervised`: reports rung 6 and records rungs 1 to 3 as pending for the person. `unattended`: runs rungs 1 to 3 alone, only while the gate is open. |
-| `maintenance.stuck.unattendedMinDetections` | `50` | **Global config only.** Reviewed shadow detections needed before the unattended gate can open. Minimum `1`: `0` is refused by the schema. |
-| `maintenance.stuck.unattendedMaxFalsePositives` | `1` | **Global config only.** False positives allowed per `unattendedMinDetections` reviewed detections. |
-| `maintenance.stuck.maxActionsPerHour` | `2` | **Global config only.** Ladder actions per session per hour. |
-| `maintenance.stuck.busyWarnMin` / `busyActMin` | `10` / `20` | Minutes busy with no step or tool event before a warning / an interrupt candidate. |
-| `maintenance.stuck.jobSilentMin` | `30` | Minutes a background job may run without a message from its child before a warning. |
-| `maintenance.stuck.pendingMin` | `5` | Minutes a permission or form may stay pending before a notice. Never answered automatically. |
-| `maintenance.stuck.drainMax` / `drainWindowMin` | `3` / `30` | Failures in the window on one session before the watcher stops and reports. |
-| `maintenance.stuck.mcpRetrySec` | `60` | Seconds of MCP retries before a warning. |
-| `maintenance.stuck.standalone` | `true` | **Global config only.** `false` (as in 2.4.6): the watcher also needs `workbench.enabled`. `true` (default since 2.5.0-beta.1): the mode alone decides, with the workbench off; the `maint.*` methods answer too. Alerts go to the log and the bus, and to the GUI if one is connected. |
-| `maintenance.stuck.gate` | `"open"` | **Global config only.** Which gate `unattended` mode needs for rungs 1 to 3. `earned` (2.4.6): `unattendedMinDetections` reviewed shadow detections with few false positives. `open` (default since 2.5.0-beta.1): acts from the first day, and closes itself when false positives pass `gateCloseAtFalsePositives` inside `gateWindowHours`. A closed gate is supervised: rungs 1 to 3 wait for the person as `pending` rows, one alert and one log line say so, and it stays closed across restarts until `maint.gate` reopens it. See [Swarm children](#swarm-children-the-stuck-watcher). |
-| `maintenance.stuck.gateWindowHours` / `gateCloseAtFalsePositives` | `24` / `2` | **Global config only.** The open gate closes when this many of the watcher's own actions inside the window were false positives. One alone is noise (a person can stop a session for any reason); two inside a day is a pattern. |
-| `maintenance.stuck.childBusyWarnMin` / `childBusyActMin` | `5` / `10` | **Global config only.** The busy rule for swarm children (a session with a parent): minutes with no event before a warning / before the child's own note. Half the root values: a child has no person watching it, and one stalled child stalls the whole plan. |
-| `maintenance.stuck.childJobSilentMin` | `15` | **Global config only.** Minutes a busy child's background job may stay silent before a cancel is on the ladder (after the child's own note). A child that is idle keeps `jobSilentMin`: it is waiting on its own work. |
-| `maintenance.stuck.childIdleMin` | `4` | **Global config only.** `idle-no-report`: minutes a child may sit idle after its run ended with no report in its parent's inbox. OpenCode delivers the report right after the run, so 4 minutes is generous for a slow server and short for a person. |
-| `maintenance.stuck.postCompactionMin` | `5` | **Global config only.** `post-compaction-stall`: minutes after a compaction with no step, text or tool event. A compaction is followed by work within seconds; 5 minutes leaves room for a slow provider's first token. |
-| `maintenance.stuck.orphanMin` | `10` | **Global config only.** `orphaned-children`: minutes an orchestrator may sit idle with a child's report unread, or with a stalled child its own note did not move. |
-| `maintenance.stuck.childEscalateMin` | `8` | **Global config only.** Minutes between a child's own note and the next step (replaces `cooldownMin` for children). Long enough for a wake, a step and a report. |
-| `maintenance.stuck.personQuietMin` | `5` | **Global config only.** A session the person wrote in this recently is never touched. |
-| `maintenance.stuck.childMaxActionsPerHour` / `childMaxActionsPerHourAll` | `2` / `6` | **Global config only.** Ladder actions about one child per hour (its own rows, and `job-silent` rows on its job) / about all children together. Besides `maxActionsPerHour`, which counts per session. The second stops a storm: after a server hiccup every child looks idle at once. |
-| `voice.enabled` | `false` | Turns the voice strip on (needs `workbench.enabled` too). |
-| `voice.stt.model` | unset | **Global config only.** Dictation model as `providerID/modelID`, e.g. `groq/whisper-large-v3-turbo`, a model of type `transcription` that OpenCode lists. OpenCode holds the provider key; apex never sees it. Unset: no dictation button (not an error). The first clip of a session asks once (**Allow this session**), per session and model. |
-| `voice.stt.lang` | `"auto"` | Starting language of dictation: `auto` (none sent, the model detects it), `es` or `en`; the composer strip only offers those three, so another code is ignored there. The strip can change it. |
-| `voice.stt.prompt` | unset | **Global config only.** Names and terms the model should spell right (sent as the transcription `prompt`). |
-| `voice.tts.model` | unset | **Global config only.** Read-aloud model as `providerID/modelID`, e.g. `openai/gpt-4o-mini-tts` or `google/gemini-3.8-flash-lite-tts`, a model of type `speech`. OpenCode holds the provider key (connect the provider there with `/connect`); apex never sees it. Unset: no read-aloud button or menu item (not an error). RPC `voice.models` lists the speech and transcription models OpenCode offers. |
-| `voice.tts.voice` | unset | Voice of the speech model, when it has several (a name such as `Kore`). Unset: the model's default. |
-| `voice.tts.voices` | unset | Voice per language, e.g. `{ "es": "ef_dora", "en": "af_heart" }`. Order: a voice named by the call, then `voices[lang]`, then `voice.tts.voice`, then the model's default. |
-| `voice.tts.speed` | unset | Speaking speed of the speech model: 1 is normal, above 0. |
-| `voice.tts.speeds` | unset | Speaking speed per language, e.g. `{ "es": 1, "en": 0.85 }`, each above 0. A part is read at `speeds[its language]`, then `voice.tts.speed`, then the model's default. |
-| `voice.tts.instructions` | unset | How the speech model should speak (a tone, an accent), for models that take instructions. Others ignore it. |
-| `voice.tts.format` | unset | Audio asked from the model: `wav`, `mp3`, `opus` or `pcm`. Unset: `wav` part by part, and `pcm` when the read streams (see [Streaming read-aloud](#streaming-read-aloud)). `mp3` and `opus` cannot be streamed. (Google models always answer raw PCM, which apex wraps itself.) |
-| `voice.tts.stream` | `"auto"` | Read-aloud that sounds while the audio is still being made: `auto` (where the player is known to take a URL: Linux with `ffplay`), `on` (also macOS and Windows, with the part-by-part path as the fallback), `off`. See [Streaming read-aloud](#streaming-read-aloud). |
-| `voice.tts.linked` | `false` | Read-aloud in whole sentences. See [Linked read-aloud](#linked-read-aloud-linked). |
-| `voice.call.enabled` | `false` | **Global config only.** Voice call button in the Desktop composer (next to read-aloud). Needs `voice.enabled` and `workbench.enabled`. See [WORKBENCH.md](WORKBENCH.md#voice-call). |
-| `voice.call.model` | `""` | **Global config only.** Empty: no call button. The voice model, `providerID/modelID`, declared in `opencode.json` with a `realtime` protocol (`openai-realtime` or `openai-live`): OpenAI, or any server that speaks one of those protocols, your own included. The daemon reads its `settings.baseURL` and `headers.Authorization` from that file; the key is never in apex's config and never reaches the window. |
-| `voice.call.voice` | unset | Voice name the server takes. |
-| `voice.call.instructions` | unset | Extra instructions after apex's own. |
-| `voice.call.prompt` | unset | **Global config only.** The voice model's WHOLE prompt, replacing apex's own: text, or `file:/path` (`~` allowed; a file that cannot be read leaves apex's prompt in place). `instructions` still follows it. It must still tell the model to call `delegate`: see [Voice call prompt and tools](#voice-call-prompt-and-tools). A prompt that never says `delegate` is warned about once in the daemon's log. |
-| `voice.call.tools.hangUp` | `false` | **Global config only.** Gives the voice model a `hang_up` function: it says goodbye and the call ends when it has been heard. Realtime only. |
-| `voice.call.tools.mute` | `false` | **Global config only.** Gives the voice model a `mute` function (`{ muted }`, default true) for your microphone. You unmute from the window. Realtime only. |
-| `voice.call.tools.custom` | `[]` | **Global config only.** Your own functions for the voice model, up to 12: `{ name, description, parameters }`, `parameters` a JSON Schema object. A call to one is handed over like a delegation (to the super-orchestrator, or to the session when there is none) as a request that names the tool and its arguments; apex never runs anything from the definition. The result returns to the call as usual. `delegate`, `hang_up` and `mute` cannot be used as names. Realtime only. |
-| `voice.call.transcription.enabled` | `true` | **Global config only.** Ask the voice server for the transcript of what you say (`session.audio.input.transcription`). Without it OpenAI's Realtime API sends none, and a request would carry only the voice model's own wording. A server that refuses the field gets the session again without it. |
-| `voice.call.transcription.model` | `"gpt-transcribe"` | **Global config only.** The transcription model. `gpt-transcribe` and `gpt-live-transcribe` take a list of languages; older ones (`whisper-1`, `gpt-4o-transcribe`) take the first as a single `language`. |
-| `voice.call.transcription.languages` | unset | **Global config only.** Expected spoken languages as ISO codes, e.g. `["es", "en"]`. Unset: the language of the window. `[]`: no hint. |
-| `voice.call.turnDetection.type` | unset | **Global config only.** `server_vad` or `semantic_vad`, passed to the server as `audio.input.turn_detection` (Realtime). Unset: the server's default. |
-| `voice.call.turnDetection.silenceMs` | unset | **Global config only.** Silence that ends your turn, 100 to 5000, sent as `silence_duration_ms` with `server_vad`. |
-| `voice.call.brain.enabled` | `true` | **Global config only.** The super-orchestrator of the call: a second, fast model that directs several sessions of any project at once (up to 6 at work), chains steps that depend on a result (at most 6 per request), watches jobs and sessions that were already running, remembers (your memory), and asks, refuses, rewords, opens a session, changes a model, answers a permission after your yes or hangs up. The advisor reviews risky orders. One model call per turn. Off: what you say goes straight to the call's session. |
-| `voice.call.brain.model` | `"tier:fast"` | **Global config only.** Model of the super-orchestrator: `tier:<level>`, `providerID/modelID`, or a list in order. |
-| `voice.call.brain.*` (2.4.37) | | No new keys. A yes to an order the advisor held is settled by apex itself (any natural yes, in Spanish or English; a single word that only sounds like one, right after the question, counts for orders that merely read), the advisor is told what you asked in your own words, "hang up" is recognised from its sound even when the recogniser mangles it, a refusal ("I have no access") is retried as an order to a session, a model change is read back before the brain says it happened, answers are kept short, and with a brain the voice model's conversation is trimmed and its "one moment" filler only speaks when the brain is slow. |
-| `voice.call.brain.*` (2.4.30) | | No new keys. The super-orchestrator's session has no project when OpenCode's `experimental.no_project` is on (2.6.0+); it reads your memory (needs `advisor.learn`, which is on by default), asks the advisor about risky orders (needs `modules.advisor`; without it risky orders are held for your yes), and hands the call to the librarian when it ends (`advisor.learn.enabled`). See [WORKBENCH.md](WORKBENCH.md#voice-call). |
-| `voice.call.silenceSeconds` | `30` | Silence after which the call asks whether you are there; the same time later it warns, and up to 15 seconds after that it hangs up. `0`: never. |
-| `voice.call.workMinutes` | `5` | Minutes with work under way and nobody talking after which the call hangs up; the work goes on in the session. `0`: never. |
-| `voice.call.source` | unset | **Global config only.** Microphone source (`pactl list short sources`), used as it is. Unset: the default one, with echo cancellation during the call. |
-| `voice.maxSeconds` | `60` | Longest dictation clip. The plugin RPC caps clips at 24 s, so higher values are clamped. |
-| `notifications.quietAgents` | `[]` | **Global config only.** Your own agents that stay quiet; apex's (`apex-advisor`, `apex-librarian`, `apex-runner`, `apex-call`) always are. Agents whose sessions send no push (attention notices still go out). Their sessions are not archived; only apex's own advisor and librarian sessions are archived after their pass. |
+| Key | Meaning |
+| --- | --- |
+| `workbench.enabled` | The one switch of the workbench. Off: every `usage.*`, `maint.*`, `voice.*` and `plan.gantt` call answers `disabled`, and the daemon's `/workbench/*` routes answer 404. |
+| `workbench.autonomy` | **Global config only.** `manual`: view only, nothing is applied. `supervised` (default): each change waits for the person. `unattended`: changes apply alone within each kind's ceiling (see [WORKBENCH.md](WORKBENCH.md#proposals)). |
+| `workbench.unattendedDailyCap` | **Global config only.** Unattended applies allowed per day. `0` stops them. |
+| `workbench.watchDays` | **Global config only.** Days an applied change stays under watch; a regression inside that window reverts it (automatically when unattended, proposed to the person when supervised). |
+| `usage.dbPath` | **Global config only.** OpenCode database that the daemon opens read-only. `"auto"` uses OpenCode's data directory. The daemon reads this value itself (the global config; the `APEX_USAGE_DB` environment variable of the daemon wins): a path in a request is ignored. |
+| `usage.rollupMinutes` | Minutes between incremental usage rollups in the daemon. |
+| `notifications.quietAgents` | **Global config only.** Your own agents that stay quiet; apex's (`apex-advisor`, `apex-librarian`, `apex-runner`, `apex-call`) always are. Agents whose sessions send no push (attention notices still go out). Their sessions are not archived; only apex's own advisor and librarian sessions are archived after their pass. |
+
+### Stuck watcher keys
+
+The whole `maintenance.stuck` block is **global config only**: a project file cannot change the mode, the gates, the caps or the thresholds. How it works: [WORKBENCH.md](WORKBENCH.md#stuck-sessions) and [Swarm children](#swarm-children-the-stuck-watcher).
+
+| Key | Meaning |
+| --- | --- |
+| `mode` | `off`: nothing. `shadow`: logs what it would do, no action. `supervised`: reports rung 6 and records rungs 1 to 3 as pending for the person. `unattended` (default): runs rungs 1 to 3 alone, only while the gate is open. |
+| `mcpRetrySec` | Seconds of MCP retries before a warning. |
+| `standalone` | `true` (default): the mode alone decides, with the workbench off; the `maint.*` methods answer too. Alerts go to the log and the bus, and to the GUI if one is connected. `false`: the watcher also needs `workbench.enabled`. |
+| `gate` | Which gate `unattended` mode needs for rungs 1 to 3. `open` (default): acts from the first day, and closes itself when false positives pass `gateCloseAtFalsePositives` inside `gateWindowHours`. `earned`: needs `unattendedMinDetections` reviewed shadow detections with few false positives. A closed gate is supervised: rungs 1 to 3 wait for the person as `pending` rows, one alert and one log line say so, and it stays closed across restarts until `maint.gate` reopens it. |
+| `gateWindowHours` / `gateCloseAtFalsePositives` | The open gate closes when this many of the watcher's own actions inside the window were false positives. One alone is noise (a person can stop a session for any reason); two inside a day is a pattern. |
+| `childBusyWarnMin` / `childBusyActMin` | The busy rule for swarm children (a session with a parent): minutes with no event before a warning / before the child's own note. Half the root values: a child has no person watching it, and one stalled child stalls the whole plan. |
+| `childJobSilentMin` | Minutes a busy child's background job may stay silent before a cancel is on the ladder (after the child's own note). A child that is idle keeps `jobSilentMin`: it is waiting on its own work. |
+| `childIdleMin` | `idle-no-report`: minutes a child may sit idle after its run ended with no report in its parent's inbox. OpenCode delivers the report right after the run, so 4 minutes is generous for a slow server and short for a person. |
+| `postCompactionMin` | `post-compaction-stall`: minutes after a compaction with no step, text or tool event. A compaction is followed by work within seconds; 5 minutes leaves room for a slow provider's first token. |
+| `orphanMin` | `orphaned-children`: minutes an orchestrator may sit idle with a child's report unread, or with a stalled child its own note did not move. |
+| `childEscalateMin` | Minutes between a child's own note and the next step (replaces `cooldownMin` for children). Long enough for a wake, a step and a report. |
+| `personQuietMin` | A session the person wrote in this recently is never touched. |
+| `childMaxActionsPerHour` / `childMaxActionsPerHourAll` | Ladder actions about one child per hour (its own rows, and `job-silent` rows on its job) / about all children together. Besides `maxActionsPerHour`, which counts per session. The second stops a storm: after a server hiccup every child looks idle at once. |
+
+A config that sets `maintenance.stuck.mode` by hand and leaves `gate` out keeps `gate: "earned"`. A config that sets the mode, or switches `workbench.enabled` off, and leaves `standalone` out keeps `standalone: false`.
+
+### Voice keys
+
+`voice.enabled` turns the voice strip on (it needs `workbench.enabled` too). Dictation and read-aloud are described in [Dictation and read-aloud with a model](#dictation-and-read-aloud-with-a-model).
+
+| Key | Meaning |
+| --- | --- |
+| `voice.stt.model` | **Global config only.** Dictation model as `providerID/modelID`, e.g. `groq/whisper-large-v3-turbo`, a model of type `transcription` that OpenCode lists. OpenCode holds the provider key; apex never sees it. Unset: no dictation button (not an error). The first clip of a session asks once (**Allow this session**), per session and model. |
+| `voice.stt.lang` | Starting language of dictation: `auto` (none sent, the model detects it), `es` or `en`; the composer strip only offers those three, so another code is ignored there. The strip can change it. |
+| `voice.stt.prompt` | **Global config only.** Names and terms the model should spell right (sent as the transcription `prompt`). |
+| `voice.tts.model` | **Global config only.** Read-aloud model as `providerID/modelID`, e.g. `openai/gpt-4o-mini-tts` or `google/gemini-3.8-flash-lite-tts`, a model of type `speech`. OpenCode holds the provider key (connect the provider there with `/connect`); apex never sees it. Unset: no read-aloud button or menu item (not an error). RPC `voice.models` lists the speech and transcription models OpenCode offers. |
+| `voice.tts.voice` | Voice of the speech model, when it has several (a name such as `Kore`). Unset: the model's default. |
+| `voice.tts.voices` | Voice per language, e.g. `{ "es": "ef_dora", "en": "af_heart" }`. Order: a voice named by the call, then `voices[lang]`, then `voice.tts.voice`, then the model's default. |
+| `voice.tts.speed` | Speaking speed of the speech model: 1 is normal, above 0. |
+| `voice.tts.speeds` | Speaking speed per language, e.g. `{ "es": 1, "en": 0.85 }`, each above 0. A part is read at `speeds[its language]`, then `voice.tts.speed`, then the model's default. |
+| `voice.tts.instructions` | How the speech model should speak (a tone, an accent), for models that take instructions. Others ignore it. |
+| `voice.tts.format` | Audio asked from the model: `wav`, `mp3`, `opus` or `pcm`. Unset: `wav` part by part, and `pcm` when the read streams (see [Streaming read-aloud](#streaming-read-aloud)). `mp3` and `opus` cannot be streamed. (Google models always answer raw PCM, which apex wraps itself.) |
+| `voice.tts.stream` | Read-aloud that sounds while the audio is still being made: `auto` (default; where the player is known to take a URL: Linux with `ffplay`), `on` (also macOS and Windows, with the part-by-part path as the fallback), `off`. See [Streaming read-aloud](#streaming-read-aloud). |
+| `voice.tts.linked` | Read-aloud in whole sentences (off by default). See [Linked read-aloud](#linked-read-aloud). |
+| `voice.maxSeconds` | Longest dictation clip. The plugin RPC caps clips at 24 s, so higher values are clamped. |
+
+### Voice call keys
+
+The call needs `voice.enabled` and `workbench.enabled` (guide: [WORKBENCH.md](WORKBENCH.md#voice-call)). The `voice.call` keys below marked global are read from the global config only.
+
+| Key | Meaning |
+| --- | --- |
+| `voice.call.enabled` | **Global config only.** Voice call button in the Desktop composer (next to read-aloud). Off by default. |
+| `voice.call.model` | **Global config only.** Empty: no call button. The voice model, `providerID/modelID`, declared in `opencode.json` with a `realtime` protocol (`openai-realtime` or `openai-live`): OpenAI, or any server that speaks one of those protocols, your own included. The daemon reads its `settings.baseURL` and `headers.Authorization` from that file; the key is never in apex's config and never reaches the window. |
+| `voice.call.voice` | Voice name the server takes. |
+| `voice.call.instructions` | Extra instructions after apex's own. |
+| `voice.call.prompt` | **Global config only.** The voice model's WHOLE prompt, replacing apex's own: text, or `file:/path` (`~` allowed; a file that cannot be read leaves apex's prompt in place). `instructions` still follows it. It must still tell the model to call `delegate`: see [Voice call prompt and tools](#voice-call-prompt-and-tools). A prompt that never says `delegate` is warned about once in the daemon's log. |
+| `voice.call.tools.hangUp` | **Global config only.** Gives the voice model a `hang_up` function: it says goodbye and the call ends when it has been heard. Realtime only. |
+| `voice.call.tools.mute` | **Global config only.** Gives the voice model a `mute` function (`{ muted }`, default true) for your microphone. You unmute from the window. Realtime only. |
+| `voice.call.tools.custom` | **Global config only.** Your own functions for the voice model, up to 12: `{ name, description, parameters }`, `parameters` a JSON Schema object. A call to one is handed over like a delegation (to the super-orchestrator, or to the session when there is none) as a request that names the tool and its arguments; apex never runs anything from the definition. The result returns to the call as usual. `delegate`, `hang_up` and `mute` cannot be used as names. Realtime only. |
+| `voice.call.transcription.enabled` | **Global config only.** Ask the voice server for the transcript of what you say (`session.audio.input.transcription`). Without it OpenAI's Realtime API sends none, and a request would carry only the voice model's own wording. A server that refuses the field gets the session again without it. |
+| `voice.call.transcription.model` | **Global config only.** The transcription model. `gpt-transcribe` (default) and `gpt-live-transcribe` take a list of languages; older ones (`whisper-1`, `gpt-4o-transcribe`) take the first as a single `language`. |
+| `voice.call.transcription.languages` | **Global config only.** Expected spoken languages as ISO codes, e.g. `["es", "en"]`. Unset: the language of the window. `[]`: no hint. |
+| `voice.call.turnDetection.type` | **Global config only.** `server_vad` or `semantic_vad`, passed to the server as `audio.input.turn_detection` (Realtime). Unset: the server's default. |
+| `voice.call.turnDetection.silenceMs` | **Global config only.** Silence that ends your turn, 100 to 5000, sent as `silence_duration_ms` with `server_vad`. |
+| `voice.call.brain.enabled` | **Global config only.** On by default. The super-orchestrator of the call: a second, fast model that directs several sessions of any project at once (up to 6 at work), chains steps that depend on a result, watches jobs and sessions that were already running, remembers (your memory), and asks, refuses, rewords, opens a session, changes a model, answers a permission after your yes or hangs up. The advisor reviews risky orders. One model call per turn. Off: what you say goes straight to the call's session. |
+| `voice.call.brain.model` | **Global config only.** Model of the super-orchestrator: `tier:<level>`, `providerID/modelID`, or a list in order. |
+| `voice.call.silenceSeconds` | Silence after which the call asks whether you are there; the same time later it warns, and up to 15 seconds after that it hangs up. `0`: never. |
+| `voice.call.workMinutes` | Minutes with work under way and nobody talking after which the call hangs up; the work goes on in the session. `0`: never. |
+| `voice.call.source` | **Global config only.** Microphone source (`pactl list short sources`), used as it is. Unset: the default one, with echo cancellation during the call. |
+
+How the brain behaves: a yes to an order the advisor held is settled by apex itself (any natural yes, in Spanish or English; a single word that only sounds like one, right after the question, counts for orders that merely read); the advisor is told what you asked in your own words; "hang up" is recognised from its sound even when the recogniser mangles it; a refusal ("I have no access") is retried as an order to a session; a model change is read back before the brain says it happened; answers are kept short; and with a brain the voice model's conversation is trimmed and its "one moment" filler only speaks when the brain is slow. The brain's session has no project when OpenCode's `experimental.no_project` is on (OpenCode 2.6.0 and later). It reads your memory (needs `advisor.learn`), asks the advisor about risky orders (needs `modules.advisor`; without it risky orders are held for your yes), and hands the call to the librarian when it ends (`advisor.learn.enabled`).
 
 ### Voice call prompt and tools
 
@@ -749,7 +733,7 @@ Examples:
 
 ### Swarm children (the stuck watcher)
 
-Since 2.4.7 the watcher also looks at the sessions the swarm launches (a session with a parent), in the same modes as the other rules: `shadow` records, `supervised` asks, `unattended` acts. Three rules:
+The watcher also looks at the sessions the swarm launches (a session with a parent), in the same modes as the other rules: `shadow` records, `supervised` asks, `unattended` acts. Three rules:
 
 - `idle-no-report`: the child's run ended and the report never reached its parent's inbox. The note goes to the child: carry on, or hand in the report with a `NEEDS` block.
 - `post-compaction-stall`: the child compacted and did not go on with its task, though it had not finished.
@@ -757,15 +741,15 @@ Since 2.4.7 the watcher also looks at the sessions the swarm launches (a session
 
 The child's own note always comes first. Only when it does not help within `childEscalateMin` do the later steps follow (interrupt and resume for a busy child, cancel of a silent job, the report to the person), and the orchestrator hears of it only then. Rungs 4 and 5 (reconnect MCP, fork or compact) never act alone.
 
-Never flagged: a child waiting for a permission, form or question; one with a running job, shell or busy descendant; one whose report OpenCode still holds (`subagent_join`); a retry with a backoff still ahead; a compaction in progress; a step still streaming (its text and tool events keep the clock fresh); a session the person wrote in within `personQuietMin`; a session the person stopped (an interruption that apex did not cause); a child that already handed in its report; archived or reverted sessions; apex's own helpers, Code Mode workers and automation runs. When in doubt it does not flag. How each is recognised is in [WORKBENCH.md](design/WORKBENCH.md#swarm-children).
+Never flagged: a child waiting for a permission, form or question; one with a running job, shell or busy descendant; one whose report OpenCode still holds (`subagent_join`); a retry with a backoff still ahead; a compaction in progress; a step still streaming (its text and tool events keep the clock fresh); a session the person wrote in within `personQuietMin`; a session the person stopped (an interruption that apex did not cause); a child that already handed in its report; archived or reverted sessions; apex's own helpers, Code Mode workers and automation runs. When in doubt it does not flag. How each is recognised is in [design/WORKBENCH.md](design/WORKBENCH.md#swarm-children).
 
-**Gate `open`.** `unattended` normally earns its right to act from reviewed shadow detections. With `gate: "open"` it acts from the first day and watches itself: a false positive is an action you marked with `maint.review`, or one you answered within about 2 minutes by stopping the session, reverting it or writing in it (a prompt the orchestrator's own `subagent` call sent does not count). When `gateCloseAtFalsePositives` pile up inside `gateWindowHours` it closes, says so once, and falls back to `supervised` until `maint.gate` reopens it. It is opt-in: the default is `earned`.
+**Gate `open`** (the default). With `gate: "earned"`, `unattended` has to earn its right to act from reviewed shadow detections. With `gate: "open"` it acts from the first day and watches itself: a false positive is an action you marked with `maint.review`, or one you answered within about 2 minutes by stopping the session, reverting it or writing in it (a prompt the orchestrator's own `subagent` call sent does not count). When `gateCloseAtFalsePositives` pile up inside `gateWindowHours` it closes, says so once, and falls back to `supervised` until `maint.gate` reopens it.
 
-`maintenance.stuck.standalone: true` lets the watcher run with `workbench.enabled` off (default `true` since 2.5.0-beta.1; `false` is 2.4.6, where it did not run at all without the workbench).
+`maintenance.stuck.standalone: true` (the default) lets the watcher run with `workbench.enabled` off.
 
-### Retired voice keys (2.4.27)
+### Retired voice keys
 
-apex no longer ships or drives a speech engine. Dictation and read-aloud call OpenCode's own speech and transcription routes, so the key and the server belong to OpenCode. These keys are **ignored**, with one warning at load that says what to write instead; they no longer fail validation:
+apex has no speech engine of its own. Dictation and read-aloud call OpenCode's own speech and transcription routes, so the key and the server belong to OpenCode. These keys are **ignored**, with one warning at load that says what to write instead; they no longer fail validation:
 
 | Retired | Write instead |
 | --- | --- |
@@ -777,7 +761,7 @@ An old config with `"engine": "model"` and `voice.tts.model` keeps working as it
 
 ### Dictation and read-aloud with a model
 
-Both keys name a model the way OpenCode lists it (`providerID/modelID`). apex asks OpenCode's server (`/api/experimental/generate/speech` and `/generate/transcription`, in OpenCode 2.6.0 and later), which resolves the provider's address and key. The **reply text** (redacted, code blocks removed) or the **audio clip** goes to that provider; it never gets your apex credentials. The person is asked once per session and model (**Allow this session**), the first time they dictate or read aloud; later uses in that session do not ask, until the plugin reloads.
+Both keys name a model the way OpenCode lists it (`providerID/modelID`). apex asks OpenCode's server (`/api/experimental/generate/speech` and `/generate/transcription`, which need OpenCode 2.6.0 or later), which resolves the provider's address and key. The **reply text** (redacted, code blocks removed) or the **audio clip** goes to that provider; it never gets your apex credentials. The person is asked once per session and model (**Allow this session**), the first time they dictate or read aloud; later uses in that session do not ask, until the plugin reloads.
 
 Free test: connect Google with an AI Studio key in OpenCode (`/connect`), then set, in the global config:
 
@@ -791,7 +775,7 @@ Read-aloud cuts the text into parts, one request each; the window asks for the n
 
 ### Self-hosted speech as an OpenCode provider
 
-To keep the audio on your machine, run any OpenAI-compatible speech server (Kokoro-FastAPI, Speaches, whisper.cpp server, …) and declare it as an OpenCode provider in `opencode.json`. apex then uses it like any other model. Verified against OpenCode 2.6.7 with a fake OpenAI server on loopback (request bodies and replies checked on both routes):
+To keep the audio on your machine, run any OpenAI-compatible speech server (Kokoro-FastAPI, Speaches, whisper.cpp server, …) and declare it as an OpenCode provider in `opencode.json`. apex then uses it like any other model. Checked against OpenCode 2.6.7 with a fake OpenAI server on loopback:
 
 ```jsonc
 "providers": {
@@ -828,13 +812,13 @@ What each line is for:
 OpenCode's speech route streams the audio as the provider makes it. With `voice.tts.stream` at `auto` (the default) the window does not wait for a whole part: apex serves the read as one live stream at a one-time URL on `127.0.0.1` (random port, an unguessable token that serves one read for at most 15 s, loopback only, no listing, no CORS headers, nothing logged; the server exists only while a URL waits or a player is connected) and the window's player takes it. The parts are joined into one stream, so there is no gap or cut between them; the next part is requested when about 8 s of sound are left ahead of the playhead (or earlier when a part is made no faster than it plays). Stop, and a new read, cancel the request to the provider. Pause stops the player; resume opens a new URL that goes on half a second before where it stopped.
 
 - **Format.** Only 16-bit PCM can be joined and cut to the second: raw `pcm` (24 kHz mono, which is also what Google's models answer) and WAV. With `voice.tts.format` unset a streamed read asks for `pcm`; a local server that streams only `response_format: "pcm"` (and sends WAV whole) works as it is. A format you set keeps its meaning: `wav` is asked as `wav` (many servers then send it whole: it works, it only streams nothing), `mp3` and `opus` turn streaming off for that read.
-- **Player.** On Linux OpenCode plays a URL with `ffplay` only. apex serves it as CAF there: ffplay waits for 5 s of sound before it starts on a WAV (measured: first sound at 2.7 s against 0.5 s with a fake provider at twice real time), and a CAF stream starts at once. Other platforms get WAV. The window's `Audio.PlayFileAsync` takes any http URL (verified in OpenCode 2.6.6 source); how macOS and Windows play a URL is inside OpenCode's `rune` player and is not verified, hence `auto` is Linux only.
+- **Player.** On Linux OpenCode plays a URL with `ffplay` only. apex serves it as CAF there: ffplay waits for 5 s of sound before it starts on a WAV (measured: first sound at 2.7 s against 0.5 s with a fake provider at twice real time), and a CAF stream starts at once. Other platforms get WAV. The window's `Audio.PlayFileAsync` takes any http URL; how macOS and Windows play a URL is inside OpenCode's `rune` player and is not verified, hence `auto` is Linux only.
 - **Fallback.** No notice, at most a short delay: no `ffplay` (the player returns at once), a window on another machine than the server (nobody asks for the URL in 3 s), a provider that answers an error, nothing, or something that is not PCM or WAV (the clip it sent is kept: it is not asked twice), parts of different rates, or any error before the first sound. A part that fails in the middle is continued part by part at the second the stream reached. A model that refuses `pcm` (HTTP 400, 404, 415 or 422) or answers MP3 is not streamed again until the plugin reloads. A quota or rate limit ends the read with its notice, as before.
 - Dictation and voice calls are not touched.
 
-### Linked read-aloud (`linked`)
+### Linked read-aloud
 
-With `voice.tts.linked` on, the model is sent whole sentences: a sentence is cut only when it is longer than 400 characters, or when it opens the read and is longer than 240 (then at a comma, semicolon or colon, if it has one early enough). The first two parts aim at 160 and 240 characters, so the sound starts soon and the next part arrives in time; one sentence longer than that still goes whole; later parts fill up to 400. A paragraph break stays in the part as a newline, and a part whose paragraph goes on in the next one ends with `,` instead of `.`, so the voice keeps its tone across the cut. The server must treat a newline as a paragraph break to get the full effect; without that it still reads whole sentences. Off by default: the parts are then 250 to 400 characters.
+With `voice.tts.linked` on, the model is sent whole sentences: a sentence is cut only when it is longer than 400 characters, or when it opens the read and is longer than 240 (then at a comma, semicolon or colon, if it has one early enough). The first two parts aim at 160 and 240 characters, so the sound starts soon and the next part arrives in time; one sentence longer than that still goes whole; later parts fill up to 400. A paragraph break stays in the part as a newline, and a part whose paragraph goes on in the next one ends with `,` instead of `.`, so the voice keeps its tone across the cut. The server must treat a newline as a paragraph break to get the full effect; without that it still reads whole sentences. With it off (the default) the parts are 250 to 400 characters.
 
 ### Recall embeddings
 
