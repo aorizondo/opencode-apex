@@ -124,7 +124,7 @@ the reverse) and both see the same files. apex does not use `memory/projects/`.
 ## Limits
 
 - Imports are one way: apex reads Claude Code's files and your notes, and never writes into them.
-- Imported text is marked unverified and has less weight than what you said yourself.
+- Imported text is shown as unverified in recall.
 - The `feedback` text of Claude Code memories is a preference bullet, not a standing order.
 - With `memory.store: "opencode"` **and** OpenCode's `home_memory` on (both write in one folder), apex runs none of its automatic
   writers: idle review, daily pass, consolidation, nightly pass, source ingest and background Claude import. A command you run

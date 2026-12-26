@@ -43,7 +43,7 @@ All settings: [CONFIG.md](CONFIG.md#all-settings).
 
 ## ast-grep
 
-[ast-grep-edit-mcp](https://github.com/aorizondo/ast-grep-edit-mcp) searches and rewrites code by its structure with
+The `ast-grep-edit-mcp` npm package searches and rewrites code by its structure with
 [ast-grep](https://ast-grep.github.io) patterns. Its tools are `ast_grep_search` and `ast_grep_edit`; an edit is only a preview
 until you pass `apply: true` (this comes from that package, not from apex). It needs the `ast-grep` program on your machine
 (`npm i -g @ast-grep/cli`, `brew install ast-grep` or `cargo install ast-grep`).
