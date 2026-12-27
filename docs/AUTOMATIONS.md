@@ -124,7 +124,12 @@ challenge and forwards the rest to `apex_callback_create`.
 - It is idle until an automation subscribes: it holds no connection to OpenCode's event feed or to the daemon's callback stream. The
   first subscription opens both. They close 5 minutes after the last subscription ends. A trigger that resumes from a cursor across
   such a pause gets its next event with `truncated: true`, because events from the pause were not read.
-- It is not shared across projects: the project filter and privacy rules depend on the project directory.
+- It is not shared across projects: the project filter and privacy rules depend on the project directory. Checked against OpenCode
+  2.6.6 (2.4.42): `pool: true` would let one process serve every folder, but OpenCode then opens one connection without roots and
+  its key does not include the folder, so the server could not tell which project a request or a subscription comes from; the
+  environment of the `apex` entry (which holds the project) is part of the key too. Isolation between projects could not be
+  guaranteed, so each project keeps its own process (about 23 MB idle each, measured: 8 processes, 185 MB). Serving it from the apex daemon with one secret
+  address per project is the other way; it is not built.
 - The OpenCode server password is never written into the config: the entry holds only the name of the variable, or the file and
   field, where OpenCode keeps it.
 - Messages about the feed (reconnects, redaction failures) go to stderr of the child.
