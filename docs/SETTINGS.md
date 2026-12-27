@@ -53,7 +53,7 @@ Warnings on the overview come from `settings.explain`: ignored keys, retired key
 - **Secret keys take references only**: `redact.key`, `cred.kdbx.password`, `browser.headers`, `extras.mcp`, `extras.credentialUse.environment`, `extras.astGrep.environment` (and any key ending in `password`, `token` or `secret`). Write `env:NAME`, `{env:NAME}`, `${NAME}`, `file:PATH` or `{file:PATH}`, optionally after `Bearer `, `Basic ` or `Token `. A literal is refused (`literal-secret`). Values are never returned.
 - **When a change applies.** Saving `opencode.json` reloads apex by itself. The personal file and repository `apex.jsonc` files are not watched: run `opencode reload`. Two keys, `modules.redact` and `modules.endpoints`, need `opencode service restart`; closing the window is not enough.
 - The confirm step is a guard against a stray click, not a security boundary: anyone who holds the server password can call `settings.set` and `settings.confirm`.
-- Long JSON values (`events.subscriptions`, `memory.sources`, `swarm.agents`) are editable in the page but easier in the file.
+- Long JSON values (`memory.sources`, `swarm.agents`) are editable in the page but easier in the file.
 - The page cannot start a credential add or edit: those need the agent's session (see [CRED.md](CRED.md)).
 
 ## Reference: the RPC

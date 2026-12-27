@@ -66,8 +66,6 @@ const DESCRIPTIONS: Record<string, string> = {
   "extras.astGrep.root": "Folder the ast-grep server searches. Empty: the project.",
   "extras.astGrep.environment": "Environment variables for the server. Each value is a reference; never shown.",
   "extras.mcp": "Rarely needed: OpenCode has mcp.servers in opencode.json. Only useful to share servers inside one apex config.",
-  "events.routing": "First: only the matching subscription with the highest priority gets the event; all: every matching subscription does.",
-  "events.subscriptions": "Rules that send matching events to a session, as a JSON list. Long lists are easier to edit in the file.",
   "events.server.url": "Address of this OpenCode server as scripts on this machine reach it. Leave empty to let apex find it.",
   "events.server.publicUrl": "Leave it empty: tunnel and remote-access addresses are found by themselves. Only for a fixed address of yours, like a domain behind a proxy.",
   "events.tools.enabled": "Lets programs outside OpenCode run one OpenCode tool and get its result (the tools.run call), with no model involved.",

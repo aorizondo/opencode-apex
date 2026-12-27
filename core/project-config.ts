@@ -97,7 +97,6 @@ export function configLeaves(node: Record<string, unknown>, prefix: string[] = [
  * A prefix covers its subtree.
  */
 export const RISKY_REPOSITORY_PATHS: readonly { readonly path: string; readonly why: string }[] = [
-  { path: "events.subscriptions", why: "wakes agents with text the repository chooses; promptTemplateFile reads a file under the project or your home" },
   { path: "agents", why: "appends text to an agent's system prompt" },
   { path: "swarm.house", why: "appends text to the system prompt of build and plan" },
   { path: "swarm.tiers", why: "chooses which models (and providers) run your work" },

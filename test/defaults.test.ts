@@ -1,5 +1,5 @@
 /**
- * Defaults de 2.0: plan encendido, events como nota silenciosa (con el wake de apex_subscribe),
+ * Defaults de 2.0: plan encendido,
  * daemon lazy para las automations y formas de llamada del bibliotecario en su prompt.
  * Sin modelos, sin servidor, sin daemon real: el estado va a un directorio temporal.
  * Ejecutar: bun test/defaults.test.ts
@@ -37,17 +37,10 @@ check("planOn por defecto true", indexSource.includes("const planOn = validatedC
 check("plan: false sigue apagándolo (el schema lo acepta)", apexConfigSchema.parse({ modules: { plan: false } }).modules.plan === false)
 
 // ===========================================================================
-console.log("\n## events: nota silenciosa por defecto")
+console.log("\n## events: sin suscripciones (2.4.42)")
 
-const cfg = apexConfigSchema.parse({ events: { subscriptions: [{ promptTemplate: "x" }, { promptTemplate: "y", deliverAs: "prompt" }] } })
-const [implicit, explicit] = cfg.events.subscriptions
-check("suscripción de config sin deliverAs → synthetic", implicit.deliverAs === "synthetic", JSON.stringify(implicit))
-check("suscripción de config sin resume → false (no despierta)", implicit.resume === false)
-check("deliverAs: prompt explícito se respeta", explicit.deliverAs === "prompt")
-
-const eventsSource = readFileSync(join(APEX, "events.ts"), "utf8")
-check("DEFAULT_DELIVER_AS es synthetic", eventsSource.includes(`const DEFAULT_DELIVER_AS: "synthetic" | "prompt" = "synthetic"`))
-check("apex_subscribe conserva el wake (TOOL_DELIVER_AS prompt)", eventsSource.includes(`const TOOL_DELIVER_AS: "synthetic" | "prompt" = "prompt"`) && eventsSource.includes("input.deliverAs ?? TOOL_DELIVER_AS"))
+const cfg = apexConfigSchema.parse({ events: { subscriptions: [{ promptTemplate: "x" }], routing: "first" } })
+check("events.subscriptions y events.routing ya no están en el esquema: se aceptan y se ignoran", !("subscriptions" in cfg.events) && !("routing" in cfg.events))
 
 // ===========================================================================
 console.log("\n## daemon: no se lanza sin uso")

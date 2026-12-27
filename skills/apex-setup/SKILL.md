@@ -63,4 +63,4 @@ Accepted so old configs load, but they do nothing. Do not write them; offer to r
 - `cred.mobile.allowTyped` (2.4): the phone takes secrets on the secure page only. `cred.llm`, `extras.credentialUse`: credentials are managed by apex (`cred.*`, `apex_cred_*`).
 - `advisor.hints.manyCallsThreshold` (2.2), `events.listener`, `events.enabled`, `tour.model`, `tour.demos.cred`.
 - `opencode-apex.jsonc` files: `/apex-config-migrate <global|project|project-file|personal>` moves them.
-- Event subscriptions in `events.subscriptions`, `promptTemplate`, `deliverAs`, and the tools `apex_subscribe`, `apex_unsubscribe`, `apex_list_subscriptions`, `apex_webhook`, `apex_callback_endpoint`, `apex_set_callback_url`: use skill `apex-automation` and `apex_callback_create`.
+- Event subscriptions (retired in 2.4.42): `events.subscriptions`, `events.routing`, `promptTemplate`, `deliverAs`, and the tools `apex_subscribe`, `apex_unsubscribe`, `apex_list_subscriptions`. Deprecated but working: `apex_webhook`, `apex_callback_endpoint`, `apex_set_callback_url`. Use skill `apex-automation` and `apex_callback_create`.

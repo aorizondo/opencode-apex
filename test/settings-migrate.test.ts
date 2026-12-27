@@ -167,25 +167,24 @@ console.log("global migrate: OPENCODE_CONFIG does not shadow: its keys still mov
   check("it is written into the global entry", c.readJson(join(c.globalDir, "opencode.json")).plugins[0].options.tour.model === "old-model")
 }
 
-console.log("global migrate: a list key (events.subscriptions) is skipped when the entry has one, moved when it has none")
+console.log("global migrate: a list key (redact.allowlist) is skipped when the entry has one, moved when it has none")
 {
-  const sub = (agent: string) => ({ agent, filters: [], deliverAs: "synthetic" })
   const withEntry = makeCase()
-  writeJson(join(withEntry.globalDir, "opencode.json"), entry({ events: { subscriptions: [sub("entry-agent")] } }))
-  writeFileSync(join(withEntry.globalDir, "opencode-apex.jsonc"), JSON.stringify({ events: { subscriptions: [sub("old-agent")] } }))
+  writeJson(join(withEntry.globalDir, "opencode.json"), entry({ redact: { allowlist: ["entry-pattern"] } }))
+  writeFileSync(join(withEntry.globalDir, "opencode-apex.jsonc"), JSON.stringify({ redact: { allowlist: ["old-pattern"] } }))
   const before = await withEntry.load()
   const reply = await migrateAll(withEntry, "global")
   const after = await withEntry.load()
-  check("list: effective identical, the entry's list wins as before", same(before, after) && after.events.subscriptions[0]?.agent === "entry-agent", after.events.subscriptions)
-  check("list: skipped, and the old list is not written into the entry", reply.skipped.includes("events.subscriptions") && withEntry.readJson(join(withEntry.globalDir, "opencode.json")).plugins[0].options.events.subscriptions[0].agent === "entry-agent", reply)
+  check("list: effective identical, the entry's list wins as before", same(before, after) && after.redact.allowlist[0] === "entry-pattern", after.redact.allowlist)
+  check("list: skipped, and the old list is not written into the entry", reply.skipped.includes("redact.allowlist") && withEntry.readJson(join(withEntry.globalDir, "opencode.json")).plugins[0].options.redact.allowlist[0] === "entry-pattern", reply)
 
   const without = makeCase()
   writeJson(join(without.globalDir, "opencode.json"), entry({ plan: { minSteps: 3 } }))
-  writeFileSync(join(without.globalDir, "opencode-apex.jsonc"), JSON.stringify({ events: { subscriptions: [sub("old-agent")] } }))
+  writeFileSync(join(without.globalDir, "opencode-apex.jsonc"), JSON.stringify({ redact: { allowlist: ["old-pattern"] } }))
   const beforeNo = await without.load()
   await migrateAll(without, "global")
   const afterNo = await without.load()
-  check("list: moved whole when the entry has none, effective identical", same(beforeNo, afterNo) && afterNo.events.subscriptions[0]?.agent === "old-agent")
+  check("list: moved whole when the entry has none, effective identical", same(beforeNo, afterNo) && afterNo.redact.allowlist[0] === "old-pattern")
 }
 
 console.log("global migrate: extras.mcp in both files merges per server, the entry wins")

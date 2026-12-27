@@ -49,37 +49,8 @@ export interface RedactConfig {
   }
 }
 
-export interface RuleCondition {
-  field: string
-  operator: "equals" | "contains" | "matches" | "gt" | "lt" | "in" | "notIn" | "exists" | "notExists"
-  value?: unknown
-  pattern?: string
-}
-
-export interface EventSubscription {
-  id: string
-  /** Sesión destino. Vacío/null/ausente → se vincula automáticamente a la
-   *  sesión principal activa (la raíz creada al abrir opencode). */
-  sessionID?: string | null
-  agent?: string
-  filters: RuleCondition[]
-  promptTemplate?: string
-  /** Fichero de plantilla (relativo al proyecto o `~/home`); prioridad sobre promptTemplate */
-  promptTemplateFile?: string
-  /** "prompt" (user prompt) | "synthetic" (mensaje sintético) */
-  deliverAs?: "synthetic" | "prompt"
-  /** Solo synthetic: despierta el bucle del agente (default false) */
-  resume?: boolean
-  delivery: "queue" | "steer"
-  priority: number
-  enabled: boolean
-  readonly?: boolean
-}
-
 export interface EventsConfig {
   /** El toggle del módulo vive SOLO en `modules.events`. */
-  routing: "first" | "all"
-  subscriptions: Omit<EventSubscription, "id" | "readonly">[]
   /** Dónde alcanzan los procesos externos al servidor (lo descubre solo si no se fija). */
   server: EventsServerConfig
   /** RPC `apex/tools.run`: ejecutar herramientas de OpenCode desde fuera. */
@@ -371,28 +342,6 @@ const extrasConfigSchema = z.object({
   mcp: z.record(z.string(), z.object({ type: z.enum(["local", "remote"]) }).passthrough()).default(() => ({})),
 })
 
-const ruleConditionSchema = z.object({
-  field: z.string(),
-  operator: z.enum(["equals", "contains", "matches", "gt", "lt", "in", "notIn", "exists", "notExists"]),
-  value: z.unknown().optional(),
-  pattern: z.string().optional(),
-})
-
-const eventSubscriptionSchema = z.object({
-  // Vacío/null → auto-vinculación a la sesión principal activa.
-  sessionID: z.string().nullable().optional(),
-  agent: z.string().optional(),
-  filters: z.array(ruleConditionSchema).default([]),
-  promptTemplate: z.string().optional(),
-  promptTemplateFile: z.string().optional(),
-  // Silent note by default (2.0): no user turn. `"prompt"` or `resume: true` wakes the agent.
-  deliverAs: z.enum(["synthetic", "prompt"]).default("synthetic"),
-  resume: z.boolean().default(false),
-  delivery: z.enum(["queue", "steer"]).default("queue"),
-  priority: z.number().default(0),
-  enabled: z.boolean().default(true),
-})
-
 const eventsServerSchema = z.object({
   url: z.string().optional(),
   publicUrl: z.string().optional(),
@@ -424,8 +373,6 @@ const defaultEventsTools = () => ({
 
 const eventsConfigSchema = z.object({
   // El toggle del módulo vive SOLO en `modules.events` (evita duplicidad).
-  routing: z.enum(["first", "all"]).default("all"),
-  subscriptions: z.array(eventSubscriptionSchema).default([]),
   server: eventsServerSchema.default(() => ({})),
   tools: eventsToolsSchema.default(defaultEventsTools),
 })
@@ -1172,7 +1119,7 @@ export const apexConfigSchema = z.object({
   redact: redactConfigSchema.default(() => ({ mode: "strict" as const, patterns: [], bundles: [...DEFAULT_BUNDLES], minConfidence: "medium" as const, allowlist: [], prefix: "[SECRET:", suffix: "]", key: "", restore: { toolInput: true }, source: { enabled: false, incremental: true } })),
   cred: credConfigSchema.default(() => credConfigSchema.parse({})),
   extras: extrasConfigSchema.default(() => extrasConfigSchema.parse({})),
-  events: eventsConfigSchema.default(() => ({ routing: "all" as const, subscriptions: [], server: {}, tools: defaultEventsTools() })),
+  events: eventsConfigSchema.default(() => ({ server: {}, tools: defaultEventsTools() })),
   advisor: advisorConfigSchema.default(() => ({
     actions: [],
     decisive: true,
@@ -2323,6 +2270,7 @@ export const RETIRED_CONFIG_KEYS: readonly string[] = [
   "events.listener",
   "events.enabled",
   "events.subscriptions",
+  "events.routing",
   "tour.model",
   "tour.demos.cred",
   "modules.browser",
@@ -2352,6 +2300,11 @@ function legacyWarnings(merged: Record<string, unknown>): string[] {
     warnings.push(`[apex] "events.enabled" is obsolete and ignored; use "modules.events" (value given: ${String(legacy.enabled)})`)
   }
   // 0.2.0: the plain HTTP listener is gone (it closed when the plugin unloaded). Callbacks and webhooks use the RPC.
+  // 2.4.42: apex no longer delivers events to sessions. The keys are accepted and ignored; automations replace them.
+  if (legacy?.subscriptions !== undefined || legacy?.routing !== undefined) {
+    const keys = [legacy?.subscriptions !== undefined ? "events.subscriptions" : "", legacy?.routing !== undefined ? "events.routing" : ""].filter(Boolean).join(", ")
+    warnings.push(`[apex] ${keys} ${keys.includes(",") ? "are" : "is"} retired (2.4.42) and ignored: apex no longer delivers events to sessions. Use OpenCode automations on the \`apex\` events (docs/AUTOMATIONS.md, docs/MIGRATION-2.1.md).`)
+  }
   if (legacy?.listener !== undefined) {
     warnings.push(`[apex] "events.listener" no longer exists and is ignored: use the apex/events.ingest RPC (tool apex_callback_endpoint)`)
   }

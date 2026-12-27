@@ -550,6 +550,25 @@ async function main() {
     check("callbacks: el cursor sobrevive y reanuda desde 41", cursor.after() === 41 && target?.url.endsWith("&after=41"), target?.url)
   }
 
+  console.log("\n12b. Eventos de otros plugins (rpc.<plugin>.*) llegan a opencode.event, y siguen el filtro de proyecto y la redacción")
+  {
+    // A fictional plugin "acme" registers rpc with events and emits `build.done`: OpenCode puts it on the bus as `rpc.acme.build.done`
+    // with the location of the project that emitted it, like `rpc.apex.ingested`.
+    const h = harness()
+    stream(h.events, 90, "opencode.event", { type: "rpc.acme.*" })
+    stream(h.events, 91, "opencode.event", { type: "rpc.acme.build.done" })
+    stream(h.events, 92, "opencode.event", { type: "rpc.other.*" })
+    h.events.ingestOpenCode({ type: "rpc.acme.build.done", location: { directory: DIR }, data: { id: "b1", ok: true, token: SECRET } })
+    h.events.ingestOpenCode({ type: "rpc.acme.build.done", location: { directory: "/proj/b" }, data: { id: "b2", ok: true } })
+    h.events.ingestOpenCode({ type: "rpc.acme.build.done", data: { id: "b3" } })
+    await h.events.flush()
+    const got = delivered(h.out)
+    check("el evento del otro plugin llega al glob y al tipo exacto", got.filter((p) => p.data.type === "rpc.acme.build.done").length === 2, got.map((p) => p.data.type))
+    check("no llega a un glob de otro plugin", !notifications(h.out, "notifications/events/event").some((n: any) => n.params?._meta?.subscriptionId === 92 || n.params?.requestId === 92))
+    check("el de otro proyecto y el que no trae location no llegan", got.every((p) => p.data.data?.id !== "b2" && p.data.data?.id !== "b3"), got.map((p) => p.data.data))
+    check("el contenido pasa por la redacción de secretos", !JSON.stringify(got).includes(SECRET), JSON.stringify(got).slice(0, 200))
+  }
+
   console.log("\n13. Tipos de evento publicados")
   check("cuatro tipos con push", EVENT_TYPES.length === 4 && EVENT_TYPES.every((e: { delivery: string[] }) => e.delivery[0] === "push"))
 }

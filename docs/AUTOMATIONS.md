@@ -53,6 +53,20 @@ There is one switch (`modules.automations`) and no tuning keys. The limits below
 see [EVENTS.md](EVENTS.md)) is published as one. A `code` action gets it as `input.event.data`; a `prompt` action gets it appended
 as untrusted data.
 
+### Events from another plugin
+
+`opencode.event` passes any event of the project's bus, including the `rpc.*` events a plugin emits with `rpc.register(...).events.emit`. A plugin named `acme` that emits `build.done` shows up as `rpc.acme.build.done`, with the project it came from: an automation only gets the events of its own project, secrets in the data are hidden like in any other event, and an event that carries no project is dropped.
+
+```js
+return await tools.automation.create({
+  name: "acme-builds",
+  trigger: { type: "event", server: "apex", event: "opencode.event", args: { type: "rpc.acme.build.*" } },
+  action: { type: "code", code: "return { seen: true }" },
+})
+```
+
+Use the exact name, or a glob (`rpc.acme.*`). `rpc.*` alone matches every plugin's events, including apex's own `rpc.apex.ingested`.
+
 ### Choosing a turn-end event
 
 OpenCode has no `session.idle` event. Two events mark the end of a reply:
@@ -116,4 +130,4 @@ challenge and forwards the rest to `apex_callback_create`.
 - Messages about the feed (reconnects, redaction failures) go to stderr of the child.
 - Callbacks need the apex daemon ([ENDPOINTS.md](ENDPOINTS.md)). The bridge reads the daemon's port and token when it connects and
   does not start it. `apex.event` and `opencode.event` do not need the daemon.
-- Event delivery through subscriptions is deprecated; see [EVENTS.md](EVENTS.md) and [MIGRATION-2.1.md](MIGRATION-2.1.md).
+- Event delivery through subscriptions was removed in 2.4.42; see [EVENTS.md](EVENTS.md) and [MIGRATION-2.1.md](MIGRATION-2.1.md).

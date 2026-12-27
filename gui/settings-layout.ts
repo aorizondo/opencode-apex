@@ -111,7 +111,7 @@ export const COMMON: ReadonlySet<string> = new Set([
   "voice.enabled", "voice.tts.model", "voice.tts.voice", "voice.tts.speed",
   "voice.call.enabled", "voice.call.model", "voice.call.voice", "voice.call.brain.enabled", "voice.call.silenceSeconds", "voice.call.workMinutes",
   "modules.hexTuning", "hexTuning.mode", "hexTuning.transcriber", "hostFlags.mode",
-  "events.routing", "events.tools.enabled", "extras.astGrep.enabled",
+  "events.tools.enabled", "extras.astGrep.enabled",
   "shell.unbuffer", "shell.liveOutput.autoOpen",
   "maintenance.stuck.mode", "maintenance.stuck.busyWarnMin", "maintenance.stuck.busyActMin", "maintenance.stuck.standalone",
   "workbench.enabled", "workbench.autonomy", "ui.forms", "notifications.quietAgents",
@@ -150,7 +150,7 @@ export const LONG_TEXT_KEYS: ReadonlySet<string> = new Set([
 
 /** Keys whose value is structured JSON (objects, or lists of objects): edited in a multi-line code field that checks the JSON. */
 export const JSON_KEYS: ReadonlySet<string> = new Set([
-  "agents", "swarm.agents", "guard.agents", "grants.allow", "events.subscriptions", "memory.sources", "voice.call.tools.custom",
+  "agents", "swarm.agents", "guard.agents", "grants.allow", "memory.sources", "voice.call.tools.custom",
   "advisor.related.groups", "advisor.related.extractors", "voice.tts.voices", "voice.tts.speeds",
 ])
 

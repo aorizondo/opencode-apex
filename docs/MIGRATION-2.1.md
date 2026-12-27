@@ -35,6 +35,28 @@ The agent now uses `apex_cred_*` tools instead of `cred_*`. `extras.credentialUs
 ## Events became automations
 
 - Automations get events from the stdio MCP server `apex`, with triggers such as `{ type: "event", server: "apex", event: "opencode.event", args }`. Old `apex.event` automations keep working. See [AUTOMATIONS.md](AUTOMATIONS.md).
-- `apex_webhook` and subscriptions (`apex_subscribe` and friends) still work but are deprecated. Replace a webhook with `apex_callback_create`. Turn each subscription into an automation: the filter becomes the trigger `args`, the prompt template becomes the action prompt.
+- `apex_webhook` still works but is deprecated: replace it with `apex_callback_create`. **Subscriptions were removed in 2.4.42** (`apex_subscribe`, `apex_unsubscribe`, `apex_list_subscriptions`, `events.subscriptions`, `events.routing`): a config that still has the two keys loads, ignores them and warns once. Turn each subscription into an automation: the filter becomes the trigger `args`, the prompt template becomes the action prompt.
+
+  Before (apex config, 2.4.41 and earlier):
+
+  ```jsonc
+  "events": { "subscriptions": [{
+    "filters": [{ "field": "type", "operator": "equals", "value": "server.down" }],
+    "deliverAs": "prompt",
+    "promptTemplate": "Server down: {{payload.host}}"
+  }] }
+  ```
+
+  After (an OpenCode automation, created from a model tool call; the sender keeps posting the same `events.ingest`, and `delivered` is always `[]`):
+
+  ```js
+  return await tools.automation.create({
+    name: "server-down",
+    trigger: { type: "event", server: "apex", event: "apex.event", args: { type: "server.down" } },
+    action: { type: "prompt", prompt: "A server went down. Read the event with the apex events and handle it." },
+  })
+  ```
+
+  Fields you can filter on in `args`: `source` and `type` (exact). The payload itself reaches the agent in the automation's event data; a `{{payload.x}}` placeholder has no equivalent in the prompt.
 - A run ends with `session.execution.succeeded` (OpenCode has no `session.idle`).
 - An automation's own turn does not trigger it again; `includeAutomationTurns: true` opts in.

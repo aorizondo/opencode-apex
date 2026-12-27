@@ -205,7 +205,7 @@ await Effect.runPromise(
 )
 const build = agents.get("build")
 check("build: prompt de orquestador", build.system.includes("orchestrator") && build.mode === "primary")
-check("build: sección apex según módulos", build.system.includes("apex_subscribe") && !build.system.includes("apex_tunnel") && !build.system.includes("apex_guard_report"))
+check("build: sección apex según módulos", build.system.includes("apex_callback_create") && !build.system.includes("apex_tunnel") && !build.system.includes("apex_guard_report"))
 check("build: el texto de casa NO va en el system (va en el hook de cola)", !build.system.includes("HOUSE-EXTRA"))
 check("build: modelo del nivel", same(build.model, { providerID: "claude-acp", id: "claude/haiku", variant: "medium" }), build.model)
 check("roles nuevos creados", ["researcher", "fixer", "oracle", "git-ops"].every((id) => agents.get(id)?.mode === "subagent"))
@@ -213,7 +213,7 @@ check("descripción = regla de uso", agents.get("fixer").description.startsWith(
 check("rol desactivado: no se crea", !agents.has("observer"))
 check("general oculto", agents.get("general").hidden === true)
 check("explore conserva sus permisos de fábrica", agents.get("explore").permissions.length === 1)
-check("subagentes sin sección apex", !agents.get("fixer").system.includes("apex_subscribe"))
+check("subagentes sin sección apex", !agents.get("fixer").system.includes("apex_callback_create"))
 check(
   "build y plan: conocimiento heredado, skills y anticipación",
   ["build", "plan"].every((id) => ["# Inherited knowledge", "# Skills before recall", "# One turn ahead"].every((h) => agents.get(id).system.includes(h))),

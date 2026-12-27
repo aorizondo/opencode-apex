@@ -225,8 +225,8 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
     yield* tool({
       name: "apex_webhook",
       description:
-        "Public webhook URL that verifies each call, then delivers it via events.ingest to this project's subscriptions " +
-        "(wakes only prompt/resume ones; server password stays local). Pair with apex_subscribe filtering on source. create → {url, secretFile}; list; delete {id}. " +
+        "Public webhook URL that verifies each call, then publishes it through events.ingest as an `apex.event` " +
+        "(server password stays local). Pair with an OpenCode automation on `apex.event` filtering on source. create → {url, secretFile}; list; delete {id}. " +
         DEPRECATED_TOOL,
       properties: {
         action: { type: "string", enum: ["create", "list", "delete"] },
@@ -271,7 +271,7 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
           secretShell: `cat '${hook.secretFile}'`,
           next:
             `Give the sender this url and the secret from secretFile, read at run time (never paste it in chat). ` +
-            `Then apex_subscribe with filter {field:"source", operator:"equals", value:"${hook.source}"}.`,
+            `Then create an OpenCode automation on the apex event apex.event with args {source: "${hook.source}"}.`,
         })
       },
     })
