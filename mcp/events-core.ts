@@ -108,6 +108,52 @@ type EventName = (typeof EVENT_TYPES)[number]["name"]
 const EVENT_NAMES = new Set<string>(EVENT_TYPES.map((event) => event.name))
 
 // ---------------------------------------------------------------------------
+// Sources (`events.sources`): what the bridge lets through
+// ---------------------------------------------------------------------------
+
+/** `opencode`: the bus of OpenCode (and apex's own events). `plugins`: `rpc.<plugin>.*` of other plugins. `external`: webhooks, scripts, callbacks. */
+export type EventSource = "opencode" | "plugins" | "external"
+export const EVENT_SOURCES: readonly EventSource[] = ["opencode", "plugins", "external"]
+/** Default of `events.sources`: events of other plugins stay blocked. */
+export const DEFAULT_EVENT_SOURCES: readonly EventSource[] = ["opencode", "external"]
+export const SOURCES_SETTING = "events.sources"
+
+/** Which source an OpenCode bus event type belongs to. `rpc.apex.ingested` is what a webhook or script delivered. */
+export function sourceOfType(type: string): EventSource {
+  if (!type.startsWith("rpc.")) return "opencode"
+  if (type === INGESTED_TYPE) return "external"
+  if (type.startsWith("rpc.apex.")) return "opencode"
+  return "plugins"
+}
+
+/** The source a trigger's `type` (exact name or glob) asks for; a glob is judged by its literal prefix. */
+export function sourceOfPattern(pattern: string): EventSource {
+  const star = pattern.indexOf("*")
+  if (star < 0) return sourceOfType(pattern)
+  const prefix = pattern.slice(0, star)
+  if (prefix.startsWith("rpc.apex.")) return "opencode"
+  return prefix.startsWith("rpc.") ? "plugins" : "opencode"
+}
+
+/** Cleans a configured list: unknown names go, order and duplicates too. Not a list: the default. */
+export function normalizeSources(value: unknown): readonly EventSource[] {
+  if (!Array.isArray(value)) return DEFAULT_EVENT_SOURCES
+  const kept = EVENT_SOURCES.filter((source) => value.includes(source))
+  return kept
+}
+
+const SOURCE_HINT: Record<EventSource, string> = {
+  opencode: "OpenCode's own events",
+  plugins: "events of other plugins (rpc.<plugin>.*)",
+  external: "webhooks, scripts and callbacks",
+}
+
+/** The error a trigger gets when it asks for something its source does not let through. Names the setting. */
+export function blockedMessage(source: EventSource): string {
+  return `${SOURCE_HINT[source]} are blocked: add "${source}" to the global apex setting ${SOURCES_SETTING} to allow them`
+}
+
+// ---------------------------------------------------------------------------
 // Reglas puras (exportadas para las pruebas)
 // ---------------------------------------------------------------------------
 
@@ -288,6 +334,8 @@ export interface EventsOptions {
   readonly lookupSession?: (sessionID: string) => Promise<SessionLocation | null>
   /** Suscripciones vivas tras cada alta o baja (mcp/idle-streams.ts abre y cierra el feed con ello). */
   readonly onStreamsChanged?: (count: number) => void
+  /** What the bridge lets through (`events.sources`). Default: opencode and external. */
+  readonly sources?: readonly EventSource[]
 }
 
 export interface EventsServer {
@@ -375,6 +423,7 @@ export function createEvents(options: EventsOptions): EventsServer {
   const streams = new Map<string, Stream>()
   const turns = new Map<string, "automation" | "user">()
   const sessions = options.lookupSession ? createSessionCache({ lookup: options.lookupSession, now }) : null
+  const allowed = new Set<EventSource>(options.sources ?? DEFAULT_EVENT_SOURCES)
   let unresolved = 0
   let seq = 0
   let keySeq = 0
@@ -545,6 +594,10 @@ export function createEvents(options: EventsOptions): EventsServer {
     const args = isRecord(params.arguments) ? params.arguments : {}
     const checked = checkArgs(name as EventName, args)
     if (!checked.ok) return error(id, INVALID_PARAMS, checked.error)
+    // The source the trigger asks for must be allowed (`events.sources`): a blocked one fails now, naming the setting.
+    const asked: EventSource =
+      name === "opencode.event" ? sourceOfPattern(String(checked.value.type)) : name === "credentials.changed" ? "opencode" : "external"
+    if (!allowed.has(asked)) return error(id, INVALID_PARAMS, blockedMessage(asked))
 
     const stream: Stream = {
       id,
@@ -556,6 +609,7 @@ export function createEvents(options: EventsOptions): EventsServer {
       cursor: seq,
     }
     streams.set(String(id), stream)
+    syncHeartbeat()
     // Antes de mirar el cursor: si el feed estaba parado, este alta lo reabre y marca el hueco.
     options.onStreamsChanged?.(streams.size)
 
@@ -583,6 +637,7 @@ export function createEvents(options: EventsOptions): EventsServer {
         (location) => {
           if (location !== null || streams.get(String(id)) !== stream) return
           streams.delete(String(id))
+          syncHeartbeat()
           options.onStreamsChanged?.(streams.size)
           error(id, INVALID_PARAMS, `session ${wanted} does not exist`)
         },
@@ -606,7 +661,10 @@ export function createEvents(options: EventsOptions): EventsServer {
     if (typeof message.method === "string" && message.id === undefined) {
       if (message.method === "notifications/cancelled") {
         const params = isRecord(message.params) ? message.params : {}
-        if (streams.delete(String(params.requestId))) options.onStreamsChanged?.(streams.size)
+        if (streams.delete(String(params.requestId))) {
+          syncHeartbeat()
+          options.onStreamsChanged?.(streams.size)
+        }
       }
       return
     }
@@ -638,18 +696,29 @@ export function createEvents(options: EventsOptions): EventsServer {
     }
   }
 
-  const heartbeat = heartbeatMs > 0
-    ? setInterval(() => {
+  // The heartbeat timer exists only while a stream is open: a project with no subscription costs no timer.
+  let heartbeat: ReturnType<typeof setInterval> | null = null
+  const syncHeartbeat = () => {
+    if (heartbeatMs <= 0) return
+    if (streams.size > 0 && !heartbeat) {
+      heartbeat = setInterval(() => {
         for (const stream of streams.values())
           send({ method: "notifications/events/heartbeat", params: { cursor: head(), _meta: { [SUBSCRIPTION_ID]: stream.id } } })
       }, heartbeatMs)
-    : null
+      heartbeat.unref?.()
+    } else if (streams.size === 0 && heartbeat) {
+      clearInterval(heartbeat)
+      heartbeat = null
+    }
+  }
 
   return {
     handle,
     ingestOpenCode: (raw) => {
       if (!isRecord(raw) || typeof raw.type !== "string") return
       const type = raw.type
+      // Blocked source (default: other plugins): never read, never redacted, never delivered.
+      if (!allowed.has(sourceOfType(type))) return
       const data = isRecord(raw.data) ? raw.data : {}
       const sessionID = typeof data.sessionID === "string" ? data.sessionID : undefined
       // Un evento de sesión sin location no pasa por la lista de permitidos: se localiza su sesión.
@@ -696,6 +765,7 @@ export function createEvents(options: EventsOptions): EventsServer {
       })
     },
     ingestCallback: (data) => {
+      if (!allowed.has("external")) return
       const { callback, name, messageID, method, size, receivedAt } = data
       publish("callback.received", {
         callback,
@@ -712,6 +782,7 @@ export function createEvents(options: EventsOptions): EventsServer {
     flush,
     close: () => {
       if (heartbeat) clearInterval(heartbeat)
+      heartbeat = null
       if (timer) clearTimeout(timer)
       streams.clear()
     },

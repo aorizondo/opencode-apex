@@ -72,6 +72,8 @@ const DESCRIPTIONS: Record<string, string> = {
   "events.tools.allow": "Tools that tools.run may call. * means all.",
   "events.tools.deny": "Tools that tools.run may never call.",
   "events.tools.agent": "The agent whose permissions apply to tools.run calls, unless a call names another one.",
+  "events.sources": "Which events the apex automations bridge passes on: opencode (OpenCode's own), external (webhooks, scripts, callbacks), plugins (events other plugins emit, off by default). A trigger that asks for a blocked kind gets an error that names this setting. Global config only.",
+  "events.bridge": "Internal. daemon: one apex bridge in the daemon serves every project. process: one local process per project, as before 2.4.42 (also the fallback when the daemon cannot start).",
   "events.tools.timeoutMs": "Milliseconds one tools.run call may take before it is stopped; a call can set its own.",
   "advisor.model": "The model that judges permission requests, answers questions and reviews sessions: provider/model, tier:fast or a list tried in order. Empty: OpenCode's model.",
   "advisor.silentSentinel": "In Claude Code (ACP bridge) sessions, apex's silent notes ask for an invisible character as the reply, so no filler sentence is added. No effect on other providers.",

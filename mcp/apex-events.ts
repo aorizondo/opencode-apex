@@ -6,6 +6,7 @@
  * Entorno (lo pone mcpEntry; nunca el valor del password):
  *   APEX_DIRECTORY           proyecto cuyos eventos sirve
  *   APEX_HOME                carpeta del daemon (daemon.json con puerto y token)
+ *   APEX_EVENT_SOURCES       events.sources (lista separada por comas; sin ella, las de fábrica)
  *   APEX_SERVER_URL          URL base del servidor de OpenCode
  *   APEX_SERVER_PASSWORD_ENV  o bien: variable que lo contiene
  *   APEX_SERVER_PASSWORD_FILE + APEX_SERVER_PASSWORD_FIELD   o bien: fichero JSON 0600
@@ -21,7 +22,7 @@ import { daemonHome } from "../daemon/shared.js"
 import { readServerPassword, rpcUrl, SERVER_USERNAME, type PasswordSource } from "../core/server-endpoint.js"
 import { callbackCursor, callbackTarget, runSse } from "./feed.js"
 import { createIdleStreams } from "./idle-streams.js"
-import { createEvents, EVENT_EXTENSION, PROTOCOL_VERSION, type RedactAnswer, type RedactRequest } from "./events-core.js"
+import { createEvents, EVENT_EXTENSION, normalizeSources, PROTOCOL_VERSION, type RedactAnswer, type RedactRequest } from "./events-core.js"
 import { locationFromSessionBody } from "./session-location.js"
 import {
   PLAN_REFRESH_TOOL,
@@ -160,6 +161,7 @@ function startEventsServer(env: NodeJS.ProcessEnv = process.env) {
     redact,
     log,
     epoch: String(Date.now()),
+    ...(env.APEX_EVENT_SOURCES !== undefined ? { sources: normalizeSources(env.APEX_EVENT_SOURCES.split(",").filter(Boolean)) } : {}),
     lookupSession,
     onStreamsChanged: (count) => idle.subscriptionsChanged(count),
   })

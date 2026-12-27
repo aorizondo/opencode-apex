@@ -273,6 +273,8 @@ export function createDefaultEventsConfig(): EventsConfig {
       agent: "build",
       timeoutMs: 120000,
     },
+    sources: ["opencode", "external"],
+    bridge: "daemon",
   }
 }
 

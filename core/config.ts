@@ -55,6 +55,10 @@ export interface EventsConfig {
   server: EventsServerConfig
   /** RPC `apex/tools.run`: ejecutar herramientas de OpenCode desde fuera. */
   tools: EventsToolsConfig
+  /** What the automations bridge lets through: opencode, plugins (events of other plugins), external. Global config only. */
+  sources: Array<"opencode" | "plugins" | "external">
+  /** Internal. Where the `apex` MCP bridge runs: the daemon (one for every project) or a process per project. Global config only. */
+  bridge: "daemon" | "process"
 }
 
 export interface EventsServerConfig {
@@ -371,10 +375,16 @@ const defaultEventsTools = () => ({
   deny: [...DEFAULT_EVENTS_TOOLS.deny],
 })
 
+const DEFAULT_EVENTS_SOURCES = ["opencode", "external"] as Array<"opencode" | "plugins" | "external">
+
 const eventsConfigSchema = z.object({
   // El toggle del módulo vive SOLO en `modules.events` (evita duplicidad).
   server: eventsServerSchema.default(() => ({})),
   tools: eventsToolsSchema.default(defaultEventsTools),
+  // 2.4.42: which events the `apex` bridge passes to automations. Events of other plugins (rpc.<plugin>.*) are blocked unless "plugins" is listed.
+  sources: z.array(z.enum(["opencode", "plugins", "external"])).default(() => [...DEFAULT_EVENTS_SOURCES]),
+  // 2.4.42, internal: "process" forces the old stdio process per project instead of the daemon bridge.
+  bridge: z.enum(["daemon", "process"]).default("daemon"),
 })
 
 // Embeddings for wiki recall (WORKBENCH D9): lazy, in the daemon, opt-in. Used only when recall.embeddings.mode is not off.
@@ -1119,7 +1129,7 @@ export const apexConfigSchema = z.object({
   redact: redactConfigSchema.default(() => ({ mode: "strict" as const, patterns: [], bundles: [...DEFAULT_BUNDLES], minConfidence: "medium" as const, allowlist: [], prefix: "[SECRET:", suffix: "]", key: "", restore: { toolInput: true }, source: { enabled: false, incremental: true } })),
   cred: credConfigSchema.default(() => credConfigSchema.parse({})),
   extras: extrasConfigSchema.default(() => extrasConfigSchema.parse({})),
-  events: eventsConfigSchema.default(() => ({ server: {}, tools: defaultEventsTools() })),
+  events: eventsConfigSchema.default(() => ({ server: {}, tools: defaultEventsTools(), sources: [...DEFAULT_EVENTS_SOURCES], bridge: "daemon" as const })),
   advisor: advisorConfigSchema.default(() => ({
     actions: [],
     decisive: true,
@@ -1590,6 +1600,9 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   // Parts of blocks
   "events.server",
   "events.tools",
+  // 2.4.42: what the bridge lets through (events of other plugins are blocked by default) and where it runs
+  "events.sources",
+  "events.bridge",
   "swarm.autoAllow",
   "swarm.safeDefaults",
   "swarm.fallbackProviders",

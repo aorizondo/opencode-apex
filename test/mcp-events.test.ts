@@ -10,6 +10,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
+const { sourceOfType, sourceOfPattern, normalizeSources, blockedMessage, DEFAULT_EVENT_SOURCES } = await import(`${APEX}/mcp/events-core.ts`)
 const { createEvents, checkArgs, typeMatches, excludedFromGlob, isForProject, TokenBucket, EVENT_TYPES, INGESTED_TYPE, turnMarker, isAutomationMessage } =
   await import(`${APEX}/mcp/events-core.ts`)
 const { createIdleStreams, IDLE_GRACE_MS } = await import(`${APEX}/mcp/idle-streams.ts`)
@@ -35,7 +36,7 @@ const SUB = "io.modelcontextprotocol/subscriptionId"
 const SECRET = "sk-secret-123"
 const redactText = (text: string) => text.replaceAll(SECRET, "[SECRET:key]")
 
-function harness(options: { down?: boolean; now?: number; lookup?: (sid: string) => Promise<any>; onStreamsChanged?: (count: number) => void } = {}) {
+function harness(options: { down?: boolean; now?: number; lookup?: (sid: string) => Promise<any>; onStreamsChanged?: (count: number) => void; sources?: string[] } = {}) {
   const out: Array<Record<string, any>> = []
   const logs: string[] = []
   const calls: unknown[] = []
@@ -47,6 +48,7 @@ function harness(options: { down?: boolean; now?: number; lookup?: (sid: string)
     heartbeatMs: 0,
     lookupSession: options.lookup,
     onStreamsChanged: options.onStreamsChanged,
+    ...(options.sources ? { sources: options.sources } : {}),
     send: (message: Record<string, any>) => out.push(message),
     log: (message: string) => logs.push(message),
     redact: async (items: unknown[]) => {
@@ -554,7 +556,7 @@ async function main() {
   {
     // A fictional plugin "acme" registers rpc with events and emits `build.done`: OpenCode puts it on the bus as `rpc.acme.build.done`
     // with the location of the project that emitted it, like `rpc.apex.ingested`.
-    const h = harness()
+    const h = harness({ sources: ["opencode", "plugins", "external"] })
     stream(h.events, 90, "opencode.event", { type: "rpc.acme.*" })
     stream(h.events, 91, "opencode.event", { type: "rpc.acme.build.done" })
     stream(h.events, 92, "opencode.event", { type: "rpc.other.*" })
@@ -569,11 +571,30 @@ async function main() {
     check("el contenido pasa por la redacción de secretos", !JSON.stringify(got).includes(SECRET), JSON.stringify(got).slice(0, 200))
   }
 
+  console.log("\n12a. events.sources: bloqueo de serie de los plugins ajenos y error que nombra el ajuste")
+  {
+    check("fuentes de serie: opencode y external", DEFAULT_EVENT_SOURCES.join() === "opencode,external")
+    check("clasifica: nativo → opencode, rpc.apex.ingested → external, rpc.apex.* → opencode, rpc.acme.* → plugins", sourceOfType("session.created") === "opencode" && sourceOfType("rpc.apex.ingested") === "external" && sourceOfType("rpc.apex.status") === "opencode" && sourceOfType("rpc.acme.x") === "plugins")
+    check("clasifica globs por su prefijo", sourceOfPattern("rpc.acme.*") === "plugins" && sourceOfPattern("rpc.*") === "plugins" && sourceOfPattern("session.*") === "opencode" && sourceOfPattern("rpc.apex.*") === "opencode")
+    check("normalizeSources limpia y cae al valor de serie", normalizeSources(["plugins", "x", "opencode", "plugins"]).join() === "opencode,plugins" && normalizeSources("no").join() === "opencode,external")
+    const h = harness()
+    stream(h.events, 300, "opencode.event", { type: "rpc.acme.build.done" })
+    const refused = h.out.find((m: any) => m.id === 300 && m.error)
+    check("un trigger de un plugin ajeno recibe INVALID_PARAMS con el nombre del ajuste", refused?.error?.code === -32602 && String(refused?.error?.message).includes("events.sources") && String(refused?.error?.message).includes('"plugins"'), refused)
+    check("el mensaje de bloqueo nombra la fuente y el ajuste", blockedMessage("plugins").includes("events.sources"))
+    h.events.ingestOpenCode({ type: "rpc.acme.build.done", location: { directory: DIR }, data: { id: "b1" } })
+    await h.events.flush()
+    check("un evento de plugin ajeno no se redacta ni se entrega (ni siquiera se lee)", h.calls.length === 0)
+    const none = harness({ sources: ["opencode"] })
+    stream(none.events, 301, "callback.received", {})
+    check("sin external, callback.received pide el ajuste", String(none.out.find((m: any) => m.id === 301 && m.error)?.error?.message).includes("events.sources"))
+  }
+
   console.log("\n12c. project y match: otros proyectos y campos de eventos de plugins, sin lista cerrada de tipos")
   {
     const OTHER = "/proj/b"
     const table: Record<string, any> = { ses_b: { directory: OTHER }, ses_here: { directory: DIR } }
-    const h = harness({ lookup: async (sid: string) => table[sid] ?? null })
+    const h = harness({ lookup: async (sid: string) => table[sid] ?? null, sources: ["opencode", "plugins", "external"] })
     const ev = (type: string, directory: string | null, data: Record<string, unknown>) => ({ type, ...(directory ? { location: { directory } } : {}), data })
     stream(h.events, 100, "opencode.event", { type: "rpc.acme.job.done" }) // own project only (default)
     stream(h.events, 101, "opencode.event", { type: "rpc.acme.job.done", project: OTHER })

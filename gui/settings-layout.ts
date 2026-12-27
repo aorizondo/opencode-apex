@@ -111,7 +111,7 @@ export const COMMON: ReadonlySet<string> = new Set([
   "voice.enabled", "voice.tts.model", "voice.tts.voice", "voice.tts.speed",
   "voice.call.enabled", "voice.call.model", "voice.call.voice", "voice.call.brain.enabled", "voice.call.silenceSeconds", "voice.call.workMinutes",
   "modules.hexTuning", "hexTuning.mode", "hexTuning.transcriber", "hostFlags.mode",
-  "events.tools.enabled", "extras.astGrep.enabled",
+  "events.tools.enabled", "events.sources", "extras.astGrep.enabled",
   "shell.unbuffer", "shell.liveOutput.autoOpen",
   "maintenance.stuck.mode", "maintenance.stuck.busyWarnMin", "maintenance.stuck.busyActMin", "maintenance.stuck.standalone",
   "workbench.enabled", "workbench.autonomy", "ui.forms", "notifications.quietAgents",
