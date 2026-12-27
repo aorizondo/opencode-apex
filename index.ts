@@ -544,8 +544,10 @@ export default Plugin.define({
         yield* isolate("endpoints", registerEndpoints(ctx, {
           version: VERSION,
           endpoint: events?.endpoint ?? null,
-          // Servidor MCP `apex` (stdio, mcp/apex-events.ts) para triggers de automations: eventos, events.ingest y callbacks.
+          // Servidor MCP `apex` (en el daemon; respaldo stdio, mcp/apex-events.ts) para triggers de automations: eventos, events.ingest y callbacks.
           automations: events !== null && (validatedConfig.modules?.automations ?? true),
+          sources: validatedConfig.events?.sources,
+          bridge: validatedConfig.events?.bridge,
         }))
       }
 

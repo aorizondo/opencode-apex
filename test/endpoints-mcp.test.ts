@@ -9,6 +9,10 @@ import { Effect } from "effect"
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 const { mcpEntry, shouldRegisterMcp, registerAutomationsBridge, EVENTS_SCRIPT, MCP_SERVER } = await import(`${APEX}/endpoints.ts`)
+const { daemonPaths } = await import(`${APEX}/daemon/shared.ts`)
+const { mkdtempSync, writeFileSync } = await import("node:fs")
+const { tmpdir } = await import("node:os")
+const { join } = await import("node:path")
 
 let passed = 0
 let failed = 0
@@ -57,7 +61,7 @@ function fakeCtx(options: { workspaceID?: string; transform?: boolean }) {
               fn(editor)
             }),
         }
-  const ctx = { location: { directory: "/proj/a", ...(options.workspaceID ? { workspaceID: options.workspaceID } : {}) }, mcp }
+  const ctx = { location: { directory: "/proj/a", ...(options.workspaceID ? { workspaceID: options.workspaceID } : {}) }, mcp: mcp ? { ...mcp, reload: () => Effect.void } : mcp }
   return { ctx, editor, transformed: () => transformed }
 }
 
@@ -94,9 +98,18 @@ async function main() {
 
   console.log("\n3. Transform: alta, entrada del usuario y sin OpenCode nuevo")
   const endpoint = () => endpointEnv(null) as never
+  // Fallback (events.bridge: "process"): the stdio entry, as before 2.4.42. The daemon bridge is tested in bridge.test.ts and bridge-link.test.ts.
+  const link = (forced: "daemon" | "process" = "process") => ({
+    version: "test",
+    sources: ["opencode", "external"],
+    forced,
+    notify: () => undefined,
+    ensure: async () => null,
+    register: async () => undefined,
+  })
   {
     const { ctx, editor, transformed } = fakeCtx({})
-    await Effect.runPromise(Effect.scoped(registerAutomationsBridge(ctx, endpoint) as never))
+    await Effect.runPromise(Effect.scoped(registerAutomationsBridge(ctx, endpoint, link()) as never))
     check("transform aplicado una vez", transformed() === 1)
     const entry = editor.get("apex") as { type: string } | undefined
     check("entrada apex local", entry?.type === "local", entry)
@@ -104,23 +117,24 @@ async function main() {
   {
     const { ctx, editor } = fakeCtx({})
     editor.set("apex", { type: "remote", url: "http://mine" })
-    await Effect.runPromise(Effect.scoped(registerAutomationsBridge(ctx, endpoint) as never))
+    await Effect.runPromise(Effect.scoped(registerAutomationsBridge(ctx, endpoint, link()) as never))
     check("una entrada apex del usuario manda", (editor.get("apex") as { type: string }).type === "remote")
   }
   {
     const { ctx, editor, transformed } = fakeCtx({ workspaceID: "ws_1" })
-    await Effect.runPromise(Effect.scoped(registerAutomationsBridge(ctx, endpoint) as never))
+    await Effect.runPromise(Effect.scoped(registerAutomationsBridge(ctx, endpoint, link()) as never))
     check("workspace: ni transform ni entrada", transformed() === 0 && editor.get("apex") === undefined)
   }
   {
     const { ctx, editor } = fakeCtx({ transform: false })
-    await Effect.runPromise(Effect.scoped(registerAutomationsBridge(ctx, endpoint) as never))
+    await Effect.runPromise(Effect.scoped(registerAutomationsBridge(ctx, endpoint, link()) as never))
     check("sin ctx.mcp.transform: nada, sin fallo", editor.get("apex") === undefined)
   }
   {
     const source = readFileSync(`${APEX}/endpoints.ts`, "utf8")
-    check("sin recarga de la config MCP (mcp.reload) ni sondeo al daemon", !source.includes("mcp.reload") && !source.includes("/v1/mcp"))
-    check("sin entrada remota por puerto", !source.includes('type: "remote"'))
+    check("la entrada remota sale de core/bridge-link.ts, no de endpoints.ts", !source.includes('type: "remote"'))
+    check("sin el servidor de OpenCode de otro proyecto en el entorno del respaldo", !JSON.stringify(mcpEntry({ directory: "/p", home: "/h", endpoint: endpointEnv(null), sources: ["opencode"] })).includes("/proj/b"))
+    check("el respaldo lleva events.sources en el entorno", mcpEntry({ directory: "/p", home: "/h", endpoint: endpointEnv(null) as never, sources: ["opencode", "plugins"] }).environment.APEX_EVENT_SOURCES === "opencode,plugins")
   }
 }
 
