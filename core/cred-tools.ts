@@ -20,6 +20,12 @@ import { markerFor, secretValuesOf, type CredStore } from "./cred.js"
 import type { CredFile } from "./cred-store.js"
 import { inferKind, publicMeta, type KdbxEntryRecord } from "./kdbx.js"
 import { realPathOf } from "./cred-store.js"
+import { personSay } from "./speaking.js"
+import { EN, ES } from "./text/cred-text.js"
+
+const say = personSay(EN, ES)
+/** The words of a question follow the person; the answers of the tools are for the model, in English. */
+const inLanguage = <T>(deps: { readonly ui: CredUiPort }, sessionID: string, body: () => T): T => (deps.ui.speak ? deps.ui.speak(sessionID, body) : body())
 
 // ---------------------------------------------------------------------------
 // Puertos (los declara cada lado; la forma es estructural)
@@ -44,6 +50,8 @@ export type CredField = {
 }
 
 export interface CredUiPort {
+  /** Runs `body`, which writes the question, in the language of whoever looks at that session (core/language.ts). */
+  speak?: <T>(sessionID: string, body: () => T) => T
   /** Pide a la PERSONA que escriba o confirme valores. Nunca vuelven al modelo: solo al que llama. */
   requestEntry(input: {
     sessionID: string
@@ -201,22 +209,22 @@ function entryFieldsFor(input: {
   // Edit: the current values are prefilled, so an empty phone or inline answer means "unchanged".
   const keep = input.secretOptional ? { keepWhenEmpty: true } : {}
   return [
-    ...(input.askName ? [{ key: "name", title: "Name (github, prod-db…)", secret: false, value: v.name, required: true }] : []),
-    { key: "kind", title: "Kind", secret: false, value: v.kind ?? "http-bearer", required: true, oneOf: [...KINDS] },
+    ...(input.askName ? [{ key: "name", title: say("fieldName"), secret: false, value: v.name, required: true }] : []),
+    { key: "kind", title: say("fieldKind"), secret: false, value: v.kind ?? "http-bearer", required: true, oneOf: [...KINDS] },
     {
       key: "secret",
       title: input.secretOptional
-        ? `New secret (empty keeps the current one; at least ${input.minLength} characters)`
-        : `Secret (at least ${input.minLength} characters)`,
+        ? say("fieldNewSecret", { n: input.minLength })
+        : say("fieldSecret", { n: input.minLength }),
       secret: true,
       value: input.proposedSecret,
       required: !input.secretOptional,
       minLength: input.minLength,
     },
-    { key: "url", title: "URL (https://api.example.com; needed for proxies)", secret: false, value: v.url, ...keep },
-    { key: "username", title: "Username (optional)", secret: false, value: v.username, ...keep },
-    { key: "header", title: "Header name for API keys (default x-api-key)", secret: false, value: v.header, ...keep },
-    { key: "notes", title: "Notes (optional)", secret: false, value: v.notes, ...keep },
+    { key: "url", title: say("fieldUrl"), secret: false, value: v.url, ...keep },
+    { key: "username", title: say("fieldUser"), secret: false, value: v.username, ...keep },
+    { key: "header", title: say("fieldHeader"), secret: false, value: v.header, ...keep },
+    { key: "notes", title: say("fieldNotes"), secret: false, value: v.notes, ...keep },
   ]
 }
 
@@ -328,19 +336,21 @@ export function credToolSpecs(deps: CredToolDeps): ToolSpec[] {
         const name = text(args.name)
         if (name && (await readNamed(deps, name))) return { ok: false, message: `A credential named "${name}" already exists: use apex_cred_edit.` }
         const proposed = text(args.secret)
-        const asked = await deps.ui.requestEntry({
-          sessionID: ctx.sessionID,
-          directory: deps.directory,
-          kind: "add",
-          name: name ?? "",
-          fields: entryFieldsFor({
-            minLength: deps.minLength,
-            askName: !name,
-            values: { name, kind: text(args.kind), url: text(args.url), username: text(args.username), header: text(args.header), notes: text(args.notes) },
-            proposedSecret: proposed,
-          }),
-          timeoutMs: entryMs,
-        })
+        const asked = await deps.ui.requestEntry(
+          inLanguage(deps, ctx.sessionID, () => ({
+            sessionID: ctx.sessionID,
+            directory: deps.directory,
+            kind: "add",
+            name: name ?? "",
+            fields: entryFieldsFor({
+              minLength: deps.minLength,
+              askName: !name,
+              values: { name, kind: text(args.kind), url: text(args.url), username: text(args.username), header: text(args.header), notes: text(args.notes) },
+              proposedSecret: proposed,
+            }),
+            timeoutMs: entryMs,
+          })),
+        )
         if (asked.status !== "submitted") return noUi(asked.reason, "the form") ?? { ok: false, message: `Not added: ${asked.status}.`, cancelled: true }
         const values = asked.values
         const finalName = name ?? text(values.name)
@@ -391,20 +401,22 @@ export function credToolSpecs(deps: CredToolDeps): ToolSpec[] {
         const proposed = text(args.secret)
         const shown = shownValues(current)
         const proposal = { name: text(args.newName), kind: text(args.kind), url: text(args.url), username: text(args.username), header: text(args.header), notes: text(args.notes) }
-        const asked = await deps.ui.requestEntry({
-          sessionID: ctx.sessionID,
-          directory: deps.directory,
-          kind: "edit",
-          name,
-          fields: entryFieldsFor({
-            minLength: deps.minLength,
-            askName: true,
-            secretOptional: true,
-            values: { ...shown, ...Object.fromEntries(Object.entries(proposal).filter(([, v]) => v !== undefined)) },
-            proposedSecret: proposed,
-          }),
-          timeoutMs: entryMs,
-        })
+        const asked = await deps.ui.requestEntry(
+          inLanguage(deps, ctx.sessionID, () => ({
+            sessionID: ctx.sessionID,
+            directory: deps.directory,
+            kind: "edit",
+            name,
+            fields: entryFieldsFor({
+              minLength: deps.minLength,
+              askName: true,
+              secretOptional: true,
+              values: { ...shown, ...Object.fromEntries(Object.entries(proposal).filter(([, v]) => v !== undefined)) },
+              proposedSecret: proposed,
+            }),
+            timeoutMs: entryMs,
+          })),
+        )
         if (asked.status !== "submitted") return noUi(asked.reason, "the form") ?? { ok: false, message: `Not changed: ${asked.status}.`, cancelled: true }
         const values = asked.values
         const newName = text(values.name) ?? name
@@ -453,18 +465,20 @@ export function credToolSpecs(deps: CredToolDeps): ToolSpec[] {
         if (!name) return { ok: false, message: "name is required." }
         const current = await readNamed(deps, name)
         if (!current) return { ok: false, message: `No credential named "${name}".` }
-        const answer = await deps.ui.askApproval({
-          sessionID: ctx.sessionID,
-          directory: deps.directory,
-          title: scrubForUi(deps, `Delete credential "${name}"`),
-          description: scrubForUi(deps, `Delete "${name}" (${current.kind || inferKind(current)}) from the credential file? Its open proxies close.`),
-          // Deny/Keep first: the first option is the default in the GUI and TUI.
-          options: [
-            { id: "keep", label: "Keep" },
-            { id: "delete", label: "Delete" },
-          ],
-          timeoutMs: approvalMs,
-        })
+        const answer = await deps.ui.askApproval(
+          inLanguage(deps, ctx.sessionID, () => ({
+            sessionID: ctx.sessionID,
+            directory: deps.directory,
+            title: scrubForUi(deps, say("deleteTitle", { name })),
+            description: scrubForUi(deps, say("deleteHelp", { name, kind: current.kind || inferKind(current) })),
+            // Deny/Keep first: the first option is the default in the GUI and TUI.
+            options: [
+              { id: "keep", label: say("keep") },
+              { id: "delete", label: say("delete") },
+            ],
+            timeoutMs: approvalMs,
+          })),
+        )
         if (answer.status !== "answered") return noUi(answer.reason, "the confirmation") ?? { ok: false, message: `"${name}" kept.`, kept: name }
         if (answer.option !== "delete") return { ok: false, message: `"${name}" kept.`, kept: name }
         const removed = await deps.file!.write((kdbx) => kdbx.remove(name))
@@ -498,17 +512,19 @@ export function credToolSpecs(deps: CredToolDeps): ToolSpec[] {
         if (!reason) return { ok: false, message: "reason is required: tell the person what you need the secret for." }
         const current = await readNamed(deps, name)
         if (!current) return { ok: false, message: `No credential named "${name}".` }
-        const answer = await deps.ui.askApproval({
-          sessionID: ctx.sessionID,
-          directory: deps.directory,
-          title: scrubForUi(deps, `Reveal "${name}" to the agent`),
-          description: scrubForUi(deps, `The agent asks for the secret of "${name}". Its reason: ${reason}\nIt will see the value and can use it as it likes. Approve this one read?`),
-          options: [
-            { id: "deny", label: "Deny" },
-            { id: "once", label: "Reveal once" },
-          ],
-          timeoutMs: approvalMs,
-        })
+        const answer = await deps.ui.askApproval(
+          inLanguage(deps, ctx.sessionID, () => ({
+            sessionID: ctx.sessionID,
+            directory: deps.directory,
+            title: scrubForUi(deps, `Reveal "${name}" to the agent`),
+            description: scrubForUi(deps, say("revealHelp", { name, reason })),
+            options: [
+              { id: "deny", label: say("deny") },
+              { id: "once", label: say("revealOnce") },
+            ],
+            timeoutMs: approvalMs,
+          })),
+        )
         if (answer.status !== "answered") return noUi(answer.reason, "the approval") ?? { ok: false, message: `The person did not approve revealing "${name}".`, denied: true }
         if (answer.option !== "once") return { ok: false, message: `The person did not approve revealing "${name}".`, denied: true }
         // Re-lectura: la entrada pudo cambiar mientras la persona decidía.
@@ -609,26 +625,27 @@ export function credToolSpecs(deps: CredToolDeps): ToolSpec[] {
         if (!record.uuid) return { ok: false, message: `"${name}" has no stable id in the file: edit it once to give it one.` }
         const writes = args.writes === true
         const origin = new URL(record.url).origin
-        const answer = await deps.ui.askApproval({
-          sessionID: ctx.sessionID,
-          directory: deps.directory,
-          title: scrubForUi(deps, `Allow the agent to use "${name}"`),
-          description: scrubForUi(
-            deps,
-            `The agent wants to call ${origin} with "${name}" through a local proxy. It asks for ` +
-              `${writes ? "reads and writes (GET, HEAD, OPTIONS, POST, PUT, PATCH, DELETE)" : "reads only (GET, HEAD, OPTIONS)"}. It will not see the secret. ` +
-              `A time limit lasts ${deps.approval.minutes} minutes; a request limit allows ${deps.approval.uses > 0 ? deps.approval.uses : 20} requests.`,
-          ),
-          options: [
-            { id: "deny", label: "Deny" },
-            { id: "once", label: "Allow one request" },
-            { id: "time", label: `Allow for ${deps.approval.minutes} minutes` },
-            { id: "uses", label: `Allow ${deps.approval.uses > 0 ? deps.approval.uses : 20} requests` },
-            { id: "both", label: "Minutes, up to a number of requests" },
-          ],
-          writesCheckbox: true,
-          timeoutMs: approvalMs,
-        })
+        const usesLimit = deps.approval.uses > 0 ? deps.approval.uses : 20
+        const answer = await deps.ui.askApproval(
+          inLanguage(deps, ctx.sessionID, () => ({
+            sessionID: ctx.sessionID,
+            directory: deps.directory,
+            title: scrubForUi(deps, say("useTitle", { name })),
+            description: scrubForUi(
+              deps,
+              say("useHelp", { origin, name, access: say(writes ? "readsWrites" : "readsOnly"), minutes: deps.approval.minutes, uses: usesLimit }),
+            ),
+            options: [
+              { id: "deny", label: say("deny") },
+              { id: "once", label: say("allowOnce") },
+              { id: "time", label: say("allowTime", { minutes: deps.approval.minutes }) },
+              { id: "uses", label: say("allowUses", { uses: usesLimit }) },
+              { id: "both", label: say("allowBoth") },
+            ],
+            writesCheckbox: true,
+            timeoutMs: approvalMs,
+          })),
+        )
         if (answer.status !== "answered") return noUi(answer.reason, "the approval") ?? { ok: false, message: `The person did not allow "${name}".`, denied: true }
         if (answer.option === "deny") return { ok: false, message: `The person did not allow "${name}".`, denied: true }
         const grantWrites = writes && answer.writes === true

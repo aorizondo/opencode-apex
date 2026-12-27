@@ -2,6 +2,7 @@
  * apex for OpenCode Desktop (contract 1.22): the thin entry of the window half. Each part of the window lives in
  * its own module and is attached here:
  *   - gui/cred.ts: the credential card above the composer (slot `composer.before`); its header has the protocol.
+ *   - gui/language.ts: tells the server which language this window reads (core/language.ts).
  *   - gui/presence.ts: reports the session this window shows and whether it is in use (core/ui-presence.ts).
  *   - gui/settings.ts: the apex settings page (W2).
  *   - gui/plan-panel.ts: the plan panel with list, compact and Gantt views (W3).
@@ -21,6 +22,7 @@ import { createCallBridge } from "./call-bridge"
 import { attachCred } from "./cred"
 import { attachLiveOutput } from "./live-output"
 import { attachPlanPanel } from "./plan-panel"
+import { attachLanguage } from "./language"
 import { attachPresence } from "./presence"
 import { useHostFormats } from "./i18n"
 import { attachSettings } from "./settings"
@@ -55,6 +57,7 @@ export default plugin.defineWindow((ctx) => {
   } catch {
     // older host: the plain formatters in gui/i18n.ts stay
   }
+  guarded(ctx, "language", "init.part.language", () => attachLanguage(ctx))
   guarded(ctx, "credentials", "init.part.credentials", () => attachCred(ctx))
   guarded(ctx, "presence", "init.part.presence", () => attachPresence(ctx))
   guarded(ctx, "settings", "init.part.settings", () => attachSettings(ctx))

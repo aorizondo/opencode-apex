@@ -20,6 +20,7 @@
  * Every sentence comes from gui/live-output-text.ts (English or Spanish, by `App.Locale()`).
  */
 import plugin from "@opencode/plugin"
+import { onLanguage } from "./language"
 import ui from "@opencode/ui"
 import { RPC_ID } from "./cred-types"
 import {
@@ -253,7 +254,7 @@ export function attachLiveOutput(ctx: WindowCtx): void {
     }),
   ]
   let contributions = register()
-  App.LocaleChanged.Connect(() => {
+  onLanguage(App, () => {
     for (const item of contributions) item.Withdraw()
     contributions = register()
     changed.Fire()

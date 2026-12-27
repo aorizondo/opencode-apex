@@ -114,7 +114,7 @@ These act when you wrote none:
   `apex_librarian_rewrite`, plus reading the wiki: `read`, `glob`, `grep`, `list` and `external_directory` under
   `advisor.learn.wiki.dir`. It never writes.
 - **Both hidden agents:** `apex_swarm_advice` is denied (swarm advice is for `build` and `plan`).
-- **The brain of a voice call:** every tool is denied. It only answers text.
+- **The butler of a voice call** (the default `apex-call`): every tool is denied. It only answers text. A permission the guard forces to ask can still be answered aloud in a call, once, with a yes the code understands after the call read what will run (`voice.call.forcedOnScreen` keeps those for the screen).
 - **Every agent (`*`):** allow `apex_advisor_ask` and `apex_session_card`, which only ask or read.
 - **`kill <pid>`** is allowed with no rule when every PID is a process this task started (checked by start time, command
   line and parent or session).

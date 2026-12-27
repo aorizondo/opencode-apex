@@ -9,7 +9,7 @@ A flag is turned on with `experimental.<flag>: true` in an `opencode.json` or wi
 | `model_speeds`, `model_promotions` | optional: swarm models accept `@speed`, and `apex_swarm_models status` shows promotions |
 | `mcp_apps` | optional: shows the apex plan and workbench views as MCP Apps on Desktop and Android |
 | `project_overlay` | optional: OpenCode loads `<global dir>/project/<id>/` too. apex reads its personal file there either way |
-| `home_memory` | only with `memory.store: "opencode"` |
+| `home_memory` | not needed: apex keeps the memory in either store. If it is on with `memory.store: "opencode"`, apex steps back (no automatic writing, no recall) |
 | `idle_compaction` | not together with `modules.idleCompact`: apex then prepares nothing |
 | `env_secrets` | not together with `cred.env.inject`: apex then injects nothing |
 | `codemode_agents` | not needed with `swarm.fanout`: apex's tools go through the swarm's roles, lanes and quota, the flag's `agent()` does not |

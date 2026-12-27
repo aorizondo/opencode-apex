@@ -20,6 +20,11 @@ import { stateDirectory } from "./server-endpoint.js"
 import { parseSkillFile, type PackagedSkill } from "./skills.js"
 import { isLearnedSkillId, type Confidence, type ProposalType, type WriteSource } from "./learn-proposals.js"
 import { mtimeMs, withWikiLock } from "./wiki.js"
+import { assertWritable, forwardPath } from "./memory-home.js"
+import { personSay } from "./speaking.js"
+import { EN, ES } from "./text/learn-text.js"
+
+const say = personSay(EN, ES)
 
 export type ProposalStatus = "queued" | "staged" | "approved" | "rejected" | "applied" | "delegated" | "discarded"
 
@@ -171,7 +176,10 @@ export function readLedger(dir: string): LedgerEntry[] {
     if (line.trim().length === 0) continue
     try {
       const entry = JSON.parse(line) as LedgerEntry
-      if (typeof entry === "object" && entry !== null && typeof entry.op === "string") entries.push(entry)
+      if (typeof entry === "object" && entry !== null && typeof entry.op === "string") {
+        // After a memory move the old absolute paths mean the same files in the new folder (core/memory-home.ts).
+        entries.push(typeof entry.path === "string" ? { ...entry, path: forwardPath(entry.path) } : entry)
+      }
     } catch {
       console.error(`[apex.learn] corrupt line in ${file}, skipped`)
     }
@@ -202,6 +210,7 @@ export function writeLearnedSkill(
 ): { created: boolean; backup?: string; path: string } {
   if (!isLearnedSkillId(skill.id)) throw new Error(`invalid skill id: ${skill.id}`)
   const path = skillsRoot ? join(skillsRoot, skill.id, "SKILL.md") : learnedSkillPath(dir, skill.id)
+  assertWritable(path)
   const created = !existsSync(path)
   let backup: string | undefined
   if (!created) {
@@ -286,20 +295,21 @@ export function findUndoable(dir: string, wanted: (key: string, entry: LedgerEnt
  */
 export function rollbackSkill(dir: string, which: string, now: number = Date.now()): { ok: boolean; message: string; skillID?: string } {
   const target = findUndoable(dir, (key) => key.startsWith("skill:") && (which === "last" || key === `skill:${which}`))
-  if (!target?.skillID) return { ok: false, message: `nothing to undo (${which})` }
+  if (!target?.skillID) return { ok: false, message: say("nothingToUndo", { which }) }
   const skillID = target.skillID
   // The ledger says where the write went (the store, or a project's own skills folder); older entries carry the store path.
   const recorded = target.path && target.path.endsWith(join(skillID, "SKILL.md")) ? target.path : undefined
   const path = recorded ?? learnedSkillPath(dir, skillID)
+  assertWritable(path)
   if (target.created) {
     rmSync(dirname(path), { recursive: true, force: true })
   } else if (target.backup && existsSync(target.backup)) {
     copyFileSync(target.backup, path)
   } else {
-    return { ok: false, message: `no copy to restore ${skillID}` }
+    return { ok: false, message: say("noCopy", { name: skillID }) }
   }
   appendLedger(dir, { ts: now, op: "skill-rollback", skillID })
-  return { ok: true, skillID, message: target.created ? `${skillID} deleted (was new)` : `${skillID} restored to previous version` }
+  return { ok: true, skillID, message: say(target.created ? "deletedNew" : "restored", { name: skillID }) }
 }
 
 /** Result of an undo. `unfixable`: the write cannot be undone by apex (a pre-2.2 log entry); the loops skip it. */
@@ -341,10 +351,10 @@ function undoLogEntry(dir: string, target: LedgerEntry, now: number): UndoResult
   const file = target.path
   const id = target.proposalID
   const name = file ? basename(file) : "(none)"
-  if (!file || !id) return { ok: false, unfixable: true, message: "log write has no path or proposal id" }
-  if (basename(dirname(file)) !== "log") return { ok: false, unfixable: true, message: `path outside log/: ${name}` }
+  if (!file || !id) return { ok: false, unfixable: true, message: say("noPath") }
+  if (basename(dirname(file)) !== "log") return { ok: false, unfixable: true, message: say("outside", { folder: "log/", name }) }
   const title = target.note ? ` "${target.note}"` : ""
-  const byHand = `the log entry${title} (${id}) predates 2.2 or is no longer in log/${name}: it has no matching Source line. Edit log/${name} by hand`
+  const byHand = say("logByHand", { title, id, name })
   if (!existsSync(file)) return { ok: false, unfixable: true, message: byHand }
   const lines = readFileSync(file, "utf8").split("\n")
   const found = findLogEntry(lines, id)
@@ -355,7 +365,7 @@ function undoLogEntry(dir: string, target: LedgerEntry, now: number): UndoResult
   lines.splice(found.start, found.end - found.start)
   writeAtomic(file, lines.join("\n"))
   appendLedger(dir, { ts: now, op: "wiki-log-rollback", proposalID: id, path: file, backup, ...(target.note ? { note: target.note } : {}) })
-  return { ok: true, path: file, message: `log entry removed${title} (log/${name}; copy in ${backup})` }
+  return { ok: true, path: file, message: say("logRemoved", { title, name, backup }) }
 }
 
 /** Same ledger write (a ledger is append-only, so these fields identify an entry). */
@@ -372,7 +382,7 @@ function undoBullet(dir: string, target: LedgerEntry, now: number): UndoResult {
   const page = target.path ?? ""
   const name = basename(page)
   const title = target.note ? ` "${target.note}"` : ""
-  const byHand = `later writes sit on entities/${name} after this one${title} (${target.proposalID ?? "?"}) and its bullet is ${target.bullet ? "no longer on the page" : "not recorded"}: nothing changed. Edit entities/${name} by hand`
+  const byHand = say(target.bullet ? "bulletGone" : "bulletUnknown", { name, title, id: target.proposalID ?? "?" })
   if (!target.bullet || !target.proposalID || !existsSync(page)) return { ok: false, unfixable: true, message: byHand }
   const lines = readFileSync(page, "utf8").split("\n")
   const at = lines.findIndex((line) => line.trim() === target.bullet)
@@ -393,7 +403,7 @@ function undoBullet(dir: string, target: LedgerEntry, now: number): UndoResult {
     ...(target.note ? { note: target.note } : {}),
     ...(writtenAt !== undefined ? { writtenAt } : {}),
   })
-  return { ok: true, path: page, message: `bullet removed${title} (entities/${name}; later writes kept; copy in ${backup})` }
+  return { ok: true, path: page, message: say("bulletRemoved", { title, name, backup }) }
 }
 
 /**
@@ -426,7 +436,7 @@ function undoEntityWrite(dir: string, target: LedgerEntry, now: number): UndoRes
   const page = target.path ?? ""
   const name = basename(page)
   // Solo las páginas de entidades: nunca se borra nada fuera de ahí.
-  if (basename(dirname(page)) !== "entities") return { ok: false, message: `path outside entities/: ${name}` }
+  if (basename(dirname(page)) !== "entities") return { ok: false, message: say("outside", { folder: "entities/", name }) }
   const newest = findUndoable(dir, (key) => key === writeKey(target))
   if (newest && !sameWrite(newest, target)) return undoBullet(dir, target, now)
   // Something else (memory sync, the person) touched the page after apex's last write to it: a whole-page restore
@@ -443,11 +453,11 @@ function undoEntityWrite(dir: string, target: LedgerEntry, now: number): UndoRes
     const restored = readFileSync(target.backup, "utf8").split("\n").filter((line) => !gone.has(line.trim()))
     writeAtomic(page, restored.join("\n"))
   } else {
-    return { ok: false, message: `no copy to restore ${name}` }
+    return { ok: false, message: say("noCopy", { name }) }
   }
   const writtenAt = mtimeMs(page)
   appendLedger(dir, { ts: now, op: "wiki-rollback", path: page, ...(target.note ? { note: target.note } : {}), ...(writtenAt !== undefined ? { writtenAt } : {}) })
-  return { ok: true, path: page, message: target.created ? `${name} deleted (was new)` : `${name} restored to previous version` }
+  return { ok: true, path: page, message: say(target.created ? "deletedNew" : "restored", { name }) }
 }
 
 /** Undo of one ledger write, by kind. The entry must be the newest undoable one of its key. */
@@ -470,7 +480,7 @@ const isWikiKey = (key: string): boolean => key.startsWith("wiki:") || key.start
 
 /** Skipped writes (pre-2.2 log entries, bullets to edit by hand) for a message: the first 5, then «… +N more». */
 function skippedText(skipped: readonly string[]): string[] {
-  return skipped.length > 5 ? [...skipped.slice(0, 5), `… +${skipped.length - 5} more`] : [...skipped]
+  return skipped.length > 5 ? [...skipped.slice(0, 5), say("moreSkipped", { n: skipped.length - 5 })] : [...skipped]
 }
 
 /**
@@ -522,13 +532,13 @@ function rollbackNewest(dir: string, now: number, accept: (key: string) => boole
  * propuesta escribió también otra cosa en la wiki, se deshace con ella.
  */
 export function rollbackWiki(dir: string, now: number = Date.now()): { ok: boolean; message: string; path?: string } {
-  const { ok, message, path } = rollbackNewest(dir, now, isWikiKey, "no wiki write to undo")
+  const { ok, message, path } = rollbackNewest(dir, now, isWikiKey, say("noWikiWrite"))
   return { ok, message, ...(path ? { path } : {}) }
 }
 
 /** `last`: la escritura más reciente sin deshacer, de skills, entidades o registro. */
 export function rollbackLast(dir: string, now: number = Date.now()): { ok: boolean; message: string; skillID?: string } {
-  const { ok, message, skillID } = rollbackNewest(dir, now, () => true, "nothing to undo (last)")
+  const { ok, message, skillID } = rollbackNewest(dir, now, () => true, say("nothingToUndo", { which: "last" }))
   return { ok, message, ...(skillID ? { skillID } : {}) }
 }
 
@@ -557,7 +567,7 @@ export function rollbackProposal(dir: string, id: string, now: number = Date.now
   }
   if (lines.length === 0 && skipped.length === 0) {
     const known = readLedger(dir).some((entry) => entry.proposalID === id)
-    return { ok: false, skillChanged, message: known ? `already undone, or not undoable (${id})` : `nothing to undo (${id})` }
+    return { ok: false, skillChanged, message: say(known ? "alreadyUndone" : "nothingToUndo", { which: id }) }
   }
   return { ok: !failed && lines.length > 0, skillChanged, message: [...lines, ...skippedText(skipped)].join("; ") }
 }

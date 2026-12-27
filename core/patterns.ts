@@ -356,9 +356,6 @@ export const DEFAULT_BUNDLES: readonly string[] = [
   "kubernetes", "cohere", "huggingface", "discord",
 ]
 
-/** Bundles opt-in (ruidosos o de PII): no se activan por defecto. */
-export const OPT_IN_BUNDLES: readonly string[] = ["pii", "network", "datadog"]
-
 /** Nombres de bundle disponibles. */
 export function availableBundles(): string[] {
   return Object.keys(BUNDLES)

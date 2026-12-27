@@ -51,6 +51,11 @@ import { pluginLog } from "./plugin-log.js"
 import { sayHidden } from "./hidden-messages.js"
 import { isForcedAsk, markForcedAsk, wasForced } from "./forced-ask.js"
 import { isForeignEvent } from "../events.js"
+import { personSay, sayN } from "./speaking.js"
+import { EN, ES } from "./text/grants-text.js"
+import { commandText, speaking } from "./language.js"
+
+const say = personSay(EN, ES)
 
 export type GrantSource = "user" | "advisor"
 
@@ -99,7 +104,6 @@ const HOUR_MS = 60 * 60 * 1000
 /** Un acierto solo reescribe el store si el último uso tiene más de esto. */
 const TOUCH_WRITE_MS = HOUR_MS
 const LOCK_WAIT_MS = 5000
-const LOCK_STALE_MS = 10000
 
 /**
  * Alcance de las acciones de fichero. "file": el fichero exacto (por defecto, decisión del mantenedor).
@@ -1338,20 +1342,18 @@ export async function recordAdvisorGrant(
 
 function renderGrantList(grants: readonly Grant[], now: number, ttlDays: number): string {
   const live = liveGrants(grants, now, ttlDays)
-  if (live.length === 0) {
-    return "[apex · grants] No remembered permissions in this project. They are created when you grant 'once' to a request or the advisor allows one."
-  }
-  const rows = live.map((g) => {
-    const until = g.expiresAt >= NO_EXPIRY ? "never" : new Date(g.expiresAt).toISOString().slice(0, 10)
-    const origin = g.source === "user" ? "person" : "advisor"
-    return `  ${g.id.slice(0, 8)}  ${g.action.padEnd(18)} ${g.pattern}  [${origin}] uses ${g.hits} · expires ${until}`
-  })
-  return [
-    `[apex · grants] Remembered permissions in this project (${live.length}):`,
-    ...rows,
-    "",
-    "Revoke: /apex-grants revoke <id>. Delete all: /apex-grants clear.",
-  ].join("\n")
+  if (live.length === 0) return say("none")
+  const rows = live.map((g) =>
+    say("row", {
+      id: g.id.slice(0, 8),
+      action: g.action.padEnd(18),
+      pattern: g.pattern,
+      origin: say(g.source === "user" ? "person" : "advisor"),
+      hits: g.hits,
+      until: g.expiresAt >= NO_EXPIRY ? say("never") : new Date(g.expiresAt).toISOString().slice(0, 10),
+    }),
+  )
+  return [say("head", { n: live.length }), ...rows, "", say("foot")].join("\n")
 }
 
 async function grantsCommand(ctx: Plugin.Context, input: { sessionID?: unknown; prompt?: unknown }, config: GrantsConfig, base?: string): Promise<void> {
@@ -1377,15 +1379,15 @@ async function grantsCommand(ctx: Plugin.Context, input: { sessionID?: unknown; 
     const removed = outcome.removed
     reply =
       saved === undefined
-        ? "[apex · grants] The store is busy; try again."
+        ? say("busy")
         : removed
-          ? `[apex · grants] Revoked: ${removed.action} ${removed.pattern}. The next request will ask again.`
-          : "[apex · grants] No grant with that id (or the prefix is not unique). List ids with /apex-grants."
+          ? say("revoked", { action: removed.action, pattern: removed.pattern })
+          : say("unknown")
   } else if (sub === "clear") {
     // Borra los grants del proyecto y también las definiciones de tests anotadas (de todas las raíces): el perfil vuelve a aprobar los tests.
     const before = liveGrants(readGrantFile(file).grants, now, config.ttlDays).length
     const saved = updateGrantFile(file, session.key, () => ({ grants: [] }), now)
-    reply = saved === undefined ? "[apex · grants] The store is busy; try again." : `[apex · grants] Deleted ${before} remembered permissions of this project.`
+    reply = saved === undefined ? say("busy") : sayN(say, "cleared", before)
   } else if (sub === "stats") {
     const statsPath = statsFile(grantsDirectory(base))
     flushStats(statsPath, now, { force: true })
@@ -1393,7 +1395,7 @@ async function grantsCommand(ctx: Plugin.Context, input: { sessionID?: unknown; 
   } else if (sub === "list") {
     reply = renderGrantList(readGrantFile(file).grants, now, config.ttlDays)
   } else {
-    reply = "[apex · grants] Usage: /apex-grants (list) · /apex-grants revoke <id> · /apex-grants clear · /apex-grants stats"
+    reply = say("usage")
   }
   await sayHidden(ctx, sessionID, reply)
 }
@@ -1533,11 +1535,11 @@ export function registerGrants(
     yield* ctx.command.transform((editor) => {
       editor.add({
         name: "apex-grants",
-        description: "List or revoke the permissions apex remembers [revoke <id> | clear | stats]",
+        description: commandText(ctx, "apex-grants"),
         execute: (input) =>
           Effect.promise(async () => {
             try {
-              await grantsCommand(ctx, input as never, config, options.base)
+              await speaking(ctx, String((input as { sessionID?: unknown }).sessionID ?? ""), () => grantsCommand(ctx, input as never, config, options.base))
             } catch (error) {
               console.error(`[apex.grants] /apex-grants failed: ${String(error)}`)
             }

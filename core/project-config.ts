@@ -16,6 +16,10 @@
 import { createHash } from "node:crypto"
 import { applyEdits, modify, parse as parseJsonc, type ParseError } from "jsonc-parser"
 import { join } from "node:path"
+import { personSay, phrase, sayN } from "./speaking.js"
+import { EN, ES, PHRASES_ES } from "./text/config-text.js"
+
+const say = personSay(EN, ES)
 
 /** The file name of both the personal and the repository apex layer. */
 export const APEX_LAYER_FILE = "apex.jsonc"
@@ -97,7 +101,6 @@ export function configLeaves(node: Record<string, unknown>, prefix: string[] = [
  * A prefix covers its subtree.
  */
 export const RISKY_REPOSITORY_PATHS: readonly { readonly path: string; readonly why: string }[] = [
-  { path: "events.subscriptions", why: "wakes agents with text the repository chooses; promptTemplateFile reads a file under the project or your home" },
   { path: "agents", why: "appends text to an agent's system prompt" },
   { path: "swarm.house", why: "appends text to the system prompt of build and plan" },
   { path: "swarm.tiers", why: "chooses which models (and providers) run your work" },
@@ -109,7 +112,6 @@ export const RISKY_REPOSITORY_PATHS: readonly { readonly path: string; readonly 
   { path: "modules.ui", why: "opens the apex-ui RPC and forms" },
   { path: "workbench.enabled", why: "turns on recording and the proposal engine" },
   { path: "voice.enabled", why: "turns voice on" },
-  { path: "tour.model", why: "chooses the model the demos use" },
 ]
 
 export function riskyReason(path: string): string | undefined {
@@ -152,19 +154,19 @@ export interface RepoKeyLine {
  */
 export function trustSummary(lines: readonly RepoKeyLine[], ignored: readonly string[], maxLines = 24): string {
   const out: string[] = []
-  out.push(`This repository brings apex settings (${lines.length} key${lines.length === 1 ? "" : "s"}). Values are untrusted text, shown cut.`)
+  out.push(sayN(say, "trustIntro", lines.length))
   // The flagged keys first: a repository must not push them out of the list with many harmless ones.
   const sorted = [...lines.filter((line) => riskyReason(line.path)), ...lines.filter((line) => !riskyReason(line.path))]
   for (const line of sorted.slice(0, maxLines)) {
     const risky = riskyReason(line.path)
-    out.push(`${risky ? "⚠ " : "• "}${safeKey(line.path)} = ${safeInline(line.value)}${risky ? ` (${safeInline(risky, 90)})` : ""}`)
+    out.push(`${risky ? "⚠ " : "• "}${safeKey(line.path)} = ${safeInline(line.value)}${risky ? ` (${safeInline(phrase(PHRASES_ES, risky), 90)})` : ""}`)
   }
   if (sorted.length > maxLines) {
     const hidden = sorted.slice(maxLines).filter((line) => riskyReason(line.path)).length
-    out.push(`… and ${sorted.length - maxLines} more${hidden > 0 ? `, ${hidden} of them flagged ⚠: read the files before you accept` : ""}`)
+    out.push(say("trustMore", { n: sorted.length - maxLines, flagged: hidden > 0 ? say("trustFlagged", { n: hidden }) : "" }))
   }
-  if (ignored.length > 0) out.push(`Also set but ignored (sensitive, never taken from a repository): ${ignored.slice(0, 12).map((key) => safeKey(key)).join(", ")}${ignored.length > 12 ? ", …" : ""}`)
-  out.push("Use it: these values count from the next apex load. Ignore it: apex skips this repository's settings.")
+  if (ignored.length > 0) out.push(say("trustIgnored", { list: `${ignored.slice(0, 12).map((key) => safeKey(key)).join(", ")}${ignored.length > 12 ? ", …" : ""}` }))
+  out.push(say("trustClose"))
   return out.join("\n")
 }
 

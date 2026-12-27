@@ -56,5 +56,5 @@ until you pass `apply: true` (this comes from that package, not from apex). It n
 - Servers you add in `extras.mcp` are not checked by apex. They run with your rights.
 - It needs an OpenCode that lets plugins change the MCP config. Without that, apex logs that the servers were not added.
 - `extras.credentialUse` is retired: apex keeps the credential file itself, see [CRED.md](CRED.md). The key is still accepted
-  and only logs a warning. A server named `credential-use` in `extras.mcp` is never added, and while OpenCode's own config
+  and does nothing (writing it logs one line); only the `CREDUSE_KDBX_*` variables of its `environment` are still read. A server named `credential-use` in `extras.mcp` is never added, and while OpenCode's own config
   has one, apex does not write the credential file ([MIGRATION-2.1.md](MIGRATION-2.1.md)).

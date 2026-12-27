@@ -244,7 +244,7 @@ export async function readConfigText(file: string): Promise<string> {
 const LOCK_STALE_MS = 30_000
 
 /** Exclusive lock next to the file (`wx`), a few short retries, a stale lock recovered, removed in `finally`. */
-async function withLock<T>(path: string, run: () => Promise<T>): Promise<T> {
+export async function withLock<T>(path: string, run: () => Promise<T>): Promise<T> {
   const lock = `${path}.apex.lock`
   let acquired = false
   // At most one stale removal per write; every other path waits and counts as an attempt, so the loop always ends.

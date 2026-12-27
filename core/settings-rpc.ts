@@ -13,6 +13,8 @@
 import { getActiveCredStore, publicEntry } from "./cred.js"
 import { callbacksPort, type CallbacksPort } from "./callbacks-client.js"
 import { createSettings, type SettingsDeps, type SettingsService } from "./settings.js"
+import { phrase } from "./speaking.js"
+import { PHRASES_ES } from "./text/config-text.js"
 
 export interface SettingsRpcOptions extends SettingsDeps {
   readonly directory: string
@@ -47,7 +49,11 @@ export function createSettingsRpc(options: SettingsRpcOptions): SettingsRpcHandl
     "settings.confirm": async (input) => settings.confirm(input ?? {}),
     "settings.cancel": async (input) => settings.cancel(input ?? {}),
     "settings.migrate": async (input) => settings.migrate(input ?? {}),
-    "settings.explain": async () => ({ ...(await settings.explain()) }),
+    "settings.explain": async () => {
+      const view = await settings.explain()
+      const told = (text: string): string => phrase(PHRASES_ES, text)
+      return { ...view, ignored: view.ignored.map((item) => ({ ...item, layer: told(item.layer), reason: told(item.reason) })) }
+    },
 
     "callbacks.list": async () => {
       try {

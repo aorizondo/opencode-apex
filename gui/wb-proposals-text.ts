@@ -20,7 +20,6 @@ export const EN = {
   "kind.prompt": "Prompt",
   "kind.userFile": "Your file",
   "kind.maintenance": "Maintenance",
-  "kind.hex": "Dictation vocabulary",
   "status.pending": "pending",
   "status.applied": "applied",
   "status.rejected": "rejected",
@@ -92,7 +91,6 @@ export const ES: Record<keyof typeof EN, string> = {
   "kind.prompt": "Instrucción",
   "kind.userFile": "Archivo tuyo",
   "kind.maintenance": "Mantenimiento",
-  "kind.hex": "Vocabulario de dictado",
   "status.pending": "pendiente",
   "status.applied": "aplicada",
   "status.rejected": "rechazada",
@@ -144,4 +142,3 @@ export const ES: Record<keyof typeof EN, string> = {
 }
 
 export const say = makeSay(EN, ES)
-export type ProposalsKey = keyof typeof EN

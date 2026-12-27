@@ -10,7 +10,8 @@ first-party plugins in `packages/desktop/plugins/`, the TUI feature plugins in `
   `Plural`). A plugin may ship `locales/<id>.json`; the app has about 70 catalogues. The Desktop plugin window has **no `Intl`**:
   numbers and dates must come from the `I18n` service (apex wires it in `gui/init.ts` through `gui/i18n.ts`). The TUI has no locale
   API and is English only; its helpers use the system locale. The server side of a plugin gets **no language at all** (no locale in
-  the RPC context, no config key): server text is English unless a client passes its language (the voice call and read aloud do).
+  the RPC context, no config key): since 2.4.42 each window and terminal tells apex its language
+  (`ui.language`, core/language.ts, [LANGUAGE.md](../LANGUAGE.md)), so server text follows it too.
 - **Theme.** Semantic tokens only (`"text-weak"`, `"status-danger"`, `"surface-1"`…); the host follows the system or the picked theme and
   redraws. `ui.hex` is for a literal colour. TUI: `ctx.theme.text.*`, nothing else.
 - **Commands.** `ctx.AddCommand({ id, title, description, slash })`: sentence-case title, description a short phrase. Server commands
@@ -37,7 +38,7 @@ English and is not touched by any of this.
 (`gui/*-text.ts`, `client/tui-*-text.ts`); `makeSay(EN, ES)` in `gui/i18n.ts`. Spanish for `es*`, English for every other language.
 2. Dates, numbers, durations and sizes through `formatNumber/DateTime/Time/Duration/Bytes` (host `I18n` in Desktop). 3. What changes with the
 language redraws live: locale in the `view.Memo` key, titles and commands re-registered on `LocaleChanged`. 4. The terminal reads
-`LC_ALL`, `LC_MESSAGES`, `LANG`. 5. Server text is English (see below). 6. Tests: `ui-text-*.test.ts` fail when a key lacks a language or a
+`LC_ALL`, `LC_MESSAGES`, `LANG`. 5. Server text for a person: `core/text/*-text.ts`, read with `personSay`. 6. Tests: `ui-text-*.test.ts` fail when a key lacks a language or a
 placeholder, `ui-text-scan.test.ts` fails when a visible literal is hardcoded in `gui/` or `client/`.
 
 ### 3. Themes
@@ -89,6 +90,5 @@ Fixed (details in CHANGELOG):
 - **Prefix every server command with `apex-`** (`advisor-stats`, `learn-*`, `memory-sync`, `browser-target`), keeping the old names as aliases for a release.
 - **Ship `locales/<id>.json`** and use `I18n.T` so the other host languages (and the host's own plural rules) are available; the current two-language
   catalogues would become the `en` and `es` files. Large mechanical change, needs a plural and ordering review.
-- **Pass the client language to the server** on RPC calls (a `lang` field) so slash replies, forms and notices could be Spanish; OpenCode gives the server no locale.
 - **Virtualise the settings page** (about 300 keys): all groups and every Advanced section open still cost about 320 ms in the plugin interpreter.
 - **Unify `[apex·memory]` and `[apex · x]` tags**; the first is matched by the silent-sentinel logic and by tests.

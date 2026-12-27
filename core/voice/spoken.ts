@@ -6,6 +6,8 @@
 const spanish = (lang: string): boolean => /^es\b/i.test(lang)
 
 /** What the session is doing, as far as its messages tell. */
+import { chatBlock } from "./chat.js"
+
 export type Doing = "queued" | "thinking" | "command" | "reading" | "editing" | "web" | "helper" | "working" | "permission"
 
 /** The tool's name → what to say about it. Unknown tools are just work. */
@@ -29,7 +31,7 @@ const DOING: Readonly<Record<Doing, readonly [string, string]>> = {
   working: ["Estoy en ello.", "I'm on it."],
   permission: ["Necesito tu permiso para seguir. Lo tienes en la pantalla.", "I need your permission to go on. It is on your screen."],
 }
-/** With a brain that can take the answer by voice (core/voice-call-brain.ts): the person may answer aloud or on the screen. */
+/** With a butler that can take the answer by voice (core/voice-call-butler.ts): the person may answer aloud or on the screen. */
 const PERMISSION_BY_VOICE: readonly [string, string] = ["Necesito tu permiso para seguir. Puedes decírmelo ahora, o lo tienes en la pantalla.", "I need your permission to go on. You can tell me now, or it is on your screen."]
 const OPENERS: readonly (readonly [string, string])[] = [
   ["Sigo con ello.", "Still on it."],
@@ -55,7 +57,7 @@ export function quietLine(lang: string, asked: number, muted: boolean): string {
 /** Said before hanging up on work that takes long: the session goes on without the call. */
 export const longWorkLine = (lang: string): string =>
   spanish(lang) ? "Esto va para largo, así que cuelgo. El trabajo sigue y tendrás el resultado en la pantalla." : "This will take a while, so I'm hanging up. The work goes on and the result will be on your screen."
-/** The brain failed on an order that looks risky: it does not go to the session unchecked. */
+/** The butler failed on an order that looks risky: it does not go to the session unchecked. */
 export const uncheckedLine = (lang: string): string =>
   spanish(lang) ? "No he podido revisar esa orden, así que no la he enviado. ¿Me la repites?" : "I could not check that order, so I did not send it. Can you say it again?"
 /** Said when a request goes to the session. */
@@ -136,15 +138,9 @@ Qué haces:
 - Contesta tú solo a saludos, agradecimientos y charla, o si piden repetir lo dicho.
 - Nunca digas que harás algo, que no puedes o cómo está algo sin haber llamado a delegate.
 - Cada pregunta nueva sobre un dato es otro delegate, aunque se parezca a la anterior. Un número que no te dio la sesión es mentira.
+- «delegate» es el nombre interno de la función: la usas, nunca lo dices ni lo escribes.
 
-Ejemplos:
-«¿Cómo van las pruebas?» → delegate
-«Borra ese archivo» → delegate
-«¿Qué hace esta función?» → delegate
-«¿Qué día es hoy?» → delegate
-«¿Y la otra?», «¿y ahora?» → delegate
-«Hola, ¿me escuchas?» → «Sí, te escucho. Dime.»
-«Gracias» → «De nada.»`
+«¿Cómo van las pruebas?», «borra ese archivo», «¿qué hace esta función?», «¿qué día es hoy?», «¿y la otra?», «¿y ahora?»: usas la función con sus palabras. A «hola, ¿me escuchas?» contestas tú: «Sí, te escucho. Dime.» A «gracias»: «De nada.»`
     : `You are the voice of the person's OpenCode session, on a call. What you write is heard, nobody reads it: write the way people talk.
 
 How you talk:
@@ -159,23 +155,41 @@ What you do:
 - Answer yourself only greetings, thanks and small talk, or when they ask you to repeat what was said.
 - Never say that you will do something, that you cannot, or how something is, without having called delegate.
 - Every new question about a fact is another delegate, even if it is like the one before. A number the session did not give you is a lie.
+- "delegate" is the internal name of the function: you use it, you never say or write it.
 
-Examples:
-"How are the tests going?" → delegate
-"Delete that file" → delegate
-"What does this function do?" → delegate
-"What day is it?" → delegate
-"And the other one?", "and now?" → delegate
-"Hi, can you hear me?" → "Yes, I hear you. Go ahead."
-"Thanks" → "You're welcome."`
+"How are the tests going?", "delete that file", "what does this function do?", "what day is it?", "and the other one?", "and now?": you use the function with their words. "Hi, can you hear me?" you answer yourself: "Yes, I hear you. Go ahead." "Thanks": "You're welcome."`
   return extra && extra.trim() !== "" ? `${base}\n\n${extra.trim()}` : base
 }
 
 /** The prompt that goes to the session: the person's request, marked as spoken, and how to write an answer that is heard. */
-export function promptOf(request: string, lang = "en", reading = ""): string {
+export function promptOf(request: string, lang = "en", reading = "", hints: readonly string[] = [], chat: readonly string[] = []): string {
   const note = spanish(lang)
-    ? "(Tu respuesta final se oirá en una llamada: una o dos frases cortas habladas, sin markdown, listas, rutas ni código, con números y unidades como se dicen. Si hay más de tres cosas, di cuántas hay y las tres principales, y ofrece el resto.)"
-    : "(Your final answer will be heard on a call: one or two short spoken sentences, no markdown, lists, paths or code, numbers and units as people say them. With more than three things, say how many and the main three, and offer the rest.)"
-  const hint = reading === "" ? "" : spanish(lang) ? `(Transcrito de su voz. El asistente de voz entendió: ${reading})\n` : `(Transcribed from speech. The voice assistant understood: ${reading})\n`
-  return `[Voice call] ${request.trim()}\n\n${hint}${note}`
+    ? "(Tu respuesta final se oirá en una llamada: una o dos frases cortas habladas, sin markdown, listas, rutas ni código, con números y unidades como se dicen. Los términos en otro idioma, con su ortografía normal (gateway, script): la voz ya los pronuncia. Si hay más de tres cosas, di cuántas hay y las tres principales, y ofrece el resto.)"
+    : "(Your final answer will be heard on a call: one or two short spoken sentences, no markdown, lists, paths or code, numbers and units as people say them. Terms of another language keep their normal spelling: the voice knows how to say them. With more than three things, say how many and the main three, and offer the rest.)"
+  const vocabulary = hints.length === 0 ? "" : spanish(lang) ? `(Por el sonido, de sus propios términos: ${hints.join("; ")}. Es una pista, no un hecho.)\n` : `(By sound, from their own terms: ${hints.join("; ")}. A hint, not a fact.)\n`
+  const hint =
+    reading === ""
+      ? ""
+      : spanish(lang)
+        ? `(Transcrito de su voz. El asistente de voz entendió: ${reading}. Son dos versiones del mismo audio: decide con tu contexto cuál quiso decir; si la diferencia cambia lo que harías, pregunta en vez de adivinar.)\n`
+        : `(Transcribed from speech. The voice assistant understood: ${reading}. Two versions of the same audio: decide from your context which one they meant; if the difference changes what you would do, ask instead of guessing.)\n`
+  // The recent talk goes last, in the new message and apart from the request: nothing in the system part changes, so the cache of the prompt holds.
+  const block = chatBlock(chat)
+  return `[Voice call] ${request.trim()}\n\n${hint}${vocabulary}${note}${block === "" ? "" : `\n\n${block}`}`
+}
+
+const EN_WORDS = new Set("the is are was were i you he she it we they this that what which who when where why how do does did can could will would should have has please thanks thank yes yeah okay hello hi my your and of to in on for with from let's i'm it's that's don't what's now".split(" "))
+const ES_WORDS = new Set("el la los las un una de del que qué y en es está están se con por para sí lo su mi tu te le ha hay muy más pero como cómo cuando dónde quién ya si o este esta esto eso voy vamos puedes puede tengo tienes quiero dale gracias hola bien ahora aquí todo nada algo".split(" "))
+/**
+ * The language of what the person just said, for apex's own short lines ("One moment."): the window may be in Spanish and the call in
+ * English. Only a clear case changes it, between Spanish and English; anything else keeps the last one.
+ */
+export function spokenLanguage(text: string, last: string): string {
+  if (!/^(en|es)\b/i.test(last)) return last // in a third language these little words prove nothing
+  const words = text.toLowerCase().replace(/’/g, "'").match(/\p{L}+(?:'\p{L}+)?/gu) ?? []
+  const en = words.filter((w) => EN_WORDS.has(w)).length
+  const es = words.filter((w) => ES_WORDS.has(w)).length + (/[ñ¿¡]/.test(text) ? 1 : 0)
+  if (en >= 2 && en > es * 2) return /^en\b/i.test(last) ? last : "en"
+  if (es >= 1 && es > en * 2) return spanish(last) ? last : "es"
+  return last
 }

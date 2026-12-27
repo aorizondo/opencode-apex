@@ -4,7 +4,7 @@
  * interrupted; a window that stops asking hangs the call up. Time is a fake clock.
  * Run: bun test/wb-voice-call-rpc.test.ts
  */
-import type { Brain, TurnResult } from "../core/voice-call-brain.js"
+import type { Butler, TurnResult } from "../core/voice-call-butler.js"
 import { createCallHandlers, MAX_STEPS, WINDOW_GONE_MS, type SessionPort } from "../core/wb-voice-call-rpc"
 import type { CallDaemonPort } from "../core/voice-call-client"
 import type { CallSnapshot } from "../core/voice/call"
@@ -23,7 +23,7 @@ const check = (name: string, ok: boolean, detail?: unknown) => {
 
 const snap = (phase: CallSnapshot["phase"], extra: Partial<CallSnapshot> = {}): CallSnapshot => ({ phase, muted: false, elapsedMs: 1000, heard: "", said: "", model: "M", ...extra })
 
-function rig(options: { enabled?: boolean; busyTurns?: number; tool?: string; asks?: () => boolean; refuse?: () => boolean; brain?: Brain } = {}) {
+function rig(options: { enabled?: boolean; busyTurns?: number; tool?: string; asks?: () => boolean; refuse?: () => boolean; butler?: Butler } = {}) {
   let clock = 0
   const posts: Array<{ action: string; body: Record<string, unknown>; spawn: boolean }> = []
   const prompts: Array<{ sessionID: string; directory: string; text: string }> = []
@@ -67,7 +67,7 @@ function rig(options: { enabled?: boolean; busyTurns?: number; tool?: string; as
     config: () => ({ enabled: options.enabled ?? true, call: { enabled: options.enabled ?? true, model: "openai/m" } }) as never,
     daemon,
     session,
-    ...(options.brain ? { brain: () => options.brain! } : {}),
+    ...(options.butler ? { butler: () => options.butler! } : {}),
     resolve: () => ({ ok: true, target: { ref: "openai/m", name: "M", protocol: "openai-realtime", model: "m", url: "ws://secret-host/v1", authorization: "Bearer SECRET" } }),
     now: () => clock,
     sleep: async (ms) => {
@@ -187,44 +187,44 @@ console.log("a session that cannot answer")
   await call(r, "call.stop")
 }
 
-console.log("a brain in between")
+console.log("a butler in between")
 {
   const wait = async () => { for (let i = 0; i < 40; i++) { await call(r, "call.state"); await new Promise((d) => setTimeout(d, 2)) } }
   const notes: string[] = []
   let closed = false
   let answer: TurnResult | null = { say: "Le pido que lo mire.", sent: [{ sessionID: "ses_2", directory: "/otra", title: "Pagos", text: "Mira los tests" }], hangUp: false }
   let question: string | null = "¿Lo permito?"
-  const brain: Brain = { turn: async () => answer, asks: async () => { const q = question; question = null; return q }, resume: async () => null, done: (_s, l) => void notes.push(l), close: () => void (closed = true) }
-  const r = rig({ brain, busyTurns: 4 })
+  const butler: Butler = { turn: async () => answer, asks: async () => { const q = question; question = null; return q }, resume: async () => null, done: (_s, l) => void notes.push(l), close: () => void (closed = true) }
+  const r = rig({ butler, busyTurns: 4 })
   await r.handlers["call.start"]!({ sessionID: "ses_1", directory: "/w", lang: "es" } as never)
   r.queue("d1", "mira los tes")
   await wait()
   const spoken = r.posts.filter((p) => p.action === "say" || p.action === "result").map((p) => `${p.action}:${p.body.text}`)
-  check("the brain's words, then the session's question, then the answer", spoken[0] === "say:Le pido que lo mire." && spoken[1] === "say:¿Lo permito?" && spoken[2]!.startsWith("result:De la sesión Pagos: Hay tres archivos."), spoken)
-  check("the work went where the brain said, as it wrote it", r.prompts.length === 1 && r.prompts[0]!.sessionID === "ses_2" && r.prompts[0]!.directory === "/otra" && r.prompts[0]!.text.includes("Mira los tests"))
-  check("the brain knows the answer the person heard", notes.length === 1 && notes[0]!.includes("Hay tres archivos"))
+  check("the butler's words, then the session's question, then the answer", spoken[0] === "say:Le pido que lo mire." && spoken[1] === "say:¿Lo permito?" && spoken[2]!.startsWith("result:De la sesión Pagos: Hay tres archivos."), spoken)
+  check("the work went where the butler said, as it wrote it", r.prompts.length === 1 && r.prompts[0]!.sessionID === "ses_2" && r.prompts[0]!.directory === "/otra" && r.prompts[0]!.text.includes("Mira los tests"))
+  check("the butler knows the answer the person heard", notes.length === 1 && notes[0]!.includes("Hay tres archivos"))
   answer = null
   r.queue("d2", "tal cual")
   await wait()
   check("without an answer the words go straight to the session of the call", r.prompts[1]?.sessionID === "ses_1" && r.prompts[1].text.includes("tal cual"))
   r.queue("d2b", "borra la carpeta dist")
   await wait()
-  check("a risky order never goes to the session unchecked when the brain fails", r.prompts.length === 2 && r.posts.some((p) => p.action === "result" && String(p.body.text).startsWith("No he podido revisar")), r.prompts.length)
+  check("a risky order never goes to the session unchecked when the butler fails", r.prompts.length === 2 && r.posts.some((p) => p.action === "result" && String(p.body.text).startsWith("No he podido revisar")), r.prompts.length)
   answer = { say: "Hasta luego.", sent: [], hangUp: true }
   r.queue("d3", "cuelga")
   await wait()
   check("hanging up says goodbye first", r.posts.some((p) => p.action === "bye" && p.body.text === "Hasta luego."))
   await r.handlers["call.stop"]!({} as never)
   await wait()
-  check("the brain goes away with the call", closed)
+  check("the butler goes away with the call", closed)
 }
 
-console.log("a permission and a brain")
+console.log("a permission and a butler")
 {
   const said = (r: ReturnType<typeof rig>) => r.posts.filter((p) => p.action === "progress").map((p) => p.body.text as string)
   for (const [byVoice, name] of [[true, "the person may answer aloud"], [false, "screen only"]] as const) {
-    const brain: Brain = { turn: async () => null, asks: async () => null, resume: async () => null, done: () => undefined, close: () => undefined, canAnswer: () => byVoice }
-    const r = rig({ brain, busyTurns: 14, asks: () => true })
+    const butler: Butler = { turn: async () => null, asks: async () => null, resume: async () => null, done: () => undefined, close: () => undefined, canAnswer: () => byVoice }
+    const r = rig({ butler, busyTurns: 14, asks: () => true })
     await call(r, "call.start", { sessionID: "s", directory: "/p", lang: "es" })
     r.queue("c1", "x")
     for (let i = 0; i < 40; i++) {
@@ -249,7 +249,7 @@ console.log("several sessions")
     const seen: Record<string, number> = {}
     const done: string[] = []
     const plans: string[] = []
-    const brain: Brain = { turn: async () => turns.shift() ?? null, resume: async (then) => (plans.push(then), turns.shift() ?? null), done: (s, t, told) => void done.push(`${s}:${told}:${t}`), asks: async () => null, close: () => void closed++ }
+    const butler: Butler = { turn: async () => turns.shift() ?? null, resume: async (then) => (plans.push(then), turns.shift() ?? null), done: (s, t, told) => void done.push(`${s}:${told}:${t}`), asks: async () => null, close: () => void closed++ }
     const over = (s: string) => (seen[s] ?? 0) > (reads[s] ?? 0)
     const handlers = createCallHandlers({
       config: () => ({ enabled: true, call: { enabled: true, model: "openai/m" } }) as never,
@@ -269,7 +269,7 @@ console.log("several sessions")
         },
         working: async (s) => !over(s),
       },
-      brain: () => brain,
+      butler: () => butler,
       resolve: () => ({ ok: true, target: { ref: "openai/m", name: "M", protocol: "openai-realtime", model: "m", url: "ws://h", authorization: "" } }),
       now: () => clock,
       sleep: async (ms) => { clock += ms; await new Promise((r) => setTimeout(r, 0)) },
@@ -285,11 +285,11 @@ console.log("several sessions")
 
   const chain = orchestra([{ say: "Empiezo por la api.", sent: [to("ses_1", "Api")], hangUp: false, then: "luego la web" }, { say: "", sent: [to("ses_2", "Web")], hangUp: false }], { ses_1: 2, ses_2: 2 })
   await chain.start(); await chain.go()
-  check("a plan: the first result goes to the brain, not to the person", chain.done[0] === "ses_1:false:Fin de ses_1." && chain.plans[0] === "luego la web" && chain.heard().join("|") === "say:Empiezo por la api.|result:De la sesión Web: Fin de ses_2.", chain.heard())
+  check("a plan: the first result goes to the butler, not to the person", chain.done[0] === "ses_1:false:Fin de ses_1." && chain.plans[0] === "luego la web" && chain.heard().join("|") === "say:Empiezo por la api.|result:De la sesión Web: Fin de ses_2.", chain.heard())
 
   const mute = orchestra([{ say: "", sent: [to("ses_1", "Api")], hangUp: false, then: "luego la web" }], { ses_1: 2 })
   await mute.start(); await mute.go()
-  check("no next step from the brain: the person hears the result anyway", mute.heard().join("|") === "result:Fin de ses_1.", mute.heard())
+  check("no next step from the butler: the person hears the result anyway", mute.heard().join("|") === "result:Fin de ses_1.", mute.heard())
 
   const endless = orchestra(Array.from({ length: 20 }, () => ({ say: "", sent: [to("ses_1", "Api")], hangUp: false, then: "otra vez" })), { ses_1: 1 })
   await endless.start(); await endless.go(400)
@@ -298,9 +298,9 @@ console.log("several sessions")
   const hung = orchestra([{ say: "", sent: [to("ses_1", "Api")], hangUp: false, then: "luego la web" }, { say: "Voy con la web.", sent: [to("ses_2", "Web", "Publica")], hangUp: false }], { ses_1: 60, ses_2: 1 })
   await hung.start(); await hung.go(20)
   await hung.handlers["call.stop"]!({} as never); await hung.go(20)
-  check("hanging up does not end the brain while a plan has steps left", hung.closed() === 0)
+  check("hanging up does not end the butler while a plan has steps left", hung.closed() === 0)
   await hung.go(150)
-  check("the plan goes on in silence, then the brain goes away", hung.prompts.ses_2?.length === 1 && hung.closed() >= 1 && hung.heard().length === 0, [hung.prompts, hung.closed(), hung.heard()])
+  check("the plan goes on in silence, then the butler goes away", hung.prompts.ses_2?.length === 1 && hung.closed() >= 1 && hung.heard().length === 0, [hung.prompts, hung.closed(), hung.heard()])
 
   const far = orchestra([{ say: "", sent: [to("ses_1", "Api")], hangUp: false }], { ses_1: 8 }, ["ses_1"])
   await far.start(); await far.go()
@@ -341,8 +341,8 @@ console.log("the call ends")
 console.log("2.4.31: heard, and custom tools")
 {
   const turns: Array<[string, string, boolean | undefined]> = []
-  const brain: Brain = { turn: async (w, reading, heard) => (turns.push([w, reading, heard]), null), asks: async () => null, resume: async () => null, done: () => {}, close: () => {} }
-  const r = rig({ brain })
+  const butler: Butler = { turn: async (w, reading, heard) => (turns.push([w, reading, heard]), null), asks: async () => null, resume: async () => null, done: () => {}, close: () => {} }
+  const r = rig({ butler })
   const wait = async () => { for (let i = 0; i < 40; i++) { await call(r, "call.state"); await new Promise((d) => setTimeout(d, 2)) } }
   await r.handlers["call.start"]!({ sessionID: "ses_1", directory: "/w", lang: "es" } as never)
   r.queue("d1", "sí, dale", { heard: true })
@@ -351,11 +351,11 @@ console.log("2.4.31: heard, and custom tools")
   r.queue("d4", "apúntame eso", { heard: true, tool: { name: "set_reminder", arguments: { what: "pan" } } })
   r.queue("d5", "viejo")
   await wait()
-  check("the brain is told whether the words are the person's own", turns[0]![2] === true && turns[1]![2] === false, turns)
+  check("the butler is told whether the words are the person's own", turns[0]![2] === true && turns[1]![2] === false, turns)
   check("a daemon that says nothing counts as the person's words (older daemon)", turns[4]![2] === true)
-  check("a tool call is named to the brain with its arguments, as the voice model's reading", turns[2]![0] === 'the voice model called the tool "set_reminder" with arguments {"what":"leche"}' && turns[2]![2] === true, turns[2])
+  check("a tool call is named to the butler with its arguments, as the voice model's reading", turns[2]![0] === 'the voice model called the tool "set_reminder" with arguments {"what":"leche"}' && turns[2]![2] === true, turns[2])
   check("with the person's words too, the words stay the request and the tool is the reading", turns[3]![0] === "apúntame eso" && turns[3]![1] === 'the voice model called the tool "set_reminder" with arguments {"what":"pan"}', turns[3])
-  check("with no brain the session gets it too: the tool and its arguments in the prompt", r.prompts[2]!.text.includes("set_reminder") && r.prompts[2]!.text.includes("leche") && !r.prompts[2]!.text.includes("Transcrito"), r.prompts.map((p) => p.text))
+  check("with no butler the session gets it too: the tool and its arguments in the prompt", r.prompts[2]!.text.includes("set_reminder") && r.prompts[2]!.text.includes("leche") && !r.prompts[2]!.text.includes("Transcrito"), r.prompts.map((p) => p.text))
 }
 
 console.log(`\n${passed} ✓ · ${failed} ✗`)

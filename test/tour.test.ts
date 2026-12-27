@@ -88,7 +88,7 @@ check(
   "aviso de actualización: nombra swarm, decisive y aprendizaje con su salida",
   (() => {
     const text = state.noticeText("update", "2.0.0")
-    return text.includes('"plan": false') && text.includes('"deliverAs": "prompt"') && text.includes('"autoApply": false')
+    return text.includes('"plan": false') && text.includes('"autoApply": false')
   })(),
 )
 check("aviso de actualización: versión de la app y enlace a la guía", state.noticeText("update", "2.0.0").includes("apex 2.0.0 changed") && state.noticeText("update", "2.0.0").includes("docs/MIGRATION-2.0.md"))

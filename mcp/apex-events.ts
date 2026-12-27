@@ -6,6 +6,7 @@
  * Entorno (lo pone mcpEntry; nunca el valor del password):
  *   APEX_DIRECTORY           proyecto cuyos eventos sirve
  *   APEX_HOME                carpeta del daemon (daemon.json con puerto y token)
+ *   APEX_EVENT_SOURCES       events.sources (lista separada por comas; sin ella, las de fábrica)
  *   APEX_SERVER_URL          URL base del servidor de OpenCode
  *   APEX_SERVER_PASSWORD_ENV  o bien: variable que lo contiene
  *   APEX_SERVER_PASSWORD_FILE + APEX_SERVER_PASSWORD_FIELD   o bien: fichero JSON 0600
@@ -19,9 +20,10 @@
 import { createInterface } from "node:readline"
 import { daemonHome } from "../daemon/shared.js"
 import { readServerPassword, rpcUrl, SERVER_USERNAME, type PasswordSource } from "../core/server-endpoint.js"
-import { callbackCursor, callbackTarget, runSse } from "./feed.js"
+import { callbackTarget, createCallbackFeed, runSse } from "./feed.js"
 import { createIdleStreams } from "./idle-streams.js"
-import { createEvents, EVENT_EXTENSION, PROTOCOL_VERSION, type RedactAnswer, type RedactRequest } from "./events-core.js"
+import { createEvents, EVENT_EXTENSION, normalizeSources, PROTOCOL_VERSION, type RedactAnswer, type RedactRequest } from "./events-core.js"
+import { lookupTurnVia } from "./opencode-io.js"
 import { locationFromSessionBody } from "./session-location.js"
 import {
   PLAN_REFRESH_TOOL,
@@ -160,27 +162,28 @@ function startEventsServer(env: NodeJS.ProcessEnv = process.env) {
     redact,
     log,
     epoch: String(Date.now()),
+    ...(env.APEX_EVENT_SOURCES !== undefined ? { sources: normalizeSources(env.APEX_EVENT_SOURCES.split(",").filter(Boolean)) } : {}),
     lookupSession,
+    lookupTurn: (sessionID) => lookupTurnVia({ baseUrl, sessionID, headers: authHeaders(env) }),
+    // The daemon sends them later, through the SSE stream.
+    openCallbacks: (after) => {
+      return { after: callbacks.rewind(after), items: [] }
+    },
     onStreamsChanged: (count) => idle.subscriptionsChanged(count),
   })
 
   // Sin suscripciones no hay conexiones: el feed y los callbacks se abren con la primera y se
-  // cierran tras la gracia (mcp/idle-streams.ts). El cursor de callbacks sobrevive a los reinicios.
-  const callbacks = callbackCursor()
+  // cierran tras la gracia (mcp/idle-streams.ts). El punto de los callbacks sobrevive a esas paradas.
+  const callbacks = createCallbackFeed({
+    target: (after) => (directory ? callbackTarget(home, directory, after) : null),
+    onCallback: (data) => events.ingestCallback(data),
+    onHead: (seq) => events.callbacksHead(seq),
+    log,
+  })
   let loops: Promise<unknown> = Promise.resolve()
   const idle = createIdleStreams({
     start: (signal) => {
-      const callbacksLoop = runSse({
-        connect: () => (directory ? callbackTarget(home, directory, callbacks.after()) : null),
-        onData: (data) => {
-          if (!data || typeof data !== "object") return
-          callbacks.observe(data)
-          events.ingestCallback(data as Record<string, unknown>)
-        },
-        onGap: () => events.markGap(),
-        log,
-        signal,
-      })
+      const callbacksLoop = callbacks.start(signal)
       const feedLoop = runSse({
         connect: () => (baseUrl && directory ? { url: `${baseUrl}/api/event`, headers: authHeaders(env) } : null),
         onData: (raw) => events.ingestOpenCode(raw),

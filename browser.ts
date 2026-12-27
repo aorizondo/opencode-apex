@@ -38,6 +38,7 @@ import { readFileSync } from "node:fs"
 import { CdpClient, CdpError, EventCollector, TabRegistry, type TlsOptions } from "./browser/cdp.js"
 import { executeAction } from "./browser/actions.js"
 import { claimForInstance } from "./core/event-claim.js"
+import { commandText } from "./core/language.js"
 
 const PROTOCOL_VERSION = 4
 /** Mismo límite que browser-chromium.ts:451. */
@@ -529,10 +530,7 @@ export function register(ctx: Plugin.Context, config: BrowserConfigShape): Effec
       .transform((editor) => {
         editor.add({
           name: "browser-target",
-          description:
-            "Choose the browser that serves browser.*: external (CDP), in-app (desktop app), or auto. Optional " +
-            "destination: `/browser-target external 9333`, `/browser-target external ws://host:port/path`, or " +
-            "`/browser-target external ~/.config/google-chrome`.",
+          description: commandText(ctx, "browser-target"),
           execute: (input) =>
             Effect.gen(function* () {
               // El prompt llega como texto libre: `external 9333`, o solo

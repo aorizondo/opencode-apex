@@ -45,7 +45,6 @@ import {
   liveBlocks,
   parseModel,
   pickModel,
-  QUOTA_ERROR_TYPES,
   readState,
   refOf,
   resolveSpeed,
@@ -99,6 +98,7 @@ import {
   ROLE_DESCRIPTIONS,
   apexToolsSection,
 } from "./swarm-prompts.js"
+import { commandText, speaking } from "./core/language.js"
 
 
 // Los niveles y el estado viven en core/model-tiers.ts (compartidos con advisor y bibliotecario).
@@ -1084,16 +1084,16 @@ export function register(
     yield* ctx.command.transform((editor) => {
       editor.add({
         name: "apex-swarm",
-        description: "Show swarm figures, or what each agent may do [permissions | baseline <member> | canary <models…>]",
+        description: commandText(ctx, "apex-swarm"),
         execute: (input) =>
           Effect.gen(function* () {
             const sessionID = String(input.sessionID)
             const argument = typeof input.prompt === "string" ? input.prompt : String((input.prompt as { text?: unknown } | undefined)?.text ?? "")
-            const text = yield* Effect.sync(() =>
+            const text = yield* Effect.sync(() => speaking(ctx, sessionID, () =>
               /^\s*permissions\b/.test(argument)
                 ? permissionReport({ policies, safe, person: options.safe?.person ?? NO_PERSON_RULES, servers: mcpServers, projectDir, home: homedir(), autoAllow: policyOptions.autoAllow, tempDir: opencodeTempDir() }, argument)
                 : swarmCommand(argument, sharedLedgerCache(), Date.now()),
-            )
+            ))
             yield* Effect.promise(() => sayHidden(ctx, sessionID, text))
           }).pipe(
             Effect.catchCause((cause) =>

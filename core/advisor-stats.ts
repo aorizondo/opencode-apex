@@ -8,6 +8,10 @@
  */
 
 import type { FailoverSnapshot } from "./advisor-failover.js"
+import { personSay } from "./speaking.js"
+import { EN, ES } from "./text/advisor-text.js"
+
+const say = personSay(EN, ES)
 
 /** Forma mínima de una entrada del registro de auditoría de advisor.ts. */
 export interface StatsEntry {
@@ -87,33 +91,17 @@ export function countAudit(audit: readonly StatsEntry[]): StatsCounts {
 /** Texto para el usuario: pocas líneas, cifras directas. */
 export function renderAdvisorStats(input: StatsInput): string {
   const counts = countAudit(input.audit)
-  const max = input.maxEntries ?? 100
-  const decisions = counts.allow + counts.deny
-  const lines: string[] = []
-
-  lines.push(`[apex · advisor] last ${counts.total} evaluations (max ${max} in the log)`)
-  lines.push(
-    `decisions: ${decisions} (allow ${counts.allow} · deny ${counts.deny}) · from cache: ${counts.cached}` +
-      (counts.averageLatencyMs !== undefined ? ` · average latency: ${counts.averageLatencyMs} ms` : ""),
-  )
-  lines.push(`no decision (timeout or error): ${counts.noDecision} · skipped by breaker: ${counts.skippedByBreaker}`)
-
   const f = input.failover
-  const model = f.model ?? "(OpenCode default model)"
-  lines.push(`model in use: ${model} · candidate ${f.candidate}`)
-
   const open = input.breakerUntil !== undefined && input.breakerUntil > input.now
-  lines.push(
-    `consecutive failures: ${f.failures} · breaker: ${open ? `open until ${utc(input.breakerUntil!)}` : "closed"} · times opened: ${f.trips}`,
-  )
-  if (f.lastFailure) lines.push(`last failure: ${f.lastFailure}${f.lastFailureAt ? ` (${utc(f.lastFailureAt)})` : ""}`)
-
   const blocked = Object.entries(input.blocked).filter(([, until]) => until > input.now)
-  lines.push(
-    blocked.length > 0
-      ? `quota blocks: ${blocked.map(([provider, until]) => `${provider} until ${utc(until)}`).join(" · ")}`
-      : "quota blocks: none",
-  )
-
-  return lines.join("\n")
+  return [
+    say("head", { total: counts.total, max: input.maxEntries ?? 100 }),
+    say("decisions", { n: counts.allow + counts.deny, allow: counts.allow, deny: counts.deny, cached: counts.cached }) +
+      (counts.averageLatencyMs !== undefined ? say("latency", { ms: counts.averageLatencyMs }) : ""),
+    say("none", { none: counts.noDecision, skipped: counts.skippedByBreaker }),
+    say("model", { model: f.model ?? say("defaultModel"), candidate: f.candidate }),
+    say("breaker", { failures: f.failures, state: open ? say("open", { until: utc(input.breakerUntil!) }) : say("closed"), trips: f.trips }),
+    ...(f.lastFailure ? [say("lastFailure", { reason: `${f.lastFailure}${f.lastFailureAt ? ` (${utc(f.lastFailureAt)})` : ""}` })] : []),
+    say("quota", { list: blocked.map(([provider, until]) => say("quotaItem", { provider, until: utc(until) })).join(" · ") || say("quotaNone") }),
+  ].join("\n")
 }

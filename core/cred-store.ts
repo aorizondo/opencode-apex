@@ -18,7 +18,7 @@ import { randomBytes } from "node:crypto"
 import { existsSync, realpathSync, statSync, watch, type FSWatcher } from "node:fs"
 import { mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises"
 import { basename, dirname, join, resolve } from "node:path"
-import { openKdbxStore, publicMeta, sha256Hex, type KdbxEntryRecord, type KdbxStore } from "./kdbx.js"
+import { openKdbxStore, publicMeta, sha256Hex, type KdbxStore } from "./kdbx.js"
 
 export interface CredFileConfig {
   /** Ruta ya expandida (sin ~). */
@@ -337,9 +337,6 @@ export class CredFile {
     }
   }
 }
-
-/** Entrada leída del fichero, lista para el índice de redacción (core/cred.ts). */
-export type CredRecord = KdbxEntryRecord
 
 /** Para los tests y el registro: un stat sin excepciones. */
 export function fileExists(path: string): boolean {

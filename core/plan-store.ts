@@ -11,6 +11,10 @@ import type { PlanDetail, PlanView, PlanViewDetail } from "../rpc-ui.js"
 import { PlanState, StepStatus, stampTransitions } from "./plan-tree.js"
 import { oneLine, renderPlan } from "./plan-text.js"
 import { ChildState, planView } from "./plan-live.js"
+import { personSay, sayN } from "./speaking.js"
+import { EN, ES } from "./text/plan-text.js"
+
+const say = personSay(EN, ES)
 
 // ---------------------------------------------------------------------------
 // Detalle del plan (fichero Markdown aparte, `plan-<raíz corta>-detail.md`)
@@ -192,14 +196,14 @@ export const shortGoal = (goal: string, max = 60): string => (goal.length > max 
 
 /** Numbered list for `/apex-plan list`: trimmed goal, progress, active/closed, last 8 chars of root ID. */
 export function renderPlanList(plans: PlanSummary[], current?: string): string {
-  if (plans.length === 0) return "[apex · plans] No plan registered on this machine."
-  const lines = [`[apex · plans] ${plans.length} plan(s). To view one: /apex-plan <last 8 of ID>.`]
+  if (plans.length === 0) return say("listNone")
+  const lines = [sayN(say, "list", plans.length)]
   plans.forEach((plan, index) => {
     const where = plan.directory ? ` · ${basename(plan.directory)}` : ""
-    const mine = plan.rootID === current ? " · this session" : ""
-    const state = plan.active ? "active" : "closed"
+    const mine = plan.rootID === current ? ` · ${say("thisSession")}` : ""
+    const state = say(plan.active ? "active" : "closed")
     lines.push(
-      `${index + 1}. ${plan.rootID.slice(-8)} · ${state} · ${plan.entregados}/${plan.total} delivered · v${plan.version} · ${shortGoal(oneLine(plan.goal.split("\n").find((line) => line.trim().length > 0) ?? plan.goal))}${where}${mine}`,
+      `${index + 1}. ${plan.rootID.slice(-8)} · ${state} · ${say("delivered", { n: plan.entregados, total: plan.total })} · v${plan.version} · ${shortGoal(oneLine(plan.goal.split("\n").find((line) => line.trim().length > 0) ?? plan.goal))}${where}${mine}`,
     )
   })
   return lines.join("\n")
@@ -225,7 +229,7 @@ export function planCommandArgument(prompt: unknown): string {
 /** Aviso al final de `/apex-plan` sin argumento: cuántos otros planes hay. Null si no hay ninguno. */
 export function otherPlansLine(plans: PlanSummary[], current: string): string | null {
   const others = plans.filter((plan) => plan.rootID !== current).length
-  return others > 0 ? `Other plans: ${others} (use /apex-plan list)` : null
+  return others > 0 ? say("others", { n: others }) : null
 }
 
 /**
@@ -242,13 +246,13 @@ export function planCommandText(args: {
   if (argument.toLowerCase() === "list") return renderPlanList(plans, rootID)
   if (argument) {
     const found = matchPlan(plans, argument)
-    if (found === "ambiguous") return `[apex · plan] "${argument}" matches several plans; use more characters (/apex-plan list).`
-    if (!found) return `[apex · plan] No plan with ID "${argument}". See /apex-plan list.`
+    if (found === "ambiguous") return say("ambiguous", { id: argument })
+    if (!found) return say("notFound", { id: argument })
     const plan = load(found.rootID)
-    return plan ? renderPlan(plan) : `[apex · plan] Plan "${argument}" can no longer be read.`
+    return plan ? renderPlan(plan) : say("unreadable", { id: argument })
   }
   const plan = load(rootID)
-  const base = plan ? renderPlan(plan) : "[apex · plan] No plan registered in this task."
+  const base = plan ? renderPlan(plan) : say("none")
   const other = otherPlansLine(plans, rootID)
   return other ? `${base}\n${other}` : base
 }

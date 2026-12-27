@@ -34,7 +34,7 @@ import { createHostFlag } from "./core/host-flag.js"
 import { makeToolsRunner, ensureRunnerAgent } from "./core/tools-run.js"
 import { setLearnReviewer } from "./core/learn-reviewer.js"
 import { setCallAdvisor } from "./core/voice-call-hooks.js"
-import { createLearnController, defaultLearnState, liveLearnDeps, registerLearn, type LearnController, type LearnSettings } from "./learn.js"
+import { createLearnController, liveLearnDeps, registerLearn, type LearnController, type LearnSettings } from "./learn.js"
 import { idleOrderWarning } from "./core/learn-proposals.js"
 import { claimForInstance } from "./core/event-claim.js"
 import { isForeignEvent } from "./events.js"
@@ -45,8 +45,6 @@ import { defaultWikiDir, isLibrarianSession, LIBRARIAN_AGENT_ID, librarianModelC
 import { ensureArchived, isHelperSession, quietPass } from "./core/quiet-sessions.js"
 import { helpersDirectory } from "./core/helper-dir.js"
 import { RUNNER_AGENT_ID } from "./core/tools-run.js"
-import { join } from "node:path"
-import { tmpdir } from "node:os"
 import { readOrCreateTemplate } from "./core/templates.js"
 import { registerAdvisorTool } from "./core/advisor-tool.js"
 import { DEFAULT_ACTIVITY_CHARS } from "./core/activity.js"
@@ -97,7 +95,6 @@ import {
   librarianSessionModel,
   LIBRARIAN_DEFAULT_SPEC,
   DEFAULT_FAILOVER,
-  providerOf,
   recordAdvisorFailure,
   recordAdvisorSuccess,
   type FailoverConfig,
@@ -144,7 +141,6 @@ import {
   reviewTriggers,
   topicShift,
   type HintPolicy,
-  type Signal,
   HINT_MAX_CHARS,
 } from "./core/advisor-signals.js"
 import { deliverErrorRecall, deliverHint, recallDeliverable, recallEnabled } from "./core/wiki-recall-hook.js"
@@ -164,6 +160,7 @@ import {
   type AskDeps,
   type HintDeps,
 } from "./core/advisor-ask.js"
+import { commandText, speaking } from "./core/language.js"
 
 // ---------------------------------------------------------------------------
 // Configuración
@@ -747,7 +744,7 @@ export function register(
       cap: 50,
       forget: forgetHintRequest,
     })
-    // A voice call asks this advisor about a risky order before it goes out (core/voice-call-brain.ts). Its own count: it does not
+    // A voice call asks this advisor about a risky order before it goes out (core/voice-call-butler.ts). Its own count: it does not
     // eat the session's questions. A little under the call's own 8 s wait, so a timeout still counts as an advisor failure.
     const callCounts = new Map<string, number>()
     setCallAdvisor((sessionID, question) => askAdvisor({ ...askDeps(), counts: callCounts, maxPerSession: 30, timeoutMs: 7500 }, sessionID, question))
@@ -1547,7 +1544,7 @@ export function register(
           resource: c.resource,
           minutesAgo: Math.round((now - c.at) / 60_000),
         }))
-        const formID = await createForm(serverJson(directory), rootID, clashDraft(facts, writes, redact))
+        const formID = await createForm(serverJson(directory), rootID, speaking(ctx, rootID, () => clashDraft(facts, writes, redact)))
         if (!formID) return
         const form: PendingForm = {
           formID,
@@ -1579,7 +1576,7 @@ export function register(
         const directory = ctx.location?.directory ?? process.cwd()
         const reason = advisorFailoverSnapshot().lastFailure ?? "unknown"
         const until = new Date(openUntil).toISOString().slice(11, 16)
-        const formID = await createForm(serverJson(directory), rootID, breakerDraft(reason, until, redact))
+        const formID = await createForm(serverJson(directory), rootID, speaking(ctx, rootID, () => breakerDraft(reason, until, redact)))
         if (!formID) return
         const form: PendingForm = {
           formID,
@@ -1610,20 +1607,20 @@ export function register(
     yield* ctx.command.transform((editor) => {
       editor.add({
         name: "advisor-stats",
-        description: "Show the permission advisor's figures: decisions, model in use, pauses and quota limits",
+        description: commandText(ctx, "advisor-stats"),
         execute: (input) =>
           Effect.gen(function* () {
             const sessionID = String(input.sessionID)
             const audit = yield* Effect.promise(() => loadAuditLog(ctx.storage))
             const now = Date.now()
-            const text = renderAdvisorStats({
+            const text = speaking(ctx, sessionID, () => renderAdvisorStats({
               audit,
               failover: advisorFailoverSnapshot(),
               blocked: advisorBlockedProviders(now, stateFile),
               breakerUntil: advisorBreakerUntil(now),
               now,
               maxEntries: MAX_AUDIT_ENTRIES,
-            })
+            }))
             // Respuesta de comando solo para la persona (core/hidden-messages.ts): sin turno del modelo.
             yield* Effect.promise(() => sayHidden(ctx, sessionID, text))
           }).pipe(

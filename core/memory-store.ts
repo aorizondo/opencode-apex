@@ -18,6 +18,10 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSy
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { writeAtomic } from "./wiki.js"
+import { personSay, phrase } from "./speaking.js"
+import { EN, ES, PHRASES_ES } from "./text/memory-text.js"
+
+const say = personSay(EN, ES)
 
 export interface OpencodeStore {
   readonly filesDir: string
@@ -71,7 +75,7 @@ export interface MigrationReport {
 
 const sha = (text: string | Buffer): string => createHash("sha256").update(text).digest("hex")
 
-function listFiles(dir: string, ext: RegExp, depth = 0): string[] {
+function listFiles(dir: string, ext: RegExp, links: string[], depth = 0): string[] {
   let names: string[]
   try {
     names = readdirSync(dir).sort()
@@ -84,9 +88,12 @@ function listFiles(dir: string, ext: RegExp, depth = 0): string[] {
     const full = join(dir, name)
     try {
       const info = lstatSync(full)
-      if (info.isSymbolicLink()) continue
+      if (info.isSymbolicLink()) {
+        links.push(full)
+        continue
+      }
       if (info.isDirectory()) {
-        if (depth < 2) out.push(...listFiles(full, ext, depth + 1).map((f) => join(name, f)))
+        if (depth < 2) out.push(...listFiles(full, ext, links, depth + 1).map((f) => join(name, f)))
       } else if (ext.test(name)) out.push(name)
     } catch {
       // gone while listing
@@ -95,14 +102,16 @@ function listFiles(dir: string, ext: RegExp, depth = 0): string[] {
   return out
 }
 
-/** Files to copy, relative to each side's root: `wiki/<rel>` and `skill/<id>/SKILL.md`. */
-function sources(side: MigrationSide): { kind: "wiki" | "skill"; rel: string; abs: string }[] {
+/** Files to copy, relative to each side's root: `wiki/<rel>` and `skill/<id>/SKILL.md`. `links`: what is left out for being a link. */
+function sources(side: MigrationSide, links: string[]): { kind: "wiki" | "skill"; rel: string; abs: string }[] {
   const out: { kind: "wiki" | "skill"; rel: string; abs: string }[] = []
-  for (const rel of listFiles(join(side.wikiDir, "entities"), /\.md$/)) out.push({ kind: "wiki", rel: join("entities", rel), abs: join(side.wikiDir, "entities", rel) })
-  for (const rel of listFiles(join(side.wikiDir, "log"), /\.md$/)) out.push({ kind: "wiki", rel: join("log", rel), abs: join(side.wikiDir, "log", rel) })
+  for (const rel of listFiles(join(side.wikiDir, "entities"), /\.md$/, links)) out.push({ kind: "wiki", rel: join("entities", rel), abs: join(side.wikiDir, "entities", rel) })
+  for (const rel of listFiles(join(side.wikiDir, "log"), /\.md$/, links)) out.push({ kind: "wiki", rel: join("log", rel), abs: join(side.wikiDir, "log", rel) })
   if (existsSync(join(side.wikiDir, "orders.json"))) out.push({ kind: "wiki", rel: "orders.json", abs: join(side.wikiDir, "orders.json") })
   if (side.skillsDir) {
-    for (const rel of listFiles(side.skillsDir, /^SKILL\.md$/)) if (/^learned-[^/]+\/SKILL\.md$/.test(rel)) out.push({ kind: "skill", rel, abs: join(side.skillsDir, rel) })
+    const skillLinks: string[] = []
+    for (const rel of listFiles(side.skillsDir, /^SKILL\.md$/, skillLinks)) if (/^learned-[^/]+\/SKILL\.md$/.test(rel)) out.push({ kind: "skill", rel, abs: join(side.skillsDir, rel) })
+    links.push(...skillLinks.filter((path) => path.slice(side.skillsDir!.length + 1).startsWith("learned-")))
   }
   return out
 }
@@ -123,7 +132,10 @@ export function migrateStore(from: MigrationSide, to: MigrationSide, options: { 
   const report: MigrationReport & { copied: string[]; conflicts: string[]; skipped: string[]; identical: number } = { dryRun: options.dryRun, copied: [], identical: 0, conflicts: [], skipped: [] }
   const created: Record<string, string> = {}
   const kept: string[] = []
-  for (const item of sources(from)) {
+  const links: string[] = []
+  const items = sources(from, links)
+  for (const link of links) report.skipped.push(`${link}: a symbolic link, not followed`)
+  for (const item of items) {
     const root = item.kind === "wiki" ? to.wikiDir : to.skillsDir
     if (!root) {
       report.skipped.push(`${item.rel}: no skills folder on the destination`)
@@ -182,12 +194,12 @@ export function migrateStore(from: MigrationSide, to: MigrationSide, options: { 
 /** Removes the files the last migration created, when they are still as written. The source side is never touched. */
 export function undoMigration(stateDir: string): { ok: boolean; message: string } {
   const file = manifestFile(stateDir)
-  if (!existsSync(file)) return { ok: false, message: "nothing to undo: no migration recorded" }
+  if (!existsSync(file)) return { ok: false, message: say("undoNone") }
   let manifest: MigrationManifest
   try {
     manifest = JSON.parse(readFileSync(file, "utf8")) as MigrationManifest
   } catch {
-    return { ok: false, message: "the migration record is unreadable; nothing was removed" }
+    return { ok: false, message: say("undoUnreadable") }
   }
   let removed = 0
   const edited: string[] = []
@@ -201,12 +213,17 @@ export function undoMigration(stateDir: string): { ok: boolean; message: string 
     removed++
   }
   rmSync(file)
-  return { ok: true, message: `undone: ${removed} copied file(s) removed${edited.length > 0 ? `; ${edited.length} edited since the copy and left alone` : ""}. The original store was not touched.` }
+  return { ok: true, message: say("undone", { removed, edited: edited.length > 0 ? say("undoneEdited", { n: edited.length }) : "" }) }
 }
 
 export function formatMigration(report: MigrationReport, direction: string): string {
-  const head = `[apex · memory store ${direction}${report.dryRun ? " · dry run: nothing written" : ""}] ${report.copied.length} file(s) ${report.dryRun ? "would be copied" : "copied"}, ${report.identical} identical, ${report.conflicts.length} kept beside an existing different file, ${report.skipped.length} skipped. The original is never moved or deleted.`
-  return [head, ...report.copied.slice(0, 30).map((f) => `- ${f}${report.conflicts.includes(f) ? " (conflict: copied as .from-…)" : ""}`), ...(report.copied.length > 30 ? [`… and ${report.copied.length - 30} more`] : []), ...report.skipped.slice(0, 10).map((s) => `skipped: ${s}`)].join("\n")
+  const head = say(report.dryRun ? "copyHeadDry" : "copyHead", { direction, dry: report.dryRun ? say("dryRun") : "", copied: report.copied.length, identical: report.identical, conflicts: report.conflicts.length, skipped: report.skipped.length })
+  return [
+    head,
+    ...report.copied.slice(0, 30).map((f) => `- ${f}${report.conflicts.includes(f) ? say("copyConflict") : ""}`),
+    ...(report.copied.length > 30 ? [say("more", { n: report.copied.length - 30 })] : []),
+    ...report.skipped.slice(0, 10).map((s) => say("skippedLine", { text: phrase(PHRASES_ES, s) })),
+  ].join("\n")
 }
 
 /**

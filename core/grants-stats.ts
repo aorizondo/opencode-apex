@@ -18,6 +18,10 @@
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { acquireLock, writeAtomic } from "./grants-io.js"
+import { personSay } from "./speaking.js"
+import { EN, ES } from "./text/grants-text.js"
+
+const say = personSay(EN, ES)
 
 export type Level = "profile" | "grants" | "uncovered" | "user" | "matched" | "once" | "always" | "reject"
 export const LEVELS: readonly Level[] = ["profile", "grants", "uncovered", "user", "matched", "once", "always", "reject"]
@@ -164,7 +168,7 @@ export function advisorShare(c: DayCounts): number {
  * the person: (profile + grants + advisor) / (profile + grants + uncovered).
  */
 export function renderStats(stats: StatsFile, key: string, now: number = Date.now(), days = 7): string {
-  const header = ["day", "profile", "grants", "advisor", "you", "once", "always", "reject", "not reached you"]
+  const header = [say("colDay"), say("colProfile"), say("colGrants"), say("colAdvisor"), say("colYou"), say("colOnce"), say("colAlways"), say("colReject"), say("colNotYou")]
   const rows: string[][] = []
   const total = emptyCounts()
   for (let back = 0; back < days; back++) {
@@ -177,13 +181,13 @@ export function renderStats(stats: StatsFile, key: string, now: number = Date.no
   }
   const totalAsk = total.profile + total.grants + total.uncovered
   const totalNot = total.profile + total.grants + advisorShare(total)
-  const totalRow = ["total", String(total.profile), String(total.grants), String(advisorShare(total)), String(total.user), String(total.once), String(total.always), String(total.reject), totalAsk ? `${Math.round((100 * totalNot) / totalAsk)}%` : "—"]
+  const totalRow = [say("total"), String(total.profile), String(total.grants), String(advisorShare(total)), String(total.user), String(total.once), String(total.always), String(total.reject), totalAsk ? `${Math.round((100 * totalNot) / totalAsk)}%` : "—"]
   const all = [header, ...rows, totalRow]
   const widths = header.map((_, i) => Math.max(...all.map((row) => (row[i] ?? "").length)))
   const line = (row: string[]) => row.map((cell, i) => (i === 0 ? cell.padEnd(widths[i] ?? 0) : cell.padStart(widths[i] ?? 0))).join("  ")
   return [
-    `[apex · grants] Requests of the last ${days} days in this project:`,
+    say("statsHead", { days }),
     ...all.map(line),
-    "profile and grants: resolved without asking. advisor: uncovered requests the advisor resolved without reaching you. 'you': requests that reached you.",
+    say("statsFoot"),
   ].join("\n")
 }

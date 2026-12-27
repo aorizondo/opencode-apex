@@ -23,7 +23,7 @@ attachadas por `init.ts`:
 
 - **Llamada de voz** (`call.ts`, `call-model.ts`, `call-text.ts`, `call-bridge.ts`, iconos `apex-*.svg`; 2.4.20): icono de llamada en la barra del
   compositor (lo dibuja `voice.ts`, junto al de lectura) y cajón encima del compositor con estado, duración, última frase oída y dicha, silenciar y
-  colgar. La ventana no toca audio ni claves: lo hace el daemon (docs/WORKBENCH.md#voice-call). Sin capacidades nuevas (`server-rpc`).
+  colgar. La ventana no toca audio ni claves: lo hace el daemon (docs/WORKBENCH.md#voice-call). Desde la 2.4.42 la llamada la hace la app en este equipo (`call-desktop.ts`, `call-target-model.ts`, `call-relay-policy.ts`, `call-helper-link.ts`, `call-helper-source.ts` generado por `scripts/build-call-helper.mjs`): un ayudante (node o bun) abre micrófono, altavoces y la conexión de voz; capacidades `process`, `server-write` y `secrets`. Ver docs/WORKBENCH.md#the-call-from-the-desktop-app. Tipos del ayudante copiados en `call-helper-link.ts` (test `call-desktop`). Se comprueba con `tsc --noEmit -p gui`.
 
 Sin build: Desktop carga los `.ts` de `gui/` tal cual. Los tipos del RPC son una copia de
 `rpc-ui.ts`; si cambia el contrato, cambiar `cred-types.ts` a la vez. `gui/settings-model.ts` no importa de `core/`

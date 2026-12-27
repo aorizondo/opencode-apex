@@ -1,31 +1,26 @@
 /**
- * Voice strip of the Desktop plugin (WORKBENCH.md D11, V1): push-to-talk dictation into the composer and read-aloud.
+ * Voice of the Desktop plugin (WORKBENCH.md D11): read-aloud. Dictation is not here any more (2.4.42: Hex does it).
  *
- * The strip sits above the composer (slot `composer.before`, next to the credential card) and shows only when
- * `voice.enabled` is on (RPC `voice.status`), a dictation model is set (`voice.stt.model`) and there is an input device.
- *   - Dictate: Audio.StartCaptureAsync (16 kHz mono pcm16) → StopAsync → RPC `voice.transcribe` (the plugin wraps the clip
- *     as WAV and asks OpenCode's transcription route) → Composer.InsertText. No key reaches this window.
+ * Read-aloud shows only when `voice.enabled` is on (RPC `voice.status`) and `voice.tts.model` is set.
  *   - Read aloud (only with `voice.tts.model`): an icon in the composer's toolbar, next to the mic (the selected text, else the
  *     last assistant turn, Timeline.Turns) and two message menu items, whole message and selection (session.message) → RPC
  *     `voice.speak` answers a read with its parts; each part is fetched with `voice.part` (one request each, the next one
  *     generated while the current one plays) and played with Audio.PlayBytesAsync. A failure is shown with its reason.
- *   - Stop: stops the clip and ends the read on the server (`voice.stop`).
- *   - Push-to-talk is a toggle here: `ui.button` offers onPress only, so press once to start and again to send.
+ *   - Stop: ends the read on the server (`voice.stop`).
  *
  * Any edit under gui/ means the person reloads the plugin and approves it again (gui/README.md).
  */
 
 import plugin from "@opencode/plugin"
+import { onLanguage } from "./language"
 import ui from "@opencode/ui"
 import { RPC_ID } from "./cred-types"
-import { BASE64_ALPHABET, base64Decoder, lastSpokenText, modelReadOf, partOf, readingTitle, readProgress, resumeAt, selectionIn, selectionToRead, statusRetrySeconds, streamAllowed, streamNext, streamStateOf, streamUrlOf, ttsOn, wavFrom, wavInfo } from "./voice-model"
+import { base64Decoder, lastSpokenText, modelReadOf, partOf, readingTitle, readProgress, resumeAt, selectionIn, selectionToRead, statusRetrySeconds, streamAllowed, streamNext, streamStateOf, streamUrlOf, ttsOn, wavFrom, wavInfo } from "./voice-model"
 import { voiceWord, type VoiceWord } from "./voice-text"
 import type { CallBridge } from "./call-bridge"
 
 type WindowCtx = Parameters<Parameters<typeof plugin.defineWindow>[0]>[0]
 type Obj = Record<string, unknown>
-type Lang = "auto" | "es" | "en"
-type Capture = AudioCaptureHandle
 /** One read-aloud turn: its directory, and the server's read ID once the model has one. */
 interface Turn {
   directory: string
@@ -51,21 +46,14 @@ interface Turn {
   polling?: boolean
 }
 
-/** The `voice.status` reply (core/wb-voice-rpc.ts). */
+/** The `voice.status` reply (core/wb-voice-rpc.ts). `stt`, `ready`, `maxSeconds` and `lang` are there for older windows; this one reads only these two. */
 interface VoiceStatus {
   enabled: boolean
-  stt: string
   tts: string
-  ready: boolean
-  maxSeconds: number
-  lang: string
 }
 
-const LANGS: readonly Lang[] = ["auto", "es", "en"]
-/** The clip rate of the capture. */
-const RATE = 16000
-/** Longest clip the plugin RPC carries (core/wb-voice-rpc.ts RPC_MAX_SECONDS). */
-const MAX_SECONDS = 24
+/** The language hint of a read: the speech model detects it. */
+const READ_LANG = "auto"
 /** Read-aloud consent waits for the person (once per session), so the speak call allows 5 minutes. */
 const SPEAK_TIMEOUT_S = 300
 /** How often the reader's progress line moves. */
@@ -85,18 +73,12 @@ function isObj(value: unknown): value is Obj {
   return value !== null && typeof value === "object" && !Array.isArray(value)
 }
 
-function isLang(value: unknown): value is Lang {
-  return typeof value === "string" && (LANGS as readonly string[]).includes(value)
-}
-
 /** The RPC method's result inside the HTTP body (`{ output }`, or `{ data: { output } }`). */
 function outputOf(res: { ok: boolean; json?: unknown } | undefined): unknown {
   if (!res?.ok || !isObj(res.json)) return undefined
   if ("output" in res.json) return res.json.output
   return isObj(res.json.data) && "output" in res.json.data ? res.json.data.output : undefined
 }
-
-const BASE64_CHARS = BASE64_ALPHABET
 
 /** Characters decoded per frame: a part's audio (about 1 MB of base64) takes a few frames, never one long run. */
 const DECODE_STEP = 65536
@@ -111,36 +93,10 @@ async function fromBase64(text: string): Promise<Uint8Array> {
   return decoder.bytes()
 }
 
-/**
- * Bytes → standard base64 (the RPC payload is JSON; the window has no btoa in its typings). A dictated clip is up to
- * a megabyte, so it is encoded a chunk per frame, like the decoder, and the chunks are joined once.
- */
-async function toBase64(bytes: Uint8Array): Promise<string> {
-  const chunks: string[] = []
-  const STEP = 49152 // a multiple of 3: no padding inside the text
-  for (let start = 0; start < bytes.length; start += STEP) {
-    const end = Math.min(bytes.length, start + STEP)
-    let out = ""
-    for (let i = start; i < end; i += 3) {
-      const a = bytes[i]
-      const b = i + 1 < end ? bytes[i + 1] : 0
-      const c = i + 2 < end ? bytes[i + 2] : 0
-      const n = (a << 16) | (b << 8) | c
-      out += BASE64_CHARS[(n >> 18) & 63] + BASE64_CHARS[(n >> 12) & 63]
-      out += i + 1 < end ? BASE64_CHARS[(n >> 6) & 63] : "="
-      out += i + 2 < end ? BASE64_CHARS[n & 63] : "="
-    }
-    chunks.push(out)
-    if (end < bytes.length) await task.wait()
-  }
-  return chunks.join("")
-}
-
-/** The voice strip of the window: dictation into the composer and read-aloud of the last reply (gui/init.ts is the entry). */
+/** The voice of the window: read-aloud of the last reply or a selection (gui/init.ts is the entry). */
 export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
   const App = ctx.GetService("App")
   const Audio = ctx.GetService("Audio")
-  const Composer = ctx.GetService("Composer")
   const Server = ctx.GetService("Server")
   const Timeline = ctx.GetService("Timeline")
   const changed = ctx.CreateSignal()
@@ -148,25 +104,14 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
   const ticked = ctx.CreateSignal()
 
   let status: VoiceStatus | undefined
-  let micOk = false
-  let lang: Lang = "auto"
-  let langChosen = false
-  let recording: { capture: Capture; sessionID: string; directory: string } | undefined
-  let busy = false
   /** The read in progress. Stop clears it, so the reply that arrives later is dropped. */
   let current: Turn | undefined
-  let message = ""
   /** What read-aloud has to say (its drawer shows it), and in which session. */
   let readMessage = ""
   /** The selection the icon read last, and when: the desktop keeps a selection long after it is gone from the screen. */
   let lastSelection: { text: string; at: number } | undefined
   const say = (word: VoiceWord): string => voiceWord(App.Locale(), word)
   let messageSession = ""
-
-  const sttOn = (s: VoiceStatus): boolean => s.stt !== "none"
-  // Dictation needs a microphone; read-aloud does not.
-  const showsStrip = (): boolean =>
-    !!status && status.enabled && micOk && sttOn(status)
 
   /**
    * Failed `voice.status` reads in a row (apex reloading answers 400 for a moment). Each failure keeps the last status
@@ -193,79 +138,7 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
     }
     statusFailures = 0
     status = out as unknown as VoiceStatus
-    if (status && !langChosen && isLang(status.lang)) lang = status.lang
     changed.Fire()
-  }
-
-  async function detectMic(): Promise<void> {
-    try {
-      micOk = (await Audio.ListInputDevicesAsync()).length > 0
-    } catch {
-      micOk = false
-    }
-    changed.Fire()
-  }
-
-  async function start(sessionID: string, directory: string): Promise<void> {
-    if (recording || busy || !status) return
-    const cap = Math.max(1, Math.min(status.maxSeconds || MAX_SECONDS, MAX_SECONDS))
-    try {
-      const capture = await Audio.StartCaptureAsync({ sampleRate: RATE, channels: 1, format: "pcm16", maxSeconds: cap })
-      if (!capture) {
-        message = "No microphone is available."
-        changed.Fire()
-        return
-      }
-      recording = { capture, sessionID, directory }
-      message = ""
-      changed.Fire()
-      // The capture stops itself at maxSeconds; this only flips the strip back and sends what was recorded.
-      setTimeout(() => {
-        if (recording?.capture === capture) void finish()
-      }, (cap + 1) * 1000)
-    } catch {
-      message = "The microphone could not start."
-      changed.Fire()
-    }
-  }
-
-  async function finish(): Promise<void> {
-    const rec = recording
-    if (!rec) return
-    recording = undefined
-    busy = true
-    message = "Transcribing…"
-    changed.Fire()
-    try {
-      const bytes = await rec.capture.StopAsync()
-      const res = await Server.RpcAsync(
-        RPC_ID,
-        "voice.transcribe",
-        { audio: await toBase64(bytes), rate: RATE, lang, sessionID: rec.sessionID, directory: rec.directory },
-        // The call waits for the person's consent (once per session and model) and for the model, hence the long timeout.
-        { directory: rec.directory || undefined, timeout: SPEAK_TIMEOUT_S },
-      ).catch(() => undefined)
-      const out = outputOf(res)
-      if (isObj(out) && typeof out.text === "string") {
-        const text = out.text.trim()
-        if (text === "") message = "No speech was recognized."
-        else if (Composer.Active()) {
-          Composer.InsertText(text)
-          message = ""
-        } else message = "No composer is open to insert the text."
-      } else {
-        message = isObj(out) && typeof out.error === "string" ? out.error : "Dictation failed."
-      }
-    } catch {
-      message = "Dictation failed."
-    }
-    busy = false
-    changed.Fire()
-  }
-
-  function onMic(sessionID: string, directory: string): void {
-    if (recording) void finish()
-    else void start(sessionID, directory)
   }
 
   /** What is being read right now, for the reader's little drawer. */
@@ -397,7 +270,7 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
   /** One reply. Stopped meanwhile (`current` moved on): nothing more is done for it. */
   async function readTurn(turn: Turn, sessionID: string, text: string): Promise<void> {
     // The speak call waits for the person's consent (once per session), hence the long timeout.
-    const res = await Server.RpcAsync(RPC_ID, "voice.speak", { text, lang, sessionID, directory: turn.directory }, { directory: turn.directory || undefined, timeout: SPEAK_TIMEOUT_S }).catch(() => undefined)
+    const res = await Server.RpcAsync(RPC_ID, "voice.speak", { text, lang: READ_LANG, sessionID, directory: turn.directory }, { directory: turn.directory || undefined, timeout: SPEAK_TIMEOUT_S }).catch(() => undefined)
     const out = outputOf(res)
     if (current !== turn) {
       // Stopped while the consent form was open: the read the server made now ends, not at its TTL.
@@ -502,7 +375,7 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
       const part = await askPart(index)
       if (!("code" in part) || part.code !== "gone" || current !== turn) return part
       // The server let the read go during a long pause: the same text is asked for again (its parts are the same).
-      const res = await Server.RpcAsync(RPC_ID, "voice.speak", { text, lang, sessionID, directory: turn.directory }, { directory: turn.directory || undefined, timeout: SPEAK_TIMEOUT_S }).catch(() => undefined)
+      const res = await Server.RpcAsync(RPC_ID, "voice.speak", { text, lang: READ_LANG, sessionID, directory: turn.directory }, { directory: turn.directory || undefined, timeout: SPEAK_TIMEOUT_S }).catch(() => undefined)
       const again = modelReadOf(outputOf(res))
       if (!again || again.parts !== parts) return part
       turn.readID = again.readID
@@ -585,46 +458,6 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
     changed.Fire()
   }
 
-  ctx.AddSlot({
-    id: "voice",
-    at: "composer.before",
-    // The key carries every field the strip draws from, so a change in any of them redraws it.
-    render: (view, props) =>
-      view.Memo("apex-voice", `${props.sessionId ?? ""}:${props.directory ?? ""}:${changed.Version()}`, () => {
-        if (!status || !showsStrip()) return null
-        const sid = props.sessionId ?? ""
-        const dir = props.directory ?? ""
-        const s = status
-        return ui.row({ gap: 8, align: "center" }, [
-          sttOn(s) && micOk
-            ? ui.button({
-                text: recording ? "Stop and send" : "Dictate",
-                icon: "outline-audio",
-                variant: "ghost",
-                size: "small",
-                pressed: !!recording,
-                disabled: busy || (!recording && sid === ""),
-                onPress: () => onMic(sid, dir),
-              })
-            : null,
-          sttOn(s) && micOk
-            ? ui.segmented({
-                items: LANGS.map((id) => ({ id, label: id === "auto" ? "Auto" : id.toUpperCase() })),
-                value: lang,
-                onChange: (event) => {
-                  const picked = event.value
-                  if (!isLang(picked)) return
-                  lang = picked
-                  langChosen = true
-                  changed.Fire()
-                },
-              })
-            : null,
-          message ? ui.text(message, { size: 12, color: "text-weak" }) : null,
-        ])
-      }),
-  })
-
   // The reader's drawer: a small card on the right, over the composer's icons, only while something is read or there
   // is something to say about it. Same measures as Desktop's own secret bar (36 high, quiet fill, thin ring).
   ctx.AddSlot({
@@ -688,8 +521,9 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
     at: "composer.toolbar",
     render: (_view, props) => {
       const sid = props.sessionId ?? ""
-      if (sid === "") return null
-      const readable = !!status && status.enabled && ttsOn(status)
+      // The call button also shows where there is no session yet (the start page, a draft): it then calls the butler of the window's server.
+      if (sid === "" && !bridge?.callIcon("", props.directory ?? "")) return null
+      const readable = sid !== "" && !!status && status.enabled && ttsOn(status)
       // A read of another session does not turn this one's icon into its pause.
       const here = current?.sessionID === sid ? current : undefined
       const callButton = bridge?.callIcon(sid, props.directory ?? "") ?? null
@@ -701,7 +535,7 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
             help: say(!here ? "iconHelp" : here.paused ? "resume" : "pause"),
             variant: "ghost",
             ...(here ? {} : { color: "text-weak" as const }),
-            disabled: busy || !!bridge?.callActive(),
+            disabled: !!bridge?.callActive(),
             onPress: () => {
               if (here && current === here) togglePause()
               else void speakLast(sid, props.directory ?? "")
@@ -709,13 +543,13 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
           })
         : null
       if (!readButton && !callButton) return null
-      return ui.row({ grow: 1000, justify: "end", align: "center" }, [readButton, callButton])
+      return ui.row({ grow: 1000, justify: "end", align: "center" }, [readButton, bridge?.callMode(sid) ?? null, callButton])
     },
   })
   let icon = newIcon()
   let iconState = ""
   changed.Connect(() => {
-    const state = `${App.Locale()}:${!!status && status.enabled && ttsOn(status)}:${busy}:${current ? `${current.sessionID}:${current.paused}` : ""}:${bridge?.callKey() ?? ""}`
+    const state = `${App.Locale()}:${!!status && status.enabled && ttsOn(status)}:${current ? `${current.sessionID}:${current.paused}` : ""}:${bridge?.callKey() ?? ""}`
     if (state === iconState) return
     iconState = state
     icon.Withdraw()
@@ -732,7 +566,6 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
       order: 51,
       icon: "waveform",
       when: (_messageId, context) => context?.role === "assistant" && !!status && status.enabled && ttsOn(status),
-      enabled: () => !busy,
       run: (_messageId, context) => {
         if (context) void speakText(context.sessionId, directoryOf(context.sessionId), context.text)
       },
@@ -746,14 +579,13 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
       order: 50,
       icon: "outline-text",
       when: () => !!status && status.enabled && ttsOn(status),
-      enabled: () => !busy,
       run: (_messageId, context) => {
         if (context) void speakSelection(context.sessionId, directoryOf(context.sessionId), context.text)
       },
     })]
   }
   let menu = newMenu()
-  App.LocaleChanged.Connect(() => {
+  onLanguage(App, () => {
     for (const item of menu) item.Withdraw()
     menu = newMenu()
     changed.Fire()
@@ -772,6 +604,5 @@ export function attachVoice(ctx: WindowCtx, bridge?: CallBridge): void {
   }
 
   void refresh()
-  void detectMic()
   App.RouteChanged.Connect(() => void refresh())
 }

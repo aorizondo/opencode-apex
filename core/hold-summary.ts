@@ -309,13 +309,6 @@ export function holdCell(): HoldCell {
   return (bag[CELL] ??= { held: new Map(), preparing: new Set(), applying: new Map(), periodDone: new Set(), daily: { day: "", count: 0 } })
 }
 
-/** Summaries prepared today (UTC) in this process. */
-export function dailyCount(now: number): number {
-  const day = new Date(now).toISOString().slice(0, 10)
-  const cell = holdCell()
-  return cell.daily.day === day ? cell.daily.count : 0
-}
-
 /**
  * Takes one of the day's summaries, atomically (no await between the check and the count: several sessions can come due in the
  * same tick). False when the cap is reached.

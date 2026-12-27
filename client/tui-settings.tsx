@@ -18,6 +18,9 @@ import { TextAttributes } from "@opentui/core"
 import { sayCount } from "../gui/i18n.js"
 import { UI_RPC_DEFINITION } from "../rpc-ui.js"
 import {
+  autonomyLines,
+  autonomyViewOf,
+  type AutonomyView,
   changeFor,
   editKindOf,
   errorOf,
@@ -67,6 +70,8 @@ export function setupSettings(ctx: Context): () => void {
     const [onlyChanged, setOnlyChanged] = createSignal(false)
     const [cursor, setCursor] = createSignal<string | undefined>(undefined)
     const [notice, setNotice] = createSignal<string | undefined>(undefined)
+    /** What each function does now under `autonomy`: listed while that key is selected. */
+    const [autonomy, setAutonomy] = createSignal<AutonomyView | undefined>(undefined)
     const [loadError, setLoadError] = createSignal<string | undefined>(undefined)
 
     const items = (): ListItem[] => listItems(rows(), filter(), LOCALE, onlyChanged())
@@ -94,6 +99,7 @@ export function setupSettings(ctx: Context): () => void {
       }
       setLoadError(undefined)
       setRows((out.entries as SettingRow[] | undefined) ?? [])
+      setAutonomy(autonomyViewOf(out))
       setCursor(moveCursor(items(), cursor(), 0))
     }
 
@@ -295,6 +301,11 @@ export function setupSettings(ctx: Context): () => void {
           <text fg={ctx.theme.text.muted} flexShrink={0}>
             {`${selected() ? helpOf(selected()!, LOCALE) : ""}${selected()?.requiresRestart ? ` · ${word(LOCALE, "restartNote")}` : ""}`}
           </text>
+        </Show>
+        <Show when={selected()?.path === "autonomy" && autonomy()}>
+          <box flexDirection="column" flexShrink={0}>
+            <For each={autonomyLines(autonomy()!, LOCALE)}>{(line) => <text fg={ctx.theme.text.muted}>{`  ${line.title}: ${line.value} · ${line.note}`}</text>}</For>
+          </box>
         </Show>
         <Show when={notice()}>
           <text fg={ctx.theme.text.muted} flexShrink={0} paddingTop={1}>

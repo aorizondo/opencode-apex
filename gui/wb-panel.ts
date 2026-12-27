@@ -16,6 +16,7 @@
  * Desktop loads gui/ as-is (gui/README.md), so `outputOf` and the RPC id handling are copies of gui/plan-panel.ts.
  */
 import plugin from "@opencode/plugin"
+import { onLanguage } from "./language"
 import ui from "@opencode/ui"
 import { RPC_ID } from "./cred-types"
 import { say } from "./workbench-text"
@@ -256,7 +257,7 @@ export function attachWorkbenchPanel(ctx: WindowCtx): void {
     ]
   }
   let registered = register()
-  App.LocaleChanged.Connect(() => {
+  onLanguage(App, () => {
     for (const item of registered) item.Withdraw()
     registered = register()
     changed.Fire()

@@ -2,9 +2,12 @@
  * Plan as text (pure): the list for the model, the recitation block, the advisor's view and the Markdown export.
  * Split out of plan.ts in 2.4.12 with no change in behaviour.
  */
-import type { Scope } from "effect"
 import { PlanState, PlanStep, StepStatus, isFinished, orderedSteps, readySteps, stepWaitingOn } from "./plan-tree.js"
 import { readPlan, shortGoal } from "./plan-store.js"
+import { personSay, speakIn } from "./speaking.js"
+import { EN, ES } from "./text/plan-text.js"
+
+const say = personSay(EN, ES)
 
 export const ICONS: Record<StepStatus, string> = {
   pending: "·",
@@ -22,12 +25,12 @@ export const hasTree = (plan: PlanState): boolean => plan.steps.some((step) => s
 export const waitSuffix = (plan: PlanState, step: PlanStep): string => {
   if (step.status !== "pending") return ""
   const waiting = stepWaitingOn(plan, step.id)
-  return waiting.length ? ` · waits on: ${waiting.join(", ")}` : ""
+  return waiting.length ? say("waits", { ids: waiting.join(", ") }) : ""
 }
 
 /** The plan as text: /apex-plan, the person's view and `apex_plan_get.rendered` (model). */
 export function renderPlan(plan: PlanState): string {
-  const lines = [`[apex · plan v${plan.version}] Goal: ${plan.goal}`]
+  const lines = [say("head", { version: plan.version, goal: plan.goal })]
   for (const { step, depth } of orderedSteps(plan)) {
     const who = step.specialist ? ` (${step.specialist})` : ""
     const child = step.childSessionID ? ` · ${step.childSessionID}` : ""
@@ -36,13 +39,13 @@ export function renderPlan(plan: PlanState): string {
   }
   if (hasTree(plan)) {
     const ready = readySteps(plan)
-    if (ready.length) lines.push(`Ready: ${ready.join(", ")}`)
+    if (ready.length) lines.push(say("ready", { ids: ready.join(", ") }))
   }
   return lines.join("\n")
 }
 
-/** Same text for the model. */
-export const renderPlanForModel = renderPlan
+/** Same text for the model: always English. */
+export const renderPlanForModel = (plan: PlanState): string => speakIn("en", () => renderPlan(plan))
 
 /** Techo de líneas del bloque recitado (PLAN.md, «Repetir el objetivo»). */
 export const RECITE_MAX_LINES = 10
@@ -54,13 +57,13 @@ const clip = (text: string, max = 120): string => (text.length > max ? `${text.s
  * steps. With a long plan, the finished steps fold into one line. At most `maxLines` lines. Pure.
  */
 /** ` · verified` for a step whose check passed (plan.checks); nothing for steps without a check result. */
-const checkTail = (step: PlanStep): string => (step.checked?.state === "pass" ? " · verified" : "")
+const checkTail = (step: PlanStep): string => (step.checked?.state === "pass" ? say("verified") : "")
 
 /** The end of a failed check's output under its step (redacted when it was recorded); nothing unless it failed or did not run. */
 function checkDetail(step: PlanStep, depth: number): string {
   const checked = step.checked
   if (!checked || checked.state === "pass" || isFinished(step.status)) return ""
-  const label = checked.state === "fail" ? `check failed${checked.exit !== undefined ? ` (exit ${checked.exit})` : ""}` : checked.state === "timeout" ? "check timed out" : "check not run"
+  const label = checked.state === "fail" ? `${say("checkFailed")}${checked.exit !== undefined ? say("checkExit", { exit: checked.exit }) : ""}` : checked.state === "timeout" ? say("checkTimeout") : say("checkNotRun")
   const lines = (checked.tail ?? "").split("\n").filter(Boolean).slice(-3)
   const pad = "  ".repeat(depth + 1)
   return `\n${pad}${label}${lines.length ? ":" : ""}${lines.map((l) => `\n${pad}  ${clip(l, 160)}`).join("")}`

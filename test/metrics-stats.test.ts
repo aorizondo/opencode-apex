@@ -100,7 +100,7 @@ check("a tune is an escalation, not first try", items.filter((d: any) => d.label
 
 const table = S.renderSwarmStats(items, { days: 30 })
 check("stats table has the §9 columns", ["member", "class", "tasks", "first try", "escalations", "median min", "cost", "calibration"].every((h) => table.includes(h)))
-check("stats shows k of n with interval", table.includes("1 de 4 [") && table.includes(" %]"), table)
+check("stats shows k of n with interval", table.includes("1 of 4 [") && table.includes(" %]"), table)
 check("stats shows the class baseline", table.includes("(base)"))
 check("stats warns below 15 attempts", table.includes("With n < 15"))
 check("stats reads calibration as real over estimate", table.includes("×") && table.includes("real = N×"))

@@ -12,7 +12,7 @@
 import { formatDateTime } from "./i18n"
 import { say } from "./wb-proposals-text"
 
-export const PROPOSAL_KINDS = ["memory", "route", "prompt", "userFile", "maintenance", "hex"] as const
+export const PROPOSAL_KINDS = ["memory", "route", "prompt", "userFile", "maintenance"] as const
 export type ProposalKind = (typeof PROPOSAL_KINDS)[number]
 /** The kind's name in the interface language. */
 export const kindLabel = (locale: string | undefined | null, kind: ProposalKind): string => say(locale, `kind.${kind}`)

@@ -21,11 +21,11 @@ type Key = Parameters<typeof say>[1]
 const t = (key: string, vars?: Record<string, string | number>): string => say(LOCALE, key as Key, vars)
 
 const kindLabel = (kind: ProposalKind): string => t(`proposals.kind.${kind}`)
-const KINDS: ProposalKind[] = ["memory", "route", "prompt", "userFile", "maintenance", "hex"]
+const KINDS: ProposalKind[] = ["memory", "route", "prompt", "userFile", "maintenance"]
 const STATUSES: ProposalStatus[] = ["pending", "applied", "rejected", "reverted"]
 const RANK: Record<Autonomy, number> = { manual: 0, supervised: 1, unattended: 2 }
 
-type ProposalKind = "memory" | "route" | "prompt" | "userFile" | "maintenance" | "hex"
+type ProposalKind = "memory" | "route" | "prompt" | "userFile" | "maintenance"
 type Autonomy = "manual" | "supervised" | "unattended"
 type Mode = "supervised" | "unattended"
 type ProposalStatus = "pending" | "applied" | "rejected" | "reverted"

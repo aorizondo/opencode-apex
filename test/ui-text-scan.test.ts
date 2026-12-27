@@ -18,8 +18,8 @@ const check = (name: string, ok: boolean, detail?: unknown) => {
 /** Literals that are not sentences to translate. */
 const ALLOWED = new Set<string>(["apex", "Auto", "ES", "EN", "JSON", "kdbx", "KeePass", "OpenCode", "Gantt", "OPENCODE_CONFIG", "deprecated opencode-apex.jsonc"])
 
-// settings-layout.ts: the English fallback titles of the group ids; the page reads them through groupTitle(id, locale) in settings-text.ts.
-const SKIP = /(-text\.ts|i18n\.ts|-types\.ts|plugin\.toml|settings-layout\.ts)$/
+// call-helper-source.ts is generated code (the call helper), not screen text. settings-layout.ts: the English fallback titles of the group ids; the page reads them through groupTitle(id, locale) in settings-text.ts.
+const SKIP = /(-text\.ts|i18n\.ts|-types\.ts|plugin\.toml|settings-layout\.ts|call-helper-source\.ts)$/
 const VISIBLE_CALL = /\b(?:ui\.(?:text|button|badge)|Toast\.\w+|\.Announce)\(\s*(["'`])((?:\\.|(?!\1).)*)\1/g
 const VISIBLE_PROP = /\b(?:title|label|text|help|description|placeholder|tooltip)\s*:\s*(["'`])((?:\\.|(?!\1).)*)\1/g
 const JSX_TEXT = /<text\b[^>]*>\s*([A-Z][A-Za-z ,.'’:;!?-]{3,}[a-z.!?])\s*<\/text>/g

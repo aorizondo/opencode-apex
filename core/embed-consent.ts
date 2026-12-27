@@ -10,6 +10,11 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { CredUiPort } from "./cred-tools.js"
+import { personSay } from "./speaking.js"
+import { EN, ES } from "./text/cred-text.js"
+
+const say = personSay(EN, ES)
+const plain = <T>(_sessionID: string, body: () => T): T => body()
 
 export interface ModelNeed {
   readonly model: string
@@ -74,17 +79,17 @@ export interface AskInput {
 export async function askDownload(input: AskInput, ui: CredUiPort | undefined = port): Promise<"yes" | "no"> {
   if (!ui) return "no"
   try {
-    const answer = await ui.askApproval({
+    const answer = await ui.askApproval((ui.speak ?? plain)(input.sessionID, () => ({
       sessionID: input.sessionID,
       directory: input.directory,
-      title: `Download the local embeddings model ${input.need.model}?`,
-      description: `Recall by meaning needs the model "${input.need.model}" on this machine: about ${mb(input.need.needBytes)} to download from Hugging Face (files checked against pinned checksums). Nothing is downloaded unless you allow it. You can say no and recall keeps working by keywords.`,
+      title: say("embedTitle", { model: input.need.model }),
+      description: say("embedHelp", { model: input.need.model, size: mb(input.need.needBytes) }),
       options: [
-        { id: "no", label: "No, keep keyword recall" },
-        { id: "yes", label: `Yes, download ~${mb(input.need.needBytes)}` },
+        { id: "no", label: say("embedNo") },
+        { id: "yes", label: say("embedYes", { size: mb(input.need.needBytes) }) },
       ],
       timeoutMs: 120_000,
-    })
+    })))
     return answer.status === "answered" && answer.option === "yes" ? "yes" : "no"
   } catch {
     return "no"

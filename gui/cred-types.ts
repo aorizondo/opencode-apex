@@ -61,13 +61,3 @@ export interface CredReply {
   error?: string
   items?: { name: string; field: string; value: string }[]
 }
-
-/** Respuesta de `cred.pending`: las peticiones abiertas de la carpeta (y sesión) dadas, en el formato de `cred.request`. */
-export interface CredPendingOutput {
-  requests: CredRequestEvent[]
-}
-
-/** Evento `cred.settled`: solo el ID. */
-export interface CredSettledEvent {
-  requestID: string
-}

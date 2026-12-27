@@ -77,20 +77,28 @@ The `apex_callback_endpoint` tool prints the exact URLs for the current project 
 
 ## `events.ingest` succeeds but nobody wakes up
 
-`{"accepted": true, "delivered": []}` means the event arrived but **no subscription matched it**.
+`{"accepted": true, "delivered": []}` is the normal answer: `delivered` is always empty since 2.4.42 and says nothing about who reacted. The event is published as `apex.event`, and an OpenCode [automation](AUTOMATIONS.md) must be waiting for it.
 
-- Check the subscription's `filters` against the event's `type` and `source`.
-- A subscription with an empty `sessionID` is bound to the project's main session (the root session you opened). If it was deleted, nothing is delivered until a new root session appears. For long-running automations give an explicit `sessionID`.
-- `deliverAs: "synthetic"` with `resume: false` only stores the message; the agent reads it on its next turn. Use `deliverAs: "prompt"`, or `resume: true`, to wake it.
-- Sending the same `eventID` again within 5 minutes is deduplicated on purpose: the second call returns `delivered: []`.
-
-Subscriptions are deprecated: new work should use [automations](AUTOMATIONS.md).
+- There must be an active automation in **the project the call names** (`location[directory]`), with `{ type: "event", server: "apex", event: "apex.event", args }`. Its `args.source` and `args.type` must equal the event's (exact text, no globs).
+- Still using `events.subscriptions` or `apex_subscribe`? They were removed in 2.4.42 and do nothing: turn each one into an automation ([before and after](MIGRATION-2.1.md#events-became-automations)).
+- `events.sources` (global) must include `"external"`, as it does by default.
+- Sending the same `eventID` again within 5 minutes is accepted but not published again, on purpose.
+- The automation exists and is active, but does not run: see [below](#an-automation-on-the-apex-server-does-not-fire).
 
 ## Automations stop after an hour, or after a restart
 
 This is OpenCode V2 behaviour, not an apex bug. OpenCode loads plugins per project directory and unloads a directory's plugins after 60 minutes without session activity there. After a restart nothing is loaded until something uses that directory. So nothing that runs inside the plugin survives on its own: timers, open ports, watchers. What survives is the RPC: the server loads the directory's plugins if needed, as part of the call itself.
 
 Keep the clock (cron, a systemd timer) and the door (a webhook relay, n8n) **outside** OpenCode, and have them call the RPC. The bundled `apex-automation` skill explains the pattern.
+
+## An automation on the `apex` server does not fire
+
+1. `modules.automations` must not be `false` (global config). When it is off and automations on `apex` exist, apex says so once.
+2. A trigger on an event of another plugin (`rpc.<plugin>.*`) is refused unless the global setting `events.sources` lists `"plugins"`.
+3. Look at the daemon: `apex_daemon status` shows `bridge` (projects, subscriptions, open streams, feeds). Subscriptions at 0 with an
+   active automation means OpenCode has not reconnected yet (it retries every 1 to 30 s); the daemon log is the path `apex_daemon status` gives.
+4. The plugin starts the daemon again by itself within 10 s when it dies. If it cannot run the bridge twice in a row, the project
+   falls back to one local process per project, says so once and goes back when the daemon answers; `events.bridge: "process"` forces that on purpose.
 
 ## The first call is slow
 

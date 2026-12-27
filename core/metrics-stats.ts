@@ -29,6 +29,11 @@ import {
   type Size,
   type TaskClass,
 } from "./metrics-ledger.js"
+import { personSay, spoken } from "./speaking.js"
+import { EN, ES } from "./text/swarm-text.js"
+import { formatNumber } from "../gui/i18n.js"
+
+const say = personSay(EN, ES)
 
 const DAY_MS = 86_400_000
 /** §13 risk 1: no conclusion below this many attempts per cell. */
@@ -245,7 +250,7 @@ const group = <T>(list: readonly T[], key: (item: T) => string): Map<string, T[]
 }
 
 // ---------------------------------------------------------------------------
-// /apex-swarm stats (Spanish, for the person)
+// /apex-swarm stats (for the person, in their language)
 // ---------------------------------------------------------------------------
 
 export interface StatRow {
@@ -261,7 +266,7 @@ export function statRows(items: readonly Done[], segment?: Segment): StatRow[] {
   // Exploration (F4) is its own block, with the same prior as the live rows of its class.
   const live = items.filter((d) => !d.explored)
   const explored = items.filter((d) => d.explored)
-  return [...rowsOf(live, items, segment, ""), ...rowsOf(explored, items, segment, " [explor.]")]
+  return [...rowsOf(live, items, segment, ""), ...rowsOf(explored, items, segment, say("explored"))]
 }
 
 function rowsOf(items: readonly Done[], all: readonly Done[], segment: Segment | undefined, suffix: string): StatRow[] {
@@ -274,7 +279,7 @@ function rowsOf(items: readonly Done[], all: readonly Done[], segment: Segment |
     for (const [, list] of members) {
       rows.push({ label: `${list[0]!.label}${suffix}`, cls, cell: cellOf(list, m) })
       if (segment) {
-        const values = [...group(list, (d) => d.segments[segment] ?? "no data").entries()].sort(([a], [b]) => a.localeCompare(b))
+        const values = [...group(list, (d) => d.segments[segment] ?? say("noData")).entries()].sort(([a], [b]) => a.localeCompare(b))
         for (const [value, sub] of values) rows.push({ label: `  ↳ ${value}${suffix}`, cls, cell: cellOf(sub, m) })
       }
     }
@@ -283,24 +288,24 @@ function rowsOf(items: readonly Done[], all: readonly Done[], segment: Segment |
   return rows
 }
 
-const es = (value: number, digits: number): string => value.toFixed(digits).replace(".", ",")
+const fixed = (value: number, digits: number): string => formatNumber(spoken(), value, { minimumFractionDigits: digits, maximumFractionDigits: digits })
 const pct = (value: number): string => `${Math.round(value * 100)}`
 
 export function renderSwarmStats(items: readonly Done[], options: { days: number; cls?: TaskClass; segment?: Segment }): string {
-  if (items.length === 0) return `[apex · swarm] No closed attempts in the last ${options.days} days.`
+  if (items.length === 0) return say("none", { days: options.days })
   const rows = statRows(items, options.segment)
-  const header = ["member", "class", "tasks", "first try", "escalations", "median min", "cost", "calibration"]
+  const header = [say("colMember"), say("colClass"), say("colTasks"), say("colFirst"), say("colEscalations"), say("colMedian"), say("colCost"), say("colCalibration")]
   const body = rows.map((row) => {
     const c = row.cell
     return [
       row.label,
       row.cls,
       String(c.n),
-      c.n ? `${c.k} de ${c.n} [${pct(c.lo)}–${pct(c.hi)} %]` : "—",
+      c.n ? say("first", { k: c.k, n: c.n, lo: pct(c.lo), hi: pct(c.hi) }) : "—",
       String(c.escalations),
-      c.median !== undefined ? es(c.median, 1) : "—",
-      c.cost !== undefined ? `$${c.cost.toFixed(2)}` : "—",
-      c.calib !== undefined ? `${es(c.calib, 1)}× (n ${c.calibN})` : "—",
+      c.median !== undefined ? fixed(c.median, 1) : "—",
+      c.cost !== undefined ? `$${fixed(c.cost, 2)}` : "—",
+      c.calib !== undefined ? `${fixed(c.calib, 1)}× (n ${c.calibN})` : "—",
     ]
   })
   const all = [header, ...body]
@@ -309,15 +314,12 @@ export function renderSwarmStats(items: readonly Done[], options: { days: number
   const thin = rows.some((row) => !row.base && row.cell.n < MIN_CONCLUSION_N)
   const reworked = items.filter((d) => (d.attempt ?? 1) > 1).length
   return [
-    `[apex · swarm] Closed attempts, last ${options.days} days${options.cls ? ` (class ${options.cls})` : ""}:`,
+    say("head", { days: options.days, cls: options.cls ? say("headClass", { cls: options.cls }) : "" }),
     ...all.map(line),
-    "first try: k of n with an 80 % credible interval (prior = class rate). real = N× estimated, after calibration.",
-    "(base): all members of the class, not split. " +
-      (options.segment ? `Segment «${options.segment}»: views under each member; the main row keeps the full history.` : ""),
-    `rework (experimental, unvalidated): ${reworked} of ${items.length} closed delegations are re-delegations of the same step.`,
-    thin
-      ? `With n < ${MIN_CONCLUSION_N} no conclusion is drawn: the data flags bad members, it does not pick the best (§7).`
-      : "",
+    say("footFirst"),
+    say("footBase", { segment: options.segment ? say("footSegment", { segment: options.segment }) : "" }).trimEnd(),
+    say("footRework", { n: reworked, total: items.length }),
+    thin ? say("footThin", { n: MIN_CONCLUSION_N }) : "",
   ]
     .filter(Boolean)
     .join("\n")
@@ -435,8 +437,6 @@ export function adviceReport(input: unknown, cache: LedgerCache, now: number): s
 // /apex-swarm command
 // ---------------------------------------------------------------------------
 
-const USAGE = "Usage: /apex-swarm stats [class=<class>] [days=<N>] [segment=prompt|brief|catalog] · /apex-swarm baseline <member>"
-
 /** Finds one member by label, key or role. Returns the key, or an error for the person. */
 export function resolveMember(items: readonly Done[], arg: string): { member: string } | { error: string } {
   const norm = (text: string) => text.toLowerCase().replace(/[|·#]/g, " ").replace(/\s+/g, " ").trim()
@@ -444,8 +444,8 @@ export function resolveMember(items: readonly Done[], arg: string): { member: st
   const found = [...new Map(items.map((d) => [d.member, d] as const)).values()].filter(
     (d) => norm(d.label) === wanted || norm(d.member) === wanted || norm(d.member.split("|")[0]!) === wanted,
   )
-  if (found.length === 0) return { error: `No member «${arg}». See /apex-swarm stats.` }
-  if (found.length > 1) return { error: `«${arg}» matches ${found.map((d) => d.label).join(", ")}. Write the full member name.` }
+  if (found.length === 0) return { error: say("noMember", { name: arg }) }
+  if (found.length > 1) return { error: say("manyMembers", { name: arg, list: found.map((d) => d.label).join(", ") }) }
   return { member: found[0]!.member }
 }
 
@@ -462,21 +462,21 @@ export function swarmCommand(argument: string, cache: LedgerCache, now: number):
       if (key === "class" && (TASK_CLASSES as readonly string[]).includes(value)) cls = value as TaskClass
       else if (key === "days" && Number.isInteger(Number(value)) && Number(value) > 0 && Number(value) <= 365) days = Number(value)
       else if (key === "segment" && (SEGMENTS as readonly string[]).includes(value)) segment = value as Segment
-      else return `Invalid option «${token}». ${USAGE}`
+      else return say("badOption", { option: token, usage: say("usage") })
     }
     const items = doneList(snapshot.views, snapshot.baselines, now, days).filter((d) => !cls || d.cls === cls)
     return renderSwarmStats(items, { days, ...(cls ? { cls } : {}), ...(segment ? { segment } : {}) })
   }
   if (sub === "baseline") {
     const arg = rest.join(" ")
-    if (!arg) return USAGE
+    if (!arg) return say("usage")
     const resolved = resolveMember(doneList(snapshot.views, [], now), arg)
     if ("error" in resolved) return resolved.error
     appendLine(cache.dir, { t: "baseline", v: LEDGER_VERSION, at: now, member: resolved.member })
-    return `[apex · swarm] Baseline of ${resolved.member.split("|").join(" · ")} set now. Earlier figures stop counting for this member.`
+    return say("baseline", { member: resolved.member.split("|").join(" · ") })
   }
   if (sub === "canary") return canaryCommand(rest)
-  return USAGE
+  return say("usage")
 }
 
 // ---------------------------------------------------------------------------

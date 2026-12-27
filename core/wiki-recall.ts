@@ -15,7 +15,7 @@
  *   isTerse(text)                          fewer than 2 content words once acknowledgements are stripped.
  *   buildQuery(text, lastAgentText, topic) the text itself, or (terse) last 600 chars of the agent text + topic.
  *   errorQuery(rows)                       tool name + message of the repeated tool error ("" if none repeats).
- *   createRecallSession / resetRecallSession / markHintShown / markEntryShown / isShown
+ *   createRecallSession / resetRecallSession / markHintShown
  *                                          per-root state: seen-set (entry keys + hint hashes), chars used.
  *   selectRecall(input)                    one turn: dedupe, budgets, first-turn User share, rendered text.
  *   renderRecall(entries, hints, maxContent)  the §B5 message; renderHint uses it with no entries.
@@ -26,6 +26,7 @@
 
 import { createHash } from "node:crypto"
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
+import { liveDir } from "./memory-home.js"
 import { join } from "node:path"
 
 export const APEX_RECALL_META = "apexRecall"
@@ -91,9 +92,6 @@ export interface RecallExtra {
 // Tokenizer
 // ---------------------------------------------------------------------------
 
-/** Acknowledgements: a message made of these (plus stopwords) carries no topic. */
-export const ACKNOWLEDGEMENTS = ["aplica", "procede", "sigue", "ok", "dale", "vale", "sí", "si", "yes", "go", "continue"] as const
-
 const STOPWORDS = new Set([
   // English
   "the", "and", "for", "with", "from", "this", "that", "these", "those", "there", "their", "them", "then", "than",
@@ -120,7 +118,6 @@ export function recallWords(text: string): Set<string> {
 // Entries
 // ---------------------------------------------------------------------------
 
-const SOURCES = new Set(["user", "agent", "tool", "approved"])
 const LOG_HEAD_RE = /^## (\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}) · (.*)$/
 const SOURCE_LINE_RE = /^Source:\s*(user|agent|tool|approved)\b/i
 const BULLET_TAG_RE = /\s*⟨src:(user|agent|tool|approved|[a-z]+:[^⟩\n]{1,200})⟩\s*$/
@@ -288,6 +285,7 @@ const cache = new Map<string, { readonly signature: string; readonly index: Reca
  * rebuilds the index too. Costs one stat per page per call; texts are read only on a rebuild.
  */
 export function loadRecallIndex(dir: string, extra?: RecallExtra): RecallIndex {
+  dir = liveDir(dir)
   const listed: { path: string; file: string; mtime: number; size: number }[] = []
   for (const folder of ["entities", "log"]) {
     for (const name of markdownFiles(join(dir, folder))) {
@@ -440,9 +438,6 @@ export function resetRecallSession(session: RecallSession): void {
   session.chars = 0
   session.first = true
 }
-
-export const isShown = (session: RecallSession, key: string): boolean => session.seen.has(key)
-export const markEntryShown = (session: RecallSession, key: string): void => void session.seen.add(key)
 
 /**
  * A hint was shown: its hash joins the seen-set, and a wiki entry named in its `source` counts as shown

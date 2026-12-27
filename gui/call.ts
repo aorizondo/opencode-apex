@@ -2,7 +2,11 @@
  * Voice call of the Desktop plugin (2.4.20; docs/WORKBENCH.md#voice-call): a call icon in the composer's toolbar, next to read-aloud
  * (drawn by gui/voice.ts through the bridge), and a drawer above the composer with the call's state.
  *
- * The window holds no audio and no key: the daemon owns the microphone, the speakers and the socket to the voice server, and
+ * 2.4.42: the call is made by this app, on this computer (gui/call-desktop.ts): a helper this window starts holds the microphone, the
+ * speakers and the socket to the voice server; the server whose butler (or, in mode direct, session) decides is the one of the session on screen. The old
+ * way below (the daemon of the server holds the audio) stays for a server with `voice.call.desktop.enabled: false`.
+ *
+ * Old way: the window holds no audio and no key: the daemon owns the microphone, the speakers and the socket to the voice server, and
  * the plugin relays (RPC `call.status`, `call.start`, `call.state`, `call.mute`, `call.stop`; core/wb-voice-call-rpc.ts).
  * This window starts the call for the session on screen, polls its state twice a second while it runs, and hangs up on the
  * button. A window that is closed stops polling and the plugin hangs the call up after 15 s.
@@ -14,12 +18,16 @@
  */
 
 import plugin from "@opencode/plugin"
+import { onLanguage } from "./language"
 import ui from "@opencode/ui"
 import { RPC_ID } from "./cred-types"
 import { callWord, type CallWord } from "./call-text"
-import { clock, endedUnlessActive, errorLine, inCall, phaseWord, sameSnapshot, snapshotOf, statusOf, type CallSnapshot, type CallStatus } from "./call-model"
+import { aboutOf, clock, endedUnlessActive, errorLine, inCall, phaseWord, sameSnapshot, snapshotOf, statusOf, type CallAbout, type CallSnapshot, type CallStatus } from "./call-model"
 import type { CallBridge } from "./call-bridge"
 import { statusRetrySeconds } from "./voice-model"
+import { createDesktopCall, type DesktopCall, type DesktopHost, type ProcLike } from "./call-desktop"
+import { HELPER_HASH, HELPER_SOURCE } from "./call-helper-source"
+import { callingLine, onScreen, sameServers, serverName, chooseTarget, confirmLine, greetingLine, mayCross, menuItems, noticeLine, refusalLine, type Choice, type Destination, type Mode, type ServerView, type Target } from "./call-target-model"
 
 type WindowCtx = Parameters<Parameters<typeof plugin.defineWindow>[0]>[0]
 type Obj = Record<string, unknown>
@@ -41,6 +49,8 @@ function outputOf(res: { ok: boolean; json?: unknown } | undefined): unknown {
 export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
   const App = ctx.GetService("App")
   const Server = ctx.GetService("Server")
+  const Servers = ctx.GetService("Servers")
+  const Toast = ctx.GetService("Toast")
   const changed = ctx.CreateSignal()
   /** Only the drawer's clock listens to this one. */
   const ticked = ctx.CreateSignal()
@@ -53,12 +63,71 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
   let anywhere = false
   let starting = false
   let polling = false
+  /** The mode picked in this window for the next call; unset: the setting's. */
+  let chosen: "session" | "butler" | undefined
+  const modeNow = (): Mode => chosen ?? (statuses.get(currentKey() ?? "")?.status ?? status ?? statuses.get("local")?.status)?.mode ?? "butler"
+  /** What the butler of the running call looks after, when the call is not made by this window's helper (`call.state`). */
+  let daemonAbout: CallAbout | null = null
+  /** Picked in the selector during the call and not confirmed yet: shown at once, dropped if the server does not follow. */
+  let wanted: "session" | "global" | undefined
+  const aboutNow = (): CallAbout | null => (!calling() || starting ? null : desktopCall ? desktop.about() : daemonAbout)
   /** A start that failed before there was a call, shown in the drawer. */
   let message = ""
   let dismissed = false
   const say = (word: CallWord): string => callWord(App.Locale(), word)
   const calling = (): boolean => starting || inCall(snap)
-  const usable = (): boolean => !!status && status.enabled && status.available
+  // What each server says of voice calls (`call.status` on it; no answer: it has no apex), asked again every STATUS_MS and when the list changes.
+  const statuses = new Map<string, { at: number; status: CallStatus | null }>()
+  const usable = (): boolean => (!!status && status.enabled && status.available) || [...statuses.values()].some((s) => !!s.status && s.status.enabled && s.status.available)
+  /** The window's own id, for the shortcut: two windows of the app are told apart by it. */
+  const windowId = `w${Math.random().toString(36).slice(2, 10)}`
+  const desktop: DesktopCall = createDesktopCall(desktopHost(), {
+    changed: () => {
+      const d = desktop.snapshot()
+      if (d) snap = d
+      settleScope(desktop.about())
+      if (d && d.phase === "ended") {
+        const ended = d
+        if (!d.error) setTimeout(() => void (snap === ended && ((snap = null), changed.Fire())), FADE_MS)
+      }
+      changed.Fire()
+    },
+    handoff: (server) => void startFrom({ kind: "butler", server }, true),
+  })
+  /** The call in the window is made by the app (not by a daemon): hang up and mute go to the helper. */
+  let desktopCall = false
+  /** A press is being worked out (the servers are asked first): a second one meanwhile does nothing. */
+  let picking = false
+  let confirming: Destination | null = null
+  let menuOpen = false
+  let choice: Choice | undefined
+  /** The notice of the destination (a server without apex…), shown in the drawer for this call. */
+  let notice = ""
+  /** Who is being called, shown in the drawer while the call connects (same words as the greeting). */
+  let callingText = ""
+
+  /** The server says what the call is about: the selector follows, and the drawer goes to the session it stayed in. */
+  function settleScope(about: CallAbout | null): void {
+    if (!about) return
+    if (about.scope === wanted) wanted = undefined
+    if (about.scope === "session" && about.sessionID !== "" && !anywhere) callSession = about.sessionID
+  }
+
+  const WANTED_MS = 8000
+  const okOf = (out: unknown): boolean => isObj(out) && out.ok === true
+  /** The selector during a call. The butler says the change aloud. */
+  async function changeScope(to: "session" | "global"): Promise<void> {
+    wanted = to
+    changed.Fire()
+    const route = App.Route()
+    const taken = desktopCall
+      ? await desktop.scope(to)
+      : okOf(outputOf(await Server.RpcAsync(RPC_ID, "call.scope", { scope: to, ...(to === "session" && route.kind === "session" && route.sessionId ? { sessionID: route.sessionId } : {}) }).catch(() => undefined)))
+    // It waits for the turn being carried out; if it never comes, the selector goes back to what is true.
+    if (taken) await new Promise<void>((done) => setTimeout(done, WANTED_MS))
+    if (wanted === to) wanted = undefined
+    changed.Fire()
+  }
 
   // A read can fail while apex loads: retried with the same growing pause as `voice.status` (gui/voice.ts).
   let failures = 0
@@ -85,6 +154,73 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
     if (usable() && !calling()) void adopt()
   }
 
+  const STATUS_MS = 30_000
+  const outputFrom = (res: { ok: boolean; json?: unknown } | undefined): unknown => outputOf(res)
+  /** `call.status` of one server: null when it has no apex (or does not answer). */
+  async function probe(key: string, force = false): Promise<CallStatus | null> {
+    const known = statuses.get(key)
+    if (known && !force && Date.now() - known.at < STATUS_MS) return known.status
+    const res = await Server.RpcAsync(RPC_ID, "call.status", {}, { server: key, timeout: 6 }).catch(() => undefined)
+    const next = statusOf(outputFrom(res))
+    statuses.set(key, { at: Date.now(), status: next })
+    changed.Fire()
+    return next
+  }
+  async function probeAll(force = false): Promise<void> {
+    const at = located()
+    await Promise.all([...Servers.List().filter((s) => s.state === "ready").map((s) => s.key), ...(at?.unlisted ? [at.key] : [])].map((key) => probe(key, force)))
+  }
+  const listedViews = (): ServerView[] => Servers.List().map((s) => ({ key: s.key, name: serverName(s.name, statuses.get(s.key)?.status?.host), state: s.state, isLocal: s.isLocal, ...(statuses.has(s.key) ? { apex: !!statuses.get(s.key)!.status && statuses.get(s.key)!.status!.enabled && statuses.get(s.key)!.status!.available } : {}) }))
+  /** The listed servers, and the one on screen when the list lacks it but apex answered there. */
+  const everyView = (): ServerView[] => {
+    const at = located()
+    return at?.unlisted && statuses.get(at.key)?.status ? [...listedViews(), { key: at.key, name: serverName(at.key, statuses.get(at.key)?.status?.host), state: "ready", isLocal: at.key === "local" || Servers.Endpoint(at.key)?.sameMachine === true, apex: statuses.get(at.key)!.status!.enabled }] : listedViews()
+  }
+  const joined = (): ReturnType<typeof sameServers> => sameServers(everyView(), (key) => statuses.get(key)?.status?.server)
+  const serverViews = (): ServerView[] => joined().servers
+  /** The server on screen: `App.Route()` and `Servers.List()` do not always name it the same way. */
+  const located = (): ReturnType<typeof onScreen> => {
+    const route = App.Route()
+    return onScreen({ ...(route.kind === "session" && route.server ? { named: route.server } : {}), current: Servers.Current(), servers: Servers.List(), urlOf: (key) => Servers.Endpoint(key)?.url })
+  }
+  const currentKey = (): string | null => {
+    const at = located()
+    return at ? joined().keep(at.key) : null
+  }
+
+  function desktopHost(): DesktopHost {
+    return {
+      spawn: (spec) => ctx.GetService("Process").Spawn({ program: spec.program, args: spec.args, stdin: spec.stdin, keepStdin: spec.keepStdin, encoding: spec.encoding }) as unknown as ProcLike,
+      rpc: (server, method, input, timeout) => Server.RpcAsync(RPC_ID, method, input, { server, timeout: timeout ?? 10 }).catch(() => undefined),
+      request: (server, method, path, body, directory) => Server.RequestAsync(method, path, body, { server, ...(directory ? { directory } : {}), timeout: 15 }).catch(() => undefined),
+      // Looked at before every call: what runs is what this window carries, not what somebody left there. A file that cannot be made right is not run.
+      helperFile: async () => {
+        const name = `call-helper-${HELPER_HASH}.mjs`
+        const read = (): Promise<string | null> => App.ReadDataFileAsync(name).catch(() => null)
+        if ((await read()) !== HELPER_SOURCE) {
+          const written = await App.WriteDataFileAsync(name, HELPER_SOURCE).catch(() => undefined)
+          if (written?.ok !== true || (await read()) !== HELPER_SOURCE) return null
+          // The helpers of older versions.
+          for (const entry of (await App.ListDataDirAsync().catch(() => null)) ?? []) if (/^call-helper-[0-9a-f]+\.mjs$/.test(entry.name) && entry.name !== name) void App.DeleteDataFileAsync(entry.name).catch(() => false)
+        }
+        return `${App.PluginDataDir().replace(/\/+$/, "")}/${name}`
+      },
+      secret: async (key) => {
+        const Secrets = ctx.GetService("Secrets")
+        return Secrets.Available() ? Secrets.GetAsync(key).catch(() => null) : null
+      },
+      servers: () => serverViews().map((s) => ({ key: s.key, name: s.name, ready: s.state === "ready" })),
+      viewing: () => {
+        const route = App.Route()
+        return route.kind === "session" && route.sessionId ? { server: currentKey() ?? "", sessionId: route.sessionId } : null
+      },
+      sameMachine: (key) => Servers.Endpoint(key)?.sameMachine === true,
+      now: () => Date.now(),
+      sleep: (ms) => new Promise<void>((done) => setTimeout(done, ms)),
+      locale: () => App.Locale(),
+    }
+  }
+
   async function adopt(): Promise<void> {
     const res = await Server.RpcAsync(RPC_ID, "call.state", {}).catch(() => undefined)
     const out = outputOf(res)
@@ -93,6 +229,9 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
       snap = next
       callSession = typeof out.sessionID === "string" ? out.sessionID : ""
       anywhere = true
+      daemonAbout = aboutOf(out)
+      // Not a call of this window's helper: mute and hang up go to the server.
+      desktopCall = false
       dismissed = false
       changed.Fire()
       void poll()
@@ -109,6 +248,12 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
         // Hung up while this read was on its way: the ended state stands.
         if (!calling()) break
         const next = endedUnlessActive(out, snapshotOf(out))
+        const about = aboutOf(out)
+        if (about && !desktopCall && (about.scope !== daemonAbout?.scope || about.sessionID !== daemonAbout.sessionID)) {
+          daemonAbout = about
+          settleScope(about)
+          changed.Fire()
+        }
         if (next) {
           if (!sameSnapshot(snap, next)) {
             snap = next
@@ -143,12 +288,14 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
     if (bridge.reading()) bridge.stopReading()
     starting = true
     snap = null
+    daemonAbout = null
+    wanted = undefined
     message = ""
     dismissed = false
     callSession = sessionID
     anywhere = false
     changed.Fire()
-    const res = await Server.RpcAsync(RPC_ID, "call.start", { sessionID, directory, lang: App.Locale() }, { directory: directory || undefined, timeout: START_TIMEOUT_S }).catch(() => undefined)
+    const res = await Server.RpcAsync(RPC_ID, "call.start", { sessionID, directory, lang: App.Locale(), mode: modeNow() }, { directory: directory || undefined, timeout: START_TIMEOUT_S }).catch(() => undefined)
     const out = outputOf(res)
     if (isObj(out) && out.ok === true) {
       starting = false
@@ -163,6 +310,15 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
   }
 
   function hangUp(): void {
+    if (desktopCall) {
+      desktop.stop()
+      // Shown at once; the helper says goodbye and the state follows.
+      if (snap && inCall(snap)) {
+        snap = { ...snap, phase: "ended" }
+        changed.Fire()
+      }
+      return
+    }
     void Server.RpcAsync(RPC_ID, "call.stop", {}).catch(() => undefined)
     // Shown at once. If the request is lost, the polls have stopped too and the plugin hangs up by itself.
     if (snap && inCall(snap)) {
@@ -176,21 +332,140 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
     const muted = !snap.muted
     snap = { ...snap, muted }
     changed.Fire()
+    if (desktopCall) return desktop.mute(muted)
     void Server.RpcAsync(RPC_ID, "call.mute", { muted }).catch(() => undefined)
   }
 
+  /** The press of the button, of the menu, of the shortcut or of a handoff: who is called is decided by gui/call-target-model.ts. */
+  async function startFrom(pick: Choice | undefined, handedOver = false): Promise<void> {
+    if (calling()) return handedOver ? undefined : hangUp()
+    if (picking) return
+    picking = true
+    try {
+      await pickAndStart(pick, handedOver)
+    } finally {
+      picking = false
+    }
+  }
+
+  /** Whether the butler of `host` reaches the other servers: this computer's own apex decides, a remote server never on its own. */
+  const crossServer = (host: string): boolean => mayCross(host, (server) => statuses.get(server)?.status?.crossServer)
+
+  async function pickAndStart(pick: Choice | undefined, handedOver: boolean): Promise<void> {
+    if (!handedOver) choice = pick ?? choice
+    else choice = pick
+    menuOpen = false
+    message = ""
+    notice = ""
+    dismissed = false
+    confirming = null
+    await probeAll()
+    const route = App.Route()
+    const target: Target = chooseTarget({
+      route: { kind: route.kind, ...(currentKey() ? { server: currentKey()! } : {}), ...(route.sessionId ? { sessionId: route.sessionId } : {}), ...(route.directory ? { directory: route.directory } : {}) },
+      current: currentKey(),
+      servers: serverViews(),
+      mode: modeNow(),
+      ...(choice ? { choice } : {}),
+      crossServer,
+      title: route.sessionId ? ctx.GetService("Sessions").Get(route.sessionId, route.server)?.title : undefined,
+    })
+    callSession = route.sessionId ?? ""
+    anywhere = false
+    if (!target.ok) {
+      message = refusalLine(App.Locale(), target)
+      choice = undefined
+      changed.Fire()
+      return
+    }
+    const hostStatus = statuses.get(target.host)?.status
+    // A server that asked to keep the call in its daemon (voice.call.desktop.enabled: false) keeps the old way, for the window's own server.
+    if (hostStatus?.desktop === false) {
+      if (target.host !== currentKey() || !target.origin) {
+        message = say("desktopOff")
+        changed.Fire()
+        return
+      }
+      desktopCall = false
+      choice = undefined
+      return void start(target.origin.sessionId, target.origin.directory)
+    }
+    if (hostStatus?.confirm === true && !handedOver) {
+      confirming = target
+      changed.Fire()
+      return
+    }
+    void go(target, hostStatus?.greeting !== false)
+  }
+
+  async function go(dest: Destination, greet: boolean): Promise<void> {
+    if (calling()) return
+    confirming = null
+    if (bridge.reading()) bridge.stopReading()
+    starting = true
+    snap = null
+    wanted = undefined
+    desktopCall = true
+    callingText = callingLine(App.Locale(), dest)
+    notice = dest.notice ? noticeLine(App.Locale(), dest.notice, dest.notice === "no-apex" || dest.notice === "no-apex-session" ? dest.speakName : dest.hostName) : ""
+    choice = undefined
+    changed.Fire()
+    const result = await desktop.start({ dest, lang: App.Locale(), ...(greet ? { greeting: greetingLine(App.Locale(), dest) } : {}), crossServer: crossServer(dest.host) })
+    starting = false
+    if (!result.ok) {
+      desktopCall = false
+      // The person hung up before it began: nothing went wrong.
+      if (result.code === "cancelled") {
+        snap = null
+        changed.Fire()
+        return
+      }
+      message = errorLine(result.code, result.error, say)
+      changed.Fire()
+      return
+    }
+    // The state of the helper already drew the drawer (the hooks of `desktop`).
+    if (!snap) snap = { phase: "connecting", muted: false, elapsedMs: 0, heard: "", said: "", model: "" }
+    changed.Fire()
+  }
+
   function onCall(sessionID: string, directory: string): void {
-    if (calling()) hangUp()
-    else void start(sessionID, directory)
+    void sessionID
+    void directory
+    void startFrom(undefined)
   }
 
   bridge.callActive = calling
-  bridge.callKey = () => `${usable()}:${calling()}:${callSession}:${anywhere}:${App.Locale()}`
-  bridge.callIcon = (sid, dir) => {
+  bridge.callKey = () => `${usable()}:${calling()}:${callSession}:${anywhere}:${App.Locale()}:${modeNow()}:${wanted ?? aboutNow()?.scope ?? ""}:${menuOpen}`
+  bridge.callMode = (sid) => {
     if (!usable() || sid === "") return null
+    const items = [
+      { id: "session", label: say("modeSession") },
+      { id: "butler", label: say("modeGlobal") },
+    ]
+    if (calling()) {
+      const about = aboutNow()
+      // No butler (mode direct): nothing to pick.
+      if (!about) return null
+      return ui.segmented({ key: "apex-call-scope", items, value: (wanted ?? about.scope) === "session" ? "session" : "butler", onChange: (event) => void changeScope(event.value === "session" ? "session" : "global") })
+    }
+    // `direct` is a setting of the person's, not one of the buttons: the selector would undo it.
+    if (modeNow() === "direct") return null
+    return ui.segmented({
+      key: "apex-call-mode",
+      items,
+      value: modeNow(),
+      onChange: (event) => {
+        chosen = event.value === "session" ? "session" : "butler"
+        changed.Fire()
+      },
+    })
+  }
+  bridge.callIcon = (sid, dir) => {
+    if (!usable()) return null
     const busyElsewhere = calling() && !anywhere && callSession !== sid
     const active = calling() && !busyElsewhere
-    return ui.iconButton({
+    const button = ui.iconButton({
       key: "apex-call",
       icon: active ? "apex-call-end" : "apex-call",
       label: say(active ? "hangUp" : "call"),
@@ -200,6 +475,14 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
       disabled: busyElsewhere,
       onPress: () => onCall(sid, dir),
     })
+    if (active || busyElsewhere) return button
+    // The arrow next to it: who to call this time (the drawer above the composer lists them).
+    const arrow = ui.iconButton({ key: "apex-call-menu", icon: "chevron-down", label: say("menu"), help: say("menuHelp"), variant: "ghost", color: "text-weak", onPress: () => {
+      menuOpen = !menuOpen
+      if (menuOpen) void probeAll().then(() => changed.Fire())
+      changed.Fire()
+    } })
+    return ui.row({ align: "center" }, [button, arrow])
   }
   changed.Connect(() => bridge.refresh())
 
@@ -210,7 +493,28 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
     render: (view, props) =>
       view.Memo("apex-call", `${props.sessionId ?? ""}:${changed.Version()}:${ticked.Version()}`, () => {
         const sid = props.sessionId ?? ""
-        if (sid === "" || (callSession !== sid && !anywhere) || dismissed) return null
+        const route = App.Route()
+        // The menu and the confirmation belong to the composer that shows where the person is looking; a call, to the session it started from.
+        if (menuOpen || confirming) {
+          if ((route.sessionId ?? "") !== sid) return null
+          return ui.row({ w: "full", justify: "end" }, [
+            ui.frame({ key: "apex-call-pick", direction: "col", maxW: 380, shrink: true, radius: 8, fill: "surface-1", border: "border-weak", borderWidth: 1, clip: true, role: "group", label: say("menu"), pad: 8, gap: 6 }, confirming
+              ? [
+                  ui.text(confirmLine(App.Locale(), confirming), { size: 12, color: "text-base", wrap: true }),
+                  ui.row({ gap: 6, justify: "end" }, [
+                    ui.button({ key: "apex-call-confirm-no", text: say("confirmNo"), variant: "ghost", onPress: () => { confirming = null; changed.Fire() } }),
+                    ui.button({ key: "apex-call-confirm-yes", text: say("confirmYes"), onPress: () => { if (confirming) void go(confirming, statuses.get(confirming.host)?.status?.greeting !== false) } }),
+                  ]),
+                ]
+              : [
+                  ui.text(say("menu"), { size: 11, color: "text-weak" }),
+                  ...menuItems({ route: { kind: route.kind, ...(route.sessionId ? { sessionId: route.sessionId } : {}) }, servers: serverViews() }).map((item) =>
+                    ui.button({ key: `apex-call-pick-${item.id}`, text: item.choice.kind === "session" ? say("thisSession") : `${say("butlerOf")} ${item.name}`, variant: "ghost", disabled: item.down, onPress: () => void startFrom(item.choice) }),
+                  ),
+                ]),
+          ])
+        }
+        if (dismissed || (callSession !== sid && !anywhere)) return null
         const s = snap
         if (!s && message === "" && !starting) return null
         const failed = s ? s.phase === "ended" && !!s.error : message !== ""
@@ -221,11 +525,11 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
         const deaf = live && !s!.muted && s!.micSilent === true
         const dot = deaf ? "status-warning" : failed ? "status-danger" : live ? (s!.phase === "listening" ? "status-success" : "accent") : "text-weak"
         return ui.row({ w: "full", justify: "end" }, [
-          ui.frame({ key: "apex-call-drawer", direction: "col", maxW: 380, shrink: true, radius: 8, fill: "surface-1", border: failed ? "status-danger" : deaf ? "status-warning" : "border-weak", borderWidth: 1, clip: true, role: "group", label: say("callDrawer") }, [
+          ui.frame({ key: "apex-call-drawer", direction: "col", maxW: live && (s!.heard !== "" || s!.said !== "") ? 600 : 380, shrink: true, radius: 8, fill: "surface-1", border: failed ? "status-danger" : deaf ? "status-warning" : "border-weak", borderWidth: 1, clip: true, role: "group", label: say("callDrawer") }, [
             ui.row({ minH: 34, pl: 10, pr: 4, gap: 6, align: "center" }, [
               ui.frame({ w: 8, h: 8, radius: 4, fill: dot }, []),
               deaf ? ui.icon("apex-mic-off", { size: 14, color: "status-warning" }) : null,
-              ui.text(failed ? text : deaf ? say(phase === "connecting" ? "micWaiting" : "micQuiet") : say(phase) + (s?.muted && live ? ` · ${say("muted")}` : ""), { size: 12, color: failed ? "status-danger" : deaf ? "status-warning" : "text-base", shrink: true, ...(failed ? { wrap: true } : { truncate: true }) }),
+              ui.text(failed ? text : deaf ? say(phase === "connecting" ? "micWaiting" : "micQuiet") : phase === "connecting" && desktopCall && callingText !== "" ? callingText : say(phase) + (s?.muted && live ? ` · ${say("muted")}` : ""), { size: 12, color: failed ? "status-danger" : deaf ? "status-warning" : "text-base", shrink: true, ...(failed ? { wrap: true } : { truncate: true }) }),
               s && !failed ? ui.text(clock(s.elapsedMs), { size: 11, color: "text-weak" }) : null,
               ui.frame({ grow: 1 }, []),
               live
@@ -255,10 +559,11 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
                     },
                   }),
             ]),
+            notice !== "" && (live || starting) ? ui.frame({ px: 10, pb: 6 }, [ui.text(notice, { size: 11, color: "status-warning", wrap: true })]) : null,
             live && (s!.heard !== "" || s!.said !== "")
-              ? ui.frame({ direction: "col", px: 10, pb: 7, gap: 2 }, [
-                  s!.heard !== "" ? ui.text(`${say("you")}: ${s!.heard}`, { size: 11, color: "text-weak", truncate: true }) : null,
-                  s!.said !== "" ? ui.text(`${say("voice")}: ${s!.said}`, { size: 11, color: "text-base", truncate: true }) : null,
+              ? ui.frame({ key: "apex-call-words", direction: "col", px: 12, pb: 10, gap: 6, maxH: 280, scrollY: true }, [
+                  s!.heard !== "" ? ui.text(`${say("you")}: ${s!.heard}`, { size: 13, lineHeight: 19, color: "text-weak", wrap: true, selectable: true }) : null,
+                  s!.said !== "" ? ui.text(`${say("voice")}: ${s!.said}`, { size: 15, lineHeight: 22, color: "text-base", wrap: true, selectable: true }) : null,
                 ])
               : null,
           ]),
@@ -270,7 +575,41 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
   Server.OnEvent("rpc.apex-ui.call.changed", { server: "*" }).Connect(() => {
     if (usable() && !calling()) void adopt()
   })
-  App.LocaleChanged.Connect(() => changed.Fire())
+  onLanguage(App, () => changed.Fire())
   void refresh()
-  App.RouteChanged.Connect(() => void refresh())
+  void probeAll()
+  Servers.Changed.Connect(() => void probeAll(true))
+  App.RouteChanged.Connect(() => {
+    void refresh()
+    void probeAll()
+    menuOpen = false
+    noteRoute()
+  })
+
+  // --- The keyboard shortcut and the sessions the butler made (2.4.42) ----------------------------------------------------------------
+
+  /** Tells the local apex where this window looks (`call.route`), so the shortcut can ask this app. Repeated: a note expires after 45 s. */
+  function noteRoute(extra: Record<string, unknown> = {}): void {
+    const route = App.Route()
+    void Server.RpcAsync(RPC_ID, "call.route", { window: windowId, route: { kind: route.kind, server: route.server ?? "", sessionId: route.sessionId ?? "", directory: route.directory ?? "" }, ...extra }, { server: "local", timeout: 5 }).catch(() => undefined)
+  }
+  const beat = (): void => {
+    noteRoute()
+    setTimeout(beat, 15_000)
+  }
+  beat()
+
+  const payloadOf = (data: unknown): Obj => (isObj(data) && isObj(data.data) && ("nonce" in data.data || "sessionID" in data.data) ? data.data : isObj(data) ? data : {})
+  Server.OnEvent("rpc.apex-ui.call.shortcut", { server: "local" }).Connect((event) => {
+    const data = payloadOf(event.data)
+    if (data.window !== windowId || typeof data.nonce !== "string") return
+    // Answered at once: apex then knows this window takes the press.
+    noteRoute({ ack: data.nonce })
+    void startFrom(undefined)
+  })
+  Server.OnEvent("rpc.apex-ui.call.session-done", { server: "*" }).Connect((event) => {
+    const data = payloadOf(event.data)
+    const title = typeof data.title === "string" ? data.title.replace(/\s+/g, " ").trim() : ""
+    Toast.Info(say("sessionDone"), title.slice(0, 120))
+  })
 }

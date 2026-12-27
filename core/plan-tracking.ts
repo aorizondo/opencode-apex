@@ -25,6 +25,7 @@ import { createCheckFlow, sessionRunning } from "./plan-check-flow.js"
 import type { PlanEnv } from "./plan-env.js"
 import type { Scope } from "effect"
 import type { ReciteHooks } from "./plan-recite.js"
+import { commandText, speaking } from "./language.js"
 
 /** Without subagent_join's report, a step whose child ended is closed after this long (a report that never comes must not hold it open forever). */
 export const REPORT_GRACE_MS = 10 * 60_000
@@ -364,22 +365,22 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
     yield* ctx.command.transform((editor) => {
       editor.add({
         name: "apex-plan",
-        description:
-          "Show this task's plan [list | <id>] (list shows every plan on this machine)",
+        description: commandText(ctx, "apex-plan"),
         execute: (input) =>
           Effect.gen(function* () {
             const sessionID = String(input.sessionID)
             const rootID = yield* Effect.promise(() => root(sessionID))
             const argument = planCommandArgument(input.prompt)
             const plans = listPlans()
-            const text = yield* Effect.promise(async () =>
-              planCommandText({ rootID, argument, plans, load: (id) => readPlan(id) }),
-            )
             // Enlace al panel del plan que se muestra (ui.panel.backend); sin enlace, el texto tal cual.
             const target = panel ? panelRootFor(argument, rootID, plans) : undefined
-            const url = panel && target ? yield* Effect.promise(() => planPanelLink(panel, target, readPlan(target))) : null
             // Respuesta de comando solo para la persona (core/hidden-messages.ts): sin turno del modelo.
-            yield* Effect.promise(() => sayHidden(ctx, sessionID, appendPanelLine(text, url)))
+            yield* Effect.promise(() =>
+              speaking(ctx, sessionID, async () => {
+                const url = panel && target ? await planPanelLink(panel, target, readPlan(target)) : null
+                await sayHidden(ctx, sessionID, appendPanelLine(planCommandText({ rootID, argument, plans, load: (id) => readPlan(id) }), url))
+              }),
+            )
           }).pipe(
             Effect.catchCause((cause) =>
               Effect.sync(() => console.error(`[apex.plan] /apex-plan failed: ${String(cause)}`)),

@@ -30,8 +30,8 @@ import { createHash } from "node:crypto"
 import { readdirSync, readFileSync, rmSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { rewritePage, withWikiLock, writeAtomic } from "./wiki.js"
+import { readPointer } from "./memory-home.js"
 import {
-  buildRecallIndex,
   loadRecallIndex,
   parseEntityEntries,
   parseLogEntries,
@@ -140,11 +140,6 @@ export function readPages(wikiDir: string): RecallFile[] {
     }
   }
   return out
-}
-
-/** All entries of the wiki, superseded ones included. */
-export function allEntries(wikiDir: string): WikiEntry[] {
-  return buildRecallIndex(readPages(wikiDir)).entries.slice()
 }
 
 interface Found {
@@ -506,5 +501,5 @@ export function getEntry(
 
 /** Default dirs of the apex state directory (the wiki path matches learn-librarian.ts defaultWikiDir). */
 export function defaultAdminDeps(base: string, now: () => number = Date.now): MemoryAdminDeps {
-  return { wikiDir: join(base, "apex", "wiki"), memoryDir: memoryDirectory(base), now }
+  return { wikiDir: readPointer(base)?.active.wikiDir ?? join(base, "apex", "wiki"), memoryDir: memoryDirectory(base), now }
 }

@@ -484,6 +484,17 @@ test("a failing apply writes the ledger once per attempt, backs off, and stops a
   expect(readProposals(d.dir).find((p) => p.id === mem.id)?.failures).toBe(undefined)
 })
 
+test("a record of a kind this version does not have (hex, 2.4.41) is neither listed nor counted, and stays in the file", async () => {
+  const dir = join(root, "old-kind")
+  const old = { ...newProposal({ kind: "memory", evidence: "acmeko → Acmeco", diff: "", payload: {}, ceiling: "supervised", now: NOW }), kind: "hex" }
+  saveProposal(dir, old as unknown as Proposal)
+  saveProposal(dir, newProposal({ kind: "memory", evidence: "x", diff: "", payload: {}, ceiling: "unattended", now: NOW }))
+  expect(readProposals(dir).map((p) => p.kind)).toEqual(["memory"])
+  const listed = (await proposalsHandlers({ dir: () => dir })["proposals.list"]!({} as never)) as { items: unknown[] }
+  expect(listed.items).toHaveLength(1)
+  expect(readFileSync(join(dir, "proposals.jsonl"), "utf8").includes('"hex"')).toBe(true)
+})
+
 let failed = 0
 for (const [name, fn] of tests) {
   setup()

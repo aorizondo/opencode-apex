@@ -12,6 +12,8 @@ Start with the [README](../README.md) for what apex is and how to install it. Th
 - know which OpenCode versions work: [COMPAT.md](COMPAT.md).
 
 **Change a setting**
+- choose how much apex does on its own, in one place: [AUTONOMY.md](AUTONOMY.md);
+- read apex in my language, or fix one: [LANGUAGE.md](LANGUAGE.md);
 - find where settings live, which file wins, and what a repository may set: [CONFIG.md](CONFIG.md);
 - look up one key and its default: [All settings](CONFIG.md#all-settings);
 - use the settings page in the Desktop app or the terminal list (needs `"modules": { "ui": true }`): [SETTINGS.md](SETTINGS.md).
@@ -44,10 +46,10 @@ Start with the [README](../README.md) for what apex is and how to install it. Th
 - get a public URL or a verified webhook: [ENDPOINTS.md](ENDPOINTS.md).
 
 **Use voice**
-- dictation, read-aloud and phone-style calls: [WORKBENCH.md, voice](WORKBENCH.md#voice-dictation-and-read-aloud);
-- teach the Hex dictation app your names: [HEX.md](HEX.md).
+- read-aloud and phone-style calls: [WORKBENCH.md, voice](WORKBENCH.md#voice-read-aloud);
 
 **Extend or tune OpenCode**
+- set or switch off OpenCode's experimental flags: [HOST-FLAGS.md](HOST-FLAGS.md);
 - add MCP servers such as ast-grep: [EXTRAS.md](EXTRAS.md);
 - send per-agent headers and body to the provider: [AGENT-REQUEST.md](AGENT-REQUEST.md);
 - the deprecated browser module: [BROWSER.md](BROWSER.md).

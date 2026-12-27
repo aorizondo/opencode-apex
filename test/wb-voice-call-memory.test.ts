@@ -1,4 +1,4 @@
-/** The risk detector and the memory text of a voice call's brain (2.4.30). Run: bun test/wb-voice-call-memory.test.ts */
+/** The risk detector and the memory text of a voice call's butler (2.4.30). Run: bun test/wb-voice-call-memory.test.ts */
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -6,7 +6,7 @@ import { callMemoryText, CALL_MEMORY_MAX } from "../core/voice-call-memory.js"
 import { addOrder } from "../core/memory-orders.js"
 import { upsertEntity } from "../core/wiki.js"
 import { isRisky, risksOf } from "../core/voice/risk.js"
-import { callRecordOf, openingOf } from "../core/voice/brain.js"
+import { callRecordOf, openingOf } from "../core/voice/butler.js"
 
 let pass = 0
 let fail = 0
@@ -48,9 +48,9 @@ for (const text of ["Revisa por qué fallan los tests de login", "mira los logs 
   check(`ordinary: ${text}`, !isRisky(text), risksOf(text))
 check("a limit is no order", !isRisky("No borres nada, solo busca") && !isRisky("míralo sin borrar nada") && isRisky("no borres A, pero elimina B"))
 check("accents do not matter", isRisky("elimína la carpeta") && isRisky("PUBLICA ESTO"))
-check("only the first part of a huge text is read", !isRisky(`${"x ".repeat(3000)} borra todo`))
+check("the end of a long text is read too", isRisky(`${"x ".repeat(3000)} borra todo`) && !isRisky("x ".repeat(3000)))
 
-// --- memory text for the brain
+// --- memory text for the butler
 const dir = mkdtempSync(join(tmpdir(), "apex-callmem-"))
 const noRedact = (text: string): string | undefined => text
 try {
@@ -81,7 +81,7 @@ try {
   rmSync(dir, { recursive: true, force: true })
 }
 
-// --- what the brain reads
+// --- what the butler reads
 const opening = openingOf({ sessionID: "ses_1", title: "T", directory: "/a", recent: "", projects: ["Pagos | /pagos"], memory: "Preferences:\n- short" }, "es")
 check("the opening carries the projects and the memory as data", opening.includes("Projects (name | folder)") && opening.includes("Pagos | /pagos") && opening.includes("<memory>\nPreferences:\n- short\n</memory>"))
 const bare = openingOf({ sessionID: "ses_1", title: "T", directory: "/a", recent: "" }, "es")

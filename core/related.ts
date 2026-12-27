@@ -62,7 +62,6 @@ export interface RelatedPlan {
 
 export const READ_CAP = 200
 export const WRITE_CAP = 100
-export const HINT_HASH_CAP = 50
 export const SUMMARY_MAX = 1200
 
 const CARD_KEY = "card"

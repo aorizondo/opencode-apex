@@ -210,6 +210,28 @@ const PRESENCE_INPUT = {
   additionalProperties: false,
 }
 
+/** `ui.language`: the interface language of a window or terminal (core/language.ts). */
+export const LANGUAGE_INPUT = {
+  type: OBJECT,
+  properties: {
+    client: { type: STRING, enum: ["desktop", "web", "tui"] },
+    instance: { type: STRING },
+    locale: { type: STRING },
+    sessionID: { type: STRING },
+    activeAt: { type: "number" },
+  },
+  required: ["client", "instance", "locale", "activeAt"],
+  additionalProperties: false,
+} as const
+
+/** The part of the `apex` namespace (core/rpc.ts) the terminal calls. That namespace is always there; `apex-ui` needs `modules.ui`. */
+export const LANGUAGE_RPC_DEFINITION = {
+  id: "apex",
+  /** `{ client, instance, locale, sessionID?, activeAt }` → `{ status: "ok", language? }` (`language`: fixed in the config) or `{ error }`. */
+  methods: { "ui.language": { input: LANGUAGE_INPUT, output: ANY } },
+  events: {},
+} as const
+
 /** Definición del namespace `apex-ui` (la registra ui.ts y la consumen las partes gráficas). */
 export const UI_RPC_DEFINITION = {
   id: "apex-ui",
@@ -324,10 +346,8 @@ export const UI_RPC_DEFINITION = {
     "proposals.decide": { input: ANY, output: ANY },
     /** `{ id }` (w) → `{ status }`: restores the snapshot (W12). */
     "proposals.revert": { input: ANY, output: ANY },
-    /** `{}` → `{ enabled, stt, tts, ready, maxSeconds, lang }`: `stt` and `tts` are the model refs, or "none" (V1). */
+    /** `{}` → `{ enabled, stt, tts, ready, maxSeconds, lang }`: `tts` is the model ref or "none"; `stt` is always "none" (dictation moved to Hex in 2.4.42; the field stays for windows that already read it). */
     "voice.status": { input: ANY, output: ANY },
-    /** `{ audio, rate, lang?, sessionID?, directory? }` (base64 PCM16) → `{ text, lang?, ms }`: OpenCode's transcription route, consent once per session and model (V1). */
-    "voice.transcribe": { input: ANY, output: ANY },
     /** `{ text, lang?, voice?, sessionID?, directory? }` → `{ engine: "model", readID, parts, lang }` (parts are fetched with voice.part), `{ audio: null, engine: "none" }` without voice.tts.model, or `{ error, code }`. */
     "voice.speak": { input: ANY, output: ANY },
     /** `{ readID, index }` → `{ audio, mime }` (base64, one part of a model read), or `{ error, code }`. The last part ends the read. */
@@ -338,18 +358,26 @@ export const UI_RPC_DEFINITION = {
     "voice.streamState": { input: ANY, output: ANY },
     /** `{ readID }` → `{ stopped }`: ends a model read and aborts its requests. */
     "voice.stop": { input: ANY, output: ANY },
-    /** `{ directory? }` → `{ models: [{ ref: "providerID/modelID", name, kind: "speech" | "transcription" }] }`: the voice models OpenCode lists (for voice.tts.model and voice.stt.model). */
+    /** `{ directory? }` → `{ models: [{ ref: "providerID/modelID", name, kind: "speech" }] }`: the voice models OpenCode lists (for voice.tts.model). */
     "voice.models": { input: ANY, output: ANY },
     /** Voice call (core/wb-voice-call-rpc.ts). `{}` → `{ enabled, available, name?, protocol?, code?, error? }`. */
     "call.status": { input: ANY, output: ANY },
     /** `{ sessionID, directory, lang }` → `{ ok }` or `{ error, code }`. */
     "call.start": { input: ANY, output: ANY },
-    /** `{}` → `{ active, snapshot, sessionID }`. */
+    /** `{}` → `{ active, snapshot, sessionID, scope? }`. */
     "call.state": { input: ANY, output: ANY },
     /** `{ muted }` → `{ ok }`. */
     "call.mute": { input: ANY, output: ANY },
+    /** `{ call?, scope: "session" | "global", sessionID?, originServer? }` → `{ ok }` or `{ error, code }`: what the butler of the running call looks after; it says so aloud, and `call.state` or the sync tells when it changed. */
+    "call.scope": { input: ANY, output: ANY },
     /** `{}` → `{ ok }`. */
     "call.stop": { input: ANY, output: ANY },
+    /** `{ sessionID?, directory?, lang, mode?, sameMachine?, pump?, servers? }` → `{ ok, helper: { lang, config, target, credential, context } }` or `{ error, code }`: a call the Desktop app makes (the helper runs on its computer; `target` carries a temporary credential unless the policy allows the key). */
+    "call.remote.start": { input: ANY, output: ANY },
+    /** `{ state?, answers?, servers? }` → `{ commands, relays, active }`: the app reports its helper and takes what the server tells it (core/voice-call-remote.ts). */
+    "call.remote.sync": { input: ANY, output: ANY },
+    /** `{ window, route?, ack?, closed? }` → `{ ok }`: a window of the Desktop app says where it is looking, so the shortcut can ask the app (core/voice-call-route.ts). */
+    "call.route": { input: ANY, output: ANY },
     /** `{ lang? }` → `{ ok, action: "started" | "stopped", sessionID?, title? }` or `{ error, code }`: the keyboard shortcut (`apex-call`); starts for the last active session with no window, or hangs up. */
     "call.toggle": { input: ANY, output: ANY },
   },
@@ -373,6 +401,10 @@ export const UI_RPC_DEFINITION = {
     "proposals.updated": { schema: ANY },
     /** A voice call started (the shortcut, or another window): open windows pick it up (gui/call.ts). Live only. */
     "call.changed": { schema: ANY },
+    /** The keyboard shortcut asks the app that holds the call: `{ nonce, window }`; the window answers with `call.route { ack }` (core/voice-call-route.ts). */
+    "call.shortcut": { schema: ANY },
+    /** A session the call's butler made has ended: `{ sessionID, title, directory, lang }` (core/voice-call-created.ts). */
+    "call.session-done": { schema: ANY },
   },
 }
 

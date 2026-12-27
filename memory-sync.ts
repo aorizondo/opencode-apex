@@ -24,13 +24,20 @@ import {
   readSyncState,
   runCycle,
   statusText,
+  syncsDocs,
   type CycleResult,
   type CycleTrigger,
   type SyncConfig,
   type SyncPaths,
 } from "./core/memory-sync-cycle.js"
 import { isConsolidationActive } from "./learn.js"
+import { liveDir, readPointer } from "./core/memory-home.js"
 import { redactHandler } from "./redact.js"
+import { personSay, phrase } from "./core/speaking.js"
+import { EN, ES, PHRASES_ES } from "./core/text/memory-text.js"
+import { commandText, speaking } from "./core/language.js"
+
+const say = personSay(EN, ES)
 
 export interface MemorySyncOptions {
   repo?: string
@@ -42,6 +49,8 @@ export interface MemorySyncOptions {
   wikiDir: string
   /** The OpenCode workspace docs/ folder (`memory.store: "opencode"`): synced as `docs/`. Never scripts/. */
   docsDir?: string
+  /** The store this process started with: `docsDir` counts only while memory is in OpenCode's folder. */
+  store?: "apex" | "opencode"
 }
 
 /** How long after the last wiki write the write trigger fires, and how often it looks. */
@@ -131,7 +140,8 @@ export function createController(
         scan,
         pushDisabled,
         alert: (text) => {
-          cell.notice = text
+          // A cycle can have more than one thing to say, and each is said once: none may replace another that nobody saw yet.
+          cell.notice = cell.notice ? `${cell.notice}\n${text}` : text
         },
         ...(extra.gitTimeoutMs !== undefined ? { gitTimeoutMs: extra.gitTimeoutMs } : {}),
       },
@@ -150,7 +160,12 @@ export function createController(
   }
   return {
     run,
-    status: () => statusText(config, readSyncState(paths.stateDir), Date.now(), cell.running !== undefined, redactOn() ? "" : PUSH_DISABLED_NO_REDACT),
+    status: () => {
+      // Which folder this machine syncs (2.4.42): the one the memory is in now, and whether its docs/ go along.
+      const pointer = readPointer()
+      const where = `\n${say("localStore", { where: pointer ? `${pointer.store} (${liveDir(paths.wikiDir)})` : paths.wikiDir, docs: say(syncsDocs(paths) ? "docsOn" : "docsOff") })}`
+      return statusText(config, readSyncState(paths.stateDir), Date.now(), cell.running !== undefined, redactOn() ? "" : PUSH_DISABLED_NO_REDACT) + where
+    },
     writeTick: async (now = Date.now()) => {
       const newest = newestSyncedMtime(paths.wikiDir)
       if (newest <= cell.handledMtime || now - newest < WRITE_QUIET_MS) return undefined
@@ -161,7 +176,7 @@ export function createController(
 
 /** Text the command answers with after a cycle. */
 export function resultText(result: CycleResult): string {
-  return `[apex · memory sync] ${result.status}: ${result.detail}`
+  return say("syncResult", { status: say(`status.${result.status}`), detail: phrase(PHRASES_ES, result.detail) })
 }
 
 export function register(ctx: Plugin.Context, options: MemorySyncOptions): Effect.Effect<void, never, Scope.Scope> {
@@ -172,7 +187,7 @@ export function register(ctx: Plugin.Context, options: MemorySyncOptions): Effec
       return
     }
     const { config } = parsed
-    const paths: SyncPaths = { wikiDir: options.wikiDir, stateDir: memorySyncDirectory(), ...(options.docsDir ? { docsDir: options.docsDir } : {}) }
+    const paths: SyncPaths = { wikiDir: options.wikiDir, stateDir: memorySyncDirectory(), ...(options.docsDir ? { docsDir: options.docsDir } : {}), ...(options.store ? { store: options.store } : {}) }
     const cell = defaultCell()
     const log = (level: "info" | "warn" | "error", text: string) => pluginLog(level, `[apex.memory-sync] ${text}`)
     const controller = createController(config, paths, cell, log)
@@ -187,7 +202,7 @@ export function register(ctx: Plugin.Context, options: MemorySyncOptions): Effec
           if (!info || info.parentID != null) return
           const text = cell.notice
           cell.notice = undefined
-          await sayHidden(ctx, sessionID, `[apex · memory sync] ${text}`)
+          await sayHidden(ctx, sessionID, speaking(ctx, sessionID, () => say("syncTag", { text: text.split("\n").map((line) => phrase(PHRASES_ES, line)).join("\n") })))
         } catch (error) {
           console.error(`[apex.memory-sync] notice not delivered: ${String(error)}`)
         }
@@ -197,17 +212,17 @@ export function register(ctx: Plugin.Context, options: MemorySyncOptions): Effec
     yield* ctx.command.transform((editor) => {
       editor.add({
         name: "memory-sync",
-        description: "Sync apex memory with its git repository [now|status|force]",
+        description: commandText(ctx, "memory-sync"),
         execute: (input) =>
           Effect.gen(function* () {
             const sessionID = String(input.sessionID)
             const argument = commandArgument(input.prompt, "memory-sync").trim().toLowerCase()
-            const text = yield* Effect.promise(async () => {
+            const text = yield* Effect.promise(() => speaking(ctx, sessionID, async () => {
               if (argument === "" || argument === "status") return controller.status()
               if (argument === "now") return resultText(await controller.run("command"))
               if (argument === "force") return resultText(await controller.run("command", true))
-              return "[apex · memory sync] usage: /memory-sync now | status | force"
-            })
+              return say("syncUsage")
+            }))
             yield* Effect.promise(() => sayHidden(ctx, sessionID, text))
           }).pipe(Effect.catchCause((cause) => Effect.sync(() => console.error(`[apex.memory-sync] /memory-sync failed: ${String(cause)}`)))),
       })

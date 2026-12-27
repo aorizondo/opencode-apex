@@ -5,7 +5,7 @@
  */
 import { createCallManager, FRAME_BYTES, WATCHDOG_MS, createCallManager as _c, type CallAudio, type CallConfig, type CallDeps, type SocketHandlers, echoCancel, pulseAudio } from "../daemon/call"
 import { callInstructions } from "../core/voice/spoken"
-import { mouthInstructions } from "../core/voice/brain"
+import { mouthInstructions } from "../core/voice/butler"
 import type { CallTarget } from "../core/voice/call-config"
 import { createVoiceRoute } from "../daemon/voice"
 
@@ -409,7 +409,8 @@ console.log("echo cancellation")
   check("it sits between the default devices", calls.some((c) => c.startsWith("load-module module-echo-cancel") && c.includes("source_master=mic") && c.includes("sink_master=speakers")))
   undo?.()
   check("and is removed at the end", calls.at(-1) === "unload-module 77")
-  check("not with Bluetooth, and a failure is not fatal", echoCancel(fake("bluez_output.x", "77")) === null && echoCancel(fake("speakers", null)) === null)
+  check("with Bluetooth too: earbuds leak into their own microphone", echoCancel(fake("bluez_output.x", "77")) !== null)
+  check("a failure is not fatal", echoCancel(fake("speakers", null)) === null)
   const argv: string[][] = []
   let undone = 0
   const child = () => ({ on() {}, stdout: { on() {} }, stdin: { on() {}, write() {}, destroy() {} }, kill() {} })
@@ -449,9 +450,9 @@ console.log("prompt")
   const built = await up("openai-realtime", "en")
   check("without a prompt, apex's own one (and `instructions` after it)", updates(built)[0]!.session.instructions === callInstructions("en"))
   built.manager.stop()
-  const brained = await up("openai-realtime", "en", { brain: true, instructions: "Call me Ana." })
-  check("with the brain, the mouth's, as 2.4.28 did", updates(brained)[0]!.session.instructions === `${mouthInstructions("en")}\n\nCall me Ana.`)
-  brained.manager.stop()
+  const butlered = await up("openai-realtime", "en", { butler: true, instructions: "Call me Ana." })
+  check("with the butler, the mouth's, as 2.4.28 did", updates(butlered)[0]!.session.instructions === `${mouthInstructions("en")}\n\nCall me Ana.`)
+  butlered.manager.stop()
   const own = await up("openai-realtime", "en", { prompt: "You are Bob. Pass everything to delegate.", instructions: "Be brief." })
   check("a custom prompt replaces the built-in one, and `instructions` still follows", updates(own)[0]!.session.instructions === "You are Bob. Pass everything to delegate.\n\nBe brief." && own.warns.length === 0, updates(own)[0]!.session.instructions)
   own.manager.stop()
