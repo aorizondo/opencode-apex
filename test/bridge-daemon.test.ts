@@ -110,7 +110,7 @@ const home = mkdtempSync(join(tmpdir(), "apex-bridge-daemon-"))
 process.env.XDG_DATA_HOME = join(home, "xdg-data")
 process.env.OPENTUNNEL_API = "http://127.0.0.1:9"
 const paths = daemonPaths(join(home, "state"))
-type DaemonClient = { info: { pid: number }; request: <T = any>(method: string, path: string, body?: unknown) => Promise<T> }
+type DaemonClient = { info: { pid: number; port: number }; request: <T = any>(method: string, path: string, body?: unknown) => Promise<T> }
 const ensure = ensureDaemon as (options: unknown) => Promise<DaemonClient | null>
 const DIR = "/proj/daemon-a"
 const DIR2 = "/proj/daemon-b"

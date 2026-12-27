@@ -92,6 +92,15 @@ This is OpenCode V2 behaviour, not an apex bug. OpenCode loads plugins per proje
 
 Keep the clock (cron, a systemd timer) and the door (a webhook relay, n8n) **outside** OpenCode, and have them call the RPC. The bundled `apex-automation` skill explains the pattern.
 
+## An automation on the `apex` server does not fire
+
+1. `modules.automations` must not be `false` (global config). When it is off and automations on `apex` exist, apex says so once.
+2. A trigger on an event of another plugin (`rpc.<plugin>.*`) is refused unless the global setting `events.sources` lists `"plugins"`.
+3. Look at the daemon: `apex_daemon status` shows `bridge` (projects, subscriptions, open streams, feeds). Subscriptions at 0 with an
+   active automation means OpenCode has not reconnected yet (it retries every 1 to 30 s); the daemon log is the path `apex_daemon status` gives.
+4. The plugin starts the daemon again by itself within 10 s when it dies. If it cannot run the bridge twice in a row, the project
+   falls back to one local process per project and says so once; `events.bridge: "process"` forces that on purpose.
+
 ## The first call is slow
 
 - First use after installing or upgrading: OpenCode downloads apex and its dependencies from npm. Expect 20 to 30 seconds once.
