@@ -82,7 +82,7 @@ export interface BridgeLink {
   readonly watch: () => () => void
 }
 
-export const WATCH_MS = 30_000
+export const WATCH_MS = Number(process.env.APEX_BRIDGE_WATCH_MS ?? 10_000)
 
 // One timer per machine (daemon home): the rounds of every project of this process run from it.
 const watchers = new Map<string, { timer: ReturnType<typeof setInterval>; ticks: Set<() => Promise<void>> }>()
