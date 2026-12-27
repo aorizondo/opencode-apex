@@ -129,7 +129,10 @@ challenge and forwards the rest to `apex_callback_create`.
   its key does not include the folder, so the server could not tell which project a request or a subscription comes from; the
   environment of the `apex` entry (which holds the project) is part of the key too. Isolation between projects could not be
   guaranteed, so each project keeps its own process (about 23 MB idle each, measured: 8 processes, 185 MB). Serving it from the apex daemon with one secret
-  address per project is the other way; it is not built.
+  address per project is the other way; it is not built (the daemon's own MCP listener serves only `apex.event`, not
+  `opencode.event`, the plan view or the workbench view). Adding the server only to projects that have an automation does not work
+  either: the same process offers the `plan_view` and `workbench_view` tools and their Desktop views, so leaving it out of a
+  project would remove them.
 - The OpenCode server password is never written into the config: the entry holds only the name of the variable, or the file and
   field, where OpenCode keeps it.
 - Messages about the feed (reconnects, redaction failures) go to stderr of the child.
