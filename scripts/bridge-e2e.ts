@@ -5,13 +5,16 @@
  * this checkout. Automations are created the way OpenCode requires, from a model tool call (Code Mode `execute`), by a mock
  * model that answers the first prompt with that tool call; the actions are of type `code` (no model runs when they fire).
  *
- *   bun scripts/bridge-e2e.ts [--cli /usr/share/opencode/opencode-cli] [--projects 3] [--measure] [--keep]
+ *   bun scripts/bridge-e2e.ts [--cli /usr/share/opencode/opencode-cli] [--projects 3] [--quick] [--measure] [--keep]
+ *   (--only-evict, --only-fallback and --only-off run one of the last scenarios alone; --quick skips them)
  *
  * Checks (printed one per line, non-zero exit on a failure):
  *   - the apex MCP server of every project is REMOTE to the daemon, and no per-project process exists;
  *   - an OpenCode event fires only its own project's automation; a webhook (daemon → events.ingest → bus) fires its own;
  *   - the daemon is killed in the middle: the plugin starts it again and the same automations keep firing;
- *   - the OpenCode server is restarted in the middle: the watchers resume and keep firing.
+ *   - the OpenCode server is restarted in the middle: the watchers resume and keep firing;
+ *   - the daemon is down when OpenCode starts; a folder OpenCode unloads (location_idle_timeout); a daemon that cannot start
+ *     (fallback to one process per project, said once); the module off with automations on `apex` (one notice).
  * `--measure` instead loads 8 projects in both modes (daemon bridge, one process per project) and prints memory and load time.
  * It kills only what it started.
  */
@@ -269,6 +272,16 @@ async function main() {
   let daemonPid = 0
   try {
     if (flag("measure")) return await measure(root, modelPort)
+    if (flag("only-fallback")) {
+      await fallback(root, modelPort)
+      console.log(`\n${passed} ok, ${failed} fallos`)
+      process.exit(failed ? 1 : 0)
+    }
+    if (flag("only-off")) {
+      await moduleOff(root, modelPort)
+      console.log(`\n${passed} ok, ${failed} fallos`)
+      process.exit(failed ? 1 : 0)
+    }
     if (flag("only-evict")) {
       await eviction(root, modelPort)
       console.log(`\n${passed} ok, ${failed} fallos`)
@@ -399,14 +412,16 @@ async function main() {
     if (!flag("keep")) rmSync(root, { recursive: true, force: true })
     else console.log(`(carpeta conservada: ${root})`)
   }
-  if (flag("evict")) {
-    const evictRoot = mkdtempSync(join(tmpdir(), "apex-bridge-e2e-"))
-    const evictModel = startMockModel(await freePort())
+  if (!flag("quick")) {
+    const extraRoot = mkdtempSync(join(tmpdir(), "apex-bridge-e2e-"))
+    const extraModel = startMockModel(await freePort())
     try {
-      await eviction(evictRoot, evictModel.port)
+      await eviction(extraRoot, extraModel.port)
+      await fallback(extraRoot, extraModel.port)
+      await moduleOff(extraRoot, extraModel.port)
     } finally {
-      evictModel.stop()
-      rmSync(evictRoot, { recursive: true, force: true })
+      extraModel.stop()
+      rmSync(extraRoot, { recursive: true, force: true })
     }
   }
   console.log(`\n${passed} ok, ${failed} fallos`)
@@ -446,6 +461,78 @@ async function eviction(root: string, modelPort: number) {
     await instance.stop()
     const info = daemonOf(instance)
     if (info && alive(info.pid)) process.kill(info.pid, "SIGTERM")
+  }
+}
+
+// --- The daemon cannot start: the project falls back to one process, and automations still work ----------------------
+async function fallback(root: string, modelPort: number) {
+  console.log("9. el daemon no puede arrancar: respaldo por proceso, dicho una vez")
+  const instance = makeInstance(join(root, "fb"), await freePort(), modelPort, {})
+  const project = join(root, "fb-project")
+  mkdirSync(project, { recursive: true })
+  // The daemon's home is a regular file: it cannot be created, so no daemon can ever start here.
+  mkdirSync(join(instance.env.XDG_STATE_HOME!), { recursive: true })
+  writeFileSync(instance.daemonHome, "not a directory")
+  try {
+    await instance.start()
+    await api(instance, "GET", "/api/mcp", project)
+    const isConnected = async () => JSON.stringify(await api(instance, "GET", "/api/mcp", project)).includes("connected")
+    check("apex se conecta igualmente (entrada local por stdio)", await until(isConnected, 60_000, 250))
+    check("hay un proceso del puente para el proyecto (respaldo)", await until(() => ownProcesses(instance.root).some((p) => p.cmd.includes("apex-events.ts")), 20_000))
+    await runCode(instance, project, automationCode("ev-fb", { type: "event", server: "apex", event: "opencode.event", args: { type: "session.created" } }))
+    const countFb = async () => countOf((await automations(instance, project)).find((a) => a.name === "ev-fb"))
+    const base = await countFb()
+    await api(instance, "POST", "/api/session", null, { location: { directory: project }, title: "fallback trigger" })
+    check("la automatización dispara con el respaldo", await until(async () => (await countFb()) > base, 30_000), await countFb())
+    await instance.stop()
+    await sleep(500)
+    const said = readFileSync(join(instance.root, "server.log"), "utf8").split("local process per project instead").length - 1
+    check("el aviso sale UNA vez en el log (hay dos carpetas cargadas: la del servidor y el proyecto)", said === 1, said)
+  } catch (error) {
+    check(`sin excepciones: ${String((error as Error).stack ?? error)}`, false)
+  } finally {
+    await instance.stop()
+    for (const proc of ownProcesses(instance.root)) {
+      try {
+        process.kill(proc.pid, "SIGTERM")
+      } catch {}
+    }
+  }
+}
+
+// --- The module is off but automations on the apex server exist: one notice, nothing registered -------------------------
+async function moduleOff(root: string, modelPort: number) {
+  console.log("10. modules.automations apagado con automatizaciones sobre apex: un aviso, nada registrado")
+  const dir = join(root, "off")
+  const project = join(root, "off-project")
+  mkdirSync(project, { recursive: true })
+  const on = makeInstance(dir, await freePort(), modelPort, {})
+  try {
+    await on.start()
+    await api(on, "GET", "/api/mcp", project)
+    await until(async () => JSON.stringify(await api(on, "GET", "/api/mcp", project)).includes("connected"), 60_000, 250)
+    await runCode(on, project, automationCode("ev-off", { type: "event", server: "apex", event: "opencode.event", args: { type: "session.created" } }))
+    await on.stop()
+    const daemon = daemonOf(on)
+    if (daemon && alive(daemon.pid)) process.kill(daemon.pid, "SIGTERM")
+    await until(() => !daemon || !alive(daemon.pid), 8000)
+    rmSync(join(on.daemonHome), { recursive: true, force: true })
+    const off = makeInstance(dir, await freePort(), modelPort, { modules: { automations: false } })
+    await off.start()
+    await api(off, "GET", "/api/mcp", project)
+    await sleep(6000)
+    const mcp = JSON.stringify(await api(off, "GET", "/api/mcp", project))
+    check("sin entrada apex en el MCP de OpenCode", !mcp.includes('"apex"'), mcp)
+    check("ni daemon arrancado para ello", daemonOf(off) === null || !alive(daemonOf(off)!.pid))
+    await off.stop()
+    await sleep(500)
+    const log = readFileSync(join(dir, "server.log"), "utf8")
+    const said = log.split("never fire").length - 1
+    check("el aviso (automatizaciones sobre apex que nunca disparan + cómo encenderlo) sale una vez", said === 1 && log.includes("modules.automations"), said)
+  } catch (error) {
+    check(`sin excepciones: ${String((error as Error).stack ?? error)}`, false)
+  } finally {
+    await on.stop()
   }
 }
 
