@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto"
 import { dirname, join } from "node:path"
 import { entityPageTemplate } from "./learn-librarian.js"
 import { withFileLock } from "./registry.js"
+import { assertWritable, liveDir, MemoryMovedError } from "./memory-home.js"
 
 export const ENTITY_SECTIONS = ["facts", "prefers", "avoid", "links"] as const
 export type EntitySection = (typeof ENTITY_SECTIONS)[number]
@@ -53,6 +54,19 @@ export function writeAtomic(file: string, content: string): void {
   renameSync(tmp, file)
 }
 
+/**
+ * Runs a write on the folder the memory is in now. A writer that waited for the lock while a move switched the folder finds the
+ * old one retired when it gets the lock: it asks again where the memory is and writes there (once).
+ */
+export function followMemory<T>(dir: string, run: (live: string) => T): T {
+  try {
+    return run(liveDir(dir))
+  } catch (error) {
+    if (error instanceof MemoryMovedError) return run(liveDir(dir))
+    throw error
+  }
+}
+
 /** Locks held by this process (keyed by wiki dir). Reentrant: the wrappers below call each other. */
 const heldWikiLocks = new Set<string>()
 
@@ -64,10 +78,16 @@ const heldWikiLocks = new Set<string>()
  */
 export function withWikiLock<T>(dir: string, fn: () => T): T {
   const key = join(dir, ".wiki")
-  if (heldWikiLocks.has(key)) return fn()
+  // A folder that memory moved away from (core/memory-home.ts) takes no more writes: checked inside the lock, so a move
+  // that holds the lock decides for every writer that was waiting.
+  const guarded = (): T => {
+    assertWritable(dir)
+    return fn()
+  }
+  if (heldWikiLocks.has(key)) return guarded()
   heldWikiLocks.add(key)
   try {
-    return withFileLock(key, fn)
+    return withFileLock(key, guarded)
   } finally {
     heldWikiLocks.delete(key)
   }
@@ -134,7 +154,7 @@ export function entityPath(dir: string, name: string): string {
  */
 export function appendLog(dir: string, text: string, now: Date = new Date(), source?: string): string {
   // Under the wiki lock: an atomic rewrite of the same file (rewritePage, sync) cannot drop this append.
-  return withWikiLock(dir, () => appendLogUnlocked(dir, text, now, source))
+  return followMemory(dir, (live) => withWikiLock(live, () => appendLogUnlocked(live, text, now, source)))
 }
 
 function appendLogUnlocked(dir: string, text: string, now: Date, source?: string): string {
@@ -160,6 +180,7 @@ function appendLogUnlocked(dir: string, text: string, now: Date, source?: string
  * previous months (the `wiki` level checks the previous one too).
  */
 export function logHasTitle(dir: string, title: string, now: Date = new Date(), monthsBack = 0): boolean {
+  dir = liveDir(dir)
   const wanted = title.trim().toLowerCase()
   for (let back = 0; back <= monthsBack; back++) {
     const when = new Date(now.getFullYear(), now.getMonth() - back, 1)
@@ -242,7 +263,7 @@ export function upsertEntity(
   now: Date = new Date(),
   source?: string,
 ): UpsertResult {
-  return withWikiLock(dir, () => upsertEntityUnlocked(dir, name, section, line, now, source))
+  return followMemory(dir, (live) => withWikiLock(live, () => upsertEntityUnlocked(live, name, section, line, now, source)))
 }
 
 function upsertEntityUnlocked(
@@ -314,6 +335,7 @@ function markdownFiles(folder: string): string[] {
  * es una coincidencia, ordenada por cuántas palabras trae. Solo lee dentro de la wiki.
  */
 export function searchWiki(dir: string, query: string, limit = 8): WikiHit[] {
+  dir = liveDir(dir)
   const words = [...new Set(String(query ?? "").toLowerCase().split(/\s+/).filter(Boolean))]
   if (words.length === 0) return []
   const hits: (WikiHit & { score: number })[] = []
@@ -344,6 +366,7 @@ export function searchWiki(dir: string, query: string, limit = 8): WikiHit[] {
  * copia, o null si la página no existe todavía.
  */
 export function backupPage(dir: string, relPath: string, now: Date = new Date()): string | null {
+  dir = liveDir(dir)
   const rel = checkRel(relPath)
   const file = join(dir, rel)
   if (!existsSync(file)) return null
@@ -364,16 +387,17 @@ export function rewritePage(
   now: Date = new Date(),
 ): { path: string; backup: string | null } {
   // Copy and write under the wiki lock: the copy is the page the rewrite replaces, so nothing may land between.
-  return withWikiLock(dir, () => {
+  return followMemory(dir, (live) => withWikiLock(live, () => {
     const rel = checkRel(relPath)
-    const backup = backupPage(dir, rel, now)
-    writeAtomic(join(dir, rel), content)
+    const backup = backupPage(live, rel, now)
+    writeAtomic(join(live, rel), content)
     return { path: rel, backup }
-  })
+  }))
 }
 
 /** Mtime más reciente de las páginas y del log (0 si no hay nada). Sirve para saber si la wiki cambió. */
 export function newestWikiMtime(dir: string): number {
+  dir = liveDir(dir)
   let newest = 0
   for (const folder of FOLDERS) {
     for (const file of markdownFiles(join(dir, folder))) {

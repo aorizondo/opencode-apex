@@ -14,6 +14,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { withFileLock } from "./registry.js"
 import { learnedSkillPath, writeAtomic } from "./learn-store.js"
+import { isRetired } from "./memory-home.js"
 import { isLearnedSkillId } from "./learn-proposals.js"
 
 export type SkillState = "active" | "stale" | "archived"
@@ -84,7 +85,8 @@ export function stateForIdle(lastActiveAt: number, now: number, thresholds: Usag
 /** Skills aprendidas en disco con la fecha de su última escritura. */
 export function learnedSkillFiles(dir: string): { id: string; mtimeMs: number }[] {
   const root = join(dir, "skills")
-  if (!existsSync(root)) return []
+  // After a move this folder is a backup: its dates say nothing about use.
+  if (!existsSync(root) || isRetired(join(root, "learned-x"))) return []
   return readdirSync(root, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && isLearnedSkillId(entry.name) && existsSync(learnedSkillPath(dir, entry.name)))
     .map((entry) => ({ id: entry.name, mtimeMs: statSync(learnedSkillPath(dir, entry.name)).mtimeMs }))

@@ -17,7 +17,7 @@ import { join } from "node:path"
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 const { RETIRED_CONFIG_KEYS } = await import(`${APEX}/core/config.ts`)
-const { DEPRECATED_TOOLS } = await import(`${APEX}/core/deprecation.ts`)
+const { DEPRECATED_TOOLS, REMOVED_TOOLS } = await import(`${APEX}/core/deprecation.ts`)
 const { settingsSchemaEntries } = await import(`${APEX}/core/settings-schema.ts`)
 const { APEX_RPC_DEFINITION } = await import(`${APEX}/core/rpc.ts`)
 const { loadPackagedSkills, parseSkillFile } = await import(`${APEX}/core/skills.ts`)
@@ -65,7 +65,7 @@ const SECTIONS = new Set(SETTINGS.map((path) => path.split(".")[0]!))
 const RPC = new Set(Object.keys(APEX_RPC_DEFINITION.methods))
 /** Retired or deprecated names that are neither a key path nor a tool: the old settings file and two event keys. */
 const RETIRED_PLAIN = ["opencode-apex.jsonc", "promptTemplate", "deliverAs"]
-const RETIRED_WORDS: string[] = [...RETIRED_CONFIG_KEYS, ...DEPRECATED_TOOLS]
+const RETIRED_WORDS: string[] = [...RETIRED_CONFIG_KEYS, ...DEPRECATED_TOOLS, ...REMOVED_TOOLS]
 
 // --- The checker -----------------------------------------------------------------------------------------------
 
@@ -102,7 +102,9 @@ export function problems(text: string, baseDir: string | null, apexKeys = true):
     for (const match of body.matchAll(/\bapex_[a-z][a-z_]*\*?/g)) {
       const token = match[0]
       const prefix = token.endsWith("*") ? token.slice(0, -1) : null
-      if (prefix !== null ? ![...TOOLS].some((name) => name.startsWith(prefix)) : !TOOLS.has(token)) found.push(`tool ${token} is not registered`)
+      if (prefix === null && (REMOVED_TOOLS as readonly string[]).includes(token)) {
+        if (!retiredHere) found.push(`tool ${token} was removed: name it only under a "retired" heading`)
+      } else if (prefix !== null ? ![...TOOLS].some((name) => name.startsWith(prefix)) : !TOOLS.has(token)) found.push(`tool ${token} is not registered`)
       else if (prefix === null && (DEPRECATED_TOOLS as readonly string[]).includes(token) && !retiredHere) found.push(`tool ${token} is deprecated: name it only under a "retired" heading`)
     }
     for (const match of body.matchAll(/`\/([a-z][a-z0-9-]*)(?=[ `])/g)) {
@@ -186,7 +188,8 @@ console.log("\nThe checker catches a bad name")
   check("a tool that is not registered", flagged("Call `apex_does_not_exist` now.", "apex_does_not_exist is not registered"))
   check("a glob that matches no tool", flagged("Use apex_nothing_*.", "apex_nothing_* is not registered"))
   check("a glob that matches tools", !flagged("Use apex_cred_* and apex_callback_create.", "not registered"))
-  check("a deprecated tool", flagged("Use `apex_subscribe`.", "apex_subscribe is deprecated"))
+  check("a removed tool", flagged("Use `apex_subscribe`.", "apex_subscribe was removed"))
+  check("a deprecated tool", flagged("Use `apex_webhook`.", "apex_webhook is deprecated"))
   check("a deprecated tool under a retired heading", problems("# Retired\n\n`apex_subscribe` no longer works.", dir).length === 0)
   check("a retired heading ends with the next heading of its level", flagged("## Retired\n\nold\n\n## Next\n\n`apex_webhook`", "apex_webhook is deprecated"))
   check("a command that does not exist", flagged("Run `/apex-confg`.", "command /apex-confg does not exist"))

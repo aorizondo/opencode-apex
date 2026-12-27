@@ -1,9 +1,9 @@
 /**
- * What apex remembers for the call's brain (2.4.30). No second memory: it reads the same wiki the recall of normal sessions
+ * What apex remembers for the call's butler (2.4.30). No second memory: it reads the same wiki the recall of normal sessions
  * reads (core/wiki-recall.ts), the same standing orders (core/memory-orders.ts) and filters entries the same way
  * (`preparedBy`: scanner, no directives, no external links, no secrets), then the redaction engine. Lexical, no model, no daemon: a few
  * milliseconds. At the start (`query` empty): the person's standing orders, their preferences, and what is known about the
- * project of the session the call came from. Later: a search. The brain is told it is data (core/voice/brain.ts).
+ * project of the session the call came from. Later: a search. The butler is told it is data (core/voice/butler.ts).
  */
 
 import { basename } from "node:path"

@@ -18,6 +18,8 @@ import type { ServerEndpoint } from "./server-endpoint.js"
 import type { ToolsRunInput } from "./tools-run.js"
 import { redactHandler } from "../redact.js"
 import { redactEvents, type EventItem } from "./event-privacy.js"
+import { fixedLanguage, parseLanguageReport, reportLanguage } from "./language.js"
+import { LANGUAGE_INPUT } from "../rpc-ui.js"
 
 const ANY = { type: "object", additionalProperties: true } as const
 
@@ -64,6 +66,8 @@ export const APEX_RPC_DEFINITION = {
       },
       output: ANY,
     },
+    /** A window or terminal says its interface language (core/language.ts): `{ client, instance, locale, sessionID?, activeAt }` → `{ status, language? }`. */
+    "ui.language": { input: LANGUAGE_INPUT, output: ANY },
     /** Dónde y cómo llamar a este servidor (lo mismo que la tool apex_callback_endpoint). */
     "server.info": { input: ANY, output: ANY },
     /**
@@ -117,6 +121,14 @@ export function registerCentralRpc(
           uptimeMs: Date.now() - startedAt,
           endpoint: endpoint(),
         })),
+      "ui.language": (rpcInput: unknown) =>
+        Effect.sync(() => {
+          const report = parseLanguageReport(rpcInput)
+          if ("error" in report) return { error: report.error }
+          reportLanguage(report)
+          const fixed = fixedLanguage(ctx)
+          return { status: "ok", ...(fixed ? { language: fixed } : {}) }
+        }),
       "server.info": () => Effect.sync(() => endpoint() ?? { error: eventsOff }),
       "redact.process": (rpcInput: { text: string; mode?: "strict" | "warn" }) =>
         redactHandler

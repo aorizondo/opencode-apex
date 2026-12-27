@@ -5,9 +5,10 @@
  * - apex_tunnel:  un puerto local en una ruta del túnel OpenTunnel (open/list/close, TTL)
  * - apex_webhook: OBSOLETO (2.1): un webhook con firma verificada; usar apex_callback_create
  * - apex_daemon:  estado y parada del daemon
- * - servidor MCP `apex` (automations): entrada `local` que OpenCode lanza por stdio
- *   (mcp/apex-events.ts). Sirve los eventos del bus de OpenCode, los events.ingest y los
- *   callbacks como triggers `{ type: "event", server: "apex", event: ... }`. No usa puerto.
+ * - servidor MCP `apex` (automations): UNO para todos los proyectos, en el daemon (daemon/bridge.ts), como
+ *   servidor MCP remoto en loopback con un secreto por proyecto (core/bridge-link.ts). Sirve los eventos del
+ *   bus de OpenCode, los events.ingest y los callbacks como triggers `{ type: "event", server: "apex", event: ... }`,
+ *   y las vistas del plan y del workbench. Respaldo: la entrada `local` por stdio de antes (mcp/apex-events.ts).
  *
  * El trabajo lo hace el daemon (un proceso por usuario, fuera del plugin, que OpenCode
  * descarga tras 60 min). Aquí solo se habla con él.
@@ -24,6 +25,13 @@ import { singleFlight } from "./core/single-flight.js"
 import type { ServerEndpoint } from "./core/server-endpoint.js"
 import { callbackToolDefinitions } from "./core/callback-tools.js"
 import { DEPRECATED_TOOL, deprecated, EVENTS_DEPRECATION, EVENTS_DEPRECATION_KEY } from "./core/deprecation.js"
+import { createBridgeLink } from "./core/bridge-link.js"
+import { sayHidden } from "./core/hidden-messages.js"
+import { speaking } from "./core/language.js"
+import { personSay } from "./core/speaking.js"
+import { EN as NOTICE_EN, ES as NOTICE_ES } from "./core/text/notices-text.js"
+
+const notice = personSay(NOTICE_EN, NOTICE_ES)
 
 interface EndpointsInput {
   readonly version: string
@@ -31,7 +39,14 @@ interface EndpointsInput {
   readonly endpoint: (() => ServerEndpoint) | null
   /** Registrar el servidor MCP `apex` para las automations (modules.automations, requiere events). */
   readonly automations: boolean
+  /** `events.sources`: what the bridge passes on (default opencode and external). */
+  readonly sources?: readonly string[]
+  /** `events.bridge`: "process" forces the stdio process per project. */
+  readonly bridge?: "daemon" | "process"
 }
+
+/** Default of `events.sources` (mcp/events-core.ts DEFAULT_EVENT_SOURCES; a test keeps both equal). */
+export const DEFAULT_SOURCES = ["opencode", "external"] as const
 
 /** Nombre del servidor MCP en OpenCode (el `server` de los triggers de automations). */
 export const MCP_SERVER = "apex"
@@ -49,12 +64,14 @@ export function mcpEntry(input: {
   readonly endpoint: ServerEndpoint
   readonly execPath?: string
   readonly script?: string
+  readonly sources?: readonly string[]
 }) {
   const environment: Record<string, string> = {
     BUN_BE_BUN: "1",
     APEX_DIRECTORY: input.directory,
     APEX_HOME: input.home,
   }
+  if (input.sources) environment.APEX_EVENT_SOURCES = input.sources.join(",")
   if (input.endpoint.baseUrl) environment.APEX_SERVER_URL = input.endpoint.baseUrl
   const password = input.endpoint.auth.password
   if (password?.kind === "env" && password.env) environment.APEX_SERVER_PASSWORD_ENV = password.env
@@ -146,7 +163,25 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
       ).pipe(Effect.forkScoped)
     }
 
-    if (input.automations) yield* registerAutomationsBridge(ctx, () => endpointOf(input))
+    const notice = yield* personNotice(ctx)
+    if (input.automations) {
+      yield* registerAutomationsBridge(ctx, () => endpointOf(input), {
+        version: input.version,
+        sources: input.sources ?? DEFAULT_SOURCES,
+        forced: input.bridge ?? "daemon",
+        notify: notice,
+        ensure: () =>
+          singleFlight(`endpoints.ensure-daemon:${paths.home}:true`, () => ensureDaemon({ version: input.version, spawn: true, paths })),
+        register: async (client) => {
+          const target = input.endpoint ? serverTarget(input.endpoint()) : null
+          if (target) await client.request("POST", "/v1/server", { directory, target }).catch(() => undefined)
+        },
+      })
+    } else {
+      // Module off (modules.automations: false): nothing is registered, no daemon is started for it. In 2.5 it is off by
+      // default, so a person who already has automations on the `apex` server hears about it once, and how to turn it on.
+      yield* Effect.promise(() => warnAutomationsOff(ctx, notice)).pipe(Effect.forkScoped)
+    }
 
     const tool = (definition: {
       name: string
@@ -225,8 +260,8 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
     yield* tool({
       name: "apex_webhook",
       description:
-        "Public webhook URL that verifies each call, then delivers it via events.ingest to this project's subscriptions " +
-        "(wakes only prompt/resume ones; server password stays local). Pair with apex_subscribe filtering on source. create → {url, secretFile}; list; delete {id}. " +
+        "Public webhook URL that verifies each call, then publishes it through events.ingest as an `apex.event` " +
+        "(server password stays local). Pair with an OpenCode automation on `apex.event` filtering on source. create → {url, secretFile}; list; delete {id}. " +
         DEPRECATED_TOOL,
       properties: {
         action: { type: "string", enum: ["create", "list", "delete"] },
@@ -271,7 +306,7 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
           secretShell: `cat '${hook.secretFile}'`,
           next:
             `Give the sender this url and the secret from secretFile, read at run time (never paste it in chat). ` +
-            `Then apex_subscribe with filter {field:"source", operator:"equals", value:"${hook.source}"}.`,
+            `Then create an OpenCode automation on the apex event apex.event with args {source: "${hook.source}"}.`,
         })
       },
     })
@@ -312,7 +347,7 @@ export function register(ctx: Plugin.Context, input: EndpointsInput): Effect.Eff
       name: "apex_daemon",
       description:
         "apex daemon (keeps tunnels and webhooks alive). status → tunnel state, kept entries, log path. " +
-        "stop → next apex tool call or plugin load restarts it.",
+        "stop → restarts by itself in about 10 s while an open project uses the automations bridge; else on the next apex tool call or plugin load.",
       properties: {
         action: { type: "string", enum: ["status", "stop"] },
       },
@@ -339,19 +374,87 @@ function endpointOf(input: EndpointsInput): ServerEndpoint {
   return input.endpoint()
 }
 
+/** Text the person reads once when the module is off but automations on the `apex` server exist (skills/apex-automation/SKILL.md says the same). */
+export const AUTOMATIONS_OFF_NOTICE = NOTICE_EN.automationsOff
+
+/** One line for the person per process: logged, and left in the next idle root session (the server plugin has no toast). */
+function personNotice(ctx: Plugin.Context): Effect.Effect<(text: string) => void, never, Scope.Scope> {
+  return Effect.gen(function* () {
+    const cell = noticeCell()
+    // A host or a test context without session hooks: the line still goes to the log.
+    if (typeof ctx.session?.hook === "function")
+    yield* Effect.catchCause(
+      ctx.session.hook("experimental.idle", (idle) =>
+        Effect.promise(async () => {
+          try {
+            const text = cell.pending.shift()
+            if (!text) return
+            const sessionID = String(idle.sessionID)
+            const info = (await Effect.runPromise(ctx.session.get({ sessionID: sessionID as never })).catch(() => undefined)) as
+              | { parentID?: unknown }
+              | undefined
+            if (!info || info.parentID != null) {
+              cell.pending.unshift(text)
+              return
+            }
+            await sayHidden(ctx, sessionID, text === AUTOMATIONS_OFF_NOTICE ? speaking(ctx, sessionID, () => notice("automationsOff")) : text)
+          } catch (error) {
+            console.error(`[apex.automations] notice not delivered: ${String(error)}`)
+          }
+        }),
+      ) as Effect.Effect<void, never, Scope.Scope>,
+      () => Effect.void,
+    )
+    return (text: string) => {
+      if (cell.said.has(text)) return
+      cell.said.add(text)
+      cell.pending.push(text)
+      console.warn(`[apex.automations] ${text}`)
+    }
+  })
+}
+
+const NOTICES = Symbol.for("apex.automations.notices.v1")
+/** Shared by every project of the process: a notice is said once, not once per project. */
+function noticeCell(): { said: Set<string>; pending: string[] } {
+  const bag = globalThis as Record<symbol, { said: Set<string>; pending: string[] } | undefined>
+  return (bag[NOTICES] ??= { said: new Set(), pending: [] })
+}
+
+/** modules.automations is off: are there automations whose trigger server is `apex`? Then say so, once. Never throws. */
+async function warnAutomationsOff(ctx: Plugin.Context, notify: (text: string) => void): Promise<void> {
+  try {
+    const list = ctx.experimental?.automation?.list
+    if (typeof list !== "function") return
+    const found = (await Effect.runPromise(list() as Effect.Effect<ReadonlyArray<unknown>>)) as ReadonlyArray<{ trigger?: { type?: string; server?: string } }>
+    if (found.some((item) => item?.trigger?.type === "event" && item.trigger.server === MCP_SERVER)) notify(AUTOMATIONS_OFF_NOTICE)
+  } catch {
+    // a host without automations, or a listing that failed: nothing to say
+  }
+}
+
 /**
- * Servidor MCP `apex` para las automations: entrada `local` en la config MCP de OpenCode que
- * lanza mcp/apex-events.ts por stdio. No hay puerto ni recarga: el proceso lee el daemon al
- * conectar. Con workspace no se registra (stdio arrancaría dentro del workspace y los watchers
- * de automations no existen allí). Una entrada `apex` puesta a mano en la config manda.
+ * Servidor MCP `apex` para las automations. Por defecto, una entrada REMOTA que apunta al puente del daemon
+ * (daemon/bridge.ts): ningún proceso por proyecto. La entrada sale de dos ficheros del daemon (core/bridge-link.ts) y no
+ * espera a que el daemon esté arriba; el plugin lo arranca en segundo plano y lo vigila mientras está cargado.
+ * Respaldo (`events.bridge: "process"` o un daemon que no puede): la entrada `local` por stdio de antes, un proceso por carpeta
+ * con las conexiones solo mientras hay suscripciones (mcp/idle-streams.ts).
  *
- * Un proceso por carpeta, y sin conexiones sin suscripciones: el feed de OpenCode y los callbacks
- * se abren con la primera suscripción y se cierran tras la gracia (mcp/idle-streams.ts). No se
- * agrupan en un servidor compartido: un proceso agrupado no recibe la carpeta del que se suscribe
- * (events/stream no la trae), y el aislamiento por proyecto depende de APEX_DIRECTORY. OpenCode
- * solo agrupa servidores locales con un cwd fijo.
+ * Con workspace no se registra (el stdio arrancaría dentro del workspace y los watchers de automations no existen allí).
+ * Una entrada `apex` puesta a mano en la config del usuario manda.
  */
-export function registerAutomationsBridge(ctx: Plugin.Context, endpoint: () => ServerEndpoint): Effect.Effect<void, never, Scope.Scope> {
+export function registerAutomationsBridge(
+  ctx: Plugin.Context,
+  endpoint: () => ServerEndpoint,
+  link: {
+    readonly version: string
+    readonly sources: readonly string[]
+    readonly forced: "daemon" | "process"
+    readonly notify: (text: string) => void
+    readonly ensure: () => Promise<DaemonClient | null>
+    readonly register: (client: DaemonClient) => Promise<void>
+  },
+): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     const directory = ctx.location.directory
     const warn = (what: string, error: unknown) =>
@@ -361,15 +464,53 @@ export function registerAutomationsBridge(ctx: Plugin.Context, endpoint: () => S
     const mcp = ctx.mcp
     if (!shouldRegisterMcp(ctx.location)) return
 
+    const paths = daemonPaths()
+    const bridge = createBridgeLink({
+      paths,
+      directory,
+      forced: link.forced,
+      sources: link.sources,
+      server: () => endpoint().baseUrl ?? "",
+      ensure: link.ensure,
+      register: link.register,
+      processEntry: () => mcpEntry({ directory, home: paths.home, endpoint: endpoint(), sources: link.sources }),
+      // A host without the MCP reload call cannot refresh the entry; the watch then just keeps the one it has.
+      reload: hostHas(ctx, "mcp.reload") ? async () => void (await Effect.runPromise(mcp.reload())) : null,
+      notify: link.notify,
+      log: (text) => console.warn(`[apex.automations] ${text}`),
+    })
+    // Un `apex` puesto a mano en la config del usuario manda: el puente queda apagado, sin arrancar ni vigilar el daemon.
     let shadowed = false
+    const taken = (editor: { get(name: string): unknown }): boolean => {
+      const mine = editor.get(MCP_SERVER) !== undefined
+      if (mine && !shadowed) warn("MCP bridge off", `an MCP server named "${MCP_SERVER}" is already configured`)
+      shadowed = mine
+      return mine
+    }
+    // Only the very first run on a machine waits (for the daemon to write its key); every later load goes straight on. That wait
+    // starts the daemon, so whether the name is free is looked at before.
+    if (bridge.waits()) {
+      yield* mcp.transform((editor) => void taken(editor))
+      if (!shadowed) yield* Effect.promise(() => bridge.start())
+    }
+
+    // The watch runs only while the entry is apex's own; the person may add or remove theirs with the project open.
+    let stop: (() => void) | null = null
+    let closed = false
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        closed = true
+        stop?.()
+      }),
+    )
     yield* mcp.transform((editor) => {
-      // Un `apex` puesto a mano en la config del usuario manda.
-      if (editor.get(MCP_SERVER)) {
-        if (!shadowed) warn("MCP bridge off", `an MCP server named "${MCP_SERVER}" is already configured`)
-        shadowed = true
+      if (taken(editor)) {
+        stop?.()
+        stop = null
         return
       }
-      editor.set(MCP_SERVER, mcpEntry({ directory, home: daemonPaths().home, endpoint: endpoint() }) as never)
+      editor.set(MCP_SERVER, bridge.entry() as never)
+      if (!closed) stop ??= bridge.watch()
     })
   })
 }

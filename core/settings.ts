@@ -24,7 +24,6 @@ import { dirname, join, resolve } from "node:path"
 import {
   apexConfigPaths,
   apexConfigSchema,
-  configFingerprint,
   deepMerge,
   isSensitiveConfigPath,
   loadApexConfig,
@@ -38,6 +37,8 @@ import {
   type ApexConfigEntry,
   type ApexConfigLoadResult,
 } from "./config.js"
+import { AUTONOMY_TABLE } from "./autonomy-table.js"
+import { autonomyActive, withAutonomy, type AutonomyFunction } from "./autonomy.js"
 import { isProjectless, personalProjectFile, planFlatEdit } from "./project-config.js"
 import { loadedFor } from "./loaded-config.js"
 import { displayValue, isSecretSettingPath, settingEntry, settingsSchemaEntries, type SettingEntry } from "./settings-schema.js"
@@ -97,7 +98,7 @@ export interface SettingsEntryView {
   readonly redacted?: true
   /** The value is a URL whose query string (and password) was removed from `value`. */
   readonly queryStripped?: true
-  /** Where the effective value comes from. */
+  /** Where the effective value comes from. `autonomy`: the general setting gives it (core/autonomy.ts); the key itself is not written. */
   readonly origin: string
   readonly file?: string
   /** A deprecated file wins over this value: `overridden by <file> (deprecated)`. */
@@ -745,6 +746,8 @@ export function createSettings(deps: SettingsDeps): SettingsService {
   /** What a pending change would replace: the current effective value (trusted layers for sensitive keys). */
   async function diffOf(changes: PendingChange[], scope?: SettingsScope): Promise<Record<string, unknown>[]> {
     const all = await layers()
+    // A key `autonomy` fills in changes from the value in force, not from its default.
+    const governed = new Map((await autonomyNow()).functions.map((item) => [item.path, item.value]))
     return changes.map((change) => {
       const setting = settingEntry(change.path)!
       const secret = isSecretSettingPath(change.path)
@@ -759,12 +762,19 @@ export function createSettings(deps: SettingsDeps): SettingsService {
       return {
         path: change.path,
         ...(change.key ? { key: change.key } : {}),
-        from: show(currentValue, change.key ? undefined : setting.default),
+        from: show(currentValue, change.key ? undefined : (governed.get(change.path) ?? setting.default)),
         to: show(change.value, undefined),
         sensitive: setting.sensitive,
         applies: appliesTo([change.path], scope),
       }
     })
+  }
+
+  /** What each function of core/autonomy-table.ts does now, as a fresh load of the files resolves it. */
+  async function autonomyNow(): Promise<{ functions: readonly AutonomyFunction[]; active: Record<string, boolean> }> {
+    const fresh = await freshLoad()
+    const { config, functions } = withAutonomy(fresh.config, fresh.raw)
+    return { functions, active: autonomyActive(config) }
   }
 
   /** Winning raw value of a path. Sensitive paths count only from trusted layers. */
@@ -913,8 +923,11 @@ export function createSettings(deps: SettingsDeps): SettingsService {
       const scope: SettingsScope = scopeOf(input?.scope)
       const all = await layers()
       const target = await targetOf(scope)
+      const autonomy = await autonomyNow()
+      const general = new Map(autonomy.functions.filter((item) => item.source === "general").map((item) => [item.path, item.value]))
       const entries: SettingsEntryView[] = settingsSchemaEntries().map((setting) => {
         const hit = effective(all, setting.path, setting.sensitive)
+        const fromGeneral = hit ? undefined : general.get(setting.path)
         const secret = setting.secret
         const readOnlyScope = setting.sensitive && scope === "project"
         const readOnly = Boolean(hit?.layer.readOnly) || readOnlyScope || target.refusal !== undefined
@@ -941,10 +954,10 @@ export function createSettings(deps: SettingsDeps): SettingsService {
               ? scrubbed.value
               : hit
                 ? displayValue(setting.path, hit.value)
-                : setting.default,
+                : (fromGeneral ?? setting.default),
           ...(secret ? { redacted: true as const } : {}),
           ...(scrubbed?.stripped ? { queryStripped: true as const } : {}),
-          origin: hit ? hit.layer.origin : "default",
+          origin: hit ? hit.layer.origin : fromGeneral !== undefined ? "autonomy" : "default",
           ...(hit && hit.layer.file ? { file: hit.layer.file } : {}),
           ...(winnerDeprecated && others.length > 0 ? { overriddenBy: hit!.layer.file } : {}),
           readOnly,
@@ -953,8 +966,22 @@ export function createSettings(deps: SettingsDeps): SettingsService {
         }
         return view
       })
+      const originOf = new Map(entries.map((entry) => [entry.path, entry.origin]))
       return {
         scope,
+        // The general level and what each function does now (docs/AUTONOMY.md): the card at the top of the page.
+        autonomy: {
+          level: entries.find((entry) => entry.path === "autonomy")?.value ?? null,
+          functions: autonomy.functions.map((item) => ({
+            path: item.path,
+            value: item.value,
+            source: item.source,
+            origin: originOf.get(item.path) ?? "default",
+            on: autonomy.active[item.path] === true,
+            ...(item.needsOwnKey ? { needsOwnKey: item.needsOwnKey } : {}),
+            reason: AUTONOMY_TABLE.find((row) => row.path === item.path)!.reason,
+          })),
+        },
         target: {
           file: target.file,
           pkg: target.pkg,

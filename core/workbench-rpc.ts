@@ -19,7 +19,7 @@ import { planHandlers, type PlanDeps } from "./wb-plan-rpc.js"
 import { proposalsHandlers, type ProposalsDeps } from "./wb-proposals-rpc.js"
 import { usageHandlers } from "./wb-usage-rpc.js"
 import { voiceHandlers } from "./wb-voice-rpc.js"
-import { callHandlers } from "./wb-voice-call-rpc.js"
+import { callHandlers, type LiveCallParts } from "./wb-voice-call-rpc.js"
 import { autoApply, produceRoutes, watchTick, type ApplyDeps, type MemoryOps, type ProposalAdapter, type RouteInput } from "./proposal-apply.js"
 import { type Observed, type Proposal } from "./proposals.js"
 import { classRate, doneList } from "./metrics-stats.js"
@@ -369,6 +369,8 @@ export interface WorkbenchDeps {
   usage?: () => UsageSettings | null | undefined
   /** The `voice` block of this plugin instance. Unset: the defaults. */
   voice?: () => ApexConfig["voice"] | null | undefined
+  /** What the voice call takes from the live plugin: the voice agent, the vocabulary, the redaction engine (core/wb-voice-call-rpc.ts). */
+  voiceCall?: LiveCallParts
   /** True when `maintenance.stuck.standalone` is set: the `maint.*` methods answer with the workbench off. */
   maintStandalone?: () => boolean
 }
@@ -401,7 +403,7 @@ export function workbenchHandlers(deps: WorkbenchDeps, enabled: () => boolean): 
     ...memory,
     ...proposalsHandlers(deps.proposals),
     ...voiceHandlers(deps.voice),
-    ...callHandlers(deps.voice, () => publishWorkbench("call.changed", {})),
+    ...callHandlers(deps.voice, () => publishWorkbench("call.changed", {}), { ...deps.voiceCall, announce: (name, data) => publishWorkbench(name, data) }),
   }
   const gated: WbHandlers = {}
   for (const [method, handler] of Object.entries(merged)) {

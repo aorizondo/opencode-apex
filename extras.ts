@@ -15,7 +15,7 @@
 import { Effect } from "effect"
 import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
-import type { CredConfig, ExtrasConfig } from "./core/config.js"
+import type { ExtrasConfig } from "./core/config.js"
 import { featureOff, hostHas } from "./core/compat.js"
 import { CREDENTIAL_USE_SERVER, markCredentialUseSeen } from "./core/cred-migrate.js"
 import { expandHome } from "./cred.js"
@@ -35,17 +35,9 @@ export interface ExtrasPlan {
 }
 
 /** Qué servidores inyectar (puro, para poder probarlo sin OpenCode). */
-export function planExtras(extras: ExtrasConfig, cred: (CredConfig & { enabled?: boolean }) | null): ExtrasPlan {
+export function planExtras(extras: ExtrasConfig): ExtrasPlan {
   const servers: Record<string, McpServerConfig> = {}
   const warnings: string[] = []
-  const kdbx = cred && cred.enabled !== false && cred.kdbx?.enabled ? cred.kdbx : null
-
-  const credentialUse = extras.credentialUse
-  if (credentialUse.enabled === true || (credentialUse.enabled === "auto" && kdbx)) {
-    warnings.push(
-      "extras.credentialUse is no longer used: apex manages the credential file itself (cred.kdbx, apex_cred_* tools). Remove the setting",
-    )
-  }
 
   const astGrep = extras.astGrep
   if (astGrep.enabled) {
@@ -89,10 +81,10 @@ export function registerCredentialUseGuard(ctx: Plugin.Context): Effect.Effect<v
 
 export function register(
   ctx: Plugin.Context,
-  input: { extras: ExtrasConfig; cred: (CredConfig & { enabled?: boolean }) | null },
+  input: { extras: ExtrasConfig },
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
-    const plan = planExtras(input.extras, input.cred)
+    const plan = planExtras(input.extras)
     for (const warning of plan.warnings) console.warn(`[apex.extras] ${warning}`)
     const names = Object.keys(plan.servers)
 

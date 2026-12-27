@@ -58,9 +58,9 @@ let r = await load()
 check("absent personal file: defaults, no warning", r.config.plan.minSteps === 3 && warnings.length === 0 && r.sources.personal === false)
 check("explain names the personal file", r.explain?.project.personalFile === personalFile && r.explain.project.personalExists === false)
 
-j(personalFile, { plan: { minSteps: 7 } })
+j(personalFile, { plan: { reminderEvery: 7 } })
 r = await load()
-check("personal normal key counts", r.config.plan.minSteps === 7 && r.sources.personal === true)
+check("personal normal key counts", r.config.plan.reminderEvery === 7 && r.sources.personal === true)
 
 j(personalFile, { modules: { guard: false }, guard: { mode: "report" } })
 r = await load()
@@ -122,10 +122,10 @@ check("explain: the winner of plan.minSteps is the personal file", origin?.kind 
 check("explain: plan.reminderEvery comes from the global opencode.json", r.explain?.origins.find((o: { path: string }) => o.path === "plan.reminderEvery")?.layer === "global opencode.json plugin options")
 
 clean()
-j(join(globalDir, "opencode.json"), entry({ events: { subscriptions: [{ agent: "a" }, { agent: "b" }] } }))
-w(join(projectDir, ".opencode", "apex.jsonc"), `{ "events": { "subscriptions": [{ "agent": "c" }] } }`)
-r = await load()
-check("lists are replaced, not concatenated", JSON.stringify(r.config.events.subscriptions.map((sub: { agent?: string }) => sub.agent)) === '["c"]')
+{
+  const { deepMerge } = await import(`${APEX}/core/config.ts`)
+  check("lists are replaced, not concatenated", JSON.stringify(deepMerge({ list: ["a", "b"] }, { list: ["c"] })) === '{"list":["c"]}')
+}
 
 console.log("  -- nearest folder wins")
 clean()

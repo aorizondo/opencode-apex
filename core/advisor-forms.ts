@@ -12,6 +12,10 @@
  */
 
 import { BREAKER_KIND, CHOICE_KEY, CLASH_KIND, pendingForms, truncate, type ChoiceField, type FormDraft, type FormOption, type PendingForm, type UiParcel } from "./ui-forms.js"
+import { personSay } from "./speaking.js"
+import { EN, ES } from "./text/advisor-text.js"
+
+const say = personSay(EN, ES)
 
 export type ClashChoice = "continue" | "wait" | "card"
 export type BreakerChoice = "wait" | "next" | "off"
@@ -35,7 +39,7 @@ const identity = (text: string): string => text
 const choiceField = (options: FormOption[], description: string): ChoiceField => ({
   key: CHOICE_KEY,
   type: "string",
-  title: "What now?",
+  title: say("whatNow"),
   description,
   required: true,
   options,
@@ -45,19 +49,19 @@ const choiceField = (options: FormOption[], description: string): ChoiceField =>
 export function clashDraft(facts: readonly ClashFact[], writes: readonly string[], redact: (text: string) => string = identity): FormDraft {
   const who = facts.map((fact) => `'${truncate(redact(fact.title ?? fact.rootID), 60)}'`).join(", ")
   const detail = facts
-    .map((fact) => `${truncate(redact(fact.resource), 120)} changed ${Math.max(1, fact.minutesAgo)} min ago`)
+    .map((fact) => say("clashFact", { resource: truncate(redact(fact.resource), 120), minutes: Math.max(1, fact.minutesAgo) }))
     .join("; ")
   const wanted = writes.map((write) => truncate(redact(write), 120)).join(", ")
   return {
-    title: truncate(`Parallel write: ${who}`, 120),
+    title: truncate(say("clashTitle", { who }), 120),
     fields: [
       choiceField(
         [
-          { value: "continue", label: "Continue", description: "I answer the permission prompt myself" },
-          { value: "wait", label: "Wait", description: "Hold writes to these resources; do the rest" },
-          { value: "card", label: "Show their card", description: "Read the other session's card here" },
+          { value: "continue", label: say("continue"), description: say("continueHelp") },
+          { value: "wait", label: say("wait"), description: say("waitHelp") },
+          { value: "card", label: say("card"), description: say("cardHelp") },
         ],
-        truncate(`${detail}. Wanted: ${wanted}.`, 400),
+        truncate(say("clashDetail", { facts: detail, wanted }), 400),
       ),
     ],
   }
@@ -66,15 +70,15 @@ export function clashDraft(facts: readonly ClashFact[], writes: readonly string[
 /** Formulario del cortacircuitos: el motivo del último fallo y hasta cuándo está abierto. */
 export function breakerDraft(reason: string, untilUtc: string, redact: (text: string) => string = identity): FormDraft {
   return {
-    title: "Advisor paused: repeated failures",
+    title: say("breakerTitle"),
     fields: [
       choiceField(
         [
-          { value: "wait", label: "Wait", description: `Permissions come to you until ${untilUtc} UTC` },
-          { value: "next", label: "Next model", description: "Close the breaker; the advisor tries the next model" },
-          { value: "off", label: "Keep asking me", description: "Advisor off for this session" },
+          { value: "wait", label: say("wait"), description: say("breakerWaitHelp", { until: untilUtc }) },
+          { value: "next", label: say("next"), description: say("nextHelp") },
+          { value: "off", label: say("off"), description: say("offHelp") },
         ],
-        truncate(`Last failure: ${redact(reason)}.`, 400),
+        truncate(say("breakerDetail", { reason: redact(reason) }), 400),
       ),
     ],
   }
@@ -88,42 +92,44 @@ export function parseChoice<T extends string>(answer: unknown, allowed: readonly
 }
 
 /** Texto de la elección del choque. `card` trae la ficha ya escrita (`card`). */
-export function clashNotice(choice: ClashChoice, resources: string, card = ""): Notice {
+export function clashNotice(choice: ClashChoice, known: string | undefined, card = ""): Notice {
+  const resources = known ?? "the same resources"
+  const theirs = known ?? say("sameResources")
   switch (choice) {
     case "continue":
       return {
-        person: `[apex · parallel] Continuing despite the collision on ${resources}. You answer the permission prompt.`,
+        person: say("clashContinue", { resources: theirs }),
         model: `[apex · parallel] Person chose to continue despite the collision on ${resources}; the permission prompt is theirs.`,
       }
     case "wait":
       return {
-        person: `[apex · parallel] Holding writes to ${resources}; the rest carries on.`,
+        person: say("clashWait", { resources: theirs }),
         model: `[apex · parallel] Person chose wait: hold writes to ${resources}; do the rest and re-check before writing.`,
       }
     case "card":
       return {
-        person: card || `[apex · parallel] No card for the other session.`,
+        person: card || say("clashNoCard"),
         model: `[apex · parallel] Person read the other session's card; no change.`,
       }
   }
 }
 
 /** Texto de la elección del cortacircuitos. */
-export function breakerNotice(choice: BreakerChoice, untilUtc: string): Notice {
+export function breakerNotice(choice: BreakerChoice, untilUtc: string | undefined): Notice {
   switch (choice) {
     case "wait":
       return {
-        person: `[apex · advisor] Advisor stays paused until ${untilUtc} UTC; permissions come to you.`,
+        person: say("breakerWait", { until: untilUtc ?? say("later") }),
         model: `[apex · advisor] Person chose to wait; advisor paused; permissions go to the person.`,
       }
     case "next":
       return {
-        person: `[apex · advisor] Breaker closed; the advisor tries the next model on the next permission.`,
+        person: say("breakerNext"),
         model: `[apex · advisor] Person chose the next model; breaker closed; advisor retries on the next candidate.`,
       }
     case "off":
       return {
-        person: `[apex · advisor] Advisor off for this session; you decide its permissions.`,
+        person: say("breakerOff"),
         model: `[apex · advisor] Person turned the advisor off for this session; permissions are theirs.`,
       }
   }

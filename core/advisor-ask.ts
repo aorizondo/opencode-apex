@@ -14,6 +14,8 @@
  * OpenCode. Los pendientes viven en la celda de proceso (`Symbol.for`), como el resto del advisor.
  */
 
+import { personSay } from "./speaking.js"
+import { EN, ES } from "./text/advisor-text.js"
 import { randomUUID } from "node:crypto"
 import { Effect } from "effect"
 import type { Scope } from "effect"
@@ -21,6 +23,9 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { renderHint, validateHint, type HintPolicy, type HintState, hintGate, hintHash, recordHint, type Signal, SIGNAL_LABEL } from "./advisor-signals.js"
 import { SUMMARY_MAX, type RelatedHit, type SessionCard, relatedTail, sameGroup } from "./related.js"
 import { closeRequest, REQUEST_CLOSE, REVIEW_CLOSE } from "./closing.js"
+
+/** English when a model asks for the card; the language of the person when a form shows it to them (ui.ts). */
+const say = personSay(EN, ES)
 
 export const ASK_TOOL = "apex_advisor_ask"
 export const ANSWER_TOOL = "apex_advisor_answer"
@@ -300,9 +305,9 @@ export function validateSummary(text: unknown): { ok: true; text: string } | { o
 }
 
 function ago(ms: number | undefined, now: number): string {
-  if (ms === undefined) return "no activity recorded"
+  if (ms === undefined) return say("noActivity")
   const minutes = Math.max(0, Math.round((now - ms) / 60_000))
-  return minutes < 60 ? `${minutes} min ago` : `${Math.round(minutes / 60)} h ago`
+  return minutes < 60 ? say("minutesAgo", { n: minutes }) : say("hoursAgo", { n: Math.round(minutes / 60) })
 }
 
 /**
@@ -315,17 +320,17 @@ export function renderSessionCard(
   groups: readonly (readonly string[])[],
   now: number,
 ): string {
-  const head = `Card ${card.rootID} · "${card.title ?? "untitled"}"${card.project ? ` · project ${card.project}` : ""} · activity ${ago(card.lastActivityAt, now)}`
+  const head = say("cardHead", { id: card.rootID, title: card.title ?? say("cardUntitled"), project: card.project ? say("cardProject", { project: card.project }) : "", when: ago(card.lastActivityAt, now) })
   const self = card.rootID === viewer.rootID
   const full = self || sameGroup(viewer.project, card.project, groups) || (viewer.project !== undefined && viewer.project === card.project)
-  if (!full) return `${head}\n(resources and summary are shown only within the same project group)`
+  if (!full) return `${head}\n${say("cardHidden")}`
   const writes = [...new Map(card.footprint.writes.map((w) => [w.resource, w])).values()].slice(-10)
   const lines = [head]
-  if (card.summary) lines.push(`Summary: ${card.summary.text}`)
-  if (writes.length > 0) lines.push(`Modified: ${writes.map((w) => `${w.resource} (${ago(w.at, now)})`).join(", ")}`)
-  if (card.footprint.reads.length > 0) lines.push(`Read: ${card.footprint.reads.slice(-10).join(", ")}`)
-  if (card.hints.count > 0) lines.push(`Hints given: ${card.hints.count}`)
-  if (card.forkedFrom) lines.push(`Forked from ${card.forkedFrom}`)
+  if (card.summary) lines.push(say("cardSummary", { text: card.summary.text }))
+  if (writes.length > 0) lines.push(say("cardModified", { list: writes.map((w) => `${w.resource} (${ago(w.at, now)})`).join(", ") }))
+  if (card.footprint.reads.length > 0) lines.push(say("cardRead", { list: card.footprint.reads.slice(-10).join(", ") }))
+  if (card.hints.count > 0) lines.push(say("cardHints", { n: card.hints.count }))
+  if (card.forkedFrom) lines.push(say("cardForked", { id: card.forkedFrom }))
   return lines.join("\n")
 }
 

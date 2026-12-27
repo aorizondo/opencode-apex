@@ -115,11 +115,13 @@ import { promoteSkill } from "./core/learn-promote.js"
 import { cronMatches, parseCron } from "./core/cron.js"
 import { configDirectory } from "./core/server-endpoint.js"
 import { isProjectless, personalSkillsDir, usableProjectId } from "./core/project-config.js"
+import { liveDir, liveSkills, liveStore, readPointer } from "./core/memory-home.js"
 import { createHostFlag } from "./core/host-flag.js"
 import { pluginLog } from "./core/plugin-log.js"
 import { scanProposal } from "./core/learn-scan.js"
 import {
   defaultWikiDir,
+  followLibrarianWiki,
   ensureLibrarianAgent,
   applyLibrarianModel,
   getOrCreateLibrarianSession,
@@ -130,7 +132,6 @@ import {
   registerLibrarianRewriteTool,
   registerLibrarianTool,
   renderConsolidationRequest,
-  renderLibrarianRequest,
   stageDecision,
   type LearnToolInput,
   type RewriteInput,
@@ -153,11 +154,16 @@ import { commandArgument } from "./core/command-args.js"
 import { acquireDaily, dailyDue, dailyFile, finishDaily, readDaily, releaseDaily } from "./core/learn-daily.js"
 import { existsSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
+import { personSay, phrase, sayN } from "./core/speaking.js"
+import { EN, ES, FLAGS_ES } from "./core/text/learn-text.js"
+import { commandText, speaking } from "./core/language.js"
+import type { CommandName } from "./core/text/commands-text.js"
+
+const say = personSay(EN, ES)
 
 /** Clave del cursor de aprendizaje en la ficha de la raíz (separada del cursor del advisor). */
 export const LEARN_CURSOR_KEY = "learn"
 const LEARN_TIMERS_KEY = Symbol.for("apex.learn.timers.v1")
-const LEARN_REQUESTS_KEY = Symbol.for("apex.learn.requests.v1")
 const CONSOLIDATE_KEY = Symbol.for("apex.learn.consolidate.v1")
 const REQUEST_TTL_MS = 60 * 60_000
 /** Cada cuánto mira el temporizador si toca un pase de consolidación (barato: no gasta modelo). */
@@ -402,14 +408,14 @@ export function renderLearnPass(requestID: string, rootID: string, delta: string
 
 /** Propuesta completa para `/learn-show <id>`: lo que se aprueba, sin recortes (oracle, 3). */
 export function renderProposalText(item: StoredProposal): string {
-  const staged = item.staged ? `${item.staged.action}${item.staged.target ? ` → ${item.staged.target}` : ""}` : "not decided"
+  const staged = item.staged ? `${item.staged.action}${item.staged.target ? ` → ${item.staged.target}` : ""}` : say("show.undecided")
   return [
-    `[apex · learn] ${item.id} · ${item.type} · "${item.title}"`,
-    `status: ${item.status} · librarian decision: ${staged} · confidence: ${item.confidence}`,
-    item.project ? `project: ${item.project}` : "",
-    item.flags.length > 0 ? `scanner flags: ${item.flags.join("; ")}` : "",
-    `evidence: ${item.evidence}`,
-    "body:",
+    say("show.head", { id: item.id, type: item.type, title: item.title }),
+    say("show.status", { status: say(`status.${item.status}`), decision: staged, confidence: item.confidence }),
+    item.project ? say("show.project", { project: item.project }) : "",
+    item.flags.length > 0 ? say("show.flags", { flags: item.flags.map((flag) => phrase(FLAGS_ES, flag)).join("; ") }) : "",
+    say("show.evidence", { evidence: item.evidence }),
+    say("show.body"),
     item.body,
   ]
     .filter((line) => line !== "")
@@ -432,9 +438,13 @@ function offerOf(item: StoredProposal): LearnOffer {
 /** Crea el controlador. Sin efectos hasta que se llama a sus métodos. */
 export function createLearnController(deps: LearnDeps): LearnController {
   const { settings, dir } = deps
-  const wiki: WikiSettings = deps.wiki ?? { dir: defaultWikiDir(), apply: true }
+  // After a memory move this process follows the folder the memory is in now (core/memory-home.ts liveDir).
+  const wikiSource: WikiSettings = deps.wiki ?? { dir: defaultWikiDir(), apply: true }
+  const wiki: WikiSettings = { get dir() { return liveDir(wikiSource.dir) }, get apply() { return wikiSource.apply } }
   const cell: ConsolidateCell = deps.consolidation ?? defaultConsolidateCell()
   const promoteDir = deps.promoteDir ?? join(configDirectory(), "skills")
+  /** Where the learned skills are now (a move can change it while this process runs). */
+  const skills = () => liveSkills(join(dir, "skills"), deps.opencodeSkillsDir)
 
   /** Vuelve a leer la lista de propuestas (siempre fresca: hay varias instancias). */
   const all = (): StoredProposal[] => readProposals(dir)
@@ -680,7 +690,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
     },
 
     async consolidateNow() {
-      if (!settings.consolidate?.enabled) return "[apex · learn] Consolidation is off (learn.consolidate.enabled)."
+      if (!settings.consolidate?.enabled) return say("consolidateOff")
       return runPass(settings.consolidate)
     },
 
@@ -781,20 +791,18 @@ export function createLearnController(deps: LearnDeps): LearnController {
 
     async pin(args, pinned) {
       const id = args.trim().split(/\s+/)[0] ?? ""
-      if (!isLearnedSkillId(id) || !existsSync(learnedSkillPath(dir, id))) return `[apex · learn] No learned skill ${id || "(empty)"}.`
+      if (!isLearnedSkillId(id) || !existsSync(join(skills().dir, id, "SKILL.md"))) return say("noSkill", { id: id || say("empty") })
       setPinned(dir, id, pinned, deps.now())
       await deps.reloadSkills()
-      return pinned
-        ? `[apex · learn] ${id} pinned: the nightly pass will not archive it.`
-        : `[apex · learn] ${id} unpinned: the nightly pass applies its age rules again.`
+      return say(pinned ? "pinned" : "unpinned", { id })
     },
 
     async promote(args) {
       const parts = args.trim().split(/\s+/).filter(Boolean)
       const id = parts.find((part) => part !== "--force") ?? ""
-      const result = promoteSkill({ learnDir: dir, promoteDir, id, force: parts.includes("--force"), now: deps.now() })
-      if (!result.ok) return `[apex · learn] ${result.error}.`
-      return `[apex · learn] ${id} ${result.created ? "promoted" : "replaced"} at ${result.path}${result.backup ? ` (previous copy: ${result.backup})` : ""}.`
+      const result = promoteSkill({ learnDir: dir, skillsDir: skills().dir, promoteDir, id, force: parts.includes("--force"), now: deps.now() })
+      if (!result.ok) return say("tag", { text: `${result.error}.` })
+      return say(result.created ? "promoted" : "replaced", { id, path: result.path, backup: result.backup ? say("previousCopy", { path: result.backup }) : "" })
     },
 
     async consolidateDue() {
@@ -806,15 +814,15 @@ export function createLearnController(deps: LearnDeps): LearnController {
 
     async pendingText(rootID) {
       const open = pendingLearnForms(deps.parcel.read(rootID))
-      if (open.length > 0) return `[apex · learn] A learning form is already open (${open[0]?.formID}). Answer or cancel it.`
+      if (open.length > 0) return say("formOpen", { id: open[0]?.formID ?? "" })
       const staged = all().filter((item) => item.status === "staged").slice(0, FORM_MAX_OFFERS)
-      if (staged.length === 0) return "[apex · learn] No proposals waiting for approval."
+      if (staged.length === 0) return say("nonePending")
       const listing = staged.map((item) => `- ${item.id} · ${item.type} · "${item.title}" (${item.staged?.action ?? "?"})`).join("\n")
       const built = learnApprovalDraft(staged.map(offerOf), deps.redact)
-      if (!built) return "[apex · learn] No proposals waiting for approval."
+      if (!built) return say("nonePending")
       const formID = await deps.form.create(rootID, built.draft, deps.directory)
       if (!formID) {
-        return `[apex · learn] Could not open the form. Queued proposals:\n${listing}\nApprove with /learn-approve <id> (or /learn-approve all) or reject with /learn-reject <id> (or /learn-reject all).`
+        return say("formFailed", { list: listing })
       }
       deps.parcel.add(rootID, {
         formID,
@@ -826,7 +834,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
         state: "pending",
         offered: built.offered,
       })
-      return `[apex · learn] I asked you to approve ${staged.length} proposal(s) in a form. Unchecked ones are rejected; nothing is written without approval.\n${listing}`
+      return sayN(say, "asked", staged.length, { list: listing })
     },
 
     async formAnswered(sessionID, formID, outcome) {
@@ -834,13 +842,13 @@ export function createLearnController(deps: LearnDeps): LearnController {
       if (!settled) return null
       if (outcome.kind === "cancelled")
         return {
-          person: "[apex · learn] Not answered: proposals stay queued (/learn-pending).",
+          person: say("notAnswered"),
           model: "[apex · learn] Not answered: proposals stay queued (/learn-pending).",
         }
       const parsed = parseLearnApproval(outcome.answer, settled.offered.map(String))
       if (!parsed)
         return {
-          person: "[apex · learn] Invalid form answer; proposals stay queued.",
+          person: say("invalidAnswer"),
           model: "[apex · learn] Form answer invalid; proposals stay queued.",
         }
       return applyDecisions(sessionID, parsed.approve, parsed.reject)
@@ -850,7 +858,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
       const { ids: chosen, skipped } = expandApprove(ids)
       const person = (await applyDecisions(rootID, chosen, [])).person
       return skipped > 0
-        ? `${person}\n[apex · learn] ${skipped} staged proposal${skipped === 1 ? "" : "s"} skipped by "all" (flagged or type skill): approve ${skipped === 1 ? "it" : "them"} with an explicit id.`
+        ? `${person}\n${sayN(say, "allSkipped", skipped)}`
         : person
     },
 
@@ -860,26 +868,26 @@ export function createLearnController(deps: LearnDeps): LearnController {
 
     show(id) {
       const item = all().find((entry) => entry.id === id.trim())
-      if (!item) return `[apex · learn] No proposal with id ${id.trim() || "(empty)"}.`
+      if (!item) return say("noProposal", { id: id.trim() || say("empty") })
       return renderProposalText(item)
     },
 
     async rollback(which) {
       const target = which.trim() || "last"
-      if (target === "wiki") return `[apex · learn] ${rollbackWiki(dir, deps.now()).message}`
+      if (target === "wiki") return say("tag", { text: rollbackWiki(dir, deps.now()).message })
       if (target === "last") {
         const result = rollbackLast(dir, deps.now())
         if (result.skillID) await deps.reloadSkills()
-        return `[apex · learn] ${result.message}`
+        return say("tag", { text: result.message })
       }
       if (/^prop_/.test(target)) {
         const result = rollbackProposal(dir, target, deps.now())
         if (result.skillChanged) await deps.reloadSkills()
-        return `[apex · learn] ${result.message}`
+        return say("tag", { text: result.message })
       }
       const result = rollbackSkill(dir, target, deps.now())
       if (result.ok) await deps.reloadSkills()
-      return `[apex · learn] ${result.message}`
+      return say("tag", { text: result.message })
     },
 
     async reconcile() {
@@ -924,7 +932,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
       const item = all().find((entry) => entry.id === id)
       if (!item || item.status !== "staged") continue
       patchProposal(dir, id, { status: "rejected" }, now)
-      lines.push({ person: `rejected: ${item.title}`, model: `rejected: ${item.title}` })
+      lines.push({ person: say("rejected", { title: item.title }), model: `rejected: ${item.title}` })
     }
     for (const id of uniq(approve)) {
       const item = all().find((entry) => entry.id === id)
@@ -937,11 +945,11 @@ export function createLearnController(deps: LearnDeps): LearnController {
     if (skillsChanged) await deps.reloadSkills()
     if (lines.length === 0)
       return {
-        person: "[apex · learn] Nothing to apply: the proposals are not queued.",
+        person: say("nothingToApply"),
         model: "[apex · learn] Nothing to apply: proposals not queued.",
       }
     return {
-      person: `[apex · learn]\n${lines.map((line) => line.person).join("\n")}`,
+      person: say("tagLines", { lines: lines.map((line) => line.person).join("\n") }),
       model: `[apex · learn]\n${lines.map((line) => line.model).join("\n")}`,
     }
   }
@@ -1011,7 +1019,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
         )
         where.push(
           result.duplicate
-            ? { person: `${result.path} (already there)`, model: `${result.path} (already there)` }
+            ? { person: say("alreadyThere", { path: result.path }), model: `${result.path} (already there)` }
             : { person: result.path, model: result.path },
         )
       }
@@ -1021,7 +1029,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
       return {
         status: "applied",
         text: {
-          person: `wiki: ${item.title} → ${where.map((w) => w.person).join(", ")}`,
+          person: say("wikiSaved", { title: item.title, where: where.map((w) => w.person).join(", ") }),
           model: `wiki: ${item.title} → ${where.map((w) => w.model).join(", ")}`,
         },
       }
@@ -1029,7 +1037,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
       return {
         status: "staged",
         text: {
-          person: `could not save to wiki (${String(error)}): ${item.title}`,
+          person: say("wikiFailed", { error: String(error), title: item.title }),
           model: `could not save to wiki (${String(error)}): ${item.title}`,
         },
       }
@@ -1040,11 +1048,11 @@ export function createLearnController(deps: LearnDeps): LearnController {
   async function runPass(cfg: ConsolidateSettings, options: { fresh?: boolean } = {}): Promise<string> {
     const now = deps.now()
     const active = cell.active
-    if (active && now - active.at <= REQUEST_TTL_MS) return "[apex · learn] A consolidation pass is already running."
+    if (active && now - active.at <= REQUEST_TTL_MS) return say("consolidateBusy")
     const candidates = consolidationCandidates(wiki.dir, cfg.maxLinesPerPage)
     if (candidates.length === 0) {
       markPass(now)
-      return "[apex · learn] Consolidation: wiki is clean; nothing to change (no model used)."
+      return say("consolidateClean")
     }
     const requestID = `consolidate_${randomUUID()}`
     const pass: ConsolidatePass = { requestID, at: now, maxLines: cfg.maxLinesPerPage }
@@ -1056,11 +1064,11 @@ export function createLearnController(deps: LearnDeps): LearnController {
     })
     if (!sent) {
       if (cell.active === pass) cell.active = undefined
-      return "[apex · learn] Could not notify the librarian; consolidation waits for next time."
+      return say("consolidateFailed")
     }
     if (cell.active === pass) cell.active = { ...pass, sessionID: sent }
     markPass(now)
-    return `[apex · learn] Consolidation pass sent to the librarian: ${candidates.length} candidate(s).`
+    return sayN(say, "consolidateSent", candidates.length)
   }
 
   /** The level in force. Old booleans: `true` or unset = quoted (2.1 behaviour), `false` = off. */
@@ -1111,17 +1119,18 @@ export function createLearnController(deps: LearnDeps): LearnController {
       if (item.scope === "project") {
         skillsRoot = item.projectId ? deps.projectSkillsDir?.(item.projectId) : undefined
         if (!skillsRoot) {
-          return { status: "discarded", text: { person: `skill not written (its project folder is unavailable): ${item.title}`, model: `skill not written (its project folder is unavailable): ${item.title}` } }
+          return { status: "discarded", text: { person: say("skillNoFolder", { title: item.title }), model: `skill not written (its project folder is unavailable): ${item.title}` } }
         }
       }
-      const toOpencode = skillsRoot === undefined && deps.opencodeSkillsDir !== undefined
-      const written = writeLearnedSkill(dir, { proposalID: item.id, id, description: item.title, body: item.body }, now, skillsRoot ?? deps.opencodeSkillsDir, toOpencode)
+      const live = skills()
+      const toOpencode = skillsRoot === undefined && live.store === "opencode"
+      const written = writeLearnedSkill(dir, { proposalID: item.id, id, description: item.title, body: item.body }, now, skillsRoot ?? live.dir, toOpencode)
       const where = skillsRoot ? " in the project's own skills" : ""
       return {
         status: "applied",
         skill: true,
         text: {
-          person: `skill ${id}${where} ${written.created ? "created" : "updated (previous copy saved)"}: ${item.title}`,
+          person: say(written.created ? "skillCreated" : "skillUpdated", { id, where: skillsRoot ? say("inProject") : "", title: item.title }),
           model: `skill ${id}${where} ${written.created ? "created" : "updated (previous copy saved)"}: ${item.title}`,
         },
       }
@@ -1131,7 +1140,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
       return {
         status: "applied",
         text: {
-          person: `suggestion saved (no curated skill edited): ${item.title}`,
+          person: say("suggestion", { title: item.title }),
           model: `suggestion saved (no curated skill edited): ${item.title}`,
         },
       }
@@ -1147,7 +1156,7 @@ export function createLearnController(deps: LearnDeps): LearnController {
     return {
       status: "delegated",
       text: {
-        person: `delivered to origin session (you save it): ${item.title}`,
+        person: say("delivered", { title: item.title }),
         model: `delivered to origin session (you save it): ${item.title}`,
       },
     }
@@ -1206,9 +1215,11 @@ export function registerLearn(
     yield* ctx.skill.transform((editor) => {
       try {
         const archived = archivedSkillIds(learnDirectory())
-        for (const skill of loadLearnedSkills(learnDirectory(), archived)) {
+        const live = liveSkills(join(learnDirectory(), "skills"), options.opencodeSkillsDir)
+        // A store memory moved away from is a backup: its skills are not loaded (a rollback would bring them back).
+        for (const skill of live.store === "opencode" && readPointer() ? [] : loadLearnedSkills(learnDirectory(), archived)) {
           // memory.store opencode: OpenCode loads its own skills folder; a skill that is also there is not loaded twice.
-          if (options.opencodeSkillsDir && existsSync(join(options.opencodeSkillsDir, skill.id, "SKILL.md"))) continue
+          if (live.store === "opencode" && existsSync(join(live.dir, skill.id, "SKILL.md"))) continue
           editor.add(skill as never)
         }
         if (projectSkills && !overlayOn) {
@@ -1236,7 +1247,7 @@ export function registerLearn(
     )
 
     // Respuestas de comandos: solo para la persona (core/hidden-messages.ts), sin turno del modelo.
-    const say = (sessionID: string, text: string) => Effect.promise(() => sayHidden(ctx, sessionID, text))
+    const answer = (sessionID: string, text: string) => Effect.promise(() => sayHidden(ctx, sessionID, text))
 
     // Resultado de un formulario: la persona lo ve (mensaje solo-para-la-persona) y el agente se
     // despierta con el sintético (`resume: true`). La UI no pinta el texto de un sintético.
@@ -1249,31 +1260,31 @@ export function registerLearn(
       })
 
     yield* ctx.command.transform((editor) => {
-      const run = (name: string, description: string, body: (rootID: string, arg: string) => Promise<string>) =>
+      const run = (name: CommandName, body: (rootID: string, arg: string) => Promise<string>) =>
         editor.add({
           name,
-          description,
+          description: commandText(ctx, name),
           execute: (input) =>
             Effect.gen(function* () {
               const sessionID = String(input.sessionID)
               const rootID = yield* Effect.promise(() => resolveRootSessionID(ctx, sessionID))
-              const text = yield* Effect.promise(() => body(rootID, commandArgument(input.prompt, name)))
-              yield* say(sessionID, text)
+              const text = yield* Effect.promise(() => speaking(ctx, sessionID, () => body(rootID, commandArgument(input.prompt, name))))
+              yield* answer(sessionID, text)
             }).pipe(Effect.catchCause((cause) => Effect.sync(() => console.error(`[apex.learn] ${name} failed: ${String(cause)}`)))),
         })
-      run("learn-pending", "Approve queued learning proposals in a form", (rootID) => controller.pendingText(rootID))
-      run("learn-approve", "Approve a learning proposal [<id>|all] (/learn-pending lists them)", (rootID, arg) =>
+      run("learn-pending", (rootID) => controller.pendingText(rootID))
+      run("learn-approve", (rootID, arg) =>
         controller.approve(rootID, arg.split(/\s+/).filter(Boolean)),
       )
-      run("learn-reject", "Reject a learning proposal [<id>|all]", (rootID, arg) =>
+      run("learn-reject", (rootID, arg) =>
         controller.reject(rootID, arg.split(/\s+/).filter(Boolean)),
       )
-      run("learn-rollback", "Undo the last write of a learned skill or of memory [<id>|wiki|last]", (_rootID, arg) => controller.rollback(arg))
-      run("learn-show", "Show a whole learning proposal [<id>]", async (_rootID, arg) => controller.show(arg))
-      run("learn-consolidate", "Tidy apex memory now (uses a model only when there is something to tidy)", () => controller.consolidateNow())
-      run("learn-promote", "Copy a learned skill to your skills folder [<id>] [--force]", (_rootID, arg) => controller.promote(arg))
-      run("learn-pin", "Keep a learned skill: the nightly tidy-up never archives it [<id>]", (_rootID, arg) => controller.pin(arg, true))
-      run("learn-unpin", "Stop keeping a learned skill: the nightly tidy-up may archive it again [<id>]", (_rootID, arg) => controller.pin(arg, false))
+      run("learn-rollback", (_rootID, arg) => controller.rollback(arg))
+      run("learn-show", async (_rootID, arg) => controller.show(arg))
+      run("learn-consolidate", () => controller.consolidateNow())
+      run("learn-promote", (_rootID, arg) => controller.promote(arg))
+      run("learn-pin", (_rootID, arg) => controller.pin(arg, true))
+      run("learn-unpin", (_rootID, arg) => controller.pin(arg, false))
     })
 
     // Pase de consolidación: el temporizador mira cada hora y solo actúa si toca (intervalo cumplido
@@ -1341,7 +1352,7 @@ export function registerLearn(
           if (!formID || !sessionID) return
           const outcome: Outcome =
             e.type === "form.replied" ? { kind: "answered", answer: e.data?.answer } : { kind: "cancelled" }
-          const text = await controller.formAnswered(sessionID, formID, outcome)
+          const text = await speaking(ctx, sessionID, () => controller.formAnswered(sessionID, formID, outcome))
           if (text) await Effect.runPromise(sayForm(sessionID, text))
         }),
       ),
@@ -1404,8 +1415,9 @@ export function liveLearnDeps(
     ...(helpers.wiki ? { wiki: helpers.wiki } : {}),
     ...(helpers.nightly !== undefined ? { nightly: helpers.nightly } : {}),
     ...(helpers.opencodeSkillsDir ? { opencodeSkillsDir: helpers.opencodeSkillsDir } : {}),
-    // Only when both write in the same folder: with apex's own store, learning goes on as before 2.4.16.
-    ...(helpers.opencodeSkillsDir ? { writersBlocked: async () => (await homeMemoryFlag()) === "on" } : {}),
+    // Only when both write in the same folder: with apex's own store, learning goes on as before 2.4.16. Asked at every use: the
+    // memory can move while this process runs.
+    writersBlocked: async () => liveStore(helpers.opencodeSkillsDir ? "opencode" : "apex") === "opencode" && (await homeMemoryFlag()) === "on",
     ...(helpers.daily
       ? {
           daily: {
@@ -1443,6 +1455,7 @@ export function liveLearnDeps(
     busy: helpers.busy,
     promptLibrarian: async (text, send) => {
       try {
+        await followLibrarianWiki(ctx).catch((error: unknown) => console.warn(`[apex.learn] librarian not told the memory moved: ${String(error)}`))
         const librarian = await getOrCreateLibrarianSession(ctx, helpers.location, {
           pass: send.pass,
           rotateAfterPasses: helpers.rotateAfterPasses,

@@ -12,10 +12,16 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { appendLedger, learnedSkillPath, writeAtomic } from "./learn-store.js"
 import { isLearnedSkillId } from "./learn-proposals.js"
+import { personSay } from "./speaking.js"
+import { EN, ES } from "./text/learn-text.js"
+
+const say = personSay(EN, ES)
 
 export interface PromoteInput {
   /** Almacén de apex (`learnDirectory()`): de aquí sale la skill. */
   readonly learnDir: string
+  /** Carpeta donde están ahora las skills aprendidas (core/memory-home.ts liveSkills). Sin valor, la del almacén de apex. */
+  readonly skillsDir?: string
   /** Directorio de destino: se escribe `<promoteDir>/<id>/SKILL.md`. */
   readonly promoteDir: string
   readonly id: string
@@ -30,15 +36,16 @@ export type PromoteResult =
 
 export function promoteSkill(input: PromoteInput): PromoteResult {
   const { learnDir, id, now } = input
-  if (!isLearnedSkillId(id)) return { ok: false, error: `not a learned skill id: ${id || "(empty)"}` }
-  const source = learnedSkillPath(learnDir, id)
-  if (!existsSync(source)) return { ok: false, error: `no learned skill ${id}` }
+  if (!isLearnedSkillId(id)) return { ok: false, error: say("promoteNotLearned", { id: id || say("empty") }) }
+  // From the folder the memory is in now: after a move the one in apex's store is an old backup.
+  const source = input.skillsDir ? join(input.skillsDir, id, "SKILL.md") : learnedSkillPath(learnDir, id)
+  if (!existsSync(source)) return { ok: false, error: say("promoteMissing", { id }) }
   const target = join(input.promoteDir, id, "SKILL.md")
   // Nunca sobre la propia skill (un `promote.dir` que apunte al almacén la pisaría).
-  if (resolve(target) === resolve(source)) return { ok: false, error: `${target} is the learned skill itself` }
+  if (resolve(target) === resolve(source)) return { ok: false, error: say("promoteSelf", { path: target }) }
   const exists = existsSync(target)
   if (exists && !input.force) {
-    return { ok: false, path: target, error: `${target} already exists; not overwritten. Use /learn-promote ${id} --force (a copy of it is kept)` }
+    return { ok: false, path: target, error: say("promoteExists", { path: target, id }) }
   }
   let backup: string | undefined
   if (exists) {

@@ -124,7 +124,7 @@ console.log("## renderer, pure: tool and command wording, empty report")
 {
   const core = await import(`${APEX}/core/guard.ts`)
   const empty = new core.GuardReport(500)
-  const person = guard.renderGuardReport(bare, empty, {}, guard.REPORT_LABELS_PERSON)
+  const person = guard.renderGuardReport(bare, empty, {}, guard.reportLabelsPerson())
   check("the command's report is in English with the apex tag", person.includes("[apex · guard] mode=") && person.includes("no decisions recorded yet"))
   const en = guard.renderGuardReport(bare, empty, {}, guard.REPORT_LABELS_EN)
   check("empty report in English", en.includes("no decisions recorded yet"))

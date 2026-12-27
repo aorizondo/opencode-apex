@@ -25,12 +25,11 @@ const check = (name: string, ok: boolean, detail?: unknown) => {
 }
 
 const parse = (raw: Record<string, unknown>) => apexConfigSchema.parse(raw)
-const credOf = (config: any, enabled = true) => ({ ...config.cred, enabled })
 
 console.log("\n1. Por defecto")
 {
   const config = parse({})
-  const plan = planExtras(config.extras, credOf(config))
+  const plan = planExtras(config.extras)
   check("sin KDBX ni presets: nada que inyectar", Object.keys(plan.servers).length === 0, plan)
   check("sin avisos", plan.warnings.length === 0, plan.warnings)
   check("cred.group por defecto: credential-use", config.cred.group === "credential-use", config.cred.group)
@@ -40,15 +39,15 @@ console.log("\n1. Por defecto")
 console.log("\n2. credential-use ya no se inyecta")
 {
   const config = parse({ cred: { kdbx: { enabled: true, path: "~/vault/x.kdbx", password: "env:MY_KDBX_PW" } } })
-  const plan = planExtras(config.extras, credOf(config))
+  const plan = planExtras(config.extras)
   check("con cred.kdbx no aparece el servidor credential-use", plan.servers[CREDENTIAL_USE_SERVER] === undefined, plan.servers)
   const legacy = parse({ extras: { credentialUse: { enabled: true } } })
-  const alone = planExtras(legacy.extras, credOf(legacy))
-  check("extras.credentialUse.enabled: no inyecta y avisa de que se retira", alone.servers[CREDENTIAL_USE_SERVER] === undefined && alone.warnings.some((w: string) => /no longer used/.test(w)), alone.warnings)
+  const alone = planExtras(legacy.extras)
+  check("extras.credentialUse.enabled: no inyecta; el aviso lo da la carga de la config (retired-keys)", alone.servers[CREDENTIAL_USE_SERVER] === undefined && alone.warnings.length === 0, alone.warnings)
   const auto = parse({ cred: { kdbx: { enabled: true } } })
-  check("auto con cred.kdbx: no inyecta", planExtras(auto.extras, credOf(auto)).servers[CREDENTIAL_USE_SERVER] === undefined)
+  check("auto con cred.kdbx: no inyecta", planExtras(auto.extras).servers[CREDENTIAL_USE_SERVER] === undefined)
   const userEntry = parse({ extras: { mcp: { [CREDENTIAL_USE_SERVER]: { type: "local", command: ["npx", "-y", "credential-use-mcp@0"] } } } })
-  const withUser = planExtras(userEntry.extras, credOf(userEntry))
+  const withUser = planExtras(userEntry.extras)
   check("una entrada credential-use del usuario NO se inyecta y avisa por qué", withUser.servers[CREDENTIAL_USE_SERVER] === undefined && withUser.warnings.some((w: string) => /is not injected/.test(w)), withUser.warnings)
   check("M6: con extras apagado, una entrada credential-use en la config de apex bloquea las escrituras", (credentialUseWriteRefusal({ configured: true }) ?? "").includes("refuses to write"))
   check("M6: sin entrada, la escritura sigue permitida", credentialUseWriteRefusal({ configured: false }) === null)
@@ -89,11 +88,11 @@ console.log("\n4. ast-grep y servidores propios")
       },
     },
   })
-  const plan = planExtras(config.extras, credOf(config))
+  const plan = planExtras(config.extras)
   check("mcp.<nombre> se pasa tal cual (claves extra incluidas)", (plan.servers.docs as any)?.url === "https://mcp.example.com/mcp" && (plan.servers.docs as any)?.headers?.a === "b", plan.servers.docs)
   check("mcp.<nombre> sustituye al preset del mismo nombre, con aviso", JSON.stringify(plan.servers[AST_GREP_SERVER]?.command) === '["my-ast-grep"]' && plan.warnings.length === 1, plan)
 
-  const preset = planExtras(parse({ extras: { astGrep: { enabled: true, root: "~/src" } } }).extras, null)
+  const preset = planExtras(parse({ extras: { astGrep: { enabled: true, root: "~/src" } } }).extras)
   const server = preset.servers[AST_GREP_SERVER]
   check("preset ast-grep: npx ast-grep-edit-mcp@0", JSON.stringify(server?.command) === JSON.stringify(["npx", "-y", "ast-grep-edit-mcp@0"]), server)
   check("root → AST_GREP_ROOT expandido", server?.environment?.AST_GREP_ROOT?.endsWith("/src") === true, server?.environment)
@@ -118,7 +117,7 @@ console.log("\n5. register: inyecta con ctx.mcp.transform, respeta lo del usuari
           ),
       },
     }
-    await Effect.runPromise(Effect.scoped(register(ctx, { extras: config.extras, cred: credOf(config) }) as Effect.Effect<void, never, Scope.Scope>))
+    await Effect.runPromise(Effect.scoped(register(ctx, { extras: config.extras }) as Effect.Effect<void, never, Scope.Scope>))
     return servers
   }
   resetCredentialUseSeenForTest()
@@ -128,7 +127,7 @@ console.log("\n5. register: inyecta con ctx.mcp.transform, respeta lo del usuari
   await runWith({ [CREDENTIAL_USE_SERVER]: { type: "local", command: ["mine"] } })
   check("una entrada credential-use en OpenCode bloquea las escrituras de apex", (credentialUseWriteRefusal() ?? "").includes("refuses to write"))
   resetCredentialUseSeenForTest()
-  const noTransform = await Effect.runPromise(Effect.scoped(register({} as any, { extras: config.extras, cred: credOf(config) }) as Effect.Effect<void, never, Scope.Scope>)).then(() => true, () => false)
+  const noTransform = await Effect.runPromise(Effect.scoped(register({} as any, { extras: config.extras }) as Effect.Effect<void, never, Scope.Scope>)).then(() => true, () => false)
   check("OpenCode sin ctx.mcp.transform: avisa y sigue", noTransform)
 }
 

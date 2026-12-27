@@ -8,7 +8,7 @@
 import { readFileSync } from "node:fs"
 import { MAX_CALL_MS } from "../daemon/call"
 import { createCallHandlers, HEADLESS_MAX_MS, WINDOW_GONE_MS, type SessionPort } from "../core/wb-voice-call-rpc"
-import { createBrain, lastActiveSession, type Brain } from "../core/voice-call-brain"
+import { createButler, lastActiveSession, type Butler } from "../core/voice-call-butler"
 import type { CallDaemonPort } from "../core/voice-call-client"
 import type { CallSnapshot } from "../core/voice/call"
 import { endedUnlessActive, inCall, snapshotOf } from "../gui/call-model"
@@ -26,7 +26,7 @@ const check = (name: string, ok: boolean, detail?: unknown) => {
 }
 const snap = (phase: CallSnapshot["phase"], extra: Partial<CallSnapshot> = {}): CallSnapshot => ({ phase, muted: false, elapsedMs: 1000, heard: "", said: "", model: "M", ...extra })
 
-function rig(options: { last?: { sessionID: string; directory: string; title: string } | null; brain?: boolean; resolveFails?: boolean; startDelay?: number } = {}) {
+function rig(options: { last?: { sessionID: string; directory: string; title: string } | null; butler?: boolean; resolveFails?: boolean; startDelay?: number } = {}) {
   let clock = 0
   const posts: Array<{ action: string; body: Record<string, unknown> }> = []
   let phase: CallSnapshot["phase"] = "connecting"
@@ -53,7 +53,7 @@ function rig(options: { last?: { sessionID: string; directory: string; title: st
     },
   }
   const session: SessionPort = { prompt: async () => true, messages: async () => ({ data: [] }) }
-  const brain = { turn: async () => null, resume: async () => null, done() {}, asks: async () => null, close() {} } as Brain
+  const butler = { turn: async () => null, resume: async () => null, done() {}, asks: async () => null, close() {} } as Butler
   const handlers = createCallHandlers({
     config: () => ({ enabled: true, call: { enabled: true, model: "openai/m" } }) as never,
     daemon,
@@ -65,8 +65,8 @@ function rig(options: { last?: { sessionID: string; directory: string; title: st
       await new Promise((r) => setTimeout(r, 0))
     },
     lastSession: async () => (options.last === undefined ? { sessionID: "ses_last", directory: "/proj", title: "Last one" } : options.last),
-    brainOn: () => options.brain === true,
-    ...(options.brain ? { brain: (origin: { sessionID: string; directory: string }) => (origins.push(origin), brain) } : {}),
+    butlerOn: () => options.butler === true,
+    ...(options.butler ? { butler: (origin: { sessionID: string; directory: string }) => (origins.push(origin), butler) } : {}),
     changed: () => void changed.push("changed"),
     shared: {},
   })
@@ -166,22 +166,22 @@ console.log("which session")
 
 console.log("no session at all")
 {
-  const withBrain = rig({ last: null, brain: true })
-  withBrain.setPhase("listening")
-  const reply = await call(withBrain, "call.toggle", {})
-  check("with a brain the call starts anyway, no session id in the reply", reply.ok === true && reply.action === "started" && !("sessionID" in reply), reply)
-  check("the brain opens with no origin session", withBrain.origins.length === 1 && withBrain.origins[0]!.sessionID === "")
-  check("the state carries an empty session", (await call(withBrain, "call.state")).sessionID === "")
-  await call(withBrain, "call.stop")
-  const without = rig({ last: null, brain: false })
+  const withButler = rig({ last: null, butler: true })
+  withButler.setPhase("listening")
+  const reply = await call(withButler, "call.toggle", {})
+  check("with a butler the call starts anyway, no session id in the reply", reply.ok === true && reply.action === "started" && !("sessionID" in reply), reply)
+  check("the butler opens with no origin session", withButler.origins.length === 1 && withButler.origins[0]!.sessionID === "")
+  check("the state carries an empty session", (await call(withButler, "call.state")).sessionID === "")
+  await call(withButler, "call.stop")
+  const without = rig({ last: null, butler: false })
   const refused = await call(without, "call.toggle", {})
-  check("without a brain and without a session: a clear error, nothing started", refused.code === "no-session" && /no session/i.test(String(refused.error)) && without.posts.length === 0, refused)
-  // The brain itself with no origin: it reads nothing about it and the opening says so.
+  check("without a butler and without a session: a clear error, nothing started", refused.code === "no-session" && /no session/i.test(String(refused.error)) && without.posts.length === 0, refused)
+  // The butler itself with no origin: it reads nothing about it and the opening says so.
   const asked: string[] = []
   let infoCalls = 0
-  const brain = createBrain({
+  const butler = createButler({
     server: {
-      open: async () => "ses_brain",
+      open: async () => "ses_butler",
       prompt: async (_s: string, text: string) => (asked.push(text), true),
       messages: async () => ({ data: [{ type: "user", text: asked.at(-1), time: { created: 1 } }, { type: "assistant", time: { created: 2 }, content: [{ type: "text", text: '{"say":""}' }] }, { type: "idle", time: { created: 3 } }] }),
       info: async () => (infoCalls++, null),
@@ -193,8 +193,8 @@ console.log("no session at all")
     now: Date.now,
     sleep: (ms) => new Promise((done) => setTimeout(done, Math.min(ms, 2))),
   }, { sessionID: "", directory: "" }, "en")
-  const turn = await brain.turn("send it to the other one", "", true).catch(() => null)
-  brain.close()
+  const turn = await butler.turn("send it to the other one", "", true).catch(() => null)
+  butler.close()
   check("the opening says there is no default session and still lists sessions and projects", asked[0]!.includes("no session open") && asked[0]!.includes("ses_x | Some | /x") && asked[0]!.includes("proj | /p") && !/^session: /m.test(asked[0]!), asked[0])
   check("nothing was read about an origin session", infoCalls === 0)
   void turn

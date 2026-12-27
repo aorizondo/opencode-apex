@@ -1,7 +1,7 @@
 /**
- * What the call's brain borrows from the rest of apex (2.4.30), process-wide like core/learn-reviewer.ts: the modules that
+ * What the call's butler borrows from the rest of apex (2.4.30), process-wide like core/learn-reviewer.ts: the modules that
  * own memory and the advisor register themselves when they start, so a module that is off leaves its hook empty and the
- * brain does without (core/voice-call-brain.ts).
+ * butler does without (core/voice-call-butler.ts).
  */
 
 import { getLearnReviewer, type Reviewer } from "./learn-reviewer.js"
@@ -14,7 +14,7 @@ export interface CallMemoryInput {
   readonly query: string
 }
 
-/** Text for the brain, bounded and already redacted. "" when there is nothing. */
+/** Text for the butler, bounded and already redacted. "" when there is nothing. */
 export type CallMemory = (input: CallMemoryInput) => string
 /** One question to the advisor of the call's origin session. */
 export type CallAdvisor = (sessionID: string, question: string) => Promise<{ readonly ok: true; readonly answer: string } | { readonly ok: false; readonly error: string }>

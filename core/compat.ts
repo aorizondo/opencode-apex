@@ -145,7 +145,16 @@ export function logOnce(key: string, level: "info" | "warn", text: string): void
 
 /** Una función queda apagada en este OpenCode: UNA línea de log por función y proceso, y el resto sigue. */
 export function featureOff(feature: string, reason: string): void {
+  failedFeatures().add(feature)
   logOnce(feature, "warn", `[apex] ${feature} is off: ${reason}`)
+}
+
+const FAILED_KEY = Symbol.for("apex.compat.failed.v1")
+
+/** Names of the features that turned themselves off (process-wide, like the log lines). Lets a report not count them as on. */
+export function failedFeatures(): Set<string> {
+  const holder = globalThis as Record<symbol, Set<string> | undefined>
+  return (holder[FAILED_KEY] ??= new Set())
 }
 
 /**

@@ -27,6 +27,8 @@ export const SESSION_CACHE_TTL_MS = 10 * 60 * 1000
 export interface SessionCache {
   /** Lugar de la sesión (null si no existe). Lanza si no se pudo consultar. */
   readonly resolve: (sessionID: string) => Promise<SessionLocation | null>
+  /** What is already known, without asking: undefined when it is not. */
+  readonly peek: (sessionID: string) => { readonly value: SessionLocation | null } | undefined
   readonly size: () => number
 }
 
@@ -36,6 +38,7 @@ export function createSessionCache(options: SessionCacheOptions): SessionCache {
   const ttlMs = options.ttlMs ?? SESSION_CACHE_TTL_MS
   // Map conserva el orden de inserción: re-insertar al usar da el orden LRU.
   const entries = new Map<string, { value: SessionLocation | null; at: number }>()
+  const inflight = new Map<string, Promise<SessionLocation | null>>()
 
   return {
     resolve: async (sessionID) => {
@@ -46,10 +49,25 @@ export function createSessionCache(options: SessionCacheOptions): SessionCache {
         return hit.value
       }
       if (hit) entries.delete(sessionID)
-      const value = await options.lookup(sessionID)
-      entries.set(sessionID, { value, at: now() })
-      while (entries.size > max) entries.delete(entries.keys().next().value as string)
-      return value
+      // Two askers at once share one query (a stream checking its session and the first events of it).
+      const running = inflight.get(sessionID)
+      if (running) return running
+      const query = (async () => {
+        try {
+          const value = await options.lookup(sessionID)
+          entries.set(sessionID, { value, at: now() })
+          while (entries.size > max) entries.delete(entries.keys().next().value as string)
+          return value
+        } finally {
+          inflight.delete(sessionID)
+        }
+      })()
+      inflight.set(sessionID, query)
+      return query
+    },
+    peek: (sessionID) => {
+      const hit = entries.get(sessionID)
+      return hit && now() - hit.at < ttlMs ? { value: hit.value } : undefined
     },
     size: () => entries.size,
   }

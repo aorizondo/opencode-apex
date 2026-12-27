@@ -1,5 +1,5 @@
 /**
- * `core/voice/speech.ts` — read-aloud and dictation through the models OpenCode lists (`voice.tts.model`, `voice.stt.model`).
+ * `core/voice/speech.ts` — read-aloud through the model OpenCode lists (`voice.tts.model`).
  *
  * apex holds no speech key: OpenCode resolves the provider's key for `POST /api/experimental/generate/speech`
  * (SpeechRequest in @opencode/schema generate.ts) and `.../generate/transcription`. The speech reply is the audio
@@ -44,10 +44,6 @@ export const SPEECH_GROWTH = 1.4
 export const GOOGLE_PCM_RATE = 24000
 /** The speech route, relative to the OpenCode server. */
 export const SPEECH_PATH = "/api/experimental/generate/speech"
-/** The transcription route. */
-export const TRANSCRIPTION_PATH = "/api/experimental/generate/transcription"
-/** One dictated clip: the model reads up to 24 s of audio (a self-hosted one may be slow). */
-export const TRANSCRIPTION_TIMEOUT_MS = 60_000
 
 export interface SpeechModelRef {
   providerID: string
@@ -89,22 +85,6 @@ export function speechBody(opts: SpeechBodyOptions): SpeechBody {
   if (opts.speed !== undefined) body.speed = opts.speed
   if (opts.instructions) body.instructions = opts.instructions
   if (opts.model.providerID !== "google") body.format = opts.format
-  return body
-}
-
-/** The JSON body of one transcription request (TranscriptionRequest in @opencode/schema generate.ts). */
-export interface TranscriptionBody {
-  model: SpeechModelRef
-  audio: { data: string; mime: string; name: string }
-  language?: string
-  prompt?: string
-}
-
-/** `wavBase64`: the clip as a WAV file, base64. `language`: an explicit code (es, en…), undefined for auto. Pure. */
-export function transcriptionBody(opts: { model: SpeechModelRef; wavBase64: string; language?: string; prompt?: string }): TranscriptionBody {
-  const body: TranscriptionBody = { model: { providerID: opts.model.providerID, id: opts.model.id }, audio: { data: opts.wavBase64, mime: "audio/wav", name: "dictation.wav" } }
-  if (opts.language) body.language = opts.language
-  if (opts.prompt) body.prompt = opts.prompt
   return body
 }
 
@@ -455,17 +435,16 @@ function cutHead(text: string, limit: number): [string, string] {
   return [text.slice(0, at).trim(), text.slice(at).trim()]
 }
 
-/** One model of the list (`voice.models`): a speech model (read-aloud) or a transcription model (dictation). */
+/** One model of the list (`voice.models`). */
 export interface SpeechModelOption {
   ref: string
   name: string
-  kind: "speech" | "transcription"
+  kind: "speech"
 }
 
 /**
- * The voice models of a `GET /api/model?types=speech&types=transcription` reply (`{ location, data: [...] }`, or a bare array).
- * Pure: entries without a provider or an ID are dropped; the ref is `providerID/id`, the form `voice.tts.model` and
- * `voice.stt.model` take.
+ * The voice models of a `GET /api/model?types=speech` reply (`{ location, data: [...] }`, or a bare array).
+ * Pure: entries without a provider or an ID are dropped; the ref is `providerID/id`, the form `voice.tts.model` takes.
  */
 export function speechModelsOf(body: unknown): SpeechModelOption[] {
   const list: unknown[] = Array.isArray(body)
@@ -477,11 +456,11 @@ export function speechModelsOf(body: unknown): SpeechModelOption[] {
   for (const item of list) {
     if (typeof item !== "object" || item === null) continue
     const entry = item as Record<string, unknown>
-    if (entry.type !== "speech" && entry.type !== "transcription") continue
+    if (entry.type !== "speech") continue
     if (typeof entry.providerID !== "string" || typeof entry.id !== "string") continue
     if (entry.providerID === "" || entry.id === "") continue
     const name = typeof entry.name === "string" && entry.name.trim() !== "" ? entry.name : entry.id
-    out.push({ ref: `${entry.providerID}/${entry.id}`, name, kind: entry.type })
+    out.push({ ref: `${entry.providerID}/${entry.id}`, name, kind: "speech" })
   }
   return out
 }
@@ -492,8 +471,6 @@ export interface SpeechPort {
   speak(body: SpeechBody, signal: AbortSignal): Promise<{ status: number; bytes: Uint8Array } | null>
   /** POST the speech route and hand the audio over as it arrives (streaming read-aloud). Absent: no streaming. `null`: not reachable. */
   stream?(body: SpeechBody, signal: AbortSignal): Promise<Upstream | null>
-  /** POST the transcription route for one clip. `null`: the OpenCode server is not reachable (or did not answer in time). */
-  transcribe(body: TranscriptionBody): Promise<{ status: number; body: unknown } | null>
-  /** GET the speech and transcription models. `null`: not reachable, or the server answered with an error. */
+  /** GET the speech models. `null`: not reachable, or the server answered with an error. */
   models(): Promise<unknown>
 }

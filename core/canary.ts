@@ -13,6 +13,10 @@ import { readdirSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { appendLine, LEDGER_VERSION, type CanaryLine, type Tokens } from "./metrics-ledger.js"
+import { personSay } from "./speaking.js"
+import { EN, ES } from "./text/swarm-text.js"
+
+const say = personSay(EN, ES)
 
 export const CANARY_DIR_NAME = "canary"
 /** Folder of the battery, in the repository root (shipped with the package). */
@@ -180,8 +184,6 @@ export async function runCanary(input: CanaryRunInput): Promise<{ runID: string;
 // /apex-swarm canary (for the person). Never starts anything.
 // ---------------------------------------------------------------------------
 
-const CANARY_USAGE = "Usage: /apex-swarm canary <provider/model#variant…> [confirm=yes]"
-
 /** Absolute path of scripts/canary.ts, resolved from the package root (works from any working directory). */
 const canaryScriptPath = (): string => join(dirname(fileURLToPath(import.meta.url)), "..", "scripts", "canary.ts")
 
@@ -192,10 +194,7 @@ const canaryScriptPath = (): string => join(dirname(fileURLToPath(import.meta.ur
 export function canaryCommand(args: readonly string[]): string {
   const confirm = args.includes("confirm=yes")
   const models = args.filter((arg) => arg !== "confirm=yes")
-  if (models.length === 0 || models.some((model) => model.includes("=") || !model.includes("/"))) return CANARY_USAGE
-  if (!confirm) return ["[apex · canary] Costs tokens: one run per task and model, each in an isolated OpenCode instance.", "Add confirm=yes to get the command."].join("\n")
-  return [
-    "[apex · canary] The plugin does not start instances: they run outside the live server.",
-    `From a terminal: bun ${canaryScriptPath()} --confirm ${models.join(" ")}`,
-  ].join("\n")
+  if (models.length === 0 || models.some((model) => model.includes("=") || !model.includes("/"))) return say("canaryUsage")
+  if (!confirm) return say("canaryCost")
+  return say("canaryRun", { command: `bun ${canaryScriptPath()} --confirm ${models.join(" ")}` })
 }

@@ -15,7 +15,7 @@
   // Strings cannot span lines: write line breaks as \n. Regex backslashes are
   // doubled: \\b.
   //
-  // TEMPLATES (events.subscriptions[].promptTemplateFile, advisor.promptTemplateFile):
+  // TEMPLATES (advisor.promptTemplateFile):
   //   relative paths only — to the project ("prompts/x.md") or to home ("~/x.md").
   //   Absolute paths and ../ escapes are rejected; a missing file is CREATED
   //   with the default template.
@@ -26,6 +26,14 @@
   // ${VAR:-} for an empty fallback.) {env:VAR} is OpenCode syntax and only
   // works inside opencode.json.
   // ==========================================================================
+
+  // --------------------------------------------------------------------------
+  // How much apex does on its own: "manual" (only shows), "supervised" (waits
+  // for your yes) or "unattended" (does it, undoable). Sets only the functions
+  // whose own key you did not write; it turns nothing on. Global or personal
+  // config only. Leave it out: nothing changes (docs/AUTONOMY.md).
+  // --------------------------------------------------------------------------
+  // "autonomy": "supervised",
 
   // --------------------------------------------------------------------------
   // Modules: turn each one on or off.
@@ -51,7 +59,7 @@
     "idleCompact": false,
     // Keeps the wiki in a git repo shared with other machines; needs "memorySync.repo" (docs/MEMORY-SYNC.md)
     "memorySync": false,
-    // RPC event ingestion: callbacks, webhooks, subscriptions (see "events" below)
+    // RPC event ingestion: callbacks, webhooks (see "events" below)
     "events": true,
     "advisor": true,
     // On by default since 2.0.1. guard.mode defaults to "enforce" since 2.1: with no rules of yours only the built-in advisor/librarian rules act
@@ -136,28 +144,8 @@
   // --------------------------------------------------------------------------
   // events — wake an agent from outside the conversation: callbacks, webhooks,
   // scheduled checks. An external process calls the OpenCode server's RPC
-  // endpoint; matching subscriptions deliver the event to a session.
-  // routing: "all" (fan-out to every matching subscription) | "first" (only the
-  //          highest priority one)
-  // Each subscription filters events and delivers them to a session. The text
-  // comes from promptTemplate (inline) or promptTemplateFile (wins).
-  // Placeholders: {{payload.field}}, {{source}}, {{type}}, {{eventID}}.
-  // agent:     switch the target session to this agent before delivering (optional).
-  // deliverAs: "synthetic" (default: no user turn; with resume it wakes the agent) |
-  //            "prompt" (a user prompt: starts a turn; apex_subscribe keeps this default).
-  // resume:    ONLY with deliverAs="synthetic". true → wakes the agent loop and
-  //            the model processes the message; false → passive, it waits for
-  //            the next turn (default false).
-  // sessionID:
-  //   - "" / null / missing → AUTO-BINDING to the active main session of THIS
-  //     project: the root session you work in. Never the advisor, the
-  //     tools.run runner, or subagent sessions (parentID).
-  //     When that session is deleted the subscription is UNBOUND; the next
-  //     main session binds it again.
-  //   - "ses_xxx"            → that session (if it does not exist, delivery fails and is logged).
-  // The examples below have "enabled": false.
-  // operator: equals | contains | matches | gt | lt | in | notIn | exists | notExists
-  // delivery: "queue" (waits its turn) | "steer" (injected into the running turn)
+  // endpoint, and OpenCode automations on the `apex` events wake the agent
+  // (docs/AUTOMATIONS.md).
   // --------------------------------------------------------------------------
   // --------------------------------------------------------------------------
   // cred — every secret of this KeePass file is redacted by exact value
@@ -213,13 +201,10 @@
     // Warn when a step is delegated while the steps it waits for are unfinished: warn | block | off
     "dependencies": "warn",
     // Note when an idle root session still has unfinished steps
-    "closeCheck": true,
-    // Plans of this many steps or more ask the prompt to register the list
-    "minSteps": 3
+    "closeCheck": true
   },
 
   "events": {
-    "routing": "all",
     // Everything enters through the server's RPC (POST /api/rpc/apex/<method>,
     // HTTP Basic auth). There is no listener of its own: OpenCode unloads plugins
     // after 60 min without activity, and an RPC call loads the project again.
@@ -244,34 +229,7 @@
       "deny": ["question", "subagent", "execute", "apex_*"],
       "agent": "build",
       "timeoutMs": 120000
-    },
-    "subscriptions": [
-      {
-        "sessionID": "",
-        "agent": "plan",
-        "filters": [
-          { "field": "type", "operator": "equals", "value": "ci.failed" },
-          // `in` compares exact values; for prefixes or wildcards use `matches` with a regex.
-          { "field": "payload.branch", "operator": "matches", "pattern": "^(main|release/.+)$" }
-        ],
-        "promptTemplate": "CI failed on {{payload.branch}} ({{payload.commit}}). Investigate and propose a fix.",
-        "promptTemplateFile": "prompts/ci-failure.md",
-        "deliverAs": "prompt",
-        "delivery": "queue",
-        "priority": 10,
-        "enabled": false
-      },
-      {
-        "sessionID": "",
-        "filters": [{ "field": "type", "operator": "matches", "pattern": "^deploy\\." }],
-        "promptTemplate": "Deploy detected: {{payload.env}}",
-        "deliverAs": "synthetic",
-        "resume": true,
-        "delivery": "steer",
-        "priority": 5,
-        "enabled": false
-      }
-    ]
+    }
   },
 
 

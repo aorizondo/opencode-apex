@@ -38,6 +38,11 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
 import type { CredClaimOutput, CredRequestEvent, CredRequestField } from "../rpc-ui.js"
 import type { FormDraft } from "./ui-forms.js"
+import { personSay, spoken } from "./speaking.js"
+import { EN, ES } from "./text/cred-text.js"
+import type { Locale } from "../gui/i18n.js"
+
+const say = personSay(EN, ES)
 
 export type CredField = {
   key: string
@@ -55,6 +60,8 @@ export type CredField = {
 export type CredNoReason = "no-ui" | "no-tunnel"
 
 export interface CredUiPort {
+  /** Runs `body`, which writes the question, in the language of whoever looks at that session (core/language.ts). */
+  speak?: <T>(sessionID: string, body: () => T) => T
   /** Ask the PERSON to type or confirm values. Never returns through the model; values go to the caller only. */
   requestEntry(input: {
     sessionID: string
@@ -89,6 +96,8 @@ export type CredPageStatus = "open" | "bound" | "verified" | "submitted" | "deli
 
 export interface CredPageInput {
   kind: "entry" | "show"
+  /** Language of the page (core/language.ts). */
+  locale?: Locale
   title: string
   /** Show: «nombre · campo» de cada valor. Nunca valores. */
   labels: string[]
@@ -155,6 +164,8 @@ export interface CredMobileOptions {
 }
 
 export interface CredUiOptions {
+  /** Runs `body` in the language of whoever looks at that session (core/language.ts). Default English. */
+  speak?: <T>(sessionID: string, body: () => T) => T
   /** With a UI in use on the session: how long no UI may claim before the mobile channel opens. Default 3 s. */
   fallbackMs?: number
   mobile?: Partial<CredMobileOptions>
@@ -328,21 +339,21 @@ function sameToken(expected: Buffer, given: unknown): boolean {
 
 /** Validates entry values. Errors name the field, never the value. */
 function checkEntry(fields: readonly CredField[], given: unknown): { values: Record<string, string> } | { error: string } {
-  if (!given || typeof given !== "object" || Array.isArray(given)) return { error: "fields must be an object" }
+  if (!given || typeof given !== "object" || Array.isArray(given)) return { error: say("fieldsObject") }
   const source = given as Record<string, unknown>
   const values: Record<string, string> = {}
   for (const field of fields) {
     const raw = source[field.key]
     if (raw === undefined) {
-      if (field.required) return { error: `missing field: ${field.key}` }
+      if (field.required) return { error: say("missingField", { field: field.key }) }
       values[field.key] = ""
       continue
     }
-    if (typeof raw !== "string") return { error: `field must be text: ${field.key}` }
-    if (raw.length > MAX_FIELD_LENGTH) return { error: `field too long: ${field.key}` }
-    if (field.required && raw.length === 0) return { error: `missing field: ${field.key}` }
-    if (raw.length > 0 && field.oneOf !== undefined && !field.oneOf.includes(raw)) return { error: `${field.key} must be one of: ${field.oneOf.join(", ")}` }
-    if (raw.length > 0 && field.minLength !== undefined && raw.length < field.minLength) return { error: `${field.key} must be at least ${field.minLength} characters` }
+    if (typeof raw !== "string") return { error: say("notText", { field: field.key }) }
+    if (raw.length > MAX_FIELD_LENGTH) return { error: say("tooLong", { field: field.key }) }
+    if (field.required && raw.length === 0) return { error: say("missingField", { field: field.key }) }
+    if (raw.length > 0 && field.oneOf !== undefined && !field.oneOf.includes(raw)) return { error: say("oneOf", { field: field.key, list: field.oneOf.join(", ") }) }
+    if (raw.length > 0 && field.minLength !== undefined && raw.length < field.minLength) return { error: say("atLeast", { field: field.key, n: field.minLength }) }
     values[field.key] = raw
   }
   return { values }
@@ -367,14 +378,13 @@ function checkApproval(options: readonly Option[], given: unknown, writesCheckbo
 
 /** Título de la entrada, según sea alta o cambio. */
 function entryTitle(pending: Pending): string {
-  const verb = pending.head.mode === "edit" ? "Edit" : "Add"
-  return `${verb} credential: ${pending.head.name || "new"}`
+  return say(pending.head.mode === "edit" ? "editTitle" : "addTitle", { name: pending.head.name || say("newName") })
 }
 
 /** Formulario móvil de una aprobación: una elección (la negativa primero, sin valor por defecto) y, si se pide, `writes`. */
 function approvalDraft(pending: Pending): FormDraft {
   return {
-    title: pending.head.title ?? "Credential approval",
+    title: pending.head.title ?? say("approval"),
     metadata: { apex: "cred", requestID: pending.requestID, kind: "approve" },
     fields: [
       {
@@ -387,7 +397,7 @@ function approvalDraft(pending: Pending): FormDraft {
         options: pending.options.map((option) => ({ value: option.id, label: option.label })),
       },
       ...(pending.writesCheckbox
-        ? [{ key: "writes", type: "boolean" as const, title: "Allow writes (POST, PUT, PATCH, DELETE)", default: false }]
+        ? [{ key: "writes", type: "boolean" as const, title: say("allowWrites"), default: false }]
         : []),
     ],
   }
@@ -399,18 +409,18 @@ function approvalDraft(pending: Pending): FormDraft {
  */
 function mobileDraft(pending: Pending, url: string, again = false): FormDraft {
   return {
-    title: again ? "Save on the page first" : pending.kind === "show" ? "Show credential values on your phone" : `${entryTitle(pending)} on your phone`,
+    title: again ? say("saveFirst") : pending.kind === "show" ? say("showOnPhone") : say("onPhone", { title: entryTitle(pending) }),
     metadata: { apex: "cred", requestID: pending.requestID, kind: pending.kind },
-    fields: [{ key: "page", type: "external", url, title: "Open the secure page" }],
+    fields: [{ key: "page", type: "external", url, title: say("openPage") }],
   }
 }
 
 /** Texto del aviso inicial (sin código): el push que la sonda de dispositivo espera. Nada más (ni nombre, ni enlace). */
-const NOTICE_BODY = "apex: a credential request is waiting in OpenCode"
+const noticeBody = (): string => say("noticeRequest")
 
 /** Texto del push con el código: el código y nada más (ni nombre, ni enlace, ni valor). */
 function pushBodyOf(pending: Pending, code: string): string {
-  return pending.kind === "show" ? `apex: code ${code} to show the credential values` : `apex: code ${code} for the secure credential page`
+  return say(pending.kind === "show" ? "codeShow" : "codePage", { code })
 }
 
 
@@ -422,6 +432,7 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
     mode: options.mobile?.mode ?? "fallback",
     showSeconds: options.mobile?.showSeconds ?? SHOW_SECONDS,
   }
+  const speak = options.speak ?? (<T>(_sessionID: string, body: () => T): T => body())
   const pendings = new Map<string, Pending>()
   let deps: CredUiDeps | undefined
   const pagesOf = (): CredPagePort | undefined => deps?.pages ?? options.pages
@@ -493,7 +504,7 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
         const formID = pending.formID
         track(
           Promise.resolve()
-            .then(() => current.cancelForm({ sessionID: pending.sessionID, directory: pending.directory, formID, message: "apex: request settled elsewhere" }))
+            .then(() => current.cancelForm({ sessionID: pending.sessionID, directory: pending.directory, formID, message: speak(pending.sessionID, () => say("elsewhere")) }))
             .catch(() => undefined),
         )
       }
@@ -587,7 +598,7 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
         if (pending.settled) return
         // No values yet (a failed call): the next step asks again.
         if (!given) return
-        const checked = checkEntry(pending.fields, given)
+        const checked = speak(pending.sessionID, () => checkEntry(pending.fields, given))
         if ("error" in checked) {
           finish(pending, { status: "cancelled" })
           return
@@ -634,7 +645,7 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
     const current = deps
     if (!current?.notify || pending.code === undefined) return
     pending.codeNotice = current
-      .notify({ requestID: pending.requestID, sessionID: pending.sessionID, body: pushBodyOf(pending, pending.code), attention: true, part: "code" })
+      .notify({ requestID: pending.requestID, sessionID: pending.sessionID, body: speak(pending.sessionID, () => pushBodyOf(pending, pending.code!)), attention: true, part: "code" })
       .catch(() => false)
   }
 
@@ -649,13 +660,13 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
     pending.opening = true
     let formID: string | null = null
     try {
-      formID = await current.openForm({ sessionID: pending.sessionID, directory: pending.directory, draft: mobileDraft(pending, url, true) })
+      formID = await current.openForm({ sessionID: pending.sessionID, directory: pending.directory, draft: speak(pending.sessionID, () => mobileDraft(pending, url, true)) })
     } catch {
       formID = null
     }
     pending.opening = false
     if (pending.settled) {
-      if (formID) void Promise.resolve().then(() => current.cancelForm({ sessionID: pending.sessionID, directory: pending.directory, formID: formID as string, message: "apex: request settled elsewhere" })).catch(() => undefined)
+      if (formID) void Promise.resolve().then(() => current.cancelForm({ sessionID: pending.sessionID, directory: pending.directory, formID: formID as string, message: speak(pending.sessionID, () => say("elsewhere")) })).catch(() => undefined)
       return
     }
     if (!formID) {
@@ -688,17 +699,17 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
     let formID: string | null = null
     try {
       if (pending.kind === "approve") {
-        formID = await current.openForm({ sessionID: pending.sessionID, directory: pending.directory, draft: approvalDraft(pending) })
+        formID = await current.openForm({ sessionID: pending.sessionID, directory: pending.directory, draft: speak(pending.sessionID, () => approvalDraft(pending)) })
         if (pending.settled) {
           pending.opening = false
-          if (formID) void Promise.resolve().then(() => current.cancelForm({ sessionID: pending.sessionID, directory: pending.directory, formID: formID as string, message: "apex: request settled elsewhere" })).catch(() => undefined)
+          if (formID) void Promise.resolve().then(() => current.cancelForm({ sessionID: pending.sessionID, directory: pending.directory, formID: formID as string, message: speak(pending.sessionID, () => say("elsewhere")) })).catch(() => undefined)
           return
         }
         if (formID) {
           pending.formID = formID
           pending.opening = false
           if (current.notify) {
-            pending.notice = current.notify({ requestID: pending.requestID, sessionID: pending.sessionID, body: "apex: a credential approval is waiting in OpenCode", attention: false }).catch(() => false)
+            pending.notice = current.notify({ requestID: pending.requestID, sessionID: pending.sessionID, body: speak(pending.sessionID, () => say("noticeApproval")), attention: false }).catch(() => false)
           }
           return
         }
@@ -709,7 +720,8 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
         }
         const created = await pages.create({
           kind: pending.kind,
-          title: pending.kind === "show" ? "Show credential values" : entryTitle(pending),
+          title: speak(pending.sessionID, () => (pending.kind === "show" ? say("showTitle") : entryTitle(pending))),
+          locale: speak(pending.sessionID, spoken),
           labels: pending.items.map((item) => `${item.name} · ${item.field}`),
           fields: pending.fields.map((field) => ({
             key: field.key,
@@ -743,7 +755,7 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
         pending.pageURL = created.url
         // El aviso inicial (sin código: la sonda de dispositivo). Sin dispositivo (o sin API) no hay canal: la página se cierra y nada se abre.
         // El código sale después, cuando la página se abre (pageStep).
-        const sent = current.notify ? current.notify({ requestID: pending.requestID, sessionID: pending.sessionID, body: NOTICE_BODY, attention: true }).catch(() => false) : Promise.resolve(false)
+        const sent = current.notify ? current.notify({ requestID: pending.requestID, sessionID: pending.sessionID, body: speak(pending.sessionID, noticeBody), attention: true }).catch(() => false) : Promise.resolve(false)
         pending.notice = sent
         const reached = await sent
         // Settled while the notice was in flight: finish() ran after pageID and notice were set, so it already closed the
@@ -756,7 +768,7 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
           mobileFailed(pending, "no-ui")
           return
         }
-        formID = await current.openForm({ sessionID: pending.sessionID, directory: pending.directory, draft: mobileDraft(pending, created.url) })
+        formID = await current.openForm({ sessionID: pending.sessionID, directory: pending.directory, draft: speak(pending.sessionID, () => mobileDraft(pending, created.url)) })
       }
     } catch {
       formID = null
@@ -764,7 +776,7 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
     pending.opening = false
     if (pending.settled) {
       // Settled while the form was being created: finish could not cancel it yet.
-      if (formID) void Promise.resolve().then(() => current.cancelForm({ sessionID: pending.sessionID, directory: pending.directory, formID: formID as string, message: "apex: request settled elsewhere" })).catch(() => undefined)
+      if (formID) void Promise.resolve().then(() => current.cancelForm({ sessionID: pending.sessionID, directory: pending.directory, formID: formID as string, message: speak(pending.sessionID, () => say("elsewhere")) })).catch(() => undefined)
       return
     }
     if (!formID) {
@@ -880,6 +892,7 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
   }
 
   const port: CredUiPort = {
+    speak,
     requestEntry(input) {
       return start<{ status: "submitted"; values: Record<string, string> } | { status: "cancelled" | "timeout"; reason?: CredNoReason }>(
         {
@@ -910,8 +923,8 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
           head: { name: input.items[0]?.name ?? "", reason: input.reason },
           items: input.items.map((item) => ({ name: item.name, field: item.field, value: item.value })),
           options: [
-            { id: "deny", label: "Deny" },
-            { id: "show", label: "Show the values" },
+            { id: "deny", label: speak(input.sessionID, () => say("deny")) },
+            { id: "show", label: speak(input.sessionID, () => say("show")) },
           ],
         },
         Number.isFinite(input.ttlMs) && input.ttlMs > 0 ? input.ttlMs : SHOW_TTL_MS,
@@ -974,7 +987,7 @@ export function createCredUi(options: CredUiOptions = {}): CredUi {
         if (!pending) return { status: "gone" }
         if (!pending.granted || !sameToken(pending.token, input.token)) return { status: "refused" }
         if (pending.kind === "entry") {
-          const checked = checkEntry(pending.fields, input.fields)
+          const checked = speak(pending.sessionID, () => checkEntry(pending.fields, input.fields))
           if ("error" in checked) return { status: "invalid", error: checked.error }
           finish(pending, { status: "submitted", values: checked.values })
           return { status: "accepted" }

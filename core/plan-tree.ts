@@ -98,8 +98,6 @@ export const REMINDER_DEFAULT = 6
 export const STALE_MS = 30 * 60_000
 
 export interface PlanConfig {
-  /** Con un plan de estos pasos o más, el agente registra la lista (lo usa el prompt). */
-  minSteps?: number
   /** Nota al quedar ociosa la raíz con pasos sin terminar. */
   closeCheck?: boolean
   /** Qué hacer al delegar un paso que espera a otros: avisar (por defecto), bloquear o nada. */

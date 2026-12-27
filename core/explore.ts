@@ -10,13 +10,6 @@
 
 import type { AttemptRef } from "./metrics-attempts.js"
 
-export interface ExploreConfig {
-  /** Off unless the person turns it on. */
-  readonly enabled?: boolean
-  /** Share of eligible attempts sent to an alternative candidate (0..1). */
-  readonly rate?: number
-}
-
 export interface ExploreDecision {
   explored: boolean
   /** Model to assign: the next candidate of the role when explored, else the requested one. */

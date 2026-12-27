@@ -7,7 +7,7 @@
  *
  * Ceilings (the highest mode a kind may be applied at, before the `workbench.autonomy` cap):
  *   memory → unattended (daily cap); route and prompt → unattended only with canary data and n ≥ 15 (METRICS §10),
- *   otherwise supervised; userFile, maintenance and hex (Hex vocabulary, core/hex-adapter.ts) → supervised, never higher.
+ *   otherwise supervised; userFile and maintenance → supervised, never higher.
  */
 
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs"
@@ -17,7 +17,7 @@ import { stateDirectory } from "./server-endpoint.js"
 import { MIN_CONCLUSION_N } from "./metrics-stats.js"
 import type { RouteFinding } from "./metrics-proposals.js"
 
-export const PROPOSAL_KINDS = ["memory", "route", "prompt", "userFile", "maintenance", "hex"] as const
+export const PROPOSAL_KINDS = ["memory", "route", "prompt", "userFile", "maintenance"] as const
 export type ProposalKind = (typeof PROPOSAL_KINDS)[number]
 
 /** `workbench.autonomy`. `manual` is viewer only. */
@@ -31,8 +31,6 @@ export const PROPOSAL_STATUSES = ["pending", "applied", "rejected", "reverted"] 
 export type ProposalStatus = (typeof PROPOSAL_STATUSES)[number]
 
 export const DAY_MS = 24 * 60 * 60 * 1000
-export const DEFAULT_WATCH_DAYS = 7
-export const DEFAULT_UNATTENDED_CAP = 3
 
 export interface WatchWindow {
   /** Epoch ms after which the change is kept without further checks. */
@@ -99,7 +97,7 @@ export function effectiveCeiling(proposal: Pick<Proposal, "ceiling">, autonomy: 
 /** Unattended applies made on the UTC day of `now`. */
 export function appliedTodayUnattended(all: readonly Proposal[], now: number): number {
   const start = Math.floor(now / DAY_MS) * DAY_MS
-  return all.filter((p) => p.kind !== "hex" && p.mode === "unattended" && p.appliedAt !== undefined && p.appliedAt >= start && p.appliedAt < start + DAY_MS).length
+  return all.filter((p) => p.mode === "unattended" && p.appliedAt !== undefined && p.appliedAt >= start && p.appliedAt < start + DAY_MS).length
 }
 
 export type ApplyDecision = { readonly ok: true; readonly mode: ApplyMode } | { readonly ok: false; readonly code: string; readonly reason: string }
@@ -186,7 +184,7 @@ export function workbenchDirectory(base: string = stateDirectory()): string {
   return join(base, "apex", "workbench")
 }
 
-/** Folds the log: the last line of each id wins. Unreadable lines are skipped. */
+/** Folds the log: the last line of each id wins. Unreadable lines, and kinds this version does not have, are skipped. */
 export function readProposals(dir: string): Proposal[] {
   let raw: string
   try {
@@ -199,7 +197,7 @@ export function readProposals(dir: string): Proposal[] {
     if (!line.trim()) continue
     try {
       const parsed = JSON.parse(line) as Proposal
-      if (typeof parsed.id === "string" && typeof parsed.kind === "string") byId.set(parsed.id, parsed)
+      if (typeof parsed.id === "string" && (PROPOSAL_KINDS as readonly unknown[]).includes(parsed.kind)) byId.set(parsed.id, parsed)
     } catch {
       // A torn line is skipped; the next write of that proposal repairs it.
     }

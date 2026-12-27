@@ -16,7 +16,7 @@ import { pluginLog } from "./plugin-log.js"
 import { applyTodos, parseTodos, summarizeTodos, todosOf } from "./plan-todo.js"
 
 export function registerPlanTools(env: PlanEnv): Effect.Effect<void, never, Scope.Scope> {
-  const { ctx, config, panel, deps, root, pendingPlanFile, drifts, driftOf } = env
+  const { ctx, config, root, pendingPlanFile, drifts, driftOf } = env
   // plan.checks (opt-in): the schemas below grow a `check` field only when it is on, so with it off the tool
   // definitions (part of the prompt) are byte for byte those of 2.4.11.
   const checks = config.checks === true

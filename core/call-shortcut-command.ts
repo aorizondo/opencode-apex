@@ -16,8 +16,13 @@ import { sayHidden } from "./hidden-messages.js"
 import type { FormDraft } from "./ui-forms.js"
 import { CHOICE_KEY } from "./ui-forms.js"
 import { createForm, getForm, serverJson } from "./ui-server.js"
+import { personSay } from "./speaking.js"
+import { EN, ES } from "./text/call-text.js"
+import { commandText, speaking } from "./language.js"
 
-const USAGE = `[apex · call shortcut] usage: /apex-call-shortcut install [keys] (default ${DEFAULT_KEYS}) | remove | status`
+const say = personSay(EN, ES)
+const tag = (text: string): string => say("tag", { text })
+
 
 export interface ShortcutDeps {
   readonly sys: Sys
@@ -42,18 +47,18 @@ export const realSys = (): Sys => ({
 /** The text of the command. Pure apart from the files and calls behind `deps`. */
 export async function runShortcutCommand(deps: ShortcutDeps, argument: string): Promise<string> {
   const [verb, ...rest] = argument.trim().split(/\s+/).filter(Boolean)
-  if (verb === "status" && rest.length === 0) return `[apex · call shortcut]\n${statusLines(deps.sys).join("\n")}`
-  if (verb === "remove" && rest.length === 0) return `[apex · call shortcut]\n${removeAll(deps.sys).join("\n")}`
-  if (verb !== "install") return USAGE
+  if (verb === "status" && rest.length === 0) return say("tagLines", { text: statusLines(deps.sys).join("\n") })
+  if (verb === "remove" && rest.length === 0) return say("tagLines", { text: removeAll(deps.sys).join("\n") })
+  if (verb !== "install") return tag(say("usage", { keys: DEFAULT_KEYS }))
   const plan = planInstall(deps.sys, rest.join("+").replace(/\++/g, "+") || DEFAULT_KEYS, deps.bin)
-  if (typeof plan === "string") return `[apex · call shortcut] ${plan}`
+  if (typeof plan === "string") return tag(plan)
   const shown = describePlan(plan)
-  if (plan.clash) return `[apex · call shortcut] nothing written.\n${shown}`
+  if (plan.clash) return tag(say("nothingWritten", { plan: shown }))
   // Desktops this does not drive have nothing to confirm: the steps are the answer.
-  if (plan.files.length === 0) return `[apex · call shortcut]\n${shown}`
-  await deps.show?.(`[apex · call shortcut] I will do this:\n${shown}`)
-  if (!(await deps.confirm(`Install the apex call shortcut ${plan.keys}?`))) return `[apex · call shortcut] nothing written (no confirmation).\n${shown}`
-  return `[apex · call shortcut]\n${applyPlan(deps.sys, plan).join("\n")}\nTry ${plan.keys}: it starts the call for your last active session, and hangs it up on the next press. \`/apex-call-shortcut status\` checks it.`
+  if (plan.files.length === 0) return say("tagLines", { text: shown })
+  await deps.show?.(tag(say("willDo", { plan: shown })))
+  if (!(await deps.confirm(say("confirm", { keys: plan.keys })))) return tag(say("notConfirmed", { plan: shown }))
+  return say("tagLines", { text: `${applyPlan(deps.sys, plan).join("\n")}\n${say("tryIt", { keys: plan.keys })}` })
 }
 
 const CONFIRM_MS = 5 * 60_000
@@ -63,18 +68,18 @@ export function registerCallShortcut(ctx: Plugin.Context, options: { directory: 
     yield* ctx.command.transform((editor) => {
       editor.add({
         name: "apex-call-shortcut",
-        description: `Set a global keyboard shortcut for the voice call [install [keys] | remove | status] (default ${DEFAULT_KEYS})`,
+        description: commandText(ctx, "apex-call-shortcut"),
         execute: (input) =>
           Effect.gen(function* () {
             const sessionID = String(input.sessionID)
-            const text = yield* Effect.promise(async () => {
+            const text = yield* Effect.promise(() => speaking(ctx, sessionID, async () => {
               try {
                 const bin = fileURLToPath(new URL("../bin/apex-call.mjs", import.meta.url))
                 return await runShortcutCommand({ sys: realSys(), bin, show: (line) => sayHidden(ctx, sessionID, line), confirm: (title) => confirmInForm(options.directory, sessionID, title) }, commandArgument(input.prompt, "apex-call-shortcut"))
               } catch (error) {
-                return `[apex · call shortcut] failed: ${String(error instanceof Error ? error.message : error)}`
+                return tag(say("failed", { error: String(error instanceof Error ? error.message : error) }))
               }
-            })
+            }))
             yield* Effect.promise(() => sayHidden(ctx, sessionID, text))
           }).pipe(Effect.catchCause((cause) => Effect.sync(() => console.error(`[apex.call-shortcut] command failed: ${String(cause)}`)))),
       })
@@ -87,7 +92,7 @@ async function confirmInForm(directory: string, sessionID: string, title: string
   const call = serverJson(directory)
   const draft: FormDraft = {
     title,
-    fields: [{ key: CHOICE_KEY, type: "string", title: "Write the files listed above?", required: true, custom: false, options: [{ value: "install", label: "Install" }, { value: "cancel", label: "Cancel" }], default: "cancel" }],
+    fields: [{ key: CHOICE_KEY, type: "string", title: say("confirmField"), required: true, custom: false, options: [{ value: "install", label: say("install") }, { value: "cancel", label: say("cancel") }], default: "cancel" }],
     metadata: { apex: "call-shortcut" },
   }
   const formID = await createForm(call, sessionID, draft)

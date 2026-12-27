@@ -97,7 +97,7 @@ process.env.XDG_STATE_HOME = state
 process.env.OPENCODE_SERVER_PASSWORD = "e2e-password"
 process.argv = [process.argv[0]!, "opencode", "serve", "--hostname", "127.0.0.1", "--port", String(route.port)]
 
-const cfg = (tts: Record<string, unknown>) => ({ enabled: true, stt: { lang: "auto" }, tts: { model: "fake/slow-tts", linked: false, stream: "auto", ...tts }, maxSeconds: 60 })
+const cfg = (tts: Record<string, unknown>) => ({ enabled: true, tts: { model: "fake/slow-tts", linked: false, stream: "auto", ...tts } })
 const handlersFor = (tts: Record<string, unknown>) => {
   const deps: VoiceDeps = { ...defaultVoiceDeps(() => cfg(tts) as unknown as ReturnType<VoiceDeps["config"]>), approve: async () => "once", redactor: () => (text: string) => text, streamLeadSeconds: 1 }
   return createVoiceHandlers(deps)

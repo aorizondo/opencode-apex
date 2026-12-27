@@ -52,6 +52,8 @@ import {
   type WebhookProvider,
 } from "./shared.js"
 import { createEventsServer, type EventsServer } from "./mcp.js"
+import { createBridge, type Bridge } from "./bridge.js"
+import { BRIDGE_PREFIX } from "./bridge-id.js"
 import { credRoute, CredProxies } from "./cred-proxy.js"
 import { CredPages, credPagesRoute } from "./cred-pages.js"
 import { CallbackError, CallbackStore, openStream, receiveCallback, type CallbackRecord } from "./callbacks.js"
@@ -411,7 +413,10 @@ function sweep(): void {
   credProxies.sweep(now)
   // Páginas caducadas fuera: su ruta del túnel desaparece con ellas.
   if (credPages.sweep() > 0) void syncRoutes()
+  // A location of OpenCode that has the apex bridge loaded holds an HTTP stream: while one is open, there is something to keep.
+  const bridgeBusy = (bridge?.connections() ?? 0) > 0 || (bridge?.streams() ?? 0) > 0
   const empty =
+    !bridgeBusy &&
     registry.tunnels.length === 0 &&
     registry.webhooks.length === 0 &&
     registry.panels.length === 0 &&
@@ -422,7 +427,7 @@ function sweep(): void {
     (events?.streams() ?? 0) === 0
   idleSince = empty ? (idleSince ?? now) : null
   // Inactivo de verdad: nada que mantener y nadie (plugin ni cliente MCP) ha llamado últimamente.
-  const quiet = Math.max(idleSince ?? now, lastControlAt, events?.lastRequestAt() ?? 0)
+  const quiet = Math.max(idleSince ?? now, lastControlAt, events?.lastRequestAt() ?? 0, bridge?.lastRequestAt() ?? 0)
   if (idleSince !== null && now - quiet >= IDLE_EXIT_MS) {
     log("idle: nothing to keep, exiting")
     void shutdown(0)
@@ -666,6 +671,7 @@ async function control(request: IncomingMessage, response: ServerResponse, token
       startedAt: info.startedAt,
       ports: { control: controlPort, hooks: hooksPort, callbacks: callbacksPort, credPages: credPagesPort, mcp: mcp?.port ?? null },
       mcp: { streams: events?.streams() ?? 0, error: mcpError },
+      bridge: bridge ? { ...bridge.stats(), ready: true } : { ready: false },
       callbacks: { count: callbacks.count(), streams: callbacks.streams() },
       proxies: credProxies.count(),
       credPages: credPages.count(),
@@ -681,15 +687,20 @@ async function control(request: IncomingMessage, response: ServerResponse, token
     const directory = String(body.directory ?? "")
     const target = body.target as ServerTarget | undefined
     if (!directory || !target?.baseUrl) throw new HttpError(400, "directory and target.baseUrl are required")
-    registry.servers[directory] = { baseUrl: target.baseUrl, password: target.password ?? null, updatedAt: Date.now() }
-    save()
+    const next = { baseUrl: target.baseUrl, password: target.password ?? null }
+    const known = registry.servers[directory]
+    // Every plugin load and tool call says where its server is: write the registry only when it changed.
+    if (!known || known.baseUrl !== next.baseUrl || JSON.stringify(known.password) !== JSON.stringify(next.password)) {
+      registry.servers[directory] = { ...next, updatedAt: Date.now() }
+      save()
+    } else registry.servers[directory] = { ...known, updatedAt: Date.now() }
     return send(response, 200, { ok: true })
   }
 
   // El plugin registra el servidor MCP en OpenCode con esto (URL por proyecto + token).
   if (url.pathname === "/v1/mcp" && method === "GET") {
     if (!mcp) throw new HttpError(503, mcpError ?? "MCP server not running")
-    return send(response, 200, { port: mcp.port, token: mcp.token })
+    return send(response, 200, { port: mcp.port, token: mcp.token, bridge: bridge !== null })
   }
 
   // events.ingest aceptado en un proyecto → a sus streams MCP (triggers de automations).
@@ -954,7 +965,42 @@ let closing = false
 let mcp: McpInfo | null = null
 let mcpServer: ReturnType<typeof Bun.serve> | null = null
 let events: EventsServer | null = null
+let bridge: Bridge | null = null
 let mcpError: string | null = null
+
+/** The bridge's root secret: made once (0600, `wx`, so two starts cannot disagree) and read from then on. */
+function bridgeKey(): string {
+  const read = (): string | null => {
+    try {
+      const key = (JSON.parse(readFileSync(paths.bridge, "utf8")) as { key?: unknown }).key
+      return typeof key === "string" && key.length >= 32 ? key : null
+    } catch {
+      return null
+    }
+  }
+  const known = read()
+  if (known) return known
+  try {
+    writeFileSync(paths.bridge, JSON.stringify({ key: randomToken(32) }), { mode: 0o600, flag: "wx" })
+  } catch {
+    // another start made it first, or the file is damaged: read decides below
+  }
+  const made = read()
+  if (made) return made
+  const key = randomToken(32)
+  writePrivate(paths.bridge, JSON.stringify({ key }))
+  return key
+}
+
+/** Basic auth for one OpenCode server: the newest registered target with that address (the password is read on every call). */
+function serverHeaders(server: string): Record<string, string> {
+  const wanted = server.replace(/\/+$/, "")
+  const target = Object.values(registry.servers)
+    .filter((entry) => entry.baseUrl.replace(/\/+$/, "") === wanted)
+    .sort((a, b) => b.updatedAt - a.updatedAt)[0]
+  const password = target ? readPassword(target) : null
+  return password ? { authorization: `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}` } : {}
+}
 
 /**
  * Servidor MCP Events. Puerto y token se reutilizan (mcp.json) para que la entrada MCP que
@@ -970,13 +1016,32 @@ function startMcp(): void {
   }
   const token = typeof stored.token === "string" && stored.token.length >= 32 ? stored.token : randomToken(24)
   events = createEventsServer({ version: VERSION, token })
+  try {
+    bridge = createBridge({
+      version: VERSION,
+      key: bridgeKey(),
+      callbacks,
+      headersFor: serverHeaders,
+      log: (message) => log(`bridge: ${message}`),
+      ...(process.env.APEX_BRIDGE_GRACE_MS ? { graceMs: Number(process.env.APEX_BRIDGE_GRACE_MS) } : {}),
+      ...(process.env.APEX_BRIDGE_HEARTBEAT_MS ? { heartbeatMs: Number(process.env.APEX_BRIDGE_HEARTBEAT_MS) } : {}),
+    })
+  } catch (error) {
+    bridge = null
+    log(`bridge: not started: ${String((error as Error).message ?? error)}`)
+  }
   const serve = (port: number) =>
     Bun.serve({
       hostname: "127.0.0.1",
       port,
       // Los streams de eventos son largos; los heartbeats los mantienen, no un timeout de inactividad.
       idleTimeout: 0,
-      fetch: (request) => events!.fetch(request),
+      fetch: (request) => {
+        // The one `apex` bridge for every project (daemon/bridge.ts) has its own prefix and its own per-project secret.
+        if (new URL(request.url).pathname.startsWith(BRIDGE_PREFIX))
+          return bridge ? bridge.fetch(request) : Response.json({ error: "bridge not running" }, { status: 503 })
+        return events!.fetch(request)
+      },
     })
   const preferred = Number.isInteger(stored.port) && stored.port! > 0 ? stored.port! : 0
   try {
@@ -1014,6 +1079,7 @@ async function shutdown(code: number): Promise<never> {
     callbacksServer?.close()
     credPagesServer?.close()
     await events?.close().catch(() => undefined)
+    await bridge?.close().catch(() => undefined)
     mcpServer?.stop(true)
     stopCall()
     save()
