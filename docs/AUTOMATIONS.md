@@ -41,7 +41,7 @@ There is one switch (`modules.automations`) and no tuning keys. The limits below
 
 | event | args | data |
 | --- | --- | --- |
-| `opencode.event` | `type` (required; exact name or glob), `sessionID` (optional; required for session globs), `includeAutomationTurns` (boolean, default false) | `{ type, data, dropped?, truncated? }` (redacted) |
+| `opencode.event` | `type` (required; exact name or glob), `sessionID` (optional; required for session globs, or `match.sessionID`), `project` (a folder or `"*"`), `match`, `includeAutomationTurns` (boolean, default false) | `{ type, data, project?, dropped?, truncated? }` (redacted) |
 | `apex.event` | `source`, `type` (both optional, exact) | `{ id, source, type?, payload, receivedAt, truncated? }`. `payload` is untrusted |
 | `callback.received` | `callback` (id or name) | `{ callback, name?, messageID, method, size, receivedAt, dropped? }`. Reference only: read the body with `apex_callback_read` |
 | `credentials.changed` | `action`, `name` | `{ action, name }` (public metadata only) |
@@ -53,42 +53,62 @@ There is one switch (`modules.automations`) and no tuning keys. The limits below
 see [EVENTS.md](EVENTS.md)) is published as one. A `code` action gets it as `input.event.data`; a `prompt` action gets it appended
 as untrusted data.
 
-### Events from another plugin
+### Any project, any plugin: `project` and `match`
 
-`opencode.event` passes any event of the project's bus, including the `rpc.*` events a plugin emits with `rpc.register(...).events.emit`. A plugin named `acme` that emits `build.done` shows up as `rpc.acme.build.done`, with the project it came from: an automation only gets the events of its own project, secrets in the data are hidden like in any other event, and an event that carries no project is dropped.
+`opencode.event` passes any event of the OpenCode bus, native or from a plugin. A plugin named `acme` that emits `build.done` with
+`rpc.register(...).events.emit` shows up as `rpc.acme.build.done`. Use the exact name or a glob (`rpc.acme.*`); there is no list of
+known types.
+
+| arg | meaning |
+| --- | --- |
+| `project` | not set: only this project's events. An absolute folder path: that project's. `"*"`: every project's. Works for every type |
+| `match` | optional equality on fields of the event's `data`: `{ "sessionID": "ses_...", "status": "done", "result.ok": true }` (dotted paths; strings, numbers, booleans) |
+
+With `project` set, the delivered data also carries `project`, the folder the event came from. OpenCode puts the project on every
+plugin event, so `project` is reliable; it does not put the session there, so a plugin event only has a session when the plugin
+writes one into `data`. Match it with `match`, or let a `code` action look at `input.event.data`.
+
+What stays: secrets in the data are hidden and fields that carry them are dropped; an event is cut at 16 KB (`truncated: true`); each
+stream has a rate limit and says how many events it skipped in `dropped`; an event is never discarded without a mark in the data or
+a line in the log of the `apex` server (stderr). The loop guard keeps an automation's own turn from triggering it again; set
+`includeAutomationTurns: true` to turn it off. The action can do anything OpenCode allows.
+
+**A plugin event continues a session.** Here the plugin writes the session it works for into `data.sessionID`:
 
 ```js
 return await tools.automation.create({
-  name: "acme-builds",
-  trigger: { type: "event", server: "apex", event: "opencode.event", args: { type: "rpc.acme.build.*" } },
-  action: { type: "code", code: "return { seen: true }" },
+  name: "continue-after-acme",
+  trigger: { type: "event", server: "apex", event: "opencode.event",
+    args: { type: "rpc.acme.build.done", project: "*", match: { sessionID: "ses_...", status: "done" } } },
+  action: { type: "prompt", prompt: "The build finished. Read the result and carry on.", to: { session: "ses_..." } },
 })
 ```
 
-Use the exact name, or a glob (`rpc.acme.*`). `rpc.*` alone matches every plugin's events, including apex's own `rpc.apex.ingested`.
+**A plugin event starts another session.** No `sessionID` needed; the prompt gets the event as data:
 
-### Waiting for a session of another project
+```js
+return await tools.automation.create({
+  name: "review-failed-builds",
+  trigger: { type: "event", server: "apex", event: "opencode.event", args: { type: "rpc.acme.build.failed" } },
+  action: { type: "prompt", prompt: "A build failed. Find out why and report.", to: { subagent: "build" } },
+})
+```
 
-`opencode.event` is limited to the project of the automation, with one exception: name **one session** and the **exact** end event, and
-that session's end reaches you even when it belongs to another project.
+**Waiting for a session of another project.** Name the project and the end event of that session:
 
 ```js
 return await tools.automation.create({
   name: "when-the-other-session-ends",
-  trigger: { type: "event", server: "apex", event: "opencode.event", args: { type: "session.execution.succeeded", sessionID: "ses_..." } },
+  trigger: { type: "event", server: "apex", event: "opencode.event",
+    args: { type: "session.execution.succeeded", sessionID: "ses_...", project: "/home/me/other-project" } },
   action: { type: "prompt", prompt: "That session finished. Read its result with the session tools." },
 })
 ```
 
-- The three types are `session.execution.succeeded`, `session.execution.failed` and `session.execution.interrupted`; a trigger takes one
-  type, so create one per result you care about.
-- For a session of another project the event carries only `{ sessionID, directory, result }`: no content, title or error text.
-  Read the session itself when you need more.
-- With a glob (`session.*`), without a `sessionID`, or with any other type, the event stays limited to the project.
-- A session that already ended is **not** replayed (the end event happens once). Look at its state first with the session tools; if it
-  is still running, create the automation.
-- If OpenCode does not know the `sessionID`, the stream ends with an error (`session … does not exist`) a moment after it opens.
-  The rate limit and the loop guard apply as for any event.
+- The end types are `session.execution.succeeded`, `.failed` and `.interrupted`; one type per trigger, so create one per result you want.
+- A session that already ended is **not** replayed: the end happens once. Look at its state first; if it still runs, create the automation.
+- If OpenCode does not know the `sessionID` of a stream that sets `project`, the stream ends with an error (`session … does not exist`) a moment after it opens.
+- The events of another project are delivered like your own (redacted, same size cap and rate limit). The guard against loops and the limit work as for any event.
 
 ### Choosing a turn-end event
 
