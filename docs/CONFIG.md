@@ -903,8 +903,8 @@ Both keys are **global config only** (sensitive): a mode change starts a local m
 | `events.tools.deny` | `["question","subagent","execute","apex_*"]` | array | Global | Tools that tools.run may never call. |
 | `events.tools.agent` | `"build"` | string | Global | The agent whose permissions apply to tools.run calls, unless a call names another one. |
 | `events.tools.timeoutMs` | `120000` | 0… | Global | Milliseconds one tools.run call may take before it is stopped; a call can set its own. |
-| `events.sources` | `["opencode","external"]` | array | Global | Which events the apex automations bridge passes on: opencode (OpenCode's own), external (webhooks, scripts, callbacks), plugins (events other plugins emit, off by default). A trigger that asks for a blocked kind gets an error that names this setting. Global config only. |
-| `events.bridge` | `"daemon"` | `daemon`, `process` | Global | Internal. daemon: one apex bridge in the daemon serves every project. process: one local process per project, as before 2.4.42 (also the fallback when the daemon cannot start). |
+| `events.sources` | `["opencode","external"]` | array | Global | Which events automations may use: opencode (OpenCode's own), external (webhooks, scripts, callbacks), plugins (other plugins', off by default). Global only. |
+| `events.bridge` | `"daemon"` | `daemon`, `process` | Global | Internal. daemon: one bridge in the daemon for every project. process: one local process per project, as before 2.4.42 (also the fallback). |
 
 ### Permission advisor and learning (`advisor`)
 

@@ -378,6 +378,8 @@ export const AUTOMATIONS_OFF_NOTICE =
 function personNotice(ctx: Plugin.Context): Effect.Effect<(text: string) => void, never, Scope.Scope> {
   return Effect.gen(function* () {
     const cell = noticeCell()
+    // A host or a test context without session hooks: the line still goes to the log.
+    if (typeof ctx.session?.hook === "function")
     yield* Effect.catchCause(
       ctx.session.hook("experimental.idle", (idle) =>
         Effect.promise(async () => {
