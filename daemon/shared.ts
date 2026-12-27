@@ -43,6 +43,8 @@ export interface DaemonPaths {
   readonly log: string
   /** { port, token } del servidor MCP Events — 0600; estable entre arranques (la config MCP de OpenCode lo apunta). */
   readonly mcp: string
+  /** { key } — 0600; the root secret of the `apex` MCP bridge (daemon/bridge.ts). Stable: every project entry derives from it. */
+  readonly bridge: string
 }
 
 export function daemonPaths(home = daemonHome()): DaemonPaths {
@@ -53,6 +55,7 @@ export function daemonPaths(home = daemonHome()): DaemonPaths {
     registry: join(home, "registry.json"),
     log: join(home, "daemon.log"),
     mcp: join(home, "mcp.json"),
+    bridge: join(home, "bridge.json"),
   }
 }
 
