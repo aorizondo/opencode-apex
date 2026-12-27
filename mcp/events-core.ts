@@ -56,6 +56,9 @@ export const TURN_END = new Set(["session.execution.succeeded", "session.executi
 export const AUTOMATION_MESSAGE_PREFIX = "msg_aut_"
 const TURN_CAP = 2000
 
+/** The three events that end a session's run: the only ones delivered for a session of ANOTHER project (and only to a stream that names it). */
+export const FINISH_TYPES: ReadonlySet<string> = new Set(["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"])
+
 const OBJECT = { type: "object", additionalProperties: true } as const
 
 export const EVENT_TYPES = [
@@ -65,7 +68,10 @@ export const EVENT_TYPES = [
       "Any OpenCode bus event of this project, native or plugin RPC (rpc.*). Args: type (exact, or glob " +
       "with *; globs never match *.delta, session.tool.progress, pty.*), sessionID (required for session globs), " +
       "includeAutomationTurns (boolean, default false: also deliver events of turns an automation started). " +
-      "Data: { type, data, dropped?, truncated? }, redacted; secret-bearing fields dropped.",
+      "Data: { type, data, dropped?, truncated? }, redacted; secret-bearing fields dropped. Exception: with sessionID and type exactly " +
+      "session.execution.succeeded, .failed or .interrupted, the end of that session is delivered even when the session belongs to another " +
+      "project, as { type, data: { sessionID, directory } } and nothing else (no content, title or error text). A session that already " +
+      "finished is not replayed: read its state instead.",
     delivery: ["push"],
     inputSchema: {
       type: "object",
@@ -298,6 +304,8 @@ interface Entry {
   readonly at: number
   /** Evento de un turno que inició una automation: solo para streams con includeAutomationTurns. */
   readonly automation: boolean
+  /** Fin de una sesión de otro proyecto: solo lo reciben los streams que la nombran con el tipo exacto. */
+  readonly foreign?: boolean
 }
 
 interface Pending {
@@ -313,6 +321,9 @@ interface Pending {
   /** Evento de sesión sin `location`: hay que localizar su sesión antes de entregarlo. */
   readonly needsLocation: boolean
   readonly marker: TurnMarker | null
+  /** Fin de sesión de OTRO proyecto, o de una sesión sin location que quizá lo sea: solo para streams que nombran esa sesión. */
+  readonly watched?: boolean
+  readonly foreign?: boolean
 }
 
 interface Stream {
@@ -323,6 +334,16 @@ interface Stream {
   readonly maxAgeMs?: number
   dropped: number
   cursor: number
+}
+
+function sessionOfData(data: Record<string, unknown>): string | undefined {
+  const inner = isRecord(data.data) ? data.data : {}
+  return typeof inner.sessionID === "string" ? inner.sessionID : undefined
+}
+
+/** ¿Este stream pide el fin de ESTA sesión, con el tipo exacto? (la única forma de recibir eventos de otro proyecto). */
+function watchesSession(stream: { name: string; args: Record<string, string | boolean> }, type: unknown, sessionID: string | undefined): boolean {
+  return stream.name === "opencode.event" && typeof type === "string" && FINISH_TYPES.has(type) && stream.args.type === type && sessionID !== undefined && stream.args.sessionID === sessionID
 }
 
 export function createEvents(options: EventsOptions): EventsServer {
@@ -374,13 +395,14 @@ export function createEvents(options: EventsOptions): EventsServer {
 
   const matches = (stream: Stream, entry: Entry): boolean => {
     if (stream.name !== entry.name) return false
+    if (entry.foreign) return watchesSession(stream, entry.data.type, sessionOfData(entry.data))
     if (entry.automation && stream.args.includeAutomationTurns !== true) return false
     return matchesArgs(entry.name, stream.args, entry.data)
   }
 
-  const publish = (name: EventName, data: Record<string, unknown>, at = now(), automation = false) => {
+  const publish = (name: EventName, data: Record<string, unknown>, at = now(), automation = false, foreign = false) => {
     seq++
-    const entry: Entry = { seq, name, data: gapPending ? { ...data, truncated: true } : data, at, automation }
+    const entry: Entry = { seq, name, data: gapPending ? { ...data, truncated: true } : data, at, automation, ...(foreign ? { foreign: true } : {}) }
     gapPending = false
     buffer.push(entry)
     if (buffer.length > bufferSize) buffer.shift()
@@ -404,30 +426,51 @@ export function createEvents(options: EventsOptions): EventsServer {
     return turns.get(sid) === "automation"
   }
 
-  /** ¿La sesión está en este proyecto? Fallo de consulta: no (se cuenta y se descarta). */
-  const belongsHere = async (sessionID: string): Promise<boolean> => {
-    if (!sessions) return false
+  /** Dónde está la sesión (null: no existe o no se pudo consultar; lo segundo se cuenta y se registra). */
+  const locate = async (sessionID: string): Promise<SessionLocation | null> => {
+    if (!sessions) return null
     try {
-      const location = await sessions.resolve(sessionID)
-      return location !== null && location.directory === options.directory && !location.workspaceID
+      return await sessions.resolve(sessionID)
     } catch (caught) {
       unresolved++
       log(`session ${sessionID} could not be located, its events are dropped: ${String((caught as Error)?.message ?? caught)}`)
-      return false
+      return null
     }
   }
+  const isHere = (location: SessionLocation | null): boolean => location !== null && location.directory === options.directory && !location.workspaceID
+  const watched = (type: string, sessionID: string): boolean => [...streams.values()].some((stream) => watchesSession(stream, type, sessionID))
+
+  const RESULT: Record<string, string> = { "session.execution.succeeded": "succeeded", "session.execution.failed": "failed", "session.execution.interrupted": "interrupted" }
+  /** The only thing a stream here learns of a session of another project: that it ended, how, and in which folder. */
+  const foreignItem = (item: Pending, directory: string): Pending => ({
+    ...item,
+    value: { sessionID: item.sessionID, directory, result: RESULT[item.type] },
+    needsLocation: false,
+    marker: null,
+    foreign: true,
+  })
 
   const runFlush = async () => {
     while (pending.length > 0) {
       const batch = pending.splice(0, BATCH_SIZE)
       const unknown = [...new Set(batch.filter((item) => item.needsLocation && item.sessionID).map((item) => item.sessionID as string))]
       const here = new Map<string, boolean>()
-      await Promise.all(unknown.map(async (sid) => here.set(sid, await belongsHere(sid))))
+      const where = new Map<string, SessionLocation | null>()
+      await Promise.all(unknown.map(async (sid) => {
+        const location = await locate(sid)
+        where.set(sid, location)
+        here.set(sid, isHere(location))
+      }))
       // En orden: el estado del turno avanza aunque el evento no se entregue.
       const kept: Array<{ item: Pending; automation: boolean }> = []
       for (const item of batch) {
         const automation = applyTurn(item)
-        if (item.needsLocation && here.get(item.sessionID as string) !== true) continue
+        if (item.needsLocation && here.get(item.sessionID as string) !== true) {
+          // A session of another project that a stream here names: only its end, only ids and folder (never the event's data).
+          const other = where.get(item.sessionID as string)
+          if (item.watched && other && item.sessionID && watched(item.type, item.sessionID)) kept.push({ item: foreignItem(item, other.directory), automation: false })
+          continue
+        }
         kept.push({ item, automation })
       }
       if (kept.length === 0) continue
@@ -450,7 +493,7 @@ export function createEvents(options: EventsOptions): EventsServer {
           item.name === "apex.event"
             ? { ...item.meta, payload: out.data, ...(truncated ? { truncated: true } : {}) }
             : { type: item.type, data: out.data, ...(truncated ? { truncated: true } : {}) }
-        publish(item.name, data, item.at, automation)
+        publish(item.name, data, item.at, automation, item.foreign === true)
       }
     }
   }
@@ -520,6 +563,21 @@ export function createEvents(options: EventsOptions): EventsServer {
       }
     }
 
+    // A stream that names one session by its end: if OpenCode says the session does not exist, the stream ends with an error
+    // (a failed lookup is not an error: the stream stays).
+    if (sessions && typeof stream.args.sessionID === "string" && typeof stream.args.type === "string" && FINISH_TYPES.has(stream.args.type)) {
+      const wanted = stream.args.sessionID
+      void sessions.resolve(wanted).then(
+        (location) => {
+          if (location !== null || streams.get(String(id)) !== stream) return
+          streams.delete(String(id))
+          options.onStreamsChanged?.(streams.size)
+          error(id, INVALID_PARAMS, `session ${wanted} does not exist`)
+        },
+        () => undefined,
+      )
+    }
+
     send({
       method: "notifications/events/active",
       params: {
@@ -585,9 +643,27 @@ export function createEvents(options: EventsOptions): EventsServer {
       // Un evento de sesión sin location no pasa por la lista de permitidos: se localiza su sesión.
       const hasLocation = isRecord(raw.location) && typeof raw.location.directory === "string"
       const needsLocation = !hasLocation && type.startsWith("session.")
+      const watchedHere = sessionID !== undefined && FINISH_TYPES.has(type) && watched(type, sessionID)
       if (needsLocation) {
         if (!sessionID) return
-      } else if (!isForProject({ type, location: raw.location }, options.directory)) return
+      } else if (!isForProject({ type, location: raw.location }, options.directory)) {
+        // The end of a session of another project, named by a stream here: ids and folder only.
+        const directory = isRecord(raw.location) && typeof raw.location.directory === "string" ? raw.location.directory : undefined
+        const workspace = isRecord(raw.location) && typeof raw.location.workspaceID === "string" && raw.location.workspaceID !== ""
+        if (watchedHere && directory !== undefined && !workspace) {
+          enqueue({
+            name: "opencode.event",
+            type,
+            value: { sessionID, directory, result: RESULT[type] },
+            meta: {},
+            sessionID,
+            needsLocation: false,
+            marker: null,
+            foreign: true,
+          })
+        }
+        return
+      }
       if (type.startsWith("credential.")) {
         const name = typeof data.name === "string" ? data.name : typeof data.id === "string" ? data.id : null
         publish("credentials.changed", { action: type.slice("credential.".length), name })
@@ -614,6 +690,7 @@ export function createEvents(options: EventsOptions): EventsServer {
         meta: {},
         ...(sessionID ? { sessionID } : {}),
         needsLocation,
+        ...(watchedHere ? { watched: true } : {}),
         marker: sessionID ? turnMarker(type, data) : null,
       })
     },

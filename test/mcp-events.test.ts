@@ -344,8 +344,8 @@ async function main() {
     }
     const h = harness({ lookup })
     const exec = (sid: string, type = "session.execution.succeeded") => ({ type, data: { sessionID: sid } })
-    stream(h.events, 80, "opencode.event", { type: "session.execution.succeeded", sessionID: "ses_here" })
     table = { ses_here: { directory: DIR }, ses_other: { directory: "/proj/b" }, ses_ws: { directory: DIR, workspaceID: "ws_1" } }
+    stream(h.events, 80, "opencode.event", { type: "session.execution.succeeded", sessionID: "ses_here" })
     h.events.ingestOpenCode(exec("ses_here"))
     await h.events.flush()
     check("sin location: se localiza y entrega", delivered(h.out).length === 1 && delivered(h.out)[0].data.data.sessionID === "ses_here", delivered(h.out))
@@ -567,6 +567,39 @@ async function main() {
     check("no llega a un glob de otro plugin", !notifications(h.out, "notifications/events/event").some((n: any) => n.params?._meta?.subscriptionId === 92 || n.params?.requestId === 92))
     check("el de otro proyecto y el que no trae location no llegan", got.every((p) => p.data.data?.id !== "b2" && p.data.data?.id !== "b3"), got.map((p) => p.data.data))
     check("el contenido pasa por la redacción de secretos", !JSON.stringify(got).includes(SECRET), JSON.stringify(got).slice(0, 200))
+  }
+
+  console.log("\n12c. El fin de UNA sesión de otro proyecto, nombrada por el stream: solo ids y carpeta")
+  {
+    const OTHER = "/proj/b"
+    const leak = "TITLE-OR-ERROR-LEAK"
+    const table: Record<string, any> = { ses_b: { directory: OTHER }, ses_b2: { directory: OTHER }, ses_here: { directory: DIR } }
+    const h = harness({ lookup: async (sid: string) => table[sid] ?? null })
+    stream(h.events, 100, "opencode.event", { type: "session.execution.failed", sessionID: "ses_b" })
+    stream(h.events, 101, "opencode.event", { type: "session.*", sessionID: "ses_b" })
+    stream(h.events, 102, "opencode.event", { type: "session.execution.succeeded", sessionID: "ses_b2" })
+    stream(h.events, 103, "opencode.event", { type: "session.execution.failed" })
+    // With location (the usual case) and without it (the feed omits it for session.execution.*)
+    const ended = (sid: string, type: string, withLocation: boolean) => ({ type, ...(withLocation ? { location: { directory: OTHER } } : {}), data: { sessionID: sid, error: leak, title: leak, messages: [leak] } })
+    h.events.ingestOpenCode(ended("ses_b", "session.execution.failed", true))
+    h.events.ingestOpenCode(ended("ses_b", "session.execution.succeeded", true))
+    h.events.ingestOpenCode({ type: "session.idle", location: { directory: OTHER }, data: { sessionID: "ses_b" } })
+    h.events.ingestOpenCode(ended("ses_b2", "session.execution.succeeded", false))
+    h.events.ingestOpenCode(ended("ses_b3", "session.execution.failed", true))
+    await h.events.flush()
+    const got = delivered(h.out)
+    const by = (id: number) => got.filter((p) => p._meta?.["io.modelcontextprotocol/subscriptionId"] === id)
+    check("llega el fin nombrado, con ids, carpeta y resultado", by(100).length === 1 && JSON.stringify(by(100)[0].data.data) === JSON.stringify({ sessionID: "ses_b", directory: OTHER, result: "failed" }), by(100))
+    check("sin location (se localiza): también llega", by(102).length === 1 && by(102)[0].data.data.directory === OTHER && by(102)[0].data.data.result === "succeeded", by(102))
+    check("nada de contenido, título ni error", !JSON.stringify(got).includes(leak))
+    check("un glob con sessionID NO recibe nada de otro proyecto", by(101).length === 0, by(101))
+    check("un stream sin sessionID tampoco", by(103).length === 0, by(103))
+    check("otro tipo de esa sesión, ni el fin de otra sesión no nombrada", got.length === 2, got.map((p) => p.data.type))
+    const missing = harness({ lookup: async () => null })
+    stream(missing.events, 110, "opencode.event", { type: "session.execution.succeeded", sessionID: "ses_nope" })
+    await new Promise((r) => setTimeout(r, 5))
+    const errored = missing.out.find((m) => m.id === 110 && m.error)
+    check("sessionID inexistente: el stream termina con un error claro", /does not exist/.test(errored?.error?.message ?? ""), missing.out)
   }
 
   console.log("\n13. Tipos de evento publicados")

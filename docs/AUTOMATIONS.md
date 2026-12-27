@@ -67,6 +67,29 @@ return await tools.automation.create({
 
 Use the exact name, or a glob (`rpc.acme.*`). `rpc.*` alone matches every plugin's events, including apex's own `rpc.apex.ingested`.
 
+### Waiting for a session of another project
+
+`opencode.event` is limited to the project of the automation, with one exception: name **one session** and the **exact** end event, and
+that session's end reaches you even when it belongs to another project.
+
+```js
+return await tools.automation.create({
+  name: "when-the-other-session-ends",
+  trigger: { type: "event", server: "apex", event: "opencode.event", args: { type: "session.execution.succeeded", sessionID: "ses_..." } },
+  action: { type: "prompt", prompt: "That session finished. Read its result with the session tools." },
+})
+```
+
+- The three types are `session.execution.succeeded`, `session.execution.failed` and `session.execution.interrupted`; a trigger takes one
+  type, so create one per result you care about.
+- For a session of another project the event carries only `{ sessionID, directory, result }`: no content, title or error text.
+  Read the session itself when you need more.
+- With a glob (`session.*`), without a `sessionID`, or with any other type, the event stays limited to the project.
+- A session that already ended is **not** replayed (the end event happens once). Look at its state first with the session tools; if it
+  is still running, create the automation.
+- If OpenCode does not know the `sessionID`, the stream ends with an error (`session … does not exist`) a moment after it opens.
+  The rate limit and the loop guard apply as for any event.
+
 ### Choosing a turn-end event
 
 OpenCode has no `session.idle` event. Two events mark the end of a reply:
