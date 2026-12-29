@@ -5,6 +5,11 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+### Live output: it no longer takes the keyboard or switches the command you read
+- **A new command no longer moves you.** The Desktop panel and the TUI page used to take the focus, select their own tab and show the command that just started, even when you were reading another panel or another command. Now with `shell.liveOutput.autoOpen` the panel comes up once per session: on screen when the side region is closed (in a narrow window, in the background), as a background tab when the region is open and our tab is not listed, never over another panel, and not again for that session after you close it in Desktop. The TUI adds it only when no other panel is open, without taking the focus.
+- **Follow newest** (`shell.liveOutput.follow`, on by default): while the panel is on screen, a command that starts becomes the one it shows. Picking an older command pauses it, and scrolling up pauses it until you are back at the bottom. The Desktop panel has a button for it (stored in the window, not in `opencode.json`), and the TUI has the key `t`; the settings change applies unless you changed the button in that window.
+- The shell list and the `shell.live` event carry `follow`. The decisions are pure functions in `gui/live-output-model.ts`, with tests in `test/wb-live-output-model.test.ts`.
+
 ## [2.4.42] — 2026-12-27
 
 ### Voice calls: the butler for one session or for all, the voice as an agent, a vocabulary, a spoken yes that reads many languages

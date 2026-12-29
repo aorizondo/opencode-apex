@@ -47,8 +47,9 @@ const SHELL_LIVE = {
     id: { type: STRING },
     change: { type: STRING, enum: ["started", "ended"] },
     autoOpen: { type: "boolean" },
+    follow: { type: "boolean" },
   },
-  required: ["rootID", "sessionID", "id", "change", "autoOpen"],
+  required: ["rootID", "sessionID", "id", "change", "autoOpen", "follow"],
   additionalProperties: false,
 }
 

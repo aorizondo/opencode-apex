@@ -730,7 +730,11 @@ export function register(
     }
     // Live output of shell commands (core/shell-live.ts): the commands of a session tree and their output, on request.
     // Events feed the list (a push: nothing runs while nobody looks). Not tied to the workbench switch.
-    const shellLive = createShellLive(ctx, { directory, autoOpen: () => workbench.config().shell?.liveOutput?.autoOpen === true })
+    const shellLive = createShellLive(ctx, {
+      directory,
+      autoOpen: () => workbench.config().shell?.liveOutput?.autoOpen === true,
+      follow: () => workbench.config().shell?.liveOutput?.follow !== false,
+    })
     let emitShellLive: (data: Record<string, unknown>) => void = () => undefined
     yield* ctx.event.subscribe({ types: ["shell.created", "shell.exited", "shell.deleted"] } as never).pipe(
       Stream.runForEach((event) => Effect.promise(() => shellLive.onEvent(event as never, (data) => emitShellLive(data as never)))),

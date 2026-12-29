@@ -197,6 +197,7 @@ const DESCRIPTIONS: Record<string, string> = {
   "idleCompact.maxSummariesPerDay": "Hold mode: most summaries prepared in a day. Each one costs a model call over the whole context; 0 prepares none.",
   "shell.unbuffer": "Adds PYTHONUNBUFFERED and GIT_FLUSH to shell commands so their output arrives sooner. A variable you already set wins.",
   "shell.liveOutput.autoOpen": "Opens the Live output view when a command starts in the session you are looking at.",
+  "shell.liveOutput.follow": "While the Live output view is on screen, a command that starts becomes the one it shows. Off: the command you picked stays.",
   "memorySync.repo": "Git address of the repository where your memory wiki is uploaded to share it between machines, without credentials in it. Required for memory sync.",
   "memorySync.branch": "Branch of the memory repository.",
   "memorySync.dir": "Folder of the repository that holds the wiki.",
