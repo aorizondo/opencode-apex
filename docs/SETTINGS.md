@@ -29,12 +29,13 @@ The last call resets the key to its default (the key is removed from the file).
 | Page element | What it does |
 | --- | --- |
 | Overview | Version, the file changes are written to (with a tick box to create it when no apex entry exists yet), the scope, how many settings differ from the default (with a switch that lists only those), warnings, and the modules as a grid of switches. |
+| Autonomy | How much apex does on its own: one level, and below it each function with its value in force and where it comes from ([AUTONOMY.md](AUTONOMY.md)). |
 | Scope | **Global** (all projects), **Project** (this repository's own config; shared with the team), **Personal** (your private file for this project). |
 | Groups | Agents and models, Swarm, Permissions and safety, Permission advisor, Secrets, Memory and learning, Compaction, Plan, Voice and calls, Automations and tools, Live output, Stuck sessions, Interface and workbench, Retired and rarely used. Each shows the common keys first and the rest under **Advanced**. |
 | Rows | A short title, one sentence of help, the technical key, the default when changed, where the value comes from, and marks for restart, read-only and retired. |
 | Search | Finds a key by title or help text and opens its group. |
 
-The page follows the window language (Spanish for `es…`, English otherwise). Every key is documented in [CONFIG.md](CONFIG.md#all-settings). Where each layer lives and how they merge: [CONFIG.md](CONFIG.md#where-apex-reads-settings-from).
+The page follows the window language (Spanish for `es…`, English otherwise; [LANGUAGE.md](LANGUAGE.md) says how to fix one). Every key is documented in [CONFIG.md](CONFIG.md#all-settings). Where each layer lives and how they merge: [CONFIG.md](CONFIG.md#where-apex-reads-settings-from).
 
 Warnings on the overview come from `settings.explain`: ignored keys, retired keys still set, repository settings that wait for your answer (`projectConfig.trust: "ask"`), an old `opencode-apex.jsonc`, and files changed since apex loaded.
 
@@ -46,7 +47,7 @@ Warnings on the overview come from `settings.explain`: ignored keys, retired key
 - **Secret keys take references only**: `redact.key`, `cred.kdbx.password`, `browser.headers`, `extras.mcp`, `extras.credentialUse.environment`, `extras.astGrep.environment` (and any key ending in `password`, `token` or `secret`). Write `env:NAME`, `{env:NAME}`, `${NAME}`, `file:PATH` or `{file:PATH}`, optionally after `Bearer `, `Basic ` or `Token `. A literal is refused (`literal-secret`). Values are never returned.
 - **When a change applies.** Saving `opencode.json` reloads apex by itself. The personal file and repository `apex.jsonc` files are not watched: run `opencode reload`. Two keys, `modules.redact` and `modules.endpoints`, need `opencode service restart`; closing the window is not enough.
 - The confirm step is a guard against a stray click, not a security boundary: anyone who holds the server password can call `settings.set` and `settings.confirm`.
-- Long JSON values (`events.subscriptions`, `memory.sources`, `swarm.agents`) are editable in the page but easier in the file.
+- Long JSON values (`memory.sources`, `swarm.agents`) are editable in the page but easier in the file.
 - The page cannot start a credential add or edit: those need the agent's session (see [CRED.md](CRED.md)).
 
 ## Reference: the RPC
@@ -56,7 +57,7 @@ All methods are in the `apex-ui` namespace. Replies are plain objects; failures 
 | Method | Input | Reply |
 | --- | --- | --- |
 | `settings.schema` | `{}` | `{ entries, sections, watcher, files }`. Each entry: `path`, `section`, `type`, `values?`, `min?`, `max?`, `default`, `sensitive`, `secret`, `requiresRestart`, `description`. |
-| `settings.get` | `{ scope? }` | `{ scope, target, deprecated, watcher, version, entries[] }`. An entry adds `value`, `origin`, `file`, `readOnly`, `readOnlyReason`, `ignoredFrom`. `target.refused` makes every row read-only. |
+| `settings.get` | `{ scope? }` | `{ scope, autonomy, target, deprecated, watcher, version, entries[] }`. `autonomy`: `{ level, functions[] }`, each function with its value in force, `source` (`own`, `general`, `default`), `origin` and `on` ([AUTONOMY.md](AUTONOMY.md)). An entry adds `value`, `origin`, `file`, `readOnly`, `readOnlyReason`, `ignoredFrom`; `origin` is `autonomy` when the general level gives the value. `target.refused` makes every row read-only. |
 | `settings.set` | `{ scope, createEntry?, changes: [{ path, key?, value }] }` | `{ status: "accepted" \| "pending", accepted, applies, pending }`. Free keys are validated and written after the reply. `value: null` resets. `key` edits one value of a record secret (a header, an environment variable). |
 | `settings.confirm` | `{ pendingID, nonce }` | `{ status: "accepted", changed, applies }`. The nonce is returned only by `settings.set`, works once and expires after 120 s. Five wrong nonces drop the change. |
 | `settings.cancel` | `{ pendingID }` | `{ status: "cancelled" }` |

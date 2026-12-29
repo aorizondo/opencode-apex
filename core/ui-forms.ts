@@ -14,6 +14,12 @@
  */
 
 import type { PlanState } from "../plan.js"
+import { personSay, phrase, sayN, speakIn } from "./speaking.js"
+import { EN, ES } from "./text/plan-text.js"
+import { EN as LEARN_EN, ES as LEARN_ES, FLAGS_ES } from "./text/learn-text.js"
+
+const say = personSay(EN, ES)
+const learn = personSay(LEARN_EN, LEARN_ES)
 
 export const PLAN_APPROVAL_KIND = "plan-approval" as const
 /** Formulario de /learn-pending: qué propuestas de aprendizaje se aprueban (learn.ts). */
@@ -209,17 +215,16 @@ export function planApprovalDraft(
 
   return {
     draft: {
-      title: truncate(`Approve plan: ${redact(plan.goal)}`, 120),
+      title: truncate(say("formTitle", { goal: redact(plan.goal) }), 120),
       fields: [
         {
           key: PLAN_STEPS_KEY,
           type: "multiselect",
-          title: "Steps to run",
-          description:
-            "Uncheck steps to skip them; the rest run as planned. To skip all, check only None.",
+          title: say("steps"),
+          description: say("stepsHelp"),
           required: true,
           minItems: 1,
-          options: [...options, { value: NONE_OPTION_VALUE, label: "None (skip all)" }],
+          options: [...options, { value: NONE_OPTION_VALUE, label: say("skipAll") }],
           default: options.map((option) => option.value),
         },
       ],
@@ -266,21 +271,21 @@ export function settlementText(settlement: Settlement): string {
     case "applied": {
       const kept = settlement.keep.length
       const total = kept + settlement.skip.length
-      if (kept === 0) return `[apex · plan] Skipped all ${total} pending steps (${settlement.skip.join(", ")}). Nothing runs.`
-      const skipped = settlement.skip.length > 0 ? ` Skipped: ${settlement.skip.join(", ")}.` : ""
-      return `[apex · plan] Approved ${kept} of ${total} pending steps.${skipped} Continue with the approved ones.`
+      if (kept === 0) return say("skippedAll", { total, ids: settlement.skip.join(", ") })
+      const skipped = settlement.skip.length > 0 ? say("skipped", { ids: settlement.skip.join(", ") }) : ""
+      return say("approved", { kept, total, skipped })
     }
     case "invalid":
-      return "[apex · plan] Form answer invalid; plan unchanged (/apex-plan)."
+      return say("invalid")
     case "inactive":
-      return "[apex · plan] Plan no longer active; answer changed nothing."
+      return say("inactive")
     case "cancelled":
-      return "[apex · plan] Approval form not answered; plan unchanged (/apex-plan)."
+      return say("cancelled")
   }
 }
 
-/** Same text for the model. */
-export const settlementModelText = settlementText
+/** Same text for the model: always English. */
+export const settlementModelText = (settlement: Settlement): string => speakIn("en", () => settlementText(settlement))
 
 /** Los formularios de la ficha que siguen sin contestar. */
 export function pendingForms(parcel: UiParcel | undefined): PendingForm[] {
@@ -389,30 +394,29 @@ export function learnApprovalDraft(
 ): { draft: FormDraft; offered: string[] } | null {
   if (offers.length === 0) return null
   const options: FormOption[] = offers.map((offer) => {
-    const action = offer.action ? `${offer.action}${offer.target ? ` → ${offer.target}` : ""}` : "no decision"
-    const warnings = offer.flags.length > 0 ? ` · ⚠ ${offer.flags.join(", ")}` : ""
+    const action = offer.action ? `${offer.action}${offer.target ? ` → ${offer.target}` : ""}` : learn("noDecision")
+    const warnings = offer.flags.length > 0 ? ` · ⚠ ${offer.flags.map((flag) => phrase(FLAGS_ES, flag)).join(", ")}` : ""
     return {
       value: offer.id,
       label: truncate(`[${offer.type}] ${redact(offer.title)}`, 120),
       // El cuerpo va en la descripción: la persona aprueba lo que lee, no solo el título (oracle, 3).
       description: truncate(
-        `${action} · ${offer.body ? `${truncate(redact(offer.body), 240)} · ` : ""}evidence: ${truncate(redact(offer.evidence), 120)}${warnings}`,
+        `${action} · ${offer.body ? `${truncate(redact(offer.body), 240)} · ` : ""}${learn("offerEvidence", { evidence: truncate(redact(offer.evidence), 120) })}${warnings}`,
         400,
       ),
     }
   })
   return {
     draft: {
-      title: truncate(`Learning: ${offers.length} proposal(s) to approve`, 120),
+      title: truncate(sayN(learn, "formTitle", offers.length), 120),
       fields: [
         {
           key: LEARN_APPROVE_KEY,
           type: "multiselect",
-          title: "Approve",
-          description:
-            "Check the ones to keep; unchecked ones are rejected. To reject all, check only None. Nothing is written without approval here.",
+          title: learn("formField"),
+          description: learn("formHelp"),
           required: false,
-          options: [...options, { value: NONE_OPTION_VALUE, label: "None (reject all)" }],
+          options: [...options, { value: NONE_OPTION_VALUE, label: learn("rejectAll") }],
         },
       ],
     },

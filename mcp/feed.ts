@@ -118,16 +118,71 @@ export function readDaemonControl(home: string): { port: number; token: string }
 }
 
 /**
- * Último `seq` de callbacks recibido. Vive fuera del bucle SSE: sobrevive a las reconexiones y a
- * las paradas de las conexiones (mcp/idle-streams.ts), y el daemon repite desde ahí.
+ * Los callbacks del daemon para los streams de este proceso. Una conexión SSE a la vez; `after` es desde dónde se pide.
+ * Cuando se abre un stream que va por detrás (`rewind`), la conexión se rehace desde su cursor: el daemon repite lo no leído y
+ * cada stream se salta lo que ya entregó (mcp/events-core.ts). Así no importa qué stream se abrió primero.
  */
-export function callbackCursor() {
+export function createCallbackFeed(options: {
+  readonly target: (after: number | null) => SseTarget | null
+  readonly onCallback: (data: Record<string, unknown>) => void
+  /** El contador del almacén del daemon, al conectar y antes de lo que repite. */
+  readonly onHead: (seq: number) => void
+  readonly log: (message: string) => void
+}) {
   let after: number | null = null
+  let head: number | null = null
+  let outer: AbortSignal | null = null
+  let inner: AbortController | null = null
+
+  const connect = (): Promise<void> => {
+    inner?.abort()
+    const mine = new AbortController()
+    inner = mine
+    if (outer?.aborted) mine.abort()
+    else outer?.addEventListener("abort", () => mine.abort(), { once: true, signal: mine.signal })
+    return runSse({
+      connect: () => options.target(after),
+      onData: (data) => {
+        if (mine.signal.aborted || !data || typeof data !== "object") return
+        const frame = data as Record<string, unknown>
+        if (typeof frame.callback !== "string") {
+          // `ready`: su `seq` es el del almacén, no el de un callback recibido, así que no mueve el cursor.
+          if (typeof frame.seq !== "number") return
+          head = frame.seq
+          options.onHead(head)
+          // Pedíamos desde un punto que el almacén no conoce (se rehízo): todo lo no leído, otra vez.
+          if (frame.truncated === true) {
+            after = null
+            void connect()
+          }
+          return
+        }
+        if (typeof frame.seq === "number") {
+          after = frame.seq
+          if (head !== null && frame.seq > head) head = frame.seq
+        }
+        options.onCallback(frame)
+      },
+      // Sin hueco: al reconectar, el daemon repite desde `after`.
+      onGap: () => undefined,
+      log: options.log,
+      signal: mine.signal,
+    })
+  }
+
   return {
     after: () => after,
-    observe: (frame: unknown) => {
-      if (frame && typeof frame === "object" && typeof (frame as { seq?: unknown }).seq === "number")
-        after = (frame as { seq: number }).seq
+    start: (signal: AbortSignal): Promise<void> => {
+      outer = signal
+      return connect()
+    },
+    /** Un stream necesita lo posterior a `from`; devuelve desde dónde lo tendrá. Sin conexión abierta, la próxima ya pide desde ahí. */
+    rewind: (from: number): number => {
+      const real = head !== null && from > head ? 0 : from
+      if (after === null || real >= after) return real
+      after = real
+      if (inner && !inner.signal.aborted && outer && !outer.aborted) void connect()
+      return real
     },
   }
 }

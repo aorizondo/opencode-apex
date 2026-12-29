@@ -16,7 +16,8 @@ first call to a tool that needs it, and at plugin load only when it already hold
 
 - `modules.endpoints: false` removes the tools and the automations bridge, and the plugin no longer launches the daemon.
 - `modules.automations: false` keeps the tools but drops the `apex` MCP server ([AUTOMATIONS.md](AUTOMATIONS.md)).
-- `apex_daemon({action:"stop"})` stops a running daemon. The next tool call starts it again.
+- `apex_daemon({action:"stop"})` stops a running daemon. While a project with the automations bridge is open it starts
+  again by itself in about 10 seconds; otherwise the next tool call starts it.
 
 ## Example
 
@@ -80,8 +81,10 @@ Every route or webhook takes `ttlMinutes`: omit it or use 0 for permanent. All s
   constant time, and only then calls `events.ingest` on loopback. The server password never leaves the machine.
 - Every 15 seconds the daemon removes expired routes and webhooks, with each secret file. This happens even with OpenCode closed.
 - A plugin with a newer version stops the old daemon and starts its own. The registry is kept.
-- The daemon also has a loopback MCP Events listener (token in `mcp.json`). OpenCode does not use it for automations: they run
-  through the stdio server described in [AUTOMATIONS.md](AUTOMATIONS.md), which only reads the daemon's callbacks.
+- The daemon also has a loopback MCP listener (port in `mcp.json`) that serves the `apex` MCP server of every project: events for
+  automations, and the plan and workbench views. Each project has its own secret, made from a key in `bridge.json` (0600). While a
+  project has an OpenCode location loaded, it holds a stream on this listener, and that keeps the daemon from exiting for idleness.
+  See [AUTOMATIONS.md](AUTOMATIONS.md).
 
 ```text
 Internet ─HTTPS─▶ OpenTunnel ─▶ apex daemon ─┬─ webhook listener (127.0.0.1) ── verify ──▶ events.ingest (local, Basic auth)
@@ -112,7 +115,7 @@ daemon restart ends them.
 
 The daemon inherits OpenCode's environment. `HTTPS_PROXY`, `NO_PROXY` and `OPENTUNNEL_CA_CERT` apply (OpenTunnel does not
 support a SOCKS proxy). `OPENTUNNEL_API` points the daemon at a self-hosted OpenTunnel server. After changing any of these, run
-`apex_daemon({action:"stop"})`; the next tool call starts the daemon with the new values.
+`apex_daemon({action:"stop"})`; the daemon starts again with the new values (by itself, or on the next tool call).
 
 ### Security
 

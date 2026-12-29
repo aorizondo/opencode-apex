@@ -10,6 +10,10 @@ import type { PanelBackend } from "./config.js"
 import { PlanSummary, matchPlan } from "./plan-store.js"
 import { PlanState, orderedSteps, readySteps } from "./plan-tree.js"
 import { ICONS, hasTree, waitSuffix } from "./plan-text.js"
+import { personSay, spoken } from "./speaking.js"
+import { EN, ES } from "./text/plan-text.js"
+
+const say = personSay(EN, ES)
 
 // ---------------------------------------------------------------------------
 // Enlace al panel del plan (/apex-plan, /apex-plan-approve). Opciones de ui.panel.backend (config.ts).
@@ -32,7 +36,7 @@ export const PANEL_LINK_TTL_MINUTES = 60
 
 /** Línea final de un comando: «Panel: <url>» si hay URL; el texto intacto si no. */
 export function appendPanelLine(text: string, url: string | null | undefined): string {
-  return url ? `${text}\nPanel: ${url}` : text
+  return url ? `${text}\n${say("panel", { url })}` : text
 }
 
 /**
@@ -66,16 +70,16 @@ export function renderPlanHtml(plan: PlanState): string {
   const ready = hasTree(plan) ? readySteps(plan) : []
   return [
     "<!doctype html>",
-    '<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
+    `<html lang="${spoken()}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">`,
     "<title>apex · plan</title>",
     "<style>body{font:15px/1.6 system-ui;max-width:700px;margin:2rem auto;padding:0 1rem;background:#111;color:#ddd}" +
       "h1{font-size:1.15rem}table{border-collapse:collapse;width:100%}td{padding:.4rem .6rem;border-top:1px solid #333;vertical-align:top}" +
       ".n{color:#999;font-size:.85rem}</style>",
     "</head><body>",
     `<h1>${goal}</h1>`,
-    `<p class="n">Version ${plan.version} · ${plan.active ? "active" : "closed"} · ${delivered}/${plan.steps.length} delivered</p>`,
+    `<p class="n">${say("version", { n: plan.version })} · ${say(plan.active ? "active" : "closed")} · ${say("delivered", { n: delivered, total: plan.steps.length })}</p>`,
     `<table>${rows.join("")}</table>`,
-    ...(ready.length ? [`<p class="n">Ready: ${ready.join(", ")}</p>`] : []),
+    ...(ready.length ? [`<p class="n">${say("ready", { ids: ready.join(", ") })}</p>`] : []),
     "</body></html>",
   ].join("\n")
 }
@@ -121,7 +125,7 @@ async function artifactCall(
 async function artifactLink(directory: string, rootID: string, plan: PlanState): Promise<string | null> {
   const goalLine = plan.goal.split("\n").find((line) => line.trim().length > 0)?.trim() ?? plan.goal
   const body = {
-    title: `Plan: ${goalLine}`,
+    title: say("pageTitle", { goal: goalLine }),
     entry: "index.html",
     files: { "index.html": renderPlanHtml(plan) },
     sessionID: rootID,

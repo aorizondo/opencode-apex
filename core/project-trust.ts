@@ -30,6 +30,11 @@ import { isUnwatchedSession } from "./advisor-session.js"
 import { resolveRootSessionID } from "./advisor-session.js"
 import { sayHidden } from "./hidden-messages.js"
 import { pluginLog } from "./plugin-log.js"
+import { personSay } from "./speaking.js"
+import { EN, ES } from "./text/config-text.js"
+import { speaking } from "./language.js"
+
+const say = personSay(EN, ES)
 
 export const TRUST_FORM_KIND = "project-trust" as const
 export const TRUST_CHOICE_KEY = "choice"
@@ -39,19 +44,19 @@ export type TrustAnswer = "accept" | "reject"
 /** The form: one choice, the refusal first, no default. */
 export function trustDraft(trust: ProjectTrust): FormDraft {
   return {
-    title: "apex: use this repository's settings?",
+    title: say("trustTitle"),
     metadata: { kind: "question", source: "apex", apex: TRUST_FORM_KIND },
     fields: [
       {
         key: TRUST_CHOICE_KEY,
         type: "string",
-        title: "Repository apex settings",
+        title: say("trustField"),
         description: trustSummary(trust.keys, trust.ignored),
         required: true,
         custom: false,
         options: [
-          { value: "reject", label: "Ignore them", description: "apex skips this repository's settings" },
-          { value: "accept", label: "Use them", description: "They count from the next apex load, until the repository changes them" },
+          { value: "reject", label: say("trustIgnore"), description: say("trustIgnoreHelp") },
+          { value: "accept", label: say("trustUse"), description: say("trustUseHelp") },
         ],
       },
     ],
@@ -99,6 +104,8 @@ export interface TrustDeps {
   /** Whether a session is one apex may put the form on: a root session of the person, not a helper. */
   readonly eligible: (sessionID: string) => Promise<boolean>
   readonly say: (sessionID: string, text: string) => Promise<void>
+  /** Runs `body` in the language of whoever looks at that session. Default English. */
+  readonly speak?: <T>(sessionID: string, body: () => T) => T
   readonly log?: (line: string) => void
   readonly now?: () => number
   /** Minimum ms between two attempts (a form check or a creation) of one controller. Default 30 s. */
@@ -147,6 +154,7 @@ async function within<T>(promise: Promise<T>, ms: number, fallback: T): Promise<
 
 export function createProjectTrust(deps: TrustDeps): ProjectTrustController {
   const log = deps.log ?? ((line: string) => pluginLog("info", line))
+  const speak = deps.speak ?? (<T>(_sessionID: string, body: () => T): T => body())
   const hash = deps.trust.hash
   const key = `${deps.personalFile}|${hash}`
   let creating = false
@@ -162,9 +170,7 @@ export function createProjectTrust(deps: TrustDeps): ProjectTrustController {
       log(`[apex] repository trust: ${answer === "accept" ? "accepted" : "rejected"} (recorded in ${open.file}); counts from the next apex load`)
       await deps.say(
         open.sessionID,
-        answer === "accept"
-          ? "[apex · config] You accepted this repository's apex settings. They count from the next apex load (restart OpenCode or reload)."
-          : "[apex · config] You chose to ignore this repository's apex settings. apex will ask again only if they change.",
+        speak(open.sessionID, () => say(answer === "accept" ? "trustAccepted" : "trustRefused")),
       )
     } catch (error) {
       log(`[apex] repository trust: could not record the answer in ${open.file}: ${String(error)}`)
@@ -196,7 +202,7 @@ export function createProjectTrust(deps: TrustDeps): ProjectTrustController {
           lastTry = -Infinity
           return
         }
-        const formID = await within(deps.createForm(sessionID, trustDraft(deps.trust)), callMs, null)
+        const formID = await within(deps.createForm(sessionID, speak(sessionID, () => trustDraft(deps.trust))), callMs, null)
         if (!formID) {
           log("[apex] repository trust: no form could be shown (no reachable server); the repository's settings do not count")
           return
@@ -252,6 +258,7 @@ export function registerProjectTrust(
         return (await resolveRootSessionID(ctx, sessionID)) === sessionID
       },
       say: (sessionID, text) => sayHidden(ctx, sessionID, text),
+      speak: (sessionID, body) => speaking(ctx, sessionID, body),
     })
     // Events of this location: the first one that names a session. Forked: the plugin never waits for the person.
     yield* ctx.event.subscribe().pipe(

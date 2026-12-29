@@ -14,6 +14,10 @@
 
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
+import { personSay } from "./speaking.js"
+import { EN, ES } from "./text/call-text.js"
+
+const say = personSay(EN, ES)
 
 export const DEFAULT_KEYS = "Meta+Shift+L"
 export const LAUNCHER_NAME = "apex-call-launcher"
@@ -134,7 +138,7 @@ export function clashOf(sys: Sys, keys: string): string | null {
   const who = gdbus(sys, "getGlobalShortcutsByKey", String(code))
   const names = [...who.out.matchAll(/'([^']*)'/g)].map((m) => m[1]!)
   // KGlobalShortcutInfo as (ssssssaiai): action id, action name, component id, component name, context…
-  return names.length >= 4 ? `${names[1]} (${names[3]})` : "another global shortcut"
+  return names.length >= 4 ? `${names[1]} (${names[3]})` : say("otherShortcut")
 }
 
 export interface ShortcutPlan {
@@ -151,14 +155,14 @@ export interface ShortcutPlan {
 
 /** Manual steps for the desktops this does not drive. `command`: what to run. */
 function manualSteps(desktop: Desktop, command: string, keys: string): string[] {
-  if (desktop === "mac") return [`Shortcuts app → New Shortcut → "Run Shell Script": \`${command}\` → Details → Add Keyboard Shortcut → ${keys} (macOS has no way to set it from a file).`, "If the apex plugin lives in OpenCode's cache the folder name changes with each version: use `apex-call` from a global npm install, or update the path."]
-  if (desktop === "win") return [`Right-click the desktop → New → Shortcut → target: \`${command}\` → name it "apex call".`, `Right-click it → Properties → Shortcut key → press Ctrl+Alt+${keys.split("+").pop()} (Windows only takes Ctrl+Alt+<key> there; Win+<key> cannot be set).`]
-  return [`GNOME: Settings → Keyboard → View and Customize Shortcuts → Custom Shortcuts → "+" → Name "apex call", Command \`${command}\`, press ${keys}.`, "Other desktops: bind that command to a key in their keyboard settings."]
+  if (desktop === "mac") return [say("macSteps", { command, keys }), say("macPath")]
+  if (desktop === "win") return [say("winSteps", { command }), say("winKeys", { key: keys.split("+").pop() ?? "" })]
+  return [say("gnomeSteps", { command, keys }), say("otherSteps")]
 }
 
 export function planInstall(sys: Sys, keysText: string, bin: string): ShortcutPlan | string {
   const keys = normalizeKeys(keysText)
-  if (keys === null) return `"${keysText}" is not a key combination I know: use modifiers (Meta, Ctrl, Alt, Shift) and a letter, digit or F1-F12, e.g. ${DEFAULT_KEYS}.`
+  if (keys === null) return say("badKeys", { keys: keysText, example: DEFAULT_KEYS })
   const desktop = desktopOf(sys)
   // A path inside OpenCode's npm cache changes with each version: the launcher looks there by itself.
   const local = /[\\/]opencode[\\/]npm[\\/]/.test(bin) ? "" : bin
@@ -171,7 +175,7 @@ export function planInstall(sys: Sys, keysText: string, bin: string): ShortcutPl
     desktop,
     keys,
     files: [...files, { path: desktopPath(sys), content: desktopFile(launcher, keys), mode: 0o644 }],
-    calls: ["kbuildsycoca6 (refresh the applications cache)", `kglobalaccel D-Bus: doRegister ${DESKTOP_ID}/_launch, then setShortcut → ${keys} (Qt key code ${code})`],
+    calls: [say("refreshCache"), say("registerKey", { id: DESKTOP_ID, keys, code })],
     manual: [],
     clash: clashOf(sys, keys),
   }
@@ -179,13 +183,13 @@ export function planInstall(sys: Sys, keysText: string, bin: string): ShortcutPl
 
 /** What the person reads before confirming. */
 export function describePlan(plan: ShortcutPlan): string {
-  const out = [`Shortcut ${plan.keys} → start the voice call for your last active session, or hang it up if one is running.`]
-  if (plan.files.length === 0) out.push("Nothing is written on this system.")
-  else out.push("Files written:", ...plan.files.map((f) => `  ${f.path} (${f.mode === 0o755 ? "executable" : "text"})`))
-  if (plan.calls.length > 0) out.push("Then runs:", ...plan.calls.map((c) => `  ${c}`))
-  if (plan.clash) out.push(`⚠ ${plan.keys} is already used by ${plan.clash}: choose other keys (/apex-call-shortcut install <keys>).`)
-  if (plan.manual.length > 0) out.push("By hand:", ...plan.manual.map((m) => `  ${m}`))
-  out.push("apex never listens to the keyboard: the desktop does. `/apex-call-shortcut remove` undoes all of it.")
+  const out = [say("what", { keys: plan.keys })]
+  if (plan.files.length === 0) out.push(say("noFiles"))
+  else out.push(say("files"), ...plan.files.map((f) => `  ${f.path} (${say(f.mode === 0o755 ? "executable" : "text")})`))
+  if (plan.calls.length > 0) out.push(say("runs"), ...plan.calls.map((c) => `  ${c}`))
+  if (plan.clash) out.push(say("clash", { keys: plan.keys, who: plan.clash }))
+  if (plan.manual.length > 0) out.push(say("byHand"), ...plan.manual.map((m) => `  ${m}`))
+  out.push(say("listens"))
   return out.join("\n")
 }
 
@@ -195,15 +199,15 @@ export function applyPlan(sys: Sys, plan: ShortcutPlan): string[] {
     mkdirSync(dirname(file.path), { recursive: true })
     writeFileSync(file.path, file.content, { mode: file.mode })
     chmodSync(file.path, file.mode)
-    out.push(`wrote ${file.path}`)
+    out.push(say("wrote", { path: file.path }))
   }
   if (plan.desktop === "kde6") {
     sys.run("kbuildsycoca6", [])
     const code = qtKey(plan.keys)!
     const reg = gdbus(sys, "doRegister", actionId())
     const set = reg.ok ? gdbus(sys, "setShortcut", actionId(), `[${code}]`, "2") : reg
-    out.push(set.ok ? `registered ${plan.keys} with kglobalaccel` : `could not register the key with kglobalaccel (${set.out.trim().slice(0, 120) || "no answer"}): open System Settings → Keyboard → Shortcuts, "Add New → Command…", pick ${launcherPath(sys)} and press ${plan.keys}`)
-  } else if (plan.manual.length > 0) out.push("now bind the launcher by hand:", ...plan.manual)
+    out.push(set.ok ? say("registered", { keys: plan.keys }) : say("notRegistered", { why: set.out.trim().slice(0, 120) || say("noAnswer"), path: launcherPath(sys), keys: plan.keys }))
+  } else if (plan.manual.length > 0) out.push(say("bindByHand"), ...plan.manual)
   return out
 }
 
@@ -220,37 +224,37 @@ export function removeAll(sys: Sys): string[] {
   const out: string[] = []
   if (desktopOf(sys) === "kde6") {
     const done = gdbus(sys, "unregister", DESKTOP_ID, "_launch")
-    if (done.ok) out.push("unregistered the key from kglobalaccel")
+    if (done.ok) out.push(say("unregistered"))
   }
   for (const path of [desktopPath(sys), launcherPath(sys)]) {
     if (!existsSync(path)) continue
-    if (!ours(path)) out.push(`kept ${path} (not written by apex)`)
+    if (!ours(path)) out.push(say("kept", { path }))
     else {
       rmSync(path)
-      out.push(`removed ${path}`)
+      out.push(say("removed", { path }))
     }
   }
   if (desktopOf(sys) === "kde6") sys.run("kbuildsycoca6", [])
-  return out.length > 0 ? out : ["nothing to remove"]
+  return out.length > 0 ? out : [say("nothingToRemove")]
 }
 
 export function statusLines(sys: Sys): string[] {
   const out: string[] = []
   const launcher = launcherPath(sys)
   const desktop = desktopPath(sys)
-  out.push(`desktop: ${desktopOf(sys)}`)
-  out.push(existsSync(launcher) ? `launcher: ${launcher}${ours(launcher) ? "" : " (NOT written by apex)"}` : "launcher: not installed")
+  out.push(say("desktop", { name: desktopOf(sys) }))
+  out.push(existsSync(launcher) ? say("launcher", { path: launcher, foreign: ours(launcher) ? "" : say("foreign") }) : say("noLauncher"))
   if (existsSync(launcher) && ours(launcher)) {
     const which = sys.run(launcher, ["--which"])
-    out.push(which.ok ? `  apex-call it runs now: ${which.out.trim()}` : "  ⚠ it finds no apex-call (start OpenCode once with apex loaded)")
+    out.push(which.ok ? say("runsNow", { path: which.out.trim() }) : say("findsNone"))
   }
   if (desktopOf(sys) === "kde6") {
     const text = existsSync(desktop) ? readFileSync(desktop, "utf8") : ""
     const keys = /^X-KDE-Shortcuts=(.*)$/m.exec(text)?.[1]
-    out.push(keys ? `desktop file: ${desktop} · keys ${keys}` : "desktop file: not installed")
+    out.push(keys ? say("desktopFile", { path: desktop, keys }) : say("noDesktopFile"))
     if (keys) {
       const clash = clashOf(sys, keys)
-      out.push(clash ? `⚠ ${keys} is taken by ${clash}` : `${keys} is free or ours`)
+      out.push(clash ? say("taken", { keys, who: clash }) : say("free", { keys }))
     }
   }
   return out

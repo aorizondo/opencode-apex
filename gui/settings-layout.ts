@@ -42,9 +42,12 @@ const PLACE: readonly (readonly [string, GroupId])[] = [
   ["advisor.learn.nudge.hidden", "advanced"],
   ["advisor.learn.recall.embeddings.dim", "advanced"],
   ["modules.browser", "advanced"],
-  ["modules.hexTuning", "voice"],
+  ["modules.hexTuning", "advanced"],
   ["browser.", "advanced"],
   ["usage.", "advanced"],
+  // Not a module chip: the page draws it in its own card, above the groups.
+  ["autonomy", "overview"],
+  ["language", "overview"],
   ["modules.", "overview"],
   // Model keys of the helper agents and their prompts.
   ["advisor.model", "agents"],
@@ -53,7 +56,6 @@ const PLACE: readonly (readonly [string, GroupId])[] = [
   ["advisor.promptTemplate", "agents"],
   ["advisor.promptTemplateFile", "agents"],
   ["advisor.location", "agents"],
-  ["tour.model", "agents"],
   ["agents", "agents"],
   ["swarm.compactionAgent", "compaction"],
   ["swarm.autoAllow", "permissions"],
@@ -68,14 +70,14 @@ const PLACE: readonly (readonly [string, GroupId])[] = [
   ["advisor.", "advisor"],
   ["redact.", "secrets"],
   ["cred.", "secrets"],
-  ["extras.credentialUse.", "secrets"],
   ["memory.", "memory"],
   ["memorySync.", "memory"],
   ["idleCompact.", "compaction"],
   ["plan.", "plan"],
   ["ui.panel.", "plan"],
   ["voice.", "voice"],
-  ["hexTuning.", "voice"],
+  ["hexTuning", "advanced"],
+  ["hostFlags.", "permissions"],
   ["events.", "automations"],
   ["extras.", "automations"],
   ["shell.", "live"],
@@ -107,10 +109,10 @@ export const COMMON: ReadonlySet<string> = new Set([
   "memorySync.repo", "memorySync.intervalMinutes",
   "idleCompact.mode", "idleCompact.afterMinutes", "swarm.compactionAgent",
   "plan.dependencies", "plan.recite", "plan.bar", "plan.closeCheck", "plan.checks",
-  "voice.enabled", "voice.stt.model", "voice.stt.lang", "voice.tts.model", "voice.tts.voice", "voice.tts.speed",
-  "voice.call.enabled", "voice.call.model", "voice.call.voice", "voice.call.brain.enabled", "voice.call.silenceSeconds", "voice.call.workMinutes",
-  "modules.hexTuning", "hexTuning.mode", "hexTuning.transcriber",
-  "events.routing", "events.tools.enabled", "extras.astGrep.enabled",
+  "voice.enabled", "voice.tts.model", "voice.tts.voice", "voice.tts.speed",
+  "voice.call.enabled", "voice.call.model", "voice.call.mode", "voice.call.agent", "voice.call.butler.agent",
+  "hostFlags.mode",
+  "events.tools.enabled", "events.sources", "extras.astGrep.enabled",
   "shell.unbuffer", "shell.liveOutput.autoOpen",
   "maintenance.stuck.mode", "maintenance.stuck.busyWarnMin", "maintenance.stuck.busyActMin", "maintenance.stuck.standalone",
   "workbench.enabled", "workbench.autonomy", "ui.forms", "notifications.quietAgents",
@@ -120,10 +122,18 @@ export const COMMON: ReadonlySet<string> = new Set([
 export const RETIRED: ReadonlySet<string> = new Set([
   "cred.mobile.allowTyped", "advisor.hints.manyCallsThreshold", "modules.browser", "tour.model", "tour.demos.cred",
   "advisor.learn.nudge.hidden", "advisor.learn.recall.embeddings.dim", "plan.minSteps",
+  "modules.hexTuning", "hexTuning",
 ])
 
+/** Old names that repeat another key and still work (core/config.ts OLD_CONFIG_KEYS; test/retired-keys.test.ts keeps both equal): old key → the key to use. */
+export const OLD_KEYS: Readonly<Record<string, string>> = {
+  "voice.call.brain.enabled": "voice.call.mode",
+  "voice.call.brain.model": "voice.call.butler.model",
+  "extras.credentialUse.environment": "cred.kdbx",
+}
+
 /** Keys of the deprecated browser module and of the retired credential-use server: deprecated as a whole. */
-export const isRetired = (path: string): boolean => RETIRED.has(path) || path.startsWith("browser.") || path.startsWith("extras.credentialUse.")
+export const isRetired = (path: string): boolean => RETIRED.has(path) || path.startsWith("browser.") || (path.startsWith("extras.credentialUse.") && !(path in OLD_KEYS))
 
 /** What a module does when its key is not set (index.ts: `modules.x ?? default`). */
 export const MODULE_DEFAULT_ON: ReadonlySet<string> = new Set(["redact", "cred", "extras", "swarm", "plan", "events", "advisor", "guard", "tempAccess", "endpoints", "automations", "agentRequest", "idleCompact", "ui"])
@@ -131,30 +141,27 @@ export const MODULE_DEFAULT_ON: ReadonlySet<string> = new Set(["redact", "cred",
 /** Model keys of the helper agents: pick from the models OpenCode lists, or type `providerID/modelID`, `tier:fast` or a comma-separated fallback list. */
 export const CHAT_MODEL_KEYS: ReadonlySet<string> = new Set([
   "advisor.model", "advisor.librarian.model", "swarm.tiers.orchestrator", "swarm.tiers.fast", "swarm.tiers.specialist",
-  "swarm.tiers.deep", "swarm.tiers.vision", "tour.model", "voice.call.brain.model", "hexTuning.model",
+  "swarm.tiers.deep", "swarm.tiers.vision", "tour.model", "voice.call.butler.model",
 ])
 
-/** Speech and transcription model keys: the picker lists what the `voice.models` RPC returns for the kind. */
-export const VOICE_MODEL_KEYS: Readonly<Record<string, "speech" | "transcription">> = {
-  "voice.tts.model": "speech",
-  "voice.stt.model": "transcription",
-  "hexTuning.transcriber": "transcription",
-}
+/** Speech model keys: the picker lists what the `voice.models` RPC returns. */
+export const VOICE_MODEL_KEYS: ReadonlySet<string> = new Set(["voice.tts.model"])
 
 /** Text keys that hold a prompt or a paragraph: edited in a multi-line field. */
 export const LONG_TEXT_KEYS: ReadonlySet<string> = new Set([
-  "voice.call.prompt", "voice.call.instructions", "voice.tts.instructions", "voice.stt.prompt", "advisor.system", "advisor.promptTemplate", "swarm.house",
+  "voice.call.prompt", "voice.call.instructions", "voice.tts.instructions", "advisor.system", "advisor.promptTemplate", "swarm.house",
 ])
 
 /** Keys whose value is structured JSON (objects, or lists of objects): edited in a multi-line code field that checks the JSON. */
 export const JSON_KEYS: ReadonlySet<string> = new Set([
-  "agents", "swarm.agents", "guard.agents", "grants.allow", "events.subscriptions", "memory.sources", "voice.call.tools.custom",
+  "agents", "swarm.agents", "guard.agents", "grants.allow", "memory.sources", "voice.call.tools.custom", "voice.call.session",
   "advisor.related.groups", "advisor.related.extractors", "voice.tts.voices", "voice.tts.speeds",
 ])
 
-/** Union keys that are really a short list of choices: `extras.credentialUse.enabled` is true, false or "auto". */
+/** Keys that are really a short list of choices: `extras.credentialUse.enabled` is true, false or "auto"; `voice.call.crossServer` means something else unset. */
 export const UNION_CHOICES: Readonly<Record<string, readonly (boolean | string)[]>> = {
   "extras.credentialUse.enabled": ["auto", true, false],
+  "voice.call.crossServer": [true, false],
 }
 
 /** The unit of a number key, from its name. Empty when the number is a plain count or a ratio. */

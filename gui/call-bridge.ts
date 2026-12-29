@@ -16,10 +16,12 @@ export interface CallBridge {
   /** Set by call.ts. */
   callActive: () => boolean
   callIcon: (sessionId: string, directory: string) => CallNode | null
+  /** The selector Session | Global next to the call button, before and during a call, or null. */
+  callMode: (sessionId: string) => ReturnType<typeof ui.segmented> | null
   /** Changes when the call icon has to look different (voice.ts then adds its slot again). */
   callKey: () => string
 }
 
 export function createCallBridge(): CallBridge {
-  return { stopReading: () => {}, reading: () => false, refresh: () => {}, callActive: () => false, callIcon: () => null, callKey: () => "" }
+  return { stopReading: () => {}, reading: () => false, refresh: () => {}, callActive: () => false, callIcon: () => null, callMode: () => null, callKey: () => "" }
 }

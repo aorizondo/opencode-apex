@@ -14,7 +14,8 @@ import { randomUUID } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { withFileLock } from "./registry.js"
-import { writeAtomic } from "./wiki.js"
+import { followMemory, withWikiLock, writeAtomic } from "./wiki.js"
+import { liveDir } from "./memory-home.js"
 
 export type OrderScope = "session" | "project" | "global"
 export const ORDER_SCOPES: readonly OrderScope[] = ["session", "project", "global"]
@@ -48,7 +49,7 @@ function clean(text: unknown): string {
 }
 
 export function ordersFile(dir: string): string {
-  return join(dir, "orders.json")
+  return join(liveDir(dir), "orders.json")
 }
 
 function isOrder(value: unknown): value is MemoryOrder {
@@ -85,6 +86,10 @@ function loadLenient(dir: string): MemoryOrder[] {
 
 /** Crea una orden y la guarda. Valida el ámbito: session exige rootID, project exige project. */
 export function addOrder(dir: string, draft: OrderDraft, now: number = Date.now()): MemoryOrder {
+  return followMemory(dir, (live) => addOrderIn(live, draft, now))
+}
+
+function addOrderIn(dir: string, draft: OrderDraft, now: number): MemoryOrder {
   const topic = clean(draft.topic)
   const instruction = clean(draft.instruction)
   if (!topic) throw new Error("topic required")
@@ -102,24 +107,28 @@ export function addOrder(dir: string, draft: OrderDraft, now: number = Date.now(
     createdAt: now,
   }
   const file = ordersFile(dir)
-  withFileLock(file, () => {
+  withWikiLock(dir, () => withFileLock(file, () => {
     const orders = loadStrict(dir)
     orders.push(order)
     writeAtomic(file, `${JSON.stringify(orders, null, 2)}\n`)
-  })
+  }))
   return order
 }
 
 /** Quita una orden por id. Devuelve true si existía. */
 export function removeOrder(dir: string, id: string): boolean {
+  return followMemory(dir, (live) => removeOrderIn(live, id))
+}
+
+function removeOrderIn(dir: string, id: string): boolean {
   const file = ordersFile(dir)
-  return withFileLock(file, () => {
+  return withWikiLock(dir, () => withFileLock(file, () => {
     const orders = loadStrict(dir)
     const kept = orders.filter((order) => order.id !== id)
     if (kept.length === orders.length) return false
     writeAtomic(file, `${JSON.stringify(kept, null, 2)}\n`)
     return true
-  })
+  }))
 }
 
 /**

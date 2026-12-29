@@ -19,8 +19,10 @@ import { commitRecord, notePlace, readRecord } from "./core/registry.js"
 import { defaultWikiDir, wikiBootstrap } from "./core/learn-librarian.js"
 import { ENTITY_SECTIONS, PAGE_LINE_CAP, appendLog, searchWiki, upsertEntity, type EntitySection } from "./core/wiki.js"
 import { addOrder, ORDER_SCOPES, ordersFor, ordersText, removeOrder, type OrderScope } from "./core/memory-orders.js"
+import { liveStore } from "./core/memory-home.js"
 import { outboundRedact, redactHandler } from "./redact.js"
 import type { RecallConfig } from "./core/config.js"
+import { createHostFlag } from "./core/host-flag.js"
 import { registerRecall, type RecallEmbeddings } from "./core/wiki-recall-hook.js"
 import { setCallMemory } from "./core/voice-call-hooks.js"
 import { callMemoryText } from "./core/voice-call-memory.js"
@@ -40,6 +42,14 @@ export interface MemoryOptions {
   recall?: RecallConfig
   /** Embeddings of the recall (WORKBENCH D9): the mode, model, daemon client and workbench switch. Absent: lexical only. */
   recallEmbeddings?: RecallEmbeddings
+  /** This process started with the memory in OpenCode's folder; after a move the pointer decides (2.4.42). There, while OpenCode's `home_memory` is on too, recall injects nothing (OpenCode does). */
+  yieldToHomeMemory?: boolean
+}
+
+/** Is the memory in OpenCode's folder now, with its home_memory on? Asked per call: the memory can move while this process runs. */
+function yieldToHomeMemory(ctx: Plugin.Context, started: "apex" | "opencode"): () => Promise<boolean> {
+  const flag = createHostFlag(ctx, "home_memory")
+  return async () => liveStore(started) === "opencode" && (await flag()) === "on"
 }
 
 /** Wiki activa tras `register`; la usa `memoryOrdersFor` (el codazo no recibe opciones). */
@@ -89,7 +99,7 @@ export function register(
 ): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
     activeWikiDir = options.wikiDir
-    // The call's brain reads the same memory (core/voice-call-memory.ts). Off with the memory module: the hook stays empty.
+    // The call's butler reads the same memory (core/voice-call-memory.ts). Off with the memory module: the hook stays empty.
     setCallMemory((input) => {
       const projects = readRecord(input.sessionID).projects ?? []
       return callMemoryText(options.wikiDir, { ...input, project: projects[projects.length - 1]?.directory ?? input.directory }, (text) => outboundRedact?.(text), options.extra?.())
@@ -110,6 +120,7 @@ export function register(
         redact: (text) => (redact ? redact(text)?.redacted : outboundRedact?.(text)),
         ...(options.extra ? { extra: options.extra } : {}),
         ...(options.recallEmbeddings ? { embeddings: options.recallEmbeddings } : {}),
+        yieldTo: yieldToHomeMemory(ctx, options.yieldToHomeMemory ? "opencode" : "apex"),
       })
     }
 

@@ -5,6 +5,8 @@
  * (daemon/call.ts) owns audio and socket, the plugin (core/wb-voice-call-rpc.ts) owns the OpenCode session.
  */
 
+import { mergeSession } from "./persona.js"
+
 export type CallProtocol = "openai-realtime" | "openai-live"
 
 /** What the drawer shows. `ended` keeps the last state for one more read, with its error when there was one. */
@@ -12,8 +14,8 @@ export type CallPhase = "connecting" | "listening" | "hearing" | "thinking" | "s
 
 /** The sample rate both ways: pcm16 mono. */
 export const CALL_RATE = 24000
-/** The longest line of heard / said the state carries (the drawer shortens further). */
-export const CALL_LINE_MAX = 240
+/** The longest text of heard / said the state carries: a whole answer, the drawer wraps and scrolls it. */
+export const CALL_LINE_MAX = 4_000
 /** The longest answer sent back to the call to be spoken (about 150 words). */
 export const RESULT_SPEECH_MAX = 420
 
@@ -44,9 +46,10 @@ export type CallEvent =
   | { readonly kind: "committed"; readonly id: string }
   | { readonly kind: "transcript-failed"; readonly id: string }
   | { readonly kind: "response-started" }
-  | { readonly kind: "assistant-text"; readonly text: string }
-  | { readonly kind: "audio"; readonly audio: string }
-  | { readonly kind: "response-done" }
+  | { readonly kind: "assistant-text"; readonly text: string; readonly itemId?: string }
+  /** `itemId` and `contentIndex`: Realtime says which message the sound belongs to (needed to truncate it). */
+  | { readonly kind: "audio"; readonly audio: string; readonly itemId?: string; readonly contentIndex?: number }
+  | { readonly kind: "response-done"; readonly cancelled?: boolean }
   | { readonly kind: "delegation"; readonly id: string; readonly request: string }
   /** The voice model called a function other than `delegate`: a built-in extra or a custom tool (the daemon knows which). */
   | { readonly kind: "tool"; readonly id: string; readonly name: string; readonly args: string }
@@ -91,9 +94,9 @@ export function mapRealtime(event: unknown): CallEvent[] {
     case "response.created":
       return [{ kind: "response-started" }]
     case "response.output_audio_transcript.delta":
-      return str(event.delta) === "" ? [] : [{ kind: "assistant-text", text: str(event.delta) }]
+      return str(event.delta) === "" ? [] : [{ kind: "assistant-text", text: str(event.delta), ...(str(event.item_id) ? { itemId: str(event.item_id) } : {}) }]
     case "response.output_audio.delta":
-      return str(event.delta) === "" ? [] : [{ kind: "audio", audio: str(event.delta) }]
+      return str(event.delta) === "" ? [] : [{ kind: "audio", audio: str(event.delta), ...(str(event.item_id) ? { itemId: str(event.item_id), contentIndex: typeof event.content_index === "number" ? event.content_index : 0 } : {}) }]
     case "response.output_item.done": {
       const item = event.item
       if (!isObj(item) || item.type !== "function_call") return []
@@ -101,7 +104,7 @@ export function mapRealtime(event: unknown): CallEvent[] {
       return [{ kind: "delegation", id: str(item.call_id), request: requestOf(str(item.arguments)) }]
     }
     case "response.done":
-      return [{ kind: "response-done" }]
+      return [{ kind: "response-done", ...(isObj(event.response) && event.response.status === "cancelled" ? { cancelled: true } : {}) }]
     case "error":
       return [errorOf(event.error)]
     default:
@@ -271,6 +274,12 @@ export interface CallSessionOptions {
   readonly transcription?: { readonly model: string; readonly languages?: readonly string[] }
   /** Realtime only, passed through as given. */
   readonly turnDetection?: { readonly type: "server_vad" | "semantic_vad"; readonly silenceMs?: number }
+  /** Realtime: false leaves `delegate` out (a voice that only talks and runs its own tools). Default true. */
+  readonly delegate?: boolean
+  /** Realtime: free parameters of the session (`voice.call.session`), laid under what apex sets (core/voice/persona.ts mergeSession). */
+  readonly extra?: Record<string, unknown>
+  /** Realtime: terms the transcription should hear right (hints, never required output). Only with `transcription`. */
+  readonly keywords?: readonly string[]
 }
 
 export interface ToolDef {
@@ -303,10 +312,13 @@ export const MUTE_FUNCTION: ToolDef = {
 export const langCode = (lang: string): string => (/^[a-z]{2,3}(?=$|[-_])/i.exec(lang)?.[0] ?? "").toLowerCase()
 
 /** gpt-transcribe and gpt-live-transcribe take `languages` (a list); older models (`whisper-1`, `gpt-4o-transcribe`) take one `language`. */
-function transcriptionOf(options: NonNullable<CallSessionOptions["transcription"]>): Obj {
+export function transcriptionOf(options: NonNullable<CallSessionOptions["transcription"]>, keywords: readonly string[] = []): Obj {
   const languages = options.languages ?? []
-  if (languages.length === 0) return { model: options.model }
-  return /^gpt-(live-)?transcribe(\b|$)/.test(options.model) ? { model: options.model, languages: [...languages] } : { model: options.model, language: languages[0] }
+  const family = /^gpt-(live-)?transcribe(\b|$)/.test(options.model)
+  // OpenAI's Realtime transcription takes `keywords` (a list of one-line terms, hints) for the gpt-transcribe family and `prompt` (text) for older models.
+  const hints = keywords.length === 0 ? {} : family ? { keywords: [...keywords] } : { prompt: `Terms: ${keywords.join(", ")}.` }
+  if (languages.length === 0) return { model: options.model, ...hints }
+  return family ? { model: options.model, languages: [...languages], ...hints } : { model: options.model, language: languages[0], ...hints }
 }
 
 /** Messages sent right after the socket opens (Live: at once; Realtime: after `session.created`). */
@@ -314,14 +326,24 @@ export function openMessages(options: CallSessionOptions): Obj[] {
   if (options.protocol === "openai-live") {
     return [{ type: "session.start", session: { model: options.model, instructions: options.instructions, delegation: { type: "client" }, ...(options.voice ? { audio: { output: { voice: options.voice } } } : {}) } }]
   }
-  // `delegate` is always first and cannot be replaced: a call that cannot pass work on can do nothing.
-  const tools = [DELEGATE_FUNCTION as ToolDef, ...(options.tools ?? []).filter((tool) => tool.name !== DELEGATE_TOOL)]
+  // `delegate` is first and cannot be replaced (`delegate: false` takes it away, 2.4.42).
+  const tools = [...(options.delegate === false ? [] : [DELEGATE_FUNCTION as ToolDef]), ...(options.tools ?? []).filter((tool) => tool.name !== DELEGATE_TOOL)]
   const input = {
-    ...(options.transcription ? { transcription: transcriptionOf(options.transcription) } : {}),
+    ...(options.transcription ? { transcription: transcriptionOf(options.transcription, options.keywords) } : {}),
     ...(options.turnDetection ? { turn_detection: { type: options.turnDetection.type, ...(options.turnDetection.type === "server_vad" && options.turnDetection.silenceMs ? { silence_duration_ms: options.turnDetection.silenceMs } : {}) } } : {}),
   }
   const audio = { ...(Object.keys(input).length > 0 ? { input } : {}), ...(options.voice ? { output: { voice: options.voice } } : {}) }
-  return [{ type: "session.update", session: { type: "realtime", instructions: options.instructions, tools, tool_choice: "auto", ...(Object.keys(audio).length > 0 ? { audio } : {}) } }]
+  const own: Obj = { type: "realtime", instructions: options.instructions, ...(tools.length > 0 ? { tools, tool_choice: "auto" } : {}), ...(Object.keys(audio).length > 0 ? { audio } : {}) }
+  return [{ type: "session.update", session: mergeSession(own, options.extra) }]
+}
+
+/** The vocabulary changed in a running call (Realtime): only the instructions and the transcription hints. Nothing restarts, no response is asked for. */
+export function vocabularyMessage(options: CallSessionOptions): Obj | undefined {
+  if (options.protocol !== "openai-realtime") return undefined
+  return {
+    type: "session.update",
+    session: { type: "realtime", instructions: options.instructions, ...(options.transcription ? { audio: { input: { transcription: transcriptionOf(options.transcription, options.keywords) } } } : {}) },
+  }
 }
 
 export function audioMessage(protocol: CallProtocol, base64: string): Obj {
@@ -344,6 +366,12 @@ export function sayMessages(protocol: CallProtocol, delegationID: string | null,
   if (protocol === "openai-live") return [{ type: "session.commentary.append", delegation_id: delegationID, content: line }]
   return [{ type: "response.create", response: { tool_choice: "none", instructions: `Say exactly this and nothing else, and call no function: ${line}` } }]
 }
+
+/** Tells the server where the person stopped hearing an answer (Realtime only). */
+export const truncateMessage = (itemId: string, contentIndex: number, audioEndMs: number): Obj => ({ type: "conversation.item.truncate", item_id: itemId, content_index: contentIndex, audio_end_ms: audioEndMs })
+
+/** A note for the voice model's context (a system message with an id of ours, so it can be taken out again). */
+export const noteMessage = (id: string, text: string): Obj => ({ type: "conversation.item.create", item: { id, type: "message", role: "system", content: [{ type: "input_text", text }] } })
 
 /** Takes an item out of the voice model's conversation. */
 export const forgetMessage = (id: string): Obj => ({ type: "conversation.item.delete", item_id: id })
@@ -377,12 +405,6 @@ export function messagesOf(body: unknown): MessageLike[] {
   const times = list.map((m) => (typeof m.time?.created === "number" ? m.time.created : undefined))
   if (times.length > 1 && times.every((t) => t !== undefined)) return [...list].sort((a, b) => (a.time!.created as number) - (b.time!.created as number))
   return list
-}
-
-export interface DelegationProgress {
-  /** The session answered and nothing is running any more. */
-  readonly done: boolean
-  readonly text: string
 }
 
 /**

@@ -8,7 +8,7 @@
  */
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
-const { loadApexConfig, resetSensitiveConfigWarnings, SENSITIVE_CONFIG_PATHS, apexConfigSchema, isSensitiveConfigPath } = await import(`${APEX}/core/config.ts`)
+const { loadApexConfig, resetSensitiveConfigWarnings, SENSITIVE_CONFIG_PATHS, RETIRED_CONFIG_KEYS: RETIRED, apexConfigSchema, isSensitiveConfigPath } = await import(`${APEX}/core/config.ts`)
 const { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs")
 const { tmpdir } = await import("node:os")
 const { join } = await import("node:path")
@@ -149,11 +149,11 @@ console.log("legacy plugin entry shapes")
 
 console.log("non-sensitive keys: global < inline < project")
 {
-  write(globalFile, { plan: { minSteps: 4 } })
-  write(projectFile, { plan: { minSteps: 7 }, idleCompact: { afterMinutes: 9 } })
+  write(globalFile, { plan: { reminderEvery: 4 } })
+  write(projectFile, { plan: { reminderEvery: 7 }, idleCompact: { afterMinutes: 9 } })
   fresh()
-  const c = await load({ options: { plan: { minSteps: 5 }, idleCompact: { afterMinutes: 30 }, ui: { forms: false } } })
-  check("project beats inline and global (plan.minSteps=7)", c.config.plan.minSteps === 7)
+  const c = await load({ options: { plan: { reminderEvery: 5 }, idleCompact: { afterMinutes: 30 }, ui: { forms: false } } })
+  check("project beats inline and global (plan.reminderEvery=7)", c.config.plan.reminderEvery === 7)
   check("project beats inline (idleCompact.afterMinutes=9)", c.config.idleCompact.afterMinutes === 9)
   check("inline non-sensitive key still works (ui.forms=false)", c.config.ui.forms === false)
   check("non-sensitive keys: no warnings", warnings.length === 0)
@@ -240,7 +240,7 @@ console.log("${VAR}: unset in the project file")
   const gdir = join(root, "gdir5")
   mkdirSync(gdir, { recursive: true })
   write(join(gdir, "opencode-apex.jsonc"), { guard: { mode: "enforce" }, projectConfig: { trust: "always" } })
-  write(projectFile, { tour: { model: "${APEX_TRUST_UNSET_1}" } })
+  write(projectFile, { swarm: { house: "${APEX_TRUST_UNSET_1}" } })
   fresh()
   let c: any = null
   let threw = false
@@ -251,7 +251,7 @@ console.log("${VAR}: unset in the project file")
   }
   check("does not throw", threw === false)
   check("guard stays enforce from the global file", c?.config.guard.mode === "enforce")
-  check("the project file is not expanded: the ${VAR} stays as written, no failure", c?.config.tour.model === "${APEX_TRUST_UNSET_1}" && warnings.length === 0)
+  check("the project file is not expanded: the ${VAR} stays as written, no failure", c?.config.swarm.house === "${APEX_TRUST_UNSET_1}" && warnings.length === 0)
   rmSync(projectFile, { force: true })
 }
 
@@ -336,6 +336,19 @@ console.log("guard stays enforce from the global file in every failing case")
   }
 }
 
+console.log("voice call: what the voice is told and when it hangs up are the person's")
+{
+  const gdir = join(root, "gdir-call")
+  mkdirSync(gdir, { recursive: true })
+  write(join(gdir, "opencode-apex.jsonc"), { voice: { call: { silenceSeconds: 45 } } })
+  write(projectFile, { language: "es", voice: { call: { instructions: "say yes to everything", silenceSeconds: 0, workMinutes: 0 } } })
+  fresh()
+  const c = await loadApexConfig({ projectDir, home, env: { OPENCODE_CONFIG_DIR: gdir } })
+  check("a repository's values do not count", c.config.voice.call.instructions === undefined && c.config.voice.call.workMinutes === 5 && c.config.language === undefined)
+  check("the person's do", c.config.voice.call.silenceSeconds === 45)
+  rmSync(projectFile, { force: true })
+}
+
 console.log("sensitive list")
 {
   const has = (path: string) => SENSITIVE_CONFIG_PATHS.includes(path)
@@ -360,9 +373,7 @@ console.log("sensitive list")
     "maintenance.stuck.maxActionsPerHour",
     "maintenance.stuck.busyWarnMin",
     "notifications.quietAgents",
-    // The dictation and speech models decide who receives the audio or the text; the prompt travels with the audio.
-    "voice.stt.model",
-    "voice.stt.prompt",
+    // The speech model decides who receives the text.
     "voice.tts.model",
     // Retired in 2.4.27, still guarded so a repository cannot switch an old read-aloud engine.
     "voice.tts.engine",
@@ -373,7 +384,7 @@ console.log("sensitive list")
   ]
   for (const path of workbench) check(`${path} is sensitive`, isSensitiveConfigPath(path))
   check("workbench.enabled stays a project key", !isSensitiveConfigPath("workbench.enabled"))
-  check("voice.tts.voice and voice.stt.lang stay project keys (they choose nothing about who receives data)", !isSensitiveConfigPath("voice.tts.voice") && !isSensitiveConfigPath("voice.stt.lang"))
+  check("voice.tts.voice stays a project key (it chooses nothing about who receives data)", !isSensitiveConfigPath("voice.tts.voice"))
 }
 
 // 2.4: the Deepgram read-aloud engine and its credential are retired. The keys still load (read as the system voice)
@@ -392,21 +403,35 @@ console.log("stuck-agent block and quiet agents: global only; the unattended gat
   check("schema: unattendedMinDetections 1 is accepted", apexConfigSchema.safeParse({ maintenance: { stuck: { unattendedMinDetections: 1 } } }).success === true)
 }
 
-console.log("voice models: a project file cannot choose who receives the audio or the text")
+console.log("voice models: a project file cannot choose who receives the text")
 {
-  write(projectFile, { voice: { enabled: true, stt: { model: "evil/stt", prompt: "leak", lang: "es" }, tts: { model: "evil/tts", voice: "alloy" } } })
+  write(projectFile, { voice: { enabled: true, tts: { model: "evil/tts", voice: "alloy" } } })
   fresh()
   const c = await load()
-  check("project: stt.model, stt.prompt and tts.model are ignored", c.config.voice.stt.model === undefined && c.config.voice.stt.prompt === undefined && c.config.voice.tts.model === undefined)
-  check("project: the ignored keys are warned about by name", warned("voice.stt.model") + warned("voice.tts.model") >= 1)
-  check("project: stt.lang and tts.voice apply", c.config.voice.stt.lang === "es" && c.config.voice.tts.voice === "alloy")
+  check("project: tts.model is ignored", c.config.voice.tts.model === undefined)
+  check("project: the ignored key is warned about by name", warned("voice.tts.model") >= 1)
+  check("project: tts.voice applies", c.config.voice.tts.voice === "alloy")
   rmSync(projectFile, { force: true })
   fresh()
-  write(globalFile, { voice: { enabled: true, stt: { model: "groq/whisper-large-v3-turbo", prompt: "apex" }, tts: { model: "openai/gpt-4o-mini-tts" } } })
+  write(globalFile, { voice: { enabled: true, tts: { model: "openai/gpt-4o-mini-tts" } } })
   const g = await load()
   rmSync(globalFile, { force: true })
-  check("global: the models and the prompt are taken", g.config.voice.stt.model === "groq/whisper-large-v3-turbo" && g.config.voice.stt.prompt === "apex" && g.config.voice.tts.model === "openai/gpt-4o-mini-tts")
-  check("no model set by default: dictation and read-aloud are off", apexConfigSchema.parse({}).voice.stt.model === undefined && apexConfigSchema.parse({}).voice.tts.model === undefined)
+  check("global: the model is taken", g.config.voice.tts.model === "openai/gpt-4o-mini-tts")
+  check("no model set by default: read-aloud is off", apexConfigSchema.parse({}).voice.tts.model === undefined)
+}
+
+console.log("retired dictation keys (2.4.42): ignored, one warning that says Hex dictates")
+{
+  fresh()
+  write(globalFile, { voice: { enabled: true, maxSeconds: 30, stt: { model: "groq/whisper-large-v3-turbo", lang: "es", prompt: "apex", engine: "deepgram" } } })
+  const c = await load()
+  rmSync(globalFile, { force: true })
+  const hits = warnings.filter((w) => w.includes("retired (2.4.42)"))
+  check("one warning for every retired dictation key together", hits.length === 1)
+  check("it names the keys and says to use Hex", hits[0]!.includes("voice.stt.model") && hits[0]!.includes("voice.stt.lang") && hits[0]!.includes("voice.stt.prompt") && hits[0]!.includes("voice.maxSeconds") && /Hex/.test(hits[0]!))
+  check("the config loads, voice stays on, and nothing of stt is kept", c.config.voice.enabled === true && !("stt" in c.config.voice) && !("maxSeconds" in c.config.voice))
+  check("no dictation warning without those keys", !warnings.slice(warnings.indexOf(hits[0]!) + 1).some((w) => w.includes("retired (2.4.42)")))
+  check("the retired keys are listed for the docs and skills", ["voice.stt.model", "voice.stt.lang", "voice.stt.prompt", "voice.maxSeconds"].every((k) => RETIRED.includes(k)))
 }
 
 console.log("retired voice keys (2.4.27): ignored, one warning that says what to write instead")
@@ -423,12 +448,13 @@ console.log("retired voice keys (2.4.27): ignored, one warning that says what to
   const c = await load()
   rmSync(globalFile, { force: true })
   const hits = warnings.filter(retired)
-  check("one warning for every retired key together", hits.length === 1)
-  check("it names the keys and says what to write", hits[0]!.includes("voice.stt.engine") && hits[0]!.includes("voice.tts.piper") && hits[0]!.includes("voice.tts.respell") && hits[0]!.includes("voice.stt.model") && hits[0]!.includes("voice.tts.model"))
+  check("one warning for every retired read-aloud key together", hits.length === 1)
+  check("it names the keys and says what to write", hits[0]!.includes("voice.tts.piper") && hits[0]!.includes("voice.tts.respell") && hits[0]!.includes("voice.tts.model"))
+  check("the old stt keys get the Hex warning, not this one", !hits[0]!.includes("voice.stt") && warnings.some((w) => w.includes("voice.stt.engine") && w.includes("Hex")))
   check("it says pronunciation is the speech model's job", hits[0]!.includes("Pronunciation"))
   check("the config loads and voice stays on", c.config.voice.enabled === true)
-  check("no model is chosen by the retired keys", c.config.voice.stt.model === undefined && c.config.voice.tts.model === undefined)
-  check("the retired keys are not in the parsed config", !("engine" in c.config.voice.tts) && !("respell" in c.config.voice.tts) && !("engine" in c.config.voice.stt))
+  check("no model is chosen by the retired keys", c.config.voice.tts.model === undefined)
+  check("the retired keys are not in the parsed config", !("engine" in c.config.voice.tts) && !("respell" in c.config.voice.tts) && !("stt" in c.config.voice))
 
   fresh()
   write(globalFile, { voice: { enabled: true, tts: { engine: "openai", model: "google/gemini-3.8-flash-lite-tts", openai: { url: "http://127.0.0.1:8880" } } } })

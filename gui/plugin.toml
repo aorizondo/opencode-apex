@@ -4,12 +4,15 @@
 
 id = "opencode-apex-cred"
 name = "apex"
-version = "2.5.0-beta.5"
+version = "2.5.0-beta.6"
 contract = "1.22"
 entry = "init.ts"
 description = "Settings, plan, live command output, workbench, credential prompts and voice for apex, the OpenCode plugin"
 authors = ["Antonio Orizondo Leyva"]
 homepage = "https://github.com/aorizondo/opencode-apex"
 license = "MIT"
-# server-rpc: talk to apex on the OpenCode server. microphone: voice messages and calls. process: read the selected text on Linux.
-capabilities = ["server-rpc", "microphone", "process"]
+# server-rpc: talk to apex on the OpenCode server. microphone: voice calls. process: read the selected text on Linux, and run the call helper
+# (it holds the microphone, the speakers and the voice socket of a call on this computer). server-write: requests to the sessions of any server
+# of the app (the call's butler reaches other servers through the app; nothing else, gui/call-relay-policy.ts). secrets: the keyring may hold
+# the key of a voice server on this computer whose config has none (`call.authorization`); it is never read for another machine's server.
+capabilities = ["server-rpc", "microphone", "process", "server-write", "secrets"]

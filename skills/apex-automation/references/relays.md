@@ -127,7 +127,7 @@ on message event:
 ## Testing checklist
 
 1. Dry run: the normalized events look right, and the noise is dropped.
-2. Send one hand-made event to the callback URL (200) or to `events.ingest` (`accepted: true`). Check it with `apex_callback_read` or the automation's run. `delivered` in the reply lists only the legacy subscriptions, so it stays empty for automations.
+2. Send one hand-made event to the callback URL (200) or to `events.ingest` (`accepted: true`). Check it with `apex_callback_read` or the automation's run. `delivered` in the reply is always empty (there are no subscriptions any more): an automation on `apex.event` is how you see it.
 3. Restart the relay mid-stream: no gap, no replay.
 4. Stop OpenCode for a minute: the relay retries, and the outbox drains when it comes back.
 5. Kill the network: it reconnects with backoff, without a busy loop.

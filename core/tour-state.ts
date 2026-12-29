@@ -115,7 +115,7 @@ const VERSION_NEWS: ReadonlyArray<{ readonly version: string; readonly lines: re
       "automations get events from the local `apex` MCP server: `opencode.event`, `apex.event`, `credentials.changed`",
       "guard starts in enforce mode; with no rules of yours only the built-in advisor and librarian rules act",
       "Desktop: Settings → apex edits every setting; `opencode-apex.jsonc` is deprecated (docs/MIGRATION-2.1.md)",
-      "`apex_subscribe` and `apex_webhook` are deprecated: use OpenCode automations, and `apex_callback_create` for incoming callbacks",
+      "`apex_webhook` is deprecated: use OpenCode automations, and `apex_callback_create` for incoming callbacks (the subscription tools went away in 2.4.42)",
     ],
   },
   {
@@ -140,7 +140,6 @@ const VERSION_NEWS: ReadonlyArray<{ readonly version: string; readonly lines: re
 /** The 2.0 default changes, shown once to whoever upgrades from before 2.0.0 (docs/MIGRATION-2.0.md). */
 const LEGACY_2_0_LINES = [
   "plan is on: `\"modules\": { \"plan\": false }` turns it off",
-  "config event subscriptions are silent notes: `\"deliverAs\": \"prompt\"` wakes the agent",
   "the daemon starts on first use, not at load",
   "the memory nudge is off; the dump before compacting is the main save path",
   "lessons go to the wiki without approval when clean: `\"advisor\": { \"learn\": { \"autoApply\": false } }` restores approval",

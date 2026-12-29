@@ -4,7 +4,7 @@
  */
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
-import { spawnSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 
@@ -504,9 +504,9 @@ try {
     fact(A, "Leaky", "token sk-ABCDEFGHIJKLMNOP1234 is the key")
     fact(A, "Clean", "nothing to hide")
     const r = await run(A, "command", { scan })
-    check("clean page pushed, leaky page held back", r.status === "ok" && remoteFiles(bare).includes("wiki/entities/Clean.md") && !remoteFiles(bare).includes("wiki/entities/Leaky.md"), JSON.stringify(remoteFiles(bare)))
+    check("clean page pushed; the leaky page goes without its secret line (2.4.42)", r.status === "ok" && remoteFiles(bare).includes("wiki/entities/Clean.md") && !execFileSync("git", [`--git-dir=${bare}`, "show", "main:wiki/entities/Leaky.md"], { encoding: "utf8" }).includes("sk-ABCDEFGHIJKLMNOP1234"), JSON.stringify(remoteFiles(bare)))
     check("the leaky page stays as it was locally", text(A, "entities/Leaky.md")?.includes("sk-ABCDEFGHIJKLMNOP1234") === true)
-    check("a warning is logged", logs.some((l) => /Leaky\.md skipped/.test(l)))
+    check("a warning is logged", logs.some((l) => /Leaky\.md line \d+: line not synced/.test(l)))
     // incoming orders with a secret
     const work = join(root, `sec-${counter}`)
     sh(root, "clone", "--quiet", bare, work)

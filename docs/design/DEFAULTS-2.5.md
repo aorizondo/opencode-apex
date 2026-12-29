@@ -52,7 +52,7 @@ stays that way (`SENSITIVE_CONFIG_PATHS` is unchanged). Every flipped feature de
 | `swarm.explore.enabled` | `false` | Sends a share of low-risk delegations to a second candidate model; experimental | model calls |
 | `workbench.autonomy` | `supervised` | `unattended` applies proposals alone; stays behind its own option | changes without asking |
 | `voice.enabled`, `voice.call.enabled` | `false` | Needs a voice model the person picks (none chosen = off); the call default is a paid realtime model | paid model, microphone |
-| `voice.stt.model`, `voice.tts.model` | unset | Same: nothing chosen, no button | provider calls |
+| `voice.tts.model` | unset | Same: nothing chosen, no button. `voice.stt.*` was retired in 2.4.42 (dictation is not apex's) | provider calls |
 | `modules.memorySync` | off | Needs a git repo the person owns; sends the wiki to it | network, third party |
 | `modules.agentRequest` | on since 2.5.0-beta.2 (not kept off) | Sends what OpenCode drops (#49550). Inert without `agents.<id>.request`, and harmless once the host sends it too: headers and body come out the same | the owner, 2026-12-25 |
 | `modules.browser` | off | Deprecated (OpenCode's `browse` replaces it) | Chromium over CDP |

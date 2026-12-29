@@ -27,6 +27,11 @@
 
 import { randomBytes, randomInt, timingSafeEqual } from "node:crypto"
 import type { IncomingMessage, ServerResponse } from "node:http"
+import { makeSay, type Locale, type Vars } from "../gui/i18n.js"
+import { EN, ES } from "../core/text/cred-text.js"
+
+const say = makeSay<keyof typeof EN>(EN, ES)
+const SCRIPT_WORDS = ["pageClosed", "pageWrong", "pageNotSent", "pageWait", "pageResend", "pageSentAgain", "pageSaved", "pageShown", "pageAccepted"] as const
 
 export const PAGE_COOKIE = "__Host-apex_cred"
 export const PAGE_MAX_REQUESTS = 20
@@ -62,6 +67,8 @@ export interface PageField {
 
 export interface PageSpec {
   kind: "entry" | "show"
+  /** Language of the page: that of the session that asked (core/language.ts). */
+  locale?: Locale
   title: string
   labels: string[]
   fields: PageField[]
@@ -85,6 +92,7 @@ interface Page {
   cookie: string
   csrf: string
   readonly kind: "entry" | "show"
+  readonly locale: Locale
   readonly title: string
   /** Código de dos dígitos ("00"–"99"), fijo para la vida de la página. Solo lo reciben el plugin (en el push) y el check de la página. */
   readonly code: string
@@ -166,8 +174,11 @@ export function pageHeaders(nonce?: string): Record<string, string> {
 }
 
 /** HTML de la página: el código en grande, los campos (entry) o el hueco de los valores (show), y el script. */
-export function renderPage(page: Pick<Page, "kind" | "title" | "labels" | "fields" | "csrf" | "showSeconds"> & { resends?: number }, nonce: string): string {
+export function renderPage(page: Pick<Page, "kind" | "title" | "labels" | "fields" | "csrf" | "showSeconds"> & { locale?: Locale; resends?: number }, nonce: string): string {
   const e = escapeHtml
+  const locale = page.locale ?? "en"
+  // Our own words, without markup: not escaped.
+  const t = (key: keyof typeof EN, vars?: Vars): string => say(locale, key, vars)
   const inputs = page.fields
     .map((field) => {
       const attrs = `name="${e(field.key)}" data-field="${e(field.key)}" autocomplete="off" autocapitalize="off" spellcheck="false"${field.required ? " required" : ""}`
@@ -183,25 +194,27 @@ export function renderPage(page: Pick<Page, "kind" | "title" | "labels" | "field
         : `<label>${e(field.title)}<input type="text" ${attrs} value="${e(field.value ?? "")}"></label>`
     })
     .join("\n")
-  const codeBox = `<label>Code from the notification (2 digits)<input type="text" id="code" inputmode="numeric" maxlength="2" autocomplete="off" required></label>`
+  const codeBox = `<label>${t("pageCode")}<input type="text" id="code" inputmode="numeric" maxlength="2" autocomplete="off" required></label>`
   const left = PAGE_MAX_RESENDS - (page.resends ?? 0)
-  const note = `<p>We sent a 2-digit code to your phone's notifications. Pull down the notification shade to read it. Don't tap the notification: that opens OpenCode and removes it.</p>
-<button type="button" id="resend"${left > 0 ? "" : " disabled"}>Send the code again (${left} left)</button>`
+  const note = `<p>${t("pageNote")}</p>
+<button type="button" id="resend"${left > 0 ? "" : " disabled"}>${t("pageResend", { left })}</button>`
   const body =
     page.kind === "entry"
-      ? `<p>Fill in the fields, type the code from the notification on your phone, then save.</p>
+      ? `<p>${t("pageEntry")}</p>
 ${note}
 <div class="fields">${inputs}</div>
 ${codeBox}
-<button type="button" id="save">Save</button>`
-      : `<p>Type the code from the notification on your phone to show the values.</p>
+<button type="button" id="save">${t("pageSave")}</button>`
+      : `<p>${t("pageShow")}</p>
 ${note}
 ${codeBox}
-<button type="button" id="show">Show the values</button>
+<button type="button" id="show">${t("show")}</button>
 <dl id="values"></dl>
 <p class="labels">${page.labels.map((label) => e(label)).join("<br>")}</p>`
+  // Inside a script: `<` as an escape, so no text can close it.
+  const words = JSON.stringify(Object.fromEntries(SCRIPT_WORDS.map((key) => [key, say(locale, key)]))).replace(/</g, "\\u003c")
   return `<!doctype html>
-<html lang="en">
+<html lang="${locale}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -232,6 +245,8 @@ ${body}
   var status = document.getElementById("status");
   var hideTimer = null;
   var poller = null;
+  // The words of this page, with {left} and {seconds} filled in here.
+  var words = ${words};
   function say(text) { status.textContent = text; }
   function wipe() {
     document.querySelectorAll("input[type=password]").forEach(function (el) { el.value = ""; });
@@ -243,7 +258,7 @@ ${body}
   function gone() {
     stopPolling();
     wipe();
-    say("This page is closed. Start again in the app.");
+    say(words.pageClosed);
   }
   // POST con el código (y los campos, en entry). 403: código mal escrito; 410: la página ya no vale.
   function send(payload, onOk) {
@@ -254,27 +269,27 @@ ${body}
       headers: { "content-type": "application/json", "x-apex-csrf": csrf },
       body: JSON.stringify(payload)
     }).then(function (res) {
-      if (res.status === 403) return res.json().then(function (body) { say("Wrong code. " + body.remaining + " tries left."); });
+      if (res.status === 403) return res.json().then(function (body) { say(words.pageWrong.replace("{left}", body.remaining)); });
       if (res.status === 422) return res.json().then(function (body) { say(body.message); });
       if (res.status === 410) return gone();
       if (res.ok) return onOk();
-      say("Not sent. Reload this page and try again.");
-    }).catch(function () { say("Not sent. Reload this page and try again."); });
+      say(words.pageNotSent);
+    }).catch(function () { say(words.pageNotSent); });
   }
   var codeInput = document.getElementById("code");
   // Reenvío del código al móvil: POST con la cookie, el CSRF y el Origin de siempre. La respuesta no trae el código.
   var resend = document.getElementById("resend");
   resend.addEventListener("click", function () {
     fetch(base + "/resend", { method: "POST", credentials: "same-origin", cache: "no-store", headers: { "x-apex-csrf": csrf } }).then(function (res) {
-      if (res.status === 429) return say("Wait a few seconds before sending again. No resends may be left.");
+      if (res.status === 429) return say(words.pageWait);
       if (res.status === 410) return gone();
-      if (!res.ok) return say("Not sent. Reload this page and try again.");
+      if (!res.ok) return say(words.pageNotSent);
       return res.json().then(function (body) {
-        resend.textContent = "Send the code again (" + body.left + " left)";
+        resend.textContent = words.pageResend.replace("{left}", body.left);
         resend.disabled = body.left === 0;
-        say("Sent again.");
+        say(words.pageSentAgain);
       });
-    }).catch(function () { say("Not sent. Reload this page and try again."); });
+    }).catch(function () { say(words.pageNotSent); });
   });
   if (kind === "entry") {
     var save = document.getElementById("save");
@@ -285,7 +300,7 @@ ${body}
         // Saved: the plugin takes the values now. Stop polling so the page never reads its own success as "closed".
         stopPolling();
         wipe();
-        say("Saved. The OpenCode app takes the values now; you can close this page.");
+        say(words.pageSaved);
       });
     });
   } else {
@@ -306,13 +321,13 @@ ${body}
             list.appendChild(dt);
             list.appendChild(dd);
           });
-          say("Shown for " + seconds + " seconds. It clears when you leave this page.");
+          say(words.pageShown.replace("{seconds}", seconds));
           hideTimer = setTimeout(wipe, seconds * 1000);
         });
       }).catch(function () { gone(); });
     };
     show.addEventListener("click", function () {
-      send({ code: codeInput.value }, function () { say("Code accepted. Waiting for the OpenCode app..."); });
+      send({ code: codeInput.value }, function () { say(words.pageAccepted); });
     });
     document.addEventListener("visibilitychange", function () { if (document.hidden) wipe(); });
   }
@@ -400,6 +415,7 @@ export class CredPages {
       cookie: randomBytes(32).toString("base64url"),
       csrf: randomBytes(32).toString("base64url"),
       kind: spec.kind,
+      locale: spec.locale ?? "en",
       title: spec.title,
       code,
       polls: [],
@@ -577,7 +593,7 @@ export class CredPages {
         return json(response, 200, { ok: true })
       }
       // Regla de campo: se responde sin guardar ni cambiar el estado; la página sigue ligada y la persona corrige.
-      const rule = checkFields(parsed.fields, page.fields)
+      const rule = checkFields(parsed.fields, page.fields, page.locale)
       if (rule) return json(response, 422, { error: "invalid", ...rule })
       page.values = parsed.fields
       page.state = "submitted"
@@ -649,6 +665,7 @@ export function parsePageSpec(body: Record<string, unknown>): Omit<PageSpec, "ro
   }
   return {
     kind,
+    locale: body.locale === "es" ? "es" : "en",
     title,
     labels: labels as string[],
     fields: parsed,
@@ -758,15 +775,15 @@ export function parseSave(raw: string, fields: readonly PageField[]): { code: st
  * Reglas de campo al guardar: obligatorio y largo mínimo (un valor vacío que no es obligatorio pasa, p. ej. un
  * secreto que se deja igual). Devuelve el primer fallo con el texto para la persona; nunca el valor.
  */
-export function checkFields(values: Record<string, string>, fields: readonly PageField[]): { field: string; message: string } | null {
+export function checkFields(values: Record<string, string>, fields: readonly PageField[], locale: Locale = "en"): { field: string; message: string } | null {
   for (const field of fields) {
     const value = values[field.key] ?? ""
-    if (field.required && value.length === 0) return { field: field.key, message: `${field.title} is required.` }
+    if (field.required && value.length === 0) return { field: field.key, message: `${say(locale, "required", { field: field.title })}.` }
     if (field.minLength !== undefined && value.length > 0 && value.length < field.minLength) {
-      return { field: field.key, message: `${field.title} must be at least ${field.minLength} characters.` }
+      return { field: field.key, message: `${say(locale, "atLeast", { field: field.title, n: field.minLength })}.` }
     }
     if (field.oneOf !== undefined && value.length > 0 && !field.oneOf.includes(value)) {
-      return { field: field.key, message: `${field.key} must be one of: ${field.oneOf.join(", ")}.` }
+      return { field: field.key, message: `${say(locale, "oneOf", { field: field.key, list: field.oneOf.join(", ") })}.` }
     }
   }
   return null

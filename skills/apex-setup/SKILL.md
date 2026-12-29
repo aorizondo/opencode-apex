@@ -59,8 +59,8 @@ Which features are on or off by default, what each is for, and its cost: `refere
 
 Accepted so old configs load, but they do nothing. Do not write them; offer to remove them (rule zero) when `/apex-config` or the log shows them.
 
-- Voice engines (2.4.27): `voice.stt.engine`, `voice.stt.credential`, `voice.tts.engine`, `voice.tts.fallback`, `voice.tts.openai`, `voice.tts.piper`, `voice.tts.rate`, `voice.tts.spanglish`, `voice.tts.respell`, `voice.tts.credential`. Write `voice.stt.model` and `voice.tts.model` as `providerID/modelID`.
+- Voice engines (2.4.27): `voice.stt.engine`, `voice.stt.credential`, `voice.tts.engine`, `voice.tts.fallback`, `voice.tts.openai`, `voice.tts.piper`, `voice.tts.rate`, `voice.tts.spanglish`, `voice.tts.respell`, `voice.tts.credential`. Write `voice.tts.model` as `providerID/modelID`. Retired in 2.4.42: `voice.stt.model`, `voice.stt.lang`, `voice.stt.prompt` and `voice.maxSeconds` (apex does not dictate; Hex does), `modules.hexTuning` and `hexTuning` (apex no longer tunes Hex).
 - `cred.mobile.allowTyped` (2.4): the phone takes secrets on the secure page only. `cred.llm`, `extras.credentialUse`: credentials are managed by apex (`cred.*`, `apex_cred_*`).
-- `advisor.hints.manyCallsThreshold` (2.2), `events.listener`, `events.enabled`, `tour.model`, `tour.demos.cred`.
+- `advisor.hints.manyCallsThreshold` (2.2), `events.listener`, `events.enabled`, `tour.model`, `tour.demos.cred`, `plan.minSteps`, `advisor.learn.nudge.hidden`, `advisor.learn.recall.embeddings.dim`.
 - `opencode-apex.jsonc` files: `/apex-config-migrate <global|project|project-file|personal>` moves them.
-- Event subscriptions in `events.subscriptions`, `promptTemplate`, `deliverAs`, and the tools `apex_subscribe`, `apex_unsubscribe`, `apex_list_subscriptions`, `apex_webhook`, `apex_callback_endpoint`, `apex_set_callback_url`: use skill `apex-automation` and `apex_callback_create`.
+- Event subscriptions (retired in 2.4.42): `events.subscriptions`, `events.routing`, `promptTemplate`, `deliverAs`, and the tools `apex_subscribe`, `apex_unsubscribe`, `apex_list_subscriptions`. Deprecated but working: `apex_webhook`, `apex_callback_endpoint`, `apex_set_callback_url`. Use skill `apex-automation` and `apex_callback_create`.

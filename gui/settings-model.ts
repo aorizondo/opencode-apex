@@ -9,7 +9,7 @@
  * core/settings-reference.ts; test/wb-settings-tui.test.ts checks that both agree.
  */
 
-import { COMMON, CHAT_MODEL_KEYS, GROUPS, JSON_KEYS, LONG_TEXT_KEYS, MODULE_DEFAULT_ON, RETIRED, UNION_CHOICES, VOICE_MODEL_KEYS, isRetired, placeOf, unitOf, type GroupId } from "./settings-layout"
+import { COMMON, CHAT_MODEL_KEYS, GROUPS, JSON_KEYS, LONG_TEXT_KEYS, MODULE_DEFAULT_ON, OLD_KEYS, RETIRED, UNION_CHOICES, VOICE_MODEL_KEYS, isRetired, placeOf, unitOf, type GroupId } from "./settings-layout"
 import { groupBlurb, groupTitle, helpOf, localeOf, titleOf, word, type Locale, type Word } from "./settings-text"
 
 /** `personal`: your own file for this project (2.4.15): sensitive keys can be written there. */
@@ -58,7 +58,7 @@ export interface SettingRow {
   readonly queryStripped?: boolean
 }
 
-export { GROUPS, COMMON, RETIRED, MODULE_DEFAULT_ON, CHAT_MODEL_KEYS, VOICE_MODEL_KEYS, LONG_TEXT_KEYS, JSON_KEYS, UNION_CHOICES, isRetired, placeOf, unitOf, type GroupId }
+export { GROUPS, COMMON, OLD_KEYS, RETIRED, MODULE_DEFAULT_ON, CHAT_MODEL_KEYS, VOICE_MODEL_KEYS, LONG_TEXT_KEYS, JSON_KEYS, UNION_CHOICES, isRetired, placeOf, unitOf, type GroupId }
 export { groupBlurb, groupTitle, helpOf, localeOf, titleOf, word, type Locale, type Word }
 
 /** The page section a setting belongs to (settings-layout.ts). A key no rule names lands in "advanced": a test asserts none does. */
@@ -77,13 +77,20 @@ export function groupSettings<T extends Pick<SettingRow, "path">>(rows: readonly
 }
 
 /** True when a row's value differs from its default. A secret counts when it holds a reference or a literal. */
-export function isChanged(row: Pick<SettingRow, "value" | "default" | "secret">): boolean {
+export function isChanged(row: Pick<SettingRow, "value" | "default" | "secret"> & { readonly origin?: string }): boolean {
+  // Filled in by the general `autonomy`: the person did not change this key.
+  if (row.origin === "autonomy") return false
   if (row.secret) return secretSummary(row.value) !== "not set"
   return !sameJson(row.value ?? null, row.default ?? null)
 }
 
 function sameJson(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b)
+}
+
+/** True when some file holds the key: not its default and not filled in by `autonomy`. */
+export function isWritten(row: Pick<SettingRow, "origin">): boolean {
+  return row.origin !== undefined && row.origin !== "default" && row.origin !== "autonomy"
 }
 
 /** What a module switch shows: its effective state and whether that is the default (the key is not set). */
@@ -98,7 +105,7 @@ export interface GroupView {
   readonly blurb: string
   /** Keys shown first. */
   readonly common: SettingRow[]
-  /** The keys behind "Advanced": the rest, retired ones last. */
+  /** The keys behind "Advanced": the rest, then old names, then retired ones. */
   readonly advanced: SettingRow[]
   /** Keys of the group before the filter, and how many of them differ from the default. */
   readonly total: number
@@ -147,7 +154,7 @@ export function groupViews(rows: readonly SettingRow[], options: { query?: strin
         title: groupTitle(group.id, locale),
         blurb: groupBlurb(group.id, locale),
         common,
-        advanced: [...rest.filter((row) => !isRetired(row.path)), ...rest.filter((row) => isRetired(row.path))],
+        advanced: [...rest.filter((row) => !isRetired(row.path) && !(row.path in OLD_KEYS)), ...rest.filter((row) => row.path in OLD_KEYS), ...rest.filter((row) => isRetired(row.path))],
         total: bucket.total,
         changed: bucket.changed,
       },
@@ -184,6 +191,7 @@ export interface Badge {
 
 const BADGES: Record<string, Badge> = {
   default: { label: "default", tone: "default" },
+  autonomy: { label: "autonomy", tone: "default" },
   "opencode.json (global)": { label: "global", tone: "global" },
   "project opencode.json": { label: "project", tone: "project" },
   "repository .opencode/apex.jsonc": { label: "repository", tone: "project" },
@@ -597,9 +605,15 @@ export function shownValue(row: Pick<SettingRow, "value" | "default" | "secret">
   return row.secret ? secretSummary(row.value, locale) : draftOf(row)
 }
 
+/** `old name: use <key>` for a key that repeats another one, else undefined. */
+export function oldNote(path: string, locale: Locale): string | undefined {
+  const key = OLD_KEYS[path]
+  return key ? word(locale, "oldKey", { key }) : undefined
+}
+
 /** One line for a key in the TUI list: title, key, shown value, where it is set, and the read-only and restart marks. */
 export function rowLine(row: SettingRow, locale: Locale = "en"): string {
-  const marks = [badgeText(row.origin, locale), row.readOnly ? word(locale, "readOnly") : "", row.requiresRestart ? word(locale, "restart") : "", isRetired(row.path) ? word(locale, "retired") : ""]
+  const marks = [badgeText(row.origin, locale), row.readOnly ? word(locale, "readOnly") : "", row.requiresRestart ? word(locale, "restart") : "", isRetired(row.path) ? word(locale, "retired") : (oldNote(row.path, locale) ?? "")]
   return [titleOf(row.path, locale), `${row.path} = ${shownValue(row, locale) || `(${word(locale, "empty")})`}`, ...marks.filter((mark) => mark !== "")].join("  ·  ")
 }
 
@@ -726,11 +740,11 @@ export function fieldKindOf(row: SettingRow, scope: SettingsScope): FieldKind {
   if (readOnlyOf(row, scope).readOnly) return "readonly"
   if (isKeyedSecret(row)) return "keyed"
   if (row.secret) return "secret"
-  if (row.type === "boolean") return "switch"
   if (row.type === "enum" || UNION_CHOICES[row.path]) return "select"
+  if (row.type === "boolean") return "switch"
   if (row.type === "number") return "number"
   if (CHAT_MODEL_KEYS.has(row.path)) return "model"
-  if (VOICE_MODEL_KEYS[row.path]) return "voice-model"
+  if (VOICE_MODEL_KEYS.has(row.path)) return "voice-model"
   if (JSON_KEYS.has(row.path) || row.type === "record") return "json"
   if (row.type === "array") return "list"
   if (LONG_TEXT_KEYS.has(row.path)) return "long"
@@ -753,6 +767,7 @@ export function valueText(row: Pick<SettingRow, "path" | "type" | "value" | "def
   if (row.secret) return secretSummary(row.value, locale)
   const value = row.value ?? row.default
   if (typeof value === "boolean") return word(locale, value ? "on" : "off")
+  if (row.type === "boolean") return word(locale, "notSet")
   const text = draftOf(row)
   if (text === "") return word(locale, "empty")
   const unit = row.type === "number" ? unitText(row.path, locale) : ""
@@ -763,6 +778,7 @@ export function valueText(row: Pick<SettingRow, "path" | "type" | "value" | "def
 export function badgeText(origin: string | undefined, locale: Locale): string {
   const keys: Record<string, Word> = {
     default: "badgeDefault",
+    autonomy: "badgeAutonomy",
     "opencode.json (global)": "badgeGlobal",
     "project opencode.json": "badgeProject",
     "repository .opencode/apex.jsonc": "badgeRepo",
@@ -814,7 +830,7 @@ export function stagedChanges(
 ): Staged {
   const changes: Staged["changes"] = []
   const invalid = new Map<string, string>()
-  const same = (row: SettingRow, value: unknown): boolean => (value === null ? row.origin === "default" || row.origin === undefined : !row.secret && sameJson(value, row.value ?? row.default))
+  const same = (row: SettingRow, value: unknown): boolean => (value === null ? !isWritten(row) : !row.secret && sameJson(value, row.value ?? row.default))
   for (const row of rows) {
     if (picks.has(row.path)) {
       const value = picks.get(row.path)
@@ -830,6 +846,52 @@ export function stagedChanges(
   }
   for (const entry of entries.values()) changes.push({ path: entry.path, key: [...entry.key], value: entry.value })
   return { changes, invalid }
+}
+
+/** The `autonomy` part of a settings.get reply (core/settings.ts): the general level and what each function does now. */
+export interface AutonomyView {
+  readonly level: string | null
+  readonly functions: readonly {
+    readonly path: string
+    readonly value: string
+    readonly source: "own" | "general" | "default"
+    readonly origin: string
+    readonly on: boolean
+    readonly needsOwnKey?: string
+    readonly reason: { readonly en: string; readonly es: string }
+  }[]
+}
+
+/** The reply's autonomy part, or undefined when the server is older or answered something else. */
+export function autonomyViewOf(reply: unknown): AutonomyView | undefined {
+  const view = (reply as { autonomy?: unknown } | null | undefined)?.autonomy as AutonomyView | undefined
+  return view && typeof view === "object" && Array.isArray(view.functions) ? view : undefined
+}
+
+/** The choices of the general level, in words. The first one leaves it unset. */
+export function autonomyOptions(locale: Locale): { value: string; label: string }[] {
+  return [
+    { value: "", label: word(locale, "autonomyUnset") },
+    { value: "manual", label: word(locale, "autonomyManual") },
+    { value: "supervised", label: word(locale, "autonomySupervised") },
+    { value: "unattended", label: word(locale, "autonomyUnattended") },
+  ]
+}
+
+/** One line per function: its title, its value in force, where that comes from, and why the general level gives it. */
+export function autonomyLines(view: AutonomyView, locale: Locale): { path: string; title: string; value: string; note: string; reason: string; on: boolean }[] {
+  return view.functions.map((item) => ({
+    path: item.path,
+    title: titleOf(item.path, locale),
+    value: item.value,
+    note: [
+      item.source === "own" ? word(locale, "autonomyOwn", { where: badgeText(item.origin, locale) }) : word(locale, item.source === "general" ? "autonomyGeneral" : "autonomyDefault"),
+      item.needsOwnKey ? word(locale, "autonomyNeedsOwn", { v: item.needsOwnKey }) : "",
+      item.on ? "" : word(locale, "autonomyInactive"),
+    ].filter((part) => part !== "").join(" · "),
+    reason: item.reason[locale],
+    on: item.on,
+  }))
 }
 
 export interface OverviewWarning {
@@ -854,7 +916,7 @@ export function overviewOf(
   const warnings: OverviewWarning[] = []
   const ignored = explain?.ignored ?? []
   if (ignored.length > 0) warnings.push({ id: "ignored", text: [word(locale, "ignored", { n: ignored.length }), ...ignored.slice(0, 3).map((item) => `${item.path ?? item.layer}: ${item.reason}`)].join(" · ") })
-  const retired = rows.filter((row) => (RETIRED.has(row.path) || isRetired(row.path)) && row.origin !== undefined && row.origin !== "default" && isChanged(row)).map((row) => row.path)
+  const retired = rows.filter((row) => isRetired(row.path) && row.origin !== undefined && row.origin !== "default" && isChanged(row)).map((row) => row.path)
   if (retired.length > 0) warnings.push({ id: "retired", text: word(locale, "retiredSet", { keys: retired.join(", ") }) })
   const trust = explain?.project?.trust
   if (trust?.mode === "ask" && trust.state === "pending") warnings.push({ id: "trust", text: word(locale, "trustPending") })

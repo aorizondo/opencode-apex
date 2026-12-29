@@ -26,6 +26,7 @@
  */
 
 import plugin from "@opencode/plugin"
+import { onLanguage } from "./language"
 import ui from "@opencode/ui"
 import { windowInstance } from "./presence"
 import { CRED_REQUEST_EVENT, CRED_SETTLED_EVENT, RPC_ID } from "./cred-types"
@@ -185,7 +186,7 @@ export function attachCred(ctx: WindowCtx): void {
     dialogContribution?.Withdraw()
     addDialog()
   }
-  App.LocaleChanged.Connect(() => {
+  onLanguage(App, () => {
     refreshDialog()
     changed.Fire()
   })

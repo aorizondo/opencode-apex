@@ -294,7 +294,7 @@ const summary = listed[0]
 check("resumen: goal completo (renderPlanList lo recorta)", summary.goal === "Primera línea del objetivo\nDetalle que no sale", summary)
 
 const listText = renderPlanList(listed, "ses_planb0002222bbbb")
-check("lista: cabecera con el total", listText.startsWith("[apex · plans] 3 plan(s)"), listText)
+check("lista: cabecera con el total", listText.startsWith("[apex · plans] 3 plans"), listText)
 check("lista: línea numerada con últimos 8, progreso y estado", listText.includes("1. 1111aaaa · active · 1/3 delivered · v1 · Primera línea del objetivo"), listText)
 check("lista: marca la sesión actual", listText.includes("2. 2222bbbb · closed · 1/1 delivered · v1 · Cerrado · this session"), listText)
 check("lista: nombre de proyecto si lo hay", listText.includes("3. 4444dddd · closed · 1/1 delivered · v1 · Cerrado · apex"), listText)

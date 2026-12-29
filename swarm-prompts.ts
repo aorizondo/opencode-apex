@@ -259,7 +259,7 @@ export function apexToolsSection(modules: { events: boolean; endpoints: boolean;
   const lines: string[] = []
   if (modules.events)
     lines.push(
-      "- Something must wake the agent later (a webhook, a message, a job finishing, a periodic check): `apex_subscribe` to route events to this session, `apex_callback_endpoint` before writing any external script that calls back. Never sleep or poll instead.",
+      "- Something must wake the agent later (a webhook, a message, a job finishing, a periodic check): an OpenCode automation on the `apex` events (skill apex-automation) to wake this session, `apex_callback_create` for an incoming call. Never sleep or poll instead.",
     )
   if (modules.endpoints)
     lines.push(

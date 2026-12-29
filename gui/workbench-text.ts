@@ -130,6 +130,7 @@ export const EN = {
   "stuck.signal.orphaned-children": "Orphaned subagents",
 
   // Start-up
+  "init.part.language": "Language",
   "init.part.credentials": "Credentials",
   "init.part.presence": "Presence",
   "init.part.settings": "Settings",
@@ -259,6 +260,7 @@ export const ES: Record<keyof typeof EN, string> = {
   "stuck.signal.post-compaction-stall": "Parada tras compactar",
   "stuck.signal.orphaned-children": "Subagentes huérfanos",
 
+  "init.part.language": "Idioma",
   "init.part.credentials": "Credenciales",
   "init.part.presence": "Presencia",
   "init.part.settings": "Ajustes",

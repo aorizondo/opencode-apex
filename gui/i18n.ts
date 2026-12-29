@@ -14,8 +14,17 @@
 
 export type Locale = "en" | "es"
 
+let pinned: Locale | undefined
+/** A window or terminal calls this with the `language` fixed in the config (undefined: none); it then wins over the interface language. Never on the server. Returns whether it changed. */
+export function pinLocale(locale: Locale | undefined): boolean {
+  const changed = pinned !== locale
+  pinned = locale
+  return changed
+}
+
 /** The language the person reads: Spanish for `es`, `es-ES`, `es_CU.UTF-8`…, English for everything else. */
 export function localeOf(tag: string | undefined | null): Locale {
+  if (pinned) return pinned
   return /^es([-_.@]|$)/i.test((tag ?? "").trim()) ? "es" : "en"
 }
 
@@ -44,6 +53,7 @@ export function sayCount<K extends string>(say: (locale: string | undefined | nu
 }
 
 function tagOf(locale: string | undefined | null): string {
+  if (pinned && !(locale ?? "").toLowerCase().startsWith(pinned)) return pinned
   const raw = (locale ?? "").trim().replace(/[._].*$/, "").replace(/@.*$/, "")
   const tag = raw === "" || raw === "C" || raw === "POSIX" ? "en" : raw
   try {
@@ -78,7 +88,7 @@ export function useHostFormats(service: HostFormats | undefined): void {
 }
 
 export function formatNumber(locale: string | undefined | null, value: number, options?: Intl.NumberFormatOptions): string {
-  if (!hasIntl && host) return host.Number(value, { maxFraction: options?.maximumFractionDigits ?? 3 })
+  if (!hasIntl && host && !pinned) return host.Number(value, { maxFraction: options?.maximumFractionDigits ?? 3 })
   if (!hasIntl) return plainNumber(locale, value, options?.maximumFractionDigits ?? 3)
   return new Intl.NumberFormat(tagOf(locale), options).format(value)
 }
@@ -86,21 +96,12 @@ export function formatNumber(locale: string | undefined | null, value: number, o
 const pad2 = (n: number): string => String(n).padStart(2, "0")
 
 export function formatDateTime(locale: string | undefined | null, ms: number): string {
-  if (!hasIntl && host) return host.Date(ms, "monthDayYearTime")
+  if (!hasIntl && host && !pinned) return host.Date(ms, "monthDayYearTime")
   if (!hasIntl) {
     const d = new Date(ms)
     return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
   }
   return new Intl.DateTimeFormat(tagOf(locale), { dateStyle: "medium", timeStyle: "short" }).format(new Date(ms))
-}
-
-export function formatTime(locale: string | undefined | null, ms: number): string {
-  if (!hasIntl && host) return host.Date(ms, "time")
-  if (!hasIntl) {
-    const d = new Date(ms)
-    return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
-  }
-  return new Intl.DateTimeFormat(tagOf(locale), { timeStyle: "short" }).format(new Date(ms))
 }
 
 /** `42 s`, `3 min`, `1 h 05 min`: the units are the same in English and Spanish, the digits follow the language. */

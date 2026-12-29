@@ -10,6 +10,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { stateDirectory } from "./server-endpoint.js"
 import { withFileLock } from "./registry.js"
+import { CAUTIOUS_FEATURES, type AutonomyState } from "./module-state.js"
 
 /** Días de contadores que se conservan; lo anterior se poda al escribir. */
 export const KEEP_DAYS = 120
@@ -300,6 +301,12 @@ export interface StatsReport {
   gauges: Record<string, Record<string, number>>
   /** Módulos sin cifra propia todavía (ver STAT_LABELS). */
   rendered: string[]
+  /** 2.4.42: functions switched on by their own key (voice, workbench, plan options…), effective values; `modes` for the ones with a mode. */
+  features?: { on: string[]; off: string[]; modes: Record<string, string>; optional: Record<string, string> }
+  /** 2.4.42: modules that turned themselves off while loading (not counted as on). */
+  failed?: string[]
+  /** 2.4.42: the general autonomy level and, per function, the value in force and where it comes from (docs/AUTONOMY.md). */
+  autonomy?: AutonomyState
 }
 
 /** Informe para `apex_stats` y para el paso 1 del tour. Sin contenido, solo números. */
@@ -307,6 +314,9 @@ export function statsReport(input: {
   version: string
   modules: Record<string, boolean>
   stats: StatsFile
+  features?: readonly { name: string; on: boolean; mode?: string }[]
+  failed?: readonly string[]
+  autonomy?: AutonomyState
 }): StatsReport {
   const on = Object.entries(input.modules).filter(([, enabled]) => enabled).map(([name]) => name)
   const off = Object.entries(input.modules).filter(([, enabled]) => !enabled).map(([name]) => name)
@@ -323,5 +333,24 @@ export function statsReport(input: {
     ]
     rendered.push(`${label}: ${parts.join(", ")}`)
   }
-  return { version: input.version, modules: { on, off }, since, totals, gauges: input.stats.gauges, rendered }
+  const features = input.features
+    ? {
+        on: input.features.filter((f) => f.on).map((f) => f.name),
+        off: input.features.filter((f) => !f.on).map((f) => f.name),
+        modes: Object.fromEntries(input.features.filter((f) => f.mode !== undefined).map((f) => [f.name, f.mode as string])),
+        // Off on purpose, each with its catch: options to offer, not gaps to list.
+        optional: Object.fromEntries(input.features.filter((f) => !f.on && f.name in CAUTIOUS_FEATURES).map((f) => [f.name, CAUTIOUS_FEATURES[f.name] as string])),
+      }
+    : undefined
+  return {
+    version: input.version,
+    modules: { on, off },
+    since,
+    totals,
+    gauges: input.stats.gauges,
+    rendered,
+    ...(features ? { features } : {}),
+    ...(input.autonomy ? { autonomy: input.autonomy } : {}),
+    ...(input.failed && input.failed.length > 0 ? { failed: [...input.failed] } : {}),
+  }
 }

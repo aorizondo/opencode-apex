@@ -40,7 +40,7 @@
 
 **Beyond the chat**
 - **Wake an agent from outside.** Scripts, cron jobs and webhooks can send events that start work in a session, with public URLs when you ask for them. [Events](docs/EVENTS.md), [automations](docs/AUTOMATIONS.md), [endpoints](docs/ENDPOINTS.md).
-- **Talk to it.** Dictation, read-aloud and voice calls, with a speech model you choose. [Voice](docs/WORKBENCH.md#voice-dictation-and-read-aloud).
+- **Talk to it.** Read-aloud and voice calls, with a speech model you choose; dictation is Hex's job. [Voice](docs/WORKBENCH.md#voice-read-aloud).
 - **One place for settings.** A settings page in the Desktop app and a list in the terminal show every setting, its default and where it comes from. [Settings](docs/SETTINGS.md).
 
 ## Install
@@ -132,7 +132,7 @@ Each module has one switch, `modules.<name>`. The default is the state when you 
 | `extras` | Extra MCP servers (ast-grep is off) | on | [EXTRAS](docs/EXTRAS.md) |
 | `agentRequest` | Per-agent request headers and body | on (does nothing without `agents.<id>.request`) | [AGENT-REQUEST](docs/AGENT-REQUEST.md) |
 | `memorySync` | Share the wiki through a git repository | off | [MEMORY-SYNC](docs/MEMORY-SYNC.md) |
-| `hexTuning` | Teach the Hex dictation app your words | off | [HEX](docs/HEX.md) |
+| `hostFlags` (a mode, not a module) | Propose or set OpenCode's experimental flags, never over yours | off | [HOST-FLAGS](docs/HOST-FLAGS.md) |
 
 Voice and the workbench are not modules: they have their own keys (`voice.*`, `workbench.enabled`). Voice is off until you choose a speech model.
 

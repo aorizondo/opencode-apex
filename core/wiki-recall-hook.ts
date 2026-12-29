@@ -70,6 +70,11 @@ export interface RecallRuntime {
   readonly embeddings?: RecallEmbeddings
   /** Indexed sources (`memory.sources`, mode `index`): what is read in place right now. Absent: wiki only. */
   readonly extra?: () => RecallExtra | undefined
+  /**
+   * 2.4.42: true while OpenCode's own `home_memory` serves the same folder (memory.store "opencode" and the flag on): apex
+   * injects nothing then (one injection, not two). Reads and `apex_memory_search` are not affected.
+   */
+  readonly yieldTo?: () => Promise<boolean>
 }
 
 /** One plugin instance's embedding settings: the mode from config, the daemon client and the workbench switch. */
@@ -411,6 +416,7 @@ export function deliverRecall(ctx: Plugin.Context, sessionID: string, rootKey: s
   return Effect.gen(function* () {
     const runtime = cell().runtime
     if (!runtime || !runtime.config.enabled || runtime.config.maxItems <= 0) return NOTHING
+    if (runtime.yieldTo && (yield* Effect.promise(() => runtime.yieldTo!().catch(() => false)))) return NOTHING
     const redact = runtime.redact
     // No redaction engine: nothing leaves for the model (as the plan recite, plan.ts). Logged once.
     if (!redact || redact("") === undefined) {

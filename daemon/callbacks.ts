@@ -550,7 +550,7 @@ export function resumeFrom(store: CallbackStore, directory: string, after: strin
 
 /** What a stream event carries: references only (the body is read with the read API). */
 export function announce(meta: CallbackMessageMeta) {
-  return { seq: meta.seq, callback: meta.callback, messageID: meta.messageID, method: meta.method, size: meta.size, receivedAt: meta.receivedAt }
+  return { seq: meta.seq, callback: meta.callback, name: meta.name, messageID: meta.messageID, method: meta.method, size: meta.size, receivedAt: meta.receivedAt }
 }
 
 /** Directory stream (SSE) for the stdio child. Replays after the cursor, then pushes live. */

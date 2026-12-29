@@ -170,7 +170,7 @@ const summary = P.trustSummary(
 check("the summary lists at most 24 keys and counts the rest", summary.split("\n").filter((l: string) => l.startsWith("• ")).length === 24 && summary.includes("and 16 more"))
 const ignoredLine = summary.split("\n").find((l: string) => l.startsWith("Also set but ignored")) ?? ""
 check("the summary names ignored sensitive keys, no values", ignoredLine.includes("guard\\.mode") && ignoredLine.includes("modules\\.redact") && !ignoredLine.includes("="))
-check("risky keys carry a warning mark", P.trustSummary([{ path: "events.subscriptions", value: [] }], []).includes("⚠"))
+check("risky keys carry a warning mark", P.trustSummary([{ path: "agents", value: [] }], []).includes("⚠"))
 const draft = T.trustDraft({ mode: "ask", state: "pending", hash: "h", keys: [{ path: "plan.minSteps", value: 5 }], ignored: [], files: [] })
 check("the form has one required choice, refusal first, no default, no free text", draft.fields.length === 1 && draft.fields[0].required === true && draft.fields[0].custom === false && draft.fields[0].options[0].value === "reject" && draft.fields[0].default === undefined)
 check("answers parse strictly", T.parseTrustAnswer({ choice: "accept" }) === "accept" && T.parseTrustAnswer({ choice: "reject" }) === "reject" && T.parseTrustAnswer({ choice: "ACCEPT" }) === null && T.parseTrustAnswer(null) === null && T.parseTrustAnswer({}) === null)

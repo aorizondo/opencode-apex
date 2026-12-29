@@ -8,7 +8,7 @@
  * - extras: injects MCP servers into OpenCode's config (ast-grep-edit-mcp, any other)
  * - agentRequest: sends agents.<name>.request headers/body, which OpenCode 2.x ignores
  * - swarm: (on by default) build as orchestrator plus specialist subagents, each with its model tier
- * - events: RPC event ingestion (callbacks/webhooks), subscriptions, delivery, tools.run
+ * - events: RPC event ingestion (callbacks/webhooks), published for automations, and tools.run
  * - advisor: allow/deny permission decisions via a dedicated agent + side session
  * - guard: meta-permissions per agent/tool/path (on by default, enforce mode)
  * - browser: (deprecated, off by default; OpenCode's browse replaces it) browser.* tools
@@ -25,6 +25,8 @@ import { Plugin } from "@opencode/plugin/effect"
 import { Effect, Stream } from "effect"
 import { homedir } from "node:os"
 import { existsSync } from "node:fs"
+import { join } from "node:path"
+import { learnDirectory } from "./core/learn-store.js"
 import { apexConfigSchema, loadApexConfig, IDLE_COMPACT_AFTER_MINUTES_DEFAULT, IDLE_COMPACT_MODULE_DEFAULT, type ApexConfig, type ApexConfigLoadResult } from "./core/config.js"
 import { mapCredentialUse } from "./core/cred-migrate.js"
 import { createCredUi } from "./core/cred-ui.js"
@@ -37,6 +39,7 @@ import { register as registerRedact, createDefaultRedactConfig, type RedactConfi
 import { register as registerCred, createDefaultCredConfig, type CredConfig } from "./cred.js"
 import { register as registerExtras, registerCredentialUseGuard, AST_GREP_SERVER, CREDENTIAL_USE_SERVER } from "./extras.js"
 import { withSafeSettings } from "./core/safe-defaults.js"
+import { withAutonomy } from "./core/autonomy.js"
 import { parsePersonRules, readPersonConfigDocs, NO_PERSON_RULES } from "./core/person-rules.js"
 import { register as registerAgentRequest } from "./agent-request.js"
 import { register as registerSwarm, ROLES as SWARM_ROLES } from "./swarm.js"
@@ -59,6 +62,7 @@ import { mergeGuardAgents } from "./core/guard.js"
 import { learnBlockers } from "./core/learn-librarian.js"
 import { register as registerBrowser, createDefaultBrowserConfig, type BrowserConfigShape } from "./browser.js"
 import { registerCentralRpc } from "./core/rpc.js"
+import { registerLanguage, speaking } from "./core/language.js"
 import { registerProjectTrust } from "./core/project-trust.js"
 import { rememberLoaded } from "./core/loaded-config.js"
 import { registerConfigCommands } from "./core/config-commands.js"
@@ -69,16 +73,19 @@ import { registerEphemeralNotes } from "./core/ephemeral-notes.js"
 import { registerQuietPush } from "./core/quiet-sessions.js"
 import { setVoiceApproval } from "./core/wb-voice-rpc.js"
 import { setEmbedApproval } from "./core/embed-consent.js"
-import { compatibilityWarnings, isolate } from "./core/compat.js"
+import { compatibilityWarnings, failedFeatures, isolate } from "./core/compat.js"
 import { registerTempAccess } from "./core/temp-access.js"
 import { registerGrants } from "./core/grants.js"
 import { defaultGrantsConfig } from "./core/config.js"
 import { register as registerEndpoints, MCP_SERVER as APEX_MCP_SERVER } from "./endpoints.js"
 import { register as registerTour } from "./tour.js"
+import { register as registerHostFlags, hostFlagModules } from "./host-flags.js"
+import { autonomyState, effectiveModules, featureStates, moduleStates } from "./core/module-state.js"
 import { register as registerMemory, memoryOrdersFor } from "./memory.js"
 import { register as registerMemoryImport } from "./memory-import.js"
 import { createSourceIndex } from "./core/memory-sources.js"
-import { applyMemoryStore, ensureOpencodeStore } from "./core/memory-store.js"
+import { applyMemoryStore, ensureOpencodeStore, opencodeStore } from "./core/memory-store.js"
+import { explicitStore, readPointer, resolveMemoryStore } from "./core/memory-home.js"
 import { outboundRedact } from "./redact.js"
 import { setMemoryOrdersProvider } from "./core/memory-track.js"
 import { captureLogContext } from "./core/plugin-log.js"
@@ -94,7 +101,7 @@ import { enableStats } from "./core/tour-stats.js"
 const SWARM_SUBAGENTS = SWARM_ROLES.filter((role) => role.mode === "subagent").map((role) => role.id)
 
 // Plugin version
-const VERSION = "2.5.0-beta.5"
+const VERSION = "2.5.0-beta.6"
 
 interface ModuleConfigs {
   redact: RedactConfig & { enabled: boolean }
@@ -204,9 +211,16 @@ export default Plugin.define({
         ),
       )
       // `swarm.safeDefaults` fills in the settings the person did not set (core/safe-defaults.ts); without it, the config as loaded.
-      const stored = applyMemoryStore(withSafeSettings(loaded.config, loaded.raw))
+      // `autonomy` then fills in how much each function does on its own, where its own key is not written (core/autonomy.ts).
+      const autonomy = withAutonomy(withSafeSettings(loaded.config, loaded.raw), loaded.raw)
+      const safeConfig = autonomy.config
+      // Where the memory is (core/memory-home.ts): the pointer of the last move, else what the person wrote, else the serial value.
+      const apexMemory = { wikiDir: safeConfig.advisor?.learn?.wiki?.dir ?? defaultWikiDir(), skillsDir: join(learnDirectory(), "skills") }
+      const resolvedStore = resolveMemoryStore({ explicit: explicitStore(loaded.raw), pointer: readPointer(), apex: apexMemory })
+      const stored = applyMemoryStore({ ...safeConfig, memory: { ...safeConfig.memory, store: resolvedStore.store } })
       const validatedConfig = stored.config
       const homeStore = stored.store
+      if (resolvedStore.mismatch) console.warn(`[apex.memory] memory.store is "${resolvedStore.mismatch.wanted}" in your config but the memory is in "${resolvedStore.mismatch.actual}" (a move made it so): apex uses where the memory is. See /apex-memory-store status.`)
       if (homeStore) {
         try {
           ensureOpencodeStore(homeStore)
@@ -217,6 +231,9 @@ export default Plugin.define({
       yield* Effect.logInfo(
         `[apex] config: inline=${loaded.sources.inline} global=${loaded.sources.global} local=${loaded.sources.local} project=${loaded.sources.project ?? false} personal=${loaded.sources.personal ?? false} · global=${loaded.paths.global} · local=${loaded.paths.local}${loaded.explain?.project.personalFile ? ` · personal=${loaded.explain.project.personalFile}` : ""}${loaded.explain?.project.projectless ? " · no project" : ""}`,
       )
+
+      // Before any command: their descriptions and answers follow the language of the person (core/language.ts).
+      yield* isolate("language", registerLanguage(ctx, validatedConfig.language))
 
       // What this load read, for settings.explain ("changed since load", core/loaded-config.ts).
       if (loaded.explain) rememberLoaded(projectDir, { fingerprint: loaded.explain.fingerprint, signatures: loaded.explain.signatures, at: Date.now() })
@@ -296,6 +313,7 @@ export default Plugin.define({
       // puerto de proxy (daemon). Sin UI conectada, o con modules.ui apagado, las peticiones se cancelan.
       // Canal móvil (cred.mobile): formularios nativos y páginas de un solo uso del daemon (docs/CRED.md).
       const credUi = createCredUi({
+        speak: (sessionID, body) => speaking(ctx, sessionID, body),
         mobile: moduleConfigs.cred.mobile,
         pages: credPagesPort({ version: VERSION, paths: daemonPaths() }),
       })
@@ -312,14 +330,14 @@ export default Plugin.define({
           proxy: credProxyPort({ version: VERSION, paths: daemonPaths() }),
           dbPath: validatedConfig.usage?.dbPath,
         })
-        // Dictado (voice.transcribe): cada clip pide aprobación por la misma puerta antes de leer la clave.
+        // Lectura en voz alta (voice.speak): pide aprobación por la misma puerta antes de enviar el texto.
         setVoiceApproval(credUi.port)
         setEmbedApproval(credUi.port)
       }
 
       // Servidores MCP en la config de OpenCode (ast-grep, cualquier otro declarado en extras.mcp).
       if (validatedConfig.modules?.extras ?? true) {
-        yield* isolate("extras", registerExtras(ctx, { extras: validatedConfig.extras, cred: moduleConfigs.cred }))
+        yield* isolate("extras", registerExtras(ctx, { extras: validatedConfig.extras }))
       } else {
         // Con extras apagado, apex sigue sin escribir si OpenCode trae un credential-use (M6).
         yield* registerCredentialUseGuard(ctx)
@@ -394,7 +412,7 @@ export default Plugin.define({
 
       // texto, RPC `apex-ui` y formularios de decisión para el plan (ui.ts, docs/design/UI.md). Activado por defecto desde 2.5.0-beta.1.
       if (validatedConfig.modules?.ui ?? true) {
-        // Apart from the UI: a failure here leaves the call without its brain, not the window without apex.
+        // Apart from the UI: a failure here leaves the call without its butler, not the window without apex.
         yield* isolate("voice-call-agent", ensureCallAgent(ctx))
         yield* isolate("ui", registerUi(ctx, validatedConfig.ui ?? {}, panel, credUi, workbench))
       }
@@ -425,15 +443,9 @@ export default Plugin.define({
         yield* isolate("memory sync", registerMemorySync(ctx, {
           ...(validatedConfig.memorySync ?? {}),
           wikiDir: moduleConfigs.advisor.learn?.wiki?.dir ?? defaultWikiDir(),
-          ...(homeStore ? { docsDir: homeStore.docsDir } : {}),
-        }))
-      }
-
-      // Opt-in: teaches the Hex dictation app the person's vocabulary (hex-tuning.ts, docs/HEX.md). Loaded only when on.
-      if (validatedConfig.modules?.hexTuning ?? false) {
-        yield* isolate("hex tuning", Effect.gen(function* () {
-          const { register: registerHexTuning } = yield* Effect.promise(() => import("./hex-tuning.js"))
-          yield* registerHexTuning(ctx, validatedConfig.hexTuning)
+          // Always given: a move while this process runs decides whether they count (core/memory-sync-cycle.ts syncsDocs).
+          docsDir: (homeStore ?? opencodeStore()).docsDir,
+          store: resolvedStore.store,
         }))
       }
 
@@ -473,22 +485,19 @@ export default Plugin.define({
         // Forms are settled by registerUi (ui.ts), which runs only with modules.ui.
         forms: (validatedConfig.modules?.ui ?? true) && (validatedConfig.ui?.forms ?? true),
         decisive: moduleConfigs.advisor.decisive,
-        modules: {
-          redact: moduleConfigs.redact.enabled,
-          cred: moduleConfigs.cred.enabled,
-          extras: validatedConfig.modules?.extras ?? true,
-          agentRequest: validatedConfig.modules?.agentRequest ?? true,
-          swarm: swarmOn,
-          plan: planOn,
-          idleCompact: validatedConfig.modules?.idleCompact ?? true,
-          events: moduleConfigs.events.enabled,
-          advisor: moduleConfigs.advisor.enabled,
-          guard: moduleConfigs.guard.enabled,
-          browser: moduleConfigs.browser.enabled,
-          tempAccess: validatedConfig.modules?.tempAccess ?? true,
-          endpoints: validatedConfig.modules?.endpoints ?? true,
-          automations: validatedConfig.modules?.automations ?? true,
+        modules: effectiveModules(moduleStates(validatedConfig)),
+        live: () => {
+          const states = moduleStates(validatedConfig, failedFeatures())
+          const modules = effectiveModules(states)
+          return { modules: states, features: featureStates(validatedConfig, modules), failed: [...failedFeatures()], autonomy: autonomyState(validatedConfig, autonomy.functions) }
         },
+      }))
+
+      // OpenCode flags (host-flags.ts, docs/HOST-FLAGS.md): `/apex-flags`; with hostFlags.mode "off" nothing is read or written.
+      yield* isolate("host flags", registerHostFlags(ctx, {
+        mode: validatedConfig.hostFlags?.mode ?? "off",
+        modules: () => hostFlagModules(validatedConfig, IDLE_COMPACT_MODULE_DEFAULT, failedFeatures()),
+        memoryStore: () => readPointer()?.store ?? resolvedStore.store,
       }))
 
       // Notas silenciosas con texto invisible en las sesiones del puente acp (core/silent-sentinel.ts).
@@ -516,6 +525,7 @@ export default Plugin.define({
             ;(warm as { unref?: () => void }).unref?.()
           }
           yield* isolate("memory tools", registerMemory(ctx, {
+            ...(homeStore ? { yieldToHomeMemory: true } : {}),
             wikiDir: moduleConfigs.advisor.learn?.wiki?.dir ?? defaultWikiDir(),
             ...(sourceIndex ? { extra: () => sourceIndex.snapshot() } : {}),
             // Wiki recall (core/wiki-recall-hook.ts): on by default; `advisor.learn.recall.enabled: false` turns it off.
@@ -537,6 +547,8 @@ export default Plugin.define({
             claude: validatedConfig.memory?.import?.claude ?? { enabled: true, intervalMinutes: 60 },
             sources: validatedConfig.memory?.sources ?? [],
             ...(homeStore ? { homeStore } : {}),
+            apexWikiDir: apexMemory.wikiDir,
+            resolved: resolvedStore,
           }))
         }
       }
@@ -546,8 +558,10 @@ export default Plugin.define({
         yield* isolate("endpoints", registerEndpoints(ctx, {
           version: VERSION,
           endpoint: events?.endpoint ?? null,
-          // Servidor MCP `apex` (stdio, mcp/apex-events.ts) para triggers de automations: eventos, events.ingest y callbacks.
+          // Servidor MCP `apex` (en el daemon; respaldo stdio, mcp/apex-events.ts) para triggers de automations: eventos, events.ingest y callbacks.
           automations: events !== null && (validatedConfig.modules?.automations ?? true),
+          sources: validatedConfig.events?.sources,
+          bridge: validatedConfig.events?.bridge,
         }))
       }
 

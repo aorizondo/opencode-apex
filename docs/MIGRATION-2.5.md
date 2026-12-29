@@ -64,7 +64,7 @@ Put this in your own config: the apex options of the global `opencode.json`, or 
 | Feature | Key | Why it stays off |
 |---|---|---|
 | Model downloads (recall embeddings) | `advisor.learn.recall.embeddings.mode: "hybrid"` | downloads a model; asks first |
-| Voice dictation, read-aloud, calls | `voice.enabled`, `voice.stt.model`, `voice.tts.model`, `voice.call.enabled` | nothing chosen is off; a call default would be a paid model |
+| Read-aloud and calls | `voice.enabled`, `voice.tts.model`, `voice.call.enabled` | nothing chosen is off; a call default would be a paid model |
 | Credentials file | `cred.kdbx.enabled: true` | needs your password and creates a file |
 | Plain-text mirror of secrets | `cred.env.mirror: true` | writes secrets unencrypted in OpenCode's database; read [CRED.md](CRED.md) first |
 | `apex_llm` | `swarm.fanout.llm.enabled: true` | never checked live |
@@ -72,7 +72,6 @@ Put this in your own config: the apex options of the global `opencode.json`, or 
 | Unattended proposals | `workbench.autonomy: "unattended"` | applies changes without asking |
 | Wiki auto-write | `advisor.learn.autoApply: "wiki"` | writes more without approval |
 | Git-shared memory | `modules.memorySync: true` and `memorySync.repo` | sends the wiki to a repo |
-| Hex tuning | `modules.hexTuning: true` | sends your dictations to the transcription model you choose ([HEX.md](HEX.md)) |
 | Low-risk exploration | `swarm.explore.enabled: true` | experimental |
 | Browser module | `modules.browser: true` | deprecated: OpenCode's `browse` replaces it |
 

@@ -26,7 +26,12 @@ import { basename, join, resolve } from "node:path"
 import { FLAG_DIRECTIVE, hasDirective, maskExternalUrls, scanProposal } from "./learn-scan.js"
 import { wikiBootstrap } from "./learn-librarian.js"
 import { withFileLock } from "./registry.js"
+import { liveDir } from "./memory-home.js"
 import { entityPath, entityRelPath, rewritePage, sanitizeName, upsertEntity, withWikiLock, writeAtomic } from "./wiki.js"
+import { personSay, phrase } from "./speaking.js"
+import { EN, ES, PHRASES_ES } from "./text/memory-text.js"
+
+const say = personSay(EN, ES)
 
 export const MAX_MEMORY_FILE_BYTES = 64 * 1024
 export const MAX_FILES_PER_PROJECT = 300
@@ -321,7 +326,8 @@ function markSuperseded(wikiDir: string, path: string, from: string, now: Date):
   })
 }
 
-export function runClaudeImport(deps: ClaudeImportDeps, options: ClaudeImportOptions = {}): ClaudeImportReport {
+export function runClaudeImport(given: ClaudeImportDeps, options: ClaudeImportOptions = {}): ClaudeImportReport {
+  const deps: ClaudeImportDeps = { ...given, wikiDir: liveDir(given.wikiDir) }
   const now = deps.now?.() ?? new Date()
   const dry = options.dryRun === true
   const notes: string[] = []
@@ -470,7 +476,7 @@ export function runClaudeImport(deps: ClaudeImportDeps, options: ClaudeImportOpt
   }
 
   if (!dry) {
-    withFileLock(lfile, () => {
+    withWikiLock(deps.wikiDir, () => withFileLock(lfile, () => {
       mkdirSync(join(lfile, ".."), { recursive: true })
       // Merge with what another process may have written meanwhile: our run's files win key by key.
       const current = readLedger(lfile)
@@ -478,17 +484,18 @@ export function runClaudeImport(deps: ClaudeImportDeps, options: ClaudeImportOpt
       if (run.writes.length > 0 || run.supersedes.length > 0) merged.lastRun = run
       else if (current.lastRun) merged.lastRun = current.lastRun
       writeAtomic(lfile, `${JSON.stringify(merged, null, 2)}\n`)
-    })
+    }))
   }
   return { dryRun: dry, claudeDir: deps.claudeDir, projectsSeen: slugDirs.length, results, notes, counts }
 }
 
 /** Removes the bullets the last real run wrote and clears the supersede marks it made. Pages keep a `.history/` copy. */
-export function undoLastImport(deps: ClaudeImportDeps): { ok: boolean; message: string } {
+export function undoLastImport(given: ClaudeImportDeps): { ok: boolean; message: string } {
+  const deps: ClaudeImportDeps = { ...given, wikiDir: liveDir(given.wikiDir) }
   const lfile = ledgerFile(deps)
   const ledger = readLedger(lfile)
   const last = ledger.lastRun
-  if (!last || (last.writes.length === 0 && last.supersedes.length === 0)) return { ok: false, message: "nothing to undo: the last import wrote nothing" }
+  if (!last || (last.writes.length === 0 && last.supersedes.length === 0)) return { ok: false, message: say("importUndoNone") }
   const now = deps.now?.() ?? new Date()
   let removed = 0
   let cleared = 0
@@ -541,20 +548,20 @@ export function undoLastImport(deps: ClaudeImportDeps): { ok: boolean; message: 
     else delete ledger.files[key]
   }
   delete ledger.lastRun
-  withFileLock(lfile, () => writeAtomic(lfile, `${JSON.stringify(ledger, null, 2)}\n`))
-  return { ok: true, message: `undone: ${removed} bullet(s) removed, ${cleared} supersede mark(s) cleared${missing > 0 ? `, ${missing} not found (edited elsewhere, left alone)` : ""}` }
+  withWikiLock(deps.wikiDir, () => withFileLock(lfile, () => writeAtomic(lfile, `${JSON.stringify(ledger, null, 2)}\n`)))
+  return { ok: true, message: say("importUndone", { removed, cleared, missing: missing > 0 ? say("importMissing", { n: missing }) : "" }) }
 }
 
 /** Text for the person. Never prints memory content, only file names, counts and reasons. */
 export function formatImportReport(report: ClaudeImportReport): string {
   const c = report.counts
-  const head = `[apex · memory import claude${report.dryRun ? " · dry run: nothing written" : ""}] ${report.projectsSeen} project folder(s): ${c.new} new, ${c.updated} updated, ${c.unchanged} unchanged, ${c["skipped-secret"]} skipped (secret), ${c["skipped-flagged"]} skipped (looks like an instruction), ${c["skipped-other"]} skipped (other), ${c["source-deleted"]} source(s) deleted`
+  const head = say("importHead", { dry: report.dryRun ? say("dryRun") : "", folders: report.projectsSeen, new: c.new, updated: c.updated, unchanged: c.unchanged, secret: c["skipped-secret"], flagged: c["skipped-flagged"], other: c["skipped-other"], deleted: c["source-deleted"] })
   const detail = report.results
     .filter((r) => r.action !== "unchanged")
     .slice(0, 40)
-    .map((r) => `- ${r.action}: ${r.key}${r.target ? ` → ${r.target}` : ""}${r.reason ? ` (${r.reason})` : ""}`)
+    .map((r) => `- ${say(`action.${r.action}`)}: ${r.key}${r.target ? ` → ${r.target}` : ""}${r.reason ? ` (${phrase(PHRASES_ES, r.reason)})` : ""}`)
   const more = report.results.filter((r) => r.action !== "unchanged").length - detail.length
-  return [head, ...detail, ...(more > 0 ? [`… and ${more} more`] : []), ...report.notes.map((n) => `note: ${n}`)].join("\n")
+  return [head, ...detail, ...(more > 0 ? [say("more", { n: more })] : []), ...report.notes.map((n) => say("noteLine", { text: phrase(PHRASES_ES, n) }))].join("\n")
 }
 
 export { entityPath }

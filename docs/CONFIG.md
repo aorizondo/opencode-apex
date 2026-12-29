@@ -151,13 +151,14 @@ Sensitive paths (`SENSITIVE_CONFIG_PATHS` in `core/config.ts`; a path covers its
 
 | Path | Why |
 | --- | --- |
+| `autonomy` | how much apex does on its own ([AUTONOMY.md](AUTONOMY.md)) |
+| `language` | the language you read ([LANGUAGE.md](LANGUAGE.md)): yours to choose |
 | `modules.redact`, `redact` | turns redaction off or changes what is hidden from the model |
 | `modules.cred`, `cred` | turns off the credential store or changes its secrets and minimum length |
 | `cred.mobile.allowTyped` | retired: accepted and ignored, with one warning at load (typing a secret on the phone is gone; see [CRED.md](CRED.md#opencode-mobile-app)). The `cred` block stays global-only |
 | `modules.guard`, `guard` | turns the guard off or changes its allow, deny and ask rules |
 | `modules.advisor`, `advisor` | turns the permission advisor off or changes its decisions and auto-apply |
 | `modules.tempAccess` | turns off the temp-directory rule |
-| `modules.hexTuning`, `hexTuning` | your dictations are private: the module reads them and sends short clips to the model in `hexTuning.transcriber` (see [HEX.md](HEX.md)) |
 | `modules.endpoints`, `modules.automations` | exposes tunnels, webhooks and event automations |
 | `modules.events`, `events.server` | exposes the event and callback endpoint and its public URL |
 | `events.tools` | lets external callers run OpenCode tools (RPC `tools.run`) |
@@ -171,14 +172,15 @@ Sensitive paths (`SENSITIVE_CONFIG_PATHS` in `core/config.ts`; a path covers its
 | `maintenance.stuck` (whole block) | the stuck-agent watcher: its mode, standalone switch, unattended gate, caps and thresholds, for roots and for swarm children (the keys in the workbench table below) |
 | `notifications.quietAgents` | which agents' sessions send no push |
 | `workbench.autonomy`, `workbench.unattendedDailyCap`, `workbench.watchDays` | how far changes apply without the person, and how long they are watched |
-| `voice.stt.model`, `voice.stt.prompt`, `voice.tts.model` | which model receives the audio or the text (a repository must not choose who gets them) |
+| `voice.tts.model` | which model receives the text (a repository must not choose who gets it) |
+| `voice.call.instructions`, `voice.call.silenceSeconds`, `voice.call.workMinutes` | what the voice is told, and when a forgotten call hangs up (a repository must not keep a paid call open) |
 | `usage.dbPath` | which database the usage store opens |
 
 `projectConfig` (the trust gate) is sensitive too. Set these in the global `opencode.json` or in the personal file.
 
 #### Keys that are not sensitive but a hostile repository could abuse
 
-Not marked sensitive (so that repository setups keep working), but flagged in the trust form: `events.subscriptions` (prompt template files and wake-up text chosen by the repository), `agents.<id>.promptAppend`, `swarm.house`, `swarm.tiers`, `swarm.agents`, `modules.swarm`, `modules.idleCompact` and `idleCompact.*` (spends model calls), `modules.agentRequest`, `modules.ui`, `workbench.enabled`, `voice.enabled`, `tour.model`. With `projectConfig.trust: "ask"` none of them applies before you accept.
+Not marked sensitive (so that repository setups keep working), but flagged in the trust form: `agents.<id>.promptAppend`, `swarm.house`, `swarm.tiers`, `swarm.agents`, `modules.swarm`, `modules.idleCompact` and `idleCompact.*` (spends model calls), `modules.agentRequest`, `modules.ui`, `workbench.enabled`, `voice.enabled`. With `projectConfig.trust: "ask"` none of them applies before you accept.
 
 ### How sources are merged
 
@@ -196,7 +198,7 @@ Each module has exactly one switch, under `modules`. There is no `<module>.enabl
 ```
 
 On when you write nothing: `redact`, `cred`, `extras`, `agentRequest`, `swarm`, `plan`, `ui`, `idleCompact`, `events`, `advisor`, `guard`,
-`tempAccess`, `endpoints`, `automations`. Off: `memorySync`, `hexTuning`, `browser`. The first table of
+`tempAccess`, `endpoints`, `automations`. Off: `memorySync`, `browser`. The first table of
 [All settings](#all-settings) lists them. What each does, and what it needs, is in the README's table of modules.
 
 - `extras` adds nothing unless a preset is on or `extras.mcp` has entries ([EXTRAS.md](EXTRAS.md)).
@@ -204,7 +206,7 @@ On when you write nothing: `redact`, `cred`, `extras`, `agentRequest`, `swarm`, 
 - `guard` runs in `enforce` mode: with no rules of yours only the built-in advisor and librarian rules act. `guard.mode: "report"` only records each decision.
 - `endpoints` starts its daemon only when an `apex_webhook` or `apex_tunnel` tool is used ([ENDPOINTS.md](ENDPOINTS.md)).
 - `automations` needs `events` and `endpoints`: it adds the MCP server `apex` whose `apex.event` triggers OpenCode automations ([EVENTS.md](EVENTS.md)).
-- `memorySync` needs `memorySync.repo` ([MEMORY-SYNC.md](MEMORY-SYNC.md)); `hexTuning` needs `hexTuning.transcriber` ([HEX.md](HEX.md)); both are global-only.
+- `memorySync` needs `memorySync.repo` ([MEMORY-SYNC.md](MEMORY-SYNC.md)); it is global-only.
 - `browser` is deprecated: use OpenCode's own `browse` ([BROWSER.md](BROWSER.md)).
 
 Remembered permissions (`grants`) are a block of their own, not a module: see [GRANTS.md](GRANTS.md). The swarm's options, including quota and fallback providers, safe defaults, the compaction agent and fan-out, are in [SWARM.md](SWARM.md).
@@ -275,9 +277,8 @@ Two JSON rules that bite:
 
 ## Prompt template files
 
-Used by `events.subscriptions[].promptTemplateFile` and `advisor.promptTemplateFile`. A
-template is the text sent to the agent, with placeholders such as `{{payload.x}}` (events)
-or `{{requestID}}` (advisor).
+Used by `advisor.promptTemplateFile`. A
+template is the text sent to the advisor, with placeholders such as `{{requestID}}`.
 
 - **Only relative paths** are accepted:
   - `prompts/event.md` is relative to the **project** directory;
@@ -343,7 +344,7 @@ model spends no turns maintaining it. Design: [docs/design/PLAN.md](design/PLAN.
 - `todoAlias`: registers a `todowrite` tool (OpenCode's input shape) that keeps the plan, so models that know `todowrite` use it and OpenCode's own sidebar shows the list. Not registered when OpenCode's own is on (`experimental.todo`): one log line says so. Mapping in [PLAN.md](design/PLAN.md#todowrite-alias-2412).
 - `bar`: apex's Plan bar in the TUI sidebar (goal, steps with state, `verified`, `NEEDS`, ready steps, elapsed time). Needs `modules.ui`; it draws nothing while the session has no plan, and refreshes on the `plan.updated` event.
 - `projectDir`: Plan mode's plan files also go in the project. The `plan` agent gets an `edit` allow on `.opencode/plan/*` of the project (after OpenCode's own rules), its Plan-mode text names both the project folder and HOME's as the default, and the plan board follows the `.md` Plan writes in either folder (`core/plan-path.ts`). `false` keeps OpenCode's behaviour.
-- `minSteps` is accepted but read by no code: the agent prompt asks for a plan on "several steps" without a number.
+- `minSteps` is retired: it does nothing (see [Retired and old keys](#retired-and-old-keys)).
 - State: `<XDG_STATE_HOME>/opencode/apex/sessions/<root session id>.json`, keyed by the ROOT session so it survives
   compaction, restarts and `session.move`. Writes are locked across processes.
 
@@ -571,7 +572,7 @@ ignored with a warning.
 | Key | Meaning |
 | --- | --- |
 | `workbench.enabled` | The one switch of the workbench. Off: every `usage.*`, `maint.*`, `voice.*` and `plan.gantt` call answers `disabled`, and the daemon's `/workbench/*` routes answer 404. |
-| `workbench.autonomy` | **Global config only.** `manual`: view only, nothing is applied. `supervised` (default): each change waits for the person. `unattended`: changes apply alone within each kind's ceiling (see [WORKBENCH.md](WORKBENCH.md#proposals)). |
+| `workbench.autonomy` | **Global config only.** Not written: the general [`autonomy`](AUTONOMY.md) sets it, if you wrote that. `manual`: view only, nothing is applied. `supervised` (default): each change waits for the person. `unattended`: changes apply alone within each kind's ceiling (see [WORKBENCH.md](WORKBENCH.md#proposals)). |
 | `workbench.unattendedDailyCap` | **Global config only.** Unattended applies allowed per day. `0` stops them. |
 | `workbench.watchDays` | **Global config only.** Days an applied change stays under watch; a regression inside that window reverts it (automatically when unattended, proposed to the person when supervised). |
 | `usage.dbPath` | **Global config only.** OpenCode database that the daemon opens read-only. `"auto"` uses OpenCode's data directory. The daemon reads this value itself (the global config; the `APEX_USAGE_DB` environment variable of the daemon wins): a path in a request is ignored. |
@@ -602,13 +603,10 @@ A config that sets `maintenance.stuck.mode` by hand and leaves `gate` out keeps 
 
 ### Voice keys
 
-`voice.enabled` turns the voice strip on (it needs `workbench.enabled` too). Dictation and read-aloud are described in [Dictation and read-aloud with a model](#dictation-and-read-aloud-with-a-model).
+`voice.enabled` turns the voice strip on (it needs `workbench.enabled` too). Read-aloud is described in [Read-aloud with a model](#read-aloud-with-a-model). Apex does not dictate: use Hex.
 
 | Key | Meaning |
 | --- | --- |
-| `voice.stt.model` | **Global config only.** Dictation model as `providerID/modelID`, e.g. `groq/whisper-large-v3-turbo`, a model of type `transcription` that OpenCode lists. OpenCode holds the provider key; apex never sees it. Unset: no dictation button (not an error). The first clip of a session asks once (**Allow this session**), per session and model. |
-| `voice.stt.lang` | Starting language of dictation: `auto` (none sent, the model detects it), `es` or `en`; the composer strip only offers those three, so another code is ignored there. The strip can change it. |
-| `voice.stt.prompt` | **Global config only.** Names and terms the model should spell right (sent as the transcription `prompt`). |
 | `voice.tts.model` | **Global config only.** Read-aloud model as `providerID/modelID`, e.g. `openai/gpt-4o-mini-tts` or `google/gemini-3.8-flash-lite-tts`, a model of type `speech`. OpenCode holds the provider key (connect the provider there with `/connect`); apex never sees it. Unset: no read-aloud button or menu item (not an error). RPC `voice.models` lists the speech and transcription models OpenCode offers. |
 | `voice.tts.voice` | Voice of the speech model, when it has several (a name such as `Kore`). Unset: the model's default. |
 | `voice.tts.voices` | Voice per language, e.g. `{ "es": "ef_dora", "en": "af_heart" }`. Order: a voice named by the call, then `voices[lang]`, then `voice.tts.voice`, then the model's default. |
@@ -618,7 +616,6 @@ A config that sets `maintenance.stuck.mode` by hand and leaves `gate` out keeps 
 | `voice.tts.format` | Audio asked from the model: `wav`, `mp3`, `opus` or `pcm`. Unset: `wav` part by part, and `pcm` when the read streams (see [Streaming read-aloud](#streaming-read-aloud)). `mp3` and `opus` cannot be streamed. (Google models always answer raw PCM, which apex wraps itself.) |
 | `voice.tts.stream` | Read-aloud that sounds while the audio is still being made: `auto` (default; where the player is known to take a URL: Linux with `ffplay`), `on` (also macOS and Windows, with the part-by-part path as the fallback), `off`. See [Streaming read-aloud](#streaming-read-aloud). |
 | `voice.tts.linked` | Read-aloud in whole sentences (off by default). See [Linked read-aloud](#linked-read-aloud). |
-| `voice.maxSeconds` | Longest dictation clip. The plugin RPC caps clips at 24 s, so higher values are clamped. |
 
 ### Voice call keys
 
@@ -629,23 +626,43 @@ The call needs `voice.enabled` and `workbench.enabled` (guide: [WORKBENCH.md](WO
 | `voice.call.enabled` | **Global config only.** Voice call button in the Desktop composer (next to read-aloud). Off by default. |
 | `voice.call.model` | **Global config only.** Empty: no call button. The voice model, `providerID/modelID`, declared in `opencode.json` with a `realtime` protocol (`openai-realtime` or `openai-live`): OpenAI, or any server that speaks one of those protocols, your own included. The daemon reads its `settings.baseURL` and `headers.Authorization` from that file; the key is never in apex's config and never reaches the window. |
 | `voice.call.voice` | Voice name the server takes. |
-| `voice.call.instructions` | Extra instructions after apex's own. |
+| `voice.call.instructions` | **Global config only.** Extra instructions after apex's own. |
 | `voice.call.prompt` | **Global config only.** The voice model's WHOLE prompt, replacing apex's own: text, or `file:/path` (`~` allowed; a file that cannot be read leaves apex's prompt in place). `instructions` still follows it. It must still tell the model to call `delegate`: see [Voice call prompt and tools](#voice-call-prompt-and-tools). A prompt that never says `delegate` is warned about once in the daemon's log. |
 | `voice.call.tools.hangUp` | **Global config only.** Gives the voice model a `hang_up` function: it says goodbye and the call ends when it has been heard. Realtime only. |
 | `voice.call.tools.mute` | **Global config only.** Gives the voice model a `mute` function (`{ muted }`, default true) for your microphone. You unmute from the window. Realtime only. |
-| `voice.call.tools.custom` | **Global config only.** Your own functions for the voice model, up to 12: `{ name, description, parameters }`, `parameters` a JSON Schema object. A call to one is handed over like a delegation (to the super-orchestrator, or to the session when there is none) as a request that names the tool and its arguments; apex never runs anything from the definition. The result returns to the call as usual. `delegate`, `hang_up` and `mute` cannot be used as names. Realtime only. |
+| `voice.call.tools.custom` | **Global config only.** Your own functions for the voice model, up to 12: `{ name, description, parameters }`, `parameters` a JSON Schema object. A call to one is handed over like a delegation (to the butler, or to the session when there is none) as a request that names the tool and its arguments; apex never runs anything from the definition. The result returns to the call as usual. `delegate`, `hang_up` and `mute` cannot be used as names. Realtime only. |
 | `voice.call.transcription.enabled` | **Global config only.** Ask the voice server for the transcript of what you say (`session.audio.input.transcription`). Without it OpenAI's Realtime API sends none, and a request would carry only the voice model's own wording. A server that refuses the field gets the session again without it. |
 | `voice.call.transcription.model` | **Global config only.** The transcription model. `gpt-transcribe` (default) and `gpt-live-transcribe` take a list of languages; older ones (`whisper-1`, `gpt-4o-transcribe`) take the first as a single `language`. |
 | `voice.call.transcription.languages` | **Global config only.** Expected spoken languages as ISO codes, e.g. `["es", "en"]`. Unset: the language of the window. `[]`: no hint. |
 | `voice.call.turnDetection.type` | **Global config only.** `server_vad` or `semantic_vad`, passed to the server as `audio.input.turn_detection` (Realtime). Unset: the server's default. |
 | `voice.call.turnDetection.silenceMs` | **Global config only.** Silence that ends your turn, 100 to 5000, sent as `silence_duration_ms` with `server_vad`. |
-| `voice.call.brain.enabled` | **Global config only.** On by default. The super-orchestrator of the call: a second, fast model that directs several sessions of any project at once (up to 6 at work), chains steps that depend on a result, watches jobs and sessions that were already running, remembers (your memory), and asks, refuses, rewords, opens a session, changes a model, answers a permission after your yes or hangs up. The advisor reviews risky orders. One model call per turn. Off: what you say goes straight to the call's session. |
-| `voice.call.brain.model` | **Global config only.** Model of the super-orchestrator: `tier:<level>`, `providerID/modelID`, or a list in order. |
-| `voice.call.silenceSeconds` | Silence after which the call asks whether you are there; the same time later it warns, and up to 15 seconds after that it hangs up. `0`: never. |
-| `voice.call.workMinutes` | Minutes with work under way and nobody talking after which the call hangs up; the work goes on in the session. `0`: never. |
+| `voice.call.mode` | **Global config only.** What the butler (*mayordomo*) looks after. `butler` (default; *Global* in the window): all your sessions. `session`: only the session on screen when you call. The window picks one for a call with the selector next to the call button, also during it. `direct` (advanced, not in the window): no butler, the voice talks straight to the open session and no other agent exists in the call. See [Session and Global](WORKBENCH.md#session-and-global). |
+| `voice.call.agent` | **Global config only.** An OpenCode agent for the voice model. Its prompt (personality, tone, instructions) is the voice's prompt and its permissions decide which OpenCode tools the voice may have (`voice.call.tools.opencode`). Apex adds nothing to that prompt except, when `delegate` is on, one line describing that function. Unset: apex's own prompt (see below). Works in both modes. |
+| `voice.call.butler.agent` | **Global config only.** An OpenCode agent for the butler: its model, prompt and tools. Unset: apex's own butler, the hidden agent `apex-call`. Apex always adds a short technical note ([the butler's note](WORKBENCH.md#the-butlers-technical-note)) and keeps the safeguards in code, which no prompt can switch off. |
+| `voice.call.butler.model` | **Global config only.** Model of the butler: `tier:<level>`, `providerID/modelID`, or a list in order. Unset: the model of `voice.call.butler.agent`, else `tier:fast`. |
+| `voice.call.butler.actions.session`, `.global` | **Global config only.** Empty by default. Changes to what the butler may do in each mode: `"name"` adds an action, `"-name"` takes it away, such as `["-automation_create"]`. In Session an added action still cannot name another session. The actions: `send`, `look`, `watch`, `stop`, `model`, `models`, `agent`, `permission`, `answer`, `confirm`, `recall`, `hang_up`, `scope`, `sessions`, `projects`, `new_session`, `automations`, `automation_create`, `automation_delete`, `handoff`. |
+| `voice.call.tools.delegate` | **Global config only.** On by default. `false` takes the `delegate` function away (OpenAI Realtime): a voice that only talks and uses its own functions. |
+| `voice.call.tools.opencode` | **Global config only.** OpenCode tools the voice may run itself, by name (empty: none). A tool is offered only when it is in this list AND `voice.call.agent` allows it outright. It runs through the `tools.run` path with that agent's permissions, never with more; whatever resolves to *ask* goes the normal way and is never approved by voice. The output is redacted and cut to 2 000 characters, a run has 20 seconds, at most three run at once, and the audio never waits for them. Realtime only. |
+| `voice.call.permissionReading` | **Global config only.** `brief` (default), `full` or `notice`: how the voice reads a permission before asking for the yes. All three say the kind of danger, and `brief` and `full` name every dangerous step and how many more there are ([the spoken yes](WORKBENCH.md#the-spoken-yes)). |
+| `voice.call.resumeAfterNoise` | On by default. A noise or a short filler cuts the voice off; if no useful words follow it goes on by itself from the cut sentence ([interruptions](WORKBENCH.md#when-the-person-interrupts)). |
+| `voice.call.recentChat` | **Global config only.** On by default. Whoever receives a request (the butler, or the session in mode direct) also gets the recent talk of the call since the last request, as unchecked context in a block after the request, secrets hidden, at most 1 000 characters: [the recent talk](WORKBENCH.md#the-recent-talk-as-context). Off: only the request. |
+| `voice.call.forcedOnScreen` | **Global config only.** Off by default. Permissions a guard rule forces to ask are answered by voice like any other (the call reads what will run first and needs a yes the code understands). On: those stay for the screen only, as before 2.4.42. |
+| `voice.call.desktop.enabled` | On by default. The Desktop app makes the call on your computer (microphone, speakers and voice socket in a helper it starts), whichever server it talks to: [the call from the Desktop app](WORKBENCH.md#the-call-from-the-desktop-app). Off: the apex daemon of the server makes it, as before 2.4.42. |
+| `voice.call.desktop.credential` | **Global config only.** `temporary` (default) or `any`. What of the voice server's key the app may get: `temporary` only a short-lived key the voice server mints, so a call from another machine fails when it cannot (and always works on the server's own machine); `any` the key itself. |
+| `voice.call.confirm` | **Global config only.** Off by default. Ask "Call the butler of X?" before a call starts. |
+| `voice.call.greeting` | On by default. A moment after the call connects the voice says who answers (*Aló, mayordomo de X, dime*), in the language of the interface; nothing if you speak first. |
+| `voice.call.crossServer` | **Global config only.** Which butler reaches the sessions of the app's other servers, always naming the server; their own permissions apply and a spoken yes never answers them. Not written: only the butler of your own local server. `true` in your local apex: the butler of any server you call. `false`: none. In another server's config only `false` counts, for its own butler. |
+| `voice.call.session` | **Global config only.** An object of free parameters of the voice server's session (`speed`, `reasoning`, `audio.input.noise_reduction`, `max_output_tokens`…), merged into `session.update` as they are. Apex's own always win: `type`, `model`, `instructions`, `tools`, `tool_choice` and every audio `format` cannot be set from here (apex says so once in the daemon's log). A server that refuses the session gets it again without these parameters, with a note in the log. Realtime only. |
+| `voice.call.vocabulary.terms` | **Global config only.** Your own list of words (names, terms) the voice should hear right. See [the vocabulary](WORKBENCH.md#vocabulary-of-a-call). |
+| `voice.call.vocabulary.auto` | **Global config only.** Off by default. On: terms of the open project and sessions (found by code, no model) and the pairs the butler or the session corrects are added. The measurement did not show a clear gain, which is why it is off: [the numbers](WORKBENCH.md#vocabulary-of-a-call). |
+| `voice.call.vocabulary.sure` / `.maybe` | **Global config only.** Thresholds (0 to 1) of the by-sound match: from `sure` a heard word is handed over as a correction (*heard X, probably Y*), from `maybe` as a doubt (*heard X, maybe Y?*), below nothing. Defaults `0.87` and `0.6`, measured. The original words are always kept. |
+| `voice.call.brain.enabled` | **Global config only. Old name** (before 2.4.42). `false` is `voice.call.mode: "direct"`; `true` or unset, `"butler"`. `voice.call.mode` wins when both are set. |
+| `voice.call.brain.model` | **Global config only. Old name** (before 2.4.42) of `voice.call.butler.model`, read while that one is unset. |
+| `voice.call.silenceSeconds` | **Global config only.** Silence after which the call asks whether you are there; the same time later it warns, and up to 15 seconds after that it hangs up. `0`: never. |
+| `voice.call.workMinutes` | **Global config only.** Minutes with work under way and nobody talking after which the call hangs up; the work goes on in the session. `0`: never. |
 | `voice.call.source` | **Global config only.** Microphone source (`pactl list short sources`), used as it is. Unset: the default one, with echo cancellation during the call. |
 
-How the brain behaves: a yes to an order the advisor held is settled by apex itself (any natural yes, in Spanish or English; a single word that only sounds like one, right after the question, counts for orders that merely read); the advisor is told what you asked in your own words; "hang up" is recognised from its sound even when the recogniser mangles it; a refusal ("I have no access") is retried as an order to a session; a model change is read back before the brain says it happened; answers are kept short; and with a brain the voice model's conversation is trimmed and its "one moment" filler only speaks when the brain is slow. The brain's session has no project when OpenCode's `experimental.no_project` is on (OpenCode 2.6.0 and later). It reads your memory (needs `advisor.learn`), asks the advisor about risky orders (needs `modules.advisor`; without it risky orders are held for your yes), and hands the call to the librarian when it ends (`advisor.learn.enabled`).
+How the butler behaves: a yes to an order the advisor held is settled by apex itself, by code, from your own transcribed words, said after hearing that question (any natural yes, long or short, in Spanish, English and a few other languages, with nothing else in it; one order is asked about at a time; a doubt such as "creo que sí" or a condition such as "sí, pero…" is never a yes; a single word that only sounds like one, right after the question, counts for orders that merely read); the advisor is told what you asked in your own words; "hang up" is recognised from its sound even when the recogniser mangles it; a refusal ("I have no access") is retried as an order to a session; a model change is read back before the butler says it happened; answers are kept short; and with a butler the voice model's conversation is trimmed and its "one moment" filler only speaks when the butler is slow. The butler's session has no project when OpenCode's `experimental.no_project` is on (OpenCode 2.6.0 and later). It reads your memory (needs `advisor.learn`), asks the advisor about risky orders (needs `modules.advisor`; without it risky orders are held for your yes), and hands the call to the librarian when it ends (`advisor.learn.enabled`).
 
 ### Voice call prompt and tools
 
@@ -657,7 +674,7 @@ The voice model of a call is ears and mouth: it can do nothing but pass work on 
 - say that a request goes to `delegate` at once and without preamble, and that it must not state facts it was not given;
 - keep what is said short and free of markdown: it is heard, not read.
 
-`delegate` itself is always offered to the model, whatever the prompt or the tools say. With the call's brain on (`voice.call.brain.enabled`), the prompt must send *everything* the person says to `delegate`, short answers like "yes" included, because the brain decides. The built-in prompts, as a starting point (the first one is used without the brain, the second with it; the language of the window picks the Spanish version):
+`delegate` is offered to the model whatever the prompt or the tools say, unless you switch it off with `voice.call.tools.delegate: false`. With `voice.call.agent` set, that agent's prompt is the whole prompt and apex only adds one line describing `delegate`. With the butler (every mode but `direct`), the prompt must send *everything* the person says to `delegate`, short answers like "yes" included, because the butler decides. The built-in prompts, as a starting point (the first one is used without the butler, the second with it; the language of the window picks the Spanish version):
 
 ```text
 You are the voice of the person's OpenCode session, on a call. What you write is heard, nobody reads it: write the way people talk.
@@ -674,15 +691,9 @@ What you do:
 - Answer yourself only greetings, thanks and small talk, or when they ask you to repeat what was said.
 - Never say that you will do something, that you cannot, or how something is, without having called delegate.
 - Every new question about a fact is another delegate, even if it is like the one before. A number the session did not give you is a lie.
+- "delegate" is the internal name of the function: you use it, you never say or write it.
 
-Examples:
-"How are the tests going?" → delegate
-"Delete that file" → delegate
-"What does this function do?" → delegate
-"What day is it?" → delegate
-"And the other one?", "and now?" → delegate
-"Hi, can you hear me?" → "Yes, I hear you. Go ahead."
-"Thanks" → "You're welcome."
+"How are the tests going?", "delete that file", "what does this function do?", "what day is it?", "and the other one?", "and now?": you use the function with their words. "Hi, can you hear me?" you answer yourself: "Yes, I hear you. Go ahead." "Thanks": "You're welcome."
 ```
 
 ```text
@@ -693,20 +704,16 @@ You are the voice of a call. You listen to the person and pass it on to the one 
 - Talk in the language the person speaks, in short, natural sentences. No markdown, lists, symbols or emojis.
 - Never say that you will do something and never give a fact of your own.
 - If you already said something before delegate, or the one who decides has answered, do not repeat or add anything: one thing said, once.
+- "delegate" is the internal name of the function: you use it, you never say or write it.
 
-Examples:
-"How are the tests going?" → delegate
-"Yes, go ahead" → delegate
-"No, the other one" → delegate
-"That's all, hang up" → delegate
-"Hello" → "Hi, go ahead."
+"How are the tests going?", "tell me something", "yes, go ahead", "no, the other one", "hang up": you use the function with their words. Only a bare "hello" you answer yourself: "Hi, go ahead."
 ```
 
 ```jsonc
 { "voice": { "call": { "prompt": "file:~/.config/opencode/call-prompt.txt", "instructions": "Call me Sam." } } }
 ```
 
-**Tools.** Realtime only: GPT-Live's client delegation has no function calling (the delegation event carries no tool name or arguments, and its custom tools belong to Responses delegation, which hands work to an OpenAI model instead of your session), so with a `openai-live` model `tools` is ignored. `hang_up` and `mute` act on the call itself. A custom tool is only a name, a description and a schema: when the model calls it, the request reaches the brain (or the session) as *the voice model called the tool "name" with arguments {…}*, together with what the person said, and what that means is decided there.
+**Tools.** Realtime only: GPT-Live's client delegation has no function calling (the delegation event carries no tool name or arguments, and its custom tools belong to Responses delegation, which hands work to an OpenAI model instead of your session), so with a `openai-live` model `tools` is ignored. `hang_up` and `mute` act on the call itself. A custom tool is only a name, a description and a schema: when the model calls it, the request reaches the butler (or the session) as *the voice model called the tool "name" with arguments {…}*, together with what the person said, and what that means is decided there.
 
 ```jsonc
 {
@@ -729,7 +736,7 @@ Examples:
 }
 ```
 
-**Your words.** Each request carries whether it is *your own transcribed words* or only the voice model's reading of them. With only the reading (no transcript came through), the super-orchestrator is told so and a permission is never allowed by voice: it must be answered on the screen. A transcript is made apart from the model's answer and can arrive after the function call, so a request waits for it up to 1.5 seconds, and only when it is not there yet. GPT-Live always sends transcripts; `transcription` and `turnDetection` are not sent to it (its session start has no such fields; it has `speech_eagerness`, which apex does not expose).
+**Your words.** Each request carries whether it is *your own transcribed words* or only the voice model's reading of them. With only the reading (no transcript came through), the butler is told so and a permission is never allowed by voice: it must be answered on the screen. A transcript is made apart from the model's answer and can arrive after the function call, so a request waits for it up to 1.5 seconds, and only when it is not there yet. GPT-Live always sends transcripts; `transcription` and `turnDetection` are not sent to it (its session start has no such fields; it has `speech_eagerness`, which apex does not expose).
 
 ### Swarm children (the stuck watcher)
 
@@ -749,19 +756,19 @@ Never flagged: a child waiting for a permission, form or question; one with a ru
 
 ### Retired voice keys
 
-apex has no speech engine of its own. Dictation and read-aloud call OpenCode's own speech and transcription routes, so the key and the server belong to OpenCode. These keys are **ignored**, with one warning at load that says what to write instead; they no longer fail validation:
+apex has no speech engine of its own, and since 2.4.42 it does not dictate either (Hex does). Read-aloud calls OpenCode's own speech route, so the key and the server belong to OpenCode. These keys are **ignored**, with one warning at load that says what to do instead; they no longer fail validation:
 
 | Retired | Write instead |
 | --- | --- |
-| `voice.stt.engine`, `voice.stt.credential` (Deepgram, OpenAI, local Whisper) | `voice.stt.model`, e.g. `"groq/whisper-large-v3-turbo"` |
+| `voice.stt.*` (`engine`, `credential`, `model`, `lang`, `prompt`) and `voice.maxSeconds` (dictation, 2.4.42) | nothing: dictate with Hex |
 | `voice.tts.engine` (`system`, `openai`, `piper`, `model`, `none`), `voice.tts.fallback`, `voice.tts.openai.*`, `voice.tts.piper.*`, `voice.tts.rate`, `voice.tts.credential` | `voice.tts.model`, e.g. `"openai/gpt-4o-mini-tts"`; no system voice, no fallback |
 | `voice.tts.spanglish`, `voice.tts.respell` | nothing: pronunciation is the speech server's job, apex sends the plain cleaned text |
 
 An old config with `"engine": "model"` and `voice.tts.model` keeps working as it is. With any other old `engine`, a leftover `voice.tts.model` is **not** used (it could start sending text to a provider you never chose): read-aloud stays off and the warning says so; remove `voice.tts.engine` to use the model.
 
-### Dictation and read-aloud with a model
+### Read-aloud with a model
 
-Both keys name a model the way OpenCode lists it (`providerID/modelID`). apex asks OpenCode's server (`/api/experimental/generate/speech` and `/generate/transcription`, which need OpenCode 2.6.0 or later), which resolves the provider's address and key. The **reply text** (redacted, code blocks removed) or the **audio clip** goes to that provider; it never gets your apex credentials. The person is asked once per session and model (**Allow this session**), the first time they dictate or read aloud; later uses in that session do not ask, until the plugin reloads.
+`voice.tts.model` names a model the way OpenCode lists it (`providerID/modelID`). apex asks OpenCode's server (`/api/experimental/generate/speech`, which needs OpenCode 2.6.0 or later), which resolves the provider's address and key. The **reply text** (redacted, code blocks removed) goes to that provider; it never gets your apex credentials. The person is asked once per session and model (**Allow this session**), the first time they read aloud; later uses in that session do not ask, until the plugin reloads.
 
 Free test: connect Google with an AI Studio key in OpenCode (`/connect`), then set, in the global config:
 
@@ -771,7 +778,7 @@ Free test: connect Google with an AI Studio key in OpenCode (`/connect`), then s
 
 Google's free tier may use the content it receives to improve its products. Use a paid tier for text you do not want Google to keep.
 
-Read-aloud cuts the text into parts, one request each; the window asks for the next part while the current one plays. A quota or rate limit ends the read with the retry time when the provider names one, and the model rests until then (no request is sent; in memory only). Nothing is read when the model is not connected, or a part fails or takes more than 60 s; the strip shows why. Dictation waits up to 60 s for the transcription.
+Read-aloud cuts the text into parts, one request each; the window asks for the next part while the current one plays. A quota or rate limit ends the read with the retry time when the provider names one, and the model rests until then (no request is sent; in memory only). Nothing is read when the model is not connected, or a part fails or takes more than 60 s; the strip shows why.
 
 ### Self-hosted speech as an OpenCode provider
 
@@ -787,17 +794,13 @@ To keep the audio on your machine, run any OpenAI-compatible speech server (Koko
         "type": "speech", "name": "Local TTS",
         "package": "@opencode/ai/providers/openai-compatible/speech",
         "body": { "stream_format": "audio" }
-      },
-      "stt-local": {
-        "type": "transcription", "name": "Local STT",
-        "package": "@opencode/ai/providers/openai-compatible/transcriptions"
       }
     }
   }
 }
 ```
 
-and, in apex's config: `"voice": { "enabled": true, "stt": { "model": "selfhost/stt-local" }, "tts": { "model": "selfhost/tts-local" } }`.
+and, in apex's config: `"voice": { "enabled": true, "tts": { "model": "selfhost/tts-local" } }`.
 
 What each line is for:
 
@@ -836,11 +839,52 @@ Both keys are **global config only** (sensitive): a mode change starts a local m
 - `memory.embeddings.remove` deletes `<state>/apex/runtime/` (the runtime and the downloaded models). It keeps the index and the gate file. Set `mode` back to `"off"` too: while the mode is on, the next plugin start installs and downloads the runtime again.
 - The key `advisor.learn.recall.embeddings.dim` is in the schema (384) but the code does not read it: the dimension comes from the model.
 
+## Retired and old keys
+
+A **retired** key does nothing. It is still accepted, so an old config loads as before; apex logs one line that names the ones you still have. You can delete them.
+
+| Retired | Why |
+| --- | --- |
+| `plan.minSteps` | the agent is asked for a plan on multi-step work without a number |
+| `advisor.hints.manyCallsThreshold` | the review no longer fires on many calls (2.2) |
+| `advisor.learn.nudge.hidden` | the reminder always goes to the model only |
+| `advisor.learn.recall.embeddings.dim` | the size comes from the model |
+| `tour.model`, `tour.demos.cred` | the tour runs in your session, and its credentials step is only explained |
+| `cred.mobile.allowTyped`, `cred.llm` | the phone uses the secure page; apex manages the credentials |
+| `extras.credentialUse.*`, except `environment` | apex keeps the credential file itself |
+| `events.enabled`, `events.listener`, `events.subscriptions`, `events.routing` | [AUTOMATIONS.md](AUTOMATIONS.md) replaces them |
+| `voice.stt.*`, `voice.maxSeconds`, the old `voice.tts.*` engines | see [Retired voice keys](#retired-voice-keys) |
+| `modules.hexTuning`, `hexTuning.*` | apex no longer tunes the Hex dictation app (2.4.42); see below |
+
+If you used Hex tuning: the words Hex learned stay in Hex, and you change them there. What apex kept (figures, texts of dictations, copies of the word list) is still in `~/.local/state/opencode/apex/hex-tuning` (`$XDG_STATE_HOME/opencode/apex/hex-tuning` when that is set). Nothing reads it and you can delete it. If a `restore.json` is there, apex stopped in the middle of a change: that file holds Hex's word list from before. Old Hex proposals no longer show in the Proposals tab.
+
+An **old** key repeats another one and still works while the new one is not written. The settings page marks it.
+
+| Old | Use |
+| --- | --- |
+| `voice.call.brain.enabled` | `voice.call.mode` (`false` is `"direct"`) |
+| `voice.call.brain.model` | `voice.call.butler.model` |
+| `extras.credentialUse.environment` (its `CREDUSE_KDBX_*` variables) | `cred.kdbx.path`, `cred.kdbx.password`, `cred.kdbx.keyFile` |
+
+The `browser` module is deprecated as a whole and still works ([BROWSER.md](BROWSER.md)).
+
 ## All settings
 
 <!-- all-settings:start (generated by scripts/docs-config.ts: do not edit by hand) -->
 
-298 settings. **Global** in the last column means the key counts only from your global config or your personal project file, never from a repository (see [Sensitive keys](#sensitive-keys-global-sources-only)). "unset" means no value: apex decides at run time, as the help says. Module switches show whether the module is on when you write nothing. Four keys have a second default while `swarm.safeDefaults` is on (it is, unless you turn it off): the table shows both.
+312 settings. **Global** in the last column means the key counts only from your global config or your personal project file, never from a repository (see [Sensitive keys](#sensitive-keys-global-sources-only)). "unset" means no value: apex decides at run time, as the help says. Module switches show whether the module is on when you write nothing. Four keys have a second default while `swarm.safeDefaults` is on (it is, unless you turn it off): the table shows both.
+
+### Autonomy (one level for all) (`autonomy`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `autonomy` | unset | `manual`, `supervised`, `unattended` | Global | How much apex does alone. Manual: only shows. Supervised: waits for your yes. Unattended: acts, undoable. Not set, or a function with its own key: as that says. |
+
+### language (`language`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `language` | unset | `en`, `es` | Global | Language of what apex writes for you: commands, notices and forms. Not set: the language of your OpenCode window or terminal. What a model reads is always English. |
 
 ### Redaction (`redact`)
 
@@ -889,19 +933,17 @@ Both keys are **global config only** (sensitive): a mode change starts a local m
 | `extras.credentialUse.urlAccess` | `"loopback"` | `loopback`, `opentunnel`, `both` | Global | Retired: apex no longer starts a credential-use server; it manages credentials itself. This setting does nothing. |
 | `extras.credentialUse.approvalMinutes` | `15` | 0… | Global | Retired and ignored: apex no longer starts a credential-use server. Use the approval minutes of the credential store. |
 | `extras.credentialUse.approvalUses` | `0` | 0… | Global | Retired and ignored: apex no longer starts a credential-use server. Use the approval uses of the credential store. |
-| `extras.credentialUse.environment` | `{}` | record | Global | Retired: apex starts no credential-use server. Only the CREDUSE_KDBX_* variables are still read, to find a credential file. Never shown. |
+| `extras.credentialUse.environment` | `{}` | record | Global | Old: use the KeePassXC file settings. Only its CREDUSE_KDBX_* variables are still read, to find a credential file not set there. Never shown. |
 | `extras.astGrep.enabled` | `false` | boolean | Global | Adds the ast-grep MCP server, which finds and rewrites code by its structure. It is fetched with npx the first time and needs the ast-grep program installed. |
 | `extras.astGrep.package` | `"ast-grep-edit-mcp@0"` | string | Global | npm package that provides the ast-grep server. It is downloaded and run with npx, so only name a package you trust. |
 | `extras.astGrep.root` | empty | string | Global | Folder the ast-grep server searches. Empty: the project. |
 | `extras.astGrep.environment` | `{}` | record | Global | Environment variables for the server. Each value is a reference; never shown. |
 | `extras.mcp` | `{}` | record | Global | Rarely needed: OpenCode has mcp.servers in opencode.json. Only useful to share servers inside one apex config. |
 
-### Events, tools.run and subscriptions (`events`)
+### Events and tools.run (`events`)
 
 | Key | Default | Values | Scope | What it does |
 | --- | --- | --- | --- | --- |
-| `events.routing` | `"all"` | `first`, `all` | Any | First: only the matching subscription with the highest priority gets the event; all: every matching subscription does. |
-| `events.subscriptions` | `[]` | array | Any | Rules that send matching events to a session, as a JSON list. Long lists are easier to edit in the file. |
 | `events.server.url` | unset | string | Global | Address of this OpenCode server as scripts on this machine reach it. Leave empty to let apex find it. |
 | `events.server.publicUrl` | unset | string | Global | Leave it empty: tunnel and remote-access addresses are found by themselves. Only for a fixed address of yours, like a domain behind a proxy. |
 | `events.tools.enabled` | `true` | boolean | Global | Lets programs outside OpenCode run one OpenCode tool and get its result (the tools.run call), with no model involved. |
@@ -909,6 +951,8 @@ Both keys are **global config only** (sensitive): a mode change starts a local m
 | `events.tools.deny` | `["question","subagent","execute","apex_*"]` | array | Global | Tools that tools.run may never call. |
 | `events.tools.agent` | `"build"` | string | Global | The agent whose permissions apply to tools.run calls, unless a call names another one. |
 | `events.tools.timeoutMs` | `120000` | 0… | Global | Milliseconds one tools.run call may take before it is stopped; a call can set its own. |
+| `events.sources` | `["opencode","external"]` | array | Global | Which events automations may use: opencode (OpenCode's own), external (webhooks, scripts, callbacks), plugins (other plugins', off by default). Global only. |
+| `events.bridge` | `"daemon"` | `daemon`, `process` | Global | daemon: one bridge for every project. process: one local process per project, less memory with three projects or fewer. |
 
 ### Permission advisor and learning (`advisor`)
 
@@ -942,7 +986,7 @@ Both keys are **global config only** (sensitive): a mode change starts a local m
 | `advisor.learn.nudge.maxTurns` | `60` | 0… | Global | Turns without saving to memory after which the reminder can fire. |
 | `advisor.learn.nudge.maxToolCalls` | `400` | 0… | Global | Tool calls without saving to memory after which the reminder can fire. |
 | `advisor.learn.nudge.cooldownMinutes` | `240` | 0… | Global | Minutes between two reminders. |
-| `advisor.learn.nudge.hidden` | `false` | boolean | Global | Does nothing: reminders always go to the model only. |
+| `advisor.learn.nudge.hidden` | `false` | boolean | Global | Retired: does nothing. Reminders always go to the model only. |
 | `advisor.learn.wiki.dir` | unset | string | Global | Folder of the learned wiki. Empty: apex's own folder. |
 | `advisor.learn.wiki.apply` | `true` | boolean | Global | Lets apex write approved lessons, corrections and preferences into the wiki. Off: they go back to the session to save itself, and nothing is written automatically. |
 | `advisor.learn.autoApply` | `"quoted"` | `off`, `quoted`, `wiki` | Global | Off: all waits for your approval. Quoted: saves what a quote of your own message backs. Wiki: also what agents and tools showed, up to a daily limit. |
@@ -954,7 +998,7 @@ Both keys are **global config only** (sensitive): a mode change starts a local m
 | `advisor.learn.recall.holdoutPct` | `0` | 0…100 | Global | Share of sessions (0 to 100) that get no recall, to measure its effect. Only applies while the workbench is on; 0: everyone gets it. |
 | `advisor.learn.recall.embeddings.mode` | `"off"` | `off`, `shadow`, `hybrid` | Global | Off: keywords only; shadow: also rank by meaning but only log it; hybrid: mix both once a quality check passes. Needs the workbench on. |
 | `advisor.learn.recall.embeddings.model` | `"multilingual-e5-small"` | string | Global | Embedding model: multilingual-e5-small or hs-embed-1. Changing it rebuilds the index; the first use asks before downloading. |
-| `advisor.learn.recall.embeddings.dim` | `384` | 0… | Global | Does nothing: the size comes from the model. |
+| `advisor.learn.recall.embeddings.dim` | `384` | 0… | Global | Retired: does nothing. The size comes from the model. |
 | `advisor.learn.memoryPaths` | `["**/MEMORY.md"]` | array | Global | Patterns of files that count as memory: when the agent edits one with its file tools, apex counts it as saved. |
 | `advisor.learn.beforeCompact.enabled` | `true` | boolean | Global | Before an idle compaction, asks the agent to save what matters to memory. Only applies with idle compact on. |
 | `advisor.learn.beforeCompact.timeoutMinutes` | `3` | 0… | Global | Minutes to wait for that save before compacting anyway. |
@@ -1074,20 +1118,19 @@ Both keys are **global config only** (sensitive): a mode change starts a local m
 
 | Key | Default | Values | Scope | What it does |
 | --- | --- | --- | --- | --- |
-| `hexTuning.mode` | `"supervised"` | `supervised`, `unsupervised` | Global | supervised: each change waits for your approval in Proposals. unsupervised: applies what passes every check and undoes it if your figures drop. |
-| `hexTuning.transcriber` | empty | string | Global | Model (providerID/modelID) that listens again to your Hex dictations. Your clips go only to it. Empty: Hex tuning does nothing. |
-| `hexTuning.model` | `"tier:fast"` | union | Global | Model of the hidden apex-hex agent, which sees word pairs and counts, never sentences or audio: provider/model, tier:fast or a list. |
-| `hexTuning.minFailures` | `3` | 2…50 | Global | A term is learned only after Hex got it wrong in this many different recordings. |
-| `hexTuning.maxAudioMinutesPerHour` | `20` | 1…600 | Global | Most minutes of audio sent to the transcription model in an hour. At the limit the work waits. |
-| `hexTuning.maxAudioMinutesPerDay` | `120` | 1…5000 | Global | Most minutes of audio sent to the transcription model in a day. |
-| `hexTuning.extraSamples` | empty | string | Global | Optional folder of more recordings: *.jsonl lines {t, file, dur_s, text} next to their WAV files, as voice calls save them. Empty: Hex's own only. |
-| `hexTuning.onBattery` | `false` | boolean | Global | Work while the computer runs on battery. Off: it waits for the charger (Linux only: elsewhere apex cannot tell). |
+| `hexTuning` | unset | record | Any | Retired: does nothing. What apex kept is in apex/hex-tuning in OpenCode's state folder; you can delete it. |
+
+### hostFlags (`hostFlags`)
+
+| Key | Default | Values | Scope | What it does |
+| --- | --- | --- | --- | --- |
+| `hostFlags.mode` | `"off"` | `off`, `suggest`, `manage` | Global | OpenCode's experimental flags: off (hands off), suggest (shows them, you run /apex-flags apply) or manage (sets them when idle, never over yours). |
 
 ### Memory (`memory`)
 
 | Key | Default | Values | Scope | What it does |
 | --- | --- | --- | --- | --- |
-| `memory.store` | `"apex"` | `apex`, `opencode` | Global | Apex: apex's own folder; opencode: the layout of OpenCode's home memory. /apex-memory-store moves it by copy. |
+| `memory.store` | `"apex"` | `apex`, `opencode` | Global | Where memory lives: apex's folder or OpenCode's. Changing this moves nothing: run /apex-memory-store move. |
 | `memory.import.claude.enabled` | `true` | boolean | Global | Copies Claude Code memories into the wiki in the background. It never writes into ~/.claude. |
 | `memory.import.claude.intervalMinutes` | `60` | 5… | Global | Minutes between two imports (at least 5). |
 | `memory.sources` | `[]` | array | Global | Folders or files of notes used as memory, as a JSON list of path, optional glob and mode. Index reads them in place; ingest sends changes to the librarian for the wiki. |
@@ -1102,7 +1145,7 @@ Both keys are **global config only** (sensitive): a mode change starts a local m
 
 | Key | Default | Values | Scope | What it does |
 | --- | --- | --- | --- | --- |
-| `plan.minSteps` | `3` | 1… | Any | Does nothing for now: apex asks for a plan on multi-step tasks without using this number. |
+| `plan.minSteps` | `3` | 1… | Any | Retired: does nothing. apex asks for a plan on multi-step tasks without using this number. |
 | `plan.closeCheck` | `true` | boolean | Any | When the main agent stops with plan steps still open, apex reminds it which ones; the plan closes by itself once every step is done. |
 | `plan.dependencies` | `"warn"` | `warn`, `block`, `off` | Any | When the agent delegates a step whose earlier steps are unfinished: warn tells it and delegates anyway, block refuses, off does nothing. |
 | `plan.recite` | `"after-compaction"` | `always`, `after-compaction`, `off` | Any | Adds the open plan to the end of each request of the main agent: always every time, after-compaction only after the conversation is compacted, off never. |
@@ -1119,9 +1162,9 @@ Both keys are **global config only** (sensitive): a mode change starts a local m
 | Key | Default | Values | Scope | What it does |
 | --- | --- | --- | --- | --- |
 | `tour.notice` | `true` | boolean | Any | After an install or update, writes one line to apex's log, once per version. It shows nothing in the chat; /apex-tour still works. |
-| `tour.model` | `"tier:fast"` | string | Any | Does nothing: the tour runs in the current session, with that session's model. |
+| `tour.model` | `"tier:fast"` | string | Any | Retired: does nothing. The tour runs in the current session, with that session's model. |
 | `tour.demos.webhook` | `"ask"` | `ask`, `off` | Global | Ask: the tour may offer a demo that publishes a temporary public web address, and only does it if you say yes. Off: that demo is blocked. |
-| `tour.demos.cred` | `"ask"` | `ask`, `off` | Global | Does nothing: the credentials step of the tour is only explained, there is no demo. |
+| `tour.demos.cred` | `"ask"` | `ask`, `off` | Global | Retired: does nothing. The credentials step of the tour is only explained, there is no demo. |
 
 ### Forms and interface (`ui`)
 
@@ -1182,34 +1225,53 @@ Both keys are **global config only** (sensitive): a mode change starts a local m
 
 | Key | Default | Values | Scope | What it does |
 | --- | --- | --- | --- | --- |
-| `notifications.quietAgents` | `[]` | array | Global | Your own agents whose sessions send no phone push. apex's (advisor, librarian, super-orchestrator) are always quiet. Attention notices still go out. |
+| `notifications.quietAgents` | `[]` | array | Global | Your own agents whose sessions send no phone push. apex's (advisor, librarian, butler) are always quiet. Attention notices still go out. |
 
 ### Voice, read-aloud and calls (`voice`)
 
 | Key | Default | Values | Scope | What it does |
 | --- | --- | --- | --- | --- |
-| `voice.enabled` | `false` | boolean | Any | Turns on voice: dictation, read-aloud and calls. Each part also needs its own setting, and Workbench must be on. |
+| `voice.enabled` | `false` | boolean | Any | Turns on voice: read-aloud and calls. Each part also needs its own setting, and Workbench must be on. |
 | `voice.call.enabled` | `false` | boolean | Global | Adds a call button to talk live with a voice model that passes your requests to this session. Your voice goes to its provider, which usually bills it. Needs Voice. |
 | `voice.call.model` | empty | string | Global | The voice model as providerID/modelID, declared in your global opencode.json with the openai-realtime or openai-live protocol: any server that speaks it, yours included. |
 | `voice.call.voice` | unset | string | Any | Voice name the call's server takes. Empty: the server's default. |
-| `voice.call.instructions` | unset | string | Any | Added to apex's own instructions for the voice model. |
+| `voice.call.instructions` | unset | string | Global | Added to apex's own instructions for the voice model. |
 | `voice.call.prompt` | unset | string | Global | Replaces apex's whole prompt for the voice model: text or file:/path. It must still tell the model to call delegate. |
+| `voice.call.mode` | `"butler"` | `session`, `butler`, `direct` | Global | What the butler looks after. session: only the open session. butler: all your sessions (Global in the window). direct: no butler, straight to the session (advanced). |
+| `voice.call.agent` | unset | string | Global | An OpenCode agent for the voice model: its prompt (personality, tone, instructions) and the tools it allows. Empty: apex's own voice prompt. Works in both modes. |
+| `voice.call.tools.delegate` | `true` | boolean | Global | Gives the voice model the delegate function that passes your request on. Off: a voice that only talks and uses its own tools. OpenAI Realtime only. |
 | `voice.call.tools.hangUp` | `false` | boolean | Global | Gives the voice model a hang_up function: it says goodbye and the call ends. Only for OpenAI Realtime models, not GPT-Live. |
 | `voice.call.tools.mute` | `false` | boolean | Global | Gives the voice model a function to mute your microphone. You unmute from the window. Only for OpenAI Realtime models, not GPT-Live. |
+| `voice.call.tools.opencode` | `[]` | array | Global | OpenCode tools the voice may run, by name. Only those its agent allows outright, with that agent's permissions; nothing that asks is approved by voice. |
 | `voice.call.tools.custom` | `[]` | array | Global | Up to 12 extra functions for the voice model, as a JSON list of name, description and parameters. apex passes a call on to the session. OpenAI Realtime only. |
+| `voice.call.recentChat` | `true` | boolean | Global | Whoever receives a request (the butler, or the session) also sees the recent talk of the call as unchecked context, secrets hidden. Off: only the request. |
+| `voice.call.permissionReading` | `"brief"` | `brief`, `full`, `notice` | Global | How the voice reads a permission: brief (what it does, to what, in which session), full (and the command, shortened) or notice (only that there is one, and its danger). |
+| `voice.call.resumeAfterNoise` | `true` | boolean | Any | A noise or a short uh-huh cuts the voice off. If no useful words follow, it goes on by itself from the sentence that was cut. |
+| `voice.call.forcedOnScreen` | `false` | boolean | Global | Permissions a guard rule forces to ask can be answered by voice like any other, after the voice reads what will run. On: those stay for the screen only. |
+| `voice.call.desktop.enabled` | `true` | boolean | Any | The Desktop app makes the call on your computer (microphone, speakers, voice socket), with any server. Off: the apex daemon of the server makes it. |
+| `voice.call.desktop.credential` | `"temporary"` | `temporary`, `any` | Global | The key the app may get. temporary: only a short-lived one the voice server gives; if it cannot, a call from another machine fails. any: the key itself. |
+| `voice.call.confirm` | `false` | boolean | Global | Ask before a call starts ("Call this session?"). Off: the call starts at once. |
+| `voice.call.greeting` | `true` | boolean | Any | A moment after the call connects, the voice says who answers, such as "Aló, butler of my-server, go ahead". It skips the greeting when you speak first. |
+| `voice.call.crossServer` | unset | boolean | Global | Which butler reaches the sessions of the app's other servers, with their own permissions. Not set: only your local server's. true: any server's. false: none. |
+| `voice.call.session` | `{}` | record | Global | Free parameters of the voice server's session as JSON (speed, reasoning...). What apex needs cannot be set here. Realtime only. |
+| `voice.call.vocabulary.terms` | `[]` | array | Global | Your own words (names, terms) the voice and the transcription should hear right. Sent as hints to the transcription and in the voice model's instructions. |
+| `voice.call.vocabulary.auto` | `false` | boolean | Global | Adds terms of the open project and sessions, found by code, and learns the ones the butler corrects. Off: no clear gain measured (docs/WORKBENCH.md). |
+| `voice.call.vocabulary.sure` | `0.87` | 0…1 | Global | From this sound similarity (0 to 1) a heard word is handed over as a correction (heard X, probably Y). The original is always kept. |
+| `voice.call.vocabulary.maybe` | `0.6` | 0…1 | Global | From this sound similarity (0 to 1), below Sure, a heard word is handed over as a doubt (heard X, maybe Y?). Lower: nothing. |
 | `voice.call.transcription.enabled` | `true` | boolean | Global | Asks the voice server for a transcript of your speech. Without it requests carry only the model's wording. Only for OpenAI Realtime models, not GPT-Live. |
 | `voice.call.transcription.model` | `"gpt-transcribe"` | string | Global | Transcription model asked of the voice server, such as gpt-transcribe. Used only with Transcribe what you say on, for OpenAI Realtime models. |
 | `voice.call.transcription.languages` | unset | array | Global | Expected languages as codes, such as es, en. Not set: the language of the window. An empty list []: no hint. Only for OpenAI Realtime models. |
 | `voice.call.turnDetection.type` | unset | `server_vad`, `semantic_vad` | Global | How the server decides you finished speaking: server_vad (silence) or semantic_vad (meaning). Empty: the server's default. Only for OpenAI Realtime models. |
 | `voice.call.turnDetection.silenceMs` | unset | 100…5000 | Global | Milliseconds of silence that end your turn. Used only when Turn detection is server_vad. |
 | `voice.call.source` | unset | string | Global | A PulseAudio or PipeWire source name. Empty: the default microphone, with echo cancellation. A name set here is used as is, without apex's echo cancellation. |
-| `voice.call.brain.enabled` | `true` | boolean | Global | Directs several sessions of any project, chains and watches jobs, remembers, asks or refuses; the advisor reviews risky orders. Off: words go to the call's session. |
-| `voice.call.brain.model` | `"tier:fast"` | union | Global | Model of the super-orchestrator: tier:fast (a quick, cheap model apex picks), a providerID/modelID, or a list tried in order. |
-| `voice.call.silenceSeconds` | `30` | 0…1800 | Any | Seconds of silence, with no work under way, before the call asks if you are there. If you stay quiet it warns you and then hangs up. 0: never. |
-| `voice.call.workMinutes` | `5` | 0…50 | Any | Minutes with work under way and nobody talking before the call hangs up. The work goes on. 0: never. |
-| `voice.stt.model` | unset | string | Global | A transcription model as providerID/modelID, as OpenCode lists it. OpenCode holds its key and the clip leaves this machine. Empty: no dictation. |
-| `voice.stt.lang` | `"auto"` | string | Any | Starting language of dictation: es, en, or auto (the model detects it). You can change it from the strip in the composer. |
-| `voice.stt.prompt` | unset | string | Global | Names and terms the dictation model should spell right. |
+| `voice.call.butler.agent` | unset | string | Global | An OpenCode agent for the butler: model, prompt, tools. Empty: apex's own. Apex adds a technical note and keeps the safeguards in code. |
+| `voice.call.butler.model` | `"tier:fast"` | union | Global | Model of the butler: tier:fast (a quick, cheap model apex picks), a providerID/modelID, or a list tried in order. Empty: the agent's own model, else tier:fast. |
+| `voice.call.butler.actions.session` | unset | array | Global | Changes to what the butler may do in a Session call: name adds an action, -name takes it away. It never reaches another session. Empty: apex's list. |
+| `voice.call.butler.actions.global` | unset | array | Global | Changes to what the butler may do in a Global call: -name takes an action away, such as -automation_create. Empty: all of them. |
+| `voice.call.brain.enabled` | `true` | boolean | Global | Old name (before 2.4.42). false is the same as Call mode: direct; true or unset, the butler. Call mode wins when both are set. |
+| `voice.call.brain.model` | `"tier:fast"` | union | Global | Old name (before 2.4.42) of Butler model, still read when that one is empty. |
+| `voice.call.silenceSeconds` | `30` | 0…1800 | Global | Seconds of silence, with no work under way, before the call asks if you are there. If you stay quiet it warns you and then hangs up. 0: never. |
+| `voice.call.workMinutes` | `5` | 0…50 | Global | Minutes with work under way and nobody talking before the call hangs up. The work goes on. 0: never. |
 | `voice.tts.model` | unset | string | Global | A speech model as providerID/modelID, as OpenCode lists it. The reply text leaves this machine, secrets hidden first (needs apex redaction on). Empty: no read-aloud. |
 | `voice.tts.voice` | unset | string | Any | Voice name of the speech model, when it has several. Empty: the model's default. |
 | `voice.tts.voices` | unset | record | Any | A voice for each language, as JSON: {"es": "ef_dora", "en": "af_heart"}. Only es and en are used, and they win over Read-aloud voice. |
@@ -1219,7 +1281,6 @@ Both keys are **global config only** (sensitive): a mode change starts a local m
 | `voice.tts.format` | unset | `wav`, `mp3`, `opus`, `pcm` | Any | Audio asked from the speech model. Unset: wav, and pcm when the reading streams. mp3 and opus are never streamed. Google models only give raw audio. |
 | `voice.tts.stream` | `"auto"` | `auto`, `on`, `off` | Any | Start reading while the audio is still being made. auto: where the player can (Linux with ffplay); on: also try macOS and Windows; off: wait for each part. |
 | `voice.tts.linked` | `false` | boolean | Any | Reads in whole sentences so the voice does not stop mid-sentence. |
-| `voice.maxSeconds` | `60` | 0…600 | Any | Longest dictation recording, in seconds. Values above 24 count as 24. |
 
 ### Per-agent prompts and requests (`agents`)
 
@@ -1259,7 +1320,7 @@ Both keys are **global config only** (sensitive): a mode change starts a local m
 | `modules.swarm` | on | boolean | Any | An orchestrator plus helper agents, each on the model of its tier. |
 | `modules.idleCompact` | on | boolean | Any | Summarises a session left idle for the time you set, to keep its context small. Each summary costs one model call. |
 | `modules.memorySync` | off | boolean | Global | Copies your memory wiki to a git repository you choose and back, so several machines share it. Needs the repository set in the memory sync settings. |
-| `modules.hexTuning` | off | boolean | Global | Teaches the Hex dictation app your names and terms from your saved dictations, with the model you choose. Does nothing if Hex is not installed. |
+| `modules.hexTuning` | off | boolean | Any | Retired: does nothing. apex no longer tunes Hex; the words Hex learned stay in Hex. |
 | `modules.plan` | on | boolean | Any | Keeps a task list for multi-step work and checks it as the agent goes. |
 | `modules.ui` | on | boolean | Any | Turns on apex's windows and forms in OpenCode: this settings page, the decision and credential forms and the live shell output. |
 | `modules.events` | on | boolean | Global | Lets programs outside OpenCode send events to apex, wake agents and run OpenCode tools without a model. Automations and the plan link need it on. |

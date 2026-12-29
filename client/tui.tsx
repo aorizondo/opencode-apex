@@ -12,6 +12,7 @@ import { Plugin } from "@opencode/plugin/tui"
 import { TextAttributes } from "@opentui/core"
 import { useKeyboard } from "@opentui/solid"
 import {
+  LANGUAGE_RPC_DEFINITION,
   UI_RPC_DEFINITION,
   maskText,
   stepMask,
@@ -24,6 +25,7 @@ import { setupLiveOutput } from "./tui-live-output.js"
 import { setupSettings } from "./tui-settings.js"
 import { openWorkbench, WORKBENCH_PAGE, workbenchPage } from "./tui-workbench.js"
 import { LOCALE, say } from "./tui-text.js"
+import { localeFromEnv, pinLocale } from "../gui/i18n.js"
 
 /** Peticiones de credenciales que esta TUI reclamó y aún no ha contestado (para avisar de `cred.settled`). */
 const tuiOpenRequests = new Set<string>()
@@ -35,6 +37,8 @@ type CredAck = { status?: string; error?: string }
 const CRED_SHOW_TTL_MS = 5 * 60_000
 /** Presencia (core/ui-presence.ts): reenvío cada tanto, aunque no cambie la sesión. El servidor guarda 45 s. */
 const PRESENCE_EVERY_MS = 20_000
+/** Language (core/language.ts): sent again this often, for a server that restarted. */
+const LANGUAGE_EVERY_MS = 60_000
 
 export default Plugin.define({
   id: "apex-tui-plan",
@@ -312,7 +316,38 @@ export default Plugin.define({
     }
     pendingCred()
     reportPresence(true)
-    const presenceTimer = setInterval(() => reportPresence(false), 1_000)
+
+    // The language of this terminal, for the texts the server writes (core/language.ts). Without `modules.ui` too: another namespace.
+    // OpenCode's terminal interface is English only and names no language, so it is the one of the environment, as for the apex screens.
+    let languageSession: string | undefined
+    let languageSentAt = 0
+    let languageActiveAt = Date.now()
+    const reportLanguage = () => {
+      const route = ctx.ui.router.current()
+      const sessionID = route.type === "session" ? route.sessionID : undefined
+      const now = Date.now()
+      if (languageSentAt !== 0 && sessionID === languageSession && now - languageSentAt < LANGUAGE_EVERY_MS) return
+      if (sessionID !== languageSession) languageActiveAt = now
+      languageSession = sessionID
+      languageSentAt = now
+      void Promise.resolve()
+        .then(() =>
+          ctx.client.rpc(LANGUAGE_RPC_DEFINITION)["ui.language"](
+            { client: "tui", instance: presenceInstance, locale: localeFromEnv(), ...(sessionID ? { sessionID } : {}), activeAt: languageActiveAt },
+            { location: ctx.location },
+          ),
+        )
+        .then((reply: unknown) => {
+          const answer = reply as { status?: string; language?: string } | undefined
+          if (answer?.status === "ok") pinLocale(answer.language === "es" || answer.language === "en" ? answer.language : undefined)
+        })
+        .catch(() => undefined)
+    }
+    reportLanguage()
+    const presenceTimer = setInterval(() => {
+      reportPresence(false)
+      reportLanguage()
+    }, 1_000)
 
     return () => {
       clearInterval(presenceTimer)

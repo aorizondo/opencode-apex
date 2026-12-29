@@ -19,7 +19,8 @@ import { join, relative, sep } from "node:path"
 import { hasDirective, maskExternalUrls, scanProposal } from "./learn-scan.js"
 import { withFileLock } from "./registry.js"
 import { recallWords, type RecallExtra, type RecallFile, type WikiEntry } from "./wiki-recall.js"
-import { writeAtomic } from "./wiki.js"
+import { withWikiLock, writeAtomic } from "./wiki.js"
+import { liveDir } from "./memory-home.js"
 
 export interface MemorySourceConfig {
   readonly path: string
@@ -390,7 +391,8 @@ export function pieceEnd(text: string, from: number, max: number): number {
 }
 
 /** One bounded tick: at most `ingestFilesPerTick` new or changed files. The ledger moves only for files that were sent. */
-export async function ingestTick(deps: IngestDeps): Promise<IngestReport> {
+export async function ingestTick(given: IngestDeps): Promise<IngestReport> {
+  const deps: IngestDeps = { ...given, wikiDir: liveDir(given.wikiDir) }
   const ledgerPath = ingestLedgerFile(deps.wikiDir)
   const ledger = readIngestLedger(ledgerPath)
   const sent: string[] = []
@@ -441,7 +443,7 @@ export async function ingestTick(deps: IngestDeps): Promise<IngestReport> {
   }
   if (!deps.dryRun && (sent.length > 0 || skipped.length > 0 || Object.keys(ledger.files).length > 0)) {
     mkdirSync(join(ledgerPath, ".."), { recursive: true })
-    withFileLock(ledgerPath, () => writeAtomic(ledgerPath, `${JSON.stringify(ledger, null, 2)}\n`))
+    withWikiLock(deps.wikiDir, () => withFileLock(ledgerPath, () => writeAtomic(ledgerPath, `${JSON.stringify(ledger, null, 2)}\n`)))
   }
   return { sent, pending, skipped }
 }

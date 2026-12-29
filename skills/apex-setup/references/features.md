@@ -28,7 +28,6 @@ Defaults checked against the schema of 2.5 (`apexConfigSchema` and the module sw
 | Key | Turn on when | Cost or risk |
 | --- | --- | --- |
 | `modules.memorySync` | one wiki shared by several machines through a git repo (`memorySync.repo`, global) | the wiki is pushed to that repo: use a private one |
-| `modules.hexTuning` | the person dictates with Hex and wants it to learn their names (`hexTuning.transcriber` must name a transcription model OpenCode lists; global) | their saved dictations go, as short clips, to that model and only to it; `supervised` (default) applies nothing without their approval. Docs: docs/HEX.md |
 | `swarm.fanout.llm.enabled` | `apex_llm` (one generation, no tools) is wanted | never checked live; model calls |
 | `swarm.explore.enabled` | low-risk delegations may go to a second model | experimental |
 | `cred.kdbx.enabled` | credentials in a KeePassXC file apex alone writes | needs a password and creates a file |
@@ -36,10 +35,12 @@ Defaults checked against the schema of 2.5 (`apexConfigSchema` and the module sw
 | `extras.astGrep.enabled` | structural search and rewrite | downloads a package, adds tools |
 | `advisor.learn.autoApply: "wiki"` | clean lessons go straight to the wiki (default `quoted`; skills are never auto-written) | less review |
 | `advisor.learn.recall.embeddings.mode` (`shadow`, `hybrid`) | better recall by meaning | downloads a runtime and a model (about 270 MB) after explicit consent |
-| `memory.store: "opencode"` | apex and OpenCode's `home_memory` share one folder (`/apex-memory-store migrate opencode`) | with both on, apex's automatic writers stop |
+| `memory.store: "opencode"` | the memory lives in OpenCode's `home_memory` layout (`/apex-memory-store move opencode`, and `back`; checked copy, the old folder stays as a backup; going back keeps what was deleted or corrected meanwhile) | with `home_memory` on too, apex steps back: no automatic writers, no recall injection |
 | `grants.profileTests` | `npm test`, `pytest`, `cargo test` and the like pass without a prompt | runs the project's tests unprompted |
 | `workbench.autonomy: "unattended"` | proposals may apply alone, within a daily cap | changes without asking |
-| `voice.enabled`, `voice.stt.model`, `voice.tts.model`, `voice.call.enabled` | dictation, read-aloud (OpenCode providers; apex has no engine) and a live voice call | audio or text goes to the provider named; the call default model is paid: a global-only choice |
+| `hostFlags.mode` (`suggest` or `manage`; global) | the person wants OpenCode's experimental flags tuned to what apex already does | writes `experimental.*` in their global opencode.json (backup, `/apex-flags undo`); never over a flag they wrote. Docs: docs/HOST-FLAGS.md |
+| `autonomy: "manual"`, `"supervised"` or `"unattended"` | one level for how much apex does on its own, for functions without their own key | global or personal config only; `unattended` acts without the person |
+| `voice.enabled`, `voice.tts.model`, `voice.call.enabled` | read-aloud (an OpenCode provider; apex has no engine) and a live voice call (apex does not dictate: Hex does) | audio or text goes to the provider named: a global-only choice |
 
 ## On by default, tunable
 

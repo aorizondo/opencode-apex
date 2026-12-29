@@ -166,7 +166,6 @@ console.log("\n## Model list")
   check("models: data array mapped to ref and name", JSON.stringify(listed) === JSON.stringify([
     { ref: "google/gemini-3.8-flash-lite-tts", name: "Gemini 3.8 Flash Lite TTS", kind: "speech" },
     { ref: "opencode/kokoro-82m", name: "kokoro-82m", kind: "speech" },
-    { ref: "groq/whisper-large-v3-turbo", name: "Whisper Turbo", kind: "transcription" },
   ]), JSON.stringify(listed))
   check("models: a bare array works too", speechModelsOf([{ id: "a", providerID: "p", name: "A", type: "speech" }])[0]?.ref === "p/a")
   check("models: anything else is an empty list", speechModelsOf(null).length === 0 && speechModelsOf("x").length === 0)

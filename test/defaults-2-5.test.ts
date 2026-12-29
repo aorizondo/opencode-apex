@@ -59,7 +59,7 @@ console.log("empty config: a working, coherent setup")
   check("shell: unbuffer and live output on", c.shell.unbuffer && c.shell.liveOutput.autoOpen)
   check("secrets: injection and source cleaning on; mirror and the .kdbx stay off", c.cred.env.inject && c.redact.source.enabled && !c.cred.env.mirror && !c.cred.kdbx.enabled)
   check("trust asks", c.projectConfig.trust === "ask")
-  check("stays off: voice, call, ast-grep, explore, memory sync module", !c.voice.enabled && !c.voice.call.enabled && !c.extras.astGrep.enabled && !c.swarm.explore.enabled && c.modules.memorySync === undefined && c.voice.stt.model === undefined && c.voice.tts.model === undefined)
+  check("stays off: voice, call, ast-grep, explore, memory sync module", !c.voice.enabled && !c.voice.call.enabled && !c.extras.astGrep.enabled && !c.swarm.explore.enabled && c.modules.memorySync === undefined && c.voice.tts.model === undefined)
   // Coherence: what a flipped feature needs is on too.
   check("coherent: the plan bar and live output need modules.ui, which is on (undefined = on in index.ts)", c.modules.ui === undefined || c.modules.ui === true)
   check("coherent: redact source needs strict mode and the redact module", c.redact.mode === "strict" && c.modules.redact !== false)
@@ -133,7 +133,7 @@ console.log("\nwhat a repository may not set stays that way")
 console.log("\npre-release versions")
 {
   const pkg = JSON.parse(readFileSync(join(APEX, "package.json"), "utf8")).version as string
-  check("package.json is 2.5.0-beta.5", pkg === "2.5.0-beta.5", pkg)
+  check("package.json is 2.5.0-beta.6", pkg === "2.5.0-beta.6", pkg)
   check("index.ts VERSION is the same", readFileSync(join(APEX, "index.ts"), "utf8").includes(`const VERSION = "${pkg}"`))
   check("gui/plugin.toml version is the same", readFileSync(join(APEX, "gui/plugin.toml"), "utf8").includes(`version = "${pkg}"`))
   check("core/version.ts reads it as is", (await import(`${APEX}/core/version.ts`)).APEX_VERSION === pkg)

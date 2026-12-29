@@ -126,7 +126,7 @@ console.log("\n[a host without those pieces: each feature off, one line, no exce
   const exits = [
     await run(registerQuietPush(ctx, [])),
     await run(registerCredProbe(ctx, new Map())),
-    await run(registerExtras(ctx, { extras: apexConfigSchema.parse({ extras: { mcp: { "ast-grep-edit": { type: "local", command: ["x"] } } } }).extras, cred: null })),
+    await run(registerExtras(ctx, { extras: apexConfigSchema.parse({ extras: { mcp: { "ast-grep-edit": { type: "local", command: ["x"] } } } }).extras })),
     await run(registerAutomationsBridge(ctx, () => ({ baseUrl: "http://127.0.0.1:1", auth: { username: "opencode" } }) as any)),
   ]
   check("none throws", exits.every((e) => Exit.isSuccess(e)), exits.map((e) => (Exit.isFailure(e) ? String(Cause.pretty(e.cause)) : "ok")))

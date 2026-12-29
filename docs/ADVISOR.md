@@ -154,8 +154,8 @@ Each permission carries a short summary of what the session tree did since the a
 in; no model call is involved.
 
 - `[user]`: your own messages, verbatim (clipped at 600 characters). The only source with authority.
-- `[event]`: text apex itself delivered (event subscriptions, hidden notes). It is data, and does not count as a user turn.
-  OpenCode automations (MCP event triggers) cannot be told apart from your messages and still count as `[user]`.
+- `[event]`: text apex itself delivered (hidden notes) and the prompts of OpenCode automations. It is data, and does not count as a
+  user turn.
 - `[agent]`: the text the agent wrote at the end of a message (clipped at 300). Reasoning is never included.
 - `[tool]`: the tool name, a summary of its arguments, its status and the first line of its error. Outputs are never included.
   Identical calls in a row are grouped (`×3`).
@@ -309,7 +309,8 @@ warning** shown in the approval form. A `preference` needs your literal quote in
 
 **Auto-written: the levels.** `advisor.learn.autoApply` is `"off"`, `"quoted"` (default) or `"wiki"` (the old booleans: `true` is
 `quoted`, `false` is `off`). At every level a redaction engine must exist, `advisor.learn.wiki.apply` must be on, and the scanner
-must raise no warning. A flagged item waits in `/learn-pending`.
+must raise no warning. A flagged item waits in `/learn-pending`. If you did not write the key, the general
+[`autonomy`](AUTONOMY.md) sets it when you wrote that one.
 
 | Level | Written without approval | Vouched by | Source |
 | --- | --- | --- | --- |

@@ -10,10 +10,11 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
+const { sourceOfType, sourceOfPattern, normalizeSources, blockedMessage, DEFAULT_EVENT_SOURCES } = await import(`${APEX}/mcp/events-core.ts`)
 const { createEvents, checkArgs, typeMatches, excludedFromGlob, isForProject, TokenBucket, EVENT_TYPES, INGESTED_TYPE, turnMarker, isAutomationMessage } =
   await import(`${APEX}/mcp/events-core.ts`)
 const { createIdleStreams, IDLE_GRACE_MS } = await import(`${APEX}/mcp/idle-streams.ts`)
-const { callbackCursor, callbackTarget } = await import(`${APEX}/mcp/feed.ts`)
+const { callbackTarget } = await import(`${APEX}/mcp/feed.ts`)
 const { createSessionCache, locationFromSessionBody, SESSION_CACHE_TTL_MS } = await import(`${APEX}/mcp/session-location.ts`)
 const { dropSecrets, capValue, idsOnly, redactEvents, STRING_CAP } = await import(`${APEX}/core/event-privacy.ts`)
 const { deprecated, resetDeprecations, EVENTS_DEPRECATION_KEY, EVENTS_DEPRECATION } = await import(`${APEX}/core/deprecation.ts`)
@@ -35,7 +36,7 @@ const SUB = "io.modelcontextprotocol/subscriptionId"
 const SECRET = "sk-secret-123"
 const redactText = (text: string) => text.replaceAll(SECRET, "[SECRET:key]")
 
-function harness(options: { down?: boolean; now?: number; lookup?: (sid: string) => Promise<any>; onStreamsChanged?: (count: number) => void } = {}) {
+function harness(options: { down?: boolean; now?: number; lookup?: (sid: string) => Promise<any>; onStreamsChanged?: (count: number) => void; sources?: string[] } = {}) {
   const out: Array<Record<string, any>> = []
   const logs: string[] = []
   const calls: unknown[] = []
@@ -47,6 +48,7 @@ function harness(options: { down?: boolean; now?: number; lookup?: (sid: string)
     heartbeatMs: 0,
     lookupSession: options.lookup,
     onStreamsChanged: options.onStreamsChanged,
+    ...(options.sources ? { sources: options.sources } : {}),
     send: (message: Record<string, any>) => out.push(message),
     log: (message: string) => logs.push(message),
     redact: async (items: unknown[]) => {
@@ -344,8 +346,8 @@ async function main() {
     }
     const h = harness({ lookup })
     const exec = (sid: string, type = "session.execution.succeeded") => ({ type, data: { sessionID: sid } })
-    stream(h.events, 80, "opencode.event", { type: "session.execution.succeeded", sessionID: "ses_here" })
     table = { ses_here: { directory: DIR }, ses_other: { directory: "/proj/b" }, ses_ws: { directory: DIR, workspaceID: "ws_1" } }
+    stream(h.events, 80, "opencode.event", { type: "session.execution.succeeded", sessionID: "ses_here" })
     h.events.ingestOpenCode(exec("ses_here"))
     await h.events.flush()
     check("sin location: se localiza y entrega", delivered(h.out).length === 1 && delivered(h.out)[0].data.data.sessionID === "ses_here", delivered(h.out))
@@ -539,15 +541,85 @@ async function main() {
     h.events.close()
   }
   {
-    const cursor = callbackCursor()
-    check("cursor de callbacks vacío al empezar", cursor.after() === null)
-    cursor.observe({ seq: 41, callback: "cb1" })
-    cursor.observe({ callback: "sin-seq" })
+    // El punto de reanudación de los callbacks se prueba en test/bridge-replay.test.ts, con el almacén de verdad.
     const home = mkdtempSync(join(tmpdir(), "apex-idle-"))
     writeFileSync(join(home, "daemon.json"), JSON.stringify({ port: 4321, token: "t" }))
-    // Reinicio del bucle de callbacks: el cursor sigue y la URL pide desde 41.
-    const target = callbackTarget(home, DIR, cursor.after())
-    check("callbacks: el cursor sobrevive y reanuda desde 41", cursor.after() === 41 && target?.url.endsWith("&after=41"), target?.url)
+    const target = callbackTarget(home, DIR, 41)
+    check("callbacks: la URL pide desde 41", target?.url.endsWith("&after=41") === true, target?.url)
+  }
+
+  console.log("\n12b. Eventos de otros plugins (rpc.<plugin>.*) llegan a opencode.event, y siguen el filtro de proyecto y la redacción")
+  {
+    // A fictional plugin "acme" registers rpc with events and emits `build.done`: OpenCode puts it on the bus as `rpc.acme.build.done`
+    // with the location of the project that emitted it, like `rpc.apex.ingested`.
+    const h = harness({ sources: ["opencode", "plugins", "external"] })
+    stream(h.events, 90, "opencode.event", { type: "rpc.acme.*" })
+    stream(h.events, 91, "opencode.event", { type: "rpc.acme.build.done" })
+    stream(h.events, 92, "opencode.event", { type: "rpc.other.*" })
+    h.events.ingestOpenCode({ type: "rpc.acme.build.done", location: { directory: DIR }, data: { id: "b1", ok: true, token: SECRET } })
+    h.events.ingestOpenCode({ type: "rpc.acme.build.done", location: { directory: "/proj/b" }, data: { id: "b2", ok: true } })
+    h.events.ingestOpenCode({ type: "rpc.acme.build.done", data: { id: "b3" } })
+    await h.events.flush()
+    const got = delivered(h.out)
+    check("el evento del otro plugin llega al glob y al tipo exacto", got.filter((p) => p.data.type === "rpc.acme.build.done").length === 2, got.map((p) => p.data.type))
+    check("no llega a un glob de otro plugin", !notifications(h.out, "notifications/events/event").some((n: any) => n.params?._meta?.subscriptionId === 92 || n.params?.requestId === 92))
+    check("el de otro proyecto y el que no trae location no llegan", got.every((p) => p.data.data?.id !== "b2" && p.data.data?.id !== "b3"), got.map((p) => p.data.data))
+    check("el contenido pasa por la redacción de secretos", !JSON.stringify(got).includes(SECRET), JSON.stringify(got).slice(0, 200))
+  }
+
+  console.log("\n12a. events.sources: bloqueo de serie de los plugins ajenos y error que nombra el ajuste")
+  {
+    check("fuentes de serie: opencode y external", DEFAULT_EVENT_SOURCES.join() === "opencode,external")
+    check("clasifica: nativo → opencode, rpc.apex.ingested → external, rpc.apex.* → opencode, rpc.acme.* → plugins", sourceOfType("session.created") === "opencode" && sourceOfType("rpc.apex.ingested") === "external" && sourceOfType("rpc.apex.status") === "opencode" && sourceOfType("rpc.acme.x") === "plugins")
+    check("clasifica globs por su prefijo", sourceOfPattern("rpc.acme.*") === "plugins" && sourceOfPattern("rpc.*") === "plugins" && sourceOfPattern("session.*") === "opencode" && sourceOfPattern("rpc.apex.*") === "opencode")
+    check("normalizeSources limpia y cae al valor de serie", normalizeSources(["plugins", "x", "opencode", "plugins"]).join() === "opencode,plugins" && normalizeSources("no").join() === "opencode,external")
+    const h = harness()
+    stream(h.events, 300, "opencode.event", { type: "rpc.acme.build.done" })
+    const refused = h.out.find((m: any) => m.id === 300 && m.error)
+    check("un trigger de un plugin ajeno recibe INVALID_PARAMS con el nombre del ajuste", refused?.error?.code === -32602 && String(refused?.error?.message).includes("events.sources") && String(refused?.error?.message).includes('"plugins"'), refused)
+    check("el mensaje de bloqueo nombra la fuente y el ajuste", blockedMessage("plugins").includes("events.sources"))
+    h.events.ingestOpenCode({ type: "rpc.acme.build.done", location: { directory: DIR }, data: { id: "b1" } })
+    await h.events.flush()
+    check("un evento de plugin ajeno no se redacta ni se entrega (ni siquiera se lee)", h.calls.length === 0)
+    const none = harness({ sources: ["opencode"] })
+    stream(none.events, 301, "callback.received", {})
+    check("sin external, callback.received pide el ajuste", String(none.out.find((m: any) => m.id === 301 && m.error)?.error?.message).includes("events.sources"))
+  }
+
+  console.log("\n12c. project y match: otros proyectos y campos de eventos de plugins, sin lista cerrada de tipos")
+  {
+    const OTHER = "/proj/b"
+    const table: Record<string, any> = { ses_b: { directory: OTHER }, ses_here: { directory: DIR } }
+    const h = harness({ lookup: async (sid: string) => table[sid] ?? null, sources: ["opencode", "plugins", "external"] })
+    const ev = (type: string, directory: string | null, data: Record<string, unknown>) => ({ type, ...(directory ? { location: { directory } } : {}), data })
+    stream(h.events, 100, "opencode.event", { type: "rpc.acme.job.done" }) // own project only (default)
+    stream(h.events, 101, "opencode.event", { type: "rpc.acme.job.done", project: OTHER })
+    stream(h.events, 102, "opencode.event", { type: "rpc.acme.*", project: "*", match: { status: "done", "result.ok": true } })
+    stream(h.events, 103, "opencode.event", { type: "session.execution.failed", sessionID: "ses_b", project: OTHER })
+    stream(h.events, 104, "opencode.event", { type: "session.*", sessionID: "ses_b" }) // own project only
+    h.events.ingestOpenCode(ev("rpc.acme.job.done", DIR, { id: "a", status: "done", result: { ok: true } }))
+    h.events.ingestOpenCode(ev("rpc.acme.job.done", OTHER, { id: "b", status: "done", result: { ok: true } }))
+    h.events.ingestOpenCode(ev("rpc.acme.job.done", OTHER, { id: "c", status: "running", result: { ok: true } }))
+    h.events.ingestOpenCode(ev("rpc.acme.job.done", "/proj/c", { id: "d", status: "done", result: { ok: false } }))
+    h.events.ingestOpenCode(ev("session.execution.failed", null, { sessionID: "ses_b", error: "boom" }))
+    h.events.ingestOpenCode(ev("rpc.acme.job.done", null, { id: "no-location", status: "done" }))
+    await h.events.flush()
+    const got = delivered(h.out)
+    const by = (id: number) => got.filter((p) => p._meta?.["io.modelcontextprotocol/subscriptionId"] === id)
+    const ids = (id: number) => by(id).map((p) => p.data.data.id ?? p.data.data.sessionID).sort()
+    check("sin project: solo el proyecto propio, y los datos no llevan project", JSON.stringify(ids(100)) === '["a"]' && by(100)[0].data.project === undefined, ids(100))
+    check("project con una ruta: ese proyecto, con su origen en los datos", JSON.stringify(ids(101)) === '["b","c"]' && by(101).every((p) => p.data.project === OTHER), ids(101))
+    check('project "*" + match: todos los proyectos, solo los que cumplen la igualdad (ruta con puntos)', JSON.stringify(ids(102)) === '["a","b"]' && by(102).map((p) => p.data.project).sort().join() === `${DIR},${OTHER}`, ids(102))
+    check("un evento de sesión sin location se localiza y llega al proyecto que se pidió", JSON.stringify(ids(103)) === '["ses_b"]' && by(103)[0].data.project === OTHER, by(103))
+    check("un stream sin project no recibe nada de otro proyecto", by(104).length === 0 && !by(100).some((p) => p.data.data.id !== "a"))
+    check("un evento de plugin sin location se descarta", !got.some((p) => p.data.data.id === "no-location"))
+    check("el contenido pasa por la redacción como siempre", !JSON.stringify(by(103)).includes("SECRET"))
+    check("rechazos: project relativo, match vacío o con objetos", !checkArgs("opencode.event", { type: "x.y", project: "rel/path" }).ok && !checkArgs("opencode.event", { type: "x.y", match: {} }).ok && !checkArgs("opencode.event", { type: "x.y", match: { a: { b: 1 } } }).ok)
+    check("un glob de sesión vale con match.sessionID", checkArgs("opencode.event", { type: "session.*", match: { sessionID: "s" } }).ok)
+    const missing = harness({ lookup: async () => null })
+    stream(missing.events, 110, "opencode.event", { type: "session.execution.succeeded", sessionID: "ses_nope", project: OTHER })
+    await new Promise((r) => setTimeout(r, 5))
+    check("sessionID inexistente con project: el stream termina con un error claro", /does not exist/.test(missing.out.find((m) => m.id === 110 && m.error)?.error?.message ?? ""), missing.out)
   }
 
   console.log("\n13. Tipos de evento publicados")

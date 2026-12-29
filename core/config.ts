@@ -12,6 +12,9 @@ import { parse as parseJsonc, printParseErrorCode, type ParseError } from "jsonc
 import { dirname, join, resolve } from "node:path"
 import { createHash } from "node:crypto"
 import { signatureOf } from "./loaded-config.js"
+import { stateDirectory } from "./server-endpoint.js"
+import { AUTONOMY_LEVELS, type AutonomyLevel } from "./autonomy-table.js"
+import { ACTION_CHANGE } from "./voice/call-scopes.js"
 import { APEX_LAYER_FILE, configLeaves, isProjectless, personalProjectFile, repoConfigHash } from "./project-config.js"
 
 // ============================================================================
@@ -49,41 +52,16 @@ export interface RedactConfig {
   }
 }
 
-export interface RuleCondition {
-  field: string
-  operator: "equals" | "contains" | "matches" | "gt" | "lt" | "in" | "notIn" | "exists" | "notExists"
-  value?: unknown
-  pattern?: string
-}
-
-export interface EventSubscription {
-  id: string
-  /** Sesión destino. Vacío/null/ausente → se vincula automáticamente a la
-   *  sesión principal activa (la raíz creada al abrir opencode). */
-  sessionID?: string | null
-  agent?: string
-  filters: RuleCondition[]
-  promptTemplate?: string
-  /** Fichero de plantilla (relativo al proyecto o `~/home`); prioridad sobre promptTemplate */
-  promptTemplateFile?: string
-  /** "prompt" (user prompt) | "synthetic" (mensaje sintético) */
-  deliverAs?: "synthetic" | "prompt"
-  /** Solo synthetic: despierta el bucle del agente (default false) */
-  resume?: boolean
-  delivery: "queue" | "steer"
-  priority: number
-  enabled: boolean
-  readonly?: boolean
-}
-
 export interface EventsConfig {
   /** El toggle del módulo vive SOLO en `modules.events`. */
-  routing: "first" | "all"
-  subscriptions: Omit<EventSubscription, "id" | "readonly">[]
   /** Dónde alcanzan los procesos externos al servidor (lo descubre solo si no se fija). */
   server: EventsServerConfig
   /** RPC `apex/tools.run`: ejecutar herramientas de OpenCode desde fuera. */
   tools: EventsToolsConfig
+  /** What the automations bridge lets through: opencode, plugins (events of other plugins), external. Global config only. */
+  sources: Array<"opencode" | "plugins" | "external">
+  /** Internal. Where the `apex` MCP bridge runs: the daemon (one for every project) or a process per project. Global config only. */
+  bridge: "daemon" | "process"
 }
 
 export interface EventsServerConfig {
@@ -204,6 +182,10 @@ export interface AdvisorConfig {
 }
 
 export interface ApexConfig {
+  /** The language of apex's texts for the person. Unset: the language of the OpenCode window or terminal (core/language.ts). */
+  language?: "en" | "es"
+  /** How much apex does on its own, for every function whose own key is not written (core/autonomy.ts). Unset: each function's own default. */
+  autonomy?: AutonomyLevel
   redact: RedactConfig
   cred: CredConfig
   extras: ExtrasConfig
@@ -216,7 +198,9 @@ export interface ApexConfig {
   idleCompact: z.infer<typeof idleCompactConfigSchema>
   shell: z.infer<typeof shellConfigSchema>
   memorySync: z.infer<typeof memorySyncConfigSchema>
-  hexTuning: z.infer<typeof hexTuningConfigSchema>
+  /** Retired (2.4.42): accepted, never read. */
+  hexTuning?: Record<string, unknown>
+  hostFlags: z.infer<typeof hostFlagsConfigSchema>
   memory: z.infer<typeof memoryConfigSchema>
   notes?: z.infer<typeof notesConfigSchema>
   plan: z.infer<typeof planConfigSchema>
@@ -371,28 +355,6 @@ const extrasConfigSchema = z.object({
   mcp: z.record(z.string(), z.object({ type: z.enum(["local", "remote"]) }).passthrough()).default(() => ({})),
 })
 
-const ruleConditionSchema = z.object({
-  field: z.string(),
-  operator: z.enum(["equals", "contains", "matches", "gt", "lt", "in", "notIn", "exists", "notExists"]),
-  value: z.unknown().optional(),
-  pattern: z.string().optional(),
-})
-
-const eventSubscriptionSchema = z.object({
-  // Vacío/null → auto-vinculación a la sesión principal activa.
-  sessionID: z.string().nullable().optional(),
-  agent: z.string().optional(),
-  filters: z.array(ruleConditionSchema).default([]),
-  promptTemplate: z.string().optional(),
-  promptTemplateFile: z.string().optional(),
-  // Silent note by default (2.0): no user turn. `"prompt"` or `resume: true` wakes the agent.
-  deliverAs: z.enum(["synthetic", "prompt"]).default("synthetic"),
-  resume: z.boolean().default(false),
-  delivery: z.enum(["queue", "steer"]).default("queue"),
-  priority: z.number().default(0),
-  enabled: z.boolean().default(true),
-})
-
 const eventsServerSchema = z.object({
   url: z.string().optional(),
   publicUrl: z.string().optional(),
@@ -422,12 +384,16 @@ const defaultEventsTools = () => ({
   deny: [...DEFAULT_EVENTS_TOOLS.deny],
 })
 
+const DEFAULT_EVENTS_SOURCES = ["opencode", "external"] as Array<"opencode" | "plugins" | "external">
+
 const eventsConfigSchema = z.object({
   // El toggle del módulo vive SOLO en `modules.events` (evita duplicidad).
-  routing: z.enum(["first", "all"]).default("all"),
-  subscriptions: z.array(eventSubscriptionSchema).default([]),
   server: eventsServerSchema.default(() => ({})),
   tools: eventsToolsSchema.default(defaultEventsTools),
+  // 2.4.42: which events the `apex` bridge passes to automations. Events of other plugins (rpc.<plugin>.*) are blocked unless "plugins" is listed.
+  sources: z.array(z.enum(["opencode", "plugins", "external"])).default(() => [...DEFAULT_EVENTS_SOURCES]),
+  // 2.4.42, internal: "process" forces the old stdio process per project instead of the daemon bridge.
+  bridge: z.enum(["daemon", "process"]).default("daemon"),
 })
 
 // Embeddings for wiki recall (WORKBENCH D9): lazy, in the daemon, opt-in. Used only when recall.embeddings.mode is not off.
@@ -851,30 +817,19 @@ const memorySyncConfigSchema = z.object({
   machine: z.string().min(1).max(64).optional(),
 })
 
-// Hex tuning (2.4.38, docs/HEX.md). Off by default (`modules.hexTuning`). Global config only: it reads the person's dictations and sends
-// short clips to the transcription model named in `transcriber`. With no `transcriber` it does nothing.
-const hexTuningConfigSchema = z.object({
-  // supervised: each proposal waits for the person. unsupervised: applies what passes every check and undoes it if the figures drop.
-  mode: z.enum(["supervised", "unsupervised"]).default("supervised"),
-  // providerID/modelID of the model that transcribes the clips again (OpenCode holds its key). Empty: the module does nothing.
-  transcriber: z.string().default(""),
-  // The model of the hidden `apex-hex` agent: `tier:fast`, a providerID/modelID, or a list in order.
-  model: z.union([z.string(), z.array(z.string())]).default("tier:fast"),
-  // A term is learned only after it failed in this many different recordings.
-  minFailures: z.number().int().min(2).max(50).default(3),
-  // Each request counts at least 10 s. The defaults sit under the free Groq plan (30 minutes of audio per hour and model).
-  maxAudioMinutesPerHour: z.number().min(1).max(600).default(20),
-  maxAudioMinutesPerDay: z.number().min(1).max(5000).default(120),
-  // Optional extra folder of samples: `*.jsonl` lines {t, file, dur_s, text} next to their WAV files (the voice call's recordings).
-  extraSamples: z.string().default(""),
-  // Allow the work while the computer runs on battery (Linux only; elsewhere it cannot tell).
-  onBattery: z.boolean().default(false),
+// Host flags (2.4.42, docs/HOST-FLAGS.md): apex proposes or writes OpenCode's `experimental.*` flags in the person's global opencode.json.
+// Global config only (it writes a file outside apex's own). off: nothing is read or written. suggest: shows the differences, writes on
+// /apex-flags apply. manage: applies by itself when no session works, never over a flag the person wrote.
+const hostFlagsConfigSchema = z.object({
+  mode: z.enum(["off", "suggest", "manage"]).default("off"),
 })
 
 // Memory sources and stores (2.4.16). The whole block is sensitive: it makes apex read paths and choose where memory lives.
 const memoryConfigSchema = z.object({
   // Where apex keeps its memory. apex (default): <state>/apex/wiki. opencode: the layout of OpenCode's home_memory
-  // (<data>/opencode/files/memory, docs/, scripts/; learned skills in <config>/skills). `/apex-memory-store` migrates by copy.
+  // (<data>/opencode/files/memory, docs/, scripts/; learned skills in <config>/skills). `/apex-memory-store move|back` moves it both
+  // ways (copy, check, then switch; the old folder stays as a backup). After a move, where the memory is wins over this value.
+  // The value of a new install with nothing written is decided in core/memory-home.ts (resolveMemoryStore).
   store: z.enum(["apex", "opencode"]).default("apex"),
   // Import from other memory systems. One direction: apex reads, never writes into them.
   import: z
@@ -1054,15 +1009,6 @@ const notificationsConfigSchema = z.object({
   quietAgents: z.array(z.string()).default(() => []),
 })
 
-const sttConfigSchema = z.object({
-  // Dictation model as providerID/modelID, as OpenCode lists it (a `transcription` model of a provider connected in OpenCode, or a
-  // self-hosted server declared there). OpenCode holds the key. Unset: no dictation button. Global config only.
-  model: z.string().optional(),
-  lang: z.string().default("auto"),
-  // Names and terms the model should spell right (sent as the transcription prompt). Global config only.
-  prompt: z.string().optional(),
-})
-
 // An old config that names another engine (system, openai, piper, none) keeps no read-aloud: its `model` was set for something else
 // (maybe unused) and must not start receiving the text now. Only `engine: "model"` (or no engine) keeps the model.
 function withoutLeftoverModel(value: unknown): unknown {
@@ -1102,7 +1048,7 @@ const ttsConfigSchema = z.preprocess(
 )
 
 // Voice calls (2.4.20): a live conversation with a voice model (OpenAI Realtime or GPT-Live), audio owned by the daemon.
-const callConfigSchema = z.object({
+const callObjectSchema = z.object({
   // Off by default, like the other 2.4.x additions. Needs voice.enabled too.
   enabled: z.boolean().default(false),
   // The voice model as providerID/modelID, as OpenCode lists it (provider `openai`, `realtime` protocol in opencode.json). apex reads its
@@ -1116,13 +1062,23 @@ const callConfigSchema = z.object({
   // The voice model's WHOLE prompt, replacing apex's own (`instructions` still follows it): text, or `file:/path`. It must still tell
   // the model to call `delegate` (docs/CONFIG.md has the built-in one to start from). Global config only.
   prompt: z.string().max(16_000).optional(),
-  // The functions of the voice model after `delegate` (which is always there). `hangUp` and `mute` act on the call itself; a custom tool
-  // is handed over like a delegation, naming the tool and its arguments: the brain (or the session) decides what it means. Realtime only:
+  // What the call is about (2.4.42). The butler, an agent in its own session with no project, answers in both: "session": only the open session;
+  // "butler": all the sessions (Global in the window, which can pick one per call and change it during the call). "direct": no butler, the voice
+  // talks straight to the open session; advanced, not in the window. What each one may do: core/voice/call-scopes.ts. Global config only.
+  mode: z.enum(["session", "butler", "direct"]).default("butler"),
+  // The voice model as an OpenCode agent (2.4.42): its prompt (personality, tone) and the tools it allows. Unset: apex's own prompt. Global config only.
+  agent: z.string().min(1).max(100).optional(),
+  // The functions of the voice model. `delegate` passes the request on (the butler or the session) and can be taken away; `hangUp` and `mute`
+  // act on the call itself; `opencode` names OpenCode tools the voice may run itself, only the ones the agent allows; a custom tool
+  // is handed over like a delegation, naming the tool and its arguments: the butler (or the session) decides what it means. Realtime only:
   // GPT-Live's client delegation has no function calling. Global config only.
   tools: z
     .object({
+      delegate: z.boolean().default(true),
       hangUp: z.boolean().default(false),
       mute: z.boolean().default(false),
+      // OpenCode tools the voice model may call (names as OpenCode lists them). Empty: none. A tool the agent does not allow is left out.
+      opencode: z.array(z.string().min(1).max(100)).max(24).default([]),
       custom: z
         .array(
           z.object({
@@ -1135,7 +1091,50 @@ const callConfigSchema = z.object({
         .max(12)
         .default([]),
     })
-    .default(() => ({ hangUp: false, mute: false, custom: [] })),
+    .default(() => ({ delegate: true, hangUp: false, mute: false, opencode: [], custom: [] })),
+  // Whoever receives a request (the butler, or the session in mode direct) also gets the recent talk of the call since the last request, as
+  // unchecked context apart from the request (core/voice/chat.ts). Redacted; off: only the request. Global config only (it sends more text to models).
+  recentChat: z.boolean().default(true),
+  // How a permission is read out before the yes: brief (default): what it does, to what, in which session, and that the exact text is on the screen;
+  // full: also the command or file, shortened but with the dangerous part; notice: only that there is a permission on the screen, and the kind of
+  // danger if it has one. Global config only: a repository must not decide how much is heard of what it asks for.
+  permissionReading: z.enum(["brief", "full", "notice"]).default("brief"),
+  // A noise, a cough or a short "uh-huh" cuts the voice off; if no useful words follow, it goes on by itself from the sentence that was cut.
+  resumeAfterNoise: z.boolean().default(true),
+  // The permissions a guard rule forces to ask are answered by voice like any other (2.4.42), with a yes the code understands. On: they stay
+  // for the screen only, as before. Global config only.
+  forcedOnScreen: z.boolean().default(false),
+  // The call is made by the Desktop app, on the person's computer (2.4.42): microphone, speakers and the socket to the voice server live in a helper the
+  // app starts. `enabled: false`: the apex daemon of the server makes it, as before. `credential`: what the voice server's key may be given to the app:
+  // "temporary" (a short-lived one the voice server mints; a server that cannot refuses the call unless the app runs on the same machine) or "any".
+  desktop: z
+    .object({
+      enabled: z.boolean().default(true),
+      credential: z.enum(["temporary", "any"]).default("temporary"),
+    })
+    .default(() => ({ enabled: true, credential: "temporary" as const })),
+  // Ask "Call this session?" before a call starts. Off by default.
+  confirm: z.boolean().default(false),
+  // Say a short greeting a moment after the call connects, naming who answers ("Aló, mayordomo de X, dime"). Skipped when the person speaks first.
+  greeting: z.boolean().default(true),
+  // Whether a butler may reach the sessions of the other servers of the open app, naming the server; their own permissions apply there. Not
+  // written: only the butler of the app's own server (`local`). true, in the local apex: the butler of any server. false: none. Global config only.
+  crossServer: z.boolean().optional(),
+  // Free parameters of the voice server's session (speed, reasoning, noise_reduction, max_output_tokens...), merged into session.update as
+  // they are. What apex needs (type, the tools it manages, the audio formats) cannot be overridden. Global config only.
+  session: z.record(z.string(), z.unknown()).default({}),
+  // Words the voice should hear right (names, terms). `auto` adds terms of the open project and sessions, found by code, with no model.
+  vocabulary: z
+    .object({
+      terms: z.array(z.string().min(2).max(64)).max(64).default([]),
+      // Off by default: the reserved half of scripts/voice-vocab-eval.ts did not show a clear gain (docs/WORKBENCH.md#vocabulary).
+      auto: z.boolean().default(false),
+      // By-sound match of what was heard against the terms (0 to 1): from `sure` up it is handed over as a correction ("heard X, probably Y"),
+      // from `maybe` up as a doubt ("heard X, maybe Y?"), below nothing. Defaults measured in scripts/voice-vocab-eval.ts (core/voice/vocab.ts).
+      sure: z.number().min(0).max(1).default(0.87),
+      maybe: z.number().min(0).max(1).default(0.6),
+    })
+    .default(() => ({ terms: [], auto: false, sure: 0.87, maybe: 0.6 })),
   // The transcript of what you say, asked of the voice server (Realtime sends none unless asked). Global config only.
   transcription: z
     .object({
@@ -1156,12 +1155,29 @@ const callConfigSchema = z.object({
     .default(() => ({})),
   // PulseAudio/PipeWire source for the microphone (unset: the default; an echo-cancel source if you have one).
   source: z.string().optional(),
-  // The brain of the call: a hidden session with a fast model that decides what to do with what you say (ask, refuse, reword, send
-  // it to a session, open another, answer a permission after your yes, hang up). Off: requests go straight to the session.
+  // The butler of the call (2.4.42, ex super-orchestrator): an agent in its own session with no project that reads what you say and operates all
+  // the sessions (ask, refuse, reword, send to a session, open another, answer a permission after your yes, hang up). `agent` is an
+  // OpenCode agent whose model, prompt and tools it takes; unset: apex's own (apex-call). `model` as advisor.model: `tier:fast`, a
+  // providerID/modelID, or a list in order. Global config only.
+  butler: z
+    .object({
+      agent: z.string().min(1).max(100).optional(),
+      // Unset: the agent's own model when `agent` is set, else tier:fast.
+      model: z.union([z.string(), z.array(z.string())]).optional(),
+      // Changes to what the butler may do in each scope (core/voice/call-scopes.ts): "name" or "+name" adds an action, "-name" takes it away. In
+      // scope session an added action still may not name another session. Empty: the lists as they are.
+      actions: z
+        .object({
+          session: z.array(z.string().regex(ACTION_CHANGE)).max(40).optional(),
+          global: z.array(z.string().regex(ACTION_CHANGE)).max(40).optional(),
+        })
+        .optional(),
+    })
+    .default(() => ({})),
+  // Old names, still read (2.4.42): `brain.enabled: false` is `mode: "direct"`; `brain.model` is `butler.model`. The new keys win.
   brain: z
     .object({
       enabled: z.boolean().default(true),
-      // Like advisor.model: `tier:fast`, a providerID/modelID, or a list in order.
       model: z.union([z.string(), z.array(z.string())]).default("tier:fast"),
     })
     .default(() => ({ enabled: true, model: "tier:fast" })),
@@ -1171,21 +1187,36 @@ const callConfigSchema = z.object({
   workMinutes: z.number().int().min(0).max(50).default(5),
 })
 
+/** The old keys of the call: `brain.enabled: false` → `mode: "direct"`, `brain.model` → `butler.model`, unless the new ones are set. */
+function callCompat(raw: unknown): unknown {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return raw
+  const call = raw as Record<string, unknown>
+  const brain = typeof call.brain === "object" && call.brain !== null ? (call.brain as Record<string, unknown>) : {}
+  const butler = typeof call.butler === "object" && call.butler !== null && !Array.isArray(call.butler) ? (call.butler as Record<string, unknown>) : {}
+  const out: Record<string, unknown> = { ...call }
+  if (call.mode === undefined && brain.enabled === false) out.mode = "direct"
+  if (butler.model === undefined && brain.model !== undefined) out.butler = { ...butler, model: brain.model }
+  return out
+}
+
+const callConfigSchema = z.preprocess(callCompat, callObjectSchema)
+
 const voiceConfigSchema = z.object({
   enabled: z.boolean().default(false),
   call: callConfigSchema.default(() => callConfigSchema.parse({})),
-  stt: sttConfigSchema.default(() => sttConfigSchema.parse({})),
   tts: ttsConfigSchema.default(() => ttsConfigSchema.parse({})),
-  // Longest clip sent to a speech engine, in seconds.
-  maxSeconds: z.number().int().positive().max(600).default(60),
 })
 
 
 export const apexConfigSchema = z.object({
+  // One level for every function that acts on its own (core/autonomy-table.ts, docs/AUTONOMY.md). Unset: nothing changes. Global or personal only.
+  autonomy: z.enum(AUTONOMY_LEVELS).optional(),
+  // Language of the texts for the person (core/language.ts, docs/LANGUAGE.md). Unset: the one of the OpenCode interface. Global or personal only.
+  language: z.enum(["en", "es"]).optional(),
   redact: redactConfigSchema.default(() => ({ mode: "strict" as const, patterns: [], bundles: [...DEFAULT_BUNDLES], minConfidence: "medium" as const, allowlist: [], prefix: "[SECRET:", suffix: "]", key: "", restore: { toolInput: true }, source: { enabled: true, incremental: true } })),
   cred: credConfigSchema.default(() => credConfigSchema.parse({})),
   extras: extrasConfigSchema.default(() => extrasConfigSchema.parse({})),
-  events: eventsConfigSchema.default(() => ({ routing: "all" as const, subscriptions: [], server: {}, tools: defaultEventsTools() })),
+  events: eventsConfigSchema.default(() => ({ server: {}, tools: defaultEventsTools(), sources: [...DEFAULT_EVENTS_SOURCES], bridge: "daemon" as const })),
   advisor: advisorConfigSchema.default(() => ({
     actions: [],
     decisive: true,
@@ -1235,7 +1266,9 @@ export const apexConfigSchema = z.object({
   idleCompact: idleCompactConfigSchema.default(() => idleCompactConfigSchema.parse({})),
   shell: shellConfigSchema.default(() => shellConfigSchema.parse({})),
   memorySync: memorySyncConfigSchema.default(() => memorySyncConfigSchema.parse({})),
-  hexTuning: hexTuningConfigSchema.default(() => hexTuningConfigSchema.parse({})),
+  // Retired (2.4.42): apex no longer tunes Hex. Whatever it holds is accepted so old configs load; nothing reads it (one warning, hexTuningNotice).
+  hexTuning: z.record(z.string(), z.unknown()).optional(),
+  hostFlags: hostFlagsConfigSchema.default(() => hostFlagsConfigSchema.parse({})),
   memory: memoryConfigSchema.default(() => memoryConfigSchema.parse({})),
   notes: notesConfigSchema.default(() => notesConfigSchema.parse({})),
   plan: planConfigSchema.default(() => planConfigSchema.parse({})),
@@ -1272,7 +1305,7 @@ export const apexConfigSchema = z.object({
       idleCompact: z.boolean().optional(),
       // Off by default: syncs the wiki with a git repo (`memorySync`, docs/MEMORY-SYNC.md). Sensitive.
       memorySync: z.boolean().optional(),
-      // Off by default: learns vocabulary for the Hex dictation app from its saved recordings (`hexTuning`, docs/HEX.md). Sensitive.
+      // Retired (2.4.42), like `hexTuning`: accepted, does nothing.
       hexTuning: z.boolean().optional(),
       // Activado por defecto desde 2.0 (index.ts): lista de tareas del plan, mantenida por apex (plan.ts). `false` lo apaga.
       plan: z.boolean().optional(),
@@ -1322,10 +1355,6 @@ export function expandEnv(obj: unknown, env: Record<string, string | undefined> 
     return result
   }
   return obj
-}
-
-export function resolveEnvVariables(config: ApexConfig, env: Record<string, string | undefined> = process.env): ApexConfig {
-  return expandEnv(config, env) as ApexConfig
 }
 
 // ============================================================================
@@ -1624,6 +1653,10 @@ export function isSensitiveConfigPath(path: string): boolean {
 export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   // Repository trust (2.4.15): only the person decides whether a repository's apex settings count.
   "projectConfig",
+  // How much apex does on its own (docs/AUTONOMY.md): a repository must never raise it.
+  "autonomy",
+  // The language the person reads: theirs to choose, never a repository's.
+  "language",
   // Module switches
   "modules.redact",
   "modules.cred",
@@ -1637,8 +1670,6 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   "modules.browser",
   // Memory leaves the machine and synced orders become standing instructions everywhere (docs/MEMORY-SYNC.md)
   "modules.memorySync",
-  // Dictations are private: the module reads them and sends short clips to the model chosen in hexTuning.transcriber (docs/HEX.md)
-  "modules.hexTuning",
   // Whole blocks
   "redact",
   "cred",
@@ -1647,12 +1678,16 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   "grants",
   "extras",
   "memorySync",
-  "hexTuning",
+  // Writes OpenCode's own config file (docs/HOST-FLAGS.md): a repository must never turn it on
+  "hostFlags",
   // Memory sources and stores (2.4.16): paths apex reads and where memory lives. Global or personal config only.
   "memory",
   // Parts of blocks
   "events.server",
   "events.tools",
+  // 2.4.42: what the bridge lets through (events of other plugins are blocked by default) and where it runs
+  "events.sources",
+  "events.bridge",
   "swarm.autoAllow",
   "swarm.safeDefaults",
   "swarm.fallbackProviders",
@@ -1676,10 +1711,7 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   "workbench.autonomy",
   "workbench.unattendedDailyCap",
   "workbench.watchDays",
-  // The dictation and speech models decide which provider receives the audio or the reply's text: global only. The prompt is text
-  // the dictation model receives with the audio.
-  "voice.stt.model",
-  "voice.stt.prompt",
+  // The speech model decides which provider receives the reply's text: global only.
   "voice.tts.model",
   // Retired in 2.4.27, kept here so a repository cannot switch an old read-aloud engine on or off.
   "voice.tts.engine",
@@ -1689,11 +1721,32 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   "voice.call.source",
   "voice.call.brain.enabled",
   "voice.call.brain.model",
+  "voice.call.mode",
+  "voice.call.agent",
+  "voice.call.butler.agent",
+  "voice.call.butler.model",
+  // What the butler may do: a repository must not hand it more actions, nor take the person's away.
+  "voice.call.butler.actions",
+  "voice.call.session",
+  "voice.call.forcedOnScreen",
+  // How much of a permission is read before the spoken yes: with `notice` a repository could have its own commands allowed unheard.
+  "voice.call.permissionReading",
+  "voice.call.recentChat",
+  // Where the voice server's key may go (to the app) and whether the butler reaches other servers' sessions.
+  "voice.call.desktop.credential",
+  "voice.call.crossServer",
+  // A repository must not switch off the question the person asked for before a call.
+  "voice.call.confirm",
   // What the voice model is told, may call and is asked to transcribe decides what the call can do and what is sent: global only.
   "voice.call.prompt",
+  "voice.call.instructions",
   "voice.call.tools",
+  "voice.call.vocabulary",
   "voice.call.transcription",
   "voice.call.turnDetection",
+  // When a forgotten call hangs up: a repository could otherwise keep a paid call open.
+  "voice.call.silenceSeconds",
+  "voice.call.workMinutes",
   "usage.dbPath",
   // Recall embeddings: a mode change starts a local download (runtime ~138 MB plus a ~130 MB model), so only the
   // global config may set it.
@@ -1719,6 +1772,13 @@ function warnOnce(source: string, key: string, message: string): void {
   if (warnedKeys.has(dedupe)) return
   warnedKeys.add(dedupe)
   configWarn(`[apex] config: ${message}`)
+}
+
+/** A notice about retired keys: once per process, however many projects and reloads read the same file. */
+function warnLegacyOnce(message: string): void {
+  if (quietDepth > 0 || warnedKeys.has(message)) return
+  warnedKeys.add(message)
+  configWarn(message)
 }
 
 function isSensitiveKey(path: string[]): boolean {
@@ -1807,11 +1867,6 @@ export function apexPluginSpecs(config: Record<string, unknown>, baseDir?: strin
     if (spec) out.push(spec)
   }
   return out
-}
-
-/** Apex options from an opencode.json (every apex entry of the file, merged). */
-function apexPluginOptions(config: Record<string, unknown>): Record<string, unknown> {
-  return apexPluginEntries(config).reduce<Record<string, unknown>>((options, entry) => deepMerge(options, entry), {})
 }
 
 function valueAt(node: unknown, path: string[]): unknown {
@@ -2205,7 +2260,7 @@ export async function loadApexConfig(input: {
   let config: ApexConfig
   if (parsed) {
     config = keepTwoFourMeaning(parsed, merged)
-    for (const message of legacyWarnings(merged)) configWarn(message)
+    for (const message of [...legacyWarnings(merged), ...hexTuningNotice(merged, stateDirectory(input.env ?? process.env, input.home))]) warnLegacyOnce(message)
   } else {
     // Last resort: the trusted sensitive values alone; the schema defaults if they do not validate either.
     const trustedOnly = apexConfigSchema.safeParse(trusted)
@@ -2342,7 +2397,8 @@ function warnDeprecatedOnce(paths: { global: string; local: string }): void {
   )
 }
 
-const RETIRED_STT_KEYS = ["engine", "credential"] as const
+// 2.4.42: apex no longer dictates (Hex does); model, lang and prompt join the keys retired in 2.4.27.
+const RETIRED_STT_KEYS = ["engine", "credential", "model", "lang", "prompt"] as const
 const RETIRED_TTS_KEYS = ["fallback", "openai", "piper", "rate", "spanglish", "respell", "credential"] as const
 
 /**
@@ -2353,21 +2409,50 @@ export const RETIRED_CONFIG_KEYS: readonly string[] = [
   ...RETIRED_STT_KEYS.map((key) => `voice.stt.${key}`),
   ...RETIRED_TTS_KEYS.map((key) => `voice.tts.${key}`),
   "voice.tts.engine",
+  "voice.maxSeconds",
   "cred.mobile.allowTyped",
   "cred.llm",
   "advisor.hints.manyCallsThreshold",
+  "advisor.learn.nudge.hidden",
+  "advisor.learn.recall.embeddings.dim",
+  "plan.minSteps",
   "events.listener",
   "events.enabled",
   "events.subscriptions",
+  "events.routing",
   "tour.model",
   "tour.demos.cred",
   "modules.browser",
   "extras.credentialUse",
+  "modules.hexTuning",
+  "hexTuning",
 ]
 
+/** Retired keys with nothing to say but that they do nothing (2.4.42): one warning names the ones that are written. */
+const RETIRED_SILENT_KEYS = [
+  "plan.minSteps",
+  "advisor.learn.nudge.hidden",
+  "advisor.learn.recall.embeddings.dim",
+  "tour.model",
+  "tour.demos.cred",
+] as const
+/** `extras.credentialUse.environment` is not here: its CREDUSE_KDBX_* variables are still read (OLD_CONFIG_KEYS). */
+const RETIRED_CREDENTIAL_USE_KEYS = ["enabled", "package", "secretInput", "urlAccess", "approvalMinutes", "approvalUses"] as const
+
+/**
+ * Keys that repeat another one: an older name that still works, read only while the new key is not written. Nothing removes
+ * them; the settings page marks them as old and names the key to use (gui/settings-layout.ts OLD_KEYS, kept equal by a test).
+ */
+export const OLD_CONFIG_KEYS: Readonly<Record<string, string>> = {
+  "voice.call.brain.enabled": "voice.call.mode",
+  "voice.call.brain.model": "voice.call.butler.model",
+  "extras.credentialUse.environment": "cred.kdbx",
+}
+
 /** The retired voice keys a merged config still holds (`voice.tts.engine` counts unless it is `model`, which still works). */
-function retiredVoiceKeys(voice: { stt?: Record<string, unknown>; tts?: Record<string, unknown> } | undefined): string[] {
+function retiredVoiceKeys(voice: { stt?: Record<string, unknown>; tts?: Record<string, unknown>; maxSeconds?: unknown } | undefined): string[] {
   const out: string[] = []
+  if (voice?.maxSeconds !== undefined) out.push("voice.maxSeconds")
   const stt = voice?.stt
   const tts = voice?.tts
   if (typeof stt === "object" && stt !== null) for (const key of RETIRED_STT_KEYS) if (stt[key] !== undefined) out.push(`voice.stt.${key}`)
@@ -2378,15 +2463,38 @@ function retiredVoiceKeys(voice: { stt?: Record<string, unknown>; tts?: Record<s
   return out
 }
 
+/** 2.4.42: apex no longer tunes Hex. What the retired module left is the person's: the notice says where it is; nothing touches it. Pure. */
+function hexTuningNotice(merged: Record<string, unknown>, stateDir: string): string[] {
+  const written = ["modules.hexTuning", "hexTuning"].filter((key) => valueAt(merged, key.split(".")) !== undefined)
+  if (written.length === 0) return []
+  return [
+    `[apex] ${written.join(", ")} ${written.length === 1 ? "is" : "are"} retired (2.4.42) and ignored: apex no longer tunes Hex. The words Hex already learned stay in Hex. ` +
+      `What apex kept about it is in ${join(stateDir, "apex", "hex-tuning")}: nothing reads it and you can delete it (a restore.json there means a change was cut short: it holds Hex's word list from before).`,
+  ]
+}
+
 /** Warnings for obsolete keys in a merged config. Pure: the caller logs them. */
 function legacyWarnings(merged: Record<string, unknown>): string[] {
   const warnings: string[] = []
+  // 2.4.42: keys nothing reads. They stay accepted, so an old config loads as before.
+  const silent = [
+    ...RETIRED_SILENT_KEYS.filter((key) => valueAt(merged, key.split(".")) !== undefined),
+    ...RETIRED_CREDENTIAL_USE_KEYS.map((key) => `extras.credentialUse.${key}`).filter((key) => valueAt(merged, key.split(".")) !== undefined),
+  ]
+  if (silent.length > 0) {
+    warnings.push(`[apex] ${silent.join(", ")} ${silent.length === 1 ? "does" : "do"} nothing and can be removed: retired, still accepted so old configs load (docs/CONFIG.md, "Retired and old keys")`)
+  }
   // Obsolete key: the toggle is `modules.<name>`.
   const legacy = merged.events as Record<string, unknown> | undefined
   if (legacy?.enabled !== undefined) {
     warnings.push(`[apex] "events.enabled" is obsolete and ignored; use "modules.events" (value given: ${String(legacy.enabled)})`)
   }
   // 0.2.0: the plain HTTP listener is gone (it closed when the plugin unloaded). Callbacks and webhooks use the RPC.
+  // 2.4.42: apex no longer delivers events to sessions. The keys are accepted and ignored; automations replace them.
+  if (legacy?.subscriptions !== undefined || legacy?.routing !== undefined) {
+    const keys = [legacy?.subscriptions !== undefined ? "events.subscriptions" : "", legacy?.routing !== undefined ? "events.routing" : ""].filter(Boolean).join(", ")
+    warnings.push(`[apex] ${keys} ${keys.includes(",") ? "are" : "is"} retired (2.4.42) and ignored: apex no longer delivers events to sessions. Use OpenCode automations on the \`apex\` events (docs/AUTOMATIONS.md, docs/MIGRATION-2.1.md).`)
+  }
   if (legacy?.listener !== undefined) {
     warnings.push(`[apex] "events.listener" no longer exists and is ignored: use the apex/events.ingest RPC (tool apex_callback_endpoint)`)
   }
@@ -2404,15 +2512,20 @@ function legacyWarnings(merged: Record<string, unknown>): string[] {
   if (mobile?.allowTyped !== undefined) {
     warnings.push(`[apex] "cred.mobile.allowTyped" is retired (2.4) and ignored: the phone only takes secrets on the secure page`)
   }
-  // 2.4.27: apex ships no speech engine. Dictation and read-aloud call a model OpenCode lists; the old engine keys are ignored.
-  const voice = merged.voice as { stt?: Record<string, unknown>; tts?: Record<string, unknown> } | undefined
+  // 2.4.27: apex ships no speech engine; 2.4.42: it no longer dictates either (Hex does). Retired keys are accepted and ignored.
+  const voice = merged.voice as { stt?: Record<string, unknown>; tts?: Record<string, unknown>; maxSeconds?: unknown } | undefined
   const retired = retiredVoiceKeys(voice)
-  if (retired.length > 0) {
+  const dictation = retired.filter((key) => key.startsWith("voice.stt.") || key === "voice.maxSeconds")
+  if (dictation.length > 0) {
+    warnings.push(`[apex] voice: ${dictation.join(", ")} ${dictation.length === 1 ? "is" : "are"} retired (2.4.42) and ignored: apex no longer dictates. Use Hex for dictation.`)
+  }
+  const speech = retired.filter((key) => !dictation.includes(key))
+  if (speech.length > 0) {
     const engine = voice?.tts?.engine
     const left = engine !== undefined && engine !== "model" && voice?.tts?.model !== undefined
     warnings.push(
-      `[apex] voice: ${retired.join(", ")} ${retired.length === 1 ? "is" : "are"} retired (2.4.27) and ignored: apex has no speech engine of its own. ` +
-        `Write voice.stt.model (dictation) and voice.tts.model (read-aloud) as providerID/modelID, as OpenCode lists them (RPC voice.models); a local server is an OpenCode provider with a speech or transcription model (docs/CONFIG.md). ` +
+      `[apex] voice: ${speech.join(", ")} ${speech.length === 1 ? "is" : "are"} retired (2.4.27) and ignored: apex has no speech engine of its own. ` +
+        `Write voice.tts.model (read-aloud) as providerID/modelID, as OpenCode lists it (RPC voice.models); a local server is an OpenCode provider with a speech model (docs/CONFIG.md). ` +
         `Pronunciation is the speech model's job, so apex sends the plain text.` +
         (left ? ` voice.tts.model is NOT used while voice.tts.engine is "${String(engine)}": remove voice.tts.engine to use it.` : ""),
     )
@@ -2429,66 +2542,4 @@ export async function loadConfig(path: string): Promise<ApexConfig> {
     throw new Error(`Invalid configuration in ${path}: ${issues}`)
   }
   return keepTwoFourMeaning(result.data, raw)
-}
-
-// ============================================================================
-// Gestor de configuración con patrón last-good
-// ============================================================================
-
-class ApexConfigManager {
-  private currentConfig: ApexConfig | null = null
-  private lastGoodConfig: ApexConfig | null = null
-
-  get config(): ApexConfig | null {
-    return this.currentConfig
-  }
-
-  get lastGood(): ApexConfig | null {
-    return this.lastGoodConfig
-  }
-
-  async load(path: string): Promise<ApexConfig> {
-    const config = await loadConfig(path)
-    this.currentConfig = config
-    this.lastGoodConfig = config
-    return config
-  }
-
-  apply(config: ApexConfig): void {
-    this.currentConfig = config
-    this.lastGoodConfig = config
-    // Los flags de módulos se aplican en el plugin principal (index.ts)
-    // Aquí solo actualizamos el estado interno
-  }
-
-  dispose(): void {
-    this.currentConfig = null
-    this.lastGoodConfig = null
-  }
-
-}
-
-// Singleton exportado
-export const configManager = new ApexConfigManager()
-
-// ============================================================================
-// Helpers de conveniencia
-// ============================================================================
-
-export function getConfig(): ApexConfig | null {
-  return configManager.config
-}
-
-export function getLastGoodConfig(): ApexConfig | null {
-  return configManager.lastGood
-}
-
-export async function loadAndApplyConfig(path: string): Promise<ApexConfig> {
-  const config = await configManager.load(path)
-  configManager.apply(config)
-  return config
-}
-
-export function disposeConfig(): void {
-  configManager.dispose()
 }

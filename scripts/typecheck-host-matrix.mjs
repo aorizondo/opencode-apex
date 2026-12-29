@@ -24,7 +24,7 @@ if (!existsSync(tsc)) {
 
 /** Tracked and new (not ignored) source files, so a local run sees uncommitted work. */
 function sources() {
-  const out = execFileSync("git", ["ls-files", "-co", "--exclude-standard", "--", "*.ts", "*.tsx", "core/*.json", "tsconfig.json", "client/tsconfig.json", "package.json"], {
+  const out = execFileSync("git", ["ls-files", "-co", "--exclude-standard", "--", "*.ts", "*.tsx", "core/*.json", "test/fixtures/**/*.json", "tsconfig.json", "client/tsconfig.json", "package.json"], {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,

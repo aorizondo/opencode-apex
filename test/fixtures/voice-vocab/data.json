@@ -1,0 +1,1222 @@
+{
+ "source": "synthetic phrases read by a speech model and transcribed by Parakeet; personal names left out",
+ "vocab": [
+  "Bilbao",
+  "OpenCode",
+  "Guadalajara",
+  "Arzak",
+  "commit",
+  "GitHub",
+  "pull request",
+  "deploy",
+  "Kubernetes",
+  "timeout",
+  "PostgreSQL",
+  "nginx",
+  "logs",
+  "webhook",
+  "n8n",
+  "API",
+  "branch",
+  "TypeScript",
+  "Docker Compose",
+  "VPS",
+  "token",
+  "Grafana",
+  "rollback",
+  "Terraform",
+  "pipeline",
+  "Jenkins",
+  "build",
+  "Redis",
+  "Kafka",
+  "Haiku",
+  "Whisper",
+  "SSH",
+  "Apex",
+  "rate limit",
+  "gateway",
+  "merge",
+  "hotfix",
+  "develop",
+  "MongoDB",
+  "backup",
+  "standup",
+  "workflow",
+  "dashboard",
+  "report",
+  "email",
+  "bug",
+  "login",
+  "Beeper",
+  "San Francisco",
+  "Prometheus",
+  "Ansible",
+  "Elasticsearch",
+  "Cloudflare",
+  "Tailscale",
+  "Bifrost",
+  "Infisical",
+  "Easypanel",
+  "Hindsight",
+  "Parakeet",
+  "Pocket TTS",
+  "Tandem",
+  "Ushuaia",
+  "Montevideo",
+  "Valparaíso",
+  "GitLab",
+  "Vercel",
+  "Supabase",
+  "RabbitMQ",
+  "Linux",
+  "Python",
+  "Slack",
+  "Telegram",
+  "Cassandra",
+  "Jira",
+  "Figma"
+ ],
+ "items": [
+  {
+   "id": 8,
+   "variant": "v1",
+   "ref": "Reserva una mesa en el restaurante Arzak para el sábado",
+   "keys": [
+    "Arzak"
+   ],
+   "stt": "Reserva una mesa en el restaurante Arzac para el sábado."
+  },
+  {
+   "id": 8,
+   "variant": "v2",
+   "ref": "Reserva una mesa en el restaurante Arzak para el sábado",
+   "keys": [
+    "Arzak"
+   ],
+   "stt": "Reserva una mesa en el restaurante Azak para el sábado."
+  },
+  {
+   "id": 8,
+   "variant": "v3",
+   "ref": "Reserva una mesa en el restaurante Arzak para el sábado",
+   "keys": [
+    "Arzak"
+   ],
+   "stt": "Reserva una mesa en el restaurante Arsac para el sábado."
+  },
+  {
+   "id": 9,
+   "variant": "v1",
+   "ref": "Haz un commit y súbelo a GitHub",
+   "keys": [
+    "commit",
+    "GitHub"
+   ],
+   "stt": "Haz un commit y súbelo a GitHub."
+  },
+  {
+   "id": 9,
+   "variant": "v2",
+   "ref": "Haz un commit y súbelo a GitHub",
+   "keys": [
+    "commit",
+    "GitHub"
+   ],
+   "stt": "Haz un commit y súbelo a Hitu."
+  },
+  {
+   "id": 9,
+   "variant": "v3",
+   "ref": "Haz un commit y súbelo a GitHub",
+   "keys": [
+    "commit",
+    "GitHub"
+   ],
+   "stt": "Haz un commit y súbelo a GitHub."
+  },
+  {
+   "id": 10,
+   "variant": "v1",
+   "ref": "El deploy en Kubernetes falló con un timeout",
+   "keys": [
+    "deploy",
+    "Kubernetes",
+    "timeout"
+   ],
+   "stt": "El deploy en Kubernetes falló con un timeout."
+  },
+  {
+   "id": 10,
+   "variant": "v2",
+   "ref": "El deploy en Kubernetes falló con un timeout",
+   "keys": [
+    "deploy",
+    "Kubernetes",
+    "timeout"
+   ],
+   "stt": "El deploy en Kubernetes falló con un timeo."
+  },
+  {
+   "id": 10,
+   "variant": "v3",
+   "ref": "El deploy en Kubernetes falló con un timeout",
+   "keys": [
+    "deploy",
+    "Kubernetes",
+    "timeout"
+   ],
+   "stt": "El deploy en Kubernetes falló con un team de off."
+  },
+  {
+   "id": 11,
+   "variant": "v1",
+   "ref": "Reinicia el contenedor de PostgreSQL",
+   "keys": [
+    "PostgreSQL"
+   ],
+   "stt": "Reinicia el contenedor de PostgreSQL."
+  },
+  {
+   "id": 11,
+   "variant": "v2",
+   "ref": "Reinicia el contenedor de PostgreSQL",
+   "keys": [
+    "PostgreSQL"
+   ],
+   "stt": "Reinicia el contenedor de póster SQL."
+  },
+  {
+   "id": 11,
+   "variant": "v3",
+   "ref": "Reinicia el contenedor de PostgreSQL",
+   "keys": [
+    "PostgreSQL"
+   ],
+   "stt": "Reinicia el contenedor de PostGSQL."
+  },
+  {
+   "id": 12,
+   "variant": "v1",
+   "ref": "Revisa los logs de nginx a ver si hay un error quinientos",
+   "keys": [
+    "logs",
+    "nginx"
+   ],
+   "stt": "Revisa los logs de Nhinx a ver si hay un error 500."
+  },
+  {
+   "id": 12,
+   "variant": "v2",
+   "ref": "Revisa los logs de nginx a ver si hay un error quinientos",
+   "keys": [
+    "logs",
+    "nginx"
+   ],
+   "stt": "Revisa los logs de MGIN saber si hay un error 500."
+  },
+  {
+   "id": 12,
+   "variant": "v3",
+   "ref": "Revisa los logs de nginx a ver si hay un error quinientos",
+   "keys": [
+    "logs",
+    "nginx"
+   ],
+   "stt": "Revisa los blogs de Nginx a ver si hay un error 500."
+  },
+  {
+   "id": 13,
+   "variant": "v1",
+   "ref": "Configura el webhook de n8n para que llame a la API",
+   "keys": [
+    "webhook",
+    "n8n",
+    "API"
+   ],
+   "stt": "Configura el webwalk DN8N para que llame a la API."
+  },
+  {
+   "id": 13,
+   "variant": "v2",
+   "ref": "Configura el webhook de n8n para que llame a la API",
+   "keys": [
+    "webhook",
+    "n8n",
+    "API"
+   ],
+   "stt": "Configura el nuevo Crene8N para que llame a la API."
+  },
+  {
+   "id": 13,
+   "variant": "v3",
+   "ref": "Configura el webhook de n8n para que llame a la API",
+   "keys": [
+    "webhook",
+    "n8n",
+    "API"
+   ],
+   "stt": "Configura el webbox de N8N para que llame al API."
+  },
+  {
+   "id": 14,
+   "variant": "v1",
+   "ref": "Crea un branch nuevo desde main y llámalo feature login",
+   "keys": [
+    "branch"
+   ],
+   "stt": "Crea un branch nuevo desde Mine y llámalo Feature Login."
+  },
+  {
+   "id": 14,
+   "variant": "v2",
+   "ref": "Crea un branch nuevo desde main y llámalo feature login",
+   "keys": [
+    "branch"
+   ],
+   "stt": "Crea un branch nuevo desde Mine y llámalo Feature Locking."
+  },
+  {
+   "id": 14,
+   "variant": "v3",
+   "ref": "Crea un branch nuevo desde main y llámalo feature login",
+   "keys": [
+    "branch"
+   ],
+   "stt": "Crea un branch nuevo desde Mine y llámalo feature Login."
+  },
+  {
+   "id": 15,
+   "variant": "v1",
+   "ref": "Ejecuta los tests de TypeScript otra vez",
+   "keys": [
+    "TypeScript"
+   ],
+   "stt": "Ejecuta los tests de TypeScript otra vez."
+  },
+  {
+   "id": 15,
+   "variant": "v2",
+   "ref": "Ejecuta los tests de TypeScript otra vez",
+   "keys": [
+    "TypeScript"
+   ],
+   "stt": "Ejecuta los testes de tipo script otra vez."
+  },
+  {
+   "id": 15,
+   "variant": "v3",
+   "ref": "Ejecuta los tests de TypeScript otra vez",
+   "keys": [
+    "TypeScript"
+   ],
+   "stt": "Ejecuta los tests de tip script otra vez."
+  },
+  {
+   "id": 16,
+   "variant": "v1",
+   "ref": "Instala Docker Compose en el VPS",
+   "keys": [
+    "Docker Compose",
+    "VPS"
+   ],
+   "stt": "Installa Docker Compose en el VPS."
+  },
+  {
+   "id": 16,
+   "variant": "v2",
+   "ref": "Instala Docker Compose en el VPS",
+   "keys": [
+    "Docker Compose",
+    "VPS"
+   ],
+   "stt": "Instala Docker Compose en el VPS."
+  },
+  {
+   "id": 16,
+   "variant": "v3",
+   "ref": "Instala Docker Compose en el VPS",
+   "keys": [
+    "Docker Compose",
+    "VPS"
+   ],
+   "stt": "Instala Docker Compose en el VPS."
+  },
+  {
+   "id": 17,
+   "variant": "v1",
+   "ref": "Dame el token de Grafana pero no lo leas en voz alta",
+   "keys": [
+    "token",
+    "Grafana"
+   ],
+   "stt": "Dame el token de grafana, pero no lo leas en voz alta."
+  },
+  {
+   "id": 17,
+   "variant": "v2",
+   "ref": "Dame el token de Grafana pero no lo leas en voz alta",
+   "keys": [
+    "token",
+    "Grafana"
+   ],
+   "stt": "Dame el toque de grazana, pero no lo leas en voz alta."
+  },
+  {
+   "id": 17,
+   "variant": "v3",
+   "ref": "Dame el token de Grafana pero no lo leas en voz alta",
+   "keys": [
+    "token",
+    "Grafana"
+   ],
+   "stt": "Dame el token de grafana pero no lo leas en voz alta."
+  },
+  {
+   "id": 18,
+   "variant": "v1",
+   "ref": "Haz un rollback de Terraform al estado anterior",
+   "keys": [
+    "rollback",
+    "Terraform"
+   ],
+   "stt": "Hace un rollback de Terraform al estado anterior."
+  },
+  {
+   "id": 18,
+   "variant": "v2",
+   "ref": "Haz un rollback de Terraform al estado anterior",
+   "keys": [
+    "rollback",
+    "Terraform"
+   ],
+   "stt": "Haz un rollback de terraforma al estado anterior."
+  },
+  {
+   "id": 18,
+   "variant": "v3",
+   "ref": "Haz un rollback de Terraform al estado anterior",
+   "keys": [
+    "rollback",
+    "Terraform"
+   ],
+   "stt": "Haz un rollback de terraforma al estado anterior."
+  },
+  {
+   "id": 19,
+   "variant": "v1",
+   "ref": "El pipeline de Jenkins se queda colgado en el build",
+   "keys": [
+    "pipeline",
+    "Jenkins",
+    "build"
+   ],
+   "stt": "El pipeline de Jenkins se queda colgado en el build."
+  },
+  {
+   "id": 19,
+   "variant": "v2",
+   "ref": "El pipeline de Jenkins se queda colgado en el build",
+   "keys": [
+    "pipeline",
+    "Jenkins",
+    "build"
+   ],
+   "stt": "El pipeline de Henkin se queda colgado en el build."
+  },
+  {
+   "id": 19,
+   "variant": "v3",
+   "ref": "El pipeline de Jenkins se queda colgado en el build",
+   "keys": [
+    "pipeline",
+    "Jenkins",
+    "build"
+   ],
+   "stt": "El pipeline de Jenkins se queda colgado en el build."
+  },
+  {
+   "id": 20,
+   "variant": "v1",
+   "ref": "Pon Redis y Kafka en el docker compose",
+   "keys": [
+    "Redis",
+    "Kafka"
+   ],
+   "stt": "Pon Reddis y Kafka en el Docker Composer."
+  },
+  {
+   "id": 20,
+   "variant": "v2",
+   "ref": "Pon Redis y Kafka en el docker compose",
+   "keys": [
+    "Redis",
+    "Kafka"
+   ],
+   "stt": "Juan Reyes y Kazkan el Docker compose."
+  },
+  {
+   "id": 20,
+   "variant": "v3",
+   "ref": "Pon Redis y Kafka en el docker compose",
+   "keys": [
+    "Redis",
+    "Kafka"
+   ],
+   "stt": "Ponredis y Kafka en el Docker compose."
+  },
+  {
+   "id": 21,
+   "variant": "v1",
+   "ref": "Usa Claude Haiku para el cerebro y Whisper para transcribir",
+   "keys": [
+    "Haiku",
+    "Whisper"
+   ],
+   "stt": "Usa Claude de IQ para el cerebro y Whisper para transcribir."
+  },
+  {
+   "id": 21,
+   "variant": "v2",
+   "ref": "Usa Claude Haiku para el cerebro y Whisper para transcribir",
+   "keys": [
+    "Haiku",
+    "Whisper"
+   ],
+   "stt": "Usa Clodeku para el cerebro y Whisper para transcribir."
+  },
+  {
+   "id": 21,
+   "variant": "v3",
+   "ref": "Usa Claude Haiku para el cerebro y Whisper para transcribir",
+   "keys": [
+    "Haiku",
+    "Whisper"
+   ],
+   "stt": "Usa Claude Haiku para el cerebro y Whisper para transcribir."
+  },
+  {
+   "id": 22,
+   "variant": "v1",
+   "ref": "Conéctate por SSH al servidor y reinicia Apex",
+   "keys": [
+    "SSH",
+    "Apex"
+   ],
+   "stt": "Conéctate por SSH al servidor y reinicia Apex."
+  },
+  {
+   "id": 22,
+   "variant": "v2",
+   "ref": "Conéctate por SSH al servidor y reinicia Apex",
+   "keys": [
+    "SSH",
+    "Apex"
+   ],
+   "stt": "Conéctate por SSH al servidor y reinicia APEX."
+  },
+  {
+   "id": 22,
+   "variant": "v3",
+   "ref": "Conéctate por SSH al servidor y reinicia Apex",
+   "keys": [
+    "SSH",
+    "Apex"
+   ],
+   "stt": "Conéctate por SSH al servidor y reinicia PEX."
+  },
+  {
+   "id": 23,
+   "variant": "v1",
+   "ref": "Sube el rate limit del gateway a cien peticiones por minuto",
+   "keys": [
+    "rate limit",
+    "gateway"
+   ],
+   "stt": "Sube el rate limit del Gateway a 100 peticiones por minuto."
+  },
+  {
+   "id": 23,
+   "variant": "v2",
+   "ref": "Sube el rate limit del gateway a cien peticiones por minuto",
+   "keys": [
+    "rate limit",
+    "gateway"
+   ],
+   "stt": "Sube el rate limite el gateballía a 100 peticiones por minuto."
+  },
+  {
+   "id": 23,
+   "variant": "v3",
+   "ref": "Sube el rate limit del gateway a cien peticiones por minuto",
+   "keys": [
+    "rate limit",
+    "gateway"
+   ],
+   "stt": "Sube el rate limit del Gateguaya, 100 peticiones por minuto."
+  },
+  {
+   "id": 24,
+   "variant": "v1",
+   "ref": "Haz un merge de la rama develop con el hotfix",
+   "keys": [
+    "merge",
+    "develop",
+    "hotfix"
+   ],
+   "stt": "Haz un merge de la rama de velop con el hotfix."
+  },
+  {
+   "id": 24,
+   "variant": "v2",
+   "ref": "Haz un merge de la rama develop con el hotfix",
+   "keys": [
+    "merge",
+    "develop",
+    "hotfix"
+   ],
+   "stt": "Hace un merge de la rama de veloc con el Offfix."
+  },
+  {
+   "id": 24,
+   "variant": "v3",
+   "ref": "Haz un merge de la rama develop con el hotfix",
+   "keys": [
+    "merge",
+    "develop",
+    "hotfix"
+   ],
+   "stt": "Haz un merge de la rama de veloc con el orpics."
+  },
+  {
+   "id": 25,
+   "variant": "v1",
+   "ref": "Transfiere doscientos cincuenta euros a la cuenta terminada en cuatro siete uno nueve",
+   "keys": [],
+   "stt": "Transfiere 250 euros a la cuenta terminada en 4719."
+  },
+  {
+   "id": 25,
+   "variant": "v2",
+   "ref": "Transfiere doscientos cincuenta euros a la cuenta terminada en cuatro siete uno nueve",
+   "keys": [],
+   "stt": "Transfiere 250 euros a la cuenta terminada en 4719."
+  },
+  {
+   "id": 25,
+   "variant": "v3",
+   "ref": "Transfiere doscientos cincuenta euros a la cuenta terminada en cuatro siete uno nueve",
+   "keys": [],
+   "stt": "Transfiere 250 euros a la cuenta terminada en 4719."
+  },
+  {
+   "id": 26,
+   "variant": "v1",
+   "ref": "Pon una alarma a las seis y cuarto de la mañana",
+   "keys": [],
+   "stt": "Pon una alarma a las 6 y cuarto de la mañana."
+  },
+  {
+   "id": 26,
+   "variant": "v2",
+   "ref": "Pon una alarma a las seis y cuarto de la mañana",
+   "keys": [],
+   "stt": "Pon una alarma a las seis y cuarto de la mañana."
+  },
+  {
+   "id": 26,
+   "variant": "v3",
+   "ref": "Pon una alarma a las seis y cuarto de la mañana",
+   "keys": [],
+   "stt": "Pon una alarma a las seis y cuarto de la mañana."
+  },
+  {
+   "id": 27,
+   "variant": "v1",
+   "ref": "El puerto es el ocho mil setenta y nueve",
+   "keys": [],
+   "stt": "El puerto es el 8079."
+  },
+  {
+   "id": 27,
+   "variant": "v2",
+   "ref": "El puerto es el ocho mil setenta y nueve",
+   "keys": [],
+   "stt": "El puerto es el 8079."
+  },
+  {
+   "id": 27,
+   "variant": "v3",
+   "ref": "El puerto es el ocho mil setenta y nueve",
+   "keys": [],
+   "stt": "El puerto es el 8079."
+  },
+  {
+   "id": 28,
+   "variant": "v1",
+   "ref": "Reunión el quince de marzo a las diez treinta",
+   "keys": [],
+   "stt": "Reunión el 15 de marzo a las 10.30."
+  },
+  {
+   "id": 28,
+   "variant": "v2",
+   "ref": "Reunión el quince de marzo a las diez treinta",
+   "keys": [],
+   "stt": "Reunión el 15 de marzo a las 10:30."
+  },
+  {
+   "id": 28,
+   "variant": "v3",
+   "ref": "Reunión el quince de marzo a las diez treinta",
+   "keys": [],
+   "stt": "Reunión el 15 de marzo a las 10.30."
+  },
+  {
+   "id": 29,
+   "variant": "v1",
+   "ref": "Mi número es seis uno ocho tres cuatro dos nueve cinco siete",
+   "keys": [],
+   "stt": "Mi número es 618342957."
+  },
+  {
+   "id": 29,
+   "variant": "v2",
+   "ref": "Mi número es seis uno ocho tres cuatro dos nueve cinco siete",
+   "keys": [],
+   "stt": "Mi número es 618342957."
+  },
+  {
+   "id": 29,
+   "variant": "v3",
+   "ref": "Mi número es seis uno ocho tres cuatro dos nueve cinco siete",
+   "keys": [],
+   "stt": "Mi número es 618342957."
+  },
+  {
+   "id": 30,
+   "variant": "v1",
+   "ref": "La factura es la mil doscientos treinta y cuatro por trescientos euros",
+   "keys": [],
+   "stt": "La factura es la 1230 y 4x300 euros."
+  },
+  {
+   "id": 30,
+   "variant": "v2",
+   "ref": "La factura es la mil doscientos treinta y cuatro por trescientos euros",
+   "keys": [],
+   "stt": "La factura es la 1234 por 300 euros."
+  },
+  {
+   "id": 30,
+   "variant": "v3",
+   "ref": "La factura es la mil doscientos treinta y cuatro por trescientos euros",
+   "keys": [],
+   "stt": "La factura es la 1234 por 300 euros."
+  },
+  {
+   "id": 31,
+   "variant": "v1",
+   "ref": "Cancela eso",
+   "keys": [],
+   "stt": "Cancela eso."
+  },
+  {
+   "id": 31,
+   "variant": "v2",
+   "ref": "Cancela eso",
+   "keys": [],
+   "stt": "Cancela eso."
+  },
+  {
+   "id": 31,
+   "variant": "v3",
+   "ref": "Cancela eso",
+   "keys": [],
+   "stt": "Cancela eso."
+  },
+  {
+   "id": 32,
+   "variant": "v1",
+   "ref": "Sí, hazlo",
+   "keys": [],
+   "stt": "See Athlo."
+  },
+  {
+   "id": 32,
+   "variant": "v2",
+   "ref": "Sí, hazlo",
+   "keys": [],
+   "stt": "Sì, Hatlo."
+  },
+  {
+   "id": 32,
+   "variant": "v3",
+   "ref": "Sí, hazlo",
+   "keys": [],
+   "stt": "Sí, hazlo."
+  },
+  {
+   "id": 33,
+   "variant": "v1",
+   "ref": "No, espera",
+   "keys": [],
+   "stt": "No espera."
+  },
+  {
+   "id": 33,
+   "variant": "v2",
+   "ref": "No, espera",
+   "keys": [],
+   "stt": "No, despera."
+  },
+  {
+   "id": 33,
+   "variant": "v3",
+   "ref": "No, espera",
+   "keys": [],
+   "stt": "No, espera."
+  },
+  {
+   "id": 34,
+   "variant": "v1",
+   "ref": "Repite lo último",
+   "keys": [],
+   "stt": "Repite lo último."
+  },
+  {
+   "id": 34,
+   "variant": "v2",
+   "ref": "Repite lo último",
+   "keys": [],
+   "stt": "Reapite l'ultimo."
+  },
+  {
+   "id": 34,
+   "variant": "v3",
+   "ref": "Repite lo último",
+   "keys": [],
+   "stt": "Repite lo ultimo."
+  },
+  {
+   "id": 35,
+   "variant": "v1",
+   "ref": "Más alto por favor",
+   "keys": [],
+   "stt": "Más alto por favor."
+  },
+  {
+   "id": 35,
+   "variant": "v2",
+   "ref": "Más alto por favor",
+   "keys": [],
+   "stt": "Más alto, por favor."
+  },
+  {
+   "id": 35,
+   "variant": "v3",
+   "ref": "Más alto por favor",
+   "keys": [],
+   "stt": "Más alto, por favor."
+  },
+  {
+   "id": 37,
+   "variant": "v1",
+   "ref": "Ejecuta el deploy",
+   "keys": [
+    "deploy"
+   ],
+   "stt": "Ejecuta el deploy."
+  },
+  {
+   "id": 37,
+   "variant": "v2",
+   "ref": "Ejecuta el deploy",
+   "keys": [
+    "deploy"
+   ],
+   "stt": "Ejecuta el deploy."
+  },
+  {
+   "id": 37,
+   "variant": "v3",
+   "ref": "Ejecuta el deploy",
+   "keys": [
+    "deploy"
+   ],
+   "stt": "Ejecuta el deploy."
+  },
+  {
+   "id": 38,
+   "variant": "v1",
+   "ref": "Lee el último mensaje de Beeper",
+   "keys": [
+    "Beeper"
+   ],
+   "stt": "Lee el último mensaje de Beeper."
+  },
+  {
+   "id": 38,
+   "variant": "v2",
+   "ref": "Lee el último mensaje de Beeper",
+   "keys": [
+    "Beeper"
+   ],
+   "stt": "Lee el último mensaje de Pepe."
+  },
+  {
+   "id": 38,
+   "variant": "v3",
+   "ref": "Lee el último mensaje de Beeper",
+   "keys": [
+    "Beeper"
+   ],
+   "stt": "Lee el último mensaje de Beeper."
+  },
+  {
+   "id": 39,
+   "variant": "v1",
+   "ref": "Buenos días, ¿qué tiempo hace hoy en Madrid?",
+   "keys": [],
+   "stt": "Buenos días, ¿qué tiempo hace hoy en Madrid?"
+  },
+  {
+   "id": 39,
+   "variant": "v2",
+   "ref": "Buenos días, ¿qué tiempo hace hoy en Madrid?",
+   "keys": [],
+   "stt": "Buenos días, ¿qué tiempo hace hoy en Madrid?"
+  },
+  {
+   "id": 39,
+   "variant": "v3",
+   "ref": "Buenos días, ¿qué tiempo hace hoy en Madrid?",
+   "keys": [],
+   "stt": "Buenos días, ¿qué tiempo hace hoy en Madrid?"
+  },
+  {
+   "id": 40,
+   "variant": "v1",
+   "ref": "Recuérdame comprar pan y leche cuando salga del trabajo",
+   "keys": [],
+   "stt": "Recuérdame comprar pan y leche cuando salga del trabajo."
+  },
+  {
+   "id": 40,
+   "variant": "v2",
+   "ref": "Recuérdame comprar pan y leche cuando salga del trabajo",
+   "keys": [],
+   "stt": "Recuérdame comprar pan y leche cuando salga del trabajo."
+  },
+  {
+   "id": 40,
+   "variant": "v3",
+   "ref": "Recuérdame comprar pan y leche cuando salga del trabajo",
+   "keys": [],
+   "stt": "Recuérdame comprar pan y leche cuando salga del trabajo."
+  },
+  {
+   "id": 41,
+   "variant": "v1",
+   "ref": "¿Puedes decirme cuánto falta para que llegue el autobús?",
+   "keys": [],
+   "stt": "¿Puedes decirme cuánto falta para que llegue el autobús?"
+  },
+  {
+   "id": 41,
+   "variant": "v2",
+   "ref": "¿Puedes decirme cuánto falta para que llegue el autobús?",
+   "keys": [],
+   "stt": "¿puedes decirme cuánto falta para que llegue el autobús?"
+  },
+  {
+   "id": 41,
+   "variant": "v3",
+   "ref": "¿Puedes decirme cuánto falta para que llegue el autobús?",
+   "keys": [],
+   "stt": "¿Puedes decirme cuánto falta para que llegue el autobús?"
+  },
+  {
+   "id": 42,
+   "variant": "v1",
+   "ref": "Pon música tranquila para trabajar",
+   "keys": [],
+   "stt": "Pon música tranquila para trabajar."
+  },
+  {
+   "id": 42,
+   "variant": "v2",
+   "ref": "Pon música tranquila para trabajar",
+   "keys": [],
+   "stt": "Pon música tranquila para trabajar."
+  },
+  {
+   "id": 42,
+   "variant": "v3",
+   "ref": "Pon música tranquila para trabajar",
+   "keys": [],
+   "stt": "Pon música tranquila para trabajar."
+  },
+  {
+   "id": 43,
+   "variant": "v1",
+   "ref": "Mañana tengo que ir al médico a las cuatro de la tarde",
+   "keys": [],
+   "stt": "Mañana tengo que ir al médico a las 4 de la tarde."
+  },
+  {
+   "id": 43,
+   "variant": "v2",
+   "ref": "Mañana tengo que ir al médico a las cuatro de la tarde",
+   "keys": [],
+   "stt": "Mañana tengo que ir al médico a las cuatro de la tarde."
+  },
+  {
+   "id": 43,
+   "variant": "v3",
+   "ref": "Mañana tengo que ir al médico a las cuatro de la tarde",
+   "keys": [],
+   "stt": "Mañana tengo que ir al médico a las cuatro de la tarde."
+  },
+  {
+   "id": 44,
+   "variant": "v1",
+   "ref": "Gracias, eso es todo por ahora",
+   "keys": [],
+   "stt": "Gracias, eso es todo por ahora."
+  },
+  {
+   "id": 44,
+   "variant": "v2",
+   "ref": "Gracias, eso es todo por ahora",
+   "keys": [],
+   "stt": "Gracias. Eso es todo por ahora."
+  },
+  {
+   "id": 44,
+   "variant": "v3",
+   "ref": "Gracias, eso es todo por ahora",
+   "keys": [],
+   "stt": "Gracias, eso es todo por ahora."
+  },
+  {
+   "id": 45,
+   "variant": "v1",
+   "ref": "Cuéntame qué pasó con el pedido que hice la semana pasada",
+   "keys": [],
+   "stt": "Cuéntame qué pasó con el pedido que hice la semana pasada."
+  },
+  {
+   "id": 45,
+   "variant": "v2",
+   "ref": "Cuéntame qué pasó con el pedido que hice la semana pasada",
+   "keys": [],
+   "stt": "Cuéntame qué pasó con el pedido que hice la semana pasada."
+  },
+  {
+   "id": 45,
+   "variant": "v3",
+   "ref": "Cuéntame qué pasó con el pedido que hice la semana pasada",
+   "keys": [],
+   "stt": "Cuéntame qué pasó con el pedido que hice la semana pasada."
+  },
+  {
+   "id": 46,
+   "variant": "v1",
+   "ref": "Hoy hace mucho calor en la oficina",
+   "keys": [],
+   "stt": "Hoy hace mucho calor en la oficina."
+  },
+  {
+   "id": 46,
+   "variant": "v2",
+   "ref": "Hoy hace mucho calor en la oficina",
+   "keys": [],
+   "stt": "Hoy hace mucho calor en la oficina."
+  },
+  {
+   "id": 46,
+   "variant": "v3",
+   "ref": "Hoy hace mucho calor en la oficina",
+   "keys": [],
+   "stt": "Hoy hace mucho calor en la oficina."
+  },
+  {
+   "id": 51,
+   "variant": "v1",
+   "ref": "Haz un backup de MongoDB antes de actualizar a la versión siete",
+   "keys": [
+    "backup",
+    "MongoDB"
+   ],
+   "stt": "Haz un backup de MongoDB antes de actualizar a la versión 7."
+  },
+  {
+   "id": 51,
+   "variant": "v2",
+   "ref": "Haz un backup de MongoDB antes de actualizar a la versión siete",
+   "keys": [
+    "backup",
+    "MongoDB"
+   ],
+   "stt": "Haz un backup de MongoDB antes de actualizar a la versión 7."
+  },
+  {
+   "id": 51,
+   "variant": "v3",
+   "ref": "Haz un backup de MongoDB antes de actualizar a la versión siete",
+   "keys": [
+    "backup",
+    "MongoDB"
+   ],
+   "stt": "Haz un backup de MoncoDB antes de actualizar a la versión 7."
+  },
+  {
+   "id": 52,
+   "variant": "v1",
+   "ref": "Qué hora es en San Francisco ahora mismo",
+   "keys": [
+    "San Francisco"
+   ],
+   "stt": "¿Qué hora es en San Francisco ahora mismo?"
+  },
+  {
+   "id": 52,
+   "variant": "v2",
+   "ref": "Qué hora es en San Francisco ahora mismo",
+   "keys": [
+    "San Francisco"
+   ],
+   "stt": "¿Qué hora es en San Francisco ahora mismo?"
+  },
+  {
+   "id": 52,
+   "variant": "v3",
+   "ref": "Qué hora es en San Francisco ahora mismo",
+   "keys": [
+    "San Francisco"
+   ],
+   "stt": "¿Qué hora es en San Francisco, ahora mismo?"
+  }
+ ],
+ "calls": {
+  "mangled": [
+   [
+    "level",
+    "delegate"
+   ],
+   [
+    "bowler",
+    "butler"
+   ],
+   [
+    "bayler",
+    "butler"
+   ],
+   [
+    "belgate",
+    "velgate"
+   ],
+   [
+    "betsgate",
+    "velgate"
+   ],
+   [
+    "bokeh",
+    "velgate"
+   ],
+   [
+    "parakit",
+    "parakeet"
+   ],
+   [
+    "arakit",
+    "parakeet"
+   ],
+   [
+    "opencore",
+    "opencode"
+   ],
+   [
+    "quen",
+    "qwen"
+   ],
+   [
+    "gwen",
+    "qwen"
+   ],
+   [
+    "apple",
+    "apex"
+   ],
+   [
+    "cloud",
+    "claude"
+   ],
+   [
+    "puye quest",
+    "pull request"
+   ]
+  ],
+  "commonWords": [
+   [
+    "pero",
+    "perro"
+   ],
+   [
+    "casa",
+    "caso"
+   ],
+   [
+    "nivel",
+    "level"
+   ]
+  ],
+  "notTheTerm": [
+   [
+    "butter",
+    "butler"
+   ],
+   [
+    "delicate",
+    "delegate"
+   ],
+   [
+    "claudia",
+    "claude"
+   ],
+   [
+    "parquet",
+    "parakeet"
+   ],
+   [
+    "cloudy",
+    "claude"
+   ],
+   [
+    "velvet",
+    "velgate"
+   ],
+   [
+    "paraguay",
+    "parakeet"
+   ],
+   [
+    "opening",
+    "opencode"
+   ],
+   [
+    "belting",
+    "velgate"
+   ],
+   [
+    "bullet",
+    "butler"
+   ],
+   [
+    "expo",
+    "apex"
+   ]
+  ]
+ }
+}
