@@ -1,0 +1,62 @@
+{
+  "server": {
+    "url": "http://127.0.0.1:4096",
+    "password": { "env": "OPENCODE_SERVER_PASSWORD" },
+    "linkUrl": "wss://opencode.example.com/api/experimental/machine/link"
+  },
+  "environments": {
+    "build1": { "provider": "ssh-vm", "vars": { "host": "root@203.0.113.10" } },
+    "sandbox1": { "provider": "cloud-api" }
+  },
+  "providers": {
+    "ssh-vm": {
+      "create": [
+        { "exec": ["scp", "{{workerPath}}", "{{vars.host}}:apex-machine-worker.mjs"] },
+        { "exec": ["ssh", "{{vars.host}}", "node", "apex-machine-worker.mjs", "join", "-"], "stdin": "{{join}}" }
+      ],
+      "connect": {
+        "exec": ["ssh", "{{vars.host}}", "nohup node apex-machine-worker.mjs run --idle-exit 1200 >apex-machine-worker.log 2>&1 </dev/null &"]
+      },
+      "suspend": { "exec": ["ssh", "{{vars.host}}", "pkill -TERM -f 'apex-machine-worker.mjs run' || true"] },
+      "destroy": { "exec": ["ssh", "{{vars.host}}", "pkill -TERM -f 'apex-machine-worker.mjs run' || true"] }
+    },
+    "cloud-api": {
+      "vars": { "api": "https://api.example-cloud.com/v1" },
+      "create": {
+        "http": {
+          "url": "{{vars.api}}/servers",
+          "headers": { "authorization": "Bearer {{env.CLOUD_TOKEN}}" },
+          "json": {
+            "name": "{{name}}",
+            "type": "cpu-16",
+            "user_data": "#!/bin/sh\ncurl -fsSL https://example.com/apex-machine-worker.mjs -o /opt/apex-machine-worker.mjs\nnode /opt/apex-machine-worker.mjs up '{{join}}' --idle-exit 1200; poweroff\n"
+          },
+          "capture": { "serverId": "server.id" }
+        }
+      },
+      "connect": {
+        "http": {
+          "method": "POST",
+          "url": "{{vars.api}}/servers/{{binding.serverId}}/actions/poweron",
+          "headers": { "authorization": "Bearer {{env.CLOUD_TOKEN}}" },
+          "expect": [200, 201, 409]
+        }
+      },
+      "suspend": {
+        "http": {
+          "method": "POST",
+          "url": "{{vars.api}}/servers/{{binding.serverId}}/actions/poweroff",
+          "headers": { "authorization": "Bearer {{env.CLOUD_TOKEN}}" }
+        }
+      },
+      "destroy": {
+        "http": {
+          "method": "DELETE",
+          "url": "{{vars.api}}/servers/{{binding.serverId}}",
+          "headers": { "authorization": "Bearer {{env.CLOUD_TOKEN}}" },
+          "expect": [200, 204, 404]
+        }
+      }
+    }
+  }
+}
