@@ -99,7 +99,6 @@ const set = (value: unknown) => typeof value === "string" && value.trim() !== ""
 
 /** Options that are off on purpose: a catch comes with them, so the tour offers them instead of listing them as missing. */
 export const CAUTIOUS_FEATURES: Readonly<Record<string, string>> = {
-  "cred.env.mirror": "keeps your credentials in OpenCode's own table, which is plain text",
   "memory.store": "moves where memory lives (a copy, and the old folder stays)",
   "memory.import.claude": "copies Claude Code memories into your wiki",
 }
@@ -139,7 +138,6 @@ export function featureStates(config: Cfg, modules: Record<string, boolean>): Fe
   const kdbx = cred && bool(config.cred?.kdbx?.enabled)
   add("cred.kdbx", kdbx)
   add("cred.env.inject", kdbx && bool(config.cred?.env?.inject))
-  add("cred.env.mirror", kdbx && bool(config.cred?.env?.mirror))
   add("redact.source", modules.redact === true && (config.redact?.mode ?? "strict") === "strict" && bool(config.redact?.source?.enabled))
   const flags = String(config.hostFlags?.mode ?? "off")
   add("hostFlags", flags !== "off", flags)

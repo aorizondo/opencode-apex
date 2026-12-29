@@ -275,7 +275,7 @@ export interface SessionEvidence {
   frozen?: boolean
   /** Running jobs this session owns (shells, Code Mode, media) or that run in a descendant, and busy descendants. */
   ownWork?: number
-  /** The child is idle and OpenCode's own subagent job for it is still running: its report is held until its background work ends (`subagent_join`), or it is settling. */
+  /** The child is idle and OpenCode's own subagent job for it is still running: its report is held until its background work ends, or it is settling. */
   reportHeld?: boolean
   /** Sessions whose `parentID` is this one. */
   children?: string[]
@@ -453,7 +453,7 @@ function childStall(s: SessionEvidence, o: StuckOptions, now: number): Stall | u
   if (!t || t.at < s.lastStartedAt || t.reason === "shutdown") return undefined
   // The session API still says busy though the events say the run ended: a run we did not see start. Not idle.
   if (s.marked) return undefined
-  // Idle and OpenCode still holds this child's report (its own background work is running, `subagent_join`): done is not idle.
+  // Idle and OpenCode still holds this child's report (its own background work is running): done is not idle.
   if (s.reportHeld === true) return undefined
   if (compactedLast(s) && tc !== undefined) {
     const start = Math.max(tc, t.at)

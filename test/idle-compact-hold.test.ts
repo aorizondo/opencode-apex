@@ -87,7 +87,7 @@ const world = (over: any = {}) => {
     ...(over.sessions ?? {}),
   }
   const messages: Record<string, any[]> = { ses_a: history(), ...(over.messages ?? {}) }
-  const state = { flag: "off", pending: undefined as string | undefined, helper: false, redact: true, model: { cacheTtl: "1h" } as any }
+  const state = { pending: undefined as string | undefined, helper: false, redact: true, model: { cacheTtl: "1h" } as any }
   Object.assign(state, over.state ?? {})
   const summaries: any[] = []
   const deps: any = {
@@ -100,7 +100,6 @@ const world = (over: any = {}) => {
     messages: async (id: string) => messages[id] ?? [],
     tokensOf: contextTokensOf,
     modelInfo: async () => state.model,
-    hostFlag: async () => state.flag,
     pending: async () => {
       if (over.pendingThrows) throw new Error("jobs unreadable")
       return state.pending
@@ -159,13 +158,7 @@ console.log("\n1. Pure: prompt, summary text, cache life, flag")
   check("cache life: model next", S.resolveCacheLife({ modelTtl: "1h" }).source === "model" && S.resolveCacheLife({ modelTtl: "5m" }).ms === 300_000)
   check("cache life: unknown assumes 60 min (the long side, on purpose)", S.resolveCacheLife({}).ms === 60 * 60_000 && S.resolveCacheLife({}).source === "default")
 
-  check("flag: env on", S.idleCompactionFlag("artifacts,idle_compaction", undefined) === "on")
-  check("flag: env off beats config", S.idleCompactionFlag("-idle_compaction", [{ type: "document", info: { experimental: { idle_compaction: true } } }]) === "off")
-  check("flag: config document on", S.idleCompactionFlag(undefined, [{ type: "document", info: { experimental: { idle_compaction: true } } }]) === "on")
-  check("flag: the last document that sets experimental decides", S.idleCompactionFlag(undefined, [{ type: "document", info: { experimental: { idle_compaction: true } } }, { type: "document", info: { experimental: { todo: true } } }]) === "off")
-  check("flag: opt-in only, `all` and all_flags do not turn it on", S.idleCompactionFlag("all", [{ type: "document", info: { experimental: { all_flags: true } } }]) === "off")
-  check("flag: envelope {data:[]} accepted", S.idleCompactionFlag(undefined, { data: [] }) === "off")
-  check("flag: config unreadable and env silent → unknown", S.idleCompactionFlag(undefined, undefined) === "unknown")
+  check("OpenCode has no idle compaction flag to read any more", S.idleCompactionFlag === undefined)
 }
 
 // ---------------------------------------------------------------------------
@@ -261,8 +254,6 @@ console.log("\n4. Not prepared (on any doubt, nothing)")
   await skip("the session switched model after its last response", { session: { model: { providerID: "openai", id: "gpt", variant: undefined } } }, /changed model/)
   const defaultModel = await held({ session: { model: undefined } })
   check("a session with no model of its own uses the model of its last response", defaultModel.hold.heldOf("ses_a")?.model === "anthropic/claude#high")
-  await skip("OpenCode's own idle_compaction is on", { state: { flag: "on" } }, /idle_compaction flag is on/)
-  await skip("the flag cannot be known", { state: { flag: "unknown" } }, /cannot tell/)
   await skip("native compaction model", { state: { model: { cacheTtl: "1h", native: true } } }, /native/)
   await skip("a subagent, job, shell, permission or form is pending", { state: { pending: "1 running subagent(s) or background job(s)" } }, /pending: 1 running/)
   await skip("pending cannot be read (doubt)", { pendingThrows: true }, /doubt/)

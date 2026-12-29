@@ -1,12 +1,11 @@
 /**
  * Compatibilidad con la versión de OpenCode que carga el plugin.
  *
- * Dos capas. (1) Dependencias desalineadas: ver abajo. (2) Capacidades del host (`hostHas`, `isolate`): apex carga y
- * funciona en OpenCode 2.6.0 y posteriores; lo que falta apaga solo la función que lo necesita, con UNA línea de log,
- * nunca el plugin entero. Se detecta por capacidad (¿existe la función, el hook?), no por versión, salvo donde no hay
- * forma de mirar (`jobCancelIsQuiet`: es un parámetro de una ruta HTTP). No se envuelven las APIs que son iguales en
- * todas las versiones: los tipos publicados de `@opencode/plugin` 2.6.0, 2.6.3 y 2.6.7 son idénticos, y el `host.ts`
- * que arma el `ctx` no cambia entre v2.6.0 y v2.6.6 (inventario en docs/COMPAT.md).
+ * Tres capas. (0) Versión mínima: apex 2.5 exige OpenCode 2.7.0 o posterior (`MIN_HOST_VERSION`); por debajo, un aviso.
+ * (1) Dependencias desalineadas: ver abajo. (2) Capacidades del host (`hostHas`, `isolate`): lo que falta apaga solo la
+ * función que lo necesita, con UNA línea de log, nunca el plugin entero. Se detecta por capacidad (¿existe la función, el
+ * hook?), no por versión. No se envuelven las APIs que son iguales en todas las versiones aceptadas (inventario en
+ * docs/COMPAT.md).
  *
  * Desde 2.1, OpenCode sirve a los plugins `effect` y `@opencode/plugin` desde SU copia
  * (packages/plugin/src/runtime.ts): esos dos nunca se desalinean. Lo que sí viene del
@@ -83,6 +82,9 @@ export function newerMinor(a: string | undefined, b: string | undefined): boolea
   return x[0] > y[0] || (x[0] === y[0] && x[1] > y[1])
 }
 
+/** Oldest OpenCode release this apex runs on. Below it apex warns once and does not promise that its features work. */
+export const MIN_HOST_VERSION = "2.7.0"
+
 /**
  * Avisos de compatibilidad (vacío = todo bien).
  * @param hostVersion versión de OpenCode (`ctx.app.version`)
@@ -92,6 +94,12 @@ export function compatibilityWarnings(
   apexDir: string = dirname(dirname(fileURLToPath(import.meta.url))),
 ): string[] {
   const warnings: string[] = []
+  if (compareVersions(hostVersion, MIN_HOST_VERSION) === -1) {
+    warnings.push(
+      `OpenCode ${hostVersion} is not supported: apex 2.5 needs OpenCode ${MIN_HOST_VERSION} or newer. ` +
+        `Update OpenCode, or keep the previous apex release on this host.`,
+    )
+  }
   const plugin = resolvePackage("@opencode/plugin", apexDir)
   const ownEffect = resolvePackage("effect", apexDir)
   const pluginEffect = plugin ? resolvePackage("effect", plugin.dir) : null
@@ -196,17 +204,4 @@ export function compareVersions(a: string | undefined, b: string | undefined): n
     if (delta !== 0) return delta < 0 ? -1 : 1
   }
   return 0
-}
-
-/**
- * `POST /api/experimental/job/:id/cancel?quiet=true` existe desde OpenCode 2.6.4 (protocol/groups/job.ts `CancelQuery`,
- * ausente en v2.6.0 a v2.6.3). Antes, el parámetro se ignora y la cancelación manda además su aviso a la sesión.
- * No hay forma de detectarlo sin una llamada, así que es la única función que se decide por versión. Versión
- * desconocida: se supone que sí.
- */
-export const JOB_CANCEL_QUIET_SINCE = "2.6.4"
-
-export function jobCancelIsQuiet(hostVersion: string | undefined): boolean {
-  const order = compareVersions(hostVersion, JOB_CANCEL_QUIET_SINCE)
-  return order === undefined || order >= 0
 }

@@ -2,7 +2,7 @@
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { createButler, forgetScratch, liveButlerServer, MAX_BUSY, projectLines, type Ask, type ButlerServer } from "../core/voice-call-butler.js"
+import { createButler, liveButlerServer, MAX_BUSY, projectLines, type Ask, type ButlerServer } from "../core/voice-call-butler.js"
 import type { CallHooks } from "../core/voice-call-hooks.js"
 import { waitLine } from "../core/voice/spoken.js"
 import { isYes, parseButler, recentOf } from "../core/voice/butler.js"
@@ -313,17 +313,14 @@ const ASK_FIRST = '{"say":"Eso borra la carpeta dist. ¿Lo hago?"}'
 {
   // the live server: no project, risk review answers, learning off
   process.env.TMPDIR = mkdtempSync(join(tmpdir(), "apex-calllive-"))
-  const folder = mkdtempSync(join(tmpdir(), "apex-scratch-"))
   const made: string[] = []
-  const fake = (scratch: (n: number) => { status: number; body?: unknown }, session: (n: number) => { status: number; body?: unknown } = () => ({ status: 200, body: { data: { id: "ses_butler" } } })) => {
+  const fake = (session: (n: number) => { status: number; body?: unknown } = () => ({ status: 200, body: { data: { id: "ses_butler" } } })) => {
     const calls: string[] = []
     let sessions = 0
-    let scratches = 0
     return {
       calls,
       json: () => async (method: string, path: string, body?: unknown) => {
         calls.push(`${method} ${path}`)
-        if (path === "/api/experimental/location/scratch") return { body: undefined, ...scratch(++scratches) }
         if (path === "/api/session" && method === "POST") return (made.push(JSON.stringify((body as { location: { directory: string } }).location.directory)), { body: undefined, ...session(++sessions) })
         return { status: 200, body: {} }
       },
@@ -331,29 +328,14 @@ const ASK_FIRST = '{"say":"Eso borra la carpeta dist. ¿Lo hago?"}'
   }
   const noHooks = (): CallHooks => ({});
   {
-    forgetScratch()
-    const f = fake(() => ({ status: 200, body: { directory: folder } }))
+    const f = fake()
     const id = await liveButlerServer(() => "x/y", f.json, noHooks).open()
-    check("a session without a project when the server offers it", id === "ses_butler" && made.at(-1) === JSON.stringify(folder) && f.calls.includes("PATCH /api/session/ses_butler"), made)
-    const again = fake(() => ({ status: 403 }))
-    await liveButlerServer(() => "x/y", again.json, noHooks).open()
-    check("the folder is made once per process and reused", !again.calls.includes("POST /api/experimental/location/scratch") && made.at(-1) === JSON.stringify(folder))
-  }
-  for (const [name, status] of [["flag off (403)", 403], ["older server (404)", 404]] as const) {
-    forgetScratch()
-    const f = fake(() => ({ status }))
-    await liveButlerServer(() => "x/y", f.json, noHooks).open()
-    check(`${name}: the helper directory as before`, made.at(-1) !== JSON.stringify(folder) && /helpers"$/.test(made.at(-1)!), made.at(-1))
+    check("the butler's session is made in the helper directory, never through the scratch route (OpenCode 2.7.0 has none)", id === "ses_butler" && /helpers"$/.test(made.at(-1)!) && !f.calls.some((c) => c.includes("/location/scratch")), made)
   }
   {
-    forgetScratch()
-    const f = fake(() => ({ status: 200, body: { directory: folder } }), (n) => (n === 1 ? { status: 500 } : { status: 200, body: { data: { id: "ses_2" } } }))
-    const id = await liveButlerServer(() => "x/y", f.json, noHooks).open()
-    check("a session that cannot be made there is made in the helper directory", id === "ses_2" && /helpers"$/.test(made.at(-1)!))
-    forgetScratch()
-    const unreachable = fake(() => ({ status: 200, body: { directory: "/no/such/dir/at/all" } }))
-    await liveButlerServer(() => "x/y", unreachable.json, noHooks).open()
-    check("a folder that is not there is not used", /helpers"$/.test(made.at(-1)!))
+    const f = fake((n) => (n === 1 ? { status: 500 } : { status: 200, body: { data: { id: "ses_2" } } }))
+    const id = await liveButlerServer(() => "x/y", f.json, noHooks, () => "my-agent").open()
+    check("the person's agent refused: apex's own butler agent is tried in the helper directory", id === "ses_2" && made.length >= 2 && made.every((d) => /helpers"$/.test(d)), { id, made })
   }
   const asked: string[] = []
   const hooks = (answer: { ok: true; answer: string } | { ok: false; error: string } | undefined, learn?: CallHooks["learn"]): (() => CallHooks) => () => ({ ...(answer ? { advisor: async (_s: string, q: string) => (asked.push(q), answer) } : {}), ...(learn ? { learn } : {}) })
@@ -369,7 +351,6 @@ const ASK_FIRST = '{"say":"Eso borra la carpeta dist. ¿Lo hago?"}'
   await liveButlerServer(() => "x/y", noJson, hooks(undefined, async (input) => (taken.push(input), calls++, false))).learn!("ses_1", "call", "text")
   check("learning on: the record goes to the librarian's own door (it filters, redacts and asks approval)", calls === 1 && JSON.stringify(taken[0]) === '{"rootID":"ses_1","label":"call","text":"text"}')
   check("no memory module: no memory", (await liveButlerServer(() => "x/y", noJson, noHooks).memory!({ sessionID: "s", directory: "/", title: "", query: "" })) === "")
-  rmSync(folder, { recursive: true, force: true })
   rmSync(process.env.TMPDIR!, { recursive: true, force: true })
 }
 check("the list of projects: newest first, no archived, no scratch folders, at most ten", (() => {

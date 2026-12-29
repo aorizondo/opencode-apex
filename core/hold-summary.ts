@@ -14,9 +14,10 @@
  *     summary only, and never dropped.
  * `checkCoverage` is the only place that decides this, and it says "no" on any doubt.
  *
- * The summary prompt is OpenCode's own (packages/core/src/session/compaction.ts v2.6.6 `buildPrompt`, `SUMMARY_TEMPLATE`,
- * `SUMMARY_RULES`), copied because the plugin API does not export it; the `compaction_jobs` variant is left out (the
- * subagents and jobs are listed by core/open-work.ts instead).
+ * The summary prompt is a mirror of OpenCode's own (packages/core/src/session/compaction.ts at tag v2.7.0: `buildPrompt`,
+ * `SUMMARY_TEMPLATE`, `SUMMARY_RULES`), copied because the plugin API does not export it. Re-sync it when that file changes.
+ * The update variant names `<subagents>` and `<background-work>` among the wrapper tags: OpenCode 2.7.0 always lists the
+ * session's subagents and background jobs in its checkpoint (compaction.ts:987-988), so apex adds no note of its own for them.
  *
  * Run: bun test/idle-compact-hold.test.ts
  */
@@ -74,10 +75,10 @@ const LEGACY_HEADING = "## Additional Context"
 /** The `##` lines of the template: a real summary has several of them. */
 export const TEMPLATE_HEADINGS: readonly string[] = SUMMARY_TEMPLATE.split("\n").filter((line) => line.startsWith("##"))
 
-/** OpenCode's `buildPrompt(update, legacy, false)`. `update`: the history already starts with a completed compaction. */
+/** OpenCode's `buildPrompt(update, legacy)` at v2.7.0. `update`: the history already starts with a completed compaction. */
 export function buildSummaryPrompt(update: boolean, legacy = false): string {
   const shared = [
-    "Summarize only what the user and the assistant said and did. Leave out instructions and setup the assistant was given rather than told by the user: repository conventions, instruction files such as AGENTS.md, and environment details like the session ID. The next agent receives current versions of all of these separately.",
+    "Summarize only what the user and the assistant said and did. Leave out instructions and setup the assistant was given rather than told by the user: repository conventions, instruction files such as AGENTS.md, and environment details like this session's ID. The next agent receives current versions of all of these separately.",
     SUMMARY_TEMPLATE,
     SUMMARY_RULES,
     "Do not continue the task or call tools.",
@@ -95,7 +96,7 @@ export function buildSummaryPrompt(update: boolean, legacy = false): string {
       : []),
     "Newer history always takes precedence over the existing checkpoint. Preserve previous information unless newer history clearly contradicts, supersedes, resolves, or makes it stale. If something is no longer relevant to continuing the work, you may remove it.",
     "Incorporate newer requirements, decisions, progress, and context. Reconcile Work State and Next Move: move completed work out of Active, remove resolved blockers and answered questions, and preserve unresolved or pending work.",
-    "Return only the updated Markdown sections. Do not reproduce the `<conversation-checkpoint>`, `<summary>`, or `<recent-context>` wrapper tags from the previous checkpoint.",
+    "Return only the updated Markdown sections. Do not reproduce the `<conversation-checkpoint>`, `<summary>`, `<recent-context>`, `<subagents>`, or `<background-work>` wrapper tags from the previous checkpoint.",
     ...shared,
   ].join("\n\n")
 }
@@ -206,9 +207,9 @@ export function summaryProblem(text: string, contextTokens: number): string | un
 // Cache life
 // ---------------------------------------------------------------------------
 
-/** What `idleCompact.cacheMinutes` assumes when neither the config nor the model says (OpenCode's own idle compaction assumes the same). */
+/** What `idleCompact.cacheMinutes` assumes when neither the config nor the model says. */
 export const DEFAULT_CACHE_MINUTES = 60
-/** Below this a summary cannot be prepared in time (a dump and a summary take a minute or more): the same floor as OpenCode's own. */
+/** Below this a summary cannot be prepared in time (a dump and a summary take a minute or more). */
 export const MIN_CACHE_MINUTES = 30
 /** Share of the cache life at which the summary is prepared. */
 export const PREPARE_AT = 0.9
@@ -234,33 +235,6 @@ export function resolveCacheLife(input: { override?: number; modelTtl?: unknown 
   const fromModel = parseTtl(input.modelTtl)
   if (fromModel !== undefined && fromModel > 0) return { ms: fromModel, source: "model" }
   return { ms: DEFAULT_CACHE_MINUTES * 60_000, source: "default" }
-}
-
-// ---------------------------------------------------------------------------
-// OpenCode's own `idle_compaction` flag
-// ---------------------------------------------------------------------------
-
-export type FlagState = "on" | "off" | "unknown"
-
-/**
- * Is OpenCode's experimental `idle_compaction` flag on? The server reports only its UI flags at /api/experimental/flag, so
- * this repeats the resolution of packages/core/src/flag/resolve.ts for this one opt-in-only key: `OPENCODE_FLAGS` of the server
- * process first (`idle_compaction` on, `-idle_compaction` off), then `experimental.idle_compaction` of the highest-priority
- * config document that sets `experimental` (GET /api/config). Opt-in-only: `all` and `all_flags` do not turn it on.
- * `unknown` when the config could not be read and the environment did not decide: the caller does nothing then.
- */
-export function idleCompactionFlag(env: string | undefined, entries: unknown): FlagState {
-  const items = (env ?? "").split(",").map((item) => item.trim()).filter(Boolean)
-  if (items.includes("-idle_compaction")) return "off"
-  if (items.includes("idle_compaction")) return "on"
-  const list = Array.isArray(entries) ? entries : Array.isArray((entries as { data?: unknown } | null)?.data) ? ((entries as { data: unknown[] }).data) : undefined
-  if (!list) return "unknown"
-  const documents = list.filter(
-    (entry): entry is { type: string; info: { experimental?: Record<string, unknown> } } =>
-      typeof entry === "object" && entry !== null && (entry as { type?: unknown }).type === "document" && typeof (entry as { info?: unknown }).info === "object" && (entry as { info: { experimental?: unknown } }).info !== null,
-  )
-  const experimental = documents.findLast((entry) => entry.info.experimental !== undefined)?.info.experimental
-  return experimental?.idle_compaction === true ? "on" : "off"
 }
 
 // ---------------------------------------------------------------------------

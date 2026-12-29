@@ -954,24 +954,6 @@ export async function activeSessions(call: ServerJson): Promise<ReadonlySet<stri
 }
 
 /**
- * A directory without a project for the butler's session (2.4.30). OpenCode >= 2.6.0 has `POST /api/experimental/location/scratch`
- * (packages/protocol/src/groups/location.ts): when `experimental.no_project` is on it makes a persistent working directory of its
- * own (`<data>/scratch/<uuid>`, its own project key `scratch-<uuid>`); when it is off the server answers 403, on an older one 404.
- * The folder is made once per process and reused by the next calls, so nothing piles up. Undefined: use the helper directory.
- */
-let scratchFolder: string | undefined
-export const forgetScratch = (): void => void (scratchFolder = undefined)
-export async function scratchDirectory(call: ServerJson): Promise<string | undefined> {
-  if (scratchFolder !== undefined && existsSync(scratchFolder)) return scratchFolder
-  scratchFolder = undefined
-  const reply = await call("POST", "/api/experimental/location/scratch", {})
-  const body = reply && reply.status < 300 ? reply.body : undefined
-  const directory = isObj(body) ? text(body.directory) || (isObj(body.data) ? text(body.data.directory) : "") : ""
-  if (directory !== "" && isAbsolute(directory) && existsSync(directory)) scratchFolder = directory
-  return scratchFolder
-}
-
-/**
  * The session a call from the keyboard shortcut starts in (2.4.32): the root session the person used last, from `GET /api/session`
  * (`parentID=null&archived=false`). Not apex's own hidden ones (metadata `apex…`: call butler, advisor, librarian, tour, forks).
  * Most recent `time.updated` first. Null: none.
@@ -1055,25 +1037,21 @@ export function liveButlerServer(model: () => string | readonly string[] | undef
       const wanted = model()
       // No model named and an agent of the person's: the agent's own model applies.
       const ref = wanted === undefined ? undefined : chooseAdvisorModel(advisorCandidates(wanted, learned), learned, 0)
-      // No project when OpenCode offers it (see scratchDirectory); the helper directory otherwise, and when the first try fails.
-      const scratch = await scratchDirectory(call).catch(() => undefined)
       const own = agent()
       let id = ""
       // The person's agent first, then apex's own: a name OpenCode does not know must not leave the call without a butler.
+      // The helper directory: OpenCode 2.7.0 has no scratch location route, so the butler's session always has this folder.
       for (const name of own ? [own, BUTLER_AGENT_ID] : [BUTLER_AGENT_ID]) {
-        for (const directory of scratch ? [scratch, home] : [home]) {
-          const reply = await call("POST", "/api/session", {
-            title: "apex · call",
-            agent: name,
-            location: { directory },
-            metadata: { apexCall: true },
-            // The default agent has no tools; a person's agent keeps its own permissions (and the guard's).
-            ...(name === BUTLER_AGENT_ID ? { permissions: [{ action: "*", resource: "*", effect: "deny" }] } : {}),
-            ...(ref && (name === BUTLER_AGENT_ID || wanted !== undefined) ? { model: modelRef(ref) } : {}),
-          })
-          id = ok(reply) ? text((reply!.body as { data?: Obj } | null)?.data?.id) : ""
-          if (id !== "") break
-        }
+        const reply = await call("POST", "/api/session", {
+          title: "apex · call",
+          agent: name,
+          location: { directory: home },
+          metadata: { apexCall: true },
+          // The default agent has no tools; a person's agent keeps its own permissions (and the guard's).
+          ...(name === BUTLER_AGENT_ID ? { permissions: [{ action: "*", resource: "*", effect: "deny" }] } : {}),
+          ...(ref && (name === BUTLER_AGENT_ID || wanted !== undefined) ? { model: modelRef(ref) } : {}),
+        })
+        id = ok(reply) ? text((reply!.body as { data?: Obj } | null)?.data?.id) : ""
         if (id !== "") break
       }
       if (id === "") return null

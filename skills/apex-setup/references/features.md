@@ -31,7 +31,6 @@ Defaults checked against the schema of 2.5 (`apexConfigSchema` and the module sw
 | `swarm.fanout.llm.enabled` | `apex_llm` (one generation, no tools) is wanted | never checked live; model calls |
 | `swarm.explore.enabled` | low-risk delegations may go to a second model | experimental |
 | `cred.kdbx.enabled` | credentials in a KeePassXC file apex alone writes | needs a password and creates a file |
-| `cred.env.mirror` | only to switch between apex and OpenCode's `env_secrets` | OpenCode's table is plain text: do not enable unless the person accepts that |
 | `extras.astGrep.enabled` | structural search and rewrite | downloads a package, adds tools |
 | `advisor.learn.autoApply: "wiki"` | clean lessons go straight to the wiki (default `quoted`; skills are never auto-written) | less review |
 | `advisor.learn.recall.embeddings.mode` (`shadow`, `hybrid`) | better recall by meaning | downloads a runtime and a model (about 270 MB) after explicit consent |

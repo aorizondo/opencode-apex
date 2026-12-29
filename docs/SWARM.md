@@ -383,8 +383,7 @@ The skill `apex-fanout` (loaded only with fan-out on) tells the model when to fa
 
 ## Delivered means reported
 
-With OpenCode's `experimental.subagent_join` a child's `session.execution.succeeded` comes **before** its report: the report waits
-for the child's background jobs, and the child runs again when one ends. With that flag on, `plan` marks a step delivered when the
-report reaches the parent's inbox (`metadata.source: "subagent"`), a report with NEEDS blocks it instead, and a child that never
-reports closes its step after ten minutes. With the flag off, the step is delivered when the child's run ends. apex reads the flag
-from `OPENCODE_FLAGS` and the config documents of `GET /api/config`.
+A child's `session.execution.succeeded` comes **before** its report: OpenCode holds the report while the child's background jobs
+run, and the child runs again when one ends. So `plan` marks a step delivered when the report reaches the parent's inbox
+(`metadata.source: "subagent"`), a report with NEEDS blocks it instead, and a child that never reports closes its step after ten
+minutes. This is how OpenCode 2.7.0 works (its `subagent_join` is permanent); apex no longer reads that flag.

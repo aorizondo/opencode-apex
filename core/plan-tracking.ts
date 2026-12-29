@@ -14,9 +14,7 @@ import { firstUserText, formatRef, parseStepLine, parseVerdict } from "./metrics
 import { sharedTracker } from "./metrics-attempts.js"
 import { runLinkHook } from "./explore.js"
 import { isFanoutChild } from "./fanout-registry.js"
-import { createHostFlag } from "./host-flag.js"
 import { countStat } from "./tour-stats.js"
-import { clearOpenWork, flagForNote } from "./open-work.js"
 import { DependencyMode, countDelegation, countTurn, delegationVerdict, isFinished, mapUnmarked, parseNeeds, patchStep, questionSummary, staleSteps, stepWaitingOn, stepsNamedIn } from "./plan-tree.js"
 import { childMap, commitPlan, freshOpenIDs, listPlans, openStepIDs, planCommandArgument, planCommandText, readPlan } from "./plan-store.js"
 import { appendPanelLine, panelRootFor, planPanelLink } from "./plan-panel.js"
@@ -27,7 +25,7 @@ import type { Scope } from "effect"
 import type { ReciteHooks } from "./plan-recite.js"
 import { commandText, speaking } from "./language.js"
 
-/** Without subagent_join's report, a step whose child ended is closed after this long (a report that never comes must not hold it open forever). */
+/** A step whose child ended waits this long for the child's report, then closes anyway (a report that never comes must not hold it open forever). */
 export const REPORT_GRACE_MS = 10 * 60_000
 let reportGraceMs = REPORT_GRACE_MS
 /** Tests only: a shorter wait. */
@@ -163,12 +161,10 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
     // plan.checks (opt-in): the end-of-turn runner. Only the bus owner calls it (events below), once per process.
     const checkFlow = config.checks ? createCheckFlow(env) : undefined
 
-    // --- Delivered means reported (2.4.13) -----------------------------------------------------------------------------
-    // With OpenCode's `experimental.subagent_join` a child's `session.execution.succeeded` comes BEFORE its report: the report is
-    // held until the child's background jobs end, and the child runs again when one finishes (seen live: succeeded at 10 s, the
-    // report at 64 s). So with join on, a step is delivered when its report reaches the parent's inbox
-    // (`item.payload.metadata.source === "subagent"`), and a child that never reports still closes its step after this long.
-    const joinFlag = createHostFlag(ctx, "subagent_join")
+    // --- Delivered means reported (2.4.13, always on since OpenCode 2.7.0) ---------------------------------------------
+    // OpenCode holds a child's report while its background jobs run, and the child's `session.execution.succeeded` comes BEFORE
+    // that report (seen live: succeeded at 10 s, the report at 64 s). So a step is delivered when its report reaches the parent's
+    // inbox (`item.payload.metadata.source === "subagent"`), and a child that never reports still closes its step after this long.
     const awaitingReport = new Map<string, ReturnType<typeof setTimeout>>()
     yield* Effect.addFinalizer(() => Effect.sync(() => [...awaitingReport.values()].forEach((timer) => clearTimeout(timer))))
     const clearAwaiting = (childID: string) => {
@@ -245,12 +241,10 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
                 const sid = String(e.data?.sessionID ?? "")
                 // plan.checks: a root's run ended (a child is ignored inside): run the checks that are due.
                 if (checkFlow && sid) checkFlow.turnEnded(sid)
-                // The note of the open work (core/open-work.ts) lives for the turn after a compaction.
-                if (sid) clearOpenWork(sid)
                 const ref = sharedTracker().find(sid)
                 if (!ref) return
                 // A fan-out child reports to its script, not to the parent's inbox: its run ending is its delivery.
-                if (!isFanoutChild(sid) && (await joinFlag()) === "on") {
+                if (!isFanoutChild(sid)) {
                   clearAwaiting(sid)
                   const timer = setTimeout(() => {
                     awaitingReport.delete(sid)
@@ -265,8 +259,6 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
               }
               case "session.execution.failed": {
                 const sid = String(e.data?.sessionID ?? "")
-                // The note of the open work (core/open-work.ts) lives for the turn after a compaction.
-                if (sid) clearOpenWork(sid)
                 const ref = sharedTracker().find(sid)
                 if (!ref) return
                 clearAwaiting(sid)
@@ -282,8 +274,6 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
                 // Interrumpida (la persona la paró o apex la reinició): el paso NO se cierra, porque la persona
                 // puede reanudarla. Solo se quita la marca de «generando»: el dueño pasa a ocioso.
                 const sid = String(e.data?.sessionID ?? "")
-                // The note of the open work (core/open-work.ts) lives for the turn after a compaction.
-                if (sid) clearOpenWork(sid)
                 if (sid && sharedTracker().find(sid)) childMap().set(sid, "idle")
                 return
               }
@@ -291,8 +281,6 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
                 // after-compaction: desde aquí el bloque va en cada petición de la raíz hasta cerrar el plan.
                 const sid = String(e.data?.sessionID ?? "")
                 if (sid && reciteMode === "after-compaction") compacted.add(sid)
-                // The first request after it carries the open subagents and jobs, in the same block (core/open-work.ts).
-                if (sid && reciteMode !== "off") flagForNote(sid)
                 return
               }
               case "session.inbox.enqueued": {
@@ -302,8 +290,8 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
                 const text = item?.payload?.text ?? ""
                 const kind = text.includes("NEEDS") ? parseNeeds(text) : null
                 const verdict = text.includes("VERDICT") ? parseVerdict(text) : undefined
-                // The report of a child whose end was waiting for it (subagent_join): the step is delivered now, unless the report
-                // asks for something (NEEDS blocks it below).
+                // The report of a child whose end was waiting for it: the step is delivered now, unless the report asks for
+                // something (NEEDS blocks it below).
                 const reported = item?.payload?.metadata?.source === "subagent" && typeof item.payload.metadata.childID === "string" ? item.payload.metadata.childID : undefined
                 if (reported && !kind) {
                   // Not waited for here: apex was reloaded after the child ended, so its wait is gone and the step still open.
@@ -312,8 +300,7 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
                     return (
                       ref !== undefined &&
                       (item?.payload?.metadata as { state?: unknown } | undefined)?.state === "completed" &&
-                      readPlan(ref.rootID)?.steps.find((s) => s.id === ref.stepID)?.status === "in-progress" &&
-                      (await joinFlag()) === "on"
+                      readPlan(ref.rootID)?.steps.find((s) => s.id === ref.stepID)?.status === "in-progress"
                     )
                   }
                   if (awaitingReport.has(reported) || (await orphan())) await deliver(reported)

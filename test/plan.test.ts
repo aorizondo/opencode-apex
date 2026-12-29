@@ -300,6 +300,8 @@ check("lista: marca la sesión actual", listText.includes("2. 2222bbbb · closed
 check("lista: nombre de proyecto si lo hay", listText.includes("3. 4444dddd · closed · 1/1 delivered · v1 · Cerrado · apex"), listText)
 check("lista: objetivo largo se recorta con …", renderPlanList([{ ...summary, goal: "x".repeat(80) }]).includes("x".repeat(59) + "…"))
 check("lista vacía", renderPlanList([]).includes("No plan registered"))
+check("lista: ruta del detalle en línea propia", renderPlanList([{ ...summary, detailPath: "/p/.opencode/apex/plans/plan-1-detail.md" }]).includes("\n   Detail: /p/.opencode/apex/plans/plan-1-detail.md"))
+check("lista: sin detalle, sin línea Detail", !renderPlanList([summary]).includes("Detail:"))
 
 check("matchPlan por últimos 8", matchPlan(listed, "1111aaaa") === listed[0])
 check("matchPlan por ID completo", matchPlan(listed, "ses_planb0002222bbbb") === listed[1])
@@ -329,6 +331,17 @@ check("comando sin argumento y sin plan: mensaje propio + aviso", (() => {
 check("comando 'list' → lista de la máquina", planCommandText({ rootID: "ses_nadie", argument: "LIST", plans: listed, load: loadFrom({}) }) === renderPlanList(listed, "ses_nadie"))
 check("comando con ID → renderPlan de ese plan", planCommandText({ rootID: "ses_nadie", argument: "2222bbbb", plans: listed, load: loadFrom(table) }).startsWith("[apex · plan v1] Goal: Cerrado"))
 check("comando con ID inexistente → aviso", planCommandText({ rootID: "ses_nadie", argument: "nopeNOPE", plans: listed, load: loadFrom(table) }).includes("No plan with ID"))
+{
+  // /apex-plan: la línea «Detail: <ruta>» solo si el plan tiene un fichero de detalle que existe
+  const tm = await import(`${APEX}/plan.ts`)
+  const detailDir = mkdtempSync(join(tmpdir(), "apex-cmd-detail-"))
+  const detailPath = tm.writePlanDetail(detailDir, "ses_planz0009999zzzz", "# d")
+  const withFile = { ...doneOne, detailPath }
+  const text = planCommandText({ rootID: "ses_plana0001111aaaa", argument: "", plans: listed, load: () => withFile })
+  check("comando: línea Detail con la ruta completa", text.includes(`\nDetail: ${detailPath}`), text)
+  check("comando por ID: línea Detail con la ruta completa", planCommandText({ rootID: "ses_nadie", argument: "1111aaaa", plans: listed, load: () => withFile }).endsWith(`\nDetail: ${detailPath}`))
+  check("comando sin detalle: sin línea Detail", !planCommandText({ rootID: "ses_plana0001111aaaa", argument: "", plans: listed, load: loadFrom(table) }).includes("Detail:"))
+}
 
 // --- enlace al panel (/apex-plan, /apex-plan-approve) -------------------------
 

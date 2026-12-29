@@ -158,6 +158,8 @@ export interface PlanSummary {
   total: number
   version: number
   updatedAt: number
+  /** Ruta del fichero de detalle, si el plan tiene uno que existe (`/apex-plan list` la enseña). */
+  detailPath?: string
   /** Último proyecto conocido de la raíz (session.moved). Undefined si nunca se movió. */
   directory?: string
 }
@@ -169,6 +171,7 @@ export function summarizePlans(records: RootRecord[]): PlanSummary[] {
     const plan = planFromRecord(record)
     if (!plan) continue
     const last = record.projects?.[record.projects.length - 1]
+    const detail = planDetailInfo(plan)
     out.push({
       rootID: record.rootID,
       goal: plan.goal,
@@ -178,6 +181,7 @@ export function summarizePlans(records: RootRecord[]): PlanSummary[] {
       version: plan.version,
       updatedAt: record.updatedAt,
       ...(last?.directory ? { directory: last.directory } : {}),
+      ...(detail ? { detailPath: detail.path } : {}),
     })
   }
   return out
@@ -205,6 +209,7 @@ export function renderPlanList(plans: PlanSummary[], current?: string): string {
     lines.push(
       `${index + 1}. ${plan.rootID.slice(-8)} · ${state} · ${say("delivered", { n: plan.entregados, total: plan.total })} · v${plan.version} · ${shortGoal(oneLine(plan.goal.split("\n").find((line) => line.trim().length > 0) ?? plan.goal))}${where}${mine}`,
     )
+    if (plan.detailPath) lines.push(`   ${say("detail", { path: plan.detailPath })}`)
   })
   return lines.join("\n")
 }
@@ -226,6 +231,12 @@ export function planCommandArgument(prompt: unknown): string {
   return commandArgument(prompt, "apex-plan")
 }
 
+/** Línea «Detail: <ruta>» de `/apex-plan` si el plan tiene fichero de detalle que se puede leer. */
+export function detailLineOf(plan: PlanState): string | undefined {
+  const info = planDetailInfo(plan)
+  return info ? say("detail", { path: info.path }) : undefined
+}
+
 /** Aviso al final de `/apex-plan` sin argumento: cuántos otros planes hay. Null si no hay ninguno. */
 export function otherPlansLine(plans: PlanSummary[], current: string): string | null {
   const others = plans.filter((plan) => plan.rootID !== current).length
@@ -244,15 +255,20 @@ export function planCommandText(args: {
 }): string {
   const { rootID, argument, plans, load } = args
   if (argument.toLowerCase() === "list") return renderPlanList(plans, rootID)
+  // The detail path goes under the plan, when the plan has a detail file.
+  const withDetail = (text: string, plan: PlanState): string => {
+    const line = detailLineOf(plan)
+    return line ? `${text}\n${line}` : text
+  }
   if (argument) {
     const found = matchPlan(plans, argument)
     if (found === "ambiguous") return say("ambiguous", { id: argument })
     if (!found) return say("notFound", { id: argument })
     const plan = load(found.rootID)
-    return plan ? renderPlan(plan) : say("unreadable", { id: argument })
+    return plan ? withDetail(renderPlan(plan), plan) : say("unreadable", { id: argument })
   }
   const plan = load(rootID)
-  const base = plan ? renderPlan(plan) : say("none")
+  const base = plan ? withDetail(renderPlan(plan), plan) : say("none")
   const other = otherPlansLine(plans, rootID)
   return other ? `${base}\n${other}` : base
 }

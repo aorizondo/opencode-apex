@@ -1,14 +1,14 @@
 /**
- * Host compatibility (core/compat.ts): apex loads on OpenCode 2.6.0 and later, and what a host lacks turns off only the
+ * Host compatibility (core/compat.ts): apex 2.5 needs OpenCode 2.7.0 and later (one warning below it), and what a host lacks turns off only the
  * feature that needs it, with ONE log line. Capability detection (`hostHas`), version-free; module isolation
- * (`isolate`); the one decision by version (`jobCancelIsQuiet`, a parameter of an HTTP route); and the registrations
+ * (`isolate`); the version floor (`compatibilityWarnings`); and the registrations
  * that look at the host (quiet pushes, extras MCP servers, the credential push probe, the automations MCP bridge)
  * against a fake ctx shaped like 2.6.0's and like an older one without those pieces. The published types of
- * @opencode/plugin 2.6.0, 2.6.3 and 2.6.7 are identical (scripts/typecheck-host-matrix.mjs checks them).
+ * @opencode/plugin are checked by scripts/typecheck-host-matrix.mjs.
  * Run: bun test/compat-host.test.ts
  */
 import { Cause, Effect, Exit, Scope } from "effect"
-import { compareVersions, featureOff, hostHas, isolate, jobCancelIsQuiet, JOB_CANCEL_QUIET_SINCE } from "../core/compat.js"
+import { compareVersions, compatibilityWarnings, featureOff, hostHas, isolate, MIN_HOST_VERSION } from "../core/compat.js"
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 const { registerQuietPush } = await import(`${APEX}/core/quiet-sessions.ts`)
@@ -56,10 +56,16 @@ console.log("\n[versions]")
   check("2.6.10 > 2.6.4 (numeric)", compareVersions("2.6.10", "2.6.4") === 1)
   check("a pre-release suffix is ignored", compareVersions("2.6.4-beta.1", "2.6.4") === 0)
   check("unreadable: undefined", compareVersions("dev", "2.6.4") === undefined && compareVersions(undefined, "2.6.4") === undefined)
-  check("the quiet cancel arrived in 2.6.4", JOB_CANCEL_QUIET_SINCE === "2.6.4")
-  check("2.6.0, 2.6.1, 2.6.3: not quiet", ["2.6.0", "2.6.1", "2.6.3"].every((v) => !jobCancelIsQuiet(v)))
-  check("2.6.4, 2.6.6, 2.7.0, 3.0.0: quiet", ["2.6.4", "2.6.6", "2.7.0", "3.0.0"].every((v) => jobCancelIsQuiet(v)))
-  check("unknown version: assumed quiet", jobCancelIsQuiet(undefined) && jobCancelIsQuiet("dev"))
+}
+
+console.log("\n[version floor: apex 2.5 needs OpenCode 2.7.0]")
+{
+  const floor = (v: string | undefined) => compatibilityWarnings(v, APEX).filter((w) => w.includes("not supported"))
+  check("the floor is 2.7.0", MIN_HOST_VERSION === "2.7.0")
+  check("2.6.7 gets one 'not supported' warning", floor("2.6.7").length === 1 && floor("2.6.7")[0]!.includes("needs OpenCode 2.7.0 or newer"), floor("2.6.7"))
+  check("2.7.0 gets none", floor("2.7.0").length === 0)
+  check("a newer host gets none", floor("2.8.1").length === 0)
+  check("an unreadable version gets none", floor(undefined).length === 0 && floor("dev").length === 0)
 }
 
 console.log("\n[isolate: one failing feature does not stop the others]")

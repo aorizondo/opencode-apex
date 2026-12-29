@@ -105,12 +105,12 @@ console.log("\na 2.4 config with many keys on keeps them")
     idleCompact: { mode: "hold", minTokens: 50_000, maxSummariesPerDay: 2 },
     advisor: { learn: { nudge: { enabled: true, maxTurns: 10 }, daily: { enabled: true, hour: 5 }, autoApply: "wiki" } },
     plan: { checks: true, bar: true, minSteps: 5 },
-    cred: { env: { inject: true, mirror: true } },
+    cred: { env: { inject: true } },
     redact: { source: { enabled: true, incremental: false } },
     projectConfig: { trust: "ask" },
   }
   const { config: c } = await load(MANY)
-  check("values as written", c.workbench.autonomy === "unattended" && c.workbench.unattendedDailyCap === 5 && c.maintenance.stuck.mode === "supervised" && c.maintenance.stuck.busyActMin === 30 && c.swarm.fanout.maxConcurrent === 2 && c.swarm.strictLanes === false && c.idleCompact.mode === "hold" && c.idleCompact.minTokens === 50_000 && c.idleCompact.maxSummariesPerDay === 2 && c.advisor.learn.nudge.maxTurns === 10 && c.advisor.learn.daily.hour === 5 && c.advisor.learn.autoApply === "wiki" && c.plan.minSteps === 5 && c.cred.env.mirror === true && c.redact.source.incremental === false && c.projectConfig.trust === "ask")
+  check("values as written", c.workbench.autonomy === "unattended" && c.workbench.unattendedDailyCap === 5 && c.maintenance.stuck.mode === "supervised" && c.maintenance.stuck.busyActMin === 30 && c.swarm.fanout.maxConcurrent === 2 && c.swarm.strictLanes === false && c.idleCompact.mode === "hold" && c.idleCompact.minTokens === 50_000 && c.idleCompact.maxSummariesPerDay === 2 && c.advisor.learn.nudge.maxTurns === 10 && c.advisor.learn.daily.hour === 5 && c.advisor.learn.autoApply === "wiki" && c.plan.minSteps === 5 && c.redact.source.incremental === false && c.projectConfig.trust === "ask")
   check("a supervised watcher keeps the gate it had (earned) because the mode was set by hand", c.maintenance.stuck.gate === "open" && c.maintenance.stuck.standalone === false)
 }
 

@@ -43,7 +43,7 @@ stays that way (`SENSITIVE_CONFIG_PATHS` is unchanged). Every flipped feature de
 | Key | Value | Why | Cost if turned on |
 |---|---|---|---|
 | `swarm.fanout.llm.enabled` | `false` (was `true` under `fanout.enabled`) | `apex_llm` was never seen generating live (free quota exhausted) | one tool, model calls |
-| `cred.env.mirror` | `false` | Copies secrets in plain text into OpenCode's database; reading them back with `experimental.env_secrets` was not verified (2.6.7 does not ship it) | plain-text secrets on disk |
+| `cred.env.mirror` | `false` | Retired in 2.5: OpenCode 2.7.0 removed env secrets, so the key does nothing. It was off, and it copied secrets in plain text into OpenCode's database | none now |
 | `cred.kdbx.enabled` | `false` | Needs a password (`APEX_CRED_KDBX_PASSWORD` or a key file) and creates a file: a decision of the person | a `.kdbx` file |
 | `extras.astGrep.enabled` | `false` | Runs `npx ast-grep-edit-mcp@0`: a package download, and more tools in the list | download, tools |
 | `advisor.learn.recall.embeddings.mode` | `off` | Downloads a model (about 129-187 MB); the first use asks for consent | download, CPU, disk |

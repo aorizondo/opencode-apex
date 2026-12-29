@@ -111,6 +111,7 @@ import {
   type ReviewThresholds,
 } from "./core/learn-proposals.js"
 import { archivedSkillIds, recordSkillUse, runUsagePass, setPinned } from "./core/learn-usage.js"
+import { skippedApexSkills } from "./core/skills.js"
 import { promoteSkill } from "./core/learn-promote.js"
 import { cronMatches, parseCron } from "./core/cron.js"
 import { configDirectory } from "./core/server-endpoint.js"
@@ -1213,6 +1214,7 @@ export function registerLearn(
     // A broken learned SKILL.md must not break skill loading: the error is logged once, not thrown.
     let skillLoadLogged = false
     yield* ctx.skill.transform((editor) => {
+      const skippedLearned: string[] = []
       try {
         const archived = archivedSkillIds(learnDirectory())
         const live = liveSkills(join(learnDirectory(), "skills"), options.opencodeSkillsDir)
@@ -1220,7 +1222,9 @@ export function registerLearn(
         for (const skill of live.store === "opencode" && readPointer() ? [] : loadLearnedSkills(learnDirectory(), archived)) {
           // memory.store opencode: OpenCode loads its own skills folder; a skill that is also there is not loaded twice.
           if (live.store === "opencode" && existsSync(join(live.dir, skill.id, "SKILL.md"))) continue
-          editor.add(skill as never)
+          // A skill of the same id that the person or OpenCode already has wins (OpenCode 2.7.0 loads those before plugins).
+          if (editor.get(skill.id)) skippedLearned.push(skill.id)
+          else editor.add(skill as never)
         }
         if (projectSkills && !overlayOn) {
           for (const skill of loadSkillsFromRoot(projectSkills)) if (!editor.get(skill.id)) editor.add(skill as never)
@@ -1230,6 +1234,8 @@ export function registerLearn(
           skillLoadLogged = true
           console.error(`[apex.learn] learned skills not loaded, ignored: ${String(error)}`)
         }
+      } finally {
+        skippedApexSkills(skippedLearned)
       }
     })
 

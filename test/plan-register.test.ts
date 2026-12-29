@@ -135,7 +135,9 @@ messages.ses_child1 = [{ type: "user", text: "[step 1] leer la configuración" }
 await offer("session.execution.started", { sessionID: "ses_child1" })
 check("execution.started enlaza la hija al paso", planOf("ses_root").steps[0].childSessionID === "ses_child1")
 await offer("session.execution.succeeded", { sessionID: "ses_child1" })
-check("execution.succeeded → entregado", planOf("ses_root").steps[0].status === "delivered")
+check("execution.succeeded alone does not deliver: the report is still due", planOf("ses_root").steps[0].status === "in-progress")
+await offer("session.inbox.enqueued", { sessionID: "ses_root", item: { payload: { text: "ses_child1 informe\nFINISHED", metadata: { source: "subagent", childID: "ses_child1", state: "completed" } } } })
+check("the report reaching the parent delivers it", planOf("ses_root").steps[0].status === "delivered")
 
 await delegate("ses_root", "[step 2] migrar el esquema", "fixer")
 sessions.ses_child2 = { parentID: "ses_root", agent: "fixer" }
@@ -165,23 +167,14 @@ const fan = await fanoutDelegate("ses_root", "[step 3] verificar otra vez", "exp
 check("apex_agent con [step N] → en curso, como subagent", planOf("ses_root").steps[2].status === "in-progress" && fan.input.prompt === "[step 3] verificar otra vez", planOf("ses_root").steps[2])
 await stop(fiber)
 
-// --- Delivered means reported (subagent_join) ----------------------------------------------------------------
+// --- Delivered means reported (always on since OpenCode 2.7.0) -----------------------------------------------
 
-console.log("subagent_join: entregado = informado")
-{
-  const { hostFlagState } = await import(`${APEX}/core/host-flag.ts`)
-  const doc = (experimental: unknown) => [{ type: "document", info: { experimental } }]
-  check("host flag: env name on, -name off, all on", hostFlagState("subagent_join", "a,subagent_join", undefined) === "on" && hostFlagState("subagent_join", "-subagent_join,all", undefined) === "off" && hostFlagState("subagent_join", "all", undefined) === "on")
-  check("host flag: config document decides, the last one that sets the flag wins", hostFlagState("subagent_join", "", doc({ subagent_join: true })) === "on" && hostFlagState("subagent_join", "", [...doc({ subagent_join: true }), ...doc({})]) === "on" && hostFlagState("subagent_join", "", [...doc({ subagent_join: true }), ...doc({ subagent_join: false })]) === "off")
-  check("host flag: nothing readable is unknown, no document is off", hostFlagState("subagent_join", "", undefined) === "unknown" && hostFlagState("subagent_join", "", []) === "off")
-}
+console.log("entregado = informado")
 const { setReportGraceMs } = await import(`${APEX}/core/plan-tracking.ts`)
 const reportEvent = (parent: string, child: string, text = "FINISHED") => ({
   item: { type: "synthetic", payload: { text: `<background-result kind="subagent" sessionID="${child}" state="completed">\n${text}\n</background-result>`, metadata: { source: "subagent", childID: child, agent: "Fixer", state: "completed" } } },
   sessionID: parent,
 })
-const prevFlags = process.env.OPENCODE_FLAGS
-process.env.OPENCODE_FLAGS = "subagent_join"
 reset()
 fiber = await start({})
 sessions.ses_j = {}
@@ -194,7 +187,7 @@ const link = async (step: number, child: string) => {
 }
 await link(1, "ses_jc1")
 await offer("session.execution.succeeded", { sessionID: "ses_jc1" })
-check("join on: the child's run ending does NOT deliver the step (its report is still held)", planOf("ses_j").steps[0].status === "in-progress", planOf("ses_j").steps[0])
+check("the child's run ending does NOT deliver the step (its report is still held)", planOf("ses_j").steps[0].status === "in-progress", planOf("ses_j").steps[0])
 await offer("session.execution.started", { sessionID: "ses_jc1" })
 await offer("session.execution.succeeded", { sessionID: "ses_jc1" })
 check("…also not after it ran again for a background job", planOf("ses_j").steps[0].status === "in-progress")
@@ -228,20 +221,22 @@ check("…and closed by the fallback, so a step never stays open for ever", plan
 setReportGraceMs(10 * 60_000)
 await stop(fiber)
 
+// The old flag is no longer read: OPENCODE_FLAGS=-subagent_join changes nothing.
 process.env.OPENCODE_FLAGS = "-subagent_join"
 reset()
 fiber = await start({})
 sessions.ses_k = {}
-await call("apex_plan_set", { goal: "No join", steps: [{ title: "Uno" }] }, "ses_k")
+await call("apex_plan_set", { goal: "Flag ignored", steps: [{ title: "Uno" }] }, "ses_k")
 await delegate("ses_k", "[step 1] trabajo", "fixer")
 sessions.ses_kc = { parentID: "ses_k", agent: "fixer" }
 messages.ses_kc = [{ type: "user", text: "[step 1] trabajo" }]
 await offer("session.execution.started", { sessionID: "ses_kc" })
 await offer("session.execution.succeeded", { sessionID: "ses_kc" })
-check("join off: delivered when the run ends, as in 2.4.12", planOf("ses_k").steps[0].status === "delivered")
+check("-subagent_join in the environment: still waits for the report", planOf("ses_k").steps[0].status === "in-progress")
+await offer("session.inbox.enqueued", reportEvent("ses_k", "ses_kc"))
+check("…and the report delivers it", planOf("ses_k").steps[0].status === "delivered", planOf("ses_k").steps[0])
 await stop(fiber)
-if (prevFlags === undefined) delete process.env.OPENCODE_FLAGS
-else process.env.OPENCODE_FLAGS = prevFlags
+delete process.env.OPENCODE_FLAGS
 
 // --- Nota al cerrar: core/notes.ts ---------------------------------------------
 
@@ -326,60 +321,6 @@ reset()
 fiber = await start({ recite: "off" })
 check("off: ningún hook context", hooks.context === undefined)
 await stop(fiber)
-
-// Open subagents and jobs after a compaction (core/open-work.ts): ONE block, together with the plan recite.
-console.log("open work after a compaction")
-{
-  const NOTE = "[apex · open work] The context was just compacted.\n- subagent explore (session ses_child): look at the logs"
-  let open: string | undefined = NOTE
-  let reads = 0
-  reset()
-  fiber = await start({ recite: "after-compaction" }, { redact: identity, openWork: async () => (reads++, open) })
-  sessions.ses_ow = {}
-  await call("apex_plan_set", { goal: "Con trabajo abierto", steps: [{ title: "Uno" }] }, "ses_ow")
-  const none = { sessionID: "ses_ow", messages: [userMessage("hola")] }
-  await fire(hooks.context, none)
-  check("before any compaction: no block, and nothing is read", none.messages.length === 1 && reads === 0)
-  await offer("session.compaction.ended", { sessionID: "ses_ow" })
-  const first = { sessionID: "ses_ow", messages: [userMessage("hola")] }
-  await fire(hooks.context, first)
-  const text = String(first.messages.at(-1)?.content[0]?.text)
-  check("after a compaction: ONE block with the plan and the open work", first.messages.length === 2 && text.startsWith("[apex · plan v1]") && text.includes("[apex · open work]") && text.includes("ses_child"), first.messages)
-  check("the block is marked as the recite (not a second message)", (first.messages.at(-1) as any).metadata?.apexRecite === true)
-  const second = { sessionID: "ses_ow", messages: [userMessage("hola")] }
-  await fire(hooks.context, second)
-  check("the next request of the same turn still carries it, without reading again", String(second.messages.at(-1)?.content[0]?.text).includes("ses_child") && reads === 1, reads)
-  await offer("session.execution.succeeded", { sessionID: "ses_ow" })
-  const later = { sessionID: "ses_ow", messages: [userMessage("hola")] }
-  await fire(hooks.context, later)
-  const laterText = String(later.messages.at(-1)?.content[0]?.text)
-  check("when that turn ends the open work leaves the block (the plan recite stays)", later.messages.length === 2 && !laterText.includes("open work") && laterText.startsWith("[apex · plan v1]"), laterText)
-
-  // Nothing open: nothing added.
-  open = undefined
-  await offer("session.compaction.ended", { sessionID: "ses_ow" })
-  const empty = { sessionID: "ses_ow", messages: [userMessage("hola")] }
-  await fire(hooks.context, empty)
-  check("nothing open: no open-work text at all", !String(empty.messages.at(-1)?.content[0]?.text).includes("open work"))
-  await offer("session.execution.succeeded", { sessionID: "ses_ow" })
-
-  // No plan: the note alone is still one block.
-  open = NOTE
-  sessions.ses_np = {}
-  await offer("session.compaction.ended", { sessionID: "ses_np" })
-  const alone = { sessionID: "ses_np", messages: [userMessage("hola")] }
-  await fire(hooks.context, alone)
-  check("without a plan, the open work still goes, alone, in one block", alone.messages.length === 2 && String(alone.messages.at(-1)?.content[0]?.text) === NOTE, alone.messages)
-  await offer("session.execution.failed", { sessionID: "ses_np" })
-
-  // A subagent session is not the root.
-  sessions.ses_sub = { parentID: "ses_ow" }
-  await offer("session.compaction.ended", { sessionID: "ses_sub" })
-  const sub = { sessionID: "ses_sub", messages: [userMessage("hola")] }
-  await fire(hooks.context, sub)
-  check("a subagent session gets no open-work note", sub.messages.length === 1)
-  await stop(fiber)
-}
 
 // Orden: redact registra su hook antes que el plan; el bloque sale redactado aunque el título traiga la clave.
 console.log("orden con redact")

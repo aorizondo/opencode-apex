@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url"
 import { Effect } from "effect"
 import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
+import { logOnce } from "./compat.js"
 
 const SKILLS_DIR = fileURLToPath(new URL("../skills", import.meta.url))
 
@@ -63,7 +64,20 @@ export function registerSkills(ctx: Plugin.Context, input: { events: boolean } =
     const skills = loadPackagedSkills().filter((skill) => input.events || WITHOUT_EVENTS.has(skill.id))
     if (skills.length === 0) return
     yield* ctx.skill.transform((editor) => {
-      for (const skill of skills) if (!OWNED_BY_MODULE.has(skill.id)) editor.add(skill as never)
+      const skipped: string[] = []
+      for (const skill of skills) {
+        if (OWNED_BY_MODULE.has(skill.id)) continue
+        // OpenCode 2.7.0 loads disk and MCP skills before plugins, and `add` replaces a skill with the same id: apex takes only free ids.
+        if (editor.get(skill.id)) skipped.push(skill.id)
+        else editor.add(skill as never)
+      }
+      skippedApexSkills(skipped)
     })
   })
+}
+
+/** The apex skills a skill with the same id (the person's, or OpenCode's) kept out. One info line per set, per process. */
+export function skippedApexSkills(skipped: readonly string[]): void {
+  if (skipped.length === 0) return
+  logOnce(`skills:skipped:${skipped.join(",")}`, "info", `[apex.skills] ${skipped.join(", ")} not loaded: a skill with the same id is already there (yours or OpenCode's). Rename or remove yours to use apex's.`)
 }

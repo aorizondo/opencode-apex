@@ -1,9 +1,9 @@
 /**
- * Environment-variable names on .kdbx entries (2.4.14), shared by the shell injection (core/env-inject.ts) and the
- * mirror with OpenCode's `env_secret` table (core/env-mirror.ts).
+ * Environment-variable names on .kdbx entries (2.4.14), used by the shell injection (core/env-inject.ts). The mirror with
+ * OpenCode's `env_secret` table was retired in 2.5 (OpenCode 2.7.0 removed env secrets).
  *
  * An entry has an environment variable name when it carries the custom field `apex:env` (plain, not protected; set
- * it in KeePassXC, or it arrives with the mirror import). Its value is the entry's first secret: the password, else
+ * it in KeePassXC). Its value is the entry's first secret: the password, else
  * `value`, else the first protected custom field. Whatever the entry's kind (decided by the owner).
  *
  * Nothing here reads or prints a value except `envBindingsOf`, which hands it to the caller that injects or mirrors it.

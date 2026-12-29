@@ -243,6 +243,7 @@ body { padding: 10px 12px; }
 .meta, .status { color: var(--muted); font-size: 12px; }
 .waiting { color: var(--warn); font-size: 12px; }
 .waiting:empty { display: none; }
+.detail { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; margin: 8px 0; }
 .bar > span { display: block; height: 100%; width: 0; background: var(--accent); }
 button { font: inherit; color: var(--fg); background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 3px 10px; cursor: pointer; white-space: nowrap; }
@@ -286,6 +287,7 @@ footer { display: flex; align-items: center; justify-content: space-between; gap
     <p class="goal" id="goal">Loading the plan…</p>
     <div class="meta" id="meta"></div>
     <div class="waiting" id="waiting"></div>
+    <div class="detail" id="detail" hidden></div>
   </div>
   <button id="refresh" type="button" disabled>Refresh</button>
 </div>
@@ -308,6 +310,7 @@ footer { display: flex; align-items: center; justify-content: space-between; gap
   var goalEl = document.getElementById("goal");
   var metaEl = document.getElementById("meta");
   var waitingEl = document.getElementById("waiting");
+  var detailEl = document.getElementById("detail");
   var barEl = document.getElementById("bar");
   var stepsEl = document.getElementById("steps");
   var compactEl = document.getElementById("compact");
@@ -421,6 +424,7 @@ footer { display: flex; align-items: center; justify-content: space-between; gap
     goalEl.textContent = "Plan";
     metaEl.textContent = "";
     waitingEl.textContent = "";
+    detailEl.hidden = true;
     barEl.style.width = "0%";
     modesEl.hidden = true;
     clear(stepsEl);
@@ -439,6 +443,9 @@ footer { display: flex; align-items: center; justify-content: space-between; gap
     if (elapsed) parts.push(elapsed);
     metaEl.textContent = parts.join(" · ");
     waitingEl.textContent = plan.header || "";
+    // The detail file's full path (and when it was written), when the plan has one.
+    detailEl.textContent = plan.detail ? "Detail file: " + plan.detail.path + " · " + new Date(plan.detail.updatedAt).toLocaleString() : "";
+    detailEl.hidden = !plan.detail;
     barEl.style.width = progress.total ? Math.round((100 * progress.done) / progress.total) + "%" : "0%";
     return progress;
   }

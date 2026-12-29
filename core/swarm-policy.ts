@@ -69,16 +69,17 @@ export const DESTRUCTIVE_SHELL: readonly string[] = [
 const EDIT_ACTIONS = ["edit", "write", "patch", "apply_patch"]
 const WEB_ACTIONS = ["webfetch", "websearch"]
 /** Herramientas de trabajo que cualquier rol puede usar sin preguntar. */
-const COMMON_ALLOW = ["read", "glob", "grep", "list", "skill", "todowrite", "todoread", "apex_machine_list"]
+const COMMON_ALLOW = ["read", "glob", "grep", "list", "skill", "todowrite", "todoread", "apex_machine_list", "apex_machine_door"]
 
 /** Tools de apex que solo usa el orquestador. */
 export const ORCHESTRATOR_ONLY = ["apex_swarm_models"]
 /**
- * Tools that start, suspend or destroy a billed remote machine (the machines module). Only the orchestrator, build, may
- * use them by default; a person's own rule can still allow more (the guard runs after this, core/guard.ts). Listing
- * the machines is open to every agent (COMMON_ALLOW).
+ * Tools that start, suspend, destroy or update a billed remote machine (the machines module). Only the orchestrator, build,
+ * may use them by default; a person's own rule can still allow more (the guard runs after this, core/guard.ts). Listing
+ * the machines and the door's status are open to every agent (COMMON_ALLOW); the door's start, stop and rotate are
+ * refused by the tool itself to any agent but build (machines.ts).
  */
-export const MACHINE_START_TOOLS: readonly string[] = ["apex_machine_up", "apex_machine_suspend", "apex_machine_destroy"]
+export const MACHINE_START_TOOLS: readonly string[] = ["apex_machine_up", "apex_machine_suspend", "apex_machine_destroy", "apex_machine_update"]
 /** Apex's own helper agents: the advisor, the librarian, the tool runner and the call's butler. They never start machines. */
 export const HELPER_AGENT_IDS: readonly string[] = ["apex-advisor", "apex-librarian", "apex-runner", "apex-call"]
 /** Consulta de solo lectura (METRICS §8): la piden build y plan al delegar o planear, nunca un subagente. */

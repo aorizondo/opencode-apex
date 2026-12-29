@@ -112,7 +112,6 @@ console.log("## no loose sentence")
     "core/metrics-proposals.ts": "advice to the orchestrator",
     "core/metrics-stats.ts": "apex_swarm_advice",
     "core/model-promotions.ts": "note to the orchestrator",
-    "core/open-work.ts": "note after a compaction",
     "core/plan-check-flow.ts": "note to the agent",
     "core/plan-env.ts": "note to the agent",
     "core/plan-text.ts": "the block repeated to the agent",
