@@ -79,7 +79,7 @@ The watcher looks at busy sessions with no step or tool event, pending permissio
 
 1. nudge the session with a short note (the person sees nothing);
 2. interrupt it and resume;
-3. cancel a silent child job;
+3. cancel a silent child job (a subagent job; a shell, Code Mode script or media job is only reported, see below);
 4. reconnect an MCP server: always the person's decision;
 5. fork or compact a malformed history: always the person's decision;
 6. report to the person.
@@ -91,7 +91,7 @@ The watcher looks at busy sessions with no step or tool event, pending permissio
 - `shadow`: records what it would do, does nothing else.
 - `off`: nothing.
 
-`maintenance.stuck.standalone` (default `true`) means the mode alone decides. With `false` the watcher also needs `workbench.enabled`. A pending permission or form, a running job or shell, a held report, and a session you wrote in during the last 5 minutes (`personQuietMin`) are never touched. A child job running inside a tool call is never cancelled while the tool is within its timeout. At most 2 actions per hour per session (`maxActionsPerHour`).
+`maintenance.stuck.standalone` (default `true`) means the mode alone decides. With `false` the watcher also needs `workbench.enabled`. A pending permission or form, a running job or shell, a held report, and a session you wrote in during the last 5 minutes (`personQuietMin`) are never touched. A child job running inside a tool call is never cancelled while the tool is within its timeout, and a child with its own running shell or script is not silent. A shell, Code Mode script or media job with no child session is never cancelled for silence: while its session runs a tool it is not reported, otherwise it is reported to you (rung 6) and nothing is cancelled. At most 2 actions per hour per session (`maxActionsPerHour`).
 
 ## Memory
 
