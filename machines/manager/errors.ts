@@ -4,6 +4,7 @@ export type MachinesErrorCode =
   | "config"
   | "state"
   | "state-locked"
+  | "busy"
   | "invalid-name"
   | "no-provider"
   | "unknown-provider"

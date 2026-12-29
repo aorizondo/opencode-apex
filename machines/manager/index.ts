@@ -11,6 +11,8 @@ export { checkMachineName, createManager, loadMachinesConfig } from "./manager"
 export type {
   EnvironmentRow,
   Entry,
+  Operation,
+  ServerSettings,
   MachineInfo,
   MachinesConfig,
   Manager,

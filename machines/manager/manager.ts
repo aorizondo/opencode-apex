@@ -5,14 +5,17 @@
 //   suspend   stop paying for it while keeping what `connect` needs to bring it back
 //   destroy   release it and forget the machine on the server
 //
-// What each step does is configuration: commands and HTTP requests (see actions.ts). The state file records each
-// environment's binding. Every change to it is made under a lock file, so two operations at once cannot lose one.
+// What each step does is configuration: commands and HTTP requests (see actions.ts). The state file keeps, for each
+// environment, its binding as it is after every step that captured something, and the operation a process is running
+// on it. Every change to the state is made under a lock file. When the state cannot be written after a step ran, the
+// binding goes to a recovery file, so a machine that is still billed is never forgotten.
 
 import { randomUUID } from "node:crypto"
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import { acquireLock } from "../../core/grants-io"
-import { runCommand, runSteps, type Binding, type ExecRunner, type Steps, type Vars } from "./actions"
+import { DEFAULT_STEP_TIMEOUT_MS, runCommand, runSteps, type Action, type Binding, type ExecRunner, type Steps, type Vars } from "./actions"
 import { MachinesError } from "./errors"
 
 export interface Provider {
@@ -26,33 +29,56 @@ export interface Provider {
   readonly vars?: Readonly<Record<string, unknown>>
 }
 
+export interface ServerSettings {
+  /** The OpenCode server's HTTP address, as this manager reaches it. */
+  readonly url?: string
+  readonly username?: string
+  /** The server password: a literal, or in a configuration file `{ "env": "NAME" }` or `{ "file": "path" }`. */
+  readonly password?: string | { readonly env: string } | { readonly file: string }
+  /** The WebSocket address a worker dials, when it differs from `url` (a tunnel, a public hostname). Wins over the default. */
+  readonly linkUrl?: string
+}
+
 export interface MachinesConfig {
-  readonly server: {
-    /** The OpenCode server's HTTP address, as this manager reaches it. */
-    readonly url: string
-    readonly username?: string
-    /** The server password: a literal, `{ "env": "NAME" }` or `{ "file": "path" }`. */
-    readonly password?: string | { readonly env: string } | { readonly file: string }
-    /** The WebSocket address a worker dials, when it differs from `url` (a tunnel, a public hostname). */
-    readonly linkUrl?: string
-  }
+  /** Optional: `createManager` supplies the server when the file does not name one. */
+  readonly server?: ServerSettings
   readonly providers: Readonly<Record<string, Provider>>
   readonly environments?: Readonly<
     Record<string, { readonly provider: string; readonly vars?: Readonly<Record<string, unknown>> }>
   >
 }
 
-export type Phase = "created" | "connected" | "suspended"
+/**
+ * `creating`: the create steps have not all finished (a failed create, or one still running). `created`: the machine
+ * exists and is not connected yet. `connected`: online. `suspended`: stopped, and `up` brings it back.
+ */
+export type Phase = "creating" | "created" | "connected" | "suspended"
+
+/** The operation a process runs on an environment. It is removed when the operation ends, also when it fails. */
+export interface Operation {
+  readonly op: "up" | "suspend" | "destroy"
+  readonly pid: number
+  readonly host: string
+  readonly startedAt: number
+}
 
 export interface Entry {
   readonly provider: string
   readonly binding: Binding
   readonly phase: Phase
+  readonly op?: Operation
 }
 
 interface State {
   readonly version: 1
   readonly environments: Record<string, Entry>
+}
+
+interface Recovery {
+  readonly version: 1
+  readonly name: string
+  readonly savedAt: number
+  readonly entry: Entry
 }
 
 export interface MachineInfo {
@@ -63,16 +89,24 @@ export interface MachineInfo {
 export interface EnvironmentRow {
   readonly name: string
   readonly provider: string
-  readonly phase: Phase
+  /** `unrecorded`: the binding is in a recovery file, because the state could not be written. */
+  readonly phase: Phase | "unrecorded"
   /** What the server says of the machine: `absent` when the server does not know it. */
   readonly machine: string
+  /**
+   * What the provider's steps captured. A binding may hold what a provider's API returned, so callers must not show
+   * these values to a model: show `bindingKeys` instead.
+   */
   readonly binding: Binding
+  /** The keys of `binding`. They name the captured values and are safe to show. */
+  readonly bindingKeys: string[]
 }
 
 export interface UpResult {
   readonly name: string
   readonly provider: string
   readonly phase: "connected"
+  /** See `EnvironmentRow.binding`: the values may be secret; callers must not show them to a model. */
   readonly binding: Binding
 }
 
@@ -82,6 +116,8 @@ export interface ManagerOptions {
   readonly root: string
   /** The absolute path of the built worker. `{{workerPath}}` in a template is this, so a provider can copy it to a host. */
   readonly workerPath: string
+  /** The server to use where the configuration file does not set one: the address and password apex already has. */
+  readonly server?: ServerSettings
   /** Where `state.json` lives. Default: `<root>/.apex-machines`. Its mode is kept at 0700. */
   readonly stateDir?: string
   /** The environment variables steps and the server password are read from. Default: `process.env`. */
@@ -95,28 +131,61 @@ export interface ManagerOptions {
   readonly logger?: (message: string) => void
   /** Runs `run` while holding the lock of `file`, and throws when it cannot be held. Default: a lock file next to it. */
   readonly lock?: <T>(file: string, run: () => T) => T
+  /** The process an operation records as its own. Default: this process. */
+  readonly pid?: number
+  /** The machine an operation records as its own. Default: this host's name. */
+  readonly host?: string
 }
 
 export interface Manager {
-  /** Every environment this manager knows, with what the server says of its machine. */
+  /** Every environment this manager knows, with what the server says of its machine, and the recovery files. */
   list(): Promise<EnvironmentRow[]>
-  /** Brings `name` up: creates it on first use, then connects it and waits until the server sees it online. */
+  /** Brings `name` up: creates it on first use (or again, when its create did not finish), connects it, and waits until the server sees it online. */
   up(name: string, options?: { readonly provider?: string; readonly rejoin?: boolean }): Promise<UpResult>
   suspend(name: string): Promise<void>
+  /** Releases the machine. When a step fails, the entry stays with its binding, so the call can be repeated. */
   destroy(name: string): Promise<void>
 }
 
 const MACHINE_NAME = /^[a-z][a-z0-9-]{1,62}$/
 const LINK_PATH = "/api/experimental/machine/link"
 const LOCK_WAIT_MS = 15_000
+const WRITE_ATTEMPTS = 3
 const DEFAULT_ONLINE_TIMEOUT_MS = 120_000
 const API_TIMEOUT_MS = 30_000
 const POLL_MS = 500
+
+/** Operations this process is running, by state file and name. */
+const running = new Set<string>()
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+const isLockFailure = (cause: unknown) => cause instanceof MachinesError && cause.code === "state-locked"
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (cause) {
+    return isRecord(cause) && cause.code === "EPERM"
+  }
+}
+
+const withoutOp = (entry: Entry): Entry => {
+  const { op: _operation, ...rest } = entry
+  return rest
+}
+
+const stepLimit = (steps: Steps | undefined) => {
+  const list: ReadonlyArray<Action> = steps === undefined ? [] : Array.isArray(steps) ? steps : [steps as Action]
+  return list.reduce(
+    (sum, action) => sum + (("exec" in action ? action.timeoutMs : action.http.timeoutMs) ?? DEFAULT_STEP_TIMEOUT_MS),
+    0,
+  )
+}
 
 export const checkMachineName = (name: string) => {
   if (!MACHINE_NAME.test(name) || name === "local")
@@ -133,20 +202,29 @@ export const loadMachinesConfig = (file: string): MachinesConfig => {
   } catch (cause) {
     throw new MachinesError("config", `cannot read ${file}: ${cause instanceof Error ? cause.message : String(cause)}`)
   }
-  if (!isRecord(parsed) || !isRecord(parsed.server) || typeof parsed.server.url !== "string")
-    throw new MachinesError("config", `${file}: "server.url" is required`)
+  if (!isRecord(parsed)) throw new MachinesError("config", `${file}: the configuration must be an object`)
+  if (parsed.server !== undefined && !isRecord(parsed.server)) throw new MachinesError("config", `${file}: "server" must be an object`)
   if (!isRecord(parsed.providers)) throw new MachinesError("config", `${file}: "providers" is required`)
   return parsed as unknown as MachinesConfig
 }
 
 const defaultLock = <T>(file: string, run: () => T): T => {
   const release = acquireLock(file, LOCK_WAIT_MS)
-  if (!release) throw new MachinesError("state-locked", "the machine state is locked by another process; try again")
+  if (!release) throw new MachinesError("state-locked", "the machine state is locked by another process")
   try {
     return run()
   } finally {
     release()
   }
+}
+
+/** What an operation's steps read and write while it runs. */
+interface Run {
+  readonly current: () => Entry
+  readonly steps: (steps: Steps | undefined, vars: Vars & { readonly binding: Binding }) => Promise<Binding>
+  readonly save: (patch: { readonly binding?: Binding; readonly phase?: Phase }) => void
+  /** Ends the operation: `undefined` removes the entry. */
+  readonly finish: (record: Entry | undefined) => void
 }
 
 class MachineManager implements Manager {
@@ -158,10 +236,21 @@ class MachineManager implements Manager {
   private readonly redact: (text: string) => string
   private readonly logger: (message: string) => void
   private readonly lock: <T>(file: string, run: () => T) => T
+  private readonly pid: number
+  private readonly host: string
+  private readonly server: ServerSettings
+  private readonly url: string
   /** The operations on each name run one after the other in this process. */
   private readonly queues = new Map<string, Promise<void>>()
 
   constructor(private readonly options: ManagerOptions) {
+    this.server = { ...options.server, ...options.config.server }
+    if (!this.server.url)
+      throw new MachinesError(
+        "config",
+        "no OpenCode server address: set server.url in the configuration file, or pass server.url to createManager",
+      )
+    this.url = this.server.url
     this.stateDir = options.stateDir ?? path.join(options.root, ".apex-machines")
     this.env = options.env ?? process.env
     this.fetchImpl = options.fetch ?? fetch
@@ -170,12 +259,18 @@ class MachineManager implements Manager {
     this.redact = options.redact ?? ((text) => text)
     this.logger = options.logger ?? (() => {})
     this.lock = options.lock ?? defaultLock
+    this.pid = options.pid ?? process.pid
+    this.host = options.host ?? os.hostname()
   }
 
   // -- state ----------------------------------------------------------------------------------------------------------
 
   private stateFile() {
     return path.join(this.stateDir, "state.json")
+  }
+
+  private key(name: string) {
+    return `${this.stateFile()}\u0000${name}`
   }
 
   private ensureStateDir() {
@@ -202,26 +297,250 @@ class MachineManager implements Manager {
     }
   }
 
-  /** Reads, changes and writes the state under the lock, so a concurrent change is never overwritten. */
-  private updateEntry(name: string, entry: Entry | undefined) {
+  private writeState(state: State) {
+    const file = this.stateFile()
+    // A binding may hold whatever a provider's API returned, so the file is as private as a credential.
+    const temporary = `${file}.${randomUUID()}.tmp`
+    fs.writeFileSync(temporary, JSON.stringify(state, null, 2) + "\n", { mode: 0o600 })
+    fs.renameSync(temporary, file)
+  }
+
+  /** Runs a locked write, again when the lock is busy: up to WRITE_ATTEMPTS times. */
+  private attempt<T>(run: () => T): T {
+    let last: unknown
+    for (let attempt = 1; attempt <= WRITE_ATTEMPTS; attempt++) {
+      try {
+        return run()
+      } catch (cause) {
+        if (!isLockFailure(cause)) throw cause
+        last = cause
+      }
+    }
+    throw last
+  }
+
+  /**
+   * Records `record` as the entry of `name` (`undefined` removes it). When the lock stays busy after a step ran, the
+   * record goes to a recovery file and the error says where.
+   */
+  private writeRecord(name: string, record: Entry | undefined, stepRan: boolean) {
     this.ensureStateDir()
-    this.lock(this.stateFile(), () => {
-      const state = this.readState()
-      const environments: Record<string, Entry> = { ...state.environments }
-      if (entry) environments[name] = entry
-      else delete environments[name]
-      const file = this.stateFile()
-      // A binding may hold whatever a provider's API returned, so the file is as private as a credential.
-      const temporary = `${file}.${randomUUID()}.tmp`
-      fs.writeFileSync(temporary, JSON.stringify({ version: 1, environments }, null, 2) + "\n", { mode: 0o600 })
-      fs.renameSync(temporary, file)
+    try {
+      this.attempt(() =>
+        this.lock(this.stateFile(), () => {
+          const state = this.readState()
+          const environments = { ...state.environments }
+          if (record) environments[name] = record
+          else delete environments[name]
+          this.writeState({ version: 1, environments })
+        }),
+      )
+    } catch (cause) {
+      if (!isLockFailure(cause) || !stepRan || !record) throw cause
+      const file = this.writeRecovery(name, record)
+      throw new MachinesError(
+        "state-locked",
+        `the machine state stayed locked, so the binding of ${name} is saved in ${file}; \`destroy ${name}\` releases the machine from it`,
+      )
+    }
+  }
+
+  private writeRecovery(name: string, record: Entry): string {
+    const savedAt = this.clock()
+    let file = path.join(this.stateDir, `recovery-${name}-${savedAt}.json`)
+    for (let n = 1; fs.existsSync(file); n++) file = path.join(this.stateDir, `recovery-${name}-${savedAt}-${n}.json`)
+    const body: Recovery = { version: 1, name, savedAt, entry: withoutOp(record) }
+    fs.writeFileSync(file, JSON.stringify(body, null, 2) + "\n", { mode: 0o600 })
+    return file
+  }
+
+  private recoveries(): Array<Recovery & { readonly file: string }> {
+    let files: string[]
+    try {
+      files = fs.readdirSync(this.stateDir)
+    } catch {
+      return []
+    }
+    const found: Array<Recovery & { readonly file: string }> = []
+    for (const file of files) {
+      if (!/^recovery-.+\.json$/.test(file)) continue
+      try {
+        const parsed = JSON.parse(fs.readFileSync(path.join(this.stateDir, file), "utf8")) as Recovery
+        if (isRecord(parsed) && typeof parsed.name === "string" && isRecord(parsed.entry))
+          found.push({ ...parsed, file: path.join(this.stateDir, file) })
+      } catch {
+        // Not a recovery file of this library: left alone.
+      }
+    }
+    return found.sort((a, b) => a.savedAt - b.savedAt)
+  }
+
+  private latestRecovery(name: string): Entry | undefined {
+    return this.recoveries().filter((recovery) => recovery.name === name).at(-1)?.entry
+  }
+
+  private removeRecoveries(name: string) {
+    for (const recovery of this.recoveries()) if (recovery.name === name) fs.rmSync(recovery.file, { force: true })
+  }
+
+  // -- operations -----------------------------------------------------------------------------------------------------
+
+  /** The time an operation may run before another process may take it over: the sum of its step limits. */
+  private limitOf(providerName: string, kind: Operation["op"]): number {
+    const provider = this.options.config.providers[providerName]
+    if (!provider) return DEFAULT_STEP_TIMEOUT_MS
+    if (kind === "up")
+      return (
+        stepLimit(provider.create) +
+        stepLimit(provider.connect) +
+        (provider.onlineTimeoutMs ?? DEFAULT_ONLINE_TIMEOUT_MS) +
+        API_TIMEOUT_MS
+      )
+    return stepLimit(kind === "suspend" ? provider.suspend : provider.destroy)
+  }
+
+  /** An operation is stale when its process is gone, it runs on another host, or it outlived its limits. */
+  private stale(name: string, entry: Entry): boolean {
+    const operation = entry.op
+    if (!operation) return false
+    if (operation.host !== this.host || !alive(operation.pid)) return true
+    // This process's own operation that is not running here was left behind by a run that never finished.
+    if (operation.pid === this.pid && !running.has(this.key(name))) return true
+    return this.clock() - operation.startedAt > this.limitOf(entry.provider, operation.op)
+  }
+
+  /**
+   * Claims `name` for an operation, under the lock: fails with `busy` when another live operation holds it. The
+   * record it starts from is the state entry, or else a recovery record, whichever holds more of the binding.
+   */
+  private begin(name: string, kind: Operation["op"], providerName: string, recovered: Entry | undefined) {
+    const operation: Operation = { op: kind, pid: this.pid, host: this.host, startedAt: this.clock() }
+    const outcome: { record?: Entry; adopted: boolean } = { adopted: false }
+    this.ensureStateDir()
+    this.attempt(() =>
+      this.lock(this.stateFile(), () => {
+        const state = this.readState()
+        const existing = state.environments[name]
+        if (existing?.op && !this.stale(name, existing))
+          throw new MachinesError(
+            "busy",
+            `${name} is busy: ${existing.op.op} by pid ${existing.op.pid} on ${existing.op.host} since ${new Date(existing.op.startedAt).toISOString()}`,
+          )
+        if (existing?.op) this.logger(`${name}: taking over the ${existing.op.op} of pid ${existing.op.pid} on ${existing.op.host}, which is not running`)
+        const adopt = recovered !== undefined && (existing === undefined || Object.keys(recovered.binding).length > Object.keys(existing.binding).length)
+        const from = adopt ? recovered : (existing ?? recovered)
+        outcome.adopted = adopt
+        outcome.record = { provider: providerName, binding: from?.binding ?? {}, phase: from?.phase ?? "creating", op: operation }
+        this.writeState({ version: 1, environments: { ...state.environments, [name]: outcome.record } })
+      }),
+    )
+    if (outcome.adopted) this.removeRecoveries(name)
+    running.add(this.key(name))
+    return { current: withoutOp(outcome.record!), operation }
+  }
+
+  /** Runs `body` as the operation `kind` on `name`: the entry is saved before the first step and after each capture. */
+  private async operate<T>(
+    name: string,
+    kind: Operation["op"],
+    providerName: string,
+    recovered: Entry | undefined,
+    body: (run: Run) => Promise<T>,
+  ): Promise<T> {
+    const claim = this.begin(name, kind, providerName, recovered)
+    const operation = claim.operation
+    let current = claim.current
+    let stepRan = false
+    let finished = false
+    const write = (record: Entry | undefined, ran: boolean) => this.writeRecord(name, record, ran)
+    const run: Run = {
+      current: () => current,
+      steps: (steps, vars) =>
+        runSteps(steps, vars, {
+          fetch: this.fetchImpl,
+          exec: this.exec,
+          redact: (text) => this.safe(text),
+          onStep: () => {
+            stepRan = true
+          },
+          onBinding: (binding) => {
+            current = { ...current, binding }
+            write({ ...current, op: operation }, true)
+          },
+        }),
+      save: (patch) => {
+        current = { ...current, ...patch }
+        write({ ...current, op: operation }, true)
+      },
+      finish: (record) => {
+        write(record, stepRan)
+        finished = true
+      },
+    }
+    try {
+      return await body(run)
+    } finally {
+      if (!finished) {
+        try {
+          write(withoutOp(current), stepRan)
+        } catch (cause) {
+          this.logger(`${name}: the operation ended and could not be recorded: ${cause instanceof Error ? cause.message : String(cause)}`)
+        }
+      }
+      running.delete(this.key(name))
+    }
+  }
+
+  private resolve(name: string, requested: string | undefined, known: Entry | undefined) {
+    const providerName = known?.provider ?? requested ?? this.options.config.environments?.[name]?.provider
+    if (!providerName)
+      throw new MachinesError(
+        "no-provider",
+        `no provider for ${name}: pass a provider name, or list it under "environments" in the configuration`,
+      )
+    if (known && requested !== undefined && requested !== known.provider)
+      throw new MachinesError(
+        "provider-mismatch",
+        `${name} already exists on provider ${known.provider}; destroy it before moving it to ${requested}`,
+      )
+    const provider = this.options.config.providers[providerName]
+    if (!provider) throw new MachinesError("unknown-provider", `provider ${providerName} is not in the configuration`)
+    return { providerName, provider }
+  }
+
+  private vars(name: string, provider: Provider, binding: Binding, join?: string): Vars & { readonly binding: Binding } {
+    return {
+      name,
+      root: this.options.root,
+      workerPath: this.options.workerPath,
+      serverUrl: this.url,
+      linkUrl: this.linkUrl(),
+      env: this.env,
+      vars: { ...provider.vars, ...this.options.config.environments?.[name]?.vars },
+      binding,
+      ...(join === undefined ? {} : { join }),
+    }
+  }
+
+  /** Runs `run` after the operations already queued on `name`, so one name is never in two operations at once. */
+  private serial<T>(name: string, run: () => Promise<T>): Promise<T> {
+    const previous = this.queues.get(name) ?? Promise.resolve()
+    const next = previous.then(run, run)
+    const tail = next.then(
+      () => undefined,
+      () => undefined,
+    )
+    this.queues.set(name, tail)
+    void tail.then(() => {
+      if (this.queues.get(name) === tail) this.queues.delete(name)
     })
+    return next
   }
 
   // -- the OpenCode server --------------------------------------------------------------------------------------------
 
   private password(): string | undefined {
-    const password = this.options.config.server.password
+    const password = this.server.password
     if (password === undefined || typeof password === "string") return password
     if ("env" in password) {
       const value = this.env[password.env]
@@ -247,7 +566,7 @@ class MachineManager implements Manager {
 
   private async api<A>(method: string, route: string, body?: unknown, allow: ReadonlyArray<number> = []): Promise<A> {
     const password = this.password()
-    const url = new URL(route, this.options.config.server.url)
+    const url = new URL(route, this.url)
     let response: Response
     try {
       response = await this.fetchImpl(url, {
@@ -256,7 +575,7 @@ class MachineManager implements Manager {
           ...(password === undefined
             ? {}
             : {
-                authorization: `Basic ${Buffer.from(`${this.options.config.server.username ?? "opencode"}:${password}`).toString("base64")}`,
+                authorization: `Basic ${Buffer.from(`${this.server.username ?? "opencode"}:${password}`).toString("base64")}`,
               }),
           ...(body === undefined ? {} : { "content-type": "application/json" }),
         },
@@ -292,11 +611,10 @@ class MachineManager implements Manager {
 
   private machines = async () => (await this.api<{ data: ReadonlyArray<MachineInfo> }>("GET", "/api/experimental/machine")).data
 
-  /** The address a worker dials: `server.linkUrl`, or the server's own URL as a WebSocket one. */
+  /** The address a worker dials: `linkUrl`, or the server's own URL as a WebSocket one. */
   linkUrl() {
-    const { linkUrl, url } = this.options.config.server
-    if (linkUrl) return linkUrl
-    const link = new URL(LINK_PATH, url)
+    if (this.server.linkUrl) return this.server.linkUrl
+    const link = new URL(LINK_PATH, this.url)
     link.protocol = link.protocol === "https:" ? "wss:" : "ws:"
     return link.href
   }
@@ -328,115 +646,87 @@ class MachineManager implements Manager {
 
   // -- lifecycle ------------------------------------------------------------------------------------------------------
 
-  private resolve(name: string, requested?: string) {
-    const entry = this.readState().environments[name]
-    const providerName = entry?.provider ?? requested ?? this.options.config.environments?.[name]?.provider
-    if (!providerName)
-      throw new MachinesError(
-        "no-provider",
-        `no provider for ${name}: pass a provider name, or list it under "environments" in the configuration`,
-      )
-    if (entry && requested !== undefined && requested !== entry.provider)
-      throw new MachinesError(
-        "provider-mismatch",
-        `${name} already exists on provider ${entry.provider}; destroy it before moving it to ${requested}`,
-      )
-    const provider = this.options.config.providers[providerName]
-    if (!provider) throw new MachinesError("unknown-provider", `provider ${providerName} is not in the configuration`)
-    return { providerName, provider, entry }
-  }
-
-  private vars(name: string, provider: Provider, binding: Binding, join?: string): Vars & { readonly binding: Binding } {
-    return {
-      name,
-      root: this.options.root,
-      workerPath: this.options.workerPath,
-      serverUrl: this.options.config.server.url,
-      linkUrl: this.linkUrl(),
-      env: this.env,
-      vars: { ...provider.vars, ...this.options.config.environments?.[name]?.vars },
-      binding,
-      ...(join === undefined ? {} : { join }),
-    }
-  }
-
-  private steps(steps: Steps | undefined, vars: Vars & { readonly binding: Binding }) {
-    return runSteps(steps, vars, { fetch: this.fetchImpl, exec: this.exec, redact: (text) => this.safe(text) })
-  }
-
-  /** Runs `run` after the operations already queued on `name`, so one name is never in two operations at once. */
-  private serial<T>(name: string, run: () => Promise<T>): Promise<T> {
-    const previous = this.queues.get(name) ?? Promise.resolve()
-    const next = previous.then(run, run)
-    const tail = next.then(
-      () => undefined,
-      () => undefined,
-    )
-    this.queues.set(name, tail)
-    void tail.then(() => {
-      if (this.queues.get(name) === tail) this.queues.delete(name)
-    })
-    return next
-  }
-
   async up(name: string, options: { readonly provider?: string; readonly rejoin?: boolean } = {}): Promise<UpResult> {
     checkMachineName(name)
     return this.serial(name, async () => {
-      const { providerName, provider, entry } = this.resolve(name, options.provider)
-      let binding: Binding = entry?.binding ?? {}
-      let join: string | undefined
-      if (!entry) {
-        join = await this.invite(name, false)
-        this.logger(`${name}: creating on ${providerName}`)
-        // Idempotent by contract: a create that is retried after a crash adopts what the first one made.
-        binding = await this.steps(provider.create, this.vars(name, provider, binding, join))
-        this.updateEntry(name, { provider: providerName, binding, phase: "created" })
-      } else if (options.rejoin) {
-        join = await this.invite(name, true)
-      }
-      this.logger(`${name}: connecting`)
-      binding = await this.steps(provider.connect, this.vars(name, provider, binding, join))
-      this.updateEntry(name, { provider: providerName, binding, phase: "created" })
-      await this.waitOnline(name, provider.onlineTimeoutMs ?? DEFAULT_ONLINE_TIMEOUT_MS)
-      this.updateEntry(name, { provider: providerName, binding, phase: "connected" })
-      this.logger(`${name}: online`)
-      return { name, provider: providerName, phase: "connected", binding }
+      const entry = this.readState().environments[name]
+      const recovered = this.latestRecovery(name)
+      const { providerName, provider } = this.resolve(name, options.provider, entry ?? recovered)
+      return this.operate(name, "up", providerName, recovered, async (run) => {
+        const known = entry ?? recovered
+        let join: string | undefined
+        if (run.current().phase === "creating") {
+          // A create that did not finish is run again: the steps adopt what the first one made.
+          join = await this.invite(name, known !== undefined)
+          this.logger(`${name}: creating on ${providerName}`)
+          run.save({ binding: await run.steps(provider.create, this.vars(name, provider, run.current().binding, join)) })
+          run.save({ phase: "created" })
+        } else if (options.rejoin) {
+          join = await this.invite(name, true)
+        }
+        this.logger(`${name}: connecting`)
+        run.save({ binding: await run.steps(provider.connect, this.vars(name, provider, run.current().binding, join)) })
+        await this.waitOnline(name, provider.onlineTimeoutMs ?? DEFAULT_ONLINE_TIMEOUT_MS)
+        run.finish({ ...run.current(), phase: "connected" })
+        this.logger(`${name}: online`)
+        return { name, provider: providerName, phase: "connected", binding: run.current().binding }
+      })
     })
   }
 
   async suspend(name: string): Promise<void> {
     checkMachineName(name)
     return this.serial(name, async () => {
-      const { providerName, provider, entry } = this.resolve(name)
+      const entry = this.readState().environments[name]
+      const { providerName, provider } = this.resolve(name, undefined, entry)
       if (!entry) throw new MachinesError("not-found", `${name} does not exist`)
-      this.logger(`${name}: suspending`)
-      const binding = await this.steps(provider.suspend, this.vars(name, provider, entry.binding))
-      this.updateEntry(name, { provider: providerName, binding, phase: "suspended" })
+      await this.operate(name, "suspend", providerName, undefined, async (run) => {
+        this.logger(`${name}: suspending`)
+        const binding = await run.steps(provider.suspend, this.vars(name, provider, run.current().binding))
+        run.finish({ provider: providerName, binding, phase: "suspended" })
+      })
     })
   }
 
   async destroy(name: string): Promise<void> {
     checkMachineName(name)
     return this.serial(name, async () => {
-      const { provider, entry } = this.resolve(name)
-      this.logger(`${name}: destroying`)
-      // With no binding the create may have been cut short: the provider's destroy looks the resource up by name.
-      await this.steps(provider.destroy, this.vars(name, provider, entry?.binding ?? {}))
-      // Already forgotten is the state this call wants.
-      await this.api("DELETE", `/api/experimental/machine/${encodeURIComponent(name)}`, undefined, [404])
-      this.updateEntry(name, undefined)
+      const entry = this.readState().environments[name]
+      const recovered = this.latestRecovery(name)
+      const { providerName, provider } = this.resolve(name, undefined, entry ?? recovered)
+      await this.operate(name, "destroy", providerName, recovered, async (run) => {
+        this.logger(`${name}: destroying`)
+        // A create that was cut short may have left a binding: the provider's destroy uses it, or looks the resource up by name.
+        await run.steps(provider.destroy, this.vars(name, provider, run.current().binding))
+        // The provider's steps succeeded: only now is the machine forgotten on the server.
+        await this.api("DELETE", `/api/experimental/machine/${encodeURIComponent(name)}`, undefined, [404])
+        run.finish(undefined)
+        this.removeRecoveries(name)
+      })
     })
   }
 
   async list(): Promise<EnvironmentRow[]> {
+    this.ensureStateDir()
     const machines = new Map((await this.machines()).map((machine) => [machine.id, machine.status.type]))
-    return Object.entries(this.readState().environments).map(([name, entry]) => ({
+    const rows: EnvironmentRow[] = Object.entries(this.readState().environments).map(([name, entry]) => ({
       name,
       provider: entry.provider,
       phase: entry.phase,
       machine: machines.get(name) ?? "absent",
       binding: entry.binding,
+      bindingKeys: Object.keys(entry.binding),
     }))
+    for (const recovery of this.recoveries())
+      rows.push({
+        name: recovery.name,
+        provider: recovery.entry.provider,
+        phase: "unrecorded",
+        machine: machines.get(recovery.name) ?? "absent",
+        binding: recovery.entry.binding,
+        bindingKeys: Object.keys(recovery.entry.binding),
+      })
+    return rows
   }
 }
 

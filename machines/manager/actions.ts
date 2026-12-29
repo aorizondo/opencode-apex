@@ -302,6 +302,14 @@ const runHttp = async (action: HttpAction, vars: Vars, context: StepContext, sec
   )
 }
 
+/** The callbacks of a context. What they throw reaches the caller as it is, not as a step failure. */
+export interface StepCallbacks {
+  /** Called after each step that finished, whatever it captured. */
+  readonly onStep?: () => void
+  /** Called after a step that captured something, with the binding it leaves. */
+  readonly onBinding?: (binding: Binding) => void
+}
+
 /**
  * Runs the steps in order and returns the binding with everything they captured. A later step sees what an earlier
  * one captured. A failure names the step, and quotes nothing that a secret could be in.
@@ -309,7 +317,7 @@ const runHttp = async (action: HttpAction, vars: Vars, context: StepContext, sec
 export const runSteps = async (
   steps: Steps | undefined,
   vars: Vars & { readonly binding: Binding },
-  context: StepContext,
+  context: StepContext & StepCallbacks,
 ): Promise<Binding> => {
   let binding: Binding = vars.binding
   const list: ReadonlyArray<Action> = steps === undefined ? [] : Array.isArray(steps) ? steps : [steps as Action]
@@ -317,16 +325,16 @@ export const runSteps = async (
     const step = index + 1
     const scope = { ...vars, binding }
     const secrets = secretsOf(action, scope)
+    let captured: Binding
     try {
-      if ("exec" in action) {
-        const captured = await runExec(action, scope, context, secrets)
-        // A detached command's output is not a binding: only what it prints as JSON would be.
-        if (!action.detach) binding = { ...binding, ...captured }
-      } else binding = { ...binding, ...(await runHttp(action, scope, context, secrets)) }
+      captured = "exec" in action ? await runExec(action, scope, context, secrets) : await runHttp(action, scope, context, secrets)
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause)
       throw new MachinesError("step-failed", `step ${step}: ${scrub(message, secrets, context.redact)}`, step)
     }
+    binding = { ...binding, ...captured }
+    context.onStep?.()
+    if (Object.keys(captured).length > 0) context.onBinding?.(binding)
   }
   return binding
 }
