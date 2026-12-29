@@ -640,6 +640,9 @@ export const KEY_TEXT: Readonly<Record<string, readonly [string, string, string]
   "modules.browser": ["Browser (deprecated)", "Navegador (obsoleto)", "Deja que las herramientas de navegador de OpenCode usen un Chromium sin ventana o remoto. Para usar tu propio navegador, usa browse de OpenCode."],
   "modules.tempAccess": ["Temp folder access", "Acceso a la carpeta temporal", "Deja que los agentes usen la carpeta temporal de OpenCode sin preguntar."],
   "modules.endpoints": ["Tunnels and webhooks", "Túneles y webhooks", "Deja que los agentes publiquen puertos locales y direcciones de webhook en URL públicas de Internet (mediante OpenTunnel), con un proceso auxiliar en segundo plano."],
+  "modules.machines": ["Remote machines (experimental)", "Máquinas remotas (experimental)", "Experimental, apagado de serie. Deja que los agentes listen, arranquen, suspendan y destruyan máquinas remotas. Necesita el flag machines de OpenCode."],
+  "machines.configFile": ["Machines file", "Fichero de máquinas", "Experimental. Fichero con los entornos y proveedores de las máquinas. Vacío: apex-machines.json en tu carpeta de configuración de OpenCode. Solo global."],
+  "machines.confirmDestroy": ["Ask before destroying a machine", "Preguntar antes de destruir una máquina", "Experimental. Pregunta antes de que un agente destruya una máquina (se borra su disco). Apagarlo acepta destrucciones sin preguntar."],
   "modules.automations": ["OpenCode automations", "Automatizaciones de OpenCode", "Apagado de serie desde 2.5. Deja que los eventos de apex disparen automatizaciones de OpenCode y muestra el plan y el workbench en el chat."],
 }
 

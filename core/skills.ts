@@ -16,7 +16,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 const SKILLS_DIR = fileURLToPath(new URL("../skills", import.meta.url))
 
 /** Skills que registra su propio módulo, solo cuando está activo. */
-const OWNED_BY_MODULE = new Set(["apex-swarm-models", "apex-fanout"])
+const OWNED_BY_MODULE = new Set(["apex-swarm-models", "apex-fanout", "apex-machines"])
 
 /** Skills about apex and OpenCode themselves: registered with the events module off too (2.4.29). */
 const WITHOUT_EVENTS = new Set(["apex-setup", "opencode-config"])

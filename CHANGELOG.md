@@ -14,6 +14,9 @@ Brings everything of 2.4.42 and 2.4.43 into the 2.5 line. The 2.5 defaults stay 
 - `memory.import.claude.enabled` is off by default again. It was on in 2.5.0-beta.1 to beta.5; a value you wrote (`true` or `false`) keeps its meaning, and an install that never wrote it turns off on upgrade.
 - The stuck-job watcher no longer cancels a shell, Code Mode script or media job for silence alone: without a child session it only reports it to you, and not at all while its session runs a tool; a child with its own running shell or script is not treated as silent. Fixes a false cancel of a long-running script.
 
+### Added (experimental)
+- **Remote machines** (`modules.machines`, off by default; needs OpenCode's `machines` flag too): four tools, `apex_machine_list`, `apex_machine_up`, `apex_machine_suspend` and `apex_machine_destroy`, that start, suspend and destroy the environments of a machines file, plus a prompt line for the agents that search and a skill, `apex-machines`. Destroying asks the person first (`machines.confirmDestroy`). Unofficial, tested with a simulated host only. See [docs/MACHINES.md](docs/MACHINES.md).
+
 ### Defaults of the 2.5 line
 - **A new install keeps its memory in OpenCode's folder.** With no `memory.store` written and no apex memory yet, the store is `opencode` (`NEW_INSTALL_STORE`, `core/memory-home.ts`). A value you wrote, or apex memory that already exists, keeps apex's folder; nothing moves on upgrade.
 - **The automations bridge (`modules.automations`) is off by default.** Without it no `apex` MCP server is added: automations whose trigger is an `apex` event do not fire, and the plan and workbench views inside the chat are not served. Webhooks and callbacks work as before. Existing automations on `apex` get the notice once. A written `true` or `false` wins. Turn it on in the settings page or with `{ "modules": { "automations": true } }`.

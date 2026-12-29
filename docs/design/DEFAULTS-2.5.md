@@ -54,6 +54,7 @@ stays that way (`SENSITIVE_CONFIG_PATHS` is unchanged). Every flipped feature de
 | `workbench.autonomy` | `supervised` | `unattended` applies proposals alone; stays behind its own option | changes without asking |
 | `voice.enabled`, `voice.call.enabled` | `false` | Needs a voice model the person picks (none chosen = off); the call default is a paid realtime model | paid model, microphone |
 | `voice.tts.model` | unset | Same: nothing chosen, no button. `voice.stt.*` was retired in 2.4.42 (dictation is not apex's) | provider calls |
+| `modules.machines` | `false` (new in 2.5.0-beta.6) | Experimental and unofficial. Runs commands on machines you describe, can start machines that cost money, and needs OpenCode's experimental `machines` flag too: a decision of the person | billed machines, a shell on each machine |
 | `modules.memorySync` | off | Needs a git repo the person owns; sends the wiki to it | network, third party |
 | `modules.agentRequest` | on since 2.5.0-beta.2 (not kept off) | Sends what OpenCode drops (#49550). Inert without `agents.<id>.request`, and harmless once the host sends it too: headers and body come out the same | the owner, 2026-12-25 |
 | `modules.browser` | off | Deprecated (OpenCode's `browse` replaces it) | Chromium over CDP |

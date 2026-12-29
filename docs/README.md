@@ -51,6 +51,7 @@ Start with the [README](../README.md) for what apex is and how to install it. Th
 
 **Extend or tune OpenCode**
 - set or switch off OpenCode's experimental flags: [HOST-FLAGS.md](HOST-FLAGS.md);
+- start, suspend and destroy remote machines (experimental, off by default): [MACHINES.md](MACHINES.md);
 - add MCP servers such as ast-grep: [EXTRAS.md](EXTRAS.md);
 - send per-agent headers and body to the provider: [AGENT-REQUEST.md](AGENT-REQUEST.md);
 - the deprecated browser module: [BROWSER.md](BROWSER.md).

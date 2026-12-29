@@ -213,6 +213,7 @@ export interface ApexConfig {
   maintenance: z.infer<typeof maintenanceConfigSchema>
   notifications: z.infer<typeof notificationsConfigSchema>
   voice: z.infer<typeof voiceConfigSchema>
+  machines: z.infer<typeof machinesConfigSchema>
   /** Texto de cola por agente de apex (`agents.<id>.promptAppend`); el reemplazo es el `system` nativo. */
   agents: Record<string, AgentPromptConfig>
   projectConfig: z.infer<typeof projectConfigSchema>
@@ -1214,6 +1215,14 @@ const voiceConfigSchema = z.object({
 })
 
 
+// Experimental machines module (docs/MACHINES.md). Global or personal config only (SENSITIVE_CONFIG_PATHS).
+const machinesConfigSchema = z.object({
+  // Machines file; unset: <OpenCode config folder>/apex-machines.json.
+  configFile: z.string().default(""),
+  // Ask the person before a machine is destroyed (its disk is deleted).
+  confirmDestroy: z.boolean().default(true),
+})
+
 export const apexConfigSchema = z.object({
   // One level for every function that acts on its own (core/autonomy-table.ts, docs/AUTONOMY.md). Unset: nothing changes. Global or personal only.
   autonomy: z.enum(AUTONOMY_LEVELS).optional(),
@@ -1285,6 +1294,7 @@ export const apexConfigSchema = z.object({
   maintenance: maintenanceConfigSchema.default(() => maintenanceConfigSchema.parse({})),
   notifications: notificationsConfigSchema.default(() => notificationsConfigSchema.parse({})),
   voice: voiceConfigSchema.default(() => voiceConfigSchema.parse({})),
+  machines: machinesConfigSchema.default(() => machinesConfigSchema.parse({})),
   agents: z.record(z.string(), agentPromptSchema).default(() => ({})),
   projectConfig: projectConfigSchema.default(() => ({ trust: "ask" as const })),
   browser: browserConfigSchema.default(() => ({
@@ -1330,6 +1340,9 @@ export const apexConfigSchema = z.object({
       // On by default (with events and endpoints): `apex` MCP server with MCP Events for OpenCode
       // automation triggers. The daemon starts on first real use, not at plugin load (endpoints.ts).
       automations: z.boolean().optional(),
+      // Experimental (docs/MACHINES.md): tools that start, suspend and destroy the remote machines of the machines file.
+      // Needs OpenCode's `machines` flag too. Global or personal config only (SENSITIVE_CONFIG_PATHS).
+      machines: z.boolean().optional(),
     })
     .default(() => ({})),
 })
@@ -1754,6 +1767,9 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   "voice.call.silenceSeconds",
   "voice.call.workMinutes",
   "usage.dbPath",
+  // Experimental machines (docs/MACHINES.md): a repository must not turn them on, move the machines file or skip the destroy question.
+  "modules.machines",
+  "machines",
   // Recall embeddings: a mode change starts a local download (runtime ~138 MB plus a ~130 MB model), so only the
   // global config may set it.
   "advisor.learn.recall.embeddings.mode",

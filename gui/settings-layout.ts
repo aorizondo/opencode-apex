@@ -42,6 +42,8 @@ const PLACE: readonly (readonly [string, GroupId])[] = [
   ["advisor.learn.nudge.hidden", "advanced"],
   ["advisor.learn.recall.embeddings.dim", "advanced"],
   ["modules.browser", "advanced"],
+  ["modules.machines", "automations"],
+  ["machines.", "automations"],
   ["modules.hexTuning", "advanced"],
   ["browser.", "advanced"],
   ["usage.", "advanced"],

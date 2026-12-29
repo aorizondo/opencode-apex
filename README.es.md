@@ -134,6 +134,7 @@ Cada módulo tiene un interruptor, `modules.<nombre>`. El valor por defecto es e
 | `extras` | Servidores MCP adicionales (ast-grep está apagado) | activo | [EXTRAS](docs/EXTRAS.md) |
 | `agentRequest` | Cabeceras y cuerpo de petición por agente | activo (no hace nada sin `agents.<id>.request`) | [AGENT-REQUEST](docs/AGENT-REQUEST.md) |
 | `memorySync` | Compartir el wiki mediante un repositorio git | apagado | [MEMORY-SYNC](docs/MEMORY-SYNC.md) |
+| `machines` | Arrancar, suspender y destruir máquinas remotas (experimental; necesita también el flag `machines` de OpenCode) | apagado | [MACHINES](docs/MACHINES.md) |
 | `hostFlags` (un modo, no un módulo) | Proponer o ajustar las opciones experimentales de OpenCode, sin pisar nunca las tuyas | apagado | [HOST-FLAGS](docs/HOST-FLAGS.md) |
 
 La voz y el workbench no son módulos: tienen sus propias claves (`voice.*`, `workbench.enabled`). La voz está apagada hasta que eliges un modelo de voz.

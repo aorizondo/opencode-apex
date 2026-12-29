@@ -132,6 +132,7 @@ Each module has one switch, `modules.<name>`. The default is the state when you 
 | `extras` | Extra MCP servers (ast-grep is off) | on | [EXTRAS](docs/EXTRAS.md) |
 | `agentRequest` | Per-agent request headers and body | on (does nothing without `agents.<id>.request`) | [AGENT-REQUEST](docs/AGENT-REQUEST.md) |
 | `memorySync` | Share the wiki through a git repository | off | [MEMORY-SYNC](docs/MEMORY-SYNC.md) |
+| `machines` | Start, suspend and destroy remote machines (experimental; also needs OpenCode's `machines` flag) | off | [MACHINES](docs/MACHINES.md) |
 | `hostFlags` (a mode, not a module) | Propose or set OpenCode's experimental flags, never over yours | off | [HOST-FLAGS](docs/HOST-FLAGS.md) |
 
 Voice and the workbench are not modules: they have their own keys (`voice.*`, `workbench.enabled`). Voice is off until you choose a speech model.

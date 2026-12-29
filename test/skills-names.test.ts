@@ -143,8 +143,8 @@ export function problems(text: string, baseDir: string | null, apexKeys = true):
 console.log("\nPackaged skills")
 const skillsDir = join(APEX, "skills")
 const skills = loadPackagedSkills()
-const expected = ["apex-automation", "apex-credentials", "apex-fanout", "apex-setup", "apex-swarm-models", "opencode-config"]
-check("the six skills, and no others", JSON.stringify(skills.map((skill: { id: string }) => skill.id).sort()) === JSON.stringify(expected), skills.map((skill: { id: string }) => skill.id))
+const expected = ["apex-automation", "apex-credentials", "apex-fanout", "apex-machines", "apex-setup", "apex-swarm-models", "opencode-config"]
+check("the seven skills, and no others", JSON.stringify(skills.map((skill: { id: string }) => skill.id).sort()) === JSON.stringify(expected), skills.map((skill: { id: string }) => skill.id))
 
 for (const skill of skills as { id: string; name: string; description?: string; content: string }[]) {
   const dir = join(skillsDir, skill.id)

@@ -72,6 +72,8 @@ Put this in your own config: the apex options of the global `opencode.json`, or 
 
 ## What stays off
 
+- Remote machines (`modules.machines`, experimental since 2.5.0-beta.6) need your decision, a machine you control and OpenCode's `machines` flag: [MACHINES.md](MACHINES.md#turn-it-on-or-off).
+
 | Feature | Key | Why it stays off |
 |---|---|---|
 | Model downloads (recall embeddings) | `advisor.learn.recall.embeddings.mode: "hybrid"` | downloads a model; asks first |

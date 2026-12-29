@@ -340,6 +340,9 @@ const DESCRIPTIONS: Record<string, string> = {
   "modules.browser": "Lets OpenCode's browser tools use a headless or remote Chromium. To use your own browser, use OpenCode's browse instead.",
   "modules.tempAccess": "Lets agents use OpenCode's temporary folder without asking.",
   "modules.endpoints": "Lets agents publish local ports and webhook addresses on public Internet URLs (through OpenTunnel), using a background helper process.",
+  "modules.machines": "Experimental, off by default. Lets agents list, start, suspend and destroy remote machines from your machines file. Also needs OpenCode's machines flag.",
+  "machines.configFile": "Experimental. The machines file: its environments and providers. Empty: apex-machines.json in your OpenCode config folder. Global or personal only.",
+  "machines.confirmDestroy": "Experimental. Ask the person before an agent destroys a machine (its disk is deleted). Turn off only if you accept destroys without asking. Global or personal only.",
   "modules.automations": "Off by default since 2.5. Lets apex events trigger OpenCode automations and shows the plan and workbench views in the chat.",
 }
 

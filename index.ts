@@ -35,7 +35,7 @@ import { credPagesPort } from "./core/cred-pages-client.js"
 import { daemonPaths } from "./daemon/shared.js"
 import { emit as busEmit } from "./core/bus.js"
 import { opencodeBusPayload } from "./core/event-privacy.js"
-import { register as registerRedact, createDefaultRedactConfig, type RedactConfig } from "./redact.js"
+import { register as registerRedact, createDefaultRedactConfig, redactHandler, type RedactConfig } from "./redact.js"
 import { register as registerCred, createDefaultCredConfig, type CredConfig } from "./cred.js"
 import { register as registerExtras, registerCredentialUseGuard, AST_GREP_SERVER, CREDENTIAL_USE_SERVER } from "./extras.js"
 import { withSafeSettings } from "./core/safe-defaults.js"
@@ -78,6 +78,10 @@ import { registerTempAccess } from "./core/temp-access.js"
 import { registerGrants } from "./core/grants.js"
 import { defaultGrantsConfig } from "./core/config.js"
 import { register as registerEndpoints, MCP_SERVER as APEX_MCP_SERVER } from "./endpoints.js"
+import { register as registerMachines, MACHINE_WORKER, serverSettings } from "./machines.js"
+import { machinesFilePath } from "./core/machines-core.js"
+import { configDirectory } from "./core/server-endpoint.js"
+import { createHostFlag } from "./core/host-flag.js"
 import { register as registerTour } from "./tour.js"
 import { register as registerHostFlags, hostFlagModules } from "./host-flags.js"
 import { autonomyState, effectiveModules, featureStates, moduleStates } from "./core/module-state.js"
@@ -467,6 +471,20 @@ export default Plugin.define({
       }
 
       // Después del guard (sus deny se respetan) y antes del advisor (no ve lo ya resuelto).
+      // Experimental (docs/MACHINES.md): off by default. Needs OpenCode's `machines` flag as well (machines.ts).
+      if (validatedConfig.modules?.machines ?? false) {
+        yield* isolate("machines", registerMachines(ctx, {
+          configFile: machinesFilePath(validatedConfig.machines.configFile, configDirectory()),
+          confirmDestroy: validatedConfig.machines.confirmDestroy,
+          flag: createHostFlag(ctx, "machines"),
+          workerPath: MACHINE_WORKER,
+          server: () => serverSettings(ctx.location.directory),
+          ui: credUi.port,
+          speak: (sessionID, body) => speaking(ctx, sessionID, body),
+          redact: (text) => outboundRedact?.(text) ?? redactHandler?.({ text, mode: "strict" })?.redacted ?? "[redacted]",
+        }))
+      }
+
       if (validatedConfig.modules?.tempAccess ?? true) {
         yield* isolate("tempAccess", registerTempAccess(ctx))
       }
