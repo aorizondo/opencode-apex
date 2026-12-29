@@ -49,7 +49,12 @@ export interface HttpAction {
 
 export type Action = ExecAction | HttpAction
 export type Steps = Action | ReadonlyArray<Action>
+/**
+ * Values of the variables a template takes from the environment: `vars.cred` resolves `{{cred.NAME}}` to a stored secret.
+ * It returns undefined when the credential is not there or its store is locked; it never opens a dialog.
+ */
 export type Vars = Readonly<Record<string, unknown>>
+export type CredentialResolver = (name: string) => string | undefined
 export type Binding = Record<string, unknown>
 
 export interface ExecResult {
@@ -80,6 +85,21 @@ export interface StepContext {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
 
+/** `{{name}}` or `{{name?}}`, and `{{cred.NAME}}` (a stored credential: its name may hold spaces). */
+const TEMPLATE = /\{\{\s*(cred\.[^{}?]+?|[A-Za-z0-9_.-]+)(\?)?\s*\}\}/g
+
+/** The stored secret a template names, or a step failure that says why it is not there. Never the value in the message. */
+const credential = (vars: Vars, name: string): string => {
+  const resolve = vars.cred as CredentialResolver | undefined
+  const value = typeof resolve === "function" ? resolve(name) : undefined
+  if (value === undefined || value === "")
+    throw new MachinesError(
+      "step-failed",
+      `{{cred.${name}}} is not available: no stored credential has that name, or the credential store is locked (unlock it and run the step again)`,
+    )
+  return value
+}
+
 const lookup = (vars: Vars, key: string): unknown =>
   key.split(".").reduce<unknown>(
     (value, part) => (typeof value === "object" && value !== null ? (value as Record<string, unknown>)[part] : undefined),
@@ -92,7 +112,8 @@ const lookup = (vars: Vars, key: string): unknown =>
  */
 export const render = <T>(value: T, vars: Vars): T => {
   if (typeof value === "string")
-    return value.replace(/\{\{\s*([A-Za-z0-9_.-]+)(\?)?\s*\}\}/g, (_, key: string, optional: string | undefined) => {
+    return value.replace(TEMPLATE, (_, key: string, optional: string | undefined) => {
+      if (key.startsWith("cred.")) return credential(vars, key.slice("cred.".length).trim())
       const found = lookup(vars, key)
       if (found === undefined || found === null) {
         if (optional) return ""
@@ -118,6 +139,12 @@ const secretsOf = (template: unknown, vars: Vars): string[] => {
   for (const match of (JSON.stringify(template) ?? "").matchAll(/\{\{\s*env\.([A-Za-z0-9_.-]+)\??\s*\}\}/g)) {
     const value = lookup(vars, `env.${match[1]}`)
     if (typeof value === "string" && value.length > 0) found.add(value)
+  }
+  // A stored secret a template names is a secret too. A missing one is not found here: render reports it.
+  for (const match of (JSON.stringify(template) ?? "").matchAll(/\{\{\s*cred\.([^{}?]+?)\??\s*\}\}/g)) {
+    try {
+      found.add(credential(vars, match[1]!.trim()))
+    } catch {}
   }
   if (typeof vars.join === "string" && vars.join.length > 0) found.add(vars.join)
   return [...found]

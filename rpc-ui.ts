@@ -196,6 +196,30 @@ const SETTINGS_EVENT = {
   additionalProperties: false,
 }
 
+/** `machines.act`: the machine's name and one action (core/machines-rpc.ts). */
+const MACHINES_ACT_INPUT = {
+  type: OBJECT,
+  properties: { name: { type: STRING }, action: { type: STRING, enum: ["up", "suspend", "update", "destroy"] } },
+  required: ["name", "action"],
+  additionalProperties: true,
+}
+
+/** `machines.confirm` and `machines.cancel`: the id of a pending destroy. */
+const MACHINES_PENDING_INPUT = {
+  type: OBJECT,
+  properties: { pendingID: { type: STRING } },
+  required: ["pendingID"],
+  additionalProperties: true,
+}
+
+/** Event `machines.changed`: a counter only. The window reads `machines.list` again. */
+const MACHINES_CHANGED = {
+  type: OBJECT,
+  properties: { revision: { type: INTEGER } },
+  required: ["revision"],
+  additionalProperties: false,
+}
+
 /** Presencia de una UI (core/ui-presence.ts): cliente, instancia, sesión que muestra y si está en primer plano. Sin valores. */
 const PRESENCE_INPUT = {
   type: OBJECT,
@@ -292,6 +316,15 @@ export const UI_RPC_DEFINITION = {
     "callbacks.delete": { input: { type: OBJECT, properties: { idOrName: { type: STRING } }, required: ["idOrName"], additionalProperties: true }, output: ANY },
     /** `{}` → `{ entries }`: metadatos de las credenciales (sin valores). Alta, edición y baja van por cred.request. */
     "cred.list": { input: ANY, output: ANY },
+    // --- Machines (core/machines-rpc.ts). `enabled: false` when the machines module is off or not ready; nothing secret.
+    /** `{}` → `{ enabled, confirmDestroy?, machines: [{ name, provider, phase, online?, workerVersion?, busy?, lastError? }] }`. */
+    "machines.list": { input: ANY, output: ANY },
+    /** `{ name, action }` → `{ ok: true }` (started), `{ ok: true, pending: { id, name, provider, expiresAt } }` (destroy waits for machines.confirm) or `{ ok: false, code }`. Returns at once. */
+    "machines.act": { input: MACHINES_ACT_INPUT, output: ANY },
+    /** `{ pendingID }` → `{ ok: true, name, action: "destroy" }` or `{ ok: false, code: "not-confirmed" | "busy" }`. Single use, 2 minutes. */
+    "machines.confirm": { input: MACHINES_PENDING_INPUT, output: ANY },
+    /** `{ pendingID }` → `{ ok }`: drops a pending destroy. */
+    "machines.cancel": { input: MACHINES_PENDING_INPUT, output: ANY },
     // --- Workbench (docs/design/WORKBENCH.md §2). Phase 0: every method except plan.gantt answers
     // `{ error: "not implemented", code: "not-implemented" }` (core/wb-*-rpc.ts). Input shapes are in those files.
     // While `workbench.enabled` is off, every method below answers `{ error, code: "disabled" }` (core/workbench-gate.ts).
@@ -389,6 +422,8 @@ export const UI_RPC_DEFINITION = {
     "shell.live": { schema: SHELL_LIVE },
     /** Petición de entrada, confirmación o aprobación de credenciales (solo metadatos; ver CRED_REQUEST). */
     "cred.request": { schema: CRED_REQUEST },
+    /** A machine started, ended or failed an operation, or a tool acted on one: `{ revision }`. Live only; read `machines.list`. */
+    "machines.changed": { schema: MACHINES_CHANGED },
     /** Petición de credenciales ya resuelta (cualquier vía): las cajas abiertas se cierran. Solo `requestID`. */
     "cred.settled": { schema: CRED_SETTLED },
     /** Ajustes escritos (`settings.changed`), conflicto de escritura (`settings.conflict`) o fallo (`settings.failed`). */

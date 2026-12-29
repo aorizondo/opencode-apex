@@ -1,19 +1,14 @@
 // Serves one connection to the home: the hello, then every message until the connection ends.
-// Unofficial: not affiliated with or supported by OpenCode. Implements the machine link protocol 3 of OpenCode 2.6.
+// Unofficial: not affiliated with or supported by OpenCode. Implements the machine link protocol 3.
 
 import os from "node:os"
 import { fileCall, FsFailure, mutates, type FileCall } from "./files"
 import type { Session } from "./link"
 import type { ProcessTable, StartMessage } from "./processes"
+import { WORKER_VERSION } from "./version"
 
 /** The wire protocol this worker speaks: framed JSON, without the `mux-v1` binary channels of protocol 4. */
 export const PROTOCOL = 3
-/**
- * The `opencode-worker` release whose behaviour this worker matches. The home compares it with the version it
- * recommends, so reporting it keeps `opencode machine update` from asking for an update this worker cannot perform.
- */
-export const COMPATIBLE_VERSION = "0.2.0"
-
 export class HelloRefused extends Error {}
 
 export interface ServeOptions {
@@ -23,6 +18,8 @@ export interface ServeOptions {
   readonly log?: (message: string) => void
   /** Told of every message from the home, for a worker that stops itself when nothing has used it for a while. */
   readonly activity?: () => void
+  /** Answers `update` messages; without it every update is refused as unsupported. */
+  readonly update?: (message: Record<string, unknown>) => void
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
@@ -36,13 +33,13 @@ export const hello = (options: ServeOptions) => ({
   ...(options.shell === undefined ? {} : { shell: options.shell }),
   instance: options.instance,
   processes: options.table.list(),
-  version: COMPATIBLE_VERSION,
+  version: WORKER_VERSION,
   capabilities: ["output-file"],
 })
 
 /** The readable reason a home gives for refusing this worker's protocol. */
 export const refusalMessage = (message: Record<string, unknown>) =>
-  `the OpenCode server refused this worker's hello (${String(message.reason)}). It speaks machine link protocol ${String(message.minProtocol)} to ${String(message.maxProtocol)}, and this worker speaks protocol ${PROTOCOL}, which OpenCode 2.6 uses. The OpenCode version and this worker's version do not match: update the server or the worker.`
+  `the OpenCode server refused this worker's hello (${String(message.reason)}). It speaks machine link protocol ${String(message.minProtocol)} to ${String(message.maxProtocol)}, and this worker speaks protocol ${PROTOCOL}. The OpenCode version and this worker's version do not match: update the server or the worker.`
 
 /**
  * Sends the hello and answers the home until `session` ends. Throws `HelloRefused` when the home says it cannot serve
@@ -101,12 +98,16 @@ export const serve = async (session: Session, options: ServeOptions) => {
           break
         }
         case "update":
+          if (options.update) {
+            options.update(message)
+            break
+          }
           session.send({
             type: "update",
             ...(message.req === undefined ? {} : { req: message.req }),
             ok: false,
             reason: "unsupported",
-            message: "this worker is updated by replacing its file, not from the home",
+            message: "this worker cannot update itself here (it serves over stdio, with no file or state of its own)",
           })
           break
         case "hello-refused":

@@ -1,4 +1,4 @@
-// Compila la parte TUI: client/tui.tsx → dist/tui.js, client/tui-plan.tsx → dist/tui-plan.js, client/tui-settings.tsx →
+// Compila la parte TUI: client/tui.tsx → dist/tui.js, client/tui-plan.tsx → dist/tui-plan.js, client/tui-machines.tsx → dist/tui-machines.js, client/tui-settings.tsx →
 // dist/tui-settings.js, gui/settings-model.ts → dist/settings-model.js y rpc-ui.ts → dist/rpc-ui.js.
 // Solo transforma (sin bundlear): los imports de @opentui/*, solid-js y @opencode/plugin/tui se quedan tal cual.
 // Los módulos de fuera de dist/ (rpc-ui.ts, gui/settings-model.ts) se importan con "../…" desde client/; en dist/ están
@@ -30,12 +30,16 @@ const SIBLINGS = {
   "./plan-text": "./plan-text.js",
   "../gui/i18n.js": "./i18n.js",
   "./i18n": "./i18n.js",
+  "../gui/machines-model.js": "./machines-model.js",
+  "../gui/machines-text.js": "./machines-text.js",
+  "./machines-text": "./machines-text.js",
 }
 
 const jobs = [
   { input: join(here, "tui.tsx"), output: "tui.js", solid: true },
   { input: join(here, "tui-plan.tsx"), output: "tui-plan.js", solid: true },
   { input: join(here, "tui-settings.tsx"), output: "tui-settings.js", solid: true },
+  { input: join(here, "tui-machines.tsx"), output: "tui-machines.js", solid: true },
   { input: join(here, "tui-live-output.tsx"), output: "tui-live-output.js", solid: true },
   { input: join(here, "tui-workbench.tsx"), output: "tui-workbench.js", solid: true },
   { input: join(here, "tui-wb-models.tsx"), output: "tui-wb-models.js", solid: true },
@@ -56,6 +60,8 @@ const jobs = [
   { input: join(root, "gui", "live-output-text.ts"), output: "live-output-text.js", solid: false },
   { input: join(root, "gui", "plan-text.ts"), output: "plan-text.js", solid: false },
   { input: join(root, "gui", "i18n.ts"), output: "i18n.js", solid: false },
+  { input: join(root, "gui", "machines-model.ts"), output: "machines-model.js", solid: false },
+  { input: join(root, "gui", "machines-text.ts"), output: "machines-text.js", solid: false },
   { input: join(root, "rpc-ui.ts"), output: "rpc-ui.js", solid: false },
 ]
 

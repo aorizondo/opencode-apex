@@ -111,7 +111,7 @@ check("apex_stats: a failed module is listed off and named in failed", out.modul
 
 // Cautious options are reported as options with their catch, and nothing mentions dictation by Apex
 out = ((await Effect.runPromise(stats.execute({}))) as any).output
-check("apex_stats: features.optional names the cautious options that are off, with a catch", Object.keys(out.features.optional).includes("cred.env.mirror") && Object.keys(out.features.optional).includes("memory.store") && Object.values(out.features.optional).every((t: any) => t.length > 10 && t.length < 90), out.features.optional)
+check("apex_stats: features.optional names the cautious options that are off, with a catch", Object.keys(out.features.optional).includes("memory.store") && !Object.keys(out.features.optional).includes("cred.env.mirror") && Object.values(out.features.optional).every((t: any) => t.length > 10 && t.length < 90), out.features.optional)
 check("apex_stats: no STT in the report", ![...out.features.on, ...out.features.off, ...out.modules.on, ...out.modules.off].some((n: string) => /(^|\.)stt(\.|$)|dictat/i.test(n)))
 check("script: optional options are not gaps", tourScript({ mode: "update", step: "news", version: "x" }).includes("features.optional"))
 check("script: no dictation by apex suggested", !/voice\.stt/.test(tourScript({ mode: "update", step: "", version: "x" })))

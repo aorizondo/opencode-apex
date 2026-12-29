@@ -100,9 +100,9 @@ const ctx: any = {
   agent: { transform: (fn: any) => Effect.sync(() => { transformAgents = fn; fn(editor) }), reload: () => Effect.sync(() => transformAgents(editor)) },
   permission: { hook: () => Effect.void },
   model: { list: () => Effect.succeed({ data: catalogData }) },
-  skill: { transform: (fn: any) => Effect.sync(() => fn({ add: () => undefined })) },
+  skill: { transform: (fn: any) => Effect.sync(() => fn({ get: () => undefined, add: () => undefined })) },
   tool: { transform: (fn: any) => Effect.sync(() => fn({ add: (t: any) => (tool = t) })) },
-  command: { transform: (fn: any) => Effect.sync(() => fn({ add: () => undefined })) },
+  command: { transform: (fn: any) => Effect.sync(() => fn({ get: () => undefined, add: () => undefined })) },
   event: { subscribe: () => Stream.empty },
   session: { hook: () => Effect.void },
 }
@@ -125,13 +125,13 @@ check("status: the tier line says it, and flags an ending promotion", /✓ p\/fr
 check("status: nothing was changed by the promotion", same(agents.get("build")?.model, { providerID: "p", id: "paid", variant: "low" }))
 
 console.log("\n4. The fan-out is off unless asked for")
-const surface = async (fanout: unknown) => {
+const surface = async (fanout: unknown, taken: string[] = []) => {
   const tools: string[] = []
-  const skills: string[] = []
+  const skills: string[] = [...taken]
   const hooks: string[] = []
   const bare: any = {
     ...ctx,
-    skill: { transform: (fn: any) => Effect.sync(() => fn({ add: (item: any) => skills.push(item.id) })) },
+    skill: { transform: (fn: any) => Effect.sync(() => fn({ get: (id: string) => (skills.includes(id) ? { id } : undefined), add: (item: any) => skills.push(item.id) })) },
     tool: { transform: (fn: any) => Effect.sync(() => fn({ add: (item: any) => tools.push(item.name) })) },
     session: { hook: (name: string) => Effect.sync(() => void hooks.push(name)) },
     experimental: { generate: { text: () => Effect.succeed({ text: "" }) } },
@@ -148,6 +148,9 @@ check("a 2.4.12 config: no fan-out tool, no skill, no context hooks", !off.tools
 const disabled = await surface({ enabled: false })
 check("fanout.enabled false is the same", !disabled.tools.some((name) => /^apex_(agent|llm|worker|return)$/.test(name)) && !disabled.skills.includes("apex-fanout"))
 const on = await surface({ enabled: true })
+// The host already has an apex-fanout (the person's): apex keeps its hands off it, the rest of the fan-out stays.
+const heldFanout = await surface({ enabled: true }, ["apex-fanout"])
+check("fanout on, the person's apex-fanout kept: not added again, the tools still come", heldFanout.skills.filter((id) => id === "apex-fanout").length === 1 && heldFanout.tools.includes("apex_agent"), heldFanout)
 check("fanout.enabled: the four tools, the skill, and the hooks that hide apex_return", ["apex_agent", "apex_llm", "apex_worker", "apex_return"].every((name) => on.tools.includes(name)) && on.skills.includes("apex-fanout") && ["context", "compaction", "generate"].every((name) => on.hooks.includes(name)), on)
 check("swarm.fanout is a sensitive setting (global only)", (await import(`${APEX}/core/config.ts`)).SENSITIVE_CONFIG_PATHS.includes("swarm.fanout"))
 

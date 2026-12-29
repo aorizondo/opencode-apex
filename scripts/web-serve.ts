@@ -65,18 +65,18 @@ const providers = {
   fakevoice: { ...provider("Fake voice", "http://127.0.0.1:9/v1"), models: { rt: { name: "rt", realtime: { protocol: "openai-realtime" } } } },
 }
 // The advisor cannot judge with a fake model, and the safe defaults would ask for every folder outside the project.
-const options = { modules: { ui: true, advisor: false, ...(MACHINES ? { machines: true } : {}) }, swarm: { safeDefaults: false }, cred: { kdbx: { enabled: true, path: join(root, "creds.kdbx") } }, workbench: { enabled: true }, plan: { bar: true }, shell: { liveOutput: { autoOpen: true } }, voice: { enabled: true, call: { enabled: true, model: "fakevoice/rt", butler: { model: "mock/m" } } } }
+// The machines block of apex's configuration (docs/MACHINES.md): a mock provider on the simulated host.
+const host = (step: string) => ({ exec: [process.execPath, join(PLUGIN, "machines/mock/host.ts"), step, "{{name}}"] })
+const joined = { stdin: "{{join?}}" }
+const machinesBlock = MACHINES
+  ? { environments: { demo1: { provider: "mock" } }, providers: { mock: { create: { ...host("create"), ...joined, capture: "json" }, connect: { ...host("connect"), ...joined }, suspend: host("suspend"), destroy: host("destroy"), onlineTimeoutMs: 20000 } } }
+  : undefined
+const options = { modules: { ui: true, advisor: false, ...(MACHINES ? { machines: true } : {}) }, ...(machinesBlock ? { machines: machinesBlock } : {}), swarm: { safeDefaults: false }, cred: { kdbx: { enabled: true, path: join(root, "creds.kdbx") } }, workbench: { enabled: true }, plan: { bar: true }, shell: { liveOutput: { autoOpen: true } }, voice: { enabled: true, call: { enabled: true, model: "fakevoice/rt", butler: { model: "mock/m" } } } }
 const config = dir("config")
 mkdirSync(join(config, "opencode"), { recursive: true })
 // apex reads the voice model from the global config FILE (core/voice/call-config.ts).
 writeFileSync(join(config, "opencode", "opencode.json"), JSON.stringify({ providers }))
 if (MACHINES) {
-  const host = (step: string) => ({ exec: [process.execPath, join(PLUGIN, "machines/mock/host.ts"), step, "{{name}}"] })
-  const joined = { stdin: "{{join?}}" }
-  writeFileSync(
-    join(config, "opencode", "apex-machines.json"),
-    JSON.stringify({ environments: { demo1: { provider: "mock" } }, providers: { mock: { create: { ...host("create"), ...joined, capture: "json" }, connect: { ...host("connect"), ...joined }, suspend: host("suspend"), destroy: host("destroy"), onlineTimeoutMs: 20000 } } }),
-  )
   const { CredFile } = await import("../core/cred-store.js")
   const file = new CredFile({ path: join(root, "creds.kdbx"), password: "web-serve-only", createIfMissing: true, group: "apex", watch: false })
   const entry = (name: string, variable: string, password: string) => ({ name, username: "", password, url: "", notes: "", fields: { "apex:env": variable }, protectedFields: [] as string[] })

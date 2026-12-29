@@ -188,7 +188,7 @@ const ctx: any = {
   agent: { transform: (fn: any) => Effect.sync(() => { transformAgents = fn; fn(editor) }), reload: () => Effect.sync(() => transformAgents(editor)) },
   permission: { hook: (_: string, fn: any) => Effect.sync(() => void (permissionHook = fn)) },
   model: { list: () => Effect.succeed({ data: catalogData }) },
-  skill: { transform: (fn: any) => Effect.sync(() => fn({ add: (s: any) => skills.push(s) })) },
+  skill: { transform: (fn: any) => Effect.sync(() => fn({ get: (id: string) => skills.find((s) => s.id === id), add: (s: any) => skills.push(s) })) },
   tool: { transform: (fn: any) => Effect.sync(() => fn({ add: (t: any) => (tool = t) })) },
   command: { transform: (fn: any) => Effect.sync(() => fn({ add: () => undefined })) },
   event: { subscribe: () => Stream.empty },
@@ -289,7 +289,7 @@ const quotaSwarm = async (
     agent: { transform: (fn: any) => Effect.sync(() => { transformAgents = fn; fn(editor) }), reload: () => Effect.sync(() => transformAgents(editor)) },
     permission: { hook: () => Effect.void },
     model: { list: () => Effect.succeed({ data: catalogData }), default: () => Effect.succeed({ data: defaultModel }) },
-    skill: { transform: (fn: any) => Effect.sync(() => fn({ add: () => {} })) },
+    skill: { transform: (fn: any) => Effect.sync(() => fn({ get: () => undefined, add: () => {} })) },
     tool: { transform: (fn: any) => Effect.sync(() => fn({ add: (t: any) => (tool = t) })) },
     command: { transform: (fn: any) => Effect.sync(() => fn({ add: () => undefined })) },
     session: {
@@ -719,6 +719,31 @@ console.log("\n6. Niveles compartidos (core/model-tiers.ts) y valores por defect
   const defaults = apexConfigSchema.parse({})
   check("advisor.decisive viene a true por defecto (1.6.0)", defaults.advisor.decisive === true)
   check("advisor.decisive: false sigue siendo válido", apexConfigSchema.parse({ advisor: { decisive: false } }).advisor.decisive === false)
+}
+
+console.log("\nSkill guard")
+{
+  // OpenCode's `add` replaces a skill with the same id: apex adds its skill only where the host has none (swarm.ts).
+  const runGuarded = async (taken: string[]) => {
+    const added: string[] = []
+    const host: any = {
+      ...ctx,
+      skill: { transform: (fn: any) => Effect.sync(() => fn({ get: (id: string) => (taken.includes(id) ? { id } : undefined), add: (item: any) => void added.push(item.id) })) },
+    }
+    let threw = false
+    try {
+      await Effect.runPromise(
+        Effect.scoped(register(host, { config: { stateFile: join(TMP, `skill-guard-${taken.length}.json`) }, modules: { events: true, endpoints: false, guard: false, advisor: false } }) as Effect.Effect<void, never, Scope.Scope>),
+      )
+    } catch {
+      threw = true
+    }
+    return { added, threw }
+  }
+  const free = await runGuarded([])
+  check("the host offers no apex-swarm-models: the skill is added", !free.threw && free.added.includes("apex-swarm-models"), free)
+  const held = await runGuarded(["apex-swarm-models"])
+  check("the host already has apex-swarm-models: nothing added, nothing thrown", !held.threw && !held.added.includes("apex-swarm-models"), held)
 }
 
 console.log(`\n${passed} pasan, ${failed} fallan`)

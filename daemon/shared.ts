@@ -45,6 +45,8 @@ export interface DaemonPaths {
   readonly mcp: string
   /** { key } — 0600; the root secret of the `apex` MCP bridge (daemon/bridge.ts). Stable: every project entry derives from it. */
   readonly bridge: string
+  /** { enabled, door: { payload, route } } — 0600; the provisioning door's token and server password (daemon/machines-door.ts). */
+  readonly machinesDoor: string
 }
 
 export function daemonPaths(home = daemonHome()): DaemonPaths {
@@ -56,6 +58,7 @@ export function daemonPaths(home = daemonHome()): DaemonPaths {
     log: join(home, "daemon.log"),
     mcp: join(home, "mcp.json"),
     bridge: join(home, "bridge.json"),
+    machinesDoor: join(home, "machines-door.json"),
   }
 }
 

@@ -101,7 +101,6 @@ async function hookRun(machines: Record<string, "*" | readonly string[]>, workdi
   const { ctx, hooks } = fakeCtx()
   await Effect.runPromise(Effect.scoped(I.registerEnvInject(ctx, {
     source: { entries: () => entries, unlocked: () => true },
-    hostFlag: async () => "off",
     machinesFlag: async () => "on",
     machines: () => machines,
     redactProtects: () => true,
@@ -162,7 +161,6 @@ async function session(machines: Record<string, "*" | readonly string[]>) {
   const { ctx, hooks } = fakeCtx()
   await Effect.runPromise(Effect.scoped(I.registerEnvInject(ctx, {
     source: { entries: () => entries, unlocked: () => true },
-    hostFlag: async () => "off",
     machinesFlag: async () => "off",
     machines: () => machines,
     redactProtects: () => true,

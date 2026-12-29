@@ -37,6 +37,7 @@ import { emit as busEmit } from "./core/bus.js"
 import { opencodeBusPayload } from "./core/event-privacy.js"
 import { register as registerRedact, createDefaultRedactConfig, redactHandler, type RedactConfig } from "./redact.js"
 import { register as registerCred, createDefaultCredConfig, type CredConfig } from "./cred.js"
+import { setRegisteredCredFile } from "./core/cred-store.js"
 import { register as registerExtras, registerCredentialUseGuard, AST_GREP_SERVER, CREDENTIAL_USE_SERVER } from "./extras.js"
 import { withSafeSettings } from "./core/safe-defaults.js"
 import { withAutonomy } from "./core/autonomy.js"
@@ -76,10 +77,10 @@ import { setEmbedApproval } from "./core/embed-consent.js"
 import { compatibilityWarnings, failedFeatures, isolate } from "./core/compat.js"
 import { registerTempAccess } from "./core/temp-access.js"
 import { registerGrants } from "./core/grants.js"
+import { registerProjectIdMigration } from "./core/project-id-migrate.js"
 import { defaultGrantsConfig } from "./core/config.js"
 import { register as registerEndpoints, MCP_SERVER as APEX_MCP_SERVER } from "./endpoints.js"
 import { register as registerMachines, MACHINE_WORKER, serverSettings } from "./machines.js"
-import { machinesFilePath } from "./core/machines-core.js"
 import { configDirectory } from "./core/server-endpoint.js"
 import { createHostFlag } from "./core/host-flag.js"
 import { register as registerTour } from "./tour.js"
@@ -337,6 +338,9 @@ export default Plugin.define({
         // Lectura en voz alta (voice.speak): pide aprobación por la misma puerta antes de enviar el texto.
         setVoiceApproval(credUi.port)
         setEmbedApproval(credUi.port)
+      } else {
+        // The module is off: this directory's door finds no credentials file (core/machines-door-client.ts).
+        setRegisteredCredFile(ctx.location?.directory ?? process.cwd(), null)
       }
 
       // Servidores MCP en la config de OpenCode (ast-grep, cualquier otro declarado en extras.mcp).
@@ -474,10 +478,14 @@ export default Plugin.define({
       // Experimental (docs/MACHINES.md): off by default. Needs OpenCode's `machines` flag as well (machines.ts).
       if (validatedConfig.modules?.machines ?? false) {
         yield* isolate("machines", registerMachines(ctx, {
-          configFile: machinesFilePath(validatedConfig.machines.configFile, configDirectory()),
+          config: validatedConfig.machines,
+          version: VERSION,
+          // Names that receive secrets (cred.env.machines): the door never hands them a join string (docs/MACHINES.md).
+          secretNames: Object.keys(validatedConfig.cred?.env?.machines ?? {}),
+          configDir: configDirectory(),
           confirmDestroy: validatedConfig.machines.confirmDestroy,
           flag: createHostFlag(ctx, "machines"),
-          workerPath: MACHINE_WORKER,
+          bundledWorker: MACHINE_WORKER,
           server: () => serverSettings(ctx.location.directory),
           ui: credUi.port,
           speak: (sessionID, body) => speaking(ctx, sessionID, body),
@@ -495,6 +503,9 @@ export default Plugin.define({
       if (grantsConfig.enabled) {
         yield* isolate("grants", registerGrants(ctx, grantsConfig))
       }
+
+      // apex's per-project files follow OpenCode's project id once (core/project-id-migrate.ts).
+      yield* isolate("project ids", registerProjectIdMigration(ctx))
 
       // Tour (tour.ts): apex_stats, /apex-tour, demostraciones y aviso. Antes del advisor:
       // el probe de la demostración pasa a `ask` aquí y el advisor lo resuelve.

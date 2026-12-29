@@ -190,6 +190,25 @@ function diff(before: Snapshot, after: Snapshot, source: CredChange["source"]): 
   return changes
 }
 
+/** The credentials file each plugin registered, by its directory: OpenCode loads one plugin per directory in this process. */
+const registeredByDirectory = new Map<string, CredFile>()
+
+/** Called by cred.ts when it opens the credentials file of the plugin of `directory`; null removes that entry (the store is off). */
+export function setRegisteredCredFile(directory: string, file: CredFile | null): void {
+  if (file) registeredByDirectory.set(directory, file)
+  else registeredByDirectory.delete(directory)
+}
+
+/** cred.ts's finalizer: removes the entry only while it still holds this file (a reload may have registered a new one). */
+export function releaseRegisteredCredFile(directory: string, file: CredFile): void {
+  if (registeredByDirectory.get(directory) === file) registeredByDirectory.delete(directory)
+}
+
+/** The credentials file registered for `directory`, or null (the store is off, or the plugin was disposed). Read by the machines door's client (core/machines-door-client.ts), not by the daemon. */
+export function registeredCredFile(directory: string): CredFile | null {
+  return registeredByDirectory.get(directory) ?? null
+}
+
 export class CredFile {
   readonly #config: CredFileConfig
   #baseline: Snapshot | null = null

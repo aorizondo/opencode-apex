@@ -83,6 +83,25 @@ Put this in your own config: the apex options of the global `opencode.json`, or 
 
 `fanout.llm.enabled: true` only matters if you turn fan-out back on. If you used the 2.4 default voice call model, also set `voice.call.model` (see the table).
 
+## Remote machines: from 2.4 or ree
+
+The machines module ([MACHINES.md](MACHINES.md)) is experimental and off by default. If you used it in 2.4 or beta, or you used ree's
+worker, four things changed:
+
+- **The config moved into the `machines` block** of your global apex config: `server`, `providers`, `environments`, and now `worker`
+  and `door`. apex no longer reads `apex-machines.json`. The old file is ignored and apex logs one line about it; move its content,
+  then remove the file (steps in [MACHINES.md](MACHINES.md#moving-from-apex-machinesjson)).
+- **`machines.configFile` is retired.** It does nothing and apex logs one warning while it is set. Remove it.
+- **The worker is apex's, version 0.2.2, and it needs Node 22 or newer, or Bun.** It refuses to join, up or run on a runtime without a
+  global WebSocket (exit code 2). Debian 13's system node is version 20, which is not enough. A host that runs ree's worker with
+  `--auto-update` moves to apex's worker when its update source offers a newer version, as apex's door does. Other hosts keep ree's worker until you
+  provision them again (see [MACHINES.md](MACHINES.md#hosts-that-come-from-ree)).
+- **OpenCode's `machines` flag is required** (`OPENCODE_FLAGS=machines` or `experimental.machines: true`), as before. The module was
+  tested against OpenCode 2.7.0; no other version has been tested.
+- **The door's token in the URL (plan for 2.6).** In 2.5 the door accepts the token in `Authorization: Bearer` and in the query (`?token=`, while `machines.door.tokenInQuery` is on, its default). apex 2.6 is planned to accept the header only, for `/ree/worker-id.sh` and `/ree/join`; the worker and its manifest take no token. Set `machines.door.tokenInQuery` to `false` now to use the header only ([the token](MACHINES.md#the-token)).
+
+`cred.env.mirror` (the plain-text copy of secrets) is retired since 2.5; it is listed under [What stays off](#what-stays-off) and does nothing.
+
 ## What stays off
 
 - Remote machines (`modules.machines`, experimental since 2.5.0-beta.6) need your decision, a machine you control and OpenCode's `machines` flag: [MACHINES.md](MACHINES.md#turn-it-on-or-off).
@@ -92,7 +111,7 @@ Put this in your own config: the apex options of the global `opencode.json`, or 
 | Model downloads (recall embeddings) | `advisor.learn.recall.embeddings.mode: "hybrid"` | downloads a model; asks first |
 | Read-aloud and calls | `voice.enabled`, `voice.tts.model`, `voice.call.enabled` | nothing chosen is off; a call default would be a paid model |
 | Credentials file | `cred.kdbx.enabled: true` | needs your password and creates a file |
-| Plain-text mirror of secrets | `cred.env.mirror: true` | writes secrets unencrypted in OpenCode's database; read [CRED.md](CRED.md) first |
+| Plain-text mirror of secrets | `cred.env.mirror` | retired in 2.5 because OpenCode 2.7.0 removed env secrets: the key is accepted and does nothing |
 | `apex_llm` | `swarm.fanout.llm.enabled: true` | never checked live |
 | ast-grep MCP | `extras.astGrep.enabled: true` | downloads a package |
 | Unattended proposals | `workbench.autonomy: "unattended"` | applies changes without asking |

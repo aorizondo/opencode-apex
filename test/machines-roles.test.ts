@@ -23,7 +23,7 @@ const effectOf = (agent: string, action: string, autoAllow = true) =>
 const SWARM_ROLES = ["explore", "researcher", "observer", "oracle", "fixer", "git-ops"]
 
 console.log("Starting, suspending and destroying machines")
-check("three machine tools", MACHINE_START_TOOLS.length === 3)
+check("four machine tools: up, suspend, destroy and update", MACHINE_START_TOOLS.length === 4 && MACHINE_START_TOOLS.includes("apex_machine_update"))
 for (const action of MACHINE_START_TOOLS) {
   check(`${action}: build may (no question)`, effectOf("build", action) === "allow")
   check(`${action}: plan may not`, effectOf("plan", action) === "deny")
@@ -32,6 +32,10 @@ for (const action of MACHINE_START_TOOLS) {
   check(`${action}: an agent that is not a swarm role or helper is not restricted`, decideRole(policies, { agent: "my-agent", action, resources: [], incoming: "ask", opaque: false }, { projectDir: PROJ, home: "/home/u", autoAllow: true }) === null)
   check(`${action}: build without autoAllow is still asked (the person decides)`, effectOf("build", action, false) === "ask")
 }
+
+console.log("The door: status for every agent; start, stop and rotate are refused by the tool to all but build")
+for (const agent of ["build", "plan", ...SWARM_ROLES, ...HELPER_AGENT_IDS]) check(`door status: ${agent} may`, effectOf(agent, "apex_machine_door") !== "deny")
+check("the door is not a start tool by policy (the tool checks the agent)", !MACHINE_START_TOOLS.includes("apex_machine_door"))
 
 console.log("Listing machines")
 for (const agent of ["build", "plan", ...SWARM_ROLES, ...HELPER_AGENT_IDS]) check(`list: ${agent} may`, effectOf(agent, "apex_machine_list") !== "deny")

@@ -7,6 +7,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import type { Session } from "./link"
 import { resolvePath } from "./files"
+import { commandEnvironment } from "./settings"
 
 type Stream = "stdout" | "stderr"
 type Signal = "SIGTERM" | "SIGKILL" | "SIGINT"
@@ -79,6 +80,8 @@ export class ProcessTable {
   private session: Session | undefined
   private readonly outputBuffer: number
   private readonly exitedTtlMs: number
+  /** Set while the worker updates: every new start fails with it. */
+  private refusing: string | undefined
 
   constructor(options: TableOptions = {}) {
     this.outputBuffer = options.outputBuffer ?? 64 * 1024 * 1024
@@ -97,6 +100,20 @@ export class ProcessTable {
             ? { id: entry.id, pid: entry.pid, bytes: entry.total, state: "exited" as const, code: null, signal: entry.signal ?? "SIGKILL" }
             : { id: entry.id, pid: entry.pid, bytes: entry.total, state: "exited" as const, code: entry.code },
       )
+  }
+
+  /** Makes every new start fail with `reason`, or lets starts through again with `undefined`. */
+  refuseStarts(reason: string | undefined) {
+    this.refusing = reason
+  }
+
+  /**
+   * Processes the home still has a stake in: running, starting, or exited with output it has not released yet. A new
+   * worker process could hand none of them over, so a self-update waits until there are none.
+   */
+  pending() {
+    this.expire()
+    return [...this.held.values()].filter((entry) => !entry.released || entry.state !== "exited").length
   }
 
   running() {
@@ -130,6 +147,7 @@ export class ProcessTable {
   }
 
   async start(message: StartMessage) {
+    if (this.refusing !== undefined) return this.failed(message.id, "start", this.refusing)
     if (this.held.has(message.id)) return this.failed(message.id, "start", "a process with this id already exists")
     const [command, ...args] = message.argv
     if (command === undefined) return this.failed(message.id, "start", "empty command")
@@ -165,8 +183,8 @@ export class ProcessTable {
     try {
       child = spawn(command, args, {
         cwd: resolvePath(message.cwd),
-        // The worker's own environment is the base; the home's values are set over it.
-        env: { ...process.env, ...message.env },
+        // The worker's own environment, without its settings, is the base; the home's values are set over it.
+        env: { ...commandEnvironment(), ...message.env },
         stdio: [
           message.stdin ? "pipe" : "ignore",
           outputHandle ? outputHandle.fd : "pipe",

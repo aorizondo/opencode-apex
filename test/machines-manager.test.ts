@@ -8,7 +8,18 @@ import { randomBytes } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { checkMachineName, createManager, loadMachinesConfig, MachinesError, type Action, type Manager, type ManagerOptions, type MachinesConfig, type Provider } from "../machines/manager"
+import { checkMachineName, createManager, machinesConfigOf, MachinesError, type Action, type Manager, type ManagerOptions, type MachinesConfig, type Provider } from "../machines/manager"
+
+/** The `machines` block as a JSON file, read the way apex reads the block of its config (machinesConfigOf). */
+const loadMachinesConfig = (file: string): MachinesConfig => {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, "utf8"))
+  } catch {
+    throw new MachinesError("config", `cannot read ${file}`)
+  }
+  return machinesConfigOf(parsed)
+}
 import { spawn } from "node:child_process"
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -505,6 +516,47 @@ describe("the server and the binding keys", () => {
     const m = createManager({ config, root, workerPath: WORKER, stateDir: dir, env, server: { url: serverUrl } })
     expect(await m.list()).toEqual([])
     fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  test("a redirect from the server is not followed: the password is not sent to the target, and the error says so", async () => {
+    const REDIRECT_PASSWORD = "REDIRECT-PW-3e9a"
+    const targetSeen: Array<string | null> = []
+    const target = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        targetSeen.push(request.headers.get("authorization"))
+        return Response.json({ data: [] })
+      },
+    })
+    const redirecting = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        return new Response(null, { status: 302, headers: { location: `http://127.0.0.1:${target.port}/api/experimental/machine` } })
+      },
+    })
+    try {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "apex-machines-redirect-"))
+      const m = createManager({
+        config: { server: { url: `http://127.0.0.1:${redirecting.port}`, password: REDIRECT_PASSWORD }, providers: {} },
+        root,
+        workerPath: WORKER,
+        stateDir: dir,
+        env,
+      })
+      const error = (await m.list().catch((cause: unknown) => cause)) as MachinesError
+      expect(error).toMatchObject({ code: "server" })
+      expect(error.message).toContain("answered with a redirect")
+      expect(error.message).toContain(`127.0.0.1:${target.port}`)
+      expect(error.message).toContain("set machines.server.url to the final address")
+      expect(error.message).not.toContain(REDIRECT_PASSWORD)
+      expect(targetSeen).toEqual([])
+      fs.rmSync(dir, { recursive: true, force: true })
+    } finally {
+      target.stop(true)
+      redirecting.stop(true)
+    }
   })
 
   test("with no server at all, the error has the config code", () => {

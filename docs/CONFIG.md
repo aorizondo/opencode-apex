@@ -326,16 +326,13 @@ model spends no turns maintaining it. Design: [docs/design/PLAN.md](design/PLAN.
 - The agent registers the list once with `apex_plan_set` (goal + steps with their specialist). With the swarm on, the
   orchestrator's prompt tells it to.
 - Delegations start with `[step N]`; apex reads it on the `subagent` call and moves the step `pending → in-progress →
-  delivered` (or `failed`, or `blocked` with the `NEEDS` kind) from the child session's events. `apex_plan_update` is only
+  delivered` (or `failed`, or `blocked` with the `NEEDS` kind) from the child session's events. A child's step closes when its report arrives in the parent as its own message (`session.inbox.enqueued`, `metadata.source: "subagent"`), not when its run ends: OpenCode holds the report while the child's background jobs run. A child that never reports closes its step after ten minutes. `apex_plan_update` is only
   for changing the plan itself. `apex_plan_get` and `/apex-plan` show it. `/apex-plan`'s output is queued without
   waking the agent, so it appears at the next turn.
 - `recite`: `"always"` or `"after-compaction"` (the default) adds the plan to the end of each model request
   of the root session, as a block of at most 10 lines (goal, open steps). It is redacted first (also with `modules.redact` off) and never stored
   in the conversation. `"after-compaction"` adds it only after a compaction, until the plan closes. `"off"` turns it off.
-  Measurement counters are in `apex-stats.json` (module `plan`). After any compaction the same block also carries one note
-  (`core/open-work.ts`) that lists the session's own subagents and background jobs still running (OpenCode
-  `GET /api/experimental/job`), so the model does not forget them; it lasts for the turn that follows the compaction, is added to
-  the block even without an open plan, and is nothing when none are open. With `recite: "off"` there is no note.
+  Measurement counters are in `apex-stats.json` (module `plan`). OpenCode's checkpoint lists the session's open subagents and background jobs itself (OpenCode 2.7.0), so apex adds no note of its own for them. With `recite: "off"` the block is not added at all.
 - `reminderEvery` (integer ≥ 0): a root session with an open plan and no subagent delegation is reminded
   to update the plan every N root turns; the note rides the next turn, never wakes the model. `0` = never.
 - `closeCheck`: when the root goes idle with steps unfinished, one note says which; the list closes itself once every step is done.
@@ -379,7 +376,8 @@ With `modules.ui` on (the default):
 
 `/apex-tour` walks you through apex in your own environment: your figures (`apex_stats`), live demos of redaction, the
 advisor and the swarm, an optional callback demo, and what is new after an update. `/apex-tour <step>` teaches one step
-(`stats`, `redact`, `advisor`, `swarm`, `automations`, `credentials`, `news`, `config`). The command sends the script itself
+(`stats`, `redact`, `advisor`, `swarm`, `automations`, `credentials`, `news`, `config`, and `machines`, which is taught only
+by name). The command sends the script itself
 (`core/tour-script.ts`). The demos use only a fake secret in OpenCode's temporary directory and a no-op tool
 whose permission goes to the advisor.
 
@@ -498,17 +496,13 @@ starts with a compaction). One per idle period, `maxSummariesPerDay` a day, one 
 cache; the compaction that follows skips its own dump.
 
 **Cache life, and where it comes from.** OpenCode sends the model's `cache.ttl` (`"5m"`, `"1h"`, `"24h"`…) to the provider as
-is; apex reads it from `ctx.model.list()`. `cacheMinutes` overrides it. With neither, apex assumes 60 min, which is what OpenCode's own idle
-compaction assumes without a signal and what Anthropic's 1 h cache gives. The default errs on the long side on purpose: the
+is; apex reads it from `ctx.model.list()`. `cacheMinutes` overrides it. With neither, apex assumes 60 min, which is what Anthropic's 1 h cache gives. The default errs on the long side on purpose: the
 summary is applied only once the cache is *surely* cold, so a too-long guess only delays applying it, while a too-short one
 would compact (and lose detail) with the cache still warm. A cache life under 30 minutes (Anthropic's default 5 minutes
 included) prepares nothing: a dump and a summary do not fit before it expires.
 To use hold mode with Anthropic directly, give the model a one-hour `cache.ttl` in OpenCode's provider settings (OpenCode then asks for the 1 h cache), or set `idleCompact.cacheMinutes`.
 
-**OpenCode's own `idle_compaction` flag.** OpenCode has an experimental flag that does the same inside the core (off unless
-named: `OPENCODE_FLAGS=idle_compaction` or `experimental.idle_compaction: true`). When it is on, apex prepares nothing, so the
-work is not done twice. apex reads the `OPENCODE_FLAGS` of the server process, then `experimental.idle_compaction` from `GET /api/config`.
-If neither can be read, apex cannot tell and prepares nothing, and says so once.
+**OpenCode has no idle compaction.** OpenCode does not compact a session on idle (its `idle_compaction` flag was removed in OpenCode 2.6.7, see the repository CHANGELOG), so apex's idle compaction is the only one. Nothing reads a flag to yield to: apex prepares its summary whenever the checks above pass.
 
 **How it is applied.** OpenCode runs a `prompt` hook *before* it admits your message. When the cache is cold and a summary is held, that hook asks for a compaction with `delivery: "steer"` (`ctx.session.compact`).
 OpenCode takes a steered compaction before any prompt, so the compaction runs first and your message is the first input of the new
@@ -592,7 +586,7 @@ The whole `maintenance.stuck` block is **global config only**: a project file ca
 | `gateWindowHours` / `gateCloseAtFalsePositives` | The open gate closes when this many of the watcher's own actions inside the window were false positives. One alone is noise (a person can stop a session for any reason); two inside a day is a pattern. |
 | `childBusyWarnMin` / `childBusyActMin` | The busy rule for swarm children (a session with a parent): minutes with no event before a warning / before the child's own note. Half the root values: a child has no person watching it, and one stalled child stalls the whole plan. |
 | `childJobSilentMin` | Minutes a busy child's background job may stay silent before a cancel is on the ladder (after the child's own note). A child that is idle keeps `jobSilentMin`: it is waiting on its own work. |
-| `childIdleMin` | `idle-no-report`: minutes a child may sit idle after its run ended with no report in its parent's inbox. OpenCode delivers the report right after the run, so 4 minutes is generous for a slow server and short for a person. |
+| `childIdleMin` | `idle-no-report`: minutes a child may sit idle after its run ended with no report in its parent's inbox. OpenCode delivers the report after the run, or once the child's background work ends, so 4 minutes is generous for a slow server and short for a person. |
 | `postCompactionMin` | `post-compaction-stall`: minutes after a compaction with no step, text or tool event. A compaction is followed by work within seconds; 5 minutes leaves room for a slow provider's first token. |
 | `orphanMin` | `orphaned-children`: minutes an orchestrator may sit idle with a child's report unread, or with a stalled child its own note did not move. |
 | `childEscalateMin` | Minutes between a child's own note and the next step (replaces `cooldownMin` for children). Long enough for a wake, a step and a report. |
@@ -748,7 +742,7 @@ The watcher also looks at the sessions the swarm launches (a session with a pare
 
 The child's own note always comes first. Only when it does not help within `childEscalateMin` do the later steps follow (interrupt and resume for a busy child, cancel of a silent job, the report to the person), and the orchestrator hears of it only then. Rungs 4 and 5 (reconnect MCP, fork or compact) never act alone.
 
-Never flagged: a child waiting for a permission, form or question; one with a running job, shell or busy descendant; one whose report OpenCode still holds (`subagent_join`); a retry with a backoff still ahead; a compaction in progress; a step still streaming (its text and tool events keep the clock fresh); a session the person wrote in within `personQuietMin`; a session the person stopped (an interruption that apex did not cause); a child that already handed in its report; archived or reverted sessions; apex's own helpers, Code Mode workers and automation runs. When in doubt it does not flag. How each is recognised is in [design/WORKBENCH.md](design/WORKBENCH.md#swarm-children).
+Never flagged: a child waiting for a permission, form or question; one with a running job, shell or busy descendant; one whose report OpenCode still holds while its background work runs; a retry with a backoff still ahead; a compaction in progress; a step still streaming (its text and tool events keep the clock fresh); a session the person wrote in within `personQuietMin`; a session the person stopped (an interruption that apex did not cause); a child that already handed in its report; archived or reverted sessions; apex's own helpers, Code Mode workers and automation runs. When in doubt it does not flag. How each is recognised is in [design/WORKBENCH.md](design/WORKBENCH.md#swarm-children).
 
 **Gate `open`** (the default). With `gate: "earned"`, `unattended` has to earn its right to act from reviewed shadow detections. With `gate: "open"` it acts from the first day and watches itself: a false positive is an action you marked with `maint.review`, or one you answered within about 2 minutes by stopping the session, reverting it or writing in it (a prompt the orchestrator's own `subagent` call sent does not count). When `gateCloseAtFalsePositives` pile up inside `gateWindowHours` it closes, says so once, and falls back to `supervised` until `maint.gate` reopens it.
 
@@ -872,7 +866,7 @@ The `browser` module is deprecated as a whole and still works ([BROWSER.md](BROW
 
 <!-- all-settings:start (generated by scripts/docs-config.ts: do not edit by hand) -->
 
-317 settings. **Global** in the last column means the key counts only from your global config or your personal project file, never from a repository (see [Sensitive keys](#sensitive-keys-global-sources-only)). "unset" means no value: apex decides at run time, as the help says. Module switches show whether the module is on when you write nothing. Four keys have a second default while `swarm.safeDefaults` is on (it is, unless you turn it off): the table shows both.
+331 settings. **Global** in the last column means the key counts only from your global config or your personal project file, never from a repository (see [Sensitive keys](#sensitive-keys-global-sources-only)). "unset" means no value: apex decides at run time, as the help says. Module switches show whether the module is on when you write nothing. Four keys have a second default while `swarm.safeDefaults` is on (it is, unless you turn it off): the table shows both.
 
 ### Autonomy (one level for all) (`autonomy`)
 
@@ -921,7 +915,7 @@ The `browser` module is deprecated as a whole and still works ([BROWSER.md](BROW
 | `cred.mobile.showSeconds` | `60` | 5…600 | Global | Seconds the phone page shows secret values. |
 | `cred.mobile.allowTyped` | unset | boolean | Global | Retired and ignored: the phone uses the secure page only. |
 | `cred.env.inject` | `true` | boolean | Global | Entries with an apex:env field become variables in the agent's shell commands; only their names reach the prompt. Needs the KeePassXC file and strict redaction. |
-| `cred.env.mirror` | `false` | boolean | Global | Copies entries with an apex:env field to OpenCode's own env_secret table and back, keeping both in step. Warning: that table stores values as plain text. |
+| `cred.env.mirror` | `false` | boolean | Global | Retired: does nothing. OpenCode 2.7.0 removed its env_secret table, so there is nothing to mirror into. |
 | `cred.env.machines` | `{}` | record | Global | Machines, by name, that may receive these credential variables in their commands: { "name": ["VAR"] } or "*" for all. Empty: none. |
 
 ### Extra MCP servers (`extras`)
@@ -1190,7 +1184,7 @@ The `browser` module is deprecated as a whole and still works ([BROWSER.md](BROW
 
 | Key | Default | Values | Scope | What it does |
 | --- | --- | --- | --- | --- |
-| `usage.dbPath` | `"auto"` | string | Global | OpenCode's database file; auto finds it. Usage figures only read it; the credential env mirror, if on, also writes to it. |
+| `usage.dbPath` | `"auto"` | string | Global | OpenCode's database file; auto finds it. apex only reads it. |
 | `usage.rollupMinutes` | `10` | 0… | Any | How often, in minutes, the background service refreshes the usage summary. Only runs while the workbench is on; at most 1440 (a day). |
 
 ### Stuck-session watcher (`maintenance`)
@@ -1288,7 +1282,21 @@ The `browser` module is deprecated as a whole and still works ([BROWSER.md](BROW
 
 | Key | Default | Values | Scope | What it does |
 | --- | --- | --- | --- | --- |
-| `machines.configFile` | empty | string | Global | Experimental. The machines file: its environments and providers. Empty: apex-machines.json in your OpenCode config folder. Global or personal only. |
+| `machines.configFile` | empty | string | Global | Retired (2.5): does nothing. apex no longer reads apex-machines.json; its server, providers and environments go under machines. |
+| `machines.server.url` | unset | string | Global | Experimental. The OpenCode server's HTTP address the machines use. Empty: the address apex already has. Global or personal only. |
+| `machines.server.password` | unset | union | Global | Experimental. The server password: a literal, { "env": "NAME" }, { "file": "PATH" } or { "cred": "NAME" } (a stored credential). Global or personal only. |
+| `machines.server.linkUrl` | unset | string | Global | Experimental. The WebSocket address a provider's machine dials when it differs from the server's address (a tunnel). Global or personal only. |
+| `machines.providers` | `{}` | record | Global | Experimental. Provider name -> its steps create, connect, suspend and destroy (commands or HTTP requests) and vars. Global or personal only. |
+| `machines.environments` | `{}` | record | Global | Experimental. Machine name -> its provider and vars. Global or personal only. |
+| `machines.worker` | unset | union | Global | Experimental. The worker file a machine receives: { "path": P } or { "url", "sha256", "version" }. Empty: the worker bundled with apex. Global or personal only. |
+| `machines.door.enabled` | `false` | boolean | Global | Experimental, off. Serves the worker and join strings to machines that cannot reach this computer. Global or personal only. |
+| `machines.door.host` | unset | string | Global | Experimental. The address the door listens on, in plain HTTP with no TLS. Empty: 127.0.0.1. Global or personal only. |
+| `machines.door.port` | unset | 1…65535 | Global | Experimental. The port the door listens on. Empty: chosen by the door. Global or personal only. |
+| `machines.door.publicUrl` | unset | string | Global | Experimental. The public address machines reach the door at: http or https, origin only (no path, query or fragment). Empty: the daemon's tunnel. Global or personal only. |
+| `machines.door.open` | `false` | boolean | Global | Experimental, off. Lets any host join without a token; while it is on, fixed names are refused. Global or personal only. |
+| `machines.door.fixed` | `"names"` | `names`, `any`, `off` | Global | Experimental. Which machines the door may hand a join string to: names (only machines.door.fixedNames), any, or off. Global or personal only. |
+| `machines.door.fixedNames` | `[]` | array | Global | Experimental. Machines the door may hand a join string to when fixed is names. Never a machine that receives secrets or one a provider manages. Global or personal only. |
+| `machines.door.tokenInQuery` | `true` | boolean | Global | Experimental. Accepts the door token in the URL query as well as in the header; off: the header only. Global or personal only. |
 | `machines.confirmDestroy` | `true` | boolean | Global | Experimental. Ask the person before an agent destroys a machine (its disk is deleted). Turn off only if you accept destroys without asking. Global or personal only. |
 
 ### Per-agent prompts and requests (`agents`)
@@ -1339,6 +1347,6 @@ The `browser` module is deprecated as a whole and still works ([BROWSER.md](BROW
 | `modules.tempAccess` | on | boolean | Global | Lets agents use OpenCode's temporary folder without asking. |
 | `modules.endpoints` | on | boolean | Global | Lets agents publish local ports and webhook addresses on public Internet URLs (through OpenTunnel), using a background helper process. |
 | `modules.automations` | off | boolean | Global | Off by default since 2.5. Lets apex events trigger OpenCode automations and shows the plan and workbench views in the chat. |
-| `modules.machines` | off | boolean | Global | Experimental, off by default. Lets agents list, start, suspend and destroy remote machines from your machines file. Also needs OpenCode's machines flag. |
+| `modules.machines` | off | boolean | Global | Experimental, off by default. Lets agents list, start, suspend and destroy remote machines set up under machines. Also needs OpenCode's machines flag. |
 
 <!-- all-settings:end -->

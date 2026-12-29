@@ -58,7 +58,7 @@ import {
   type SwarmState,
   type Tier,
 } from "./core/model-tiers.js"
-import { loadPackagedSkills } from "./core/skills.js"
+import { loadPackagedSkills, skippedApexSkills } from "./core/skills.js"
 import { ADVICE_TOOL, decideRole, denyMessage, rolePolicies } from "./core/swarm-policy.js"
 import { createSafeDefaults, mcpNamespace, type SafeDefaults } from "./core/safe-defaults.js"
 import { NO_PERSON_RULES, type PersonRules } from "./core/person-rules.js"
@@ -637,7 +637,11 @@ export function register(
 
     // La skill solo existe con el enjambre activo (core/skills.ts la excluye del resto).
     const skill = loadPackagedSkills().find((entry) => entry.id === SKILL_ID)
-    if (skill) yield* ctx.skill.transform((editor) => void editor.add(skill as never))
+    if (skill) yield* ctx.skill.transform((editor) => {
+      // Not over a skill of the same id: the person's own (or OpenCode's) wins, see core/skills.ts.
+      if (editor.get(skill.id)) skippedApexSkills([skill.id])
+      else editor.add(skill as never)
+    })
 
     // Solo los roles activos: uno desactivado vuelve a lo que diga OpenCode.
     const projectDir = ctx.location?.directory ?? process.cwd()
@@ -1230,7 +1234,10 @@ export function register(
     if (fanout.enabled) {
       // The skill exists only with the fan-out on (core/skills.ts keeps it out of the rest).
       const fanoutSkill = loadPackagedSkills().find((entry) => entry.id === "apex-fanout")
-      if (fanoutSkill) yield* ctx.skill.transform((editor) => void editor.add(fanoutSkill as never))
+      if (fanoutSkill) yield* ctx.skill.transform((editor) => {
+        if (editor.get(fanoutSkill.id)) skippedApexSkills([fanoutSkill.id])
+        else editor.add(fanoutSkill as never)
+      })
       yield* isolate(
         "swarm.fanout",
         registerFanout(ctx, {

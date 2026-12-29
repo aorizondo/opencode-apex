@@ -1,18 +1,14 @@
 /**
- * Pure helpers of the machines module (experimental, docs/MACHINES.md): where the machines file is, the rows the tools
- * return, and the prompt lines that tell the agents how to search a machine. OpenCode's `machines` flag is read by
+ * Pure helpers of the machines module (experimental, docs/MACHINES.md): where the library keeps its state, the rows the
+ * tools return, and the prompt lines that tell the agents how to search a machine. OpenCode's `machines` flag is read by
  * core/host-flag.ts (createHostFlag), not here.
  * Nothing here reads a file or calls the library: test/machines-module.test.ts covers it directly.
  *
  * Never returned to a model or a log: the `binding` of an environment (its values), join strings and the server password.
  */
 
-import { homedir } from "node:os"
 import { join } from "node:path"
 import { stateDirectory } from "./server-endpoint.js"
-
-/** Name of the machines file in OpenCode's config folder, when `machines.configFile` is not set. */
-export const MACHINES_FILE_NAME = "apex-machines.json"
 
 /**
  * Where the library keeps its state (the operations, the bindings, the recovery files): apex's state folder, next to the
@@ -23,12 +19,12 @@ export function machinesStateDir(env?: NodeJS.ProcessEnv, home?: string): string
   return join(stateDirectory(env, home), "machines")
 }
 
-/** The file the module reads: `machines.configFile` (`~/` expanded) or `<OpenCode config folder>/apex-machines.json`. */
-export function machinesFilePath(configured: string | undefined, configDir: string): string {
-  const value = configured?.trim()
-  if (!value) return join(configDir, MACHINES_FILE_NAME)
-  if (value === "~" || value.startsWith("~/")) return join(homedir(), value.slice(1))
-  return value
+/**
+ * The notice when an apex-machines.json the person still has is in the config folder: it is not read any more (2.5). Pure:
+ * the caller decides whether the file exists and logs the line once per process.
+ */
+export function legacyMachinesFileNotice(file: string): string {
+  return `[apex] machines: ${file} is no longer read (2.5). Move its "server", "providers" and "environments" under "machines" in your global apex config, then remove the file (docs/MACHINES.md).`
 }
 
 /** The rows the tools answer with: name, provider, phase and the server's word for the machine. Nothing else. */

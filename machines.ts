@@ -11,12 +11,13 @@ import { Effect } from "effect"
 import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { SystemPart } from "@opencode/ai/effect"
-import { existsSync, statSync } from "node:fs"
-import { dirname } from "node:path"
+import { existsSync } from "node:fs"
+import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { checkMachineName, createManager, loadMachinesConfig, MachinesError, type Manager, type ServerSettings } from "./machines/manager/index.js"
-import { ADVISOR_PROMPT_LINE, machineFailure, machinePromptLines, machineRow, machinesStateDir, SEARCH_PROMPT_LINE } from "./core/machines-core.js"
+import { checkMachineName, createManager, machinesConfigOf, MachinesError, resolveWorkerSource, type CredentialResolver, type Manager, type MachinesConfig, type ServerSettings, type WorkerSource } from "./machines/manager/index.js"
+import { ADVISOR_PROMPT_LINE, legacyMachinesFileNotice, machineFailure, machineRow, machinesStateDir, SEARCH_PROMPT_LINE } from "./core/machines-core.js"
 import { resolveRootSessionID } from "./core/advisor-session.js"
+import { storedSecret } from "./core/env-inject.js"
 import { EN, ES } from "./core/text/machines-text.js"
 import { personSay } from "./core/speaking.js"
 import { speaking } from "./core/language.js"
@@ -30,6 +31,9 @@ import { ADVISOR_AGENT_ID } from "./core/advisor-agent.js"
 import { LIBRARIAN_AGENT_ID } from "./core/learn-librarian.js"
 import { RUNNER_AGENT_ID } from "./core/tools-run.js"
 import { BUTLER_AGENT_ID } from "./core/voice/butler.js"
+import { machinesDesk, type MachinesPort } from "./core/machines-rpc.js"
+import { doorStatus, ensureDoor, rotateDoorToken, startDoor, stopDoor, type DoorClientOptions, type DoorInputs, type DoorSettings, type DoorView } from "./core/machines-door-client.js"
+import { readFileSync } from "node:fs"
 
 const say = personSay(EN, ES)
 
@@ -43,30 +47,81 @@ export const FLAG_OFF_NOTICE = EN.flagOff
 localizeNotice(FLAG_OFF_NOTICE, (ctx, sessionID) => speaking(ctx, sessionID, () => say("flagOff")))
 
 export interface MachinesOptions {
-  /** Absolute path of the machines file (machines.configFile, or <OpenCode config folder>/apex-machines.json). */
-  readonly configFile: string
+  /** The `machines` block of apex's configuration (global or personal only). Checked by machinesConfigOf. */
+  readonly config: unknown
+  /** apex's version: the door's daemon is replaced when the plugin is newer (core/daemon-client.ts). Without it the door refuses to run. */
+  readonly version?: string
+  /** The door (core/machines-door-client.ts). Default: the daemon client. Tests replace it. */
+  readonly door?: DoorPort
+  /** Names that receive secrets (cred.env.machines): the door never gives them a join string. */
+  readonly secretNames?: readonly string[]
+  /** The OpenCode config folder: `{{root}}` and a relative `machines.worker.path` start here. */
+  readonly configDir: string
   /** machines.confirmDestroy: ask the person before a destroy. */
   readonly confirmDestroy: boolean
   /** The effective value of OpenCode's `machines` flag (core/host-flag.ts createHostFlag). Anything but "on": off. */
   readonly flag: () => Promise<HostFlagState>
-  /** Absolute path of the built worker (dist/apex-machine-worker.mjs in this package). */
-  readonly workerPath: string
+  /** The built worker the configuration falls back to (dist/apex-machine-worker.mjs in this package). */
+  readonly bundledWorker?: string
+  /** Resolves `{{cred.NAME}}` and a `{ "cred": NAME }` password. Default: core/env-inject.ts storedSecret (unlocked store only, no dialog). */
+  readonly credential?: CredentialResolver
   /** The person's decision. Without it a destroy is not done. */
   readonly ui?: Pick<CredUiPort, "askApproval">
   /** Text for the person in the session's language. Default: English. */
   readonly speak?: <T>(sessionID: string | undefined, body: () => T) => T
   /** Redacts every text that leaves the module (tool answers, errors). */
   readonly redact?: (text: string) => string
-  /** The server the library uses where the file names none (address and password apex already has). */
+  /** The server the library uses where the configuration names none (address and password apex already has). */
   readonly server?: () => ServerSettings | undefined
   /** Delays before asking the flag again while it is unknown. Default: FLAG_RETRY_MS. */
   readonly retryMs?: readonly number[]
   /** Where the library keeps its state. Default: apex's state folder (machinesStateDir), never the config folder. */
   readonly stateDir?: string
   /** Builds the manager. Tests replace it; the default is the library. */
-  readonly manager?: (file: string, workerPath: string, redact: (text: string) => string, server: ServerSettings | undefined, stateDir: string) => Manager
+  readonly manager?: (input: ManagerInput) => Manager
   /** The directory the approval asks about. */
   readonly directory?: string
+}
+
+/** The door's calls, as the module makes them (core/machines-door-client.ts). */
+export interface DoorPort {
+  status(): Promise<DoorView>
+  ensure(inputs: DoorInputs): Promise<DoorView | null>
+  start(inputs: DoorInputs): Promise<DoorView>
+  stop(): Promise<DoorView>
+  rotate(): Promise<DoorView>
+}
+
+const noVersion = (): never => {
+  throw new Error("the door needs apex's version: the machines module was registered without one")
+}
+
+const daemonDoor = (version: string | undefined, directory: string): DoorPort => {
+  if (version === undefined) return { status: noVersion, ensure: noVersion, start: noVersion, stop: noVersion, rotate: noVersion }
+  const options: DoorClientOptions = { version, directory }
+  return {
+    status: () => doorStatus(options),
+    ensure: (inputs) => ensureDoor(inputs, options),
+    start: (inputs) => startDoor(inputs, options),
+    stop: () => stopDoor(options),
+    rotate: () => rotateDoorToken(options),
+  }
+}
+
+/** `machines.door` as the configuration holds it (apex fills in the defaults; this only reads the shape). */
+export function doorSettingsOf(config: unknown): DoorSettings {
+  const door = (typeof config === "object" && config !== null && (config as { door?: unknown }).door) || {}
+  const value = door as Record<string, unknown>
+  return {
+    enabled: value.enabled === true,
+    ...(typeof value.host === "string" ? { host: value.host } : {}),
+    ...(typeof value.port === "number" ? { port: value.port } : {}),
+    ...(typeof value.publicUrl === "string" ? { publicUrl: value.publicUrl } : {}),
+    open: value.open === true,
+    fixed: value.fixed === "any" || value.fixed === "off" ? value.fixed : "names",
+    fixedNames: Array.isArray(value.fixedNames) ? value.fixedNames.map(String) : [],
+    tokenInQuery: value.tokenInQuery !== false,
+  }
 }
 
 /** The server address and password apex already has (core/server-endpoint.ts). The password is a literal here, never logged. */
@@ -77,39 +132,109 @@ export function serverSettings(directory: string): ServerSettings | undefined {
   return { url: endpoint.baseUrl, username: endpoint.auth.username, ...(password ? { password } : {}) }
 }
 
-const defaultManager = (file: string, workerPath: string, redact: (text: string) => string, server: ServerSettings | undefined, stateDir: string): Manager =>
+/** What the manager is built from: the checked block, the worker file and the server. */
+export interface ManagerInput {
+  readonly config: MachinesConfig
+  readonly root: string
+  readonly workerPath: string
+  readonly server: ServerSettings | undefined
+  readonly stateDir: string
+  readonly redact: (text: string) => string
+  readonly credential?: CredentialResolver
+}
+
+const defaultManager = (input: ManagerInput): Manager =>
   createManager({
-    config: loadMachinesConfig(file),
-    root: dirname(file),
-    workerPath,
-    server,
-    stateDir,
-    redact,
-    logger: (message) => pluginLog("info", `[apex] machines: ${redact(message)}`),
+    config: input.config,
+    root: input.root,
+    workerPath: input.workerPath,
+    server: input.server,
+    stateDir: input.stateDir,
+    redact: input.redact,
+    credential: input.credential,
+    logger: (message) => pluginLog("info", `[apex] machines: ${input.redact(message)}`),
   })
 
-/** Environments the file names. Read again only when the file's mtime changes; 0 when it is missing or unreadable. */
-export function environmentCounter(file: string): () => number {
-  let stamp: number | undefined
-  let count = 0
-  return () => {
-    let mtime: number
+/**
+ * The door's inputs from the configuration and the server. The server password: the literal or file/env of
+ * `machines.server.password`, else the one apex has. A stored credential is not read here (the door gets none).
+ */
+export function doorInputsOf(options: Pick<MachinesOptions, "config" | "configDir" | "stateDir" | "bundledWorker" | "server" | "secretNames">): DoorInputs | undefined {
+  const server = options.server?.()
+  const url = server?.url ?? (typeof (options.config as { server?: { url?: unknown } })?.server?.url === "string" ? String((options.config as { server: { url: string } }).server.url) : undefined)
+  if (!url) return undefined
+  const configured = (options.config as { server?: { password?: unknown } })?.server?.password
+  let password: string | undefined = typeof server?.password === "string" ? server.password : undefined
+  if (typeof configured === "string") password = configured
+  else if (typeof configured === "object" && configured !== null && "env" in configured) password = process.env[String((configured as { env: unknown }).env)]
+  else if (typeof configured === "object" && configured !== null && "file" in configured) {
     try {
-      mtime = statSync(file).mtimeMs
+      password = readFileSync(join(options.configDir, String((configured as { file: unknown }).file)), "utf8").trim()
     } catch {
-      stamp = undefined
-      return 0
+      password = undefined
     }
-    if (mtime !== stamp) {
-      stamp = mtime
-      try {
-        count = Object.keys(loadMachinesConfig(file).environments ?? {}).length
-      } catch {
-        count = 0
-      }
-    }
-    return count
   }
+  const environments = Object.keys(machinesConfigOf(options.config).environments ?? {})
+  return {
+    settings: doorSettingsOf(options.config),
+    machines: options.config,
+    configDir: options.configDir,
+    ...(options.stateDir === undefined ? {} : { stateDir: options.stateDir }),
+    bundledWorker: options.bundledWorker ?? MACHINE_WORKER,
+    server: { url, ...(server?.username === undefined ? {} : { username: server.username }), ...(password === undefined ? {} : { password }) },
+    protectedNames: [...new Set([...(options.secretNames ?? []), ...environments])],
+  }
+}
+
+export interface MachinesRuntime {
+  readonly manager: Manager
+  readonly worker: WorkerSource
+}
+
+/**
+ * The manager and the worker file it hands out, built from the configuration. Reused by the door and the CLI lanes; each
+ * call builds a new one. Throws a MachinesError (`config`, `worker`) when the configuration or the worker is unusable.
+ */
+export async function openMachines(options: MachinesOptions): Promise<MachinesRuntime> {
+  const config = machinesConfigOf(options.config)
+  const redact = options.redact ?? ((text: string) => text)
+  const bundled = options.bundledWorker ?? MACHINE_WORKER
+  const stateDir = options.stateDir ?? machinesStateDir()
+  const worker = await resolveWorkerSource(config.worker, { bundled, root: options.configDir, stateDir })
+  const server = options.server?.()
+  const build = options.manager ?? defaultManager
+  const credential = options.credential ?? storedSecret
+  const manager = build({ config, root: options.configDir, workerPath: worker.path, server, stateDir, redact, credential })
+  return { manager, worker }
+}
+
+/**
+ * Notice about the retired machines file: once per process, and only while the file is still in the config folder.
+ * Returns true when it logged the notice.
+ */
+let legacyNoticed = false
+export function noticeLegacyMachinesFile(
+  configDir: string,
+  exists: (file: string) => boolean = existsSync,
+  log: (message: string) => void = (message) => pluginLog("warn", message),
+): boolean {
+  if (legacyNoticed) return false
+  const file = join(configDir, "apex-machines.json")
+  if (!exists(file)) return false
+  legacyNoticed = true
+  log(legacyMachinesFileNotice(file))
+  return true
+}
+
+/** The environments the configuration names: the prompt line shows the agents only when there is one. */
+export function environmentCounter(config: unknown): () => number {
+  let count = 0
+  try {
+    count = Object.keys(machinesConfigOf(config).environments ?? {}).length
+  } catch {
+    count = 0
+  }
+  return () => count
 }
 
 /** The line for one agent: the advisor gets its own; the helpers apex runs in the background get none. */
@@ -120,7 +245,7 @@ export function machineLineFor(agent: string): string | undefined {
 }
 
 type Args = Record<string, unknown>
-type ToolContext = { sessionID?: string; signal?: AbortSignal }
+type ToolContext = { sessionID?: string; agent?: string; signal?: AbortSignal }
 
 /** Stops waiting for `work` when `signal` aborts. The work itself is not cancelled: the library keeps its recorded state. */
 function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
@@ -157,17 +282,25 @@ export function register(ctx: Plugin.Context, options: MachinesOptions): Effect.
   return Effect.gen(function* () {
     // The skill exists whenever the module is on (core/skills.ts keeps it out of the rest); its tools need the flag too.
     const skill = loadPackagedSkills().find((entry) => entry.id === "apex-machines")
-    if (skill) yield* ctx.skill.transform((editor) => void editor.add(skill as never))
+    if (skill)
+      yield* ctx.skill.transform((editor) => {
+        // Not over a skill of the same id: the person's own (or OpenCode's) wins, see core/skills.ts.
+        if (!editor.get(skill.id)) editor.add(skill as never)
+      })
     const redact = options.redact ?? ((text: string) => text)
     const speak = options.speak ?? ((_sessionID, body) => body())
     const directory = options.directory ?? ctx.location.directory
-    const build = options.manager ?? defaultManager
-    let manager: Manager | undefined
-    const getManager = (): Manager => {
-      if (!existsSync(options.configFile)) {
-        throw new MachinesError("config", `no machines file at ${options.configFile}; copy machines/example.json from the apex package there and edit it`)
-      }
-      manager ??= build(options.configFile, options.workerPath, redact, options.server?.(), options.stateDir ?? machinesStateDir())
+    noticeLegacyMachinesFile(options.configDir)
+    // Built on first use, and built again after a failure (a worker that was not there yet, a locked store).
+    let manager: Promise<Manager> | undefined
+    const getManager = (): Promise<Manager> => {
+      manager ??= openMachines({ ...options, redact }).then(
+        (runtime) => runtime.manager,
+        (error: unknown) => {
+          manager = undefined
+          throw error
+        },
+      )
       return manager
     }
 
@@ -179,13 +312,26 @@ export function register(ctx: Plugin.Context, options: MachinesOptions): Effect.
       }
     }
 
-    const rows = async () => (await getManager().list()).map((row) => machineRow(row, redact))
+    const rows = async () => (await (await getManager()).list()).map((row) => machineRow(row, redact))
+    const door = options.door ?? daemonDoor(options.version, ctx.location?.directory ?? process.cwd())
+    const doorSettings = doorSettingsOf(options.config)
+    const doorRow = (view: DoorView) => ({
+      state: view.state,
+      port: view.port,
+      publicUrl: redact(view.publicUrl ?? view.route ?? ""),
+      restarts: view.restarts,
+      lastError: view.lastError === null ? null : redact(view.lastError),
+      open: doorSettings.open,
+      fixed: doorSettings.fixed,
+    })
 
     const tool = (definition: {
       name: string
       description: string
       properties: Record<string, unknown>
       required?: string[]
+      /** The tool changes a machine: the windows that show the panel are told (core/machines-rpc.ts). */
+      changes?: boolean
       run: (args: Args, toolCtx: ToolContext) => Promise<unknown>
     }) =>
       ctx.tool.transform((editor) => {
@@ -200,7 +346,11 @@ export function register(ctx: Plugin.Context, options: MachinesOptions): Effect.
           },
           output: TOOL_OUTPUT_SCHEMA,
           execute: (raw: unknown, toolCtx: ToolContext) =>
-            Effect.promise(async () => ({ output: await run(() => definition.run((raw ?? {}) as Args, toolCtx ?? {})) })),
+            Effect.promise(async () => {
+              const output = await run(() => definition.run((raw ?? {}) as Args, toolCtx ?? {}))
+              if (definition.changes === true) desk.changed()
+              return { output }
+            }),
         } as never)
       })
 
@@ -213,9 +363,28 @@ export function register(ctx: Plugin.Context, options: MachinesOptions): Effect.
     // The flag as far as it is known. Only "on" lets the hook act.
     let flag: HostFlagState | undefined
 
+    // The panel's access (core/machines-rpc.ts): listed and acted on only while the flag is known to be on. Detached when
+    // the plugin closes, so a reload never leaves a port of the old instance behind.
+    const desk = machinesDesk(directory)
+    const port: MachinesPort = {
+      ready: () => flag === "on",
+      snapshot: async () => (await getManager()).snapshot(),
+      run: async (action, name) => {
+        const current = await getManager()
+        if (action === "up") return current.up(name)
+        if (action === "suspend") return current.suspend(name)
+        if (action === "update") return current.updateWorker(name)
+        return current.destroy(name)
+      },
+      confirmDestroy: options.confirmDestroy,
+      redact,
+    }
+    const detach = desk.attach(port)
+    yield* Effect.addFinalizer(() => Effect.sync(detach))
+
     // The prompt line: pushed at the end of the system parts, like <env-secrets>. Evaluated on every call: the file is
     // read again when its mtime changes, so a first environment added later shows up without a restart.
-    const environments = environmentCounter(options.configFile)
+    const environments = environmentCounter(options.config)
     if (typeof ctx.session?.hook === "function") {
       yield* ctx.session.hook("context", (event) =>
         Effect.sync(() => {
@@ -238,11 +407,17 @@ export function register(ctx: Plugin.Context, options: MachinesOptions): Effect.
       yield* tool({
         name: "apex_machine_up",
         description: "Start a configured remote machine (creates it the first time) and wait until it is online. May cost money and can take minutes.",
-        properties: { name: { type: "string" }, rejoin: { type: "boolean", description: "Ask for a new join string (it expires after 5 minutes)" } },
+        properties: {
+          name: { type: "string" },
+          provider: { type: "string", description: "Provider for this start only (the one the machine was created with is kept)" },
+          rejoin: { type: "boolean", description: "Ask for a new join string (it expires after 5 minutes)" },
+        },
         required: ["name"],
+        changes: true,
         run: async (args, toolCtx) => {
           const name = nameArg(args)
-          const started = getManager().up(name, { rejoin: args.rejoin === true })
+          const provider = typeof args.provider === "string" && args.provider !== "" ? args.provider : undefined
+          const started = (await getManager()).up(name, { rejoin: args.rejoin === true, ...(provider === undefined ? {} : { provider }) })
           const result = await untilAborted(started, toolCtx.signal)
           return { ok: true, name: redact(result.name), provider: redact(result.provider), phase: result.phase }
         },
@@ -253,9 +428,10 @@ export function register(ctx: Plugin.Context, options: MachinesOptions): Effect.
         description: "Suspend a remote machine you are done with. Its disk is kept.",
         properties: { name: { type: "string" } },
         required: ["name"],
+        changes: true,
         run: async (args) => {
           const name = nameArg(args)
-          await getManager().suspend(name)
+          await (await getManager()).suspend(name)
           return { ok: true, name, phase: "suspended" }
         },
       })
@@ -265,9 +441,10 @@ export function register(ctx: Plugin.Context, options: MachinesOptions): Effect.
         description: "Destroy a remote machine and its disk. Only when the person asked for it; the person is asked to confirm.",
         properties: { name: { type: "string" } },
         required: ["name"],
+        changes: true,
         run: async (args, toolCtx) => {
           const name = nameArg(args)
-          const row = (await getManager().list()).find((item) => item.name === name)
+          const row = (await (await getManager()).list()).find((item) => item.name === name)
           if (!row || row.phase === "configured") return { ok: false, code: "not-found", message: `no machine named ${name} exists` }
           if (options.confirmDestroy) {
             // The question goes to the root session: a subagent's session is not shown in any window, so it would time out.
@@ -289,12 +466,79 @@ export function register(ctx: Plugin.Context, options: MachinesOptions): Effect.
               return { ok: false, code: "not-confirmed", message: redact(speak(sessionID, () => say("notDestroyed", { name }))) }
             }
           }
-          await getManager().destroy(name)
+          await (await getManager()).destroy(name)
           return { ok: true, name, action: "destroyed" }
         },
       })
 
+      yield* tool({
+        name: "apex_machine_update",
+        description: "Update a machine's worker to a version (default: the one OpenCode recommends), or every online machine with all: true. Answers the state (downloading, draining, restarting, up-to-date). Build only.",
+        properties: {
+          name: { type: "string" },
+          all: { type: "boolean", description: "Every online machine instead of one name" },
+          version: { type: "string", description: "major.minor.patch" },
+          force: { type: "boolean", description: "Stop running commands and port forwards instead of waiting for them" },
+        },
+        changes: true,
+        run: async (args, toolCtx) => {
+          const version = typeof args.version === "string" && args.version !== "" ? args.version : undefined
+          const mode = args.force === true ? "force" : "drain"
+          const updateOne = async (name: string) => {
+            const answer = await (await getManager()).updateWorker(name, { ...(version === undefined ? {} : { version }), mode })
+            return { ok: true, name, version: answer.version, state: answer.state, ...(answer.state === "up-to-date" ? { message: `${name} already runs version ${answer.version}: nothing to do.` } : {}) }
+          }
+          if (args.all === true) {
+            if (args.name !== undefined) return { ok: false, code: "usage", message: "give a machine name or all: true, not both" }
+            const online = (await rows()).filter((row) => row.state === "online")
+            const results = []
+            for (const row of online) {
+              try {
+                results.push(await updateOne(row.name))
+              } catch (error) {
+                results.push({ ...(await machineFailure(error, redact)), name: row.name })
+              }
+            }
+            return { ok: results.every((item) => item.ok === true), updated: results.length, results, ...(online.length === 0 ? { message: "no online machine to update" } : {}) }
+          }
+          if (args.name === undefined || args.name === "") return { ok: false, code: "usage", message: "give a machine name or all: true" }
+          return updateOne(nameArg(args))
+        },
+      })
+
+      yield* tool({
+        name: "apex_machine_door",
+        description: "The provisioning door: it gives the worker and a join string to machines that cannot reach this computer. action: status (any agent), or start, stop, rotate (build only). start and rotate need machines.door.enabled in the person's config. Never answers the token: the person reads it with apex_cred_show (apex-machines-door).",
+        properties: { action: { type: "string", enum: ["status", "start", "stop", "rotate"] } },
+        required: ["action"],
+        run: async (args, toolCtx) => {
+          const action = String(args.action ?? "")
+          if (!["status", "start", "stop", "rotate"].includes(action)) return { ok: false, code: "usage", message: "action must be status, start, stop or rotate" }
+          if (action === "status") return { ok: true, ...doorRow(await door.status()) }
+          if (toolCtx.agent !== "build") return { ok: false, code: "not-allowed", message: "only the build agent starts, stops or rotates the door" }
+          if (action === "stop") return { ok: true, ...doorRow(await door.stop()) }
+          if (!doorSettings.enabled) return { ok: false, code: "door-off", message: redact(speak(toolCtx.sessionID, () => say("doorOff"))) }
+          const inputs = doorInputsOf({ config: options.config, configDir: options.configDir, stateDir: options.stateDir, bundledWorker: options.bundledWorker, server: options.server, secretNames: options.secretNames })
+          if (!inputs) return { ok: false, code: "no-server", message: "the door needs the OpenCode server address: set machines.server.url" }
+          const view = action === "start" ? await door.start(inputs) : await door.rotate()
+          return { ok: true, action, ...doorRow(view) }
+        },
+      })
+
       if (typeof ctx.tool.reload === "function") yield* ctx.tool.reload()
+
+      // The door starts with the plugin when the person turned it on. Never blocks the load: one log line on failure.
+      if (doorSettings.enabled) {
+        yield* Effect.promise(async () => {
+          try {
+            const inputs = doorInputsOf({ config: options.config, configDir: options.configDir, stateDir: options.stateDir, bundledWorker: options.bundledWorker, server: options.server, secretNames: options.secretNames })
+            if (!inputs) return pluginLog("warn", "[apex] machines: the door did not start: no OpenCode server address (set machines.server.url)")
+            await door.ensure(inputs)
+          } catch (error) {
+            pluginLog("warn", `[apex] machines: the door did not start: ${redact(error instanceof Error ? error.message : String(error))}`)
+          }
+        })
+      }
     })
 
     // Asks the flag in the background, without holding the plugin's load: "unknown" is asked again, a definite answer ends it.

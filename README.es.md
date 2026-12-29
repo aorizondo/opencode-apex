@@ -88,7 +88,7 @@ Para volver de golpe al comportamiento de 2.4, mira [MIGRATION-2.5.md](docs/MIGR
 
 ## Requisitos
 
-- OpenCode V2, **2.6.0 o posterior**. Una función que la versión no tiene se apaga sola con una línea en el registro; el resto sigue funcionando. No carga en OpenCode V1. Detalles: [COMPAT.md](docs/COMPAT.md).
+- OpenCode V2, **2.7.0 o posterior**. Una versión anterior recibe un aviso y no está soportada. Una función que la versión no tiene se apaga sola con una línea en el registro; el resto sigue funcionando. No carga en OpenCode V1. Detalles: [COMPAT.md](docs/COMPAT.md).
 - Las ventanas de escritorio (página de ajustes, panel del plan, diálogo de credenciales, voz) necesitan **2.6.4 o posterior**. La terminal y las partes del servidor, no.
 - Nada más: OpenCode instala apex y sus dependencias.
 
@@ -98,7 +98,7 @@ Para volver de golpe al comportamiento de 2.4, mira [MIGRATION-2.5.md](docs/MIGR
 - Lo que sale de tu máquina va adonde ya envías datos: tus proveedores de modelos, a través de OpenCode. El asesor de permisos envía el comando y la actividad reciente de la sesión al modelo del asesor, y la revisión diaria envía texto de las transcripciones al modelo del bibliotecario. Ambos usan tus proveedores de OpenCode, y el texto se redacta antes.
 - La voz envía audio o texto al proveedor que elijas, y solo después de que elijas uno. Una URL pública, un repositorio git para la memoria y la descarga de un modelo existen solo si los creas o los activas, y la descarga pregunta antes.
 - Pregunta antes de: credenciales (un diálogo o un formulario en tu teléfono), comandos destructivos, los ajustes de un repositorio y todo lo que el asesor no permite.
-- Nunca guarda un secreto en texto plano salvo que actives `cred.env.mirror`, nunca lee `~/.claude` salvo para importar memorias (solo lectura) y nunca abre una URL pública por su cuenta.
+- Nunca guarda un secreto en texto plano (`cred.env.mirror` queda retirado en 2.5: OpenCode 2.7.0 quitó los secretos de entorno que alimentaba), nunca lee `~/.claude` salvo para importar memorias (solo lectura) y nunca abre una URL pública por su cuenta.
 - La redacción se basa en patrones: detecta los secretos que conoce. Lee [SECURITY.md](SECURITY.md) para saber qué cubre cada protección y qué no, y cómo informar de un problema.
 
 ## Los primeros cinco minutos

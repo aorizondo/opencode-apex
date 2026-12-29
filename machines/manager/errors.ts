@@ -15,6 +15,10 @@ export type MachinesErrorCode =
   | "server"
   | "offline-timeout"
   | "incompatible"
+  | "worker"
+  | "invalid-version"
+  | "refused"
+  | "offline"
 
 export class MachinesError extends Error {
   constructor(

@@ -8,6 +8,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { WORKER_VERSION } from "../machines/worker/version"
 
 const WORKER = path.resolve(import.meta.dir, "../machines/worker/main.ts")
 
@@ -24,9 +25,9 @@ class PipeHome {
   private req = 0
   readonly child: ChildProcess
 
-  constructor(home: string) {
+  constructor(home: string, extra: Record<string, string> = {}) {
     this.child = spawn(process.execPath, [WORKER, "stdio"], {
-      env: { ...process.env, HOME: home },
+      env: { ...process.env, HOME: home, ...extra },
       stdio: ["pipe", "pipe", "inherit"],
     })
     this.child.stdout!.on("data", (chunk: Buffer) => {
@@ -247,7 +248,7 @@ describe("the worker's own commands", () => {
     const help = spawnSync(process.execPath, [WORKER, "--help"], { encoding: "utf8" })
     expect(help.status).toBe(0)
     expect(help.stdout.split("\n")[0]).toBe(
-      "Unofficial: not affiliated with or supported by OpenCode. Implements the machine link protocol 3 of OpenCode 2.6.",
+      "Unofficial: not affiliated with or supported by OpenCode. Implements the machine link protocol 3.",
     )
   })
 
@@ -314,6 +315,33 @@ describe("the worker's own commands", () => {
     }
   })
 
+  test("the worker's own settings are not in the environment of a command it starts; a value the home sends is", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "apex-machines-settings-"))
+    const join = joinString(randomBytes(32), randomBytes(32))
+    const worker = new PipeHome(dir, {
+      APEX_MACHINE_UPDATE_TOKEN: "own-token-1f3a",
+      APEX_MACHINE_UPDATE_URL: "https://door.example.test/worker.json?token=own-url-7b2c",
+      APEX_MACHINE_JOIN: join,
+      REE_UPDATE_TOKEN: "ree-token-9d4e",
+      PLAIN_TEST_VALUE: "plain-5a6b",
+    })
+    try {
+      // The first message is the hello.
+      expect(await worker.next()).toMatchObject({ type: "hello" })
+      worker.send({ type: "start", id: "s1", argv: ["env"], cwd: "~", env: { APEX_MACHINE_HOME_CHOICE: "kept" }, stdin: false })
+      const printed = output(await worker.untilExit("s1"))
+      expect(printed.includes("PLAIN_TEST_VALUE=plain-5a6b")).toBe(true)
+      expect(printed.includes("APEX_MACHINE_HOME_CHOICE=kept")).toBe(true)
+      for (const secret of ["own-token-1f3a", "own-url-7b2c", "door.example.test", "ree-token-9d4e", join])
+        expect(printed.includes(secret)).toBe(false)
+      for (const name of ["APEX_MACHINE_UPDATE_TOKEN=", "APEX_MACHINE_UPDATE_URL=", "APEX_MACHINE_JOIN=", "REE_UPDATE_TOKEN="])
+        expect(printed.includes(name)).toBe(false)
+    } finally {
+      worker.child.kill("SIGKILL")
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test("a message that expects an answer and is unknown gets an error reply", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "apex-machines-unknown-"))
     const pipe = new PipeHome(dir)
@@ -343,6 +371,50 @@ describe("the worker's own commands", () => {
       expect(stderr).toContain("speaks protocol 3")
     } finally {
       child.kill("SIGKILL")
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("without a global WebSocket, join, up and run exit with code 2 and say so; version and help still work", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "apex-machines-nows-"))
+    // Removes the global WebSocket before the worker starts: the runtime then has none, as Node 20 has none.
+    const preload = path.join(dir, "no-websocket.cjs")
+    fs.writeFileSync(preload, "delete globalThis.WebSocket\n")
+    const bundle = path.join(dir, "worker.mjs")
+    try {
+      const built = spawnSync(process.execPath, ["build", WORKER, "--target=node", "--outfile", bundle], { encoding: "utf8" })
+      expect(built.status).toBe(0)
+      const under = (args: string[], input?: string) =>
+        spawnSync("node", ["-r", preload, bundle, ...args], { encoding: "utf8", input, env: { ...process.env, HOME: dir } })
+      const check = spawnSync("node", ["-r", preload, "-e", "process.stdout.write(typeof WebSocket)"], { encoding: "utf8" })
+      expect(check.stdout).toBe("undefined")
+      const run = under(["run", "--state", dir])
+      expect(run.status).toBe(2)
+      expect(run.stderr).toContain("needs a global WebSocket, which Node 22 or newer and Bun have; this runtime is v")
+      expect(run.stderr).toContain("Run the worker with Node 22 or newer, or Bun.")
+      const join = under(["join", "-", "--state", dir], joinString(randomBytes(32), randomBytes(32)))
+      expect(join.status).toBe(2)
+      expect(fs.existsSync(path.join(dir, "state.json"))).toBe(false)
+      const up = under(["up", "--state", dir])
+      expect(up.status).toBe(2)
+      expect(under(["version"]).stdout.trim()).toBe(WORKER_VERSION)
+      expect(under(["--help"]).status).toBe(0)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("the source under Bun without a global WebSocket: run exits with code 2, version works", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "apex-machines-nows-src-"))
+    const preload = path.join(dir, "no-websocket.ts")
+    fs.writeFileSync(preload, "delete (globalThis as { WebSocket?: unknown }).WebSocket\n")
+    try {
+      const run = spawnSync(process.execPath, ["--preload", preload, WORKER, "run", "--state", dir], { encoding: "utf8", env: { ...process.env, HOME: dir } })
+      expect(run.status).toBe(2)
+      expect(run.stderr).toContain("needs a global WebSocket")
+      const version = spawnSync(process.execPath, ["--preload", preload, WORKER, "version"], { encoding: "utf8" })
+      expect(version.stdout.trim()).toBe(WORKER_VERSION)
+    } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
   })

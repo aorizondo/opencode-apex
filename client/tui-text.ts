@@ -70,6 +70,17 @@ export const EN = {
   "settings.filterHelp": "Every word must match a setting's title, help, name, group or choices. Leave it empty to clear the filter.",
   "settings.experimental": "The settings page is experimental. Set workbench.enabled to true in the apex options to open it.",
   "settings.noAnswer": "The apex server did not answer. Try again in a moment.",
+
+  // Machines (client/tui-machines.tsx; the shared words are in gui/machines-text.ts)
+  "cmd.machines": "apex: machines",
+  "machines.title": "apex · machines (experimental)",
+  "machines.hint": "↑↓ move · u up · s suspend · w update worker · d destroy · r refresh · esc back",
+  "machines.off": "Machines are off. Turn on modules.machines in the apex settings: they are experimental.",
+  "machines.loading": "Loading the machines…",
+  "machines.none": "No machine is configured. Add environments under machines in the apex settings.",
+  "machines.noAnswer": "The apex server did not answer. Try again in a moment.",
+  "machines.move": "Move the selection",
+  "machines.notAllowed": "This machine cannot do that now.",
 }
 
 export const ES: Record<keyof typeof EN, string> = {
@@ -132,6 +143,17 @@ export const ES: Record<keyof typeof EN, string> = {
   "settings.filterHelp": "Cada palabra debe coincidir con el título, la ayuda, el nombre, el grupo o las opciones de un ajuste. Déjalo vacío para quitar el filtro.",
   "settings.experimental": "La página de ajustes es experimental. Pon workbench.enabled en true en las opciones de apex para abrirla.",
   "settings.noAnswer": "El servidor de apex no respondió. Inténtalo de nuevo en un momento.",
+
+  // Máquinas (client/tui-machines.tsx; las palabras compartidas están en gui/machines-text.ts)
+  "cmd.machines": "apex: máquinas",
+  "machines.title": "apex · máquinas (experimental)",
+  "machines.hint": "↑↓ mover · u arrancar · s suspender · w actualizar worker · d destruir · r actualizar · esc volver",
+  "machines.off": "Las máquinas están apagadas. Pon modules.machines en true en los ajustes de apex: son experimentales.",
+  "machines.loading": "Cargando las máquinas…",
+  "machines.none": "No hay ninguna máquina configurada. Añade entornos bajo machines en los ajustes de apex.",
+  "machines.noAnswer": "El servidor de apex no respondió. Inténtalo de nuevo en un momento.",
+  "machines.move": "Mover la selección",
+  "machines.notAllowed": "Esta máquina no admite eso ahora.",
 }
 
 /** The language of this terminal: Spanish for es*, English for everything else. */

@@ -127,7 +127,7 @@ export interface CredConfig {
   mobile: CredMobileConfig
   /**
    * 2.4.14, both opt-in. `inject`: entries with an `apex:env` field go into the agent's shell commands (core/env-inject.ts).
-   * `mirror`: the same entries are kept in step with OpenCode's `env_secret` table, which is PLAIN TEXT (core/env-mirror.ts).
+   * `mirror`: retired in 2.5 (OpenCode 2.7.0 removed its env_secret table). Accepted, read by nothing (legacyWarnings).
    */
   env?: {
     inject: boolean
@@ -315,7 +315,7 @@ const credConfigSchema = z.object({
     .object({
       // Put those entries into the environment of the agent's shell commands (names in the prompt, values hidden).
       inject: z.boolean().default(true),
-      // Keep those entries and OpenCode's `env_secret` table in step. The table is PLAIN TEXT in OpenCode's database.
+      // 2.5: retired. OpenCode 2.7.0 removed its env_secret table, so nothing reads this; accepted so old configs load.
       mirror: z.boolean().default(false),
       // 2.4.43: commands on another machine get nothing unless the machine is listed here ("*" for all its variables).
       machines: z.record(z.string(), z.union([z.literal("*"), z.array(z.string())])).default(() => ({})),
@@ -1216,9 +1216,64 @@ const voiceConfigSchema = z.object({
 
 
 // Experimental machines module (docs/MACHINES.md). Global or personal config only (SENSITIVE_CONFIG_PATHS).
+// The whole lifecycle lives here: the server, the providers, the environments, the worker and the door. apex-machines.json
+// is no longer read (machines.configFile is retired, RETIRED_CONFIG_KEYS).
+const machineActionSchema = z.union([
+  z.object({ exec: z.array(z.string()).min(1) }).passthrough(),
+  z.object({ http: z.object({ url: z.string().min(1) }).passthrough() }).passthrough(),
+])
+const machineStepsSchema = z.union([machineActionSchema, z.array(machineActionSchema)])
+const machineProviderSchema = z.object({
+  // Values under {{vars.<key>}} in every environment of this provider.
+  vars: z.record(z.string(), z.unknown()).optional(),
+  create: machineStepsSchema.optional(),
+  connect: machineStepsSchema.optional(),
+  suspend: machineStepsSchema.optional(),
+  destroy: machineStepsSchema.optional(),
+  // How long `connect` waits for the server to report the machine online.
+  onlineTimeoutMs: z.number().int().positive().optional(),
+})
+const machinesServerSchema = z.object({
+  // The OpenCode server's HTTP address. Unset: the address apex already has.
+  url: z.string().url().optional(),
+  // A literal, { "env": "NAME" }, { "file": "PATH" } or { "cred": "STORED-NAME" } (a credential of apex's store).
+  password: z
+    .union([z.string().min(1), z.object({ env: z.string().min(1) }), z.object({ file: z.string().min(1) }), z.object({ cred: z.string().min(1) })])
+    .optional(),
+  // The WebSocket address a worker dials, when it differs from url (a tunnel, a public hostname).
+  linkUrl: z.string().url().optional(),
+})
+const machinesWorkerSchema = z.union([
+  // A worker file on this computer (relative paths start from the OpenCode config folder).
+  z.object({ path: z.string().min(1) }),
+  // A worker downloaded once and used only when its SHA-256 matches.
+  z.object({ url: z.string().url(), sha256: z.string().regex(/^[0-9a-fA-F]{64}$/), version: z.string().min(1).optional() }),
+])
+// The door serves the worker and the join string to machines that cannot reach this computer (docs/MACHINES.md).
+const machinesDoorSchema = z.object({
+  enabled: z.boolean().default(false),
+  host: z.string().min(1).optional(),
+  port: z.number().int().min(1).max(65535).optional(),
+  publicUrl: z.string().url().optional(),
+  // Open: any host that knows the door's address may join without a token (a warning; fixed names are refused while it is on).
+  open: z.boolean().default(false),
+  // Which machines the door may give a join string to: "names" (only fixedNames), "any", or "off" (none fixed).
+  // Never a machine that receives secrets (cred.env.machines) or one a provider manages (environments).
+  fixed: z.enum(["names", "any", "off"]).default("names"),
+  fixedNames: z.array(z.string()).default(() => []),
+  tokenInQuery: z.boolean().default(true),
+})
 const machinesConfigSchema = z.object({
-  // Machines file; unset: <OpenCode config folder>/apex-machines.json.
+  // 2.5: retired. apex-machines.json is no longer read; accepted so old configs load (RETIRED_CONFIG_KEYS, legacyWarnings).
   configFile: z.string().default(""),
+  server: machinesServerSchema.default(() => ({})),
+  // Provider name -> its four steps (create, connect, suspend, destroy) and options. See machines/manager.
+  providers: z.record(z.string(), machineProviderSchema).default(() => ({})),
+  // Machine name -> its provider and variables.
+  environments: z.record(z.string(), z.object({ provider: z.string().min(1), vars: z.record(z.string(), z.unknown()).optional() })).default(() => ({})),
+  // Unset: the worker bundled with apex.
+  worker: machinesWorkerSchema.optional(),
+  door: machinesDoorSchema.default(() => machinesDoorSchema.parse({})),
   // Ask the person before a machine is destroyed (its disk is deleted).
   confirmDestroy: z.boolean().default(true),
 })
@@ -1767,7 +1822,7 @@ export const SENSITIVE_CONFIG_PATHS: readonly string[] = [
   "voice.call.silenceSeconds",
   "voice.call.workMinutes",
   "usage.dbPath",
-  // Experimental machines (docs/MACHINES.md): a repository must not turn them on, move the machines file or skip the destroy question.
+  // Experimental machines (docs/MACHINES.md): a repository must not turn them on, set their providers or door, or skip the destroy question.
   "modules.machines",
   "machines",
   // Recall embeddings: a mode change starts a local download (runtime ~138 MB plus a ~130 MB model), so only the
@@ -2438,6 +2493,7 @@ export const RETIRED_CONFIG_KEYS: readonly string[] = [
   ...RETIRED_TTS_KEYS.map((key) => `voice.tts.${key}`),
   "voice.tts.engine",
   "voice.maxSeconds",
+  "cred.env.mirror",
   "cred.mobile.allowTyped",
   "cred.llm",
   "advisor.hints.manyCallsThreshold",
@@ -2454,6 +2510,8 @@ export const RETIRED_CONFIG_KEYS: readonly string[] = [
   "extras.credentialUse",
   "modules.hexTuning",
   "hexTuning",
+  // 2.5: the machines file is no longer read; its server, providers and environments live under `machines`.
+  "machines.configFile",
 ]
 
 /** Retired keys with nothing to say but that they do nothing (2.4.42): one warning names the ones that are written. */
@@ -2534,6 +2592,15 @@ function legacyWarnings(merged: Record<string, unknown>): string[] {
   const hints = (merged.advisor as { hints?: Record<string, unknown> } | undefined)?.hints
   if (hints?.manyCallsThreshold !== undefined) {
     warnings.push(`[apex] "advisor.hints.manyCallsThreshold" is deprecated and ignored (2.2); it will be removed in 3.0`)
+  }
+  // 2.5: OpenCode 2.7.0 removed env secrets (its env_secret table and flag), so there is nothing to mirror into. Accepted, ignored.
+  const env = (merged.cred as { env?: Record<string, unknown> } | undefined)?.env
+  if (env?.mirror !== undefined) {
+    warnings.push(`[apex] "cred.env.mirror" is retired (2.5) and ignored: OpenCode 2.7.0 removed its env_secret table, so there is nothing to mirror into. You can remove the key.`)
+  }
+  // 2.5: apex-machines.json is no longer read. Its content moves under `machines` in this config (docs/MACHINES.md).
+  if ((merged.machines as { configFile?: unknown } | undefined)?.configFile !== undefined) {
+    warnings.push(`[apex] "machines.configFile" is retired (2.5) and ignored: apex no longer reads the machines file. Move its server, providers and environments under "machines" in your global config (docs/MACHINES.md).`)
   }
   // 2.4: typing a secret on the phone is gone (the secret only travels on the secure page). Accepted, ignored.
   const mobile = (merged.cred as { mobile?: Record<string, unknown> } | undefined)?.mobile

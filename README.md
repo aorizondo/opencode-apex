@@ -86,7 +86,7 @@ To go back to the 2.4 behaviour of everything at once, see [MIGRATION-2.5.md](do
 
 ## Requirements
 
-- OpenCode V2, **2.6.0 or later**. A feature the version lacks turns itself off with one log line; the rest keeps working. It does not load in OpenCode V1. Details: [COMPAT.md](docs/COMPAT.md).
+- OpenCode V2, **2.7.0 or later**. An older version gets one warning and is not supported. A feature the version lacks turns itself off with one log line; the rest keeps working. It does not load in OpenCode V1. Details: [COMPAT.md](docs/COMPAT.md).
 - The Desktop windows (settings page, plan panel, credential dialog, voice) need **2.6.4 or later**. The terminal and the server parts do not.
 - Nothing else: OpenCode installs apex and its dependencies itself.
 
@@ -96,7 +96,7 @@ To go back to the 2.4 behaviour of everything at once, see [MIGRATION-2.5.md](do
 - What leaves your machine goes where you already send data: your model providers, through OpenCode. The permission advisor sends the command and the recent activity of the session to the advisor model, and the daily review sends transcript text to the librarian model. Both use your OpenCode providers, and the text is redacted first.
 - Voice sends audio or text to the provider you choose, and only after you choose one. A public URL, a git repository for memory and a model download exist only if you create or turn them on, and the download asks first.
 - It asks first for: credentials (a dialog or a form on your phone), destructive commands, a repository's settings, and everything the advisor does not allow.
-- It never stores a secret in plain text unless you turn on `cred.env.mirror`, never reads `~/.claude` except to import memories (read only), and never opens a public URL on its own.
+- It never stores a secret in plain text (`cred.env.mirror` is retired in 2.5: OpenCode 2.7.0 removed the env secrets it fed), never reads `~/.claude` except to import memories (read only), and never opens a public URL on its own.
 - Redaction is pattern based: it catches the secrets it knows. Read [SECURITY.md](SECURITY.md) for what each protection covers and does not, and how to report a problem.
 
 ## The first five minutes

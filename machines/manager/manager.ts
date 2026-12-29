@@ -17,6 +17,7 @@ import path from "node:path"
 import { acquireLock } from "../../core/grants-io"
 import { DEFAULT_STEP_TIMEOUT_MS, runCommand, runSteps, type Action, type Binding, type ExecRunner, type Steps, type Vars } from "./actions"
 import { MachinesError } from "./errors"
+import type { WorkerConfig } from "./worker-source"
 
 export interface Provider {
   readonly create?: Steps
@@ -33,14 +34,16 @@ export interface ServerSettings {
   /** The OpenCode server's HTTP address, as this manager reaches it. */
   readonly url?: string
   readonly username?: string
-  /** The server password: a literal, or in a configuration file `{ "env": "NAME" }` or `{ "file": "path" }`. */
-  readonly password?: string | { readonly env: string } | { readonly file: string }
+  /** The server password: a literal, `{ "env": "NAME" }`, `{ "file": "path" }`, or `{ "cred": "NAME" }` (a stored credential). */
+  readonly password?: string | { readonly env: string } | { readonly file: string } | { readonly cred: string }
   /** The WebSocket address a worker dials, when it differs from `url` (a tunnel, a public hostname). Wins over the default. */
   readonly linkUrl?: string
 }
 
 export interface MachinesConfig {
-  /** Optional: `createManager` supplies the server when the file does not name one. */
+  /** Which worker file a machine receives (machines/manager/worker-source.ts). Unset: the bundled one. */
+  readonly worker?: WorkerConfig
+  /** Optional: `createManager` supplies the server when the configuration does not name one. */
   readonly server?: ServerSettings
   readonly providers: Readonly<Record<string, Provider>>
   readonly environments?: Readonly<
@@ -83,7 +86,24 @@ interface Recovery {
 
 export interface MachineInfo {
   readonly id: string
-  readonly status: { readonly type: "unpaired" | "offline" | "online" | "incompatible" }
+  readonly status: {
+    readonly type: "unpaired" | "offline" | "online" | "incompatible"
+    /** The worker's version. Meaningful only while `type` is "online"; not a secret. */
+    readonly version?: string
+  }
+}
+
+/** What the panel and the CLI may show: no binding values, no join strings, no password. */
+export interface MachineSnapshot {
+  readonly name: string
+  readonly provider: string
+  readonly phase: Phase | "unrecorded" | "configured"
+  /** Whether the server reports the machine online. Undefined when the server could not be asked. */
+  readonly online?: boolean
+  /** The keys of the binding, never their values. */
+  readonly bindingKeys: string[]
+  /** The worker's version as the server reports it, when it does. */
+  readonly workerVersion?: string
 }
 
 export interface EnvironmentRow {
@@ -113,7 +133,7 @@ export interface UpResult {
 
 export interface ManagerOptions {
   readonly config: MachinesConfig
-  /** The directory relative paths in the configuration start from. `{{root}}` in a template is this. */
+  /** The directory relative paths in the configuration start from: the OpenCode config folder. `{{root}}` in a template is this. */
   readonly root: string
   /** The absolute path of the built worker. `{{workerPath}}` in a template is this, so a provider can copy it to a host. */
   readonly workerPath: string
@@ -128,6 +148,8 @@ export interface ManagerOptions {
   readonly clock?: () => number
   /** Applied to every text that leaves the library in an error, after the secret values are removed. */
   readonly redact?: (text: string) => string
+  /** Resolves `{{cred.NAME}}` and `{ "cred": "NAME" }` to a stored secret. Undefined: not there or locked. Never opens a dialog. */
+  readonly credential?: (name: string) => string | undefined
   /** Progress lines. Silent by default: the library writes nothing to the console. */
   readonly logger?: (message: string) => void
   /** Runs `run` while holding the lock of `file`, and throws when it cannot be held. Default: a lock file next to it. */
@@ -139,13 +161,38 @@ export interface ManagerOptions {
 }
 
 export interface Manager {
-  /** Every environment this manager knows, with what the server says of its machine, and the recovery files. */
+  /** Every environment this manager knows, with what the server says of its machine, and the recovery files. Values included: not for a model. */
   list(): Promise<EnvironmentRow[]>
+  /** The read-only view for a panel or the CLI: no binding values, no join strings. `online` is undefined when the server cannot be asked. */
+  snapshot(): Promise<MachineSnapshot[]>
+  /** Creates (or, with `replace`, replaces) the invite of `name` on the server: the join string a worker takes to join. */
+  invite(name: string, replace: boolean): Promise<string>
   /** Brings `name` up: creates it on first use (or again, when its create did not finish), connects it, and waits until the server sees it online. */
   up(name: string, options?: { readonly provider?: string; readonly rejoin?: boolean }): Promise<UpResult>
   suspend(name: string): Promise<void>
   /** Releases the machine. When a step fails, the entry stays with its binding, so the call can be repeated. */
   destroy(name: string): Promise<void>
+  /**
+   * Asks the worker of `name` to update itself (OpenCode's update route). Throws a MachinesError: `invalid-version` (400),
+   * `refused` (409: the worker refuses), `offline` (503: offline or no answer), `not-found` (404), `server` (other).
+   */
+  updateWorker(name: string, options?: WorkerUpdateOptions): Promise<WorkerUpdate>
+}
+
+export interface WorkerUpdateOptions {
+  /** `major.minor.patch`. Unset: the version the server recommends. */
+  readonly version?: string
+  /** `drain` (the server's default) waits for running commands; `force` stops them. */
+  readonly mode?: "drain" | "force"
+}
+
+/** The worker's first answer. `up-to-date`: it already runs that version, nothing is done. */
+export interface WorkerUpdate {
+  readonly machine: string
+  readonly version: string
+  readonly state: "downloading" | "draining" | "restarting" | "up-to-date"
+  readonly runningProcesses?: number
+  readonly activeForwards?: number
 }
 
 const MACHINE_NAME = /^[a-z][a-z0-9-]{1,62}$/
@@ -196,17 +243,12 @@ export const checkMachineName = (name: string) => {
     )
 }
 
-export const loadMachinesConfig = (file: string): MachinesConfig => {
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(fs.readFileSync(file, "utf8"))
-  } catch (cause) {
-    throw new MachinesError("config", `cannot read ${file}: ${cause instanceof Error ? cause.message : String(cause)}`)
-  }
-  if (!isRecord(parsed)) throw new MachinesError("config", `${file}: the configuration must be an object`)
-  if (parsed.server !== undefined && !isRecord(parsed.server)) throw new MachinesError("config", `${file}: "server" must be an object`)
-  if (!isRecord(parsed.providers)) throw new MachinesError("config", `${file}: "providers" is required`)
-  return parsed as unknown as MachinesConfig
+/** The `machines` block of apex's configuration, checked for the shape the library reads (the schema checks the rest). */
+export const machinesConfigOf = (value: unknown): MachinesConfig => {
+  if (!isRecord(value)) throw new MachinesError("config", "the machines configuration must be an object")
+  if (value.server !== undefined && !isRecord(value.server)) throw new MachinesError("config", `"machines.server" must be an object`)
+  if (!isRecord(value.providers)) throw new MachinesError("config", `"machines.providers" is required`)
+  return value as unknown as MachinesConfig
 }
 
 const defaultLock = <T>(file: string, run: () => T): T => {
@@ -524,6 +566,7 @@ class MachineManager implements Manager {
       linkUrl: this.linkUrl(),
       env: this.env,
       vars: { ...provider.vars, ...this.options.config.environments?.[name]?.vars },
+      cred: this.options.credential,
       binding,
       ...(join === undefined ? {} : { join }),
     }
@@ -549,6 +592,11 @@ class MachineManager implements Manager {
   private password(): string | undefined {
     const password = this.server.password
     if (password === undefined || typeof password === "string") return password
+    if ("cred" in password) {
+      const value = this.options.credential?.(password.cred)
+      if (!value) throw new MachinesError("password", `the server password is the stored credential ${password.cred}, which is not available: unlock the credential store`)
+      return value
+    }
     if ("env" in password) {
       const value = this.env[password.env]
       if (!value) throw new MachinesError("password", `the server password is read from $${password.env}, which is not set`)
@@ -571,13 +619,16 @@ class MachineManager implements Manager {
     return this.redact(out)
   }
 
-  private async api<A>(method: string, route: string, body?: unknown, allow: ReadonlyArray<number> = []): Promise<A> {
+  /** One HTTP call to the OpenCode server, with the password as Basic auth. A network failure is a `server` error. */
+  private async call(method: string, route: string, body?: unknown): Promise<{ readonly status: number; readonly ok: boolean; readonly text: string }> {
     const password = this.password()
     const url = new URL(route, this.url)
     let response: Response
     try {
+      // The password goes to this address only: a redirect is not followed (it would send the password on).
       response = await this.fetchImpl(url, {
         method,
+        redirect: "manual",
         headers: {
           ...(password === undefined
             ? {}
@@ -595,23 +646,44 @@ class MachineManager implements Manager {
         `cannot reach the OpenCode server at ${url.origin}: ${this.safe(cause instanceof Error ? cause.message : String(cause))}`,
       )
     }
-    const text = await response.text()
-    if (allow.includes(response.status)) return undefined as A
-    if (!response.ok) {
-      const detail = (() => {
-        try {
-          const parsed: unknown = JSON.parse(text)
-          return isRecord(parsed) && typeof parsed.message === "string" ? parsed.message : text
-        } catch {
-          return text
-        }
-      })()
-      if (response.status === 403)
+    if (response.status >= 300 && response.status < 400 && response.status !== 304) {
+      const location = response.headers.get("location")
+      await response.body?.cancel().catch(() => undefined)
+      let target = ""
+      try {
+        if (location) target = ` to ${this.safe(new URL(location, url).href)}`
+      } catch {
+        target = ` to ${this.safe(location ?? "")}`
+      }
+      throw new MachinesError(
+        "server",
+        `the OpenCode server answered with a redirect${target}; set machines.server.url to the final address. The password was not sent to the redirect target.`,
+      )
+    }
+    return { status: response.status, ok: response.ok, text: await response.text() }
+  }
+
+  /** The `message` of an error body, or the body itself. Redacted by the caller's `safe`. */
+  private detailOf(text: string): string {
+    try {
+      const parsed: unknown = JSON.parse(text)
+      return isRecord(parsed) && typeof parsed.message === "string" ? parsed.message : text
+    } catch {
+      return text
+    }
+  }
+
+  private async api<A>(method: string, route: string, body?: unknown, allow: ReadonlyArray<number> = []): Promise<A> {
+    const { status, ok, text } = await this.call(method, route, body)
+    if (allow.includes(status)) return undefined as A
+    if (!ok) {
+      const detail = this.detailOf(text)
+      if (status === 403)
         throw new MachinesError(
           "server",
           `the OpenCode server refused: ${this.safe(detail)}. Machines are experimental: start it with OPENCODE_FLAGS=machines.`,
         )
-      throw new MachinesError("server", `the OpenCode server answered ${response.status} to ${method} ${route}: ${this.safe(detail)}`)
+      throw new MachinesError("server", `the OpenCode server answered ${status} to ${method} ${route}: ${this.safe(detail)}`)
     }
     return (text ? JSON.parse(text) : undefined) as A
   }
@@ -626,7 +698,7 @@ class MachineManager implements Manager {
     return link.href
   }
 
-  private async invite(name: string, replace: boolean) {
+  async invite(name: string, replace: boolean): Promise<string> {
     const invite = await this.api<{ data: { join: string; expires: number } }>("POST", "/api/experimental/machine", {
       name,
       reach: [{ type: "url", url: this.linkUrl() }],
@@ -714,9 +786,56 @@ class MachineManager implements Manager {
     })
   }
 
+  async updateWorker(name: string, options: WorkerUpdateOptions = {}): Promise<WorkerUpdate> {
+    checkMachineName(name)
+    const body = { ...(options.version === undefined ? {} : { version: options.version }), ...(options.mode === undefined ? {} : { mode: options.mode }) }
+    const { status, ok, text } = await this.call("POST", `/api/experimental/machine/${encodeURIComponent(name)}/update`, body)
+    if (ok) return (JSON.parse(text) as { data: WorkerUpdate }).data
+    const detail = this.safe(this.detailOf(text))
+    if (status === 400) throw new MachinesError("invalid-version", `the server refused the version: ${detail}`)
+    if (status === 409) throw new MachinesError("refused", `${name} refused the update: ${detail}`)
+    if (status === 503) throw new MachinesError("offline", `${name} is offline or did not answer the update: ${detail}`)
+    if (status === 404) throw new MachinesError("not-found", `${name} is not known to the server`)
+    if (status === 403) throw new MachinesError("server", `the OpenCode server refused: ${detail}. Machines are experimental: start it with OPENCODE_FLAGS=machines.`)
+    throw new MachinesError("server", `the OpenCode server answered ${status} to the update of ${name}: ${detail}`)
+  }
+
   async list(): Promise<EnvironmentRow[]> {
     this.ensureStateDir()
-    const machines = new Map((await this.machines()).map((machine) => [machine.id, machine.status.type]))
+    return this.rows(new Map((await this.machines()).map((machine) => [machine.id, machine.status.type])))
+  }
+
+  async snapshot(): Promise<MachineSnapshot[]> {
+    this.ensureStateDir()
+    let machines: Map<string, string> | undefined
+    let versions = new Map<string, string>()
+    try {
+      const list = await this.machines()
+      machines = new Map(list.map((machine) => [machine.id, machine.status.type]))
+      // The version is in the online status only (OpenCode's Machine.Info): an offline machine has none.
+      versions = new Map(
+        list.flatMap((machine) =>
+          machine.status.type === "online" && typeof machine.status.version === "string" ? [[machine.id, machine.status.version] as const] : [],
+        ),
+      )
+    } catch {
+      // The server cannot be asked: the state alone is shown, with online unknown.
+    }
+    return this.rows(machines ?? new Map()).map((row) => {
+      const workerVersion = versions.get(row.name)
+      return {
+        name: row.name,
+        provider: row.provider,
+        phase: row.phase,
+        ...(machines === undefined ? {} : { online: row.machine === "online" }),
+        ...(workerVersion === undefined ? {} : { workerVersion }),
+        bindingKeys: row.bindingKeys,
+      }
+    })
+  }
+
+  /** The rows of the state, the recovery files and the configured environments. `machines` maps a machine name to the server's word for it. */
+  private rows(machines: ReadonlyMap<string, string>): EnvironmentRow[] {
     const rows: EnvironmentRow[] = Object.entries(this.readState().environments).map(([name, entry]) => ({
       name,
       provider: entry.provider,

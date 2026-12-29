@@ -86,7 +86,7 @@ function fakeCtx(hasShell = true) {
 }
 const run = (e: any) => Effect.runPromise(e)
 
-async function scenario(opts: { unlocked?: boolean; protects?: boolean; flag?: "on" | "off" | "unknown" } = {}) {
+async function scenario(opts: { unlocked?: boolean; protects?: boolean } = {}) {
   const { ctx, hooks } = fakeCtx()
   const known: string[] = []
   const entries = [entry("svc", "SVC_TOKEN", "value-svc-0001"), entry("dangerous", "LD_PRELOAD", "value-evil-0002"), entry("short", "SHORT_ONE", "abc")]
@@ -94,7 +94,6 @@ async function scenario(opts: { unlocked?: boolean; protects?: boolean; flag?: "
     Effect.scoped(
       I.registerEnvInject(ctx, {
         source: { entries: () => entries, unlocked: () => opts.unlocked ?? true },
-        hostFlag: async () => opts.flag ?? "off",
         machinesFlag: async () => "off",
         machines: () => ({}),
         redactProtects: () => opts.protects ?? true,
@@ -152,13 +151,8 @@ console.log("the hooks: which shell gets the variables")
   check("redaction off (or warn mode): nothing injected", a.env.SVC_TOKEN === undefined && (await s.promptFor()) === "")
 }
 {
-  const s = await scenario({ flag: "on" })
-  const a = await s.agentCall("echo hi")
-  check("OpenCode's own env_secrets on: apex does not inject nor list", a.env.SVC_TOKEN === undefined && (await s.promptFor()) === "")
-}
-{
   const { ctx } = fakeCtx(false)
-  await run(Effect.scoped(I.registerEnvInject(ctx, { source: { entries: () => [], unlocked: () => true }, hostFlag: async () => "off", machinesFlag: async () => "off", machines: () => ({}), redactProtects: () => true })))
+  await run(Effect.scoped(I.registerEnvInject(ctx, { source: { entries: () => [], unlocked: () => true }, machinesFlag: async () => "off", machines: () => ({}), redactProtects: () => true })))
   check("a host without shell hooks: no throw", true)
 }
 
@@ -169,7 +163,7 @@ console.log("pairing with the call: slow permissions, denied calls, a command ch
   const known: string[] = []
   await run(Effect.scoped(I.registerEnvInject(ctx, {
     source: { entries: () => [entry("svc", "SVC_TOKEN", "value-svc-0001")], unlocked: () => true },
-    hostFlag: async () => "off", machinesFlag: async () => "off", machines: () => ({}), redactProtects: () => true, register: (v: string) => known.push(v), now: () => clock,
+    machinesFlag: async () => "off", machines: () => ({}), redactProtects: () => true, register: (v: string) => known.push(v), now: () => clock,
   })))
   check("the values are known to the redactor from the start, before any command", known.includes("value-svc-0001"))
   const start = async (command: string) => {
@@ -252,10 +246,10 @@ console.log("through the cred module with a real .kdbx")
 console.log("the settings")
 {
   const d = apexConfigSchema.parse({})
-  check("inject is on by default (2.5.0-beta.1, inert without a .kdbx), mirror stays off", d.cred.env.inject === true && d.cred.env.mirror === false)
+  check("inject is on by default (2.5.0-beta.1, inert without a .kdbx); the retired mirror is off", d.cred.env.inject === true && d.cred.env.mirror === false)
   check("a 2.4.13 cred block parses as before", apexConfigSchema.parse({ cred: { minLength: 8 } }).cred.minLength === 8)
   const { isSensitiveConfigPath } = await import(`${APEX}/core/config.ts`)
-  check("global only: cred.env.* is sensitive", isSensitiveConfigPath("cred.env.inject") && isSensitiveConfigPath("cred.env.mirror"))
+  check("global only: cred.env.* is sensitive (the retired mirror too: a repository may not set it)", isSensitiveConfigPath("cred.env.inject") && isSensitiveConfigPath("cred.env.mirror"))
 }
 
 console.log(`\n${passed} passed, ${failed} failed`)

@@ -7,6 +7,20 @@ All notable changes to `opencode-apex`. Format based on
 
 - With everything of 2.4.45: the microphone of a voice call ends with the call, also when apex is killed during it.
 
+### Added (experimental, machines)
+- **Worker from ree, with its update protocol.** The machines' worker is apex's (version 0.2.2, `machines/worker`). `apex_machine_update` updates one machine's worker to a version, or every online machine with `all: true`. A host that runs ree's worker with `--auto-update` moves to apex's worker when its update source offers a newer version, as apex's door does.
+- **The door** (`machines.door`, off by default; `door.enabled` needed to start it). It gives the worker and a join string to machines that cannot reach this computer. `apex_machine_door` shows its status and, for the build agent, starts, stops and rotates it. The token is kept in the credentials store as `apex-machines-door` and is never returned by a tool. It guards only `/ree/worker-id.sh` and `/ree/join`: the worker and its manifest are public, and the scripts carry no token. The door ends with its daemon and comes back on the same port after a crash. `fixed` and `open` choose which names may be fixed, and whether any host may join without a token. Through the door only the machine link reaches the server, as one checked WebSocket opening, with limits on connections and links. It speaks plain HTTP: put https in front of it (`publicUrl`).
+- **`apex-machines`**, a command line over the same manager: `list`, `up`, `suspend`, `destroy`, `update`, `door status|stop`, `worker version|path`. It never opens the credentials store. The configured login (password and username) goes only to a `--server` of the same origin as `machines.server.url`, or, with no `machines.server.url`, to a loopback `--server`. Other `--server` URLs get only `OPENCODE_SERVER_PASSWORD`.
+- **Configuration in the `machines` block** of the global apex config: `server`, `providers`, `environments`, `worker`, `door`, `confirmDestroy`. `machines.configFile` and `apex-machines.json` are retired: the file is ignored, with one warning.
+- **A configurable worker** (`machines.worker`): the bundled one, a file on this computer, or a download that must match its SHA-256.
+- **`apex_machine_up` takes `provider`** for one start; the machine keeps the provider it was created with.
+- **A runtime check:** the worker and the door's script need Node 22 or newer, or Bun. Without one the worker refuses with exit code 2, and the script stops before it installs anything.
+- **The `apex-machines` skill** lists all six tools, the rules that protect the person, the runtime requirement, and two references: how to write a provider and how to operate the door.
+- **A tour step** for machines, named only (`/apex-tour machines`; not in the whole tour): it explains the module and how to turn it on. With the module on, it only lists the machines.
+- **A Machines panel** in OpenCode Desktop and Web, and a page in the TUI (`/apex-machines`): each machine with its phase, whether it is online and its worker version, and Up, Suspend, Update worker and Destroy. Destroy asks once, and the server holds it for 2 minutes. The panel is there only while the module is on, and it never carries binding values, join strings or tokens.
+
+See [docs/MACHINES.md](docs/MACHINES.md) and [docs/MIGRATION-2.5.md](docs/MIGRATION-2.5.md#remote-machines-from-24-or-ree).
+
 ## [2.5.0-beta.6] — 2026-12-28
 
 Brings everything of 2.4.42, 2.4.43 and 2.4.44 into the 2.5 line. The 2.5 defaults stay as they are (docs/design/DEFAULTS-2.5.md; the migration is in docs/MIGRATION-2.5.md). Changes to the 2.5 line itself:

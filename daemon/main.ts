@@ -35,6 +35,7 @@ import {
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import { join } from "node:path"
 import { rpcUrl, tunnelDirectory } from "../core/server-endpoint.js"
+import { MachinesDoor } from "./machines-door.js"
 import {
   daemonPaths,
   emptyRegistry,
@@ -202,6 +203,9 @@ const tunnel = {
 
 let hooksPort = 0
 let controlPort = 0
+/** The provisioning door (machines/door): a child process, supervised here. Its tunnel route has the id DOOR_ID. */
+const door = new MachinesDoor({ file: paths.machinesDoor, log: (message) => log(message) })
+const DOOR_ID = "machines-door"
 /** Listener de callbacks: solo /cb/<id>. Es el único que un túnel puede publicar para callbacks. */
 let callbacksPort = 0
 /** Listener de las páginas de credenciales: solo /c/<id>.<secreto>, y solo por la ruta de su página. */
@@ -420,6 +424,7 @@ function sweep(): void {
     registry.tunnels.length === 0 &&
     registry.webhooks.length === 0 &&
     registry.panels.length === 0 &&
+    !door.running() &&
     callbacks.count() === 0 &&
     callbacks.streams() === 0 &&
     credProxies.count() === 0 &&
@@ -718,6 +723,8 @@ async function control(request: IncomingMessage, response: ServerResponse, token
     })
     return send(response, 202, { ok: true, streams: events.streams() })
   }
+
+  if (url.pathname.startsWith("/v1/machines-door")) return machinesDoorControl(response, method, url.pathname, body)
 
   if (url.pathname === "/v1/shutdown" && method === "POST") {
     send(response, 200, { ok: true })
@@ -1061,6 +1068,78 @@ function startMcp(): void {
   }
 }
 
+/**
+ * The tunnel's target for the door: the address the door listens on, with its port. A wildcard listens on every address,
+ * so the tunnel dials loopback then; a specific address is dialled as it is (an IPv6 one in brackets).
+ */
+function doorTarget(port: number): string {
+  const host = door.listenHost()
+  const reach = host === "0.0.0.0" || host === "::" || host === "" ? "127.0.0.1" : host
+  return reach.includes(":") ? `[${reach}]:${port}` : `${reach}:${port}`
+}
+
+/** The door's tunnel route (its target is the door's port), kept in the registry while the door is on. */
+function publishDoor(route: string | undefined, port: number | null) {
+  registry.tunnels = registry.tunnels.filter((entry) => entry.id !== DOOR_ID)
+  if (route && port !== null) {
+    registry.tunnels.push({
+      kind: "tunnel",
+      id: DOOR_ID,
+      directory: "",
+      sessionID: null,
+      createdAt: Date.now(),
+      expiresAt: null,
+      route,
+      target: doorTarget(port),
+    })
+  }
+  save()
+  void syncRoutes()
+}
+
+/** /v1/machines-door: status, start (body: { payload, publish }), stop, rotate (body: { token }). Control token only. */
+async function machinesDoorControl(response: ServerResponse, method: string, pathname: string, body: Record<string, unknown>) {
+  if (method === "GET" && pathname === "/v1/machines-door") return send(response, 200, { ...door.status(), tunnel: tunnelStatus() })
+  if (method === "POST" && pathname === "/v1/machines-door/stop") {
+    const status = await door.stop()
+    publishDoor(undefined, null)
+    return send(response, 200, { ...status, tunnel: tunnelStatus() })
+  }
+  if (method === "POST" && pathname === "/v1/machines-door/rotate") {
+    if (typeof body.token !== "string" || body.token.length < 32) return send(response, 400, { error: "a token of at least 32 characters is required" })
+    try {
+      return send(response, 200, { ...(await door.rotate(body.token)), tunnel: tunnelStatus() })
+    } catch (error) {
+      return send(response, 409, { error: (error as Error).message })
+    }
+  }
+  if (method === "POST" && pathname === "/v1/machines-door/start") {
+    const payload = body.payload as Record<string, unknown> | undefined
+    if (!payload || typeof payload !== "object") return send(response, 400, { error: "payload is required" })
+    const policy = payload.policy as { open?: unknown } | undefined
+    if (typeof payload.token !== "string" && policy?.open !== true) return send(response, 400, { error: "a token is required, or open" })
+    if (typeof payload.token === "string" && payload.token.length < 32) return send(response, 400, { error: "a token of at least 32 characters is required" })
+    if (typeof payload.logFile !== "string" || typeof payload.stateDir !== "string") return send(response, 400, { error: "logFile and stateDir are required" })
+    const publish = body.publish !== false
+    const route = publish ? pickRoute(undefined) : undefined
+    let publicUrl = typeof payload.publicUrl === "string" && payload.publicUrl.length > 0 ? payload.publicUrl : undefined
+    if (!publicUrl && route) {
+      const hostname = await knownHostname()
+      if (!hostname) return send(response, 409, { error: "the tunnel has no hostname yet; try again in a moment" })
+      publicUrl = `https://${route}.${hostname}`
+    }
+    if (!publicUrl) return send(response, 400, { error: "publicUrl is required when the door is not published" })
+    try {
+      await door.start({ payload: { ...payload, publicUrl }, ...(route ? { route } : {}) })
+    } catch (error) {
+      return send(response, 502, { error: (error as Error).message })
+    }
+    publishDoor(route, door.currentPort())
+    return send(response, 200, { ...door.status(), publicUrl, tunnel: tunnelStatus() })
+  }
+  return send(response, 404, { error: "not found" })
+}
+
 async function shutdown(code: number): Promise<never> {
   if (!closing) {
     closing = true
@@ -1068,6 +1147,7 @@ async function shutdown(code: number): Promise<never> {
     clearInterval(sweeper)
     credProxies.closeAll()
     credPages.closeAll()
+    door.halt()
     try {
       await tunnel.connection?.close()
       await tunnel.client?.dispose()
@@ -1129,6 +1209,9 @@ async function main(): Promise<void> {
   info = { pid: process.pid, port: controlPort, token, version: VERSION, startedAt: Date.now() }
   writePrivate(paths.info, JSON.stringify(info))
   save()
+  // The door comes back on its port when it was on before the daemon restarted.
+  await door.restore()
+  if (door.status().route && door.currentPort() !== null) publishDoor(door.status().route!, door.currentPort())
   log(
     `apex daemon ${VERSION} pid ${process.pid} · control 127.0.0.1:${controlPort} · hooks 127.0.0.1:${hooksPort} · callbacks 127.0.0.1:${callbacksPort} · mcp ${mcp ? `127.0.0.1:${mcp.port}` : "off"}`,
   )
