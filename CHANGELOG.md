@@ -5,6 +5,8 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+- With everything of 2.4.45: the microphone of a voice call ends with the call, also when apex is killed during it.
+
 ## [2.5.0-beta.6] — 2026-12-28
 
 Brings everything of 2.4.42, 2.4.43 and 2.4.44 into the 2.5 line. The 2.5 defaults stay as they are (docs/design/DEFAULTS-2.5.md; the migration is in docs/MIGRATION-2.5.md). Changes to the 2.5 line itself:
@@ -31,6 +33,16 @@ Brings everything of 2.4.42, 2.4.43 and 2.4.44 into the 2.5 line. The 2.5 defaul
 
 ### Security
 - With everything of the 2.4.43 security fix. The betas needed it more: `cred.env.inject` is on by default since 2.5.0-beta.1, so with `cred.kdbx.enabled` on, 2.5.0-beta.1 to beta.5 also sent your stored secrets to commands on another machine.
+
+## [2.4.45] — 2026-12-29
+
+The microphone of a voice call can no longer outlive the call.
+
+### Fixed
+
+- A call's microphone and voice programs (`parecord`, `pacat`) end with the process that started them, also when it is killed: the daemon, or the call helper the Desktop app runs. Before, a killed parent left a recorder running. They now run under a small `sh` that kills them when the parent goes, and stopping a call kills their whole process group at once. Windows has neither program and starts them as before.
+- The echo cancellation a killed call left in the sound server is removed at the next call, also when that call uses a microphone set by hand.
+- The tests end the fake recorders they start, fail when one is left, and `scripts/test-isolated.sh` ends what a suite left with its folder in the command line.
 
 ## [2.4.44] — 2026-12-29
 

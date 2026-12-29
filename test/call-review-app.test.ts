@@ -4,6 +4,7 @@
  * open (gui/call-desktop.ts). Then the helper itself as a process: one per computer, and what it leaves behind when it is told to go.
  * Fake servers and sound. Run: bun test/call-review-app.test.ts
  */
+import { endLeftover, isAlive, processesWith } from "./helpers/leftover"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { spawn } from "node:child_process"
 import { tmpdir } from "node:os"
@@ -245,9 +246,11 @@ console.log("the helper as a process")
 {
   const root = mkdtempSync(join(tmpdir(), "apex-lock-"))
   const bin = join(root, "bin")
+  process.env.APEX_FAKE_DIR = root
+  const recorderPids = (): number[] => (existsSync(join(root, "parecord.pids")) ? readFileSync(join(root, "parecord.pids"), "utf8").split("\n").map(Number).filter((n) => n > 0) : [])
   mkdirSync(bin)
   const script = (name: string, body: string) => (writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`), chmodSync(join(bin, name), 0o755))
-  script("parecord", "while :; do head -c 1920 /dev/zero | tr '\\0' '\\001'; sleep 0.04; done")
+  script("parecord", "echo $$ >> \"$APEX_FAKE_DIR/parecord.pids\"\nwhile :; do head -c 1920 /dev/zero | tr '\\0' '\\001'; sleep 0.04; done")
   script("pacat", "cat > /dev/null")
   script("pactl", `echo "$*" >> "${root}/pactl.log"\ncase "$1" in get-default-*) echo card;; load-module) echo 77;; esac`)
   const file = join(root, "call-helper-abc.mjs")
@@ -270,10 +273,12 @@ console.log("the helper as a process")
   check("a second call on the same computer (another window, another server) is refused, without touching the first", (await until(() => gone(second), 8000)) && second.out.includes('"in-call"') && !gone(first), second.out)
   first.child.kill("SIGTERM")
   check("told to go by the system, it hangs up and undoes the echo cancellation", (await until(() => gone(first))) && unloads() === 1, { out: first.out.slice(-200), unloads: unloads() })
+  const recordersBefore = recorderPids().length
   const third = launch()
   await until(() => third.out.includes('"started"'))
   third.child.kill("SIGKILL")
   await until(() => gone(third))
+  check("the helper killed in the middle of a call: its recorder goes with it", await until(() => recorderPids().slice(recordersBefore).every((p) => !isAlive(p)), 3000), recorderPids())
   const fourth = launch()
   check("one that was killed does not keep the place", await until(() => fourth.out.includes('"started"')), fourth.out)
   fourth.child.stdout.destroy()
@@ -283,6 +288,12 @@ console.log("the helper as a process")
   fifth.child.stdin.write('{"op":"stop"}\n')
   check("its call ended: it goes by itself, also with its input open", (await until(() => gone(fifth))) && !existsSync(join(root, "call-helper.lock")))
   for (const h of [first, second, third, fourth, fifth]) if (!gone(h)) h.child.kill("SIGKILL")
+  {
+    const clean = await until(() => processesWith(root).length === 0, 4000)
+    const left = processesWith(root)
+    endLeftover(root)
+    check("no process of this suite is left (its fake recorders and helpers)", clean, { left })
+  }
   voice.stop(true)
   rmSync(root, { recursive: true, force: true })
 }

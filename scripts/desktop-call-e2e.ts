@@ -31,6 +31,7 @@ import { join, resolve } from "node:path"
 import { createDesktopCall, type DesktopHost, type ProcLike, type ProcExit, type Reply, type SpawnSpec } from "../gui/call-desktop"
 import { chooseTarget, greetingLine, type Destination, type ServerView } from "../gui/call-target-model"
 import { HELPER_SOURCE } from "../gui/call-helper-source"
+import { endLeftover, processesWith } from "../test/helpers/leftover"
 
 const args = process.argv.slice(2)
 const flag = (name: string) => args.includes(`--${name}`)
@@ -514,6 +515,12 @@ async function main() {
       } catch {
         // none
       }
+    }
+    {
+      const clean = await until(() => processesWith(root).length === 0, 4000)
+      const left = processesWith(root)
+      endLeftover(root)
+      check("no process of this run is left (its fake recorders and helpers)", clean, { left })
     }
     voice.stop(true)
     model.stop()
