@@ -53,7 +53,7 @@ export function createDefaultCredConfig(): CredConfigInput {
     group: "credential-use",
     approval: { minutes: 15, uses: 0 },
     mobile: { enabled: true, mode: "fallback", showSeconds: 60 },
-    env: { inject: true, mirror: false },
+    env: { inject: true, mirror: false, machines: {} },
     kdbx: {
       enabled: false,
       path: DEFAULT_KDBX_PATH,
@@ -280,6 +280,8 @@ export function register(ctx: Plugin.Context, config: CredConfigInput, options: 
         registerEnvInject(ctx, {
           source: { entries: () => envEntries, unlocked: () => unlocked },
           hostFlag: createHostFlag(ctx, "env_secrets"),
+          machinesFlag: createHostFlag(ctx, "machines"),
+          machines: () => config.env?.machines ?? {},
           redactProtects,
         }),
       )

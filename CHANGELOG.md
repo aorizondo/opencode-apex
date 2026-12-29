@@ -7,7 +7,7 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [2.5.0-beta.6] — 2026-12-28
 
-Brings everything of 2.4.42 into the 2.5 line. The 2.5 defaults stay as they are (docs/design/DEFAULTS-2.5.md; the migration is in docs/MIGRATION-2.5.md). Changes to the 2.5 line itself:
+Brings everything of 2.4.42 and 2.4.43 into the 2.5 line. The 2.5 defaults stay as they are (docs/design/DEFAULTS-2.5.md; the migration is in docs/MIGRATION-2.5.md). Changes to the 2.5 line itself:
 
 - Hex tuning and apex's own dictation are gone (2.4.42): `hexTuning.*`, `voice.stt.*` and `voice.maxSeconds` are retired and do nothing; `docs/HEX.md` is removed.
 - `modules.ui` and `modules.agentRequest` stay on by default, as in 2.5.0-beta.5.
@@ -19,6 +19,17 @@ Brings everything of 2.4.42 into the 2.5 line. The 2.5 defaults stay as they are
 - **The automations bridge (`modules.automations`) is off by default.** Without it no `apex` MCP server is added: automations whose trigger is an `apex` event do not fire, and the plan and workbench views inside the chat are not served. Webhooks and callbacks work as before. Existing automations on `apex` get the notice once. A written `true` or `false` wins. Turn it on in the settings page or with `{ "modules": { "automations": true } }`.
 - **Recall embeddings default to `hs-embed-1`** (`advisor.learn.recall.embeddings.model`; the mode stays `off`, so nothing is downloaded). A 2.4 config that set a `mode` and no `model` keeps `multilingual-e5-small`, the model its index was built with.
 - **`autonomy` no longer touches `maintenance.stuck.gate`.** The table forced `earned` at every level; with the 2.5 default `open`, `autonomy: "unattended"` would have made the watcher do less than leaving it unset. The gate keeps its own default or written value.
+
+### Security
+- With everything of the 2.4.43 security fix. The betas needed it more: `cred.env.inject` is on by default since 2.5.0-beta.1, so with `cred.kdbx.enabled` on, 2.5.0-beta.1 to beta.5 also sent your stored secrets to commands on another machine.
+
+## [2.4.43] — 2026-12-28
+
+Two fixes only: stored secrets no longer reach other machines, and the Live output panel stops taking your place.
+
+### Security
+- **Stored secrets no longer reach other machines by default.** Since 2.4.14, `cred.env.inject` (opt-in, off by default) put every entry with an `apex:env` field into the environment of each agent shell command. OpenCode runs a command on another machine with that machine's own environment, and apex's variables went with it: a command whose `workdir` named another machine (`gpu:~/x`), or a command after the session was moved there with `cd`, received your stored secrets. This applies to 2.4.14 through 2.4.42, wherever `cred.env.inject` was on. From this version a command receives a stored variable only when it runs on this computer, or on a machine that `cred.env.machines` lists for it (global config only). A session moved with `cd` gets nothing, because apex cannot read the machine's name from it. A command that mentions a variable it did not get is told so, by name, in its result. If you turned `cred.env.inject` on, list only machines you control, and rotate any secret that reached a machine you do not control.
+- `cred.env.machines` is a new key (`{}` by default). The settings page and `docs/CRED.md` describe it.
 
 ### Live output: it no longer takes the keyboard or switches the command you read
 - **A new command no longer moves you.** The Desktop panel and the TUI page used to take the focus, select their own tab and show the command that just started, even when you were reading another panel or another command. Now with `shell.liveOutput.autoOpen` the panel comes up once per session: on screen when the side region is closed (in a narrow window, in the background), as a background tab when the region is open and our tab is not listed, never over another panel, and not again for that session after you close it in Desktop. The TUI adds it only when no other panel is open, without taking the focus.

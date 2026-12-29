@@ -103,7 +103,7 @@ export const COMMON: ReadonlySet<string> = new Set([
   "swarm.safeDefaults", "swarm.strictLanes", "swarm.autoAllow", "projectConfig.trust",
   "advisor.evaluate", "advisor.decisive", "advisor.hints.enabled", "advisor.timeoutMs",
   "redact.mode", "redact.source.enabled", "cred.kdbx.enabled", "cred.kdbx.path", "cred.kdbx.password",
-  "cred.env.inject", "cred.env.mirror", "cred.mobile.enabled",
+  "cred.env.inject", "cred.env.mirror", "cred.env.machines", "cred.mobile.enabled",
   "advisor.learn.enabled", "advisor.learn.autoApply", "advisor.learn.recall.enabled", "advisor.learn.nudge.enabled",
   "advisor.learn.daily.enabled", "memory.store", "memory.sources", "memory.import.claude.enabled",
   "memorySync.repo", "memorySync.intervalMinutes",

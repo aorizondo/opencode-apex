@@ -22,6 +22,13 @@
  *  - redaction is on, in strict mode: an injected value is registered as a known secret of the redactor (any length
  *    from MIN_ENV_VALUE) BEFORE it enters an environment, so its echo comes back as a marker. Without that, nothing is
  *    injected and the log says why once.
+ * Machines (2.4.43). OpenCode runs a command on another machine with the environment of that machine: none of this
+ * computer's variables, and no PATH. Such a command is a remote one, and it gets a stored variable only when the person
+ * named that machine in `cred.env.machines` (global config only). Where a command runs: its `workdir` names a machine
+ * (`gpu:~/x`) or it names none. A session moved with the `cd` tool has no workdir and no name that apex can read, so it
+ * gets nothing. An unknown target gets nothing, and the command's text that mentions a variable it did not get is told
+ * to the agent by name (one line on the tool result, names only).
+ *
  * A name the command's environment already has is never overridden; a dangerous name (core/env-secrets.ts) is refused.
  */
 
@@ -49,10 +56,17 @@ export interface EnvInjectSource {
   readonly unlocked: () => boolean
 }
 
+/** What a machine may receive: every variable ("*") or the listed names. */
+export type MachineAllowance = "*" | readonly string[]
+
 export interface EnvInjectOptions {
   readonly source: EnvInjectSource
   /** OpenCode's own `env_secrets` flag. */
   readonly hostFlag: () => Promise<HostFlagState>
+  /** OpenCode's `machines` flag: on, the prompt says the variables are not set on other machines. */
+  readonly machinesFlag: () => Promise<HostFlagState>
+  /** `cred.env.machines` (global config only): machine name -> the variables it may receive, or "*" for all. */
+  readonly machines: () => Readonly<Record<string, MachineAllowance>>
   /** Does redaction protect this process (module on, strict mode)? */
   readonly redactProtects: () => boolean
   /** Makes a value a known secret of the redactor (default: core/cred.ts registerKnownSecret). */
@@ -61,11 +75,12 @@ export interface EnvInjectOptions {
 }
 
 /** The line that tells the model how to use them. */
-export function envSecretsPrompt(names: readonly string[]): string {
+export function envSecretsPrompt(names: readonly string[], machinesOn = false): string {
   return [
     "<env-secrets>",
     "These environment variables hold secrets and are set in your shell commands; their values are hidden. Use them as $NAME, never ask for or print the value:",
     ...names.map((name) => `  - ${name}`),
+    ...(machinesOn ? ["These variables are not set on other machines unless the person allows it."] : []),
     "</env-secrets>",
   ].join("\n")
 }
@@ -95,6 +110,108 @@ function envHas(env: Record<string, string | undefined>, name: string): boolean 
   return Object.keys(env).some((key) => key.toUpperCase() === upper)
 }
 
+/** Where a command runs. `local`: this computer. `machine`: a named one. `unknown`: a remote command whose name apex cannot read. */
+export type Target =
+  | { readonly kind: "local" }
+  | { readonly kind: "machine"; readonly name: string }
+  | { readonly kind: "unknown"; readonly reason: string }
+
+export interface Decision {
+  readonly target: Target
+  /** The bindings this command receives. */
+  readonly bindings: readonly EnvBinding[]
+  /** Why, for the log; never a value. */
+  readonly reason: string
+}
+
+/** A machine name as a workdir writes it: `gpu:~/x`. Two characters at least, so a Windows drive is not one. */
+const MACHINE_PREFIX = /^([A-Za-z][A-Za-z0-9._-]{1,62}):/
+
+/**
+ * Where the command runs. Local only when the environment carries this server's own variables (PATH, any case) and the
+ * workdir, if any, does not name another machine. OpenCode gives a remote command an environment without them.
+ */
+export function targetOf(env: Readonly<Record<string, string | undefined>>, workdir: string | undefined): Target {
+  const named = namedOf(workdir)
+  if (named !== undefined && named !== "local") return { kind: "machine", name: named }
+  if (envHas(env, "PATH")) return { kind: "local" }
+  if (named === undefined) return { kind: "unknown", reason: "the call names no machine and its environment is not this computer's (the session was moved with cd): the machine's name cannot be known" }
+  return { kind: "unknown", reason: "the environment is not this computer's (no PATH)" }
+}
+
+/** What the command receives, for the target it runs on. Pure: the same inputs always give the same decision. */
+export function decideInjection(input: {
+  readonly target: Target
+  readonly machines: Readonly<Record<string, MachineAllowance>>
+  readonly bindings: readonly EnvBinding[]
+}): Decision {
+  const { target } = input
+  if (target.kind === "local") return { target, bindings: input.bindings, reason: "this computer" }
+  if (target.kind === "unknown") return { target, bindings: [], reason: target.reason }
+  const allowed = Object.hasOwn(input.machines, target.name) ? input.machines[target.name] : undefined
+  if (allowed === undefined) return { target, bindings: [], reason: `machine ${target.name} is not in cred.env.machines` }
+  if (allowed === "*") return { target, bindings: input.bindings, reason: `machine ${target.name}: every variable allowed` }
+  return { target, bindings: input.bindings.filter((binding) => allowed.includes(binding.name)), reason: `machine ${target.name}: the listed variables` }
+}
+
+/** The machine a workdir names (`gpu:~/x` gives `gpu`), or undefined for a plain path. */
+function namedOf(workdir: string | undefined): string | undefined {
+  return workdir === undefined ? undefined : MACHINE_PREFIX.exec(workdir)?.[1]
+}
+
+export interface PendingCall {
+  readonly command: unknown
+  readonly workdir: string | undefined
+}
+
+/**
+ * Which pending call a shell command is, and where it runs. The candidates are the pending calls with the same
+ * command text. This computer (PATH in the environment): the first candidate that names no other machine, or none.
+ * Another machine: the candidates that name a machine or no workdir (never `local:`). If they all name the same
+ * target, the first is taken. If they name different targets, the command is ambiguous: every such candidate is taken
+ * from the queue and nothing is injected, so a later command cannot take a record that names another machine.
+ * Undefined when no candidate fits: the command was not started by the agent's shell tool.
+ */
+export function pairCall(
+  calls: readonly PendingCall[],
+  command: string,
+  env: Readonly<Record<string, string | undefined>>,
+): { readonly indexes: readonly number[]; readonly target: Target } | undefined {
+  const candidates = calls.flatMap((call, index) => (call.command === command ? [{ index, workdir: call.workdir }] : []))
+  if (envHas(env, "PATH")) {
+    const here = candidates.find((candidate) => namedOf(candidate.workdir) === undefined || namedOf(candidate.workdir) === "local")
+    return here === undefined ? undefined : { indexes: [here.index], target: targetOf(env, here.workdir) }
+  }
+  const remote = candidates.filter((candidate) => namedOf(candidate.workdir) !== "local")
+  const first = remote[0]
+  if (first === undefined) return undefined
+  const names = new Set(remote.map((candidate) => namedOf(candidate.workdir) ?? ""))
+  if (names.size > 1) {
+    return {
+      indexes: remote.map((candidate) => candidate.index),
+      target: { kind: "unknown", reason: "several machines have this command pending, so apex cannot tell which one runs it" },
+    }
+  }
+  return { indexes: [first.index], target: targetOf(env, first.workdir) }
+}
+
+/** The variables a command's text mentions (`$NAME`, `${NAME}`, `$env:NAME`) and does not receive. Names only. */
+export function unsentNames(command: string, all: readonly EnvBinding[], sent: readonly EnvBinding[]): string[] {
+  const got = new Set(sent.map((binding) => binding.name))
+  return all.filter((binding) => !got.has(binding.name) && mentions(command, binding.name)).map((binding) => binding.name)
+}
+
+/** The name is an uppercase POSIX name (core/env-secrets.ts), so it needs no escaping. */
+function mentions(command: string, name: string): boolean {
+  return new RegExp(`\\$(?:\\{(?:env:)?${name}\\}|(?:env:)?${name}(?![A-Za-z0-9_]))`).test(command)
+}
+
+/** The one line added to the tool result: names only. */
+export function unsentNote(names: readonly string[], target: Target): string {
+  const where = target.kind === "machine" ? target.name : "another machine"
+  return `apex: ${names.join(", ")} ${names.length === 1 ? "is" : "are"} not set on ${where}: apex does not send stored secrets to other machines. The person can allow it with cred.env.machines.`
+}
+
 /** Adds each binding the environment does not have. Returns the names added. */
 export function injectBindings(env: Record<string, string | undefined>, bindings: readonly EnvBinding[], register: (value: string) => void): string[] {
   const added: string[] = []
@@ -121,11 +238,18 @@ export function registerEnvInject(ctx: Plugin.Context, options: EnvInjectOptions
     const register = options.register ?? registerKnownSecret
     const now = options.now ?? Date.now
     const pending: Pending[] = []
+    /** Tool call id -> the note for its result, set when the command starts and read when the call ends. */
+    const unsent = new Map<unknown, { readonly note: string; readonly at: number }>()
     const prune = () => {
       const limit = now() - PENDING_MS
       while (pending.length > 0 && pending[0]!.at < limit) pending.shift()
+      for (const [id, item] of unsent) if (item.at < limit) unsent.delete(id)
     }
     const commandOf = (event: Pending["event"]): unknown => (event.input as { command?: unknown } | undefined)?.command
+    const workdirOf = (event: Pending["event"]): string | undefined => {
+      const workdir = (event.input as { workdir?: unknown } | undefined)?.workdir
+      return typeof workdir === "string" ? workdir : undefined
+    }
     /**
      * The values are known to the redactor before any is injected: after a restart the stored history can already hold one, and one
      * shorter than `cred.minLength` is not in the store's own patterns. Now for the first request, and again on every step.
@@ -153,20 +277,36 @@ export function registerEnvInject(ctx: Plugin.Context, options: EnvInjectOptions
         if (!SHELL_TOOLS.has(event.tool)) return
         const index = pending.findIndex((item) => item.id !== undefined && item.id === event.id)
         if (index >= 0) pending.splice(index, 1)
+        const note = unsent.get(event.id)?.note
+        unsent.delete(event.id)
+        if (note === undefined || event.status !== "completed") return
+        const { content } = event.result
+        event.result = {
+          ...event.result,
+          content: typeof content === "string" ? `${content}\n${note}` : [...(content ?? []), { type: "text" as const, text: note }],
+        }
       }),
     )
 
     yield* ctx.shell.hook("create.before", (invocation) =>
       Effect.promise(async () => {
         prune()
-        const index = pending.findIndex((item) => commandOf(item.event) === invocation.command)
-        // Not the agent's shell tool (the person's terminal, an automation, another plugin): nothing to inject.
-        if (index < 0) return
-        pending.splice(index, 1)
+        // Not the agent's shell tool (the person's terminal, an automation, another plugin): no pending call, nothing to inject.
+        const paired = pairCall(pending.map((item) => ({ command: commandOf(item.event), workdir: workdirOf(item.event) })), invocation.command, invocation.env)
+        if (paired === undefined) return
+        const records = paired.indexes.map((index) => pending[index]!)
+        for (const index of [...paired.indexes].sort((a, b) => b - a)) pending.splice(index, 1)
         const plan = await planInjection(options)
         explain(plan)
-        const added = injectBindings(invocation.env, plan.bindings, register)
-        if (added.length > 0) logOnce(`cred.env.inject:active`, "info", `[apex.cred.env] injecting ${plan.bindings.length} variable(s) into the agent's shell commands`)
+        const decision = decideInjection({ target: paired.target, machines: options.machines(), bindings: plan.bindings })
+        const added = injectBindings(invocation.env, decision.bindings, register)
+        const missing = unsentNames(invocation.command, plan.bindings, decision.bindings)
+        if (decision.target.kind !== "local" && missing.length > 0) {
+          const note = unsentNote(missing, decision.target)
+          for (const record of records) unsent.set(record.id, { note, at: now() })
+        }
+        if (added.length > 0) logOnce(`cred.env.inject:active:${decision.reason}`, "info", `[apex.cred.env] injecting ${added.length} variable(s) into a shell command: ${decision.reason}`)
+        else if (plan.bindings.length > 0) logOnce(`cred.env.inject:none:${decision.reason}`, "info", `[apex.cred.env] nothing injected into a shell command: ${decision.reason}`)
       }).pipe(Effect.catchCause(() => Effect.void)),
     )
 
@@ -177,7 +317,8 @@ export function registerEnvInject(ctx: Plugin.Context, options: EnvInjectOptions
         const plan = await planInjection(options)
         explain(plan)
         if (plan.bindings.length === 0) return
-        event.system.push(SystemPart.make(envSecretsPrompt(plan.bindings.map((binding) => binding.name))))
+        const machinesOn = (await options.machinesFlag()) === "on"
+        event.system.push(SystemPart.make(envSecretsPrompt(plan.bindings.map((binding) => binding.name), machinesOn)))
       }).pipe(Effect.catchCause(() => Effect.void)),
     )
   })

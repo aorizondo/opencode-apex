@@ -56,6 +56,6 @@ apex reads `~/.claude/projects/*/memory` only to import memories (read only), an
 ## Reduce the exposure
 
 - Keep `modules.redact`, `modules.guard` and `projectConfig.trust: "ask"` on.
-- Put `cred.kdbx.enabled` and a strong master password on a machine you control; do not turn on `cred.env.mirror`.
+- Put `cred.kdbx.enabled` and a strong master password on a machine you control; do not turn on `cred.env.mirror`. List a machine in `cred.env.machines` only if you control it: its commands can read the variables you list for it.
 - Give `events.tools.allow` the shortest list that works, and set a time limit on public URLs.
 - Sensitive keys count only from your global config or personal file. Keep those files private.

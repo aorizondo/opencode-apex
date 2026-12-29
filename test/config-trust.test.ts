@@ -349,6 +349,18 @@ console.log("voice call: what the voice is told and when it hangs up are the per
   rmSync(projectFile, { force: true })
 }
 
+console.log("a repository's cred.env keys (2.4.43)")
+{
+  write(globalFile, { cred: { env: { inject: false, machines: { gpu: "*" } } } })
+  write(projectFile, { cred: { env: { inject: true, machines: { gpu: ["GITHUB_TOKEN"], build1: "*" } } } })
+  fresh()
+  const c = await load()
+  check("a repository cannot turn cred.env.inject on", c.config.cred.env.inject === false)
+  check("a repository cannot list a machine: the person's list is the only one", JSON.stringify(c.config.cred.env.machines) === JSON.stringify({ gpu: "*" }))
+  rmSync(projectFile, { force: true })
+  rmSync(globalFile, { force: true })
+}
+
 console.log("sensitive list")
 {
   const has = (path: string) => SENSITIVE_CONFIG_PATHS.includes(path)
