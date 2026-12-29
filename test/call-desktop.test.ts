@@ -7,10 +7,11 @@
  * agrees with core/. The real microphone is never opened.
  * Run: bun test/call-desktop.test.ts
  */
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { spawn } from "node:child_process"
+import { endLeftover, isAlive, processesWith } from "./helpers/leftover"
 import { createDesktopCall, type DesktopHost, type ProcLike, type ProcExit, type Reply, type SpawnSpec } from "../gui/call-desktop"
 import { chooseTarget, greetingLine, type Destination, type ServerView } from "../gui/call-target-model"
 import { HELPER_SOURCE } from "../gui/call-helper-source"
@@ -52,13 +53,14 @@ console.log("the parser in gui/ agrees with core/")
 
 const root = mkdtempSync(join(tmpdir(), "apex-desk-"))
 const bin = join(root, "bin")
+process.env.APEX_FAKE_DIR = root
 mkdirSync(bin)
 const script = (name: string, body: string) => {
   writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`)
   chmodSync(join(bin, name), 0o755)
 }
 // A quiet room: a little sound (the call counts the microphone as alive) but not speech, so the greeting is not skipped.
-script("parecord", `while :; do head -c 1920 /dev/zero | tr '\\0' '\\001'; sleep 0.04; done`)
+script("parecord", "echo $$ >> \"$APEX_FAKE_DIR/parecord.pids\"\nwhile :; do head -c 1920 /dev/zero | tr '\\0' '\\001'; sleep 0.04; done")
 script("pacat", "cat > /dev/null")
 script("pactl", "exit 1")
 const helperFile = join(root, "call-helper.mjs")
@@ -88,6 +90,8 @@ const voice = Bun.serve({
 })
 
 const nodePath = Bun.which("node") ?? process.execPath
+const helpers: Array<ReturnType<typeof spawn>> = []
+const recorderPids = (): number[] => (existsSync(join(root, "parecord.pids")) ? readFileSync(join(root, "parecord.pids"), "utf8").split("\n").map(Number).filter((n) => n > 0) : [])
 const cmdlines: string[] = []
 const seen = { programs: [] as string[] }
 
@@ -104,6 +108,7 @@ function realSpawn(missing: string[] = [], oldNode = false) {
     // `oldNode`: a Node with no WebSocket, whatever flag it is given.
     const args = oldNode && spec.program === "node" ? ["--no-experimental-websocket", ...spec.args.filter((a) => !a.startsWith("--"))] : spec.args
     const child = spawn(spec.program === "node" ? nodePath : process.execPath, args, { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, stdio: ["pipe", "pipe", "ignore"] })
+    helpers.push(child)
     cmdlines.push(readFileSync(`/proc/${child.pid}/cmdline`, "utf8"))
     child.stdout.setEncoding("utf8")
     child.stdout.on("data", (text: string) => outputs.forEach((f) => f("stdout", text)))
@@ -281,6 +286,31 @@ console.log("failures")
   const r5 = await dead.start({ dest, lang: "en", crossServer: true })
   const ended = r5.ok ? await until(() => !dead.active(), 25000) : true
   check("a voice server that is down ends the call with a connect error the window can show", (!r5.ok || ended) && !dead.active() && (dead.snapshot()?.errorCode === "connect" || (!r5.ok && r5.code === "connect") || !!dead.snapshot()?.error), { r5, snap: dead.snapshot() })
+}
+
+console.log("the helper is killed in the middle of a call: its recorder goes with it")
+{
+  await flow()
+  const w = world()
+  const { host } = makeHost(w)
+  const call = createDesktopCall(host, { changed() {}, handoff() {} })
+  const dest = chooseTarget({ route: { kind: "session", server: "local", sessionId: "ses_k", directory: "/k" }, current: "local", servers: [local, bare], mode: "direct", crossServer: () => true }) as Destination
+  const recordersBefore = recorderPids().length
+  const started = await call.start({ dest, lang: "es", greeting: greetingLine("es", dest), crossServer: true })
+  check("it starts", started.ok, started)
+  const recording = await until(() => recorderPids().length > recordersBefore)
+  const recorders = recorderPids().slice(recordersBefore)
+  helpers.at(-1)?.kill("SIGKILL")
+  check("the helper killed: its recorder goes with it", recording && (await until(() => recorders.every((p) => !isAlive(p)), 3000)), { recorders })
+  await until(() => !call.active(), 5000)
+}
+
+console.log("nothing is left running from this suite")
+{
+  const clean = await until(() => processesWith(root).length === 0, 4000)
+  const left = processesWith(root)
+  endLeftover(root)
+  check("no process of this suite is left (its fake recorders and helpers)", clean, { left })
 }
 
 voice.stop(true)

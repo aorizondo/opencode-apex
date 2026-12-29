@@ -26,5 +26,12 @@ if [ -d /proc ] && command -v pgrep >/dev/null 2>&1; then
   done
 fi
 
+# Whatever a suite left with this root in its command line (fake recorders, helpers): ended before the folder goes; a leftover fails the run.
+if [ -d /proc ] && command -v pgrep >/dev/null 2>&1; then
+  pgrep -f "$root" >/dev/null 2>&1 && sleep 1
+  for pid in $(pgrep -f "$root" 2>/dev/null); do kill -KILL "$pid" 2>/dev/null; done
+  if pgrep -f "$root" >/dev/null 2>&1; then echo "test-isolated: processes left from $root" >&2; code=1; fi
+fi
+
 rm -rf "$root"
 exit "$code"

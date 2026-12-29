@@ -5,6 +5,16 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.45] — 2026-12-29
+
+The microphone of a voice call can no longer outlive the call.
+
+### Fixed
+
+- A call's microphone and voice programs (`parecord`, `pacat`) end with the process that started them, also when it is killed: the daemon, or the call helper the Desktop app runs. Before, a killed parent left a recorder running. They now run under a small `sh` that kills them when the parent goes, and stopping a call kills their whole process group at once. Windows has neither program and starts them as before.
+- The echo cancellation a killed call left in the sound server is removed at the next call, also when that call uses a microphone set by hand.
+- The tests end the fake recorders they start, fail when one is left, and `scripts/test-isolated.sh` ends what a suite left with its folder in the command line.
+
 ## [2.4.44] — 2026-12-29
 
 **If you installed 2.4.43, update:** its Live output panel stops drawing in Desktop and OpenCode Web.

@@ -420,7 +420,7 @@ console.log("echo cancellation")
   audio.play(new Uint8Array(2))
   audio.stop()
   check("microphone and voice both go through it", argv[0]!.includes("--device=apex_call_mic") && argv[1]!.includes("--device=apex_call_out") && undone === 1)
-  const own = pulseAudio(spawn, () => { throw new Error("must not run") })
+  const own = pulseAudio(spawn, () => { throw new Error("must not run") }, () => null)
   own.startCapture(() => {}, "my-mic")
   check("a source set by hand is used as it is", argv.at(-1)!.includes("--device=my-mic"))
 }
