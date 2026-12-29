@@ -9,8 +9,6 @@ agent adds, changes and removes credentials with `apex_cred_*` tools, and every 
 - `modules.cred` is **on** by default. On its own it does little: the credential file is **off** until you turn it on.
 - `cred.kdbx.enabled` is **off** by default. Set it to `true` to let apex read, write and hide the secrets of the file.
   Off: only secrets kept by apex 1.x are hidden.
-- The forms and approvals need `modules.ui` (**off** by default): `"modules": { "ui": true }`. Without it no window opens, and
-  a credential request is cancelled.
 - The module switch and the whole `cred` block are sensitive: they count only from your global config or your personal
   project file, never from a repository. See [CONFIG.md](CONFIG.md#sensitive-keys-global-sources-only).
 - The file's password comes from the environment variable `APEX_CRED_KDBX_PASSWORD` unless you change `cred.kdbx.password`.
@@ -20,7 +18,6 @@ agent adds, changes and removes credentials with `apex_cred_*` tools, and every 
 
 ```jsonc
 {
-  "modules": { "ui": true },
   "cred": {
     "kdbx": {
       "enabled": true,
@@ -55,11 +52,11 @@ files keep working.
 | `cred.mobile.enabled` | `true` | Answer credential requests in the OpenCode mobile app. Off: if no desktop or TUI window answers, the request is refused (`no-ui`). |
 | `cred.mobile.mode` | `"fallback"` | `fallback`: the phone opens when nothing else answers. `always`: the phone form opens at once, next to the others; the first answer wins. |
 | `cred.mobile.showSeconds` | `60` | Seconds the phone page shows values before it clears them. |
-| `cred.env.inject` | `false` | Entries with an `apex:env` field become variables in the agent's shell commands. Turn it on with `cred.env.inject: true`. Inert without `cred.kdbx.enabled`. |
-| `cred.env.mirror` | `false` | Copy those entries to OpenCode's plain-text `env_secret` table. Read [the warning](#mirror-with-opencodes-env_secret-table) first. |
+| `cred.env.inject` | `true` | Entries with an `apex:env` field become variables in the agent's shell commands. Inert without `cred.kdbx.enabled`. |
+| `cred.env.mirror` | `false` | Retired in 2.5: it does nothing, because OpenCode 2.7.0 removed env secrets. See [the note](#the-retired-mirror). |
 | `cred.env.machines` | `{}` | Machines, by name, that may receive these variables in commands run on them: `{ "gpu": ["NAME"] }`, or `"*"` for all. Global config only. See [Other machines](#other-machines). |
 
-All keys and texts: [CONFIG.md](CONFIG.md#all-settings). `extras.credentialUse` and `cred.mobile.allowTyped` are retired:
+All keys and texts: [CONFIG.md](CONFIG.md#all-settings). `extras.credentialUse`, `cred.mobile.allowTyped` and `cred.env.mirror` are retired:
 they are accepted so old configs load, and do nothing except log a warning.
 
 ## Limits
@@ -77,8 +74,6 @@ they are accepted so old configs load, and do nothing except log a warning.
 - **Proxies cover HTTP credentials only** (bearer, basic, api-key). SSH, database and other credentials have no proxy.
 - **Shell variables are plain text while a command runs**: in its environment (`env`, `/proc`) and in OpenCode's raw shell
   output file. The model only gets the redacted result.
-- **OpenCode's own `experimental.env_secrets` flag** puts the values of its secret table into every shell command, the ones on other machines too. apex does not control that table. With `cred.env.mirror` on, the apex entries with `apex:env` are in it.
-- **The mirror writes secrets in plain text** into OpenCode's database.
 - **YubiKey challenge-response is not supported.** Use a password, with or without a key file.
 - **No remembered approvals** for reveal, show, remove and proxy writes. Each one asks again.
 - **Headless capture** (below) only works in your own root session and for new names.
@@ -138,7 +133,7 @@ Desktop reports "focused" as "visible": the plugin API has no window-focus signa
 
 ### Desktop dialog
 
-The dialog is a GUI plugin (needs `modules.ui`) that opens by itself when a request arrives. After a change to the plugin's files, reload it and
+The dialog is a GUI plugin that opens by itself when a request arrives. After a change to the plugin's files, reload it and
 approve it again in Settings › Extensions › Plugins: its trust is a hash of its files.
 
 ## Adding and changing secrets
@@ -152,7 +147,7 @@ form open with a message.
 
 ## OpenCode mobile app
 
-The mobile app shows native forms but no apex dialogs. With `modules.ui` on and `cred.mobile.enabled` (default on):
+The mobile app shows native forms but no apex dialogs. With `cred.mobile.enabled` (default on):
 
 - **Approvals** (remove, reveal, proxy open): one native form, one required choice, refusal first, no default. A proxy form adds
   a box for writes, off by default. The form names the credential, the host, whether writes are asked, and the limits.
@@ -206,15 +201,14 @@ the session.
 An entry names an environment variable with a plain (not protected) custom field `apex:env`. The variable's value is the
 entry's first secret: its password, else `value`, else its first protected custom field. The entry's kind does not matter.
 
-With `cred.env.inject: true` (**off** by default; needs `cred.kdbx.enabled`), every such entry goes into the environment of the **agent's shell
+With `cred.env.inject` (needs `cred.kdbx.enabled`), every such entry goes into the environment of the **agent's shell
 commands on this computer** (commands on another machine: see [Other machines](#other-machines)). The prompt gets only the names, in an `<env-secrets>` block; the model never sees a value, and what a command
 prints comes back as a `[SECRET:…]` marker.
 
 - Only the agent's commands get them. Your terminal, automations and other plugins get nothing. Plan checks (`plan.checks`)
   are not injected either. If another plugin rewrites the command in between, nothing is injected and `$NAME` is empty.
 - **Nothing is injected** when the file is locked (unreadable, or the password cannot be resolved: apex never asks from inside
-  the hook), when redaction is off or in `warn` mode (the log says so once), or when OpenCode's own
-  `experimental.env_secrets` flag is on.
+  the hook), when redaction is off or in `warn` mode (the log says so once).
 - A variable the command already has is never replaced. Refused names include `PATH`, `HOME`, `USER`, `SHELL`, `IFS`,
   `BASH_ENV`, `ENV`, `NODE_OPTIONS`, `NODE_PATH`, `PYTHONPATH`, `RUBYOPT`, `GIT_SSH_COMMAND`, `LD_*`, `DYLD_*`, `BASH_FUNC_*`,
   `OPENCODE_*`, `APEX_*` and a few more. Names must be uppercase POSIX names. Values under 4 characters are not injected. If two
@@ -243,23 +237,11 @@ A command can run on another machine: its `workdir` names one (`gpu:~/work`), or
 - **Whoever controls that machine can read the variables you list for it.** Its commands run as your user there, and the values sit in their environment as plain text. List only machines you control.
 - Only the global config counts, as for the rest of `cred`: a repository cannot list a machine.
 
-## Mirror with OpenCode's env_secret table
+## The retired mirror
 
-> **WARNING: OpenCode's `env_secret` table is plain text.** Its `value` column holds secrets unencrypted in OpenCode's
-> SQLite database, readable by anything that can read that file and its backups. With the mirror on, apex copies the value of
-> every entry with an `apex:env` field there. Off by default. Turn it on only if you accept that: `cred.env.mirror: true`
-> (global config only).
-
-The mirror lets you switch between apex's injection and OpenCode's own `experimental.env_secrets`. It syncs when the store
-opens or changes, and looks at the table every 30 seconds. The database is the one `usage.dbPath` names.
-
-- Only **global** rows are read or written. Project rows are never touched.
-- **The newest side wins and nothing is lost.** If both sides changed, the newer value wins and the other is saved as a new
-  entry "`<title> (… conflict <date>)`" with no `apex:env`.
-- **Deletions never propagate** in either direction.
-- **Turning the mirror off removes nothing.** While mirrored rows remain, the RPC namespace `apex-env` stays registered:
-  `mirror.status` and `mirror.remove`, which deletes the rows apex mirrored that still match the `.kdbx`.
-- Do not run both: with OpenCode's `env_secrets` flag on, apex does not inject.
+`cred.env.mirror` copied entries with an `apex:env` field into OpenCode's `env_secret` table, in plain text. OpenCode 2.7.0
+removed env secrets (the table, its routes and the `env_secrets` flag), so the key is retired in 2.5: it is accepted, does
+nothing, and apex writes nothing to OpenCode's database. A notice at start names the key once. Remove it from your config.
 
 ## File safety and KeePassXC
 

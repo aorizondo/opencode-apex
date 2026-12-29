@@ -45,7 +45,10 @@ console.warn = (...args: unknown[]) => {
 const w = (path: string, text: string) => writeFileSync(path, text)
 const j = (path: string, value: unknown) => writeFileSync(path, JSON.stringify(value))
 const entry = (options: Record<string, unknown>, pkg = "opencode-apex") => ({ plugins: [{ package: pkg, options }] })
-const load = (extra: Record<string, unknown> = {}) => loadApexConfig({ projectDir, home, configDir, env: {}, systemDir: null, projectId: ID, ...extra })
+// 2.5.0-beta.1: the trust gate asks by default. These cases are about layering, not the gate (project-trust.test.ts has it), so
+// the person's own config (OPENCODE_CONFIG_CONTENT, a trusted source) says "always", the 2.4 behaviour.
+const ALWAYS = { OPENCODE_CONFIG_CONTENT: JSON.stringify({ plugins: [{ package: "opencode-apex", options: { projectConfig: { trust: "always" } } }] }) }
+const load = (extra: Record<string, unknown> = {}) => loadApexConfig({ projectDir, home, configDir, env: ALWAYS, systemDir: null, projectId: ID, ...extra })
 const clean = () => {
   for (const file of [personalFile, join(projectDir, ".opencode", "apex.jsonc"), join(projectDir, ".opencode", "opencode-apex.jsonc"), join(projectDir, "opencode.json"), join(globalDir, "opencode.json")]) rmSync(file, { force: true })
   resetSensitiveConfigWarnings()

@@ -210,15 +210,17 @@ console.log("\nCompatibilidad con OpenCode")
     writeFileSync(join(dir, "package.json"), JSON.stringify({ name, version }))
   }
   const single = mkdtempSync(join(tmpdir(), "apex-compat-"))
-  pkg(join(single, "node_modules/@opencode/plugin"), "@opencode/plugin", "2.1.4")
+  pkg(join(single, "node_modules/@opencode/plugin"), "@opencode/plugin", "2.7.4")
   pkg(join(single, "node_modules/effect"), "effect", "4.0.1")
   mkdirSync(join(single, "node_modules/opencode-apex"), { recursive: true })
   const apexDir = join(single, "node_modules/opencode-apex")
-  check("una copia de effect + mismo minor → sin avisos", compatibilityWarnings("2.1.1", apexDir).length === 0)
-  check("OpenCode más nuevo que @opencode/plugin → aviso", compatibilityWarnings("2.3.0", apexDir).length === 1)
+  check("una copia de effect + mismo minor → sin avisos", compatibilityWarnings("2.7.1", apexDir).length === 0)
+  check("OpenCode más nuevo que @opencode/plugin → aviso", compatibilityWarnings("2.8.0", apexDir).length === 1)
+  const below = compatibilityWarnings("2.6.7", apexDir)
+  check("OpenCode por debajo de 2.7.0 → aviso de versión no soportada", below.length === 1 && below[0]!.includes("2.7.0"))
 
   pkg(join(single, "node_modules/@opencode/plugin/node_modules/effect"), "effect", "4.1.0")
-  const dup = compatibilityWarnings("2.1.1", apexDir)
+  const dup = compatibilityWarnings("2.7.1", apexDir)
   check("dos copias de effect → aviso con versiones", dup.length === 1 && dup[0]!.includes("4.0.1") && dup[0]!.includes("4.1.0"))
 }
 

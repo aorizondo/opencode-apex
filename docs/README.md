@@ -7,7 +7,7 @@ Start with the [README](../README.md) for what apex is and how to install it. Th
 **Get started**
 - install apex and check it works: [README](../README.md#install);
 - take the tour of what it did for me: run `/apex-tour` ([README, first five minutes](../README.md#the-first-five-minutes));
-- upgrade, or fix a version mismatch with OpenCode: [TROUBLESHOOTING.md](TROUBLESHOOTING.md#version-mismatch-with-opencode-effect);
+- upgrade from 2.4, or try the beta: [MIGRATION-2.5.md](MIGRATION-2.5.md);
 - fix something that does not work: [TROUBLESHOOTING.md](TROUBLESHOOTING.md);
 - know which OpenCode versions work: [COMPAT.md](COMPAT.md).
 
@@ -16,7 +16,8 @@ Start with the [README](../README.md) for what apex is and how to install it. Th
 - read apex in my language, or fix one: [LANGUAGE.md](LANGUAGE.md);
 - find where settings live, which file wins, and what a repository may set: [CONFIG.md](CONFIG.md);
 - look up one key and its default: [All settings](CONFIG.md#all-settings);
-- use the settings page in the Desktop app or the terminal list (needs `"modules": { "ui": true }`): [SETTINGS.md](SETTINGS.md).
+- use the settings page in the Desktop app or the terminal list: [SETTINGS.md](SETTINGS.md);
+- see which defaults changed in 2.5 and how to go back: [MIGRATION-2.5.md](MIGRATION-2.5.md).
 
 **Keep secrets out of the model**
 - hide secrets in everything the model sees: [REDACT.md](REDACT.md);
@@ -50,6 +51,7 @@ Start with the [README](../README.md) for what apex is and how to install it. Th
 
 **Extend or tune OpenCode**
 - set or switch off OpenCode's experimental flags: [HOST-FLAGS.md](HOST-FLAGS.md);
+- start, suspend and destroy remote machines (experimental, off by default): [MACHINES.md](MACHINES.md);
 - add MCP servers such as ast-grep: [EXTRAS.md](EXTRAS.md);
 - send per-agent headers and body to the provider: [AGENT-REQUEST.md](AGENT-REQUEST.md);
 - the deprecated browser module: [BROWSER.md](BROWSER.md).

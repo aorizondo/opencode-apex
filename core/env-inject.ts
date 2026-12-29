@@ -36,7 +36,7 @@ import { Effect } from "effect"
 import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { SystemPart } from "@opencode/ai/effect"
-import { envBindingsOf, type EnvBinding } from "./env-secrets.js"
+import { envBindingsOf, envValueOf, type EnvBinding } from "./env-secrets.js"
 import { registerKnownSecret, type CredEntry } from "./cred.js"
 import { featureOff, hostHas, logOnce } from "./compat.js"
 import type { HostFlagState } from "./host-flag.js"
@@ -61,8 +61,6 @@ export type MachineAllowance = "*" | readonly string[]
 
 export interface EnvInjectOptions {
   readonly source: EnvInjectSource
-  /** OpenCode's own `env_secrets` flag. */
-  readonly hostFlag: () => Promise<HostFlagState>
   /** OpenCode's `machines` flag: on, the prompt says the variables are not set on other machines. */
   readonly machinesFlag: () => Promise<HostFlagState>
   /** `cred.env.machines` (global config only): machine name -> the variables it may receive, or "*" for all. */
@@ -85,6 +83,23 @@ export function envSecretsPrompt(names: readonly string[], machinesOn = false): 
   ].join("\n")
 }
 
+let storedSource: EnvInjectSource | undefined
+
+/** The entries the machines may read as `{{cred.NAME}}` (cred.ts sets it with the env-inject source; undefined: none). */
+export function setStoredSecretSource(source: EnvInjectSource | undefined): void {
+  storedSource = source
+}
+
+/**
+ * The value of a stored entry that names a variable (`apex:env`), for `{{cred.NAME}}` in a machine's steps. The same
+ * source as the shell injection: no dialog, and nothing while the store is locked. Undefined when it is not there.
+ */
+export function storedSecret(name: string): string | undefined {
+  if (storedSource === undefined || !storedSource.unlocked()) return undefined
+  const entry = storedSource.entries().find((item) => item.name === name)
+  return entry === undefined ? undefined : envValueOf(entry)
+}
+
 export interface InjectPlan {
   readonly bindings: readonly EnvBinding[]
   /** Why nothing (or less) is injected, for the log; never a value. */
@@ -97,7 +112,6 @@ export async function planInjection(options: EnvInjectOptions): Promise<InjectPl
   if (!options.redactProtects()) {
     return { bindings: [], notes: ["redaction is off or in warn mode (redact module, redact.mode strict): an injected value would come back unmasked, so nothing is injected"] }
   }
-  if ((await options.hostFlag()) === "on") return { bindings: [], notes: ["OpenCode's own env_secrets flag is on: it injects its own secrets, so apex does not"] }
   const { bindings, skipped } = envBindingsOf(options.source.entries())
   return {
     bindings,
@@ -272,8 +286,12 @@ export function registerEnvInject(ctx: Plugin.Context, options: EnvInjectOptions
         unsent.delete(event.id)
         if (note === undefined || event.status !== "completed") return
         const { content } = event.result
+        // A Code Mode script reads the structured output (`(await tools.shell(…)).output`), not the content the model sees of a direct call.
+        const structured = (event.result as { output?: unknown }).output
+        const text = structured !== null && typeof structured === "object" ? (structured as { output?: unknown }).output : undefined
         event.result = {
           ...event.result,
+          ...(typeof text === "string" ? { output: { ...(structured as object), output: `${text}${text === "" || text.endsWith("\n") ? "" : "\n"}${note}\n` } } : {}),
           content: typeof content === "string" ? `${content}\n${note}` : [...(content ?? []), { type: "text" as const, text: note }],
         }
       }),

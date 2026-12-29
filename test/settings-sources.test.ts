@@ -48,7 +48,10 @@ write(join(globalDir, "opencode.json"), {
 write(projectOpencode, {
   plugins: [{ package: "opencode-apex", options: { plan: { minSteps: 7 }, guard: { mode: "report" } } }],
 })
-const env = {} as Record<string, string | undefined>
+// 2.5.0-beta.1: the repository trust gate asks by default. This test is about layering, not the gate (project-trust.test.ts has it), so
+// the person's own config (OPENCODE_CONFIG_CONTENT, a trusted source) says "always", as in 2.4.
+const ALWAYS: Record<string, string | undefined> = { OPENCODE_CONFIG_CONTENT: JSON.stringify({ plugins: [{ package: "opencode-apex", options: { projectConfig: { trust: "always" } } }] }) }
+const env = ALWAYS
 const base = { projectDir: proj, home, configDir, env, systemDir: null }
 
 console.log("B1: project entries merge with the global entry, not replace it")

@@ -18,12 +18,12 @@ export const MEMORY_KEY = "memory"
 
 /** Mismos valores que el default de config.learn (core/config.ts). */
 export const DEFAULT_MEMORY_TOOLS: readonly string[] = ["hindsight_*", "*memory*", "*ingest*", "*notes*", "*wiki*"]
-export const DEFAULT_NUDGE: NudgeSettings = { enabled: false, maxTurns: 60, maxToolCalls: 400, cooldownMinutes: 240, hidden: false }
+export const DEFAULT_NUDGE: NudgeSettings = { enabled: true, maxTurns: 60, maxToolCalls: 400, cooldownMinutes: 240, hidden: false }
 
 /**
  * Memory gates (advisor.ts). `track`: tracking of memory writes and calls (each tree's parcel);
  * the nudge uses it and it stays on while learning is on. `nudge`: the nudge, with its own switch
- * (`learn.nudge.enabled`, off by default). The dumps after and before compaction do not go through here:
+ * (`learn.nudge.enabled`, on by default since 2.5.0-beta.1). The dumps after and before compaction do not go through here:
  * they depend only on `learn`. Pure.
  */
 export function memoryGates(learnEnabled: boolean, nudge: NudgeSettings): { readonly track: boolean; readonly nudge: boolean } {

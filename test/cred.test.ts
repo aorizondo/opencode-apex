@@ -239,6 +239,7 @@ console.log("\n7. Módulo cred (2.1): apex escribe el KDBX; cambios externos se 
 {
   const { register } = await import(`${APEX}/cred.ts`)
   const { openKdbxStore } = await import(`${APEX}/core/kdbx.ts`)
+  const { registeredCredFile } = await import(`${APEX}/core/cred-store.ts`)
   const { existsSync, mkdtempSync, rmSync, writeFileSync } = await import("node:fs")
   const { tmpdir } = await import("node:os")
   const { join } = await import("node:path")
@@ -269,6 +270,7 @@ console.log("\n7. Módulo cred (2.1): apex escribe el KDBX; cambios externos se 
       yield* (register(ctx, config) as Effect.Effect<void, never, Scope.Scope>)
       check("sin fichero: apex no lo crea al arrancar", !existsSync(path))
       check("sin fichero: índice activo y vacío", getActiveCredStore() !== null && getActiveCredStore()!.list().length === 0)
+      check("el fichero queda registrado para su directorio (machines)", registeredCredFile(dir) !== null)
 
       // Otra app crea el fichero con una credencial (sin pasar por apex).
       const other: any = yield* Effect.promise(() => openKdbxStore({ path, password: "master-pass-ro", createIfMissing: true, group: "apex" }))
@@ -285,6 +287,7 @@ console.log("\n7. Módulo cred (2.1): apex escribe el KDBX; cambios externos se 
       check("el secreto nuevo se redacta y el borrado ya no (M5: sigue redactado)", redacts("second-secret-456") && redacts("first-secret-123"))
     })))
     check("al descargar el plugin el índice deja de estar activo", getActiveCredStore() === null)
+    check("al descargar el plugin su fichero deja de estar registrado", registeredCredFile(dir) === null)
   } finally {
     delete process.env.APEX_TEST_KDBX_PW
     rmSync(dir, { recursive: true, force: true })

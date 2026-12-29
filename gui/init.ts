@@ -10,6 +10,7 @@
  *   - gui/call.ts: the voice call icon (drawn in voice.ts's toolbar slot) and its drawer above the composer (2.4.20).
  *   - gui/live-output.ts: the Live output panel, what a shell command prints while it runs (2.4.11).
  *   - gui/wb-panel.ts: the workbench panel with its tabs (W7, W11, W13; the tab interface is gui/wb-tab.ts).
+ *   - gui/machines-panel.ts: the machines panel (experimental; shown only while the machines module is on).
  *
  * Each part attaches on its own: a failure in one is logged and the others still attach (the cred card first). One toast at the
  * end names every part that failed, with the reason of the first. Later lanes add one `guarded(…)` call each. Any edit under gui/ means the
@@ -21,6 +22,7 @@ import { attachCall } from "./call"
 import { createCallBridge } from "./call-bridge"
 import { attachCred } from "./cred"
 import { attachLiveOutput } from "./live-output"
+import { attachMachinesPanel } from "./machines-panel"
 import { attachPlanPanel } from "./plan-panel"
 import { attachLanguage } from "./language"
 import { attachPresence } from "./presence"
@@ -73,6 +75,7 @@ export default plugin.defineWindow((ctx) => {
   guarded(failures, "presence", "init.part.presence", () => attachPresence(ctx))
   guarded(failures, "settings", "init.part.settings", () => attachSettings(ctx))
   guarded(failures, "plan panel", "init.part.plan", () => attachPlanPanel(ctx))
+  guarded(failures, "machines panel", "init.part.machines", () => attachMachinesPanel(ctx))
   const callBridge = createCallBridge()
   guarded(failures, "voice", "init.part.voice", () => attachVoice(ctx, callBridge))
   guarded(failures, "voice call", "init.part.call", () => attachCall(ctx, callBridge))

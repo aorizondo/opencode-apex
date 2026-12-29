@@ -25,8 +25,6 @@ import type { Outcome } from "./metrics-ledger.js"
 /** Inyectables para los tests: la redacción del bloque (por defecto, el motor de redact.ts). */
 export interface ReciteDeps {
   redact?: (text: string) => string | undefined
-  /** The note of the session's open subagents and jobs after a compaction (core/open-work.ts); by default read from the server. */
-  openWork?: (sessionID: string) => Promise<string | undefined>
 }
 
 

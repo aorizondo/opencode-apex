@@ -8,7 +8,7 @@ const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 const S = await import(`${APEX}/core/hold-summary.ts`)
 const { createHoldCompactor } = await import(`${APEX}/core/hold-compactor.ts`)
 const F = await import(`${APEX}/core/summary-fork.ts`)
-const { apexConfigSchema } = await import(`${APEX}/core/config.ts`)
+const { apexConfigSchema, keepTwoFourMeaning } = await import(`${APEX}/core/config.ts`)
 const { contextTokensOf } = await import(`${APEX}/idle-compact.ts`)
 
 let passed = 0
@@ -87,7 +87,7 @@ const world = (over: any = {}) => {
     ...(over.sessions ?? {}),
   }
   const messages: Record<string, any[]> = { ses_a: history(), ...(over.messages ?? {}) }
-  const state = { flag: "off", pending: undefined as string | undefined, helper: false, redact: true, model: { cacheTtl: "1h" } as any }
+  const state = { pending: undefined as string | undefined, helper: false, redact: true, model: { cacheTtl: "1h" } as any }
   Object.assign(state, over.state ?? {})
   const summaries: any[] = []
   const deps: any = {
@@ -100,7 +100,6 @@ const world = (over: any = {}) => {
     messages: async (id: string) => messages[id] ?? [],
     tokensOf: contextTokensOf,
     modelInfo: async () => state.model,
-    hostFlag: async () => state.flag,
     pending: async () => {
       if (over.pendingThrows) throw new Error("jobs unreadable")
       return state.pending
@@ -159,13 +158,7 @@ console.log("\n1. Pure: prompt, summary text, cache life, flag")
   check("cache life: model next", S.resolveCacheLife({ modelTtl: "1h" }).source === "model" && S.resolveCacheLife({ modelTtl: "5m" }).ms === 300_000)
   check("cache life: unknown assumes 60 min (the long side, on purpose)", S.resolveCacheLife({}).ms === 60 * 60_000 && S.resolveCacheLife({}).source === "default")
 
-  check("flag: env on", S.idleCompactionFlag("artifacts,idle_compaction", undefined) === "on")
-  check("flag: env off beats config", S.idleCompactionFlag("-idle_compaction", [{ type: "document", info: { experimental: { idle_compaction: true } } }]) === "off")
-  check("flag: config document on", S.idleCompactionFlag(undefined, [{ type: "document", info: { experimental: { idle_compaction: true } } }]) === "on")
-  check("flag: the last document that sets experimental decides", S.idleCompactionFlag(undefined, [{ type: "document", info: { experimental: { idle_compaction: true } } }, { type: "document", info: { experimental: { todo: true } } }]) === "off")
-  check("flag: opt-in only, `all` and all_flags do not turn it on", S.idleCompactionFlag("all", [{ type: "document", info: { experimental: { all_flags: true } } }]) === "off")
-  check("flag: envelope {data:[]} accepted", S.idleCompactionFlag(undefined, { data: [] }) === "off")
-  check("flag: config unreadable and env silent → unknown", S.idleCompactionFlag(undefined, undefined) === "unknown")
+  check("OpenCode has no idle compaction flag to read any more", S.idleCompactionFlag === undefined)
 }
 
 // ---------------------------------------------------------------------------
@@ -261,8 +254,6 @@ console.log("\n4. Not prepared (on any doubt, nothing)")
   await skip("the session switched model after its last response", { session: { model: { providerID: "openai", id: "gpt", variant: undefined } } }, /changed model/)
   const defaultModel = await held({ session: { model: undefined } })
   check("a session with no model of its own uses the model of its last response", defaultModel.hold.heldOf("ses_a")?.model === "anthropic/claude#high")
-  await skip("OpenCode's own idle_compaction is on", { state: { flag: "on" } }, /idle_compaction flag is on/)
-  await skip("the flag cannot be known", { state: { flag: "unknown" } }, /cannot tell/)
   await skip("native compaction model", { state: { model: { cacheTtl: "1h", native: true } } }, /native/)
   await skip("a subagent, job, shell, permission or form is pending", { state: { pending: "1 running subagent(s) or background job(s)" } }, /pending: 1 running/)
   await skip("pending cannot be read (doubt)", { pendingThrows: true }, /doubt/)
@@ -769,14 +760,16 @@ console.log("\n16. Wiring: the hooks the module registers")
 console.log("\n17. Config: additive")
 {
   const cfg = apexConfigSchema.parse({})
-  check("default mode is eager: 2.4.8 behaviour", cfg.idleCompact.mode === "eager" && cfg.idleCompact.afterMinutes === 50)
+  check("default mode is hold (2.5.0-beta.1; it was eager)", cfg.idleCompact.mode === "hold" && cfg.idleCompact.afterMinutes === 50)
   check("hold defaults: 100k tokens, resume, 6 a day", cfg.idleCompact.minTokens === 100_000 && cfg.idleCompact.applyOn === "resume" && cfg.idleCompact.maxSummariesPerDay === 6 && cfg.idleCompact.cacheMinutes === undefined)
   const old = apexConfigSchema.parse({ idleCompact: { afterMinutes: 9, minContextTokens: 500 } })
-  check("a 2.4.8 idleCompact block parses unchanged", old.idleCompact.afterMinutes === 9 && old.idleCompact.minContextTokens === 500 && old.idleCompact.mode === "eager")
+  check("a 2.4.8 idleCompact block parses; its mode is the new default unless the loader keeps eager", old.idleCompact.afterMinutes === 9 && old.idleCompact.minContextTokens === 500 && old.idleCompact.mode === "hold")
+  const kept = keepTwoFourMeaning(old, { modules: { idleCompact: true }, idleCompact: { afterMinutes: 9, minContextTokens: 500 } })
+  check("modules.idleCompact: true with no mode keeps eager (the 2.4 meaning)", kept.idleCompact.mode === "eager" && keepTwoFourMeaning(old, { idleCompact: { afterMinutes: 9 } }).idleCompact.mode === "hold" && keepTwoFourMeaning(old, { modules: { idleCompact: true }, idleCompact: { mode: "hold" } }).idleCompact.mode === "hold")
   const hold = apexConfigSchema.parse({ idleCompact: { mode: "hold", cacheMinutes: 45, applyOn: "expiry", minTokens: 50_000 } })
   check("hold options parse", hold.idleCompact.mode === "hold" && hold.idleCompact.cacheMinutes === 45 && hold.idleCompact.applyOn === "expiry" && hold.idleCompact.minTokens === 50_000)
   check("a bad mode is refused", !apexConfigSchema.safeParse({ idleCompact: { mode: "sometimes" } }).success)
-  check("swarm.compactionAgent is off by default", cfg.swarm.compactionAgent === false)
+  check("swarm.compactionAgent is on by default (2.5.0-beta.1; it was off)", cfg.swarm.compactionAgent === true)
 }
 
 console.log(`\n${passed} passed, ${failed} failed`)

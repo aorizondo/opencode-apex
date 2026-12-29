@@ -10,6 +10,7 @@ import { createRedactEngine } from "../core/redact.js"
 import { createCredStore } from "../core/cred.js"
 import { registerRedactSource } from "../core/redact-source.js"
 import { register as registerRedact, createDefaultRedactConfig } from "../redact.js"
+import { apexConfigSchema } from "../core/config.js"
 
 let passed = 0
 let failed = 0
@@ -101,8 +102,9 @@ console.log("restoring a marker in a tool input still works (module wiring)")
 {
   const h: Record<string, any> = {}
   const c: any = { tool: { hook: (n: string, cb: any) => Effect.sync(() => void (h[`tool.${n}`] = cb)) }, session: { hook: (n: string, cb: any) => Effect.sync(() => void (h[`session.${n}`] = cb)) }, storage: { get: () => Effect.succeed(undefined), set: () => Effect.void } }
-  await Effect.runPromise(Effect.scoped(registerRedact(c, { ...createDefaultRedactConfig(), key: "hex:" + "05".repeat(32) })))
-  check("default (source off): no prompt, step or result hook", !h["session.prompt"] && !h["session.experimental.step"] && !h["tool.execute.after"])
+  await Effect.runPromise(Effect.scoped(registerRedact(c, { ...createDefaultRedactConfig(), key: "hex:" + "05".repeat(32), source: { enabled: false, incremental: true } })))
+  check("the default config has the source redaction on (2.5.0-beta.1)", createDefaultRedactConfig().source?.enabled === true && apexConfigSchema.parse({}).redact.source.enabled === true)
+  check("source set to false: no prompt, step or result hook (the default is on since 2.5.0-beta.1)", !h["session.prompt"] && !h["session.experimental.step"] && !h["tool.execute.after"])
   const w: Record<string, any> = {}
   const c2: any = { tool: { hook: (n: string, cb: any) => Effect.sync(() => void (w[`tool.${n}`] = cb)) }, session: { hook: (n: string, cb: any) => Effect.sync(() => void (w[`session.${n}`] = cb)) }, storage: { get: () => Effect.succeed(undefined), set: () => Effect.void } }
   await Effect.runPromise(Effect.scoped(registerRedact(c2, { ...createDefaultRedactConfig(), mode: "warn", key: "hex:" + "05".repeat(32), source: { enabled: true, incremental: true } })))

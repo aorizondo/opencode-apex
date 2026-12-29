@@ -3,7 +3,7 @@
  *
  * LIFE OF A SUMMARY (the states are in core/hold-summary.ts; `Held.state` is only held → applying → delivering):
  *   1. The session goes idle (`arm`). At 90 % of the cache life, if EVERYTHING checks out (root, idle, ≥ minTokens, nothing
- *      pending, cache really used, not OpenCode's own idle_compaction, under the daily cap, one per idle period) the memory
+ *      pending, cache really used, under the daily cap, one per idle period) the memory
  *      dump runs (if learn is on) and a copy of the session writes the summary (`prepare`). It is HELD in memory: nothing
  *      in the session changes.
  *   2. The person comes back while the cache is warm → `activity` discards it. Nothing happened.
@@ -35,7 +35,6 @@ import {
   resolveCacheLife,
   summaryProblem,
   totalSpent,
-  type FlagState,
   type Held,
   type Msg,
   type Spent,
@@ -74,8 +73,6 @@ export interface HoldDeps {
   tokensOf(messages: readonly Msg[]): number | undefined
   /** What the catalog says about the session's model: its `cache.ttl` and whether it compacts natively. Undefined: unknown. */
   modelInfo(model: unknown): Promise<{ cacheTtl?: string; native?: boolean } | undefined>
-  /** OpenCode's own `idle_compaction` flag. */
-  hostFlag(): Promise<FlagState>
   /** What is still pending (running child, job, shell, permission, form), or undefined when nothing is. Throws on doubt. */
   pending(sessionID: string): Promise<string | undefined>
   /** apex's own helper sessions (advisor, librarian, memory copies, tour). */
@@ -113,7 +110,6 @@ export function createHoldCompactor(deps: HoldDeps) {
   const timers = new Map<string, unknown[]>()
   /** Bumped by every `arm` and every real activity: an async step that finds it changed stops. */
   const generation = new Map<string, number>()
-  let flagLogged = false
 
   const stale = (sessionID: string, gen: number) => generation.get(sessionID) !== gen
   const bump = (sessionID: string) => {
@@ -203,15 +199,6 @@ export function createHoldCompactor(deps: HoldDeps) {
     if (busy(info!)) return { stop: "session is busy" }
     const nowIdle = idleMillis(info!.time?.idle)
     if (nowIdle === undefined || nowIdle > idleAt + IDLE_TOLERANCE_MS) return { stop: "there was activity" }
-    const flag = await deps.hostFlag()
-    if (flag === "on") return { stop: "OpenCode's own idle_compaction flag is on (apex prepares nothing, so the work is not done twice)" }
-    if (flag === "unknown") {
-      if (!flagLogged) {
-        flagLogged = true
-        deps.log("cannot tell whether OpenCode's own idle_compaction flag is on (config unreadable): apex prepares nothing until it can")
-      }
-      return { stop: "cannot tell whether OpenCode's idle_compaction flag is on" }
-    }
     const messages = await deps.messages(sessionID)
     const tokens = deps.tokensOf(messages)
     if (tokens === undefined) return { stop: "context not counted" }

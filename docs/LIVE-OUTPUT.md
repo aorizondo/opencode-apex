@@ -4,29 +4,28 @@ Follow what a shell command prints while it runs, in one place, for your session
 
 ## Turn it on or off
 
-Off by default. Nothing to install. Turn it on with `"modules": { "ui": true }`.
+On by default. Nothing to install.
 
 | What | Key | Default |
 | --- | --- | --- |
-| The panel and its RPC | `modules.ui` | off |
-| The panel is added by itself when a command starts (in the background) | `shell.liveOutput.autoOpen` | `false` |
+| The panel and its RPC | `modules.ui` | on |
+| The panel is added by itself when a command starts (never over another panel) | `shell.liveOutput.autoOpen` | `true` |
 | While the panel is on screen, the newest command is the one it shows | `shell.liveOutput.follow` | `true` |
-| Programs flush their output sooner | `shell.unbuffer` | `false` |
+| Programs flush their output sooner | `shell.unbuffer` | `true` |
 
-The panel does not need `workbench.enabled`, but it does need `modules.ui`. Set the keys in the apex options of `opencode.json` or on the Desktop settings page (Live output group). A repository file may set them too: they weaken nothing.
+The panel does not need `workbench.enabled`. Set the keys in the apex options of `opencode.json` or on the Desktop settings page (Live output group). A repository file may set them too: they weaken nothing.
 
 ## Example
 
-Turn the panel on, open it by itself when a command starts, and make programs print sooner:
+Keep the panel, but open it only when you ask:
 
 ```jsonc
 {
-  "modules": { "ui": true },
-  "shell": { "liveOutput": { "autoOpen": true }, "unbuffer": true }
+  "shell": { "liveOutput": { "autoOpen": false } }
 }
 ```
 
-In a session that runs a long command:
+Then, in a session that runs a long command:
 
 - **Desktop:** with `autoOpen` the panel comes up once per session. With the side region closed it opens on screen (in a narrow window, in the background, so the view does not switch). With the region open and another panel on screen, it is added as a background tab if it is not listed yet. It never replaces another panel, and is not added again for that session after you close it. Otherwise run the command "apex: open live output", or open **Live output** from the panel launcher. Pick a command in the list at the top (yours, or a subagent's, such as `explore · running 12s · $ make`). With **Follow newest** on (the default), a command that starts becomes the one shown; picking an older command pauses it, and scrolling up pauses it until you are back at the bottom. The button in the panel stops a running follow, and when it is paused or off it resumes at the newest running command. The button's choice is stored in the window, not in `opencode.json`; a change of `shell.liveOutput.follow` in the settings wins over it. **Copy** puts the command and its output on the clipboard.
 - **TUI:** type `/apex-live-output` (the same command closes the panel). `←`/`→` (or `h`/`l`) pick a command, `c` copies, `r` reloads the list, `t` turns Follow newest on or off, `f` is fullscreen, `Esc` closes. With `autoOpen` the panel is added only when no other panel is open, without taking the focus; the TUI cannot add a tab in the background, so it does not replace another panel.
@@ -35,9 +34,9 @@ In a session that runs a long command:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `shell.liveOutput.autoOpen` | `false` | Add the panel on a new command in the session on screen (or one of its subagents), without taking the focus or the selection. |
+| `shell.liveOutput.autoOpen` | `true` | Add the panel on a new command in the session on screen (or one of its subagents), without taking the focus or the selection. |
 | `shell.liveOutput.follow` | `true` | While the panel is on screen, a command that starts becomes the one it shows. Off: the command you picked stays. |
-| `shell.unbuffer` | `false` | Add `PYTHONUNBUFFERED=1` and `GIT_FLUSH=1` to every shell command OpenCode starts. |
+| `shell.unbuffer` | `true` | Add `PYTHONUNBUFFERED=1` and `GIT_FLUSH=1` to every shell command OpenCode starts. |
 
 All keys: [CONFIG.md](CONFIG.md#all-settings).
 

@@ -6,7 +6,7 @@
  * - cred: apex manages the credential KDBX (single writer; apex_cred_* tools, headless capture,
  *   redaction of its secrets, credentials.changed)
  * - extras: injects MCP servers into OpenCode's config (ast-grep-edit-mcp, any other)
- * - agentRequest: (opt-in) sends agents.<name>.request headers/body, which OpenCode 2.x ignores
+ * - agentRequest: sends agents.<name>.request headers/body, which OpenCode 2.x ignores
  * - swarm: (on by default) build as orchestrator plus specialist subagents, each with its model tier
  * - events: RPC event ingestion (callbacks/webhooks), published for automations, and tools.run
  * - advisor: allow/deny permission decisions via a dedicated agent + side session
@@ -35,8 +35,9 @@ import { credPagesPort } from "./core/cred-pages-client.js"
 import { daemonPaths } from "./daemon/shared.js"
 import { emit as busEmit } from "./core/bus.js"
 import { opencodeBusPayload } from "./core/event-privacy.js"
-import { register as registerRedact, createDefaultRedactConfig, type RedactConfig } from "./redact.js"
+import { register as registerRedact, createDefaultRedactConfig, redactHandler, type RedactConfig } from "./redact.js"
 import { register as registerCred, createDefaultCredConfig, type CredConfig } from "./cred.js"
+import { setRegisteredCredFile } from "./core/cred-store.js"
 import { register as registerExtras, registerCredentialUseGuard, AST_GREP_SERVER, CREDENTIAL_USE_SERVER } from "./extras.js"
 import { withSafeSettings } from "./core/safe-defaults.js"
 import { withAutonomy } from "./core/autonomy.js"
@@ -76,8 +77,12 @@ import { setEmbedApproval } from "./core/embed-consent.js"
 import { compatibilityWarnings, failedFeatures, isolate } from "./core/compat.js"
 import { registerTempAccess } from "./core/temp-access.js"
 import { registerGrants } from "./core/grants.js"
+import { registerProjectIdMigration } from "./core/project-id-migrate.js"
 import { defaultGrantsConfig } from "./core/config.js"
 import { register as registerEndpoints, MCP_SERVER as APEX_MCP_SERVER } from "./endpoints.js"
+import { register as registerMachines, MACHINE_WORKER, serverSettings } from "./machines.js"
+import { configDirectory } from "./core/server-endpoint.js"
+import { createHostFlag } from "./core/host-flag.js"
 import { register as registerTour } from "./tour.js"
 import { register as registerHostFlags, hostFlagModules } from "./host-flags.js"
 import { autonomyState, effectiveModules, featureStates, moduleStates } from "./core/module-state.js"
@@ -85,7 +90,7 @@ import { register as registerMemory, memoryOrdersFor } from "./memory.js"
 import { register as registerMemoryImport } from "./memory-import.js"
 import { createSourceIndex } from "./core/memory-sources.js"
 import { applyMemoryStore, ensureOpencodeStore, opencodeStore } from "./core/memory-store.js"
-import { explicitStore, readPointer, resolveMemoryStore } from "./core/memory-home.js"
+import { explicitStore, keepsApexStore, readPointer, resolveMemoryStore } from "./core/memory-home.js"
 import { outboundRedact } from "./redact.js"
 import { setMemoryOrdersProvider } from "./core/memory-track.js"
 import { captureLogContext } from "./core/plugin-log.js"
@@ -101,7 +106,7 @@ import { enableStats } from "./core/tour-stats.js"
 const SWARM_SUBAGENTS = SWARM_ROLES.filter((role) => role.mode === "subagent").map((role) => role.id)
 
 // Plugin version
-const VERSION = "2.4.45"
+const VERSION = "2.5.0"
 
 interface ModuleConfigs {
   redact: RedactConfig & { enabled: boolean }
@@ -216,7 +221,7 @@ export default Plugin.define({
       const safeConfig = autonomy.config
       // Where the memory is (core/memory-home.ts): the pointer of the last move, else what the person wrote, else the serial value.
       const apexMemory = { wikiDir: safeConfig.advisor?.learn?.wiki?.dir ?? defaultWikiDir(), skillsDir: join(learnDirectory(), "skills") }
-      const resolvedStore = resolveMemoryStore({ explicit: explicitStore(loaded.raw), pointer: readPointer(), apex: apexMemory })
+      const resolvedStore = resolveMemoryStore({ explicit: explicitStore(loaded.raw), pointer: readPointer(), apex: apexMemory, keepApex: keepsApexStore(loaded.raw) })
       const stored = applyMemoryStore({ ...safeConfig, memory: { ...safeConfig.memory, store: resolvedStore.store } })
       const validatedConfig = stored.config
       const homeStore = stored.store
@@ -333,6 +338,9 @@ export default Plugin.define({
         // Lectura en voz alta (voice.speak): pide aprobación por la misma puerta antes de enviar el texto.
         setVoiceApproval(credUi.port)
         setEmbedApproval(credUi.port)
+      } else {
+        // The module is off: this directory's door finds no credentials file (core/machines-door-client.ts).
+        setRegisteredCredFile(ctx.location?.directory ?? process.cwd(), null)
       }
 
       // Servidores MCP en la config de OpenCode (ast-grep, cualquier otro declarado en extras.mcp).
@@ -345,7 +353,7 @@ export default Plugin.define({
 
       // Opt-in: envía agents.<x>.request (headers/body), que OpenCode 2.x acepta y no envía
       // (anomalyco/opencode#49550). Retirar cuando OpenCode lo haga solo.
-      if (validatedConfig.modules?.agentRequest ?? false) {
+      if (validatedConfig.modules?.agentRequest ?? true) {
         yield* isolate("agentRequest", registerAgentRequest(ctx))
       }
 
@@ -410,23 +418,23 @@ export default Plugin.define({
         yield* isolate("plan", registerPlan(ctx, validatedConfig.plan ?? {}, panel))
       }
 
-      // Opt-in: texto, RPC `apex-ui` y formularios de decisión para el plan (ui.ts, docs/design/UI.md).
-      if (validatedConfig.modules?.ui ?? false) {
+      // texto, RPC `apex-ui` y formularios de decisión para el plan (ui.ts, docs/design/UI.md). Activado por defecto desde 2.5.0-beta.1.
+      if (validatedConfig.modules?.ui ?? true) {
         // Apart from the UI: a failure here leaves the call without its butler, not the window without apex.
         yield* isolate("voice-call-agent", ensureCallAgent(ctx))
         yield* isolate("ui", registerUi(ctx, validatedConfig.ui ?? {}, panel, credUi, workbench))
       }
 
-      // Opt-in: variables that make programs flush their output sooner (core/shell-env.ts). Independent of every module.
-      if (validatedConfig.shell?.unbuffer ?? false) {
+      // Variables that make programs flush their output sooner (core/shell-env.ts). Independent of every module.
+      if (validatedConfig.shell?.unbuffer ?? true) {
         yield* isolate("shell unbuffer", registerShellEnv(ctx))
       }
 
       // Vigilante de agentes atascados (maintenance.ts, WORKBENCH D7). Con maintenance.stuck.mode "off" no hace nada.
       yield* isolate("stuck watcher", registerMaintenance(ctx, validatedConfig.maintenance, workbench.enabled))
 
-      // Opt-in: compacta las sesiones raíz inactivas antes de que caduque la caché de prompt.
-      if (validatedConfig.modules?.idleCompact ?? IDLE_COMPACT_MODULE_DEFAULT) {
+      // Compacta las sesiones raíz inactivas antes de que caduque la caché de prompt (modo `hold` por defecto desde 2.5.0-beta.1).
+      if (validatedConfig.modules?.idleCompact ?? true) {
         // Volcado a memoria antes de compactar (apexlearn): solo si el aprendizaje del advisor está activo.
         const learn = moduleConfigs.advisor.enabled ? moduleConfigs.advisor.learn : undefined
         const beforeCompact = learn && (learn.enabled ?? true) ? learn.beforeCompact : undefined
@@ -467,6 +475,24 @@ export default Plugin.define({
       }
 
       // Después del guard (sus deny se respetan) y antes del advisor (no ve lo ya resuelto).
+      // Experimental (docs/MACHINES.md): off by default. Needs OpenCode's `machines` flag as well (machines.ts).
+      if (validatedConfig.modules?.machines ?? false) {
+        yield* isolate("machines", registerMachines(ctx, {
+          config: validatedConfig.machines,
+          version: VERSION,
+          // Names that receive secrets (cred.env.machines): the door never hands them a join string (docs/MACHINES.md).
+          secretNames: Object.keys(validatedConfig.cred?.env?.machines ?? {}),
+          configDir: configDirectory(),
+          confirmDestroy: validatedConfig.machines.confirmDestroy,
+          flag: createHostFlag(ctx, "machines"),
+          bundledWorker: MACHINE_WORKER,
+          server: () => serverSettings(ctx.location.directory),
+          ui: credUi.port,
+          speak: (sessionID, body) => speaking(ctx, sessionID, body),
+          redact: (text) => outboundRedact?.(text) ?? redactHandler?.({ text, mode: "strict" })?.redacted ?? "[redacted]",
+        }))
+      }
+
       if (validatedConfig.modules?.tempAccess ?? true) {
         yield* isolate("tempAccess", registerTempAccess(ctx))
       }
@@ -478,12 +504,15 @@ export default Plugin.define({
         yield* isolate("grants", registerGrants(ctx, grantsConfig))
       }
 
+      // apex's per-project files follow OpenCode's project id once (core/project-id-migrate.ts).
+      yield* isolate("project ids", registerProjectIdMigration(ctx))
+
       // Tour (tour.ts): apex_stats, /apex-tour, demostraciones y aviso. Antes del advisor:
       // el probe de la demostración pasa a `ask` aquí y el advisor lo resuelve.
       yield* isolate("tour", registerTour(ctx, validatedConfig.tour ?? {}, {
         version: VERSION,
         // Forms are settled by registerUi (ui.ts), which runs only with modules.ui.
-        forms: (validatedConfig.modules?.ui ?? false) && (validatedConfig.ui?.forms ?? true),
+        forms: (validatedConfig.modules?.ui ?? true) && (validatedConfig.ui?.forms ?? true),
         decisive: moduleConfigs.advisor.decisive,
         modules: effectiveModules(moduleStates(validatedConfig)),
         live: () => {
@@ -509,7 +538,7 @@ export default Plugin.define({
       if (moduleConfigs.advisor.enabled) {
         // Formularios de choque y cortacircuitos: solo con el módulo ui (ui.ts los contesta) y con ui.forms.
         const uiForms =
-          (validatedConfig.modules?.ui ?? false)
+          (validatedConfig.modules?.ui ?? true)
             ? { clash: validatedConfig.ui.forms && validatedConfig.ui.clashForm, breaker: validatedConfig.ui.forms && validatedConfig.ui.breakerForm }
             : undefined
         yield* isolate("advisor", registerAdvisor(ctx, moduleConfigs.advisor, { grants: grantsConfig, forms: uiForms, plan: planOn }))
@@ -559,7 +588,7 @@ export default Plugin.define({
           version: VERSION,
           endpoint: events?.endpoint ?? null,
           // Servidor MCP `apex` (en el daemon; respaldo stdio, mcp/apex-events.ts) para triggers de automations: eventos, events.ingest y callbacks.
-          automations: events !== null && (validatedConfig.modules?.automations ?? true),
+          automations: events !== null && (validatedConfig.modules?.automations ?? false),
           sources: validatedConfig.events?.sources,
           bridge: validatedConfig.events?.bridge,
         }))

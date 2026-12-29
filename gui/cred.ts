@@ -49,6 +49,7 @@ import {
   replyClosesCard,
   replyErrorOf,
   routeShowsSession,
+  openedLineOf,
   stripLabelOf,
   surfaceOf,
 } from "./cred-model"
@@ -391,11 +392,7 @@ export function attachCred(ctx: WindowCtx): void {
     current.surface = surfaceOf(dialog !== undefined, openDialog(current))
     changed.Fire()
     if (current.granted.kind === "entry") focusField(focusIndexOf(current.granted.fields ?? []))
-    Toast.Info(
-      current.surface === "dialog"
-        ? say("openedDialog", { name: current.granted.name })
-        : say("openedCard", { name: current.granted.name }),
-    )
+    Toast.Info(openedLineOf(current.surface, current.granted.name, locale(), titleOf(current)))
   }
 
   /** Focus to a field's editor. A field not drawn yet (the dialog is still opening) cannot take it: logged, not thrown. */
@@ -584,7 +581,7 @@ export function attachCred(ctx: WindowCtx): void {
 
   function approveBody(c: Current): Node[] {
     return [
-      ...(c.granted.description ? [ui.text(c.granted.description, { color: "text-weak" })] : []),
+      ...(c.granted.description ? [ui.text(c.granted.description, { color: "text-weak", wrap: true })] : []),
       ...(c.granted.writesCheckbox
         ? [
             ui.checkbox({
@@ -631,7 +628,7 @@ export function attachCred(ctx: WindowCtx): void {
   function strip(c: Current) {
     return frame([
       ui.row({ gap: 8, align: "center" }, [
-        ui.button({ text: stripLabelOf(c.granted.name, locale()), help: say("stripHelp"), variant: "ghost", size: "small", onPress: () => reopen(c) }),
+        ui.button({ text: stripLabelOf(c.granted.name, locale(), titleOf(c)), help: say("stripHelp"), variant: "ghost", size: "small", onPress: () => reopen(c) }),
       ]),
     ])
   }

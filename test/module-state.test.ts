@@ -27,7 +27,7 @@ const schemaKeys = Object.keys((apexConfigSchema.shape.modules as any)._def.inne
 check("every modules.* key of the schema that is not retired is in MODULE_DEFAULTS, and nothing else", JSON.stringify(schemaKeys) === JSON.stringify(Object.keys(MODULE_DEFAULTS).sort()), { schemaKeys, ours: Object.keys(MODULE_DEFAULTS).sort() })
 const states = moduleStates(apexConfigSchema.parse({}))
 check("defaults: the report lists every module", Object.keys(states).length === schemaKeys.length)
-check("defaults: plan, swarm, guard on; ui, idleCompact off", states.plan.effective && states.swarm.effective && states.guard.effective && !states.ui.effective && !states.idleCompact.effective)
+check("defaults: plan, swarm, guard, ui, idleCompact on (2.5)", states.plan.effective && states.swarm.effective && states.guard.effective && states.ui.effective && states.idleCompact.effective)
 
 // A config like the one in the report
 const config = apexConfigSchema.parse({
@@ -47,9 +47,9 @@ const mode = (name: string) => features.find((f: any) => f.name === name)?.mode
 check("features: voice, call and tts on; no dictation feature at all", on("voice") && on("voice.call") && on("voice.tts") && !features.some((f: any) => f.name.includes("stt")))
 check("features: workbench on with its mode", on("workbench") && mode("workbench") === "supervised")
 check("features: stuck watcher shows its mode", on("maintenance.stuck") && mode("maintenance.stuck") === "supervised")
-check("features: swarm fanout on, safeDefaults off", on("swarm.fanout") && on("swarm.safeDefaults") === false)
+check("features: swarm fanout on, safeDefaults on (2.5)", on("swarm.fanout") && on("swarm.safeDefaults") === true)
 check("features: the four plan options on", ["checks", "progress", "todoAlias", "bar"].every((k) => on(`plan.${k}`)))
-check("features: unbuffer off, liveOutput.autoOpen off", on("shell.unbuffer") === false && on("shell.liveOutput.autoOpen") === false)
+check("features: unbuffer on, liveOutput.autoOpen on (2.5)", on("shell.unbuffer") === true && on("shell.liveOutput.autoOpen") === true)
 check("features: hostFlags off by default", on("hostFlags") === false)
 
 // A parent that is off turns its children off
@@ -67,7 +67,7 @@ check("redact.source needs strict mode", featureStates(warn, effectiveModules(mo
 // Failed modules are not on; automations need events and endpoints
 const failedStates = moduleStates(config, new Set(["swarm", "idle compact"]))
 check("a module that failed to load is off, and says why", !failedStates.swarm.effective && failedStates.swarm.configured && failedStates.swarm.why === "failed" && !failedStates.idleCompact.effective)
-check("automations off when events is off", moduleStates(apexConfigSchema.parse({ modules: { events: false } })).automations.why === "needs-events")
+check("automations off when events is off", moduleStates(apexConfigSchema.parse({ modules: { events: false, automations: true } })).automations.why === "needs-events")
 
 // No secret value or path in the report: only names and states
 const secretConfig = apexConfigSchema.parse({ voice: { enabled: true, tts: { model: "SECRET-MODEL-ID" } }, cred: { kdbx: { enabled: true, path: "/home/someone/private.kdbx" } } })
@@ -103,7 +103,7 @@ const stats = tools.find((t) => t.name === "apex_stats")
 let out: any = ((await Effect.runPromise(stats.execute({}))) as any).output
 check("apex_stats: modules keep their shape ({on, off})", Array.isArray(out.modules.on) && Array.isArray(out.modules.off))
 check("apex_stats: ui, memorySync on; every schema module is listed", out.modules.on.includes("ui") && out.modules.on.includes("memorySync") && out.modules.on.length + out.modules.off.length === schemaKeys.length)
-check("apex_stats: features on/off/modes", out.features.on.includes("plan.bar") && out.features.off.includes("shell.unbuffer") && out.features.modes["maintenance.stuck"] === "supervised")
+check("apex_stats: features on/off/modes", out.features.on.includes("plan.bar") && out.features.on.includes("shell.unbuffer") && out.features.modes["maintenance.stuck"] === "supervised")
 check("apex_stats: no failed field when nothing failed", out.failed === undefined)
 failedNow = ["swarm"]
 out = ((await Effect.runPromise(stats.execute({}))) as any).output
@@ -111,7 +111,7 @@ check("apex_stats: a failed module is listed off and named in failed", out.modul
 
 // Cautious options are reported as options with their catch, and nothing mentions dictation by Apex
 out = ((await Effect.runPromise(stats.execute({}))) as any).output
-check("apex_stats: features.optional names the cautious options that are off, with a catch", Object.keys(out.features.optional).includes("cred.env.mirror") && Object.keys(out.features.optional).includes("memory.import.claude") && Object.keys(out.features.optional).includes("memory.store") && Object.values(out.features.optional).every((t: any) => t.length > 10 && t.length < 90), out.features.optional)
+check("apex_stats: features.optional names the cautious options that are off, with a catch", Object.keys(out.features.optional).includes("memory.store") && !Object.keys(out.features.optional).includes("cred.env.mirror") && Object.values(out.features.optional).every((t: any) => t.length > 10 && t.length < 90), out.features.optional)
 check("apex_stats: no STT in the report", ![...out.features.on, ...out.features.off, ...out.modules.on, ...out.modules.off].some((n: string) => /(^|\.)stt(\.|$)|dictat/i.test(n)))
 check("script: optional options are not gaps", tourScript({ mode: "update", step: "news", version: "x" }).includes("features.optional"))
 check("script: no dictation by apex suggested", !/voice\.stt/.test(tourScript({ mode: "update", step: "", version: "x" })))
@@ -122,7 +122,7 @@ check("form draft unchanged for plain modules", draft.fields.length === 2)
 const statesFailed = moduleStates(config, new Set(["swarm"]))
 const offered = Object.entries(statesFailed).filter(([, st]: any) => st.effective === st.configured).map(([name]) => name)
 check("form: a failed module and a module that depends on an off one are not offered", !offered.includes("swarm") && offered.includes("plan"))
-check("form: automations off by dependency is not offered", !Object.entries(moduleStates(apexConfigSchema.parse({ modules: { endpoints: false } }))).filter(([, st]: any) => st.effective === st.configured).map(([n]) => n).includes("automations"))
+check("form: automations off by dependency is not offered", !Object.entries(moduleStates(apexConfigSchema.parse({ modules: { endpoints: false, automations: true } }))).filter(([, st]: any) => st.effective === st.configured).map(([n]) => n).includes("automations"))
 
 // The script tells the model about the new fields, briefly
 const script = tourScript({ mode: "update", step: "", version: "x" })

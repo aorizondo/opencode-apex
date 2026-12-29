@@ -53,11 +53,13 @@ console.log("the hook")
 console.log("the settings")
 {
   const defaults = apexConfigSchema.parse({})
-  check("off by default; auto open off by default", defaults.shell.unbuffer === false && defaults.shell.liveOutput.autoOpen === false)
+  check("on by default since 2.5.0-beta.1 (unbuffer and auto open)", defaults.shell.unbuffer === true && defaults.shell.liveOutput.autoOpen === true)
+  const off = apexConfigSchema.parse({ shell: { unbuffer: false, liveOutput: { autoOpen: false } } })
+  check("both can be turned off", off.shell.unbuffer === false && off.shell.liveOutput.autoOpen === false)
   const on = apexConfigSchema.parse({ shell: { unbuffer: true, liveOutput: { autoOpen: true } } })
-  check("both can be turned on", on.shell.unbuffer === true && on.shell.liveOutput.autoOpen === true)
+  check("explicit true stays true", on.shell.unbuffer === true && on.shell.liveOutput.autoOpen === true)
   const old = apexConfigSchema.parse({ plan: { minSteps: 7 } })
-  check("a 2.4.10 config parses as before", old.plan.minSteps === 7 && old.shell.unbuffer === false)
+  check("a 2.4.10 config parses; the shell keys take the new defaults", old.plan.minSteps === 7 && old.shell.unbuffer === true)
 }
 
 console.log(`\n${passed} passed, ${failed} failed`)

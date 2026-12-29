@@ -65,7 +65,8 @@ jobs:
             exit 0
           fi
           LATEST=$(npm view "$NAME" dist-tags.latest 2>/dev/null || echo 0.0.0)
-          if [ "$PRERELEASE" = "true" ]; then
+          # A version with a hyphen (2.5.0-beta.1) is a pre-release whatever the Release says: never `latest`.
+          if [ "$PRERELEASE" = "true" ] || echo "$VERSION" | grep -q -- '-'; then
             DIST=next
           elif [ "$(printf '%s\n%s\n' "$LATEST" "$VERSION" | sort -V | tail -1)" != "$VERSION" ]; then
             DIST="legacy-$(echo "$VERSION" | cut -d. -f1-2)"

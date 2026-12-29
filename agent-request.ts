@@ -1,7 +1,7 @@
 /**
  * Apex Agent request: aplica `agents.<nombre>.request` de la config de OpenCode, que el esquema
  * acepta pero OpenCode 2.x no envía (issue anomalyco/opencode#49550; arreglo en el PR #68039).
- * Parche temporal y opt-in (`modules.agentRequest`): se retira cuando OpenCode lo envíe solo.
+ * Parche temporal (`modules.agentRequest`, encendido desde la 2.5; inerte si ningún agente define `request`): se retira cuando OpenCode lo envíe solo.
  *
  * - `headers` → hook `model.request`. No pisa las cabeceras que OpenCode pone para la sesión
  *   (`x-opencode-session-id`…), comparadas sin mayúsculas, igual que el PR.

@@ -77,6 +77,7 @@ import { learnFix, runningCall } from "./core/wb-voice-call-rpc.js"
 import { outboundRedact, redactHandler } from "./redact.js"
 import { sayHidden } from "./core/hidden-messages.js"
 import { createSettingsRpc } from "./core/settings-rpc.js"
+import { createMachinesRpc, machinesDesk } from "./core/machines-rpc.js"
 import { memoryOpsOf, memoryScope, publishWorkbench, quietNote, routeObserver, setWorkbenchSinks, startProposalsTimer, withSwarmReload, workbenchHandlers, type RouteProducerDep, type WatchObserverDep } from "./core/workbench-rpc.js"
 import { doneList, sharedLedgerCache } from "./core/metrics-stats.js"
 import { APEX_VERSION } from "./core/version.js"
@@ -743,8 +744,11 @@ export function register(
     // The tool of the voice call without a butler (core/voice-call-heard-tool.ts): there only while a call runs.
     const heardReload = yield* registerHeardTool(ctx, { active: () => runningCall()?.mode === "direct" && runningCall()?.stopped === false, learn: learnFix })
     const toPerson = <T>(body: () => T): T => speaking(ctx, undefined, body)
+    // Machines panel (core/machines-rpc.ts): the desk of this directory; machines.ts attaches the module's port.
+    const machinesRpc = createMachinesRpc(machinesDesk(directory))
     const apexUi = yield* ctx.rpc.register(UI_RPC_DEFINITION as never, {
       ...effectHandlers(settingsRpc.handlers, undefined, toPerson),
+      ...effectHandlers(machinesRpc.handlers, undefined, toPerson),
       ...effectHandlers(shellLive.handlers, undefined, toPerson),
       // Workbench methods (core/workbench-rpc.ts): stubs answer not-implemented until their lanes land; plan.gantt is real.
       ...effectHandlers(
@@ -847,6 +851,11 @@ export function register(
       const emitter = apexUi.events.emit as unknown as (name: string, data: Record<string, unknown>) => Effect.Effect<void, unknown>
       Effect.runFork(emitter(name, data).pipe(Effect.catchCause(() => Effect.void)))
     }
+
+    machinesRpc.desk.setEmitter((name, data) => {
+      const emitter = apexUi.events.emit as unknown as (name: string, data: Record<string, unknown>) => Effect.Effect<void, unknown>
+      Effect.runFork(emitter(name, data).pipe(Effect.catchCause(() => Effect.void)))
+    })
 
     emitShellLive = (data) => {
       const emitter = apexUi.events.emit as unknown as (name: string, data: Record<string, unknown>) => Effect.Effect<void, unknown>

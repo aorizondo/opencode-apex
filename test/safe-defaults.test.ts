@@ -172,14 +172,14 @@ console.log("\n## Settings: only the keys the person left unset")
   check("a key the person set to the zod default is kept (timeoutMs 10000, 4, [])", keep.advisor.timeoutMs === 10000 && keep.advisor.conversationMessages === 4 && keep.advisor.actions.length === 0)
   check("strictLanes: false from the person wins", on({ safeDefaults: true, strictLanes: false }).swarm.strictLanes === false)
   check("strictLanes: false only from a repository does not count", on({ safeDefaults: true, strictLanes: false }, {}, { safeDefaults: true }).swarm.strictLanes === true)
-  check("without the switch the config is returned as it came (2.4.7)", (() => {
-    const config = CFG.apexConfigSchema.parse({})
+  check("with the switch set to false the config is returned as it came (2.4.7)", (() => {
+    const config = CFG.apexConfigSchema.parse({ swarm: { safeDefaults: false } })
     return SD.withSafeSettings(config, { merged: {}, global: {} }) === config
   })())
-  check("the default is off", CFG.apexConfigSchema.parse({}).swarm.safeDefaults === false)
+  check("the default is on (2.5.0-beta.1; it was off)", CFG.apexConfigSchema.parse({}).swarm.safeDefaults === true)
   check("global config only: swarm.safeDefaults is sensitive", CFG.isSensitiveConfigPath("swarm.safeDefaults"))
   const row = SCHEMA.settingEntry("swarm.safeDefaults")
-  check("the settings page has a described, sensitive, boolean row defaulting to false", row?.type === "boolean" && row.default === false && row.sensitive === true && SCHEMA.undescribedSettings().length === 0, row)
+  check("the settings page has a described, sensitive, boolean row defaulting to true", row?.type === "boolean" && row.default === true && row.sensitive === true && SCHEMA.undescribedSettings().length === 0, row)
 }
 {
   // A repository cannot turn it on or off, and the loader reports which keys were set.
@@ -198,7 +198,7 @@ console.log("\n## Settings: only the keys the person left unset")
     check("raw.merged tells what was set; raw.global only the person's files", loaded.raw?.merged.swarm?.safeDefaults === true && loaded.raw?.global.swarm?.strictLanes === undefined)
     const effective = SD.withSafeSettings(loaded.config, loaded.raw)
     check("…and its strictLanes: false / advisor override do not loosen the lanes or the advisor", effective.swarm.strictLanes === true && effective.advisor.timeoutMs === 45000)
-    writeFileSync(join(cfg, "opencode.json"), JSON.stringify({ plugin: [["opencode-apex", { swarm: {} }]] }))
+    writeFileSync(join(cfg, "opencode.json"), JSON.stringify({ plugin: [["opencode-apex", { swarm: { safeDefaults: false } }]] }))
     writeFileSync(join(project, ".opencode", "opencode-apex.jsonc"), JSON.stringify({ swarm: { safeDefaults: true } }))
     const turnedOn = await CFG.loadApexConfig({ projectDir: project, home: root, configDir: join(root, "cfg"), env: {}, systemDir: null })
     check("a repository cannot turn it on", turnedOn.config.swarm.safeDefaults === false)

@@ -18,7 +18,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { resolveKey } from "./core/crypto.js"
 import { addActiveCredStore, addProjectDirectory, createCredStore, getCredRedactor, removeActiveCredStore, secretValuesOf, type CredEntry, type CredStore } from "./core/cred.js"
-import { CredFile, realPathOf, type CredChange } from "./core/cred-store.js"
+import { CredFile, realPathOf, releaseRegisteredCredFile, setRegisteredCredFile, type CredChange } from "./core/cred-store.js"
 import { credentialUseWriteRefusal, type CredentialUseMapping } from "./core/cred-migrate.js"
 import { registerCredCapture } from "./core/cred-capture.js"
 import { credToolSpecs, type CredProxyPort, type CredUiPort } from "./core/cred-tools.js"
@@ -27,11 +27,8 @@ import { emit as busEmit } from "./core/bus.js"
 import type { CredConfig } from "./core/config.js"
 import { gaugeStat } from "./core/tour-stats.js"
 import { isolate } from "./core/compat.js"
-import { registerEnvInject } from "./core/env-inject.js"
-import { createMirror, ENV_RPC_DEFINITION, MIRROR_STORAGE_KEY, openMirrorDb, type MirrorState } from "./core/env-mirror.js"
-import { opencodeDbPath } from "./core/opencode-db.js"
+import { registerEnvInject, setStoredSecretSource } from "./core/env-inject.js"
 import { hostHas } from "./core/compat.js"
-import { pluginLog } from "./core/plugin-log.js"
 import { ENV_FIELD } from "./core/env-secrets.js"
 import { redactProtects } from "./redact.js"
 import { createHostFlag } from "./core/host-flag.js"
@@ -39,8 +36,6 @@ import { createHostFlag } from "./core/host-flag.js"
 export type { CredConfig }
 
 const STORAGE_KEY = "apex:cred"
-/** The mirror also looks at OpenCode's table now and then: another OpenCode process may write it. */
-const MIRROR_POLL_MS = 30_000
 /** Ruta por defecto de apex (sin migración). */
 const DEFAULT_KDBX_PATH = "~/.config/opencode/apex-creds.kdbx"
 
@@ -53,7 +48,7 @@ export function createDefaultCredConfig(): CredConfigInput {
     group: "credential-use",
     approval: { minutes: 15, uses: 0 },
     mobile: { enabled: true, mode: "fallback", showSeconds: 60 },
-    env: { inject: false, mirror: false, machines: {} },
+    env: { inject: true, mirror: false, machines: {} },
     kdbx: {
       enabled: false,
       path: DEFAULT_KDBX_PATH,
@@ -160,7 +155,7 @@ export interface CredOptions {
   readonly proxy?: CredProxyPort
   /** Migración desde credential-use (core/cred-migrate.ts); undefined si no hay nada que mapear. */
   readonly credentialUse?: CredentialUseMapping
-  /** `usage.dbPath` (config): where OpenCode's database is, for the env mirror. */
+  /** `usage.dbPath` (config). Nothing reads it since 2.5: the env mirror with OpenCode's database is retired (OpenCode 2.7.0). */
   readonly dbPath?: string
 }
 
@@ -198,24 +193,14 @@ export function register(ctx: Plugin.Context, config: CredConfigInput, options: 
     addProjectDirectory(ctx.location?.directory ?? process.cwd())
     const store = createCredStore({ key: resolveKey("").key, minLength: config.minLength })
     const file = config.kdbx?.enabled ? new CredFile(fileConfigOf(config, options.credentialUse)) : null
-    // The file was read and its password resolves: the store is "unlocked" for the env injection and mirror (2.4.14).
+    // The machines door keeps its token in this file, for this directory (core/machines-door-client.ts).
+    const directory = ctx.location?.directory ?? process.cwd()
+    setRegisteredCredFile(directory, file)
+    // The file was read and its password resolves: the store is "unlocked" for the env injection (2.4.14).
     let unlocked = false
     // Entries that name an environment variable, read from the file itself: the store's index leaves out an entry whose
     // secrets are all shorter than `minLength`, and an injected short value must still be injected (and then redacted).
     let envEntries: CredEntry[] = []
-    // 2.4.14: the mirror with OpenCode's env_secret table (core/env-mirror.ts). Built here (it needs the file) and started below.
-    const mirrorOn = config.env?.mirror === true
-    const mirror = file
-      ? createMirror({
-          file: { read: (run) => file.read(run), write: (run) => file.write(run) },
-          group: config.group,
-          key: resolveKey("").key,
-          openDb: () => openMirrorDb(opencodeDbPath(options.dbPath)),
-          loadState: async () => (await Effect.runPromise(ctx.storage.get(MIRROR_STORAGE_KEY))) as MirrorState | undefined,
-          saveState: (state) => Effect.runPromise(ctx.storage.set(MIRROR_STORAGE_KEY, state as never)).then(() => undefined),
-          unlocked: () => unlocked,
-        })
-      : null
     const refresh = (kdbx: KdbxStore): number => {
       envEntries = kdbx.entries().filter((rec) => (rec.fields?.[ENV_FIELD] ?? "").trim() !== "").map(credEntryFromKdbx)
       return syncKdbxToStore(kdbx, store)
@@ -228,7 +213,6 @@ export function register(ctx: Plugin.Context, config: CredConfigInput, options: 
           const count = await file.read(refresh)
           unlocked = true
           gaugeStat("cred", "watched", count)
-          if (mirrorOn) void mirror?.sync()
         } catch (error) {
           console.warn(`[apex.cred] cannot read the credential file ${file.path}: ${String((error as Error)?.message ?? error)}`)
         }
@@ -242,7 +226,6 @@ export function register(ctx: Plugin.Context, config: CredConfigInput, options: 
           .read(refresh)
           .then(() => {
             unlocked = true
-            if (mirrorOn) void mirror?.sync()
             return revokeChangedProxies(previous, store, realPathOf(file.path), options.proxy ?? UNWIRED_PROXY)
           })
           .catch((error) => {
@@ -253,7 +236,6 @@ export function register(ctx: Plugin.Context, config: CredConfigInput, options: 
       })
       file.watchFile()
       yield* registerCredCapture(ctx, { store, file, minLength: config.minLength })
-      const directory = ctx.location?.directory ?? process.cwd()
       const tools = credToolSpecs({
         store,
         file,
@@ -273,13 +255,14 @@ export function register(ctx: Plugin.Context, config: CredConfigInput, options: 
       if (persisted && typeof persisted === "object") store.load(persisted as Record<string, string>)
     }
 
+    // The machines' {{cred.NAME}} read the same entries, from the unlocked store only (core/env-inject.ts storedSecret).
+    setStoredSecretSource(file ? { entries: () => envEntries, unlocked: () => unlocked } : undefined)
     // 2.4.14, opt-in: entries with an `apex:env` field in the agent's shell commands (core/env-inject.ts).
     if (file && config.env?.inject) {
       yield* isolate(
         "cred.env.inject",
         registerEnvInject(ctx, {
           source: { entries: () => envEntries, unlocked: () => unlocked },
-          hostFlag: createHostFlag(ctx, "env_secrets"),
           machinesFlag: createHostFlag(ctx, "machines"),
           machines: () => config.env?.machines ?? {},
           redactProtects,
@@ -287,37 +270,11 @@ export function register(ctx: Plugin.Context, config: CredConfigInput, options: 
       )
     }
 
-    // 2.4.14, opt-in: keep those entries and OpenCode's env_secret table in step (PLAIN TEXT there). Off: nothing runs, but if
-    // rows apex mirrored earlier remain, say so once and keep the way to remove them.
-    if (file && mirror) {
-      const remaining = yield* Effect.promise(() => mirror.mirroredCount().catch(() => 0))
-      if (!mirrorOn && remaining > 0) {
-        pluginLog("info", `[apex.cred.env] cred.env.mirror is off but ${remaining} row(s) mirrored earlier remain in OpenCode's env_secret table (plain text). Remove them with the RPC apex-env mirror.remove.`)
-      }
-      if (mirrorOn || remaining > 0) {
-        if (hostHas(ctx, "rpc.register")) {
-          yield* isolate(
-            "cred.env.mirror rpc",
-            Effect.gen(function* () {
-              yield* ctx.rpc.register(ENV_RPC_DEFINITION as never, {
-                "mirror.status": () => Effect.promise(async () => ({ mirrored: await mirror.mirroredCount(), enabled: mirrorOn })),
-                "mirror.remove": () => Effect.promise(async () => mirrorOn ? { removed: [], kept: [], error: "cred.env.mirror is on: the next sync would write the rows again. Turn it off first." } : mirror.removeMirrored().catch((error: unknown) => ({ removed: [], kept: [], error: String((error as Error)?.message ?? error) }))),
-              } as never)
-            }) as Effect.Effect<void, never, Scope.Scope>,
-          )
-        }
-      }
-      if (mirrorOn) {
-        const timer = setInterval(() => void mirror.poll(), MIRROR_POLL_MS)
-        timer.unref?.()
-        yield* Effect.addFinalizer(() => Effect.sync(() => clearInterval(timer)))
-      }
-    }
-
     // Varias ubicaciones pueden vivir en el mismo proceso: cada una aporta su almacén (H2).
     addActiveCredStore(store)
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
+        if (file) releaseRegisteredCredFile(directory, file)
         file?.close()
         removeActiveCredStore(store)
       }),

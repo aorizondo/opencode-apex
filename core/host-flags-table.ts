@@ -3,16 +3,18 @@
  * reason (English and Spanish), the apex module that makes an "off" flag redundant, and the OpenCode versions that know the flag.
  * Nothing else in apex names a flag value.
  *
- * Evidence for `since` and `lastSeen` (the OpenCode source, `packages/schema/src/config/flag.ts`, read per release tag, and the
- * published `@opencode/schema` 2.6.7 `dist/config/flag.js`; the published JSON Schema https://opencode.ai/config.json for "latest"):
- *  - `since`: the first release tag whose registry has the flag (git tags v2.0.0 … v2.6.6).
- *  - `lastSeen`: "latest" when the published config schema still lists it; otherwise the last release that did. The registry of
- *    2.6.7 no longer has idle_compaction, env_secrets, codemode_wait and identity_status (last seen 2.6.6), and the published schema
- *    no longer has subagent_join, compaction_jobs and codemode_shell_timeout (last seen 2.6.7). Why they went (stable, renamed or
- *    deleted) cannot be read from the releases available here, so for such a host apex writes nothing for them.
- *  - `optInOnly`: from the registry's `optInOnly` set: the flag is off in every build unless named, so a `false` changes nothing.
- * The published schema has `additionalProperties: false` on `experimental`: a key the host does not know can make its config invalid.
- * So a flag is written only when the host version is KNOWN and inside [since, lastSeen].
+ * Evidence for `since` and `lastSeen` (the OpenCode source, `packages/schema/src/config/flag.ts`, the `registry` object and its
+ * `optInOnly` set, read per release tag; checked on the tags v2.2.6 … v2.7.0 that exist in the local OpenCode repository):
+ *  - `since`: the first release tag whose registry has the flag. Every row matches its first tag.
+ *  - `lastSeen`: "latest" when the 2.7.0 registry still has the flag; otherwise the last release that did. The 2.6.7 registry no
+ *    longer has idle_compaction, env_secrets, codemode_wait and identity_status (last seen 2.6.6). The 2.7.0 registry no longer has
+ *    no_project, subagent_join, compaction_jobs and codemode_shell_timeout (last seen 2.6.7). Why they went (stable, renamed or
+ *    deleted) cannot be read from the source here, so for such a host apex writes nothing for them.
+ *  - `optInOnly`: from the registry's `optInOnly` set (2.7.0: todo, model_speeds; 2.6.6 also had idle_compaction, env_secrets,
+ *    codemode_wait). The flag is off in every build unless named, so a `false` changes nothing.
+ * apex 2.5 needs OpenCode 2.7.0 or later (`MIN_HOST_VERSION`, core/compat.ts). A flag is written only when the host version is
+ * KNOWN and inside [since, lastSeen]. Rows whose lastSeen is below 2.7.0 stay for hosts that still ran them; apex does not
+ * support those hosts.
  */
 
 import { compareVersions } from "./compat.js"
@@ -57,7 +59,7 @@ export const HOST_FLAG_RULES: readonly HostFlagRule[] = [
   { name: "rich_media", value: true, since: "2.4.6", lastSeen: "latest", reason: { en: "Plays videos inline in the terminal app and lets you attach them", es: "Reproduce vídeos en la terminal y permite adjuntarlos" } },
   { name: "sidebar_multi_select", value: true, since: "2.6.0", lastSeen: "latest", reason: { en: "Select several sessions or tabs in the sidebar and act on them together", es: "Selecciona varias sesiones o pestañas en la barra lateral y actúa sobre todas a la vez" } },
   { name: "machines", value: true, since: "2.4.0", lastSeen: "latest", reason: { en: "Lets a path name another machine, as in gpu:/work/file", es: "Permite que una ruta nombre otra máquina, como gpu:/work/archivo" } },
-  { name: "no_project", value: true, since: "2.6.0", lastSeen: "latest", reason: { en: "Start Desktop sessions without choosing a project", es: "Permite iniciar sesiones en Desktop sin elegir un proyecto" } },
+  { name: "no_project", value: true, since: "2.6.0", lastSeen: "2.6.7", reason: { en: "Start Desktop sessions without choosing a project", es: "Permite iniciar sesiones en Desktop sin elegir un proyecto" } },
   // Only for people who use Bifrost. Apex cannot tell reliably (the sign-in lives in OpenCode's own store), so it never proposes it.
   { name: "bifrost", value: true, since: "2.6.0", lastSeen: "latest", needs: "bifrost", reason: { en: "Offers Bifrost as a provider and lists the models of your key", es: "Ofrece Bifrost como proveedor y lista los modelos de tu clave" } },
 

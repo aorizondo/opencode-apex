@@ -63,6 +63,10 @@ check("2.6.7: still-known flags written", !!change(plan, "subagent_join") && !!c
 plan = planHostFlags({ ...base, hostVersion: "2.7.0" })
 check("newer host: flags missing from the published schema not written", !change(plan, "subagent_join") && !change(plan, "compaction_jobs") && !change(plan, "codemode_shell_timeout"))
 check("newer host: published flags written", !!change(plan, "media_blob") && !!change(plan, "home_memory"))
+plan = planHostFlags({ ...base, hostVersion: "2.7.0", block: {} })
+check("2.7.0 host: no_project, subagent_join, compaction_jobs, codemode_shell_timeout, opencode_api never written", ["no_project", "subagent_join", "compaction_jobs", "codemode_shell_timeout", "opencode_api"].every((name) => !change(plan, name)))
+plan = planHostFlags({ ...base, hostVersion: "2.6.7", block: {} })
+check("2.6.7 host: no_project still written (its registry has it)", change(plan, "no_project")?.value === true)
 check("hostKnows: 2.6.0 knows idle_compaction", hostKnows(HOST_FLAG_RULES.find((r: any) => r.name === "idle_compaction"), "2.6.0") === "known")
 
 // Obsolete keys are reported, never removed

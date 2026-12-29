@@ -8,6 +8,8 @@
  *     directory, so the match is by ID: the root the session's last `plan.view` answered (not by server ID, which
  *     differs between events and routes).
  *   - A command («apex: open plan») opens the panel. The model is not asked.
+ *   - Detail: the plan's detail file path is shown under the header; the Detail button reads `plan.detail` and shows its
+ *     Markdown below, and Copy path puts the full path on the clipboard.
  *
  * Desktop loads gui/ as-is (gui/README.md), so the types below are a copy of rpc-ui.ts, and `ganttGeometry` is a copy
  * of `ganttSvg` (core/plan-views.ts) for the canvas. Keep them in step.
@@ -17,8 +19,9 @@ import plugin from "@opencode/plugin"
 import { onLanguage } from "./language"
 import ui from "@opencode/ui"
 import { RPC_ID } from "./cred-types"
-import { formatDuration } from "./i18n"
+import { formatDateTime, formatDuration } from "./i18n"
 import { stateWord } from "./plan-bar-model"
+import { DetailSlots, type DetailView } from "./plan-detail-model"
 import { say as sayText, type EN } from "./plan-text"
 import { onServerEvents } from "./server-events"
 
@@ -72,6 +75,8 @@ interface PlanData {
   steps: PlanStep[]
   closedAt?: number
   elapsedMs: number
+  /** The detail file, when the plan has one (plan.view). */
+  detail?: { path: string; updatedAt: number }
 }
 
 interface GanttRow {
@@ -108,6 +113,7 @@ interface Entry extends Where {
 }
 
 type CanvasShapes = NonNullable<Parameters<typeof ui.canvas>[0]["shapes"]>
+type UiNode = ReturnType<typeof ui.text>
 
 function isObj(value: unknown): value is Obj {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -191,6 +197,7 @@ export function attachPlanPanel(ctx: WindowCtx): void {
   const App = ctx.GetService("App")
   const Layout = ctx.GetService("Layout")
   const Server = ctx.GetService("Server")
+  const System = ctx.GetService("System")
   const locale = (): string => App.Locale()
   const say: Say = (key, vars) => sayText(locale(), key, vars)
   const mode = ctx.GetService("Store").Value<string>(VIEW_STORE, "list")
@@ -244,12 +251,26 @@ export function attachPlanPanel(ctx: WindowCtx): void {
   /** Why the last read of a session's plan failed, and how many times in a row. Cleared when a read works. */
   const failures = new Map<string, { error: string; tries: number }>()
   const loading = new Set<string>()
+  /** A plan update that came while a plan read ran: read once more when it ends. */
+  const reloadWanted = new Set<string>()
+  /** Sessions whose detail is open, and their reads (gui/plan-detail-model.ts: a late answer never overwrites a newer one). */
+  const details = new DetailSlots()
 
+  /** Reads the plan. An update that comes while a read runs is not dropped: the read runs once more when this one ends. */
   async function load(sessionID: string, at: Where | undefined): Promise<void> {
-    if (!at || !workbenchOn || loading.has(sessionID)) return
+    if (!at || !workbenchOn) return
+    if (loading.has(sessionID)) {
+      reloadWanted.add(sessionID)
+      return
+    }
     loading.add(sessionID)
-    const res = await Server.RpcAsync(RPC_ID, "plan.view", { sessionID }, at).catch((e: unknown) => ({ ok: false, json: undefined, error: e instanceof Error ? e.message : String(e) }))
+    await readPlan(sessionID, at)
     loading.delete(sessionID)
+    if (reloadWanted.delete(sessionID)) void load(sessionID, at)
+  }
+
+  async function readPlan(sessionID: string, at: Where): Promise<void> {
+    const res = await Server.RpcAsync(RPC_ID, "plan.view", { sessionID }, at).catch((e: unknown) => ({ ok: false, json: undefined, error: e instanceof Error ? e.message : String(e) }))
     const out = outputOf(res)
     if (!out || typeof out.error === "string") {
       // A failed read used to leave "Loading the plan…" for good (a 400 while apex reloads is enough). Say why, and
@@ -266,8 +287,11 @@ export function attachPlanPanel(ctx: WindowCtx): void {
     }
     failures.delete(sessionID)
     const plan = isObj(out.plan) ? (out.plan as unknown as PlanData) : null
+    const before = entries.get(sessionID)?.plan?.detail?.updatedAt
     entries.set(sessionID, { ...at, rootID: str(out.rootID) ?? "", plan, layout: undefined })
     changed.Fire()
+    // An open detail follows its file: when the plan's detail was written again, it is read again.
+    if (details.isOpen(sessionID) && plan?.detail?.updatedAt !== before && details.updated(sessionID) === "read") void openDetail(sessionID)
     if (currentMode() === "gantt") void loadGantt(sessionID)
   }
 
@@ -276,6 +300,29 @@ export function attachPlanPanel(ctx: WindowCtx): void {
     failures.delete(sessionID)
     changed.Fire()
     void load(sessionID, where())
+  }
+
+  /** The Detail button and Reload: reads the plan's detail (Markdown) through `plan.detail` of the server that holds the plan. */
+  async function openDetail(sessionID: string): Promise<void> {
+    const entry = entries.get(sessionID)
+    if (!entry?.plan?.detail) {
+      details.close(sessionID)
+      changed.Fire()
+      return
+    }
+    const seq = details.start(sessionID)
+    changed.Fire()
+    const res = await Server.RpcAsync(RPC_ID, "plan.detail", { sessionID: entry.rootID }, { server: entry.server, directory: entry.directory }).catch(() => undefined)
+    const out = outputOf(res)
+    const view: DetailView = out && typeof out.markdown === "string" ? { state: "ready", markdown: out.markdown } : { state: "failed" }
+    // A newer read or a close came meanwhile: the answer is dropped, and a plan update that came meanwhile reads again.
+    if (details.finish(sessionID, seq, view) === "again") void openDetail(sessionID)
+    changed.Fire()
+  }
+
+  function closeDetail(sessionID: string): void {
+    details.close(sessionID)
+    changed.Fire()
   }
 
   async function loadGantt(sessionID: string): Promise<void> {
@@ -361,6 +408,28 @@ export function attachPlanPanel(ctx: WindowCtx): void {
     ])
   }
 
+  /** The detail file: its path and update time in a muted line, Detail (Hide when open), Reload when open, and Copy path; open, the Markdown below. */
+  function detailBlock(sessionID: string, plan: PlanData): UiNode[] {
+    if (!plan.detail) return [ui.text(say("noDetail"), { size: 12, color: "text-weak" })]
+    const path = plan.detail.path
+    const open = details.view(sessionID)
+    const toggle = open
+      ? ui.button({ text: say("detailHide"), help: say("detailHideHelp"), variant: "ghost", size: "small", onPress: () => closeDetail(sessionID) })
+      : ui.button({ text: say("detailButton"), help: say("detailHelp"), variant: "ghost", size: "small", onPress: () => void openDetail(sessionID) })
+    const actions: UiNode[] = [toggle]
+    if (open) actions.push(ui.button({ text: say("detailReload"), help: say("detailReloadHelp"), variant: "ghost", size: "small", onPress: () => void openDetail(sessionID) }))
+    actions.push(ui.button({ text: say("copyPath"), help: say("copyPathHelp"), variant: "ghost", size: "small", onPress: () => System.CopyText(path) }))
+    const nodes: UiNode[] = [
+      ui.row({ gap: 8, align: "center", wrap: true }, actions),
+      ui.text(`${say("detailPath", { path })} · ${formatDateTime(locale(), plan.detail.updatedAt)}`, { size: 11, mono: true, color: "text-weaker", selectable: true, wrap: true }),
+    ]
+    if (!open) return nodes
+    if (open.state === "loading") nodes.push(ui.text(say("detailLoading"), { size: 12, color: "text-weak" }))
+    else if (open.state === "failed") nodes.push(ui.text(say("detailFailed"), { size: 12, color: "status-danger" }))
+    else nodes.push(ui.markdown({ source: open.markdown, selectable: true, w: "full" }))
+    return nodes
+  }
+
   /** The picker stays at the top; the plan (goal, progress, steps or Gantt) scrolls inside the panel's height. */
   function body(sessionID: string, width: number, height: number) {
     // The panel is part of the workbench (experimental, off by default): with the switch off it says so and reads nothing.
@@ -393,6 +462,7 @@ export function attachPlanPanel(ctx: WindowCtx): void {
       ui.text(plan.goal || say("noGoal"), { weight: "semibold" }),
       ui.text(parts.join(" · "), { size: 12, color: "text-weak" }),
       ...(plan.header ? [ui.text(plan.header, { size: 12, color: "status-warning" })] : []),
+      ...detailBlock(sessionID, plan),
       content,
     ])
     return ui.col({ h: height > 0 ? height : "full", gap: 10, px: 12, py: 10, w: "full" }, [picker, scroller])

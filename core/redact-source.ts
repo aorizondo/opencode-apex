@@ -7,7 +7,7 @@
  *
  *  - tool results: YES. `execute.after` runs before the result is saved (tool.ts `complete`), and what the hook leaves in
  *    `event.result` (output, content, metadata) or `event.error` is what is stored. OpenCode's own env-secret tool
- *    scrubs results the same way. Done here for text content, `output` and `metadata`.
+ *    scrubbed results the same way (2.6.x; 2.7.0 removed env secrets). Done here for text content, `output` and `metadata`.
  *  - the person's messages: YES, for text. `session.hook("prompt")` runs in SessionPrompt.prepare, before the item is
  *    admitted; `event.prompt.text` is what is stored. Attachments (files, agents, skills) are not touched.
  *  - synthetic messages: PARTLY. `session.synthetic()` (the API, the shell notices, subagent reports, wake notes) goes

@@ -37,7 +37,7 @@ On every load apex logs a `[apex] config: inline=… global=… local=… projec
 
 apex and OpenCode are both written with the [`effect`](https://effect.website) library. OpenCode serves `effect` and `@opencode/plugin` to plugins from its own copy, and refuses to load them from a plugin's own `node_modules`. The other `@opencode/*` packages (`@opencode/schema`, `@opencode/client`, `@opencode/plugin-browser`) come from apex's `node_modules` and run on the host's `effect`, so they must come from the same release line as your OpenCode. When they do not, errors come from deep inside `effect`.
 
-apex keeps them aligned: `@opencode/plugin` and `@opencode/plugin-browser` are `^2.6.4` dependencies, `effect` is only an optional peer (`^4.0.0`), and on load apex warns in the log when OpenCode is a newer minor version than the `@opencode/plugin` installed with apex, or when two copies of `effect` exist. Before each publish, `scripts/check-install.mjs` installs the package the way OpenCode does.
+apex keeps them aligned: `@opencode/plugin` and `@opencode/plugin-browser` are `^2.7.0` dependencies, `effect` is only an optional peer (`^4.0.0`), and on load apex warns in the log when OpenCode is a newer minor version than the `@opencode/plugin` installed with apex, or when two copies of `effect` exist. Before each publish, `scripts/check-install.mjs` installs the package the way OpenCode does.
 
 **What you have to do yourself.** OpenCode caches installed plugins and does not move to a new release on its own. After upgrading OpenCode, or to move to a new apex release, update the plugin (OpenCode 2.6.6 and later):
 
@@ -53,6 +53,8 @@ If that does not work (an older OpenCode, or a spec that is not a plain package 
 2. Delete the cached copy: `rm -rf ~/.cache/opencode/npm/opencode-apex@*`.
 3. Start OpenCode again. The first time a directory is used, it installs apex again (a few seconds).
 
+More on versions and release channels: [MIGRATION-2.5.md](MIGRATION-2.5.md#beta-channel).
+
 ## RPC calls fail
 
 apex's RPC methods are HTTP endpoints of the OpenCode server:
@@ -65,7 +67,7 @@ Content-Type: application/json
 {"input": { … }}
 ```
 
-The `apex_callback_endpoint` tool prints the exact URLs for the current project and says where the password is stored. The settings and workbench methods live in the `apex-ui` namespace and exist only with `modules.ui` (off by default: set `"modules": { "ui": true }`).
+The `apex_callback_endpoint` tool prints the exact URLs for the current project and says where the password is stored. The settings and workbench methods live in the `apex-ui` namespace and exist only with `modules.ui`.
 
 | Response | Cause | Fix |
 | --- | --- | --- |
@@ -93,7 +95,7 @@ Keep the clock (cron, a systemd timer) and the door (a webhook relay, n8n) **out
 
 ## An automation on the `apex` server does not fire
 
-1. `modules.automations` must not be `false` (global config). When it is off and automations on `apex` exist, apex says so once.
+1. `modules.automations` must be `true` (global config; off by default since 2.5). When it is off and automations on `apex` exist, apex says so once each time OpenCode starts.
 2. A trigger on an event of another plugin (`rpc.<plugin>.*`) is refused unless the global setting `events.sources` lists `"plugins"`.
 3. Look at the daemon: `apex_daemon status` shows `bridge` (projects, subscriptions, open streams, feeds). Subscriptions at 0 with an
    active automation means OpenCode has not reconnected yet (it retries every 1 to 30 s); the daemon log is the path `apex_daemon status` gives.
@@ -122,7 +124,7 @@ Scripts should use generous timeouts and retry with backoff on that first call.
 
 1. Run `/apex-config`: it lists the layers apex read, every non-default setting with the layer it came from, what was ignored and why, and whether files changed since apex loaded. Layers and order: [CONFIG.md](CONFIG.md#where-apex-reads-settings-from).
 2. **A key you set in a repository does nothing.** Keys that weaken protection or spend money (`guard`, `advisor`, `cred`, `redact`, `swarm.fanout`, the voice models…) count only from your global config or your personal file; a repository that sets one is warned about and ignored ([CONFIG.md](CONFIG.md#sensitive-keys-global-sources-only)).
-3. **None of a repository's apex settings count.** By default (`projectConfig.trust` is `"always"`) a repository's non-sensitive settings count at once. If you set `"ask"`, the first time a repository brings apex settings you are asked, and until you accept they do not count; with nobody to ask (headless) they do not count at all. An accepted answer applies at the next load ([CONFIG.md](CONFIG.md#repository-trust)).
+3. **None of a repository's apex settings count.** `projectConfig.trust` is `"ask"` by default: the first time a repository brings apex settings you are asked, and until you accept they do not count. With nobody to ask (headless) they do not count at all. An accepted answer applies at the next load ([CONFIG.md](CONFIG.md#repository-trust)).
 4. **When it loads.** Saving `opencode.json` reloads apex by itself. `apex.jsonc` files (repository and personal) are not watched: run `opencode reload`. `modules.redact` and `modules.endpoints` need `opencode service restart`. Closing the window does not restart the service.
 5. **A module switch goes in `modules` only**: `"modules": { "guard": true }`.
 6. **An invalid value.** apex logs `[apex] config invalid (…): <layer> ignored` and drops the layer that broke validation. If even the trusted layers are invalid it logs `defaults used`. A file OpenCode cannot parse is skipped with `[apex] config <label> invalid` or `opencode config invalid`.
@@ -134,7 +136,6 @@ The paths and the phone form are explained in [CRED.md](CRED.md#which-client-ans
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| The Desktop dialog never appears | `modules.ui` is off (default) | Set `"modules": { "ui": true }`, or answer in the TUI or on the phone. |
 | The Desktop dialog is missing after apex's `gui/` files changed | The plugin's trust is a hash of its files; a changed plugin is not trusted yet | Reload, then approve the plugin in Settings › Extensions › Plugins ([CRED.md](CRED.md#desktop-dialog)). |
 | The tool answers `no-ui` | `cred.mobile.enabled` is `false` and no Desktop or TUI claimed the request, or `modules.ui` is off | Turn it on, or open the Desktop app or the TUI. |
 | The tool answers `no-tunnel` | Entry and show need the tunnel for the one-time page | Run `apex_tunnel` once. Approvals still work with the phone form. |

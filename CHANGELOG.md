@@ -3,7 +3,64 @@
 All notable changes to `opencode-apex`. Format based on
 [Keep a Changelog](https://keepachangelog.com/); versioning follows [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [2.5.0] — 2026-12-29
+
+The first stable release of the 2.5 line. It needs OpenCode 2.7.0 or later; on OpenCode 2.6, pin `opencode-apex@2.4.45`, the last release for it. The defaults that changed since 2.4 are listed under the 2.5.0-beta headings below and in docs/MIGRATION-2.5.md.
+
+- With everything of 2.4.45: the microphone of a voice call ends with the call, also when apex is killed during it.
+
+### Changed
+
+- **OpenCode 2.7.0 is the floor.** `engines.opencode` and apex's own minimum are 2.7.0. An older OpenCode gets one warning at load and is not supported. A feature that the host lacks still turns itself off with one log line; the rest keeps working.
+- **Project ids follow OpenCode 2.7.** OpenCode 2.7 gives a git project a new id, a hash of its normalized remote. apex moves the per-project files to the new id once: the personal layer folder (`apex.jsonc`, skills) and the grants file. This runs at startup and when OpenCode reports the change (`worktree.resolved`). A file moves only when the old one exists and the new one does not; nothing is deleted or overwritten, and a second run finds nothing left to move. An archived project pairs with the live git project at the same folder; a folder with two live candidates, or one that is not in git, is left alone.
+- **CI checks against OpenCode 2.7.0 and latest.** The host-matrix job typechecks the server code and the TUI client against `@opencode/plugin` 2.7.0 and against the latest release; `latest` may fail without blocking.
+- **Plan panel: Detail button and file path.** The Desktop plan panel shows the plan's detail file path under the header. The Detail button reads that file (`plan.detail`) and shows it as Markdown; Reload reads it again, and an open detail follows the file when it is written again.
+
+### Removed
+
+- **`cred.env.mirror` is retired.** OpenCode 2.7.0 removed its env secret table, so the option does nothing and nothing is copied into OpenCode's database any more. A config that still has the key gets one warning at load and the key is ignored; you can remove it.
+- **Compatibility code for OpenCode older than 2.7.0** is gone: the cancel-quiet check for 2.6.4 (`jobCancelIsQuiet`), and the reads of `experimental.subagent_join`, `compaction_jobs`, `idle_compaction` and `env_secrets`, which OpenCode 2.7.0 does not read. apex no longer reads or writes them. The voice butler's scratch folder route is gone too.
+
+### Added (experimental, machines)
+- **Worker from ree, with its update protocol.** The machines' worker is apex's (version 0.2.2, `machines/worker`). `apex_machine_update` updates one machine's worker to a version, or every online machine with `all: true`. A host that runs ree's worker with `--auto-update` moves to apex's worker when its update source offers a newer version, as apex's door does.
+- **The door** (`machines.door`, off by default; `door.enabled` needed to start it). It gives the worker and a join string to machines that cannot reach this computer. `apex_machine_door` shows its status and, for the build agent, starts, stops and rotates it. The token is kept in the credentials store as `apex-machines-door` and is never returned by a tool. It guards only `/ree/worker-id.sh` and `/ree/join`: the worker and its manifest are public, and the scripts carry no token. The door ends with its daemon and comes back on the same port after a crash. `fixed` and `open` choose which names may be fixed, and whether any host may join without a token. Through the door only the machine link reaches the server, as one checked WebSocket opening, with limits on connections and links. It speaks plain HTTP: put https in front of it (`publicUrl`).
+- **`apex-machines`**, a command line over the same manager: `list`, `up`, `suspend`, `destroy`, `update`, `door status|stop`, `worker version|path`. It never opens the credentials store. The configured login (password and username) goes only to a `--server` of the same origin as `machines.server.url`, or, with no `machines.server.url`, to a loopback `--server`. Other `--server` URLs get only `OPENCODE_SERVER_PASSWORD`.
+- **Configuration in the `machines` block** of the global apex config: `server`, `providers`, `environments`, `worker`, `door`, `confirmDestroy`. `machines.configFile` and `apex-machines.json` are retired: the file is ignored, with one warning.
+- **A configurable worker** (`machines.worker`): the bundled one, a file on this computer, or a download that must match its SHA-256.
+- **`apex_machine_up` takes `provider`** for one start; the machine keeps the provider it was created with.
+- **A runtime check:** the worker and the door's script need Node 22 or newer, or Bun. Without one the worker refuses with exit code 2, and the script stops before it installs anything.
+- **The `apex-machines` skill** lists all six tools, the rules that protect the person, the runtime requirement, and two references: how to write a provider and how to operate the door.
+- **A tour step** for machines, named only (`/apex-tour machines`; not in the whole tour): it explains the module and how to turn it on. With the module on, it only lists the machines.
+- **A Machines panel** in OpenCode Desktop and Web, and a page in the TUI (`/apex-machines`): each machine with its phase, whether it is online and its worker version, and Up, Suspend, Update worker and Destroy. Destroy asks once, and the server holds it for 2 minutes. The panel is there only while the module is on, and it never carries binding values, join strings or tokens.
+
+See [docs/MACHINES.md](docs/MACHINES.md) and [docs/MIGRATION-2.5.md](docs/MIGRATION-2.5.md#remote-machines-from-24-or-ree).
+
+## [2.5.0-beta.6] — 2026-12-28
+
+Brings everything of 2.4.42, 2.4.43 and 2.4.44 into the 2.5 line. The 2.5 defaults stay as they are (docs/design/DEFAULTS-2.5.md; the migration is in docs/MIGRATION-2.5.md). Changes to the 2.5 line itself:
+
+- Hex tuning and apex's own dictation are gone (2.4.42): `hexTuning.*`, `voice.stt.*` and `voice.maxSeconds` are retired and do nothing; `docs/HEX.md` is removed.
+- `modules.ui` and `modules.agentRequest` stay on by default, as in 2.5.0-beta.5.
+- `memory.import.claude.enabled` is off by default again. It was on in 2.5.0-beta.1 to beta.5; a value you wrote (`true` or `false`) keeps its meaning, and an install that never wrote it turns off on upgrade.
+- The stuck-job watcher no longer cancels a shell, Code Mode script or media job for silence alone: without a child session it only reports it to you, and not at all while its session runs a tool; a child with its own running shell or script is not treated as silent. Fixes a false cancel of a long-running script.
+- The stuck-session watcher leaves a root session alone when the person wrote in it during the last 5 minutes, as it already did for children. A child with its own running shell, script or media job that goes busy-silent is only reported: an interrupt would cancel its subagent job.
+- A written `advisor.learn.wiki.dir`, or memory sync configured (`memorySync.repo`, or `modules.memorySync: true`), keeps the memory in apex's folder when that folder is empty (new, or not pulled yet), so a second machine does not replace the wiki. A true new install with nothing written still gets OpenCode's folder.
+- `projectConfig.trust: "ask"` with no way to ask (a headless run, CI): a repository's apex settings do not count, with one log line. `"always"` in your global config restores 2.4.
+
+### Added (experimental)
+- **Remote machines** (`modules.machines`, off by default; needs OpenCode's `machines` flag too): four tools, `apex_machine_list`, `apex_machine_up`, `apex_machine_suspend` and `apex_machine_destroy`, that start, suspend and destroy the environments of a machines file, plus a prompt line for the agents that search and a skill, `apex-machines`. Destroying asks the person first (`machines.confirmDestroy`). Unofficial, tested with a simulated host only. See [docs/MACHINES.md](docs/MACHINES.md).
+  - Only the main agent may start, suspend or destroy a machine by default (`build`, and agents that are not swarm roles); every agent may list them. A permission rule of yours still decides.
+  - The state lives in apex's state folder, never in the config folder. A machine is written down before it is created and after every step, so a failed or interrupted start never leaves a billed machine out of the list, as long as the step captures its id. An operation begun on another computer holds its machine until its time limit.
+  - No tool answer, error or log quotes a value a provider returned.
+
+### Defaults of the 2.5 line
+- **A new install keeps its memory in OpenCode's folder.** With no `memory.store` written and no apex memory yet, the store is `opencode` (`NEW_INSTALL_STORE`, `core/memory-home.ts`). A value you wrote, or apex memory that already exists, keeps apex's folder; nothing moves on upgrade.
+- **The automations bridge (`modules.automations`) is off by default.** Without it no `apex` MCP server is added: automations whose trigger is an `apex` event do not fire, and the plan and workbench views inside the chat are not served. Webhooks and callbacks work as before. Existing automations on `apex` get the notice once each time OpenCode starts. A written `true` or `false` wins. Turn it on in the settings page or with `{ "modules": { "automations": true } }`.
+- **Recall embeddings default to `hs-embed-1`** (`advisor.learn.recall.embeddings.model`; the mode stays `off`, so nothing is downloaded). A 2.4 config that set a `mode` and no `model` keeps `multilingual-e5-small`, the model its index was built with.
+- **`autonomy` no longer touches `maintenance.stuck.gate`.** The table forced `earned` at every level; with the 2.5 default `open`, `autonomy: "unattended"` would have made the watcher do less than leaving it unset. The gate keeps its own default or written value.
+
+### Security
+- With everything of the 2.4.43 security fix. The betas needed it more: `cred.env.inject` is on by default since 2.5.0-beta.1, so with `cred.kdbx.enabled` on, 2.5.0-beta.1 to beta.5 also sent your stored secrets to commands on another machine.
 
 ## [2.4.45] — 2026-12-29
 
@@ -42,6 +99,64 @@ Two fixes only: stored secrets no longer reach other machines, and the Live outp
 - **Follow newest** (`shell.liveOutput.follow`, on by default): while the panel is on screen, a command that starts becomes the one it shows. Picking an older command pauses it; in Desktop, scrolling up pauses it too, until you are back at the bottom. The Desktop panel has a button for it (its choice is saved in the app for every window, not in `opencode.json`, until you change the setting), and the TUI has the key `t`.
 - The shell list and the `shell.live` event carry `follow`. The decisions are pure functions in `gui/live-output-model.ts`, with tests in `test/wb-live-output-model.test.ts`.
 
+## [2.5.0-beta.5] — 2026-12-26
+
+With everything of 2.4.41: the interface review (languages, texts, narrow windows) and the fix of the settings page that could stop with "failed to render".
+
+## [2.5.0-beta.4] — 2026-12-26
+
+With everything of 2.4.39 and 2.4.40.
+
+### Docs
+- README rewritten (English and Spanish), with screenshots; new AGENTS.md, SECURITY.md, `docs/README.md` (index by task) and `docs/GRANTS.md`. Every page of `docs/` was checked against the code and cut to what is true now; `docs/CONFIG.md` lists every setting with its default, generated from the schema (`bun scripts/docs-config.ts --write`). New tests check that reference, the links and the JSON examples.
+- `engines.opencode` is `>=2.6.0`, the oldest version CI typechecks against; `docs/COMPAT.md` says the same.
+- Examples in tests and comments use invented names.
+
+## [2.5.0-beta.3] — 2026-12-25
+
+With everything of 2.4.37 (a smarter call) and 2.4.38 (Hex learns your vocabulary; off by default, as it sends dictations to the transcription model you choose).
+
+## [2.5.0-beta.2] — 2026-12-25
+
+With everything of 2.4.35 and 2.4.36.
+
+### Changed (new defaults)
+- **`modules.agentRequest` on**: the headers and body you set per agent (`agents.<id>.request`) reach the provider without turning anything on. It does nothing when no agent has a `request`, and no harm when OpenCode sends them itself. Back to 2.4: `modules.agentRequest: false`.
+- **`voice.call.model` is empty** (it was `openai/gpt-realtime-2.1`): the call button appears once you choose a voice model, and the microphone
+  never goes to a provider you did not pick. If you used the old default, set `"model": "openai/gpt-realtime-2.1"`.
+
+### Fixed
+- The Desktop settings page showed `modules.ui` and `modules.idleCompact` as off by default, as in 2.4. Its list of modules that are on is now checked against the code by a test.
+
+## [2.5.0-beta.1] — 2026-12-25
+
+First beta of 2.5: installing the plugin is enough. What was built opt-in during 2.4.x is on by default, with no extra settings. A key you wrote keeps your value. [docs/MIGRATION-2.5.md](docs/MIGRATION-2.5.md) has the table, how to go back to 2.4 for each item and one block that restores all of it; [docs/design/DEFAULTS-2.5.md](docs/design/DEFAULTS-2.5.md) has every key with its cost and why it is on or off. Published to npm as `next`.
+
+### Changed (new defaults)
+- **The stuck-agent watcher acts.** `maintenance.stuck.mode` `unattended` (was `shadow`), `gate` `open` (was `earned`), `standalone` `true` (was `false`): it runs without the workbench switch, acts on rungs 1 to 3 and closes itself after 2 false positives in 24 hours.
+- **Workbench on** (`workbench.enabled`) and **`modules.ui` on**. Voice, embeddings and unattended proposals keep their own options.
+- **Agent safe defaults** (`swarm.safeDefaults`), **compaction agent on the fast tier** (`swarm.compactionAgent`) and **fan-out** (`swarm.fanout.enabled`: `apex_agent`, `apex_worker`) on.
+- **Idle compaction** on, in `hold` mode (`idleCompact.mode`, was `eager`; sessions of 100k tokens or more).
+- **Memory**: `advisor.learn.nudge.enabled`, `advisor.learn.daily.enabled` and `memory.import.claude.enabled` on.
+- **Plan**: `plan.checks`, `plan.progress`, `plan.todoAlias`, `plan.bar` on.
+- **Shell**: `shell.unbuffer` and `shell.liveOutput.autoOpen` on. **Secrets**: `cred.env.inject` and `redact.source.enabled` on.
+- **`projectConfig.trust` is `ask`** (was `always`): the first time a repository carries apex settings you are asked, and until you accept they do not count. With no way to ask, they do not count.
+- A 2.4 config keeps its meaning where it set one key and left out its companion: `modules.idleCompact: true` without a mode stays `eager`; `swarm.fanout.enabled: true` keeps `apex_llm`; a `maintenance.stuck.mode` set by hand (or `workbench.enabled: false`) keeps `standalone: false`, and a mode set by hand keeps `gate: "earned"`.
+- `swarm.fanout.llm.enabled` is `false` by default (`apex_llm` was never checked live).
+
+### Stays off
+Voice (`voice.*`: nothing chosen is off), model downloads (`advisor.learn.recall.embeddings.mode`), `cred.env.mirror` (plain text), `cred.kdbx.enabled`, `extras.astGrep.enabled`, `modules.memorySync`, `modules.agentRequest`, `workbench.autonomy: "unattended"`, `advisor.learn.autoApply: "wiki"`, `swarm.explore.enabled`, `memory.store: "opencode"`.
+
+### Added
+- One-time news for 2.5.0-beta.1 in the welcome notice and in `/apex-tour news`, three lines: what is on and where to turn it off.
+- Tests for an empty config (a coherent setup), for a 2.4 config with everything off written out, and for one with many keys on (`test/defaults-2-5.test.ts`).
+
+### Fixed
+- **Pre-release versions.** The daemon handshake (`newerVersion`) and the notice (`compareVersions`) now sort `2.5.0-beta.2` after `2.5.0-beta.1` and any beta before `2.5.0`; before, a running beta daemon was never replaced by the next beta or the final release. The publish workflow sends any version with a hyphen to the `next` tag even if the GitHub Release is not marked as a pre-release.
+- With no loaded config the workbench view is off (the schema default is on now), so a caller that registers without a config still starts nothing.
+
+### Notes for the later betas
+Not started: apex managing OpenCode's experimental flags, sharing the memory folder with `home_memory`, removing deprecated keys (`unattendedMinDetections` and `unattendedMaxFalsePositives` only matter with `gate: "earned"` now), AGENTS.md and SECURITY.md, one autonomy setting.
 ## [2.4.42] — 2026-12-27
 
 ### Voice calls: the butler for one session or for all, the voice as an agent, a vocabulary, a spoken yes that reads many languages

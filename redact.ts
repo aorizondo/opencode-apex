@@ -65,7 +65,7 @@ export function createDefaultRedactConfig(): RedactConfig & { enabled: boolean }
     suffix: "]",
     key: "",
     restore: { toolInput: true },
-    source: { enabled: false, incremental: true },
+    source: { enabled: true, incremental: true },
   }
 }
 

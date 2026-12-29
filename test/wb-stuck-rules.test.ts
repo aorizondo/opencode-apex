@@ -80,10 +80,10 @@ const base = (sessionID: string, extra: Partial<SessionEvidence> = {}): SessionE
 const fold = (events: StuckEvent[], marks: Record<string, boolean> = {}) => foldSessions(events, marks)
 
 console.log("\n-- options and modes --")
-check("defaults match WORKBENCH §3 W0", DEFAULT_STUCK_OPTIONS.busyWarnMin === 10 && DEFAULT_STUCK_OPTIONS.busyActMin === 20 &&
+check("defaults match WORKBENCH §3 W0 (mode, gate and standalone as of 2.5.0-beta.1)", DEFAULT_STUCK_OPTIONS.busyWarnMin === 10 && DEFAULT_STUCK_OPTIONS.busyActMin === 20 &&
   DEFAULT_STUCK_OPTIONS.jobSilentMin === 30 && DEFAULT_STUCK_OPTIONS.pendingMin === 5 && DEFAULT_STUCK_OPTIONS.drainMax === 3 &&
   DEFAULT_STUCK_OPTIONS.drainWindowMin === 30 && DEFAULT_STUCK_OPTIONS.mcpRetrySec === 60 &&
-  DEFAULT_STUCK_OPTIONS.maxActionsPerHour === 2 && DEFAULT_STUCK_OPTIONS.mode === "shadow")
+  DEFAULT_STUCK_OPTIONS.maxActionsPerHour === 2 && DEFAULT_STUCK_OPTIONS.mode === "unattended" && DEFAULT_STUCK_OPTIONS.gate === "open" && DEFAULT_STUCK_OPTIONS.standalone === true)
 check("unknown mode reads as shadow", resolveOptions({ mode: "yolo" as never }).mode === "shadow")
 
 const silentBusy = fold([ev("session.execution.started", 25, "ses_a")])
@@ -92,7 +92,7 @@ check("mode off returns nothing", run(silentBusy, [], { mode: "off" }).length ==
 console.log("\n-- busy-silent --")
 {
   const warn = fold([ev("session.execution.started", 12, "ses_w")])
-  const out = only(run(warn), "busy-silent")
+  const out = only(run(warn, [], { mode: "shadow" }), "busy-silent")
   check("warn at 12 min: rung 6, wouldAct, not acted in shadow", out.length === 1 && out[0]?.rung === 6 && out[0]?.wouldAct === true && out[0]?.act === false, out)
   check("warn in unattended: report acts", only(run(warn, [], { mode: "unattended" }), "busy-silent")[0]?.act === true)
   check("sinceMs is the silence, not the total", out[0]?.sinceMs === 12 * MIN, out[0]?.sinceMs)
@@ -102,7 +102,7 @@ console.log("\n-- busy-silent --")
 }
 {
   const act20 = fold([ev("session.execution.started", 25, "ses_a")])
-  const shadow = only(run(act20), "busy-silent")[0]
+  const shadow = only(run(act20, [], { mode: "shadow" }), "busy-silent")[0]
   check("25 min silent: nudge (rung 1), wouldAct", shadow?.rung === 1 && shadow?.wouldAct === true && shadow?.act === false, shadow)
   check("supervised: nudge needs the person (wouldAct, not act)", only(run(act20, [], { mode: "supervised" }), "busy-silent")[0]?.act === false)
   check("unattended: nudge acts", only(run(act20, [], { mode: "unattended" }), "busy-silent")[0]?.act === true)
@@ -189,7 +189,7 @@ console.log("\n-- job-silent --")
   const out = run([parent, child], [], { mode: "unattended" })
   const j = only(out, "job-silent")[0]
   check("job silent 35 min: rung 3 (job.cancel), target job_1", j?.rung === 3 && j?.target === "job_1" && j?.wouldAct === true && j?.act === true, j)
-  check("job-silent in shadow: not acted", only(run([parent, child]), "job-silent")[0]?.act === false)
+  check("job-silent in shadow: not acted", only(run([parent, child], [], { mode: "shadow" }), "job-silent")[0]?.act === false)
   const jobDone = only(run([parent, child], [act("ses_jp", "job-silent", 3, 5, "ok", "job_1")]), "job-silent")[0]
   check("job cancelled: next is the report", jobDone?.rung === 6 && jobDone?.target === "job_1", jobDone)
 
@@ -220,6 +220,28 @@ console.log("\n-- job-silent --")
   check("child tool past its 10 min timeout: stuck, rung 3 acts", overdue?.rung === 3 && overdue.act === true, overdue)
   const idleChild = only(run([parentOf("ses_idle", 45), base("ses_idle")], [], { mode: "unattended" }), "job-silent")[0]
   check("truly stuck child (no running tool) still detected: rung 3 acts", idleChild?.rung === 3 && idleChild.act === true, idleChild)
+}
+
+console.log("\n-- job-silent for a job with no child session (shell, Code Mode script, media) --")
+{
+  // OpenCode lists a shell, Code Mode or media job with no childSessionID: only a subagent job has one (schema/src/job.ts:58-94,
+  // core/src/job/list.ts:38-60). Its silence is measured from its start; the watcher reads no output of it.
+  const scriptOwner = (extra: Partial<SessionEvidence> = {}, startedMin = 35) =>
+    base("ses_sc", { childJobs: [{ jobID: "job_sc", startedAt: ago(startedMin) }], ...extra })
+  const noEvidence = only(run([scriptOwner()], [], { mode: "unattended" }), "job-silent")[0]
+  check("script silent 35 min, no evidence: reported at rung 6, never a cancel", noEvidence?.rung === 6 && noEvidence.target === "job_sc" && noEvidence.act === true, noEvidence)
+  check("script silent 90 min, open gate, unattended: still rung 6 only", only(run([scriptOwner({}, 90)], [], { mode: "unattended" }), "job-silent").every((d) => d.rung === 6))
+  check("script silent 35 min in supervised: a cancel is never proposed", only(run([scriptOwner()], [], { mode: "supervised" }), "job-silent").every((d) => d.rung === 6))
+  const running = scriptOwner({ runningTools: [{ callID: "c1", tool: "execute", startedAt: ago(35) }] })
+  check("script whose owner still runs its execute tool: not reported", only(run([running], [], { mode: "unattended" }), "job-silent").length === 0)
+  const young = only(run([scriptOwner({}, 20)], [], { mode: "unattended" }), "job-silent")
+  check("script silent 20 min (under jobSilentMin): not reported", young.length === 0)
+  // A subagent child with its own running shell or Code Mode script is working, not silent.
+  const kid = base("ses_kw", { parentID: "ses_kp", marked: true, busySince: ago(60), ownWork: 1 })
+  const kidParent = base("ses_kp", { childJobs: [{ jobID: "job_kw", childSessionID: "ses_kw", startedAt: ago(45) }] })
+  check("child with its own running job, silent 45 min: not reported", only(run([kidParent, kid], [], { mode: "unattended" }), "job-silent").length === 0)
+  const kidIdle = base("ses_kw", { parentID: "ses_kp", marked: true, busySince: ago(60), ownWork: 0 })
+  check("child busy and silent with no job of its own: still reported", only(run([kidParent, kidIdle], [], { mode: "unattended" }), "job-silent").length === 1)
 }
 
 console.log("\n-- drain-loop (ses_d88368 pattern: started/failed pairs, malformed history) --")
@@ -302,7 +324,7 @@ console.log("\n-- global invariants --")
   )
   check("rung 5 is never produced", all.every((d) => d.rung !== 5))
   check("rungs 4 and 5 never act unattended", all.every((d) => !(d.act && (d.rung === 4 || d.rung === 5))))
-  check("shadow never acts", run(fold([ev("session.execution.started", 40, "ses_sh")])).every((d) => d.act === false))
+  check("shadow never acts", run(fold([ev("session.execution.started", 40, "ses_sh")]), [], { mode: "shadow" }).every((d) => d.act === false))
 }
 
 console.log("\n-- fold --")
@@ -450,8 +472,9 @@ console.log("\n-- unattended: shadow gate --")
   const closedWarn = run(fold([ev("session.execution.started", 12, "ses_gw")]), [], { mode: "unattended" }, CLOSED)
   check("closed gate: report (rung 6) still reported", only(closedWarn, "busy-silent")[0]?.rung === 6 && only(closedWarn, "busy-silent")[0]?.act === true)
 
+  // A subagent job: its child session is known (a job with no child session is never cancelled for silence alone).
   const sessions = (ago: number) =>
-    [base("ses_jp", { childJobs: [{ jobID: "jp", startedAt: NOW - ago * MIN }] })]
+    [base("ses_jp", { childJobs: [{ jobID: "jp", childSessionID: "ses_jc", startedAt: NOW - ago * MIN }] }), base("ses_jc")]
   const j25 = only(run(sessions(25), [], { mode: "unattended", jobSilentMin: 20 }), "job-silent")[0]
   check("rung 3 at 25 min silent: not acted, even with jobSilentMin 20", j25?.rung === 3 && j25.act === false, j25)
   const j40 = only(run(sessions(40), [], { mode: "unattended", jobSilentMin: 20 }), "job-silent")[0]

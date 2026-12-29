@@ -4,16 +4,9 @@ Change any apex setting from a page inside OpenCode instead of editing JSON file
 
 ## Turn it on or off
 
-Off by default. The Desktop page and the RPC come with `modules.ui`. The TUI page also needs `workbench.enabled`. To turn them on, set this in the apex options of `opencode.json`:
+On by default. The Desktop page and the RPC come with `modules.ui` (default `true`). The TUI page also needs `workbench.enabled` (default `true`).
 
-```jsonc
-{
-  "modules": { "ui": true },
-  "workbench": { "enabled": true }
-}
-```
-
-`modules.ui` also turns on the live output, decision forms and credential dialogs, which share that module (the plan bar also needs `plan.bar`). Set `"ui": false` to turn it off again. Saving `opencode.json` reloads apex by itself (or run `opencode reload`).
+To turn it off, set `"modules": { "ui": false }` in the apex options of `opencode.json`. This also turns off the plan bar, live output, decision forms and credential dialogs, which share that module. Saving `opencode.json` reloads apex by itself (or run `opencode reload`).
 
 If `modules.ui` is off, the page shows one notice saying so and loads nothing else. The page needs an open session to load.
 

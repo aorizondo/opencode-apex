@@ -15,10 +15,10 @@ import { stateDirectory } from "./server-endpoint.js"
 export type MemoryStoreName = "apex" | "opencode"
 
 /**
- * The store a NEW install gets when the person wrote nothing. 2.4.42 keeps `apex`; 2.5.0 changes this one constant to
- * `opencode`. Nobody with memory in apex's folder is ever affected (see `resolveMemoryStore`).
+ * The store a NEW install gets when the person wrote nothing: OpenCode's folder since 2.5.0-beta.6 (2.4.42 kept `apex`).
+ * Nobody with memory in apex's folder, and nobody who wrote `memory.store`, is ever affected (see `resolveMemoryStore`).
  */
-export const NEW_INSTALL_STORE: MemoryStoreName = "apex"
+export const NEW_INSTALL_STORE: MemoryStoreName = "opencode"
 
 export interface StoreSide {
   readonly store: MemoryStoreName
@@ -195,7 +195,7 @@ export function hasApexMemory(side: { wikiDir: string; skillsDir: string }): boo
 export interface ResolvedStore {
   readonly store: MemoryStoreName
   /** Where the value comes from. */
-  readonly source: "pointer" | "config" | "serial"
+  readonly source: "pointer" | "config" | "serial" | "kept"
   /** The config says one thing and the memory is in the other (the memory wins): what to tell the person. */
   readonly mismatch?: { readonly wanted: MemoryStoreName; readonly actual: MemoryStoreName }
 }
@@ -211,6 +211,8 @@ export function resolveMemoryStore(input: {
   readonly explicit: MemoryStoreName | undefined
   readonly pointer: StorePointer | undefined
   readonly apex: { wikiDir: string; skillsDir: string }
+  /** The person wrote a folder of apex's own (`advisor.learn.wiki.dir`) or memory sync (`keepsApexStore`): apex until they move it. */
+  readonly keepApex?: boolean
   readonly newInstall?: MemoryStoreName
 }): ResolvedStore {
   const { explicit, pointer } = input
@@ -219,7 +221,18 @@ export function resolveMemoryStore(input: {
   }
   if (explicit !== undefined) return { store: explicit, source: "config" }
   if (hasApexMemory(input.apex)) return { store: "apex", source: "serial" }
+  // A written wiki folder or memory sync: the folder may be empty (new, or not pulled yet) but the memory is apex's.
+  if (input.keepApex === true) return { store: "apex", source: "kept" }
   return { store: input.newInstall ?? NEW_INSTALL_STORE, source: "serial" }
+}
+
+/**
+ * Whether the person wrote something that points at apex's own folder: `advisor.learn.wiki.dir`, or memory sync (`memorySync.repo`
+ * or `modules.memorySync: true`). Read from the written layers only (merged or global), never from a default.
+ */
+export function keepsApexStore(raw: { merged?: Record<string, unknown>; global?: Record<string, unknown> } | undefined): boolean {
+  const at = (layer: Record<string, unknown> | undefined, path: string[]): unknown => path.reduce<unknown>((node, key) => (node && typeof node === "object" ? (node as Record<string, unknown>)[key] : undefined), layer)
+  return [raw?.merged, raw?.global].some((layer) => at(layer, ["advisor", "learn", "wiki", "dir"]) !== undefined || at(layer, ["memorySync", "repo"]) !== undefined || at(layer, ["modules", "memorySync"]) === true)
 }
 
 /** `memory.store` as the person wrote it (the merged raw config), or undefined. */

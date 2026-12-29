@@ -30,7 +30,7 @@ import { deliverViaFork, effectiveRoute, liveForkIO, serverRequest, settleForkTu
 import { countStat } from "./core/tour-stats.js"
 import { featureOff, hostHas } from "./core/compat.js"
 import { createHoldCompactor, type HoldDeps } from "./core/hold-compactor.js"
-import { idleCompactionFlag, type FlagState, type Msg } from "./core/hold-summary.js"
+import type { Msg } from "./core/hold-summary.js"
 import { liveSummaryIO, summarizeInFork } from "./core/summary-fork.js"
 import { isHelperSession } from "./core/quiet-sessions.js"
 import { outboundRedact } from "./redact.js"
@@ -382,18 +382,6 @@ function holdDepsFor(ctx: Plugin.Context, config: IdleCompactConfig): HoldDeps {
     return list
   }
 
-  let flag: { at: number; state: FlagState } | undefined
-  const hostFlag = async (): Promise<FlagState> => {
-    const env = process.env.OPENCODE_FLAGS
-    const decided = idleCompactionFlag(env, undefined)
-    if (decided !== "unknown") return decided
-    if (flag && Date.now() - flag.at < 60_000) return flag.state
-    const reply = await serverRequest(ctx, "GET", "/api/config")
-    const state = reply.ok ? idleCompactionFlag(env, reply.json) : "unknown"
-    flag = { at: Date.now(), state }
-    return state
-  }
-
   return {
     config: {
       minTokens: config.minTokens ?? 100_000,
@@ -425,7 +413,6 @@ function holdDepsFor(ctx: Plugin.Context, config: IdleCompactConfig): HoldDeps {
         native: (found.settings?.compaction?.type ?? found.compaction?.type) === "native",
       }
     },
-    hostFlag,
     pending: async (sessionID) => {
       const jobs = await serverRequest(ctx, "GET", `/api/experimental/job?sessionID=${encodeURIComponent(sessionID)}&status=running&descendants=true`)
       if (!jobs.ok) throw new Error("running jobs could not be read")

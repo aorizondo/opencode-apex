@@ -68,7 +68,8 @@ function swarm(f: Fake, kidIdle = 8, bossIdle = 30): void {
 
 function depsOf(f: Fake, options: Partial<StuckOptions>, ledgerDir: string): WatcherDeps {
   return {
-    options: resolveOptions(options),
+    // The earned gate (2.4.6) is what most cases exercise; 2.5.0-beta.1 made `open` the default, so a case that wants it says so.
+    options: resolveOptions({ gate: "earned", ...options }),
     now: () => clock,
     listSessions: async () => f.rows,
     permissionsOf: async (id) => f.permissions[id] ?? [],
@@ -443,7 +444,7 @@ console.log("\n-- gate 'earned' (default): 2.4.6 behaviour, the open-gate machin
   const s = open(f, { mode: "unattended" }, dir)
   await s.watcher.start()
   check("earned: false positives write no gate row and no alert, whatever they number", !rowsIn(dir).some((r) => r.mode === GATE_MODE) && f.alerts.length === 0)
-  check("the default is earned", DEFAULT_STUCK_OPTIONS.gate === "earned" && DEFAULT_STUCK_OPTIONS.standalone === false)
+  check("the default is the open gate, standalone (2.5.0-beta.1; it was earned and workbench-bound)", DEFAULT_STUCK_OPTIONS.gate === "open" && DEFAULT_STUCK_OPTIONS.standalone === true)
   s.release()
 }
 
@@ -508,8 +509,8 @@ console.log("\n-- standalone: the mode alone decides --")
     return { ctx, subscribed: () => subscribed }
   }
   const off = make()
-  await Effect.runPromise(Effect.scoped(registerMaintenance(off.ctx as never, { stuck: { ...DEFAULT_STUCK_OPTIONS, mode: "shadow" } } as never, () => false)))
-  check("default (standalone false): workbench off, no watcher (as in 2.4.6)", off.subscribed() === 0)
+  await Effect.runPromise(Effect.scoped(registerMaintenance(off.ctx as never, { stuck: { ...DEFAULT_STUCK_OPTIONS, mode: "shadow", standalone: false } } as never, () => false)))
+  check("standalone false: workbench off, no watcher (as in 2.4.6)", off.subscribed() === 0)
   const on = make()
   await Effect.runPromise(Effect.scoped(registerMaintenance(on.ctx as never, { stuck: { ...DEFAULT_STUCK_OPTIONS, mode: "shadow", standalone: true } } as never, () => false)))
   check("standalone true: workbench off, the watcher runs from its mode", on.subscribed() === 1)

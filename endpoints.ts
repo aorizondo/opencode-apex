@@ -377,8 +377,18 @@ function endpointOf(input: EndpointsInput): ServerEndpoint {
 /** Text the person reads once when the module is off but automations on the `apex` server exist (skills/apex-automation/SKILL.md says the same). */
 export const AUTOMATIONS_OFF_NOTICE = NOTICE_EN.automationsOff
 
+/**
+ * Notices a person gets in their own language: the English text (the key) → what to say in that session. One process-wide
+ * table, filled at load by the modules that have a notice (machines.ts); the automations notice is the first entry.
+ */
+const LOCALIZED_NOTICES = new Map<string, (ctx: Plugin.Context, sessionID: string) => string>()
+export function localizeNotice(en: string, say: (ctx: Plugin.Context, sessionID: string) => string): void {
+  LOCALIZED_NOTICES.set(en, say)
+}
+localizeNotice(NOTICE_EN.automationsOff, (ctx, sessionID) => speaking(ctx, sessionID, () => notice("automationsOff")))
+
 /** One line for the person per process: logged, and left in the next idle root session (the server plugin has no toast). */
-function personNotice(ctx: Plugin.Context): Effect.Effect<(text: string) => void, never, Scope.Scope> {
+export function personNotice(ctx: Plugin.Context): Effect.Effect<(text: string) => void, never, Scope.Scope> {
   return Effect.gen(function* () {
     const cell = noticeCell()
     // A host or a test context without session hooks: the line still goes to the log.
@@ -397,7 +407,8 @@ function personNotice(ctx: Plugin.Context): Effect.Effect<(text: string) => void
               cell.pending.unshift(text)
               return
             }
-            await sayHidden(ctx, sessionID, text === AUTOMATIONS_OFF_NOTICE ? speaking(ctx, sessionID, () => notice("automationsOff")) : text)
+            const localized = LOCALIZED_NOTICES.get(text)
+            await sayHidden(ctx, sessionID, localized ? localized(ctx, sessionID) : text)
           } catch (error) {
             console.error(`[apex.automations] notice not delivered: ${String(error)}`)
           }
@@ -409,7 +420,7 @@ function personNotice(ctx: Plugin.Context): Effect.Effect<(text: string) => void
       if (cell.said.has(text)) return
       cell.said.add(text)
       cell.pending.push(text)
-      console.warn(`[apex.automations] ${text}`)
+      console.warn(`[apex] ${text}`)
     }
   })
 }
@@ -477,7 +488,7 @@ export function registerAutomationsBridge(
       // A host without the MCP reload call cannot refresh the entry; the watch then just keeps the one it has.
       reload: hostHas(ctx, "mcp.reload") ? async () => void (await Effect.runPromise(mcp.reload())) : null,
       notify: link.notify,
-      log: (text) => console.warn(`[apex.automations] ${text}`),
+      log: (text) => console.warn(`[apex] ${text}`),
     })
     // Un `apex` puesto a mano en la config del usuario manda: el puente queda apagado, sin arrancar ni vigilar el daemon.
     let shadowed = false

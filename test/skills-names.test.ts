@@ -143,8 +143,8 @@ export function problems(text: string, baseDir: string | null, apexKeys = true):
 console.log("\nPackaged skills")
 const skillsDir = join(APEX, "skills")
 const skills = loadPackagedSkills()
-const expected = ["apex-automation", "apex-credentials", "apex-fanout", "apex-setup", "apex-swarm-models", "opencode-config"]
-check("the six skills, and no others", JSON.stringify(skills.map((skill: { id: string }) => skill.id).sort()) === JSON.stringify(expected), skills.map((skill: { id: string }) => skill.id))
+const expected = ["apex-automation", "apex-credentials", "apex-fanout", "apex-machines", "apex-setup", "apex-swarm-models", "opencode-config"]
+check("the seven skills, and no others", JSON.stringify(skills.map((skill: { id: string }) => skill.id).sort()) === JSON.stringify(expected), skills.map((skill: { id: string }) => skill.id))
 
 for (const skill of skills as { id: string; name: string; description?: string; content: string }[]) {
   const dir = join(skillsDir, skill.id)
@@ -208,6 +208,15 @@ console.log("\nThe checker catches a bad name")
   check("OpenCode's own keys are not read as apex keys", !flagged("Set `agents.build.system`.", "config key", false))
   check("the tour script would be caught the same way", problems(tourScript({ mode: "update", step: "news", version: "2" }) + "\n`apex_webhook`", null).some((problem) => problem.includes("apex_webhook")))
   check("a skill file is parsed as the loader does", parseSkillFile("x", "/p", "---\nname: x\ndescription: d\n---\nbody").description === "d")
+  // 2.5: OpenCode 2.7.0 loads the person's skills before plugins, and `add` replaces a skill with the same id. Apex fills only free ids.
+  const { registerSkills } = await import(`${APEX}/core/skills.ts`)
+  const { Effect: Fx } = await import("effect")
+  const added: string[] = []
+  const taken = new Set(["opencode-config"])
+  const editor = { get: (id: string) => (taken.has(id) ? { id } : undefined), add: (skill: { id: string }) => void added.push(skill.id) }
+  const fakeCtx = { skill: { transform: (run: (e: typeof editor) => void) => Fx.sync(() => run(editor)) } }
+  await Fx.runPromise(Fx.scoped(registerSkills(fakeCtx as never, { events: true })))
+  check("a skill with the same id as the person's is not replaced", !added.includes("opencode-config") && added.includes("apex-setup"), added)
 }
 
 console.log(`\n${passed} ✓ · ${failed} ✗`)

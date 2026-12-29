@@ -686,6 +686,9 @@ export function setupPlan(ctx: Context): () => void {
                 </text>
                 <text fg={ctx.theme.text.muted}>{` · ${formatDuration(totalMs())}`}</text>
               </box>
+              <Show when={view()?.detail}>
+                <text fg={ctx.theme.text.muted}>{say("detailPath", { path: view()?.detail?.path ?? "" })}</text>
+              </Show>
             </box>
             <scrollbox
               ref={(element: unknown) => (scroll = element as typeof scroll)}

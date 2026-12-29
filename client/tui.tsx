@@ -23,6 +23,7 @@ import {
 import { setupPlan } from "./tui-plan.js"
 import { setupLiveOutput } from "./tui-live-output.js"
 import { setupSettings } from "./tui-settings.js"
+import { setupMachines } from "./tui-machines.js"
 import { openWorkbench, WORKBENCH_PAGE, workbenchPage } from "./tui-workbench.js"
 import { LOCALE, say } from "./tui-text.js"
 import { localeFromEnv, pinLocale } from "../gui/i18n.js"
@@ -48,6 +49,8 @@ export default Plugin.define({
     const presenceInstance = `tui-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
     const cleanupPlan = setupPlan(ctx)
     const cleanupSettings = setupSettings(ctx)
+    // Machines (experimental, client/tui-machines.tsx): the page and /apex-machines; the server says whether the module is on.
+    const cleanupMachines = setupMachines(ctx)
     // Live output panel (`/apex-live-output`, client/tui-live-output.tsx): not tied to the workbench switch.
     const cleanupLiveOutput = setupLiveOutput(ctx)
     // The workbench page (`apex.workbench`) and `/apex-workbench`: opens only while workbench.enabled is on.
@@ -353,6 +356,7 @@ export default Plugin.define({
       clearInterval(presenceTimer)
       cleanupPlan()
       cleanupSettings()
+      cleanupMachines()
       cleanupLiveOutput()
       offWorkbench()
       if (typeof offCred === "function") (offCred as () => void)()

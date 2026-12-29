@@ -1,13 +1,13 @@
 # apex for OpenCode Desktop (contract 1.22). One window half (init.ts) that attaches: the settings page, the plan panel and
-# bar, the live output panel, the workbench tabs, credential dialogs, read aloud and the voice call. Everything it shows
+# bar, the machines panel (experimental, only while the machines module is on), the live output panel, the workbench tabs, credential dialogs, read aloud and the voice call. Everything it shows
 # follows the app language (gui/i18n.ts) and the app theme (semantic tokens only).
 
 id = "opencode-apex-cred"
 name = "apex"
-version = "2.4.45"
+version = "2.5.0"
 contract = "1.22"
 entry = "init.ts"
-description = "Settings, plan, live command output, workbench, credential prompts and voice for apex, the OpenCode plugin"
+description = "Settings, plan, machines (experimental), live command output, workbench, credential prompts and voice for apex, the OpenCode plugin"
 authors = ["Antonio Orizondo Leyva"]
 homepage = "https://github.com/aorizondo/opencode-apex"
 license = "MIT"

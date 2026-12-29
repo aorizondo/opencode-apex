@@ -157,8 +157,7 @@ admitted with `wake: true` (`execution/subagent-report.ts:217`), so the plugin s
 parent; the parent consuming it is `session.inbox.delivered` (`session/inbox.ts:650`). A failed or interrupted run also
 reports (`subagent-report.ts:144-145`), except an interruption of reason `shutdown`, which keeps the claim and resumes
 at the next start (`execution.ts:306-309`). So: **finished = a report with that `childID` enqueued after the child's last
-`execution.started`.** `session.execution.succeeded` and the session going idle are not that: under the experimental
-flag `subagent_join` the report is held while the child, or anything below it, still has background work
+`execution.started`.** `session.execution.succeeded` and the session going idle are not that: the report is held while the child, or anything below it, still has background work (always on since OpenCode 2.7.0; before, behind the experimental flag `subagent_join`)
 (`subagent-report.ts:463-480`, `session/background.ts:218-260`: unacknowledged jobs, pending inbox, active descendants),
 and the terminal event is published anyway (`execution.ts:306-337`). While it is held its subagent `Job` stays `running`
 (`subagent-job.ts:83-84`, `job.ts:853-886`), which the job list shows: a running subagent job for an idle child is

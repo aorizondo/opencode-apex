@@ -8,8 +8,6 @@ import { pluginLog } from "./plugin-log.js"
 import { sumTokens } from "./metrics-ledger.js"
 import { outboundRedact } from "../redact.js"
 import { countStat, gaugeStat, statsRecording } from "./tour-stats.js"
-import { collectOpenWork, openWorkFor, setOpenWork, takeFlag } from "./open-work.js"
-import { serverRequest } from "./memory-fork.js"
 import { RECITE_DEFAULT, ReciteMode } from "./plan-tree.js"
 import { readPlan } from "./plan-store.js"
 import { reciteBlock } from "./plan-text.js"
@@ -65,16 +63,13 @@ export const registerPlanRecite = (env: PlanEnv) => {
       try {
         const sid = String(event.sessionID)
         const plan = readPlan(sid)
-        // The note of the open subagents and jobs (core/open-work.ts) rides in the same block, never in a second one.
-        const work = openWorkFor(sid)
-        if (!plan?.active && work === undefined) {
+        if (!plan?.active) {
           compacted.delete(sid)
           reciteTrack.delete(sid)
           return
         }
         let block: string | undefined
-        const planText = plan?.active && (reciteMode === "always" || compacted.has(sid)) ? reciteBlock(plan) : undefined
-        const text = [planText, work].filter((part): part is string => part !== undefined).join("\n\n")
+        const text = plan.active && (reciteMode === "always" || compacted.has(sid)) ? reciteBlock(plan) : ""
         if (text !== "") {
           // Not tied to modules.redact: outboundRedact is the module's engine, or the lazy one when it is off.
           const redact = deps.redact ?? ((text: string) => outboundRedact?.(text))
@@ -102,22 +97,8 @@ export const registerPlanRecite = (env: PlanEnv) => {
       }
     }
     if (reciteMode !== "off") {
-      // One hook, so the registration count of 2.4.8 holds. The first request after a compaction reads the session's open
-      // subagents and jobs (fresh at that moment: no race with the compaction event) and leaves the note for `reciteInto`.
-      yield* ctx.session.hook("context", (event) =>
-        Effect.promise(async () => {
-          const sid = String((event as { sessionID?: unknown }).sessionID)
-          if (takeFlag(sid)) {
-            try {
-              const info = (await Effect.runPromise(ctx.session.get({ sessionID: sid as never }))) as { parentID?: unknown } | undefined
-              if (info?.parentID == null) setOpenWork(sid, await (deps.openWork ?? ((id) => collectOpenWork((path) => serverRequest(ctx, "GET", path), id)))(sid))
-            } catch (error) {
-              console.error(`[apex.plan] open work not collected, ignored: ${String(error)}`)
-            }
-          }
-          reciteInto(event as never)
-        }),
-      )
+      // One hook, so the registration count of 2.4.8 holds.
+      yield* ctx.session.hook("context", (event) => Effect.sync(() => reciteInto(event as never)))
     }
 
     return { reciteMode, compacted, reciteTrack, reciteBusy, cacheTotals, measureCache, reciteInto }

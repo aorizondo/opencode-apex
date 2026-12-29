@@ -17,7 +17,6 @@ import { Effect, Stream, type Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import type { ApexConfig } from "./core/config.js"
 import { emit as busEmit } from "./core/bus.js"
-import { jobCancelIsQuiet } from "./core/compat.js"
 import { pluginLog } from "./core/plugin-log.js"
 import { noteFor } from "./core/silent-sentinel.js"
 import { readServerPassword, resolveServerEndpoint, SERVER_USERNAME } from "./core/server-endpoint.js"
@@ -168,11 +167,6 @@ export interface WatcherDeps {
   formsOf(sessionID: string): Promise<Array<{ id: string }>>
   /** OpenCode HTTP API with the server password: session log, running jobs, job cancel. */
   server(path: string, method: "GET" | "POST"): Promise<unknown>
-  /**
-   * False when this OpenCode ignores `?quiet=true` on a job cancel (before 2.6.4, core/compat.ts): the cancel still
-   * works, but the session also gets OpenCode's own cancellation notice. Unset: quiet.
-   */
-  quietCancel?: boolean
   /**
    * Rung 1: a synthetic without description. `resume: false` (it waits in the queue of a running session) unless
    * `request.wake`: an idle session, a child that stopped or an orchestrator, is woken by it.
@@ -439,7 +433,6 @@ export function createWatcher(deps: WatcherDeps): Watcher {
     if (rung === 3) {
       if (!target) throw new Error("no job to cancel")
       await deps.server(`/api/experimental/job/${encodeURIComponent(target)}/cancel?quiet=true`, "POST")
-      if (deps.quietCancel === false) warnOnce("quiet-cancel", "[apex.maintenance] this OpenCode cannot cancel a job quietly (needs 2.6.4): the session also gets OpenCode's cancellation notice")
       return
     }
     throw new Error(`rung ${rung} is not a ladder action`)
@@ -933,7 +926,6 @@ function liveDeps(ctx: Plugin.Context, options: StuckOptions, live: () => { enab
     permissionsOf: async (sessionID) => listOf(await Effect.runPromise(ctx.permission.list({ sessionID } as never) as never)) as Array<{ id: string; created?: number }>,
     formsOf: async (sessionID) => listOf(await Effect.runPromise(ctx.session.form.list({ sessionID } as never) as never)) as Array<{ id: string }>,
     server: (path, method) => serverCall(directory, path, method),
-    quietCancel: jobCancelIsQuiet(ctx.app?.version),
     nudge: async (sessionID, request) => {
       const text = await noteFor(ctx, sessionID, request?.text ?? NUDGE_TEXT)
       await Effect.runPromise(ctx.session.synthetic({ sessionID, text, resume: request?.wake === true } as never) as never)

@@ -374,7 +374,7 @@ console.log("eval: join of shadow rows and labels, < 50 labels fails")
 console.log("config: embeddings defaults")
 {
   const defaults = CONFIG.apexConfigSchema.parse({}).advisor.learn.recall.embeddings
-  check("defaults: off, multilingual-e5-small, 384", JSON.stringify(defaults) === JSON.stringify({ mode: "off", model: "multilingual-e5-small", dim: 384 }), defaults)
+  check("defaults: off, hs-embed-1, 384", JSON.stringify(defaults) === JSON.stringify({ mode: "off", model: "hs-embed-1", dim: 384 }), defaults)
   check("sensitive: embeddings mode and model", CONFIG.isSensitiveConfigPath("advisor.learn.recall.embeddings.mode") && CONFIG.isSensitiveConfigPath("advisor.learn.recall.embeddings.model"))
 }
 

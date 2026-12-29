@@ -10,8 +10,9 @@
  *  - `OPENCODE_FLAGS` beats the file: a flag it names (or `all`, for flags that are not opt-in only) is not written.
  *  - A flag the installed OpenCode does not know (version unknown, older than `since`, newer than `lastSeen`) is never written.
  *  - One write per batch, through core/settings-jsonc.ts: comments and format kept, backup, hash check, lock, read-back.
- *  - Only the global user file; never a repository's. Several files: the last one with an `experimental` block (OpenCode reads that block
- *    alone, as a whole), else the last one.
+ *  - Only the global user file; never a repository's. Several files: the last one with an `experimental` block, else the last one.
+ *    OpenCode 2.7.0 reads each `experimental.<key>` from the highest-priority config that sets that key, not the whole block
+ *    (docs/HOST-FLAGS.md): a key set in a higher-priority file wins over the one apex writes.
  */
 
 import { createHash } from "node:crypto"

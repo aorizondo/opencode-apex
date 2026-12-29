@@ -25,6 +25,16 @@ attachadas por `init.ts`:
   compositor (lo dibuja `voice.ts`, junto al de lectura) y cajón encima del compositor con estado, duración, última frase oída y dicha, silenciar y
   colgar. La ventana no toca audio ni claves: lo hace el daemon (docs/WORKBENCH.md#voice-call). Desde la 2.4.42 la llamada la hace la app en este equipo (`call-desktop.ts`, `call-target-model.ts`, `call-relay-policy.ts`, `call-helper-link.ts`, `call-helper-source.ts` generado por `scripts/build-call-helper.mjs`): un ayudante (node o bun) abre micrófono, altavoces y la conexión de voz; capacidades `process`, `server-write` y `secrets`. Ver docs/WORKBENCH.md#the-call-from-the-desktop-app. Tipos del ayudante copiados en `call-helper-link.ts` (test `call-desktop`). Se comprueba con `tsc --noEmit -p gui`.
 
+- **Máquinas** (`machines-panel.ts`, `machines-model.ts`, `machines-text.ts`; experimental, docs/MACHINES.md): panel «Machines»
+  con una fila por máquina (fase, proveedor, si el servidor la ve, versión del worker) y las acciones que su fase permite
+  (arrancar, suspender, actualizar el worker, destruir; destruir pregunta una sola vez: con `machines.confirmDestroy`
+  encendido, la fila pendiente que devuelve `machines.act` es la pregunta y `machines.confirm` lo ejecuta; apagado, la ventana
+  pregunta antes de `machines.act`). RPC `apex-ui` `machines.list`, `machines.act`,
+  `machines.confirm`, `machines.cancel`; evento `rpc.apex-ui.machines.changed`. Solo aparece mientras el servidor dice que el
+  módulo `machines` está encendido (`enabled: true`); se consulta de nuevo al cambiar de ruta, con el evento y con
+  el sondeo de 5 s, que solo corre mientras el panel está visible. Sin valores de enlace, tokens ni contraseñas.
+  La TUI tiene el mismo panel en `client/tui-machines.tsx`.
+
 Sin build: Desktop carga los `.ts` de `gui/` tal cual. Los tipos del RPC son una copia de
 `rpc-ui.ts`; si cambia el contrato, cambiar `cred-types.ts` a la vez. `gui/settings-model.ts` no importa de `core/`
 ni de `client/` (Desktop lo carga en crudo): las formas de referencia son una copia de `core/settings-reference.ts`

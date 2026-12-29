@@ -2,7 +2,7 @@
 // Typechecks apex's server code against other versions of @opencode/plugin (what OpenCode serves to plugins at
 // runtime), without touching this checkout's node_modules or package.json.
 //
-//   node scripts/typecheck-host-matrix.mjs [version ...]        default: 2.6.0 2.6.3 latest
+//   node scripts/typecheck-host-matrix.mjs [version ...]        default: 2.7.0 latest
 //
 // For each version it installs @opencode/plugin and @opencode/plugin-browser (and their pinned @opencode/* and effect
 // dependencies) into a temp folder with `npm install --no-save`, copies the tracked sources next to it, links every
@@ -10,12 +10,12 @@
 // tsconfig and on client/tsconfig.json. The temp folder is removed at the end (set APEX_MATRIX_KEEP=1 to keep it).
 // Exit code: 1 when any version fails. CI marks `latest` as allowed to fail (continue-on-error).
 import { execFileSync, spawnSync } from "node:child_process"
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
 const root = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
-const versions = process.argv.slice(2).length > 0 ? process.argv.slice(2) : ["2.6.0", "2.6.3", "latest"]
+const versions = process.argv.slice(2).length > 0 ? process.argv.slice(2) : ["2.7.0", "latest"]
 const tsc = join(root, "node_modules", "typescript", "bin", "tsc")
 if (!existsSync(tsc)) {
   console.error("typescript is not installed here: run `bun install` first")
@@ -63,7 +63,8 @@ function linkModules(work, app) {
       mkdirSync(merged, { recursive: true })
       for (const name of readdirSync(join(fresh, entry))) link(join(fresh, entry, name), join(merged, name))
       for (const name of readdirSync(mine)) if (!existsSync(join(merged, name))) link(join(mine, name), join(merged, name))
-      rmSync(place, { force: true })
+      // `place` is a link to a folder: Node 24 refuses rmSync on it without `recursive` (ERR_FS_EISDIR), so unlink it.
+      unlinkSync(place)
       link(merged, place)
     }
   }

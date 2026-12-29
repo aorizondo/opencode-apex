@@ -12,27 +12,21 @@ On by default: `modules.swarm`. `false` turns the whole swarm off.
 { "modules": { "swarm": false } }
 ```
 
-These parts have their own switches. Some are on by default, some are not:
+These parts have their own switches. All are on by default, except where noted:
 
 | Key | Default | Where it can be set |
 | --- | --- | --- |
-| `swarm.safeDefaults` | `false` (off) | global or personal config only |
-| `swarm.compactionAgent` | `false` (off) | any layer |
-| `swarm.fanout.enabled` | `false` (off) | global or personal config only (the whole `swarm.fanout` block) |
-| `swarm.fanout.llm.enabled` | `true` (but only matters once fan-out is on) | global or personal config only |
+| `swarm.safeDefaults` | `true` | global or personal config only |
+| `swarm.compactionAgent` | `true` | any layer |
+| `swarm.fanout.enabled` | `true` | global or personal config only (the whole `swarm.fanout` block) |
+| `swarm.fanout.llm.enabled` | `false` | global or personal config only |
 | `swarm.autoAllow` | `true` | global or personal config only |
-| `swarm.strictLanes` | `false` (`true` while you turn `safeDefaults` on, unless you set it in your global config) | any layer |
+| `swarm.strictLanes` | `false` (`true` while `safeDefaults` is on, unless you set it in your global config) | any layer |
 | `swarm.resumeOnQuota` | `true` | any layer |
 | `swarm.explore.enabled` | `false` (experimental: sends a share of low-risk delegations to the next candidate) | any layer |
 
 "Global or personal config" means your global apex config or your personal file for one project; a repository's settings never
 count for these ([CONFIG.md](CONFIG.md)).
-
-To turn the opt-in parts on:
-
-```jsonc
-{ "swarm": { "safeDefaults": true, "compactionAgent": true } }
-```
 
 ## Example
 
@@ -133,7 +127,7 @@ model by itself because of a promotion.
 ### The compaction agent
 
 OpenCode writes the summaries it decides on itself (automatic compaction, `/compact`) with an agent called `compaction`. With
-`swarm.compactionAgent` on (off by default), that agent runs on the `fast` tier, only when nothing set a model for it: a model you gave
+`swarm.compactionAgent` on (the default), that agent runs on the `fast` tier, only when nothing set a model for it: a model you gave
 the `compaction` agent in OpenCode's config always wins. It follows the tier like any role (catalog check, quota failover). It is
 its own key because `safeDefaults` is about permissions, while this is a cost choice: a fast model reads the whole history at
 its full price, and that summary no longer reads the session's prompt cache. It does not touch the held summaries of
@@ -256,7 +250,7 @@ Order of the hooks: swarm, then [guard](GUARD.md), then [advisor](ADVISOR.md). T
 
 ### Safe defaults
 
-`swarm.safeDefaults` (off by default; turn it on with `"swarm": { "safeDefaults": true }`) ships the permissions a careful person tunes by hand in `opencode.json`. One switch, **global or personal
+`swarm.safeDefaults` ships the permissions a careful person tunes by hand in `opencode.json`. One switch, **global or personal
 config only**: a repository's config can neither turn it on nor off. For every swarm agent it only ever raises `allow` to `ask`; it
 never lowers a rule, and a `deny` or `ask` of yours is left as it is:
 
@@ -290,7 +284,7 @@ The switch also fills in, **only for the keys you did not set**: `swarm.strictLa
 says `false`), `advisor.timeoutMs` 45000, `advisor.conversationMessages` 5, and `advisor.actions`
 `["shell", "execute", "write", "edit", "external_directory"]`.
 
-To go back to the looser behaviour, leave it at `false` (the default).
+To go back to the looser behaviour: `"swarm": { "safeDefaults": false }`.
 
 ## When a subagent needs something
 
@@ -348,8 +342,9 @@ It also works the other way, to lower the effort of a lane that is overkill.
 
 OpenCode's own `experimental.codemode_agents` lets a Code Mode script start subagents with `agent()` on any model, outside the
 swarm's rules. apex keeps that flag out of the picture and offers its own tools, which go through the roles, the lanes, the
-permissions and the quota. Fan-out is off by default (`swarm.fanout.enabled: true` turns it on). It spends model quota and widens
-what runs, so the whole `swarm.fanout` block is global or personal config only. `apex_llm` is on once fan-out is on (`swarm.fanout.llm.enabled: false` turns it off). While fan-out is off, no tool, skill or prompt changes.
+permissions and the quota. Fan-out is on by default (`swarm.fanout.enabled: false` turns it off). It spends model quota and widens
+what runs, so the whole `swarm.fanout` block is global or personal config only. `apex_llm` also needs `swarm.fanout.llm.enabled:
+true`. While fan-out is off, no tool, skill or prompt changes.
 
 ```jsonc
 { "swarm": { "fanout": { "enabled": true, "llm": { "enabled": true } } } }
@@ -388,8 +383,7 @@ The skill `apex-fanout` (loaded only with fan-out on) tells the model when to fa
 
 ## Delivered means reported
 
-With OpenCode's `experimental.subagent_join` a child's `session.execution.succeeded` comes **before** its report: the report waits
-for the child's background jobs, and the child runs again when one ends. With that flag on, `plan` marks a step delivered when the
-report reaches the parent's inbox (`metadata.source: "subagent"`), a report with NEEDS blocks it instead, and a child that never
-reports closes its step after ten minutes. With the flag off, the step is delivered when the child's run ends. apex reads the flag
-from `OPENCODE_FLAGS` and the config documents of `GET /api/config`.
+A child's `session.execution.succeeded` comes **before** its report: OpenCode holds the report while the child's background jobs
+run, and the child runs again when one ends. So `plan` marks a step delivered when the report reaches the parent's inbox
+(`metadata.source: "subagent"`), a report with NEEDS blocks it instead, and a child that never reports closes its step after ten
+minutes. This is how OpenCode 2.7.0 works (its `subagent_join` is permanent); apex no longer reads that flag.

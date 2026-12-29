@@ -1,4 +1,4 @@
-# Shapes and rules (OpenCode v2.6.6)
+# Shapes and rules (OpenCode v2.7.0)
 
 Source files are under `packages/`. The live schema is https://opencode.ai/config.json.
 
@@ -38,7 +38,7 @@ Source files are under `packages/`. The live schema is https://opencode.ai/confi
 
 ## Experimental flags
 
-Resolution (`core/src/flag/resolve.ts`): `OPENCODE_FLAGS` (`flag`, `-flag`, `all`), then `experimental.<flag>` from the highest-priority document that has an `experimental` block, then `experimental.all_flags: true` from the highest-priority document that sets it, then the build default (on for local and dev builds, off for releases; opt-in-only flags off everywhere; `opencode_api` only in local and dev). The registry with descriptions: `schema/src/config/flag.ts`. `GET /api/experimental/flag` reports the UI flags and cannot set any.
+Resolution (`core/src/flag/resolve.ts`): `OPENCODE_FLAGS` (`flag`, `-flag`, `all`), then `experimental.<flag>` from the highest-priority config that sets that key (2.7.0; up to 2.6.x, the highest-priority document with an `experimental` block, as a whole), then `experimental.all_flags: true` from the highest-priority document that sets it, then the build default (on for local and dev builds, off for releases; opt-in-only flags off everywhere). `opencode_api` is no longer a flag in 2.7.0: it is a permission, always on. The registry with descriptions: `schema/src/config/flag.ts`. `GET /api/experimental/flag` reports the UI flags and cannot set any.
 
 ## MCP
 

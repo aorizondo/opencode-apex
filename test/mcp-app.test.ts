@@ -254,6 +254,7 @@ async function main() {
     check("HTML autocontenido", html.startsWith("<!doctype html>") && html.includes("</html>"))
     check("sin URLs externas ni recursos enlazados", !/https?:\/\//.test(html) && !/<script[^>]+src=/.test(html) && !/<link/.test(html))
     check("prefers-color-scheme", html.includes("prefers-color-scheme"))
+    check("plan: la cabecera tiene la línea de la ruta del detalle", html.includes('id="detail"') && html.includes("Detail file: "))
     // El HTML sale de un template literal: un escape mal puesto ("\n") deja el script sin parsear y la vista en "Loading".
     const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1] ?? "")
     const parses = (source: string) => {

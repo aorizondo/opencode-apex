@@ -96,7 +96,7 @@ export interface StuckOptions {
 }
 
 export const DEFAULT_STUCK_OPTIONS: StuckOptions = {
-  mode: "shadow",
+  mode: "unattended",
   busyWarnMin: 10,
   busyActMin: 20,
   jobSilentMin: 30,
@@ -118,10 +118,10 @@ export const DEFAULT_STUCK_OPTIONS: StuckOptions = {
   personQuietMin: 5,
   childMaxActionsPerHour: 2,
   childMaxActionsPerHourAll: 6,
-  gate: "earned",
+  gate: "open",
   gateWindowHours: 24,
   gateCloseAtFalsePositives: 2,
-  standalone: false,
+  standalone: true,
 }
 
 /** unattended rung 3 (job.cancel quiet) waits this long in silence, whatever `jobSilentMin` says (WORKBENCH §2). */
@@ -275,7 +275,7 @@ export interface SessionEvidence {
   frozen?: boolean
   /** Running jobs this session owns (shells, Code Mode, media) or that run in a descendant, and busy descendants. */
   ownWork?: number
-  /** The child is idle and OpenCode's own subagent job for it is still running: its report is held until its background work ends (`subagent_join`), or it is settling. */
+  /** The child is idle and OpenCode's own subagent job for it is still running: its report is held until its background work ends, or it is settling. */
   reportHeld?: boolean
   /** Sessions whose `parentID` is this one. */
   children?: string[]
@@ -453,7 +453,7 @@ function childStall(s: SessionEvidence, o: StuckOptions, now: number): Stall | u
   if (!t || t.at < s.lastStartedAt || t.reason === "shutdown") return undefined
   // The session API still says busy though the events say the run ended: a run we did not see start. Not idle.
   if (s.marked) return undefined
-  // Idle and OpenCode still holds this child's report (its own background work is running, `subagent_join`): done is not idle.
+  // Idle and OpenCode still holds this child's report (its own background work is running): done is not idle.
   if (s.reportHeld === true) return undefined
   if (compactedLast(s) && tc !== undefined) {
     const start = Math.max(tc, t.at)
@@ -471,18 +471,22 @@ function busyHits(s: SessionEvidence, acts: ActionRecord[], o: StuckOptions, now
   if (s.runningTools.some((t) => t.timeoutMs === undefined || now - t.startedAt < t.timeoutMs)) return []
   const child = childOf(s)
   let activity = s.lastActivityAt ?? 0
+  // The person wrote in the last minutes, or stopped the session: never touched (roots and children alike).
+  if (personActive(s, o, now) || personStopped(s)) return []
   if (child) {
     // Children only (a root keeps its 2.4.6 rule): a backoff in progress, a compaction running, or one that just ended
     // (the post-compaction rule owns that silence) are not a stuck step.
     if ((s.retryUntil ?? 0) > now || compactionRunning(s, now) || compactedLast(s)) return []
-    if (personActive(s, o, now) || personStopped(s)) return []
     activity = Math.max(activity, s.lastRetryAt ?? 0)
   }
   const start = Math.max(s.busySince, activity)
   const silent = now - start
   const warn = (child ? o.childBusyWarnMin : o.busyWarnMin) * MIN
   const act = (child ? o.childBusyActMin : o.busyActMin) * MIN
-  const ladder: Rung[] = silent >= act ? [1, 2, 6] : silent >= warn ? [6] : []
+  let ladder: Rung[] = silent >= act ? [1, 2, 6] : silent >= warn ? [6] : []
+  // A child with its own running shell, script or media job: an interrupt would cancel the subagent job that is doing the work.
+  // Detection stays; the person is only told (rung 6).
+  if (child && (s.ownWork ?? 0) > 0) ladder = ladder.filter((rung) => rung === 6)
   const rung = pick(acts, "busy-silent", start, undefined, ladder)
   if (rung === undefined) return []
   return [
@@ -506,11 +510,31 @@ function jobHits(
 ): Hit[] {
   const out: Hit[] = []
   for (const job of s.childJobs) {
+    if (!job.childSessionID) {
+      // A shell, Code Mode script or media job: no report waits for it, and the watcher reads no output of it. Silence alone
+      // never cancels it. A running tool of its owner is evidence it is alive (not reported); without evidence it is only
+      // reported to the person (rung 6). A script may run with no tool call open, so "no evidence" is not "dead".
+      if (s.runningTools.some((t) => t.timeoutMs === undefined || now - t.startedAt < t.timeoutMs)) continue
+      const silent = now - job.startedAt
+      if (silent < o.jobSilentMin * MIN) continue
+      const rung = pick(acts, "job-silent", job.startedAt, job.jobID, [6])
+      if (rung === undefined) continue
+      out.push({
+        signal: "job-silent",
+        start: job.startedAt,
+        rung,
+        target: job.jobID,
+        reason: `background job silent ${Math.floor(silent / MIN)} min, no child session, no tool running in its session: reported only`,
+      })
+      continue
+    }
     // Exclusion: a child waiting for the person is not silent-stuck.
-    if (job.childSessionID && byID.get(job.childSessionID)?.pending.length) continue
+    if (byID.get(job.childSessionID)?.pending.length) continue
     // Exclusion: a child inside a tool with its own timeout (or with no known timeout) is working, not stuck (as busyHits).
-    const child = job.childSessionID ? byID.get(job.childSessionID) : undefined
+    const child = byID.get(job.childSessionID)
     if (child?.runningTools.some((t) => t.timeoutMs === undefined || now - t.startedAt < t.timeoutMs)) continue
+    // Exclusion: a child with its own running job (a shell, Code Mode script or media job, or a busy descendant) is working.
+    if ((child?.ownWork ?? 0) > 0) continue
     const start = job.lastChildActivityAt ?? job.startedAt
     const silent = now - start
     // A child that is busy has its own, shorter threshold, and gets its own note first (its busy rule sends it).

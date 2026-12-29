@@ -10,8 +10,6 @@ passes the marker to a tool, apex puts the real value back, so the tool still wo
 - Switch: `modules.redact` (`true` or `false`).
 - The whole `redact` block and `modules.redact` are sensitive. They count only from your own global config or your personal
   project file, never from a repository. See [CONFIG.md](CONFIG.md#sensitive-keys-global-sources-only).
-- Hiding secrets **before OpenCode stores them** is a separate switch and is **off** by default: `redact.source.enabled: true`
-  (see [Redaction at the source](#redaction-at-the-source)).
 - To only watch what would be hidden, set `redact.mode` to `"warn"`: the text is sent unchanged and each finding is logged
   at debug level.
 - With `modules.redact` off, nothing rewrites messages. Two things still work: markers in tool arguments are restored
@@ -46,7 +44,7 @@ marker to a tool, the tool gets the real value.
 | `prefix` / `suffix` | `"[SECRET:"` / `"]"` | Marker delimiters. Changing them orphans old markers. |
 | `key` | `""` | The encryption key. See [The encryption key](#the-encryption-key). |
 | `restore.toolInput` | `true` | Put the real value back in tool arguments. |
-| `source.enabled` | `false` | Clean tool results, your prompts and recorded steps **before** OpenCode stores them. See [Redaction at the source](#redaction-at-the-source). |
+| `source.enabled` | `true` | Clean tool results, your prompts and recorded steps **before** OpenCode stores them. See [Redaction at the source](#redaction-at-the-source). |
 | `source.incremental` | `true` | With `source.enabled`: remember how far each session was scanned. |
 
 All keys and texts: [CONFIG.md](CONFIG.md#all-settings). In JSON, write a regex word boundary as `\\b` (a plain `\b` is a
@@ -59,7 +57,7 @@ What it covers:
 
 - The system prompt, every message (your prompts, earlier answers, tool results) and the tool definitions, right before
   each request. It works the same over HTTP, WebSocket or ACP providers.
-- With `source.enabled` (off by default), tool results, your text prompts and the steps apex sees are also cleaned before they are
+- With `source.enabled` (the default), tool results, your text prompts and the steps apex sees are also cleaned before they are
   stored, so the saved history holds markers.
 - Every secret in your credentials file feeds the same engine by exact value. See [CRED.md](CRED.md).
 
@@ -160,8 +158,8 @@ Pitfalls:
 
 ### Redaction at the source
 
-Without it, redaction acts on what is **sent**: OpenCode stores the originals. With `redact.source.enabled` (off by default; turn it on with
-`"redact": { "source": { "enabled": true } }`; strict mode only), apex also cleans text **before OpenCode stores it**.
+Without it, redaction acts on what is **sent**: OpenCode stores the originals. With `redact.source.enabled` (the default,
+strict mode only), apex also cleans text **before OpenCode stores it**.
 
 | What | Cleaned before storage? | How |
 | --- | --- | --- |

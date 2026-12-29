@@ -42,6 +42,8 @@ const PLACE: readonly (readonly [string, GroupId])[] = [
   ["advisor.learn.nudge.hidden", "advanced"],
   ["advisor.learn.recall.embeddings.dim", "advanced"],
   ["modules.browser", "advanced"],
+  ["modules.machines", "automations"],
+  ["machines.", "automations"],
   ["modules.hexTuning", "advanced"],
   ["browser.", "advanced"],
   ["usage.", "advanced"],
@@ -103,7 +105,7 @@ export const COMMON: ReadonlySet<string> = new Set([
   "swarm.safeDefaults", "swarm.strictLanes", "swarm.autoAllow", "projectConfig.trust",
   "advisor.evaluate", "advisor.decisive", "advisor.hints.enabled", "advisor.timeoutMs",
   "redact.mode", "redact.source.enabled", "cred.kdbx.enabled", "cred.kdbx.path", "cred.kdbx.password",
-  "cred.env.inject", "cred.env.mirror", "cred.env.machines", "cred.mobile.enabled",
+  "cred.env.inject", "cred.env.machines", "cred.mobile.enabled",
   "advisor.learn.enabled", "advisor.learn.autoApply", "advisor.learn.recall.enabled", "advisor.learn.nudge.enabled",
   "advisor.learn.daily.enabled", "memory.store", "memory.sources", "memory.import.claude.enabled",
   "memorySync.repo", "memorySync.intervalMinutes",
@@ -123,6 +125,7 @@ export const RETIRED: ReadonlySet<string> = new Set([
   "cred.mobile.allowTyped", "advisor.hints.manyCallsThreshold", "modules.browser", "tour.model", "tour.demos.cred",
   "advisor.learn.nudge.hidden", "advisor.learn.recall.embeddings.dim", "plan.minSteps",
   "modules.hexTuning", "hexTuning",
+  "cred.env.mirror", "machines.configFile",
 ])
 
 /** Old names that repeat another key and still work (core/config.ts OLD_CONFIG_KEYS; test/retired-keys.test.ts keeps both equal): old key → the key to use. */
@@ -136,9 +139,7 @@ export const OLD_KEYS: Readonly<Record<string, string>> = {
 export const isRetired = (path: string): boolean => RETIRED.has(path) || path.startsWith("browser.") || (path.startsWith("extras.credentialUse.") && !(path in OLD_KEYS))
 
 /** What a module does when its key is not set (index.ts: `modules.x ?? default`). */
-export const MODULE_DEFAULT_ON: ReadonlySet<string> = new Set([
-  "redact", "cred", "extras", "swarm", "plan", "events", "advisor", "guard", "tempAccess", "endpoints", "automations",
-])
+export const MODULE_DEFAULT_ON: ReadonlySet<string> = new Set(["redact", "cred", "extras", "swarm", "plan", "events", "advisor", "guard", "tempAccess", "endpoints", "agentRequest", "idleCompact", "ui"])
 
 /** Model keys of the helper agents: pick from the models OpenCode lists, or type `providerID/modelID`, `tier:fast` or a comma-separated fallback list. */
 export const CHAT_MODEL_KEYS: ReadonlySet<string> = new Set([
