@@ -123,10 +123,27 @@ const secretsOf = (template: unknown, vars: Vars): string[] => {
   return [...found]
 }
 
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
 const scrub = (text: string, secrets: readonly string[], redact: (text: string) => string) => {
   let out = text
-  for (const secret of secrets) out = out.split(secret).join("[redacted]")
+  for (const secret of secrets) {
+    if (secret.length >= 4) out = out.split(secret).join("[redacted]")
+    else out = out.replace(new RegExp("(?<![A-Za-z0-9_])" + escapeRegExp(secret) + "(?![A-Za-z0-9_])", "g"), "[redacted]")
+  }
   return redact(out)
+}
+
+/** Every string value a binding holds, nested ones too: none of them may reach an error. */
+export const stringsIn = (value: unknown, out: string[] = []): string[] => {
+  if (typeof value === "string") {
+    if (value.length > 0) out.push(value)
+  } else if (Array.isArray(value)) {
+    for (const item of value) stringsIn(item, out)
+  } else if (isRecord(value)) {
+    for (const item of Object.values(value)) stringsIn(item, out)
+  }
+  return out
 }
 
 const clip = (text: string) => text.slice(0, OUTPUT_LIMIT)
@@ -324,7 +341,8 @@ export const runSteps = async (
   for (const [index, action] of list.entries()) {
     const step = index + 1
     const scope = { ...vars, binding }
-    const secrets = secretsOf(action, scope)
+    // The binding's values are secrets too: a provider's API may return them, and a failing step may print them.
+    const secrets = [...secretsOf(action, scope), ...stringsIn(scope.binding)]
     let captured: Binding
     try {
       captured = "exec" in action ? await runExec(action, scope, context, secrets) : await runHttp(action, scope, context, secrets)

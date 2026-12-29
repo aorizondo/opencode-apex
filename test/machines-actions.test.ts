@@ -170,4 +170,52 @@ describe("timeouts", () => {
   })
 })
 
+describe("binding values never reach an error", () => {
+  test("a captured value a failing step prints on stdout and stderr, and in an HTTP body, is replaced", async () => {
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response("the body says CANARY-ROOT-9d1e and tok-canary-55", { status: 500 }),
+    })
+    try {
+      const captured = await runSteps(
+        [{ exec: ["sh", "-c", "echo '{\"rootPassword\":\"CANARY-ROOT-9d1e\",\"nested\":{\"token\":\"tok-canary-55\"}}'"], capture: "json" }],
+        { binding: {} },
+        context(),
+      )
+      const exec = (await runSteps(
+        [
+          { exec: ["sh", "-c", "echo 'create ok'"] },
+          { exec: ["sh", "-c", "echo CANARY-ROOT-9d1e; echo CANARY-ROOT-9d1e >&2; echo tok-canary-55 >&2; exit 1"] },
+        ],
+        { binding: captured },
+        context(),
+      ).catch((cause: unknown) => cause)) as MachinesError
+      expect(exec).toBeInstanceOf(MachinesError)
+      expect(exec.message).toContain("[redacted]")
+      expect(exec.message.includes("CANARY-ROOT-9d1e")).toBe(false)
+      expect(exec.message.includes("tok-canary-55")).toBe(false)
+      const http = (await runSteps(
+        { http: { url: `http://127.0.0.1:${server.port}/x` } },
+        { binding: captured },
+        context(),
+      ).catch((cause: unknown) => cause)) as MachinesError
+      expect(http.message).toContain("answered 500")
+      expect(http.message.includes("CANARY-ROOT-9d1e")).toBe(false)
+      expect(http.message.includes("tok-canary-55")).toBe(false)
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  test("a short captured value is replaced as a whole word only", async () => {
+    const error = (await runSteps(
+      { exec: ["sh", "-c", "echo 'answer 42 and 4242' >&2; exit 1"] },
+      { binding: { pin: "42" } },
+      context(),
+    ).catch((cause: unknown) => cause)) as MachinesError
+    expect(error.message).toContain("answer [redacted] and 4242")
+  })
+})
+
 await runAll()

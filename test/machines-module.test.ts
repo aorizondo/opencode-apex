@@ -67,6 +67,7 @@ const fakeCtx = () => {
       reload: () => Effect.sync(() => void reloads++),
     },
     session: {
+      get: (input: { sessionID: string }) => Effect.sync(() => ({ parentID: input.sessionID === "child" ? "root" : undefined })),
       hook: (name: string, fn: Hook) => Effect.sync(() => ((hooks[name] ??= []).push(fn))),
     },
   }
@@ -286,5 +287,17 @@ console.log("Prompt line per agent")
 check("no prompt line without the module (pure check)", machinePromptLines({ enabled: false, environments: 1, advisor: false }).length === 0)
 check("no prompt line with an environment count of 0", machinePromptLines({ enabled: true, environments: 0, advisor: false }).length === 0)
 
+console.log("Destroy is asked on the root session")
+{
+  const asked: string[] = []
+  const { ctx, added } = fakeCtx()
+  const { manager, calls } = fakeManager()
+  const ui = { askApproval: async (input: any) => (asked.push(input.sessionID), { status: "answered", option: "destroy" }) }
+  await run(ctx, { configFile: file, confirmDestroy: true, flag: flagOn, workerPath: MACHINE_WORKER, manager: () => manager, ui })
+  await callTool(added, "apex_machine_destroy", { name: "build1" }, { sessionID: "child" })
+  check("a subagent's destroy is asked on its root session", asked[0] === "root" && calls.destroy.length === 1, { asked, destroyed: calls.destroy })
+  const refused = await callTool(added, "apex_machine_destroy", { name: "build1" }, { sessionID: "" })
+  check("a destroy with no session is refused with no-ui, nothing destroyed", refused?.code === "no-ui" && calls.destroy.length === 1, refused)
+}
 console.log(failed === 0 ? "\nall checks passed" : `\n${failed} check(s) failed`)
 process.exit(failed === 0 ? 0 : 1)

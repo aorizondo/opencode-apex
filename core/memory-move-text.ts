@@ -19,7 +19,7 @@ export interface MoveNumbers {
 export interface MemoryText {
   readonly head: string
   readonly where: (store: string, dir: string, source: string) => string
-  readonly sourceWord: (source: "pointer" | "config" | "serial") => string
+  readonly sourceWord: (source: "pointer" | "config" | "serial" | "kept") => string
   readonly side: (name: string, n: { entities: number; logs: number; orders: number; history: number; skills: number; kb: number; conflicts: number }, dir: string) => string
   readonly lastMove: (when: string, direction: string, conflicts: number) => string
   readonly plan: (target: string, c: MoveNumbers) => string
@@ -52,7 +52,7 @@ const esOld = (c: MoveNumbers): string => `${c.updated > 0 ? `, ${c.updated} cop
 const en: MemoryText = {
   head: "[apex · memory store]",
   where: (store, dir, source) => `memory is in: ${store} (${dir}) — ${source}`,
-  sourceWord: (s) => (s === "pointer" ? "set by the last move" : s === "config" ? "from your config" : "the default"),
+  sourceWord: (s) => (s === "pointer" ? "set by the last move" : s === "config" ? "from your config" : s === "kept" ? "kept: you chose its folder or sync your memory" : "the default"),
   side: (name, n, dir) => `${name}: ${n.entities} entities, ${n.logs} log files, ${n.orders} orders, ${n.history} history copies, ${n.skills} skills, ${kb(n.kb)}${n.conflicts > 0 ? `, ${n.conflicts} conflict copies` : ""} (${dir})`,
   lastMove: (when, direction, conflicts) => `last move: ${when}, ${direction}${conflicts > 0 ? `; ${conflicts} conflict(s) kept in .conflicts/ of the destination` : ""}`,
   plan: (target, c) => `to move to ${target}: ${c.copied} to copy${enOld(c)}, ${c.merged} to merge, ${c.conflicts} conflict(s) (both versions kept), ${c.identical} already there`,
@@ -79,7 +79,7 @@ const en: MemoryText = {
 const es: MemoryText = {
   head: "[apex · almacén de memoria]",
   where: (store, dir, source) => `la memoria está en: ${store} (${dir}) — ${source}`,
-  sourceWord: (s) => (s === "pointer" ? "decidido por la última mudanza" : s === "config" ? "según tu configuración" : "valor de serie"),
+  sourceWord: (s) => (s === "pointer" ? "decidido por la última mudanza" : s === "config" ? "según tu configuración" : s === "kept" ? "se mantiene: elegiste su carpeta o sincronizas la memoria" : "valor de serie"),
   side: (name, n, dir) => `${name}: ${n.entities} entidades, ${n.logs} bitácoras, ${n.orders} órdenes, ${n.history} copias de historial, ${n.skills} skills, ${kb(n.kb)}${n.conflicts > 0 ? `, ${n.conflicts} copias en conflicto` : ""} (${dir})`,
   lastMove: (when, direction, conflicts) => `última mudanza: ${when}, ${direction}${conflicts > 0 ? `; ${conflicts} conflicto(s) guardados en .conflicts/ del destino` : ""}`,
   plan: (target, c) => `para mudar a ${target}: ${c.copied} por copiar${esOld(c)}, ${c.merged} por fusionar, ${c.conflicts} conflicto(s) (se guardan las dos versiones), ${c.identical} ya están`,

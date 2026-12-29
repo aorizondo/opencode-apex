@@ -17,7 +17,8 @@ Machines are experimental and off by default. They need `modules.machines` on an
 ## Start one
 
 1. `apex_machine_list`. Find the name. If it is not there, the file has no such environment: say so.
-2. `apex_machine_up {name}`. It may cost money and can take minutes. Wait for the answer; do not repeat it while it runs.
+2. Only build starts, suspends or destroys a machine by default. If you are plan, a swarm role or a helper, do not call these tools: say what is needed in your NEEDS block.
+   `apex_machine_up {name}`. It may cost money and can take minutes. Wait for the answer; do not repeat it while it runs.
 3. Use the machine: name it in a path for OpenCode's read, write, edit and patch tools, and as the shell tool's `workdir`.
 
 ## Search and run there

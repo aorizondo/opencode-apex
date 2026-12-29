@@ -19,7 +19,7 @@ started for it. Webhooks and callbacks work as they did in 2.4.42 with the modul
 
 - automations whose trigger is an event of the `apex` server (OpenCode's own events, webhooks and callbacks as events,
   credential changes) do not fire; they stay in OpenCode, unchanged;
-- the plan and workbench views inside the chat, which the `apex` server serves. The app's panels (Desktop, TUI) stay. If automations on the `apex` server already exist when the module is off, apex tells you once (they never
+- the plan and workbench views inside the chat, which the `apex` server serves. The app's panels (Desktop, TUI) stay. If automations on the `apex` server already exist when the module is off, apex tells you once each time OpenCode starts (they never
 fire) and how to turn it on. apex writes the `apex` entry into OpenCode's MCP config by itself. A server you named `apex`
 yourself wins, and the bridge stays off.
 

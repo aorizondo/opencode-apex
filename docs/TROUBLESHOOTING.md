@@ -95,7 +95,7 @@ Keep the clock (cron, a systemd timer) and the door (a webhook relay, n8n) **out
 
 ## An automation on the `apex` server does not fire
 
-1. `modules.automations` must be `true` (global config; off by default since 2.5). When it is off and automations on `apex` exist, apex says so once.
+1. `modules.automations` must be `true` (global config; off by default since 2.5). When it is off and automations on `apex` exist, apex says so once each time OpenCode starts.
 2. A trigger on an event of another plugin (`rpc.<plugin>.*`) is refused unless the global setting `events.sources` lists `"plugins"`.
 3. Look at the daemon: `apex_daemon status` shows `bridge` (projects, subscriptions, open streams, feeds). Subscriptions at 0 with an
    active automation means OpenCode has not reconnected yet (it retries every 1 to 30 s); the daemon log is the path `apex_daemon status` gives.

@@ -118,8 +118,8 @@ export interface ManagerOptions {
   readonly workerPath: string
   /** The server to use where the configuration file does not set one: the address and password apex already has. */
   readonly server?: ServerSettings
-  /** Where `state.json` lives. Default: `<root>/.apex-machines`. Its mode is kept at 0700. */
-  readonly stateDir?: string
+  /** Where `state.json` lives. Required: the caller picks it (apex: its own state folder, never the config folder). Mode 0700. */
+  readonly stateDir: string
   /** The environment variables steps and the server password are read from. Default: `process.env`. */
   readonly env?: Readonly<Record<string, string | undefined>>
   readonly fetch?: typeof fetch
@@ -251,7 +251,7 @@ class MachineManager implements Manager {
         "no OpenCode server address: set server.url in the configuration file, or pass server.url to createManager",
       )
     this.url = this.server.url
-    this.stateDir = options.stateDir ?? path.join(options.root, ".apex-machines")
+    this.stateDir = options.stateDir
     this.env = options.env ?? process.env
     this.fetchImpl = options.fetch ?? fetch
     this.exec = options.exec ?? runCommand
@@ -403,9 +403,12 @@ class MachineManager implements Manager {
   private stale(name: string, entry: Entry): boolean {
     const operation = entry.op
     if (!operation) return false
-    if (operation.host !== this.host || !alive(operation.pid)) return true
-    // This process's own operation that is not running here was left behind by a run that never finished.
-    if (operation.pid === this.pid && !running.has(this.key(name))) return true
+    // Another host's operation cannot be checked from here: it holds the name until its time limit has passed.
+    if (operation.host === this.host) {
+      if (!alive(operation.pid)) return true
+      // This process's own operation that is not running here was left behind by a run that never finished.
+      if (operation.pid === this.pid && !running.has(this.key(name))) return true
+    }
     return this.clock() - operation.startedAt > this.limitOf(entry.provider, operation.op)
   }
 
@@ -413,7 +416,7 @@ class MachineManager implements Manager {
    * Claims `name` for an operation, under the lock: fails with `busy` when another live operation holds it. The
    * record it starts from is the state entry, or else a recovery record, whichever holds more of the binding.
    */
-  private begin(name: string, kind: Operation["op"], providerName: string, recovered: Entry | undefined) {
+  private begin(name: string, kind: Operation["op"], providerName: string, mustExist: boolean) {
     const operation: Operation = { op: kind, pid: this.pid, host: this.host, startedAt: this.clock() }
     const outcome: { record?: Entry; adopted: boolean } = { adopted: false }
     this.ensureStateDir()
@@ -421,6 +424,9 @@ class MachineManager implements Manager {
       this.lock(this.stateFile(), () => {
         const state = this.readState()
         const existing = state.environments[name]
+        // Read under the lock: a destroy that finished a moment ago leaves nothing to adopt, and nothing is written for it.
+        const recovered = this.latestRecovery(name)
+        if (existing === undefined && recovered === undefined && mustExist) throw new MachinesError("not-found", `${name} does not exist`)
         if (existing?.op && !this.stale(name, existing))
           throw new MachinesError(
             "busy",
@@ -444,10 +450,10 @@ class MachineManager implements Manager {
     name: string,
     kind: Operation["op"],
     providerName: string,
-    recovered: Entry | undefined,
+    mustExist: boolean,
     body: (run: Run) => Promise<T>,
   ): Promise<T> {
-    const claim = this.begin(name, kind, providerName, recovered)
+    const claim = this.begin(name, kind, providerName, mustExist)
     const operation = claim.operation
     let current = claim.current
     let stepRan = false
@@ -652,7 +658,7 @@ class MachineManager implements Manager {
       const entry = this.readState().environments[name]
       const recovered = this.latestRecovery(name)
       const { providerName, provider } = this.resolve(name, options.provider, entry ?? recovered)
-      return this.operate(name, "up", providerName, recovered, async (run) => {
+      return this.operate(name, "up", providerName, false, async (run) => {
         const known = entry ?? recovered
         let join: string | undefined
         if (run.current().phase === "creating") {
@@ -678,9 +684,9 @@ class MachineManager implements Manager {
     checkMachineName(name)
     return this.serial(name, async () => {
       const entry = this.readState().environments[name]
-      const { providerName, provider } = this.resolve(name, undefined, entry)
       if (!entry) throw new MachinesError("not-found", `${name} does not exist`)
-      await this.operate(name, "suspend", providerName, undefined, async (run) => {
+      const { providerName, provider } = this.resolve(name, undefined, entry)
+      await this.operate(name, "suspend", providerName, true, async (run) => {
         this.logger(`${name}: suspending`)
         const binding = await run.steps(provider.suspend, this.vars(name, provider, run.current().binding))
         run.finish({ provider: providerName, binding, phase: "suspended" })
@@ -691,10 +697,11 @@ class MachineManager implements Manager {
   async destroy(name: string): Promise<void> {
     checkMachineName(name)
     return this.serial(name, async () => {
-      const entry = this.readState().environments[name]
-      const recovered = this.latestRecovery(name)
-      const { providerName, provider } = this.resolve(name, undefined, entry ?? recovered)
-      await this.operate(name, "destroy", providerName, recovered, async (run) => {
+      const known = this.readState().environments[name] ?? this.latestRecovery(name)
+      // Neither an entry nor a recovery record: nothing to release, and nothing is written.
+      if (known === undefined) throw new MachinesError("not-found", `${name} does not exist`)
+      const { providerName, provider } = this.resolve(name, undefined, known)
+      await this.operate(name, "destroy", providerName, true, async (run) => {
         this.logger(`${name}: destroying`)
         // A create that was cut short may have left a binding: the provider's destroy uses it, or looks the resource up by name.
         await run.steps(provider.destroy, this.vars(name, provider, run.current().binding))

@@ -15,7 +15,8 @@ import { existsSync, statSync } from "node:fs"
 import { dirname } from "node:path"
 import { fileURLToPath } from "node:url"
 import { checkMachineName, createManager, loadMachinesConfig, MachinesError, type Manager, type ServerSettings } from "./machines/manager/index.js"
-import { ADVISOR_PROMPT_LINE, machineFailure, machinePromptLines, machineRow, SEARCH_PROMPT_LINE } from "./core/machines-core.js"
+import { ADVISOR_PROMPT_LINE, machineFailure, machinePromptLines, machineRow, machinesStateDir, SEARCH_PROMPT_LINE } from "./core/machines-core.js"
+import { resolveRootSessionID } from "./core/advisor-session.js"
 import { EN, ES } from "./core/text/machines-text.js"
 import { personSay } from "./core/speaking.js"
 import { speaking } from "./core/language.js"
@@ -60,8 +61,10 @@ export interface MachinesOptions {
   readonly server?: () => ServerSettings | undefined
   /** Delays before asking the flag again while it is unknown. Default: FLAG_RETRY_MS. */
   readonly retryMs?: readonly number[]
+  /** Where the library keeps its state. Default: apex's state folder (machinesStateDir), never the config folder. */
+  readonly stateDir?: string
   /** Builds the manager. Tests replace it; the default is the library. */
-  readonly manager?: (file: string, workerPath: string, redact: (text: string) => string, server: ServerSettings | undefined) => Manager
+  readonly manager?: (file: string, workerPath: string, redact: (text: string) => string, server: ServerSettings | undefined, stateDir: string) => Manager
   /** The directory the approval asks about. */
   readonly directory?: string
 }
@@ -74,12 +77,13 @@ export function serverSettings(directory: string): ServerSettings | undefined {
   return { url: endpoint.baseUrl, username: endpoint.auth.username, ...(password ? { password } : {}) }
 }
 
-const defaultManager = (file: string, workerPath: string, redact: (text: string) => string, server: ServerSettings | undefined): Manager =>
+const defaultManager = (file: string, workerPath: string, redact: (text: string) => string, server: ServerSettings | undefined, stateDir: string): Manager =>
   createManager({
     config: loadMachinesConfig(file),
     root: dirname(file),
     workerPath,
     server,
+    stateDir,
     redact,
     logger: (message) => pluginLog("info", `[apex] machines: ${redact(message)}`),
   })
@@ -163,7 +167,7 @@ export function register(ctx: Plugin.Context, options: MachinesOptions): Effect.
       if (!existsSync(options.configFile)) {
         throw new MachinesError("config", `no machines file at ${options.configFile}; copy machines/example.json from the apex package there and edit it`)
       }
-      manager ??= build(options.configFile, options.workerPath, redact, options.server?.())
+      manager ??= build(options.configFile, options.workerPath, redact, options.server?.(), options.stateDir ?? machinesStateDir())
       return manager
     }
 
@@ -266,8 +270,10 @@ export function register(ctx: Plugin.Context, options: MachinesOptions): Effect.
           const row = (await getManager().list()).find((item) => item.name === name)
           if (!row) return { ok: false, code: "not-found", message: `no machine named ${name}` }
           if (options.confirmDestroy) {
-            const sessionID = toolCtx.sessionID ?? ""
-            if (!options.ui) return { ok: false, code: "no-ui", message: redact(speak(sessionID, () => say("noUi"))) }
+            // The question goes to the root session: a subagent's session is not shown in any window, so it would time out.
+            const own = toolCtx.sessionID ?? ""
+            if (own === "" || !options.ui) return { ok: false, code: "no-ui", message: redact(speak(own, () => say("noUi"))) }
+            const sessionID = await resolveRootSessionID(ctx, own).catch(() => own)
             const answer = await options.ui.askApproval({
               sessionID,
               directory,

@@ -69,10 +69,18 @@ export const DESTRUCTIVE_SHELL: readonly string[] = [
 const EDIT_ACTIONS = ["edit", "write", "patch", "apply_patch"]
 const WEB_ACTIONS = ["webfetch", "websearch"]
 /** Herramientas de trabajo que cualquier rol puede usar sin preguntar. */
-const COMMON_ALLOW = ["read", "glob", "grep", "list", "skill", "todowrite", "todoread"]
+const COMMON_ALLOW = ["read", "glob", "grep", "list", "skill", "todowrite", "todoread", "apex_machine_list"]
 
 /** Tools de apex que solo usa el orquestador. */
 export const ORCHESTRATOR_ONLY = ["apex_swarm_models"]
+/**
+ * Tools that start, suspend or destroy a billed remote machine (the machines module). Only the orchestrator, build, may
+ * use them by default; a person's own rule can still allow more (the guard runs after this, core/guard.ts). Listing
+ * the machines is open to every agent (COMMON_ALLOW).
+ */
+export const MACHINE_START_TOOLS: readonly string[] = ["apex_machine_up", "apex_machine_suspend", "apex_machine_destroy"]
+/** Apex's own helper agents: the advisor, the librarian, the tool runner and the call's butler. They never start machines. */
+export const HELPER_AGENT_IDS: readonly string[] = ["apex-advisor", "apex-librarian", "apex-runner", "apex-call"]
 /** Consulta de solo lectura (METRICS §8): la piden build y plan al delegar o planear, nunca un subagente. */
 export const ADVICE_TOOL = "apex_swarm_advice"
 
@@ -95,6 +103,7 @@ function subagentBase(): GuardRule[] {
     rule("task", "deny", undefined, `Subagents do not launch other agents. ${ESCALATE}`),
     rule("question", "deny", undefined, `Subagents do not ask the user directly. ${ESCALATE}`),
     ...ORCHESTRATOR_ONLY.map((action) => rule(action, "deny", undefined, "Only the orchestrator manages the swarm's models.")),
+    ...MACHINE_START_TOOLS.map((action) => rule(action, "deny", undefined, `Only the orchestrator starts, suspends or destroys remote machines. ${ESCALATE}`)),
     rule(ADVICE_TOOL, "deny", undefined, "Only build and plan read swarm advice."),
   ]
 }
@@ -144,6 +153,7 @@ export function rolePolicies(projectDir: string, options: RolePolicyOptions = {}
       ...allowAll(COMMON_ALLOW),
       rule("subagent", "allow"),
       ...allowAll(ORCHESTRATOR_ONLY),
+      ...allowAll(MACHINE_START_TOOLS),
       rule(ADVICE_TOOL, "allow"),
       ...shell(INSPECT_SHELL, "allow"),
       ...shell(CHECK_SHELL, "allow"),
@@ -154,6 +164,7 @@ export function rolePolicies(projectDir: string, options: RolePolicyOptions = {}
       rule("subagent", "allow"),
       rule(ADVICE_TOOL, "allow"),
       ...shell(INSPECT_SHELL, "allow"),
+      ...MACHINE_START_TOOLS.map((action) => rule(action, "deny", undefined, "Plan does not start, suspend or destroy remote machines: say what is needed in the conversation, and build starts them.")),
       ...EDIT_ACTIONS.map((action) => rule(action, "deny", undefined, planWhy)),
       ...EDIT_ACTIONS.flatMap((action) => planDirs.map((dir) => rule(action, "allow", dir))),
     ],
@@ -235,8 +246,20 @@ export function decideRole(
   query: RoleQuery,
   options: { projectDir: string; home: string; autoAllow: boolean },
 ): GuardDecision | null {
+  if (query.incoming === "deny") return null
+  // Apex's helper agents have no role policy, so they are denied the machine tools here, before the lookup below.
+  if (query.agent && HELPER_AGENT_IDS.includes(query.agent) && MACHINE_START_TOOLS.includes(query.action)) {
+    const helper: GuardConfigShape = {
+      mode: "enforce",
+      fallback: "keep",
+      keep: 0,
+      agents: { [query.agent]: MACHINE_START_TOOLS.map((action) => rule(action, "deny", undefined, `Apex's helper agents do not start, suspend or destroy remote machines. ${ESCALATE}`)) },
+    }
+    const verdict = decide(helper, query, { projectDir: options.projectDir, home: options.home })
+    if (verdict.effect === "deny") return verdict
+  }
   const rules = query.agent ? policies[query.agent] : undefined
-  if (!rules || query.incoming === "deny") return null
+  if (!rules) return null
   const config: GuardConfigShape = { mode: "enforce", fallback: "keep", keep: 0, agents: { [query.agent!]: rules } }
   if (query.action === "shell") query = { ...query, resources: query.resources.map((command) => canonicalShell(command)) }
   // git-ops may write only in the temp dir: judge the real location, not the spelling (`/tmp/opencode/../x`, a link).

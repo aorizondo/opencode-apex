@@ -21,10 +21,23 @@ In 2.5, installing the plugin is enough. What was opt-in during 2.4.x is on by d
 | Shell output | `shell.unbuffer`, `shell.liveOutput.autoOpen`: `false` | both `true` | each one `false` |
 | Secrets in the shell | `cred.env.inject: false` | `true` (does nothing without `cred.kdbx.enabled`) | `cred.env.inject: false` |
 | Redaction at the source | `redact.source.enabled: false` | `true` | `redact.source.enabled: false` |
-| Repository settings | `projectConfig.trust: "always"` | `"ask"`: asked the first time a repository carries apex settings; until you accept, they do not count | `projectConfig.trust: "always"` |
+| Repository settings | `projectConfig.trust: "always"` | `"ask"`: asked the first time a repository carries apex settings; until you accept, they do not count. With no way to ask (a headless run, CI) they never count, and apex writes one log line | `projectConfig.trust: "always"` |
 | Automations bridge | `modules.automations: true` | **off**: the `apex` MCP server is not added. Webhooks and callbacks keep working. What is lost: automations whose trigger is an `apex` event do not fire, and the plan and workbench views inside the chat are not served (the app's panels stay). See [AUTOMATIONS.md](AUTOMATIONS.md#turn-it-on-or-off) | `{ "modules": { "automations": true } }` |
 | Where memory lives (new installs only) | `memory.store: "apex"` | with no value written and no apex memory yet: `opencode` (OpenCode's folder). An install that already has apex memory, or a `memory.store` you wrote, keeps it | `"memory": { "store": "apex" }`; to move what you have, `/apex-memory-store move` |
 | Recall embeddings model | `multilingual-e5-small` | `hs-embed-1`. Only used once you set `advisor.learn.recall.embeddings.mode` (still `off`); the first use asks before a download | `"advisor": { "learn": { "recall": { "embeddings": { "model": "multilingual-e5-small" } } } }` |
+
+## What calls a model or sends text by itself
+
+These defaults spend model calls or send text without you asking. Each one has a key that turns it off:
+
+| Feature | What it does on its own | Turn it off |
+|---|---|---|
+| Daily review pass | once a day, sends up to `advisor.learn.daily.maxChars` (60000) characters of your session transcripts to the librarian model | `advisor.learn.daily.enabled: false` |
+| Hold compaction | prepares a summary with a model while an idle session (100k tokens or more) waits, and applies it when you return | `modules.idleCompact: false` |
+| Compaction agent | OpenCode's `compaction` agent runs on the fast tier unless you gave it a model | `swarm.compactionAgent: false` |
+| Memory nudge | adds a visible note and one extra turn, at most every 4 hours | `advisor.learn.nudge.enabled: false` |
+| Fan-out | `apex_agent` and `apex_worker` start child sessions that make model calls | `swarm.fanout.enabled: false` |
+| Stuck-session watcher | sends notes and resume prompts to stuck sessions, and interrupts them (rungs 1 to 3) | `maintenance.stuck.mode: "shadow"` (records only) or `"off"` |
 
 ## A 2.4 config keeps its meaning
 
@@ -84,7 +97,7 @@ Put this in your own config: the apex options of the global `opencode.json`, or 
 | ast-grep MCP | `extras.astGrep.enabled: true` | downloads a package |
 | Unattended proposals | `workbench.autonomy: "unattended"` | applies changes without asking |
 | Wiki auto-write | `advisor.learn.autoApply: "wiki"` | writes more without approval |
-| Claude Code memory import | `memory.import.claude.enabled: true` | reads `~/.claude/projects` in the background; off by default in 2.5 (it was on in 2.5.0-beta.1 to beta.5, and a value you wrote keeps it on) | `memory.import.claude.enabled: true` |
+| Claude Code memory import | `memory.import.claude.enabled: true` | reads `~/.claude/projects` in the background. Off by default since 2.5.0-beta.6 (it was on in beta.1 to beta.5); a value you wrote keeps its meaning |
 | Git-shared memory | `modules.memorySync: true` and `memorySync.repo` | sends the wiki to a repo |
 | Low-risk exploration | `swarm.explore.enabled: true` | experimental |
 | Browser module | `modules.browser: true` | deprecated: OpenCode's `browse` replaces it |

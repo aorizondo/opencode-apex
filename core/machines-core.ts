@@ -9,9 +9,19 @@
 
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { stateDirectory } from "./server-endpoint.js"
 
 /** Name of the machines file in OpenCode's config folder, when `machines.configFile` is not set. */
 export const MACHINES_FILE_NAME = "apex-machines.json"
+
+/**
+ * Where the library keeps its state (the operations, the bindings, the recovery files): apex's state folder, next to the
+ * other apex state, never the config folder (that one is synced or kept in git for many people). Nobody used the old
+ * place (<config folder>/.apex-machines), so there is no migration.
+ */
+export function machinesStateDir(env?: NodeJS.ProcessEnv, home?: string): string {
+  return join(stateDirectory(env, home), "machines")
+}
 
 /** The file the module reads: `machines.configFile` (`~/` expanded) or `<OpenCode config folder>/apex-machines.json`. */
 export function machinesFilePath(configured: string | undefined, configDir: string): string {

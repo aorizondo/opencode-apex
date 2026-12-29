@@ -23,7 +23,7 @@ Internet ──HTTPS──▶ OpenTunnel ──▶ apex daemon ──▶ callbac
   It survives the 60-minute plugin unload and OpenCode restarts, and exits after 10 minutes with nothing to keep.
 - **If an automation on server `apex` never fires**, check that `modules.automations` is `true`: it is off by default since 2.5.
   Turn it on in the apex settings (Automations) or with `{ "modules": { "automations": true } }` in the global apex config, then
-  reload OpenCode. With it off, apex says once that automations on `apex` exist and never fire, and the plan and workbench views
+  reload OpenCode. With it off, apex says once each time OpenCode starts that automations on `apex` exist and never fire, and the plan and workbench views
   inside the chat are not served (the app's panels stay). Webhooks and callbacks work either way.
 - Public entries are **temporary** (`ttlMinutes`) or **permanent** (no TTL).
 

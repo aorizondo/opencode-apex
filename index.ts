@@ -89,7 +89,7 @@ import { register as registerMemory, memoryOrdersFor } from "./memory.js"
 import { register as registerMemoryImport } from "./memory-import.js"
 import { createSourceIndex } from "./core/memory-sources.js"
 import { applyMemoryStore, ensureOpencodeStore, opencodeStore } from "./core/memory-store.js"
-import { explicitStore, readPointer, resolveMemoryStore } from "./core/memory-home.js"
+import { explicitStore, keepsApexStore, readPointer, resolveMemoryStore } from "./core/memory-home.js"
 import { outboundRedact } from "./redact.js"
 import { setMemoryOrdersProvider } from "./core/memory-track.js"
 import { captureLogContext } from "./core/plugin-log.js"
@@ -220,7 +220,7 @@ export default Plugin.define({
       const safeConfig = autonomy.config
       // Where the memory is (core/memory-home.ts): the pointer of the last move, else what the person wrote, else the serial value.
       const apexMemory = { wikiDir: safeConfig.advisor?.learn?.wiki?.dir ?? defaultWikiDir(), skillsDir: join(learnDirectory(), "skills") }
-      const resolvedStore = resolveMemoryStore({ explicit: explicitStore(loaded.raw), pointer: readPointer(), apex: apexMemory })
+      const resolvedStore = resolveMemoryStore({ explicit: explicitStore(loaded.raw), pointer: readPointer(), apex: apexMemory, keepApex: keepsApexStore(loaded.raw) })
       const stored = applyMemoryStore({ ...safeConfig, memory: { ...safeConfig.memory, store: resolvedStore.store } })
       const validatedConfig = stored.config
       const homeStore = stored.store

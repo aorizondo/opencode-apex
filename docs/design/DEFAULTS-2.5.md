@@ -48,7 +48,7 @@ stays that way (`SENSITIVE_CONFIG_PATHS` is unchanged). Every flipped feature de
 | `extras.astGrep.enabled` | `false` | Runs `npx ast-grep-edit-mcp@0`: a package download, and more tools in the list | download, tools |
 | `advisor.learn.recall.embeddings.mode` | `off` | Downloads a model (about 129-187 MB); the first use asks for consent | download, CPU, disk |
 | `advisor.learn.recall.embeddings.model` | `hs-embed-1` (was `multilingual-e5-small`; since 2.5.0-beta.6) | Only read once `mode` is on. A 2.4 config that set a `mode` and no `model` keeps e5-small (`keepTwoFourMeaning`): its index was built with it | a rebuild and a download, asked first |
-| `modules.automations` | `false` (was `true`; since 2.5.0-beta.6) | The `apex` MCP server is what automations on apex events use, and the plan and workbench views in the chat. Webhooks and callbacks do not need it. Existing automations on `apex` are announced once | the MCP server, a daemon bridge |
+| `modules.automations` | `false` (was `true`; since 2.5.0-beta.6) | The `apex` MCP server is what automations on apex events use, and the plan and workbench views in the chat. Webhooks and callbacks do not need it. Existing automations on `apex` are announced once each time OpenCode starts | the MCP server, a daemon bridge |
 | `advisor.learn.autoApply` | `quoted` | `wiki` writes more to memory without approval; not decided | memory writes |
 | `swarm.explore.enabled` | `false` | Sends a share of low-risk delegations to a second candidate model; experimental | model calls |
 | `workbench.autonomy` | `supervised` | `unattended` applies proposals alone; stays behind its own option | changes without asking |

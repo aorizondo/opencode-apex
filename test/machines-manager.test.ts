@@ -282,8 +282,8 @@ describe("errors", () => {
     expect((await manager.up("m-five", { provider: "nope" }).catch((cause: unknown) => cause)) as MachinesError).toMatchObject({
       code: "unknown-provider",
     })
-    expect((await manager.suspend("m-five").catch((cause: unknown) => cause)) as MachinesError).toMatchObject({ code: "no-provider" })
-    expect((await manager.destroy("m-six").catch((cause: unknown) => cause)) as MachinesError).toMatchObject({ code: "no-provider" })
+    expect((await manager.suspend("m-five").catch((cause: unknown) => cause)) as MachinesError).toMatchObject({ code: "not-found" })
+    expect((await manager.destroy("m-six").catch((cause: unknown) => cause)) as MachinesError).toMatchObject({ code: "not-found" })
     expect((await manager.up("m-two", { provider: "leaky" }).catch((cause: unknown) => cause)) as MachinesError).toMatchObject({
       code: "provider-mismatch",
     })
@@ -422,7 +422,9 @@ describe("two processes on one name", () => {
       const m = withProviders({ mock: mock() })
       await m.up("taken-one", { provider: "mock" })
       injectOp("taken-one", { op: "suspend", pid: sleeper.pid, host: "elsewhere", startedAt: Date.now() })
-      await m.suspend("taken-one")
+      // Another host's operation holds the name until its time limit: not taken over at once.
+      expect((await m.suspend("taken-one").catch((cause: unknown) => cause)) as MachinesError).toMatchObject({ code: "busy" })
+      injectOp("taken-one", undefined)
       await m.up("taken-one")
       injectOp("taken-one", { op: "suspend", pid: sleeper.pid, host: os.hostname(), startedAt: 0 })
       await m.suspend("taken-one")
@@ -499,7 +501,7 @@ describe("the server and the binding keys", () => {
   test("with no server at all, the error has the config code", () => {
     let error: unknown
     try {
-      createManager({ config: { providers: {} }, root, workerPath: WORKER })
+      createManager({ config: { providers: {} }, root, workerPath: WORKER, stateDir: path.join(root, "nostate") })
     } catch (cause) {
       error = cause
     }
@@ -530,6 +532,47 @@ describe("the server and the binding keys", () => {
     expect((await rowOf(m, "link-one"))?.binding.link).toBe("wss://tunnel.example/link")
     fs.rmSync(dir, { recursive: true, force: true })
   }, 60_000)
+})
+
+describe("the state is written only for what exists", () => {
+  test("destroy of a name with neither an entry nor a recovery file is not-found, and writes nothing", async () => {
+    const before = fs.readFileSync(path.join(stateDir, "state.json"), "utf8")
+    const m = withProviders({ mock: mock() })
+    const error = (await m.destroy("nobody-one").catch((cause: unknown) => cause)) as MachinesError
+    expect(error).toMatchObject({ code: "not-found" })
+    expect(fs.readFileSync(path.join(stateDir, "state.json"), "utf8")).toBe(before)
+    expect(stateOf().environments["nobody-one"]).toBeUndefined()
+  })
+
+  test("a second destroy after the first one released the machine finds nothing and writes no phantom entry", async () => {
+    const m = withProviders({ mock: mock() })
+    await m.up("twice-one", { provider: "mock" })
+    await m.destroy("twice-one")
+    const error = (await m.destroy("twice-one").catch((cause: unknown) => cause)) as MachinesError
+    expect(error).toMatchObject({ code: "not-found" })
+    expect(stateOf().environments["twice-one"]).toBeUndefined()
+  }, 120_000)
+
+  test("an operation begun on another host is busy until its time limit, then taken over", async () => {
+    const sleeper = spawn("sleep", ["30"])
+    try {
+      const plain = withProviders({ mock: mock() })
+      await plain.up("host-one", { provider: "mock" })
+      let now = Date.now()
+      injectOp("host-one", { op: "suspend", pid: sleeper.pid, host: "elsewhere", startedAt: now })
+      const timed = withProviders({ mock: mock() }, { clock: () => now })
+      const error = (await timed.suspend("host-one").catch((cause: unknown) => cause)) as MachinesError
+      expect(error).toMatchObject({ code: "busy" })
+      expect(error.message).toContain("on elsewhere")
+      now += 11 * 60 * 1000
+      await timed.suspend("host-one")
+      expect(await rowOf(plain, "host-one")).toMatchObject({ phase: "suspended" })
+      await plain.up("host-one")
+      await plain.destroy("host-one")
+    } finally {
+      sleeper.kill("SIGKILL")
+    }
+  }, 120_000)
 })
 
 await runAll()

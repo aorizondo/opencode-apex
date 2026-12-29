@@ -471,18 +471,22 @@ function busyHits(s: SessionEvidence, acts: ActionRecord[], o: StuckOptions, now
   if (s.runningTools.some((t) => t.timeoutMs === undefined || now - t.startedAt < t.timeoutMs)) return []
   const child = childOf(s)
   let activity = s.lastActivityAt ?? 0
+  // The person wrote in the last minutes, or stopped the session: never touched (roots and children alike).
+  if (personActive(s, o, now) || personStopped(s)) return []
   if (child) {
     // Children only (a root keeps its 2.4.6 rule): a backoff in progress, a compaction running, or one that just ended
     // (the post-compaction rule owns that silence) are not a stuck step.
     if ((s.retryUntil ?? 0) > now || compactionRunning(s, now) || compactedLast(s)) return []
-    if (personActive(s, o, now) || personStopped(s)) return []
     activity = Math.max(activity, s.lastRetryAt ?? 0)
   }
   const start = Math.max(s.busySince, activity)
   const silent = now - start
   const warn = (child ? o.childBusyWarnMin : o.busyWarnMin) * MIN
   const act = (child ? o.childBusyActMin : o.busyActMin) * MIN
-  const ladder: Rung[] = silent >= act ? [1, 2, 6] : silent >= warn ? [6] : []
+  let ladder: Rung[] = silent >= act ? [1, 2, 6] : silent >= warn ? [6] : []
+  // A child with its own running shell, script or media job: an interrupt would cancel the subagent job that is doing the work.
+  // Detection stays; the person is only told (rung 6).
+  if (child && (s.ownWork ?? 0) > 0) ladder = ladder.filter((rung) => rung === 6)
   const rung = pick(acts, "busy-silent", start, undefined, ladder)
   if (rung === undefined) return []
   return [

@@ -196,6 +196,14 @@ console.log("\n-- the busy rule for a child: its own thresholds, and what it nev
   check("a retry resets the clock for a child", of(run({ events: silent(11, [ev("session.retry.scheduled", 3, "kid", { until: NOW - MIN })]), marks: { kid: true } }), "busy-silent").length === 0)
   check("never: a compaction running", of(run({ events: silent(11, [ev("session.compaction.started", 2, "kid")]), marks: { kid: true } }), "busy-silent").length === 0)
   check("never: the person wrote in it a minute ago, or stopped it", of(run({ events: silent(11, [userPrompt("kid", 1)]), marks: { kid: true } }), "busy-silent").length === 0)
+  const working = run({ events: silent(25), marks: { kid: true }, patch: { kid: { ownWork: 1 } } })
+  check("a child with its own running shell or script, silent 25 min: only reported (rung 6), never interrupted", of(working, "busy-silent", "kid").length === 1 && of(working, "busy-silent", "kid")[0]?.rung === 6, working)
+  const alone = run({ events: silent(25), marks: { kid: true } })
+  check("the same child with no running work: the ladder runs (rung 1 first)", of(alone, "busy-silent", "kid")[0]?.rung === 1, alone)
+  const rootWrote = run({ events: [started("solo", 40), ev("session.step.started", 30, "solo"), userPrompt("solo", 2)], marks: { solo: true } })
+  check("a ROOT session the person wrote in 2 min ago is not judged busy-silent", of(rootWrote, "busy-silent", "solo").length === 0, rootWrote)
+  const rootQuiet = run({ events: [started("solo", 40), ev("session.step.started", 30, "solo"), userPrompt("solo", 20)], marks: { solo: true } })
+  check("a root session the person last wrote in 20 min ago is judged as before (30 min silent: rung 1)", of(rootQuiet, "busy-silent", "solo")[0]?.rung === 1, rootQuiet)
   check("a root session with a retry ahead is still judged as in 2.4.6 (unchanged)", of(run({ events: [started("solo", 30), ev("session.step.started", 25, "solo"), ev("session.retry.scheduled", 24, "solo", { until: NOW + MIN })], marks: { solo: true } }), "busy-silent", "solo").length === 1)
 }
 
