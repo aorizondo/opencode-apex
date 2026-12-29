@@ -506,11 +506,31 @@ function jobHits(
 ): Hit[] {
   const out: Hit[] = []
   for (const job of s.childJobs) {
+    if (!job.childSessionID) {
+      // A shell, Code Mode script or media job: no report waits for it, and the watcher reads no output of it. Silence alone
+      // never cancels it. A running tool of its owner is evidence it is alive (not reported); without evidence it is only
+      // reported to the person (rung 6). A script may run with no tool call open, so "no evidence" is not "dead".
+      if (s.runningTools.some((t) => t.timeoutMs === undefined || now - t.startedAt < t.timeoutMs)) continue
+      const silent = now - job.startedAt
+      if (silent < o.jobSilentMin * MIN) continue
+      const rung = pick(acts, "job-silent", job.startedAt, job.jobID, [6])
+      if (rung === undefined) continue
+      out.push({
+        signal: "job-silent",
+        start: job.startedAt,
+        rung,
+        target: job.jobID,
+        reason: `background job silent ${Math.floor(silent / MIN)} min, no child session, no tool running in its session: reported only`,
+      })
+      continue
+    }
     // Exclusion: a child waiting for the person is not silent-stuck.
-    if (job.childSessionID && byID.get(job.childSessionID)?.pending.length) continue
+    if (byID.get(job.childSessionID)?.pending.length) continue
     // Exclusion: a child inside a tool with its own timeout (or with no known timeout) is working, not stuck (as busyHits).
-    const child = job.childSessionID ? byID.get(job.childSessionID) : undefined
+    const child = byID.get(job.childSessionID)
     if (child?.runningTools.some((t) => t.timeoutMs === undefined || now - t.startedAt < t.timeoutMs)) continue
+    // Exclusion: a child with its own running job (a shell, Code Mode script or media job, or a busy descendant) is working.
+    if ((child?.ownWork ?? 0) > 0) continue
     const start = job.lastChildActivityAt ?? job.startedAt
     const silent = now - start
     // A child that is busy has its own, shorter threshold, and gets its own note first (its busy rule sends it).
