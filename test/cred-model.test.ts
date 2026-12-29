@@ -93,6 +93,7 @@ check("texto del aviso", model.phoneOpenNote("en") === "A phone page is also ope
 console.log("\n[Esc, X o clic fuera: ocultar, no cancelar]")
 check("dismiss oculta y conserva la reclamación", model.dismissOutcome("dismiss") === "hide")
 check("cancel (botón Cancelar) cancela", model.dismissOutcome("cancel") === "cancel")
+check("una pregunta sin credencial usa su título, no un nombre vacío", model.stripLabelOf("", "es", "¿Destruir demo1?") === "¿Destruir demo1? · Abrir" && model.openedLineOf("dialog", "", "es", "¿Destruir demo1?") === "¿Destruir demo1? La pregunta está abierta en un diálogo." && model.openedLineOf("dialog", "api-key", "es", "x").includes("«api-key»"))
 check("la tira dice el nombre y Open", model.stripLabelOf("api-key", "en") === "Credential request «api-key» · Open" && model.stripLabelOf("api-key", "es") === "Petición de credencial «api-key» · Abrir")
 
 console.log("\n[refused: la ventana perdió la reclamación]")

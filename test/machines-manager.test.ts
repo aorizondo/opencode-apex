@@ -202,6 +202,13 @@ describe("lifecycle with the mock hosts", () => {
     ])
   }, 60_000)
 
+  test("list also names what the file offers and nobody started, once", async () => {
+    const offered = makeManager({ config: { ...config(), environments: { "m-one": { provider: "mock" }, "not-yet": { provider: "mock" } } } })
+    const rows = await offered.list()
+    expect(rows.map((row) => [row.name, row.phase])).toEqual([["m-one", "connected"], ["not-yet", "configured"]])
+    expect(rows[1]).toMatchObject({ machine: "absent", binding: {}, bindingKeys: [] })
+  }, 30_000)
+
   test("the state file is private, and its folder is made private even when it existed", () => {
     expect(fs.statSync(stateDir).mode & 0o777).toBe(0o700)
     expect(fs.statSync(path.join(stateDir, "state.json")).mode & 0o777).toBe(0o600)
@@ -399,6 +406,8 @@ describe("two processes on one name", () => {
       expect((await second.suspend("busy-one").catch((cause: unknown) => cause)) as MachinesError).toMatchObject({ code: "busy" })
       expect((await running).phase).toBe("connected")
       expect(stateOf().environments["busy-one"].op).toBeUndefined()
+      // Its worker keeps running until the host is destroyed: a test leaves no process behind.
+      await first.destroy("busy-one")
     } finally {
       sleeper.kill("SIGKILL")
     }

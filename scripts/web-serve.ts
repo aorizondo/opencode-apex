@@ -3,7 +3,10 @@
  * An isolated OpenCode server with this checkout as its apex plugin, to look at the window half in OpenCode Web: own HOME and XDG folders,
  * a free port, a fake model, voice configured with a server that does not exist. It touches nothing of a running OpenCode.
  *
- *   npm run build && bun scripts/web-serve.ts [--cli /usr/share/opencode/opencode-cli]
+ *   npm run build && bun scripts/web-serve.ts [--cli /usr/share/opencode/opencode-cli] [--machines]
+ *
+ * `--machines` also turns on the experimental module `machines` with one simulated host, `demo1` (machines/mock), and puts two invented
+ * secrets, DEMO_TOKEN and OTHER_TOKEN, in the credential store: they are set in commands of this computer and must not be on `demo1`.
  *
  * It prints one JSON line with the address, the password and a session, and stops with Ctrl+C or SIGTERM (its folder is deleted). Open the
  * address in a browser, enable the plugin "apex" when asked, and check that no part of apex says it is unavailable. The plugin's console:
@@ -16,6 +19,7 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 
 const at = process.argv.indexOf("--cli")
+const MACHINES = process.argv.includes("--machines")
 const CLI = at >= 0 ? process.argv[at + 1]! : "/usr/share/opencode/opencode-cli"
 const PLUGIN = resolve(new URL("..", import.meta.url).pathname)
 const PASSWORD = "web-serve-only"
@@ -60,11 +64,27 @@ const providers = {
   mock: { ...provider("Mock", `http://127.0.0.1:${model.port}/v1`), models: { m: { name: "m", capabilities: { tools: true }, limit: { context: 100000, output: 4000 } } } },
   fakevoice: { ...provider("Fake voice", "http://127.0.0.1:9/v1"), models: { rt: { name: "rt", realtime: { protocol: "openai-realtime" } } } },
 }
-const options = { modules: { ui: true }, cred: { kdbx: { enabled: true, path: join(root, "creds.kdbx") } }, workbench: { enabled: true }, plan: { bar: true }, shell: { liveOutput: { autoOpen: true } }, voice: { enabled: true, call: { enabled: true, model: "fakevoice/rt", butler: { model: "mock/m" } } } }
+// The advisor cannot judge with a fake model, and the safe defaults would ask for every folder outside the project.
+const options = { modules: { ui: true, advisor: false, ...(MACHINES ? { machines: true } : {}) }, swarm: { safeDefaults: false }, cred: { kdbx: { enabled: true, path: join(root, "creds.kdbx") } }, workbench: { enabled: true }, plan: { bar: true }, shell: { liveOutput: { autoOpen: true } }, voice: { enabled: true, call: { enabled: true, model: "fakevoice/rt", butler: { model: "mock/m" } } } }
 const config = dir("config")
 mkdirSync(join(config, "opencode"), { recursive: true })
 // apex reads the voice model from the global config FILE (core/voice/call-config.ts).
 writeFileSync(join(config, "opencode", "opencode.json"), JSON.stringify({ providers }))
+if (MACHINES) {
+  const host = (step: string) => ({ exec: [process.execPath, join(PLUGIN, "machines/mock/host.ts"), step, "{{name}}"] })
+  const joined = { stdin: "{{join?}}" }
+  writeFileSync(
+    join(config, "opencode", "apex-machines.json"),
+    JSON.stringify({ environments: { demo1: { provider: "mock" } }, providers: { mock: { create: { ...host("create"), ...joined, capture: "json" }, connect: { ...host("connect"), ...joined }, suspend: host("suspend"), destroy: host("destroy"), onlineTimeoutMs: 20000 } } }),
+  )
+  const { CredFile } = await import("../core/cred-store.js")
+  const file = new CredFile({ path: join(root, "creds.kdbx"), password: "web-serve-only", createIfMissing: true, group: "apex", watch: false })
+  const entry = (name: string, variable: string, password: string) => ({ name, username: "", password, url: "", notes: "", fields: { "apex:env": variable }, protectedFields: [] as string[] })
+  await file.write((kdbx) => {
+    kdbx.set(entry("demo", "DEMO_TOKEN", "invented-demo-value-0001") as never)
+    kdbx.set(entry("other", "OTHER_TOKEN", "invented-other-value-0002") as never)
+  })
+}
 const child = spawn(CLI, ["serve", "--hostname", "127.0.0.1", "--port", String(port)], {
   cwd: root,
   stdio: ["ignore", "ignore", "inherit"],
@@ -80,6 +100,7 @@ const child = spawn(CLI, ["serve", "--hostname", "127.0.0.1", "--port", String(p
     APEX_CRED_KDBX_PASSWORD: "web-serve-only",
     OPENCODE_CONFIG_CONTENT: JSON.stringify({ plugins: [{ package: PLUGIN, options }], permission: { "*": "allow" }, providers }),
     OPENTUNNEL_API: "http://127.0.0.1:9",
+    ...(MACHINES ? { OPENCODE_FLAGS: "machines", APEX_MOCK_ROOT: dir("hosts") } : {}),
   },
 })
 const stop = () => {

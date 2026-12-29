@@ -90,7 +90,8 @@ export interface EnvironmentRow {
   readonly name: string
   readonly provider: string
   /** `unrecorded`: the binding is in a recovery file, because the state could not be written. */
-  readonly phase: Phase | "unrecorded"
+  /** `unrecorded`: only a recovery file knows it. `configured`: in the machines file and never created, so nothing exists or costs yet. */
+  readonly phase: Phase | "unrecorded" | "configured"
   /** What the server says of the machine: `absent` when the server does not know it. */
   readonly machine: string
   /**
@@ -733,6 +734,10 @@ class MachineManager implements Manager {
         binding: recovery.entry.binding,
         bindingKeys: Object.keys(recovery.entry.binding),
       })
+    // What the file offers and nobody has started: without its name nobody could ask for it.
+    for (const [name, environment] of Object.entries(this.options.config.environments ?? {}))
+      if (!rows.some((row) => row.name === name))
+        rows.push({ name, provider: environment.provider, phase: "configured", machine: machines.get(name) ?? "absent", binding: {}, bindingKeys: [] })
     return rows
   }
 }

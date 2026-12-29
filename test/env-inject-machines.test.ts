@@ -135,6 +135,15 @@ console.log("through the hooks")
   check("a command that mentions no variable: no note", notListed.content === "ok" && notListed.env.SVC_TOKEN === undefined)
 }
 
+console.log("the note in the structured output, which a Code Mode script reads")
+{
+  const s = await session({})
+  await s.started("g1", "deploy $SVC_TOKEN", "gpu:~/x")
+  await s.start("deploy $SVC_TOKEN", REMOTE, "gpu:~/x")
+  const result = await s.finishWith("g1", { content: "ok", output: { output: "ok\n", exitCode: 0, truncated: false } })
+  check("a script sees it at the end of the output, and the rest is untouched", result.output.output === "ok\napex: SVC_TOKEN is not set on gpu: apex does not send stored secrets to other machines. The person can allow it with cred.env.machines.\n" && result.output.exitCode === 0 && result.output.truncated === false, result)
+}
+
 console.log("pairing: a command takes the record of the call that started it")
 {
   const pure = I.pairCall
@@ -166,6 +175,11 @@ async function session(machines: Record<string, "*" | readonly string[]>) {
       const invocation = { command, cwd, env: { ...env } as Record<string, string | undefined> }
       await Effect.runPromise(hooks["shell.create.before"](invocation))
       return invocation.env
+    },
+    finishWith: async (id: string, result: any) => {
+      const after = { tool: "shell", id, status: "completed", result } as any
+      await Effect.runPromise(hooks["tool.execute.after"](after))
+      return after.result
     },
     finish: async (id: string) => {
       const after = { tool: "shell", id, status: "completed", result: { content: "ok" } } as any

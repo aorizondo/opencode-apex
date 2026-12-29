@@ -230,7 +230,7 @@ export function register(ctx: Plugin.Context, options: MachinesOptions): Effect.
     const enable = Effect.gen(function* () {
       yield* tool({
         name: "apex_machine_list",
-        description: "List the remote machines configured for this server: name, provider, phase (creating, created, connected, suspended, unrecorded) and the state the server reports. No secrets.",
+        description: "List the remote machines configured for this server: name, provider, phase (configured: never started; creating, created, connected, suspended, unrecorded) and the state the server reports. No secrets.",
         properties: {},
         run: async () => ({ ok: true, machines: await rows() }),
       })
@@ -268,7 +268,7 @@ export function register(ctx: Plugin.Context, options: MachinesOptions): Effect.
         run: async (args, toolCtx) => {
           const name = nameArg(args)
           const row = (await getManager().list()).find((item) => item.name === name)
-          if (!row) return { ok: false, code: "not-found", message: `no machine named ${name}` }
+          if (!row || row.phase === "configured") return { ok: false, code: "not-found", message: `no machine named ${name} exists` }
           if (options.confirmDestroy) {
             // The question goes to the root session: a subagent's session is not shown in any window, so it would time out.
             const own = toolCtx.sessionID ?? ""

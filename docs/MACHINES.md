@@ -79,6 +79,7 @@ only letters, digits and `. : / @ - _`.
 
 - `creating`: the create steps did not all finish (a failure, or one still running). `up` finishes it.
 - `created`: created, not yet connected. `connected`: online. `suspended`: stopped, kept.
+- `configured`: it is in your machines file and nobody has started it yet. Nothing exists and nothing costs.
 - `unrecorded`: the binding is in a recovery file, because the state could not be written. Nothing is lost; `up` or `destroy` resolve it.
 
 Errors carry a code: `busy` (another operation holds this environment: wait, then list; apex never forces it), `state-locked` (another

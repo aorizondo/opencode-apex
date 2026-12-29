@@ -272,8 +272,12 @@ export function registerEnvInject(ctx: Plugin.Context, options: EnvInjectOptions
         unsent.delete(event.id)
         if (note === undefined || event.status !== "completed") return
         const { content } = event.result
+        // A Code Mode script reads the structured output (`(await tools.shell(…)).output`), not the content the model sees of a direct call.
+        const structured = (event.result as { output?: unknown }).output
+        const text = structured !== null && typeof structured === "object" ? (structured as { output?: unknown }).output : undefined
         event.result = {
           ...event.result,
+          ...(typeof text === "string" ? { output: { ...(structured as object), output: `${text}${text === "" || text.endsWith("\n") ? "" : "\n"}${note}\n` } } : {}),
           content: typeof content === "string" ? `${content}\n${note}` : [...(content ?? []), { type: "text" as const, text: note }],
         }
       }),

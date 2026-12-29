@@ -111,9 +111,18 @@ export function dismissOutcome(source: "dismiss" | "cancel"): "hide" | "cancel" 
   return source === "dismiss" ? "hide" : "cancel"
 }
 
-/** The strip's line above the composer while the request's dialog is hidden or open. */
-export function stripLabelOf(name: string, locale = ""): string {
-  return say(locale, "strip", { name })
+/**
+ * The strip's line above the composer while the request's dialog is hidden or open. A question that is not about a credential (destroying a
+ * machine, downloading a model) comes with no name: its own title is shown.
+ */
+export function stripLabelOf(name: string, locale = "", title = ""): string {
+  return name === "" && title !== "" ? say(locale, "askStrip", { title }) : say(locale, "strip", { name })
+}
+
+/** The notice that a request was opened by itself, in a dialog or as a card above the message box. */
+export function openedLineOf(surface: "dialog" | "card", name: string, locale = "", title = ""): string {
+  if (name === "" && title !== "") return say(locale, surface === "dialog" ? "askDialog" : "askCard", { title })
+  return say(locale, surface === "dialog" ? "openedDialog" : "openedCard", { name })
 }
 
 /** What a settle reply that did not close the card says to the person (the server's own wording is not shown). */

@@ -11,7 +11,7 @@ Machines are experimental and off by default. They need `modules.machines` on an
 
 - The machines file (`machines.configFile`, default `apex-machines.json` in OpenCode's config folder) names each environment and its provider. Its steps create, connect, suspend and destroy a machine. You do not write them.
 - `apex_machine_list` shows each environment with a `phase` and the `state` the server reports.
-- Phases: `creating` (the create steps did not all finish), `created`, `connected` (online), `suspended`, `unrecorded` (its record is in a recovery file because the state could not be written).
+- Phases: `configured` (in the person's file, never started), `creating` (the create steps did not all finish), `created`, `connected` (online), `suspended`, `unrecorded` (its record is in a recovery file because the state could not be written).
 - A machine that is online is named in paths: `name:/work/file` and `name:~/` (the home of that machine).
 
 ## Start one
