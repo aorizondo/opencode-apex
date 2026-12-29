@@ -165,34 +165,25 @@ export interface PendingCall {
 }
 
 /**
- * Which pending call a shell command is, and where it runs. The candidates are the pending calls with the same
- * command text. This computer (PATH in the environment): the first candidate that names no other machine, or none.
- * Another machine: the candidates that name a machine or no workdir (never `local:`). If they all name the same
- * target, the first is taken. If they name different targets, the command is ambiguous: every such candidate is taken
- * from the queue and nothing is injected, so a later command cannot take a record that names another machine.
- * Undefined when no candidate fits: the command was not started by the agent's shell tool.
+ * Which pending call a shell command is, and where it runs. The candidates are the pending calls with the same command
+ * text. This computer (PATH in the environment): the first candidate that names no other machine.
+ * Another machine: only the call whose workdir names a machine AND is, to the letter, the directory OpenCode gives this
+ * command (`cwd`: the raw workdir of the shell tool, `gpu:~/x`), so a record that names one machine is never used for a
+ * command that runs on another, or for one the agent did not start. Failing that, a call that names no machine (its
+ * session was moved with `cd`): the machine is unknown. Undefined when no candidate fits: nothing is injected.
  */
 export function pairCall(
   calls: readonly PendingCall[],
   command: string,
   env: Readonly<Record<string, string | undefined>>,
-): { readonly indexes: readonly number[]; readonly target: Target } | undefined {
-  const candidates = calls.flatMap((call, index) => (call.command === command ? [{ index, workdir: call.workdir }] : []))
-  if (envHas(env, "PATH")) {
-    const here = candidates.find((candidate) => namedOf(candidate.workdir) === undefined || namedOf(candidate.workdir) === "local")
-    return here === undefined ? undefined : { indexes: [here.index], target: targetOf(env, here.workdir) }
-  }
-  const remote = candidates.filter((candidate) => namedOf(candidate.workdir) !== "local")
-  const first = remote[0]
-  if (first === undefined) return undefined
-  const names = new Set(remote.map((candidate) => namedOf(candidate.workdir) ?? ""))
-  if (names.size > 1) {
-    return {
-      indexes: remote.map((candidate) => candidate.index),
-      target: { kind: "unknown", reason: "several machines have this command pending, so apex cannot tell which one runs it" },
-    }
-  }
-  return { indexes: [first.index], target: targetOf(env, first.workdir) }
+  cwd: string | undefined,
+): { readonly index: number; readonly target: Target } | undefined {
+  const candidates = calls.flatMap((call, index) => (call.command === command ? [{ index, workdir: call.workdir, name: namedOf(call.workdir) }] : []))
+  const found = envHas(env, "PATH")
+    ? candidates.find((candidate) => candidate.name === undefined || candidate.name === "local")
+    : (candidates.find((candidate) => candidate.name !== undefined && candidate.name !== "local" && candidate.workdir === cwd) ??
+      candidates.find((candidate) => candidate.name === undefined))
+  return found === undefined ? undefined : { index: found.index, target: targetOf(env, found.workdir) }
 }
 
 /** The variables a command's text mentions (`$NAME`, `${NAME}`, `$env:NAME`) and does not receive. Names only. */
@@ -292,18 +283,16 @@ export function registerEnvInject(ctx: Plugin.Context, options: EnvInjectOptions
       Effect.promise(async () => {
         prune()
         // Not the agent's shell tool (the person's terminal, an automation, another plugin): no pending call, nothing to inject.
-        const paired = pairCall(pending.map((item) => ({ command: commandOf(item.event), workdir: workdirOf(item.event) })), invocation.command, invocation.env)
+        const paired = pairCall(pending.map((item) => ({ command: commandOf(item.event), workdir: workdirOf(item.event) })), invocation.command, invocation.env, invocation.cwd)
         if (paired === undefined) return
-        const records = paired.indexes.map((index) => pending[index]!)
-        for (const index of [...paired.indexes].sort((a, b) => b - a)) pending.splice(index, 1)
+        const record = pending.splice(paired.index, 1)[0]!
         const plan = await planInjection(options)
         explain(plan)
         const decision = decideInjection({ target: paired.target, machines: options.machines(), bindings: plan.bindings })
         const added = injectBindings(invocation.env, decision.bindings, register)
         const missing = unsentNames(invocation.command, plan.bindings, decision.bindings)
         if (decision.target.kind !== "local" && missing.length > 0) {
-          const note = unsentNote(missing, decision.target)
-          for (const record of records) unsent.set(record.id, { note, at: now() })
+          unsent.set(record.id, { note: unsentNote(missing, decision.target), at: now() })
         }
         if (added.length > 0) logOnce(`cred.env.inject:active:${decision.reason}`, "info", `[apex.cred.env] injecting ${added.length} variable(s) into a shell command: ${decision.reason}`)
         else if (plan.bindings.length > 0) logOnce(`cred.env.inject:none:${decision.reason}`, "info", `[apex.cred.env] nothing injected into a shell command: ${decision.reason}`)

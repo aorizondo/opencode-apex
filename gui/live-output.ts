@@ -15,7 +15,7 @@
  *     on screen when the side region is closed (a narrow window: in the background), or in the background when the region is
  *     open and its tab is not listed. It never replaces another panel; once per session.
  *   - `shell.liveOutput.follow` (default on) and the panel's «Follow newest» button: while the panel is on screen, a command
- *     that starts becomes the one shown. Picking an older command pauses it; the button's choice stays in this window.
+ *     that starts becomes the one shown. Picking an older command pauses it; the button's choice is saved in the app.
  *     Scrolling up pauses it too, until the output is back at the bottom.
  *   - It does not depend on `workbench.enabled`. It needs `modules.ui`, as the plan panel and the credential dialogs do.
  *   - A command («apex: open live output») opens the panel. The model is not asked.
@@ -310,9 +310,9 @@ export function attachLiveOutput(ctx: WindowCtx): void {
         if (!reading && picked) ensureReading()
         return view.Memo("apex-live-output", `${locale()}:${props.sessionId}:${changed.Version()}:${props.width}:${props.height}`, () => body(props.height))
       },
-      onClose: () => {
-        const sid = routedSession()
-        if (sid) openedFor.add(sid)
+      onClose: (props) => {
+        // The session of the closed tab, which may not be the one on screen.
+        openedFor.add(props.sessionId)
       },
     }),
     ctx.AddCommand({
@@ -337,6 +337,7 @@ export function attachLiveOutput(ctx: WindowCtx): void {
   // The panel is drawn when it opens: the first draw asks for the list.
   App.RouteChanged.Connect(() => {
     loaded = false
+    rootID = undefined
     commands = []
     show(undefined)
     buffers.clear()
@@ -355,9 +356,11 @@ export function attachLiveOutput(ctx: WindowCtx): void {
     if (!isObj(data)) return
     if (rootID !== undefined && data.rootID !== rootID && loaded) return
     void (async () => {
-      await loadList()
-      const open = opensView(data, rootID)
       const sid = routedSession()
+      await loadList()
+      // The window moved to another session while the list was read: this event is not about it.
+      if (routedSession() !== sid) return
+      const open = opensView(data, rootID)
       // Once per session, and never while it is on screen (see autoOpenDue): a closed region opens the panel, else a background tab.
       const mode = open && sid ? autoOpenDue({ state: Layout.PanelState(PANEL_ID, sid) as PanelState, regionOpen: Layout.RegionOpen(sid), narrow: Layout.Narrow(), openedFor: openedFor.has(sid) }) : "none"
       if (open && sid && mode !== "none") {
