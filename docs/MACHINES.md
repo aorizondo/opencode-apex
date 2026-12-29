@@ -1,68 +1,154 @@
 # Remote machines (experimental)
 
-> Experimental, off by default, and **unofficial**: apex's worker is not made or supported by OpenCode. It works with OpenCode's
-> experimental `machines` flag, which may change. It has been tested against a simulated host only, not yet against a real cloud.
+> Experimental, off by default, and **unofficial**: apex's worker and door are not made or supported by OpenCode. They work with
+> OpenCode's experimental `machines` flag, which may change. Everything was tested on localhost against a simulated host; no real
+> cloud, ssh host or public tunnel has been tested yet.
 
 ## What it does
 
-Lets an agent start, suspend and destroy the remote machines you describe in a machines file, and then work on them: OpenCode
-names a machine in a path (`name:/work/file`) and runs commands there with the shell tool. apex adds:
+Lets an agent bring remote machines up, suspend and destroy them, and then work on them: OpenCode names a machine in a path
+(`name:/work/file`) and runs commands there with the shell tool. The machines are described in the `machines` block of your
+global apex config: which provider makes them, and the steps that create, connect, suspend and destroy them.
 
-- four tools: `apex_machine_list`, `apex_machine_up`, `apex_machine_suspend`, `apex_machine_destroy`;
-- one line in the prompt of every agent except the librarian, the tool runner and the call's butler (the advisor gets its own line),
-  only while the module is on and at least one environment is in the file. Nothing is added to the prompt otherwise;
+apex adds:
+
+- six tools: `apex_machine_list`, `apex_machine_up`, `apex_machine_suspend`, `apex_machine_destroy`, `apex_machine_update`
+  and `apex_machine_door` ([the tools](#the-six-tools));
+- a worker, the program a machine runs so OpenCode can reach it, and an update protocol for it ([the worker](#the-worker));
+- a door, an optional HTTP service that hands the worker and a join string to machines that cannot reach your computer ([the door](#the-door));
+- a command line, `apex-machines`, for the same operations outside a session ([the CLI](#the-cli));
+- a panel, Machines, in OpenCode Desktop and Web, and a page in the TUI, for the same operations by hand ([the panel](#the-panel));
+- one line in the prompt of the agents that search, only while the module is on and at least one environment is configured;
 - the skill `apex-machines`, which tells the agent how to use all of this.
 
-OpenCode itself already lists the machines and copies, moves and forwards files between them (its `machine` tools). apex does
-not repeat that; it adds the lifecycle.
+## What OpenCode does and what apex adds
+
+| Thing | OpenCode 2.7.0 (flag `machines`) | apex 2.5 |
+| --- | --- | --- |
+| List machines | `opencode machine list`, and its machine tools | `apex_machine_list`: the environments of your config, with their `phase` and the state the server reports |
+| Join string for a machine | `opencode machine add <name>` prints one single-use join string (valid 5 minutes) | the provider's `create` and `connect` steps get `{{join}}` and hand it to the new machine |
+| Remove a machine | `opencode machine remove` forgets it and revokes its key. It deletes no host | `apex_machine_destroy` runs the provider's `destroy` steps (the host and its disk are released) |
+| Create, start, suspend a host | not provided | the provider's `create`, `connect` and `suspend` steps; `apex_machine_up`, `apex_machine_suspend` |
+| Update a worker | `opencode machine update` | `apex_machine_update` (apex's own worker; see [the worker](#the-worker)) |
+| Copy, move, forward files and ports | its machine tools and `machine` routes | nothing added |
+| Provisioning service for hosts that cannot reach your computer | not provided | the door |
+| The worker | the worker OpenCode recommends (its version is compared when a machine connects) | apex's worker, version 0.2.2, which replaces ree's (see [Hosts that come from ree](#hosts-that-come-from-ree)) |
+
+So OpenCode gives the link, the keys, the files and the list. apex gives the lifecycle of the hosts (create, connect, suspend,
+destroy), the door, and the CLI and tools that drive them.
 
 ## Turn it on or off
 
-It needs **two** switches:
+It needs **three** switches:
 
 1. apex's module, in your **global** or personal apex config: `{ "modules": { "machines": true } }` (or the settings page, *Remote machines*).
 2. OpenCode's flag, either `OPENCODE_FLAGS=machines` in the environment of the OpenCode server, or `experimental.machines: true` in
    your OpenCode config. apex reads the flag with the same rules OpenCode does (see [HOST-FLAGS.md](HOST-FLAGS.md)).
+3. For the door only: `machines.door.enabled: true` in the same global config. Nothing else turns it on. With it on, the plugin starts the door when it loads, and the daemon brings back a door that was running when it restarts.
 
 With only the first switch on, no tool is registered and you get one notice saying how to turn the flag on. With both on and no
-machines file, the tools exist: `apex_machine_list` answers with the path it looked for and where the example is.
+`machines` block, the tools exist: `apex_machine_list` answers with the path it looked for and where the example is.
 
 ## First steps
 
-1. Copy `machines/example.json` from the apex package to `apex-machines.json` in OpenCode's config folder (or set
-   `machines.configFile` to another path). The example names a server, two providers and two environments.
-2. Edit the file for your machines. The server is optional: where it names none, apex uses the address and password of the OpenCode
-   server it runs in. Passwords are read from an environment variable (`{ "env": "NAME" }`) or a file (`{ "file": "PATH" }`), not
-   written in the file.
+1. Put the `machines` block (see [Configuration](#configuration)) into your global apex config, under the key `machines`.
+   `machines/example.json` in the apex package is the shipped starting point: its commands and URLs are placeholders.
+2. Set the server address and password: the whole `machines.server` is optional. Without it apex uses the address and password
+   of the OpenCode server it runs in. A password is read from an environment variable (`{ "env": "NAME" }`), a file
+   (`{ "file": "PATH" }`) or a stored credential (`{ "cred": "NAME" }`); a literal is accepted but not advised.
 3. Ask the agent to bring one up: `apex_machine_list`, then `apex_machine_up` with the name.
 
 ### Where the state lives
 
 The library keeps its state (the operation each environment runs, the bindings, the recovery files) in apex's state folder:
-`<XDG_STATE_HOME or ~/.local/state>/opencode/machines`, mode 0700. It is never next to the machines file, which many people keep in
-a synced or versioned folder. Nobody has used another location, so nothing is migrated.
+`<XDG_STATE_HOME or ~/.local/state>/opencode/machines`, mode 0700. It is never next to the config, which many people keep in a
+synced or versioned folder. The door's log and runtime secrets are described in [The door](#the-door).
 
-### The file
+## Configuration
 
-- `server`: `url` (where the OpenCode server listens, as the machine reaches it), `password`, optional `linkUrl` (the WebSocket
-  address a worker dials, when it differs, for instance a tunnel). The whole `server` is optional: without it apex uses the address and
-  password of the OpenCode server it runs in. A password written in the file is accepted but not advised: prefer `{ "env": "NAME" }`
-  or `{ "file": "PATH" }`, so the secret stays out of the file and out of any repository that holds it.
-- `providers`: for each provider, four steps, run in order: `create` (get or make the resource and hand it a join string),
-  `connect` (start its worker and wait until the server sees it online), `suspend` (stop paying, keep what `connect` needs), and
-  `destroy` (release it). A step is a command (`exec`) or an HTTP request (`http`). `vars` are constants of the provider.
+Everything lives in the `machines` block of the **global** apex config (or the personal file). A repository cannot set it.
+
+```jsonc
+{
+  "modules": { "machines": true },
+  "machines": {
+    "server": {
+      "url": "http://127.0.0.1:4096",
+      "password": { "env": "OPENCODE_SERVER_PASSWORD" }
+    },
+    "environments": {
+      "build1": { "provider": "ssh-vm", "vars": { "host": "root@203.0.113.10" } }
+    },
+    "providers": {
+      "ssh-vm": {
+        "create": [
+          { "exec": ["scp", "{{workerPath}}", "{{vars.host}}:apex-machine-worker.mjs"] },
+          { "exec": ["ssh", "{{vars.host}}", "node", "apex-machine-worker.mjs", "join", "-"], "stdin": "{{join}}" }
+        ],
+        "connect": {
+          "exec": ["ssh", "{{vars.host}}", "nohup node apex-machine-worker.mjs run --idle-exit 1200 >apex-machine-worker.log 2>&1 </dev/null &"]
+        },
+        "suspend": { "exec": ["ssh", "{{vars.host}}", "pkill -TERM -f 'apex-machine-worker.mjs run' || true"] },
+        "destroy": { "exec": ["ssh", "{{vars.host}}", "pkill -TERM -f 'apex-machine-worker.mjs run' || true"] }
+      }
+    }
+  }
+}
+```
+
+This machine is an existing host, so its `create` steps copy the worker and join it; nothing is created or billed. A provider
+that **creates** a host must capture its id (see [Capture the id](#capture-the-id-of-what-you-create)).
+
+Keys of the block:
+
+- `server`: `url` (where the OpenCode server listens, as the machine reaches it), `password` (a literal, `{ "env" }`,
+  `{ "file" }` or `{ "cred" }`), and `linkUrl` (the WebSocket address a worker dials, when it differs, for instance a tunnel).
+- `providers`: per provider, optional `vars` (constants under `{{vars.NAME}}`), `create`, `connect`, `suspend` and `destroy`,
+  each one action or a list of them run in order, and `onlineTimeoutMs` (how long `connect` waits for the machine to come online).
 - `environments`: each name with its `provider` and its `vars`. The name is what the tools and the paths take: lowercase letters,
   digits and hyphens, starting with a letter, 2 to 63 characters, and not `local`.
-- Templates: `{{workerPath}}` (the built worker, `dist/apex-machine-worker.mjs`), `{{join}}` (the join string: valid 5 minutes and
-  good for one use; a cloud boot script that runs later, or a second time, gets a refusal; `up` with `rejoin: true` mints a new one),
-  `{{name}}`, `{{vars.NAME}}`, `{{env.NAME}}`, and `{{binding.NAME}}` (what an earlier step captured).
+- `worker`: which worker machines receive. Unset: the one bundled with apex. See [The configurable worker](#the-configurable-worker).
+- `door`: see [The door](#the-door).
+- `confirmDestroy` (default on): ask the person before a destroy.
+
+### How a provider step works
+
+An action is either `exec` (an argument list, run without a shell; optional `stdin`) or `http` (`url`, optional `method`,
+`headers`, `json`, `expect` = the status codes that count as success, and `capture`). `exec` can capture with
+`"capture": "json"`: the JSON object it prints is merged into the binding. `http` captures by a dotted path into the response
+(`"capture": { "serverId": "server.id" }`). An `http` step follows redirects, so the headers it renders (a `{{cred.NAME}}` may be one of them) can reach the address a redirect names.
+
+Templates, filled in each step:
+
+| Template | What it is |
+| --- | --- |
+| `{{workerPath}}` | the absolute path of the worker a machine receives (the bundled one, or the one `worker` names) |
+| `{{root}}` | the folder relative paths in the config start from: the OpenCode config folder |
+| `{{join}}` | the join string: valid 5 minutes and good for one use. A boot script that runs later, or twice, gets a refusal; `apex_machine_up` with `rejoin: true` mints a new one |
+| `{{name}}` | the environment's name |
+| `{{vars.NAME}}` | a variable of the environment, or of its provider (the environment wins) |
+| `{{env.NAME}}` | an environment variable of the process apex runs in (the OpenCode server) |
+| `{{binding.NAME}}` | a value an earlier step captured (only letters, digits and `. : / @ - _`) |
+| `{{cred.NAME}}` | a stored secret: see [Secrets](#secrets) |
+
+A name that is not set is an error; `{{name?}}` is empty instead when unset.
 
 ### Capture the id of what you create
 
-A `create` step that makes a machine **must capture its id** into the binding (`capture`, as `cloud-api` in the example captures
-`serverId`). The library keeps the binding in the state file after every step that captured something. If a later step fails, the
-id is what lets apex release the machine: without it, a machine that is still billed can be left behind. A captured value may use
-only letters, digits and `. : / @ - _`.
+A `create` step that makes a machine **must capture its id** into the binding. The library keeps the binding in the state file
+after every step that captured something. If a later step fails, the id is what lets apex release the machine: without it, a
+machine that is still billed can be left behind.
+
+### Moving from apex-machines.json
+
+2.4 and beta releases read a separate file, `apex-machines.json`, in the OpenCode config folder. 2.5 does not read it any more:
+
+1. Open the old file and copy its `server`, `providers` and `environments` objects.
+2. Put them under the key `machines` in your **global** apex config (the same file that holds `modules.machines`). Keep the
+   secrets as references (`{ "env" }`, `{ "file" }`, `{ "cred" }`), as they were.
+3. Check the result: `apex_machine_list` must show your environments.
+4. Remove the old file. Until you do, apex logs one line at start-up saying it is no longer read; the file is ignored.
+5. If the config still has `machines.configFile`, remove it: it is retired and does nothing (apex logs one warning).
 
 ## The four steps
 
@@ -77,27 +163,28 @@ only letters, digits and `. : / @ - _`.
 
 `apex_machine_list` shows each environment's `phase`:
 
+- `configured`: it is in your config and nobody has started it yet. Nothing exists and nothing costs.
 - `creating`: the create steps did not all finish (a failure, or one still running). `up` finishes it.
 - `created`: created, not yet connected. `connected`: online. `suspended`: stopped, kept.
-- `configured`: it is in your machines file and nobody has started it yet. Nothing exists and nothing costs.
 - `unrecorded`: the binding is in a recovery file, because the state could not be written. Nothing is lost; `up` or `destroy` resolve it.
 
-Errors carry a code: `busy` (another operation holds this environment: wait, then list; apex never forces it), `state-locked` (another
-process holds the state), `incompatible` (the worker and the server do not match: update one of them), `offline-timeout` (the
-machine did not come online: read its worker log on that host), and `not-found`, `invalid-name`, `config`, `step-failed`.
-A join string is valid 5 minutes; after that `up` with `rejoin: true` asks for a new one.
+Errors carry a code: `busy` (another operation holds this environment: wait, then list; apex never forces it), `state-locked`
+(another process holds the state), `incompatible` (the worker and the server do not match: update one of them),
+`offline-timeout` (the machine did not come online: read its worker log on that host), `not-confirmed` (the person kept the
+machine), and `not-found`, `invalid-name`, `config`, `step-failed`, `usage`, `no-ui`, `not-allowed`, `door-off`, `no-server`.
 
 ### Who may start and stop machines
 
-- `apex_machine_list`: every agent.
-- `apex_machine_up`, `apex_machine_suspend`, `apex_machine_destroy`: build by default. Not plan, not the swarm roles (explore,
-  researcher, observer, oracle, fixer, git-ops), not apex's helpers (the advisor, the librarian, the tool runner, the call's butler), and
-  not a fan-out child (those are swarm roles). Agents that are not swarm roles, such as your own, are not restricted by apex.
+- `apex_machine_list` and `apex_machine_door` with `action: "status"`: every agent.
+- `apex_machine_up`, `apex_machine_suspend`, `apex_machine_destroy`, `apex_machine_update`, and the door's `start`, `stop` and
+  `rotate`: the `build` agent only (the door refuses other agents with `not-allowed`). Not plan, not the swarm roles (explore,
+  researcher, observer, oracle, fixer, git-ops), not apex's helpers (the advisor, the librarian, the tool runner, the call's
+  butler), and not a fan-out child. Agents that are not swarm roles, such as your own, are not restricted by apex.
 - A permission rule you write decides in the end: a rule that allows more wins over these defaults.
 - `up` does not ask the person; the destroy question is the only one.
 
-Destroying asks the person with a Keep/Destroy question. The question goes to the root session of the call, because a subagent's own
-session is not shown in any window. With no way to ask, or no answer, nothing is destroyed. `machines.confirmDestroy`
+Destroying asks the person with a Keep/Destroy question. The question goes to the root session of the call, because a subagent's
+own session is not shown in any window. With no way to ask, or no answer, nothing is destroyed. `machines.confirmDestroy`
 (default on) turns the question off; turn it off only if you accept destroys without a question.
 
 ## Abort
@@ -110,38 +197,336 @@ machine is.
 
 - The server has a full shell on the machine. Whoever controls a machine can feed text to the agent through it, so list only
   machines you control, and treat their output as data.
-- apex never shows a binding value, a join string or the server password: not to the model, not in a log. `apex_machine_list` shows
-  names, providers, phases and the server's state only. An error replaces every string the binding holds, nested ones too, in the
-  output a failed step quotes and in an HTTP body (a value shorter than four characters only as a whole word); the join string and the
-  password go the same way. Errors then pass through the redactor. Log lines name environments and operations, never their values.
-- Stored credentials do not go to a machine unless `cred.env.machines` lists that machine for those variables (see [CRED.md](CRED.md)).
-  A session moved there with `cd` gets none.
+- A stored secret reaches a provider step only as `{{cred.NAME}}`. It reads only entries of apex's credentials store that are
+  environment variables (`apex:env`), and only while the store is unlocked. It never opens a dialog: a locked store makes the step
+  fail with a message that says so.
+- A secret reaches a **machine** only when `cred.env.machines` lists that machine for those variables (global config only; see
+  [CRED.md](CRED.md)). A session moved there with `cd` gets none.
+- apex never shows a binding value, a join string or the server password: not to the model, not in a log. `apex_machine_list`
+  shows names, providers, phases and the server's state only. An error replaces every string the binding holds, and the join
+  string and the password, in the output a failed step quotes and in an HTTP body. Log lines name environments and operations,
+  never their values.
+- Redirects: the manager does not follow a redirect of its calls to the OpenCode server, and a request that carries the server password is never redirected: a 3xx answer fails with an error that names the target and tells the person to set `machines.server.url` to the final address (`machines/manager/manager.ts`, `call`). Two requests still follow redirects: a provider's `http` step, with the headers its template renders (a `{{cred.NAME}}` may be one of them; `machines/manager/actions.ts`, `runHttp`), and the worker's update download (`machines/worker/update.ts`). The download of `machines.worker.url` follows them too (`machines/manager/worker-source.ts`); its SHA-256 decides what is used.
 
 ## Platforms
 
 Checked against the code of the worker, not run on each system. The test suite ran on Linux only. The worker starts child processes
-in their own process group off Windows (`machines/worker/processes.ts`) and has a Windows branch for stopping them. macOS and Windows
-are not tested.
+in their own process group off Windows (`machines/worker/processes.ts`) and has a Windows branch for stopping them. macOS and
+Windows are not tested.
+
+## The worker
+
+The worker (`machines/worker/main.ts`, bundled as `dist/apex-machine-worker.mjs`) runs on a machine. It dials the OpenCode
+server's machine link, answers its commands and runs the shell commands it is sent. Its commands:
+
+| Command | What it does |
+| --- | --- |
+| `join <join string>` | stores the join secret and the server's address in the state folder (`state.json`, mode 0600), then exits. It does not contact the server and does not run the worker |
+| `up <join string>` | `join`, then `run`. Without a join string, `up` is `run`: a restarted host comes back as the machine it already is |
+| `run` | runs the worker with the state it has; `--once`, and `--idle-exit SECONDS` (exit after that long with nothing to do) |
+| `status` | prints a summary: the state folder, `machine` (null until the first connection), `paired` (true once the home has let it in), `urls` and the worker's public `key`. Never the seed or the join secret |
+| `stdio` | talks the machine link over stdin and stdout |
+| `version` | prints the worker's version (0.2.2) |
+
+The join string is read from stdin with `-`, or from `APEX_MACHINE_JOIN`. An argument is visible in the process list, so
+prefer stdin; the worker removes `APEX_MACHINE_JOIN` from its own environment once it has read it. `--state` defaults to
+`$APEX_MACHINE_STATE`, then `$XDG_STATE_HOME/apex-machine-worker`. `--url ws(s)://…` gives the WebSocket address when the join
+string carries none.
+
+`join` only stores. The first connection attempt of `run` or `up` spends the join string, successful or not, and the home refuses a join string after its five minutes. So `run` must connect within those five minutes.
+
+### Runtime requirement
+
+The worker needs a **global WebSocket**: Node 22 or newer, or Bun. `join`, `up` and `run` refuse with exit code 2 on a runtime
+without one, and say so: `needs a global WebSocket … Run the worker with Node 22 or newer, or Bun.` The exit codes are 2 for a
+refusal and 64 for a usage error.
+
+The door's install script chooses the runtime before it installs anything (`RUNTIME_SELECTION` in `machines/door/door.ts`):
+
+1. `APEX_MACHINE_RUNTIME`, if it is set (it must be executable; a node without WebSocket is refused);
+2. else a `node` on the path that has a global WebSocket;
+3. else `bun`;
+4. else the script stops with `apex-machine: Node 22 or newer, or Bun, is required; found …` before it creates anything.
+
+A host with Debian 13's system node (version 20) therefore needs one of: a Node 22 or newer installed beside it and named in
+`APEX_MACHINE_RUNTIME`, or Bun. A provider's own steps that call `node` directly (as the example does) need the same runtime on
+the host. Nothing here installs a runtime.
+
+### Updates
+
+A worker can be asked to update itself to a version the update source serves. The source is a manifest (`/ree/worker.json` on the
+door: version, SHA-256, path). The new file is used only when its SHA-256 matches and it starts and reports the version; the worker
+then restarts under the same process id. The download follows redirects.
+
+- The person asks with `apex_machine_update` (one name, or `all: true` for every online machine; `version`; `force` stops running
+  commands and port forwards instead of waiting for them) or `apex-machines update`. The default is the version OpenCode recommends.
+- A worker can refuse: `--refuse-updates` (`APEX_MACHINE_REFUSE_UPDATES=1`). `--auto-update` (`APEX_MACHINE_AUTO_UPDATE=1`) lets it
+  look for a newer version on every connection, at most once every `APEX_MACHINE_UPDATE_CHECK_EVERY` seconds (default 60).
+- `--update-url` (`APEX_MACHINE_UPDATE_URL`) and `APEX_MACHINE_UPDATE_TOKEN` name the source and its token. Without them the worker reads `state/update-url`, which the door's script writes, and `state/update-token` when a host has one: the door's script writes no token file. The door's manifest and worker need no token. A source that needs one takes it from `APEX_MACHINE_UPDATE_TOKEN`. The worker removes its settings from the environment of the commands it starts, but `/proc/<pid>/environ` of the worker and its state files stay readable by the same user.
+
+### Environment names
+
+Each setting has an `APEX_MACHINE_*` name, the canonical one, and an older `REE_*` name that is **read but never written**
+(used when the `APEX_MACHINE_*` one is not set):
+
+| Canonical | Older name | Meaning |
+| --- | --- | --- |
+| `APEX_MACHINE_JOIN` | `REE_JOIN` | the join string (removed from the environment once read) |
+| `APEX_MACHINE_STATE` | `REE_WORKER_STATE` | the worker's state folder |
+| `APEX_MACHINE_SHELL` | `REE_WORKER_SHELL` | the shell commands run in |
+| `APEX_MACHINE_OUTPUT_BUFFER` | `REE_WORKER_OUTPUT_BUFFER` | how much output a command keeps |
+| `APEX_MACHINE_UPDATE_URL` | `REE_UPDATE_URL` | the update source |
+| `APEX_MACHINE_UPDATE_TOKEN` | `REE_UPDATE_TOKEN` | the token for the update source |
+| `APEX_MACHINE_UPDATE_QUIET` | `REE_UPDATE_QUIET` | seconds of quiet before an update |
+| `APEX_MACHINE_UPDATE_CHECK_EVERY` | `REE_UPDATE_CHECK_EVERY` | seconds between update checks (default 60) |
+| `APEX_MACHINE_REFUSE_UPDATES` | `REE_REFUSE_UPDATES` | `1` refuses updates |
+| `APEX_MACHINE_AUTO_UPDATE` | `REE_AUTO_UPDATE` | `1` looks for updates on every connection |
+
+The door's install script also reads `APEX_MACHINE_RUNTIME` (see [Runtime requirement](#runtime-requirement)).
+
+### Hosts that come from ree
+
+A host set up with ree's worker (version 0.2.1 and older) moves to apex's worker 0.2.2 on its own only when it runs with `--auto-update`
+and its update source offers a newer version: apex's door does. Auto-update checks the source on each connection, at most once
+every `APEX_MACHINE_UPDATE_CHECK_EVERY` seconds (60 by default), and never goes back to an older version. Hosts provisioned by ree's
+own door use a token in the URL (`?token=`, as `opencode-ree`'s `src/provision/main.ts` builds it). Apex's door ignores a token sent to its manifest and its worker. The worker still reads `state/update-token` when that file exists, and sends a `?token=` in its update source as it is: both are for hosts set up by hand or by ree's own door.
+
+### The configurable worker
+
+`machines.worker` chooses which worker machines receive:
+
+- unset: the worker bundled with apex;
+- `{ "path": "…" }`: a worker file on this computer. A relative path starts from the OpenCode config folder;
+- `{ "url": "https://…", "sha256": "<64 hex digits>", "version": "…" }`: a worker downloaded once and used only when its SHA-256 matches.
+
+`apex-machines worker path` prints the file apex hands out, and `apex-machines worker version` its version.
+
+## The door
+
+The door is a small HTTP service, run by the apex daemon as a child process, for machines that **cannot reach your computer**: a
+new cloud host that only has a public address. The machine asks the door for a script; the script installs the worker file and
+stores the join string the door made for it. The script does not start the worker: the host runs it next (see [After the script](#after-the-script)).
+Without the door, provisioning needs the machine to reach the OpenCode server
+itself.
+
+### Turn it on
+
+```jsonc
+{
+  "machines": {
+    "door": {
+      "enabled": true,
+      "host": "127.0.0.1",
+      "port": 8787,
+      "publicUrl": "https://door.example.com",
+      "fixed": "names",
+      "fixedNames": ["build1"],
+      "tokenInQuery": false
+    }
+  }
+}
+```
+
+- `enabled` (default off): the door starts with the plugin. Only you turn it on: the agent can start it only when this is on.
+- `host` and `port`: where the door listens. The defaults are `127.0.0.1` and a port chosen by the system. The door speaks plain HTTP with no TLS of its own. A non-loopback `host` makes it listen in plain HTTP on that address, so anyone who reaches that address reaches the door without TLS. The tunnel is then pointed at that address (`doorTarget` in `daemon/main.ts`). Whether a tunnel can dial a non-loopback address is not verified. At start the door logs a warning for a non-loopback `host`, and for an `http` `publicUrl` on a non-loopback host; neither warning carries an address or a token.
+- `publicUrl`: the address hosts reach the door at. Unset: the daemon publishes the door on its tunnel (`https://<route>.<hostname>`, an address anyone can reach), whatever `host` says. It must be `http` or `https` with no path, query, fragment, user name or password; otherwise the door is refused and its status is `failed` with the reason. The door writes this origin into every script and link. A restart of the door (after a crash, or a daemon restart) reuses the address it started with, so if the tunnel's hostname changes the door keeps handing out the old one until it is stopped and started again.
+- The door's link path, `/api/experimental/machine/link`, is the one path it passes on, to the OpenCode server (TLS when the server
+  URL is https). See [What the door passes on](#what-the-door-passes-on).
+- The machines the door joins dial the door's own public address with that path (`ws` or `wss`), whatever `machines.server.linkUrl`
+  says. `linkUrl` applies to the machines that providers bring up.
+- Start, stop, rotate or read its status with `apex_machine_door`, or with `apex-machines door status` and `door stop` from the command line.
+  `start` and `rotate` need apex's credentials store (see [The token](#the-token)), so the command line cannot run them.
+
+### What a host runs
+
+A host asks the door for a script:
+
+- `GET /ree/worker-id.sh?name=<prefix>[&fixed=1]`: a shell script. It runs the runtime choice (see [Runtime requirement](#runtime-requirement)),
+  downloads the worker from the door, stores the join string for the machine and writes the update source (`state/update-url`). It carries no token. It does not start the worker: see [After the script](#after-the-script).
+- `GET /ree/join?name=<prefix>[&fixed=1]`: the machine's name and join string, as plain text.
+- `GET /ree/worker.mjs`: the worker itself. `GET /ree/worker.json`: its manifest (version, SHA-256, path). Neither needs a token, and a token sent to them is ignored. The worker served is the one `machines.worker` names, so a file or a download set there is public too. The door reads that file once, when it starts, and serves it from memory: a changed worker needs a door restart (`start`, or `rotate`, which restarts it). The door refuses to start when the file no longer matches the SHA-256 computed for it, which happens only when the file changes while the door starts.
+
+The paths are fixed. Anything else answers 404, except the machine link described below.
+
+The token reaches a host only in the command that fetches `/ree/worker-id.sh` or `/ree/join`. With `tokenInQuery` on, that command carries it in the URL, so the process list and the shell history of that host can show it. No command apex gives keeps it out of them. A machine's name is the prefix with a random suffix, unless `fixed=1` asks for the
+name itself (see `fixed`). Every request that gets a name adds that machine to the server, so `opencode machine remove` clears the
+ones you do not use.
+
+### What the door passes on
+
+The machine link, `/api/experimental/machine/link`, is the one other path the door answers. It takes exactly one WebSocket opening: a
+`GET` with `Connection: upgrade`, `Upgrade: websocket`, version 13, a 16-byte key and no body. The door builds the request it sends to
+the server from that key and fixed headers only: no `Authorization`, no cookies, no other caller header. It sends nothing until the
+server answers 101, then pipes both sides. Any other answer from the server is a fixed 502; a request that is not a bare opening is a
+fixed 400. No door token is needed: the server's own machine handshake decides who is a machine. [Threat model](#threat-model) says
+what that allows.
+
+### After the script
+
+The script stores the join string; it does not start the worker. On the same host, next:
+
+1. The script ends with `apex-machine: joined as <name>`. Its files are in `$APEX_MACHINE_HOME`: `apex-machine-worker.mjs` and `state/`
+   (`~/.apex-machine`, unless `REE_HOME` or an existing `~/.ree` names another folder).
+2. Within the join string's five minutes, start the worker with the runtime the script chose (`APEX_MACHINE_RUNTIME`, else Node 22 or
+   newer, else Bun): `<runtime> "$APEX_MACHINE_HOME/apex-machine-worker.mjs" run --state "$APEX_MACHINE_HOME/state"`. The first
+   connection attempt spends the join string; the worker keeps its key from then on.
+3. Keep it running. The script installs no service, so the host needs a supervisor of its own (a systemd unit, or `nohup` as the
+   example provider does).
+4. After a restart, run the same command again: no join string is needed. Five refusals in a row make the worker exit with code 2.
+
+### The token
+
+- The door has one token. apex makes it on first use and keeps it in the **credentials store** of the directory whose plugin starts or rotates the door, as the entry `apex-machines-door` (`core/machines-door-client.ts`). Only one door runs per daemon. A `start` or `rotate` from a directory whose credentials file is a different one restarts the door with that file's token, and the token in the other file is left stale. Loading a second project does not restart a running door.
+  The token is never returned by a tool. The person reads it with `apex_cred_show` (name `apex-machines-door`), on screen.
+- A token door needs the credentials store to start: `cred.kdbx.enabled: true` (off by default), with the file open and unlocked.
+  Without it `start` fails with the message that the store is locked. An `open` door needs no token, so `start` does not touch the
+  store. `rotate` writes to the store in every case.
+- `rotate` stores a new token first, then restarts the door on the same port. The old token gets 401 from then on on `/ree/worker-id.sh` and `/ree/join`, so a host that still holds it cannot get a new script or join string. The link and the workers' updates need no token and are not affected. Restarting the door cuts every link that runs through it; the workers reconnect when it is back. If the door is not running, `rotate` fails after the new token is stored, and the next `start` uses it. A host that held the old token can still ask for scripts until the rotation (see [Threat model](#threat-model)).
+- A host presents the token as `Authorization: Bearer <token>`, always accepted. In the query (`?token=`) only while `machines.door.tokenInQuery` is on. **It is on by default in 2.5.** A token in a URL shows in the process list and the shell history of the host that sends it (see [What a host runs](#what-a-host-runs)).
+- **Plan for apex 2.6: the header only.** apex 2.6 is planned to accept the token in `Authorization: Bearer` alone, which takes the query form away from `/ree/worker-id.sh` and `/ree/join`. The worker and its manifest take no token either way. Until then, `machines.door.tokenInQuery: false` gives the header-only behaviour.
+- `tokenInQuery: false`: the door reads the token from the header only. A request to `/ree/worker-id.sh` or `/ree/join` with the token in the query gets 401. The worker and its manifest do not check a token, and the link never does.
+- The log keeps a fingerprint of the token (the first 8 hex digits of its SHA-256), never the token.
+
+### `fixed` and `open`
+
+- `fixed` says which machines may be given a **fixed name** (`fixed=1` on a request) instead of a random one:
+  `names` (only the names in `fixedNames`; the default, and with an empty list none), `any`, or `off`.
+- A fixed name is never a machine that receives secrets (`cred.env.machines`) or one a provider manages (`environments`). A random
+  name is redrawn when it collides with one of those.
+- `open` (default off): **any host that knows the door's address can join, without a token.** It logs a warning at start. While
+  it is on, fixed names are refused whatever `fixed` says. Do not turn it on by yourself; only when the person asked for it, and
+  for the time they need.
+
+### Where its secrets and log live
+
+- Its runtime secrets (the token and the server password) are in `machines-door.json` in the apex daemon's folder, mode 0600. The
+  daemon sends them to the child on its standard input, never on a command line or in its environment.
+- The file is deleted when the door is stopped. It is kept when the daemon exits or crashes, so the door comes back at the next
+  daemon start if it was running.
+- Its log is `door.log` in the machines state folder (`<XDG_STATE_HOME or ~/.local/state>/opencode/machines/door.log`), mode 0600.
+
+### When the door fails
+
+- The door is the daemon's child. Its settings come on the daemon's pipe, and its process exits when that pipe ends, however the daemon dies, also by SIGKILL. A stop, a signal or the daemon going away closes its listener and its links, and the process exits within 2 seconds. The next daemon start brings it back on the same port.
+- A `start` or `rotate` that fails leaves the door `failed`, with the error in its status, a refused `publicUrl` included. Nothing retries by itself: start it again. The door stays enabled in `machines-door.json`, so the next daemon start tries it again; `stop` is what forgets the door and its token.
+- A door that comes back at daemon start, or that dies after it listened, is restarted with a backoff of 1, 2, 4 … 60 seconds. Once 8
+  restarts in a row have not held, the next failure leaves it `failed`. A child that ran for a minute resets the count.
+- A `failed` door does not keep the daemon alive.
+
+### Threat model
+
+- **Who can reach it.** The door listens on `host` and `port`: `127.0.0.1` and a system port by default. With no `publicUrl` the daemon publishes it on its tunnel, and a tunnel is public: anyone with that address can reach the door. The door speaks plain HTTP; TLS comes from the tunnel or from your own HTTPS address in front of it. Use https for `publicUrl`: over plain HTTP a token, the scripts and the worker can be read or replaced on the way. A non-loopback `host` exposes that plain HTTP on that address.
+- **What the door passes on.** Only the machine link. The door answers its four script paths itself. Any other path answers 404 and
+  never reaches the server.
+- **What reaching the link allows.** Nothing by itself. A machine joins only with a join string the server made (single-use, five minutes) or with the key it enrolled before. The door bounds its connections, not its callers. A connection must send its complete request head within 10 seconds (at most 8192 bytes) and be answered within 30 seconds; an answer that makes no progress for 10 seconds is cut, and every answer closes its connection. Any connection that is not an established link is cut 5 minutes after it was accepted. At most 64 connections read a head or are being answered (more are dropped on arrival), 16 links are opening (503 beyond that), and 512 are established (503 beyond that, refused before the server is dialled). The server must answer 101 within 10 seconds, or the link is refused. An established link is not cut by these limits. A caller that sends nothing for 10 seconds after the 101 is cut; once it has sent a byte, no silence limit applies (`machines/door/door.ts`, `:552-553`). What remains: someone without a token can still hold connection slots for bounded periods by reconnecting, and nothing limits requests per address; behind a tunnel every caller reaches the door from loopback. The handshake itself is the server's (`packages/core/src/machine/link.ts`, `DEADLINE`).
+- **What a leaked token allows.** Asking for a script or a join string, and so a new machine that joins your server. Every request
+  that gets a name adds a machine to the server, and the door has no request limit. A joined machine runs the shell commands and file
+  operations the server sends it.
+- **What `open` allows.** The same, without any token, for anyone who knows the address.
+- **What `fixed` allows.** A host with a fixed name takes over that machine's name on the server, and the worker that held it is
+  disconnected. With `fixed: "names"` only the names you list can be taken. A machine that receives secrets or belongs to a provider
+  is never taken.
+- **What the SHA-256 proves.** Integrity, not authenticity. The manifest and the worker come from the same door, and neither needs a token, so the SHA-256 shows only that a download matches its manifest. Whoever can answer in the door's place (plain HTTP on the way, or the operator of a tunnel) can hand a host another worker, at its install or at an update. Use https. A custom `machines.worker` is downloadable by anyone who reaches the door.
+- **The server's password, and a server with none.** The door never returns the server's password. A server without a password
+  accepts every API request (`packages/server/src/middleware/authorization.ts`). The door's requests reach the server from
+  loopback when the server runs on the same computer, so a rule that denies remote addresses does not see them
+  (`packages/server/src/remote-access.ts`). That is why the link is the only path the door passes on.
+- **What a host holds.** The script carries no token, and the door writes no token file. A host holds its state folder: `state/update-url`, its own key (`state/state.json`), and the join secret until its first connection. The token reaches a host only in the command that fetched the script (see [What a host runs](#what-a-host-runs)). A `state/update-token` exists only when someone wrote one by hand. A command on the host as the worker's user can read the state files and run the worker with that state. The worker removes the apex settings from its environment before it starts commands, but `/proc/<pid>/environ` still shows the environment it was started with. The worker and its manifest are public: anyone who reaches the door can download the worker it serves. A host that once held the token can ask the door for scripts and join strings with it until the token is rotated.
+- **What the log and the arguments never contain.** The log has request paths with the token replaced by its fingerprint, and never a
+  join string. Join strings reach the worker on stdin, not in the process list, when the script is used as written.
+- **What is not protected.** A host you give the script to can read the token it was given, and a machine joined with a fixed name
+  keeps that name. Join strings are single-use and last 5 minutes (`packages/core/src/machine/machines.ts`, `INVITE_TTL`): the door
+  does not shorten that. Nobody but its authors has audited the door.
+
+## The panel
+
+With the module on, OpenCode Desktop and Web show a panel, **Machines**, in a session's side region (command "apex: open
+machines"), and the TUI has the same list as a page (`/apex-machines`). While the module is off the panel is not there, and the
+TUI command only says that machines are off.
+
+Each row is one machine: its name, and a line `phase · provider · online · worker <version>`. The worker part appears only when the
+server sent a version, which it does for an online machine (`gui/machines-model.ts`, `rowLine`).
+The buttons are the ones its phase allows: Up, Suspend, Update worker and Destroy. An operation starts at once and the
+row says what is running; one operation runs on a machine at a time. A failure stays on the row as one redacted line until the
+next operation on that machine.
+
+Destroy asks once, and the question names the machine, its provider and that the disk goes too. With `machines.confirmDestroy`
+on (the default) the server holds the destroy until you answer, for 2 minutes; after that, press Destroy again. With it off, the
+window still asks before it sends the destroy.
+
+The panel reads the same snapshot as `apex-machines list --json`: no binding values, no join strings, no tokens. It reads again
+when something changes (an agent's tool call too) and every 5 seconds while it is on screen. It has no controls for the door.
+## The CLI
+
+`apex-machines` runs the same manager as the tools, over the same state folder and locks, outside a session:
+
+```sh
+npx -p opencode-apex apex-machines <command>
+```
+
+| Command | What it does |
+| --- | --- |
+| `list [--json]` | the machines and their state; `--json` prints the snapshot (no secret values) |
+| `up <name> [--provider P] [--rejoin]` | create (the first time) and start; waits until online |
+| `suspend <name>` | stop paying; the disk is kept |
+| `destroy <name> [--yes]` | delete the machine and its disk; asks on a terminal, `--yes` skips the question |
+| `update <name> [--to V] [--force]`, `update --all` | update the worker of one or every online machine |
+| `door status`, `door stop` | the door's state and port; stop it |
+| `worker version`, `worker path` | the worker version and file apex hands out |
+| `help` | the commands |
+
+Exit codes: 0 done, 1 failure (a destroy that was not confirmed counts), 2 usage. The command reads the **global** apex config only,
+never a project's, and never opens apex's credentials store: a `{ "cred": NAME }` password, or a `{{cred.NAME}}` step, needs
+OpenCode and the `apex_machine_*` tools. The server address comes from `machines.server.url`, or from `--server URL`, which wins over it. The password (`machines.server.password`, or else the `OPENCODE_SERVER_PASSWORD` environment variable) is never an argument. The configured login (the password and the username of `machines.server`) goes only:
+- with `machines.server.url` set, to a `--server` of the same origin (scheme, host and port);
+- with no `machines.server.url`, to a `--server` on loopback: `localhost`, `127.x.x.x` or `::1`. A name like `foo.localhost` does not count.
+
+Any other `--server` gets only `OPENCODE_SERVER_PASSWORD`, when it is set, and that variable goes to whichever URL `--server` names. Pass `--server` only to a server you trust with that password (`machines/cli/main.ts`, `:184-185`).
+
+## The six tools
+
+| Tool | Who | What it does |
+| --- | --- | --- |
+| `apex_machine_list` | every agent | the environments with their provider, `phase` and the server's state. No secrets |
+| `apex_machine_up` | build | `name`, optional `provider` for this start, `rejoin`. Creates the first time, waits until online. May cost money and take minutes |
+| `apex_machine_suspend` | build | `name`. Stops the machine; the disk is kept |
+| `apex_machine_destroy` | build | `name`. Deletes the machine and its disk, after the person's Keep/Destroy answer |
+| `apex_machine_update` | build | `name` or `all: true`, optional `version`, `force`. Updates the worker and answers the state (downloading, draining, restarting, up-to-date) |
+| `apex_machine_door` | status: every agent; start, stop, rotate: build | `action`: `status`, `start`, `stop` or `rotate`. `start` and `rotate` need `machines.door.enabled`. The token is never answered |
+
+## What has been tested
+
+Everything ran on localhost against a private OpenCode 2.7.0 with simulated hosts, in 18 scenarios (`scripts/machines-e2e.ts`).
+No real cloud provider, ssh host, public tunnel or non-Linux system has been run. The module is experimental, off by default, and
+needs OpenCode's `machines` flag.
 
 ## Options
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `modules.machines` | off | The module: tools, notice, prompt line, skill |
-| `machines.configFile` | empty | The machines file; empty: `apex-machines.json` in OpenCode's config folder |
+| `machines` | empty | The block described in [Configuration](#configuration) |
+| `machines.door.enabled` | off | The door starts with the plugin, and the agent may start it |
+| `machines.door.host`, `port`, `publicUrl` | `127.0.0.1`, a system port, the tunnel | Where the door listens and where hosts reach it |
+| `machines.door.open` | off | Any host may join without a token (a warning; refuses fixed names) |
+| `machines.door.fixed`, `fixedNames` | `names`, empty | Which machines may take a fixed name |
+| `machines.door.tokenInQuery` | on | The token may be sent in the query; off: the header only |
+| `machines.worker` | the bundled worker | Which worker file or download machines receive |
 | `machines.confirmDestroy` | on | Ask before a destroy |
+| `machines.configFile` | empty | Retired (2.5): ignored. The machines file is no longer read; its content goes under `machines` |
 
-All three are sensitive: a repository cannot set them. See [CONFIG.md](CONFIG.md).
+These keys weaken protection, spend money or send data elsewhere, so a repository cannot set them (`SENSITIVE_CONFIG_PATHS`).
+See [CONFIG.md](CONFIG.md).
 
 ## Limits
 
 - Experimental, and tested with a simulated host only. Not yet tested with a real cloud provider.
-- Worker protocol 3 of OpenCode 2.6. Another version may refuse with `incompatible`.
+- Machine link protocol 3 (OpenCode v2). Another version may refuse with `incompatible`.
 - No file channel for big files: copy with OpenCode's machine tools; they are not built for large transfers.
-- No port forwarding between machines.
+- No port forwarding set up by apex.
 - No live output of a remote command in apex's panel; the shell tool returns what it prints.
 - OpenCode's `machines` flag is experimental and may change or go away.
-- The tool context signal stops the wait for `up`, not the operation (above).
+- The tool context signal stops the wait for `up`, not the operation (see [Abort](#abort)).
 - Not verified: that a call made from Code Mode carries the session a window shows; the destroy question relies on it.
 - The flag is asked in the background when OpenCode starts, again for about a minute while it answers "unknown". If it turns on within that minute, the tools appear without a restart. If it is off, you get one notice. Turning it on after that needs a restart of OpenCode.
 - The example file is a starting point, not a tested provider; its commands and URLs are placeholders.
