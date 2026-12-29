@@ -1482,15 +1482,57 @@ const pactl: Pactl = (args) => {
  * call cut itself four times in its first minute), and the canceller copes with their delay (measured up to 400 ms). Returns how to
  * remove it, or null when it is not available: the call then uses the plain devices.
  */
-export function echoCancel(run: Pactl = pactl, mic?: string): (() => void) | null {
-  // One left behind by a process that was killed.
+/** Unloads an echo cancellation a process left behind when it was killed: it lives in the sound server, not in the process. */
+export function dropLeftover(run: Pactl = pactl): void {
   for (const line of (run(["list", "short", "modules"]) ?? "").split("\n")) if (line.includes(`source_name=${AEC_MIC}`)) run(["unload-module", line.split("\t")[0]!])
+}
+
+export function echoCancel(run: Pactl = pactl, mic?: string): (() => void) | null {
+  dropLeftover(run)
   const sink = run(["get-default-sink"])
   const source = mic ?? run(["get-default-source"])
   if (!sink || !source || source.endsWith(".monitor")) return null
   const id = run(["load-module", "module-echo-cancel", "aec_method=webrtc", `source_name=${AEC_MIC}`, `sink_name=${AEC_OUT}`, `source_master=${source}`, `sink_master=${sink}`, "rate=48000", "channels=1"])
   if (!id || !/^\d+$/.test(id)) return null
   return () => void run(["unload-module", id])
+}
+
+/**
+ * How a recorder or a player runs: under a small `sh` that ends it when we are gone. The shell starts the program with our stdin (the
+ * voice to play; /dev/null for a recorder) and waits for the end of a pipe on fd 3, which only we hold. When that pipe closes (we stopped,
+ * or we were killed: the system closes every pipe a dead process held) the shell kills the program. parecord and pacat do not die when
+ * their reader goes unless they write to it, so without this the microphone could stay open after the call. Linux and macOS have `sh`;
+ * on Windows neither program exists and the program is started as it is.
+ */
+const WATCH = '"$@" <&0 & c=$!; cat <&3 >/dev/null; kill -KILL "$c" 2>/dev/null; wait "$c" 2>/dev/null'
+
+function startProgram(spawn: typeof nodeSpawn, program: string, args: string[], stdin: "pipe" | "ignore"): ChildProcess {
+  if (process.platform === "win32") return spawn(program, args, { stdio: [stdin, "pipe", "ignore"] })
+  // Its own process group, so that stopping it takes the shell and the program together.
+  const child = spawn("sh", ["-c", WATCH, "apex-call", program, ...args], { stdio: [stdin, "pipe", "ignore", "pipe"], detached: true })
+  // The program ended by itself: the shell goes too.
+  child.on("exit", () => child.stdio?.[3]?.destroy())
+  return child
+}
+
+/** Ends a recorder or a player and whatever it runs: its whole process group, at once. */
+function endProgram(child: ChildProcess | undefined): void {
+  if (!child) return
+  child.stdin?.destroy()
+  child.stdio?.[3]?.destroy()
+  if (child.pid !== undefined && process.platform !== "win32") {
+    try {
+      process.kill(-child.pid, "SIGKILL")
+      return
+    } catch {
+      // the group is gone already
+    }
+  }
+  try {
+    child.kill("SIGKILL")
+  } catch {
+    // already gone
+  }
 }
 
 /** parecord / pacat. `spawn` is injectable for tests of the process handling. */
@@ -1503,7 +1545,7 @@ export function pulseAudio(spawn: typeof nodeSpawn = nodeSpawn, cancel: (mic?: s
   let fallback: string | undefined
 
   const startPlayer = (): ChildProcess => {
-    const child = spawn("pacat", ["--playback", ...PCM_ARGS, "--latency-msec=50", "--stream-name=apex-call", ...(endCancel ? [`--device=${AEC_OUT}`] : [])], { stdio: ["pipe", "ignore", "ignore"] })
+    const child = startProgram(spawn, "pacat", ["--playback", ...PCM_ARGS, "--latency-msec=50", "--stream-name=apex-call", ...(endCancel ? [`--device=${AEC_OUT}`] : [])], "pipe")
     child.on("error", () => {
       if (play === child) play = undefined
     })
@@ -1515,14 +1557,18 @@ export function pulseAudio(spawn: typeof nodeSpawn = nodeSpawn, cancel: (mic?: s
     startCapture(onFrame, source) {
       const before = rec
       rec = undefined
-      before?.kill("SIGKILL")
+      endProgram(before)
       rest = Buffer.alloc(0)
       endCancel?.()
-      // A source set by hand is used as it is.
-      endCancel = !source || source === fallback ? cancel(source) : null
+      // A source set by hand is used as it is; a leftover of an earlier call is still removed.
+      if (!source || source === fallback) endCancel = cancel(source)
+      else {
+        endCancel = null
+        dropLeftover(run)
+      }
       const device = (source === fallback && endCancel ? undefined : source) ?? (endCancel ? AEC_MIC : undefined)
       const args = [...PCM_ARGS, "--latency-msec=20", "--stream-name=apex-call-mic", ...(device ? [`--device=${device}`] : [])]
-      const child = spawn("parecord", args, { stdio: ["ignore", "pipe", "ignore"] })
+      const child = startProgram(spawn, "parecord", args, "ignore")
       rec = child
       child.on("error", () => {})
       child.stdout?.on("data", (data: Buffer) => {
@@ -1547,20 +1593,12 @@ export function pulseAudio(spawn: typeof nodeSpawn = nodeSpawn, cancel: (mic?: s
     flush() {
       const old = play
       play = undefined
-      if (old) {
-        old.stdin?.destroy()
-        old.kill("SIGKILL")
-      }
+      endProgram(old)
     },
     stop() {
       stopped = true
-      const kill = (child: ChildProcess | undefined) => {
-        if (!child) return
-        child.stdin?.destroy()
-        child.kill("SIGKILL")
-      }
-      kill(rec)
-      kill(play)
+      endProgram(rec)
+      endProgram(play)
       rec = undefined
       play = undefined
       endCancel?.()

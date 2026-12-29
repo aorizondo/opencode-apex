@@ -10,6 +10,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { spawn } from "node:child_process"
 import { HELPER_SOURCE } from "../gui/call-helper-source"
+import { endLeftover, processesWith } from "./helpers/leftover"
 import { parseEvent, lineSplitter, type HelperEvent } from "../core/voice/helper-protocol"
 
 let passed = 0
@@ -153,6 +154,12 @@ if (nodePath) {
 }
 
 server.stop(true)
+{
+  const clean = await until(() => processesWith(root).length === 0, 4000)
+  const left = processesWith(root)
+  endLeftover(root)
+  check("no process of this suite is left (its fake recorders and helpers)", clean, { left })
+}
 rmSync(root, { recursive: true, force: true })
 console.log(`\n${passed} ✓ · ${failed} ✗`)
 process.exit(failed === 0 ? 0 : 1)
