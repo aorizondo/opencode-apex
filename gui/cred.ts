@@ -53,6 +53,7 @@ import {
   surfaceOf,
 } from "./cred-model"
 import { say as sayText, type EN } from "./cred-text"
+import { onServerEvents } from "./server-events"
 
 /** One host editor per input field. A request with more fields than this is cancelled by the server. */
 const MAX_FIELDS = 8
@@ -689,7 +690,7 @@ export function attachCred(ctx: WindowCtx): void {
 
   // --- Event sources ------------------------------------------------------------------------------
 
-  Server.OnEvent("rpc.apex-ui.", { server: "*" }).Connect((event) => {
+  onServerEvents(Server, "rpc.apex-ui.").Connect((event) => {
     const data = payloadOf(event.data)
     const requestID = str(data?.requestID)
     if (!requestID) return

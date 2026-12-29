@@ -25,6 +25,7 @@ import { SWITCH_RETRY_MAX, switchReadOf, switchRetrySeconds } from "./wb-panel-m
 import { wbMemoryTab } from "./wb-memory"
 import { wbProposalsTab } from "./wb-proposals"
 import { WB_EVENTS, type WbEvent, type WbNode, type WbTab, type WbTabHost, type WbTabId } from "./wb-tab"
+import { onServerEvents } from "./server-events"
 
 const PANEL_ID = "workbench"
 const TAB_STORE = "apex.workbench.tab"
@@ -268,7 +269,7 @@ export function attachWorkbenchPanel(ctx: WindowCtx): void {
   })
   void refreshSwitch()
 
-  Server.OnEvent(EVENT_PREFIX, { server: "*" }).Connect((event) => {
+  onServerEvents(Server, EVENT_PREFIX).Connect((event) => {
     if (!workbenchOn || shown === undefined || !event.type.startsWith(EVENT_PREFIX)) return
     const name = event.type.slice(EVENT_PREFIX.length)
     if (!isWbEvent(name)) return
