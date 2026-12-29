@@ -127,7 +127,7 @@ Each module has one switch, `modules.<name>`. The default is the state when you 
 | `plan` | Task list kept by apex, plan bar | on | [CONFIG](docs/CONFIG.md#plan) |
 | `ui` | Forms, settings page, live output | on | [SETTINGS](docs/SETTINGS.md) |
 | `idleCompact` | Summary of idle sessions | on | [CONFIG](docs/CONFIG.md#idle-compact) |
-| `events`, `endpoints`, `automations` | Events, public URLs, webhooks, OpenCode automations | on (nothing starts until used) | [EVENTS](docs/EVENTS.md), [ENDPOINTS](docs/ENDPOINTS.md) |
+| `events`, `endpoints`, `automations` | Events, public URLs, webhooks, OpenCode automations | `events`, `endpoints` on (nothing starts until used); `automations` off since 2.5 (turn it on for automations on apex events) | [EVENTS](docs/EVENTS.md), [ENDPOINTS](docs/ENDPOINTS.md) |
 | `tempAccess` | OpenCode's temporary folder without asking | on | [CONFIG](docs/CONFIG.md#turning-modules-on-and-off) |
 | `extras` | Extra MCP servers (ast-grep is off) | on | [EXTRAS](docs/EXTRAS.md) |
 | `agentRequest` | Per-agent request headers and body | on (does nothing without `agents.<id>.request`) | [AGENT-REQUEST](docs/AGENT-REQUEST.md) |

@@ -15,10 +15,10 @@ import { stateDirectory } from "./server-endpoint.js"
 export type MemoryStoreName = "apex" | "opencode"
 
 /**
- * The store a NEW install gets when the person wrote nothing. 2.4.42 keeps `apex`; 2.5.0 changes this one constant to
- * `opencode`. Nobody with memory in apex's folder is ever affected (see `resolveMemoryStore`).
+ * The store a NEW install gets when the person wrote nothing: OpenCode's folder since 2.5.0-beta.6 (2.4.42 kept `apex`).
+ * Nobody with memory in apex's folder, and nobody who wrote `memory.store`, is ever affected (see `resolveMemoryStore`).
  */
-export const NEW_INSTALL_STORE: MemoryStoreName = "apex"
+export const NEW_INSTALL_STORE: MemoryStoreName = "opencode"
 
 export interface StoreSide {
   readonly store: MemoryStoreName

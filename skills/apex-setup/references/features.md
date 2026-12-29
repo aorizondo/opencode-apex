@@ -44,4 +44,6 @@ Defaults checked against the schema of 2.5 (`apexConfigSchema` and the module sw
 
 ## On by default, tunable
 
-`modules.guard` (enforce; `guard.mode: "report"` only records), `modules.advisor` (`advisor.decisive: false` annotates instead of deciding), `modules.swarm`, `modules.plan`, `modules.redact`, `modules.cred`, `modules.events`, `modules.endpoints`, `modules.automations`, `modules.tempAccess`, `modules.extras`, `grants.profile` (`safe`), wiki recall, `tour.notice`. Turning a security module off is a global-only change: warn about what it stops protecting.
+`modules.guard` (enforce; `guard.mode: "report"` only records), `modules.advisor` (`advisor.decisive: false` annotates instead of deciding), `modules.swarm`, `modules.plan`, `modules.redact`, `modules.cred`, `modules.events`, `modules.endpoints`, `modules.tempAccess`, `modules.extras`, `grants.profile` (`safe`), wiki recall, `tour.notice`. Turning a security module off is a global-only change: warn about what it stops protecting.
+
+`modules.automations` is off by default since 2.5 (it adds the `apex` MCP server that automations on apex events use, and the plan and workbench views inside the chat). Offer it when the person wants automations on `apex` events; turning it on is a global-only change.

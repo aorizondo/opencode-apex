@@ -198,14 +198,14 @@ Each module has exactly one switch, under `modules`. There is no `<module>.enabl
 ```
 
 On when you write nothing: `redact`, `cred`, `extras`, `agentRequest`, `swarm`, `plan`, `ui`, `idleCompact`, `events`, `advisor`, `guard`,
-`tempAccess`, `endpoints`, `automations`. Off: `memorySync`, `browser`. The first table of
+`tempAccess`, `endpoints`. Off: `automations` (since 2.5: turn it on for automations on apex events), `memorySync`, `browser`. The first table of
 [All settings](#all-settings) lists them. What each does, and what it needs, is in the README's table of modules.
 
 - `extras` adds nothing unless a preset is on or `extras.mcp` has entries ([EXTRAS.md](EXTRAS.md)).
 - `agentRequest` sends `agents.<x>.request` headers and body, which OpenCode drops ([AGENT-REQUEST.md](AGENT-REQUEST.md)); it does nothing with no `request`.
 - `guard` runs in `enforce` mode: with no rules of yours only the built-in advisor and librarian rules act. `guard.mode: "report"` only records each decision.
 - `endpoints` starts its daemon only when an `apex_webhook` or `apex_tunnel` tool is used ([ENDPOINTS.md](ENDPOINTS.md)).
-- `automations` needs `events` and `endpoints`: it adds the MCP server `apex` whose `apex.event` triggers OpenCode automations ([EVENTS.md](EVENTS.md)).
+- `automations` is off by default since 2.5. Needs `events` and `endpoints`: on, it adds the MCP server `apex` whose `apex.event` triggers OpenCode automations, and the plan and workbench views in the chat ([AUTOMATIONS.md](AUTOMATIONS.md)). Webhooks and callbacks work without it.
 - `memorySync` needs `memorySync.repo` ([MEMORY-SYNC.md](MEMORY-SYNC.md)); it is global-only.
 - `browser` is deprecated: use OpenCode's own `browse` ([BROWSER.md](BROWSER.md)).
 
@@ -830,11 +830,11 @@ Both keys are **global config only** (sensitive): a mode change starts a local m
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `advisor.learn.recall.embeddings.mode` | `"off"` | `off`: lexical recall only, no daemon call. `shadow`: the semantic ranking is logged in the recall ledger and never delivered. `hybrid`: the semantic and lexical rankings are merged, only while the eval gate passes for this model. |
-| `advisor.learn.recall.embeddings.model` | `"multilingual-e5-small"` | Local model. The daemon knows only `multilingual-e5-small` (384 dimensions, WASM). Any other name answers `unsupported`, and recall stays lexical. |
+| `advisor.learn.recall.embeddings.model` | `"hs-embed-1"` | Local model: `hs-embed-1` (fp32, 384 dimensions, WASM; the default since 2.5) or `multilingual-e5-small` (q8, 384 dimensions). Any other name answers `unsupported`, and recall stays lexical. A 2.4 config that set a `mode` and no `model` keeps `multilingual-e5-small`, the model its index was built with. |
 
 - Turning `mode` on is the consent: the plugin sends it with every index and query request while the mode is not `off`.
 - The runtime (transformers.js 3.8.1, WASM) is installed into `<state>/apex/runtime/` with `npm ci --ignore-scripts` from the shipped lockfile, with integrity hashes. About 138 MiB on disk.
-- The model downloads once: `multilingual-e5-small` q8 about 129 MiB, each file checked by size and sha256, with a timeout.
+- The model downloads once: `hs-embed-1` about 178 MiB, or `multilingual-e5-small` q8 about 129 MiB, each file checked by size and sha256, with a timeout. Changing `model` rebuilds the index, and the first use asks before the download.
 - Eval gate (`memory.embeddings.eval`): see [WORKBENCH.md](WORKBENCH.md#recall-embeddings). A stored pass counts only for the same model, for 30 days, and while the index changes by 20 % or less.
 - `memory.embeddings.remove` deletes `<state>/apex/runtime/` (the runtime and the downloaded models). It keeps the index and the gate file. Set `mode` back to `"off"` too: while the mode is on, the next plugin start installs and downloads the runtime again.
 - The key `advisor.learn.recall.embeddings.dim` is in the schema (384) but the code does not read it: the dimension comes from the model.
@@ -997,7 +997,7 @@ The `browser` module is deprecated as a whole and still works ([BROWSER.md](BROW
 | `advisor.learn.recall.sessions` | `"root"` | `root`, `all` | Global | Root: only the main session; all: subagent sessions too. |
 | `advisor.learn.recall.holdoutPct` | `0` | 0…100 | Global | Share of sessions (0 to 100) that get no recall, to measure its effect. Only applies while the workbench is on; 0: everyone gets it. |
 | `advisor.learn.recall.embeddings.mode` | `"off"` | `off`, `shadow`, `hybrid` | Global | Off: keywords only; shadow: also rank by meaning but only log it; hybrid: mix both once a quality check passes. Needs the workbench on. |
-| `advisor.learn.recall.embeddings.model` | `"multilingual-e5-small"` | string | Global | Embedding model: multilingual-e5-small or hs-embed-1. Changing it rebuilds the index; the first use asks before downloading. |
+| `advisor.learn.recall.embeddings.model` | `"hs-embed-1"` | string | Global | Embedding model: hs-embed-1 (the default since 2.5) or multilingual-e5-small. Changing it rebuilds the index; the first use asks before downloading. |
 | `advisor.learn.recall.embeddings.dim` | `384` | 0… | Global | Retired: does nothing. The size comes from the model. |
 | `advisor.learn.memoryPaths` | `["**/MEMORY.md"]` | array | Global | Patterns of files that count as memory: when the agent edits one with its file tools, apex counts it as saved. |
 | `advisor.learn.beforeCompact.enabled` | `true` | boolean | Global | Before an idle compaction, asks the agent to save what matters to memory. Only applies with idle compact on. |
@@ -1330,6 +1330,6 @@ The `browser` module is deprecated as a whole and still works ([BROWSER.md](BROW
 | `modules.browser` | off | boolean | Global | Lets OpenCode's browser tools use a headless or remote Chromium. To use your own browser, use OpenCode's browse instead. |
 | `modules.tempAccess` | on | boolean | Global | Lets agents use OpenCode's temporary folder without asking. |
 | `modules.endpoints` | on | boolean | Global | Lets agents publish local ports and webhook addresses on public Internet URLs (through OpenTunnel), using a background helper process. |
-| `modules.automations` | on | boolean | Global | Lets apex events trigger OpenCode automations, through a local apex server. Needs the events and tunnels modules on. |
+| `modules.automations` | off | boolean | Global | Off by default since 2.5. Lets apex events trigger OpenCode automations and shows the plan and workbench views in the chat. |
 
 <!-- all-settings:end -->

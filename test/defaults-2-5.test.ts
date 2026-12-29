@@ -154,6 +154,59 @@ console.log("\nthe one-time notice")
   check("a beta user is not shown it again after the final release", !T.noticeText("update", "2.5.0", "2.5.0-beta.1").includes("2.5.0-beta.1 news"))
 }
 
+console.log("\n2.5.0-beta.6: memory, embeddings, automations, the gate")
+{
+  const H = await import(`${APEX}/core/memory-home.ts`)
+  const { MODULE_DEFAULTS } = await import(`${APEX}/core/module-state.ts`)
+  const { MODULE_DEFAULT_ON } = await import(`${APEX}/gui/settings-layout.ts`)
+  const { withAutonomy } = await import(`${APEX}/core/autonomy.ts`)
+  const fresh = { wikiDir: join(root, "fresh", "wiki"), skillsDir: join(root, "fresh", "skills") }
+  const withMemory = { wikiDir: join(root, "has", "wiki"), skillsDir: join(root, "has", "skills") }
+  mkdirSync(join(withMemory.wikiDir, "entities"), { recursive: true })
+  writeFileSync(join(withMemory.wikiDir, "entities", "User.md"), "# User\n")
+
+  // (a) memory store
+  {
+    const { raw } = await load()
+    check("memory: a new install (nothing written, no apex memory) gets OpenCode's folder", H.resolveMemoryStore({ explicit: H.explicitStore(raw), pointer: undefined, apex: fresh }).store === "opencode")
+    check("memory: an install that already has apex memory keeps apex", H.resolveMemoryStore({ explicit: H.explicitStore(raw), pointer: undefined, apex: withMemory }).store === "apex")
+    const apexWritten = await load({ memory: { store: "apex" } })
+    check("memory: a value written as apex wins over the new default", H.resolveMemoryStore({ explicit: H.explicitStore(apexWritten.raw), pointer: undefined, apex: fresh }).store === "apex")
+    const opencodeWritten = await load({ memory: { store: "opencode" } })
+    check("memory: a value written as opencode is kept even with apex memory", H.resolveMemoryStore({ explicit: H.explicitStore(opencodeWritten.raw), pointer: undefined, apex: withMemory }).store === "opencode")
+  }
+
+  // (c) recall embeddings model
+  {
+    const e0 = (await load()).config.advisor.learn.recall.embeddings
+    check("embeddings: empty config is mode off with hs-embed-1", e0.mode === "off" && e0.model === "hs-embed-1", e0)
+    const e24 = (await load({ advisor: { learn: { recall: { embeddings: { mode: "shadow" } } } } })).config.advisor.learn.recall.embeddings
+    check("embeddings: a 2.4 config with a mode and no model keeps multilingual-e5-small", e24.mode === "shadow" && e24.model === "multilingual-e5-small", e24)
+    const eBoth = (await load({ advisor: { learn: { recall: { embeddings: { mode: "shadow", model: "hs-embed-1" } } } } })).config.advisor.learn.recall.embeddings
+    check("embeddings: a written model wins", eBoth.model === "hs-embed-1", eBoth)
+    const eModel = (await load({ advisor: { learn: { recall: { embeddings: { model: "multilingual-e5-small" } } } } })).config.advisor.learn.recall.embeddings
+    check("embeddings: a model written with no mode is the written one, mode still off", eModel.model === "multilingual-e5-small" && eModel.mode === "off", eModel)
+  }
+
+  // (b) automations bridge
+  {
+    check("automations: off in the module table and not in the settings page's on-list", MODULE_DEFAULTS.automations === false && !MODULE_DEFAULT_ON.has("automations"))
+    check("automations: index.ts falls back to off", readFileSync(join(APEX, "index.ts"), "utf8").includes("modules?.automations ?? false"))
+    check("automations: an empty config leaves it unset (off)", (await load()).config.modules.automations === undefined)
+    check("automations: written true turns it on", (await load({ modules: { automations: true } })).config.modules.automations === true)
+    check("automations: written false stays off", (await load({ modules: { automations: false } })).config.modules.automations === false)
+  }
+
+  // (d) the gate is not a level
+  {
+    const none = (await load()).config
+    for (const level of ["manual", "supervised", "unattended"]) {
+      const out = withAutonomy((await load({ autonomy: level })).config, { merged: { autonomy: level } })
+      check(`autonomy ${level}: the stuck gate keeps its default (open)`, out.config.maintenance.stuck.gate === none.maintenance.stuck.gate && none.maintenance.stuck.gate === "open")
+    }
+  }
+}
+
 console.warn = realWarn
 rmSync(root, { recursive: true, force: true })
 console.log(`\n${passed} passed, ${failed} failed`)

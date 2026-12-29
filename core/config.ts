@@ -401,8 +401,8 @@ const eventsConfigSchema = z.object({
 const recallEmbeddingsSchema = z.object({
   // off: no index. shadow: ranked in the recall ledger only. hybrid: merged with lexical once the eval gate passes.
   mode: z.enum(["off", "shadow", "hybrid"]).default("off"),
-  // Local WASM model only (embeddinggemma fails on transformers 3.8.1). Remote embeddings are not offered.
-  model: z.string().default("multilingual-e5-small"),
+  // Local model only (daemon/model-runtime.ts: hs-embed-1 since 2.5.0-beta.6, multilingual-e5-small for 2.4 configs; embeddinggemma fails on transformers 3.8.1). Remote embeddings are not offered.
+  model: z.string().default("hs-embed-1"),
   dim: z.number().int().positive().default(384),
 })
 
@@ -2363,6 +2363,12 @@ export function keepTwoFourMeaning(config: ApexConfig, raw: Record<string, unkno
   if (at("maintenance", "stuck", "standalone") === undefined && (stuckSet || at("workbench", "enabled") === false)) stuck.standalone = false
   if (stuckSet && at("maintenance", "stuck", "gate") === undefined) stuck.gate = "earned"
   out.maintenance = { ...out.maintenance, stuck }
+  // recall embeddings: a 2.4 config that set a mode and no model has an index built with multilingual-e5-small. It keeps that
+  // model: changing the model rebuilds the index and asks before a download, so nothing changes under the person silently.
+  const embeddings = out.advisor?.learn?.recall?.embeddings
+  if (embeddings && at("advisor", "learn", "recall", "embeddings", "mode") !== undefined && at("advisor", "learn", "recall", "embeddings", "model") === undefined) {
+    out.advisor = { ...out.advisor, learn: { ...out.advisor.learn!, recall: { ...out.advisor.learn!.recall!, embeddings: { ...embeddings, model: "multilingual-e5-small" } } } }
+  }
   return out
 }
 

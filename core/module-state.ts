@@ -28,7 +28,7 @@ export const MODULE_DEFAULTS = {
   browser: false,
   tempAccess: true,
   endpoints: true,
-  automations: true,
+  automations: false,
 } as const satisfies Record<string, boolean>
 
 export type ModuleKey = keyof typeof MODULE_DEFAULTS

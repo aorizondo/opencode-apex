@@ -42,15 +42,6 @@ export const AUTONOMY_TABLE: readonly AutonomyRow[] = [
     },
   },
   {
-    path: "maintenance.stuck.gate",
-    values: { manual: "earned", supervised: "earned", unattended: "earned" },
-    ownKey: [],
-    reason: {
-      en: "The gate is a safety of the unattended watcher, not a level: the general setting never opens it. Acting from day one needs `open` in its own key.",
-      es: "La puerta es una protección del vigilante que actúa solo, no un nivel: el ajuste general nunca la abre. Para que actúe desde el primer día hace falta `open` en su propia clave.",
-    },
-  },
-  {
     path: "advisor.learn.autoApply",
     values: { manual: "off", supervised: "off", unattended: "wiki" },
     ownKey: [],
@@ -83,4 +74,5 @@ export const AUTONOMY_NOT_COVERED: Readonly<Record<string, string>> = {
   "advisor.learn.wiki.apply": "says where an approved lesson goes, not whether it asks",
   "advisor.learn.consolidate.enabled": "a switch of a tidy-up pass, with no mode that asks",
   "memorySync.repo": "sends the memory to a repository: always its own decision",
+  "maintenance.stuck.gate": "a safety of the unattended watcher, not a level: no general level touches it; its own key decides (open by default, earned is the stricter choice)",
 }

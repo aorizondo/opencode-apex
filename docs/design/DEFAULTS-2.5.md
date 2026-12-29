@@ -17,7 +17,7 @@ stays that way (`SENSITIVE_CONFIG_PATHS` is unchanged). Every flipped feature de
 | Key | 2.4.31 | 2.5 | Why | Cost | Owner |
 |---|---|---|---|---|---|
 | `maintenance.stuck.mode` | `shadow` | `unattended` | The watcher acts by default (rungs 1-3: note, interrupt and resume, cancel job; rung 6 reports) | none until a session is stuck; a few API calls then | 2026-12-21 "autonomía" |
-| `maintenance.stuck.gate` | `earned` | `open` | Acts from day one, closes itself after 2 false positives in 24 h and falls back to supervised | none | 2026-12-22 gate "al revés" |
+| `maintenance.stuck.gate` | `earned` | `open` | Acts from day one, closes itself after 2 false positives in 24 h and falls back to supervised. The general `autonomy` never changes it (since 2.5.0-beta.6) | none | 2026-12-22 gate "al revés" |
 | `maintenance.stuck.standalone` | `false` | `true` | The watcher is outside the workbench switch | none | 2026-12-22 |
 | `workbench.enabled` | `false` | `true` | Stable parts (plan views, settings page, usage, memory manager, watcher) on; voice, embeddings, unattended proposals keep their own options | usage rollup in the daemon (read-only SQLite, CPU while rolling up), recall and attempt logs on disk (small JSONL), proposals shown to the person (`supervised`, nothing applied alone) | 2026-12-22 |
 | `modules.ui` | off | on | The plan bar, live output, workbench, settings page and credential dialogs need the `apex-ui` RPC | one RPC namespace and the hidden `apex-call` agent registered | "workbench y modules.ui encendidos" |
@@ -47,7 +47,9 @@ stays that way (`SENSITIVE_CONFIG_PATHS` is unchanged). Every flipped feature de
 | `cred.env.mirror` | `false` | Copies secrets in plain text into OpenCode's database; reading them back with `experimental.env_secrets` was not verified (2.6.7 does not ship it) | plain-text secrets on disk |
 | `cred.kdbx.enabled` | `false` | Needs a password (`APEX_CRED_KDBX_PASSWORD` or a key file) and creates a file: a decision of the person | a `.kdbx` file |
 | `extras.astGrep.enabled` | `false` | Runs `npx ast-grep-edit-mcp@0`: a package download, and more tools in the list | download, tools |
-| `advisor.learn.recall.embeddings.mode` | `off` | Downloads a model (about 135-186 MB); the first use asks for consent | download, CPU, disk |
+| `advisor.learn.recall.embeddings.mode` | `off` | Downloads a model (about 129-187 MB); the first use asks for consent | download, CPU, disk |
+| `advisor.learn.recall.embeddings.model` | `hs-embed-1` (was `multilingual-e5-small`; since 2.5.0-beta.6) | Only read once `mode` is on. A 2.4 config that set a `mode` and no `model` keeps e5-small (`keepTwoFourMeaning`): its index was built with it | a rebuild and a download, asked first |
+| `modules.automations` | `false` (was `true`; since 2.5.0-beta.6) | The `apex` MCP server is what automations on apex events use, and the plan and workbench views in the chat. Webhooks and callbacks do not need it. Existing automations on `apex` are announced once | the MCP server, a daemon bridge |
 | `advisor.learn.autoApply` | `quoted` | `wiki` writes more to memory without approval; not decided | memory writes |
 | `swarm.explore.enabled` | `false` | Sends a share of low-risk delegations to a second candidate model; experimental | model calls |
 | `workbench.autonomy` | `supervised` | `unattended` applies proposals alone; stays behind its own option | changes without asking |
@@ -56,7 +58,7 @@ stays that way (`SENSITIVE_CONFIG_PATHS` is unchanged). Every flipped feature de
 | `modules.memorySync` | off | Needs a git repo the person owns; sends the wiki to it | network, third party |
 | `modules.agentRequest` | on since 2.5.0-beta.2 (not kept off) | Sends what OpenCode drops (#49550). Inert without `agents.<id>.request`, and harmless once the host sends it too: headers and body come out the same | the owner, 2026-12-25 |
 | `modules.browser` | off | Deprecated (OpenCode's `browse` replaces it) | Chromium over CDP |
-| `memory.store` | `apex` | `opencode` moves the wiki: out of scope for this beta | a migration |
+| `memory.store` | `apex` for an existing install; `opencode` for a new install with no value and no apex memory (since 2.5.0-beta.6, `NEW_INSTALL_STORE`) | Nobody with memory in apex's folder or a written value changes. Moving the wiki is `/apex-memory-store move` | a migration |
 | `memory.sources` | `[]` | Paths only the person knows | disk reads |
 | `projectConfig.accepted/rejected` | unset | Written by apex after the person answers | |
 | `grants.profileTests` | `false` | Not in the notes; widens what is allowed without asking | fewer prompts |
@@ -70,7 +72,7 @@ no key turns them on.
 ## Duplicated defaults changed together
 
 `core/stuck-rules.ts` `DEFAULT_STUCK_OPTIONS`, `core/memory-track.ts` `DEFAULT_NUDGE`, `redact.ts` and `cred.ts` default
-objects, `index.ts` (`modules.ui`, `modules.idleCompact`, `shell.unbuffer`, memory import fallback).
+objects, `index.ts` (`modules.ui`, `modules.idleCompact`, `modules.automations`, `shell.unbuffer`, memory import fallback), `core/module-state.ts`, `gui/settings-layout.ts` (`MODULE_DEFAULT_ON`).
 
 ## Where a 2.4 configuration keeps its meaning
 
@@ -79,3 +81,5 @@ objects, `index.ts` (`modules.ui`, `modules.idleCompact`, `shell.unbuffer`, memo
 - `modules.idleCompact: true` with no `idleCompact.mode` stays `eager`.
 - `swarm.fanout.enabled: true` with no `llm.enabled` keeps `apex_llm` on.
 - `maintenance.stuck.mode` set by hand: `standalone` stays `false` and `gate` stays `earned`; `workbench.enabled: false` set by hand also keeps `standalone: false`.
+- `advisor.learn.recall.embeddings.mode` set by hand with no `model`: `model` stays `multilingual-e5-small`.
+- `memory.store` written, or apex memory present: apex's folder, as in 2.4 (`resolveMemoryStore` in `core/memory-home.ts`).

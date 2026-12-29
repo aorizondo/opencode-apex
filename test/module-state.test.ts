@@ -67,7 +67,7 @@ check("redact.source needs strict mode", featureStates(warn, effectiveModules(mo
 // Failed modules are not on; automations need events and endpoints
 const failedStates = moduleStates(config, new Set(["swarm", "idle compact"]))
 check("a module that failed to load is off, and says why", !failedStates.swarm.effective && failedStates.swarm.configured && failedStates.swarm.why === "failed" && !failedStates.idleCompact.effective)
-check("automations off when events is off", moduleStates(apexConfigSchema.parse({ modules: { events: false } })).automations.why === "needs-events")
+check("automations off when events is off", moduleStates(apexConfigSchema.parse({ modules: { events: false, automations: true } })).automations.why === "needs-events")
 
 // No secret value or path in the report: only names and states
 const secretConfig = apexConfigSchema.parse({ voice: { enabled: true, tts: { model: "SECRET-MODEL-ID" } }, cred: { kdbx: { enabled: true, path: "/home/someone/private.kdbx" } } })
@@ -122,7 +122,7 @@ check("form draft unchanged for plain modules", draft.fields.length === 2)
 const statesFailed = moduleStates(config, new Set(["swarm"]))
 const offered = Object.entries(statesFailed).filter(([, st]: any) => st.effective === st.configured).map(([name]) => name)
 check("form: a failed module and a module that depends on an off one are not offered", !offered.includes("swarm") && offered.includes("plan"))
-check("form: automations off by dependency is not offered", !Object.entries(moduleStates(apexConfigSchema.parse({ modules: { endpoints: false } }))).filter(([, st]: any) => st.effective === st.configured).map(([n]) => n).includes("automations"))
+check("form: automations off by dependency is not offered", !Object.entries(moduleStates(apexConfigSchema.parse({ modules: { endpoints: false, automations: true } }))).filter(([, st]: any) => st.effective === st.configured).map(([n]) => n).includes("automations"))
 
 // The script tells the model about the new fields, briefly
 const script = tourScript({ mode: "update", step: "", version: "x" })

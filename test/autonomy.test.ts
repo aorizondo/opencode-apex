@@ -35,7 +35,6 @@ console.log("the table")
   const expected: Record<string, [string, string, string]> = {
     "workbench.autonomy": ["manual", "supervised", "unattended"],
     "maintenance.stuck.mode": ["shadow", "supervised", "unattended"],
-    "maintenance.stuck.gate": ["earned", "earned", "earned"],
     "advisor.learn.autoApply": ["off", "off", "wiki"],
     "hostFlags.mode": ["off", "off", "off"],
   }
@@ -63,6 +62,19 @@ console.log("nothing changes without it")
     check("and the level reads unset", autonomyState(out.config, out.functions).level === "unset")
   }
   check("a failed load (no raw layers) changes nothing", withAutonomy(apexConfigSchema.parse({}) as ApexConfig, undefined).config.workbench.autonomy === "supervised")
+}
+
+console.log("the gate is not a level: every level leaves it alone")
+{
+  check("the gate is in the left-out list with its reason, not in the table", AUTONOMY_NOT_COVERED["maintenance.stuck.gate"] !== undefined && !AUTONOMY_TABLE.some((row) => row.path === "maintenance.stuck.gate"))
+  const none = run({}).config.maintenance.stuck.gate
+  check("nothing written: the gate keeps its own default (open)", none === "open", none)
+  for (const level of AUTONOMY_LEVELS) {
+    const out = run({ autonomy: level })
+    check(`${level}: the gate is still open, and no function reports it as general`, out.config.maintenance.stuck.gate === none && !out.functions.some((item) => item.path === "maintenance.stuck.gate" || item.source === "general" && item.path.startsWith("maintenance.stuck.gate")))
+    check(`${level}: a gate written as earned stays earned`, run({ autonomy: level, maintenance: { stuck: { gate: "earned" } } }).config.maintenance.stuck.gate === "earned")
+    check(`${level}: the watcher's mode still follows the level`, out.config.maintenance.stuck.mode === { manual: "shadow", supervised: "supervised", unattended: "unattended" }[level])
+  }
 }
 
 console.log("the function's own key wins")

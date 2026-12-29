@@ -559,7 +559,7 @@ export default Plugin.define({
           version: VERSION,
           endpoint: events?.endpoint ?? null,
           // Servidor MCP `apex` (en el daemon; respaldo stdio, mcp/apex-events.ts) para triggers de automations: eventos, events.ingest y callbacks.
-          automations: events !== null && (validatedConfig.modules?.automations ?? true),
+          automations: events !== null && (validatedConfig.modules?.automations ?? false),
           sources: validatedConfig.events?.sources,
           bridge: validatedConfig.events?.bridge,
         }))

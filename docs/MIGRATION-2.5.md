@@ -1,6 +1,6 @@
 # Migrating to apex 2.5
 
-In 2.5, installing the plugin is enough. What was opt-in during 2.4.x is on by default, with no extra settings. A key you wrote yourself keeps your value. This page lists what changed, how to go back, and what still stays off. The table with the cost and the reason for each line is [design/DEFAULTS-2.5.md](design/DEFAULTS-2.5.md).
+In 2.5, installing the plugin is enough. What was opt-in during 2.4.x is on by default, with no extra settings. Two things are different: the automations bridge (`modules.automations`) is off, and a new install keeps its memory in OpenCode's folder. A key you wrote yourself keeps your value. This page lists what changed, how to go back, and what still stays off. The table with the cost and the reason for each line is [design/DEFAULTS-2.5.md](design/DEFAULTS-2.5.md).
 
 ## What changes by default
 
@@ -23,6 +23,9 @@ In 2.5, installing the plugin is enough. What was opt-in during 2.4.x is on by d
 | Secrets in the shell | `cred.env.inject: false` | `true` (does nothing without `cred.kdbx.enabled`) | `cred.env.inject: false` |
 | Redaction at the source | `redact.source.enabled: false` | `true` | `redact.source.enabled: false` |
 | Repository settings | `projectConfig.trust: "always"` | `"ask"`: asked the first time a repository carries apex settings; until you accept, they do not count | `projectConfig.trust: "always"` |
+| Automations bridge | `modules.automations: true` | **off**: the `apex` MCP server is not added. Webhooks and callbacks keep working. What is lost: automations whose trigger is an `apex` event do not fire, and the plan and workbench views inside the chat are not served (the app's panels stay). See [AUTOMATIONS.md](AUTOMATIONS.md#turn-it-on-or-off) | `{ "modules": { "automations": true } }` |
+| Where memory lives (new installs only) | `memory.store: "apex"` | with no value written and no apex memory yet: `opencode` (OpenCode's folder). An install that already has apex memory, or a `memory.store` you wrote, keeps it | `"memory": { "store": "apex" }`; to move what you have, `/apex-memory-store move` |
+| Recall embeddings model | `multilingual-e5-small` | `hs-embed-1`. Only used once you set `advisor.learn.recall.embeddings.mode` (still `off`); the first use asks before a download | `"advisor": { "learn": { "recall": { "embeddings": { "model": "multilingual-e5-small" } } } }` |
 
 ## A 2.4 config keeps its meaning
 
@@ -31,6 +34,9 @@ If you wrote one key and left out its companion, the companion keeps its 2.4 mea
 - `modules.idleCompact: true` without `idleCompact.mode` stays `eager`.
 - `swarm.fanout.enabled: true` without `fanout.llm.enabled` keeps `apex_llm` on.
 - A `maintenance.stuck.mode` set by hand (or `workbench.enabled: false`) keeps `standalone: false`. A mode set by hand keeps `gate: "earned"`.
+- A `recall.embeddings.mode` you set with no `model` keeps `multilingual-e5-small`: its index was built with that model, and a model change rebuilds the index.
+- A `memory.store` you wrote, or apex memory that already exists, keeps apex's folder. Nothing moves on upgrade.
+- `autonomy` never changes the stuck-session gate (`maintenance.stuck.gate`): it keeps its own value (`open` by default).
 
 ## Go back to 2.4
 
@@ -38,7 +44,7 @@ Put this in your own config: the apex options of the global `opencode.json`, or 
 
 ```jsonc
 {
-  "modules": { "ui": false, "idleCompact": false, "agentRequest": false },
+  "modules": { "ui": false, "idleCompact": false, "agentRequest": false, "automations": true },
   "workbench": { "enabled": false },
   "maintenance": { "stuck": { "mode": "shadow", "gate": "earned", "standalone": false } },
   "swarm": {
@@ -47,8 +53,14 @@ Put this in your own config: the apex options of the global `opencode.json`, or 
     "fanout": { "enabled": false, "llm": { "enabled": true } }
   },
   "idleCompact": { "mode": "eager" },
-  "advisor": { "learn": { "nudge": { "enabled": false }, "daily": { "enabled": false } } },
-  "memory": { "import": { "claude": { "enabled": false } } },
+  "advisor": {
+    "learn": {
+      "nudge": { "enabled": false },
+      "daily": { "enabled": false },
+      "recall": { "embeddings": { "model": "multilingual-e5-small" } }
+    }
+  },
+  "memory": { "store": "apex", "import": { "claude": { "enabled": false } } },
   "plan": { "checks": false, "progress": false, "todoAlias": false, "bar": false },
   "shell": { "unbuffer": false, "liveOutput": { "autoOpen": false } },
   "cred": { "env": { "inject": false } },

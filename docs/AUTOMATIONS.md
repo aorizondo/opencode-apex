@@ -6,15 +6,20 @@ serves every project of the machine: it runs in the apex daemon.
 
 ## Turn it on or off
 
-On by default: `modules.automations`. It needs `modules.events` and `modules.endpoints`, which are also on by default. All
+Off by default since 2.5 (2.4.42 had it on): `modules.automations`. Turn it on with the Automations switch of the settings page, or
+with the line below in your global config. It needs `modules.events` and `modules.endpoints`, which are on by default. All
 three are sensitive, so they count only from your global or personal config ([CONFIG.md](CONFIG.md)).
 
 ```jsonc
-{ "modules": { "automations": false } }
+{ "modules": { "automations": true } }
 ```
 
 With it off, the tools of the endpoints module stay, but the `apex` MCP server is not added: no entry, no connection, nothing
-started for it. If automations on the `apex` server already exist when the module is off, apex tells you once (they never
+started for it. Webhooks and callbacks work as they did in 2.4.42 with the module off. What is lost without it:
+
+- automations whose trigger is an event of the `apex` server (OpenCode's own events, webhooks and callbacks as events,
+  credential changes) do not fire; they stay in OpenCode, unchanged;
+- the plan and workbench views inside the chat, which the `apex` server serves. The app's panels (Desktop, TUI) stay. If automations on the `apex` server already exist when the module is off, apex tells you once (they never
 fire) and how to turn it on. apex writes the `apex` entry into OpenCode's MCP config by itself. A server you named `apex`
 yourself wins, and the bridge stays off.
 

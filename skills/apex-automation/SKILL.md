@@ -21,10 +21,10 @@ Internet ──HTTPS──▶ OpenTunnel ──▶ apex daemon ──▶ callbac
   secret per project; nothing to open or configure). If the daemon cannot run it, apex falls back to one local process per project.
 - The apex daemon keeps routes, callbacks and that server alive: one process per user, outside OpenCode. The plugin starts it.
   It survives the 60-minute plugin unload and OpenCode restarts, and exits after 10 minutes with nothing to keep.
-- **If an automation on server `apex` never fires**, check that `modules.automations` is not `false` (global config; from 2.5 it
-  will be off by default). Turn it on in the apex settings (Automations) or with
-  `{ "modules": { "automations": true } }` in the global apex config, then reload OpenCode. With it off, apex says once that
-  automations on `apex` exist and never fire.
+- **If an automation on server `apex` never fires**, check that `modules.automations` is `true`: it is off by default since 2.5.
+  Turn it on in the apex settings (Automations) or with `{ "modules": { "automations": true } }` in the global apex config, then
+  reload OpenCode. With it off, apex says once that automations on `apex` exist and never fire, and the plan and workbench views
+  inside the chat are not served (the app's panels stay). Webhooks and callbacks work either way.
 - Public entries are **temporary** (`ttlMinutes`) or **permanent** (no TTL).
 
 ## Pick the tool

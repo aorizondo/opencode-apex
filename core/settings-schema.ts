@@ -116,7 +116,7 @@ const DESCRIPTIONS: Record<string, string> = {
   "advisor.learn.recall.sessions": "Root: only the main session; all: subagent sessions too.",
   "advisor.learn.recall.holdoutPct": "Share of sessions (0 to 100) that get no recall, to measure its effect. Only applies while the workbench is on; 0: everyone gets it.",
   "advisor.learn.recall.embeddings.mode": "Off: keywords only; shadow: also rank by meaning but only log it; hybrid: mix both once a quality check passes. Needs the workbench on.",
-  "advisor.learn.recall.embeddings.model": "Embedding model: multilingual-e5-small or hs-embed-1. Changing it rebuilds the index; the first use asks before downloading.",
+  "advisor.learn.recall.embeddings.model": "Embedding model: hs-embed-1 (the default since 2.5) or multilingual-e5-small. Changing it rebuilds the index; the first use asks before downloading.",
   "advisor.learn.recall.embeddings.dim": "Retired: does nothing. The size comes from the model.",
   "advisor.learn.memoryPaths": "Patterns of files that count as memory: when the agent edits one with its file tools, apex counts it as saved.",
   "advisor.learn.beforeCompact.enabled": "Before an idle compaction, asks the agent to save what matters to memory. Only applies with idle compact on.",
@@ -339,7 +339,7 @@ const DESCRIPTIONS: Record<string, string> = {
   "modules.browser": "Lets OpenCode's browser tools use a headless or remote Chromium. To use your own browser, use OpenCode's browse instead.",
   "modules.tempAccess": "Lets agents use OpenCode's temporary folder without asking.",
   "modules.endpoints": "Lets agents publish local ports and webhook addresses on public Internet URLs (through OpenTunnel), using a background helper process.",
-  "modules.automations": "Lets apex events trigger OpenCode automations, through a local apex server. Needs the events and tunnels modules on.",
+  "modules.automations": "Off by default since 2.5. Lets apex events trigger OpenCode automations and shows the plan and workbench views in the chat.",
 }
 
 /**

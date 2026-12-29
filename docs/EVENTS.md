@@ -103,7 +103,7 @@ separately per directory. In `curl`, encode the brackets (`location%5Bdirectory%
 - `delivered` is always `[]`: there are no subscriptions any more. It stays in the answer so that senders written for earlier
   versions keep working.
 - Any other failure (for example the module is off) comes back as `{"output":{"accepted":false, …, "error":"…"}}`.
-- Every accepted event is also published as `apex.event` for [automations](AUTOMATIONS.md).
+- Every accepted event is also published as `apex.event` for [automations](AUTOMATIONS.md). Those automations need `modules.automations` on (off by default since 2.5).
 
 **Why an RPC and not an HTTP listener in the plugin.** OpenCode unloads a directory's plugins after 60 minutes without session
 activity, and a listener inside the plugin would die with it. An RPC call waits until the plugins of its directory are active and

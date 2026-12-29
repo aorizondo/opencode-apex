@@ -320,7 +320,7 @@ One key starts a call, or hangs up a running one. OpenCode has no global shortcu
 
 Wiki recall can rank entries by meaning as well as by words. Experimental, off by default. Keys: `advisor.learn.recall.embeddings.mode` (`off`, `shadow`, `hybrid`; global config only) and `.model` ([CONFIG.md](CONFIG.md#recall-embeddings)).
 
-- **Install**: the local model (`multilingual-e5-small`, WASM, 384 dimensions) is installed into `<state>/apex/runtime/` and downloaded only once the mode is not `off`. About 138 MiB of runtime and 129 MiB of model, each file checked against a pinned size and sha256. The runtime is installed with `npm ci --ignore-scripts`, so `npm` must be on the daemon's PATH (tested with npm 11; Debian's npm 9.2 fails on the lockfile).
+- **Install**: the local model (`hs-embed-1` by default since 2.5, WASM, 384 dimensions; `multilingual-e5-small` for a 2.4 config that set a mode and no model) is installed into `<state>/apex/runtime/` and downloaded only once the mode is not `off`. About 138 MiB of runtime, and about 178 MiB of model (129 MiB for `multilingual-e5-small`), each file checked against a pinned size and sha256. The runtime is installed with `npm ci --ignore-scripts`, so `npm` must be on the daemon's PATH (tested with npm 11; Debian's npm 9.2 fails on the lockfile).
 - **Budget**: a semantic query has 300 ms in total and never starts the daemon. When it is late or the daemon is cold, that turn uses the lexical order, which is always the fallback.
 - **Shadow**: the semantic ranking is written to the recall ledger next to the lexical one. Nothing changes for you.
 - **Hybrid**: the two rankings are merged (reciprocal rank fusion) only while the gate passes.

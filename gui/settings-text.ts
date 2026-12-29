@@ -416,7 +416,7 @@ export const KEY_TEXT: Readonly<Record<string, readonly [string, string, string]
   "advisor.learn.recall.sessions": ["Where recall applies", "Dónde se recuerda", "Root: solo la sesión principal; all: también las de los subagentes."],
   "advisor.learn.recall.holdoutPct": ["Sessions held out", "Sesiones sin memoria", "Porcentaje de sesiones (0 a 100) sin memoria, para medir su efecto. Solo se aplica con el banco de trabajo activado; 0: todas la reciben."],
   "advisor.learn.recall.embeddings.mode": ["Meaning search", "Búsqueda por significado", "Off: solo palabras clave; shadow: también ordena por significado pero solo lo anota; hybrid: mezcla ambos cuando pasa una comprobación de calidad. Necesita el banco de trabajo activado."],
-  "advisor.learn.recall.embeddings.model": ["Meaning search model", "Modelo de búsqueda por significado", "Modelo de embeddings: multilingual-e5-small o hs-embed-1. Cambiarlo reconstruye el índice; la primera vez pregunta antes de descargar."],
+  "advisor.learn.recall.embeddings.model": ["Meaning search model", "Modelo de búsqueda por significado", "Modelo de embeddings: hs-embed-1 (por defecto desde 2.5) o multilingual-e5-small. Cambiarlo reconstruye el índice; la primera vez pregunta antes de descargar."],
   "advisor.learn.recall.embeddings.dim": ["Meaning search size (retired)", "Tamaño de búsqueda (retirado)", "Retirado: no hace nada. El tamaño lo da el modelo."],
   "advisor.learn.memoryPaths": ["Memory files", "Archivos de memoria", "Patrones de archivos que cuentan como memoria: si el agente edita uno con sus herramientas de ficheros, apex lo cuenta como guardado."],
   "advisor.learn.beforeCompact.enabled": ["Save memory before compacting", "Guardar memoria antes de compactar", "Antes de una compactación por inactividad, pide al agente que guarde lo importante en memoria. Solo se aplica con la compactación por inactividad activada."],
@@ -639,7 +639,7 @@ export const KEY_TEXT: Readonly<Record<string, readonly [string, string, string]
   "modules.browser": ["Browser (deprecated)", "Navegador (obsoleto)", "Deja que las herramientas de navegador de OpenCode usen un Chromium sin ventana o remoto. Para usar tu propio navegador, usa browse de OpenCode."],
   "modules.tempAccess": ["Temp folder access", "Acceso a la carpeta temporal", "Deja que los agentes usen la carpeta temporal de OpenCode sin preguntar."],
   "modules.endpoints": ["Tunnels and webhooks", "Túneles y webhooks", "Deja que los agentes publiquen puertos locales y direcciones de webhook en URL públicas de Internet (mediante OpenTunnel), con un proceso auxiliar en segundo plano."],
-  "modules.automations": ["OpenCode automations", "Automatizaciones de OpenCode", "Deja que los eventos de apex disparen las automatizaciones de OpenCode, mediante un servidor local de apex. Necesita los módulos de eventos y de túneles activados."],
+  "modules.automations": ["OpenCode automations", "Automatizaciones de OpenCode", "Apagado de serie desde 2.5. Deja que los eventos de apex disparen automatizaciones de OpenCode y muestra el plan y el workbench en el chat."],
 }
 
 /** The short human title of a key. A key the table does not know shows its path. */
