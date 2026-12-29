@@ -89,7 +89,7 @@ Para volver de golpe al comportamiento de 2.4, mira [MIGRATION-2.5.md](docs/MIGR
 ## Requisitos
 
 - OpenCode V2, **2.7.0 o posterior**. Una versión anterior recibe un aviso y no está soportada. Una función que la versión no tiene se apaga sola con una línea en el registro; el resto sigue funcionando. No carga en OpenCode V1. Detalles: [COMPAT.md](docs/COMPAT.md).
-- Las ventanas de escritorio (página de ajustes, panel del plan, diálogo de credenciales, voz) necesitan **2.6.4 o posterior**. La terminal y las partes del servidor, no.
+- En OpenCode 2.6, fija `opencode-apex@2.4.45`, la última versión para él.
 - Nada más: OpenCode instala apex y sus dependencias.
 
 ## Privacidad y seguridad

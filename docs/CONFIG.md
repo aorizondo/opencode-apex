@@ -1,6 +1,6 @@
 # Configuring apex
 
-> apex needs OpenCode V2, 2.6.0 or later ([COMPAT.md](COMPAT.md)). It does not load in OpenCode V1.
+> apex needs OpenCode V2, 2.7.0 or later ([COMPAT.md](COMPAT.md)). It does not load in OpenCode V1.
 
 You do not need any setting to use apex. This page is for when you want to change something. It covers where the
 settings live, which source wins when several define the same key, and the details that trip people up:

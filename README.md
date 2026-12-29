@@ -87,7 +87,7 @@ To go back to the 2.4 behaviour of everything at once, see [MIGRATION-2.5.md](do
 ## Requirements
 
 - OpenCode V2, **2.7.0 or later**. An older version gets one warning and is not supported. A feature the version lacks turns itself off with one log line; the rest keeps working. It does not load in OpenCode V1. Details: [COMPAT.md](docs/COMPAT.md).
-- The Desktop windows (settings page, plan panel, credential dialog, voice) need **2.6.4 or later**. The terminal and the server parts do not.
+- On OpenCode 2.6, pin `opencode-apex@2.4.45`, the last release for it.
 - Nothing else: OpenCode installs apex and its dependencies itself.
 
 ## Privacy and safety

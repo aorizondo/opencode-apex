@@ -37,7 +37,7 @@ On every load apex logs a `[apex] config: inline=… global=… local=… projec
 
 apex and OpenCode are both written with the [`effect`](https://effect.website) library. OpenCode serves `effect` and `@opencode/plugin` to plugins from its own copy, and refuses to load them from a plugin's own `node_modules`. The other `@opencode/*` packages (`@opencode/schema`, `@opencode/client`, `@opencode/plugin-browser`) come from apex's `node_modules` and run on the host's `effect`, so they must come from the same release line as your OpenCode. When they do not, errors come from deep inside `effect`.
 
-apex keeps them aligned: `@opencode/plugin` and `@opencode/plugin-browser` are `^2.6.4` dependencies, `effect` is only an optional peer (`^4.0.0`), and on load apex warns in the log when OpenCode is a newer minor version than the `@opencode/plugin` installed with apex, or when two copies of `effect` exist. Before each publish, `scripts/check-install.mjs` installs the package the way OpenCode does.
+apex keeps them aligned: `@opencode/plugin` and `@opencode/plugin-browser` are `^2.7.0` dependencies, `effect` is only an optional peer (`^4.0.0`), and on load apex warns in the log when OpenCode is a newer minor version than the `@opencode/plugin` installed with apex, or when two copies of `effect` exist. Before each publish, `scripts/check-install.mjs` installs the package the way OpenCode does.
 
 **What you have to do yourself.** OpenCode caches installed plugins and does not move to a new release on its own. After upgrading OpenCode, or to move to a new apex release, update the plugin (OpenCode 2.6.6 and later):
 

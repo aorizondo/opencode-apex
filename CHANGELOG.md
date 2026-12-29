@@ -3,9 +3,23 @@
 All notable changes to `opencode-apex`. Format based on
 [Keep a Changelog](https://keepachangelog.com/); versioning follows [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [2.5.0] — 2026-12-29
+
+The first stable release of the 2.5 line. It needs OpenCode 2.7.0 or later; on OpenCode 2.6, pin `opencode-apex@2.4.45`, the last release for it. The defaults that changed since 2.4 are listed under the 2.5.0-beta headings below and in docs/MIGRATION-2.5.md.
 
 - With everything of 2.4.45: the microphone of a voice call ends with the call, also when apex is killed during it.
+
+### Changed
+
+- **OpenCode 2.7.0 is the floor.** `engines.opencode` and apex's own minimum are 2.7.0. An older OpenCode gets one warning at load and is not supported. A feature that the host lacks still turns itself off with one log line; the rest keeps working.
+- **Project ids follow OpenCode 2.7.** OpenCode 2.7 gives a git project a new id, a hash of its normalized remote. apex moves the per-project files to the new id once: the personal layer folder (`apex.jsonc`, skills) and the grants file. This runs at startup and when OpenCode reports the change (`worktree.resolved`). A file moves only when the old one exists and the new one does not; nothing is deleted or overwritten, and a second run finds nothing left to move. An archived project pairs with the live git project at the same folder; a folder with two live candidates, or one that is not in git, is left alone.
+- **CI checks against OpenCode 2.7.0 and latest.** The host-matrix job typechecks the server code and the TUI client against `@opencode/plugin` 2.7.0 and against the latest release; `latest` may fail without blocking.
+- **Plan panel: Detail button and file path.** The Desktop plan panel shows the plan's detail file path under the header. The Detail button reads that file (`plan.detail`) and shows it as Markdown; Reload reads it again, and an open detail follows the file when it is written again.
+
+### Removed
+
+- **`cred.env.mirror` is retired.** OpenCode 2.7.0 removed its env secret table, so the option does nothing and nothing is copied into OpenCode's database any more. A config that still has the key gets one warning at load and the key is ignored; you can remove it.
+- **Compatibility code for OpenCode older than 2.7.0** is gone: the cancel-quiet check for 2.6.4 (`jobCancelIsQuiet`), and the reads of `experimental.subagent_join`, `compaction_jobs`, `idle_compaction` and `env_secrets`, which OpenCode 2.7.0 does not read. apex no longer reads or writes them. The voice butler's scratch folder route is gone too.
 
 ### Added (experimental, machines)
 - **Worker from ree, with its update protocol.** The machines' worker is apex's (version 0.2.2, `machines/worker`). `apex_machine_update` updates one machine's worker to a version, or every online machine with `all: true`. A host that runs ree's worker with `--auto-update` moves to apex's worker when its update source offers a newer version, as apex's door does.

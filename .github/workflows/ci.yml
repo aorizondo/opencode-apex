@@ -2,7 +2,7 @@
 #
 # checks      build, typecheck (server and TUI client), the test suites and the install check with the lockfile,
 #             the same steps `prepublishOnly` runs before a publish.
-# host-matrix typechecks the server code and the TUI client against @opencode/plugin 2.6.0, 2.6.3 and latest
+# host-matrix typechecks the server code and the TUI client against @opencode/plugin 2.7.0 and latest
 #             (scripts/typecheck-host-matrix.mjs; docs/COMPAT.md). `latest` may fail without blocking: a new OpenCode
 #             release can break typing before apex has caught up, and that is news, not a red main.
 
@@ -53,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ["2.6.0", "2.6.3", latest]
+        version: ["2.7.0", latest]
     steps:
       - uses: actions/checkout@v4
 
