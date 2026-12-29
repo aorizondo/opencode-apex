@@ -7,7 +7,7 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [2.5.0-beta.6] — 2026-12-28
 
-Brings everything of 2.4.42 and 2.4.43 into the 2.5 line. The 2.5 defaults stay as they are (docs/design/DEFAULTS-2.5.md; the migration is in docs/MIGRATION-2.5.md). Changes to the 2.5 line itself:
+Brings everything of 2.4.42, 2.4.43 and 2.4.44 into the 2.5 line. The 2.5 defaults stay as they are (docs/design/DEFAULTS-2.5.md; the migration is in docs/MIGRATION-2.5.md). Changes to the 2.5 line itself:
 
 - Hex tuning and apex's own dictation are gone (2.4.42): `hexTuning.*`, `voice.stt.*` and `voice.maxSeconds` are retired and do nothing; `docs/HEX.md` is removed.
 - `modules.ui` and `modules.agentRequest` stay on by default, as in 2.5.0-beta.5.
@@ -25,6 +25,20 @@ Brings everything of 2.4.42 and 2.4.43 into the 2.5 line. The 2.5 defaults stay 
 
 ### Security
 - With everything of the 2.4.43 security fix. The betas needed it more: `cred.env.inject` is on by default since 2.5.0-beta.1, so with `cred.kdbx.enabled` on, 2.5.0-beta.1 to beta.5 also sent your stored secrets to commands on another machine.
+
+## [2.4.44] — 2026-12-29
+
+**If you installed 2.4.43, update:** its Live output panel stops drawing in Desktop and OpenCode Web.
+
+### Fixed
+- **Live output drew an error instead of the output (2.4.43).** The "Follow newest" button read its saved choice, and OpenCode gives `null`, not `undefined`, for a choice never made. The panel failed as soon as there was a command to show.
+- **In OpenCode Web, and in Desktop with a remote server, five parts of apex did not load:** credential dialogs, plan panel, voice call, workbench and Live output. A plugin that comes from a server may only listen to the events of that server, and apex asked for those of every server. It now takes its own when the others are refused. Before, a credential request made from the browser found no window to answer it.
+- **The voice call button no longer shows in a browser** when the call would have to be made there: the helper that holds the microphone is a program of your computer, which a browser cannot run. It still shows for a server that makes the call itself (`voice.call.desktop.enabled: false`).
+- **One notice for all the parts that did not load, with the reason.** There was one notice for each, without a reason, and only the last three could be seen.
+- The "Follow newest" button tells screen readers whether it is on, off or paused.
+
+### Added
+- `scripts/web-serve.ts`: an isolated OpenCode with this checkout, a fake model that runs the tool you ask for and a throwaway credential store, to look at the window half in a browser before a release.
 
 ## [2.4.43] — 2026-12-28
 

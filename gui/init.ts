@@ -11,8 +11,8 @@
  *   - gui/live-output.ts: the Live output panel, what a shell command prints while it runs (2.4.11).
  *   - gui/wb-panel.ts: the workbench panel with its tabs (W7, W11, W13; the tab interface is gui/wb-tab.ts).
  *
- * Each part attaches on its own: a failure in one is logged and toasted, and the others still attach (the cred card
- * first). Later lanes add one `guarded(…)` call each. Any edit under gui/ means the
+ * Each part attaches on its own: a failure in one is logged and the others still attach (the cred card first). One toast at the
+ * end names every part that failed, with the reason of the first. Later lanes add one `guarded(…)` call each. Any edit under gui/ means the
  * person reloads the plugin and approves it again (gui/README.md).
  */
 
@@ -32,21 +32,31 @@ import { say, type WorkbenchKey } from "./workbench-text"
 
 type WindowCtx = Parameters<Parameters<typeof plugin.defineWindow>[0]>[0]
 
-/**
- * Attaches one part of the window. A failure is logged to the plugin console (English, for logs) and toasted in the
- * interface language; it never stops the others.
- */
-function guarded(ctx: WindowCtx, name: string, part: WorkbenchKey, attach: () => void): void {
+interface Failure {
+  readonly part: WorkbenchKey
+  readonly reason: string
+}
+
+/** Attaches one part of the window. A failure is logged to the plugin console (English, for logs) and noted; it never stops the others. */
+function guarded(failures: Failure[], name: string, part: WorkbenchKey, attach: () => void): void {
   try {
     attach()
   } catch (error) {
-    console.error(`apex: ${name} did not attach: ${error instanceof Error ? error.message : String(error)}`)
-    try {
-      const locale = ctx.GetService("App").Locale()
-      ctx.GetService("Toast").Error(say(locale, "init.unavailable", { name: say(locale, part) }), say(locale, "init.unavailableBody"))
-    } catch {
-      // no toast: the console line is enough
-    }
+    const reason = error instanceof Error ? error.message : String(error)
+    console.error(`apex: ${name} did not attach: ${reason}`)
+    failures.push({ part, reason })
+  }
+}
+
+/** One toast, in the interface language, for all the parts that did not attach: several at once hid each other. */
+function report(ctx: WindowCtx, failures: readonly Failure[]): void {
+  if (failures.length === 0) return
+  try {
+    const locale = ctx.GetService("App").Locale()
+    const names = failures.map((failure) => say(locale, failure.part)).join(", ")
+    ctx.GetService("Toast").Error(say(locale, "init.unavailable", { name: names }), `${say(locale, "init.unavailableBody")} (${failures[0]!.reason.slice(0, 160)})`)
+  } catch {
+    // no toast: the console lines are enough
   }
 }
 
@@ -57,14 +67,16 @@ export default plugin.defineWindow((ctx) => {
   } catch {
     // older host: the plain formatters in gui/i18n.ts stay
   }
-  guarded(ctx, "language", "init.part.language", () => attachLanguage(ctx))
-  guarded(ctx, "credentials", "init.part.credentials", () => attachCred(ctx))
-  guarded(ctx, "presence", "init.part.presence", () => attachPresence(ctx))
-  guarded(ctx, "settings", "init.part.settings", () => attachSettings(ctx))
-  guarded(ctx, "plan panel", "init.part.plan", () => attachPlanPanel(ctx))
+  const failures: Failure[] = []
+  guarded(failures, "language", "init.part.language", () => attachLanguage(ctx))
+  guarded(failures, "credentials", "init.part.credentials", () => attachCred(ctx))
+  guarded(failures, "presence", "init.part.presence", () => attachPresence(ctx))
+  guarded(failures, "settings", "init.part.settings", () => attachSettings(ctx))
+  guarded(failures, "plan panel", "init.part.plan", () => attachPlanPanel(ctx))
   const callBridge = createCallBridge()
-  guarded(ctx, "voice", "init.part.voice", () => attachVoice(ctx, callBridge))
-  guarded(ctx, "voice call", "init.part.call", () => attachCall(ctx, callBridge))
-  guarded(ctx, "workbench", "init.part.workbench", () => attachWorkbenchPanel(ctx))
-  guarded(ctx, "live output", "init.part.live", () => attachLiveOutput(ctx))
+  guarded(failures, "voice", "init.part.voice", () => attachVoice(ctx, callBridge))
+  guarded(failures, "voice call", "init.part.call", () => attachCall(ctx, callBridge))
+  guarded(failures, "workbench", "init.part.workbench", () => attachWorkbenchPanel(ctx))
+  guarded(failures, "live output", "init.part.live", () => attachLiveOutput(ctx))
+  report(ctx, failures)
 })

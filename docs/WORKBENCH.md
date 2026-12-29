@@ -205,6 +205,16 @@ Since 2.4.42 the **app makes the call, on your computer**, whichever server it t
 - **One call per computer.** A second one, from another window or to another server, is refused. Another window that shows the call may mute it or hang it up. If the server restarts or stops answering for 15 s, the call ends and the microphone closes. Something lost on the way between the app and the server is sent again and counts once.
 - **Limits.** Linux only for audio (`parecord`/`pacat`, as before). The butler's `new_session`, projects, memory and advisor stay on its own server. The helper needs Node 22 or newer (for its built-in WebSocket), or Bun, on the computer. `voice.call.session`, vocabulary and the other call settings are read from the server whose butler is called.
 
+#### Look at the window before a release
+
+The types and the unit tests do not draw anything. After a change in `gui/`, run it in a real window:
+
+```bash
+npm run build && bun scripts/web-serve.ts
+```
+
+It starts an isolated OpenCode (own folders and port, a fake model, a throwaway credential store) and prints its address and password. Open it in a browser, enable apex when asked, and open each panel. A prompt `run: <JavaScript>` makes the fake model run that code in Code Mode, for example `run: return await tools.apex_cred_add({ name: "demo", kind: "api-key" })` for a credential dialog, and `!sleep 20` gives Live output something to show. View > Toggle debug bar has the console of the plugins.
+
 #### Manual check of the desktop call
 
 The e2e scripts run everything but the window, the microphone and the speakers (`bun scripts/desktop-call-e2e.ts`: two real isolated `opencode serve`, the real helper with fake audio). With the real app on Linux:

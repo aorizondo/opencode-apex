@@ -20,6 +20,7 @@ import { RPC_ID } from "./cred-types"
 import { formatDuration } from "./i18n"
 import { stateWord } from "./plan-bar-model"
 import { say as sayText, type EN } from "./plan-text"
+import { onServerEvents } from "./server-events"
 
 const PANEL_ID = "plan"
 const VIEW_STORE = "apex.plan.view"
@@ -439,7 +440,7 @@ export function attachPlanPanel(ctx: WindowCtx): void {
   void refreshSwitch()
   if (first.kind === "session" && first.sessionId) void load(first.sessionId, where())
 
-  Server.OnEvent("rpc.apex-ui.plan.", { server: "*" }).Connect((event) => {
+  onServerEvents(Server, "rpc.apex-ui.plan.").Connect((event) => {
     if (event.type !== PLAN_UPDATED) return
     const data = isObj(event.data) && isObj(event.data.data) ? event.data.data : event.data
     const rootID = isObj(data) ? str(data.rootID) : undefined

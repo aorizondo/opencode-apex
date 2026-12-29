@@ -58,6 +58,9 @@ To try a checkout, point OpenCode at the directory: `{ "plugins": [{ "package": 
 
 ## Rules learned the hard way
 
+- **A change in `gui/` is not finished until it has been seen in a window.** Types and unit tests draw nothing: 2.4.43 shipped a panel that failed on its first draw, and five parts never loaded in OpenCode Web. Run `bun scripts/web-serve.ts` and open each panel ([docs/WORKBENCH.md](docs/WORKBENCH.md#look-at-the-window-before-a-release)).
+- **A plugin that comes from a server is a remote plugin**: it may only hear and call its own server. Subscribe through `gui/server-events.ts`, and expect the host to throw or give `null` where the types say `undefined`.
+
 **Loading**
 - Import only the V2 packages `@opencode/plugin` and `@opencode/plugin/effect`, never the V1 `@opencode-ai/plugin`.
 - Never declare `effect` as a regular dependency: OpenCode serves its own copy, and two copies break `Schema` checks. `npm run check:install` fails when there are two.
