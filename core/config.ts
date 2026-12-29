@@ -132,6 +132,8 @@ export interface CredConfig {
   env?: {
     inject: boolean
     mirror: boolean
+    /** 2.4.43: machine name -> the variables it may receive ("*": all). Global config only (the whole `cred` block is sensitive). */
+    machines: Readonly<Record<string, "*" | readonly string[]>>
   }
 }
 
@@ -313,8 +315,10 @@ const credConfigSchema = z.object({
       inject: z.boolean().default(false),
       // Keep those entries and OpenCode's `env_secret` table in step. The table is PLAIN TEXT in OpenCode's database.
       mirror: z.boolean().default(false),
+      // 2.4.43: commands on another machine get nothing unless the machine is listed here ("*" for all its variables).
+      machines: z.record(z.string(), z.union([z.literal("*"), z.array(z.string())])).default(() => ({})),
     })
-    .default(() => ({ inject: false, mirror: false })),
+    .default(() => ({ inject: false, mirror: false, machines: {} })),
 })
 
 const envRecordSchema = z.record(z.string(), z.string())

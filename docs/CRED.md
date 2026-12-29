@@ -57,6 +57,7 @@ files keep working.
 | `cred.mobile.showSeconds` | `60` | Seconds the phone page shows values before it clears them. |
 | `cred.env.inject` | `false` | Entries with an `apex:env` field become variables in the agent's shell commands. Turn it on with `cred.env.inject: true`. Inert without `cred.kdbx.enabled`. |
 | `cred.env.mirror` | `false` | Copy those entries to OpenCode's plain-text `env_secret` table. Read [the warning](#mirror-with-opencodes-env_secret-table) first. |
+| `cred.env.machines` | `{}` | Machines, by name, that may receive these variables in commands run on them: `{ "gpu": ["NAME"] }`, or `"*"` for all. Global config only. See [Other machines](#other-machines). |
 
 All keys and texts: [CONFIG.md](CONFIG.md#all-settings). `extras.credentialUse` and `cred.mobile.allowTyped` are retired:
 they are accepted so old configs load, and do nothing except log a warning.
@@ -76,6 +77,7 @@ they are accepted so old configs load, and do nothing except log a warning.
 - **Proxies cover HTTP credentials only** (bearer, basic, api-key). SSH, database and other credentials have no proxy.
 - **Shell variables are plain text while a command runs**: in its environment (`env`, `/proc`) and in OpenCode's raw shell
   output file. The model only gets the redacted result.
+- **OpenCode's own `experimental.env_secrets` flag** puts the values of its secret table into every shell command, the ones on other machines too. apex does not control that table. With `cred.env.mirror` on, the apex entries with `apex:env` are in it.
 - **The mirror writes secrets in plain text** into OpenCode's database.
 - **YubiKey challenge-response is not supported.** Use a password, with or without a key file.
 - **No remembered approvals** for reveal, show, remove and proxy writes. Each one asks again.
@@ -205,7 +207,7 @@ An entry names an environment variable with a plain (not protected) custom field
 entry's first secret: its password, else `value`, else its first protected custom field. The entry's kind does not matter.
 
 With `cred.env.inject: true` (**off** by default; needs `cred.kdbx.enabled`), every such entry goes into the environment of the **agent's shell
-commands**. The prompt gets only the names, in an `<env-secrets>` block; the model never sees a value, and what a command
+commands on this computer** (commands on another machine: see [Other machines](#other-machines)). The prompt gets only the names, in an `<env-secrets>` block; the model never sees a value, and what a command
 prints comes back as a `[SECRET:…]` marker.
 
 - Only the agent's commands get them. Your terminal, automations and other plugins get nothing. Plan checks (`plan.checks`)
@@ -219,6 +221,27 @@ prints comes back as a `[SECRET:…]` marker.
   entries name the same variable, the first by title wins.
 - Every injected value is hidden by the redactor (with its encoded forms) before it enters an environment. With
   [redact.source.enabled](REDACT.md#redaction-at-the-source) the stored result is clean as well.
+
+### Other machines
+
+A command can run on another machine: its `workdir` names one (`gpu:~/work`), or you moved the session there with the `cd` tool. OpenCode gives such a command its own environment, not this computer's. apex sends a stored variable to another machine only when you list that machine:
+
+```jsonc
+{
+  "cred": {
+    "env": {
+      "machines": { "gpu": ["GITHUB_TOKEN"], "build1": "*" }
+    }
+  }
+}
+```
+
+- The name is the machine's name as the path writes it (`gpu:`). Listed with names: only those variables reach its commands. Listed with `"*"`: every variable does. Not listed: none.
+- A session moved with `cd` has no workdir, and apex cannot read the machine's name from it. Its commands get nothing, even for a machine you listed.
+- The same command started on two machines at once is not told apart: apex cannot tell which one runs it, so neither gets the variables.
+- A command whose text mentions a variable it did not get (`$NAME` or `${NAME}`) gets one line in its result, for example `apex: GITHUB_TOKEN is not set on gpu: apex does not send stored secrets to other machines. The person can allow it with cred.env.machines.` That line has names only, never a value.
+- **Whoever controls that machine can read the variables you list for it.** Its commands run as your user there, and the values sit in their environment as plain text. List only machines you control.
+- Only the global config counts, as for the rest of `cred`: a repository cannot list a machine.
 
 ## Mirror with OpenCode's env_secret table
 

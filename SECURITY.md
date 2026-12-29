@@ -57,6 +57,6 @@ apex reads `~/.claude/projects/*/memory` only to import memories (read only), an
 
 - Keep `modules.redact` and `modules.guard` on, and set `projectConfig.trust: "ask"` (the default is `always`).
 - Consider `redact.source.enabled: true`, so stored history holds markers instead of secrets (off by default).
-- Put `cred.kdbx.enabled` and a strong master password on a machine you control; do not turn on `cred.env.mirror`.
+- Put `cred.kdbx.enabled` and a strong master password on a machine you control; do not turn on `cred.env.mirror`. List a machine in `cred.env.machines` only if you control it: its commands can read the variables you list for it.
 - Give `events.tools.allow` the shortest list that works, and set a time limit on public URLs.
 - Sensitive keys count only from your global config or personal file. Keep those files private.

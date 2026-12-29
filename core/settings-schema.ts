@@ -56,6 +56,7 @@ const DESCRIPTIONS: Record<string, string> = {
   "cred.mobile.allowTyped": "Retired and ignored: the phone uses the secure page only.",
   "cred.env.inject": "Entries with an apex:env field become variables in the agent's shell commands; only their names reach the prompt. Needs the KeePassXC file and strict redaction.",
   "cred.env.mirror": "Copies entries with an apex:env field to OpenCode's own env_secret table and back, keeping both in step. Warning: that table stores values as plain text.",
+  "cred.env.machines": "Machines, by name, that may receive these credential variables in their commands: { \"name\": [\"VAR\"] } or \"*\" for all. Empty: none.",
   "extras.credentialUse.enabled": "Retired: apex no longer starts a credential-use server; it manages credentials itself. Setting true or auto only logs a warning.",
   "extras.credentialUse.package": "Retired: apex no longer starts a credential-use server; it manages credentials itself. This setting does nothing.",
   "extras.credentialUse.secretInput": "Retired: apex no longer starts a credential-use server; it manages credentials itself. This setting does nothing.",
