@@ -55,6 +55,7 @@ import {
   type PanelState,
 } from "./live-output-model"
 import { say as sayText, type EN } from "./live-output-text"
+import { onServerEvents } from "./server-events"
 
 const PANEL_ID = "live-output"
 /** The window's store key: the person's Follow button choice, with the config value it was made under. */
@@ -115,7 +116,7 @@ export function attachLiveOutput(ctx: WindowCtx): void {
   let scrolledUp = false
   /** `shell.liveOutput.follow` as the server's last reply said it. */
   let configFollow = true
-  const follow = ctx.GetService("Store").Value<{ base: boolean; follow: boolean } | undefined>(FOLLOW_STORE, undefined)
+  const follow = ctx.GetService("Store").Value<{ base: boolean; follow: boolean } | null>(FOLLOW_STORE, null)
   /** Sessions the panel was opened for, or closed in: the auto-open adds the panel at most once per session. */
   const openedFor = new Set<string>()
   const following = (): boolean => followOn(configFollow, follow.Get())
@@ -281,7 +282,7 @@ export function attachLiveOutput(ctx: WindowCtx): void {
       ...(problem ? [ui.text(problem, { size: 12, weight: "semibold", color: "status-danger" })] : []),
       ui.text(`${ownerLabel(command, locale())} · ${bytesLabel(command.bytes, locale())}`, { ...NOTE, shrink: true }),
       ui.spacer(),
-      ui.button({ text: followLabel(), help: say("followHelp"), label: say("followHelp"), variant: "neutral", size: "small", onPress: toggleFollow }),
+      ui.button({ text: followLabel(), help: say("followHelp"), label: followLabel(), variant: "neutral", size: "small", onPress: toggleFollow }),
       ui.button({ text: say("copy"), help: say("copyHelp"), label: say("copyHelp"), variant: "neutral", size: "small", onPress: () => System.CopyText(copyText(command, buffer)) }),
     ])
     const shownText = drawText(buffer, undefined, locale())
@@ -350,7 +351,7 @@ export function attachLiveOutput(ctx: WindowCtx): void {
 
   // A command of some session started or ended. Refresh the list only for the tree this window shows (by root ID: the
   // event names no directory, and apex-ui events reach every window).
-  Server.OnEvent("rpc.apex-ui.shell.", { server: "*" }).Connect((event) => {
+  onServerEvents(Server, "rpc.apex-ui.shell.").Connect((event) => {
     if (event.type !== LIVE_EVENT) return
     const data = isObj(event.data) && isObj(event.data.data) ? event.data.data : event.data
     if (!isObj(data)) return

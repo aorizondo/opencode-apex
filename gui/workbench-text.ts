@@ -139,7 +139,7 @@ export const EN = {
   "init.part.call": "Voice call",
   "init.part.workbench": "Workbench",
   "init.part.live": "Live output",
-  "init.unavailable": "apex: {name} is unavailable",
+  "init.unavailable": "apex, not available: {name}",
   "init.unavailableBody": "The rest of apex still works. Reload the window to try again.",
 }
 
@@ -269,7 +269,7 @@ export const ES: Record<keyof typeof EN, string> = {
   "init.part.call": "Llamada de voz",
   "init.part.workbench": "Banco de trabajo",
   "init.part.live": "Salida en vivo",
-  "init.unavailable": "apex: {name} no está disponible",
+  "init.unavailable": "apex, no disponible: {name}",
   "init.unavailableBody": "El resto de apex sigue funcionando. Recarga la ventana para reintentar.",
 }
 

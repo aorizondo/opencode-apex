@@ -28,6 +28,7 @@ import { statusRetrySeconds } from "./voice-model"
 import { createDesktopCall, type DesktopCall, type DesktopHost, type ProcLike } from "./call-desktop"
 import { HELPER_HASH, HELPER_SOURCE } from "./call-helper-source"
 import { callingLine, onScreen, sameServers, serverName, chooseTarget, confirmLine, greetingLine, mayCross, menuItems, noticeLine, refusalLine, type Choice, type Destination, type Mode, type ServerView, type Target } from "./call-target-model"
+import { onLocalEvents, onServerEvents } from "./server-events"
 
 type WindowCtx = Parameters<Parameters<typeof plugin.defineWindow>[0]>[0]
 type Obj = Record<string, unknown>
@@ -79,6 +80,11 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
   // What each server says of voice calls (`call.status` on it; no answer: it has no apex), asked again every STATUS_MS and when the list changes.
   const statuses = new Map<string, { at: number; status: CallStatus | null }>()
   const usable = (): boolean => (!!status && status.enabled && status.available) || [...statuses.values()].some((s) => !!s.status && s.status.enabled && s.status.available)
+  /**
+   * Whether to offer a call. In a browser the helper cannot run (`Process` is Desktop only), so only a server that keeps the call in its
+   * daemon (`voice.call.desktop.enabled: false`) can make one. A running call is always drawn, to follow it and hang up.
+   */
+  const offered = (): boolean => calling() || (App.Platform === "web" ? !!status && status.enabled && status.available && status.desktop === false : usable())
   /** The window's own id, for the shortcut: two windows of the app are told apart by it. */
   const windowId = `w${Math.random().toString(36).slice(2, 10)}`
   const desktop: DesktopCall = createDesktopCall(desktopHost(), {
@@ -436,9 +442,9 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
   }
 
   bridge.callActive = calling
-  bridge.callKey = () => `${usable()}:${calling()}:${callSession}:${anywhere}:${App.Locale()}:${modeNow()}:${wanted ?? aboutNow()?.scope ?? ""}:${menuOpen}`
+  bridge.callKey = () => `${offered()}:${calling()}:${callSession}:${anywhere}:${App.Locale()}:${modeNow()}:${wanted ?? aboutNow()?.scope ?? ""}:${menuOpen}`
   bridge.callMode = (sid) => {
-    if (!usable() || sid === "") return null
+    if (!offered() || sid === "") return null
     const items = [
       { id: "session", label: say("modeSession") },
       { id: "butler", label: say("modeGlobal") },
@@ -462,7 +468,7 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
     })
   }
   bridge.callIcon = (sid, dir) => {
-    if (!usable()) return null
+    if (!offered()) return null
     const busyElsewhere = calling() && !anywhere && callSession !== sid
     const active = calling() && !busyElsewhere
     const button = ui.iconButton({
@@ -572,7 +578,7 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
   })
 
   // The plugin says a call started (maybe from the shortcut): look once. Nothing polls while idle.
-  Server.OnEvent("rpc.apex-ui.call.changed", { server: "*" }).Connect(() => {
+  onServerEvents(Server, "rpc.apex-ui.call.changed").Connect(() => {
     if (usable() && !calling()) void adopt()
   })
   onLanguage(App, () => changed.Fire())
@@ -600,14 +606,14 @@ export function attachCall(ctx: WindowCtx, bridge: CallBridge): void {
   beat()
 
   const payloadOf = (data: unknown): Obj => (isObj(data) && isObj(data.data) && ("nonce" in data.data || "sessionID" in data.data) ? data.data : isObj(data) ? data : {})
-  Server.OnEvent("rpc.apex-ui.call.shortcut", { server: "local" }).Connect((event) => {
+  onLocalEvents(Server, "rpc.apex-ui.call.shortcut")?.Connect((event) => {
     const data = payloadOf(event.data)
     if (data.window !== windowId || typeof data.nonce !== "string") return
     // Answered at once: apex then knows this window takes the press.
     noteRoute({ ack: data.nonce })
     void startFrom(undefined)
   })
-  Server.OnEvent("rpc.apex-ui.call.session-done", { server: "*" }).Connect((event) => {
+  onServerEvents(Server, "rpc.apex-ui.call.session-done").Connect((event) => {
     const data = payloadOf(event.data)
     const title = typeof data.title === "string" ? data.title.replace(/\s+/g, " ").trim() : ""
     Toast.Info(say("sessionDone"), title.slice(0, 120))

@@ -195,8 +195,9 @@ export function newestOf(commands: readonly LiveCommand[]): string | undefined {
  * Whether following is on. The config's value (`shell.liveOutput.follow`) unless the person changed it in the panel while
  * the config had this same value: a later change in the settings wins.
  */
-export function followOn(config: boolean, stored: { base: boolean; follow: boolean } | undefined): boolean {
-  return stored !== undefined && stored.base === config ? stored.follow : config
+export function followOn(config: boolean, stored: { base: boolean; follow: boolean } | null | undefined): boolean {
+  // The host's store gives `null` for a value never set, whatever default it was given (OpenCode 2.6.7, seen in OpenCode Web).
+  return stored && typeof stored === "object" && stored.base === config && typeof stored.follow === "boolean" ? stored.follow : config
 }
 
 /** A hand pick that is not the newest command pauses following; picking the newest one resumes it. */

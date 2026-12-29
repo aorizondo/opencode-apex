@@ -75,7 +75,8 @@ console.log("follow")
 {
   const rows = M.commandsOf({ commands: [{ id: "a", command: "a", sessionID: "s", own: true, status: "exited", started: 1000, exit: 0, ended: 2000, bytes: 1 }, { id: "b", command: "b", sessionID: "s", own: true, status: "running", started: 3000, bytes: 1 }] })
   check("the newest is the last one started", M.newestOf(rows) === "b" && M.newestOf([]) === undefined)
-  check("following: the config value, or the person's choice made under that same value", M.followOn(true, undefined) === true && M.followOn(false, undefined) === false && M.followOn(true, { base: true, follow: false }) === false && M.followOn(true, { base: false, follow: false }) === true)
+  check("following: a store that was never set gives null, not undefined (the panel stopped drawing in 2.4.43)", M.followOn(true, null) === true && M.followOn(false, null) === false && M.followOn(true, {} as never) === true)
+check("following: the config value, or the person's choice made under that same value", M.followOn(true, undefined) === true && M.followOn(false, undefined) === false && M.followOn(true, { base: true, follow: false }) === false && M.followOn(true, { base: false, follow: false }) === true)
   check("a hand pick of an older command pauses; the newest resumes", M.pausedByPick(rows, "a") === true && M.pausedByPick(rows, "b") === false)
   const fresh = [...rows, { ...rows[1]!, id: "c", started: 5000, command: "c" }]
   check("following: a command that starts becomes the one shown", M.shownAfterList({ commands: fresh, picked: "a", known: ["a", "b"], follow: true, paused: false }) === "c")
