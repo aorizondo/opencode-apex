@@ -238,7 +238,7 @@ A command can run on another machine: its `workdir` names one (`gpu:~/work`), or
 
 - The name is the machine's name as the path writes it (`gpu:`). Listed with names: only those variables reach its commands. Listed with `"*"`: every variable does. Not listed: none.
 - A session moved with `cd` has no workdir, and apex cannot read the machine's name from it. Its commands get nothing, even for a machine you listed.
-- The same command started on two machines at once is not told apart: apex cannot tell which one runs it, so neither gets the variables.
+- Only the exact call the agent made counts: the same command text on another machine, or typed by you, gets nothing.
 - A command whose text mentions a variable it did not get (`$NAME` or `${NAME}`) gets one line in its result, for example `apex: GITHUB_TOKEN is not set on gpu: apex does not send stored secrets to other machines. The person can allow it with cred.env.machines.` That line has names only, never a value.
 - **Whoever controls that machine can read the variables you list for it.** Its commands run as your user there, and the values sit in their environment as plain text. List only machines you control.
 - Only the global config counts, as for the rest of `cred`: a repository cannot list a machine.

@@ -286,6 +286,8 @@ export function setupLiveOutput(ctx: Context): () => void {
         run: () => {
           // With the panel open, the command closes it.
           if (ctx.ui.panel.current()?.name === PANEL) return ctx.ui.panel.close()
+          // Opened by hand: it takes the focus, also when an earlier auto-open never mounted.
+          autoOpening = false
           if (ctx.ui.router.current().type !== "session" || !ctx.ui.panel.open(PANEL)) ctx.ui.toast.show({ message: say("openSessionFirst"), variant: "info" })
         },
       },

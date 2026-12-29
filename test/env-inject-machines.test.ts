@@ -109,7 +109,7 @@ async function hookRun(machines: Record<string, "*" | readonly string[]>, workdi
   })))
   const input = workdir === undefined ? { command } : { command, workdir }
   await Effect.runPromise(hooks["tool.execute.before"]({ tool: "shell", id: "call-1", input }))
-  const invocation = { command, env: { ...env } as Record<string, string | undefined> }
+  const invocation = { command, cwd: workdir ?? "/home/me/x", env: { ...env } as Record<string, string | undefined> }
   await Effect.runPromise(hooks["shell.create.before"](invocation))
   const after = { tool: "shell", id: "call-1", status: "completed", result: { content: "ok" } } as any
   await Effect.runPromise(hooks["tool.execute.after"](after))
@@ -138,12 +138,15 @@ console.log("through the hooks")
 console.log("pairing: a command takes the record of the call that started it")
 {
   const pure = I.pairCall
-  check("no candidate: not the agent's call", pure([], "x", LOCAL) === undefined)
-  check("a local:~/x record is not a remote call", pure([{ command: "x", workdir: "local:~/x" }], "x", REMOTE) === undefined)
-  check("this computer takes the first record that names no other machine", JSON.stringify(pure([{ command: "x", workdir: "gpu:~/x" }, { command: "x", workdir: undefined }], "x", LOCAL)?.indexes) === "[1]")
-  check("same target twice: the first record", JSON.stringify(pure([{ command: "x", workdir: "gpu:~/x" }, { command: "x", workdir: "gpu:~/y" }], "x", REMOTE)?.indexes) === "[0]")
-  const mixed = pure([{ command: "x", workdir: "gpu:~/x" }, { command: "x", workdir: "build2:~/x" }], "x", REMOTE)
-  check("two machines pending: ambiguous, every candidate taken, unknown target", JSON.stringify(mixed?.indexes) === "[0,1]" && mixed?.target.kind === "unknown", mixed)
+  check("no candidate: not the agent's call", pure([], "x", LOCAL, "/home/me/x") === undefined)
+  check("a local:~/x record is not a remote call", pure([{ command: "x", workdir: "local:~/x" }], "x", REMOTE, "local:~/x") === undefined)
+  check("this computer takes the first record that names no other machine", JSON.stringify(pure([{ command: "x", workdir: "gpu:~/x" }, { command: "x", workdir: undefined }], "x", LOCAL, "/home/me/x")?.index) === "1")
+  const two = [{ command: "x", workdir: "gpu:~/x" }, { command: "x", workdir: "build2:~/x" }]
+  check("two machines pending: the command takes the call with its own directory", JSON.stringify([pure(two, "x", REMOTE, "build2:~/x"), pure(two, "x", REMOTE, "gpu:~/x")].map((p) => [p?.index, (p?.target as any)?.name])) === '[[1,"build2"],[0,"gpu"]]')
+  check("a remote command with another directory takes no machine's record", pure([{ command: "x", workdir: "gpu:~/x" }], "x", REMOTE, "/home/me/x") === undefined)
+  check("no directory given: no machine's record", pure([{ command: "x", workdir: "gpu:~/x" }], "x", REMOTE, undefined) === undefined)
+  const cd = pure([{ command: "x", workdir: "gpu:~/x" }, { command: "x", workdir: undefined }], "x", REMOTE, "/home/me/x")
+  check("a session moved with cd takes its own record, machine unknown", cd?.index === 1 && cd.target.kind === "unknown", cd)
 }
 
 async function session(machines: Record<string, "*" | readonly string[]>) {
@@ -159,8 +162,8 @@ async function session(machines: Record<string, "*" | readonly string[]>) {
   return {
     started: (id: string, command: string, workdir?: string) =>
       Effect.runPromise(hooks["tool.execute.before"]({ tool: "shell", id, input: workdir === undefined ? { command } : { command, workdir } })),
-    start: async (command: string, env: Record<string, string | undefined>) => {
-      const invocation = { command, env: { ...env } as Record<string, string | undefined> }
+    start: async (command: string, env: Record<string, string | undefined>, cwd = "/home/me/x") => {
+      const invocation = { command, cwd, env: { ...env } as Record<string, string | undefined> }
       await Effect.runPromise(hooks["shell.create.before"](invocation))
       return invocation.env
     },
@@ -172,23 +175,26 @@ async function session(machines: Record<string, "*" | readonly string[]>) {
   }
 }
 
-console.log("same command on gpu (*) and build2 (not listed)")
-{
-  const a = await session({ gpu: "*" })
-  await a.started("g1", "echo $SVC_TOKEN", "gpu:~/x")
-  await a.started("b1", "echo $SVC_TOKEN", "build2:~/x")
-  const ga = await a.start("echo $SVC_TOKEN", REMOTE)
-  const ba = await a.start("echo $SVC_TOKEN", REMOTE)
-  check("gpu first, build2 second: nothing reaches either", ga.SVC_TOKEN === undefined && ba.SVC_TOKEN === undefined, [ga, ba])
-  check("the call that ran remotely is told, by name, that the variable is not set on another machine", (await a.finish("g1")).includes("SVC_TOKEN is not set on another machine"))
+console.log("same command on gpu (*) and build2 (not listed), every order")
+for (const calls of [["g1", "b1"], ["b1", "g1"]]) for (const starts of [["gpu:~/x", "build2:~/x"], ["build2:~/x", "gpu:~/x"]]) {
+  const s = await session({ gpu: "*" })
+  for (const id of calls) await s.started(id, "echo $SVC_TOKEN", id === "g1" ? "gpu:~/x" : "build2:~/x")
+  const got: Record<string, Record<string, string | undefined>> = {}
+  for (const cwd of starts) got[cwd] = await s.start("echo $SVC_TOKEN", REMOTE, cwd)
+  const label = `calls ${calls.join(",")}, starts ${starts.join(",")}`
+  check(`${label}: build2 gets nothing`, got["build2:~/x"]!.SVC_TOKEN === undefined, got)
+  check(`${label}: gpu gets its variable`, got["gpu:~/x"]!.SVC_TOKEN === "value-svc-0001", got)
+  check(`${label}: only the build2 call is told`, (await s.finish("b1")).includes("SVC_TOKEN is not set on build2") && (await s.finish("g1")) === "ok")
+}
 
-  const b = await session({ gpu: "*" })
-  await b.started("b1", "echo $SVC_TOKEN", "build2:~/x")
-  await b.started("g1", "echo $SVC_TOKEN", "gpu:~/x")
-  const bb = await b.start("echo $SVC_TOKEN", REMOTE)
-  const bg = await b.start("echo $SVC_TOKEN", REMOTE)
-  check("build2 first, gpu second: build2 gets nothing", bb.SVC_TOKEN === undefined, bb)
-  check("and gpu gets nothing either: the command could not be told apart", bg.SVC_TOKEN === undefined, bg)
+console.log("a command the agent did not start, with the text of a waiting call to a listed machine")
+{
+  const s = await session({ gpu: "*" })
+  await s.started("g1", "deploy.sh $SVC_TOKEN", "gpu:~/x")
+  const typed = await s.start("deploy.sh $SVC_TOKEN", REMOTE, "/srv/lab")
+  check("typed by the person in a session on another machine: nothing", typed.SVC_TOKEN === undefined, typed)
+  const mine = await s.start("deploy.sh $SVC_TOKEN", REMOTE, "gpu:~/x")
+  check("the waiting call still gets its variable afterwards", mine.SVC_TOKEN === "value-svc-0001", mine)
 }
 
 console.log("same command local and on gpu (not listed), both orders")
@@ -197,7 +203,7 @@ console.log("same command local and on gpu (not listed), both orders")
   await a.started("l1", "echo $SVC_TOKEN $OTHER_TOKEN")
   await a.started("g1", "echo $SVC_TOKEN $OTHER_TOKEN", "gpu:~/x")
   const la = await a.start("echo $SVC_TOKEN $OTHER_TOKEN", LOCAL)
-  const ga = await a.start("echo $SVC_TOKEN $OTHER_TOKEN", REMOTE)
+  const ga = await a.start("echo $SVC_TOKEN $OTHER_TOKEN", REMOTE, "gpu:~/x")
   check("local first: the local command gets everything", la.SVC_TOKEN === "value-svc-0001" && la.OTHER_TOKEN === "value-other-0002", la)
   check("local first: gpu gets nothing", ga.SVC_TOKEN === undefined && ga.OTHER_TOKEN === undefined, ga)
 
@@ -205,7 +211,7 @@ console.log("same command local and on gpu (not listed), both orders")
   await b.started("g1", "echo $SVC_TOKEN $OTHER_TOKEN", "gpu:~/x")
   await b.started("l1", "echo $SVC_TOKEN $OTHER_TOKEN")
   const lb = await b.start("echo $SVC_TOKEN $OTHER_TOKEN", LOCAL)
-  const gb = await b.start("echo $SVC_TOKEN $OTHER_TOKEN", REMOTE)
+  const gb = await b.start("echo $SVC_TOKEN $OTHER_TOKEN", REMOTE, "gpu:~/x")
   check("gpu first: the local command still gets everything", lb.SVC_TOKEN === "value-svc-0001" && lb.OTHER_TOKEN === "value-other-0002", lb)
   check("gpu first: gpu gets nothing", gb.SVC_TOKEN === undefined && gb.OTHER_TOKEN === undefined, gb)
 }
@@ -215,8 +221,8 @@ console.log("two calls to the same listed machine")
   const s = await session({ gpu: ["SVC_TOKEN"] })
   await s.started("g1", "echo $SVC_TOKEN $OTHER_TOKEN", "gpu:~/x")
   await s.started("g2", "echo $SVC_TOKEN $OTHER_TOKEN", "gpu:~/y")
-  const first = await s.start("echo $SVC_TOKEN $OTHER_TOKEN", REMOTE)
-  const second = await s.start("echo $SVC_TOKEN $OTHER_TOKEN", REMOTE)
+  const first = await s.start("echo $SVC_TOKEN $OTHER_TOKEN", REMOTE, "gpu:~/x")
+  const second = await s.start("echo $SVC_TOKEN $OTHER_TOKEN", REMOTE, "gpu:~/y")
   check("both get the listed name, and not the other", first.SVC_TOKEN === "value-svc-0001" && second.SVC_TOKEN === "value-svc-0001" && first.OTHER_TOKEN === undefined && second.OTHER_TOKEN === undefined, [first, second])
   check("the note of a call names only the variable it did not get", (await s.finish("g1")).includes("apex: OTHER_TOKEN is not set on gpu") && !(await s.finish("g2")).includes("value-"))
 }
