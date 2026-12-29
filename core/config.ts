@@ -775,11 +775,13 @@ const shellConfigSchema = z.object({
   unbuffer: z.boolean().default(true),
   liveOutput: z
     .object({
-      // The Desktop window and the TUI open the Live output view when a command of the session you are looking at starts.
-      // On by default since 2.5.0-beta.1.
+      // The Desktop window and the TUI bring up the Live output view when a command of the session you are looking at starts.
+      // On by default since 2.5.0-beta.1. It never covers another panel.
       autoOpen: z.boolean().default(true),
+      // On by default. While the panel is on screen, a command that starts becomes the one it shows; off: the picked one stays.
+      follow: z.boolean().default(true),
     })
-    .default(() => ({ autoOpen: true })),
+    .default(() => ({ autoOpen: true, follow: true })),
 })
 
 // Memory sync (memory-sync.ts, docs/MEMORY-SYNC.md): keeps the wiki in a git repo the person chooses.

@@ -9,7 +9,8 @@ On by default. Nothing to install.
 | What | Key | Default |
 | --- | --- | --- |
 | The panel and its RPC | `modules.ui` | on |
-| The panel opens by itself when a command starts | `shell.liveOutput.autoOpen` | `true` |
+| The panel is added by itself when a command starts (never over another panel) | `shell.liveOutput.autoOpen` | `true` |
+| While the panel is on screen, the newest command is the one it shows | `shell.liveOutput.follow` | `true` |
 | Programs flush their output sooner | `shell.unbuffer` | `true` |
 
 The panel does not need `workbench.enabled`. Set the keys in the apex options of `opencode.json` or on the Desktop settings page (Live output group). A repository file may set them too: they weaken nothing.
@@ -26,14 +27,15 @@ Keep the panel, but open it only when you ask:
 
 Then, in a session that runs a long command:
 
-- **Desktop:** run the command "apex: open live output", or open **Live output** from the panel launcher. Pick a command in the list at the top (yours, or a subagent's, such as `explore · running 12s · $ make`). The output follows by itself and stops when you scroll up. **Copy** puts the command and its output on the clipboard.
-- **TUI:** type `/apex-live-output` (the same command closes the panel). `←`/`→` (or `h`/`l`) pick a command, `c` copies, `r` reloads the list, `f` is fullscreen, `Esc` closes.
+- **Desktop:** with `autoOpen` the panel comes up once per session. With the side region closed it opens on screen (in a narrow window, in the background, so the view does not switch). With the region open and another panel on screen, it is added as a background tab if it is not listed yet. It never takes the keyboard, never replaces another panel, and is not added again for that session after you close it. Otherwise run the command "apex: open live output", or open **Live output** from the panel launcher. Pick a command in the list at the top (yours, or a subagent's, such as `explore · running 12s · $ make`). With **Follow newest** on (the default), a command that starts becomes the one shown; picking an older command pauses it, and scrolling up pauses it until you are back at the bottom. The button in the panel stops a running follow, and when it is paused or off it resumes at the newest running command. The button's choice is stored in the window, not in `opencode.json`; a change of `shell.liveOutput.follow` in the settings wins over it. **Copy** puts the command and its output on the clipboard.
+- **TUI:** type `/apex-live-output` (the same command closes the panel). `←`/`→` (or `h`/`l`) pick a command, `c` copies, `r` reloads the list, `t` turns Follow newest on or off, `f` is fullscreen, `Esc` closes. With `autoOpen` the panel is added only when no other panel is open, without taking the focus; the TUI cannot add a tab in the background, so it does not replace another panel.
 
 ## Options
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `shell.liveOutput.autoOpen` | `true` | Open the panel on a new command in the session on screen (or one of its subagents). |
+| `shell.liveOutput.autoOpen` | `true` | Add the panel on a new command in the session on screen (or one of its subagents), without taking the focus or the selection. |
+| `shell.liveOutput.follow` | `true` | While the panel is on screen, a command that starts becomes the one it shows. Off: the command you picked stays. |
 | `shell.unbuffer` | `true` | Add `PYTHONUNBUFFERED=1` and `GIT_FLUSH=1` to every shell command OpenCode starts. |
 
 All keys: [CONFIG.md](CONFIG.md#all-settings).
@@ -47,7 +49,9 @@ All keys: [CONFIG.md](CONFIG.md#all-settings).
 - Only complete lines leave the server, and all of them go through apex's strict redactor, even with `modules.redact` off. If no redactor exists at all, nothing is returned (`code: "no-redactor"`).
 - The client never sends a path. It names a command by id (`sh_…`), and apex only knows commands OpenCode reported for this project's sessions. Each read checks the output file again (inside OpenCode's `shell` data folder, a regular file, no link, same session tree).
 - `shell.unbuffer` never changes a variable that is already set, and a command's own inline assignment wins. It does not help C programs that buffer in libc (`grep`, `sed`, `awk`, most coreutils): run them as `stdbuf -oL grep …`, or use their flag (`grep --line-buffered`, `sed -u`). Node, Go, Rust and Java already write as they go.
-- The Desktop and TUI panels are typechecked and their logic is tested, but nobody has checked them by eye in a real window.
+- The Desktop and TUI panels are typechecked and their logic is tested (`test/wb-live-output-model.test.ts`), but nobody has checked them by eye in a real window. The Desktop focus fault (the panel took the keyboard and switched the command on every start) was reported by a person in 2.4.42; the fix is not yet checked on screen.
+- Desktop scroll pausing uses the scroll position of the output (`onScroll`, `fy` and `maxY`); if the host does not report it in a window, following simply does not pause on scroll. The TUI does not pause on scroll (its `stickyScroll` only keeps the bottom).
+- The auto-open in Desktop opens the panel with `Layout.OpenPanel` and no `background` when the side region was closed (the panel is then the one on screen), and with `background: true` in a narrow window or when another panel is open (the host documents `background` as "opens the tab without selecting it"). Whether the keyboard stays in the composer is the host's behaviour and is not checked.
 
 ## Reference: the RPC
 
@@ -55,11 +59,11 @@ All keys: [CONFIG.md](CONFIG.md#all-settings).
 
 | Method | Input | Reply |
 | --- | --- | --- |
-| `shell.list` | `{ sessionID }` | `{ rootID, now, commands: [{ id, command, sessionID, agent, own, status, started, ended?, exit?, bytes }] }` |
+| `shell.list` | `{ sessionID }` | `{ rootID, now, follow, commands: [{ id, command, sessionID, agent, own, status, started, ended?, exit?, bytes }] }` |
 | `shell.read` | `{ sessionID, id, offset? }` | `{ text, partial, next, size, from, skipped, done, status, exit? }` |
 
 `shell.read`: with no `offset` it starts near the end. `text` is complete lines to append, `partial` is the unfinished progress line (it replaces the previous one), continue from `next`. `done` is true when the command ended and everything was delivered. If `next` equals the offset while `size` is larger, a line is still being written: wait.
 
-Event `shell.live` `{ rootID, sessionID, id, change: "started" | "ended", autoOpen }`: ids only.
+Event `shell.live` `{ rootID, sessionID, id, change: "started" | "ended", autoOpen, follow }`: ids only. `follow` is `shell.liveOutput.follow`.
 
 The list comes from OpenCode's `shell.created`, `shell.exited` and `shell.deleted` events (nothing polls while nobody looks) plus `GET /api/shell` when the list is asked.

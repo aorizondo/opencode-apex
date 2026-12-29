@@ -11,7 +11,12 @@
  *   - `apex-ui/shell.read` gives the picked command's output from a byte offset; it is asked once a second while the
  *     command runs AND the panel is drawn (a hidden panel stops asking after IDLE_STOP_SECONDS; drawing it again restarts).
  *   - The output scrolls on its own (`stickBottom`) until you scroll up; Copy puts the command and its output on the clipboard.
- *   - `shell.liveOutput.autoOpen` (default off): a command that starts in the session you look at opens this panel.
+ *   - `shell.liveOutput.autoOpen` (default off): a command that starts in the session you look at adds this panel in the
+ *     on screen when the side region is closed (a narrow window: in the background), or in the background when the region is
+ *     open and its tab is not listed. It never replaces another panel; once per session.
+ *   - `shell.liveOutput.follow` (default on) and the panel's «Follow newest» button: while the panel is on screen, a command
+ *     that starts becomes the one shown. Picking an older command pauses it; the button's choice stays in this window.
+ *     Scrolling up pauses it too, until the output is back at the bottom.
  *   - It does not depend on `workbench.enabled`. It needs `modules.ui`, as the plan panel and the credential dialogs do.
  *   - A command («apex: open live output») opens the panel. The model is not asked.
  *
@@ -24,9 +29,16 @@ import { onLanguage } from "./language"
 import ui from "@opencode/ui"
 import { RPC_ID } from "./cred-types"
 import {
+  AUTO_OPEN_OPTIONS,
   IDLE_STOP_SECONDS,
   READ_EVERY_SECONDS,
   applyRead,
+  autoOpenDue,
+  followOn,
+  followPress,
+  pickState,
+  readingAfterScroll,
+  resumeTarget,
   bytesLabel,
   commandLine,
   commandsOf,
@@ -35,15 +47,18 @@ import {
   emptyBuffer,
   opensView,
   ownerLabel,
-  pickCommand,
   problemLabel,
+  shownAfterList,
   shouldRead,
   type LiveBuffer,
   type LiveCommand,
+  type PanelState,
 } from "./live-output-model"
 import { say as sayText, type EN } from "./live-output-text"
 
 const PANEL_ID = "live-output"
+/** The window's store key: the person's Follow button choice, with the config value it was made under. */
+const FOLLOW_STORE = "apex.live-output.follow"
 const LIVE_EVENT = "rpc.apex-ui.shell.live"
 const NOTE = { size: 12, color: "text-weak" } as const
 
@@ -92,6 +107,18 @@ export function attachLiveOutput(ctx: WindowCtx): void {
   const buffers = new Map<string, LiveBuffer>()
   let reading = false
   let lastDrawn = 0
+  /** The commands the view has already seen in its session: a command not among them is new. */
+  let known: string[] = []
+  /** A hand pick of a command that is not the newest: following waits until the newest is picked again. */
+  let paused = false
+  /** The output is scrolled up: a new command does not move the view until the person is back at the bottom. */
+  let scrolledUp = false
+  /** `shell.liveOutput.follow` as the server's last reply said it. */
+  let configFollow = true
+  const follow = ctx.GetService("Store").Value<{ base: boolean; follow: boolean } | undefined>(FOLLOW_STORE, undefined)
+  /** Sessions the panel was opened for, or closed in: the auto-open adds the panel at most once per session. */
+  const openedFor = new Set<string>()
+  const following = (): boolean => followOn(configFollow, follow.Get())
 
   function where(): { server: string; directory: string } | undefined {
     const route = App.Route()
@@ -128,9 +155,10 @@ export function attachLiveOutput(ctx: WindowCtx): void {
     }
     listError = ""
     commands = commandsOf(out)
+    configFollow = typeof out.follow === "boolean" ? out.follow : configFollow
     rootID = typeof out.rootID === "string" ? out.rootID : undefined
     serverNow = typeof out.now === "number" ? out.now : serverNow
-    picked = pickCommand(commands, picked)
+    settle()
     changed.Fire()
     ensureReading()
   }
@@ -173,7 +201,43 @@ export function attachLiveOutput(ctx: WindowCtx): void {
     if (!reading) void readLoop()
   }
 
+  /** Shows a command. A different one ends a scroll-up: the new view starts at its bottom. */
+  function show(id: string | undefined): void {
+    if (id !== picked) scrolledUp = false
+    picked = id
+  }
+
+  /** Picks the command to show from the list: the newest new one while following (and not paused, not scrolled up). */
+  function settle(): void {
+    show(shownAfterList({ commands, picked, known, follow: following(), paused: paused || scrolledUp }))
+    if (!scrolledUp) known = commands.map((item) => item.id)
+  }
+
+  /** Wheel or trackpad scroll of the output: scrolled up pauses following; back at the bottom it settles again. */
+  function scrolled(event: { fy?: number; maxY?: number }): void {
+    const up = readingAfterScroll(scrolledUp, event)
+    if (up === scrolledUp) return
+    scrolledUp = up
+    if (!up) settle()
+    changed.Fire()
+    ensureReading()
+  }
+
+  /** The Follow button: see followPress (a pause resumes at the newest running command; a press while following stops it). */
+  function toggleFollow(): void {
+    const press = followPress({ following: following(), paused })
+    if (press.storeChoice) follow.Set({ base: configFollow, follow: press.follow })
+    paused = press.paused
+    scrolledUp = false
+    if (press.jump) show(resumeTarget(commands) ?? picked)
+    changed.Fire()
+    ensureReading()
+  }
+
   function pick(id: string): void {
+    const state = pickState(commands, id)
+    paused = state.paused
+    scrolledUp = state.scrolledUp
     picked = id
     // A read that failed earlier is tried again on a new pick.
     const buffer = buffers.get(id)
@@ -186,6 +250,11 @@ export function attachLiveOutput(ctx: WindowCtx): void {
   }
 
   // --- Drawing ---------------------------------------------------------------------------------------
+
+  function followLabel(): string {
+    if (!following()) return say("followOff")
+    return paused ? say("followPaused") : say("follow")
+  }
 
   function body(height: number): ReturnType<typeof ui.col> {
     const sessionID = routedSession()
@@ -212,10 +281,11 @@ export function attachLiveOutput(ctx: WindowCtx): void {
       ...(problem ? [ui.text(problem, { size: 12, weight: "semibold", color: "status-danger" })] : []),
       ui.text(`${ownerLabel(command, locale())} · ${bytesLabel(command.bytes, locale())}`, { ...NOTE, shrink: true }),
       ui.spacer(),
+      ui.button({ text: followLabel(), help: say("followHelp"), label: say("followHelp"), variant: "neutral", size: "small", onPress: toggleFollow }),
       ui.button({ text: say("copy"), help: say("copyHelp"), label: say("copyHelp"), variant: "neutral", size: "small", onPress: () => System.CopyText(copyText(command, buffer)) }),
     ])
     const shownText = drawText(buffer, undefined, locale())
-    const output = ui.col({ grow: 1, shrink: true, scrollY: true, stickBottom: true, w: "full", minH: 0, pad: 8 }, [
+    const output = ui.col({ grow: 1, shrink: true, scrollY: true, stickBottom: true, w: "full", minH: 0, pad: 8, onScroll: scrolled }, [
       ui.text(shownText === "" ? (buffer.error ? "" : command.status === "running" ? say("waiting") : say("noOutput")) : shownText, { size: 12, mono: true, selectable: true, color: "text-base" }),
     ])
     return ui.col({ h: height > 0 ? height : "full", gap: 8, px: 12, py: 10, w: "full" }, [
@@ -239,6 +309,10 @@ export function attachLiveOutput(ctx: WindowCtx): void {
         lastDrawn = Date.now()
         if (!reading && picked) ensureReading()
         return view.Memo("apex-live-output", `${locale()}:${props.sessionId}:${changed.Version()}:${props.width}:${props.height}`, () => body(props.height))
+      },
+      onClose: () => {
+        const sid = routedSession()
+        if (sid) openedFor.add(sid)
       },
     }),
     ctx.AddCommand({
@@ -264,8 +338,11 @@ export function attachLiveOutput(ctx: WindowCtx): void {
   App.RouteChanged.Connect(() => {
     loaded = false
     commands = []
-    picked = undefined
+    show(undefined)
     buffers.clear()
+    known = []
+    paused = false
+    scrolledUp = false
     if (routedSession()) void loadList()
   })
   if (routedSession()) void loadList()
@@ -280,9 +357,16 @@ export function attachLiveOutput(ctx: WindowCtx): void {
     void (async () => {
       await loadList()
       const open = opensView(data, rootID)
+      const sid = routedSession()
+      // Once per session, and never while it is on screen (see autoOpenDue): a closed region opens the panel, else a background tab.
+      const mode = open && sid ? autoOpenDue({ state: Layout.PanelState(PANEL_ID, sid) as PanelState, regionOpen: Layout.RegionOpen(sid), narrow: Layout.Narrow(), openedFor: openedFor.has(sid) }) : "none"
+      if (open && sid && mode !== "none") {
+        openedFor.add(sid)
+        show(open.id)
+        paused = false
+        Layout.OpenPanel(PANEL_ID, mode === "open" ? { sessionId: sid } : { ...AUTO_OPEN_OPTIONS, sessionId: sid })
+      }
       if (open) {
-        picked = open.id
-        Layout.OpenPanel(PANEL_ID)
         changed.Fire()
         ensureReading()
       }

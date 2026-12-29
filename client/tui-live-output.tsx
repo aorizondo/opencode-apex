@@ -6,12 +6,15 @@
  * popup opens a shell output dialog. Both belong to one transcript row. This panel is the one place that lists every command
  * of the tree (running or ended in the last 15 minutes) and keeps the one you pick.
  *
- *   - ←/→ (or h/l) previous and next command · c copy · r reload the list · f fullscreen · esc close. The output scrolls by itself
- *     (sticky at the bottom) until you scroll up.
+ *   - ←/→ (or h/l) previous and next command · c copy · r reload the list · t follow · f fullscreen · esc close. The output
+ *     scrolls by itself (sticky at the bottom) until you scroll up.
+ *   - t (Follow newest): while the panel is on screen, a command that starts becomes the one shown. Picking an older command
+ *     pauses it. The choice lasts as long as this panel is mounted (the TUI has no window store).
  *   - The list is read when the panel opens and on each `shell.live` event (a command started or ended). The output is read
  *     once a second while the command runs, and only while the panel is open: the reads belong to the component, which dies
  *     with the panel.
- *   - `shell.liveOutput.autoOpen` (default off): a command that starts in the session you look at opens the panel.
+ *   - `shell.liveOutput.autoOpen` (default off): a command that starts in the session you look at opens the panel, unless another
+ *     panel is open; once per session, and without taking focus.
  *   - Not tied to `workbench.enabled`; needs `modules.ui` (where the `apex-ui` RPC lives), as the plan panel does.
  *
  * The pure part is gui/live-output-model.ts (shared with Desktop). Build: client/build.mjs → dist/tui-live-output.js.
@@ -26,6 +29,11 @@ import { say as sayText, type EN } from "../gui/live-output-text.js"
 import {
   READ_EVERY_SECONDS,
   applyRead,
+  followOn,
+  followPress,
+  pausedByPick,
+  resumeTarget,
+  shownAfterList,
   bytesLabel,
   commandLine,
   commandsOf,
@@ -33,7 +41,6 @@ import {
   drawText,
   emptyBuffer,
   opensView,
-  pickCommand,
   shouldRead,
   statusLabel,
   type LiveBuffer,
@@ -68,6 +75,10 @@ export function setupLiveOutput(ctx: Context): () => void {
 
   /** The command an auto-open asked for; the panel picks it once, then forgets it. */
   let wanted: string | undefined
+  /** Set by the auto-open just before it opens the panel: the mounting panel then does not take the focus. */
+  let autoOpening = false
+  /** Sessions the auto-open opened the panel for: once per session. */
+  const openedFor = new Set<string>()
 
   function LivePanel(props: { sessionID: string; width: number; focused: boolean; focus: () => void; close: () => void; toggleFullscreen: () => void }) {
     const [commands, setCommands] = createSignal<LiveCommand[]>([])
@@ -81,7 +92,9 @@ export function setupLiveOutput(ctx: Context): () => void {
     onCleanup(() => {
       alive = false
     })
-    props.focus()
+    const quiet = autoOpening
+    autoOpening = false
+    if (!quiet) props.focus()
 
     const current = (): LiveCommand | undefined => commands().find((item) => item.id === picked())
     const buffer = (): LiveBuffer => {
@@ -89,6 +102,14 @@ export function setupLiveOutput(ctx: Context): () => void {
       return (id && buffers()[id]) || emptyBuffer(id ?? "")
     }
     const serverNow = () => clock() + skew()
+    // Follow newest: the server's setting (from the list), the person's choice in this panel, and the pause after a hand pick.
+    const [configFollow, setConfigFollow] = createSignal(true)
+    const [choice, setChoice] = createSignal<{ base: boolean; follow: boolean } | undefined>(undefined)
+    const [paused, setPaused] = createSignal(false)
+    const following = (): boolean => followOn(configFollow(), choice())
+    const followLabel = (): string => (!following() ? say("followOff") : paused() ? say("followPaused") : say("follow"))
+    /** The commands the last list showed: a command not among them is new. */
+    let known: string[] = []
 
     const load = async () => {
       const out = await call("shell.list", { sessionID: props.sessionID })
@@ -99,14 +120,16 @@ export function setupLiveOutput(ctx: Context): () => void {
       const list = commandsOf(out)
       setCommands(list)
       if (typeof out.now === "number") setSkew(out.now - Date.now())
+      if (typeof out.follow === "boolean") setConfigFollow(out.follow)
       setPicked((was) => {
         if (wanted !== undefined && list.some((item) => item.id === wanted)) {
           const id = wanted
           wanted = undefined
           return id
         }
-        return pickCommand(list, was)
+        return shownAfterList({ commands: list, picked: was, known, follow: following(), paused: paused() })
       })
+      known = list.map((item) => item.id)
     }
     void load()
 
@@ -156,7 +179,19 @@ export function setupLiveOutput(ctx: Context): () => void {
         const { error: _dropped, ...rest } = all[id] ?? emptyBuffer(id)
         return { ...all, [id]: rest }
       })
+      setPaused(pausedByPick(commands(), id))
       setPicked(id)
+    }
+
+    /** t: see followPress. A pause or a turn on resumes at the newest running command; a press while following stops it. */
+    const toggleFollow = () => {
+      const press = followPress({ following: following(), paused: paused() })
+      if (press.storeChoice) setChoice({ base: configFollow(), follow: press.follow })
+      setPaused(press.paused)
+      if (press.jump) {
+        const id = resumeTarget(commands())
+        if (id) setPicked(id)
+      }
     }
 
     const copy = () => {
@@ -178,6 +213,7 @@ export function setupLiveOutput(ctx: Context): () => void {
         { bind: "l", title: say("keyNext"), run: () => move(1) },
         { bind: "c", title: say("keyCopy"), run: copy },
         { bind: "r", title: say("keyReload"), run: () => void load() },
+        { bind: "t", title: say("keyFollow"), run: toggleFollow },
         { bind: "f", title: say("keyFullscreen"), run: () => props.toggleFullscreen() },
         { bind: "escape", title: say("keyClose"), run: () => props.close() },
       ],
@@ -211,7 +247,7 @@ export function setupLiveOutput(ctx: Context): () => void {
           <Show when={current()}>
             {(command: () => LiveCommand) => (
               <text fg={ctx.theme.text.muted} flexShrink={0}>
-                {`${statusLabel(command(), serverNow(), locale)} · ${bytesLabel(command().bytes, locale)}${buffer().trimmed ? ` · ${say("olderHidden")}` : ""}`}
+                {`${statusLabel(command(), serverNow(), locale)} · ${bytesLabel(command().bytes, locale)} · ${followLabel()}${buffer().trimmed ? ` · ${say("olderHidden")}` : ""}`}
               </text>
             )}
           </Show>
@@ -263,8 +299,14 @@ export function setupLiveOutput(ctx: Context): () => void {
     if (route.type !== "session") return
     const open = opensView((event as { data?: unknown } | undefined)?.data, ctx.data.session.root(route.sessionID))
     if (!open) return
+    const shownPanel = ctx.ui.panel.current()?.name
+    // Our panel on screen: its own load follows the command. Another panel open: never replaced (the TUI cannot add a tab
+    // in the background). Otherwise once per session, without taking the focus.
+    if (shownPanel === PANEL || shownPanel !== undefined || openedFor.has(route.sessionID)) return
+    openedFor.add(route.sessionID)
     wanted = open.id
-    if (ctx.ui.panel.current()?.name !== PANEL) ctx.ui.panel.open(PANEL)
+    autoOpening = true
+    ctx.ui.panel.open(PANEL)
   })
 
   return () => {

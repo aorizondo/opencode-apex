@@ -19,6 +19,8 @@ export interface ShellLiveEvent {
   change: "started" | "ended"
   /** `shell.liveOutput.autoOpen`: the window opens the view when a command of its session starts. */
   autoOpen: boolean
+  /** `shell.liveOutput.follow`: while the view is on screen, a command that starts becomes the one it shows. */
+  follow: boolean
 }
 
 const FACTS_TTL_MS = 30_000
@@ -27,6 +29,7 @@ const FACTS_CAP = 500
 export interface ShellLiveOptions {
   directory: string
   autoOpen: () => boolean
+  follow: () => boolean
   /** Tests give their own; live code uses the apex redactor. */
   redact?: (text: string) => string | undefined
 }
@@ -65,6 +68,7 @@ export function createShellLive(ctx: Plugin.Context, options: ShellLiveOptions) 
       return reply && reply.status < 300 && Array.isArray(data) ? (data as ShellInfoLike[]) : []
     },
     redact: options.redact ?? ((text) => outboundRedact?.(text)),
+    follow: options.follow,
   })
 
   return {
@@ -79,7 +83,7 @@ export function createShellLive(ctx: Plugin.Context, options: ShellLiveOptions) 
         if (!applied?.rec.sessionID) return
         const owner = await session(applied.rec.sessionID)
         if (!owner) return
-        emit({ rootID: owner.rootID, sessionID: applied.rec.sessionID, id: applied.rec.id, change: applied.change, autoOpen: options.autoOpen() })
+        emit({ rootID: owner.rootID, sessionID: applied.rec.sessionID, id: applied.rec.id, change: applied.change, autoOpen: options.autoOpen(), follow: options.follow() })
       } catch {
         // A view must never disturb OpenCode's own event handling.
       }

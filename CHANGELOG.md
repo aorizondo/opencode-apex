@@ -12,6 +12,11 @@ Brings everything of 2.4.42 into the 2.5 line. The 2.5 defaults stay as they are
 - Hex tuning and apex's own dictation are gone (2.4.42): `hexTuning.*`, `voice.stt.*` and `voice.maxSeconds` are retired and do nothing; `docs/HEX.md` is removed.
 - `modules.ui` and `modules.agentRequest` stay on by default, as in 2.5.0-beta.5.
 
+### Live output: it no longer takes the keyboard or switches the command you read
+- **A new command no longer moves you.** The Desktop panel and the TUI page used to take the focus, select their own tab and show the command that just started, even when you were reading another panel or another command. Now with `shell.liveOutput.autoOpen` the panel comes up once per session: on screen when the side region is closed (in a narrow window, in the background), as a background tab when the region is open and our tab is not listed, never over another panel, and not again for that session after you close it in Desktop. The TUI adds it only when no other panel is open, without taking the focus.
+- **Follow newest** (`shell.liveOutput.follow`, on by default): while the panel is on screen, a command that starts becomes the one it shows. Picking an older command pauses it, and scrolling up pauses it until you are back at the bottom. The Desktop panel has a button for it (stored in the window, not in `opencode.json`), and the TUI has the key `t`; the settings change applies unless you changed the button in that window.
+- The shell list and the `shell.live` event carry `follow`. The decisions are pure functions in `gui/live-output-model.ts`, with tests in `test/wb-live-output-model.test.ts`.
+
 ## [2.5.0-beta.5] — 2026-12-26
 
 With everything of 2.4.41: the interface review (languages, texts, narrow windows) and the fix of the settings page that could stop with "failed to render".

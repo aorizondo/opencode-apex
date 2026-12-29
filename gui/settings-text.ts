@@ -497,6 +497,7 @@ export const KEY_TEXT: Readonly<Record<string, readonly [string, string, string]
   "idleCompact.maxSummariesPerDay": ["Summaries per day", "Resúmenes por día", "Modo hold: máximo de resúmenes preparados al día. Cada uno cuesta una llamada al modelo sobre todo el contexto; 0 no prepara ninguno."],
   "shell.unbuffer": ["Show output sooner", "Ver la salida antes", "Añade PYTHONUNBUFFERED y GIT_FLUSH a los comandos para que su salida llegue antes. Una variable que ya tengas fijada manda."],
   "shell.liveOutput.autoOpen": ["Open Live output by itself", "Abrir la salida en vivo sola", "Abre la vista de salida en vivo cuando empieza un comando en la sesión que miras."],
+  "shell.liveOutput.follow": ["Follow the newest command", "Seguir el comando más reciente", "Mientras la salida en vivo está en pantalla, un comando que empieza pasa a ser el que muestra. Desactivado: se queda el que elegiste. El botón del panel lo cambia en esta ventana."],
   "memorySync.repo": ["Memory repository", "Repositorio de la memoria", "Dirección git del repositorio al que se sube tu wiki de memoria para compartirla entre equipos, sin credenciales dentro. Obligatoria para la sincronización."],
   "memorySync.branch": ["Branch", "Rama", "Rama del repositorio de memoria."],
   "memorySync.dir": ["Folder in the repository", "Carpeta en el repositorio", "Carpeta del repositorio donde está el wiki."],
