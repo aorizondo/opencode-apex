@@ -544,7 +544,7 @@ export default Plugin.define({
           setMemoryOrdersProvider(memoryOrdersFor)
           yield* isolate("memory import", registerMemoryImport(ctx, {
             wikiDir: moduleConfigs.advisor.learn?.wiki?.dir ?? defaultWikiDir(),
-            claude: validatedConfig.memory?.import?.claude ?? { enabled: true, intervalMinutes: 60 },
+            claude: validatedConfig.memory?.import?.claude ?? { enabled: false, intervalMinutes: 60 },
             sources: validatedConfig.memory?.sources ?? [],
             ...(homeStore ? { homeStore } : {}),
             apexWikiDir: apexMemory.wikiDir,

@@ -11,6 +11,8 @@ Brings everything of 2.4.42 into the 2.5 line. The 2.5 defaults stay as they are
 
 - Hex tuning and apex's own dictation are gone (2.4.42): `hexTuning.*`, `voice.stt.*` and `voice.maxSeconds` are retired and do nothing; `docs/HEX.md` is removed.
 - `modules.ui` and `modules.agentRequest` stay on by default, as in 2.5.0-beta.5.
+- `memory.import.claude.enabled` is off by default again. It was on in 2.5.0-beta.1 to beta.5; a value you wrote (`true` or `false`) keeps its meaning, and an install that never wrote it turns off on upgrade.
+- The stuck-job watcher no longer cancels a shell, Code Mode script or media job for silence alone: without a child session it only reports it to you, and not at all while its session runs a tool; a child with its own running shell or script is not treated as silent. Fixes a false cancel of a long-running script.
 
 ### Defaults of the 2.5 line
 - **A new install keeps its memory in OpenCode's folder.** With no `memory.store` written and no apex memory yet, the store is `opencode` (`NEW_INSTALL_STORE`, `core/memory-home.ts`). A value you wrote, or apex memory that already exists, keeps apex's folder; nothing moves on upgrade.

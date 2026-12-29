@@ -1132,7 +1132,7 @@ The `browser` module is deprecated as a whole and still works ([BROWSER.md](BROW
 | Key | Default | Values | Scope | What it does |
 | --- | --- | --- | --- | --- |
 | `memory.store` | `"apex"` | `apex`, `opencode` | Global | Where memory lives: apex's folder or OpenCode's. Changing this moves nothing: run /apex-memory-store move. |
-| `memory.import.claude.enabled` | `true` | boolean | Global | Copies Claude Code memories into the wiki in the background. It never writes into ~/.claude. |
+| `memory.import.claude.enabled` | `false` | boolean | Global | Copies Claude Code memories into the wiki in the background. It never writes into ~/.claude. Off by default. |
 | `memory.import.claude.intervalMinutes` | `60` | 5… | Global | Minutes between two imports (at least 5). |
 | `memory.sources` | `[]` | array | Global | Folders or files of notes used as memory, as a JSON list of path, optional glob and mode. Index reads them in place; ingest sends changes to the librarian for the wiki. |
 
@@ -1199,7 +1199,7 @@ The `browser` module is deprecated as a whole and still works ([BROWSER.md](BROW
 | `maintenance.stuck.mode` | `"unattended"` | `off`, `shadow`, `supervised`, `unattended` | Global | Off: nothing. Shadow: only records. Supervised: warns you and prepares fixes for you to approve. Unattended: also nudges, interrupts and cancels jobs itself. |
 | `maintenance.stuck.busyWarnMin` | `10` | 0… | Global | Minutes a session may be busy with no event before it is reported as stuck. Subagents have their own limit. |
 | `maintenance.stuck.busyActMin` | `20` | 0… | Global | Minutes a session may be busy with no event before apex steps in: first a note to the agent, then an interrupt. Subagents have their own limit. |
-| `maintenance.stuck.jobSilentMin` | `30` | 0… | Global | Minutes a background job may stay silent before it can be cancelled. |
+| `maintenance.stuck.jobSilentMin` | `30` | 0… | Global | Minutes a background job may stay silent before apex acts. A subagent's job can be cancelled; a script or shell command is only reported. |
 | `maintenance.stuck.pendingMin` | `5` | 0… | Global | Minutes a permission or form may wait before you are told. |
 | `maintenance.stuck.drainMax` | `3` | 0… | Global | Failed runs in one session, within the window below, before apex tells you about a failure loop. It does not interrupt the session: that would not fix it. |
 | `maintenance.stuck.drainWindowMin` | `30` | 0… | Global | Minutes over which the failures of one session are counted. |

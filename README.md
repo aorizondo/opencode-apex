@@ -69,7 +69,7 @@ Without any setting, in a new install:
 | A plan bar appears for multi-step work; shell output opens in a live panel | `plan.bar: false`, `shell.liveOutput.autoOpen: false` |
 | Stuck sessions are nudged, interrupted and resumed, or their job cancelled | `maintenance.stuck.mode: "shadow"` (only logs) or `"off"` |
 | Long idle sessions get a summary prepared and applied when you come back | `modules.idleCompact: false` |
-| Learning: a memory reminder in long sessions, a daily review, Claude Code memories imported if `~/.claude` exists | `advisor.learn.nudge.enabled`, `advisor.learn.daily.enabled`, `memory.import.claude.enabled`: `false` |
+| Learning: a memory reminder in long sessions, a daily review, Claude Code memories imported when you turn it on | `advisor.learn.nudge.enabled`, `advisor.learn.daily.enabled`, `memory.import.claude.enabled`: `false` |
 | A repository's own apex settings count only after you accept them | `projectConfig.trust: "always"` |
 
 Turn off a part by writing its key in the options of the apex entry in `opencode.json`:

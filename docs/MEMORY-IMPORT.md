@@ -7,16 +7,16 @@ Claude Code's memory files, your own notes, and OpenCode's `home_memory` layout.
 
 | What | Default | Key |
 | --- | --- | --- |
-| Background import of Claude Code memories | on | `memory.import.claude.enabled` |
+| Background import of Claude Code memories | off | `memory.import.claude.enabled` |
 | The `/apex-memory-import` command | always available | none |
 | Your own notes as memory | off (empty list) | `memory.sources` |
-| Store in OpenCode's `home_memory` layout | `apex` | `memory.store` |
+| Store in OpenCode's `home_memory` layout | `opencode` for a new install, `apex` once apex has memory or a value is written | `memory.store` |
 | Daily review pass | on | `advisor.learn.daily.enabled` |
 
 The whole `memory` block and the `advisor` block are sensitive: they count only from your global or personal config, never from
 a repository, so a repository cannot point apex at a file or change where memory lives ([CONFIG.md](CONFIG.md)).
 
-The background import does nothing when `~/.claude/projects` does not exist.
+The background import does nothing when `~/.claude/projects` does not exist. The example below turns it on.
 
 ## Example
 
@@ -44,7 +44,7 @@ One-off import from a chat:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `memory.import.claude.enabled` | `true` | background import of Claude Code memories |
+| `memory.import.claude.enabled` | `false` | background import of Claude Code memories |
 | `memory.import.claude.intervalMinutes` | `60` | minutes between imports (at least 5) |
 | `memory.sources` | `[]` | list of `{ path, glob?, mode, project? }` |
 | `memory.store` | `"apex"` | `"apex"` or `"opencode"` |
@@ -184,7 +184,7 @@ explains two machines.
 If the config says one store and the memory is in the other (after a move), apex uses where the memory is and says so once in the log and
 in `status`; set `memory.store` to match or remove it. Learned-skill rollback, `/learn-rollback`, `/learn-pin` and `/learn-promote` follow the moved folder.
 
-`memory.import.claude` is on by default since 2.5 (`memory.import.claude.enabled: false` turns it off) and works with both stores: its ledger moves with the memory, so a second import
+`memory.import.claude` is off by default (it was on in 2.5.0-beta.1 to beta.5; a value you wrote keeps its meaning). Set `memory.import.claude.enabled: true` to turn the background import on. It works with both stores: its ledger moves with the memory, so a second import
 after a move adds nothing twice.
 
 ## Limits

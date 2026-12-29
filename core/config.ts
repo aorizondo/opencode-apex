@@ -839,13 +839,13 @@ const memoryConfigSchema = z.object({
       claude: z
         .object({
           // Incremental import of Claude Code's `~/.claude/projects/<slug>/memory/*.md` (by mtime + hash, in the background).
-          // `/apex-memory-import claude` works without it.
-          enabled: z.boolean().default(true),
+          // `/apex-memory-import claude` works without it. Off by default since 2.5.0-beta.6 (on in beta.1 to beta.5); a value you wrote stays.
+          enabled: z.boolean().default(false),
           intervalMinutes: z.number().min(5).default(60),
         })
-        .default(() => ({ enabled: true, intervalMinutes: 60 })),
+        .default(() => ({ enabled: false, intervalMinutes: 60 })),
     })
-    .default(() => ({ claude: { enabled: true, intervalMinutes: 60 } })),
+    .default(() => ({ claude: { enabled: false, intervalMinutes: 60 } })),
   // Notes you already have, used as memory. index (default): recall reads the files in place, nothing is copied.
   // ingest: the librarian processes new or changed files into the wiki through the normal proposal path.
   sources: z

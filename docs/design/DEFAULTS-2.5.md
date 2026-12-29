@@ -28,7 +28,6 @@ stays that way (`SENSITIVE_CONFIG_PATHS` is unchanged). Every flipped feature de
 | `modules.idleCompact` | off | on | The module that runs the above | none below 100k tokens | same |
 | `advisor.learn.nudge.enabled` | `false` | `true` | Memory nudge after 60 turns or 400 tool calls without a memory write | a visible note and one extra turn every 4 h at most | 2026-12-21 "nudge activado" |
 | `advisor.learn.daily.enabled` | `false` | `true` | Daily pass of the librarian over sessions not yet processed | up to 60k characters of transcript to the librarian model once a day | 2026-12-21 |
-| `memory.import.claude.enabled` | `false` | `true` | Reads `~/.claude/projects/<slug>/memory/*.md` (never writes there); nothing happens when the folder is absent | disk reads every 60 min; imported entries go through the scanner and redaction | 2026-12-22 "importar memorias" |
 | `plan.checks` | `false` | `true` | Runs a step's `check` command at the end of the turn, under the agent's permission rules | a shell command per step with a `check` | 2026-12-21 plan |
 | `plan.progress` | `false` | `true` | Edits on a step's `files` move it to in progress | none | same |
 | `plan.todoAlias` | `false` | `true` | `todowrite` tool over the plan, so the native sidebar works; not registered when OpenCode's own is on | one tool (about +680 chars) | same |
@@ -58,6 +57,7 @@ stays that way (`SENSITIVE_CONFIG_PATHS` is unchanged). Every flipped feature de
 | `modules.memorySync` | off | Needs a git repo the person owns; sends the wiki to it | network, third party |
 | `modules.agentRequest` | on since 2.5.0-beta.2 (not kept off) | Sends what OpenCode drops (#49550). Inert without `agents.<id>.request`, and harmless once the host sends it too: headers and body come out the same | the owner, 2026-12-25 |
 | `modules.browser` | off | Deprecated (OpenCode's `browse` replaces it) | Chromium over CDP |
+| `memory.import.claude.enabled` | `false` (was `true` in 2.5.0-beta.1 to beta.5; since 2.5.0-beta.6) | Reads `~/.claude/projects/<slug>/memory/*.md` (never writes there). Off by default: the owner confirmed on 2026-12-26 that it stays an option, off by default. A value written `true` stays on | disk reads every 60 min when on; imported entries go through the scanner and redaction | 2026-12-26 "memory.import.claude stays as an option" |
 | `memory.store` | `apex` for an existing install; `opencode` for a new install with no value and no apex memory (since 2.5.0-beta.6, `NEW_INSTALL_STORE`) | Nobody with memory in apex's folder or a written value changes. Moving the wiki is `/apex-memory-store move` | a migration |
 | `memory.sources` | `[]` | Paths only the person knows | disk reads |
 | `projectConfig.accepted/rejected` | unset | Written by apex after the person answers | |

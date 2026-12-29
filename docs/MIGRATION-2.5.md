@@ -17,7 +17,6 @@ In 2.5, installing the plugin is enough. What was opt-in during 2.4.x is on by d
 | Idle compaction | `modules.idleCompact: false`, mode `eager` | on, `idleCompact.mode: "hold"`: the summary is prepared while the cache is warm (sessions of 100k tokens or more) and applied when you return | `modules.idleCompact: false` (and `idleCompact.mode: "eager"` to compact after `afterMinutes` as before) |
 | Memory nudge | `advisor.learn.nudge.enabled: false` | `true` | `advisor.learn.nudge.enabled: false` |
 | Daily pass | `advisor.learn.daily.enabled: false` | `true` | `advisor.learn.daily.enabled: false` |
-| Import Claude Code memory | `memory.import.claude.enabled: false` | `true` (nothing happens without `~/.claude/projects`) | `memory.import.claude.enabled: false` |
 | Plan | `plan.checks`, `progress`, `todoAlias`, `bar`: `false` | all `true` | each one `false` |
 | Shell output | `shell.unbuffer`, `shell.liveOutput.autoOpen`: `false` | both `true` | each one `false` |
 | Secrets in the shell | `cred.env.inject: false` | `true` (does nothing without `cred.kdbx.enabled`) | `cred.env.inject: false` |
@@ -34,7 +33,7 @@ If you wrote one key and left out its companion, the companion keeps its 2.4 mea
 - `modules.idleCompact: true` without `idleCompact.mode` stays `eager`.
 - `swarm.fanout.enabled: true` without `fanout.llm.enabled` keeps `apex_llm` on.
 - A `maintenance.stuck.mode` set by hand (or `workbench.enabled: false`) keeps `standalone: false`. A mode set by hand keeps `gate: "earned"`.
-- A `recall.embeddings.mode` you set with no `model` keeps `multilingual-e5-small`: its index was built with that model, and a model change rebuilds the index.
+- A `recall.embeddings.mode` you set with no `model` keeps `multilingual-e5-small`: its index was built with that model, and a model change rebuilds the index. If you removed the embeddings keys after building that index, turning `mode` on again uses `hs-embed-1` and rebuilds the index (the first use asks before a download).
 - A `memory.store` you wrote, or apex memory that already exists, keeps apex's folder. Nothing moves on upgrade.
 - `autonomy` never changes the stuck-session gate (`maintenance.stuck.gate`): it keeps its own value (`open` by default).
 
@@ -83,6 +82,7 @@ Put this in your own config: the apex options of the global `opencode.json`, or 
 | ast-grep MCP | `extras.astGrep.enabled: true` | downloads a package |
 | Unattended proposals | `workbench.autonomy: "unattended"` | applies changes without asking |
 | Wiki auto-write | `advisor.learn.autoApply: "wiki"` | writes more without approval |
+| Claude Code memory import | `memory.import.claude.enabled: true` | reads `~/.claude/projects` in the background; off by default in 2.5 (it was on in 2.5.0-beta.1 to beta.5, and a value you wrote keeps it on) | `memory.import.claude.enabled: true` |
 | Git-shared memory | `modules.memorySync: true` and `memorySync.repo` | sends the wiki to a repo |
 | Low-risk exploration | `swarm.explore.enabled: true` | experimental |
 | Browser module | `modules.browser: true` | deprecated: OpenCode's `browse` replaces it |
