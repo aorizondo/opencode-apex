@@ -40,7 +40,12 @@ export const EN = {
   keyReload: "Reload the list",
   keyFullscreen: "Fullscreen",
   keyClose: "Close panel",
-  keysLine: "←/→ command · c copy · r reload · f fullscreen · Esc close",
+  keyFollow: "Follow the newest command",
+  follow: "Follow newest: on",
+  followOff: "Follow newest: off",
+  followPaused: "Follow newest: paused (you picked another command)",
+  followHelp: "While this panel is on screen, show the command that starts next. Picking an older command pauses it.",
+  keysLine: "←/→ command · c copy · r reload · t follow · f fullscreen · Esc close",
   openSessionFirst: "Open a session first",
 }
 
@@ -83,7 +88,12 @@ export const ES: Record<keyof typeof EN, string> = {
   keyReload: "Recargar la lista",
   keyFullscreen: "Pantalla completa",
   keyClose: "Cerrar panel",
-  keysLine: "←/→ comando · c copiar · r recargar · f pantalla completa · Esc cerrar",
+  keyFollow: "Seguir el comando más reciente",
+  follow: "Seguir el más reciente: sí",
+  followOff: "Seguir el más reciente: no",
+  followPaused: "Seguir el más reciente: en pausa (elegiste otro comando)",
+  followHelp: "Mientras este panel está en pantalla, muestra el comando que empiece después. Elegir un comando anterior lo pausa.",
+  keysLine: "←/→ comando · c copiar · r recargar · t seguir · f pantalla completa · Esc cerrar",
   openSessionFirst: "Abre primero una sesión",
 }
 

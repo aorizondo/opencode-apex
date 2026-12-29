@@ -95,6 +95,8 @@ async function scenario(opts: { unlocked?: boolean; protects?: boolean; flag?: "
       I.registerEnvInject(ctx, {
         source: { entries: () => entries, unlocked: () => opts.unlocked ?? true },
         hostFlag: async () => opts.flag ?? "off",
+        machinesFlag: async () => "off",
+        machines: () => ({}),
         redactProtects: () => opts.protects ?? true,
         register: (v: string) => known.push(v),
       }),
@@ -156,7 +158,7 @@ console.log("the hooks: which shell gets the variables")
 }
 {
   const { ctx } = fakeCtx(false)
-  await run(Effect.scoped(I.registerEnvInject(ctx, { source: { entries: () => [], unlocked: () => true }, hostFlag: async () => "off", redactProtects: () => true })))
+  await run(Effect.scoped(I.registerEnvInject(ctx, { source: { entries: () => [], unlocked: () => true }, hostFlag: async () => "off", machinesFlag: async () => "off", machines: () => ({}), redactProtects: () => true })))
   check("a host without shell hooks: no throw", true)
 }
 
@@ -167,11 +169,11 @@ console.log("pairing with the call: slow permissions, denied calls, a command ch
   const known: string[] = []
   await run(Effect.scoped(I.registerEnvInject(ctx, {
     source: { entries: () => [entry("svc", "SVC_TOKEN", "value-svc-0001")], unlocked: () => true },
-    hostFlag: async () => "off", redactProtects: () => true, register: (v: string) => known.push(v), now: () => clock,
+    hostFlag: async () => "off", machinesFlag: async () => "off", machines: () => ({}), redactProtects: () => true, register: (v: string) => known.push(v), now: () => clock,
   })))
   check("the values are known to the redactor from the start, before any command", known.includes("value-svc-0001"))
   const start = async (command: string) => {
-    const invocation = { command, env: {} as Record<string, string | undefined> }
+    const invocation = { command, env: { PATH: "/usr/bin" } as Record<string, string | undefined> }
     await run(hooks["shell.create.before"](invocation))
     return invocation.env.SVC_TOKEN
   }
@@ -225,7 +227,7 @@ console.log("through the cred module with a real .kdbx")
   await Bun.write(path, await seed.bytes())
   const invoke = async (command: string) => {
     await Effect.runPromise(hooks["tool.execute.before"]({ tool: "shell", input: { command } }))
-    const invocation = { command, env: {} as Record<string, string | undefined> }
+    const invocation = { command, env: { PATH: "/usr/bin" } as Record<string, string | undefined> }
     await Effect.runPromise(hooks["shell.create.before"](invocation))
     return invocation.env
   }

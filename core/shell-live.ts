@@ -468,6 +468,8 @@ export interface ShellLiveDeps {
   /** The shell directory (tests use their own). */
   root?: string
   now?: () => number
+  /** `shell.liveOutput.follow` (the window's view follows the newest command); true when not given. */
+  follow?: () => boolean
 }
 
 type Reply = Record<string, unknown>
@@ -525,7 +527,7 @@ export function shellLiveHandlers(deps: ShellLiveDeps): Record<"shell.list" | "s
           bytes: bytes ?? null,
         })
       }
-      return { rootID: asked.rootID, commands: rows, now: now() }
+      return { rootID: asked.rootID, commands: rows, now: now(), follow: deps.follow?.() ?? true }
     },
 
     "shell.read": async (input) => {

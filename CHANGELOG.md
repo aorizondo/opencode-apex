@@ -5,6 +5,19 @@ All notable changes to `opencode-apex`. Format based on
 
 ## [Unreleased]
 
+## [2.4.43] — 2026-12-28
+
+Two fixes only: stored secrets no longer reach other machines, and the Live output panel stops taking your place.
+
+### Security
+- **Stored secrets no longer reach other machines by default.** Since 2.4.14, `cred.env.inject` (opt-in, off by default) put every entry with an `apex:env` field into the environment of each agent shell command. OpenCode runs a command on another machine with that machine's own environment, and apex's variables went with it: a command whose `workdir` named another machine (`gpu:~/x`), or a command after the session was moved there with `cd`, received your stored secrets. This applies to 2.4.14 through 2.4.42, wherever `cred.env.inject` was on. From this version a command receives a stored variable only when it runs on this computer, or on a machine that `cred.env.machines` lists for it (global config only). A session moved with `cd` gets nothing, because apex cannot read the machine's name from it. A command that mentions a variable it did not get is told so, by name, in its result. If you turned `cred.env.inject` on, list only machines you control, and rotate any secret that reached a machine you do not control.
+- `cred.env.machines` is a new key (`{}` by default). The settings page and `docs/CRED.md` describe it.
+
+### Live output: it no longer covers another panel or switches the command you read
+- **A new command no longer moves you.** The Desktop panel and the TUI page used to take the focus, select their own tab and show the command that just started, even when you were reading another panel or another command. Now with `shell.liveOutput.autoOpen` the panel comes up once per session: on screen when the side region is closed (in a narrow window, in the background), as a background tab when the region is open and our tab is not listed, never over another panel, and not again for that session after you close it in Desktop. The TUI adds it only when no other panel is open, without taking the focus.
+- **Follow newest** (`shell.liveOutput.follow`, on by default): while the panel is on screen, a command that starts becomes the one it shows. Picking an older command pauses it; in Desktop, scrolling up pauses it too, until you are back at the bottom. The Desktop panel has a button for it (its choice is saved in the app for every window, not in `opencode.json`, until you change the setting), and the TUI has the key `t`.
+- The shell list and the `shell.live` event carry `follow`. The decisions are pure functions in `gui/live-output-model.ts`, with tests in `test/wb-live-output-model.test.ts`.
+
 ## [2.4.42] — 2026-12-27
 
 ### Voice calls: the butler for one session or for all, the voice as an agent, a vocabulary, a spoken yes that reads many languages

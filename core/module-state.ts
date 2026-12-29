@@ -133,6 +133,7 @@ export function featureStates(config: Cfg, modules: Record<string, boolean>): Fe
   for (const key of ["checks", "progress", "todoAlias", "bar"]) add(`plan.${key}`, plan && bool(config.plan?.[key]))
   add("shell.unbuffer", bool(config.shell?.unbuffer))
   add("shell.liveOutput.autoOpen", modules.ui === true && bool(config.shell?.liveOutput?.autoOpen))
+  add("shell.liveOutput.follow", modules.ui === true && config.shell?.liveOutput?.follow !== false)
   const cred = modules.cred === true
   const kdbx = cred && bool(config.cred?.kdbx?.enabled)
   add("cred.kdbx", kdbx)

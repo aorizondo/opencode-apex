@@ -78,7 +78,7 @@ export function commandsOf(reply: unknown): LiveCommand[] {
 export function pickCommand(commands: readonly LiveCommand[], picked: string | undefined): string | undefined {
   if (picked && commands.some((command) => command.id === picked)) return picked
   const running = commands.filter((command) => command.status === "running")
-  return (running.find((command) => command.own) ?? running[0] ?? commands[0])?.id
+  return running.find((command) => command.own)?.id ?? running[0]?.id ?? newestOf(commands)
 }
 
 /**
@@ -176,4 +176,104 @@ export function drawText(buffer: LiveBuffer, max = 60_000, locale = ""): string 
   if (all.length <= max) return all
   const cut = all.indexOf("\n", all.length - max)
   return `${say(locale, "earlier")}\n${all.slice(cut < 0 ? all.length - max : cut + 1)}`
+}
+
+/** A panel's place in a session, as Layout.PanelState reads it. */
+export type PanelState = "closed" | "listed" | "selected" | "visible"
+
+/** Options of the auto-open call: the tab is added without selecting it, so the keyboard stays where it is. */
+export const AUTO_OPEN_OPTIONS = { background: true } as const
+
+/** The newest command of a list (the last one started; a tie goes to the later row). Undefined with none. */
+export function newestOf(commands: readonly LiveCommand[]): string | undefined {
+  let best: LiveCommand | undefined
+  for (const command of commands) if (best === undefined || command.started >= best.started) best = command
+  return best?.id
+}
+
+/**
+ * Whether following is on. The config's value (`shell.liveOutput.follow`) unless the person changed it in the panel while
+ * the config had this same value: a later change in the settings wins.
+ */
+export function followOn(config: boolean, stored: { base: boolean; follow: boolean } | undefined): boolean {
+  return stored !== undefined && stored.base === config ? stored.follow : config
+}
+
+/** A hand pick that is not the newest command pauses following; picking the newest one resumes it. */
+export const pausedByPick = (commands: readonly LiveCommand[], id: string): boolean => id !== newestOf(commands)
+
+/**
+ * The command to show after a list reply. While following and not paused (a hand pick, or the output scrolled up), a
+ * command that was not in the previous list (`known`) becomes the shown one: the newest of them. Otherwise the picked
+ * one stays (pickCommand).
+ */
+export function shownAfterList(input: {
+  commands: readonly LiveCommand[]
+  picked: string | undefined
+  known: readonly string[]
+  follow: boolean
+  paused: boolean
+}): string | undefined {
+  // First look at a session: what is live (pickCommand's order), not the newest of all.
+  if (input.known.length === 0) return pickCommand(input.commands, input.picked)
+  const fresh = input.commands.filter((command) => !input.known.includes(command.id))
+  if (input.follow && !input.paused && fresh.length > 0) return newestOf(fresh)
+  return pickCommand(input.commands, input.picked)
+}
+
+/** The command a resumed following shows: the newest running one if any, else the newest. Undefined with none. */
+export function resumeTarget(commands: readonly LiveCommand[]): string | undefined {
+  return newestOf(commands.filter((command) => command.status === "running")) ?? newestOf(commands)
+}
+
+/** What a press of the Follow button does. `storeChoice`: write `follow` to the window's store (a resume does not change it). */
+export interface FollowPress {
+  follow: boolean
+  paused: boolean
+  jump: boolean
+  storeChoice: boolean
+}
+
+/**
+ * The Follow button. Following and not paused: it turns following off (the picked command stays). Paused: it resumes
+ * (the pause and the scroll mark go, the newest is shown, the stored choice stays as it is unless following was off).
+ * Not following: it turns following on and shows the newest.
+ */
+export function followPress(input: { following: boolean; paused: boolean }): FollowPress {
+  if (input.paused) return { follow: true, paused: false, jump: true, storeChoice: !input.following }
+  if (input.following) return { follow: false, paused: false, jump: false, storeChoice: true }
+  return { follow: true, paused: false, jump: true, storeChoice: true }
+}
+
+/** The pause state after the person picks a command by hand. A pick always ends a scroll-up (the new view starts at the bottom). */
+export function pickState(commands: readonly LiveCommand[], id: string): { paused: boolean; scrolledUp: boolean } {
+  return { paused: pausedByPick(commands, id), scrolledUp: false }
+}
+
+/**
+ * Whether the output is scrolled up, after a scroll event of the output column (`fy` in [0, 1], `maxY` the largest offset).
+ * With nothing to scroll (`maxY` 0) the output is not scrolled up, so a short output never keeps the mark. Without `fy` the
+ * mark stays as it was.
+ */
+export function readingAfterScroll(previous: boolean, event: { fy?: number; maxY?: number }): boolean {
+  if (typeof event.fy !== "number") return previous
+  if (typeof event.maxY !== "number" || event.maxY <= 0) return false
+  return event.fy < 0.99
+}
+
+/** How the panel gets on screen for a command that started: as the auto-open of the window, or not at all. */
+export type AutoOpenMode = "open" | "background" | "none"
+
+/**
+ * Should the panel come up for a command that just started? Never while it is on screen (selected or visible), and never
+ * again for a session once it was opened for it (so a panel the person closed stays closed).
+ * - side region closed, window not narrow: "open" (the tab is selected: nothing else is on screen to cover);
+ * - side region closed, narrow window: "background" (without it the host switches the narrow-screen view);
+ * - side region open: "background" only when our tab is `closed` (not listed yet), else "none" (never select over another panel).
+ */
+export function autoOpenDue(input: { state: PanelState; regionOpen: boolean; narrow: boolean; openedFor: boolean }): AutoOpenMode {
+  if (input.state === "selected" || input.state === "visible") return "none"
+  if (input.openedFor) return "none"
+  if (!input.regionOpen) return input.narrow ? "background" : "open"
+  return input.state === "closed" ? "background" : "none"
 }

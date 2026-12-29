@@ -71,5 +71,85 @@ console.log("auto open")
   check("not for garbage", M.opensView(undefined, "x") === undefined && M.opensView({ autoOpen: true, change: "started" }, "x") === undefined)
 }
 
+console.log("follow")
+{
+  const rows = M.commandsOf({ commands: [{ id: "a", command: "a", sessionID: "s", own: true, status: "exited", started: 1000, exit: 0, ended: 2000, bytes: 1 }, { id: "b", command: "b", sessionID: "s", own: true, status: "running", started: 3000, bytes: 1 }] })
+  check("the newest is the last one started", M.newestOf(rows) === "b" && M.newestOf([]) === undefined)
+  check("following: the config value, or the person's choice made under that same value", M.followOn(true, undefined) === true && M.followOn(false, undefined) === false && M.followOn(true, { base: true, follow: false }) === false && M.followOn(true, { base: false, follow: false }) === true)
+  check("a hand pick of an older command pauses; the newest resumes", M.pausedByPick(rows, "a") === true && M.pausedByPick(rows, "b") === false)
+  const fresh = [...rows, { ...rows[1]!, id: "c", started: 5000, command: "c" }]
+  check("following: a command that starts becomes the one shown", M.shownAfterList({ commands: fresh, picked: "a", known: ["a", "b"], follow: true, paused: false }) === "c")
+  check("not following: the picked command stays", M.shownAfterList({ commands: fresh, picked: "a", known: ["a", "b"], follow: false, paused: false }) === "a")
+  check("hand pick (paused): a new command does not move the view", M.shownAfterList({ commands: fresh, picked: "a", known: ["a", "b"], follow: true, paused: true }) === "a")
+  check("scrolled up (paused for now): nothing moves", M.shownAfterList({ commands: fresh, picked: "b", known: ["a", "b"], follow: true, paused: true }) === "b")
+  check("opening: the newest is shown while following", M.shownAfterList({ commands: rows, picked: undefined, known: [], follow: true, paused: false }) === "b")
+  check("a picked command that ended is kept", M.shownAfterList({ commands: rows, picked: "a", known: ["a", "b"], follow: true, paused: false }) === "a")
+}
+
+console.log("auto open rules")
+{
+  const states = ["closed", "listed", "selected", "visible"] as const
+  // Every combination: state x region open x narrow x opened for the session.
+  const expect = (state: string, regionOpen: boolean, narrow: boolean, openedFor: boolean): string => {
+    if (state === "selected" || state === "visible" || openedFor) return "none"
+    if (!regionOpen) return narrow ? "background" : "open"
+    return state === "closed" ? "background" : "none"
+  }
+  let all = true
+  for (const state of states) for (const regionOpen of [false, true]) for (const narrow of [false, true]) for (const openedFor of [false, true]) {
+    const got = M.autoOpenDue({ state, regionOpen, narrow, openedFor })
+    if (got !== expect(state, regionOpen, narrow, openedFor)) all = false
+  }
+  check("every combination of state, region, narrow and session follows the rule table", all)
+  check("region closed, wide window: open (selected, nothing covered)", M.autoOpenDue({ state: "closed", regionOpen: false, narrow: false, openedFor: false }) === "open")
+  check("region closed, narrow window: background only", M.autoOpenDue({ state: "closed", regionOpen: false, narrow: true, openedFor: false }) === "background")
+  check("region open, our tab closed: background", M.autoOpenDue({ state: "closed", regionOpen: true, narrow: false, openedFor: false }) === "background")
+  check("region open with another panel selected: nothing (never select over it)", M.autoOpenDue({ state: "listed", regionOpen: true, narrow: false, openedFor: false }) === "none")
+  check("our panel on screen: never called again", M.autoOpenDue({ state: "selected", regionOpen: true, narrow: false, openedFor: false }) === "none" && M.autoOpenDue({ state: "visible", regionOpen: false, narrow: false, openedFor: false }) === "none")
+  check("once per session: after an open, a closed or hidden panel is not reopened", M.autoOpenDue({ state: "closed", regionOpen: false, narrow: false, openedFor: true }) === "none" && M.autoOpenDue({ state: "closed", regionOpen: true, narrow: false, openedFor: true }) === "none")
+  check("background is the only option that keeps a narrow view", M.AUTO_OPEN_OPTIONS.background === true)
+}
+
+console.log("follow button")
+{
+  const press = (following: boolean, paused: boolean) => M.followPress({ following, paused })
+  const off = press(true, false)
+  check("following and not paused: a press turns it off, keeps the pick, stores the choice", off.follow === false && off.paused === false && off.jump === false && off.storeChoice === true)
+  const resume = press(true, true)
+  check("paused: a press resumes (pause cleared, newest shown) and does not touch the stored choice", resume.follow === true && resume.paused === false && resume.jump === true && resume.storeChoice === false)
+  const resumeOff = press(false, true)
+  check("paused while the choice is off: resumes and stores it on", resumeOff.follow === true && resumeOff.jump === true && resumeOff.storeChoice === true)
+  const on = press(false, false)
+  check("not following: a press turns it on, shows the newest, stores the choice", on.follow === true && on.jump === true && on.storeChoice === true && on.paused === false)
+}
+
+console.log("resume target and first look")
+{
+  const mk = (id: string, status: "running" | "exited", started: number) => ({ id, command: id, sessionID: "s", agent: null, own: true, status, started, bytes: 0 }) as M.LiveCommand
+  const list = [mk("old-run", "running", 1000), mk("new-end", "exited", 9000), mk("mid-run", "running", 5000)]
+  check("resume: the newest running one", M.resumeTarget(list) === "mid-run")
+  check("resume: else the newest", M.resumeTarget([mk("a", "exited", 1), mk("b", "exited", 2)]) === "b" && M.resumeTarget([]) === undefined)
+  check("first look: what is live, not the newest of all", M.shownAfterList({ commands: list, picked: undefined, known: [], follow: true, paused: false }) === "old-run")
+  check("first look with nothing running: the newest", M.shownAfterList({ commands: [mk("a", "exited", 1), mk("b", "exited", 2)], picked: undefined, known: [], follow: true, paused: false }) === "b")
+  check("a command that starts afterwards follows the newest of the new ones", M.shownAfterList({ commands: [...list, mk("late", "running", 12000)], picked: "old-run", known: ["old-run", "new-end", "mid-run"], follow: true, paused: false }) === "late")
+}
+
+console.log("scroll mark and picks")
+{
+  check("scrolled up in a long output", M.readingAfterScroll(false, { fy: 0.4, maxY: 900 }) === true)
+  check("back at the bottom", M.readingAfterScroll(true, { fy: 1, maxY: 900 }) === false)
+  check("nothing to scroll clears the mark (the stuck case)", M.readingAfterScroll(true, { fy: 0, maxY: 0 }) === false)
+  check("no position given: the mark stays", M.readingAfterScroll(true, {}) === true)
+  // The stuck case end to end: scrolled up in a long output, then a short command is picked, then a new command must follow.
+  const mk = (id: string, started: number) => ({ id, command: id, sessionID: "s", agent: null, own: true, status: "running", started, bytes: 0 }) as M.LiveCommand
+  const before = [mk("long", 1000), mk("short", 2000)]
+  let scrolled = M.readingAfterScroll(false, { fy: 0.3, maxY: 500 })
+  const pick = M.pickState(before, "short")
+  scrolled = pick.scrolledUp
+  const after = [...before, mk("next", 3000)]
+  check("after a pick the mark is gone and a new command is followed", scrolled === false && M.shownAfterList({ commands: after, picked: "short", known: ["long", "short"], follow: true, paused: pick.paused }) === "next")
+  check("picking the newest resumes; an older one pauses", M.pickState(before, "short").paused === false && M.pickState(before, "long").paused === true)
+}
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)

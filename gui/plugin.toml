@@ -4,7 +4,7 @@
 
 id = "opencode-apex-cred"
 name = "apex"
-version = "2.4.42"
+version = "2.4.43"
 contract = "1.22"
 entry = "init.ts"
 description = "Settings, plan, live command output, workbench, credential prompts and voice for apex, the OpenCode plugin"
@@ -16,3 +16,19 @@ license = "MIT"
 # of the app (the call's butler reaches other servers through the app; nothing else, gui/call-relay-policy.ts). secrets: the keyring may hold
 # the key of a voice server on this computer whose config has none (`call.authorization`); it is never read for another machine's server.
 capabilities = ["server-rpc", "microphone", "process", "server-write", "secrets"]
+
+# Names passed to Store.Value (the host keeps each in the app's store). Only global values: none is per session.
+[[stores]]
+name = "apex.plan.view"
+
+[[stores]]
+name = "apex.workbench.tab"
+
+[[stores]]
+name = "apex.live-output.follow"
+
+[[stores]]
+name = "settings.scope"
+
+[[stores]]
+name = "settings.open"
