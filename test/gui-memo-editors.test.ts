@@ -155,5 +155,15 @@ console.log("static: gui/ memos that draw a field")
   for (const expected of ["machines-panel.ts", "wb-panel.ts", "settings.ts", "cred.ts"]) check(`${expected} is covered by the scan`, covered.includes(expected), covered)
 }
 
+console.log("static: gui/ makes editors through freshEditor (the host hands old fields back by creation order)")
+{
+  const guiDir = fileURLToPath(new URL("../gui/", import.meta.url))
+  const allowed = new Set(["fresh-editor.ts", "cred.ts"])
+  const bare = readdirSync(guiDir)
+    .filter((name) => name.endsWith(".ts") && !allowed.has(name))
+    .filter((name) => /\.CreateEditor\(/.test(readFileSync(guiDir + name, "utf8")))
+  check("no bare .CreateEditor( under gui/ outside fresh-editor.ts and cred.ts", bare.length === 0, bare)
+}
+
 console.log(`\n${passed} ✓ · ${failed} ✗`)
 if (failed > 0) process.exit(1)

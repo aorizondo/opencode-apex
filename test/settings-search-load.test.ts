@@ -58,6 +58,8 @@ export interface PageOptions {
   fields?: HostField[]
   /** settings.get's rows for this call (the n-th call, from 0); the page's `rows` by default. */
   get?: (call: number) => Promise<Record<string, unknown>[]> | Record<string, unknown>[]
+  /** The reply's output of any other method (settings.set, settings.confirm…); undefined falls back to the defaults. */
+  rpc?: (method: string, input: unknown) => unknown
 }
 
 /** A fresh page on a fake host with these rows. Returns the page's draw and the search editor (the third editor the page creates). */
@@ -73,8 +75,10 @@ export async function openPage(rows: Record<string, unknown>[], options: PageOpt
       if (name === "Server")
         return {
           Connected: { Connect: (handler: (up: boolean) => void) => void connected.push(handler) },
-          RpcAsync: async (id: string, method: string) => {
+          RpcAsync: async (id: string, method: string, input: unknown) => {
             if (id !== RPC_ID) return { ok: false }
+            const own = options.rpc?.(method, input)
+            if (own !== undefined) return reply(own)
             if (method === "settings.get") return reply({ entries: options.get ? await options.get(gets++) : rows, target: { file: "/home/x/.config/opencode/opencode.json", exists: true }, version: "2.5.1", deprecated: {} })
             if (method === "settings.schema") return reply({ entries: settingsSchemaEntries() })
             if (method === "voice.models") return reply({ models: [] })
@@ -176,6 +180,99 @@ if (import.meta.main) {
     check("a draw during the pending load does not leave an index of the old rows: the new key is found", walk(page.draw()).some(isRow))
   }
 
+  console.log("rows replaced while a field is on screen (after Apply, after Confirm, on reconnect): an untouched field takes the new value")
+  {
+    const KEY = "advisor.timeoutMs"
+    const OTHER = "advisor.ask.timeoutMs"
+    const isField = (key: string) => (item: Tree) => item.props.key === `field-${key}`
+    const editorOf = (tree: Tree, key: string) => walk(tree).find(isField(key))?.props.editor as { Text(): string; SetText(text: string): void } | undefined
+    const staged = (tree: Tree) => walk(tree).some((item) => item.props.key === "apply-bar")
+    const press = async (tree: Tree, test: (item: Tree) => boolean) => {
+      const target = walk(tree).find(test)
+      ;(target?.props.onPress as (() => void) | undefined)?.()
+      await new Promise((done) => setTimeout(done, 10))
+      return target !== undefined
+    }
+    const withValue = (value: unknown) => previewRows().map((row) => (row.path === KEY ? { ...row, value, origin: "opencode.json (global)" } : row))
+    /** settings.get answers with `current` once the gate (if any) opens. */
+    const harness = async (rpc?: PageOptions["rpc"]) => {
+      const state = { current: previewRows(), gate: undefined as Promise<void> | undefined, open: (): void => undefined }
+      const page = await openPage(state.current, { rpc, get: async () => (state.gate && (await state.gate), state.current) })
+      const hold = () => (state.gate = new Promise<void>((done) => (state.open = done)))
+      const release = async (rows: Record<string, unknown>[]) => {
+        state.current = rows
+        state.gate = undefined
+        state.open()
+        await new Promise((done) => setTimeout(done, 20))
+      }
+      page.search.SetText("timeoutms")
+      return { page, hold, release, drawTwice: () => (page.draw(), page.draw() as Tree) }
+    }
+
+    {
+      const { page, hold, release, drawTwice } = await harness((method) => (method === "settings.set" ? { status: "accepted", applies: "now" } : undefined))
+      let tree = drawTwice()
+      editorOf(tree, KEY)?.SetText("77")
+      tree = page.draw()
+      hold()
+      check("plain Apply: the typed value is staged and the Apply button is there", staged(tree) && (await press(tree, (item) => item.props.key === "apply")))
+      page.draw()
+      await release(withValue(77))
+      tree = drawTwice()
+      check("plain Apply, rows held then replaced: nothing staged", !staged(tree))
+      check("plain Apply: the field shows the applied value", editorOf(tree, KEY)?.Text() === "77", editorOf(tree, KEY)?.Text())
+    }
+
+    {
+      const pending = { status: "pending", pending: { pendingID: "p1", nonce: "n1", expiresAt: Date.now() + 60_000, changes: [{ path: KEY, from: 10000, to: 77 }] } }
+      const { page, hold, release, drawTwice } = await harness((method) => (method === "settings.set" ? pending : method === "settings.confirm" ? { status: "accepted", applies: "now" } : undefined))
+      let tree = drawTwice()
+      editorOf(tree, KEY)?.SetText("77")
+      tree = page.draw()
+      hold()
+      await press(tree, (item) => item.props.key === "apply")
+      page.draw()
+      await release(previewRows())
+      tree = drawTwice()
+      hold()
+      check("review: Apply opens the card with Confirm", await press(tree, (item) => item.kind === "button" && item.props.text === "Confirmar"))
+      page.draw()
+      await release(withValue(77))
+      tree = drawTwice()
+      check("review, rows held after Confirm then replaced: nothing staged", !staged(tree))
+      check("review: the field shows the confirmed value", editorOf(tree, KEY)?.Text() === "77", editorOf(tree, KEY)?.Text())
+    }
+
+    {
+      const { page, hold, release, drawTwice } = await harness()
+      let tree = drawTwice()
+      editorOf(tree, OTHER)?.SetText("4321")
+      hold()
+      page.reconnect()
+      page.draw()
+      await release(withValue(77))
+      tree = drawTwice()
+      check("reconnect: the untouched field takes the new value", editorOf(tree, KEY)?.Text() === "77", editorOf(tree, KEY)?.Text())
+      check("reconnect: the field being typed in keeps its text and stays staged", editorOf(tree, OTHER)?.Text() === "4321" && staged(tree))
+      check("reconnect: only the typed field is staged", walk(tree).some((item) => typeof item.props.text === "string" && /^1 cambio/.test(item.props.text as string)))
+    }
+
+    {
+      let failing = false
+      const { page, release, drawTwice } = await harness((method) => (method === "settings.get" && failing ? { error: "away", code: "rpc" } : undefined))
+      drawTwice()
+      failing = true
+      page.reconnect()
+      await new Promise((done) => setTimeout(done, 20))
+      let tree = drawTwice()
+      failing = false
+      await release(withValue(77))
+      check("a failed read: Retry is drawn", await press(tree, (item) => item.kind === "button" && item.props.text === "Reintentar"))
+      tree = drawTwice()
+      check("Retry after a failed read: the untouched field takes the new value, nothing staged", editorOf(tree, KEY)?.Text() === "77" && !staged(tree), editorOf(tree, KEY)?.Text())
+    }
+  }
+
   console.log("a throw in the body's draw: drawn in place, not thrown, warned once from the watch loop")
   {
     const warnings: string[] = []
@@ -206,6 +303,14 @@ if (import.meta.main) {
       check("the watch loop warned once, with the message", warnings.filter((line) => line.includes("failed to draw") && line.includes("boom in draw")).length === 1, warnings)
       ;(retry?.props.onPress as (() => void) | undefined)?.()
       const healed = walk(page.draw())
+      page.search.Text = () => {
+        throw new Error("x".repeat(9000))
+      }
+      const long = walk(page.draw())
+      page.search.Text = text
+      const drawn = long.filter((item) => item.props.selectable === true).reduce((total, item) => total + String(item.props.text ?? "").length, 0)
+      check("a long throw: the callout draws at most 4000 characters of message and stack", long.some((item) => item.props.key === "draw-failed") && drawn > 0 && drawn <= 4000, drawn)
+      ;(long.find((item) => item.props.key === "draw-retry")?.props.onPress as (() => void) | undefined)?.()
       check("Retry draws the page again", !healed.some((item) => item.props.key === "draw-failed") && healed.some((item) => item.props.key === "settings-search"))
     } finally {
       console.warn = original

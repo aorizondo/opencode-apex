@@ -37,6 +37,7 @@ import {
   autonomyOptions,
   autonomyViewOf,
   badgeText,
+  draftOf,
   editKindOf,
   errorOf,
   fieldKindOf,
@@ -114,6 +115,8 @@ const PICKER_MAX = 400
 const WATCH_MS = 4000
 /** A draw slower than this is reported (once) by the watch loop. */
 const SLOW_DRAW_MS = 120
+/** The most characters of a caught throw (message and stack together) the callout draws and settings.lastError keeps. */
+const FAILURE_TEXT_MAX = 4000
 
 /** A throw of the page body's draw, drawn in place of the page until Retry. `reported`: the watch loop has warned about it. */
 interface DrawFailure {
@@ -264,8 +267,17 @@ export function attachSettings(ctx: WindowCtx): void {
     return { error: str(json.type) ? `${str(json.type)}: ${message}` : message, code: str(json.type) ?? "rpc" }
   }
 
-  /** Replaces the rows, and their search index with them. */
+  /**
+   * Replaces the rows, and their search index with them. Every path that replaces the rows comes here, so first the fields
+   * nobody typed in are dropped: a draw made them from the old rows, and their old text would count as a change of the new
+   * ones (a staged revert of what was just applied). A field the person typed in keeps its text.
+   */
   function setRows(next: SettingRow[]): void {
+    const texts = new Map([...editors].map(([path, editor]) => [path, editor.Text()]))
+    for (const path of untouchedDrafts(rows, next, texts)) editors.delete(path)
+    // A row the new rows lack (a failed read leaves none): an untouched field is made again from the row when it is back.
+    const kept = new Set(next.map((row) => row.path))
+    for (const row of rows) if (!kept.has(row.path) && texts.get(row.path) === draftOf(row)) editors.delete(row.path)
     rows = next
     searchIndex = new Map(next.map((row) => [row.path, searchTextOf(row)]))
   }
@@ -315,7 +327,7 @@ export function attachSettings(ctx: WindowCtx): void {
     if (errorOf(reply) || asked !== scope || busy) return
     const next = (reply.entries as SettingRow[] | undefined) ?? []
     if (loadError === undefined && JSON.stringify(next) === JSON.stringify(rows)) return
-    for (const path of untouchedDrafts(rows, next, new Map([...editors].map(([key, editor]) => [key, editor.Text()])))) editors.delete(path)
+    // load() drops the untouched fields when it replaces the rows (setRows).
     await load()
   }
 
@@ -611,7 +623,9 @@ export function attachSettings(ctx: WindowCtx): void {
       return body()
     } catch (error) {
       drawnStaged = undefined
-      drawFailure = { message: error instanceof Error ? error.message : String(error), stack: error instanceof Error ? (error.stack ?? "") : "", reported: false }
+      const message = (error instanceof Error ? error.message : String(error)).slice(0, FAILURE_TEXT_MAX)
+      const stack = (error instanceof Error ? (error.stack ?? "") : "").slice(0, FAILURE_TEXT_MAX - message.length)
+      drawFailure = { message, stack, reported: false }
       return failureCard(drawFailure)
     } finally {
       const ms = Date.now() - started
