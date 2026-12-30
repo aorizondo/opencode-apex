@@ -127,6 +127,11 @@ interface SetupState {
   /** Read-only entries whose raw value is open (`provider:name`, `machine:name`). */
   rawOpen: Set<string>
   problems: Problem[]
+  /**
+   * Where `problems` are drawn, and only there: EDITOR_PLACE (the open editor), `provider:name` or `machine:name` (under
+   * that list row, for its Remove), `cred:machine` (that machine's credentials row). Set with every non-empty `problems`.
+   */
+  problemsAt: string
   notice?: ConfigKey
   /** The stage refusal the notice stands for, with its field and reason: drawn in the person's language (refusalLine). */
   refusal?: Refusal
@@ -143,12 +148,15 @@ interface SetupState {
   editors: Map<string, Editor>
 }
 
+/** The place of the problems raised inside the open editor (save, remove, variables): one editor is open at a time. */
+const EDITOR_PLACE = "editor"
+
 const states = new WeakMap<object, SetupState>()
 
 function stateOf(ctx: WindowCtx): SetupState {
   let state = states.get(ctx)
   if (!state) {
-    state = { loaded: false, loading: false, stale: false, lastRead: 0, listening: false, rawOpen: new Set(), problems: [], flow: IDLE, warnings: [], staging: false, credDraft: new Map(), credOpen: new Set(), editors: new Map() }
+    state = { loaded: false, loading: false, stale: false, lastRead: 0, listening: false, rawOpen: new Set(), problems: [], problemsAt: EDITOR_PLACE, flow: IDLE, warnings: [], staging: false, credDraft: new Map(), credOpen: new Set(), editors: new Map() }
     states.set(ctx, state)
   }
   return state
@@ -294,11 +302,15 @@ export function machinesSetup(ctx: WindowCtx, deps: MachinesSetupDeps): UiNode {
     void deps.call("settings.cancel", { pendingID })
   }
 
-  /** Stages one edit. Problems found here stop the call; a refusal or a review comes back from the server. */
-  async function stage(payload: StagePayload, problems: Problem[]): Promise<void> {
+  /**
+   * Stages one edit. Problems found here stop the call and are drawn at `place` (the control pressed: the open editor by
+   * default, or a list row); a refusal or a review comes back from the server.
+   */
+  async function stage(payload: StagePayload, problems: Problem[], place: string = EDITOR_PLACE): Promise<void> {
     const current = model()
     const lock = current && payload.op.startsWith("provider.") ? providerWriteProblems(current) : []
     state.problems = [...problems, ...lock]
+    state.problemsAt = place
     if (state.problems.length > 0) return redraw()
     if (!current || blocked()) {
       state.notice = current ? "busy" : "unreadable"
@@ -460,8 +472,9 @@ export function machinesSetup(ctx: WindowCtx, deps: MachinesSetupDeps): UiNode {
     return ui.col({ gap: 2, w: "full" }, [ui.text(t("unknownShapeRaw"), WEAK), ...text.split("\n").map((line) => ui.text(line, { ...WEAK, mono: true, wrap: true }))])
   }
 
-  function problemsNode(): UiNode | undefined {
-    if (state.problems.length === 0) return undefined
+  /** The current problems, drawn only at the place they were raised (state.problemsAt). */
+  function problemsNode(place: string): UiNode | undefined {
+    if (state.problems.length === 0 || state.problemsAt !== place) return undefined
     return ui.col({ gap: 4, w: "full" }, state.problems.map((problem) => ui.text(t(problemKey(problem.code), problem.subject ? { subject: problem.subject } : {}), { size: 12, wrap: true, color: "status-danger" })))
   }
 
@@ -481,7 +494,8 @@ export function machinesSetup(ctx: WindowCtx, deps: MachinesSetupDeps): UiNode {
       )
       const removal = removeProviderProblems(entry.name, { environments: current.environments.map((env) => ({ name: env.name, provider: env.draft.provider })), recorded: current.recorded })
       return ui.col({ gap: 4, w: "full" }, present([
-        listRow(title, [ui.text(t(stepsOf(entry.draft) === 1 ? "stepsCount.one" : "stepsCount.other", { count: stepsOf(entry.draft) }), WEAK), editable ? writeButton(t("providerRemove"), () => void stage(providerRemovePayload(entry.name), removal)) : undefined]),
+        listRow(title, [ui.text(t(stepsOf(entry.draft) === 1 ? "stepsCount.one" : "stepsCount.other", { count: stepsOf(entry.draft) }), WEAK), editable ? writeButton(t("providerRemove"), () => void stage(providerRemovePayload(entry.name), removal, `provider:${entry.name}`)) : undefined]),
+        problemsNode(`provider:${entry.name}`),
         notes(entry.readOnly),
         state.rawOpen.has(`provider:${entry.name}`) ? rawLines(entry.raw) : undefined,
       ]))
@@ -546,7 +560,7 @@ export function machinesSetup(ctx: WindowCtx, deps: MachinesSetupDeps): UiNode {
       ...phases,
       varsEditor(draft.vars, (fn) => change((d) => ({ ...d, vars: fn(d.vars) }), "keep"), "provider"),
       notes(current.providers.find((entry) => entry.name === draft.name)?.readOnly),
-      problemsNode(),
+      problemsNode(EDITOR_PLACE),
       ui.row({ gap: SPACE.gap }, present([
         writeButton(t("providerSave"), () => saveProvider(current)),
         !editing.isNew ? writeButton(t("providerRemove"), () => void stage(providerRemovePayload(draft.name), removeProviderProblems(draft.name, { environments: current.environments.map((env) => ({ name: env.name, provider: env.draft.provider })), recorded: current.recorded }))) : undefined,
@@ -578,6 +592,7 @@ export function machinesSetup(ctx: WindowCtx, deps: MachinesSetupDeps): UiNode {
     if (!editing || editing.kind !== "provider") return
     if (!editing.isNew && editing.original && sameContent(providerValue(editing.draft), providerValue(editing.original))) {
       state.problems = [{ code: "no-changes" }]
+      state.problemsAt = EDITOR_PLACE
       return redraw()
     }
     void stage(providerPayload(editing.draft), providerProblems(editing.draft, { isNew: editing.isNew, providers: current.providers.map((entry) => entry.name) }))
@@ -603,6 +618,7 @@ export function machinesSetup(ctx: WindowCtx, deps: MachinesSetupDeps): UiNode {
           const value = readEditor("newvv") ?? ""
           if (key === "") {
             state.problems = [{ code: "var-key" }]
+            state.problemsAt = EDITOR_PLACE
             return redraw()
           }
           edit((current) => addVar(current, key, value))
@@ -617,8 +633,9 @@ export function machinesSetup(ctx: WindowCtx, deps: MachinesSetupDeps): UiNode {
       return ui.col({ gap: 4, w: "full" }, present([
         listRow(
           titlePress(entry.name, () => (entry.readOnly ? (state.rawOpen.has(`machine:${entry.name}`) ? state.rawOpen.delete(`machine:${entry.name}`) : state.rawOpen.add(`machine:${entry.name}`), redraw()) : openEnvironment(entry)), `env-${entry.name}`),
-          [ui.text(entry.draft.provider || "–", { ...WEAK, mono: true }), entry.readOnly === undefined ? writeButton(t("environmentRemove"), () => void stage(environmentRemovePayload(entry.name), removal)) : undefined],
+          [ui.text(entry.draft.provider || "–", { ...WEAK, mono: true }), entry.readOnly === undefined ? writeButton(t("environmentRemove"), () => void stage(environmentRemovePayload(entry.name), removal, `machine:${entry.name}`)) : undefined],
         ),
+        problemsNode(`machine:${entry.name}`),
         notes(entry.readOnly),
         state.rawOpen.has(`machine:${entry.name}`) ? rawLines(entry.raw) : undefined,
       ]))
@@ -658,7 +675,7 @@ export function machinesSetup(ctx: WindowCtx, deps: MachinesSetupDeps): UiNode {
           }),
       varsEditor(draft.vars, (fn) => change((d) => ({ ...d, vars: fn(d.vars) }), "keep"), "environment"),
       notes(current.environments.find((entry) => entry.name === draft.name)?.readOnly),
-      problemsNode(),
+      problemsNode(EDITOR_PLACE),
       ui.row({ gap: SPACE.gap }, [
         writeButton(t("environmentSave"), () => saveEnvironment(current)),
         button(t("close"), closeEditor),
@@ -672,6 +689,7 @@ export function machinesSetup(ctx: WindowCtx, deps: MachinesSetupDeps): UiNode {
     if (!editing || editing.kind !== "environment") return
     if (!editing.isNew && editing.original && sameContent(environmentValue(editing.draft), environmentValue(editing.original))) {
       state.problems = [{ code: "no-changes" }]
+      state.problemsAt = EDITOR_PLACE
       return redraw()
     }
     void stage(
@@ -737,7 +755,7 @@ export function machinesSetup(ctx: WindowCtx, deps: MachinesSetupDeps): UiNode {
                   writeButton(t("credAllYes"), () => {
                     state.askAll = undefined
                     const next = selectAll(sel, true)
-                    if (needsWildcardConfirm(next)) void stage(credPayload(entry.machine, next), [])
+                    if (needsWildcardConfirm(next)) void stage(credPayload(entry.machine, next), [], `cred:${entry.machine}`)
                   }),
                   button(t("cancel"), () => {
                     state.askAll = undefined
@@ -761,9 +779,9 @@ export function machinesSetup(ctx: WindowCtx, deps: MachinesSetupDeps): UiNode {
               : ui.text(name, { ...WEAK, mono: true }),
           ),
           entry.readOnly === undefined
-            ? ui.row({ gap: SPACE.gap }, [writeButton(t("credSave"), () => void stage(credPayload(entry.machine, sel), credProblems(sel, current.credVars)))])
+            ? ui.row({ gap: SPACE.gap }, [writeButton(t("credSave"), () => void stage(credPayload(entry.machine, sel), credProblems(sel, current.credVars), `cred:${entry.machine}`))])
             : undefined,
-          state.problems.length > 0 && state.credDraft.has(entry.machine) ? problemsNode() : undefined,
+          problemsNode(`cred:${entry.machine}`),
         ]))
       : undefined
     return ui.col({ gap: 4, w: "full" }, present([
