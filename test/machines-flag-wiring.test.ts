@@ -10,6 +10,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
+// The automatic write is refused when CI is set, and most of this file is about that write: run as outside CI whatever
+// the runner sets (GitHub Actions sets CI=true). The CI block below sets the variable itself.
+delete process.env.CI
 const { createHostFlags } = await import(`${APEX}/core/host-flags.ts`)
 const { register: registerHostFlags, anyBusy } = await import(`${APEX}/host-flags.ts`)
 const { register: registerMachines, FLAG_OFF_NOTICE } = await import(`${APEX}/machines.ts`)
