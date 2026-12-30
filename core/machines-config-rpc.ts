@@ -6,7 +6,8 @@
  *   body values that look secret are `[masked]`), the credential NAMES and variable NAMES, the recorded machines, busy,
  *   and the paths the personal file sets (read-only in the panel).
  * - stage: the rules of core/machines-edit.ts, then the existing settings service in GLOBAL scope. Its pending reply goes
- *   back unchanged; the person confirms it with settings.confirm. Refused while a machine operation runs.
+ *   back unchanged; the person confirms it with settings.confirm. Refused while a machine operation runs. A refusal of the
+ *   rules carries `field` (keys and step positions inside the entry), `reason` and `subject` when the rule knows them.
  * - cred.ask: the entry dialog of apex_cred_add / apex_cred_edit (core/cred-tools.ts openEntryRequest). The value the
  *   person types never comes back: the answer is `{ ok, requestID }`.
  *
@@ -239,7 +240,12 @@ export function createMachinesConfigRpc(options: MachinesConfigRpcOptions): Mach
         },
         { op: op as never, name: typeof input?.name === "string" ? input.name : "", value: input?.value },
       )
-      if (!checked.ok) return { error: checked.detail, code: checked.code }
+      if (!checked.ok) {
+        // The field (keys and step positions only) and the reason let the panel say which value is wrong and why. The subject is
+        // the person's own short token (core/machines-edit.ts SUBJECT_SHAPE), never a stored value.
+        const where = { ...(checked.field ? { field: checked.field } : {}), ...(checked.reason ? { reason: checked.reason } : {}), ...(checked.subject !== undefined ? { subject: checked.subject } : {}) }
+        return { error: checked.detail, code: checked.code, ...where }
+      }
       // The settings service asks the person to confirm: the change is staged, never written here.
       const reply = await options.settings.set({ scope: "global", changes: [{ path: checked.path, value: checked.value }] }, { meta: { op, name: input.name, value: input?.value } satisfies StagedMeta })
       if (typeof reply.error === "string") {

@@ -47,6 +47,7 @@ import {
   providerValue,
   providerWriteProblems,
   refusalKey,
+  refusalLine,
   removeArg,
   removeEnvironmentProblems,
   removeProviderProblems,
@@ -79,6 +80,7 @@ import {
   type StepDraft,
   type StepKind,
   type Warning,
+  type Refusal,
 } from "./machines-config-model"
 
 type UiNode = ReturnType<typeof ui.text>
@@ -126,6 +128,8 @@ interface SetupState {
   rawOpen: Set<string>
   problems: Problem[]
   notice?: ConfigKey
+  /** The stage refusal the notice stands for, with its field and reason: drawn in the person's language (refusalLine). */
+  refusal?: Refusal
   flow: PendingState
   review?: Review
   warnings: Warning[]
@@ -166,6 +170,7 @@ function listen(ctx: WindowCtx, state: SetupState): void {
     if (!String(JSON.stringify(event) ?? "").includes("machines")) return
     state.stale = true
     state.notice = refusalKey("conflict")
+    state.refusal = undefined
     state.redraw?.()
   })
 }
@@ -297,10 +302,12 @@ export function machinesSetup(ctx: WindowCtx, deps: MachinesSetupDeps): UiNode {
     if (state.problems.length > 0) return redraw()
     if (!current || blocked()) {
       state.notice = current ? "busy" : "unreadable"
+      state.refusal = undefined
       return redraw()
     }
     dropReview()
     state.notice = undefined
+    state.refusal = undefined
     state.flow = IDLE
     state.staging = true
     redraw()
@@ -314,7 +321,11 @@ export function machinesSetup(ctx: WindowCtx, deps: MachinesSetupDeps): UiNode {
         state.warnings = outcome.warnings
         state.flow = openReview(IDLE, review)
       } else state.notice = "unreadable"
-    } else if (outcome.kind === "refused") state.notice = refusalKey(outcome.code)
+    } else if (outcome.kind === "refused") {
+      state.notice = refusalKey(outcome.code)
+      const { kind: _kind, ...refusal } = outcome
+      state.refusal = refusal
+    }
     else if (outcome.kind === "unavailable") state.notice = "unavailable"
     else state.notice = "unreadable"
     redraw()
@@ -358,9 +369,11 @@ export function machinesSetup(ctx: WindowCtx, deps: MachinesSetupDeps): UiNode {
     const route = App.Route()
     if (route.kind !== "session" || !route.sessionId || !route.directory) {
       state.notice = "needSession"
+      state.refusal = undefined
       return redraw()
     }
     const reply = await deps.call("machines.cred.ask", { mode, ...(name ? { name } : {}), sessionID: route.sessionId, directory: route.directory })
+    state.refusal = undefined
     state.notice = reply?.ok === true ? "credOpened" : reply === undefined ? "needSession" : typeof reply.code === "string" ? refusalKey(reply.code) : "refusal.other"
     redraw()
   }
@@ -804,6 +817,11 @@ export function machinesSetup(ctx: WindowCtx, deps: MachinesSetupDeps): UiNode {
     ])
   }
 
+  /** The notice's words: a stage refusal names its field and reason when the server sent them. */
+  function noticeText(notice: ConfigKey): string {
+    return state.refusal ? refusalLine(state.refusal, t) : t(notice)
+  }
+
   function body(): UiNode {
     const children: UiNode[] = [header()]
     const current = model()
@@ -814,12 +832,12 @@ export function machinesSetup(ctx: WindowCtx, deps: MachinesSetupDeps): UiNode {
     }
     if (current) {
       if (current.busy) children.push(ui.text(t("busy"), { size: 12, wrap: true, color: "status-warning" }))
-      if (state.notice) children.push(ui.text(t(state.notice), { size: 12, wrap: true, color: "status-danger" }))
+      if (state.notice) children.push(ui.text(noticeText(state.notice), { size: 12, wrap: true, color: "status-danger" }))
       const review = reviewCard()
       if (review) children.push(review)
       if (state.staging) children.push(ui.text(t("saving"), WEAK))
       children.push(providersCard(current), environmentsCard(current), credentialsCard(current))
-    } else if (state.notice) children.push(ui.text(t(state.notice), { size: 12, wrap: true, color: "status-danger" }))
+    } else if (state.notice) children.push(ui.text(noticeText(state.notice), { size: 12, wrap: true, color: "status-danger" }))
     children.push(ui.text(t("settingsWhere"), { ...WEAK, wrap: true }))
     return ui.col({ w: "full", gap: 12 }, present(children))
   }

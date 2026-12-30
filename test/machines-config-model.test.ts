@@ -44,6 +44,10 @@ import {
   sameContent,
   stagingBlocked,
   refusalKey,
+  refusalLine,
+  fieldLabel,
+  REASON_CODES,
+  SUBJECT_REASONS,
   removeEnvironmentProblems,
   removeProviderProblems,
   removeStep,
@@ -65,6 +69,7 @@ import {
 } from "../gui/machines-config-model.js"
 import { IDLE, canConfirm, type PendingState } from "../gui/settings-model.js"
 import { EN, ES, say } from "../gui/machines-config-text.js"
+import { MACHINES_EDIT_REASONS } from "../core/machines-edit.js"
 
 let passed = 0
 let failed = 0
@@ -252,6 +257,41 @@ const refused = stageOutcomeOf({ error: "in use", code: "in-use" })
 check("a refusal keeps its code", refused.kind === "refused" && refused.code === "in-use")
 check("a failed call answers without a review", stageOutcomeOf({ code: "rpc" }).kind === "refused" && stageOutcomeOf(undefined).kind === "unreadable")
 check("an unregistered RPC is told apart", stageOutcomeOf({ code: "rpc.unavailable" }).kind === "unavailable")
+// A refusal that names its field and reason: the line says which value and why, in both languages.
+const atField = stageOutcomeOf({ error: "create step 2: an exec step has an unknown key: shell", code: "invalid", field: ["create", 1, "shell"], reason: "unknown-key" })
+check("a refusal keeps its field and reason", atField.kind === "refused" && JSON.stringify(atField.field) === '["create",1,"shell"]' && atField.reason === "unknown-key", atField)
+const enSay = (key: any, vars?: any) => say("en", key, vars)
+const esSay = (key: any, vars?: any) => say("es", key, vars)
+if (atField.kind === "refused") {
+  const en = refusalLine(atField, enSay)
+  const es = refusalLine(atField, esSay)
+  check("the refusal line names the phase, the step and the key (English)", en === "Not saved: Create, step 2 › shell. This key is not one apex reads here.", en)
+  check("the refusal line names the phase, the step and the key (Spanish)", es === "No se guardó: Crear, paso 2 › shell. Esta clave no es de las que apex lee aquí.", es)
+}
+const varLine = refusalLine({ code: "invalid", field: ["vars", "region"], reason: "string-long" }, enSay)
+check("a variable's refusal names the variable", varLine.includes("variable region") && varLine.includes("4 KB"), varLine)
+check("an http header's field skips the http word", fieldLabel(["destroy", 0, "http", "headers", "Authorization"], enSay) === "Destroy, step 1 › headers › Authorization", fieldLabel(["destroy", 0, "http", "headers", "Authorization"], enSay))
+check("a command's program and argument are named", fieldLabel(["create", 0, "exec", 0], enSay) === "Create, step 1 › Program" && fieldLabel(["create", 0, "exec", 2], enSay) === "Create, step 1 › argument 2")
+check("a template refusal quotes the template", refusalLine({ code: "invalid", field: ["create", 0, "exec", 1], reason: "template-root", subject: "secret.x" }, enSay).includes("{{secret.x}}"))
+check("a reason with no field still says why", refusalLine({ code: "literal-secret", reason: "locked", subject: "p2" }, enSay) === "Not saved. The provider p2 holds a secret in plain text: move it to a stored credential in the config file first.")
+check("a bare refusal falls back to the code's text", refusalLine({ code: "invalid" }, enSay) === EN["refusal.invalid"] && refusalLine({ code: "invalid", reason: "never-heard" }, enSay) === EN["refusal.invalid"])
+check("a malformed field is dropped", (() => {
+  const odd = stageOutcomeOf({ error: "x", code: "invalid", field: [{}], reason: 3 })
+  return odd.kind === "refused" && odd.field === undefined && odd.reason === undefined
+})())
+check("the panel's reasons are the server's", [...REASON_CODES].sort().join() === [...MACHINES_EDIT_REASONS].sort().join())
+check("an optional template ({{join?}}) has a known root", !codesOf(providerProblems(withCreate("cloud", [exec("x", "{{join?}}")]), KNOWN)).includes("template-root"))
+for (const log of ["/tmp/{{binding.x}}.log", "/tmp/{{cred.X}}.log", "/tmp/{{env.X}}.log", "/tmp/{{join}}.log", "/tmp/{{join?}}.log"]) {
+  check(`a command's log ${log} is refused before staging`, codesOf(providerProblems(withCreate("cloud", [{ kind: "exec", argv: ["x"], method: "", url: "", raw: { exec: ["x"], log } }]), KNOWN)).includes("log-template"))
+}
+check("a command's log with {{name}} is fine", !codesOf(providerProblems(withCreate("cloud", [{ kind: "exec", argv: ["x"], method: "", url: "", raw: { exec: ["x"], log: "/tmp/x-{{name}}.log" } }]), KNOWN)).includes("log-template"))
+check("a reason whose subject was left out reads without it", (() => {
+  const en = refusalLine({ code: "invalid", field: ["create", 0, "exec", 1], reason: "template-root" }, enSay)
+  const es = refusalLine({ code: "unknown-provider", field: ["provider"], reason: "unknown-provider" }, esSay)
+  return en === "Not saved: Create, step 1 › argument 1. A template there is not one the steps know." && es === "No se guardó: proveedor. Ningún proveedor tiene ese nombre." && !en.includes("{")
+})())
+check("a log refusal names the field in both languages", refusalLine({ code: "invalid", field: ["connect", 0, "log"], reason: "log-template" }, enSay).startsWith("Not saved: Connect, step 1 › log.") && refusalLine({ code: "invalid", field: ["connect", 0, "log"], reason: "log-template" }, esSay).startsWith("No se guardó: Conectar, paso 1 › log."))
+check("an http step's timeoutMs is a known key", !codesOf(providerProblems(withCreate("cloud", [{ kind: "http", argv: [], method: "", url: "https://a.test", raw: { http: { url: "https://a.test", timeoutMs: 5000, expect: [200] } } }]), KNOWN)).includes("step-keys"))
 // The server's reply is nested: pending holds the review, warnings sit beside it.
 const staged = stageOutcomeOf({
   status: "pending",
@@ -295,6 +335,13 @@ const coded = [
   ...WARNING_CODES.map((code) => warningKey(code)),
   warningKey("never-heard-of-it"),
   ...PROBLEM_CODES.map((code) => problemKey(code)),
+  ...REASON_CODES.map((code) => `reason.${code}`),
+  ...SUBJECT_REASONS.map((code) => `reason.${code}.none`),
+  "refusal.at",
+  "refusal.because",
+  "field.step",
+  "field.arg",
+  "field.provider",
   "flow.expired",
   "flow.retry",
   "flow.confirming",

@@ -58,6 +58,85 @@ check("more than 20 steps in a phase is invalid", codeOf(run("provider.put", "p2
 check("20 steps in a phase are fine", codeOf(run("provider.put", "p2", { create: Array.from({ length: 20 }, () => ({ exec: ["x"] })) })) === "ok")
 check("a string over 4 KB is invalid", codeOf(run("provider.put", "p2", { create: { exec: ["x".repeat(4097)] } })) === "invalid")
 check("a template root that is not allowed is invalid", codeOf(run("provider.put", "p2", { create: { exec: ["{{secret.x}}"] } })) === "invalid")
+
+// A provider the run-time steps read is saveable as it is: every key of ExecAction and HttpAction (machines/manager/actions.ts).
+const runtimeShaped = {
+  create: { exec: ["host", "create", "{{name}}"], stdin: "{{join?}}", capture: "json", timeoutMs: 60000 },
+  connect: { exec: ["host", "connect"], detach: true, log: "/tmp/w.log" },
+  suspend: { http: { url: "https://a.test/s", method: "POST", expect: [200, 409], capture: { serverId: "server.id" }, timeoutMs: 5000 } },
+  onlineTimeoutMs: 20000,
+}
+check("exec capture, detach, log and http expect, capture are accepted", codeOf(run("provider.put", "p2", runtimeShaped)) === "ok", run("provider.put", "p2", runtimeShaped))
+check("an optional template ({{join?}}) has an allowed root", codeOf(run("provider.put", "p2", { create: { exec: ["x", "{{name?}}"], stdin: "{{join?}}" } })) === "ok")
+check("an optional template with a bad root is still refused", codeOf(run("provider.put", "p2", { create: { exec: ["{{secret.x?}}"] } })) === "invalid")
+check("exec capture other than json is invalid", codeOf(run("provider.put", "p2", { create: { exec: ["x"], capture: "text" } })) === "invalid")
+check("http expect must be status numbers", codeOf(run("provider.put", "p2", { create: { http: { url: "https://a.test", expect: ["200"] } } })) === "invalid")
+// A refusal names its field (keys and step positions inside the entry) and its reason, never a value.
+const at = (result: any) => (result.ok ? "ok" : `${result.code}:${result.reason}:${JSON.stringify(result.field ?? null)}`)
+check("an unknown exec key names its phase, step and key", at(run("provider.put", "p2", { create: [{ exec: ["x"] }, { exec: ["y"], shell: true }] })) === 'invalid:unknown-key:["create",1,"shell"]', at(run("provider.put", "p2", { create: [{ exec: ["x"] }, { exec: ["y"], shell: true }] })))
+check("an unknown http key names it under http", at(run("provider.put", "p2", { destroy: { http: { url: "https://a.test", bogus: true } } })) === 'invalid:unknown-key:["destroy",0,"http","bogus"]')
+check("a bad template names the argument and the template", (() => {
+  const result: any = run("provider.put", "p2", { create: { exec: ["x", "{{secret.x}}"] } })
+  return at(result) === 'invalid:template-root:["create",0,"exec",1]' && result.subject === "secret.x"
+})())
+check("a long variable names the variable", at(run("environment.put", "m2", { provider: "p1", vars: { region: "x".repeat(4097) } })) === 'invalid:string-long:["vars","region"]')
+check("a literal header names its place, not its value", (() => {
+  const result: any = run("provider.put", "p2", { create: { http: { url: "https://a.test", headers: { Authorization: "Bearer zzz9" } } } })
+  return at(result) === 'literal-secret:literal-secret:["create",0,"http","headers","Authorization"]' && !JSON.stringify(result).includes("zzz9")
+})())
+check("a masked value names its place", at(run("provider.put", "p2", { create: { exec: ["x"], env: { API_TOKEN: "[masked]" } } })) === 'literal-secret:masked:["create",0,"env","API_TOKEN"]')
+check("an unknown provider names the provider field", at(run("environment.put", "m3", { provider: "nope" })) === 'unknown-provider:unknown-provider:["provider"]')
+check("onlineTimeoutMs names its field", at(run("provider.put", "p2", { onlineTimeoutMs: -1 })) === 'invalid:positive-integer:["onlineTimeoutMs"]')
+
+// The keys the run-time reads are typed, and each refusal names its field.
+const execStep = (extra: Record<string, unknown>) => ({ create: { exec: ["x"], ...extra } })
+const httpStep = (extra: Record<string, unknown>) => ({ create: { http: { url: "https://a.test", ...extra } } })
+check("detach: \"yes\" is refused at detach", at(run("provider.put", "p2", execStep({ detach: "yes" }))) === 'invalid:boolean:["create",0,"detach"]')
+check("log: 1 is refused at log", at(run("provider.put", "p2", execStep({ log: 1 }))) === 'invalid:text:["create",0,"log"]')
+check("capture: { a: 1 } is refused at capture", at(run("provider.put", "p2", httpStep({ capture: { a: 1 } }))) === 'invalid:text:["create",0,"http","capture"]')
+for (const [label, expect] of [["200", 200], ["[200.5]", [200.5]], ["[]", []], ["[99]", [99]], ["[600]", [600]]] as const) {
+  check(`expect: ${label} is refused at expect`, at(run("provider.put", "p2", httpStep({ expect }))) === 'invalid:number-list:["create",0,"http","expect"]', at(run("provider.put", "p2", httpStep({ expect }))))
+}
+check("expect: [100, 599] is accepted", codeOf(run("provider.put", "p2", httpStep({ expect: [100, 599] }))) === "ok")
+// log: the rendered file name never takes a captured value, a secret or the join string.
+for (const log of ["/tmp/{{binding.x}}.log", "/tmp/{{cred.X}}.log", "/tmp/{{env.X}}.log", "/tmp/{{join}}.log", "/tmp/{{join?}}.log", "/tmp/{{ env.X? }}.log"]) {
+  check(`log ${log} is refused at log`, at(run("provider.put", "p2", execStep({ log }))) === 'invalid:log-template:["create",0,"log"]', at(run("provider.put", "p2", execStep({ log }))))
+}
+check("log with {{name}} is accepted", codeOf(run("provider.put", "p2", execStep({ log: "/tmp/x-{{name}}.log" }))) === "ok")
+check("log with {{vars.dir}} is accepted", codeOf(run("provider.put", "p2", execStep({ log: "{{vars.dir}}/w.log" }))) === "ok")
+check("[masked] in log is refused at log", at(run("provider.put", "p2", execStep({ log: "/tmp/[masked].log" }))) === 'literal-secret:masked:["create",0,"log"]')
+check("[masked] in a capture value is refused at that value", at(run("provider.put", "p2", httpStep({ capture: { a: "[masked]" } }))) === 'literal-secret:masked:["create",0,"http","capture","a"]')
+// capture: dot paths only; the secret walk does not read it.
+check("capture { token: \"data.token\" } is accepted", codeOf(run("provider.put", "p2", httpStep({ capture: { token: "data.token" } }))) === "ok")
+check("a template in a capture value is refused at it", at(run("provider.put", "p2", httpStep({ capture: { a: "{{name}}" } }))) === 'invalid:capture-path:["create",0,"http","capture","a"]')
+check("free text in a capture value is refused at it", at(run("provider.put", "p2", httpStep({ capture: { a: "x y" } }))) === 'invalid:capture-path:["create",0,"http","capture","a"]')
+// Secret keys with the optional mark: only {{cred.NAME}} and {{env.NAME}} resolve a secret.
+const headerAt = (value: string) => at(run("provider.put", "p2", httpStep({ headers: { Authorization: value } })))
+const literalHeader = 'literal-secret:literal-secret:["create",0,"http","headers","Authorization"]'
+check("Authorization \"Bearer {{join?}}\" is a literal secret", headerAt("Bearer {{join?}}") === literalHeader)
+check("Authorization \"{{name?}}\" is a literal secret", headerAt("{{name?}}") === literalHeader)
+check("Authorization \"{{cred.x?}}\" is accepted", codeOf(run("provider.put", "p2", httpStep({ headers: { Authorization: "{{cred.x?}}" } }))) === "ok")
+check("Authorization \"{{cred.?}}\" is a literal secret", headerAt("{{cred.?}}") === literalHeader)
+check("Authorization \"{{?}}\" is a literal secret", headerAt("{{?}}") === literalHeader)
+// No value in the refusal: a literal under env, json and body, and a masked value.
+const TYPED_LITERAL = "typed-literal-5544"
+for (const [label, value] of [
+  ["env", execStep({ env: { API_TOKEN: TYPED_LITERAL } })],
+  ["json", httpStep({ json: { password: TYPED_LITERAL } })],
+  ["body", httpStep({ body: JSON.stringify({ secret: TYPED_LITERAL }) })],
+  ["masked", execStep({ env: { API_TOKEN: "[masked]" }, log: TYPED_LITERAL })],
+] as const) {
+  const result: any = run("provider.put", "p2", value)
+  check(`a literal under ${label}: refused, the reply holds no value`, result.code === "literal-secret" && Array.isArray(result.field) && !JSON.stringify(result).includes(TYPED_LITERAL), result)
+}
+// The subject is echoed only with the shape of a short token.
+const longToken = run("provider.put", "p2", { create: { exec: ["x", `{{secret ${TYPED_LITERAL} x}}`] } }) as any
+check("a template that is not a short token: no subject, no echo in the detail", longToken.reason === "template-root" && longToken.subject === undefined && !JSON.stringify(longToken).includes(TYPED_LITERAL), longToken)
+const longProvider = run("environment.put", "m3", { provider: `nope ${TYPED_LITERAL}` }) as any
+check("an unknown provider that is not a short token: no subject, no echo", longProvider.code === "unknown-provider" && longProvider.subject === undefined && !JSON.stringify(longProvider).includes(TYPED_LITERAL), longProvider)
+const longVar = run("credMachines.put", "m1", [`NOT A VAR ${TYPED_LITERAL}`]) as any
+check("an unknown variable that is not a short token: no subject, no echo", longVar.code === "unknown-var" && longVar.subject === undefined && !JSON.stringify(longVar).includes(TYPED_LITERAL), longVar)
+check("a short token is still echoed", (run("environment.put", "m3", { provider: "nope" }) as any).subject === "nope" && (run("credMachines.put", "m1", ["NOPE_VAR"]) as any).subject === "NOPE_VAR")
 check("a literal Authorization header is refused", codeOf(run("provider.put", "p2", { destroy: { http: { url: "https://a.test", headers: { Authorization: "Bearer abc123" } } } })) === "literal-secret")
 check("a literal token header is refused", codeOf(run("provider.put", "p2", { destroy: { http: { url: "https://a.test", headers: { "X-Api-Key": "k-123456" } } } })) === "literal-secret")
 check("an Authorization header from a cred template is fine", codeOf(run("provider.put", "p2", provider)) === "ok")

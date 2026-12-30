@@ -535,12 +535,58 @@ console.log("no live port (module off, or the machines flag not on): settings-pa
   rmSync(root, { recursive: true, force: true })
 }
 
+console.log("round trip: every provider and environment of the preview config, read and saved with one more variable")
+{
+  // The preview's machines block (scripts/web-serve-machines.ts), read through machines.config.get, turned into the Setup
+  // view's drafts by the panel's own model, given one variable and staged: each one must come back as a pending review.
+  const modelPath = `${APEX}/gui/machines-config-model.ts`
+  const model = await import(modelPath)
+  const { machinesBlock } = await import(`${APEX}/scripts/web-serve-machines.ts`)
+  const root = mkdtempSync(join(tmpdir(), "apex-machines-roundtrip-"))
+  const home = join(root, "home")
+  const configDir = join(root, "xdg")
+  const proj = join(home, "proj")
+  mkdirSync(join(configDir, "opencode"), { recursive: true })
+  mkdirSync(proj, { recursive: true })
+  writeFileSync(join(configDir, "opencode", "opencode.json"), JSON.stringify({ plugin: [["opencode-apex", { machines: machinesBlock(APEX, 4567) }]] }, null, 2))
+  const desk = new MachinesDesk({})
+  desk.attach({ ready: () => true, snapshot: async () => [], run: async () => undefined, confirmDestroy: true, redact: (text: string) => text, busy: () => false, recorded: () => [] } as any)
+  const settings = createSettings({ projectDir: proj, home, configDir, env: {}, systemDir: null, storage: new Map() as any, schedule: () => undefined, now: () => Date.now(), pendingTtlMs: 120_000 } as any)
+  const rpc = createMachinesConfigRpc({ desk, settings, cred, directory: proj, source: configSourceOf({ projectDir: proj, home, configDir, env: {} }) })
+  const view = seen(await rpc.handlers["machines.config.get"]!({}))
+  const parsed = model.parseView(view)
+  check("the preview config is read into a setup model", parsed !== undefined && parsed.providers.length === 2 && parsed.environments.length === 3, view)
+  for (const entry of parsed?.providers ?? []) {
+    const draft = { ...entry.draft, vars: model.addVar(entry.draft.vars, "region", "eu-1") }
+    const problems = model.providerProblems(draft, { isNew: false, providers: parsed.providers.map((item: any) => item.name) })
+    const reply = seen(await rpc.handlers["machines.config.stage"]!(model.providerPayload(draft)))
+    check(`provider ${entry.name}: editable, no problem in the panel`, entry.readOnly === undefined && problems.length === 0, { readOnly: entry.readOnly, problems })
+    check(`provider ${entry.name}: unchanged plus one variable is staged for review`, reply.status === "pending" && typeof reply.pending?.pendingID === "string", reply)
+  }
+  for (const entry of parsed?.environments ?? []) {
+    const draft = { ...entry.draft, vars: model.addVar(entry.draft.vars, "region", "eu-1") }
+    const reply = seen(await rpc.handlers["machines.config.stage"]!(model.environmentPayload(draft)))
+    check(`environment ${entry.name}: unchanged plus one variable is staged for review`, reply.status === "pending" && typeof reply.pending?.pendingID === "string", reply)
+  }
+  // A refused change names its field and its reason: the panel says which value is wrong.
+  const bad = seen(await rpc.handlers["machines.config.stage"]!({ op: "provider.put", name: "mock", value: { create: [{ exec: ["x"] }, { exec: ["y"], shell: true }] } }))
+  check("a refused change names its field", bad.code === "invalid" && JSON.stringify(bad.field) === JSON.stringify(["create", 1, "shell"]) && bad.reason === "unknown-key", bad)
+  rmSync(root, { recursive: true, force: true })
+}
 console.log("canary: no reply carries a secret")
 {
   const { call } = rig({ source: sourceOf(LITERAL_GLOBAL) })
   await call("machines.config.get")
   await call("machines.config.stage", { op: "provider.put", name: "p3", value: { create: { http: { url: "https://a.test", headers: { Authorization: "Bearer zzz" } } } } })
   await call("machines.config.stage", { op: "provider.remove", name: "p1" })
+  // Refusals that carry field, reason and subject: the subject is a short token or nothing, never a typed value.
+  const { call: cleanCall } = rig({ source: sourceOf(CLEAN) })
+  const named = await cleanCall("machines.config.stage", { op: "environment.put", name: "m4", value: { provider: "nope", vars: { note: TYPED } } })
+  check("canary: a refusal carries field, reason and subject", named.code === "unknown-provider" && JSON.stringify(named.field) === '["provider"]' && named.reason === "unknown-provider" && named.subject === "nope", named)
+  const unshaped = await cleanCall("machines.config.stage", { op: "provider.put", name: "p4", value: { create: { exec: ["x", `{{secret ${TYPED}}}`] } } })
+  check("canary: a token that is not short is left out of the refusal", unshaped.code === "invalid" && unshaped.reason === "template-root" && unshaped.subject === undefined && Array.isArray(unshaped.field), unshaped)
+  const withLiteral = await cleanCall("machines.config.stage", { op: "provider.put", name: "p5", value: { create: { exec: ["x"], env: { API_TOKEN: TYPED } } } })
+  check("canary: a literal-secret refusal names its field", withLiteral.code === "literal-secret" && withLiteral.reason === "literal-secret" && JSON.stringify(withLiteral.field) === '["create",0,"env","API_TOKEN"]', withLiteral)
   await call("machines.cred.ask", { mode: "add", name: "canary-typed", sessionID: "ses_2", directory: DIR })
   const all = JSON.stringify(replies)
   for (const [label, value] of [["store", STORE_SECRET], ["env", ENV_VALUE], ["literal header", LITERAL], ["typed", TYPED]] as const) {

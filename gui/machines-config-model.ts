@@ -40,6 +40,39 @@ export const REFUSAL_CODES = [
   "open-already",
 ] as const
 
+/**
+ * Why the server refused a value (core/machines-edit.ts MACHINES_EDIT_REASONS), next to the refusal's code. Each one has a
+ * text in machines-config-text.ts (`reason.<code>`).
+ */
+export const REASON_CODES = [
+  "shape",
+  "unknown-key",
+  "exec-list",
+  "text",
+  "required",
+  "positive-integer",
+  "boolean",
+  "number-list",
+  "capture-json",
+  "capture-path",
+  "log-template",
+  "steps-max",
+  "string-long",
+  "template-root",
+  "masked",
+  "literal-secret",
+  "name-pattern",
+  "not-in-config",
+  "names-list",
+  "locked",
+  "unknown-provider",
+  "unknown-var",
+  "in-use",
+] as const
+
+/** Reasons whose text names the subject; each has a `reason.<code>.none` text for a refusal that leaves the subject out. */
+export const SUBJECT_REASONS = ["template-root", "locked", "unknown-provider", "unknown-var"] as const
+
 /** Warnings the stage reply may carry next to a review (they do not stop it). */
 export const WARNING_CODES = ["cred-missing", "store-locked", "unknown-machine", "var-unbound", "wildcard", "door-fixed-name"] as const
 
@@ -55,6 +88,7 @@ export const PROBLEM_CODES = [
   "literal-secret",
   "no-changes",
   "template-root",
+  "log-template",
   "provider-missing",
   "provider-in-use",
   "machine-recorded",
@@ -147,7 +181,7 @@ export interface SetupModel {
 
 const TEMPLATE_ROOTS = ["name", "root", "workerPath", "serverUrl", "linkUrl", "env", "vars", "binding", "join", "cred"]
 const EXEC_KEYS = ["exec", "cwd", "env", "stdin", "capture", "detach", "log", "timeoutMs"]
-const HTTP_KEYS = ["method", "url", "headers", "json", "body", "expect", "capture"]
+const HTTP_KEYS = ["method", "url", "headers", "json", "body", "expect", "capture", "timeoutMs"]
 /** Keys whose literal values are secrets: the server's list plus password, cookie and x-auth. Under them only a template is accepted. */
 const SECRET_KEY = /authorization|token|key|secret|password|cookie|x-auth/i
 /**
@@ -161,6 +195,11 @@ export function isSecretForm(value: unknown): boolean {
   return typeof value === "string" && SECRET_FORM.test(value.replace(SECRET_SCHEME, ""))
 }
 const TEMPLATE = /\{\{\s*([^}]*?)\s*\}\}/g
+/** Template roots a command's `log` may not use (core/machines-edit.ts LOG_FORBIDDEN): binding., cred., env. and join, `?` or not. */
+const LOG_FORBIDDEN = (inside: string): boolean => {
+  const root = inside.trim().replace(/\?$/, "")
+  return root === "join" || ["binding.", "cred.", "env."].some((prefix) => root.startsWith(prefix))
+}
 /** What the server writes in place of a literal secret (core/config.ts masking). */
 export const MASK = "[masked]"
 
@@ -456,6 +495,8 @@ function stepProblems(step: StepDraft): Problem[] {
     if (step.argv.length === 0) out.push({ code: "step-shape" })
     if (step.argv.some((arg) => arg.length === 0)) out.push({ code: "arg-empty" })
     if (Object.keys(step.raw).some((key) => !EXEC_KEYS.includes(key))) out.push({ code: "step-keys" })
+    // The log file's name is rendered: no captured value, secret or join string in it (the server refuses them too).
+    if (typeof step.raw.log === "string" && [...step.raw.log.matchAll(TEMPLATE)].some((match) => LOG_FORBIDDEN(match[1] ?? ""))) out.push({ code: "log-template" })
     return out
   }
   if (step.url.trim() === "") out.push({ code: "step-shape" })
@@ -472,7 +513,8 @@ function templateProblems(texts: readonly string[]): Problem[] {
   for (const text of texts) {
     if (text.length > MAX_STRING) out.push({ code: "string-long" })
     for (const match of text.matchAll(TEMPLATE)) {
-      const root = (match[1] ?? "").split(".")[0]?.trim() ?? ""
+      // `{{name?}}` is the optional form of `{{name}}`: the same root.
+      const root = (match[1] ?? "").replace(/\?$/, "").split(".")[0]?.trim() ?? ""
       if (!TEMPLATE_ROOTS.includes(root)) out.push({ code: "template-root", subject: root })
     }
   }
@@ -608,19 +650,38 @@ export function warningsOf(value: unknown): Warning[] {
     .map((item) => ({ code: item.code, ...(typeof item.subject === "string" ? { subject: item.subject } : {}) }))
 }
 
+/** A refusal of the server: its code, and when the rule knows them the field (keys and step positions), the reason and a name. */
+export interface Refusal {
+  code: string
+  field?: (string | number)[]
+  reason?: string
+  subject?: string
+}
+
 export type StageOutcome =
   | { kind: "review"; reply: Record<string, unknown>; warnings: Warning[] }
-  | { kind: "refused"; code: string }
+  | ({ kind: "refused" } & Refusal)
   | { kind: "unavailable" }
   | { kind: "unreadable" }
 
-/** What a `machines.config.stage` reply means: a review to confirm, a refusal (code only), or the module not answering. */
+/** The field, reason and subject of a refusal reply, when they have the shape the server sends. */
+function refusalOf(code: string, reply: Record<string, unknown>): Refusal {
+  const field = Array.isArray(reply.field) && reply.field.every((item) => typeof item === "string" || typeof item === "number") ? (reply.field as (string | number)[]) : undefined
+  return {
+    code,
+    ...(field ? { field } : {}),
+    ...(typeof reply.reason === "string" ? { reason: reply.reason } : {}),
+    ...(typeof reply.subject === "string" ? { subject: reply.subject } : {}),
+  }
+}
+
+/** What a `machines.config.stage` reply means: a review to confirm, a refusal (its code and field), or the module not answering. */
 export function stageOutcomeOf(reply: unknown): StageOutcome {
   if (isRpcUnavailable(reply)) return { kind: "unavailable" }
   if (!isObj(reply)) return { kind: "unreadable" }
   const failure = errorOf(reply)
-  if (failure) return { kind: "refused", code: failure.code }
-  if (typeof reply.code === "string") return { kind: "refused", code: reply.code }
+  if (failure) return { kind: "refused", ...refusalOf(failure.code, reply) }
+  if (typeof reply.code === "string") return { kind: "refused", ...refusalOf(reply.code, reply) }
   const pending = isObj(reply.pending) ? reply.pending : reply
   if (typeof pending.pendingID === "string" && typeof pending.expiresAt === "number") {
     // The settings helpers read the pending part under `pending`: the reply is put in that shape here.
@@ -710,3 +771,49 @@ export function secondsLeft(expiresAt: number, now: number): number {
 export const refusalKey = (code: string): ConfigKey => ((REFUSAL_CODES as readonly string[]).includes(code) ? `refusal.${code}` : "refusal.other") as ConfigKey
 export const warningKey = (code: string): ConfigKey => ((WARNING_CODES as readonly string[]).includes(code) ? `warning.${code}` : "warning.other") as ConfigKey
 export const problemKey = (code: ProblemCode): ConfigKey => `problem.${code}` as ConfigKey
+
+/** The words of a key in the person's language (sayText bound to the window's locale). */
+export type Say = (key: ConfigKey, vars?: Record<string, string | number>) => string
+
+/**
+ * Where a refused value is, in words: a phase and its step, a command's program or argument, a variable's name, and any
+ * other key as it is written, joined by " › ". `["create", 0, "capture"]` reads "Create, step 1 › capture".
+ */
+export function fieldLabel(field: readonly (string | number)[], t: Say): string {
+  const parts: string[] = []
+  for (let at = 0; at < field.length; at++) {
+    const item = field[at]
+    const next = field[at + 1]
+    if (at === 0 && typeof item === "string" && (PHASES as readonly string[]).includes(item)) {
+      const phase = t(`phase.${item}` as ConfigKey)
+      if (typeof next === "number") {
+        parts.push(t("field.step", { phase, n: next + 1 }))
+        at++
+        // An http step's keys sit under `http`: the word adds nothing for the person.
+        if (field[at + 1] === "http" && at + 2 < field.length) at++
+      } else parts.push(phase)
+    } else if (item === "exec" && typeof next === "number") {
+      parts.push(next === 0 ? t("argProgram") : t("field.arg", { n: next }))
+      at++
+    } else if (item === "vars" && typeof next === "string") {
+      parts.push(t("field.var", { name: next }))
+      at++
+    } else if (item === "provider" && at === 0) parts.push(t("field.provider"))
+    else parts.push(String(item))
+  }
+  return parts.join(" › ")
+}
+
+/**
+ * The line a refusal shows: the field and the reason when the server named them, the reason alone when it names no field,
+ * and the code's own text (`refusal.invalid` among them) only when the server said nothing more.
+ */
+export function refusalLine(refusal: Refusal, t: Say): string {
+  const known = refusal.reason !== undefined && (REASON_CODES as readonly string[]).includes(refusal.reason)
+  // The server leaves the subject out when it is not a short token: those reasons then read without it.
+  const bare = refusal.subject === undefined && (SUBJECT_REASONS as readonly string[]).includes(refusal.reason ?? "")
+  const reasonKey = (bare ? `reason.${refusal.reason}.none` : `reason.${refusal.reason}`) as ConfigKey
+  const reason = known ? t(reasonKey, refusal.subject !== undefined ? { subject: refusal.subject } : {}) : t(refusalKey(refusal.code))
+  if (refusal.field && refusal.field.length > 0) return t("refusal.at", { field: fieldLabel(refusal.field, t), reason })
+  return known ? t("refusal.because", { reason }) : reason
+}
