@@ -1,12 +1,19 @@
 /**
  * apex settings for OpenCode Desktop (contract 1.22): the settings page «apex» (Settings › Plugins). Schema-driven over
  * the apex-ui `settings.*` RPC (core/settings-rpc.ts). The pure view-model is gui/settings-model.ts (shared with the
- * TUI), the layout of the keys gui/settings-layout.ts, and the words (English and Spanish) gui/settings-text.ts.
+ * TUI), the layout of the keys gui/settings-layout.ts, the fold rules and plurals gui/settings-fold.ts, and the words
+ * (English and Spanish) gui/settings-text.ts.
  *
- *   - The page opens on an Overview (version, the file changes go to, how many settings differ from the default,
- *     warnings, the modules with their switches). Below it, one collapsed group per thing the person wants to do; a
- *     group shows the keys people really change and keeps the rest under "Advanced". Only open groups are drawn, so the
- *     first draw does not depend on the 288 keys.
+ *   - The page opens on a search field, then one card per section: Overview and Autonomy (open at first), then one per
+ *     group. Every card has the same header (title, a pill and a count in fixed slots, a chevron at the right edge) and the
+ *     same inset; rows sit inside their group's card. Inside a group the keys people really change come first, then one
+ *     lighter "Advanced" fold with the rest. Only open cards are drawn.
+ *   - Every row has the same shape: the title, the help sentence, one muted line (the key, then the badges), and a value
+ *     column at the right of one width: a control when the setting can be written, the value as text when it cannot.
+ *     A long value opens below the text, formatted.
+ *   - The search field filters live over the key, the titles and the help in both languages. A search opens every card
+ *     with a match and its Advanced parts, hides the rest, and says how many settings match; clearing it brings back the
+ *     fold state the person left.
  *   - Nothing is written as you click. Switches, choices and typed text are staged; one bar says how many changes are
  *     ready and applies them in a single write (saving opencode.json reloads OpenCode's plugins in every window).
  *   - Secret keys take references only. A keyed secret (headers, variables) lists its entries, each staged on its own.
@@ -32,12 +39,17 @@ import {
   editKindOf,
   errorOf,
   fieldKindOf,
+  groupBlurb,
+  groupTitle,
   groupViews,
   helpOf,
   isChanged,
   isWritten,
   isRetired,
   isRetryable,
+  matchesWords,
+  queryWords,
+  searchTextOf,
   isRpcUnavailable,
   keyedChangeFor,
   limitsText,
@@ -62,6 +74,7 @@ import {
   type DeprecatedFiles,
   type EntryChange,
   type ExplainView,
+  type GroupView,
   type Locale,
   type SearchEntry,
   type SettingRow,
@@ -69,11 +82,14 @@ import {
   type Word,
   type WriteOutcome,
 } from "./settings-model"
+import { advancedId, countWord, describedIn, flipFold, headerPress, isOpen, isSearching, joinIds, matchCount, parseIds, type FoldState } from "./settings-fold"
+import { SEARCH_ROW_CAP, capRows, isEmptyValue, middleCut, needsView, readOnlyBadge, scopeAllReadOnly, viewLines, viewState, wholeText } from "./settings-view"
 
 type WindowCtx = Parameters<Parameters<typeof plugin.defineWindow>[0]>[0]
 type Node = ReturnType<typeof ui.text>
 type Page = ReturnType<WindowCtx["AddSettingsPage"]>
 type Editor = ReturnType<WindowCtx["CreateEditor"]>
+type FieldKind = ReturnType<typeof fieldKindOf>
 type Obj = Record<string, unknown>
 
 /** The confirm card of a sensitive change. The nonce is kept here only, never in the model or in a render. */
@@ -95,6 +111,47 @@ interface EntryEdit {
 const PICKER_MAX = 400
 /** How often an open page compares its rows with the files. */
 const WATCH_MS = 4000
+/** Kinds that open an edit area below the row. */
+const EDIT_KINDS: ReadonlySet<FieldKind> = new Set<FieldKind>(["model", "voice-model", "long", "json", "list", "secret", "keyed"])
+
+/**
+ * One set of spacing and widths for the whole page, read by every card, header, row and editor. At the page's 720 px:
+ * the value column is 220 px, so the text column keeps at least 420 px.
+ */
+const SPACE = {
+  /** The one content inset: a header's title, a row's title, a body's text and an editor all start here, inside a card. */
+  inset: 20,
+  /** Between two items of a row, and between two cards. */
+  gap: 10,
+  radius: 10,
+  /** Vertical padding of a row, of a card header and of a body. */
+  rowPy: 10,
+  headH: 60,
+  partH: 36,
+  bodyPy: 12,
+  /** The value column at the right of every row: a control, or the value as text. */
+  controlW: 220,
+  /** A number's field and its unit share the value column. */
+  numberW: 160,
+  unitW: 52,
+  /** A select or a field in an autonomy line. */
+  /** The pill slot of a header (start-aligned, so pills share their left edge) and the count slot (end-aligned). */
+  pillW: 132,
+  countW: 44,
+  chevronW: 14,
+  /** The module grid: three columns, equal chips. */
+  chipCols: 3,
+  chipGap: 8,
+  chipH: 66,
+  chipLabelH: 34,
+  /** Glyph insets measured in the window: a chevron and a switch draw this far inside their box, so their row gives it back and they end on the values' edge. */
+  chevronInset: 7,
+  switchInset: 4,
+  chipPx: 10,
+  chipPy: 8,
+}
+
+const WEAK = Object.freeze({ size: 12, color: "text-weak" as const })
 
 function isObj(value: unknown): value is Obj {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -118,11 +175,15 @@ export function attachSettings(ctx: WindowCtx): void {
   const Store = ctx.GetService("Store")
   const Toast = ctx.GetService("Toast")
   const changed = ctx.CreateSignal()
-  /** A new keyed entry's name, and the reference typed for an entry. */
+  /** A new keyed entry's name, the reference typed for an entry, and the search text. */
   const nameEditor = ctx.CreateEditor()
   const entryEditor = ctx.CreateEditor()
+  const searchEditor = ctx.CreateEditor()
+  searchEditor.SetText("")
   const scopeValue = Store.Value<SettingsScope>("settings.scope", "global")
+  /** Fold state: sections and groups unfolded (`settings.open`), and the open-by-default ones folded (`settings.closed`). */
   const openValue = Store.Value<string>("settings.open", "")
+  const closedValue = Store.Value<string>("settings.closed", "")
 
   let scope: SettingsScope = scopeValue.Get() === "project" ? "project" : scopeValue.Get() === "personal" ? "personal" : "global"
   let rows: SettingRow[] = []
@@ -140,14 +201,18 @@ export function attachSettings(ctx: WindowCtx): void {
   let onlyChanged = false
   let schemaLoaded = false
   let page: Page | undefined
+  /** Key → lowercase search text, built once per load (a draw must not rebuild it for every key). */
+  let searchIndex: Map<string, string> | undefined
+  /** The staged changes of the draw in progress, so each row does not work them out again. */
+  let drawnStaged: ReturnType<typeof staged> | undefined
   let revealed: string | undefined
   let rev = 0
   /** When the page was last drawn, and whether the loop that follows the files runs. */
   let lastDrawn = 0
   let watching = false
-  /** Open groups (`id`) and open Advanced parts (`adv:id`), remembered between visits. */
-  const open = new Set<string>(openValue.Get().split(",").filter((id) => id !== ""))
-  /** Rows whose edit area is open. */
+  /** Which cards are unfolded, and which open-by-default ones are folded. */
+  let fold: FoldState = { open: parseIds(openValue.Get()), closed: parseIds(closedValue.Get()) }
+  /** Rows whose edit or view area is open. */
   const expanded = new Set<string>()
   /** Staged choices (a switch, a select): value, or null to go back to the default. */
   const picks = new Map<string, unknown>()
@@ -158,6 +223,9 @@ export function attachSettings(ctx: WindowCtx): void {
   let entryEdit: EntryEdit | undefined
   /** The speech models `voice.models` lists. */
   let voiceModels: string[] | "loading" | "failed" | undefined
+  let schemaRows: SettingRow[] = []
+  /** Every row of the scope is read-only: the badge is then left out of the rows (the scope's notice says it once). */
+  let everyRowReadOnly = false
 
   const locale = (): Locale => localeOf(App.Locale())
   const say = (key: Word, vars: Record<string, string | number> = {}): string => word(locale(), key, vars)
@@ -182,6 +250,7 @@ export function attachSettings(ctx: WindowCtx): void {
   }
 
   async function load(): Promise<void> {
+    searchIndex = undefined
     const reply = await rpc("settings.get", { scope })
     const failure = errorOf(reply)
     if (failure) {
@@ -201,6 +270,18 @@ export function attachSettings(ctx: WindowCtx): void {
     const why = await rpc("settings.explain")
     explain = errorOf(why) ? undefined : (why as ExplainView)
     touch()
+  }
+
+  function stagedNow() {
+    return drawnStaged ?? staged()
+  }
+
+  /** The matcher of a search: the index is built on first use, then reused by every draw until the next load. */
+  function matcherFor(query: string): (row: SettingRow) => boolean {
+    if (!searchIndex) searchIndex = new Map(rows.map((row) => [row.path, searchTextOf(row)]))
+    const index = searchIndex
+    const words = queryWords(query)
+    return (row) => matchesWords(index.get(row.path) ?? "", words)
   }
 
   /**
@@ -245,7 +326,6 @@ export function attachSettings(ctx: WindowCtx): void {
     schemaRows = (reply.entries as SettingRow[] | undefined) ?? []
     publish()
   }
-  let schemaRows: SettingRow[] = []
 
   /** The speech models, asked once when a voice model row is opened. */
   async function loadVoiceModels(): Promise<void> {
@@ -296,15 +376,24 @@ export function attachSettings(ctx: WindowCtx): void {
     if (!row) return
     const group = groupViews([row], {}).at(0)
     if (!group) return
-    open.add(group.id)
-    if (group.advanced.length > 0) open.add(`adv:${group.id}`)
-    openValue.Set([...open].join(","))
+    const opened = new Set(fold.open)
+    const closed = new Set(fold.closed)
+    opened.add(group.id)
+    closed.delete(group.id)
+    if (group.advanced.length > 0) opened.add(advancedId(group.id))
+    fold = { open: opened, closed }
+    saveFold()
     // The render key carries `rev`, so this render already draws the group open.
     rev++
   }
 
+  function saveFold(): void {
+    openValue.Set(joinIds(fold.open))
+    closedValue.Set(joinIds(fold.closed))
+  }
+
   function editorsVersion(): number {
-    let total = nameEditor.Version() + entryEditor.Version()
+    let total = nameEditor.Version() + entryEditor.Version() + searchEditor.Version()
     for (const editor of editors.values()) total += editor.Version()
     return total
   }
@@ -425,13 +514,14 @@ export function attachSettings(ctx: WindowCtx): void {
     touch()
   }
 
-  function toggleOpen(id: string): void {
-    if (open.has(id)) open.delete(id)
-    else open.add(id)
-    openValue.Set([...open].join(","))
+  /** Folds or unfolds a card, or a group's Advanced part, and keeps the choice for the rest of the run. */
+  function toggleSection(id: string): void {
+    fold = flipFold(id, fold)
+    saveFold()
     touch()
   }
 
+  /** Opens or closes a row's edit or view area. A read-only row's view gets its own formatted field. */
   function toggleRow(row: SettingRow): void {
     if (expanded.has(row.path)) expanded.delete(row.path)
     else {
@@ -463,13 +553,7 @@ export function attachSettings(ctx: WindowCtx): void {
 
   // --- Drawing -----------------------------------------------------------------------------------------------------
 
-  const WEAK = Object.freeze({ size: 12, color: "text-weak" as const })
-
-  function card(children: (Node | null)[]): Node {
-    return ui.frame({ direction: "col", w: "full", px: 14, py: 12, gap: 10, fill: "surface-1", border: "border-weak", borderWidth: 1, radius: 10 }, children)
-  }
-
-  /** A tinted callout with an icon. */
+  /** A callout with an icon (a warning, a danger or a note). */
   function callout(text: string, tone: "warning" | "info" | "danger"): Node {
     const fill = tone === "warning" ? "status-warning-bg" : tone === "danger" ? "status-danger-bg" : "status-info-bg"
     const ink = tone === "warning" ? "status-warning" : tone === "danger" ? "status-danger" : "status-info"
@@ -479,59 +563,136 @@ export function attachSettings(ctx: WindowCtx): void {
     ])
   }
 
+  /** The one-pixel hairline between a header and its body, and between two rows. */
+  function divider(): Node {
+    return ui.frame({ w: "full", h: 1, fill: "border-weak" }, [])
+  }
+
   function body(): Node {
     const children: Node[] = []
     if (!loaded && !loadError) {
       children.push(ui.row({ gap: 8, align: "center", py: 24 }, [ui.loader({}), ui.text(say("loading"), WEAK)]))
-      return ui.col({ gap: 12 }, children)
+      return ui.col({ gap: SPACE.gap }, children)
     }
     if (loadError) {
       children.push(callout(say("loadFailed", { why: loadError }), "danger"))
       children.push(ui.row({ gap: 8 }, [ui.button({ text: say("retry"), size: "small", onPress: () => void load() })]))
-      return ui.col({ gap: 12 }, children)
+      return ui.col({ gap: SPACE.gap }, children)
     }
     const now = staged()
+    drawnStaged = now
     const dirty = new Set(now.changes.map((change) => change.path))
-    const views = groupViews(rows, { onlyChanged, locale: locale() })
-    children.push(overviewCard(now.changes.length > 0, (views.find((view) => view.id === "overview")?.common ?? []).filter((row) => row.path !== "autonomy"), dirty))
+    const query = searchEditor.Text().trim()
+    const searching = isSearching(query)
+    const matchOf = searching ? matcherFor(query) : undefined
+    const views = groupViews(rows, { query, matchOf, onlyChanged, locale: locale() })
+    // A search draws at most SEARCH_ROW_CAP rows; the rest are counted and the page says to keep typing.
+    const capped = searching ? capRows(views, SEARCH_ROW_CAP) : { views, hidden: 0 }
+    const matches = matchCount(views)
+    everyRowReadOnly = scopeAllReadOnly(rows.map((row) => readOnlyOf(row, scope).readOnly))
+    children.push(searchField(searching, matches))
+    const modules = (capped.views.find((view) => view.id === "overview")?.common ?? []).filter((row) => row.path.startsWith("modules."))
+    if (!searching || modules.length > 0) children.push(overviewSection(modules, dirty, searching))
     const autonomyRow = rows.find((row) => row.path === "autonomy")
-    if (autonomyRow && autonomy) children.push(autonomyCard(autonomyRow, autonomy, dirty.has("autonomy")))
+    if (autonomyRow && autonomy && (!searching || (matchOf?.(autonomyRow) ?? false))) {
+      children.push(autonomySection(autonomyRow, autonomy, dirty.has("autonomy"), searching))
+    }
     if (review) children.push(reviewCard(review))
     if (notice) children.push(ui.text(notice, WEAK))
     if (now.changes.length > 0) children.push(applyBar(now.changes.length, now.invalid.size))
-    const groups = views.filter((view) => view.id !== "overview")
-    if (groups.length === 0) children.push(ui.text(say(onlyChanged ? "noneChanged" : "emptyFilter"), { ...WEAK, size: 13 }))
+    const groups = capped.views.filter((view) => view.id !== "overview" && (!searching || view.common.length + view.advanced.length > 0))
+    if (searching && matches === 0) children.push(ui.text(say("noMatch", { q: query }), { ...WEAK, size: 13 }))
+    else if (groups.length === 0 && !searching) children.push(ui.text(say(onlyChanged ? "noneChanged" : "emptyFilter"), { ...WEAK, size: 13 }))
     for (const group of groups) {
-      const isOpen = open.has(group.id)
-      children.push(groupHeader(group.id, group.title, group.blurb, group.total, group.changed, isOpen))
-      if (!isOpen) continue
-      if (group.common.length > 0) children.push(ui.settingsList({ key: `list-${group.id}` }, group.common.flatMap((row) => rowNodes(row, dirty))))
-      // A group with nothing but Advanced keys shows them at once: a second fold inside would look empty.
-      if (group.advanced.length > 0 && group.common.length === 0) {
-        children.push(ui.settingsList({ key: `list-${group.id}` }, group.advanced.flatMap((row) => rowNodes(row, dirty))))
-      } else if (group.advanced.length > 0) {
-        const advOpen = open.has(`adv:${group.id}`) || onlyChanged
-        const advanced = ui.collapsible(
-          { key: `adv-${group.id}`, title: `${say("advancedPart")} (${group.advanced.length})`, open: advOpen, arrow: "start", ghost: true, size: "small", onToggle: () => toggleOpen(`adv:${group.id}`) },
-          advOpen ? [ui.settingsList({ key: `advlist-${group.id}` }, group.advanced.flatMap((row) => rowNodes(row, dirty)))] : [],
-        )
-        children.push(advanced)
-      }
+      children.push(groupSection(group, dirty, searching))
       if ([...group.common, ...group.advanced].some((row) => dirty.has(row.path)) && now.changes.length > 0) children.push(applyBar(now.changes.length, now.invalid.size, true))
     }
+    if (capped.hidden > 0) children.push(ui.text(say("moreMatches", { n: capped.hidden }), { ...WEAK, size: 13 }))
     children.push(ui.text(say("searchHint"), { ...WEAK, size: 11 }))
-    return ui.col({ gap: 10, pb: 24 }, children)
+    drawnStaged = undefined
+    return ui.col({ gap: SPACE.gap, pb: 24 }, children)
   }
 
-  /** The page's first card: version, where changes go, how many differ from the default, warnings and the modules. */
-  function overviewCard(dirtyAny: boolean, modules: SettingRow[], dirty: ReadonlySet<string>): Node {
+  /** The search field at the top of the page, and under it how many settings match, with the one clear action. */
+  function searchField(searching: boolean, matches: number): Node {
+    return ui.col({ gap: 6 }, [
+      ui.field({ key: "settings-search", editor: searchEditor, size: "small", w: "full", placeholder: say("searchPlaceholder"), label: say("searchPlaceholder") }),
+      ...(searching
+        ? [
+            ui.row({ gap: 8, align: "center", px: SPACE.inset }, [
+              ui.text(say(countWord(matches, "matchOne", "matchMany"), { n: matches }), { ...WEAK, size: 13, grow: 1 }),
+              linkText("clear-search", say("clearSearch"), () => (searchEditor.SetText(""), touch())),
+            ]),
+          ]
+        : []),
+    ])
+  }
+
+  /**
+   * The header of every card and of every Advanced part: title (and the blurb on one line), a pill in its slot, a count
+   * in its slot, and the chevron at the right edge. A part is the same, lighter. Not pressable while a search draws it open.
+   */
+  function foldHeader(p: { id: string; title: string; blurb?: string; pill?: Node | null; count?: string; countHelp?: string; shown: boolean; searching: boolean; part?: boolean }): Node {
+    const part = p.part === true
+    const press = headerPress({ searching: p.searching })
+    return ui.frame(
+      {
+        key: `fold-${p.id.replace(/\W/g, "-")}`,
+        direction: "row",
+        w: "full",
+        gap: SPACE.gap,
+        px: SPACE.inset,
+        pr: SPACE.inset - SPACE.chevronInset,
+        h: part ? SPACE.partH : SPACE.headH,
+        align: "center",
+        // The same press target for a card and a part: the whole row (headerPress).
+        ...(press.pressable ? { focusable: press.focusable, role: press.role, hover: press.hover, radius: press.radius, label: p.title, onPress: () => toggleSection(p.id) } : {}),
+      },
+      [
+        // The title column holds only what the state shows: no empty child (a null line made the open Autonomy header taller),
+        // and the title is centred, so every header is 60 px with the title in the middle when open.
+        ui.col({ gap: 2, grow: 1, shrink: true, h: "full", justify: "center" }, [
+          ui.text(p.title, { size: part ? 12 : 14, weight: part ? "medium" : "semibold", color: part ? "text-weak" : undefined, truncate: true }),
+          ...(describedIn(p.shown) === "header" && p.blurb ? [ui.text(p.blurb, { ...WEAK, truncate: true })] : []),
+        ]),
+        ui.frame({ w: SPACE.pillW, direction: "row", justify: "start", align: "center" }, [p.pill ?? null]),
+        ui.frame({ w: SPACE.countW, direction: "row", justify: "end", align: "center" }, [p.count !== undefined ? ui.text(p.count, { ...WEAK, mono: true, help: p.countHelp }) : null]),
+        ui.icon(p.shown ? "chevron-down" : "chevron-right", { size: SPACE.chevronW, color: "icon-weak" }),
+      ],
+    )
+  }
+
+  /** A card: its header, then (when open) a hairline and the body. */
+  function sectionCard(header: Node, shown: boolean, body: Node[]): Node {
+    return ui.frame({ direction: "col", w: "full", fill: "surface-1", border: "border-weak", borderWidth: 1, radius: SPACE.radius }, shown ? [header, divider(), ...body] : [header])
+  }
+
+  /** The body of a card: a column with the one inset and the body's padding. */
+  function bodyOf(children: (Node | null)[]): Node {
+    return ui.col({ w: "full", px: SPACE.inset, py: SPACE.bodyPy, gap: SPACE.gap }, children)
+  }
+
+  /** The Overview card: its scope, the file it writes, the scope's notice (once), the switches, warnings and the module grid. */
+  function overviewSection(modules: SettingRow[], dirty: ReadonlySet<string>, searching: boolean): Node {
     const overview = overviewOf(rows, explain, deprecated, locale())
+    const shown = isOpen("overview", fold, searching)
+    const header = foldHeader({
+      id: "overview",
+      title: groupTitle("overview", locale()),
+      blurb: groupBlurb("overview", locale()),
+      pill: overview.changed > 0 ? ui.badge({ text: say(countWord(overview.changed, "changedOne", "changedCount"), { n: overview.changed }), variant: "accent" }) : null,
+      count: String(overview.total),
+      countHelp: say(countWord(overview.total, "keyOne", "keyMany"), { n: overview.total }),
+      shown,
+      searching,
+    })
+    if (!shown) return sectionCard(header, false, [])
+    if (searching) return sectionCard(header, true, [bodyOf([ui.text(groupBlurb("overview", locale()), { ...WEAK, wrap: true }), ...moduleGrid(modules, dirty)])])
     const file = target.refused ? undefined : target.file
-    const parts: Node[] = [
-      ui.row({ gap: 10, align: "center", wrap: true }, [
-        ui.text("apex", { size: 16, weight: "semibold" }),
-        version ? ui.badge({ text: version, variant: "subtle", mono: true }) : null,
-        ui.frame({ grow: 1 }, []),
+    return sectionCard(header, true, [
+      bodyOf([
+        ui.text(groupBlurb("overview", locale()), { ...WEAK, wrap: true }),
+        ui.text(`${say("version")}: ${version || "-"}`, { ...WEAK, mono: true }),
         ui.segmented({
           key: "scope",
           items: [
@@ -542,65 +703,72 @@ export function attachSettings(ctx: WindowCtx): void {
           value: scope,
           onChange: (event) => setScope(event.value === "project" ? "project" : event.value === "personal" ? "personal" : "global"),
         }),
-      ]),
-      ui.text(say(scope === "global" ? "scopeGlobal" : scope === "project" ? "scopeProject" : "scopePersonal"), WEAK),
-      ui.col({ gap: 2 }, [
-        ui.text(say("writesTo"), { size: 11, color: "text-weaker" }),
-        file
-          ? ui.text(`${file}${target.exists === false ? ` ${say("fileNew")}` : ""}`, { size: 12, mono: true, wrap: true, selectable: true })
-          : ui.text(target.refused?.message ?? say("noTarget"), { size: 12, color: "status-warning", wrap: true }),
-      ]),
-    ]
-    if (target.needsCreateOk && file) {
-      parts.push(ui.checkbox({ key: "create-ok", text: say("createOk"), checked: createOk, onChange: (event) => ((createOk = event.checked === true), touch()) }))
-    }
-    parts.push(
-      ui.row({ gap: 10, align: "center", wrap: true }, [
-        ui.col({ gap: 1, grow: 1 }, [
-          ui.text(say("changed"), { size: 11, color: "text-weaker" }),
-          ui.text(say("changedOf", { n: overview.changed, total: overview.total }), { size: 13, weight: "medium" }),
+        ui.text(say(scope === "global" ? "scopeGlobal" : scope === "project" ? "scopeProject" : "scopePersonal"), WEAK),
+        ...scopeNotices(),
+        ui.col({ gap: 2 }, [
+          ui.text(say("writesTo"), { size: 11, color: "text-weaker" }),
+          file
+            ? ui.text(`${file}${target.exists === false ? ` ${say("fileNew")}` : ""}`, { size: 12, mono: true, wrap: true, selectable: true })
+            : ui.text(say("noTarget"), { size: 12, color: "status-warning", wrap: true }),
         ]),
-        ui.row({ gap: 8, align: "center" }, [
-          ui.text(say(onlyChanged ? "allSettings" : "onlyChanged"), WEAK),
-          ui.switch({ key: "only-changed", checked: onlyChanged, label: say("onlyChanged"), onChange: (event) => ((onlyChanged = event.checked === true), touch()) }),
+        target.needsCreateOk && file ? ui.checkbox({ key: "create-ok", text: say("createOk"), checked: createOk, onChange: (event) => ((createOk = event.checked === true), touch()) }) : null,
+        ui.row({ gap: 10, align: "center" }, [
+          ui.text(say(onlyChanged ? "allSettings" : "onlyChanged"), { ...WEAK, grow: 1 }),
+          ui.switch({ key: "only-changed", mr: -SPACE.switchInset, checked: onlyChanged, label: say("onlyChanged"), onChange: (event) => ((onlyChanged = event.checked === true), touch()) }),
         ]),
+        ...overview.warnings.map((warning) => callout(warning.text, "warning")),
+        modules.length > 0 ? ui.text(say("modulesTitle"), { size: 11, weight: "semibold", color: "text-weaker" }) : null,
+        modules.length > 0 ? moduleGridNode(modules, dirty) : null,
       ]),
-    )
-    for (const warning of overview.warnings) parts.push(callout(warning.text, "warning"))
-    if (modules.length > 0) {
-      parts.push(ui.text(say("modulesTitle"), { size: 11, weight: "semibold", color: "text-weaker" }))
-      // A wrapping row, not fixed columns: two columns overflowed the page in a narrow window.
-      parts.push(ui.row({ w: "full", gap: 8, wrap: true }, modules.map((row) => moduleChip(row, dirty))))
-    }
-    void dirtyAny
-    return card(parts)
-  }
-
-  /** The general autonomy level, and what each function does now with it: value, where it comes from, and why (docs/AUTONOMY.md). */
-  function autonomyCard(row: SettingRow, view: AutonomyView, edited: boolean): Node {
-    const access = readOnlyOf(row, scope)
-    const chosen = picks.has(row.path) ? picks.get(row.path) : row.value
-    const options = autonomyOptions(locale())
-    return card([
-      ui.row({ gap: 10, align: "center", wrap: true }, [
-        ui.col({ gap: 2, grow: 1, shrink: true }, [ui.text(say("autonomyTitle"), { size: 14, weight: "semibold" }), ui.text(say("autonomyIntro"), { ...WEAK, wrap: true })]),
-        edited ? ui.button({ text: say("undo"), variant: "ghost", size: "small", onPress: () => undo(row) }) : null,
-        access.readOnly
-          ? ui.text(options.find((option) => option.value === String(row.value ?? ""))?.label ?? "", WEAK)
-          : ui.select({ key: row.path, value: String(chosen ?? ""), label: titleOf(row.path, locale()), options, onChange: (event) => pick(row, event.value ? event.value : null) }),
-      ]),
-      access.readOnly && row.sensitive && scope === "project" ? ui.text(say("sensitiveGlobal"), WEAK) : null,
-      ...autonomyLines(view, locale()).map((line) =>
-        ui.row({ key: `autonomy-${line.path}`, w: "full", gap: 10, align: "center", wrap: true, help: line.reason }, [
-          ui.text(line.title, { size: 13, grow: 1, truncate: true, color: line.on ? undefined : "text-weak" }),
-          ui.text(line.value, { size: 12, mono: true, color: line.on ? undefined : "text-weak" }),
-          ui.text(line.note, { size: 11, color: "text-weaker", wrap: true }),
-        ]),
-      ),
     ])
   }
 
-  /** One module: its switch, its name and its state (on or off, and whether that is the default). */
+  /** One notice per kind of read-only setting in this scope, in words of the catalogue (the server's English reason is not shown). */
+  function scopeNotices(): Node[] {
+    const reasons = rows.map((row) => readOnlyOf(row, scope)).filter((access) => access.readOnly && access.reason !== undefined)
+    const sensitive = reasons.some((access) => access.reason === "sensitive: global scope only")
+    const other = reasons.some((access) => access.reason !== "sensitive: global scope only")
+    return [
+      ...(other ? [callout(say("scopeReadOnly"), "info")] : []),
+      ...(sensitive ? [callout(say("sensitiveGlobal"), "info")] : []),
+    ]
+  }
+
+  /** The module switches, as the body's grid node (the search shows them alone). */
+  function moduleGrid(modules: SettingRow[], dirty: ReadonlySet<string>): (Node | null)[] {
+    return modules.length > 0 ? [ui.text(say("modulesTitle"), { size: 11, weight: "semibold", color: "text-weaker" }), moduleGridNode(modules, dirty)] : []
+  }
+
+  /** Equal chips in three columns that fill the card's width; a row of fewer chips keeps the same column widths. */
+  function moduleGridNode(modules: SettingRow[], dirty: ReadonlySet<string>): Node {
+    // The host divides the width into `cols` equal columns with the gap between them; a lone chip in the last row keeps one column and sits on the left.
+    return ui.frame({ w: "full", cols: SPACE.chipCols, gap: SPACE.chipGap }, modules.map((row) => moduleChip(row, dirty)))
+  }
+
+  /** The Autonomy card: its level, and what each function does with it (docs/AUTONOMY.md), every value in the value column. */
+  function autonomySection(row: SettingRow, view: AutonomyView, edited: boolean, searching: boolean): Node {
+    const shown = isOpen("autonomy", fold, searching)
+    const header = foldHeader({ id: "autonomy", title: say("autonomyTitle"), blurb: say("autonomyIntro"), shown, searching })
+    if (!shown) return sectionCard(header, false, [])
+    const access = readOnlyOf(row, scope)
+    const chosen = picks.has(row.path) ? picks.get(row.path) : row.value
+    const options = autonomyOptions(locale())
+    const level = access.readOnly
+      ? ui.text(options.find((option) => option.value === String(row.value ?? ""))?.label ?? "", { ...WEAK, truncate: true })
+      : ui.select({ key: row.path, value: String(chosen ?? ""), label: titleOf(row.path, locale()), options, w: SPACE.controlW, onChange: (event) => pick(row, event.value ? event.value : null) })
+    return sectionCard(header, true, [
+      bodyOf([
+        ui.text(groupBlurb("autonomy", locale()) || say("autonomyIntro"), { ...WEAK, wrap: true }),
+      ]),
+      settingLine({ key: `autonomy-level`, title: titleOf(row.path, locale()), help: say("autonomyLevels"), meta: row.path, control: level, slot: edited ? undoButton(row) : null, divided: true }),
+      access.readOnly && row.sensitive && scope === "project" ? bodyOf([ui.text(say("sensitiveGlobal"), WEAK)]) : null,
+      ...autonomyLines(view, locale()).map((line) =>
+        settingLine({ key: `autonomy-${line.path}`, title: line.title, help: line.note, meta: line.path, control: ui.text(line.value, { size: 12, mono: true, color: line.on ? undefined : "text-weak", truncate: true, maxW: SPACE.controlW }), divided: true }),
+      ),
+    ].filter((node): node is Node => node !== null))
+  }
+
+  /** One module: its switch, its name and its state (on or off, and whether that is the default). Two lines of the name are allowed. */
   function moduleChip(row: SettingRow, dirty: ReadonlySet<string>): Node {
     const readOnly = readOnlyOf(row, scope).readOnly
     const staged = picks.has(row.path) ? picks.get(row.path) : undefined
@@ -608,152 +776,207 @@ export function attachSettings(ctx: WindowCtx): void {
     const on = typeof staged === "boolean" ? staged : state.on
     const note = dirty.has(row.path) ? say("edited") : say(on ? (state.isDefault ? "onDefault" : "on") : state.isDefault ? "offDefault" : "off")
     return ui.frame(
-      { key: `module-${row.path}`, direction: "row", w: 250, grow: 1, gap: 10, px: 10, py: 8, align: "center", border: dirty.has(row.path) ? "accent" : "border-weak", borderWidth: 1, radius: 8, help: helpOf(row, locale()) },
+      { key: `module-${row.path}`, direction: "row", w: "full", h: SPACE.chipH, gap: 10, px: SPACE.chipPx, py: SPACE.chipPy, align: "center", border: dirty.has(row.path) ? "accent" : "border-weak", borderWidth: 1, radius: 8, help: helpOf(row, locale()) },
       [
         ui.switch({ key: row.path, checked: on, disabled: readOnly, label: titleOf(row.path, locale()), onChange: (event) => pick(row, event.checked === true) }),
         ui.col({ gap: 1, grow: 1, shrink: true }, [
-          ui.text(titleOf(row.path, locale()), { size: 13, weight: "medium", truncate: true }),
+          // Two lines are always reserved for the name, so the state line sits at the same height in every chip of a row.
+          ui.frame({ h: SPACE.chipLabelH, direction: "col", justify: "start" }, [ui.text(titleOf(row.path, locale()), { size: 13, weight: "medium", wrap: true, maxLines: 2 })]),
           ui.text(note, { size: 11, color: dirty.has(row.path) ? "accent" : on ? "status-success" : "text-weaker", truncate: true }),
         ]),
       ],
     )
   }
 
-  /** A group's heading: press to open or close. It says how many settings it holds and how many differ from the default. */
-  function groupHeader(id: string, title: string, blurb: string, total: number, differ: number, isOpen: boolean): Node {
-    return ui.frame(
-      { key: `group-${id}`, direction: "row", w: "full", gap: 10, px: 12, py: 10, align: "center", fill: "surface-1", hover: "surface-hover", border: "border-weak", borderWidth: 1, radius: 10, focusable: true, role: "button", label: title, onPress: () => toggleOpen(id) },
-      [
-        ui.icon(isOpen ? "chevron-down" : "chevron-right", { size: 16, color: "icon-weak" }),
-        ui.col({ gap: 2, grow: 1, shrink: true }, [ui.text(title, { size: 14, weight: "semibold", truncate: true }), ui.text(blurb, { ...WEAK, wrap: true })]),
-        differ > 0 ? ui.badge({ text: say("changedCount", { n: differ }), variant: "accent" }) : null,
-        ui.badge({ text: String(total), variant: "subtle" }),
-      ],
-    )
+  /** A group's card: its header with the count of changes and of settings, then its description, its keys and its Advanced part, all in the card. */
+  function groupSection(group: GroupView, dirty: ReadonlySet<string>, searching: boolean): Node {
+    const shown = isOpen(group.id, fold, searching)
+    const header = foldHeader({
+      id: group.id,
+      title: group.title,
+      blurb: group.blurb,
+      pill: group.changed > 0 ? ui.badge({ text: say(countWord(group.changed, "changedOne", "changedCount"), { n: group.changed }), variant: "accent" }) : null,
+      count: String(group.total),
+      countHelp: say(countWord(group.total, "keyOne", "keyMany"), { n: group.total }),
+      shown,
+      searching,
+    })
+    if (!shown) return sectionCard(header, false, [])
+    const blocks: Node[] = [bodyOf([ui.text(group.blurb, { ...WEAK, wrap: true })]), divider()]
+    // A group with nothing but Advanced keys shows them at once: a second fold inside would look empty.
+    for (const row of group.common) blocks.push(...rowBlock(row, dirty))
+    if (group.advanced.length > 0 && group.common.length > 0) {
+      const advOpen = isOpen(advancedId(group.id), fold, searching || onlyChanged)
+      blocks.push(foldHeader({ id: advancedId(group.id), title: say("advancedPart"), count: String(group.advanced.length), countHelp: say(countWord(group.advanced.length, "keyOne", "keyMany"), { n: group.advanced.length }), shown: advOpen, searching, part: true }))
+      if (advOpen) for (const row of group.advanced) blocks.push(...rowBlock(row, dirty))
+    } else for (const row of group.advanced) blocks.push(...rowBlock(row, dirty))
+    return sectionCard(header, true, blocks)
   }
 
-  function applyBar(count: number, invalid: number, compact = false): Node {
-    return ui.frame(
-      { key: compact ? "apply-bar-end" : "apply-bar", direction: "col", w: "full", px: 14, py: 10, gap: 8, fill: "accent-subtle", border: "accent", borderWidth: 1, radius: 10 },
-      [
-        ui.row({ gap: 10, align: "center", wrap: true }, [
-          ui.text(say(count === 1 ? "ready1" : "readyN", { n: count }), { size: 14, weight: "semibold", grow: 1 }),
-          ui.button({ text: say("discard"), variant: "ghost", size: "small", onPress: () => (clearStaged(), touch()) }),
-          ui.button({ key: compact ? "apply-end" : "apply", text: busy ? say("applying") : say("apply"), variant: "submit", size: "small", disabled: busy || invalid > 0, onPress: () => void apply() }),
-        ]),
-        invalid > 0 ? ui.text(say("invalidRows", { n: invalid }), { size: 12, color: "status-danger" }) : ui.text(say("applyNote"), WEAK),
-      ],
-    )
-  }
-
-  function reviewCard(current: Review): Node {
-    return card([
-      ui.text(say("confirmTitle"), { weight: "semibold" }),
-      ...current.lines.map((line) => ui.text(line, { mono: true, size: 12, wrap: true })),
-      ui.text(say("confirmNote"), WEAK),
-      ui.row({ gap: 8, justify: "end" }, [
-        ui.button({ text: say("cancel"), variant: "ghost", size: "small", onPress: () => void cancelReview() }),
-        ui.button({ text: say("confirm"), variant: "submit", size: "small", onPress: () => void confirmReview() }),
+  /** The one line of a row or an autonomy line: text on the left (title, help, one muted line), the value column on the right. */
+  function settingLine(p: { key: string; title: string; help?: string; meta?: string; control: Node; slot?: Node | null; divided?: boolean }): Node {
+    const line = ui.row({ key: p.key, w: "full", px: SPACE.inset, py: SPACE.rowPy, gap: SPACE.gap, align: "center" }, [
+      ui.col({ gap: 3, grow: 1, shrink: true }, [
+        ui.text(p.title, { size: 13, weight: "medium", wrap: true }),
+        p.help ? ui.text(p.help, { size: 12, color: "text-weak", wrap: true }) : null,
+        p.meta ? ui.text(p.meta, { size: 11, color: "text-weak", mono: true, wrap: true }) : null,
       ]),
+      controlColumn(p.control, p.slot ?? null),
+    ])
+    return p.divided ? ui.col({ w: "full" }, [divider(), line]) : line
+  }
+
+  /** The value column: the slot (the edited mark and Undo, or Reset) left of the control, the control at one width at the right edge. */
+  function controlColumn(content: Node, slot: Node | null): Node {
+    return ui.row({ gap: 8, align: "center", justify: "end" }, [
+      slot,
+      ui.frame({ w: SPACE.controlW, direction: "row", justify: "end", align: "center" }, [content]),
     ])
   }
 
-  /** The second line of a row: help, then the technical key and where the value comes from, quietly. */
-  function describe(row: SettingRow): string {
-    const meta = [row.path]
-    if (!row.secret && !readOnlyOf(row, scope).readOnly && isChanged(row)) meta.push(say("default", { v: valueText({ ...row, value: row.default }, locale()) }))
-    meta.push(badgeText(row.origin, locale()))
+  function undoButton(row: SettingRow): Node {
+    return ui.button({ text: say("undo"), variant: "ghost", size: "small", onPress: () => undo(row) })
+  }
+
+  /** The row's value, in the value column at its right edge: a control when the row can be written, else its value as text. */
+  function control(row: SettingRow, shown: FieldKind, base: FieldKind): Node {
+    if (shown === "readonly") return readOnlyValue(row, base)
+    if (shown === "switch") {
+      const staged = picks.has(row.path) ? picks.get(row.path) : undefined
+      const checked = typeof staged === "boolean" ? staged : (row.value ?? row.default) === true
+      return ui.switch({ key: row.path, checked, label: titleOf(row.path, locale()), onChange: (event) => pick(row, event.checked === true) })
+    }
+    if (shown === "select") {
+      const kindNow = editKindOf(row, scope)
+      const options = kindNow.kind === "choice" ? kindNow.options.filter((option) => option.value !== null) : []
+      const staged = picks.has(row.path) ? picks.get(row.path) : (row.value ?? row.default)
+      return ui.select({
+        key: row.path,
+        value: String(staged ?? ""),
+        label: titleOf(row.path, locale()),
+        w: SPACE.controlW,
+        // Not written is a choice of its own when it has no default to show.
+        options: [...(row.default === null ? [{ value: "", label: say("notSet") }] : []), ...options.map((option) => ({ value: String(option.value), label: optionLabel(option) }))],
+        onChange: (event) => pick(row, options.find((option) => String(option.value) === event.value)?.value ?? null),
+      })
+    }
+    if (shown === "number" || shown === "text") return fieldControl(row, shown)
+    const open = expanded.has(row.path)
+    return ui.col({ w: SPACE.controlW, gap: 4, align: "end" }, [
+      ui.text(shown !== "secret" && isEmptyValue(row.value ?? row.default) ? say("empty") : middleCut(valueText(row, locale())), { ...WEAK, mono: shown !== "secret", truncate: true, maxW: SPACE.controlW }),
+      toggleLink(row, open ? say("close") : say(shown === "keyed" ? "entries" : shown === "model" || shown === "voice-model" ? "change" : "edit")),
+    ])
+  }
+
+  /** A read-only value at the right edge of the value column: its text (shortened in the middle when it does not fit), and a View or Hide link under it when it can be viewed and does not fit (or is open). */
+  function readOnlyValue(row: SettingRow, base: FieldKind): Node {
+    const full = base === "select" ? choiceText(row) : valueText(row, locale())
+    const text = base !== "secret" && isEmptyValue(row.value ?? row.default) ? say("empty") : middleCut(full)
+    const state = viewState({ viewable: viewable(row, base), long: needsView(full), open: expanded.has(row.path) })
+    return ui.col({ w: SPACE.controlW, gap: 4, align: "end" }, [
+      ui.text(text, { ...WEAK, mono: base !== "select" && base !== "switch", truncate: true, maxW: SPACE.controlW }),
+      state.link ? toggleLink(row, say(state.link)) : null,
+    ])
+  }
+
+  /** A read-only value can be viewed unless it is a secret (a secret never shows its value). */
+  function viewable(row: SettingRow, base: FieldKind): boolean {
+    return !row.secret && base !== "keyed" && base !== "secret"
+  }
+
+  /** A toggle as plain accent text with no padding, so its right edge is the value's right edge. */
+  function toggleLink(row: SettingRow, text: string): Node {
+    return linkText(`toggle-${row.path}`, text, () => toggleRow(row))
+  }
+
+  /** A link's text, with no padding of its own, so its right edge is the edge of the column it sits in. */
+  function linkText(key: string, text: string, onPress: () => void): Node {
+    return ui.frame({ key, direction: "row", px: 0, py: 2, radius: 4, focusable: true, role: "button", label: text, hover: "surface-hover", onPress }, [ui.text(text, { size: 12, color: "accent" })])
+  }
+
+  /** A choice's label in a read-only value: the label its select option shows when the row is editable (both use optionLabel). */
+  function choiceText(row: SettingRow): string {
+    const kindNow = editKindOf({ ...row, readOnly: false }, "global")
+    const option = kindNow.kind === "choice" ? kindNow.options.find((item) => String(item.value) === String(row.value ?? row.default)) : undefined
+    return option ? optionLabel(option) : valueText(row, locale())
+  }
+
+  /** The label of a choice: on or off for a switch-like choice, else the option's own title. */
+  function optionLabel(option: { readonly title: string; readonly value: unknown }): string {
+    return typeof option.value === "boolean" ? say(option.value ? "on" : "off") : option.title
+  }
+
+  /** A short value typed in place: a number with its unit, or a line of text. Its limits are in the row's muted line. */
+  function fieldControl(row: SettingRow, kind: "number" | "text"): Node {
+    const editor = editorOf(row)
+    const problem = stagedNow().invalid.get(row.path)
+    const unit = kind === "number" ? unitText(row.path, locale()) : ""
+    const field = ui.field({
+      key: `field-${row.path}`,
+      editor,
+      size: "small",
+      w: kind === "number" ? SPACE.numberW : SPACE.controlW,
+      mono: kind === "number" || /(path|dir|file|url|package|root|repo|branch)/i.test(row.path),
+      placeholder: hint(row),
+      invalid: problem !== undefined,
+      label: titleOf(row.path, locale()),
+    })
+    const line = ui.row({ gap: 8, align: "center", justify: "end" }, [field, unit ? ui.text(unit, { ...WEAK, w: SPACE.unitW }) : null])
+    return problem ? ui.col({ gap: 4, align: "end" }, [line, ui.text(problem, { size: 11, color: "status-danger" })]) : line
+  }
+
+  /**
+   * The muted line of a row, in one fixed order: the key, the source, a change from the default, the restart mark, retired,
+   * the old name, read-only, and the limits of a number.
+   */
+  function metaOf(row: SettingRow): string {
+    const access = readOnlyOf(row, scope)
+    const meta = [row.path, badgeText(row.origin, locale())]
+    if (!row.secret && !access.readOnly && isChanged(row)) meta.push(say("default", { v: valueText({ ...row, value: row.default }, locale()) }))
     if (row.requiresRestart) meta.push(say("restart"))
     if (isRetired(row.path)) meta.push(say("retired"))
     const old = oldNote(row.path, locale())
     if (old) meta.push(old)
-    const access = readOnlyOf(row, scope)
-    if (access.readOnly) meta.push(`${say("readOnly")}${access.reason ? `: ${access.reason === "sensitive: global scope only" ? say("sensitiveGlobal") : access.reason}` : ""}`)
-    return `${helpOf(row, locale())}\n${meta.join(" · ")}`
+    if (readOnlyBadge(access.readOnly, everyRowReadOnly)) meta.push(say("readOnly"))
+    if (row.type === "number") {
+      const limits = limitsText(row, locale())
+      if (limits) meta.push(limits)
+    }
+    return meta.join(" · ")
   }
 
-  /** A row and, below it, what its open edit area needs. */
-  function rowNodes(row: SettingRow, dirty: ReadonlySet<string>): Node[] {
-    const kind = fieldKindOf(row, scope)
-    const title = titleOf(row.path, locale())
+  /** What the slot holds: the edited mark with Undo when the row is staged, else Reset when a file holds a value other than the default. */
+  function slotOf(row: SettingRow, shown: FieldKind, edited: boolean): Node | null {
+    if (edited) {
+      return ui.row({ gap: 4, align: "center" }, [ui.text("•", { size: 14, color: "accent" }), undoButton(row)])
+    }
+    if (shown === "readonly" || !isChanged(row) || !isWritten(row)) return null
+    return ui.button({ text: say("reset"), variant: "ghost", size: "small", onPress: () => (shown === "switch" || shown === "select" ? pick(row, null) : resetField(row, true)) })
+  }
+
+  /** A row: its hairline, its line, and below it, when open, its edit or view area. */
+  function rowBlock(row: SettingRow, dirty: ReadonlySet<string>): Node[] {
+    const shown = fieldKindOf(row, scope)
+    const base = fieldKindOf({ ...row, readOnly: false }, "global")
     const edited = dirty.has(row.path)
-    const nodes: Node[] = [ui.settingsRow({ key: `row-${row.path}`, id: row.path, title: edited ? `${title} •` : title, description: describe(row) }, control(row, kind, edited))]
-    if (expanded.has(row.path) && (kind === "model" || kind === "voice-model" || kind === "long" || kind === "json" || kind === "list" || kind === "secret" || kind === "keyed")) {
-      nodes.push(editArea(row, kind))
-    }
-    return nodes
+    const out: Node[] = [
+      settingLine({ key: `row-${row.path}`, title: titleOf(row.path, locale()), help: helpOf(row, locale()), meta: metaOf(row), control: control(row, shown, base), slot: slotOf(row, shown, edited), divided: true }),
+    ]
+    const openable = shown === "readonly" ? viewState({ viewable: viewable(row, base), long: false, open: expanded.has(row.path) }).area : EDIT_KINDS.has(shown)
+    if (expanded.has(row.path) && openable) out.push(editArea(row, shown))
+    return out
   }
 
-  /** The row's control: a switch or select, a field for a short value, or its value and a button that opens the edit area. */
-  function control(row: SettingRow, kind: ReturnType<typeof fieldKindOf>, edited: boolean): Node {
-    const reset = (): Node | null =>
-      edited || !isChanged(row) || !isWritten(row)
-        ? edited
-          ? ui.button({ text: say("undo"), variant: "ghost", size: "small", onPress: () => undo(row) })
-          : null
-        : ui.button({ text: say("reset"), variant: "ghost", size: "small", onPress: () => (kind === "switch" || kind === "select" ? pick(row, null) : resetField(row, true)) })
-    if (kind === "readonly") return ui.text(valueText(row, locale()), { ...WEAK, mono: true, truncate: true, maxW: 260 })
-    if (kind === "switch") {
-      const staged = picks.has(row.path) ? picks.get(row.path) : undefined
-      const checked = typeof staged === "boolean" ? staged : (row.value ?? row.default) === true
-      return ui.row({ gap: 8, align: "center" }, [reset(), ui.switch({ key: row.path, checked, label: titleOf(row.path, locale()), onChange: (event) => pick(row, event.checked === true) })])
-    }
-    if (kind === "select") {
-      const kindNow = editKindOf(row, scope)
-      const options = kindNow.kind === "choice" ? kindNow.options.filter((option) => option.value !== null) : []
-      const staged = picks.has(row.path) ? picks.get(row.path) : (row.value ?? row.default)
-      return ui.row({ gap: 8, align: "center" }, [
-        reset(),
-        ui.select({
-          key: row.path,
-          value: String(staged ?? ""),
-          label: titleOf(row.path, locale()),
-          // Not written is a choice of its own when it has no default to show.
-          options: [...(row.default === null ? [{ value: "", label: say("notSet") }] : []), ...options.map((option) => ({ value: String(option.value), label: typeof option.value === "boolean" ? say(option.value ? "on" : "off") : option.title }))],
-          onChange: (event) => pick(row, options.find((option) => String(option.value) === event.value)?.value ?? null),
-        }),
-      ])
-    }
-    if (kind === "number" || kind === "text") return fieldControl(row, kind, reset())
-    const text = valueText(row, locale())
-    const open = expanded.has(row.path)
-    return ui.row({ gap: 8, align: "center" }, [
-      reset(),
-      ui.text(text, { ...WEAK, mono: kind !== "secret", truncate: true, maxW: 180 }),
-      ui.button({
-        key: `toggle-${row.path}`,
-        text: open ? say("close") : say(kind === "keyed" ? "entries" : kind === "model" || kind === "voice-model" ? "change" : "edit"),
-        variant: "ghost",
-        size: "small",
-        onPress: () => toggleRow(row),
-      }),
-    ])
-  }
-
-  /** A short value typed in place: a number with its unit and limits, or a line of text. */
-  function fieldControl(row: SettingRow, kind: "number" | "text", reset: Node | null): Node {
-    const editor = editorOf(row)
-    const problem = staged().invalid.get(row.path)
-    const unit = kind === "number" ? unitText(row.path, locale()) : ""
-    const limits = kind === "number" ? limitsText(row, locale()) : ""
-    return ui.col({ gap: 4, align: "end" }, [
-      ui.row({ gap: 8, align: "center" }, [
-        reset,
-        ui.field({ key: `field-${row.path}`, editor, size: "small", w: kind === "number" ? 110 : 230, mono: kind === "number" || /(path|dir|file|url|package|root|repo|branch)/i.test(row.path), placeholder: limits || hint(row), invalid: problem !== undefined, label: titleOf(row.path, locale()) }),
-        unit ? ui.text(unit, { ...WEAK, w: 40 }) : null,
-      ]),
-      problem ? ui.text(problem, { size: 11, color: "status-danger" }) : limits ? ui.text(limits, { size: 11, color: "text-weaker" }) : null,
-    ])
-  }
-
-  /** The open edit area under a row: a model picker, a multi-line field, the JSON editor, a reference field or the entries of a keyed secret. */
-  function editArea(row: SettingRow, kind: ReturnType<typeof fieldKindOf>): Node {
+  /** The area under a row: the formatted value of a read-only row, or an editor (a model picker, a multi-line field, JSON, the entries of a keyed secret). */
+  function editArea(row: SettingRow, kind: FieldKind): Node {
     const inner: Node[] = []
-    if (kind === "keyed") {
+    if (kind === "readonly") {
+      inner.push(...viewLines(wholeText(row.value ?? row.default)).map((line) => ui.text(line, { mono: true, size: 12, wrap: true, selectable: true })))
+    } else if (kind === "keyed") {
       inner.push(...keyedArea(row))
     } else {
       const editor = editorOf(row)
-      const problem = staged().invalid.get(row.path)
+      const problem = stagedNow().invalid.get(row.path)
       if (kind === "model") inner.push(...pickerNodes(row, chatModels(), say("typeModel")))
       if (kind === "voice-model") {
         const list = Array.isArray(voiceModels) ? voiceModels : undefined
@@ -779,10 +1002,10 @@ export function attachSettings(ctx: WindowCtx): void {
       if (problem) inner.push(ui.text(problem, { size: 12, color: "status-danger" }))
       else if (kind === "json" && editor.Text().trim() !== "") inner.push(ui.text(say("jsonOk"), { size: 12, color: "status-success" }))
     }
-    return ui.frame({ key: `area-${row.path}`, direction: "col", w: "full", px: 16, py: 10, gap: 8, fill: "surface-2" }, inner)
+    return ui.col({ key: `area-${row.path}`, w: "full", px: SPACE.inset, pb: SPACE.rowPy, gap: 8 }, inner)
   }
 
-  /** A select of the models a catalog lists, above the field: picking one types it into the field. A typed value is always allowed. */
+  /** The chat models OpenCode lists, as `providerID/modelID` with the model's own name. */
   function pickerNodes(row: SettingRow, models: { value: string; label: string }[], typeHint: string, loading = false): Node[] {
     const nodes: Node[] = []
     if (loading) nodes.push(ui.row({ gap: 8, align: "center" }, [ui.loader({}), ui.text(say("modelsLoading"), WEAK)]))
@@ -858,6 +1081,32 @@ export function attachSettings(ctx: WindowCtx): void {
     const draft = keyedChangeFor(row.path, key, entryEditor.Text(), locale())
     if (!draft.ok) return fail(draft.message)
     stageEntry(row, draft.change.key ?? key, (draft.change.value as string | null) ?? null)
+  }
+
+  function applyBar(count: number, invalid: number, compact = false): Node {
+    return ui.frame(
+      { key: compact ? "apply-bar-end" : "apply-bar", direction: "col", w: "full", px: SPACE.inset, py: SPACE.rowPy, gap: 8, fill: "accent-subtle", border: "accent", borderWidth: 1, radius: SPACE.radius },
+      [
+        ui.row({ gap: 10, align: "center", wrap: true }, [
+          ui.text(say(count === 1 ? "ready1" : "readyN", { n: count }), { size: 14, weight: "semibold", grow: 1 }),
+          ui.button({ text: say("discard"), variant: "ghost", size: "small", onPress: () => (clearStaged(), touch()) }),
+          ui.button({ key: compact ? "apply-end" : "apply", text: busy ? say("applying") : say("apply"), variant: "submit", size: "small", disabled: busy || invalid > 0, onPress: () => void apply() }),
+        ]),
+        invalid > 0 ? ui.text(say("invalidRows", { n: invalid }), { size: 12, color: "status-danger" }) : ui.text(say("applyNote"), WEAK),
+      ],
+    )
+  }
+
+  function reviewCard(current: Review): Node {
+    return ui.frame({ direction: "col", w: "full", px: SPACE.inset, py: SPACE.bodyPy, gap: SPACE.gap, fill: "surface-1", border: "border-weak", borderWidth: 1, radius: SPACE.radius }, [
+      ui.text(say("confirmTitle"), { weight: "semibold" }),
+      ...current.lines.map((line) => ui.text(line, { mono: true, size: 12, wrap: true })),
+      ui.text(say("confirmNote"), WEAK),
+      ui.row({ gap: 8, justify: "end" }, [
+        ui.button({ text: say("cancel"), variant: "ghost", size: "small", onPress: () => void cancelReview() }),
+        ui.button({ text: say("confirm"), variant: "submit", size: "small", onPress: () => void confirmReview() }),
+      ]),
+    ])
   }
 
   // --- Start -------------------------------------------------------------------------------------------------------

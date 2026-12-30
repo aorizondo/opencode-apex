@@ -132,6 +132,77 @@ console.log("sensitive keys: pending, then confirm with the nonce (single use)")
   check("no value in any event", !events2.includes("enforce"))
 }
 
+console.log("confirm guards (addConfirmGuard): a refusal keeps the file, keep or drop, no guard unchanged")
+{
+  const settings = createSettings(deps())
+  const reply = (await settings.set({ scope: "global", changes: [{ path: "guard.mode", value: "report" }] })) as any
+  const { pendingID, nonce } = reply.pending
+  let seenPaths: string[] = []
+  const remove = settings.addConfirmGuard(["guard.mode"], async (pending) => {
+    seenPaths = pending.changes.map((change) => change.path)
+    return { ok: false, code: "busy", message: "guard says no", keep: false }
+  })
+  const refused = (await settings.confirm({ pendingID, nonce })) as any
+  await flush()
+  check("a refusing guard ends confirm with its code", refused.code === "busy" && refused.error === "guard says no" && refused.kept === false, refused)
+  check("the guard sees the pending change's paths", JSON.stringify(seenPaths) === JSON.stringify(["guard.mode"]), seenPaths)
+  check("a refused change is not written", readGlobal().plugins[0].options.guard?.mode === "enforce")
+  check("a dropped change cannot be confirmed later", ((await settings.confirm({ pendingID, nonce })) as any).code === "unknown")
+  remove()
+  const next = (await settings.set({ scope: "global", changes: [{ path: "guard.mode", value: "report" }] })) as any
+  const kept = await settings.addConfirmGuard(["guard.mode"], async () => ({ ok: false, code: "busy", message: "later", keep: true }))
+  const held = (await settings.confirm({ pendingID: next.pending.pendingID, nonce: next.pending.nonce })) as any
+  check("keep: the refusal leaves the change pending", held.code === "busy" && held.kept === true, held)
+  kept()
+  const done = (await settings.confirm({ pendingID: next.pending.pendingID, nonce: next.pending.nonce })) as any
+  await flush()
+  check("keep: after the guard is removed, the same change confirms and is written", done.status === "accepted" && readGlobal().plugins[0].options.guard?.mode === "report", done)
+  const other = (await settings.set({ scope: "global", changes: [{ path: "guard.mode", value: "enforce" }] })) as any
+  await settings.addConfirmGuard(["machines.providers"], async () => ({ ok: false, code: "busy", message: "other path", keep: false }))
+  const unmatched = (await settings.confirm({ pendingID: other.pending.pendingID, nonce: other.pending.nonce })) as any
+  await flush()
+  check("a guard on another path does not touch this change", unmatched.status === "accepted", unmatched)
+}
+
+console.log("confirm guards: an ordinary confirm reads no layers; a failed read on a guarded path refuses, never throws")
+{
+  // The layers are read through the apex config reader, which reads the environment: once armed, any environment read throws.
+  let armed = false
+  const env = new Proxy({} as Record<string, string | undefined>, {
+    get: () => {
+      if (armed) throw new Error("layers read")
+      return undefined
+    },
+    ownKeys: () => [],
+    getOwnPropertyDescriptor: () => undefined,
+  })
+  const settings = createSettings({ ...deps(), env } as SettingsDeps)
+  settings.addConfirmGuard(["machines.providers"], async () => ({ ok: false, code: "busy", message: "never asked", keep: true }))
+  const plain = (await settings.set({ scope: "global", changes: [{ path: "guard.mode", value: "report" }] })) as any
+  armed = true
+  const ordinary = (await settings.confirm({ pendingID: plain.pending.pendingID, nonce: plain.pending.nonce })) as any
+  armed = false
+  await flush()
+  check("an ordinary confirm (no guard on its path) is accepted and reads no layers", ordinary.status === "accepted" && readGlobal().plugins[0].options.guard?.mode === "report", ordinary)
+
+  settings.addConfirmGuard(["guard.mode"], async () => ({ ok: true }))
+  const guarded = (await settings.set({ scope: "global", changes: [{ path: "guard.mode", value: "enforce" }] })) as any
+  armed = true
+  let thrown = false
+  let refused: any
+  try {
+    refused = await settings.confirm({ pendingID: guarded.pending.pendingID, nonce: guarded.pending.nonce })
+  } catch {
+    thrown = true
+  }
+  armed = false
+  check("a failed read on a guarded path does not throw out of confirm", !thrown, refused)
+  check("the failed read refuses unavailable and keeps the change pending", refused?.code === "unavailable" && refused?.kept === true, refused)
+  const again = (await settings.confirm({ pendingID: guarded.pending.pendingID, nonce: guarded.pending.nonce })) as any
+  await flush()
+  check("once the read works, the kept change confirms", again.status === "accepted", again)
+}
+
 console.log("sensitive keys: expiry and attempts")
 {
   const settings = createSettings(deps())
