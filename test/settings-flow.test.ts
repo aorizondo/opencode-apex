@@ -132,6 +132,77 @@ console.log("sensitive keys: pending, then confirm with the nonce (single use)")
   check("no value in any event", !events2.includes("enforce"))
 }
 
+console.log("confirm guards (addConfirmGuard): a refusal keeps the file, keep or drop, no guard unchanged")
+{
+  const settings = createSettings(deps())
+  const reply = (await settings.set({ scope: "global", changes: [{ path: "guard.mode", value: "report" }] })) as any
+  const { pendingID, nonce } = reply.pending
+  let seenPaths: string[] = []
+  const remove = settings.addConfirmGuard(["guard.mode"], async (pending) => {
+    seenPaths = pending.changes.map((change) => change.path)
+    return { ok: false, code: "busy", message: "guard says no", keep: false }
+  })
+  const refused = (await settings.confirm({ pendingID, nonce })) as any
+  await flush()
+  check("a refusing guard ends confirm with its code", refused.code === "busy" && refused.error === "guard says no" && refused.kept === false, refused)
+  check("the guard sees the pending change's paths", JSON.stringify(seenPaths) === JSON.stringify(["guard.mode"]), seenPaths)
+  check("a refused change is not written", readGlobal().plugins[0].options.guard?.mode === "enforce")
+  check("a dropped change cannot be confirmed later", ((await settings.confirm({ pendingID, nonce })) as any).code === "unknown")
+  remove()
+  const next = (await settings.set({ scope: "global", changes: [{ path: "guard.mode", value: "report" }] })) as any
+  const kept = await settings.addConfirmGuard(["guard.mode"], async () => ({ ok: false, code: "busy", message: "later", keep: true }))
+  const held = (await settings.confirm({ pendingID: next.pending.pendingID, nonce: next.pending.nonce })) as any
+  check("keep: the refusal leaves the change pending", held.code === "busy" && held.kept === true, held)
+  kept()
+  const done = (await settings.confirm({ pendingID: next.pending.pendingID, nonce: next.pending.nonce })) as any
+  await flush()
+  check("keep: after the guard is removed, the same change confirms and is written", done.status === "accepted" && readGlobal().plugins[0].options.guard?.mode === "report", done)
+  const other = (await settings.set({ scope: "global", changes: [{ path: "guard.mode", value: "enforce" }] })) as any
+  await settings.addConfirmGuard(["machines.providers"], async () => ({ ok: false, code: "busy", message: "other path", keep: false }))
+  const unmatched = (await settings.confirm({ pendingID: other.pending.pendingID, nonce: other.pending.nonce })) as any
+  await flush()
+  check("a guard on another path does not touch this change", unmatched.status === "accepted", unmatched)
+}
+
+console.log("confirm guards: an ordinary confirm reads no layers; a failed read on a guarded path refuses, never throws")
+{
+  // The layers are read through the apex config reader, which reads the environment: once armed, any environment read throws.
+  let armed = false
+  const env = new Proxy({} as Record<string, string | undefined>, {
+    get: () => {
+      if (armed) throw new Error("layers read")
+      return undefined
+    },
+    ownKeys: () => [],
+    getOwnPropertyDescriptor: () => undefined,
+  })
+  const settings = createSettings({ ...deps(), env } as SettingsDeps)
+  settings.addConfirmGuard(["machines.providers"], async () => ({ ok: false, code: "busy", message: "never asked", keep: true }))
+  const plain = (await settings.set({ scope: "global", changes: [{ path: "guard.mode", value: "report" }] })) as any
+  armed = true
+  const ordinary = (await settings.confirm({ pendingID: plain.pending.pendingID, nonce: plain.pending.nonce })) as any
+  armed = false
+  await flush()
+  check("an ordinary confirm (no guard on its path) is accepted and reads no layers", ordinary.status === "accepted" && readGlobal().plugins[0].options.guard?.mode === "report", ordinary)
+
+  settings.addConfirmGuard(["guard.mode"], async () => ({ ok: true }))
+  const guarded = (await settings.set({ scope: "global", changes: [{ path: "guard.mode", value: "enforce" }] })) as any
+  armed = true
+  let thrown = false
+  let refused: any
+  try {
+    refused = await settings.confirm({ pendingID: guarded.pending.pendingID, nonce: guarded.pending.nonce })
+  } catch {
+    thrown = true
+  }
+  armed = false
+  check("a failed read on a guarded path does not throw out of confirm", !thrown, refused)
+  check("the failed read refuses unavailable and keeps the change pending", refused?.code === "unavailable" && refused?.kept === true, refused)
+  const again = (await settings.confirm({ pendingID: guarded.pending.pendingID, nonce: guarded.pending.nonce })) as any
+  await flush()
+  check("once the read works, the kept change confirms", again.status === "accepted", again)
+}
+
 console.log("sensitive keys: expiry and attempts")
 {
   const settings = createSettings(deps())
@@ -284,6 +355,43 @@ console.log("RPC contract: every settings/callbacks/cred method is registered an
   check("cred.list has no password, no query string", !creds.includes("pw-should-not-leak") && !creds.includes("tok-123") && creds.includes("svc"), creds)
   const schema = (await rpc.handlers["settings.schema"]!({})) as any
   check("settings.schema lists every key", schema.entries.length > 100)
+}
+
+console.log("settings page: a reload hands old fields back by creation order; Discard leaves nothing staged")
+{
+  type Tree = { kind: string; props: Record<string, unknown>; children: Tree[] }
+  const page = (await import("./settings-search-load.test.js")) as typeof import("./settings-search-load.test.js")
+  const rows = page.previewRows()
+  const fieldsOf = (tree: Tree) => page.walk(tree).filter((item) => item.kind === "field" && String(item.props.key ?? "").startsWith("field-"))
+  const textsOf = (tree: Tree) => new Map(fieldsOf(tree).map((item) => [String(item.props.key), (item.props.editor as { Text(): string }).Text()]))
+  const staged = (tree: Tree) => page.walk(tree).some((item) => item.props.key === "apply-bar")
+  // Every field drawn makes its editor on the first draw; the second draw is what a person sees next.
+  const drawFor = (opened: Awaited<ReturnType<typeof page.openPage>>, query: string) => (opened.search.SetText(query), opened.draw(), opened.draw() as Tree)
+  const cleanTexts = async (query: string) => textsOf(drawFor(await page.openPage(rows), query))
+  const fields: import("./settings-search-load.test.js").HostField[] = []
+  const before = await page.openPage(rows, { fields })
+  // More fields than the reloaded page makes before Discard, so the fields Discard makes again are old ones too.
+  for (const query of ["puerta", "url", "segundos", "e", "a", "o", "i"]) drawFor(before, query)
+  // The reload: new code, the same host fields, editors numbered from 0 again, drawn in another order.
+  const after = await page.openPage(rows, { fields })
+  check("the reloaded page's search field starts empty", after.search.Text() === "")
+  for (const query of ["segundos", "url", "puerta"]) {
+    const tree = drawFor(after, query)
+    const want = await cleanTexts(query)
+    const got = textsOf(tree)
+    check(`after a reload, "${query}": every field shows its own value`, want.size > 0 && got.size === want.size && [...want].every(([key, text]) => got.get(key) === text), { want: [...want], got: [...got] })
+    check(`after a reload, "${query}": nothing staged`, !staged(tree))
+  }
+  let tree = drawFor(after, "puerta")
+  for (const item of fieldsOf(tree).slice(0, 2)) (item.props.editor as { SetText(text: string): void }).SetText("typed by hand")
+  tree = after.draw() as Tree
+  check("typed text is staged and survives a redraw", staged(tree) && [...textsOf(tree).values()].filter((text) => text === "typed by hand").length === 2)
+  const discard = page.walk(tree).find((item) => item.kind === "button" && item.props.text === "Descartar")
+  ;(discard?.props.onPress as (() => void) | undefined)?.()
+  tree = drawFor(after, "puerta")
+  const want = await cleanTexts("puerta")
+  check("Discard: nothing staged", discard !== undefined && !staged(tree))
+  check("Discard: every field shows its stored value", [...want].every(([key, text]) => textsOf(tree).get(key) === text), { want: [...want], got: [...textsOf(tree)] })
 }
 
 const restore = quiet()

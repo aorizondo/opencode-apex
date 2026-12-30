@@ -35,19 +35,19 @@ function fake(mode: string) {
 async function run(mode: string) {
   const f = fake(mode)
   const scope = await Effect.runPromise(Scope.make())
-  await Effect.runPromise(register(f.ctx, { mode: mode as any, modules: () => ({ plan: true, compaction: true, memory: true, credInject: true, swarm: true }), service: f.service }).pipe(Scope.provide(scope)))
+  await Effect.runPromise(register(f.ctx, { mode: mode as any, modules: () => ({ plan: true, compaction: true, memory: true, credInject: true, swarm: true }), service: f.service, graceMs: 5 }).pipe(Scope.provide(scope)))
   return { f, scope }
 }
 const say = (f: any, arg: string) => Effect.runPromise(f.command.execute({ prompt: `/apex-flags ${arg}`, sessionID: "s1" }))
 
 {
   const { f } = await run("off")
-  check("off: no event subscription, no idle hook", f.subscribed === 0 && f.idle === undefined)
+  check("off: the idle hook and the event watch exist only for the machines flag (2.5.1)", f.subscribed === 1 && f.idle !== undefined)
   await say(f, "apply")
   await say(f, "undo")
   await say(f, "view")
-  check("off: the command never calls the service (no read, no write)", f.calls.length === 0, f.calls)
-  check("off: it says how to turn the mode on", f.said.every((t) => t.includes("hostFlags.mode")) && f.said.length === 3, f.said)
+  check("off: view and undo reach the service, apply never does (2.5.1)", f.calls.join() === "undo,view", f.calls)
+  check("off: apply says how to turn the mode on; view and undo still answer", f.said.length === 3 && String(f.said[0]).includes("hostFlags.mode") && !String(f.said[1]).includes("hostFlags.mode") && !String(f.said[2]).includes("hostFlags.mode"), f.said)
 }
 {
   const { f } = await run("suggest")
@@ -76,7 +76,7 @@ check("no session busy at rest", anyBusy() === false)
   let types: string[] = []
   f.ctx.event.subscribe = (options: any) => ((types = options.types), Stream.fromQueue(queue))
   const scope = await Effect.runPromise(Scope.make())
-  await Effect.runPromise(register(f.ctx, { mode: "manage", modules: () => ({ plan: true, compaction: true, memory: true, credInject: true, swarm: true }), service: f.service }).pipe(Scope.provide(scope)))
+  await Effect.runPromise(register(f.ctx, { mode: "manage", modules: () => ({ plan: true, compaction: true, memory: true, credInject: true, swarm: true }), service: f.service, graceMs: 5 }).pipe(Scope.provide(scope)))
   const realNow = Date.now
   let clock = realNow()
   Date.now = () => clock

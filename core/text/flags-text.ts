@@ -38,10 +38,11 @@ export const EN = {
   backup: "Copy of the file before the change: {file}. OpenCode reloads its config by itself.",
   toUndo: "To go back: /apex-flags undo.",
   toApply: "Apex does not set them again by itself: /apex-flags apply does.",
-  modeOff: 'apex flags: off. Set hostFlags.mode to "suggest" (shows differences, writes when you run /apex-flags apply) or "manage" (applies by itself).',
+  modeOff: 'apex flags: apply is off because hostFlags.mode is "off". /apex-flags view and /apex-flags undo still work. Set hostFlags.mode to "suggest" (shows differences, writes when you run /apex-flags apply) or "manage" (applies by itself).',
   usage: "Usage: /apex-flags [view|apply|undo]",
   "announce.one": "apex flags: {count} OpenCode flag could be set. /apex-flags shows it; /apex-flags apply writes it.",
   "announce.other": "apex flags: {count} OpenCode flags could be set. /apex-flags shows them; /apex-flags apply writes them.",
+  machinesWritten: "apex turned on OpenCode's machines flag: experimental.machines is true in {file}. apex's machine tools appear within a few seconds, once OpenCode has reloaded its config; OpenCode's own machine tools and its cd tool appear after you restart OpenCode. To undo: /apex-flags undo, or set modules.machines to false.",
 }
 
 export const ES: Record<keyof typeof EN, string> = {
@@ -83,10 +84,11 @@ export const ES: Record<keyof typeof EN, string> = {
   backup: "Copia del archivo antes del cambio: {file}. OpenCode vuelve a leer su configuración solo.",
   toUndo: "Para volver atrás: /apex-flags undo.",
   toApply: "apex no las vuelve a poner por su cuenta: hazlo con /apex-flags apply.",
-  modeOff: "opciones de OpenCode: apagado. Pon hostFlags.mode en «suggest» (muestra las diferencias y escribe cuando ejecutas /apex-flags apply) o en «manage» (las aplica solo).",
+  modeOff: 'opciones de OpenCode: aplicar está apagado porque hostFlags.mode es "off". /apex-flags view y /apex-flags undo siguen funcionando. Pon hostFlags.mode en "suggest" (muestra las diferencias; escribe cuando ejecutas /apex-flags apply) o en "manage" (aplica por sí mismo).',
   usage: "Uso: /apex-flags [view|apply|undo]",
   "announce.one": "opciones de OpenCode: hay {count} que conviene cambiar. /apex-flags la muestra; /apex-flags apply la escribe.",
   "announce.other": "opciones de OpenCode: hay {count} que conviene cambiar. /apex-flags las muestra; /apex-flags apply las escribe.",
+  machinesWritten: "apex ha encendido el flag machines de OpenCode: experimental.machines está en true en {file}. Las herramientas de máquinas de apex aparecen en unos segundos, cuando OpenCode haya recargado su configuración; las de máquinas de OpenCode y su herramienta cd aparecen al reiniciar OpenCode. Para deshacerlo: /apex-flags undo, o pon modules.machines en false.",
 }
 
 /** Why a flag is as it is, written in English by core/host-flags.ts; the person reads it through `phrase` (core/speaking.ts). */

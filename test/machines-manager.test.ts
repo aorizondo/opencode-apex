@@ -9,6 +9,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { checkMachineName, createManager, machinesConfigOf, MachinesError, type Action, type Manager, type ManagerOptions, type MachinesConfig, type Provider } from "../machines/manager"
+import { runCommand } from "../machines/manager/actions"
 
 /** The `machines` block as a JSON file, read the way apex reads the block of its config (machinesConfigOf). */
 const loadMachinesConfig = (file: string): MachinesConfig => {
@@ -633,6 +634,34 @@ describe("the state is written only for what exists", () => {
     } finally {
       sleeper.kill("SIGKILL")
     }
+  }, 120_000)
+})
+
+describe("busy and recorded: what the panel reads from the manager", () => {
+  test("busy() is true while an operation runs in this process, and false after", async () => {
+    await manager.up("m-busy", { provider: "mock" })
+    const slow = makeManager({
+      exec: async (argv, execOptions) => {
+        await sleep(400)
+        return runCommand(argv, execOptions)
+      },
+    })
+    expect(slow.busy?.()).toBe(false)
+    const pending = slow.suspend("m-busy")
+    await sleep(100)
+    expect(slow.busy?.()).toBe(true)
+    await pending
+    expect(slow.busy?.()).toBe(false)
+    await manager.destroy("m-busy")
+  }, 60_000)
+
+  test("recorded() names the machines in the state file, and nothing else", async () => {
+    await manager.up("m-rec", { provider: "mock" })
+    const names = manager.recorded?.() ?? []
+    expect(names).toContain("m-rec")
+    expect(names).not.toContain("never-started")
+    await manager.destroy("m-rec")
+    expect(manager.recorded?.() ?? []).not.toContain("m-rec")
   }, 120_000)
 })
 

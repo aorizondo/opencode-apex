@@ -6,16 +6,32 @@
  * Also: a rejecting handler becomes a fixed reply and logs only the method and the error name.
  * Run: bun test/ui-rpc-register.test.ts
  */
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Effect, Stream } from "effect"
+import { Effect, JsonSchema, Schema, SchemaRepresentation, Stream } from "effect"
 
 const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 const ui = await import(`${APEX}/ui.ts`)
 const { UI_RPC_DEFINITION } = await import(`${APEX}/rpc-ui.ts`)
 
 const originalError = console.error
+
+/** Stops the daemon this run's handlers started, through its own API (its info file in this run's folder). A handler that was
+ *  not awaited may still be starting it, so the info file is waited for a little. */
+async function stopOwnDaemon(): Promise<void> {
+  const { daemonPaths } = await import(`${APEX}/daemon/shared.ts`)
+  const info = daemonPaths().info
+  for (let waited = 0; !existsSync(info) && waited < 3000; waited += 100) await new Promise((resolve) => setTimeout(resolve, 100))
+  if (!existsSync(info)) return
+  const { port, token } = JSON.parse(readFileSync(info, "utf8")) as { port: number; token: string }
+  await fetch(`http://127.0.0.1:${port}/v1/shutdown`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: "{}",
+    signal: AbortSignal.timeout(3000),
+  }).catch(() => undefined)
+}
 let passed = 0
 let failed = 0
 const check = (name: string, ok: boolean, detail?: unknown) => {
@@ -29,6 +45,8 @@ const check = (name: string, ok: boolean, detail?: unknown) => {
 }
 
 const dir = mkdtempSync(join(tmpdir(), "apex-ui-rpc-"))
+// A handler that reaches the daemon (ensureDaemon) starts it in this folder, never in the real daemon folder.
+process.env.APEX_DAEMON_HOME = join(dir, "daemon")
 const originalWarn = console.warn
 console.warn = () => undefined
 console.error = () => undefined
@@ -54,6 +72,7 @@ const ctx: any = {
   },
 }
 
+try {
 console.log("\n[register]")
 const stop = Effect.runPromise(Effect.scoped(Effect.andThen(ui.register(ctx, {}), Effect.never)))
 stop.catch(() => undefined)
@@ -200,6 +219,39 @@ console.log("\n[a rejecting handler becomes a fixed reply]")
   check("neither the reply nor the log carries the message or the input", !JSON.stringify([reply, logged]).includes("secret-token-abc123") && !JSON.stringify([reply, logged]).includes("/home/x"))
 }
 
+console.log("\n[machines.config.stage: a pending reply with warnings goes through the registered surface unchanged]")
+{
+  const { createMachinesConfigRpc } = await import(`${APEX}/core/machines-config-rpc.ts`)
+  const { MachinesDesk } = await import(`${APEX}/core/machines-rpc.ts`)
+  const desk = new MachinesDesk({})
+  desk.attach({ ready: () => true, snapshot: async () => [], run: async () => undefined, confirmDestroy: true, redact: (text: string) => text, busy: () => false, recorded: () => [] } as any)
+  const pending = { status: "pending", accepted: [], applies: "reload", pending: { pendingID: "pid-1", nonce: "nonce-1", expiresAt: 1, changes: [] } }
+  const rpc = createMachinesConfigRpc({
+    desk,
+    settings: { set: async () => pending } as any,
+    cred: { list: () => [] },
+    directory: dir,
+    source: { global: async () => ({ machines: { providers: {}, environments: {} } }), personal: async () => ({}) },
+  })
+  // The same wrapper ui.ts puts around every machines handler, then the output schema as OpenCode's RPC decodes it (rpc.ts encode).
+  const answered = (await Effect.runPromise((ui.effectHandlers(rpc.handlers) as any)["machines.config.stage"]({ op: "credMachines.put", name: "m1", value: "*" }))) as Record<string, unknown>
+  const outputSchema = (UI_RPC_DEFINITION as any).methods["machines.config.stage"].output
+  const codec = Schema.make(SchemaRepresentation.fromJsonSchemaDocument(JsonSchema.fromSchemaDraft2020_12(outputSchema)).ast) as any
+  const decode = (value: unknown) => Schema.decodeUnknownSync(codec)(value) as Record<string, any>
+  const decoded = decode(answered)
+  check("the warnings come back unchanged", JSON.stringify(answered.warnings) === JSON.stringify([{ code: "store-locked" }, { code: "wildcard", subject: "m1" }, { code: "unknown-machine", subject: "m1" }]), answered.warnings)
+  check("the output schema keeps the warnings", JSON.stringify(decoded.warnings) === JSON.stringify(answered.warnings), decoded.warnings)
+  check("the output schema keeps the pending card", decoded.pending?.pendingID === "pid-1" && decoded.pending?.nonce === "nonce-1", decoded)
+  // Run-time enforcement: an unlisted code is refused by the output schema (rpc.invalid_output), a listed one passes.
+  let refused = false
+  try { decode({ code: "not-a-code" }) } catch { refused = true }
+  check("an unlisted code is refused by the output schema", refused)
+  check("a listed code passes the output schema", decode({ code: "in-use" }).code === "in-use")
+}
+
+} finally {
+  await stopOwnDaemon()
+}
 console.warn = originalWarn
 console.error = originalError
 rmSync(dir, { recursive: true, force: true })

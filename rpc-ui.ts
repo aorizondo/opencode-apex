@@ -196,13 +196,117 @@ const SETTINGS_EVENT = {
   additionalProperties: false,
 }
 
-/** `machines.act`: the machine's name and one action (core/machines-rpc.ts). */
+/** The operations of a machine (`machines.act`, `machines.updateAll`); the manager's MachineAction. */
+export const MACHINES_ACTIONS = ["up", "suspend", "update", "destroy"] as const
+/** `machines.door`: the door's status, or start and stop (no rotate: deferred). */
+export const MACHINES_DOOR_ACTIONS = ["status", "start", "stop"] as const
+/** `machines.config.stage`: the six edits the machines settings take (core/machines-edit.ts). */
+export const MACHINES_CONFIG_OPS = [
+  "provider.put",
+  "provider.remove",
+  "environment.put",
+  "environment.remove",
+  "credMachines.put",
+  "credMachines.remove",
+] as const
+
+/**
+ * A worker version the panel may ask for: three numbers, nothing else. Checked by the handler, not by the schema:
+ * OpenCode's RPC validator refuses the `pattern` keyword (test/ui-rpc-register.test.ts).
+ */
+export const MACHINES_VERSION_RE = /^\d+\.\d+\.\d+$/
+
+/**
+ * Closed sets of `code` for the machines methods. `disabled`: no port (module off). `not-implemented`: the contract's
+ * stub, answered until its owner lands the body (remove it from the set then).
+ */
+export const MACHINES_LIST_CODES = ["unavailable"] as const
+export const MACHINES_ACT_CODES = [
+  "disabled",
+  "invalid-name",
+  "invalid-action",
+  "busy",
+  "unavailable",
+  "not-found",
+  "not-created",
+  "unknown-provider",
+  "provider-on-existing",
+  "invalid-version",
+  "bad-option",
+] as const
+export const MACHINES_UPDATE_ALL_CODES = ["disabled", "none-online", "invalid-version", "bad-option", "unavailable"] as const
+export const MACHINES_DOOR_CODES = ["disabled", "bad-option", "door-off", "no-server", "locked", "daemon"] as const
+export const MACHINES_CONFIG_GET_CODES = ["disabled", "unavailable"] as const
+export const MACHINES_CONFIG_STAGE_CODES = [
+  "disabled",
+  "invalid",
+  "in-use",
+  "busy",
+  "unknown-provider",
+  "unknown-var",
+  "literal-secret",
+  "conflict",
+  "unavailable",
+] as const
+export const MACHINES_CRED_ASK_CODES = ["disabled", "locked", "exists", "not-found", "open-already", "no-ui"] as const
+
+/** `machines.act`: the machine's name and one action (core/machines-rpc.ts). Options: `provider` (up, configured only), `rejoin` (up, created only), `version` and `force` (update). */
 const MACHINES_ACT_INPUT = {
   type: OBJECT,
-  properties: { name: { type: STRING }, action: { type: STRING, enum: ["up", "suspend", "update", "destroy"] } },
+  properties: {
+    name: { type: STRING },
+    action: { type: STRING, enum: [...MACHINES_ACTIONS] },
+    provider: { type: STRING },
+    rejoin: { type: "boolean" },
+    version: { type: STRING },
+    force: { type: "boolean" },
+  },
   required: ["name", "action"],
   additionalProperties: true,
 }
+
+/** `machines.updateAll`: the version to move to (default: the one OpenCode recommends) and whether to force it. */
+const MACHINES_UPDATE_ALL_INPUT = {
+  type: OBJECT,
+  properties: { version: { type: STRING }, force: { type: "boolean" } },
+  additionalProperties: true,
+}
+
+/** `machines.door`: one action on the door. */
+const MACHINES_DOOR_INPUT = {
+  type: OBJECT,
+  properties: { action: { type: STRING, enum: [...MACHINES_DOOR_ACTIONS] } },
+  required: ["action"],
+  additionalProperties: true,
+}
+
+/** `machines.config.stage`: one edit of the machines settings, staged for the person's review (settings.confirm). */
+const MACHINES_CONFIG_STAGE_INPUT = {
+  type: OBJECT,
+  properties: { op: { type: STRING, enum: [...MACHINES_CONFIG_OPS] }, name: { type: STRING }, value: {} },
+  required: ["op", "name"],
+  additionalProperties: true,
+}
+
+/** `machines.cred.ask`: the entry dialog of a credential (add, or edit one) for the session's window. */
+const MACHINES_CRED_ASK_INPUT = {
+  type: OBJECT,
+  properties: {
+    mode: { type: STRING, enum: ["add", "edit"] },
+    name: { type: STRING },
+    sessionID: { type: STRING },
+    directory: { type: STRING },
+  },
+  required: ["mode", "sessionID", "directory"],
+  additionalProperties: true,
+}
+
+/** Output of a machines method that answers a `code`: its closed set (a success answer has none). */
+const machinesCoded = (codes: readonly string[]) => ({
+  type: OBJECT,
+  properties: { code: { type: STRING, enum: [...codes] }, error: { type: STRING } },
+  additionalProperties: true,
+})
 
 /** `machines.confirm` and `machines.cancel`: the id of a pending destroy. */
 const MACHINES_PENDING_INPUT = {
@@ -317,14 +421,24 @@ export const UI_RPC_DEFINITION = {
     /** `{}` → `{ entries }`: metadatos de las credenciales (sin valores). Alta, edición y baja van por cred.request. */
     "cred.list": { input: ANY, output: ANY },
     // --- Machines (core/machines-rpc.ts). `enabled: false` when the machines module is off or not ready; nothing secret.
-    /** `{}` → `{ enabled, confirmDestroy?, machines: [{ name, provider, phase, online?, workerVersion?, busy?, lastError? }] }`. */
-    "machines.list": { input: ANY, output: ANY },
-    /** `{ name, action }` → `{ ok: true }` (started), `{ ok: true, pending: { id, name, provider, expiresAt } }` (destroy waits for machines.confirm) or `{ ok: false, code }`. Returns at once. */
-    "machines.act": { input: MACHINES_ACT_INPUT, output: ANY },
+    /** `{}` → `{ enabled, confirmDestroy?, providers?, machines?: MachinesListRow[] }`; rows carry `lastOutcome?` and `receives?` (variable names). */
+    "machines.list": { input: ANY, output: machinesCoded(MACHINES_LIST_CODES) },
+    /** `{ name, action, provider?, rejoin?, version?, force? }` → `{ ok: true }` (started), `{ ok: true, pending }` (destroy waits for machines.confirm) or `{ ok: false, code }`. Returns at once. */
+    "machines.act": { input: MACHINES_ACT_INPUT, output: machinesCoded(MACHINES_ACT_CODES) },
     /** `{ pendingID }` → `{ ok: true, name, action: "destroy" }` or `{ ok: false, code: "not-confirmed" | "busy" }`. Single use, 2 minutes. */
     "machines.confirm": { input: MACHINES_PENDING_INPUT, output: ANY },
     /** `{ pendingID }` → `{ ok }`: drops a pending destroy. */
     "machines.cancel": { input: MACHINES_PENDING_INPUT, output: ANY },
+    /** `{ version?, force? }` → `{ ok, started: [name], skipped: [{ name, code }] }`; each outcome lands in its row's `lastOutcome`. */
+    "machines.updateAll": { input: MACHINES_UPDATE_ALL_INPUT, output: machinesCoded(MACHINES_UPDATE_ALL_CODES) },
+    /** `{ action: status | start | stop }` → `{ ok, enabled, state, port?, publicUrl? (redacted), restarts?, lastError?, open?, fixed? }`. Never the token or a join string. */
+    "machines.door": { input: MACHINES_DOOR_INPUT, output: machinesCoded(MACHINES_DOOR_CODES) },
+    /** `{}` → `MachinesConfigView`: the machines settings, with secret-looking header or body values masked. */
+    "machines.config.get": { input: ANY, output: machinesCoded(MACHINES_CONFIG_GET_CODES) },
+    /** `{ op, name, value? }` → `MachinesConfigStageOutput`: the settings reply `{ status: "pending", accepted, applies, pending: { pendingID, nonce, expiresAt, changes } }` (+ `warnings`), confirmed with `settings.confirm`. Global scope; refused while busy. */
+    "machines.config.stage": { input: MACHINES_CONFIG_STAGE_INPUT, output: machinesCoded(MACHINES_CONFIG_STAGE_CODES) },
+    /** `{ mode, name?, sessionID, directory }` → `{ ok, requestID }` at once; the dialog runs through cred.request / cred.claim / cred.submit. Never a value. */
+    "machines.cred.ask": { input: MACHINES_CRED_ASK_INPUT, output: machinesCoded(MACHINES_CRED_ASK_CODES) },
     // --- Workbench (docs/design/WORKBENCH.md §2). Phase 0: every method except plan.gantt answers
     // `{ error: "not implemented", code: "not-implemented" }` (core/wb-*-rpc.ts). Input shapes are in those files.
     // While `workbench.enabled` is off, every method below answers `{ error, code: "disabled" }` (core/workbench-gate.ts).
@@ -442,6 +556,127 @@ export const UI_RPC_DEFINITION = {
     /** A session the call's butler made has ended: `{ sessionID, title, directory, lang }` (core/voice-call-created.ts). */
     "call.session-done": { schema: ANY },
   },
+}
+
+/** Machines wire types. This file is the only shared copy: gui/ copies what it needs (as gui/cred-types.ts does). */
+export type MachinesAction = (typeof MACHINES_ACTIONS)[number]
+export type MachinesDoorAction = (typeof MACHINES_DOOR_ACTIONS)[number]
+export type MachinesConfigOp = (typeof MACHINES_CONFIG_OPS)[number]
+
+/** A machine's last operation: what it was, how it ended, and the worker version it reached (when there is one). */
+export interface MachineOutcome {
+  action: MachinesAction
+  state: "ok" | "failed"
+  version?: string
+}
+
+/** One row of `machines.list`. Never a binding value, join string, token or password. */
+export interface MachinesListRow {
+  name: string
+  provider: string
+  phase: string
+  online?: boolean
+  workerVersion?: string
+  busy?: MachinesAction
+  lastError?: string
+  lastOutcome?: MachineOutcome
+  /** Variable names the machine receives (`cred.env.machines`). */
+  receives?: string[]
+}
+
+/** `machines.list` answer. `providers` and `machines` come when `enabled` is true. */
+export interface MachinesListOutput {
+  enabled: boolean
+  confirmDestroy?: boolean
+  providers?: string[]
+  machines?: MachinesListRow[]
+  code?: (typeof MACHINES_LIST_CODES)[number]
+  error?: string
+}
+
+/** `machines.act` input. */
+export interface MachinesActInput {
+  name: string
+  action: MachinesAction
+  provider?: string
+  rejoin?: boolean
+  version?: string
+  force?: boolean
+}
+
+/** `machines.updateAll` input and answer. */
+export interface MachinesUpdateAllInput {
+  version?: string
+  force?: boolean
+}
+export interface MachinesUpdateAllOutput {
+  ok: boolean
+  started?: string[]
+  skipped?: { name: string; code: string }[]
+  code?: string
+  error?: string
+}
+
+/** `machines.door` answer. `fixed` is the door's fixed-name mode (core/config.ts door.fixed). */
+export interface MachinesDoorOutput {
+  ok: boolean
+  enabled: boolean
+  state: string
+  port?: number
+  publicUrl?: string
+  restarts?: number
+  lastError?: string
+  open?: boolean
+  fixed?: "names" | "any" | "off"
+  code?: string
+  error?: string
+}
+
+/** `machines.config.get` answer. `providers` and `environments` are the raw config entries (typed by the config step). */
+export interface MachinesConfigView {
+  providers: Record<string, unknown>
+  environments: Record<string, unknown>
+  /** Variable names per machine, or `"*"` for every variable (cred.env.machines). */
+  credMachines: Record<string, string[] | "*">
+  credVars: string[]
+  credNames: string[]
+  recorded: string[]
+  busy: boolean
+  personal: string[]
+}
+
+/**
+ * `machines.config.stage` answer when the change is staged: the settings service's reply as it is (core/settings.ts set),
+ * with the person's confirmation still to come (settings.confirm). The nonce is in `pending`, only in this reply.
+ * `warnings` (core/machines-edit.ts) come with it when there are any.
+ */
+export interface MachinesConfigStageOutput {
+  status: "pending"
+  accepted: string[]
+  applies: "reload" | "command" | "restart"
+  pending: { pendingID: string; nonce: string; expiresAt: number; changes: Record<string, unknown>[]; note?: string }
+  warnings?: { code: string; subject?: string }[]
+}
+
+/** `machines.config.stage` input. */
+export interface MachinesConfigStageInput {
+  op: MachinesConfigOp
+  name: string
+  value?: unknown
+}
+
+/** `machines.cred.ask` input and answer. */
+export interface MachinesCredAskInput {
+  mode: "add" | "edit"
+  name?: string
+  sessionID: string
+  directory: string
+}
+export interface MachinesCredAskOutput {
+  ok: boolean
+  requestID?: string
+  code?: string
+  error?: string
 }
 
 /** Campo de una petición de entrada, sin valor (el valor prellenado viaja solo en `cred.claim`). */

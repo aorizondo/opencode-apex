@@ -278,7 +278,74 @@ function changedNames(before: KdbxEntryRecord, after: KdbxEntryRecord): string[]
 // Herramientas
 // ---------------------------------------------------------------------------
 
+/** The deps of each directory's last credToolSpecs call: machines.cred.ask opens the same entry dialogs through them. */
+const entryDepsByDirectory = new Map<string, CredToolDeps>()
+/** Entry requests being opened or open, by directory and name: one per name. */
+const openEntries = new Set<string>()
+
+/** The tools of one apex cred store. Also remembers the deps of the directory (openEntryRequest). */
 export function credToolSpecs(deps: CredToolDeps): ToolSpec[] {
+  entryDepsByDirectory.set(deps.directory, deps)
+  return buildToolSpecs(deps)
+}
+
+/** The open credential store of a directory (its tools are registered), or undefined: names and bindings only, never values. */
+export function storeOfDirectory(directory: string): CredStore | undefined {
+  const deps = entryDepsByDirectory.get(directory)
+  return deps?.file ? deps.store : undefined
+}
+
+export type EntryOpenCode = "locked" | "exists" | "not-found" | "open-already"
+
+/**
+ * Opens the add or edit entry dialog through the tools' own code (apex_cred_add / apex_cred_edit) and answers with the
+ * request ID as soon as the form request is on the event stream. The person's values are stored by the tool, exactly as
+ * for the model's call; this answer never carries them. `open()` lists the open requests of the directory (cred-ui list).
+ * `locked` also means that no form could open (no UI answered).
+ */
+export async function openEntryRequest(input: {
+  directory: string
+  sessionID: string
+  mode: "add" | "edit"
+  name?: string
+  open: () => readonly { requestID: string; kind: string; name: string }[]
+}): Promise<{ ok: true; requestID: string } | { ok: false; code: EntryOpenCode }> {
+  const deps = entryDepsByDirectory.get(input.directory)
+  if (!deps || !deps.file) return { ok: false, code: "locked" }
+  const name = text(input.name)
+  if (input.mode === "edit" && name === undefined) return { ok: false, code: "not-found" }
+  if (name !== undefined) {
+    const current = await readNamed(deps, name)
+    if (input.mode === "add" && current) return { ok: false, code: "exists" }
+    if (input.mode === "edit" && !current) return { ok: false, code: "not-found" }
+  }
+  const key = `${input.directory}\u0000${name ?? ""}`
+  // Checked and taken in one synchronous step, so two calls for one name cannot both pass.
+  if (openEntries.has(key) || input.open().some((item) => item.kind === "entry" && item.name === (name ?? ""))) return { ok: false, code: "open-already" }
+  openEntries.add(key)
+  let answerID!: (requestID: string | undefined) => void
+  const requestID = new Promise<string | undefined>((resolve) => (answerID = resolve))
+  const ui: CredUiPort = {
+    ...deps.ui,
+    requestEntry(request) {
+      // The request is on the event stream as soon as requestEntry runs: the last open entry of that name is ours.
+      const answer = deps.ui.requestEntry(request)
+      answerID(input.open().filter((item) => item.kind === "entry" && item.name === request.name).at(-1)?.requestID)
+      return answer
+    },
+  }
+  const spec = buildToolSpecs({ ...deps, ui }).find((item) => item.name === (input.mode === "add" ? "apex_cred_add" : "apex_cred_edit"))!
+  void Effect.runPromise(spec.execute({ name }, { sessionID: input.sessionID }))
+    .catch(() => undefined)
+    .finally(() => {
+      openEntries.delete(key)
+      answerID(undefined)
+    })
+  const id = await requestID
+  return id === undefined ? { ok: false, code: "locked" } : { ok: true, requestID: id }
+}
+
+function buildToolSpecs(deps: CredToolDeps): ToolSpec[] {
   const entryMs = deps.timeouts?.entryMs ?? ENTRY_MS
   const showMs = deps.timeouts?.showMs ?? SHOW_MS
   const approvalMs = deps.timeouts?.approvalMs ?? APPROVAL_MS

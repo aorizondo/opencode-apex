@@ -44,6 +44,7 @@ import { configDirectory, readServerPassword, resolveServerEndpoint, stateDirect
 import { claimForInstance } from "./event-claim.js"
 import { bump, flushStats, markUncovered, readStats, renderStats, requestKey, statsFile, takeUncovered } from "./grants-stats.js"
 import { cleanupAlwaysRules } from "./grants-saved.js"
+import { RECORD_EVENT_TYPES, recordFile, recordPermissionEvent, type RecordOptions, type SessionKind } from "./permission-record.js"
 import { isAdvisorSession } from "./advisor-session.js"
 import { ADVISOR_AGENT_ID } from "./advisor-agent.js"
 import { memoryForkRoot } from "./memory-fork.js"
@@ -869,6 +870,47 @@ async function sessionInfoFor(ctx: Plugin.Context, sessionID: string): Promise<S
   return info
 }
 
+/** Known kinds; `unknown` only for UNKNOWN_KIND_MS, so a session that cannot be read is not asked again for each request. */
+const kindCache = new Map<string, { kind: SessionKind; until: number }>()
+/** Lookups in flight: parallel requests of one session share one `session.get`. */
+const kindLookups = new Map<string, Promise<SessionKind>>()
+const UNKNOWN_KIND_MS = 30_000
+
+async function lookupSessionKind(ctx: Plugin.Context, sessionID: string): Promise<SessionKind> {
+  try {
+    if (isAdvisorSession(sessionID)) return "helper"
+    const raw = (await Effect.runPromise(ctx.session.get({ sessionID: sessionID as never }))) as
+      | { parentID?: unknown; metadata?: Record<string, unknown> }
+      | undefined
+    const meta = raw?.metadata
+    if (meta?.apexAdvisorFor !== undefined || meta?.apexLibrarian !== undefined || meta?.apexCall !== undefined) return "helper"
+    if (typeof raw?.parentID === "string" && raw.parentID) return "child"
+    return raw ? "root" : "unknown"
+  } catch {
+    return "unknown"
+  }
+}
+
+/**
+ * Kind of a session for the permission record: an apex helper (advisor, librarian, call), a child (has a parent) or a root.
+ * One `session.get` per session, shared while in flight and cached; `unknown` when it cannot be read (cached briefly).
+ */
+export function sessionKindFor(ctx: Plugin.Context, sessionID: string, now: number = Date.now()): Promise<SessionKind> {
+  const known = kindCache.get(sessionID)
+  if (known && (known.kind !== "unknown" || now < known.until)) return Promise.resolve(known.kind)
+  const pending = kindLookups.get(sessionID)
+  if (pending) return pending
+  const lookup = lookupSessionKind(ctx, sessionID)
+    .then((kind) => {
+      if (kindCache.size >= 500) kindCache.clear()
+      kindCache.set(sessionID, { kind, until: Date.now() + UNKNOWN_KIND_MS })
+      return kind
+    })
+    .finally(() => kindLookups.delete(sessionID))
+  kindLookups.set(sessionID, lookup)
+  return lookup
+}
+
 /** Olvida la sesión movida: su proyecto o directorio pudo cambiar. */
 export function forgetSession(sessionID: string): void {
   sessionCache.delete(sessionID)
@@ -1471,6 +1513,8 @@ export function registerGrants(
     for (const { entry, reason } of allow.rejected) {
       pluginLog("warn", `[apex.grants] grants.allow rule ignored (${entry.action} ${entry.pattern}): ${reason}`)
     }
+    // Who answered each published request (core/permission-record.ts): on whenever this module is.
+    const recordOptions: RecordOptions = { file: recordFile(options.base), kindOf: (sessionID) => sessionKindFor(ctx, sessionID) }
     const busOptions: BusOptions = {
       directory,
       fromUser: config.fromUser,
@@ -1516,13 +1560,17 @@ export function registerGrants(
     )
 
     // El bus es global: cada instancia recibe las peticiones de todas las carpetas (ver cabecera).
-    const types = config.fromUser ? ["permission.asked", "permission.replied", "session.moved"] : ["session.moved"]
+    const types = [...new Set([...RECORD_EVENT_TYPES, "session.moved"])]
     yield* ctx.event.subscribe({ types } as never).pipe(
       Stream.runForEach((event) =>
         Effect.promise(async () => {
           try {
             const bus = event as never
             handleSessionMoved(bus)
+            // The record's process state is shared: only `asked` is claimed (opening twice would leave an entry open);
+            // closing is idempotent, so the frequent tool events take no claim.
+            const type = (event as { type?: unknown }).type
+            if (type !== "permission.asked" || claimForInstance(event, "permission.record")) recordPermissionEvent(bus, recordOptions)
             await handlePermissionEvent(bus, busOptions)
           } catch (error) {
             console.error(`[apex.grants] could not process an event: ${String(error)}`)

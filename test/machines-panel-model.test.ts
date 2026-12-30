@@ -17,8 +17,32 @@ import {
   pendingSecondsLeft,
   sortMachines,
 } from "../gui/machines-model.js"
-import { EN, ES, rowWordsOf, say } from "../gui/machines-text.js"
+import { EN, ES, codeWordsOf, rowWordsOf, say } from "../gui/machines-text.js"
 import { rowActions, rowLine, questionOpen } from "../gui/machines-model.js"
+
+import {
+  DOOR_RUNNING,
+  VERSION_RE,
+  actionNeedsConfirm,
+  defaultDraft,
+  detailFields,
+  doorActionOf,
+  doorLine,
+  doorNeedsConfirm,
+  doorOf,
+  doorRefusalOf,
+  optionsFor,
+  outcomeLine,
+  providerOptions,
+  rowOf,
+  updateAllLines,
+  updateAllOf,
+  versionCheck,
+  withBusy,
+  workingWord,
+  type DetailDraft,
+} from "../gui/machines-model.js"
+import { MACHINES_ACT_CODES, MACHINES_DOOR_CODES, MACHINES_LIST_CODES, MACHINES_UPDATE_ALL_CODES, MACHINES_VERSION_RE } from "../rpc-ui.js"
 
 let passed = 0
 let failed = 0
@@ -188,6 +212,174 @@ console.log("11. the question replaces the machine's own buttons")
   check("the question is for its machine only", questionOpen({ asking: { name: "build1" } }, "build1") && !questionOpen({ asking: { name: "build1" } }, "spare"))
   check("a pending row is a question too", questionOpen({ pending: { name: "spare" } }, "spare"))
   check("nothing open: no question", !questionOpen({}, "spare"))
+}
+
+console.log("12. the detail's options per phase")
+{
+  const fields = (phase: string, busy?: "up" | "suspend" | "update" | "destroy") => detailFields({ phase, busy })
+  const configured = fields("configured")
+  check("configured: the provider choice, no rejoin, no update", configured.provider && !configured.rejoin && !configured.update)
+  const created = fields("created")
+  check("created: the rejoin, no provider, no update", created.rejoin && !created.provider && !created.update)
+  check("configured: no rejoin (the server refuses it there)", !configured.rejoin)
+  const connected = fields("connected")
+  check("connected: the update (version, force), no provider, no rejoin", connected.update && !connected.provider && !connected.rejoin)
+  const suspended = fields("suspended")
+  check("suspended: the rejoin, and it can come up", suspended.rejoin && !suspended.provider && !suspended.update)
+  check("unrecorded: nothing to choose", !fields("unrecorded").rejoin && !fields("unrecorded").update)
+  check("busy: nothing to choose", !fields("connected", "update").update)
+  const draft = (over: Partial<DetailDraft> = {}): DetailDraft => ({ provider: "mock-b", rejoin: false, force: false, ...over })
+  const sent = (r: ReturnType<typeof optionsFor>) => (r.ok ? JSON.stringify(r.options) : "refused")
+  check("up on a configured machine sends its provider", sent(optionsFor("up", { phase: "configured" }, draft(), "")) === '{"provider":"mock-b"}')
+  check("up on a created machine sends the rejoin when it is on", sent(optionsFor("up", { phase: "created" }, draft({ rejoin: true }), "")) === '{"rejoin":true}')
+  check("up on a created machine sends nothing when the rejoin is off", sent(optionsFor("up", { phase: "created" }, draft(), "")) === "{}")
+  check("update sends version and force", sent(optionsFor("update", { phase: "connected" }, draft({ force: true }), "1.2.3")) === '{"version":"1.2.3","force":true}')
+  check("update with an empty version sends no version", sent(optionsFor("update", { phase: "connected" }, draft(), "")) === "{}")
+  check("update with a bad version is refused", sent(optionsFor("update", { phase: "connected" }, draft(), "1.2")) === "refused")
+  check("suspend sends no options", sent(optionsFor("suspend", { phase: "connected" }, draft({ force: true }), "")) === "{}")
+  check("the draft starts from the environment's provider", defaultDraft({ name: "x", provider: "mock-b", phase: "configured" }, ["mock-a", "mock-b"]).provider === "mock-b")
+  const choice = providerOptions({ provider: "mock-b" }, ["mock-a", "mock-b"])
+  check("providers: the reply's list, the environment's one selected", choice.options.join() === "mock-a,mock-b" && choice.selected === "mock-b")
+  check("providers: the row's own when the reply lists none", providerOptions({ provider: "p" }, []).options.join() === "p")
+  check("providers: the first when the environment's is not listed", providerOptions({ provider: "zz" }, ["a", "b"]).selected === "a")
+}
+
+console.log("13. when an action asks first")
+{
+  check("a creating up asks (it can cost money)", actionNeedsConfirm("up", { phase: "configured" }, {}))
+  check("an up on a created machine runs at once", !actionNeedsConfirm("up", { phase: "created" }, {}))
+  check("a forced update asks (force stops running work)", actionNeedsConfirm("update", { phase: "connected" }, { force: true }))
+  check("an update without force runs at once", !actionNeedsConfirm("update", { phase: "connected" }, { version: "1.2.3" }))
+  check("suspend runs at once", !actionNeedsConfirm("suspend", { phase: "connected" }, {}))
+}
+
+console.log("14. one detail area at a time")
+{
+  const model = new MachinesModel()
+  const a = { name: "a", provider: "p", phase: "configured" }
+  const b = { name: "b", provider: "p", phase: "connected" }
+  model.toggleDetail(a)
+  check("pressing a row opens its detail", model.detail === "a")
+  model.toggleDetail(b)
+  check("opening another row closes the first", model.detail === "b")
+  model.toggleDetail(b)
+  check("pressing the open row again closes it", model.detail === undefined)
+  model.toggleDetail(a)
+  model.askAct("a", "up", { provider: "p" })
+  model.toggleDetail(b)
+  check("another detail drops a pending confirm", model.actAsk === undefined)
+  check("a question on a row hides its buttons", questionOpen({ actAsk: { name: "a" } }, "a") && !questionOpen({ actAsk: { name: "a" } }, "b"))
+}
+
+console.log("15. versions")
+{
+  const versionOf = (text: string): string | undefined | "refused" => {
+    const v = versionCheck(text)
+    return v.ok ? v.version : "refused"
+  }
+  check("empty is the recommended version (no version sent)", versionOf("") === undefined)
+  check("three numbers are a version", versionOf("1.2.3") === "1.2.3")
+  check("spaces around are trimmed", versionOf("  2.0.1 ") === "2.0.1")
+  check("two numbers are refused", versionOf("1.2") === "refused")
+  check("a v prefix is refused", versionOf("v1.2.3") === "refused")
+  check("a suffix is refused", versionOf("1.2.3-rc1") === "refused")
+  check("the same pattern as the server's", VERSION_RE.source === MACHINES_VERSION_RE.source)
+}
+
+console.log("16. the door line")
+{
+  const en = (key: string, vars?: Record<string, string | number>) => say("en", key as never, vars)
+  const es = (key: string, vars?: Record<string, string | number>) => say("es", key as never, vars)
+  const running = doorOf({ ok: true, enabled: true, state: "running", publicUrl: "https://x.example", restarts: 2, open: false })
+  check("running: state · address · restarts", running !== undefined && doorLine(running, en) === "running · https://x.example · 2 restarts")
+  check("running in Spanish", running !== undefined && doorLine(running, es) === "en marcha · https://x.example · 2 reinicios")
+  const stopped = doorOf({ ok: true, enabled: true, state: "stopped" })
+  check("stopped with no address: says so", stopped !== undefined && doorLine(stopped, en) === "stopped · no public address")
+  check("an unknown state is shown as the server says it", doorOf({ enabled: true, state: "warp" }) !== undefined && doorLine(doorOf({ enabled: true, state: "warp" }) as never, en) === "warp · no public address")
+  check("the door is off: no line", doorOf({ ok: true, enabled: false, state: "stopped" }) === undefined)
+  check("the stub (not-implemented): no line", doorOf({ error: "not implemented", code: "not-implemented" }) === undefined)
+  check("a refusal: no line", doorOf({ ok: false, enabled: true, state: "stopped", code: "daemon" }) === undefined)
+  check("no token or join string in the line", doorOf({ ok: true, enabled: true, state: "running", token: "SECRET", join: "SECRET" }) !== undefined && !JSON.stringify(doorOf({ ok: true, enabled: true, state: "running", token: "SECRET", join: "SECRET" })).includes("SECRET"))
+  check("start asks, stop does not", doorNeedsConfirm("start") && !doorNeedsConfirm("stop"))
+  check("a running door is stopped by its button", doorActionOf({ state: DOOR_RUNNING }) === "stop" && doorActionOf({ state: "stopped" }) === "start")
+  check("a door coming up is stopped too; daemon-down is started", doorActionOf({ state: "starting" }) === "stop" && doorActionOf({ state: "daemon-down" }) === "start")
+  const doorStates = ["stopped", "starting", "running", "restarting", "failed", "daemon-down"]
+  check("every door state of the client has words, none shown raw", doorStates.every((s) => doorLine(doorOf({ enabled: true, state: s }) as never, en).split(" · ")[0] === en(`door.state.${s}`)))
+  check("door off is no refusal line", doorRefusalOf({ ok: false, code: "door-off" }) === undefined)
+  check("not-implemented is a refusal line", doorRefusalOf({ ok: false, code: "not-implemented" }) === "not-implemented")
+  const m = new MachinesModel()
+  m.applyDoor({ ok: false, enabled: true, code: "not-implemented" })
+  check("the model: the door line is absent and the refusal kept", m.door === undefined && m.doorCode === "not-implemented")
+  m.applyRead(m.startRead(), listReadOf({ enabled: false }))
+  check("the module off clears the door", m.door === undefined && m.doorCode === "")
+}
+
+console.log("17. update all online: the summary")
+{
+  const en = (key: string, vars?: Record<string, string | number>) => say("en", key as never, vars)
+  const es = (key: string, vars?: Record<string, string | number>) => say("es", key as never, vars)
+  const reasonEn = (code: string) => codeWordsOf((key, vars) => say("en", key, vars), code)
+  const reasonEs = (code: string) => codeWordsOf((key, vars) => say("es", key, vars), code)
+  const result = updateAllOf({ ok: true, started: ["a", "b"], skipped: [{ name: "c", code: "busy" }] })
+  const lines = updateAllLines(result, en, reasonEn)
+  check("started names", lines[0] === "Started: a, b")
+  check("a skipped name with its reason in words", lines[1] === "Skipped c: A change is already running on this machine.")
+  check("a skipped name in Spanish", updateAllLines(result, es, reasonEs)[1] === "Omitida c: Ya hay un cambio en curso en esta máquina.")
+  check("nothing started: says so", updateAllLines(updateAllOf({ ok: true, started: [], skipped: [] }), en, reasonEn).join() === "No machine was started.")
+  check("a refusal: its line", updateAllLines(updateAllOf({ error: "x", code: "none-online" }), en, reasonEn).join() === "No machine is online to update.")
+  check("a failed call: the rpc line", updateAllLines(updateAllOf(undefined), en, reasonEn).join() === "The apex server did not answer.")
+}
+
+console.log("18. the last outcome, the receives and the providers of a read")
+{
+  check("no outcome: no line", outcomeLine(undefined, (key, vars) => say("en", key as never, vars)) === undefined)
+  const en = (key: string, vars?: Record<string, string | number>) => say("en", key as never, vars)
+  check("an outcome with its version", outcomeLine({ action: "update", state: "ok", version: "0.2.2" }, en) === "Last action: Update worker, ok · worker 0.2.2")
+  check("a failed outcome without a version", outcomeLine({ action: "up", state: "failed" }, en) === "Last action: Up, failed")
+  const row = rowOf({ name: "a", provider: "p", phase: "created", lastOutcome: { action: "update", state: "ok", version: "0.2.2" }, receives: ["TOKEN_A", 3, ""] })
+  check("the row keeps its outcome and the variable names", row?.lastOutcome?.version === "0.2.2" && row?.receives?.join() === "TOKEN_A")
+  check("an outcome with an unknown action is dropped", rowOf({ name: "a", provider: "p", phase: "created", lastOutcome: { action: "reboot", state: "ok" } })?.lastOutcome === undefined)
+  const read = listReadOf({ enabled: true, providers: ["mock-a", 1, ""], machines: [] })
+  check("a read keeps the providers the reply lists", read.kind === "on" && read.providers.join() === "mock-a")
+}
+
+console.log("19. every refusal code has a text in both languages")
+{
+  const codes = [...new Set([...MACHINES_LIST_CODES, ...MACHINES_ACT_CODES, ...MACHINES_UPDATE_ALL_CODES, ...MACHINES_DOOR_CODES])]
+  const missing = codes.filter((code) => !((`code.${code}` as never) in EN) || !((`code.${code}` as never) in ES) || (ES as Record<string, string>)[`code.${code}`] === "")
+  check(`all ${codes.length} codes have EN and ES text`, missing.length === 0, missing)
+  const en = (key: string, vars?: Record<string, string | number>) => say("en", key as never, vars)
+  check("an unknown code falls back to the generic line that names it", codeWordsOf((key, vars) => say("en", key, vars), "warp-drive") === "The apex server refused it: warp-drive.")
+  check("an unknown code in Spanish names it too", codeWordsOf((key, vars) => say("es", key, vars), "warp-drive") === "El servidor de apex lo rechazó: warp-drive.")
+  check("a known code: its own text", codeWordsOf((key, vars) => say("en", key, vars), "not-implemented") === "Not available in this version of apex yet.")
+  check("the outcome words exist in both", en("outcome.ok") === "ok" && say("es", "outcome.ok" as never) === "correcta")
+}
+console.log("20. the optimistic mark, the working word, the outcome that stays")
+{
+  const en = (key: string, vars?: Record<string, string | number>) => say("en", key as never, vars)
+  const m = new MachinesModel()
+  const base = { name: "a", provider: "p", phase: "suspended" }
+  m.applyRead(m.startRead(), listReadOf({ enabled: true, machines: [base] }))
+  const r0 = m.rows[0]!
+  m.mark("a", "up")
+  check("a click marks its row in the same draw", m.busyOf(r0) === "up")
+  check("a marked row offers no buttons", rowActions(withBusy(r0, m.busyOf(r0)), false).length === 0)
+  m.unmark("a")
+  check("a refusal clears the mark: the buttons come back", m.busyOf(r0) === undefined && rowActions(withBusy(r0, undefined), false).join() === "up,destroy")
+  m.mark("a", "up")
+  m.applyRead(m.startRead(), listReadOf({ enabled: true, machines: [{ ...base, busy: "suspend" }] }))
+  check("the server's busy action replaces the mark", m.busyOf(m.rows[0]!) === "suspend")
+  check("a start that creates says creating", workingWord("up", "configured") === "working.create" && workingWord("up", "creating") === "working.create")
+  check("a start of a suspended machine says starting", workingWord("up", "suspended") === "working.up")
+  check("the working words exist in both languages", ["working.create", "working.up", "working.suspend", "working.update", "working.destroy", "forceHelp", "allWorking", "door.starting", "door.stopping"].every((k) => k in EN && k in ES))
+  const outcome = { name: "a", provider: "p", phase: "connected", lastOutcome: { action: "up", state: "ok" } }
+  const m2 = new MachinesModel()
+  m2.applyRead(m2.startRead(), listReadOf({ enabled: true, machines: [outcome] }))
+  m2.toggleDetail(m2.rows[0]!)
+  m2.applyRead(m2.startRead(), listReadOf({ enabled: true, machines: [outcome] }))
+  check("a list refresh that carries the outcome keeps it on the row", m2.rows[0]?.lastOutcome?.action === "up")
+  check("the open detail stays open across a refresh", m2.detail === "a")
+  check("the outcome line reads", outcomeLine(m2.rows[0]?.lastOutcome, en) === "Last action: Up, ok")
 }
 
 console.log(`\n${passed} ok, ${failed} fallos`)

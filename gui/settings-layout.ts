@@ -13,6 +13,7 @@ export const GROUPS = [
   { id: "overview", title: "Overview" },
   { id: "agents", title: "Agents and models" },
   { id: "swarm", title: "Swarm" },
+  { id: "machines", title: "Machines" },
   { id: "permissions", title: "Permissions and safety" },
   { id: "advisor", title: "Permission advisor" },
   { id: "secrets", title: "Secrets" },
@@ -42,8 +43,9 @@ const PLACE: readonly (readonly [string, GroupId])[] = [
   ["advisor.learn.nudge.hidden", "advanced"],
   ["advisor.learn.recall.embeddings.dim", "advanced"],
   ["modules.browser", "advanced"],
-  ["modules.machines", "automations"],
-  ["machines.", "automations"],
+  // The keys of the machines module (docs/MACHINES.md). Its switch is an overview module like the others; the retired key stays out.
+  ["machines.configFile", "advanced"],
+  ["machines.", "machines"],
   ["modules.hexTuning", "advanced"],
   ["browser.", "advanced"],
   ["usage.", "advanced"],
@@ -118,6 +120,7 @@ export const COMMON: ReadonlySet<string> = new Set([
   "shell.unbuffer", "shell.liveOutput.autoOpen", "shell.liveOutput.follow",
   "maintenance.stuck.mode", "maintenance.stuck.busyWarnMin", "maintenance.stuck.busyActMin", "maintenance.stuck.standalone",
   "workbench.enabled", "workbench.autonomy", "ui.forms", "notifications.quietAgents",
+  "machines.confirmDestroy", "machines.door.enabled", "machines.server.url", "machines.providers", "machines.environments",
 ])
 
 /** Retired or deprecated keys: still accepted so old files validate, but they do nothing (core/config.ts warns about them). */
@@ -139,7 +142,7 @@ export const OLD_KEYS: Readonly<Record<string, string>> = {
 export const isRetired = (path: string): boolean => RETIRED.has(path) || path.startsWith("browser.") || (path.startsWith("extras.credentialUse.") && !(path in OLD_KEYS))
 
 /** What a module does when its key is not set (index.ts: `modules.x ?? default`). */
-export const MODULE_DEFAULT_ON: ReadonlySet<string> = new Set(["redact", "cred", "extras", "swarm", "plan", "events", "advisor", "guard", "tempAccess", "endpoints", "agentRequest", "idleCompact", "ui"])
+export const MODULE_DEFAULT_ON: ReadonlySet<string> = new Set(["redact", "cred", "extras", "swarm", "plan", "events", "advisor", "guard", "tempAccess", "endpoints", "agentRequest", "idleCompact", "ui", "machines"])
 
 /** Model keys of the helper agents: pick from the models OpenCode lists, or type `providerID/modelID`, `tier:fast` or a comma-separated fallback list. */
 export const CHAT_MODEL_KEYS: ReadonlySet<string> = new Set([

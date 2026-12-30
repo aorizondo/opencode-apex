@@ -1,6 +1,6 @@
 # Remote machines (experimental)
 
-> Experimental, off by default, and **unofficial**: apex's worker and door are not made or supported by OpenCode. They work with
+> Experimental, on by default, and **unofficial**: apex's worker and door are not made or supported by OpenCode. They work with
 > OpenCode's experimental `machines` flag, which may change. Everything was tested on localhost against a simulated host; no real
 > cloud, ssh host or public tunnel has been tested yet.
 
@@ -17,7 +17,8 @@ apex adds:
 - a worker, the program a machine runs so OpenCode can reach it, and an update protocol for it ([the worker](#the-worker));
 - a door, an optional HTTP service that hands the worker and a join string to machines that cannot reach your computer ([the door](#the-door));
 - a command line, `apex-machines`, for the same operations outside a session ([the CLI](#the-cli));
-- a panel, Machines, in OpenCode Desktop and Web, and a page in the TUI, for the same operations by hand ([the panel](#the-panel));
+- a panel, Machines, in OpenCode Desktop and Web, and a page in the TUI, for the same operations by hand, and a Setup view in the panel that edits
+  providers, machines and the variables a machine receives ([the panel](#the-panel));
 - one line in the prompt of the agents that search, only while the module is on and at least one environment is configured;
 - the skill `apex-machines`, which tells the agent how to use all of this.
 
@@ -39,14 +40,17 @@ destroy), the door, and the CLI and tools that drive them.
 
 ## Turn it on or off
 
-It needs **three** switches:
+**2.5.1 reverses the 2.5.0 default** (decided 2026-12-28): the module is on by default now. Versions up to 2.5.0 cannot undo the key apex writes, so before you downgrade run `/apex-flags undo` (it works in every mode).
 
-1. apex's module, in your **global** or personal apex config: `{ "modules": { "machines": true } }` (or the settings page, *Remote machines*).
-2. OpenCode's flag, either `OPENCODE_FLAGS=machines` in the environment of the OpenCode server, or `experimental.machines: true` in
-   your OpenCode config. apex reads the flag with the same rules OpenCode does (see [HOST-FLAGS.md](HOST-FLAGS.md)).
+It needs **two** switches, and the door a third:
+
+1. apex's module, in your **global** or personal apex config. It is on by default. To turn it off: `{ "modules": { "machines": false } }` (or the settings page, *Remote machines*).
+2. OpenCode's flag. apex turns it on for you: when the module is on and nothing else sets `machines` (no `OPENCODE_FLAGS` entry, no `experimental.machines` in any config, no `all_flags: true`, and `CI` is not set to any value, not even `false`), apex writes `experimental.machines: true` to your global OpenCode config, once, when no session is working. apex's own machine tools appear without a restart; OpenCode's own machine tools and its `cd` tool appear after the next OpenCode restart. The full rules are in [HOST-FLAGS.md](HOST-FLAGS.md#the-one-exception-machines). To set the flag yourself instead, use `OPENCODE_FLAGS=machines` in the environment of the OpenCode server, or `experimental.machines: true` in your OpenCode config.
 3. For the door only: `machines.door.enabled: true` in the same global config. Nothing else turns it on. With it on, the plugin starts the door when it loads, and the daemon brings back a door that was running when it restarts.
 
-With only the first switch on, no tool is registered and you get one notice saying how to turn the flag on. With both on and no
+apex never creates a missing global `opencode.json`. Someone who lists apex only in a project file gets no automatic write, and the person sees the flag-off notice.
+
+When the module is on but the flag is refused (you or the environment decided it is off, or apex cannot write the file), no tool is registered and you get one notice saying how to turn the flag on. With both on and no
 `machines` block, the tools exist: `apex_machine_list` answers with the path it looked for and where the example is.
 
 ## First steps
@@ -66,7 +70,8 @@ synced or versioned folder. The door's log and runtime secrets are described in 
 
 ## Configuration
 
-Everything lives in the `machines` block of the **global** apex config (or the personal file). A repository cannot set it.
+Everything lives in the `machines` block of the **global** apex config (or the personal file). A repository cannot set it. The panel's
+[Setup view](#the-setup-view) edits providers and environments in the global config, so you do not have to write this JSON by hand.
 
 ```jsonc
 {
@@ -182,6 +187,7 @@ machine), and `not-found`, `invalid-name`, `config`, `step-failed`, `usage`, `no
   butler), and not a fan-out child. Agents that are not swarm roles, such as your own, are not restricted by apex.
 - A permission rule you write decides in the end: a rule that allows more wins over these defaults.
 - `up` does not ask the person; the destroy question is the only one.
+- The panel and the TUI page act as the person, so this rule does not limit them ([the panel](#the-panel)).
 
 Destroying asks the person with a Keep/Destroy question. The question goes to the root session of the call, because a subagent's
 own session is not shown in any window. With no way to ask, or no answer, nothing is destroyed. `machines.confirmDestroy`
@@ -206,6 +212,7 @@ machine is.
   shows names, providers, phases and the server's state only. An error replaces every string the binding holds, and the join
   string and the password, in the output a failed step quotes and in an HTTP body. Log lines name environments and operations,
   never their values.
+- A literal secret is refused when a provider is written from the panel: under a secret-looking key only `{{cred.NAME}}` or `{{env.NAME}}` is accepted. See [The secret rule](#the-secret-rule).
 - Redirects: the manager does not follow a redirect of its calls to the OpenCode server, and a request that carries the server password is never redirected: a 3xx answer fails with an error that names the target and tells the person to set `machines.server.url` to the final address (`machines/manager/manager.ts`, `call`). Two requests still follow redirects: a provider's `http` step, with the headers its template renders (a `{{cred.NAME}}` may be one of them; `machines/manager/actions.ts`, `runHttp`), and the worker's update download (`machines/worker/update.ts`). The download of `machines.worker.url` follows them too (`machines/manager/worker-source.ts`); its SHA-256 decides what is used.
 
 ## Platforms
@@ -441,21 +448,199 @@ The script stores the join string; it does not start the worker. On the same hos
 ## The panel
 
 With the module on, OpenCode Desktop and Web show a panel, **Machines**, in a session's side region (command "apex: open
-machines"), and the TUI has the same list as a page (`/apex-machines`). While the module is off the panel is not there, and the
-TUI command only says that machines are off.
+machines"). It needs an open session: it talks to the server of the session it shows. The TUI has a smaller page (`/apex-machines`,
+see [the TUI page](#the-tui-page)). While the module is off the panel is not there, and the TUI command only says that machines are off.
 
-Each row is one machine: its name, and a line `phase · provider · online · worker <version>`. The worker part appears only when the
-server sent a version, which it does for an online machine (`gui/machines-model.ts`, `rowLine`).
-The buttons are the ones its phase allows: Up, Suspend, Update worker and Destroy. An operation starts at once and the
-row says what is running; one operation runs on a machine at a time. A failure stays on the row as one redacted line until the
-next operation on that machine.
+The panel does by hand what the tools do, and it edits the config the tools read. It acts as the person, not as an agent: the
+`build`-only rule of [Who may start and stop machines](#who-may-start-and-stop-machines) is for the agents' tools.
 
-Destroy asks once, and the question names the machine, its provider and that the disk goes too. With `machines.confirmDestroy`
-on (the default) the server holds the destroy until you answer, for 2 minutes; after that, press Destroy again. With it off, the
-window still asks before it sends the destroy.
+A card at the top holds the two views, **Machines** and **Setup**, and **Refresh**. In the Machines view it also holds the door and
+**Update all online**.
 
-The panel reads the same snapshot as `apex-machines list --json`: no binding values, no join strings, no tokens. It reads again
-when something changes (an agent's tool call too) and every 5 seconds while it is on screen. It has no controls for the door.
+### The Machines view
+
+Each row is one machine: its name, and a line `phase · provider · online · worker <version>`. The phase reads "configured, never
+started", "creating", "created, not connected", "connected", "suspended" or "only a recovery file knows it". The worker part appears
+only when the server sent a version, which it does for an online machine (`gui/machines-model.ts`, `rowLine`).
+
+The buttons are the ones the phase allows, and none while an operation runs on the machine:
+
+| Phase | Buttons |
+| --- | --- |
+| configured, creating | Up |
+| created, suspended | Up, Destroy |
+| connected | Suspend, Update worker, Destroy |
+| only a recovery file knows it | Destroy |
+
+An operation starts at once and the row says what is running ("Working: starting…"). One operation runs on a machine at a time. A
+failure stays on the row as one redacted line ("Failed: …") until the next operation on that machine. A refusal shows one line in
+plain words, for example "A change is already running on this machine."
+
+**Press a row's name** to open its detail, one at a time. It offers only what the phase allows:
+
+- **Provider**: for a machine never started, the provider this start uses (the `provider` option of `apex_machine_up`). The
+  environment's provider is the default.
+- **Rejoin**: for a machine that is not new, joins it again instead of creating another one (`rejoin: true`).
+- **Version** and **Force**: for Update worker. An empty version is the one OpenCode recommends; otherwise it must look like
+  `1.2.3`. Force stops the work running on the machine.
+- **Receives**: the names of the variables the machine gets through `cred.env.machines` (names only), and **Edit variables in
+  Setup**, which opens the [Setup view](#the-setup-view).
+- The last action and its outcome, for example "Last action: Up, ok".
+
+Some actions ask first, inline, with no dialog: an Up that **creates** a machine ("Create {name}?": it can cost money), any Force,
+**Update all online**, and the door's start. Suspend, a plain Update worker and the door's stop run at once.
+
+Destroy asks once, and the question names the machine, its provider and that the disk goes too. With `machines.confirmDestroy` on
+(the default) the server holds the destroy until you answer **Destroy** or **Keep**, for 2 minutes ("The question expires in N s");
+after that, press Destroy again. With it off, the window still asks before it sends the destroy.
+
+**Update all online** takes an optional version and a Force switch, asks once, and then updates the worker of every online machine.
+Two kinds of line report it: which were started ("Started: …"), and which were skipped and why ("Skipped {name}: …", for example a
+machine that is busy or offline).
+
+The panel reads the same snapshot as `apex-machines list --json`: no binding values, no join strings, no tokens. It reads again when
+something changes (an agent's tool call too) and every 5 seconds while it is on screen.
+
+### The door control
+
+While `machines.door.enabled` is on, the card shows a line **Door**: its state ("running", "stopped", "failed", "starting",
+"restarting" or "the apex daemon is down"), its public address and how many times it restarted. The address is reduced to its origin;
+the token and join strings are never in it. A last error shows under the line. The panel reads the door when it opens, on Refresh
+and after a door action, and otherwise at most every 30 seconds.
+
+One button follows the state: **Stop door** while the door runs or is coming up, **Start door** otherwise. Start asks first ("Start
+the door?"), with an extra warning when the door is open ("Warning: the door is open. Any host holding the join string can
+register."). Stop runs at once.
+
+With `machines.door.enabled` off there is no door line, and nothing in the panel turns the door on: only the config does (see
+[Turn it on](#turn-it-on)). A token door needs the credentials store open to start; when it is locked the line says "The secrets
+store is locked." The panel has no rotate: use `apex_machine_door`. The token is read with `apex_cred_show`, never in the panel.
+
+### The Setup view
+
+**Setup** edits what the config holds for machines, without the JSON: the providers, the machines (environments) and the variables
+each machine receives. Its title is "Machines · Setup", and **Back to machines** returns. It needs the apex `ui` module. It has three
+cards:
+
+- **Providers**: each provider with its number of steps. Press its name to edit it; type a name and press **Add provider** for a new
+  one. The editor shows the four phases, Create, Connect, Suspend and Destroy, each with its steps in order. A step is a
+  **Command** or a **Web request** (**Add command**, **Add web request**). A command is one field per argument, kept exactly as
+  typed: the first is the program, and nothing goes through a shell. An empty argument is refused. A web request has a **Method**
+  and an **Address**. A step moves **Up** or **Down** and can be removed; a phase takes at most 20. Under the phases, **Variables**
+  are a name and a value each, used as `{{vars.name}}`. Buttons: **Save provider**, **Remove provider**, **Close**.
+- **Machines**: each machine and its provider. Type a name and press **Add machine**. The editor has a **Provider** choice (the
+  providers that exist; with none it says "Add a provider first, under Providers."), **Variables**, **Save machine** and **Remove
+  machine**. Provider and machine names follow the name rule of [Configuration](#configuration).
+- **Credentials**: the stored credentials by name, and, for each machine, the variables it receives. **Add credential** and **Edit**
+  open apex's own credential dialog ("The credential dialog is open. Answer it there."): the value is typed there and never comes
+  to this view. The door's own credential is listed as used by the door; its value is never shown and cannot be changed here. Under
+  a machine, tick the stored variables it receives, or **All variables**, which asks first ("Every stored variable goes to this
+  machine, now and later. Confirm?"). With no variable stored it says "No variable is stored yet. Add a credential first." The
+  choice is the machine's entry in `cred.env.machines` (see [Secrets](#secrets)).
+
+A last line says where the rest lives: the server address, the worker, the door and the confirmation before destroying are in
+Settings, tab "apex", group "Machines".
+
+The view edits what it understands and keeps the rest of an entry as it was. Of a step it edits the arguments, the method and the
+address; the step's other keys and its headers stay as they are ("Headers stay as they are. To change them, edit the config file.").
+
+An entry is **read-only** in the view, with the reason, when:
+
+- it is set in your personal file ("Set in your personal file, so it is read-only here. Change it there.");
+- it holds a secret in plain text, which the panel does not show ("Holds a secret this panel does not show. Edit it in the config
+  file.");
+- it has a shape the view does not read: it is shown as it is.
+
+While any provider holds a plain-text secret, **every** provider is read-only ("Providers are read-only while {names} holds a secret
+in plain text…"): move that secret to a stored credential in the config file first.
+
+Every Add, Remove, Save and Confirm button is off while a machine operation runs ("A machine operation is running. Changes wait
+until it ends."), because saving the config reloads apex and would cut the operation.
+
+A machine that exists cannot be removed, nor change its provider, from here: destroy it first. A provider that a recorded machine
+uses, or that a machine names, cannot be removed.
+
+### How a change is saved
+
+Providers and environments are edited in the **global** config only. A repository cannot set them, and an entry that comes from your
+personal file is read-only here. Every write from the Setup view goes through the settings review card:
+
+1. **Stage.** The panel checks the change and sends it to the server, which checks the rules again: the panel's checks save a trip;
+   the server decides. Nothing is written yet.
+2. **Review.** A card "Review the change" shows the diff and, under "Check these before you confirm.", any warnings: a name that
+   matches no stored credential, a locked store whose credentials are not checked, a machine that does not exist, a variable with no
+   binding, "All variables go to this machine.". A warning does not stop the change. The card expires in 120 seconds ("Expires in N s").
+3. **Confirm or Cancel.** **Confirm** writes; **Cancel** drops the change ("Cancelled. Nothing changed."). Staging another change,
+   closing the editor or going Back drops the one that is pending.
+
+The rules are checked **again at confirm**, on the state of that moment. If a machine operation runs or the machines cannot be read,
+the change stays pending: "The change is not saved yet. Try Confirm again." If the config changed in between, or a rule now refuses,
+the change is dropped and your draft stays in the editor: make the change again. On success the card says "Saved. apex reloads the
+config by itself." and the view reads the config again.
+
+### The secret rule
+
+Literal secrets are refused. Under a key that looks like a secret, a step takes only a reference:
+
+- The keys are those that contain authorization, token, key, secret, password, cookie or x-auth, in any letter case. They are
+  checked in a web request's headers and JSON, and in a command's `env`.
+- The only accepted values are `{{cred.NAME}}` (a stored credential) or `{{env.NAME}}`, with an optional `?` and an optional
+  `Bearer`, `Basic` or `Token` in front.
+- `env:NAME` and `file:PATH` are **refused** here, though the settings page takes them for its own secret keys: a machine step does
+  not resolve them.
+- A value the server masked on read (`[masked]`) is never accepted back as a value.
+
+Secret values and the door token are never shown: the server masks a plain-text secret of a provider as `[masked]` before the view
+reads it, and the review shows keys and references, not values. **Variables** are not checked by this rule. They are constants for
+`{{vars.NAME}}`, and they show in the review and in the file, so a secret does not belong in them. A secret reaches a machine only
+through `cred.env.machines`, and a provider step only as `{{cred.NAME}}` (see [Secrets](#secrets)).
+
+### When a change is refused
+
+A refusal says what is wrong, in plain words, and changes nothing. There are two kinds:
+
+- **Found before anything is sent.** The panel lists the problems under the editor, for example "A command needs a program; a web
+  request needs an address.", "An argument is empty. Fill it in or remove it: an empty argument is refused.", "A phase takes at
+  most 20 steps: remove one first.", "A provider or machine with this name exists already.", "The key {key} holds a secret in
+  plain text. Write {{cred.NAME}} there and store the secret as a credential." and "Nothing changed: there is nothing to save."
+- **Answered by the server.** One line, for example "The value is not valid. Check the fields.", "A machine uses it, so it cannot be
+  removed.", "A machine operation is running. Try again when it ends." and "The credential store is locked. Unlock it, then try
+  again."
+
+The edit rules accept exactly the step keys the runtime reads (`machines/manager/actions.ts`). A command step takes `exec`, `cwd`,
+`env`, `stdin` and `timeoutMs`, and also `capture`, `detach` and `log`. A web-request step takes `url`, `method`, `headers`, `json`,
+`body` and `timeoutMs`, and also `expect` and `capture`. A template may carry the optional mark, `{{x?}}`. Some values have their own
+shape:
+
+- `log` refuses templates with the roots `binding.`, `cred.`, `env.` and `join`;
+- the values of a web request's `capture` are dot paths (`[A-Za-z0-9_.-]`, at most 256 characters);
+- `expect` is a non-empty list of status codes from 100 to 599.
+
+A refused change names the field and the reason, for example:
+
+```text
+Not saved: Create, step 2 › shell. This key is not one apex reads here.
+```
+
+**Limit:** a refusal at the confirm step, or one that comes from the settings service, still shows a general message ("The change
+was not saved.") without the field.
+
+### The TUI page
+
+The TUI page (`/apex-machines`) lists the machines, one per row, with the same line. The keys act on the selected row, and only the
+actions its phase allows: `u` up, `s` suspend, `w` update the worker, `d` destroy (it asks in a dialog), `r` refresh, `esc` back. It
+has no detail options, no door control, no Update all online and no Setup view.
+
+### What the panel cannot do
+
+- A shell on a machine from the panel is not part of 2.5.1. Use OpenCode's shell tool with a machine path.
+- It cannot rotate or show the door's token, nor turn the door on in the config.
+- It cannot edit the server address, the worker, the door's own settings or `confirmDestroy`: those are in Settings, group
+  "Machines".
+- It cannot edit a step's headers or other keys, nor anything your personal file sets.
+- It shows no live output of a remote command.
+- It was tested with a mock provider on localhost only. No real cloud provider and no real door was seen in a window ([What has
+  been tested](#what-has-been-tested)).
 ## The CLI
 
 `apex-machines` runs the same manager as the tools, over the same state folder and locks, outside a session:
@@ -497,14 +682,13 @@ Any other `--server` gets only `OPENCODE_SERVER_PASSWORD`, when it is set, and t
 ## What has been tested
 
 Everything ran on localhost against a private OpenCode 2.7.0 with simulated hosts, in 18 scenarios (`scripts/machines-e2e.ts`).
-No real cloud provider, ssh host, public tunnel or non-Linux system has been run. The module is experimental, off by default, and
-needs OpenCode's `machines` flag.
+No real cloud provider, ssh host, public tunnel or non-Linux system has been run. The panel and its Setup view were tested with a mock provider on localhost; no real door was seen in a window. The module is experimental, on by default, and needs OpenCode's `machines` flag (apex writes it when nothing else sets it: see [Turn it on or off](#turn-it-on-or-off)).
 
 ## Options
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `modules.machines` | off | The module: tools, notice, prompt line, skill |
+| `modules.machines` | on | The module: tools, notice, prompt line, skill; with it on apex writes OpenCode's `machines` flag when nothing else sets it |
 | `machines` | empty | The block described in [Configuration](#configuration) |
 | `machines.door.enabled` | off | The door starts with the plugin, and the agent may start it |
 | `machines.door.host`, `port`, `publicUrl` | `127.0.0.1`, a system port, the tunnel | Where the door listens and where hosts reach it |
@@ -525,8 +709,9 @@ See [CONFIG.md](CONFIG.md).
 - No file channel for big files: copy with OpenCode's machine tools; they are not built for large transfers.
 - No port forwarding set up by apex.
 - No live output of a remote command in apex's panel; the shell tool returns what it prints.
+- No shell on a machine from the panel (not part of 2.5.1). More limits of the panel: [What the panel cannot do](#what-the-panel-cannot-do).
 - OpenCode's `machines` flag is experimental and may change or go away.
 - The tool context signal stops the wait for `up`, not the operation (see [Abort](#abort)).
 - Not verified: that a call made from Code Mode carries the session a window shows; the destroy question relies on it.
-- The flag is asked in the background when OpenCode starts, again for about a minute while it answers "unknown". If it turns on within that minute, the tools appear without a restart. If it is off, you get one notice. Turning it on after that needs a restart of OpenCode.
+- The flag is asked in the background when OpenCode starts, again for about a minute while it answers "unknown". If it turns on within that minute, the tools appear without a restart. When apex writes the flag, it asks again: apex's own machine tools appear within a few seconds, once OpenCode has reloaded its config; OpenCode's own machine tools and `cd` appear after you restart OpenCode. If it is off and apex may not write it, you get one notice. Turning it on by hand after that needs a restart of OpenCode, and OpenCode's own `cd` tool and machine paths need a restart in any case.
 - The example file is a starting point, not a tested provider; its commands and URLs are placeholders.

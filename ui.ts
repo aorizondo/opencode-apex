@@ -78,6 +78,7 @@ import { outboundRedact, redactHandler } from "./redact.js"
 import { sayHidden } from "./core/hidden-messages.js"
 import { createSettingsRpc } from "./core/settings-rpc.js"
 import { createMachinesRpc, machinesDesk } from "./core/machines-rpc.js"
+import { createMachinesConfigRpc } from "./core/machines-config-rpc.js"
 import { memoryOpsOf, memoryScope, publishWorkbench, quietNote, routeObserver, setWorkbenchSinks, startProposalsTimer, withSwarmReload, workbenchHandlers, type RouteProducerDep, type WatchObserverDep } from "./core/workbench-rpc.js"
 import { doneList, sharedLedgerCache } from "./core/metrics-stats.js"
 import { APEX_VERSION } from "./core/version.js"
@@ -746,9 +747,18 @@ export function register(
     const toPerson = <T>(body: () => T): T => speaking(ctx, undefined, body)
     // Machines panel (core/machines-rpc.ts): the desk of this directory; machines.ts attaches the module's port.
     const machinesRpc = createMachinesRpc(machinesDesk(directory))
+    // Setup view and credential entry (core/machines-config-rpc.ts): registered after the machines RPC, so these replace its stubs.
+    const machinesConfigRpc = createMachinesConfigRpc({
+      desk: machinesDesk(directory),
+      settings: settingsRpc.settings,
+      cred,
+      directory,
+      projectId: (ctx.location as { project?: { id?: string } }).project?.id,
+    })
     const apexUi = yield* ctx.rpc.register(UI_RPC_DEFINITION as never, {
       ...effectHandlers(settingsRpc.handlers, undefined, toPerson),
       ...effectHandlers(machinesRpc.handlers, undefined, toPerson),
+      ...effectHandlers(machinesConfigRpc.handlers, undefined, toPerson),
       ...effectHandlers(shellLive.handlers, undefined, toPerson),
       // Workbench methods (core/workbench-rpc.ts): stubs answer not-implemented until their lanes land; plan.gantt is real.
       ...effectHandlers(

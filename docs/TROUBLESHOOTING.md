@@ -130,6 +130,17 @@ Scripts should use generous timeouts and retry with backoff on that first call.
 6. **An invalid value.** apex logs `[apex] config invalid (…): <layer> ignored` and drops the layer that broke validation. If even the trusted layers are invalid it logs `defaults used`. A file OpenCode cannot parse is skipped with `[apex] config <label> invalid` or `opencode config invalid`.
 7. **A retired key** is accepted and ignored with a warning, for example `events.enabled` (use `modules.events`) and `events.listener` (use the `events.ingest` RPC).
 
+## A permission request appears and goes away by itself
+
+Look at the last lines of `<state>/opencode/permission-record.jsonl`, or run `apex_stats` ([ADVISOR.md](ADVISOR.md#who-answered-a-request)). Each request the host published has a line with how it ended and how long it took.
+
+| What the line says | Cause | Fix |
+| --- | --- | --- |
+| `"end":"once"` and `"ms"` under about 1500, for the same `action` again and again | A client answers by itself (an auto-accept setting, an extension, another window) | Find the client that auto-accepts and turn that off. To have apex judge those requests instead, add the tool to `advisor.actions` (`browse_*` covers a whole family). |
+| `"end":"gone"` | Inferred: the call or the turn ended and apex saw no reply. Usually the tool stopped waiting and OpenCode dropped the request | Look at why the call or the turn stopped. If a reply came later, a line with `"replaces":"gone"` follows and gives the real end. |
+| `"reason":"filtered-action"` | The advisor does not judge this tool, so you were asked | Add it to `advisor.actions`, or empty the list to have every tool judged. |
+| `"reason":"none"` | No note from apex reached it: OpenCode's rules, the guard's rules or the swarm's role policy asked, or the note was lost | Check those rules for this tool. |
+| No line at all | Answered before it was published (a rule, a grant or the advisor), `modules.grants` is off, never closed (24 hours, or over 500 open), or the write failed | `/advisor-stats` shows the advisor's decisions. |
 ## A credential request does not show up
 
 The paths and the phone form are explained in [CRED.md](CRED.md#which-client-answers).
@@ -147,6 +158,19 @@ The paths and the phone form are explained in [CRED.md](CRED.md#which-client-ans
 | No code on the phone | The code push goes out only once the page is open, under its own archived child session titled `apex · secure code`. Tapping the notification opens OpenCode and removes it | Pull down the notification shade and read the code without tapping. Use **Send the code again** on the page (3 at most, 15 s apart). If it still fails, look for `code push: no archived session` in the log. |
 | Load warning: `"cred.mobile.allowTyped" is retired` | The key is from an older config | Remove it. |
 
+## A change in the Machines panel is not saved
+
+The Setup view of the Machines panel refuses a change in words and writes nothing. The rules are in [MACHINES.md](MACHINES.md#when-a-change-is-refused).
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| "Not saved: Create, step 2 › shell. This key is not one apex reads here." (any "Not saved: …") | The message names the field and the reason. Here, a step has a key the runtime does not read | Fix or remove that field and save again. |
+| "The key … holds a secret in plain text. Write {{cred.NAME}} there and store the secret as a credential." | A literal secret under a key such as authorization, token, key, secret, password or cookie, also in a command's `env` | Store the secret as a credential (Setup, Credentials, **Add credential**) and write `{{cred.NAME}}` or `{{env.NAME}}` there. `env:NAME` and `file:PATH` are refused in a machine step. |
+| "Providers are read-only while … holds a secret in plain text" | One provider holds a literal secret, which locks every provider | Move that secret to a stored credential in the config file. |
+| "A machine operation is running. Changes wait until it ends." | Saving the config reloads apex and would cut the operation | Wait until the machine's operation ends, then save again. |
+| "The change is not saved yet. Try Confirm again." | At confirm a machine operation runs or the machines could not be read; the change is still pending | Press **Confirm** again before the card expires (120 seconds). |
+| "The review expired. Make the change again." or "The change was not saved." | The card expired, the config changed in between, or a rule now refuses. The message is general at this step: it does not name the field | Make the change again. |
+| "Set in your personal file, so it is read-only here." | The entry comes from your personal file | Change it there. The Setup view writes the global config only. |
 ## The browser tools say "No desktop browser is connected"
 
 That message comes from OpenCode: no browser is attached to the session. To let agents use your own browser, install OpenCode's [browse](https://opencode.ai/product/browse) and use its tools.

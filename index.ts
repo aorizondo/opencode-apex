@@ -82,7 +82,7 @@ import { defaultGrantsConfig } from "./core/config.js"
 import { register as registerEndpoints, MCP_SERVER as APEX_MCP_SERVER } from "./endpoints.js"
 import { register as registerMachines, MACHINE_WORKER, serverSettings } from "./machines.js"
 import { configDirectory } from "./core/server-endpoint.js"
-import { createHostFlag } from "./core/host-flag.js"
+import { createHostFlag, machinesFlagBridge, machinesFlagSettled } from "./core/host-flag.js"
 import { register as registerTour } from "./tour.js"
 import { register as registerHostFlags, hostFlagModules } from "./host-flags.js"
 import { autonomyState, effectiveModules, featureStates, moduleStates } from "./core/module-state.js"
@@ -106,7 +106,7 @@ import { enableStats } from "./core/tour-stats.js"
 const SWARM_SUBAGENTS = SWARM_ROLES.filter((role) => role.mode === "subagent").map((role) => role.id)
 
 // Plugin version
-const VERSION = "2.5.0"
+const VERSION = "2.5.1"
 
 interface ModuleConfigs {
   redact: RedactConfig & { enabled: boolean }
@@ -475,24 +475,6 @@ export default Plugin.define({
       }
 
       // Después del guard (sus deny se respetan) y antes del advisor (no ve lo ya resuelto).
-      // Experimental (docs/MACHINES.md): off by default. Needs OpenCode's `machines` flag as well (machines.ts).
-      if (validatedConfig.modules?.machines ?? false) {
-        yield* isolate("machines", registerMachines(ctx, {
-          config: validatedConfig.machines,
-          version: VERSION,
-          // Names that receive secrets (cred.env.machines): the door never hands them a join string (docs/MACHINES.md).
-          secretNames: Object.keys(validatedConfig.cred?.env?.machines ?? {}),
-          configDir: configDirectory(),
-          confirmDestroy: validatedConfig.machines.confirmDestroy,
-          flag: createHostFlag(ctx, "machines"),
-          bundledWorker: MACHINE_WORKER,
-          server: () => serverSettings(ctx.location.directory),
-          ui: credUi.port,
-          speak: (sessionID, body) => speaking(ctx, sessionID, body),
-          redact: (text) => outboundRedact?.(text) ?? redactHandler?.({ text, mode: "strict" })?.redacted ?? "[redacted]",
-        }))
-      }
-
       if (validatedConfig.modules?.tempAccess ?? true) {
         yield* isolate("tempAccess", registerTempAccess(ctx))
       }
@@ -528,6 +510,31 @@ export default Plugin.define({
         modules: () => hostFlagModules(validatedConfig, IDLE_COMPACT_MODULE_DEFAULT, failedFeatures()),
         memoryStore: () => readPointer()?.store ?? resolvedStore.store,
       }))
+
+      // Registered AFTER the host flags: their module installs the bridge the machines module waits for (core/host-flag.ts).
+      // On by default (2.5.1, docs/MACHINES.md): when OpenCode's `machines` flag is off, apex writes that one key itself at idle
+      // (core/host-flags.ts machinesGate); the bridge tells the module when, and whether it was written (machines.ts).
+      if (validatedConfig.modules?.machines ?? true) {
+        yield* isolate("machines", registerMachines(ctx, {
+          config: validatedConfig.machines,
+          version: VERSION,
+          // Names that receive secrets (cred.env.machines): the door never hands them a join string (docs/MACHINES.md).
+          secretNames: Object.keys(validatedConfig.cred?.env?.machines ?? {}),
+          // Variables each machine receives (machines.list `receives`): the same table the shell injection reads.
+          receives: () => validatedConfig.cred?.env?.machines ?? {},
+          configDir: configDirectory(),
+          confirmDestroy: validatedConfig.machines.confirmDestroy,
+          flag: createHostFlag(ctx, "machines"),
+          flagSettled: machinesFlagSettled,
+          flagInFile: () => machinesFlagBridge().inFile(),
+          remember: (key) => machinesFlagBridge().remember(key),
+          bundledWorker: MACHINE_WORKER,
+          server: () => serverSettings(ctx.location.directory),
+          ui: credUi.port,
+          speak: (sessionID, body) => speaking(ctx, sessionID, body),
+          redact: (text) => outboundRedact?.(text) ?? redactHandler?.({ text, mode: "strict" })?.redacted ?? "[redacted]",
+        }))
+      }
 
       // Notas silenciosas con texto invisible en las sesiones del puente acp (core/silent-sentinel.ts).
       if (validatedConfig.advisor?.silentSentinel !== false) yield* isolate("silent sentinel", registerSilentSentinel(ctx))

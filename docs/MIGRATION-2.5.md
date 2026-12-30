@@ -85,7 +85,7 @@ Put this in your own config: the apex options of the global `opencode.json`, or 
 
 ## Remote machines: from 2.4 or ree
 
-The machines module ([MACHINES.md](MACHINES.md)) is experimental and off by default. If you used it in 2.4 or beta, or you used ree's
+The machines module ([MACHINES.md](MACHINES.md)) is experimental and on by default since 2.5.1. 2.5.1 reverses the 2.5.0 default of 2026-12-28, when it was off. If you used it in 2.4 or beta, or you used ree's
 worker, four things changed:
 
 - **The config moved into the `machines` block** of your global apex config: `server`, `providers`, `environments`, and now `worker`
@@ -96,7 +96,7 @@ worker, four things changed:
   global WebSocket (exit code 2). Debian 13's system node is version 20, which is not enough. A host that runs ree's worker with
   `--auto-update` moves to apex's worker when its update source offers a newer version, as apex's door does. Other hosts keep ree's worker until you
   provision them again (see [MACHINES.md](MACHINES.md#hosts-that-come-from-ree)).
-- **OpenCode's `machines` flag is required** (`OPENCODE_FLAGS=machines` or `experimental.machines: true`), as before. The module was
+- **apex turns on OpenCode's `machines` flag for you** when nothing else sets it: it writes `experimental.machines: true` to your global OpenCode config, once. To keep it by hand instead, set `OPENCODE_FLAGS=machines` or `experimental.machines: true` yourself. **Versions up to 2.5.0 cannot undo the key: before you downgrade, run `/apex-flags undo`** (it works in every mode; without it the key stays in your file). The module was
   tested against OpenCode 2.7.0; no other version has been tested.
 - **The door's token in the URL (plan for 2.6).** In 2.5 the door accepts the token in `Authorization: Bearer` and in the query (`?token=`, while `machines.door.tokenInQuery` is on, its default). apex 2.6 is planned to accept the header only, for `/ree/worker-id.sh` and `/ree/join`; the worker and its manifest take no token. Set `machines.door.tokenInQuery` to `false` now to use the header only ([the token](MACHINES.md#the-token)).
 
@@ -104,7 +104,7 @@ worker, four things changed:
 
 ## What stays off
 
-- Remote machines (`modules.machines`, experimental since 2.5.0-beta.6) need your decision, a machine you control and OpenCode's `machines` flag: [MACHINES.md](MACHINES.md#turn-it-on-or-off).
+- The machines door (`machines.door.enabled`) stays off: only you turn it on. Remote machines themselves are on by default since 2.5.1 (experimental since 2.5.0-beta.6), run only on machines you control and set up, and turn OpenCode's `machines` flag on for you: [MACHINES.md](MACHINES.md#turn-it-on-or-off).
 
 | Feature | Key | Why it stays off |
 |---|---|---|

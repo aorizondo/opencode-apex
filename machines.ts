@@ -3,8 +3,9 @@
  * configured in the machines file, plus one prompt line per agent that tells it how to search a machine. The library is
  * machines/ (unofficial; OpenCode's own machine tools copy and search them).
  *
- * `modules.machines` is off by default. With it on but OpenCode's `machines` flag off, no tool is registered and the person
- * gets one notice. Destroying asks the person first (`machines.confirmDestroy`, default on).
+ * `modules.machines` is on by default (2.5.1). When OpenCode's `machines` flag is off, apex writes that one key itself, once, at
+ * idle, under the rules of docs/HOST-FLAGS.md, and then registers the tools without a restart. Where apex may not write it (the
+ * person or the environment decided), no tool is registered and the person gets one notice. Destroying asks the person first (`machines.confirmDestroy`, default on).
  */
 
 import { Effect } from "effect"
@@ -17,22 +18,23 @@ import { fileURLToPath } from "node:url"
 import { checkMachineName, createManager, machinesConfigOf, MachinesError, resolveWorkerSource, type CredentialResolver, type Manager, type MachinesConfig, type ServerSettings, type WorkerSource } from "./machines/manager/index.js"
 import { ADVISOR_PROMPT_LINE, legacyMachinesFileNotice, machineFailure, machineRow, machinesStateDir, SEARCH_PROMPT_LINE } from "./core/machines-core.js"
 import { resolveRootSessionID } from "./core/advisor-session.js"
-import { storedSecret } from "./core/env-inject.js"
+import { storedSecret, type MachineAllowance } from "./core/env-inject.js"
 import { EN, ES } from "./core/text/machines-text.js"
 import { personSay } from "./core/speaking.js"
 import { speaking } from "./core/language.js"
 import { pluginLog } from "./core/plugin-log.js"
 import type { CredUiPort } from "./core/cred-tools.js"
 import { readServerPassword, resolveServerEndpoint } from "./core/server-endpoint.js"
-import type { HostFlagState } from "./core/host-flag.js"
+import type { HostFlagState, MachinesFlagOutcome } from "./core/host-flag.js"
 import { personNotice, localizeNotice } from "./endpoints.js"
 import { loadPackagedSkills } from "./core/skills.js"
 import { ADVISOR_AGENT_ID } from "./core/advisor-agent.js"
 import { LIBRARIAN_AGENT_ID } from "./core/learn-librarian.js"
 import { RUNNER_AGENT_ID } from "./core/tools-run.js"
 import { BUTLER_AGENT_ID } from "./core/voice/butler.js"
-import { machinesDesk, type MachinesPort } from "./core/machines-rpc.js"
-import { doorStatus, ensureDoor, rotateDoorToken, startDoor, stopDoor, type DoorClientOptions, type DoorInputs, type DoorSettings, type DoorView } from "./core/machines-door-client.js"
+import { machinesDesk, type MachineAction, type MachineRunOptions, type MachinesPort } from "./core/machines-rpc.js"
+import type { MachinesDoorAction, MachinesDoorOutput, MachinesUpdateAllOutput } from "./rpc-ui.js"
+import { DoorClientError, doorStatus, ensureDoor, rotateDoorToken, startDoor, stopDoor, type DoorClientOptions, type DoorInputs, type DoorSettings, type DoorView } from "./core/machines-door-client.js"
 import { readFileSync } from "node:fs"
 
 const say = personSay(EN, ES)
@@ -55,12 +57,22 @@ export interface MachinesOptions {
   readonly door?: DoorPort
   /** Names that receive secrets (cred.env.machines): the door never gives them a join string. */
   readonly secretNames?: readonly string[]
+  /** cred.env.machines (global config only): machine name -> the variables it may receive, or "*". Shown by machines.list `receives`. */
+  readonly receives?: () => Readonly<Record<string, MachineAllowance>>
   /** The OpenCode config folder: `{{root}}` and a relative `machines.worker.path` start here. */
   readonly configDir: string
   /** machines.confirmDestroy: ask the person before a destroy. */
   readonly confirmDestroy: boolean
-  /** The effective value of OpenCode's `machines` flag (core/host-flag.ts createHostFlag). Anything but "on": off. */
-  readonly flag: () => Promise<HostFlagState>
+  /** The effective value of OpenCode's `machines` flag (core/host-flag.ts createHostFlag). Anything but "on": off. `fresh` asks again, past the cache. */
+  readonly flag: (fresh?: boolean) => Promise<HostFlagState>
+  /** The config file holds experimental.machines: true (core/host-flag.ts machinesFlagBridge). Asked before a refusal is shown. */
+  readonly flagInFile?: () => Promise<boolean>
+  /** Pause between fresh reads once apex's write is settled "written" (the host's view follows the file a few seconds later). Default 1000. */
+  readonly flagPollMs?: number
+  /** Settles once apex's attempt ends: "written" (the flag is asked again) or "refused" (the notice). */
+  readonly flagSettled?: () => Promise<MachinesFlagOutcome>
+  /** True the first time for this key (remembered in apex's state file). Default: true. */
+  readonly remember?: (key: string) => Promise<boolean>
   /** The built worker the configuration falls back to (dist/apex-machine-worker.mjs in this package). */
   readonly bundledWorker?: string
   /** Resolves `{{cred.NAME}}` and a `{ "cred": NAME }` password. Default: core/env-inject.ts storedSecret (unlocked store only, no dialog). */
@@ -237,6 +249,33 @@ export function environmentCounter(config: unknown): () => number {
   return () => count
 }
 
+/** The providers the configuration names (machines.list `providers`). Empty when the block does not read. */
+export function providerNamesOf(config: unknown): string[] {
+  try {
+    return Object.keys(machinesConfigOf(config).providers ?? {})
+  } catch {
+    return []
+  }
+}
+
+/** The variables a machine receives per cred.env.machines: its names, or ["*"] for every variable. Empty when it has none. */
+export function receivesOf(allowed: Readonly<Record<string, MachineAllowance>>, name: string): string[] {
+  if (!Object.hasOwn(allowed, name)) return []
+  const value = allowed[name]
+  return value === "*" ? ["*"] : [...(value ?? [])]
+}
+
+/** The origin (scheme, host, port) of a public address: no path, query or userinfo. Undefined when it is not an address. */
+export function originOf(address: string | undefined): string | undefined {
+  if (address === undefined) return undefined
+  try {
+    const origin = new URL(address).origin
+    return origin === "null" ? undefined : origin
+  } catch {
+    return undefined
+  }
+}
+
 /** The line for one agent: the advisor gets its own; the helpers apex runs in the background get none. */
 export function machineLineFor(agent: string): string | undefined {
   if (agent === ADVISOR_AGENT_ID) return ADVISOR_PROMPT_LINE
@@ -270,13 +309,15 @@ class AbortedWait extends Error {
 
 /** Retry delays while OpenCode's flag answers "unknown" (its server may not listen yet): about a minute in all. */
 export const FLAG_RETRY_MS: readonly number[] = [0, 1000, 2000, 4000, 8000, 16000, 32000]
+/** Fresh reads after apex's write is settled "written": 120 polls, about two minutes (the host measured about 5 s). */
+const WRITTEN_POLLS = 120
 
 /**
  * Registers what the module needs, without delaying the plugin's load:
  *  - the skill and the `context` hook, at once (the hook acts only while the flag is known to be on);
- *  - the flag is asked in a background fiber, again while it answers "unknown" (FLAG_RETRY_MS). "on": the four tools are
- *    added and OpenCode reloads its tools, so they exist without a restart. "off": the person gets the notice, once. "unknown"
- *    for the whole budget: nothing shown, one log line.
+ *  - the flag is asked in a background fiber, again while it answers "unknown" (FLAG_RETRY_MS). "on": the tools are added and
+ *    OpenCode reloads its tools, so they exist without a restart. Otherwise the fiber waits, with no timer, for apex's write to
+ *    settle: "refused" gives the notice, once; "written" reads the flag fresh until it shows "on".
  */
 export function register(ctx: Plugin.Context, options: MachinesOptions): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
@@ -293,9 +334,26 @@ export function register(ctx: Plugin.Context, options: MachinesOptions): Effect.
     noticeLegacyMachinesFile(options.configDir)
     // Built on first use, and built again after a failure (a worker that was not there yet, a locked store).
     let manager: Promise<Manager> | undefined
+    // Every operation the manager runs is tracked by the desk whoever starts it (the panel or an agent tool): busy while it
+    // runs, its outcome in lastOutcome. An operation the desk already tracks (the panel's) passes through untracked.
+    const ACTION_OF: Record<string, MachineAction> = { up: "up", suspend: "suspend", destroy: "destroy", updateWorker: "update" }
+    const tracked = (raw: Manager): Manager =>
+      new Proxy(raw, {
+        get(target, prop) {
+          const action = typeof prop === "string" && Object.hasOwn(ACTION_OF, prop) ? ACTION_OF[prop] : undefined
+          const value = Reflect.get(target, prop, target)
+          if (action === undefined || typeof value !== "function") return value
+          return (name: string, ...rest: unknown[]) => {
+            const work = () => (value as (...args: unknown[]) => Promise<unknown>).call(target, name, ...rest)
+            return desk.busyOf(name) !== undefined ? work() : desk.track(redact, name, action, work)
+          }
+        },
+      })
+    // The built manager, once it exists: the panel's busy and recorded answers read it (sync).
+    let built: Manager | undefined
     const getManager = (): Promise<Manager> => {
       manager ??= openMachines({ ...options, redact }).then(
-        (runtime) => runtime.manager,
+        (runtime) => (built = runtime.manager, tracked(runtime.manager)),
         (error: unknown) => {
           manager = undefined
           throw error
@@ -363,21 +421,107 @@ export function register(ctx: Plugin.Context, options: MachinesOptions): Effect.
     // The flag as far as it is known. Only "on" lets the hook act.
     let flag: HostFlagState | undefined
 
+    /** One update of `name`, as the desk tracks it: busy until the worker answers, its outcome in the row. */
+    const updateOne = (name: string, update: { readonly version?: string; readonly mode: "drain" | "force" }) =>
+      desk
+        .track(redact, name, "update", async () => (await getManager()).updateWorker(name, { ...(update.version === undefined ? {} : { version: update.version }), mode: update.mode }))
+        .then((answer) => ({ ok: true, name, version: answer.version, state: answer.state, ...(answer.state === "up-to-date" ? { message: `${name} already runs version ${answer.version}: nothing to do.` } : {}) }))
+
+    /** One update per name, in turn: the agent tool's all: true and the panel's updateAll share this loop. */
+    const updateEach = async (names: readonly string[], update: { readonly version?: string; readonly mode: "drain" | "force" }) => {
+      const results: Record<string, unknown>[] = []
+      for (const name of names) {
+        try {
+          results.push(await updateOne(name, update))
+        } catch (error) {
+          results.push({ ...(await machineFailure(error, redact)), name })
+        }
+      }
+      return results
+    }
+
+    /** machines.door for the panel: status, start or stop. The address is reduced to its origin; no token, no join string. */
+    const doorPanel = async (action: MachinesDoorAction): Promise<MachinesDoorOutput> => {
+      const settings = doorSettings
+      const answer = (view: DoorView): MachinesDoorOutput => {
+        const origin = originOf(view.publicUrl ?? view.route ?? undefined)
+        return {
+          ok: true,
+          enabled: settings.enabled,
+          state: view.state,
+          ...(view.port === null ? {} : { port: view.port }),
+          ...(origin === undefined ? {} : { publicUrl: redact(origin) }),
+          restarts: view.restarts,
+          ...(view.lastError === null ? {} : { lastError: redact(view.lastError).slice(0, 400) }),
+          open: settings.open,
+          fixed: settings.fixed,
+        }
+      }
+      // A read with the door off never reaches the daemon: no file read, no call.
+      if (action === "status" && !settings.enabled) return { ok: false, enabled: false, state: "stopped", code: "door-off" }
+      if (action === "status") return answer(await door.status())
+      if (action === "stop") return answer(await door.stop())
+      if (!settings.enabled) return { ok: false, enabled: false, state: "stopped", code: "door-off" }
+      const inputs = doorInputsOf({ config: options.config, configDir: options.configDir, stateDir: options.stateDir, bundledWorker: options.bundledWorker, server: options.server, secretNames: options.secretNames })
+      if (!inputs) return { ok: false, enabled: true, state: "stopped", code: "no-server" }
+      return answer(await door.start(inputs))
+    }
+
     // The panel's access (core/machines-rpc.ts): listed and acted on only while the flag is known to be on. Detached when
     // the plugin closes, so a reload never leaves a port of the old instance behind.
     const desk = machinesDesk(directory)
     const port: MachinesPort = {
       ready: () => flag === "on",
-      snapshot: async () => (await getManager()).snapshot(),
-      run: async (action, name) => {
+      snapshot: async () => {
+        const allowed = options.receives?.() ?? {}
+        const rows = await (await getManager()).snapshot()
+        return rows.map((row) => ({ ...row, receives: receivesOf(allowed, row.name) }))
+      },
+      run: async (action, name, runOptions = {}) => {
         const current = await getManager()
-        if (action === "up") return current.up(name)
+        const provider = runOptions.provider
+        if (action === "up") return current.up(name, { ...(provider === undefined ? {} : { provider }), ...(runOptions.rejoin === true ? { rejoin: true } : {}) })
         if (action === "suspend") return current.suspend(name)
-        if (action === "update") return current.updateWorker(name)
+        if (action === "update") return current.updateWorker(name, { ...(runOptions.version === undefined ? {} : { version: runOptions.version }), mode: runOptions.force === true ? "force" : "drain" })
         return current.destroy(name)
       },
       confirmDestroy: options.confirmDestroy,
       redact,
+      providers: () => providerNamesOf(options.config),
+      // The desk marks every operation from its start (queued ones included); the manager's own set covers what it started itself.
+      busy: () => desk.anyBusy() || (built?.busy?.() ?? false),
+      recorded: () => built?.recorded?.() ?? [],
+      door: async (action) => {
+        try {
+          return await doorPanel(action)
+        } catch (error) {
+          const raw = error instanceof Error ? error.message : String(error)
+          return { ok: false, enabled: doorSettings.enabled, state: "failed", code: error instanceof DoorClientError && error.code === "locked" ? "locked" : "daemon", error: redact(raw).slice(0, 400) }
+        }
+      },
+      updateMany: async (input): Promise<MachinesUpdateAllOutput> => {
+        try {
+          const all = await (await getManager()).list()
+          const online = all.filter((row) => row.machine === "online")
+          if (online.length === 0) return { ok: false, code: "none-online" }
+          const skipped: { name: string; code: string }[] = all.filter((row) => row.machine !== "online" && row.phase !== "configured").map((row) => ({ name: row.name, code: "offline" }))
+          const free: string[] = []
+          for (const row of online) {
+            if (desk.busyOf(row.name) === undefined) free.push(row.name)
+            else skipped.push({ name: row.name, code: "busy" })
+          }
+          const results = await updateEach(free, { ...(input.version === undefined ? {} : { version: input.version }), mode: input.force === true ? "force" : "drain" })
+          const started: string[] = []
+          for (const item of results) {
+            if (item.ok === true) started.push(String(item.name))
+            else skipped.push({ name: String(item.name), code: String(item.code) })
+          }
+          return { ok: results.every((item) => item.ok === true), started, skipped }
+        } catch (error) {
+          const raw = error instanceof Error ? error.message : String(error)
+          return { ok: false, code: "unavailable", error: redact(raw).slice(0, 400) }
+        }
+      },
     }
     const detach = desk.attach(port)
     yield* Effect.addFinalizer(() => Effect.sync(detach))
@@ -484,25 +628,14 @@ export function register(ctx: Plugin.Context, options: MachinesOptions): Effect.
         run: async (args, toolCtx) => {
           const version = typeof args.version === "string" && args.version !== "" ? args.version : undefined
           const mode = args.force === true ? "force" : "drain"
-          const updateOne = async (name: string) => {
-            const answer = await (await getManager()).updateWorker(name, { ...(version === undefined ? {} : { version }), mode })
-            return { ok: true, name, version: answer.version, state: answer.state, ...(answer.state === "up-to-date" ? { message: `${name} already runs version ${answer.version}: nothing to do.` } : {}) }
-          }
           if (args.all === true) {
             if (args.name !== undefined) return { ok: false, code: "usage", message: "give a machine name or all: true, not both" }
             const online = (await rows()).filter((row) => row.state === "online")
-            const results = []
-            for (const row of online) {
-              try {
-                results.push(await updateOne(row.name))
-              } catch (error) {
-                results.push({ ...(await machineFailure(error, redact)), name: row.name })
-              }
-            }
+            const results = await updateEach(online.map((row) => row.name), { ...(version === undefined ? {} : { version }), mode })
             return { ok: results.every((item) => item.ok === true), updated: results.length, results, ...(online.length === 0 ? { message: "no online machine to update" } : {}) }
           }
           if (args.name === undefined || args.name === "") return { ok: false, code: "usage", message: "give a machine name or all: true" }
-          return updateOne(nameArg(args))
+          return updateOne(nameArg(args), { ...(version === undefined ? {} : { version }), mode })
         },
       })
 
@@ -541,22 +674,62 @@ export function register(ctx: Plugin.Context, options: MachinesOptions): Effect.
       }
     })
 
-    // Asks the flag in the background, without holding the plugin's load: "unknown" is asked again, a definite answer ends it.
+    // Asks the flag in the background, without holding the plugin's load. "unknown" is asked again (FLAG_RETRY_MS). "on": the tools are
+    // added. Otherwise the watch waits for apex's attempt to end, with NO timer: the idle hook settles it (host-flags.ts), "written" or
+    // "refused" (not final for an unreadable config, so no settle then). "refused": the notice, once. "written": the host shows the key a
+    // few seconds after the file, so the flag is read fresh until it shows "on" (bounded: WRITTEN_POLLS).
+    const notifyOnce = Effect.gen(function* () {
+      const first = options.remember ? yield* Effect.promise(() => options.remember!("machines-off").catch(() => true)) : true
+      if (first) {
+        const notify = yield* personNotice(ctx)
+        notify(FLAG_OFF_NOTICE)
+      }
+    })
     const watch = Effect.gen(function* () {
-      for (const wait of options.retryMs ?? FLAG_RETRY_MS) {
+      const delays = options.retryMs ?? FLAG_RETRY_MS
+      const pollMs = options.flagPollMs ?? 1000
+      const read = (fresh: boolean) => Effect.promise(() => options.flag(fresh).catch((): HostFlagState => "unknown"))
+      let last: HostFlagState = "unknown"
+      for (const wait of delays) {
         if (wait > 0) yield* Effect.sleep(wait)
-        flag = yield* Effect.promise(() => options.flag().catch((): HostFlagState => "unknown"))
-        if (flag === "on") {
+        last = yield* read(false)
+        flag = last
+        if (last === "on") {
           yield* enable
           return
         }
-        if (flag === "off") {
-          const notify = yield* personNotice(ctx)
-          notify(FLAG_OFF_NOTICE)
+        if (last === "off") break
+      }
+      if (!options.flagSettled) {
+        if (last === "off") yield* notifyOnce
+        return
+      }
+      const outcome = yield* Effect.promise(() => options.flagSettled!())
+      if (outcome === "refused") {
+        // Rule: no refusal may tell the person the flag is off before the flag was checked again, on the server and in the file.
+        // The server's view lags a few seconds, so a read here can still miss a write that just happened.
+        last = yield* read(true)
+        flag = last
+        const inFile = options.flagInFile ? yield* Effect.promise(() => options.flagInFile!().catch(() => false)) : false
+        if (last !== "on" && !inFile) {
+          yield* notifyOnce
+          return
+        }
+        if (last === "on") {
+          yield* enable
           return
         }
       }
-      pluginLog("warn", "[apex] machines: OpenCode's machines flag stayed unknown; the tools are not added until OpenCode restarts")
+      for (let poll = 0; poll < WRITTEN_POLLS; poll++) {
+        yield* Effect.sleep(pollMs)
+        last = yield* read(true)
+        flag = last
+        if (last === "on") {
+          yield* enable
+          return
+        }
+      }
+      pluginLog("warn", "[apex] machines: the flag was written, but OpenCode's config still does not show it after two minutes; the tools are added after a restart")
     })
     yield* Effect.forkScoped(watch)
   })

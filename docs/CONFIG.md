@@ -1016,7 +1016,7 @@ The `browser` module is deprecated as a whole and still works ([BROWSER.md](BROW
 | `advisor.system` | unset | string | Global | Replaces the advisor's built-in instructions. |
 | `advisor.promptTemplate` | unset | string | Global | Template of the message the advisor gets for each permission request. Placeholders such as {{action}} and {{resources}} are filled in. |
 | `advisor.promptTemplateFile` | unset | string | Global | A file with the permission-request template, inside the project or your home folder. It is created with the default text if missing, and wins over the template above. |
-| `advisor.actions` | `["shell","execute","write","edit","external_directory"]` with safe defaults, otherwise `[]` | array | Global | Exact names (no wildcards) of the tools the advisor judges; other tools are left as OpenCode decided. Empty: all of them. |
+| `advisor.actions` | `["shell","execute","write","edit","external_directory"]` with safe defaults, otherwise `[]` | array | Global | Names of the tools the advisor judges; * stands for any run of characters (browse_*). Other tools are left as OpenCode decided. Empty: all of them. |
 | `advisor.decisive` | `true` | boolean | Global | On: the advisor's allow or deny is applied, and a deny blocks the call. Off: you still get the prompt, with the advisor's opinion shown next to it. |
 | `advisor.evaluate` | `"ask-only"` | `ask-only`, `all` | Global | ask-only: the advisor judges only requests that would have asked you. all: it also judges those already allowed, which is slower and uses the model on every tool call. |
 | `advisor.timeoutMs` | `45000` with safe defaults, otherwise `10000` | 0… | Global | How long to wait, in milliseconds, for the advisor's answer on one permission. If it runs out, you get the normal prompt. |
@@ -1347,6 +1347,6 @@ The `browser` module is deprecated as a whole and still works ([BROWSER.md](BROW
 | `modules.tempAccess` | on | boolean | Global | Lets agents use OpenCode's temporary folder without asking. |
 | `modules.endpoints` | on | boolean | Global | Lets agents publish local ports and webhook addresses on public Internet URLs (through OpenTunnel), using a background helper process. |
 | `modules.automations` | off | boolean | Global | Off by default since 2.5. Lets apex events trigger OpenCode automations and shows the plan and workbench views in the chat. |
-| `modules.machines` | off | boolean | Global | Experimental, off by default. Lets agents list, start, suspend and destroy remote machines set up under machines. Also needs OpenCode's machines flag. |
+| `modules.machines` | on | boolean | Global | Experimental, on by default. Lets agents manage remote machines. apex turns on OpenCode's machines flag when nothing else sets it; false turns it off. |
 
 <!-- all-settings:end -->

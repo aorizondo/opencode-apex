@@ -6,7 +6,7 @@
  * Run: bun test/machines-rpc.test.ts
  */
 import { Effect } from "effect"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -14,7 +14,7 @@ const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 const { register, MACHINE_WORKER } = await import(`${APEX}/machines.ts`)
 const { machinesDesk, createMachinesRpc, CONFIRM_TTL_MS } = await import(`${APEX}/core/machines-rpc.ts`)
 const { MachinesError, createManager } = await import(`${APEX}/machines/manager/index.ts`)
-const { UI_RPC_DEFINITION } = await import(`${APEX}/rpc-ui.ts`)
+const { UI_RPC_DEFINITION, MACHINES_ACT_CODES, MACHINES_ACTIONS } = await import(`${APEX}/rpc-ui.ts`)
 
 let failed = 0
 const check = (name: string, ok: boolean, detail: unknown = "") => {
@@ -301,6 +301,379 @@ console.log("9. the event contract and the list answer have a schema")
 {
   check("machines.changed is declared in UI_RPC_DEFINITION", Object.keys((UI_RPC_DEFINITION as any).events).includes("machines.changed"))
   check("the four methods are declared", ["machines.list", "machines.act", "machines.confirm", "machines.cancel"].every((m) => m in (UI_RPC_DEFINITION as any).methods))
+}
+
+console.log("10. machines.act options, on a fake manager with a configured machine")
+const exampleBlock = JSON.parse(readFileSync(join(APEX, "machines", "example.json"), "utf8"))
+const TOKEN = "CANARY-TOKEN-5d1e"
+const PUBLIC_PASSWORD = "CANARY-USERINFO-8a2f"
+const secrets = [CANARY_BINDING, CANARY_JOIN, CANARY_PASSWORD, TOKEN, PUBLIC_PASSWORD]
+const redactAll = (text: string) => secrets.reduce((out, secret) => out.split(secret).join("[redacted]"), text)
+const leaksAll = (value: unknown) => {
+  const text = JSON.stringify(value) ?? ""
+  return secrets.some((secret) => text.includes(secret))
+}
+
+type Seed = { name: string; provider: string; phase: string; online: boolean }
+const richRows = (): Seed[] => [
+  { name: "build1", provider: "ssh-vm", phase: "connected", online: true },
+  { name: "fail1", provider: "ssh-vm", phase: "connected", online: true },
+  { name: "spare", provider: "ssh-vm", phase: "suspended", online: false },
+  { name: "fresh", provider: "cloud-api", phase: "configured", online: false },
+]
+/** A manager over fixed rows: counts its running calls (busy), records every call, and fails on the names asked to. */
+const richManager = (opts: { rows?: Seed[]; refuse?: string[]; upGate?: Promise<void>; updateGate?: Promise<void>; suspendGate?: Promise<void>; upError?: boolean; listError?: boolean } = {}) => {
+  const calls: { op: string; name: string; options?: any }[] = []
+  const rows = opts.rows ?? richRows()
+  let running = 0
+  const during = async <T>(work: () => Promise<T>): Promise<T> => {
+    running += 1
+    try {
+      return await work()
+    } finally {
+      running -= 1
+    }
+  }
+  const manager = {
+    async list() {
+      if (opts.listError) throw new MachinesError("state", `cannot read the state of ${CANARY_JOIN}`)
+      return rows.map((row) => ({ name: row.name, provider: row.provider, phase: row.phase, machine: row.online ? "online" : "absent", binding: { host: CANARY_BINDING }, bindingKeys: ["host"] }))
+    },
+    async snapshot() {
+      return rows.map((row) => ({ name: row.name, provider: row.provider, phase: row.phase, online: row.online, bindingKeys: ["host"] }))
+    },
+    async up(name: string, options: any = {}) {
+      calls.push({ op: "up", name, options })
+      return during(async () => {
+        if (opts.upGate) await opts.upGate
+        if (opts.upError) throw new MachinesError("step-failed", `step failed with ${CANARY_JOIN} and ${TOKEN}`)
+        return { name, provider: options.provider ?? rows.find((row) => row.name === name)?.provider, phase: "connected", binding: { host: CANARY_BINDING } }
+      })
+    },
+    async suspend(name: string) {
+      calls.push({ op: "suspend", name })
+      await during(async () => {
+        if (opts.suspendGate) await opts.suspendGate
+      })
+    },
+    async destroy(name: string) {
+      calls.push({ op: "destroy", name })
+      await during(async () => undefined)
+    },
+    async updateWorker(name: string, options: any = {}) {
+      calls.push({ op: "update", name, options })
+      return during(async () => {
+        if (opts.updateGate) await opts.updateGate
+        if (opts.refuse?.includes(name)) throw new MachinesError("refused", `${name} refused the update: token ${TOKEN}`)
+        return { machine: name, version: options.version ?? "0.2.2", state: "downloading" }
+      })
+    },
+    busy: () => running > 0,
+    recorded: () => rows.filter((row) => row.phase !== "configured").map((row) => row.name),
+    async invite() {
+      throw new Error("invite must not be called by the panel")
+    },
+  }
+  return { manager, calls }
+}
+
+/** A door as the module calls it: records each call; its answers carry the token and a userinfo, which must not leave. */
+const fakeDoorPort = (opts: { lastError?: string; statusError?: string; startError?: string } = {}) => {
+  const calls: string[] = []
+  // The view carries a token and a join string on purpose: no reply may show them.
+  const view = (state: string, lastError: string | null) => ({ state, port: 4123, route: null, publicUrl: `https://user:${PUBLIC_PASSWORD}@door.example.test:8443/path?token=${TOKEN}`, restarts: 2, lastError, token: TOKEN, join: CANARY_JOIN })
+  return {
+    calls,
+    port: {
+      async status() {
+        calls.push("status")
+        if (opts.statusError) throw new Error(opts.statusError)
+        return view("running", opts.lastError ?? null)
+      },
+      async ensure() {
+        calls.push("ensure")
+        return view("running", null)
+      },
+      async start() {
+        calls.push("start")
+        if (opts.startError) throw new Error(opts.startError)
+        return view("running", null)
+      },
+      async stop() {
+        calls.push("stop")
+        return view("stopped", null)
+      },
+      async rotate() {
+        calls.push("rotate")
+        return view("running", null)
+      },
+    },
+  }
+}
+
+const withRich = async (options: Record<string, unknown>, body: (added: any[]) => Promise<void>) => {
+  const { ctx, added } = fakeCtx()
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* register(ctx, { config: { ...exampleBlock, worker: { path: worker, version: "0.2.2" } }, configDir: dir, bundledWorker: worker, confirmDestroy: true, flag: flagOn, retryMs: [0], redact: redactAll, version: "0.0.0-test", directory: dir, ...options } as any)
+        yield* Effect.promise(() => tick(30))
+        yield* Effect.promise(() => body(added))
+      }) as Effect.Effect<void, never, never>,
+    ),
+  )
+}
+const act = (input: Record<string, unknown>) => rpc["machines.act"]!(input)
+const rowOf = async (name: string) => (await list()).machines.find((item: any) => item.name === name)
+
+{
+  const rich = richManager()
+  await withRich({ manager: () => rich.manager }, async () => {
+    const provided = await act({ name: "fresh", action: "up", provider: "cloud-api" })
+    await tick()
+    check("up of a configured machine with a provider: ok, the manager gets the provider", provided.ok === true && rich.calls.some((call) => call.op === "up" && call.name === "fresh" && call.options.provider === "cloud-api"), provided)
+    check("provider on an existing machine: provider-on-existing", (await act({ name: "spare", action: "up", provider: "ssh-vm" })).code === "provider-on-existing")
+    check("unknown provider on a configured machine: unknown-provider", (await act({ name: "fresh", action: "up", provider: "nope" })).code === "unknown-provider")
+    check("provider on suspend: bad-option", (await act({ name: "spare", action: "suspend", provider: "ssh-vm" })).code === "bad-option")
+    check("provider not a string: bad-option", (await act({ name: "fresh", action: "up", provider: 3 })).code === "bad-option")
+
+    const rejoined = await act({ name: "spare", action: "up", rejoin: true })
+    await tick()
+    check("rejoin of an existing machine: ok, the manager gets rejoin", rejoined.ok === true && rich.calls.some((call) => call.op === "up" && call.name === "spare" && call.options.rejoin === true))
+    check("rejoin on a configured machine: bad-option", (await act({ name: "fresh", action: "up", rejoin: true })).code === "bad-option")
+    check("rejoin on suspend: bad-option", (await act({ name: "spare", action: "suspend", rejoin: true })).code === "bad-option")
+    check("rejoin not a boolean: bad-option", (await act({ name: "spare", action: "up", rejoin: "yes" })).code === "bad-option")
+
+    const moved = await act({ name: "build1", action: "update", version: "0.3.0" })
+    await tick()
+    check("update with a version: ok, the manager gets it", moved.ok === true && rich.calls.some((call) => call.op === "update" && call.name === "build1" && call.options.version === "0.3.0"))
+    check("the version of the outcome is the one reached", (await rowOf("build1"))?.lastOutcome?.version === "0.3.0", await rowOf("build1"))
+    check("version with two numbers: invalid-version", (await act({ name: "build1", action: "update", version: "0.3" })).code === "invalid-version")
+    check("empty version: invalid-version", (await act({ name: "build1", action: "update", version: "" })).code === "invalid-version")
+    check("version on up: bad-option", (await act({ name: "spare", action: "up", version: "0.3.0" })).code === "bad-option")
+
+    const forced = await act({ name: "build1", action: "update", force: true })
+    await tick()
+    check("force on update: ok, the manager gets mode force", forced.ok === true && rich.calls.some((call) => call.op === "update" && call.options.mode === "force"))
+    check("force on suspend: bad-option", (await act({ name: "spare", action: "suspend", force: true })).code === "bad-option")
+    check("force not a boolean: bad-option", (await act({ name: "build1", action: "update", force: "yes" })).code === "bad-option")
+
+    const plain = await act({ name: "spare", action: "suspend" })
+    await tick()
+    check("no options: suspend starts as before", plain.ok === true && rich.calls.some((call) => call.op === "suspend" && call.name === "spare"))
+    check("suspend of a configured machine: not-created, as before", (await act({ name: "fresh", action: "suspend" })).code === "not-created")
+    check("the answers carry no secret", !leaksAll([provided, rejoined, moved, forced, plain]))
+  })
+}
+
+console.log("11. machines.updateAll: online, offline and failing machines")
+{
+  const rich = richManager({ refuse: ["fail1"] })
+  await withRich({ manager: () => rich.manager }, async () => {
+    const all = await rpc["machines.updateAll"]!({})
+    check("mixed update: ok false, build1 started", all.ok === false && JSON.stringify(all.started) === '["build1"]', all)
+    check("the refused machine is skipped with its code", all.skipped?.some((item: any) => item.name === "fail1" && item.code === "refused"), all)
+    check("the offline machine is skipped as offline", all.skipped?.some((item: any) => item.name === "spare" && item.code === "offline"), all)
+    check("a configured machine is not listed", !JSON.stringify(all).includes("fresh"), all)
+    check("the update-all answer has no secret", !leaksAll(all), all)
+    const build = await rowOf("build1")
+    const failed = await rowOf("fail1")
+    check("each outcome lands in its row: ok for build1", build?.lastOutcome?.state === "ok" && build?.lastOutcome?.action === "update", build)
+    check("each outcome lands in its row: failed for fail1", failed?.lastOutcome?.state === "failed", failed)
+    check("the refused machine's error is kept, redacted", typeof failed?.lastError === "string" && failed.lastError.includes("[redacted]") && !leaksAll(failed), failed)
+    check("the version goes to the manager", (await rpc["machines.updateAll"]!({ version: "0.4.0", force: true })).ok === false && rich.calls.some((call) => call.op === "update" && call.options.version === "0.4.0" && call.options.mode === "force"))
+    check("an invalid version: invalid-version, nothing sent", (await rpc["machines.updateAll"]!({ version: "x" })).code === "invalid-version")
+    check("a non-boolean force: bad-option", (await rpc["machines.updateAll"]!({ force: "yes" })).code === "bad-option")
+  })
+}
+{
+  const rich = richManager({ rows: [{ name: "spare", provider: "ssh-vm", phase: "suspended", online: false }] })
+  await withRich({ manager: () => rich.manager }, async () => {
+    check("nothing online: none-online", (await rpc["machines.updateAll"]!({})).code === "none-online")
+  })
+}
+{
+  const gate = deferred()
+  const rich = richManager({ rows: [{ name: "build1", provider: "ssh-vm", phase: "connected", online: true }], updateGate: gate.promise })
+  await withRich({ manager: () => rich.manager }, async () => {
+    await act({ name: "build1", action: "update" })
+    await tick()
+    const all = await rpc["machines.updateAll"]!({})
+    check("a machine that is busy is skipped as busy", all.skipped?.some((item: any) => item.name === "build1" && item.code === "busy"), all)
+    gate.resolve()
+    await tick(20)
+  })
+}
+
+{
+  const rich = richManager({ listError: true })
+  await withRich({ manager: () => rich.manager }, async () => {
+    const failed = await rpc["machines.updateAll"]!({})
+    check("updateAll when listing fails: unavailable, with the error redacted", failed.ok === false && failed.code === "unavailable" && typeof failed.error === "string" && !leaksAll(failed), failed)
+  })
+}
+
+{
+  // The door's reply is a whitelist: only these fields, whatever the door's view holds.
+  const door = fakeDoorPort()
+  await withRich({ manager: () => richManager().manager, door: door.port, config: { ...exampleBlock, worker: { path: worker, version: "0.2.2" }, door: { enabled: true } } }, async () => {
+    const replies = [await rpc["machines.door"]!({ action: "status" }), await rpc["machines.door"]!({ action: "start" }), await rpc["machines.door"]!({ action: "stop" })]
+    const allowed = ["ok", "enabled", "state", "port", "publicUrl", "restarts", "lastError", "open", "fixed", "code", "error"]
+    check("door replies carry only the whitelisted fields", replies.every((reply) => Object.keys(reply).every((key) => allowed.includes(key))), replies.map((reply) => Object.keys(reply)))
+    check("no token and no join string in the status, start and stop replies", !leaksAll(replies) && !JSON.stringify(replies).includes("token"), replies)
+  })
+}
+
+console.log("10b. machines.act: wrong option types are refused for every action, and nothing runs")
+{
+  const rich = richManager()
+  await withRich({ manager: () => rich.manager }, async () => {
+    const wrong = [{ provider: 5 }, { rejoin: "yes" }, { version: {} }, { force: "true" }]
+    const before = rich.calls.length
+    const codes: unknown[] = []
+    for (const action of MACHINES_ACTIONS) for (const bad of wrong) codes.push((await act({ name: "build1", action, ...bad })).code)
+    check("every refusal carries a code from the closed set", codes.every((code) => (MACHINES_ACT_CODES as readonly unknown[]).includes(code)), codes)
+    check("nothing runs: the manager saw no call", rich.calls.length === before, rich.calls)
+    check("no machine is left busy by a refused request", (await list()).machines.every((row: any) => row.busy === undefined))
+  })
+}
+
+console.log("11b. through the port: busy and recorded, and an agent tool's operation")
+{
+  const gate = deferred()
+  const rich = richManager({ suspendGate: gate.promise })
+  await withRich({ manager: () => rich.manager }, async (added) => {
+    const port = desk.attached()!
+    const before = port.recorded?.() ?? []
+    await port.snapshot()
+    check("port.recorded() after snapshot() names the machines in state, not the configured one", (port.recorded?.() ?? []).includes("spare") && !(port.recorded?.() ?? []).includes("fresh"), { before, after: port.recorded?.() })
+    check("port.busy() false before any operation", port.busy?.() === false)
+    const tool = added.find((item) => item.name === "apex_machine_suspend")
+    const running = Effect.runPromise(tool.execute({ name: "spare" }, {}) as Effect.Effect<unknown>)
+    await tick()
+    check("port.busy() true while an agent tool's suspend runs", port.busy?.() === true)
+    check("the row shows the agent's operation as busy", (await rowOf("spare"))?.busy === "suspend", await rowOf("spare"))
+    gate.resolve()
+    await running
+    await tick()
+    check("port.busy() false after the agent tool's suspend", port.busy?.() === false)
+    check("the agent's suspend lands in lastOutcome", (await rowOf("spare"))?.lastOutcome?.action === "suspend" && (await rowOf("spare"))?.lastOutcome?.state === "ok", await rowOf("spare"))
+  })
+}
+
+console.log("12. providers, receives, the door, busy and the canary")
+{
+  const off = createMachinesRpc(machinesDesk(join(dir, "never-registered-2"), { clock: () => clock })).handlers
+  check("module off: updateAll answers disabled", (await off["machines.updateAll"]!({})).code === "disabled")
+  check("module off: door answers disabled", (await off["machines.door"]!({ action: "status" })).code === "disabled")
+}
+{
+  const rich = richManager()
+  await withRich({ manager: () => rich.manager, receives: () => ({ build1: ["GH_TOKEN"], spare: "*" }) }, async () => {
+    const answer = await list()
+    check("list carries the configured providers", JSON.stringify(answer.providers) === '["ssh-vm","cloud-api"]', answer.providers)
+    check("a machine's receives: its variable names", JSON.stringify((await rowOf("build1"))?.receives) === '["GH_TOKEN"]', await rowOf("build1"))
+    check("a machine allowed every variable: [\"*\"]", JSON.stringify((await rowOf("spare"))?.receives) === '["*"]')
+    check("a machine with no allowance: no receives", JSON.stringify((await rowOf("fail1"))?.receives) === "[]", await rowOf("fail1"))
+  })
+}
+{
+  const door = fakeDoorPort({ lastError: `start failed with token ${TOKEN}` })
+  await withRich({ manager: () => richManager().manager, door: door.port, config: { ...exampleBlock, worker: { path: worker, version: "0.2.2" }, door: { enabled: true } } }, async () => {
+    const status = await rpc["machines.door"]!({ action: "status" })
+    check("door status: ok, enabled, state, port, restarts, fixed", status.ok === true && status.enabled === true && status.state === "running" && status.port === 4123 && status.restarts === 2 && status.fixed === "names", status)
+    check("door address: the origin only (no userinfo, path or query)", status.publicUrl === "https://door.example.test:8443", status.publicUrl)
+    check("door last error: redacted", typeof status.lastError === "string" && status.lastError.includes("[redacted]") && !leaksAll(status), status)
+    const start = await rpc["machines.door"]!({ action: "start" })
+    check("door start: ok", start.ok === true && door.calls.includes("start"), start)
+    const stop = await rpc["machines.door"]!({ action: "stop" })
+    check("door stop: ok, state stopped", stop.ok === true && stop.state === "stopped", stop)
+    check("door: an action out of the set is bad-option", (await rpc["machines.door"]!({ action: "rotate" })).code === "bad-option")
+    check("door: no token or secret in the answers", !leaksAll([status, start, stop]))
+  })
+}
+{
+  const offDoor = fakeDoorPort()
+  await withRich({ manager: () => richManager().manager, door: offDoor.port, config: { ...exampleBlock, worker: { path: worker, version: "0.2.2" }, door: { enabled: false } } }, async () => {
+    const status = await rpc["machines.door"]!({ action: "status" })
+    check("door off: status answers door-off, enabled false", status.ok === false && status.enabled === false && status.state === "stopped" && status.code === "door-off", status)
+    check("door off: a status read makes no call to the door client (no file read, no HTTP)", offDoor.calls.length === 0, offDoor.calls)
+    check("door off: start is door-off", (await rpc["machines.door"]!({ action: "start" })).code === "door-off")
+  })
+}
+{
+  const { server: _unused, ...noServer } = exampleBlock
+  await withRich({ manager: () => richManager().manager, door: fakeDoorPort().port, config: { ...noServer, worker: { path: worker, version: "0.2.2" }, door: { enabled: true } } }, async () => {
+    check("door start with no server address: no-server", (await rpc["machines.door"]!({ action: "start" })).code === "no-server")
+  })
+}
+{
+  const { DoorClientError, credentialsDoorStore } = await import(`${APEX}/core/machines-door-client.ts`)
+  const lockedError = await credentialsDoorStore(null).read().catch((cause: unknown) => cause)
+  check("the client's store error carries the code locked", lockedError instanceof DoorClientError && lockedError.code === "locked", lockedError)
+  const reworded = { ...fakeDoorPort().port, async start() { throw new DoorClientError("a text that no longer says the word", "locked") } }
+  await withRich({ manager: () => richManager().manager, door: reworded, config: { ...exampleBlock, worker: { path: worker, version: "0.2.2" }, door: { enabled: true } } }, async () => {
+    check("door start with the store locked: locked, by the code not the text", (await rpc["machines.door"]!({ action: "start" })).code === "locked")
+  })
+  const other = { ...fakeDoorPort().port, async start() { throw new DoorClientError("some other door error", "other") } }
+  await withRich({ manager: () => richManager().manager, door: other, config: { ...exampleBlock, worker: { path: worker, version: "0.2.2" }, door: { enabled: true } } }, async () => {
+    check("another door error: daemon", (await rpc["machines.door"]!({ action: "start" })).code === "daemon")
+  })
+  await withRich({ manager: () => richManager().manager, door: fakeDoorPort({ statusError: "apex daemon unreachable; the door lives in the apex daemon" }).port, config: { ...exampleBlock, worker: { path: worker, version: "0.2.2" }, door: { enabled: true } } }, async () => {
+    const down = await rpc["machines.door"]!({ action: "status" })
+    check("door status with the daemon down: daemon", down.code === "daemon" && down.ok === false, down)
+  })
+}
+{
+  const gate = deferred()
+  const rich = richManager({ upGate: gate.promise })
+  await withRich({ manager: () => rich.manager }, async () => {
+    const pending = await act({ name: "fresh", action: "up" })
+    await tick()
+    check("the row shows the operation as busy while the manager runs it", pending.ok === true && (await rowOf("fresh"))?.busy === "up", await rowOf("fresh"))
+    gate.resolve()
+    await tick()
+    check("when the manager's up ends, busy is gone", (await rowOf("fresh"))?.busy === undefined)
+  })
+}
+{
+  const leaking = richManager({ upError: true, refuse: ["fail1"] })
+  await withRich({ manager: () => leaking.manager, door: fakeDoorPort({ lastError: `token ${TOKEN}`, startError: `join ${CANARY_JOIN} token ${TOKEN}` }).port, config: { ...exampleBlock, worker: { path: worker, version: "0.2.2" }, door: { enabled: true } } }, async () => {
+    const answers: unknown[] = [await list()]
+    answers.push(await act({ name: "build1", action: "up" }))
+    await tick()
+    answers.push(await list())
+    answers.push(await rpc["machines.updateAll"]!({}))
+    answers.push(await rpc["machines.door"]!({ action: "status" }))
+    answers.push(await rpc["machines.door"]!({ action: "start" }))
+    answers.push(await list())
+    check("the canary detector sees a planted secret", leaksAll({ planted: TOKEN }))
+    check("no reply of list, act, updateAll or door carries a secret", !leaksAll(answers), answers)
+  })
+}
+
+
+console.log("the last outcome of a machine lives while the server does: other operations, config reads and repeated lists keep it")
+{
+  const rich = richManager()
+  await withRich({ manager: () => rich.manager }, async () => {
+    await act({ name: "build1", action: "update", version: "0.3.0" })
+    await tick()
+    check("build1 has its outcome after the update", (await rowOf("build1"))?.lastOutcome?.version === "0.3.0", await rowOf("build1"))
+    await act({ name: "spare", action: "suspend" })
+    await tick()
+    check("an operation on spare keeps build1's outcome", (await rowOf("build1"))?.lastOutcome?.version === "0.3.0", await rowOf("build1"))
+    await list()
+    await list()
+    check("repeated lists keep build1's outcome", (await rowOf("build1"))?.lastOutcome?.version === "0.3.0", await rowOf("build1"))
+    check("spare's outcome is its own suspend", (await rowOf("spare"))?.lastOutcome?.action === "suspend", await rowOf("spare"))
+    const slash = createMachinesRpc(machinesDesk(dir + "/")).handlers
+    const viaSlash = await slash["machines.list"]!({})
+    check("a list from the trailing-slash form of the directory carries it", viaSlash.machines.find((item: any) => item.name === "build1")?.lastOutcome?.version === "0.3.0")
+    await act({ name: "build1", action: "update", version: "0.4.0" })
+    await tick()
+    check("a newer update on build1 replaces the outcome", (await rowOf("build1"))?.lastOutcome?.version === "0.4.0", await rowOf("build1"))
+  })
 }
 
 rmSync(dir, { recursive: true, force: true })

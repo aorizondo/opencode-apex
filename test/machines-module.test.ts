@@ -199,9 +199,9 @@ console.log("Defaults and keys")
   const on = moduleStates(apexConfigSchema.parse({ modules: { machines: true } })).machines
   const off = moduleStates(apexConfigSchema.parse({})).machines
   check("apex_stats (moduleStates) shows the module: configured on, effective on", on.configured === true && on.effective === true, on)
-  check("apex_stats shows it off by default", off.configured === false && off.effective === false, off)
+  check("apex_stats shows it on by default (2.5.1)", off.configured === true && off.effective === true, off)
   const cfg = apexConfigSchema.parse({})
-  check("modules.machines is off by default", cfg.modules.machines === undefined && MODULE_DEFAULTS.machines === false)
+  check("modules.machines is on by default (2.5.1)", cfg.modules.machines === undefined && MODULE_DEFAULTS.machines === true)
   check("machines.confirmDestroy defaults to true", cfg.machines.confirmDestroy === true)
   check("machines.configFile defaults to empty", cfg.machines.configFile === "")
   check("modules.machines is sensitive", isSensitiveConfigPath("modules.machines"))
@@ -436,6 +436,185 @@ console.log("The door")
   const inputs = doorInputsOf({ config: { ...blockOf(file), server: serverOn, door: doorOn, environments: { build1: { provider: "p" } } }, configDir: dir, server: () => undefined, bundledWorker: MACHINE_WORKER, secretNames: ["SECRET_RECEIVER"] })
   check("door inputs: protected names are the secret receivers and the environments", inputs !== undefined && inputs.protectedNames.join() === "SECRET_RECEIVER,build1", inputs?.protectedNames)
   check("door inputs: no server address means no inputs", doorInputsOf({ config: blockOf(file), configDir: dir, server: () => undefined, bundledWorker: MACHINE_WORKER }) === undefined)
+}
+
+console.log("Panel helpers: receives, providers and the door's origin")
+{
+  const { receivesOf, originOf, providerNamesOf } = await import(`${APEX}/machines.ts`)
+  const allowed = { build1: ["GH_TOKEN"], spare: "*" } as const
+  check("receives: the names allowed, every variable as [*], none for another machine", JSON.stringify(receivesOf(allowed, "build1")) === '["GH_TOKEN"]' && JSON.stringify(receivesOf(allowed, "spare")) === '["*"]' && receivesOf(allowed, "other").length === 0)
+  check("providers: the names of the configured providers, none when the block does not read", providerNamesOf(blockOf(example))?.includes("ssh-vm") === true && providerNamesOf({ providers: "x" }).length === 0)
+  check("origin: scheme, host and port only", originOf(`https://user:${CANARY_PASSWORD}@door.example.test:8443/a?t=${CANARY_JOIN}`) === "https://door.example.test:8443" && originOf("/relative") === undefined)
+}
+
+console.log("The update-all loop of the tool, shared with the panel: same answer as before")
+{
+  const { ctx, added } = fakeCtx()
+  const fake = fakeManager({
+    rows: [
+      { name: "a", provider: "ssh-vm", phase: "connected", machine: "online", binding: {} },
+      { name: "b", provider: "ssh-vm", phase: "connected", machine: "offline", binding: {} },
+    ],
+  })
+  await runWith(ctx, { config: { ...blockOf(file), server: serverOn, door: doorOn }, configDir: dir, confirmDestroy: true, flag: flagOn, bundledWorker: MACHINE_WORKER, manager: () => fake.manager }, async () => {
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    const output = await callTool(added, "apex_machine_update", { all: true })
+    check("all: true updates the online machine only, with the same answer shape", output?.ok === true && output.updated === 1 && output.results?.length === 1 && output.results[0].name === "a" && !("started" in output), output)
+    check("the update went to the manager once, in drain mode", fake.calls.updates.length === 1 && fake.calls.updates[0].mode === "drain", fake.calls.updates)
+  })
+}
+
+console.log("machines.list shows the variables each machine receives (cred.env.machines)")
+{
+  const { createMachinesRpc, machinesDesk } = await import(`${APEX}/core/machines-rpc.ts`)
+  const directory = dir
+  const rows = [
+    { name: "build1", provider: "ssh-vm", phase: "connected", online: true },
+    { name: "spare", provider: "ssh-vm", phase: "suspended", online: false },
+    { name: "other", provider: "ssh-vm", phase: "suspended", online: false },
+  ]
+  const manager = {
+    ...fakeManager().manager,
+    async snapshot() {
+      return rows.map((row) => ({ name: row.name, provider: row.provider, phase: row.phase, online: row.online, bindingKeys: [] }))
+    },
+  }
+  const { ctx } = fakeCtx()
+  await runWith(ctx, { config: { ...blockOf(file), server: serverOn, door: doorOn }, configDir: dir, directory, confirmDestroy: true, flag: flagOn, bundledWorker: MACHINE_WORKER, manager: () => manager, receives: () => ({ build1: ["GH_TOKEN", "DB_URL"], spare: "*" }) }, async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const answer = (await createMachinesRpc(machinesDesk(directory)).handlers["machines.list"]!({})) as any
+    const byName = (name: string) => answer.machines?.find((row: any) => row.name === name)
+    check("a machine named in cred.env.machines shows its variable names", JSON.stringify(byName("build1")?.receives) === '["GH_TOKEN","DB_URL"]', byName("build1"))
+    check("a machine allowed every variable shows [\"*\"]", JSON.stringify(byName("spare")?.receives) === '["*"]', byName("spare"))
+    check("a machine not named shows no variables", JSON.stringify(byName("other")?.receives) === "[]", byName("other"))
+  })
+}
+
+const listedOutcome = async (directory: string, name: string) => {
+  const { createMachinesRpc, machinesDesk } = await import(`${APEX}/core/machines-rpc.ts`)
+  const answer = (await createMachinesRpc(machinesDesk(directory)).handlers["machines.list"]!({})) as any
+  return answer.machines?.find((row: any) => row.name === name)?.lastOutcome
+}
+const listedError = async (directory: string, name: string) => {
+  const { createMachinesRpc, machinesDesk } = await import(`${APEX}/core/machines-rpc.ts`)
+  const answer = (await createMachinesRpc(machinesDesk(directory)).handlers["machines.list"]!({})) as any
+  return answer.machines?.find((row: any) => row.name === name)?.lastError
+}
+console.log("Agent tool operations: busy through the port, lastOutcome, and a worker update counts as busy")
+{
+  const { machinesDesk } = await import(`${APEX}/core/machines-rpc.ts`)
+  const directory = `${dir}-agent-desk`
+  const latch = () => {
+    let open!: () => void
+    const wait = new Promise<void>((resolve) => (open = resolve))
+    return { wait, open }
+  }
+  const suspendLatch = latch()
+  const updateLatch = latch()
+  const manager = {
+    async list() {
+      return [
+        { name: "build1", provider: "ssh-vm", phase: "connected", machine: "online", binding: {} },
+        { name: "bad1", provider: "ssh-vm", phase: "connected", machine: "online", binding: {} },
+      ]
+    },
+    async snapshot() {
+      return [
+        { name: "build1", provider: "ssh-vm", phase: "connected", online: true, bindingKeys: [] },
+        { name: "bad1", provider: "ssh-vm", phase: "connected", online: true, bindingKeys: [] },
+      ]
+    },
+    async suspend(name: string) {
+      if (name === "bad1") throw new MachinesError("step-failed", "the suspend step failed")
+      await suspendLatch.wait
+    },
+    async destroy() {},
+    async up(name: string) {
+      return { name, provider: "ssh-vm", phase: "connected", binding: {} }
+    },
+    async updateWorker(name: string) {
+      await updateLatch.wait
+      return { machine: name, version: "0.2.2", state: "downloading" }
+    },
+  }
+  const { ctx, added } = fakeCtx()
+  await runWith(ctx, { config: { ...blockOf(file), server: serverOn, door: doorOn }, configDir: dir, directory, confirmDestroy: true, flag: flagOn, bundledWorker: MACHINE_WORKER, manager: () => manager }, async () => {
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    const port = machinesDesk(directory).attached()!
+    const runTool = (tool: string, args: Record<string, unknown>) => Effect.runPromise(added.find((item) => item.name === tool).execute(args, {}) as Effect.Effect<any>)
+
+    const suspending = runTool("apex_machine_suspend", { name: "build1" })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    check("an agent's suspend shows busy through the port while it runs", port.busy?.() === true && machinesDesk(directory).busyOf("build1") === "suspend")
+    suspendLatch.open()
+    await suspending
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    check("busy clears when the agent's suspend ends", port.busy?.() === false)
+    check("the agent's suspend lands in lastOutcome (ok)", JSON.stringify(await listedOutcome(directory, "build1")) === '{"action":"suspend","state":"ok"}', await listedOutcome(directory, "build1"))
+
+    await runTool("apex_machine_suspend", { name: "bad1" })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    check("busy clears when the agent's suspend fails", port.busy?.() === false)
+    check("the failed agent run lands in lastOutcome (failed), with its error", JSON.stringify(await listedOutcome(directory, "bad1")) === '{"action":"suspend","state":"failed"}' && String((await listedError(directory, "bad1"))).includes("suspend step failed"), await listedOutcome(directory, "bad1"))
+
+    const updating = runTool("apex_machine_update", { name: "build1" })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    check("a worker update counts as busy through the port", port.busy?.() === true && machinesDesk(directory).busyOf("build1") === "update")
+    updateLatch.open()
+    await updating
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    check("busy clears when the worker update ends", port.busy?.() === false)
+    check("the update's version lands in lastOutcome", JSON.stringify(await listedOutcome(directory, "build1")) === '{"action":"update","state":"ok","version":"0.2.2"}', await listedOutcome(directory, "build1"))
+  })
+}
+
+console.log("busy from the moment the desk marks a machine, while the manager's own queue still holds the operation")
+{
+  const { machinesDesk } = await import(`${APEX}/core/machines-rpc.ts`)
+  const directory = `${dir}-queued-desk`
+  let open!: () => void
+  const held = new Promise<void>((resolve) => (open = resolve))
+  // The manager's own busy() reads its running set, which an operation joins only when its queue starts it: here it never does.
+  const manager = {
+    busy: () => false,
+    async list() {
+      return [{ name: "q1", provider: "ssh-vm", phase: "configured", machine: "absent", binding: {} }]
+    },
+    async snapshot() {
+      return [{ name: "q1", provider: "ssh-vm", phase: "configured", online: false, bindingKeys: [] }]
+    },
+    async up(name: string) {
+      await held
+      return { name, provider: "ssh-vm", phase: "connected", binding: {} }
+    },
+  }
+  const { ctx, added } = fakeCtx()
+  await runWith(ctx, { config: { ...blockOf(file), server: serverOn, door: doorOn }, configDir: dir, directory, confirmDestroy: true, flag: flagOn, bundledWorker: MACHINE_WORKER, manager: () => manager }, async () => {
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    const port = machinesDesk(directory).attached()!
+    const tool = added.find((item) => item.name === "apex_machine_up")
+    const starting = Effect.runPromise(tool.execute({ name: "q1" }, {}) as Effect.Effect<any>)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    check("busy() is true while the operation waits in the manager's queue", port.busy?.() === true && machinesDesk(directory).busyOf("q1") === "up")
+    open()
+    await starting
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    check("busy() clears when that operation ends", port.busy?.() === false)
+  })
+}
+
+console.log("the desk is one per directory across module copies and trailing slashes (a Location rebuild must keep outcomes)")
+{
+  const original = await import(`${APEX}/core/machines-rpc.ts`)
+  const rebuilt = await import(`${APEX}/core/machines-rpc.ts?rebuilt=1`)
+  const key = `${dir}-copy-desk`
+  check("a rebuilt copy is a separate module object", rebuilt !== original)
+  check("the same directory gives the same desk from both copies", rebuilt.machinesDesk(key) === original.machinesDesk(key))
+  check("the same directory with a trailing slash gives the same desk", original.machinesDesk(`${key}/`) === original.machinesDesk(key))
+  original.machinesDesk(key).track((text: string) => text, "m9", "suspend", async () => undefined)
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  const rows = rebuilt.machinesDesk(key).rows([{ name: "m9", provider: "p", phase: "suspended" }])
+  check("the outcome set before the rebuild is still there after it", JSON.stringify(rows[0]?.lastOutcome) === '{"action":"suspend","state":"ok"}', rows)
 }
 
 console.log(failed === 0 ? "\nall checks passed" : `\n${failed} check(s) failed`)

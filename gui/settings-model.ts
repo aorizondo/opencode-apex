@@ -116,7 +116,7 @@ export interface GroupView {
  * The page's groups in order, each with its common and advanced keys after the filter (a query over title, help, key and
  * group; "only changed"). Groups left with no key are dropped. Every key of `rows` is in exactly one group.
  */
-export function groupViews(rows: readonly SettingRow[], options: { query?: string; onlyChanged?: boolean; locale?: Locale } = {}): GroupView[] {
+export function groupViews(rows: readonly SettingRow[], options: { query?: string; matchOf?: (row: SettingRow) => boolean; onlyChanged?: boolean; locale?: Locale } = {}): GroupView[] {
   const locale = options.locale ?? "en"
   // One pass: Desktop runs this in an interpreter with a 250 ms budget per draw, so each key's group and "changed" state are
   // worked out once (a loop per group over all keys took the page down with the full schema open).
@@ -129,7 +129,9 @@ export function groupViews(rows: readonly SettingRow[], options: { query?: strin
     }
     return value
   }
-  const shown = new Set(filterRows(rows, options.query ?? "", locale).filter((row) => !options.onlyChanged || isChangedRow(row)))
+  // The page passes `matchOf` (its prepared index) so a draw does not rebuild every key's search text.
+  const matched = options.matchOf ? rows.filter(options.matchOf) : filterRows(rows, options.query ?? "", locale)
+  const shown = new Set(matched.filter((row) => !options.onlyChanged || isChangedRow(row)))
   const buckets = new Map<GroupId, { total: number; changed: number; mine: SettingRow[] }>()
   for (const row of rows) {
     const id = groupOf(row)
@@ -570,14 +572,29 @@ export function callbackCreateInput(name: string): { name: string } {
 /** One line of the TUI list: a group heading, or a key. */
 export type ListItem = { readonly kind: "group"; readonly id: GroupId; readonly title: string } | { readonly kind: "row"; readonly row: SettingRow }
 
+/**
+ * The text a key is searched by, lower case: its key, its titles and help in both languages, its group, section, type and
+ * choices. Both languages whatever the page language. Built once per row (the page keeps an index of these).
+ */
+export function searchTextOf(row: SettingRow): string {
+  return [row.path, titleOf(row.path, "en"), titleOf(row.path, "es"), helpOf(row, "en"), helpOf(row, "es"), groupTitle(groupOf(row), "en"), groupTitle(groupOf(row), "es"), row.section, row.type, ...(row.values ?? [])].join(" ").toLowerCase()
+}
+
+/** The words of a query, lower case; none for an empty query. */
+export function queryWords(query: string): string[] {
+  return query.toLowerCase().split(/\s+/).filter((word) => word !== "")
+}
+
+/** True when a search text holds every word of the query. */
+export function matchesWords(text: string, words: readonly string[]): boolean {
+  return words.every((word) => text.includes(word))
+}
+
 /** Keys whose path, title, help, group, section, type or choices contain every word of the query (case-insensitive). */
 export function filterRows<T extends SettingRow>(rows: readonly T[], query: string, locale: Locale = "en"): T[] {
-  const words = query.toLowerCase().split(/\s+/).filter((word) => word !== "")
+  const words = queryWords(query)
   if (words.length === 0) return [...rows]
-  return rows.filter((row) => {
-    const text = [row.path, titleOf(row.path, locale), titleOf(row.path, "en"), helpOf(row, locale), row.description, groupTitle(groupOf(row), locale), row.section, row.type, ...(row.values ?? [])].join(" ").toLowerCase()
-    return words.every((word) => text.includes(word))
-  })
+  return rows.filter((row) => matchesWords(searchTextOf(row), words))
 }
 
 /** Group headings and keys in display order, after the filter. Empty groups are left out. */
