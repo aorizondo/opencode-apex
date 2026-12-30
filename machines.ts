@@ -3,8 +3,9 @@
  * configured in the machines file, plus one prompt line per agent that tells it how to search a machine. The library is
  * machines/ (unofficial; OpenCode's own machine tools copy and search them).
  *
- * `modules.machines` is off by default. With it on but OpenCode's `machines` flag off, no tool is registered and the person
- * gets one notice. Destroying asks the person first (`machines.confirmDestroy`, default on).
+ * `modules.machines` is on by default (2.5.1). When OpenCode's `machines` flag is off, apex writes that one key itself, once, at
+ * idle, under the rules of docs/HOST-FLAGS.md, and then registers the tools without a restart. Where apex may not write it (the
+ * person or the environment decided), no tool is registered and the person gets one notice. Destroying asks the person first (`machines.confirmDestroy`, default on).
  */
 
 import { Effect } from "effect"
@@ -24,7 +25,7 @@ import { speaking } from "./core/language.js"
 import { pluginLog } from "./core/plugin-log.js"
 import type { CredUiPort } from "./core/cred-tools.js"
 import { readServerPassword, resolveServerEndpoint } from "./core/server-endpoint.js"
-import type { HostFlagState } from "./core/host-flag.js"
+import type { HostFlagState, MachinesFlagOutcome } from "./core/host-flag.js"
 import { personNotice, localizeNotice } from "./endpoints.js"
 import { loadPackagedSkills } from "./core/skills.js"
 import { ADVISOR_AGENT_ID } from "./core/advisor-agent.js"
@@ -59,8 +60,16 @@ export interface MachinesOptions {
   readonly configDir: string
   /** machines.confirmDestroy: ask the person before a destroy. */
   readonly confirmDestroy: boolean
-  /** The effective value of OpenCode's `machines` flag (core/host-flag.ts createHostFlag). Anything but "on": off. */
-  readonly flag: () => Promise<HostFlagState>
+  /** The effective value of OpenCode's `machines` flag (core/host-flag.ts createHostFlag). Anything but "on": off. `fresh` asks again, past the cache. */
+  readonly flag: (fresh?: boolean) => Promise<HostFlagState>
+  /** The config file holds experimental.machines: true (core/host-flag.ts machinesFlagBridge). Asked before a refusal is shown. */
+  readonly flagInFile?: () => Promise<boolean>
+  /** Pause between fresh reads once apex's write is settled "written" (the host's view follows the file a few seconds later). Default 1000. */
+  readonly flagPollMs?: number
+  /** Settles once apex's attempt ends: "written" (the flag is asked again) or "refused" (the notice). */
+  readonly flagSettled?: () => Promise<MachinesFlagOutcome>
+  /** True the first time for this key (remembered in apex's state file). Default: true. */
+  readonly remember?: (key: string) => Promise<boolean>
   /** The built worker the configuration falls back to (dist/apex-machine-worker.mjs in this package). */
   readonly bundledWorker?: string
   /** Resolves `{{cred.NAME}}` and a `{ "cred": NAME }` password. Default: core/env-inject.ts storedSecret (unlocked store only, no dialog). */
@@ -270,13 +279,15 @@ class AbortedWait extends Error {
 
 /** Retry delays while OpenCode's flag answers "unknown" (its server may not listen yet): about a minute in all. */
 export const FLAG_RETRY_MS: readonly number[] = [0, 1000, 2000, 4000, 8000, 16000, 32000]
+/** Fresh reads after apex's write is settled "written": 120 polls, about two minutes (the host measured about 5 s). */
+const WRITTEN_POLLS = 120
 
 /**
  * Registers what the module needs, without delaying the plugin's load:
  *  - the skill and the `context` hook, at once (the hook acts only while the flag is known to be on);
- *  - the flag is asked in a background fiber, again while it answers "unknown" (FLAG_RETRY_MS). "on": the four tools are
- *    added and OpenCode reloads its tools, so they exist without a restart. "off": the person gets the notice, once. "unknown"
- *    for the whole budget: nothing shown, one log line.
+ *  - the flag is asked in a background fiber, again while it answers "unknown" (FLAG_RETRY_MS). "on": the tools are added and
+ *    OpenCode reloads its tools, so they exist without a restart. Otherwise the fiber waits, with no timer, for apex's write to
+ *    settle: "refused" gives the notice, once; "written" reads the flag fresh until it shows "on".
  */
 export function register(ctx: Plugin.Context, options: MachinesOptions): Effect.Effect<void, never, Scope.Scope> {
   return Effect.gen(function* () {
@@ -541,22 +552,62 @@ export function register(ctx: Plugin.Context, options: MachinesOptions): Effect.
       }
     })
 
-    // Asks the flag in the background, without holding the plugin's load: "unknown" is asked again, a definite answer ends it.
+    // Asks the flag in the background, without holding the plugin's load. "unknown" is asked again (FLAG_RETRY_MS). "on": the tools are
+    // added. Otherwise the watch waits for apex's attempt to end, with NO timer: the idle hook settles it (host-flags.ts), "written" or
+    // "refused" (not final for an unreadable config, so no settle then). "refused": the notice, once. "written": the host shows the key a
+    // few seconds after the file, so the flag is read fresh until it shows "on" (bounded: WRITTEN_POLLS).
+    const notifyOnce = Effect.gen(function* () {
+      const first = options.remember ? yield* Effect.promise(() => options.remember!("machines-off").catch(() => true)) : true
+      if (first) {
+        const notify = yield* personNotice(ctx)
+        notify(FLAG_OFF_NOTICE)
+      }
+    })
     const watch = Effect.gen(function* () {
-      for (const wait of options.retryMs ?? FLAG_RETRY_MS) {
+      const delays = options.retryMs ?? FLAG_RETRY_MS
+      const pollMs = options.flagPollMs ?? 1000
+      const read = (fresh: boolean) => Effect.promise(() => options.flag(fresh).catch((): HostFlagState => "unknown"))
+      let last: HostFlagState = "unknown"
+      for (const wait of delays) {
         if (wait > 0) yield* Effect.sleep(wait)
-        flag = yield* Effect.promise(() => options.flag().catch((): HostFlagState => "unknown"))
-        if (flag === "on") {
+        last = yield* read(false)
+        flag = last
+        if (last === "on") {
           yield* enable
           return
         }
-        if (flag === "off") {
-          const notify = yield* personNotice(ctx)
-          notify(FLAG_OFF_NOTICE)
+        if (last === "off") break
+      }
+      if (!options.flagSettled) {
+        if (last === "off") yield* notifyOnce
+        return
+      }
+      const outcome = yield* Effect.promise(() => options.flagSettled!())
+      if (outcome === "refused") {
+        // Rule: no refusal may tell the person the flag is off before the flag was checked again, on the server and in the file.
+        // The server's view lags a few seconds, so a read here can still miss a write that just happened.
+        last = yield* read(true)
+        flag = last
+        const inFile = options.flagInFile ? yield* Effect.promise(() => options.flagInFile!().catch(() => false)) : false
+        if (last !== "on" && !inFile) {
+          yield* notifyOnce
+          return
+        }
+        if (last === "on") {
+          yield* enable
           return
         }
       }
-      pluginLog("warn", "[apex] machines: OpenCode's machines flag stayed unknown; the tools are not added until OpenCode restarts")
+      for (let poll = 0; poll < WRITTEN_POLLS; poll++) {
+        yield* Effect.sleep(pollMs)
+        last = yield* read(true)
+        flag = last
+        if (last === "on") {
+          yield* enable
+          return
+        }
+      }
+      pluginLog("warn", "[apex] machines: the flag was written, but OpenCode's config still does not show it after two minutes; the tools are added after a restart")
     })
     yield* Effect.forkScoped(watch)
   })

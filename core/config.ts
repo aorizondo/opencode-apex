@@ -1395,8 +1395,8 @@ export const apexConfigSchema = z.object({
       // On by default (with events and endpoints): `apex` MCP server with MCP Events for OpenCode
       // automation triggers. The daemon starts on first real use, not at plugin load (endpoints.ts).
       automations: z.boolean().optional(),
-      // Experimental (docs/MACHINES.md): tools that start, suspend and destroy the remote machines of the machines file.
-      // Needs OpenCode's `machines` flag too. Global or personal config only (SENSITIVE_CONFIG_PATHS).
+      // Experimental, on by default (docs/MACHINES.md): tools that start, suspend and destroy the remote machines set up under `machines`.
+      // apex writes OpenCode's `machines` flag itself when nothing else sets it (core/host-flags.ts). Global or personal config only (SENSITIVE_CONFIG_PATHS).
       machines: z.boolean().optional(),
     })
     .default(() => ({})),

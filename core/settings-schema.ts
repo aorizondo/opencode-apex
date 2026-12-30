@@ -340,7 +340,7 @@ const DESCRIPTIONS: Record<string, string> = {
   "modules.browser": "Lets OpenCode's browser tools use a headless or remote Chromium. To use your own browser, use OpenCode's browse instead.",
   "modules.tempAccess": "Lets agents use OpenCode's temporary folder without asking.",
   "modules.endpoints": "Lets agents publish local ports and webhook addresses on public Internet URLs (through OpenTunnel), using a background helper process.",
-  "modules.machines": "Experimental, off by default. Lets agents list, start, suspend and destroy remote machines set up under machines. Also needs OpenCode's machines flag.",
+  "modules.machines": "Experimental, on by default. Lets agents manage remote machines. apex turns on OpenCode's machines flag when nothing else sets it; false turns it off.",
   "machines.configFile": "Retired (2.5): does nothing. apex no longer reads apex-machines.json; its server, providers and environments go under machines.",
   "machines.server.url": "Experimental. The OpenCode server's HTTP address the machines use. Empty: the address apex already has. Global or personal only.",
   "machines.server.password": "Experimental. The server password: a literal, { \"env\": \"NAME\" }, { \"file\": \"PATH\" } or { \"cred\": \"NAME\" } (a stored credential). Global or personal only.",
