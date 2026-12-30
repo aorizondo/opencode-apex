@@ -70,6 +70,7 @@ import { permissionReport } from "./core/permission-report.js"
 import { recordDecision } from "./guard.js"
 import { ruleLabel, type GuardEffect } from "./core/guard.js"
 import { claimForInstance } from "./core/event-claim.js"
+import { notePermissionReason } from "./core/permission-record.js"
 import { advisorCandidates, providerOf, specIsTiered } from "./core/advisor-failover.js"
 import { hiddenSessionModel } from "./core/hidden-agent.js"
 import { ADVISOR_AGENT_ID } from "./core/advisor-agent.js"
@@ -389,6 +390,8 @@ interface PermissionEvent {
   readonly resources?: readonly string[]
   /** `reason` solo llega cuando OpenCode no pudo trocear el comando. */
   readonly metadata?: { readonly reason?: string }
+  /** The call that asked (`source.id`): only to match the request in the permission record. */
+  readonly source?: unknown
   effect: GuardEffect
   message?: string
 }
@@ -436,6 +439,7 @@ export function applySafeDefaults(event: PermissionEvent, safe: SafeDefaults): G
   if (!verdict) return null
   const before = event.effect
   event.effect = verdict.effect
+  if (verdict.effect === "ask") notePermissionReason(event, "safe-default")
   recordDecision({
     at: Date.now(),
     agent: event.agent ?? "(no agent)",

@@ -44,6 +44,7 @@ import { configDirectory, readServerPassword, resolveServerEndpoint, stateDirect
 import { claimForInstance } from "./event-claim.js"
 import { bump, flushStats, markUncovered, readStats, renderStats, requestKey, statsFile, takeUncovered } from "./grants-stats.js"
 import { cleanupAlwaysRules } from "./grants-saved.js"
+import { RECORD_EVENT_TYPES, recordFile, recordPermissionEvent, type RecordOptions, type SessionKind } from "./permission-record.js"
 import { isAdvisorSession } from "./advisor-session.js"
 import { ADVISOR_AGENT_ID } from "./advisor-agent.js"
 import { memoryForkRoot } from "./memory-fork.js"
@@ -869,6 +870,36 @@ async function sessionInfoFor(ctx: Plugin.Context, sessionID: string): Promise<S
   return info
 }
 
+const kindCache = new Map<string, SessionKind>()
+
+/**
+ * Kind of a session for the permission record: an apex helper (advisor, librarian, call), a child (has a parent) or a root.
+ * One `session.get`, cached; `unknown` when it cannot be read.
+ */
+async function sessionKindFor(ctx: Plugin.Context, sessionID: string): Promise<SessionKind> {
+  const known = kindCache.get(sessionID)
+  if (known) return known
+  let kind: SessionKind = "unknown"
+  try {
+    if (isAdvisorSession(sessionID)) kind = "helper"
+    else {
+      const raw = (await Effect.runPromise(ctx.session.get({ sessionID: sessionID as never }))) as
+        | { parentID?: unknown; metadata?: Record<string, unknown> }
+        | undefined
+      const meta = raw?.metadata
+      if (meta?.apexAdvisorFor !== undefined || meta?.apexLibrarian !== undefined || meta?.apexCall !== undefined) kind = "helper"
+      else if (typeof raw?.parentID === "string" && raw.parentID) kind = "child"
+      else if (raw) kind = "root"
+    }
+  } catch {
+    return "unknown"
+  }
+  if (kind === "unknown") return kind
+  if (kindCache.size >= 500) kindCache.clear()
+  kindCache.set(sessionID, kind)
+  return kind
+}
+
 /** Olvida la sesión movida: su proyecto o directorio pudo cambiar. */
 export function forgetSession(sessionID: string): void {
   sessionCache.delete(sessionID)
@@ -1471,6 +1502,8 @@ export function registerGrants(
     for (const { entry, reason } of allow.rejected) {
       pluginLog("warn", `[apex.grants] grants.allow rule ignored (${entry.action} ${entry.pattern}): ${reason}`)
     }
+    // Who answered each published request (core/permission-record.ts): on whenever this module is.
+    const recordOptions: RecordOptions = { file: recordFile(options.base), kindOf: (sessionID) => sessionKindFor(ctx, sessionID) }
     const busOptions: BusOptions = {
       directory,
       fromUser: config.fromUser,
@@ -1516,13 +1549,17 @@ export function registerGrants(
     )
 
     // El bus es global: cada instancia recibe las peticiones de todas las carpetas (ver cabecera).
-    const types = config.fromUser ? ["permission.asked", "permission.replied", "session.moved"] : ["session.moved"]
+    const types = [...new Set([...RECORD_EVENT_TYPES, "session.moved"])]
     yield* ctx.event.subscribe({ types } as never).pipe(
       Stream.runForEach((event) =>
         Effect.promise(async () => {
           try {
             const bus = event as never
             handleSessionMoved(bus)
+            // The record's process state is shared: only `asked` is claimed (opening twice would leave an entry open);
+            // closing is idempotent, so the frequent tool events take no claim.
+            const type = (event as { type?: unknown }).type
+            if (type !== "permission.asked" || claimForInstance(event, "permission.record")) recordPermissionEvent(bus, recordOptions)
             await handlePermissionEvent(bus, busOptions)
           } catch (error) {
             console.error(`[apex.grants] could not process an event: ${String(error)}`)

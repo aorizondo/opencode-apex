@@ -130,6 +130,16 @@ Scripts should use generous timeouts and retry with backoff on that first call.
 6. **An invalid value.** apex logs `[apex] config invalid (…): <layer> ignored` and drops the layer that broke validation. If even the trusted layers are invalid it logs `defaults used`. A file OpenCode cannot parse is skipped with `[apex] config <label> invalid` or `opencode config invalid`.
 7. **A retired key** is accepted and ignored with a warning, for example `events.enabled` (use `modules.events`) and `events.listener` (use the `events.ingest` RPC).
 
+## A permission request appears and goes away by itself
+
+Look at the last lines of `<state>/opencode/permission-record.jsonl`, or run `apex_stats` ([ADVISOR.md](ADVISOR.md#who-answered-a-request)). Each request the host published has a line with how it ended and how long it took.
+
+| What the line says | Cause | Fix |
+| --- | --- | --- |
+| `"end":"once"` and `"ms"` under about 1500, for the same `action` again and again | A client answers by itself (an auto-accept setting, an extension, another window) | Find the client that auto-accepts and turn that off. To have apex judge those requests instead, add the tool to `advisor.actions` (`browse_*` covers a whole family). |
+| `"end":"gone"` | The tool stopped waiting: its call or the turn ended or was stopped, and OpenCode dropped the request with no reply | Nothing apex can change: look at why the call or the turn stopped. |
+| `"reason":"filtered-action"` | The advisor does not judge this tool, so you were asked | Add it to `advisor.actions`, or empty the list to have every tool judged. |
+| No line at all | The request was answered before it was published (a rule, a grant or the advisor), or `modules.grants` is off | Nothing to do; `/advisor-stats` shows the advisor's decisions. |
 ## A credential request does not show up
 
 The paths and the phone form are explained in [CRED.md](CRED.md#which-client-answers).

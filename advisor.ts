@@ -28,6 +28,8 @@ import { ADVISOR_AGENT_ID, ADVISOR_TOOL_NAME, ensureAdvisorAgent } from "./core/
 import { hiddenSessionModel, registerHiddenAgentAsks } from "./core/hidden-agent.js"
 import { recordAdvisorGrant } from "./core/grants.js"
 import { markForcedAsk } from "./core/forced-ask.js"
+import { actionFilter as buildActionFilter } from "./core/advisor-actions.js"
+import { notePermissionReason } from "./core/permission-record.js"
 import type { GrantsConfig, RecallConfig } from "./core/config.js"
 import { contentRelated, createContentCache, mergeRelated, CONTENT_TIMEOUT_MS } from "./core/related-content.js"
 import { createHostFlag } from "./core/host-flag.js"
@@ -537,7 +539,7 @@ export function register(
       templateFile.path !== undefined && templateFile.content !== null && migrateLegacyTemplate(templateFile.path, templateFile.content)
     const template = migrated ? DEFAULT_ADVISOR_REQUEST_TEMPLATE : (templateFile.content ?? config.promptTemplate ?? DEFAULT_ADVISOR_REQUEST_TEMPLATE)
     const evaluateAll = config.evaluate === "all"
-    const actionFilter = new Set(config.actions ?? [])
+    const judges = buildActionFilter(config.actions)
     const processContext = config.processContext ?? true
     const conversationContext = config.conversationContext ?? true
     const conversationMessages = config.conversationMessages ?? 4
@@ -1308,7 +1310,10 @@ export function register(
         }
 
         // Filtro de acciones; por defecto solo cuando el usuario no resolvió ("ask").
-        if (actionFilter.size > 0 && !actionFilter.has(e.action)) return
+        if (!judges(e.action)) {
+          if (e.effect === "ask") notePermissionReason(e, "filtered-action")
+          return
+        }
         if (!evaluateAll && e.effect !== "ask") return
 
         const startedAt = Date.now()
@@ -1316,6 +1321,7 @@ export function register(
         const breakerUntil = advisorBreakerUntil(startedAt)
         if (breakerUntil !== undefined) {
           // Formulario sin esperarlo: el permiso llega a la persona al momento (offerBreaker no lanza).
+          if (e.effect === "ask") notePermissionReason(e, "breaker")
           void offerBreaker(e.sessionID, breakerUntil)
           await addAuditEntry(ctx.storage, {
             action: e.action,
@@ -1337,6 +1343,7 @@ export function register(
         const rootID = await resolveRootSessionID(ctx, e.sessionID)
         // Advisor apagado para esta raíz (formulario del cortacircuitos «seguir preguntándome»): la persona decide.
         if (advisorMutedFor(rootID)) {
+          if (e.effect === "ask") notePermissionReason(e, "muted")
           await addAuditEntry(ctx.storage, {
             action: e.action,
             resources: e.resources,
@@ -1361,6 +1368,7 @@ export function register(
         if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
           const before = e.effect
           applyDecision(e, cached.verdict, cached.reason, decisive)
+          if (!decisive && e.effect === "ask") notePermissionReason(e, "not-decisive")
           countDecided(before, e, true)
           await addAuditEntry(ctx.storage, {
             action: e.action,
@@ -1415,6 +1423,7 @@ export function register(
           const openUntil = advisorBreakerUntil()
           if (tripped && openUntil !== undefined && formsOn.breaker) await offerBreaker(e.sessionID, openUntil)
           // Degradación: sin decisión no se altera el permiso original.
+          if (e.effect === "ask") notePermissionReason(e, "timeout")
           console.warn(`[apex.advisor] no decision for "${e.action}"; original effect kept`)
           await addAuditEntry(ctx.storage, {
             action: e.action,
@@ -1429,6 +1438,7 @@ export function register(
         recordAdvisorSuccess()
         const before = e.effect
         applyDecision(e, decision.decision, decision.reason ?? "", decisive)
+        if (!decisive && e.effect === "ask") notePermissionReason(e, "not-decisive")
         countDecided(before, e, false)
         // Un allow del advisor recién decidido (no de caché) puede recordarse como grant.
         if (grantsOptions && decision.decision === "allow" && e.effect === "allow") await recordAdvisorGrant(ctx, e, grantsOptions)
@@ -1485,6 +1495,7 @@ export function register(
               .join("; ")
             e.effect = "ask"
             markForcedAsk(e) // un choque no lo convierte un grant
+            notePermissionReason(e, "collision")
             e.message = [e.message, `[apex · parallel] ${described}. You decide: the advisor does not judge collisions.`]
               .filter((part) => part)
               .join("\n")

@@ -16,6 +16,7 @@ import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { dirname } from "node:path"
 import { readStats, statsFile, statsReport } from "./core/tour-stats.js"
+import { readRecordSummary, renderRecord } from "./core/permission-record.js"
 import type { AutonomyState } from "./core/module-state.js"
 import { requestTourConfig } from "./ui.js"
 import { pluginLog } from "./core/plugin-log.js"
@@ -100,6 +101,7 @@ export function register(
             gauges: { type: "object" },
             rendered: { type: "array", items: { type: "string" } },
             demos: { type: "object" },
+            permissions: { type: "object" },
           },
           required: ["version", "modules", "totals", "rendered"],
         },
@@ -112,8 +114,10 @@ export function register(
               stats: readStats(statsFile()),
               ...(live ? { features: live.features, failed: live.failed, ...(live.autonomy ? { autonomy: live.autonomy } : {}) } : {}),
             })
+            // Who answered the published permission requests (core/permission-record.ts): names and numbers only.
+            const permissions = await readRecordSummary()
             // La config de demos viaja aquí para que el guion sepa si puede ofrecer cada demo.
-            return { output: { ...report, demos: { webhook: demos.webhook } } }
+            return { output: { ...report, rendered: [...report.rendered, ...renderRecord(permissions)], permissions, demos: { webhook: demos.webhook } } }
           }),
       })
 

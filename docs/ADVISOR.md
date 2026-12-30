@@ -39,7 +39,7 @@ prompt. `/advisor-stats` shows what it decided.
 | `advisor.decisive` | `true` | `true`: the advisor's allow or deny replaces the effect, and a deny blocks the call. `false`: you still get the prompt, with `⚖ apex.advisor: <decision> — <reason>` added. |
 | `advisor.evaluate` | `"ask-only"` | `all` also judges calls that were already allowed. Much slower: every tool call waits for a model. |
 | `advisor.timeoutMs` | `45000` (`10000` with `swarm.safeDefaults` off) | How long to wait for an answer before you get the normal prompt. |
-| `advisor.actions` | `shell, execute, write, edit, external_directory` (all tools with `swarm.safeDefaults` off) | Exact tool names the advisor judges. Others stay as OpenCode decided. |
+| `advisor.actions` | `shell, execute, write, edit, external_directory` (all tools with `swarm.safeDefaults` off) | Tool names the advisor judges; `*` stands for any run of characters, so `browse_*` covers every browse tool. Others stay as OpenCode decided. |
 | `advisor.conversationContext` / `conversationMessages` | `true` / `5` (`4` with `swarm.safeDefaults` off) | Include your last chat messages. See [below](#permission-granted-in-plain-chat). |
 | `advisor.processContext` | `true` | Describe the processes a `kill` would hit (Linux). |
 | `advisor.failover.*` | 3 failures, 10 minutes | Circuit breaker. See [Model choice and failover](#model-choice-and-failover). |
@@ -178,6 +178,40 @@ consecutive failures: 0 · breaker: closed · times opened: 0
 quota blocks: none
 ```
 
+## Who answered a request
+
+When OpenCode shows a permission request and it goes away by itself, apex's record says how it ended. Every request the
+host publishes (the ones still at `ask` after apex's hooks) gets one line in `<state>/opencode/permission-record.jsonl`
+(`<state>` is `$XDG_STATE_HOME`, by default `~/.local/state`, next to `apex-stats.json`). The file keeps the last 2,000
+lines. It holds names and numbers only: never the command, the path, the message or the session title. It is on whenever
+`modules.grants` is.
+
+```text
+{"at":1798531200000,"action":"browse_click","kind":"root","required":false,"reason":"filtered-action","end":"once","ms":212}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `at` | When it was asked (milliseconds since 1970). |
+| `action` | The tool or permission name. |
+| `kind` | `root`, `child` (a subagent), `helper` (apex's advisor, librarian or call sessions), `unknown` (could not be read). |
+| `required` | OpenCode marked it as required by a managed policy. |
+| `reason` | Why apex left it at `ask`: `safe-default` (`swarm.safeDefaults` raised it), `filtered-action` (not in `advisor.actions`), `collision`, `breaker`, `muted`, `timeout` (no advisor decision: timeout or error), `not-decisive` (`advisor.decisive: false`), or `none` (apex had no opinion: OpenCode's own rules asked). |
+| `end` | `once`, `always`, `reject`, or `gone`: it went away with no reply. |
+| `ms` | From asked to the end. |
+
+How to read it:
+
+- `once` in under about 1.5 s, again and again for the same action: a client is accepting requests by itself. A person
+  takes longer.
+- `gone`: the tool stopped waiting, so OpenCode dropped the request without a reply (the call or the turn ended, or was
+  stopped). OpenCode sends no event for that: apex closes the request when the call's own end arrives, or when the session's
+  turn ends.
+- What it cannot tell apart: which client replied (the TUI, the web app, the phone, a voice call), and a person's reply from
+  the replies OpenCode sends by itself: `reject` to the other requests of the same message when one is rejected, `always` to
+  requests a new "Allow always" rule now covers, and `reject` to every open request when it shuts down.
+- `apex_stats` sums the file up: requests by how they ended, how many ended in under 1.5 s, and the actions most often among
+  those.
 ## Permission granted in plain chat
 
 If you type "you can run `git push` without asking from now on" as a normal message, nothing in OpenCode turns that into a

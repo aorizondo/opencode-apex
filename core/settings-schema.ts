@@ -141,7 +141,7 @@ const DESCRIPTIONS: Record<string, string> = {
   "advisor.system": "Replaces the advisor's built-in instructions.",
   "advisor.promptTemplate": "Template of the message the advisor gets for each permission request. Placeholders such as {{action}} and {{resources}} are filled in.",
   "advisor.promptTemplateFile": "A file with the permission-request template, inside the project or your home folder. It is created with the default text if missing, and wins over the template above.",
-  "advisor.actions": "Exact names (no wildcards) of the tools the advisor judges; other tools are left as OpenCode decided. Empty: all of them.",
+  "advisor.actions": "Names of the tools the advisor judges; * stands for any run of characters (browse_*). Other tools are left as OpenCode decided. Empty: all of them.",
   "advisor.decisive": "On: the advisor's allow or deny is applied, and a deny blocks the call. Off: you still get the prompt, with the advisor's opinion shown next to it.",
   "advisor.evaluate": "ask-only: the advisor judges only requests that would have asked you. all: it also judges those already allowed, which is slower and uses the model on every tool call.",
   "advisor.timeoutMs": "How long to wait, in milliseconds, for the advisor's answer on one permission. If it runs out, you get the normal prompt.",
