@@ -40,6 +40,9 @@ export const MACHINES_EDIT_REASONS = [
   "unknown-provider",
   "unknown-var",
   "in-use",
+  "provider-recorded",
+  "provider-named",
+  "machine-recorded",
 ] as const
 export type MachinesEditReason = (typeof MACHINES_EDIT_REASONS)[number]
 /**
@@ -433,9 +436,10 @@ export function checkMachinesEdit(state: MachinesEditState, request: MachinesEdi
     case "provider.remove": {
       if (!Object.hasOwn(state.global.providers, name)) return invalidAt(fault("not-in-config", [], `provider ${name} is not in the global config`))
       const user = state.recorded.find((machine) => providerNow(state, machine) === name)
-      if (user !== undefined) return refuse("in-use", `machine ${user} is recorded and uses provider ${name}`)
+      if (user !== undefined) return refuse("in-use", `machine ${user} is recorded and uses provider ${name}`, fault("provider-recorded", [], "", user))
       const named = Object.entries(state.effective.environments).find(([, environment]) => isObj(environment) && environment.provider === name)
-      if (named !== undefined) return refuse("unknown-provider", `environment ${named[0]} names provider ${name}: it would be left with none`)
+      // The provider exists and is in use: an environment still names it, and would be left with none.
+      if (named !== undefined) return refuse("in-use", `environment ${named[0]} names provider ${name}: it would be left with none`, fault("provider-named", [], "", named[0]))
       const { [name]: _removed, ...rest } = state.global.providers
       const literal = literalSecretPlaces(rest)[0]
       if (literal) {
@@ -462,7 +466,7 @@ export function checkMachinesEdit(state: MachinesEditState, request: MachinesEdi
     }
     case "environment.remove": {
       if (!Object.hasOwn(state.global.environments, name)) return invalidAt(fault("not-in-config", [], `environment ${name} is not in the global config`))
-      if (state.recorded.includes(name)) return refuse("in-use", `machine ${name} is recorded: it cannot be removed`)
+      if (state.recorded.includes(name)) return refuse("in-use", `machine ${name} is recorded: it cannot be removed`, fault("machine-recorded", [], "", name))
       const { [name]: _removed, ...rest } = state.global.environments
       return { ok: true, path: "machines.environments", value: rest, warnings }
     }

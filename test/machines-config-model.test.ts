@@ -159,7 +159,8 @@ check("a valid provider has no problem", providerProblems(setArgv(addStep(newPro
 check("an environment needs a provider that exists", codesOf(environmentProblems({ name: "box", provider: "nope", vars: [], extra: {} }, { isNew: true, providers: ["local"], environments: [], recorded: [] })).includes("provider-missing"))
 check("a recorded machine keeps its provider", codesOf(environmentProblems({ name: "box", provider: "other", vars: [], extra: {} }, { isNew: false, providers: ["local", "other"], environments: ["box"], recorded: ["box"], previousProvider: "local" })).includes("provider-changed-recorded"))
 check("a provider a recorded machine uses cannot be removed", removeProviderProblems("local", { environments: [{ name: "box", provider: "local" }], recorded: ["box"] }).map((problem) => problem.subject).join() === "box")
-check("a provider nothing records can be removed", removeProviderProblems("local", { environments: [{ name: "box", provider: "local" }], recorded: [] }).length === 0)
+check("a provider a machine's setup still names cannot be removed (the server refuses it too)", JSON.stringify(removeProviderProblems("local", { environments: [{ name: "box", provider: "local" }], recorded: [] })) === '[{"code":"provider-named","subject":"box"}]')
+check("a provider nothing names can be removed", removeProviderProblems("local", { environments: [{ name: "box", provider: "other" }], recorded: [] }).length === 0)
 check("a recorded machine cannot be removed", removeEnvironmentProblems("box", ["box"]).map((problem) => problem.code).join() === "machine-recorded")
 check("a variable that is not stored is refused", credProblems({ all: false, vars: ["NOPE"] }, ["TOKEN"]).map((problem) => problem.subject).join() === "NOPE")
 
@@ -290,6 +291,19 @@ check("a reason whose subject was left out reads without it", (() => {
   const es = refusalLine({ code: "unknown-provider", field: ["provider"], reason: "unknown-provider" }, esSay)
   return en === "Not saved: Create, step 1 › argument 1. A template there is not one the steps know." && es === "No se guardó: proveedor. Ningún proveedor tiene ese nombre." && !en.includes("{")
 })())
+// The in-use refusals say what uses it and what to do, the same words as the panel's own check before staging.
+for (const [reason, problem] of [["provider-named", "provider-named"], ["provider-recorded", "provider-in-use"], ["machine-recorded", "machine-recorded"]] as const) {
+  for (const [lang, sayIn] of [["en", enSay], ["es", esSay]] as const) {
+    const line = refusalLine({ code: "in-use", reason, subject: "demo1" }, sayIn)
+    const own = sayIn(`problem.${problem}`, { subject: "demo1" })
+    check(`in-use ${reason} (${lang}): names demo1 and reads as the panel's own check`, line.includes("demo1") && line.endsWith(own) && line !== own, { line, own })
+    const bare = refusalLine({ code: "in-use", reason }, sayIn)
+    check(`in-use ${reason} without a subject (${lang}) reads without it`, !bare.includes("{") && !bare.includes("demo1"), bare)
+  }
+}
+check("provider-named reads true in English", refusalLine({ code: "in-use", reason: "provider-named", subject: "demo1" }, enSay) === "Not saved. The machine demo1 is set up with this provider. Give it another provider, or remove it from the Machines list first.")
+check("provider-named reads true in Spanish", refusalLine({ code: "in-use", reason: "provider-named", subject: "demo1" }, esSay) === "No se guardó. La máquina demo1 está configurada con este proveedor. Dale otro proveedor o quítala antes de la lista Máquinas.")
+check("a recorded machine's provider change reads as the panel's own check", refusalLine({ code: "in-use", field: ["provider"], reason: "in-use" }, enSay).endsWith(EN["problem.provider-changed-recorded"]) && refusalLine({ code: "in-use", field: ["provider"], reason: "in-use" }, esSay).endsWith(ES["problem.provider-changed-recorded"]))
 check("a log refusal names the field in both languages", refusalLine({ code: "invalid", field: ["connect", 0, "log"], reason: "log-template" }, enSay).startsWith("Not saved: Connect, step 1 › log.") && refusalLine({ code: "invalid", field: ["connect", 0, "log"], reason: "log-template" }, esSay).startsWith("No se guardó: Conectar, paso 1 › log."))
 check("an http step's timeoutMs is a known key", !codesOf(providerProblems(withCreate("cloud", [{ kind: "http", argv: [], method: "", url: "https://a.test", raw: { http: { url: "https://a.test", timeoutMs: 5000, expect: [200] } } }]), KNOWN)).includes("step-keys"))
 // The server's reply is nested: pending holds the review, warnings sit beside it.

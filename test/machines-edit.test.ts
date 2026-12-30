@@ -143,7 +143,21 @@ check("an Authorization header from a cred template is fine", codeOf(run("provid
 check("the masked marker in a value is refused", codeOf(run("provider.put", "p2", { create: { exec: ["[masked]"] } })) === "literal-secret")
 check("a literal already in the providers blocks another provider write", codeOf(run("provider.put", "p2", { create: { exec: ["x"] } }, { global: { providers: { p1: { destroy: { http: { url: "u", headers: { Authorization: "Bearer zzz9" } } } } }, environments: {}, credMachines: {} } })) === "literal-secret")
 check("removing a provider a recorded machine uses is in-use", codeOf(run("provider.remove", "p1", undefined, { recorded: ["m1"] })) === "in-use")
-check("removing a provider an environment names is unknown-provider", codeOf(run("provider.remove", "p1")) === "unknown-provider")
+check("removing a provider an environment names is in-use, reason provider-named", at(run("provider.remove", "p1")) === "in-use:provider-named:[]" && (run("provider.remove", "p1") as any).subject === "m1", run("provider.remove", "p1"))
+check("removing a provider a recorded machine runs on is in-use, reason provider-recorded", (() => {
+  const result: any = run("provider.remove", "p1", undefined, { recorded: ["m2"] })
+  return at(result) === "in-use:provider-recorded:[]" && result.subject === "m2"
+})())
+check("removing a recorded machine's environment is in-use, reason machine-recorded", (() => {
+  const result: any = run("environment.remove", "m2", undefined, { recorded: ["m2"] })
+  return at(result) === "in-use:machine-recorded:[]" && result.subject === "m2"
+})())
+check("changing a recorded machine's provider is in-use at the provider field", at(run("environment.put", "m2", { provider: "p9" }, { recorded: ["m2"], effective: { providers: { p1: provider, p9: provider }, environments, credMachines: {} } })) === 'in-use:in-use:["provider"]')
+check("an environment name that is not a short token is left out of provider-named", (() => {
+  const odd = { providers: { p1: provider }, environments: { "env with spaces and more": { provider: "p1" } }, credMachines: {} }
+  const result: any = run("provider.remove", "p1", undefined, { global: odd, effective: odd })
+  return at(result) === "in-use:provider-named:[]" && result.subject === undefined
+})())
 check("removing a provider that is not in the global config is invalid", codeOf(run("provider.remove", "nope")) === "invalid")
 check("an environment naming a missing provider is unknown-provider", codeOf(run("environment.put", "m3", { provider: "nope" })) === "unknown-provider")
 check("an environment name failing the pattern is invalid", codeOf(run("environment.put", "M3", { provider: "p1" })) === "invalid")

@@ -68,10 +68,13 @@ export const REASON_CODES = [
   "unknown-provider",
   "unknown-var",
   "in-use",
+  "provider-recorded",
+  "provider-named",
+  "machine-recorded",
 ] as const
 
 /** Reasons whose text names the subject; each has a `reason.<code>.none` text for a refusal that leaves the subject out. */
-export const SUBJECT_REASONS = ["template-root", "locked", "unknown-provider", "unknown-var"] as const
+export const SUBJECT_REASONS = ["template-root", "locked", "unknown-provider", "unknown-var", "provider-recorded", "provider-named", "machine-recorded"] as const
 
 /** Warnings the stage reply may carry next to a review (they do not stop it). */
 export const WARNING_CODES = ["cred-missing", "store-locked", "unknown-machine", "var-unbound", "wildcard", "door-fixed-name"] as const
@@ -91,6 +94,7 @@ export const PROBLEM_CODES = [
   "log-template",
   "provider-missing",
   "provider-in-use",
+  "provider-named",
   "machine-recorded",
   "provider-changed-recorded",
   "providers-locked",
@@ -576,11 +580,14 @@ export function environmentProblems(
   return out
 }
 
-/** Removing a provider: refused while a recorded machine uses it. */
+/**
+ * Removing a provider: refused while a recorded machine uses it, or while a machine's setup still names it (the server
+ * refuses both, core/machines-edit.ts provider.remove: provider-recorded, provider-named).
+ */
 export function removeProviderProblems(name: string, ctx: { environments: readonly { name: string; provider: string }[]; recorded: readonly string[] }): Problem[] {
   return ctx.environments
-    .filter((env) => env.provider === name && ctx.recorded.includes(env.name))
-    .map((env) => ({ code: "provider-in-use" as const, subject: env.name }))
+    .filter((env) => env.provider === name)
+    .map((env) => ({ code: ctx.recorded.includes(env.name) ? ("provider-in-use" as const) : ("provider-named" as const), subject: env.name }))
 }
 
 /** Removing an environment: refused while its machine is recorded. */
