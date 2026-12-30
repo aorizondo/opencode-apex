@@ -19,14 +19,17 @@
 
 import { compareVersions } from "./compat.js"
 
-/** The apex module whose work makes an "off" flag redundant. A flag with a module is turned off only while that module really runs. */
-export type FlagModule = "plan" | "compaction" | "memory" | "credInject" | "swarm"
+/**
+ * The apex module a flag belongs to. A `value: false` flag is turned off only while that module really runs (its work makes the flag
+ * redundant). A `value: true` flag is wanted only while the module runs: `machines`, the one flag apex turns on by itself (2.5.1).
+ */
+export type FlagModule = "plan" | "compaction" | "memory" | "credInject" | "swarm" | "machines"
 
 export interface HostFlagRule {
   readonly name: string
   readonly value: boolean
   readonly reason: { readonly en: string; readonly es: string }
-  /** Module that does the same work (only for `value: false`). */
+  /** The module the flag belongs to (see FlagModule). */
   readonly module?: FlagModule
   /** First OpenCode release whose registry has the flag. */
   readonly since: string
@@ -58,7 +61,7 @@ export const HOST_FLAG_RULES: readonly HostFlagRule[] = [
   { name: "browser_stream_tunnel", value: true, since: "2.4.3", lastSeen: "latest", reason: { en: "Streams the remote browser over one connection: smoother", es: "Transmite el navegador remoto por una sola conexión: más fluido" } },
   { name: "rich_media", value: true, since: "2.4.6", lastSeen: "latest", reason: { en: "Plays videos inline in the terminal app and lets you attach them", es: "Reproduce vídeos en la terminal y permite adjuntarlos" } },
   { name: "sidebar_multi_select", value: true, since: "2.6.0", lastSeen: "latest", reason: { en: "Select several sessions or tabs in the sidebar and act on them together", es: "Selecciona varias sesiones o pestañas en la barra lateral y actúa sobre todas a la vez" } },
-  { name: "machines", value: true, since: "2.4.0", lastSeen: "latest", reason: { en: "Lets a path name another machine, as in gpu:/work/file", es: "Permite que una ruta nombre otra máquina, como gpu:/work/archivo" } },
+  { name: "machines", value: true, since: "2.4.0", lastSeen: "latest", module: "machines", reason: { en: "Lets a path name another machine, as in gpu:/work/file", es: "Permite que una ruta nombre otra máquina, como gpu:/work/archivo" } },
   { name: "no_project", value: true, since: "2.6.0", lastSeen: "2.6.7", reason: { en: "Start Desktop sessions without choosing a project", es: "Permite iniciar sesiones en Desktop sin elegir un proyecto" } },
   // Only for people who use Bifrost. Apex cannot tell reliably (the sign-in lives in OpenCode's own store), so it never proposes it.
   { name: "bifrost", value: true, since: "2.6.0", lastSeen: "latest", needs: "bifrost", reason: { en: "Offers Bifrost as a provider and lists the models of your key", es: "Ofrece Bifrost como proveedor y lista los modelos de tu clave" } },

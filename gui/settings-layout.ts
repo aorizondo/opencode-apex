@@ -142,7 +142,7 @@ export const OLD_KEYS: Readonly<Record<string, string>> = {
 export const isRetired = (path: string): boolean => RETIRED.has(path) || path.startsWith("browser.") || (path.startsWith("extras.credentialUse.") && !(path in OLD_KEYS))
 
 /** What a module does when its key is not set (index.ts: `modules.x ?? default`). */
-export const MODULE_DEFAULT_ON: ReadonlySet<string> = new Set(["redact", "cred", "extras", "swarm", "plan", "events", "advisor", "guard", "tempAccess", "endpoints", "agentRequest", "idleCompact", "ui"])
+export const MODULE_DEFAULT_ON: ReadonlySet<string> = new Set(["redact", "cred", "extras", "swarm", "plan", "events", "advisor", "guard", "tempAccess", "endpoints", "agentRequest", "idleCompact", "ui", "machines"])
 
 /** Model keys of the helper agents: pick from the models OpenCode lists, or type `providerID/modelID`, `tier:fast` or a comma-separated fallback list. */
 export const CHAT_MODEL_KEYS: ReadonlySet<string> = new Set([

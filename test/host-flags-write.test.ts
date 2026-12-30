@@ -10,7 +10,7 @@ const APEX = new URL("..", import.meta.url).pathname.replace(/\/$/, "")
 const { createHostFlags, planFlagEdit } = await import(`${APEX}/core/host-flags.ts`)
 const { renderResult, renderView } = await import(`${APEX}/host-flags.ts`)
 
-const everyModule = { plan: true, compaction: true, memory: true, credInject: true, swarm: true }
+const everyModule = { plan: true, compaction: true, memory: true, credInject: true, swarm: true, machines: true }
 if (process.argv[2] === "racer") {
   // One of the two OpenCode processes of the race below: both apply at the same instant.
   const [globalDir, stateFile, at] = process.argv.slice(3) as [string, string, string]
@@ -190,9 +190,9 @@ const json = (s: string) => JSON.parse(s.replace(/\/\/.*$/gm, "").replace(/,(\s*
   const v = await t.service.view()
   check("the table says so", v.lines.some((l: any) => l.name === "media_blob" && l.status === "undone") && renderView(v, "manage").includes("you undid"))
   const mine = await t.service.apply()
-  check("the person's own apply sets them again", mine.written && mine.changes.length === first.changes.length, mine)
+  check("the person's own apply sets them again (machines too: 2.5.1, the person asks for every flag)", mine.written && mine.changes.length === first.changes.length + 1 && mine.changes.some((c: any) => c.name === "machines"), mine)
   const st = await t.service.readState()
-  check("and from then on they are apex's as before", (st.undone ?? []).length === 0 && (await t.service.apply({ automatic: true })).code === "nothing" && Object.keys(st.flags).length === first.changes.length)
+  check("and from then on they are apex's as before", (st.undone ?? []).length === 0 && (await t.service.apply({ automatic: true })).code === "nothing" && Object.keys(st.flags).length === first.changes.length + 1)
 }
 {
   // F4: OpenCode reads the block of the last file that has one, alone. What the other says does not count.

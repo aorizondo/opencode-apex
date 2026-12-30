@@ -1,6 +1,6 @@
 # OpenCode flags
 
-OpenCode has experimental flags (`experimental.*` in `opencode.json`). Some do work apex already does better, so they should be off; others add something useful that apex does not do. Apex can show you the difference, or set them for you. It is **off by default**.
+OpenCode has experimental flags (`experimental.*` in `opencode.json`). Some do work apex already does better, so they should be off; others add something useful that apex does not do. Apex can show you the difference, or set them for you. It is **off by default**, with one exception: the `machines` flag, which apex writes itself while the machines module is on ([the exception](#the-one-exception-machines)).
 
 ## Turn it on or off
 
@@ -8,13 +8,30 @@ OpenCode has experimental flags (`experimental.*` in `opencode.json`). Some do w
 
 | Mode | What happens |
 | --- | --- |
-| `off` (default) | Nothing is read or written. Same as before 2.4.42. `/apex-flags` only says the mode is off. |
+| `off` (default) | No flag is read or written, except `machines` ([the exception](#the-one-exception-machines)). `/apex-flags view` and `/apex-flags undo` still work; `apply` only says the mode is off. |
 | `suggest` | Apex tells you once when a session goes idle that some flags could be set. It writes only when you run `/apex-flags apply`. |
 | `manage` | Apex writes by itself when no session is working, at most one attempt every 10 minutes. |
 
 The general [`autonomy`](AUTONOMY.md) never changes this mode: it writes your config file, so it needs its own key.
 
 With `modules.ui` on, the key is on the settings page (group **Permissions and safety**).
+
+## The one exception: machines
+
+`machines` is the only flag apex writes whatever `hostFlags.mode` says. Apex writes `experimental.machines: true` into the global OpenCode config when all of these hold:
+
+- the machines module is on (`modules.machines`, on by default);
+- `OPENCODE_FLAGS` does not name `machines`, `-machines` or `all`;
+- no config document (global, project, or any layer OpenCode reports) sets `experimental.machines`, and none sets `all_flags: true`;
+- the OpenCode version is known and at least 2.7.0 (apex's minimum), and the flag exists in it (the table below says from which release each flag exists);
+- the environment variable `CI` is not set, whatever its value (`CI=false` blocks the write too);
+- you did not undo it with `/apex-flags undo`, and you did not delete the key apex wrote.
+
+It writes once per OpenCode process, when no session is working, through the same safe writer as the other flags (a backup next to the file, comments kept). The key is recorded in the state file, so `/apex-flags undo` removes exactly that key, and after an undo apex never writes it again. Turning the module off removes apex's key at the next idle moment; a key you wrote is never touched. `/apex-flags apply` also sets it, when you run it. If the file cannot be written, apex says once which key to add by hand and does not retry in that process.
+
+Apex refuses the write, and creates nothing, when the global `opencode.json` is missing or read-only, or when OpenCode loads its config from another file (the host reports its config paths). A symlinked `opencode.json` is written through its link.
+
+When apex wrote it, apex tells you once: the file, the key, how to undo it (`/apex-flags undo`, or `modules.machines: false`), that apex's own machine tools appear within a few seconds, once OpenCode has reloaded its config, and that OpenCode's own machine tools and `cd` appear after you restart OpenCode.
 
 ## Commands
 

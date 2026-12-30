@@ -1,6 +1,6 @@
 # Remote machines (experimental)
 
-> Experimental, off by default, and **unofficial**: apex's worker and door are not made or supported by OpenCode. They work with
+> Experimental, on by default, and **unofficial**: apex's worker and door are not made or supported by OpenCode. They work with
 > OpenCode's experimental `machines` flag, which may change. Everything was tested on localhost against a simulated host; no real
 > cloud, ssh host or public tunnel has been tested yet.
 
@@ -39,14 +39,17 @@ destroy), the door, and the CLI and tools that drive them.
 
 ## Turn it on or off
 
-It needs **three** switches:
+**2.5.1 reverses the 2.5.0 default** (decided 2026-12-28): the module is on by default now. Versions up to 2.5.0 cannot undo the key apex writes, so before you downgrade run `/apex-flags undo` (it works in every mode).
 
-1. apex's module, in your **global** or personal apex config: `{ "modules": { "machines": true } }` (or the settings page, *Remote machines*).
-2. OpenCode's flag, either `OPENCODE_FLAGS=machines` in the environment of the OpenCode server, or `experimental.machines: true` in
-   your OpenCode config. apex reads the flag with the same rules OpenCode does (see [HOST-FLAGS.md](HOST-FLAGS.md)).
+It needs **two** switches, and the door a third:
+
+1. apex's module, in your **global** or personal apex config. It is on by default. To turn it off: `{ "modules": { "machines": false } }` (or the settings page, *Remote machines*).
+2. OpenCode's flag. apex turns it on for you: when the module is on and nothing else sets `machines` (no `OPENCODE_FLAGS` entry, no `experimental.machines` in any config, no `all_flags: true`, and `CI` is not set to any value, not even `false`), apex writes `experimental.machines: true` to your global OpenCode config, once, when no session is working. apex's own machine tools appear without a restart; OpenCode's own machine tools and its `cd` tool appear after the next OpenCode restart. The full rules are in [HOST-FLAGS.md](HOST-FLAGS.md#the-one-exception-machines). To set the flag yourself instead, use `OPENCODE_FLAGS=machines` in the environment of the OpenCode server, or `experimental.machines: true` in your OpenCode config.
 3. For the door only: `machines.door.enabled: true` in the same global config. Nothing else turns it on. With it on, the plugin starts the door when it loads, and the daemon brings back a door that was running when it restarts.
 
-With only the first switch on, no tool is registered and you get one notice saying how to turn the flag on. With both on and no
+apex never creates a missing global `opencode.json`. Someone who lists apex only in a project file gets no automatic write, and the person sees the flag-off notice.
+
+When the module is on but the flag is refused (you or the environment decided it is off, or apex cannot write the file), no tool is registered and you get one notice saying how to turn the flag on. With both on and no
 `machines` block, the tools exist: `apex_machine_list` answers with the path it looked for and where the example is.
 
 ## First steps
@@ -497,14 +500,13 @@ Any other `--server` gets only `OPENCODE_SERVER_PASSWORD`, when it is set, and t
 ## What has been tested
 
 Everything ran on localhost against a private OpenCode 2.7.0 with simulated hosts, in 18 scenarios (`scripts/machines-e2e.ts`).
-No real cloud provider, ssh host, public tunnel or non-Linux system has been run. The module is experimental, off by default, and
-needs OpenCode's `machines` flag.
+No real cloud provider, ssh host, public tunnel or non-Linux system has been run. The module is experimental, on by default, and needs OpenCode's `machines` flag (apex writes it when nothing else sets it: see [Turn it on or off](#turn-it-on-or-off)).
 
 ## Options
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `modules.machines` | off | The module: tools, notice, prompt line, skill |
+| `modules.machines` | on | The module: tools, notice, prompt line, skill; with it on apex writes OpenCode's `machines` flag when nothing else sets it |
 | `machines` | empty | The block described in [Configuration](#configuration) |
 | `machines.door.enabled` | off | The door starts with the plugin, and the agent may start it |
 | `machines.door.host`, `port`, `publicUrl` | `127.0.0.1`, a system port, the tunnel | Where the door listens and where hosts reach it |
@@ -528,5 +530,5 @@ See [CONFIG.md](CONFIG.md).
 - OpenCode's `machines` flag is experimental and may change or go away.
 - The tool context signal stops the wait for `up`, not the operation (see [Abort](#abort)).
 - Not verified: that a call made from Code Mode carries the session a window shows; the destroy question relies on it.
-- The flag is asked in the background when OpenCode starts, again for about a minute while it answers "unknown". If it turns on within that minute, the tools appear without a restart. If it is off, you get one notice. Turning it on after that needs a restart of OpenCode.
+- The flag is asked in the background when OpenCode starts, again for about a minute while it answers "unknown". If it turns on within that minute, the tools appear without a restart. When apex writes the flag, it asks again: apex's own machine tools appear within a few seconds, once OpenCode has reloaded its config; OpenCode's own machine tools and `cd` appear after you restart OpenCode. If it is off and apex may not write it, you get one notice. Turning it on by hand after that needs a restart of OpenCode, and OpenCode's own `cd` tool and machine paths need a restart in any case.
 - The example file is a starting point, not a tested provider; its commands and URLs are placeholders.

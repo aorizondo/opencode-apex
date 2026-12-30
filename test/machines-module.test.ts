@@ -199,9 +199,9 @@ console.log("Defaults and keys")
   const on = moduleStates(apexConfigSchema.parse({ modules: { machines: true } })).machines
   const off = moduleStates(apexConfigSchema.parse({})).machines
   check("apex_stats (moduleStates) shows the module: configured on, effective on", on.configured === true && on.effective === true, on)
-  check("apex_stats shows it off by default", off.configured === false && off.effective === false, off)
+  check("apex_stats shows it on by default (2.5.1)", off.configured === true && off.effective === true, off)
   const cfg = apexConfigSchema.parse({})
-  check("modules.machines is off by default", cfg.modules.machines === undefined && MODULE_DEFAULTS.machines === false)
+  check("modules.machines is on by default (2.5.1)", cfg.modules.machines === undefined && MODULE_DEFAULTS.machines === true)
   check("machines.confirmDestroy defaults to true", cfg.machines.confirmDestroy === true)
   check("machines.configFile defaults to empty", cfg.machines.configFile === "")
   check("modules.machines is sensitive", isSensitiveConfigPath("modules.machines"))

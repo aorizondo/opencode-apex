@@ -5,7 +5,7 @@ description: Bring up, suspend, update and destroy the experimental remote machi
 
 # Remote machines (experimental)
 
-Machines are experimental, unofficial and off by default. They need `modules.machines` on, OpenCode's `machines` flag (`OPENCODE_FLAGS=machines`), and a `machines` block in the person's global apex config. If the tools are missing, one of these is off: say which and stop. Do not work around it.
+Machines are experimental, unofficial and on by default. They need `modules.machines` on, OpenCode's `machines` flag (apex writes it when nothing else sets it; `OPENCODE_FLAGS=machines` also works), and a `machines` block in the person's global apex config. If the tools are missing, one of these is off: say which and stop. Do not work around it.
 
 ## The six tools
 
