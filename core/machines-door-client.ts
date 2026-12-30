@@ -67,7 +67,18 @@ export interface DoorView {
   readonly lastError: string | null
 }
 
-export class DoorClientError extends Error {}
+/** A door error. `code` `locked`: the token's credentials store is locked or absent (the panel answers `locked`); `other` otherwise. */
+export class DoorClientError extends Error {
+  readonly code: "locked" | "other"
+  /** The daemon's HTTP status when the error came from the daemon (a 4xx: 404 when it does not know the route). */
+  readonly status?: number
+
+  constructor(message: string, code: "locked" | "other" = "other", status?: number) {
+    super(message)
+    this.code = code
+    this.status = status
+  }
+}
 
 const RESTART_NOTE = "the door lives in the apex daemon: if it restarted, the door comes back on its own when it was on"
 
@@ -80,7 +91,7 @@ const LOCKED = "the door's token is kept in the credentials store, which is lock
  */
 export function credentialsDoorStore(file: CredFile | null): DoorTokenStore {
   const need = (): CredFile => {
-    if (!file) throw new DoorClientError(LOCKED)
+    if (!file) throw new DoorClientError(LOCKED, "locked")
     return file
   }
   return {
@@ -89,7 +100,7 @@ export function credentialsDoorStore(file: CredFile | null): DoorTokenStore {
       try {
         return await credentials.read((kdbx) => kdbx.get(DOOR_SECRET)?.password || undefined)
       } catch {
-        throw new DoorClientError(LOCKED)
+        throw new DoorClientError(LOCKED, "locked")
       }
     },
     async write(value) {
@@ -108,7 +119,7 @@ export function credentialsDoorStore(file: CredFile | null): DoorTokenStore {
           })
         })
       } catch {
-        throw new DoorClientError(LOCKED)
+        throw new DoorClientError(LOCKED, "locked")
       }
     },
   }
@@ -131,7 +142,7 @@ async function call<T>(options: DoorClientOptions, method: string, path: string,
     return await daemon.request<T>(method, path, body)
   } catch (error) {
     // A 4xx of the daemon carries a message without any secret value: it is passed on as it is.
-    if (error instanceof DaemonError && error.status !== undefined && error.status < 500) throw new DoorClientError(error.message)
+    if (error instanceof DaemonError && error.status !== undefined && error.status < 500) throw new DoorClientError(error.message, "other", error.status)
     const reason = error instanceof DaemonError ? error.message : "apex daemon unreachable"
     throw new DoorClientError(`${reason}; ${RESTART_NOTE}`)
   }
@@ -145,6 +156,8 @@ export async function doorStatus(options: DoorClientOptions): Promise<DoorView> 
   } catch (error) {
     if (error instanceof DoorClientError && /not running/.test(error.message))
       return { state: "daemon-down", port: null, route: null, restarts: 0, lastError: null }
+    // A daemon older than the plugin does not know the door's route: no door runs there.
+    if (error instanceof DoorClientError && error.status === 404) return { state: "stopped", port: null, route: null, restarts: 0, lastError: null }
     throw error
   }
 }

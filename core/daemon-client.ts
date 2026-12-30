@@ -121,8 +121,9 @@ export async function ensureDaemon(options: EnsureOptions): Promise<DaemonClient
   const paths = options.paths ?? daemonPaths()
   let info = readInfo(paths)
   let health = await healthy(info)
-  if (health && info && newerVersion(options.version, health.version)) {
-    // Plugin actualizado: el daemon viejo se cierra y arranca el nuevo.
+  // Plugin actualizado: el daemon viejo se cierra y arranca el nuevo, pero solo cuando esta llamada puede arrancarlo
+  // (spawn). Sin spawn (una lectura de estado), el daemon que corre sigue vivo: se devuelve su cliente.
+  if (health && info && options.spawn && newerVersion(options.version, health.version)) {
     await call(info, "POST", "/v1/shutdown", {}).catch(() => undefined)
     for (let i = 0; i < 50 && (await healthy(info)); i++) await sleep(100)
     health = null

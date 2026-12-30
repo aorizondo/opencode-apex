@@ -482,6 +482,8 @@ export default Plugin.define({
           version: VERSION,
           // Names that receive secrets (cred.env.machines): the door never hands them a join string (docs/MACHINES.md).
           secretNames: Object.keys(validatedConfig.cred?.env?.machines ?? {}),
+          // Variables each machine receives (machines.list `receives`): the same table the shell injection reads.
+          receives: () => validatedConfig.cred?.env?.machines ?? {},
           configDir: configDirectory(),
           confirmDestroy: validatedConfig.machines.confirmDestroy,
           flag: createHostFlag(ctx, "machines"),

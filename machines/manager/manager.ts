@@ -177,6 +177,10 @@ export interface Manager {
    * `refused` (409: the worker refuses), `offline` (503: offline or no answer), `not-found` (404), `server` (other).
    */
   updateWorker(name: string, options?: WorkerUpdateOptions): Promise<WorkerUpdate>
+  /** True while this state file has an operation running in this process (the `running` set). Optional: fakes may omit it. */
+  busy?(): boolean
+  /** The names in the state file: the machines that exist (not configured only). Reads the file now. Optional: fakes may omit it. */
+  recorded?(): string[]
 }
 
 export interface WorkerUpdateOptions {
@@ -798,6 +802,15 @@ class MachineManager implements Manager {
     if (status === 404) throw new MachinesError("not-found", `${name} is not known to the server`)
     if (status === 403) throw new MachinesError("server", `the OpenCode server refused: ${detail}. Machines are experimental: start it with OPENCODE_FLAGS=machines.`)
     throw new MachinesError("server", `the OpenCode server answered ${status} to the update of ${name}: ${detail}`)
+  }
+
+  busy(): boolean {
+    const prefix = `${this.stateFile()}\u0000`
+    return [...running].some((key) => key.startsWith(prefix))
+  }
+
+  recorded(): string[] {
+    return Object.keys(this.readState().environments)
   }
 
   async list(): Promise<EnvironmentRow[]> {

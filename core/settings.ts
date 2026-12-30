@@ -150,6 +150,10 @@ interface Pending {
   readonly renameAfter: string[]
   /** The person allowed creating a first apex entry. */
   readonly createEntry?: boolean
+  /** Set by the internal caller of set (set's second argument, core/machines-config-rpc.ts). Kept with the change, read by guards. */
+  readonly meta?: unknown
+  /** Per guarded path: the hash of its effective value when the change was staged (guards refuse a change whose base moved). */
+  readonly bases?: Readonly<Record<string, string>>
   readonly nonceHash: string
   readonly expiresAt: number
   attempts: number
@@ -163,6 +167,19 @@ const MAX_ATTEMPTS = 5
 function scopeOf(value: unknown): SettingsScope {
   return value === "project" ? "project" : value === "personal" ? "personal" : "global"
 }
+
+/** JSON with sorted keys: the same value gives the same text whatever the order its keys were written in. */
+function stableStringify(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`
+  if (value !== null && typeof value === "object") {
+    const record = value as Record<string, unknown>
+    return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${stableStringify(record[key])}`).join(",")}}`
+  }
+  return JSON.stringify(value) ?? "null"
+}
+
+/** The hash a guard compares: of a value's stable text. */
+const hashOf = (value: unknown): string => sha256(stableStringify(value))
 
 function truthy(value: string | undefined): boolean {
   return /^(1|true|yes|on)$/i.test(value ?? "")
@@ -413,10 +430,41 @@ function pruneShadowed(value: unknown, shadow: unknown, path: string[], skipped:
   return undefined
 }
 
+/** What a confirm guard sees of a pending change: its ID, scope and the changes (paths and values, server side only). */
+export interface ConfirmGuardRequest {
+  readonly id: string
+  readonly scope: SettingsScope
+  /** What the caller staged with the change (the internal argument of set: never read from the RPC input). */
+  readonly meta?: unknown
+  /**
+   * Per change: its value, the hash of its path when it was staged (undefined: the path had no guard then), and the hash
+   * now. Hashes are of the effective value, with sorted keys.
+   */
+  readonly changes: readonly { readonly path: string; readonly value: unknown; readonly base?: string; readonly current: string }[]
+}
+/**
+ * A guard's answer. A refusal carries a code and a message for the person (no values). `keep`: the pending change stays
+ * pending, so the person can confirm again (a busy machine); otherwise it is dropped and the view must stage again.
+ */
+export type ConfirmGuardAnswer = { readonly ok: true } | { readonly ok: false; readonly code: string; readonly message: string; readonly keep: boolean }
+export type ConfirmGuard = (pending: ConfirmGuardRequest) => Promise<ConfirmGuardAnswer>
+
 export interface SettingsService {
+  /**
+   * Registers a guard for pending changes that touch one of `paths`. `confirm` runs it after the nonce check and before the
+   * pending change is used; a refusal ends the confirm with its code. Returns the function that removes the guard.
+   */
+  addConfirmGuard(paths: readonly string[], guard: ConfirmGuard): () => void
   schema(): Promise<Record<string, unknown>>
   get(input: { scope?: SettingsScope }): Promise<Record<string, unknown>>
-  set(input: { scope?: SettingsScope; createEntry?: boolean; changes?: { path?: unknown; key?: unknown; value?: unknown }[] }): Promise<Record<string, unknown>>
+  /**
+   * `internal` is for server callers only (the second argument is never filled from the RPC: settings-rpc passes the input
+   * alone). Its `meta` is kept with a pending change and handed to the guards.
+   */
+  set(
+    input: { scope?: SettingsScope; createEntry?: boolean; changes?: { path?: unknown; key?: unknown; value?: unknown }[] },
+    internal?: { readonly meta?: unknown },
+  ): Promise<Record<string, unknown>>
   confirm(input: { pendingID?: unknown; nonce?: unknown }): Promise<Record<string, unknown>>
   cancel(input: { pendingID?: unknown }): Promise<Record<string, unknown>>
   migrate(input: { scope?: SettingsScope | "project-file"; createEntry?: boolean }): Promise<Record<string, unknown>>
@@ -455,6 +503,8 @@ export function createSettings(deps: SettingsDeps): SettingsService {
   const emit = deps.emit ?? (() => undefined)
   /** Pending IDs already applied (this process). */
   const consumed = new Set<string>()
+  /** Confirm guards (addConfirmGuard): each runs when a pending change touches one of its paths. */
+  const guards: { readonly paths: ReadonlySet<string>; readonly guard: ConfirmGuard }[] = []
   /** Pending IDs a confirm is working on: set before the first await, so two concurrent confirms cannot both pass. */
   const claimed = new Set<string>()
   const paths = apexConfigPaths({ projectDir: deps.projectDir, home: deps.home, configDir: deps.configDir, env })
@@ -724,6 +774,51 @@ export function createSettings(deps: SettingsDeps): SettingsService {
       if (pending.expiresAt <= current) delete state.pending[id]
     }
     await deps.storage.set(PENDING_KEY, state)
+  }
+
+  /** The first refusal of the guards that watch a path of this pending change, or undefined when none refuses. */
+  async function guardRefusal(pending: Pending): Promise<{ code: string; message: string; keep: boolean } | undefined> {
+    const touched = new Set(pending.changes.map((change) => change.path))
+    // Only the guards that watch one of this change's paths. No match: nothing is read, so an ordinary confirm is unchanged.
+    const matching = guards.filter(({ paths }) => [...touched].some((path) => paths.has(path)))
+    if (matching.length === 0) return undefined
+    let request: ConfirmGuardRequest
+    try {
+      // The state now, read once for the matching guards: what each path holds now, to compare with what it held when staged.
+      const all = await layers()
+      request = {
+        id: pending.id,
+        scope: pending.scope,
+        ...(pending.meta !== undefined ? { meta: pending.meta } : {}),
+        changes: pending.changes.map((change) => ({
+          path: change.path,
+          value: change.value,
+          ...(pending.bases?.[change.path] !== undefined ? { base: pending.bases[change.path] } : {}),
+          current: hashOf(effective(all, change.path, true)?.value),
+        })),
+      }
+    } catch {
+      return { code: "unavailable", message: "the current settings could not be read: the change stays pending", keep: true }
+    }
+    for (const { guard } of matching) {
+      let answer: ConfirmGuardAnswer
+      try {
+        answer = await guard(request)
+      } catch {
+        return { code: "unavailable", message: "the change could not be checked: it stays pending", keep: true }
+      }
+      if (!answer.ok) return { code: answer.code, message: answer.message, keep: answer.keep }
+    }
+    return undefined
+  }
+
+  /** The hash of each guarded path's effective value now: what a change staged here records as its base. Undefined when no guard watches its paths. */
+  async function baselinesOf(changes: PendingChange[]): Promise<Record<string, string> | undefined> {
+    const watched = new Set(guards.flatMap((item) => [...item.paths]))
+    const picked = changes.filter((change) => watched.has(change.path))
+    if (picked.length === 0) return undefined
+    const all = await layers()
+    return Object.fromEntries(picked.map((change) => [change.path, hashOf(effective(all, change.path, true)?.value)]))
   }
 
   /** Creates a pending change and returns the nonce, which the reply carries once and never again. */
@@ -997,7 +1092,7 @@ export function createSettings(deps: SettingsDeps): SettingsService {
       }
     },
 
-    async set(input) {
+    async set(input, internal) {
       const scope: SettingsScope = scopeOf(input?.scope)
       const list = Array.isArray(input?.changes) ? input.changes : []
       if (list.length === 0) return { error: "no changes", code: "empty" }
@@ -1051,7 +1146,15 @@ export function createSettings(deps: SettingsDeps): SettingsService {
       }
       let pending: Record<string, unknown> | null = null
       if (sensitive.length > 0) {
-        const created = await createPending({ scope, kind: "set", changes: sensitive, renameAfter: [], createEntry: input?.createEntry === true })
+        const created = await createPending({
+          scope,
+          kind: "set",
+          changes: sensitive,
+          renameAfter: [],
+          createEntry: input?.createEntry === true,
+          ...(internal?.meta !== undefined ? { meta: internal.meta } : {}),
+          bases: await baselinesOf(sensitive),
+        })
         pending = {
           pendingID: created.id,
           nonce: created.nonce,
@@ -1091,6 +1194,16 @@ export function createSettings(deps: SettingsDeps): SettingsService {
           await saveState(state)
           return { error: "wrong nonce", code: "nonce" }
         }
+        // Guards (addConfirmGuard) check the change against the state now. A refusal ends here: dropped unless it keeps it.
+        const refusal = await guardRefusal(pending)
+        if (refusal) {
+          if (!refusal.keep) {
+            const dropped = await loadState()
+            delete dropped.pending[id]
+            await saveState(dropped)
+          }
+          return { error: refusal.message, code: refusal.code, kept: refusal.keep }
+        }
         // The write is planned first: a plan that fails (conflict, unparsable file, refused target) leaves the pending
         // change in place, so the person can retry. Nothing is written here; the write runs after the reply.
         let write: { file: string; expectedHash: string; after: string } | null = null
@@ -1117,6 +1230,15 @@ export function createSettings(deps: SettingsDeps): SettingsService {
         return { status: "accepted", changed, applies: appliesTo(changed, pending.scope) }
       } finally {
         claimed.delete(id)
+      }
+    },
+
+    addConfirmGuard(paths, guard) {
+      const entry = { paths: new Set(paths), guard }
+      guards.push(entry)
+      return () => {
+        const at = guards.indexOf(entry)
+        if (at >= 0) guards.splice(at, 1)
       }
     },
 

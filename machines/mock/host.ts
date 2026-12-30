@@ -22,6 +22,15 @@ export const mockRoot = () => {
   return path.resolve(root)
 }
 
+/** APEX_MOCK_SLOW=name=ms,...: how long `connect` of that host waits first (the preview's slow `up`). Unset: no wait. */
+const slowMs = (name: string | undefined): number => {
+  for (const part of (process.env.APEX_MOCK_SLOW ?? "").split(",")) {
+    const [slow, ms] = part.split("=")
+    if (name !== undefined && slow === name && Number(ms) > 0) return Number(ms)
+  }
+  return 0
+}
+
 const paths = (name: string) => {
   if (!NAME.test(name)) throw new Error(`${JSON.stringify(name)} is not a host name`)
   const dir = path.join(mockRoot(), name)
@@ -119,6 +128,8 @@ if (import.meta.main) {
   // A provider step passes the join string on stdin (or nothing); an empty stdin is no join string.
   const joinString = command === "create" || command === "connect" ? (await Bun.stdin.text()).trim() || undefined : undefined
   const idle = process.env.APEX_MACHINE_VAR_IDLE_EXIT ? Number(process.env.APEX_MACHINE_VAR_IDLE_EXIT) : undefined
+  // The slow `up` of the preview: the power-on waits, so the panel shows busy meanwhile.
+  if (command === "connect" && slowMs(name)) await new Promise((done) => setTimeout(done, slowMs(name)))
   try {
     if (!name) throw new Error("usage: host.ts <create|connect|suspend|destroy> <name>")
     if (command === "create") process.stdout.write(JSON.stringify(create(name, joinString)) + "\n")

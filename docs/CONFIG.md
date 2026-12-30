@@ -1347,6 +1347,6 @@ The `browser` module is deprecated as a whole and still works ([BROWSER.md](BROW
 | `modules.tempAccess` | on | boolean | Global | Lets agents use OpenCode's temporary folder without asking. |
 | `modules.endpoints` | on | boolean | Global | Lets agents publish local ports and webhook addresses on public Internet URLs (through OpenTunnel), using a background helper process. |
 | `modules.automations` | off | boolean | Global | Off by default since 2.5. Lets apex events trigger OpenCode automations and shows the plan and workbench views in the chat. |
-| `modules.machines` | off | boolean | Global | Experimental, off by default. Lets agents list, start, suspend and destroy remote machines set up under machines. Also needs OpenCode's machines flag. |
+| `modules.machines` | off | boolean | Global | Experimental. Lets agents list, start, suspend and destroy remote machines set up under machines. Also needs OpenCode's machines flag. |
 
 <!-- all-settings:end -->
