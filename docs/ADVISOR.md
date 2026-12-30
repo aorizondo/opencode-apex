@@ -39,7 +39,7 @@ prompt. `/advisor-stats` shows what it decided.
 | `advisor.decisive` | `true` | `true`: the advisor's allow or deny replaces the effect, and a deny blocks the call. `false`: you still get the prompt, with `⚖ apex.advisor: <decision> — <reason>` added. |
 | `advisor.evaluate` | `"ask-only"` | `all` also judges calls that were already allowed. Much slower: every tool call waits for a model. |
 | `advisor.timeoutMs` | `45000` (`10000` with `swarm.safeDefaults` off) | How long to wait for an answer before you get the normal prompt. |
-| `advisor.actions` | `shell, execute, write, edit, external_directory` (all tools with `swarm.safeDefaults` off) | Tool names the advisor judges; `*` stands for any run of characters, so `browse_*` covers every browse tool. Others stay as OpenCode decided. |
+| `advisor.actions` | `shell, execute, write, edit, external_directory` (all tools with `swarm.safeDefaults` off) | Tool names the advisor judges; `*` stands for any run of characters, so `browse_*` covers every browse tool. Others stay as OpenCode decided. Since 2.5.1 an entry with a `*` in it is a pattern, also one written before as a literal name. |
 | `advisor.conversationContext` / `conversationMessages` | `true` / `5` (`4` with `swarm.safeDefaults` off) | Include your last chat messages. See [below](#permission-granted-in-plain-chat). |
 | `advisor.processContext` | `true` | Describe the processes a `kill` would hit (Linux). |
 | `advisor.failover.*` | 3 failures, 10 minutes | Circuit breaker. See [Model choice and failover](#model-choice-and-failover). |
@@ -182,9 +182,9 @@ quota blocks: none
 
 When OpenCode shows a permission request and it goes away by itself, apex's record says how it ended. Every request the
 host publishes (the ones still at `ask` after apex's hooks) gets one line in `<state>/opencode/permission-record.jsonl`
-(`<state>` is `$XDG_STATE_HOME`, by default `~/.local/state`, next to `apex-stats.json`). The file keeps the last 2,000
-lines. It holds names and numbers only: never the command, the path, the message or the session title. It is on whenever
-`modules.grants` is.
+(`<state>` is `$XDG_STATE_HOME`, by default `~/.local/state`, next to `apex-stats.json`). Each ended request appends a
+line; the file keeps about the last 2,000. It holds names and numbers only: never the command, the path, the message, the
+session title or an id. It is on whenever `modules.grants` is.
 
 ```text
 {"at":1798531200000,"action":"browse_click","kind":"root","required":false,"reason":"filtered-action","end":"once","ms":212}
@@ -193,23 +193,31 @@ lines. It holds names and numbers only: never the command, the path, the message
 | Field | Meaning |
 | --- | --- |
 | `at` | When it was asked (milliseconds since 1970). |
-| `action` | The tool or permission name. |
-| `kind` | `root`, `child` (a subagent), `helper` (apex's advisor, librarian or call sessions), `unknown` (could not be read). |
+| `action` | The tool or permission name. A name with other characters is written as `(other)`. |
+| `kind` | `root`, `child` (a subagent), `helper` (apex's advisor, librarian or call sessions), `unknown` (could not be read within 3 s). |
 | `required` | OpenCode marked it as required by a managed policy. |
-| `reason` | Why apex left it at `ask`: `safe-default` (`swarm.safeDefaults` raised it), `filtered-action` (not in `advisor.actions`), `collision`, `breaker`, `muted`, `timeout` (no advisor decision: timeout or error), `not-decisive` (`advisor.decisive: false`), or `none` (apex had no opinion: OpenCode's own rules asked). |
-| `end` | `once`, `always`, `reject`, or `gone`: it went away with no reply. |
+| `reason` | Why apex left it at `ask`: `safe-default` (`swarm.safeDefaults` raised it), `filtered-action` (not in `advisor.actions`), `collision`, `breaker`, `muted`, `timeout` (no advisor decision: timeout or error), `not-decisive` (`advisor.decisive: false`), or `none`. |
+| `end` | `once`, `always`, `reject`, or `gone`, which apex infers: the call or the turn ended and apex saw no reply. |
 | `ms` | From asked to the end. |
+| `replaces`, `goneMs` | Only on a correcting line: a reply arrived after apex had written `gone`. This line replaces that one (`goneMs` is its `ms`). |
+
+`none` means no note from apex reached the request. OpenCode's own rules may have asked, but so may the guard's rules, the
+swarm's role policy, or a note that was lost or went to the wrong request. For requests that do not come from a tool call,
+the reason is best effort: apex matches them by session, tool and resources.
 
 How to read it:
 
 - `once` in under about 1.5 s, again and again for the same action: a client is accepting requests by itself. A person
   takes longer.
-- `gone`: the tool stopped waiting, so OpenCode dropped the request without a reply (the call or the turn ended, or was
-  stopped). OpenCode sends no event for that: apex closes the request when the call's own end arrives, or when the session's
-  turn ends.
+- `gone` is inferred. OpenCode sends no event when it drops a request because the tool stopped waiting, so apex writes
+  `gone` when the call's own end arrives, or when the session's turn ends, and it has seen no reply. A Code Mode script in
+  the background is not closed by its call's end or by the turn's end. If a reply still comes, a correcting line follows,
+  and `apex_stats` counts that request once, under its real end.
 - What it cannot tell apart: which client replied (the TUI, the web app, the phone, a voice call), and a person's reply from
   the replies OpenCode sends by itself: `reject` to the other requests of the same message when one is rejected, `always` to
   requests a new "Allow always" rule now covers, and `reject` to every open request when it shuts down.
+- No line at all: the request was answered before it was published (a rule, a grant, the advisor), or it was never closed
+  (no reply for 24 hours, or more than 500 open at once), or the write failed.
 - `apex_stats` sums the file up: requests by how they ended, how many ended in under 1.5 s, and the actions most often among
   those.
 ## Permission granted in plain chat

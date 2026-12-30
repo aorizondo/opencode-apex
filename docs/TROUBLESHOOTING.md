@@ -137,9 +137,10 @@ Look at the last lines of `<state>/opencode/permission-record.jsonl`, or run `ap
 | What the line says | Cause | Fix |
 | --- | --- | --- |
 | `"end":"once"` and `"ms"` under about 1500, for the same `action` again and again | A client answers by itself (an auto-accept setting, an extension, another window) | Find the client that auto-accepts and turn that off. To have apex judge those requests instead, add the tool to `advisor.actions` (`browse_*` covers a whole family). |
-| `"end":"gone"` | The tool stopped waiting: its call or the turn ended or was stopped, and OpenCode dropped the request with no reply | Nothing apex can change: look at why the call or the turn stopped. |
+| `"end":"gone"` | Inferred: the call or the turn ended and apex saw no reply. Usually the tool stopped waiting and OpenCode dropped the request | Look at why the call or the turn stopped. If a reply came later, a line with `"replaces":"gone"` follows and gives the real end. |
 | `"reason":"filtered-action"` | The advisor does not judge this tool, so you were asked | Add it to `advisor.actions`, or empty the list to have every tool judged. |
-| No line at all | The request was answered before it was published (a rule, a grant or the advisor), or `modules.grants` is off | Nothing to do; `/advisor-stats` shows the advisor's decisions. |
+| `"reason":"none"` | No note from apex reached it: OpenCode's rules, the guard's rules or the swarm's role policy asked, or the note was lost | Check those rules for this tool. |
+| No line at all | Answered before it was published (a rule, a grant or the advisor), `modules.grants` is off, never closed (24 hours, or over 500 open), or the write failed | `/advisor-stats` shows the advisor's decisions. |
 ## A credential request does not show up
 
 The paths and the phone form are explained in [CRED.md](CRED.md#which-client-answers).

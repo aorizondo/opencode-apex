@@ -29,7 +29,7 @@ import { hiddenSessionModel, registerHiddenAgentAsks } from "./core/hidden-agent
 import { recordAdvisorGrant } from "./core/grants.js"
 import { markForcedAsk } from "./core/forced-ask.js"
 import { actionFilter as buildActionFilter } from "./core/advisor-actions.js"
-import { notePermissionReason } from "./core/permission-record.js"
+import { clearPermissionReason, notePermissionReason } from "./core/permission-record.js"
 import type { GrantsConfig, RecallConfig } from "./core/config.js"
 import { contentRelated, createContentCache, mergeRelated, CONTENT_TIMEOUT_MS } from "./core/related-content.js"
 import { createHostFlag } from "./core/host-flag.js"
@@ -1292,12 +1292,14 @@ export function register(
           e.effect = "deny"
           e.message = `⛔ apex.idle-compact: the summary copy answers in text only, not '${e.action}'`
           pluginLog("info", `[apex.idle-compact] summary copy ${e.sessionID}: denied ${e.action}`)
+          clearPermissionReason(e)
           return
         }
         if ((await memoryForkRoot(ctx, e.sessionID)) !== undefined && forkPermission(e.action, memoryPatterns) === "deny") {
           e.effect = "deny"
           e.message = `⛔ apex.memory: the memory copy may only use memory and read tools, not '${e.action}'`
           pluginLog("info", `[apex.memory] copia ${e.sessionID}: denegado ${e.action}`)
+          clearPermissionReason(e)
           return
         }
 
@@ -1312,9 +1314,14 @@ export function register(
         // Filtro de acciones; por defecto solo cuando el usuario no resolvió ("ask").
         if (!judges(e.action)) {
           if (e.effect === "ask") notePermissionReason(e, "filtered-action")
+          else clearPermissionReason(e)
           return
         }
-        if (!evaluateAll && e.effect !== "ask") return
+        if (!evaluateAll && e.effect !== "ask") {
+          // Allowed or denied before the advisor: never published, so a note an earlier hook left goes.
+          clearPermissionReason(e)
+          return
+        }
 
         const startedAt = Date.now()
         // Cortacircuitos abierto (LEARN fase 1, punto 3): el permiso llega a la persona al momento.
@@ -1368,7 +1375,8 @@ export function register(
         if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
           const before = e.effect
           applyDecision(e, cached.verdict, cached.reason, decisive)
-          if (!decisive && e.effect === "ask") notePermissionReason(e, "not-decisive")
+          if (e.effect !== "ask") clearPermissionReason(e)
+          else if (!decisive) notePermissionReason(e, "not-decisive")
           countDecided(before, e, true)
           await addAuditEntry(ctx.storage, {
             action: e.action,
@@ -1438,7 +1446,8 @@ export function register(
         recordAdvisorSuccess()
         const before = e.effect
         applyDecision(e, decision.decision, decision.reason ?? "", decisive)
-        if (!decisive && e.effect === "ask") notePermissionReason(e, "not-decisive")
+        if (e.effect !== "ask") clearPermissionReason(e)
+        else if (!decisive) notePermissionReason(e, "not-decisive")
         countDecided(before, e, false)
         // Un allow del advisor recién decidido (no de caché) puede recordarse como grant.
         if (grantsOptions && decision.decision === "allow" && e.effect === "allow") await recordAdvisorGrant(ctx, e, grantsOptions)

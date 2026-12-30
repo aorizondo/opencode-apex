@@ -870,34 +870,45 @@ async function sessionInfoFor(ctx: Plugin.Context, sessionID: string): Promise<S
   return info
 }
 
-const kindCache = new Map<string, SessionKind>()
+/** Known kinds; `unknown` only for UNKNOWN_KIND_MS, so a session that cannot be read is not asked again for each request. */
+const kindCache = new Map<string, { kind: SessionKind; until: number }>()
+/** Lookups in flight: parallel requests of one session share one `session.get`. */
+const kindLookups = new Map<string, Promise<SessionKind>>()
+const UNKNOWN_KIND_MS = 30_000
 
-/**
- * Kind of a session for the permission record: an apex helper (advisor, librarian, call), a child (has a parent) or a root.
- * One `session.get`, cached; `unknown` when it cannot be read.
- */
-async function sessionKindFor(ctx: Plugin.Context, sessionID: string): Promise<SessionKind> {
-  const known = kindCache.get(sessionID)
-  if (known) return known
-  let kind: SessionKind = "unknown"
+async function lookupSessionKind(ctx: Plugin.Context, sessionID: string): Promise<SessionKind> {
   try {
-    if (isAdvisorSession(sessionID)) kind = "helper"
-    else {
-      const raw = (await Effect.runPromise(ctx.session.get({ sessionID: sessionID as never }))) as
-        | { parentID?: unknown; metadata?: Record<string, unknown> }
-        | undefined
-      const meta = raw?.metadata
-      if (meta?.apexAdvisorFor !== undefined || meta?.apexLibrarian !== undefined || meta?.apexCall !== undefined) kind = "helper"
-      else if (typeof raw?.parentID === "string" && raw.parentID) kind = "child"
-      else if (raw) kind = "root"
-    }
+    if (isAdvisorSession(sessionID)) return "helper"
+    const raw = (await Effect.runPromise(ctx.session.get({ sessionID: sessionID as never }))) as
+      | { parentID?: unknown; metadata?: Record<string, unknown> }
+      | undefined
+    const meta = raw?.metadata
+    if (meta?.apexAdvisorFor !== undefined || meta?.apexLibrarian !== undefined || meta?.apexCall !== undefined) return "helper"
+    if (typeof raw?.parentID === "string" && raw.parentID) return "child"
+    return raw ? "root" : "unknown"
   } catch {
     return "unknown"
   }
-  if (kind === "unknown") return kind
-  if (kindCache.size >= 500) kindCache.clear()
-  kindCache.set(sessionID, kind)
-  return kind
+}
+
+/**
+ * Kind of a session for the permission record: an apex helper (advisor, librarian, call), a child (has a parent) or a root.
+ * One `session.get` per session, shared while in flight and cached; `unknown` when it cannot be read (cached briefly).
+ */
+export function sessionKindFor(ctx: Plugin.Context, sessionID: string, now: number = Date.now()): Promise<SessionKind> {
+  const known = kindCache.get(sessionID)
+  if (known && (known.kind !== "unknown" || now < known.until)) return Promise.resolve(known.kind)
+  const pending = kindLookups.get(sessionID)
+  if (pending) return pending
+  const lookup = lookupSessionKind(ctx, sessionID)
+    .then((kind) => {
+      if (kindCache.size >= 500) kindCache.clear()
+      kindCache.set(sessionID, { kind, until: Date.now() + UNKNOWN_KIND_MS })
+      return kind
+    })
+    .finally(() => kindLookups.delete(sessionID))
+  kindLookups.set(sessionID, lookup)
+  return lookup
 }
 
 /** Olvida la sesión movida: su proyecto o directorio pudo cambiar. */
