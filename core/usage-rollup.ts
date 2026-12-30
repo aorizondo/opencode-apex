@@ -19,11 +19,12 @@
 import { Database } from "bun:sqlite"
 import { existsSync, mkdirSync } from "node:fs"
 import { dirname } from "node:path"
-import { doneList } from "./metrics-stats.js"
+import { doneList, historyOf } from "./metrics-stats.js"
 import { mergeAttempts, readLedger, type BaselineLine } from "./metrics-ledger.js"
 import { classifyStepError, classifyToolState } from "./usage-errors.js"
 
-export const ROLLUP_VERSION = 2
+/** 3 (2.5.2): `attempt.judged`; an unjudged attempt is no longer stored as a failed first try. */
+export const ROLLUP_VERSION = 3
 export const HOUR_MS = 3_600_000
 /** A row not final after this long is counted as it stands. */
 export const SETTLE_MS = 30 * 60_000
@@ -130,7 +131,7 @@ CREATE TABLE IF NOT EXISTS tool_hist (
 );
 CREATE TABLE IF NOT EXISTS attempt (
   attempt_id TEXT PRIMARY KEY, child_session_id TEXT, at INTEGER NOT NULL, role TEXT, model TEXT, variant TEXT,
-  task_class TEXT, outcome TEXT, counted INTEGER NOT NULL, first_try INTEGER NOT NULL, minutes REAL
+  task_class TEXT, outcome TEXT, counted INTEGER NOT NULL, judged INTEGER NOT NULL, first_try INTEGER NOT NULL, minutes REAL
 );
 CREATE INDEX IF NOT EXISTS attempt_child ON attempt (child_session_id);
 CREATE TABLE IF NOT EXISTS pending (
@@ -463,16 +464,22 @@ function rollTools(src: Database, db: Database, dims: Map<string, Dim>, now: num
   }
 }
 
-/** Replaces the `attempt` table from the ledger. `counted` = the figures' rule (closed, classed, not before a baseline). */
+/**
+ * Replaces the `attempt` table from the ledger. `counted` = the figures' rule (closed, classed, not before a baseline).
+ * `judged` = somebody said whether it was a first try (METRICS.md §5); `first_try` is 1 only for a judged yes, so an
+ * unjudged attempt is neither a success nor a failure. The whole rule applies (`historyOf`: failed then delivered,
+ * `verified` false then true, legacy verdicts), and a flagged attempt (METRICS.md §7) is stored as not judged: its
+ * tokens and cost stay.
+ */
 function syncAttempts(db: Database, dims: Map<string, Dim>, ledgerDir: string, now: number, report: RollupReport): void {
   const lines = readLedger(ledgerDir)
   const views = mergeAttempts(lines)
   const baselines = lines.filter((line): line is BaselineLine => line.t === "baseline")
-  const done = new Map(doneList(views, baselines, now).map((d) => [d.attemptID, d] as const))
+  const done = new Map(doneList(views, baselines, now, undefined, historyOf(lines)).map((d) => [d.attemptID, d] as const))
   db.transaction(() => {
     db.run("DELETE FROM attempt")
     const insert = db.prepare(
-      "INSERT INTO attempt (attempt_id, child_session_id, at, role, model, variant, task_class, outcome, counted, first_try, minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO attempt (attempt_id, child_session_id, at, role, model, variant, task_class, outcome, counted, judged, first_try, minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     for (const view of views) {
       const d = done.get(view.attemptID)
@@ -489,20 +496,25 @@ function syncAttempts(db: Database, dims: Map<string, Dim>, ledgerDir: string, n
         model = parts.slice(1, -1).join("|")
         if (provider && model.startsWith(`${provider}/`)) model = model.slice(provider.length + 1)
       }
-      insert.run(view.attemptID, child, view.open.at, role, model, variant, view.open.taskClass ?? null, view.close?.outcome ?? null, d ? 1 : 0, d?.first ? 1 : 0, d?.minutes ?? null)
+      insert.run(view.attemptID, child, view.open.at, role, model, variant, view.open.taskClass ?? null, view.close?.outcome ?? null, d ? 1 : 0, d && d.first !== undefined ? 1 : 0, d?.first === true ? 1 : 0, d?.minutes ?? null)
       report.attempts++
       if (d) report.counted++
     }
   })()
 }
 
-/** Epoch ms of the last completed rollup of this DB, or null when there is none (no file, or never completed). */
+/**
+ * Epoch ms of the last completed rollup of this DB, or null when there is none (no file, never completed, or a
+ * rollup of another ROLLUP_VERSION: the next rollup then rebuilds it, so a query never reads an old layout).
+ */
 export function rolledAt(rollupDb: string): number | null {
   if (!existsSync(rollupDb)) return null
   let db: Database | null = null
   try {
     db = new Database(rollupDb, { readonly: true })
     db.run("PRAGMA busy_timeout = 5000")
+    const schema = db.query("SELECT value FROM meta WHERE key = 'schema'").get() as { value: string } | null
+    if (schema?.value !== String(ROLLUP_VERSION)) return null
     const row = db.query("SELECT value FROM meta WHERE key = 'rolled_at'").get() as { value: string } | null
     return row ? Number(row.value) : null
   } catch {

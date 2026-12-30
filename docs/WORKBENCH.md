@@ -69,7 +69,7 @@ The GUI needs a reload and approval of the plugin after an update (see [gui/READ
 
 ## Models, Tools, Failures
 
-- **Models**: per model and variant (grouped by task class or agent): first-try rate as `k of n` with its 95 % interval, step time, tokens and cost.
+- **Models**: per model and variant (grouped by task class or agent): first-try rate as `k of n` with its 95 % interval (attempts nobody judged are left out of both), step time, tokens and cost.
 - **Tools**: calls, errors and error rate per tool. Policy refusals (apex guard rejections) are counted apart from failures.
 - **Failures**: grouped by **instruction** (a hash of the instruction text, with the failure rate before and after its last change), by **agent** or by **tool**. A cluster whose rate fell after a change points at that change; a rise points at the change to check first.
 

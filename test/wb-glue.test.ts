@@ -419,6 +419,66 @@ async function main() {
     const classWide = scenario(0, 0, "classwide")
     check("same-period: a class-wide drop does not revert", regressed({ until: NOW + 7 * DAY, bar: 0.4 }, classWide) === false, classWide)
   }
+  {
+    // 2.5.2 review: the watch applies the whole first-try rule (history) and leaves flagged attempts out.
+    const g = fixture()
+    const row = (dir: string, id: string, o: { role?: string; closes?: string[]; planGen?: number }) => {
+      const at = NOW + DAY + Number(id.replace(/\D/g, "")) * 1000
+      const attemptID = `${id}:1:1`
+      appendLine(dir, { t: "open", v: 1, at, attemptID, rootID: id, stepID: 1, goalVersion: 1, attempt: 1, pid: 1, ...(o.planGen ? { planGen: o.planGen } : {}), taskClass: "bounded-edit", expectedMin: 20, size: "S", rationale: "", briefLen: 1 } as never)
+      appendLine(dir, { t: "link", v: 1, at: at + 1, attemptID, childSessionID: `c${id}`, role: o.role ?? "fixer", requestedModel: "p/m#high" } as never)
+      for (const [i, outcome] of (o.closes ?? ["delivered"]).entries())
+        appendLine(dir, { t: "close", v: 1, at: at + 2 + i, attemptID, outcome, actualModel: "p/m#high", wallMin: 10, blockedMin: 0, costUSD: 0.1 } as never)
+      appendLine(dir, { t: "note", v: 1, at: at + 5, attemptID, verified: true } as never)
+    }
+    const plain = join(g.root, "ledger-plain")
+    const retried = join(g.root, "ledger-failed-then-delivered")
+    const flaggedDir = join(g.root, "ledger-flagged")
+    for (const dir of [plain, retried, flaggedDir]) mkdirSync(dir, { recursive: true })
+    for (let i = 0; i < 20; i++) {
+      row(plain, `pl${i}`, {})
+      row(retried, `fd${i}`, { closes: ["failed", "delivered"] })
+    }
+    for (let i = 0; i < 30; i++) row(flaggedDir, `fl${i}`, i < 20 ? {} : { role: "explore" })
+    const watched = newProposal({ kind: "route", evidence: "fast", diff: "x", payload: { tier: "fast", order: ["p/m#high"], bar: 0.4 }, ceiling: "unattended", now: NOW })
+    const look = (dir: string) => routeObserver(new LedgerCache(dir), () => NOW + 2 * DAY)({ ...watched, appliedAt: NOW, watch: { until: NOW + 7 * DAY, bar: 0.4 } })
+    const a = look(plain)
+    const b = look(retried)
+    check("watch: failed then delivered is not first (history applied)", a?.n === 20 && b?.n === 20 && (b?.hi ?? 1) < (a?.hi ?? 0), { a, b })
+    const c = look(flaggedDir)
+    check("watch: flagged attempts are in neither k nor n (20 of 30 kept)", c?.n === 20, c)
+  }
+  {
+    // Unjudged attempts are outside the watch interval (METRICS.md §5): 20 judged not first try, 15 nobody judged.
+    const f = fixture()
+    const dir = join(f.root, "ledger-unjudged")
+    mkdirSync(dir, { recursive: true })
+    for (let i = 0; i < 35; i++) {
+      const attemptID = `uj${i}:1:1`
+      const at = NOW + DAY + i * 1000
+      appendLine(dir, { t: "open", v: 1, at, attemptID, rootID: `uj${i}`, stepID: 1, goalVersion: 1, attempt: 1, pid: 1, taskClass: "bounded-edit", expectedMin: 20, size: "S", rationale: "", briefLen: 1 } as never)
+      appendLine(dir, { t: "link", v: 1, at: at + 1, attemptID, childSessionID: `cuj${i}`, role: "fixer", requestedModel: "p/m#high" } as never)
+      appendLine(dir, { t: "close", v: 1, at: at + 2, attemptID, outcome: "delivered", actualModel: "p/m#high", wallMin: 10, blockedMin: 0, costUSD: 0.1 } as never)
+      if (i < 20) appendLine(dir, { t: "note", v: 1, at: at + 3, attemptID, verified: false } as never)
+    }
+    const observe = routeObserver(new LedgerCache(dir), () => NOW + 2 * DAY)
+    const watched = newProposal({ kind: "route", evidence: "fast", diff: "x", payload: { tier: "fast", order: ["p/m#high"], bar: 0.4 }, ceiling: "unattended", now: NOW })
+    const seen = observe({ ...watched, appliedAt: NOW, watch: { until: NOW + 7 * DAY, bar: 0.4 } })
+    check("watch: unjudged attempts are not in n (20 judged of 35 closed)", seen?.n === 20, seen)
+    // Only unjudged attempts after the apply: nothing to judge yet, so no interval.
+    const g = fixture()
+    const onlyUnjudged = join(g.root, "ledger-only-unjudged")
+    mkdirSync(onlyUnjudged, { recursive: true })
+    for (let i = 0; i < 20; i++) {
+      const attemptID = `ou${i}:1:1`
+      const at = NOW + DAY + i * 1000
+      appendLine(onlyUnjudged, { t: "open", v: 1, at, attemptID, rootID: `ou${i}`, stepID: 1, goalVersion: 1, attempt: 1, pid: 1, taskClass: "bounded-edit", expectedMin: 20, size: "S", rationale: "", briefLen: 1 } as never)
+      appendLine(onlyUnjudged, { t: "link", v: 1, at: at + 1, attemptID, childSessionID: `cou${i}`, role: "fixer", requestedModel: "p/m#high" } as never)
+      appendLine(onlyUnjudged, { t: "close", v: 1, at: at + 2, attemptID, outcome: "delivered", actualModel: "p/m#high", wallMin: 10, blockedMin: 0, costUSD: 0.1 } as never)
+    }
+    const none = routeObserver(new LedgerCache(onlyUnjudged), () => NOW + 2 * DAY)({ ...watched, appliedAt: NOW, watch: { until: NOW + 7 * DAY, bar: 0.4 } })
+    check("watch: 20 unjudged attempts give no interval (they never read as 0 of 20)", none === undefined, none)
+  }
 
   // --- 5. GUI sinks: maint.alert reaches the emitter; memory.updated too; teardown clears both ----------
   console.log("sinks")

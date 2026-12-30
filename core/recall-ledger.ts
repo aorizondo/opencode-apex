@@ -43,6 +43,12 @@ export interface RecallLine {
   semanticMs?: number
   /** Why the semantic query failed (`timeout`, `daemon-not-running`, ...). Absent on success. Eval counts these as failures. */
   semanticError?: string
+  /**
+   * First row written for the root after its recall state was created (`start`: a new root, or a new process that lost
+   * the state) or cleared by a compaction (`compaction`). Absent on every other row and on rows written before 2.5.2.
+   * It tells a repeated entry after a compaction (intended) from one after a restart (a duplicate).
+   */
+  reset?: "start" | "compaction"
 }
 
 /** `<stateDirectory>/apex/memory` (WORKBENCH §2). */

@@ -69,7 +69,9 @@ line of the same attempt.
 
 | Field | What it is | How it is captured |
 |---|---|---|
-| `attemptID` | `<rootID>:<stepID>:<attempt>` | plugin |
+| `attemptID` | `<rootID>:<stepID>:<n>`; `n` counts every open of the root's step, so ids stay unique across plans | plugin |
+| `planGen` | plan generation: the plan's `createdAt` (2.5.2). Absent on older rows (legacy) | plugin |
+| `attempt` | delegation number of the step within its plan generation (2.5.2; before, within the root) | plugin |
 | `rootID`, `stepID` | plan root and step (`plan.ts:45-64`) | plugin (`beforeDelegation`, `plan.ts:1365`) |
 | `goalVersion` | `PlanState.version` (`plan.ts:72`) | plugin |
 | `taskClass`, `risk` | class (§4) and risk | Build, on the `[step N]` line |
@@ -77,27 +79,31 @@ line of the same attempt.
 | `rationale` | one line, ≤ 120 characters | Build, on the `[step N]` line |
 | `reviews` | `stepID` reviewed, only if the class is `review` | Build, on the `[step N]` line |
 | `advice` | ID and confidence of the query (§8) | plugin |
-| `role` | chosen subagent | plugin (`execute.before` of `subagent`, `plan.ts:1365-1412`) |
-| `requestedModel`, `actualModel`, `variant` | requested and effective model | requested: config (`swarm.ts:374-378`); effective: child messages (§13) |
+| `role` | requested subagent on the open row (2.5.2, when the call names one); the child's own on the link row | plugin (`execute.before` of `subagent`; link at the child's start) |
+| `requestedModel`, `actualModel`, `variant` | requested and effective model | requested: the call's `model` on the open row (2.5.2, when named) and the child's model on the link row; effective: child messages (§13) |
 | `promptHash`, `briefTpl`, `briefLen`, `catalogFP` | panel segments (§2) | plugin and Build |
 | `propensity` | probability of the assignment if it was exploration (§7) | plugin |
 | `childSessionID` | linked child | plugin (`plan.ts:1446`) |
-| `startedAt`, `finishedAt`, `blockedMs` | step times (`plan.ts:60-62`, `timed`, `plan.ts:108-116`). `blockedMs` is new in F1 | plugin |
+| `startedAt`, `finishedAt`, `blockedMs` | step times (`plan.ts:60-62`, `timed`, `plan.ts:108-116`). `blockedMs` is new in F1. `wallMin` on the close row is this clock | plugin |
+| `memberMin` | the member's own minutes: from the link to the child's first report (2.5.2) | plugin (below) |
 | `busyMin`, `idleMin` | child execution time (`session.time.busy/idle`, `@opencode/schema/dist/session.d.ts:141-148`) | plugin (`session.get`) |
 | `turns` | assistant replies in the child | plugin |
 | `tokens`, `costUSD` | input, output, reasoning, cache and cost | plugin (`session.step.ended`, §13) |
 | `needs`, `needsKinds` | number of NEEDS in the report and their type | plugin (`parseNeeds`, `plan.ts:142-146`) |
-| `corrections` | continuations on a `delivered` or `in-progress` step | plugin (rule below) |
+| `corrections` | continuations on a `delivered` or `in-progress` step, each with its `phase` (2.5.2) | plugin (rule below) |
 | `escalations` | `tune` of the child or change of member on the same step | plugin (`tune` line) |
 | `verified`, `verifiedNote` | did the done-when pass on first delivery? and the command with its result | Build, with `apex_plan_update` |
 | `closeNote` | approach and traps, ≤ 300 characters | Build, with `apex_plan_update` |
-| `oracle` | `{ verdict: go \| no-go, blockers }`, from the `oracle` report | plugin (requires a `VERDICT` block, below) |
+| `oracle` | `{ verdict: go \| no-go, blockers }`, from the `oracle` report, on the reviewer's attempt; every one kept (2.5.2) | plugin (requires a `VERDICT` block, below) |
+| `review` | `{ verdict, blockers, by, round }` on the reviewed attempt (2.5.2) | plugin (`reviews=N` join, below) |
 | `personCorrections` | times the person corrected; informative only | Build |
 | `outcome` | `delivered`, `failed`, `blocked`, `skipped`, `interrupted` | plugin (`plan.ts:1449-1465`) |
 
 **`corrections` rule.** A continuation on a `blocked` step is the answer to a NEEDS. A continuation on
-`delivered` or `in-progress` is a correction (`plan.ts:1374-1380`, continuation branch). Build does not
-mark anything for this.
+`delivered` or `in-progress` is a correction (`core/plan-tracking.ts`, continuation branch). Build does not
+mark anything for this. Since 2.5.2 the correction row carries `phase`: `delivered` or `running` (the step was
+in progress). Older rows have none: the view derives it from row order (after the attempt's first close it is
+`delivered`, before it `running`).
 
 **`[step N]` line.** Build declares `class`, `risk`, `min`, `rationale` and, if it is `review`,
 `reviews`: `[step 4] class=bounded-edit risk=low min=20 reviews=… — rationale`. The plugin reads it with
@@ -107,20 +113,71 @@ the same kind of parser as `parseStepMark` (`plan.ts:126-132`) and derives `size
 **Where it lives.** `<stateDirectory>/apex/swarm/ledger-AAAA-MM.jsonl` (`server-endpoint.ts:59-62`), one
 file per month and one line per event, with a `v` field. Only the owning process writes (`owned()`,
 `plan.ts:1092`), with appends under 2 KB. Retention of 12 months. Rotation is the only thing that runs
-under the lock (`withFileLock`, `core/registry.ts:118`). On startup, open attempts move to
-`interrupted`. If the classes change, the `v` field indicates which map to apply when reading old lines.
+under the lock (`withFileLock`, `core/registry.ts:118`). On startup, open attempts of processes that are gone
+move to `interrupted` (see Sweep below). If the classes change, the `v` field indicates which map to apply when reading old lines.
 
-**Child → step link.** Today the link lives only in memory and is paired FIFO by `parentID`
-(`plan.ts:1434-1445`). Before attributing a line, the plugin checks that the child matches the step's
-`childSessionID` in the plan registry (`plan.ts:1446`).
+**Child → step link (2.5.2).** The link is a `link` row, so it survives restarts; only the queue of delegations
+waiting for their child lives in memory (`core/metrics-attempts.ts`, `link`). OpenCode puts its own line before
+the brief in a child's first text (`You are a subagent spawned by another session.`), so the `[step N]` mark is
+looked for in the first 5 non-empty lines (`findStepLine`); the prefix's wording is not matched. `parseStepLine`
+stays strict (first non-empty line) for Build's own brief.
+
+- A mark that no waiting entry of the parent has: no link (not one of our delegations).
+- Several entries for that step: the one whose requested role is the child's agent first, then the oldest.
+- No mark: linked only when exactly one entry waits and it is younger than 60 s; otherwise no link (2.5.1 took
+  the oldest entry, which paired children with the wrong delegation).
+- A waiting entry leaves the queue, closed `interrupted` with `error: "no child"`, when its `subagent` (or
+  `apex_agent`) call ends in error (`execute.after`, by the call id), and after 10 minutes unlinked.
+
+**Member minutes (2.5.2).** The close row carries `memberMin`: from the link to the child's first report in the
+parent's inbox; when no report came, to the end of the child's run; when neither is known (a restart), to the
+close. Every close of the attempt repeats the first value. `wallMin` stays the step's clock
+(`finishedAt − startedAt − blockedMs`), which includes the report wait and Build's own time on the step. Older rows
+have no `memberMin`: the view derives it from `link.at` to the first close.
+
+**Plan generation (2.5.2).** A new plan of the same root restarts its step ids (`createPlan`, `core/plan-tree.ts`),
+so the open row carries `planGen` (the plan's `createdAt`). `attempt`, the `reviews=N` join and the card key use
+root, generation and step. The attemptID format stays: its number counts every open of the root's step, so ids
+do not collide. Rows without `planGen` are legacy.
+
+**Sweep.** On startup an unclosed attempt of another process is closed `interrupted` when it has no child, or when
+it has a child and was opened more than 24 h ago (the count runs from the open, not the link), but never while that process is alive (signal 0): it may still link or
+close it (2.5.1 closed them).
 
 **Decisions outside the list:** Build's fields go on the `[step N]` line (four or five, not "about 3");
 `verified`, `verifiedNote` and `closeNote` go in `apex_plan_update` (`plan.ts:1182-1215`), which Build
 calls when closing each step. What the plugin can derive is not asked of Build.
 
-**Oracle.** `ORACLE_PROMPT` has no verdict format today. A `VERDICT: go|no-go` and `BLOCKERS: n` block
-must be added. Changing the prompt changes `promptHash`, but it no longer resets anything: the history
-stays joined and the panel shows the new segment.
+**Oracle.** `ORACLE_PROMPT` ends a review with `VERDICT: go|no-go` and `BLOCKERS: n`. Changing the prompt changes
+`promptHash`, but it no longer resets anything: the history stays joined and the panel shows the new segment.
+
+**Verdicts (2.5.2).** `parseVerdict` takes the last `VERDICT:` line of a report (a report may quote an earlier
+review) and the first `BLOCKERS:` after it. The inbox handler resolves only the reporting child's own session
+(`reporterOf`: `metadata.childID` of a subagent report; with no metadata, a `ses_…` id on the report's first
+line), never an id quoted in the body. An `oracle` child's verdict is written on its own attempt as a `note` with
+`oracle`; every one is kept, in order (`view.verdicts`). When the review's open row has `reviews=N`, the verdict is
+also written on the reviewed attempt as a `note` with `review: { verdict, blockers, by, round }`: the latest attempt
+of step N in the same root and generation opened before the review (a legacy review, with no generation, takes the
+latest earlier attempt of that step). `by` is the reviewer's attemptID; `round` is 1 for the first verdict on that
+step in its plan. No attempt of step N in the generation: nothing is written on a target. Build's `verified`,
+`verifiedNote` and `closeNote` keep landing on the step's newest attempt only (`core/plan-tools.ts`).
+
+**Rows and view fields added in 2.5.2.** Every field is optional on the rows, so 2.5.1 rows load unchanged.
+
+| Field | Type | Row | Meaning |
+|---|---|---|---|
+| `planGen` | `number` | open | plan generation (`PlanState.createdAt`); absent = legacy |
+| `attempt` | `number` (changed) | open | delegation number within root, generation and step |
+| `role` | `string` | open | subagent the call asked for (`agent`), when named |
+| `requestedModel` | `string` | open | model the call asked for (`model`), when named |
+| `phase` | `"running" \| "delivered"` | correction | step state when the correction came |
+| `memberMin` | `number` | close | minutes from the link to the first report |
+| `review` | `{ verdict: "go" \| "no-go"; blockers: number; by: string; round: number }` | note | verdict received by the reviewed attempt |
+| `verdicts` | `{ verdict, blockers, at }[]` | view | every `oracle` note of the attempt, in order (`oracle` stays the last) |
+| `reviews` | `{ verdict, blockers, by, round, at }[]` | view | every `review` note received, in order |
+| `correctionPhases` | `("running" \| "delivered")[]` | view | phase of each correction; legacy from row order |
+| `linkAt`, `firstCloseAt` | `number` | view | `at` of the link row and of the first close |
+| `memberMin` | `number` | view | first close's `memberMin`; legacy: link to first close |
 
 ### Record schema (JSONL)
 
@@ -135,6 +192,7 @@ type Risk = "low" | "medium" | "high"
 interface AttemptOpen {
   t: "open"; v: 1
   attemptID: string; rootID: string; stepID: number; goalVersion: number; attempt: number; at: number
+  planGen?: number                       // 2.5.2: PlanState.createdAt
   taskClass: TaskClass; size: Size; risk: Risk
   expectedMin: number; rationale: string; reviews?: number
   briefTpl: string; briefLen: number
@@ -162,6 +220,7 @@ interface AttemptClose {
   outcome: "delivered" | "failed" | "blocked" | "skipped" | "interrupted"
   actualModel: string; actualVariant?: string
   wallMin: number                         // finishedAt − startedAt, without blockedMs
+  memberMin?: number                      // 2.5.2: link → the child's first report
   blockedMin: number                      // blockedMs of the step
   busyMin?: number
   turns?: number
@@ -182,11 +241,12 @@ interface Decision {
   recommended?: string; chosen: string; final?: string; reason?: string
 }
 
-/** The person sets the start of a member's segment (§2). */
+/** The person sets the start of a member's segment (§2), or (2.5.2) the tiers were saved (§7). */
 interface Baseline {
   t: "baseline"; v: 1; at: number
-  member: string                          // role|model|variant
-  segment: "prompt" | "brief" | "catalog"; value: string
+  member?: string                         // role|model|variant; cuts that member's earlier history
+  scope?: "tiers"; tiers?: string[]       // apex_swarm_models action=set: cuts nothing (§7)
+  segment?: "prompt" | "brief" | "catalog"; value?: string
 }
 ```
 
@@ -200,7 +260,7 @@ Eight classes. Build declares the class per step; there are no mixing rules.
 | `bounded-edit` | Bounded change in a few files | Done-when passes on the first try |
 | `mechanical-refactor` | Rename, move, repeated replacements | Compiles and tests pass on the first try |
 | `integration-test` | Live or integration test | Passes without intervention and without effects outside the test |
-| `review` | Code or security review (go/no-go) | No own signal: only `n` and cost (§5) |
+| `review` | Code or security review (go/no-go) | No first-try of its own: `n`, minutes, cost, go and no-go counts, round of the go (§5) |
 | `external-research` | Documentation, libraries, versions (`researcher`) | Verifiable sources, no NEEDS |
 | `git-ops` | Commits, branches, PR, CI | Applied without rework |
 | `visual` | Screenshots, diagrams, images (`observer`) | What was asked appears without the person redoing it |
@@ -217,11 +277,38 @@ Objective signals only. No agent grades its own result.
 2. **`corrections`** (plugin, §3).
 3. **`escalations`** (plugin): Build escalating (tune, another member or a retry) is an objective
    failure of the initial member. It costs nothing.
-4. **`oracle`** (plugin): the `review` verdict counts against the reviewed step (`reviews`). The
-   `review` class has no own signal.
+4. **`oracle`** (plugin): the `review` verdict counts against the reviewed attempt (`reviews`), never against
+   the reviewer. Since 2.5.2 the verdict reaches the reviewed attempt itself (`review` note, §3). For rows before
+   2.5.2 the statistics derive it: a verdict on a review whose open has `reviews=N` goes to the latest attempt of step
+   N in the same root and plan generation opened before the review. A verdict with no `reviews=` reaches no step.
 
-`firstTry` = `verified === true` and `corrections === 0` and `escalations === 0` and (no `oracle`, or
-`verdict === go`). It is attributed to the **initial member** of the attempt.
+`firstTry` has three values (since 2.5.2):
+
+- **false** when any of these holds: the last close is not `delivered`; a `failed` close at any point (failed then
+  delivered is not first); `verified === false` at any point (false then true is not first); a correction in phase
+  `delivered` (one in phase `running` does not count: it may be scope the person added); an escalation (tune); the
+  first verdict the attempt received (`reviews[0]`) is a no-go. A go first and a no-go later leaves it accepted at
+  first review.
+- **true** when none holds and `verified === true`.
+- **unjudged** otherwise (no `verified`, nothing against it). It leaves both k and n and is printed as its own count.
+
+It is charged to the **initial member**: the model of an exploration draw (§7: the child is switched at the link, before any work; a later tune's `from` may name the tier's model), else `tunes[0].from`, else the requested model, else the actual one. Minutes
+and cost stay with the effective model (`actualModel`). An `oracle` attempt has **no first-try**: a correct no-go
+lowers nothing of the reviewer's. Its line shows `n` (reviews, that is attempts), member minutes, cost, the go and
+no-go **verdicts given** (every verdict, so a review that said no-go and then go counts one of each; rows before 2.5.2
+included, and for a reviewer with no verdict of its own the ones the reviewed side recorded) and the round of its first go. Not shown: whether a no-go was upheld (a fix followed) or a go escaped (a no-go,
+`verified: false` or rework followed): that needs step sequences the statistics do not build yet.
+
+A **flagged** attempt (§7) has no first-try either: it is out of k and n in every reader.
+
+The case card computes the same rule from the joined view only, so a failed close before the last one and an
+earlier `verified: false` are not seen there; a card with no verdict says `unjudged`. A card written before 2.5.2 has
+no `unjudged` field: the advice says "retried" for it only when the card shows a failure, a correction or an
+escalation, else "first try unknown".
+
+**Every reader applies the same rule.** `doneList` requires the history read from the rows (`historyOf`), so the
+advice, `/apex-swarm stats`, the tier proposals, the workbench watch, the usage view and `apex_stats` give the same
+first-try for the same attempts.
 
 Outside `firstTry`: `personCorrections` (informative only) and the rework. The rework (`fix:` commits or
 `revert` commits that touch the same files within N days, with line overlap or trailer) moves to F3 as
@@ -232,9 +319,13 @@ quality.
 
 ## 6. Estimation and calibration
 
-- **Member time:** `busyMin`, the child's execution time. It is what the model costs.
-- **Plan time:** `wallMin` = `finishedAt − startedAt − blockedMs`. It is what the person waits for,
-  without counting NEEDS waits. It is the main measure for estimating.
+- **Member minutes:** `memberMin` (§3), from the link to the child's first report. Used for the median of
+  `/apex-swarm stats` and the p50 of the advice. They end at the first report, a NEEDS included, so a member that
+  asks early looks fast: the NEEDS count on its advice line is there to read the p50 with that in mind. `busyMin` is
+  in the schema and not written.
+- **Step clock:** `wallMin` = `finishedAt − startedAt − blockedMs`, the plan step's time without NEEDS waits; it
+  includes Build's own turns and later closes. Used for calibration (below), the case cards' `minutes` and the
+  workbench usage view (`wallMin` p50).
 - **Estimated versus applied effort:** estimated = the requested variant (`requestedModel`); applied =
   the effective one (`actualModel`, `actualVariant`), with tokens and cost.
 - **Calibration per member and class:** `ratio = wallMin / expectedMin`. The factor is the geometric mean
@@ -253,9 +344,30 @@ quality.
 
 ## 7. Statistics and biases
 
-- **Small samples.** Each figure is shown as raw "k of n", with its 80 % credible interval from the
-  posterior Beta(4m + k, 4(1 − m) + n − k), where m is the class rate across all members. No bare
-  percentages and no Wilson. With n < 5 the panel does not recommend the member.
+- **Small samples.** Each figure is shown as raw "k of n" over the **judged** attempts (unjudged apart, §5), with
+  its 80 % credible interval from the posterior Beta(4m + k, 4(1 − m) + n − k), where m is the judged class rate
+  across all members. No bare percentages and no Wilson. With n < 5 the panel does not recommend the member.
+- **Lean (`apex_swarm_advice`, since 2.5.2).** Members with n ≥ 5 judged are listed first, then by posterior
+  mean. A lean is printed only when the leader has n ≥ 15 judged **and** its 80 % interval does not overlap the
+  runner-up's; otherwise "no lean" with the reason (leader n < 15, no other member, intervals overlap). The
+  `review` class never leans (no first-try); it prints the share of reviewed steps accepted at their first
+  review (the earliest reviewed attempt of each step, any class). Each worker line shows its unjudged and NEEDS
+  counts and the p50 of the member's own minutes (`memberMin`, §3); calibration stays on `wallMin` (§6).
+- **Window and baseline.** The advice reads the **last 30 days** (as `/apex-swarm stats` does by default) and says
+  so in its header, with the size filter ("M and adjacent"). Saving the tiers (`apex_swarm_models` action=set)
+  writes a `baseline` row with `scope: "tiers"` (§3); it cuts nothing, and the advice prints each member's
+  attempts since the last one and its date.
+- **Flagged history.** Left out of the advice and counted on its own line: an attempt whose link came more than
+  120 s after its open (`late link`); an open and a link whose roles differ (`role mismatch`); for rows with no
+  plan generation (before 2.5.2), a class and role that cannot go together (`class/role`: `git-ops` by a role other
+  than git-ops, `review` other than oracle, `visual` other than observer, the three edit classes other than fixer).
+  Since 2.5.2 `late link` applies to those rows only too: a newer child is paired by its mark. Flagged attempts are
+  out of every first-try figure in every reader: `/apex-swarm stats` leaves them out and counts them on one line, as
+  the advice does; the tier proposals and the workbench watch drop them; the usage view stores them as not judged
+  (their tokens and cost stay). `apex_stats` computes its `firstTry` from the ledger when read, with unjudged and
+  flagged apart. A legacy verdict joined by `reviews=N` never lands on a reviewer's attempt.
+- **Limit: provider aliases.** The member key keeps the provider, so one model reached through two providers is two
+  members. Merging them needs a map only the owner can state; not done in 2.5.2.
 - **Arithmetic of what can be seen.** To separate `firstTry` 0.70 from 0.85 with α = 0.05 two-sided and
   power 0.80, about **120 attempts per arm** are needed. With n = 10 per arm, the typical error of the
   difference is about 0.2: only differences of 30 points or more are visible.
@@ -266,8 +378,8 @@ quality.
   plugin picks at random among `candidatesFor(role)` (`swarm.ts:140-142`), also `fixer` in `bounded-edit`,
   and records `propensity`. Only those assignments allow inverse-weighting estimates; the rest is
   descriptive. Exploration in F4. Class, size and risk go in the `open` line, before assigning.
-- **Non-stationarity.** A member's data decays with a half-life of 45 days over time (not over the number
-  of attempts). The segments (§2) are shown separately.
+- **Non-stationarity.** Proposed: a member's data decays with a half-life of 45 days over time (not over the
+  number of attempts). Not built: 2.5.2 uses the 30-day window above. The segments (§2) are shown separately.
 
 ## 8. Playbook and query
 
@@ -278,7 +390,7 @@ It is written when closing a **step** (delivered, skipped, or failed without ret
 ```ts
 interface CaseCard {
   t: "card"; v: 1
-  id: string                              // rootID:stepID
+  id: string                              // rootID:planGen:stepID (2.5.2); rootID:stepID with no generation
   taskClass: TaskClass; size: Size; risk: Risk
   summary: string                         // goal of the step, ≤ 200 characters
   approach: string                        // from closeNote, ≤ 300 characters
@@ -287,7 +399,8 @@ interface CaseCard {
   attempts: number
   minutes: number; costUSD?: number
   outcome: "delivered" | "failed" | "skipped"
-  firstTry: boolean
+  firstTry: boolean                       // false when unjudged
+  unjudged?: true                         // 2.5.2: no verdict on first-try (§5)
   createdAt: number
 }
 ```
@@ -324,27 +437,30 @@ interface AdviceOutput {
   pick: { role: string; model: string; variant?: string } | null   // null if confidence = prior
   minutes: { p50: number; p80: number } | null
   cases: AdviceCase[]                     // ≤ 3
-  text: string                            // ≤ 5 lines, English, terse
+  text: string                            // ≤ 7 lines (2.5.2: + flagged line), English, terse
 }
 ```
 
 Process:
 
-1. Filter cases by class; size equal or adjacent.
+1. Filter cases by class; size equal or adjacent; the last 30 days; flagged attempts out (§7).
 2. Score similarity with the keywords of `text` (Jaccard over normalized terms, without stop words).
    No embeddings: see §13.
-3. Choose the member with the best posterior mean of `firstTry` and the best calibration; break ties by cost.
+3. List members with n ≥ 5 judged first, then by posterior mean of `firstTry`; lean only as §7 says.
 4. Return up to 3 cases. **With `prior` confidence there is no `pick`**: only estimate and traps.
 
 Confidence: `prior` if n < 3; `low` for 3 to 4; `medium` for 5 to 9; `high` if n ≥ 10 and the chosen one's
-interval does not overlap the second one's.
+interval does not overlap the second one's. It is printed only next to a lean; with no lean the line gives the judged
+n and the reason.
 
 Example of `text` (what Build reads):
 
 ```
-[apex · swarm] bounded-edit / M · pick fixer / deepseek-v4.1-flash#high · confidence medium (n=7)
-p50 14 min, p80 22 min (calib 1.3×). 6 of 7 first-try.
-trap: the test fixture reads the state file; set swarm.stateFile in the temp dir.
+[apex · swarm] bounded-edit/M (M and adjacent), last 30 days: 21 closed, 17 judged, 4 unjudged, 12 similar
+left out: 2 flagged (1 late link, 0 role mismatch, 1 class/role)
+fixer · p/m#high: 9 of 14 first-try (80%: 45-74%), 3 unjudged, 1 NEEDS, p50 6 min, real 0.7x est (n 17)
+fixer · p/x#low: 1 of 3 first-try (80%: 19-62%), 1 unjudged, 0 NEEDS, p50 4 min
+judged n 17. no lean: leader n < 15
 ```
 
 Target latency: under 50 ms, with the record in memory. No model tokens.
@@ -354,10 +470,13 @@ Target latency: under 50 ms, with the record in memory. No model tokens.
 - **`apex_swarm_advice`** (tool): used by `build` and `plan`. Read only.
 - **`/apex-swarm stats`** (command; text in English), table like `renderStats` (`core/grants-stats.ts:166-189`)
   and `/advisor-stats` (`advisor.ts:1279`). Columns: member, class, tasks, first try (`k of n` with
-  interval), escalations, median minutes, cost, calibration. Options: `class=…`, `days=…`,
+  interval, judged only), unjudged, escalations, median minutes (`memberMin`), cost, calibration. Flagged attempts
+  are left out and counted under the table (§7). Options: `class=…`, `days=…`,
   `segment=prompt|brief|catalog`, and `exploration` separately.
 - **`/apex-swarm baseline <member>`**: writes the `baseline` line (§2).
-- **Counters** (`apex-stats`, `core/tour-stats.ts:36-44`) and **decisions** of build and plan (`decision`
+- **Counters** (`apex-stats`, `core/tour-stats.ts`, `STAT_LABELS`; each rendered sentence names what it counts:
+  swarm `attempts` are delegations opened, including interrupted and never closed; `firstTry` comes from the ledger;
+  `repicks` and `tierSwitches` are no longer counted or shown, since they counted plugin loads) and **decisions** of build and plan (`decision`
   lines; `plan` when setting the plan, `apex_plan_set` in `plan.ts:1117`; `build` when delegating).
 - **Team-lead metrics** (per goal, that is, per `rootID`):
   - re-plan rate: steps added or removed after `apex_plan_set` (`goalVersion` goes up);
@@ -469,6 +588,10 @@ measure.
 ## History
 
 - **2026-12-09**: first version, from the swarm metrics initiative.
+- **2026-12-30 (2.5.2, recording)**: pairing finds the mark past OpenCode's first line and no longer pairs an
+  unmarked child by queue order; every verdict kept and written on the reviewed attempt; plan generation,
+  requested role and model on the open row; `memberMin` on the close row; correction `phase`; the sweep spares
+  live processes.
 - **2026-12-09 (oracle review)**: identity `role × model × variant` with view segments; exploration in the
   plugin; paired canary as the main route; escalations as signals; sample arithmetic; query without `pick`
   with `prior`; monthly rotation of the record.

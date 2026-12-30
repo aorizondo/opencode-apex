@@ -128,6 +128,7 @@ interface AttemptRow {
   model: string | null
   variant: string | null
   task_class: string | null
+  judged: number
   first_try: number
   minutes: number | null
 }
@@ -176,12 +177,12 @@ function toolHist(db: Database, w: Window, projectID?: string, agent?: string): 
 function attemptRows(db: Database, w: Window, projectID?: string): AttemptRow[] {
   if (projectID === undefined) {
     return db
-      .query("SELECT role, model, variant, task_class, first_try, minutes FROM attempt WHERE counted = 1 AND at >= ?")
+      .query("SELECT role, model, variant, task_class, judged, first_try, minutes FROM attempt WHERE counted = 1 AND at >= ?")
       .all(w.since) as AttemptRow[]
   }
   return db
     .query(
-      "SELECT a.role, a.model, a.variant, a.task_class, a.first_try, a.minutes FROM attempt a JOIN session_dim d ON d.session_id = a.child_session_id WHERE a.counted = 1 AND a.at >= ? AND d.project = ?",
+      "SELECT a.role, a.model, a.variant, a.task_class, a.judged, a.first_try, a.minutes FROM attempt a JOIN session_dim d ON d.session_id = a.child_session_id WHERE a.counted = 1 AND a.at >= ? AND d.project = ?",
     )
     .all(w.since, projectID) as AttemptRow[]
 }
@@ -265,8 +266,12 @@ export interface ModelRow {
   agent?: string
   taskClass?: string
   steps: number
+  /** Counted attempts, judged or not. */
   attempts: number
+  /** Judged attempts only (METRICS.md §5): k first tries of n judged, with the Wilson interval. */
   firstTry: { k: number; n: number; lo: number; hi: number }
+  /** Counted attempts nobody judged, when there are any: in `attempts`, in neither k nor n of `firstTry` (2.5.2). */
+  unjudged?: number
   stepMs: { p50: number | null; p95: number | null }
   wallMin: { p50: number | null }
   tokens: { avg: number | null; total: number }
@@ -284,6 +289,7 @@ interface ModelAcc {
   cost: number
   hist: Map<number, number>
   attempts: number
+  judged: number
   k: number
   minutes: number[]
 }
@@ -308,7 +314,7 @@ export function usageModels(options: ModelsOptions): { rows: ModelRow[] } {
       const key = [m, v, a, t].join("\u0001")
       let acc = groups.get(key)
       if (!acc) {
-        acc = { model: m, variant: v, agent: a, taskClass: t, steps: 0, tokens: 0, tokenN: 0, cost: 0, hist: new Map(), attempts: 0, k: 0, minutes: [] }
+        acc = { model: m, variant: v, agent: a, taskClass: t, steps: 0, tokens: 0, tokenN: 0, cost: 0, hist: new Map(), attempts: 0, judged: 0, k: 0, minutes: [] }
         groups.set(key, acc)
       }
       return acc
@@ -327,7 +333,11 @@ export function usageModels(options: ModelsOptions): { rows: ModelRow[] } {
     for (const a of attemptRows(db, w, options.projectID)) {
       const acc = group(a.model ?? "(none)", a.variant ?? "(none)", a.role ?? "(none)", a.task_class ?? "(none)")
       acc.attempts++
-      acc.k += a.first_try
+      // An unjudged attempt is in neither k nor n of first try (METRICS.md §5).
+      if (a.judged) {
+        acc.judged++
+        acc.k += a.first_try
+      }
       if (a.minutes !== null) acc.minutes.push(a.minutes)
     }
     const rows = [...groups.values()].map((acc): ModelRow => {
@@ -336,7 +346,8 @@ export function usageModels(options: ModelsOptions): { rows: ModelRow[] } {
         variant: acc.variant,
         steps: acc.steps,
         attempts: acc.attempts,
-        firstTry: { k: acc.k, n: acc.attempts, ...wilson(acc.k, acc.attempts) },
+        firstTry: { k: acc.k, n: acc.judged, ...wilson(acc.k, acc.judged) },
+        ...(acc.attempts > acc.judged ? { unjudged: acc.attempts - acc.judged } : {}),
         stepMs: { p50: histPercentile(acc.hist, 0.5), p95: histPercentile(acc.hist, 0.95) },
         wallMin: { p50: rankOf(acc.minutes, 0.5) },
         tokens: { avg: acc.tokenN ? Math.round(acc.tokens / acc.tokenN) : null, total: acc.tokens },

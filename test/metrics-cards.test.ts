@@ -193,5 +193,26 @@ check("review: a due review carries the proposal", due.proposals.length === 1 &&
 const early = assess({ tiers: { fast: ["p/a#high", "p/b#high"] } }, learned({ lastReview: NOW }), catalog, [], ["fast"], NOW, clear)
 check("review: no proposal before reviewDays", early.proposals.length === 0, early)
 
+// --- 2.5.2: card id and unjudged ----------------------------------------------
+
+console.log("\n4. 2.5.2")
+{
+  const C = await import(`${APEX}/core/metrics-cards.ts`)
+  const genDir = mkdtempSync(join(tmpdir(), "apex-cards-gen-"))
+  const id = "rg:5:1"
+  L.appendLine(genDir, { t: "open", v: 1, at: NOW - 60_000, attemptID: id, rootID: "rg", stepID: 5, planGen: 1765000000000, goalVersion: 1, attempt: 1, pid: 1, taskClass: "bounded-edit", briefLen: 10 })
+  L.appendLine(genDir, { t: "link", v: 1, at: NOW - 59_000, attemptID: id, childSessionID: "cg", role: "fixer", requestedModel: "p/m#high" })
+  L.appendLine(genDir, { t: "close", v: 1, at: NOW - 1000, attemptID: id, outcome: "delivered", actualModel: "p/m#high", wallMin: 1, blockedMin: 0 })
+  const view = L.mergeAttempts(L.readLedger(genDir))[0]
+  let built: any
+  try {
+    built = C.cardFromView(view, NOW)
+  } catch (error) {
+    built = String(error)
+  }
+  check("card id agrees with cardKey (root, generation, step)", built?.id === L.cardKey(view.open) && built?.id === "rg:1765000000000:5", built?.id)
+  check("a card with no verified note says unjudged", built?.unjudged === true && built?.firstTry === false, built)
+  check("a card written by the tracker before the note says unjudged", cardLines(dir, "r1:2")[0]?.unjudged === true, cardLines(dir, "r1:2")[0])
+}
 console.log(`\n${passed} ok, ${failed} failed`)
 if (failed > 0) process.exit(1)

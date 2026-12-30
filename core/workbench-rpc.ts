@@ -22,7 +22,7 @@ import { voiceHandlers } from "./wb-voice-rpc.js"
 import { callHandlers, type LiveCallParts } from "./wb-voice-call-rpc.js"
 import { autoApply, produceRoutes, watchTick, type ApplyDeps, type MemoryOps, type ProposalAdapter, type RouteInput } from "./proposal-apply.js"
 import { type Observed, type Proposal } from "./proposals.js"
-import { classRate, doneList } from "./metrics-stats.js"
+import { classRate, doneList, type AttemptHistory } from "./metrics-stats.js"
 import { watchInterval } from "./metrics-proposals.js"
 import type { AttemptView, BaselineLine } from "./metrics-ledger.js"
 import { readRecallLedger } from "./recall-ledger.js"
@@ -216,23 +216,26 @@ const memberKeyOf = (ref: string): string => {
  * engine falls back to the frozen bar (regressed, core/proposals.ts). Other kinds, and members with no attempts yet,
  * answer undefined.
  */
-export function routeObserver(cache: { get(): { views: AttemptView[]; baselines: BaselineLine[] } }, now: () => number = Date.now): WatchObserver {
+export function routeObserver(cache: { get(): { views: AttemptView[]; baselines: BaselineLine[]; history: ReadonlyMap<string, AttemptHistory> } }, now: () => number = Date.now): WatchObserver {
   return (proposal) => {
     if (proposal.kind !== "route" || proposal.appliedAt === undefined) return undefined
     const order = proposal.payload.order as string[] | undefined
     const ref = order?.[0]
     if (typeof ref !== "string") return undefined
-    const { views, baselines } = cache.get()
-    const all = doneList(views, baselines, now())
+    const { views, baselines, history } = cache.get()
+    // The whole first-try rule (history); a flagged attempt has no first-try (METRICS.md §7), so the judged filter drops it.
+    const all = doneList(views, baselines, now(), undefined, history)
     const m = classRate(all)
     const since = proposal.appliedAt
-    const attemptsOf = (member: string) => all.filter((d) => d.at >= since && d.member.slice(d.member.indexOf("|") + 1) === memberKeyOf(member))
+    // Judged attempts only (METRICS.md §5): an attempt nobody judged is in neither k nor n.
+    const attemptsOf = (member: string) =>
+      all.filter((d) => d.first !== undefined && d.at >= since && d.member.slice(d.member.indexOf("|") + 1) === memberKeyOf(member))
     const group = attemptsOf(ref)
-    const interval = watchInterval(group.filter((d) => d.first).length, group.length, m)
+    const interval = watchInterval(group.filter((d) => d.first === true).length, group.length, m)
     if (!interval) return undefined
     const displacedRef = proposal.payload.displaced
     const displacedGroup = typeof displacedRef === "string" ? attemptsOf(displacedRef) : []
-    const displacedInterval = typeof displacedRef === "string" ? watchInterval(displacedGroup.filter((d) => d.first).length, displacedGroup.length, m) : undefined
+    const displacedInterval = typeof displacedRef === "string" ? watchInterval(displacedGroup.filter((d) => d.first === true).length, displacedGroup.length, m) : undefined
     return {
       hi: interval.hi,
       n: group.length,

@@ -79,7 +79,7 @@ import { countStat } from "./core/tour-stats.js"
 import { TASK_CLASSES, fingerprint12 } from "./core/metrics-ledger.js"
 import { effectivePrompt } from "./core/agent-append.js"
 import { decideExplore, setLinkHook } from "./core/explore.js"
-import { adviceReport, doneList, sharedLedgerCache, swarmCommand, type Done } from "./core/metrics-stats.js"
+import { adviceReport, proposalItems, sharedLedgerCache, swarmCommand, type Done } from "./core/metrics-stats.js"
 import { proposalText, tierProposals } from "./core/metrics-proposals.js"
 import { describePromotion, promotionNote, promotionOf, promotionState, watchPromotions, type Promotion } from "./core/model-promotions.js"
 import { sendNote } from "./core/notes.js"
@@ -715,8 +715,7 @@ export function register(
     /** Intentos cerrados para las propuestas (METRICS §10). Si el registro no se lee, no hay propuestas. */
     const ledgerItems = (): Done[] => {
       try {
-        const snapshot = sharedLedgerCache().get()
-        return doneList(snapshot.views, snapshot.baselines, Date.now())
+        return proposalItems(sharedLedgerCache().get(), Date.now())
       } catch (error) {
         console.error(`[apex.swarm] ledger unreadable, no tier proposals: ${String(error)}`)
         return []
@@ -777,13 +776,12 @@ export function register(
       if (!changed) return
       if (compactionChanged) yield* Effect.logInfo(`[apex.swarm] compaction agent: ${formatModel(nextCompaction)} (fast tier)`)
       compactionModel = nextCompaction
+      // 2.5.2: no "repicks" or "tierSwitches" counter any more. `models` and `note` start empty in every plugin instance,
+      // so both counted plugin loads, not changes against the saved state (metrics audit M6).
       if (JSON.stringify(next) !== JSON.stringify(models)) {
-        countStat("swarm", "repicks", roles.filter((role) => formatModel(next[role.id] ?? null) !== formatModel(models[role.id] ?? null)).length)
         yield* Effect.logInfo(`[apex.swarm] modelos: ${roles.map((role) => `${role.id}=${formatModel(next[role.id] ?? null)}`).join(" ")}`)
       }
       if (nextNote && nextNote !== note) {
-        // Tier switch (tour, «Swarm»): cada nivel que perdió su primer candidato, una vez por aviso.
-        countStat("swarm", "tierSwitches", assessment.degraded.length)
         yield* Effect.logInfo(`[apex.swarm] maintenance pending: ${assessment.degraded.length} degraded tiers, ${assessment.fresh.length} new models`)
       }
       if (nextQuota && nextQuota !== quota)
@@ -1214,6 +1212,8 @@ export function register(
                 }))
                 if ("error" in outcome) return { report: notSaved(outcome.error) }
                 learned = outcome.state
+                // A baseline row (METRICS §7, 2.5.2): the advice counts each member's attempts since this save.
+                sharedTracker().baseline(entries.map(([tier]) => tier))
                 yield* applyNow
                 const changes = changesFrom(before)
                 yield* Effect.logInfo(`[apex.swarm] niveles guardados: ${entries.map(([tier]) => tier).join(", ")}`)

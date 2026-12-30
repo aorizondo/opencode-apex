@@ -272,6 +272,7 @@ s9.first = false
 const r1 = pick(s9, "learn promote pin skill")
 R.resetRecallSession(s9)
 check("reset clears seen, chars and re-arms the first turn", s9.seen.size === 0 && s9.chars === 0 && s9.first === true)
+check("a new state is marked start for the ledger; a reset marks it compaction", R.createRecallSession().ledgerReset === "start" && s9.ledgerReset === "compaction")
 s9.first = false
 check("after reset an entry may show again", pick(s9, "learn promote pin skill").entries[0]?.key === r1.entries[0].key)
 

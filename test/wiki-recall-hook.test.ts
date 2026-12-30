@@ -480,6 +480,40 @@ await prompt("ses_e", "learn promote pin skill")
 await prompt("ses_e", "zzqxv nothing matches here")
 const emptyLine = ledgerLines().filter((line) => line.sessionID === "ses_e").at(-1)
 check("an empty selection is logged with ids [] and chars 0", emptyLine?.ids.length === 0 && emptyLine.chars === 0 && emptyLine.arm === "deliver", emptyLine)
+
+// `reset` (2.5.2): the first row written for a root after its state was created or cleared by a compaction says so,
+// once, so a repeated entry can be told apart: after a compaction (intended) or after a new process (state lost).
+await stop()
+await start({ ...CONFIGURED })
+sessions.ses_rs = {}
+const resetRows = () => ledgerLines().filter((line) => line.rootID === "ses_rs")
+await prompt("ses_rs", "learn promote pin skill")
+check("the first row of a root carries reset: start", resetRows()[0]?.reset === "start", resetRows())
+await prompt("ses_rs", "sqlite docker deploy migrations")
+check("the second row of a root carries no reset", resetRows().length === 2 && !("reset" in resetRows()[1]!), resetRows())
+await Effect.runPromise(Queue.offer(events, { id: "evt_rs", type: "session.compaction.ended", data: { sessionID: "ses_rs" } }))
+await Bun.sleep(50)
+await prompt("ses_rs", "learn promote pin skill")
+check("the first row after a compaction carries reset: compaction", resetRows().length === 3 && resetRows()[2]?.reset === "compaction", resetRows())
+await prompt("ses_rs", "zzqxv nothing matches here")
+check("the row after that carries no reset again", resetRows().length === 4 && !("reset" in resetRows()[3]!), resetRows())
+// Recording off when a root's first delivery happens: the mark waits for the first row that is written.
+releaseRecording()
+sessions.ses_rs_off = {}
+await prompt("ses_rs_off", "learn promote pin skill")
+check("recording off: no row is written", !ledgerLines().some((line) => line.rootID === "ses_rs_off"))
+const releaseAgain = HOOK.setRecallRecording(() => true)
+await prompt("ses_rs_off", "sqlite docker deploy migrations")
+const offRows = ledgerLines().filter((line) => line.rootID === "ses_rs_off")
+check("recording turned on later: the first written row carries reset: start", offRows.length === 1 && offRows[0]?.reset === "start", offRows)
+releaseAgain()
+// A row written before the field existed (2.5.1) still reads, unchanged.
+const oldDir = mkdtempSync(join(TMP, "old-ledger-"))
+const oldRow = { at: Date.UTC(2026, 11, 1), sessionID: "ses_old", rootID: "ses_old", kind: "prompt", arm: "deliver", ids: ["a"], chars: 10, queryHash: "abcdefabcdef", topScore: 1, latencyMs: 3, ranker: "lexical" }
+writeFileSync(join(oldDir, "recall-2026-12.jsonl"), `${JSON.stringify(oldRow)}\n${JSON.stringify({ ...oldRow, at: oldRow.at + 1, reset: "start" })}\n`)
+const oldRead = RL.readRecallLedger(oldDir)
+check("a row without reset still reads, next to one with it", oldRead.length === 2 && JSON.stringify(oldRead[0]) === JSON.stringify(oldRow) && oldRead[1]?.reset === "start", oldRead)
+
 const dump = JSON.stringify(ledgerLines())
 check("the recall ledger holds no text: no entry text, no query text", !dump.includes("Learn pass") && !dump.includes("pin skill") && !dump.includes("zzqxv") && !dump.includes("Replies in Spanish"))
 await stop()

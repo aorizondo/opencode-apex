@@ -28,13 +28,20 @@ export interface StatsFile {
 /** Huellas guardadas por contador distinto; las más viejas se olvidan. */
 export const SEEN_CAP = 5000
 
+/**
+ * Contadores de swarm que ya no se muestran (2.5.2, auditoría M6): `repicks` y `tierSwitches` contaban cargas del plugin,
+ * no cambios, y `firstTry` (tarjetas que alguna vez dijeron «a la primera») se sustituye por la cuenta del ledger.
+ */
+const SWARM_HIDDEN = new Set(["repicks", "tierSwitches", "firstTry"])
+
 /** Etiquetas de las cifras, en el orden en que se muestran. */
 export const STAT_LABELS: Record<string, string> = {
   redact: "Redact: distinct secrets hidden from the model, and restores for tools",
   cred: "Cred: .kdbx secrets watched",
   advisor: "Advisor: permissions resolved without asking",
-  recall: "Recall: wiki messages delivered to agents (deliveries, entries, chars, empty lookups)",
-  swarm: "Swarm: tasks delegated by role",
+  recall: "Recall: wiki messages sent to agents (deliveries = messages sent, entries in them, chars, empty lookups)",
+  swarm:
+    "Swarm: delegations opened (attempts, including interrupted and never closed; role.<name> by role), escalations (tunes), quota failovers (failovers), first try from the ledger (firstTry = k of n judged; unjudged and flagged apart)",
   idleCompact: "Idle compact: sessions compacted before the cache expired (hold mode: summaries prepared, used, discarded, applied at expiry, tokens spent)",
   guard: "Guard: calls blocked or allowed by rule",
   events: "Events: events received by events.ingest",
@@ -317,19 +324,32 @@ export function statsReport(input: {
   features?: readonly { name: string; on: boolean; mode?: string }[]
   failed?: readonly string[]
   autonomy?: AutonomyState
+  /** First try computed from the swarm ledger when read (`ledgerFirstTry`, core/metrics-stats.ts). */
+  swarmFirstTry?: { k: number; n: number; unjudged: number; flagged: number }
 }): StatsReport {
   const on = Object.entries(input.modules).filter(([, enabled]) => enabled).map(([name]) => name)
   const off = Object.entries(input.modules).filter(([, enabled]) => !enabled).map(([name]) => name)
   const totals = totalsOf(input.stats)
+  const ledger = input.swarmFirstTry
+  // Hidden swarm counters leave the output too (old totals keep them on disk); firstTry is the ledger's when given.
+  if (totals.swarm) {
+    const kept = Object.fromEntries(Object.entries(totals.swarm).filter(([key]) => !SWARM_HIDDEN.has(key)))
+    if (Object.keys(kept).length || ledger) totals.swarm = kept
+    else delete totals.swarm
+  }
+  if (ledger) totals.swarm = { ...(totals.swarm ?? {}), firstTry: ledger.k }
   const since = Object.keys(input.stats.days).sort()[0] ?? null
   const rendered: string[] = []
   for (const [module, label] of Object.entries(STAT_LABELS)) {
-    const counters = totals[module]
+    const swarm = module === "swarm"
+    const counters = swarm ? Object.fromEntries(Object.entries(totals.swarm ?? {}).filter(([key]) => !SWARM_HIDDEN.has(key))) : totals[module]
     const gauge = input.stats.gauges[module]
-    if (!counters && !gauge) continue
+    const fromLedger = swarm && ledger && ledger.n + ledger.unjudged + ledger.flagged > 0 ? ledger : undefined
+    if ((!counters || Object.keys(counters).length === 0) && !gauge && !fromLedger) continue
     const parts = [
       ...Object.entries(counters ?? {}).map(([key, count]) => `${key}=${count}`),
       ...Object.entries(gauge ?? {}).map(([key, value]) => `${key}=${value}`),
+      ...(fromLedger ? [`firstTry=${fromLedger.k} of ${fromLedger.n} judged`, `unjudged=${fromLedger.unjudged}`, `flagged=${fromLedger.flagged}`] : []),
     ]
     rendered.push(`${label}: ${parts.join(", ")}`)
   }
