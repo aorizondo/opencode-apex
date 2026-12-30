@@ -459,5 +459,106 @@ await userTurn(ctx, "ses_c")
 check("C: nunca despierta al modelo (sin resume)", synthetic.length === 0 || synthetic.every((s) => s.resume === false), synthetic)
 await stop(fiber)
 
+// --- 2.5.2 recording wiring: plan-tracking.ts and plan-env.ts → the attempt ledger ------------------------------
+
+console.log("2.5.2 recording wiring")
+{
+  const { AttemptTracker } = await import(`${APEX}/core/metrics-attempts.ts`)
+  const { readLedger: readRows, mergeAttempts: mergeRows } = await import(`${APEX}/core/metrics-ledger.ts`)
+  const TRACKER_CELL = Symbol.for("apex.metrics.attempts.v2")
+  const bag = globalThis as any
+  const savedTracker = bag[TRACKER_CELL]
+  const WIRE = join(TMP, "ledger-wiring")
+  const MINUTE = 60_000
+  let skew = 0
+  reset()
+  fiber = await start({})
+  // A tracker on its own folder with a clock the test moves (the plugin calls sharedTracker() on every event).
+  const tracker = new AttemptTracker(WIRE, process.pid, () => Date.now() + skew, () => false)
+  bag[TRACKER_CELL] = tracker
+  const rowsOf = (t: string): any[] => readRows(WIRE).filter((row: any) => row.t === t)
+  const viewOfChild = (child: string): any => mergeRows(readRows(WIRE)).find((view: any) => view.child === child)
+  const PREFIX = "You are a subagent spawned by another session."
+  const startChild = async (child: string, agent: string, prompt: string) => {
+    sessions[child] = { parentID: "ses_w", agent }
+    messages[child] = [{ type: "user", text: `${PREFIX}\n${prompt}` }]
+    await offer("session.execution.started", { sessionID: child })
+  }
+  const report = (child: string, text: string) => ({ sessionID: "ses_w", item: { type: "synthetic", payload: { text, metadata: { source: "subagent", childID: child, state: "completed" } } } })
+  sessions.ses_w = {}
+  await call(
+    "apex_plan_set",
+    {
+      goal: "Wiring",
+      steps: [
+        { title: "Leer configuración", specialist: "explore" },
+        { title: "Migrar esquema", specialist: "fixer" },
+        { title: "Revisar migración", specialist: "oracle" },
+        { title: "Publicar versión", specialist: "git-ops" },
+      ],
+    },
+    "ses_w",
+  )
+  // Two unmarked native delegations in one turn, each mapped to its step.
+  const e1: any = { tool: "subagent", sessionID: "ses_w", id: "call_w1", input: { prompt: "leer la configuración del proyecto", agent: "explore", model: "p/m#high", description: "d" } }
+  const e2: any = { tool: "subagent", sessionID: "ses_w", id: "call_w2", input: { prompt: "migrar el esquema de la base", agent: "fixer", description: "d" } }
+  await fire(toolHooks["execute.before"], e1)
+  await fire(toolHooks["execute.before"], e2)
+  check("unmarked native delegation: the mark of its mapped step is written into the prompt", String(e1.input.prompt).startsWith("[step 1]\n") && String(e2.input.prompt).startsWith("[step 2]\n"), [e1.input.prompt, e2.input.prompt])
+  const open1 = rowsOf("open").find((row) => row.stepID === 1)
+  check("open row: plan generation, requested role and requested model", open1?.planGen === planOf("ses_w").createdAt && open1?.role === "explore" && open1?.requestedModel === "p/m#high", open1)
+  // The second child starts first: each must still land on its own step.
+  await startChild("ses_w2", "fixer", String(e2.input.prompt))
+  await startChild("ses_w1", "explore", String(e1.input.prompt))
+  check("two unmarked native delegations: each child on its own step", planOf("ses_w").steps[0].childSessionID === "ses_w1" && planOf("ses_w").steps[1].childSessionID === "ses_w2", planOf("ses_w").steps.map((s: any) => s.childSessionID))
+  skew += 2 * MINUTE
+  await offer("session.execution.succeeded", { sessionID: "ses_w1" })
+  await offer("session.execution.succeeded", { sessionID: "ses_w2" })
+  skew += 3 * MINUTE
+  await offer("session.inbox.enqueued", report("ses_w1", "done"))
+  await offer("session.inbox.enqueued", report("ses_w2", "done"))
+  check("…and both are delivered by their reports", planOf("ses_w").steps[0].status === "delivered" && planOf("ses_w").steps[1].status === "delivered", planOf("ses_w").steps.map((s: any) => s.status))
+  check("memberMin ends at the first report, not at the run's end", rowsOf("close").find((row) => row.attemptID === viewOfChild("ses_w1")?.attemptID)?.memberMin === 5, rowsOf("close"))
+
+  // An unmarked delegation whose child starts after 60 s still links (by the mark written in); with no report, the run's end ends memberMin.
+  setReportGraceMs(80)
+  const e4: any = { tool: "subagent", sessionID: "ses_w", id: "call_w4", input: { prompt: "publicar la versión nueva", agent: "git-ops", description: "d" } }
+  await fire(toolHooks["execute.before"], e4)
+  skew += 61_000
+  await startChild("ses_w4", "git-ops", String(e4.input.prompt))
+  check("unmarked delegation whose child starts after 60 s still links", planOf("ses_w").steps[3].childSessionID === "ses_w4", planOf("ses_w").steps[3])
+  skew += 3 * MINUTE
+  await offer("session.execution.succeeded", { sessionID: "ses_w4" })
+  skew += 10 * MINUTE
+  await Bun.sleep(200)
+  check("…it is delivered with no report, by the fallback", planOf("ses_w").steps[3].status === "delivered", planOf("ses_w").steps[3])
+  check("memberMin with no report ends at the run's end (ended), not at the close", rowsOf("close").find((row) => row.attemptID === viewOfChild("ses_w4")?.attemptID)?.memberMin === 3, rowsOf("close"))
+  setReportGraceMs(10 * 60_000)
+
+  // A review: only the reporting child's own session is resolved, and the verdict reaches the reviewed attempt.
+  await delegate("ses_w", "[step 3] class=review reviews=2 — revisar la migración", "oracle")
+  await startChild("ses_wo", "oracle", "[step 3] class=review reviews=2 — revisar la migración")
+  await offer("session.inbox.enqueued", report("ses_wo", "Checked ses_w2's diff.\nVERDICT: no-go\nBLOCKERS: 1"))
+  const reviewer = viewOfChild("ses_wo")
+  const reviewed = viewOfChild("ses_w2")
+  check("verdict: kept on the reporting reviewer's attempt", reviewer?.verdicts?.map((item: any) => item.verdict).join() === "no-go", reviewer)
+  check("verdict: written on the reviewed attempt (reviews=2), by the reviewer", reviewed?.reviews?.length === 1 && reviewed.reviews[0].by === reviewer?.attemptID && reviewed.reviews[0].verdict === "no-go", reviewed)
+  await offer("session.inbox.enqueued", report("ses_wo", "ses_w1 looks fine.\nNEEDS\nkind: user\nquestion: ¿sigo?"))
+  check("NEEDS: blocks the reporter's step, not the step of a session quoted in the body", planOf("ses_w").steps[2].status === "blocked" && planOf("ses_w").steps[0].status === "delivered", planOf("ses_w").steps.map((s: any) => s.status))
+
+  // Corrections carry the phase of the step they came on.
+  await fire(toolHooks["execute.before"], { tool: "subagent", sessionID: "ses_w", input: { prompt: "corrige esto", agent: "explore", sessionID: "ses_w1" } })
+  await fire(toolHooks["execute.before"], { tool: "subagent", sessionID: "ses_w", input: { prompt: "y esto", agent: "explore", sessionID: "ses_w1" } })
+  check("correction rows: delivered, then running", rowsOf("correction").map((row) => row.phase).join() === "delivered,running", rowsOf("correction"))
+
+  // A delegation whose call ends in error has no child: nothing is left waiting.
+  await fire(toolHooks["execute.before"], { tool: "subagent", sessionID: "ses_w", id: "call_wx", input: { prompt: "[step 1] otra vez", agent: "explore" } })
+  const dropped = rowsOf("open").pop()
+  await fire(toolHooks["execute.after"], { tool: "subagent", sessionID: "ses_w", agent: "build", id: "call_wx", status: "error", input: {}, error: new Error("denied") })
+  const droppedClose = rowsOf("close").find((row) => row.attemptID === dropped?.attemptID)
+  check("a subagent call that ends in error: its attempt is closed and nothing waits", tracker.pending("ses_w") === false && droppedClose?.outcome === "interrupted", droppedClose)
+  await stop(fiber)
+  bag[TRACKER_CELL] = savedTracker
+}
 console.log(`\n${passed} ✓  ${failed} ✗`)
 if (failed > 0) process.exit(1)

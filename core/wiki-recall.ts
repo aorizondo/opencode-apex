@@ -426,10 +426,15 @@ export interface RecallSession {
   chars: number
   /** True until the first delivery pass of a root (or after a reset): the User share goes first. */
   first: boolean
+  /**
+   * Why the state is fresh, for the recall ledger's `reset`: `start` when it was created, `compaction` when a reset
+   * cleared it. The next ledger row written for the root carries it and clears it; it changes no selection.
+   */
+  ledgerReset?: "start" | "compaction"
 }
 
 export function createRecallSession(): RecallSession {
-  return { seen: new Set(), chars: 0, first: true }
+  return { seen: new Set(), chars: 0, first: true, ledgerReset: "start" }
 }
 
 /** Clear the state (on `session.compaction.ended`): entries may show again, the User share too. */
@@ -437,6 +442,7 @@ export function resetRecallSession(session: RecallSession): void {
   session.seen.clear()
   session.chars = 0
   session.first = true
+  session.ledgerReset = "compaction"
 }
 
 /**

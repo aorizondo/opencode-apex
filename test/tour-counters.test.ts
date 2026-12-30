@@ -68,15 +68,22 @@ try {
   T.flushStats(file)
 
   const after = T.totalsOf(T.readStats(file))
-  check("swarm suma attempts, failovers, repicks y firstTry", after.swarm?.attempts === 1 && after.swarm?.failovers === 1 && after.swarm?.repicks === 2 && after.swarm?.firstTry === 1)
+  check("swarm suma attempts, failovers y firstTry", after.swarm?.attempts === 1 && after.swarm?.failovers === 1 && after.swarm?.firstTry === 1)
   check("advisor suma hints, asks y breakerOpens", after.advisor?.hints === 1 && after.advisor?.asks === 1 && after.advisor?.breakerOpens === 1)
 
   console.log("\n## Render en apex_stats")
 
   const report = T.statsReport({ version: "test", modules: { advisor: true, swarm: true }, stats: T.readStats(file) })
   check("el informe trae la línea de Advisor", report.rendered.some((line: string) => line.startsWith("Advisor: ") && line.includes("allowed=1")), report.rendered.join(" | "))
-  check("el informe trae la línea de Swarm", report.rendered.some((line: string) => line.startsWith("Swarm: ") && line.includes("repicks=2")), report.rendered.join(" | "))
-
+  check("el informe trae la línea de Swarm", report.rendered.some((line: string) => line.startsWith("Swarm: ") && line.includes("attempts=1")), report.rendered.join(" | "))
+  check("apex_stats: repicks y tierSwitches ya no salen en totals (no se cuentan desde 2.5.2)", report.totals.swarm !== undefined && !("repicks" in report.totals.swarm) && !("tierSwitches" in report.totals.swarm), report.totals.swarm)
+  const swarmLine = report.rendered.find((line: string) => line.startsWith("Swarm: ")) ?? ""
+  check("Swarm: la frase dice qué cuenta (encargos abiertos, sin repicks ni tierSwitches)", swarmLine.includes("delegations opened") && !swarmLine.includes("repicks") && !swarmLine.includes("tierSwitches") && !swarmLine.includes("tasks delegated by role"), swarmLine)
+  const withLedger = T.statsReport({ version: "test", modules: { swarm: true }, stats: T.readStats(file), swarmFirstTry: { k: 3, n: 4, unjudged: 2, flagged: 1 } })
+  const ledgerLine = withLedger.rendered.find((line: string) => line.startsWith("Swarm: ")) ?? ""
+  check("Swarm: firstTry sale del ledger, no del contador", ledgerLine.includes("firstTry=3 of 4 judged") && ledgerLine.includes("unjudged=2") && withLedger.totals.swarm?.firstTry === 3, ledgerLine)
+  const recallReport = T.statsReport({ version: "test", modules: {}, stats: { version: 1, days: { "2026-12-01": { recall: { deliveries: 4 } } }, gauges: {}, seen: {} } })
+  check("Recall: la frase dice que cuenta mensajes enviados", recallReport.rendered.some((line: string) => line.startsWith("Recall: ") && line.includes("messages sent")), recallReport.rendered)
   console.log("\n## Apagado: no cuenta")
 
   T.enableStats(false)

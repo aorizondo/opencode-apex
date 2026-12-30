@@ -160,7 +160,7 @@ before.link("ses_D", { parentSessionID: P, firstText: "[step 3]", role: "fixer" 
 const orphan = before.open({ rootID: ROOT, stepID: 4, parentSessionID: P, goalVersion: 1, role: "fixer", briefLen: 10, line: { step: 4 } })
 
 // Restart: new instance, another PID, empty memory.
-const after = new AttemptTracker(R, 2222, now)
+const after = new AttemptTracker(R, 2222, now, () => false)
 const found = after.find("ses_D")
 check("after restart, the linked child is recovered from the file", found?.attemptID === r3.attemptID && found?.stepID === 3, found)
 check("after restart, an unknown child is not ours", after.find("ses_X") === undefined)
@@ -238,5 +238,271 @@ check("briefTpl: case and spacing are normalised", briefTemplate("Fix   THE bug"
 check("briefTpl: a different class is a different template", briefTemplate("[step 3] class=bounded-edit") !== briefTemplate("[step 3] class=review"))
 check("briefTpl: hyphens inside words do not cut", briefTemplate("[step 1] class=bounded-edit") !== briefTemplate("[step 1] class=bounded"))
 
+// --- 2.5.2 recording (plan-2.5.2, lane A, decisions 1 to 7) ---------------------------------
+
+const ledger252 = await import(`${APEX}/core/metrics-ledger.ts`)
+const PREFIX = "You are a subagent spawned by another session."
+/** A case that throws (a function the code does not have yet) fails instead of stopping the suite. */
+const safe = (name: string, fn: () => boolean, detail?: () => unknown) => {
+  try {
+    const ok = fn()
+    check(name, ok, ok ? undefined : detail?.())
+  } catch (error) {
+    check(name, false, String(error))
+  }
+}
+const viewOf = (tracker: InstanceType<typeof AttemptTracker>, id: string): any => tracker.views().find((view: { attemptID: string }) => view.attemptID === id)
+const rowsOf = (folder: string, t: string): any[] => readLedger(folder).filter((line: { t: string }) => line.t === t)
+const NOT_ALIVE = () => false
+
+// Decision 1: pairing survives OpenCode's line before the brief.
+{
+  let at = T0
+  const D = join(dir, "pair-prefix")
+  const tr = new AttemptTracker(D, 1111, () => at, NOT_ALIVE)
+  tr.open({ rootID: ROOT, stepID: 2, parentSessionID: "ses_pp", goalVersion: 1, role: "explore", briefLen: 1, line: { step: 2 } })
+  const s3 = tr.open({ rootID: ROOT, stepID: 3, parentSessionID: "ses_pp", goalVersion: 1, role: "fixer", briefLen: 1, line: { step: 3 } })
+  at += 5_000
+  const got = tr.link("ses_pp_c3", { parentSessionID: "ses_pp", firstText: `${PREFIX}\n[step 3] class=bounded-edit — b`, role: "fixer" })
+  check("pairing: the mark after OpenCode's first line links by the mark, not by the queue order", got?.attemptID === s3.attemptID, got)
+  safe("pairing: the mark is looked for in the first 5 non-empty lines only", () =>
+    ledger252.findStepLine(`a\n\nb\nc\nd\n[step 4]`)?.step === 4 && ledger252.findStepLine(`a\nb\nc\nd\ne\n[step 4]`) === null && ledger252.findStepLine("x [step 4]") === null)
+  check("pairing: parseStepLine stays strict (first non-empty line only)", parseStepLine(`${PREFIX}\n[step 3]`) === null)
+}
+{
+  let at = T0
+  const D = join(dir, "pair-nomark")
+  const tr = new AttemptTracker(D, 1111, () => at, NOT_ALIVE)
+  tr.open({ rootID: ROOT, stepID: 1, parentSessionID: "ses_two", goalVersion: 1, role: "explore", briefLen: 1, line: { step: 1 } })
+  tr.open({ rootID: ROOT, stepID: 2, parentSessionID: "ses_two", goalVersion: 1, role: "fixer", briefLen: 1, line: { step: 2 } })
+  check("pairing: two entries waiting and no mark → no link", tr.link("ses_two_c", { parentSessionID: "ses_two", firstText: `${PREFIX}\nno mark here`, role: "fixer" }) === undefined)
+  tr.open({ rootID: ROOT, stepID: 1, parentSessionID: "ses_old", goalVersion: 1, role: "explore", briefLen: 1, line: { step: 1 } })
+  at += 61_000
+  check("pairing: one entry waiting, older than 60 s, no mark → no link", tr.link("ses_old_c", { parentSessionID: "ses_old", firstText: "no mark", role: "explore" }) === undefined)
+  const fresh = tr.open({ rootID: ROOT, stepID: 7, parentSessionID: "ses_fresh", goalVersion: 1, role: "explore", briefLen: 1, line: { step: 7 } })
+  at += 10_000
+  check("pairing: one fresh entry and no mark → linked", tr.link("ses_fresh_c", { parentSessionID: "ses_fresh", firstText: "no mark", role: "explore" })?.attemptID === fresh.attemptID)
+}
+{
+  let at = T0
+  const D = join(dir, "pair-role")
+  const tr = new AttemptTracker(D, 1111, () => at, NOT_ALIVE)
+  tr.open({ rootID: ROOT, stepID: 5, parentSessionID: "ses_role", goalVersion: 1, role: "explore", briefLen: 1, line: { step: 5 } })
+  at += 1_000
+  const second = tr.open({ rootID: ROOT, stepID: 5, parentSessionID: "ses_role", goalVersion: 1, role: "fixer", briefLen: 1, line: { step: 5 } })
+  const got = tr.link("ses_role_f", { parentSessionID: "ses_role", firstText: `${PREFIX}\n[step 5]`, role: "fixer" })
+  check("pairing: the same step waiting twice with two roles links by role", got?.attemptID === second.attemptID, got)
+}
+// Waiting entries that never get a child.
+{
+  let at = T0
+  const D = join(dir, "pair-drop")
+  const tr = new AttemptTracker(D, 1111, () => at, NOT_ALIVE)
+  const gone = tr.open({ rootID: ROOT, stepID: 1, parentSessionID: "ses_drop", goalVersion: 1, role: "fixer", briefLen: 1, line: { step: 1 }, callID: "call_1" } as never)
+  safe("waiting: a subagent call that ends without a child leaves nothing waiting", () => tr.drop("call_1") === true && tr.pending("ses_drop") === false && viewOf(tr, gone.attemptID)?.close?.outcome === "interrupted")
+  const late = tr.open({ rootID: ROOT, stepID: 2, parentSessionID: "ses_late", goalVersion: 1, role: "fixer", briefLen: 1, line: { step: 2 } })
+  at += 10 * MIN + 1_000
+  check("waiting: an entry unlinked for 10 minutes is closed interrupted", tr.pending("ses_late") === false && viewOf(tr, late.attemptID)?.close?.outcome === "interrupted", viewOf(tr, late.attemptID))
+}
+// Decision 7: requested role and model on the open row.
+{
+  const D = join(dir, "open-role")
+  const tr = new AttemptTracker(D, 1111, () => T0, NOT_ALIVE)
+  tr.open({ rootID: ROOT, stepID: 1, parentSessionID: "ses_or", goalVersion: 1, role: "fixer", requestedModel: "p/m#high", briefLen: 1, line: { step: 1 } } as never)
+  const row = rowsOf(D, "open")[0]
+  check("open row: carries the requested role and model", row?.role === "fixer" && row?.requestedModel === "p/m#high", row)
+}
+// Decision 2: verdicts.
+check("parseVerdict: the last verdict line wins over a quoted earlier one",
+  JSON.stringify(parseVerdict("The last review said:\n> VERDICT: no-go\n> BLOCKERS: 2\nAll fixed.\nVERDICT: go\nBLOCKERS: 0")) === JSON.stringify({ verdict: "go", blockers: 0 }),
+  parseVerdict("The last review said:\n> VERDICT: no-go\n> BLOCKERS: 2\nAll fixed.\nVERDICT: go\nBLOCKERS: 0"))
+{
+  let at = T0
+  const D = join(dir, "verdicts")
+  const tr = new AttemptTracker(D, 1111, () => at, NOT_ALIVE)
+  const G1 = T0 - 3_600_000
+  const G2 = T0
+  // An earlier plan of the same root used step 2 too.
+  const old = tr.open({ rootID: ROOT, stepID: 2, parentSessionID: "ses_v", goalVersion: 1, role: "fixer", briefLen: 1, line: { step: 2 }, planGen: G1 } as never)
+  tr.link("ses_v_old", { parentSessionID: "ses_v", firstText: "[step 2]", role: "fixer" })
+  at += MIN
+  const first = tr.open({ rootID: ROOT, stepID: 2, parentSessionID: "ses_v", goalVersion: 1, role: "fixer", briefLen: 1, line: { step: 2 }, planGen: G2 } as never)
+  tr.link("ses_v_f1", { parentSessionID: "ses_v", firstText: "[step 2]", role: "fixer" })
+  at += MIN
+  const again = tr.open({ rootID: ROOT, stepID: 2, parentSessionID: "ses_v", goalVersion: 1, role: "fixer", briefLen: 1, line: { step: 2, taskClass: "bounded-edit" }, planGen: G2 } as never)
+  tr.link("ses_v_f2", { parentSessionID: "ses_v", firstText: "[step 2]", role: "fixer" })
+  check("generation: the attempt number counts re-delegations within the plan; the id keeps its counter", (viewOf(tr, again.attemptID)?.open.attempt === 2 && again.attemptID === `${ROOT}:2:3` && viewOf(tr, first.attemptID)?.open.attempt === 1), [viewOf(tr, first.attemptID)?.open.attempt, viewOf(tr, again.attemptID)?.open.attempt])
+  at += MIN
+  const review = tr.open({ rootID: ROOT, stepID: 4, parentSessionID: "ses_v", goalVersion: 1, role: "oracle", briefLen: 1, line: { step: 4, taskClass: "review", reviews: 2 }, planGen: G2 } as never)
+  tr.link("ses_v_o", { parentSessionID: "ses_v", firstText: "[step 4] class=review reviews=2", role: "oracle" })
+  at += MIN
+  safe("verdicts: a review with reviews=N writes the verdict on the latest attempt of step N of the same plan", () => {
+    const target = tr.verdict("ses_v_o", { verdict: "no-go", blockers: 2 })
+    at += MIN
+    tr.verdict("ses_v_o", { verdict: "go", blockers: 0 })
+    const reviewed = viewOf(tr, again.attemptID)
+    return target === again.attemptID && reviewed.reviews.length === 2 && reviewed.reviews[0].verdict === "no-go" && reviewed.reviews[0].by === review.attemptID && reviewed.reviews[0].round === 1 && reviewed.reviews[1].round === 2
+  }, () => viewOf(tr, again.attemptID))
+  safe("verdicts: no-go then go from one oracle attempt are both kept, in order", () => viewOf(tr, review.attemptID).verdicts.map((item: { verdict: string }) => item.verdict).join() === "no-go,go", () => viewOf(tr, review.attemptID))
+  safe("verdicts: an attempt of an earlier plan that reused the number is not touched", () => viewOf(tr, old.attemptID).reviews.length === 0 && viewOf(tr, first.attemptID).reviews.length === 0)
+  // A review in a newer plan where step 2 was never delegated finds no target.
+  const lone = tr.open({ rootID: ROOT, stepID: 1, parentSessionID: "ses_v", goalVersion: 1, role: "oracle", briefLen: 1, line: { step: 1, taskClass: "review", reviews: 2 }, planGen: G2 + 5 } as never)
+  tr.link("ses_v_lone", { parentSessionID: "ses_v", firstText: "[step 1]", role: "oracle" })
+  safe("verdicts: a review whose step N has no attempt in its plan reviews nothing", () => tr.verdict("ses_v_lone", { verdict: "no-go", blockers: 1 }) === undefined && viewOf(tr, lone.attemptID).verdicts.length === 1)
+  // Only the reporting child's own session id is resolved.
+  safe("verdicts: a session id quoted in a report's body is not the reporter", () =>
+    ledger252.reporterOf({ text: "I read ses_v_f1's report: it says done.\nVERDICT: no-go\nBLOCKERS: 1", metadata: { source: "subagent", childID: "ses_v_o" } }) === "ses_v_o" &&
+    ledger252.reporterOf({ text: "Report.\nAs ses_v_f1 said, done." }) === undefined &&
+    ledger252.reporterOf({ text: "ses_child2 report\nNEEDS\nkind: user" }) === "ses_child2")
+  check("verdicts: the quoted session's step is not touched", viewOf(tr, first.attemptID).verdicts === undefined || viewOf(tr, first.attemptID).verdicts.length === 0)
+  // Decision 3: card key with the generation.
+  tr.close(again.attemptID, { outcome: "delivered", blockedMin: 0, actualModel: "p/m" })
+  safe("generation: the card key carries root, generation and step", () => {
+    tr.card(again.attemptID)
+    const card = rowsOf(D, "card").pop()
+    return card?.id === `${ROOT}:${G2}:2`
+  })
+}
+// Decisions 4 and 5: member minutes and correction phase.
+{
+  let at = T0
+  const D = join(dir, "minutes")
+  const tr = new AttemptTracker(D, 1111, () => at, NOT_ALIVE)
+  const ref = tr.open({ rootID: ROOT, stepID: 1, parentSessionID: "ses_m", goalVersion: 1, role: "fixer", briefLen: 1, line: { step: 1 } })
+  at += MIN
+  tr.link("ses_m_c", { parentSessionID: "ses_m", firstText: "[step 1]", role: "fixer" })
+  at += 2 * MIN
+  safe("correction: a continuation while running carries phase running", () => tr.correction("ses_m_c", "running") === true)
+  at += 2 * MIN
+  safe("minutes: the first report is recorded", () => tr.reported("ses_m_c") === true)
+  at += 10 * MIN
+  tr.close(ref.attemptID, { outcome: "delivered", blockedMin: 0, wallMin: 15 })
+  at += MIN
+  safe("correction: after delivery it carries phase delivered", () => tr.correction("ses_m_c", "delivered") === true)
+  at += 5 * MIN
+  tr.close(ref.attemptID, { outcome: "delivered", blockedMin: 0, wallMin: 21 })
+  const corrections = rowsOf(D, "correction")
+  check("correction rows carry the phase", corrections.map((row) => row.phase).join() === "running,delivered", corrections)
+  const closes = rowsOf(D, "close")
+  check("close row: memberMin runs from the link to the first report; wallMin stays", closes[0]?.memberMin === 4 && closes[1]?.memberMin === 4 && closes[1]?.wallMin === 21, closes)
+  safe("view: correction phases and member minutes", () => viewOf(tr, ref.attemptID).correctionPhases.join() === "running,delivered" && viewOf(tr, ref.attemptID).memberMin === 4 && viewOf(tr, ref.attemptID).corrections === 2)
+}
+// Decision 6: sweep.
+{
+  const D = join(dir, "sweep-live")
+  const other = new AttemptTracker(D, 3333, () => T0, NOT_ALIVE)
+  const live = other.open({ rootID: ROOT, stepID: 1, parentSessionID: "ses_s", goalVersion: 1, role: "fixer", briefLen: 1, line: { step: 1 } })
+  const me = new AttemptTracker(D, 4444, () => T0 + MIN, (pid: number) => pid === 3333)
+  check("sweep: an attempt of another live process is left alone", me.sweep() === 0 && viewOf(me, live.attemptID)?.close === undefined)
+  const later = new AttemptTracker(D, 5555, () => T0 + 2 * MIN, NOT_ALIVE)
+  check("sweep: once that process is gone, its unlinked attempt is closed", later.sweep() === 1 && viewOf(later, live.attemptID)?.close?.outcome === "interrupted")
+}
+// Rows written by 2.5.1: none of the new fields.
+{
+  const D = join(dir, "legacy")
+  const id = `${ROOT}:3:1`
+  const rows = [
+    { t: "open", v: 1, at: T0, attemptID: id, rootID: ROOT, stepID: 3, goalVersion: 1, attempt: 1, pid: 1, taskClass: "bounded-edit", briefLen: 9 },
+    { t: "link", v: 1, at: T0 + MIN, attemptID: id, childSessionID: "ses_leg", role: "fixer", requestedModel: "p/m" },
+    { t: "correction", v: 1, at: T0 + 2 * MIN, attemptID: id },
+    { t: "close", v: 1, at: T0 + 7 * MIN, attemptID: id, outcome: "delivered", blockedMin: 0, wallMin: 7 },
+    { t: "correction", v: 1, at: T0 + 8 * MIN, attemptID: id },
+    { t: "note", v: 1, at: T0 + 9 * MIN, attemptID: id, oracle: { verdict: "no-go", blockers: 1 } },
+    { t: "note", v: 1, at: T0 + 10 * MIN, attemptID: id, oracle: { verdict: "go", blockers: 0 } },
+    { t: "close", v: 1, at: T0 + 12 * MIN, attemptID: id, outcome: "delivered", blockedMin: 0, wallMin: 12 },
+  ]
+  for (const row of rows) appendLine(D, row)
+  const view: any = mergeAttempts(readLedger(D))[0]
+  check("legacy rows load and give a view", view?.attemptID === id && view.close?.wallMin === 12 && view.corrections === 2 && view.oracle?.verdict === "go")
+  safe("legacy rows: verdicts kept in order, phases from row order, minutes from link to first close", () =>
+    view.verdicts.map((item: { verdict: string }) => item.verdict).join() === "no-go,go" && view.correctionPhases.join() === "running,delivered" && view.memberMin === 6 && view.open.planGen === undefined)
+}
+// --- 2.5.2: baseline row written when the tiers are saved ------------------------
+{
+  const D = mkdtempSync(join(tmpdir(), "apex-ledger-baseline-"))
+  const tracker = new AttemptTracker(D, 1, () => 1_766_000_000_000)
+  let wrote = false
+  try {
+    wrote = tracker.baseline(["fast", "deep"])
+  } catch (error) {
+    wrote = false
+  }
+  const lines = readLedger(D)
+  check("baseline: the tier save writes one baseline row with scope tiers", wrote && lines.length === 1 && lines[0].t === "baseline" && lines[0].scope === "tiers" && lines[0].tiers?.join() === "fast,deep" && lines[0].member === undefined, lines)
+  check("baseline: the row joins no attempt", mergeAttempts(lines).length === 0)
+}
+// --- 2.5.2 correction after review: cell key, reviewer targets, bounded caches, member minutes ------------------
+
+{
+  // Finding 1: an update applied with a reload keeps 2.5.1's tracker (no `ended`, `drop`…) under the old key.
+  const { sharedTracker } = await import(`${APEX}/core/metrics-attempts.ts`)
+  const bag = globalThis as any
+  const OLD = Symbol.for("apex.metrics.attempts.v1")
+  const NEW = Symbol.for("apex.metrics.attempts.v2")
+  const savedOld = bag[OLD]
+  const savedNew = bag[NEW]
+  delete bag[NEW]
+  const ref = { attemptID: "upd:1:1", rootID: "upd", stepID: 1, role: "fixer" }
+  bag[OLD] = { queues: new Map([["ses_upd", [{ ref, stepID: 1 }]]]), linked: new Map([["ses_upd_old", ref]]), misses: new Set(), swept: true, find: () => undefined }
+  const shared: any = sharedTracker()
+  check("update without restart: the tracker under the old key is not used", ["ended", "reported", "verdict", "drop", "link", "pending"].every((name) => typeof shared[name] === "function"))
+  check("update without restart: a delegation still waiting in the old tracker is taken over", shared.pending("ses_upd") === true && shared.find("ses_upd_old")?.attemptID === "upd:1:1")
+  delete bag[NEW]
+  if (savedOld === undefined) delete bag[OLD]
+  else bag[OLD] = savedOld
+  if (savedNew !== undefined) bag[NEW] = savedNew
+}
+{
+  // Finding 3: the reviewed attempt is never a reviewer's attempt of the same step.
+  let at = T0
+  const D = join(dir, "review-target")
+  const tr = new AttemptTracker(D, 1111, () => at, NOT_ALIVE)
+  const work = tr.open({ rootID: ROOT, stepID: 2, parentSessionID: "ses_rt", goalVersion: 1, role: "fixer", briefLen: 1, line: { step: 2 }, planGen: T0 } as never)
+  tr.link("ses_rt_f", { parentSessionID: "ses_rt", firstText: "[step 2]", role: "fixer" })
+  at += MIN
+  tr.open({ rootID: ROOT, stepID: 2, parentSessionID: "ses_rt", goalVersion: 1, role: "oracle", briefLen: 1, line: { step: 2 }, planGen: T0 } as never)
+  tr.link("ses_rt_o1", { parentSessionID: "ses_rt", firstText: "[step 2]", role: "oracle" })
+  at += MIN
+  tr.open({ rootID: ROOT, stepID: 4, parentSessionID: "ses_rt", goalVersion: 1, role: "oracle", briefLen: 1, line: { step: 4, taskClass: "review", reviews: 2 }, planGen: T0 } as never)
+  tr.link("ses_rt_o2", { parentSessionID: "ses_rt", firstText: "[step 4]", role: "oracle" })
+  check("verdicts: an earlier reviewer attempt of step N is skipped; the work attempt is reviewed", tr.verdict("ses_rt_o2", { verdict: "go", blockers: 0 }) === work.attemptID)
+}
+{
+  // Finding 4: caches are bounded and the member-minute clocks go at close.
+  const { CACHE_MAX } = await import(`${APEX}/core/metrics-attempts.ts`)
+  let at = T0
+  const D = join(dir, "bounded")
+  const tr: any = new AttemptTracker(D, 1111, () => at, NOT_ALIVE)
+  for (let index = 0; index < 1500; index++) tr.reported(`ses_stranger_${index}`)
+  check("misses: bounded", typeof CACHE_MAX === "number" && tr.misses.size === CACHE_MAX, tr.misses.size)
+  const ref = tr.open({ rootID: ROOT, stepID: 1, parentSessionID: "ses_b", goalVersion: 1, role: "fixer", briefLen: 1, line: { step: 1 } })
+  tr.link("ses_b_c", { parentSessionID: "ses_b", firstText: "[step 1]", role: "fixer" })
+  tr.ended("ses_b_c")
+  tr.reported("ses_b_c")
+  tr.close(ref.attemptID, { outcome: "delivered", blockedMin: 0 })
+  check("close: the link time and the child's report and end times are dropped", !tr.linkedAt.has(ref.attemptID) && !tr.reportAt.has("ses_b_c") && !tr.endedAt.has("ses_b_c"))
+}
+{
+  // memberMinutes: the run's end when no report came, and the restart path (link read from the file).
+  let at = T0
+  const D = join(dir, "member-paths")
+  const tr = new AttemptTracker(D, 1111, () => at, NOT_ALIVE)
+  const ended = tr.open({ rootID: ROOT, stepID: 1, parentSessionID: "ses_mp", goalVersion: 1, role: "fixer", briefLen: 1, line: { step: 1 } })
+  tr.link("ses_mp_e", { parentSessionID: "ses_mp", firstText: "[step 1]", role: "fixer" })
+  at += 3 * MIN
+  tr.ended("ses_mp_e")
+  at += 10 * MIN
+  tr.close(ended.attemptID, { outcome: "delivered", blockedMin: 0 })
+  check("memberMin: with no report, it ends at the run's end", rowsOf(D, "close").find((row) => row.attemptID === ended.attemptID)?.memberMin === 3)
+  const restarted = tr.open({ rootID: ROOT, stepID: 2, parentSessionID: "ses_mp", goalVersion: 1, role: "fixer", briefLen: 1, line: { step: 2 } })
+  tr.link("ses_mp_r", { parentSessionID: "ses_mp", firstText: "[step 2]", role: "fixer" })
+  at += 7 * MIN
+  const after = new AttemptTracker(D, 2222, () => at, NOT_ALIVE)
+  after.close(restarted.attemptID, { outcome: "delivered", blockedMin: 0 })
+  at += 2 * MIN
+  after.close(restarted.attemptID, { outcome: "delivered", blockedMin: 0 })
+  const closes = rowsOf(D, "close").filter((row) => row.attemptID === restarted.attemptID)
+  check("memberMin after a restart: from the link in the file to the close, repeated on a later close", closes.length === 2 && closes[0].memberMin === 7 && closes[1].memberMin === 7, closes)
+}
 console.log(`\n${passed} ok, ${failed} failed`)
 if (failed > 0) process.exit(1)

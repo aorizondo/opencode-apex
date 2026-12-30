@@ -122,8 +122,13 @@ export const createPlanEnv = (
       }
     }
     /** Al terminar una herramienta: el fichero de Plan, los procesos de un `shell` y la respuesta a una pregunta. */
-    const afterTool = async (event: { tool: string; agent: unknown; sessionID: unknown; status: string; input: unknown }): Promise<void> => {
+    const afterTool = async (event: { tool: string; agent: unknown; sessionID: unknown; status: string; input: unknown; id?: unknown }): Promise<void> => {
       try {
+        // A delegation whose call failed has no child: its waiting entry leaves the queue (METRICS.md §3).
+        if ((event.tool === "subagent" || event.tool === "apex_agent") && event.status === "error" && typeof event.id === "string") {
+          sharedTracker().drop(event.id)
+          return
+        }
         if (event.tool === "shell") return await afterShell(event)
         if (event.tool === "question") return await afterQuestion(event)
         if ((config.checks || config.progress) && event.status === "completed") await afterEdit(event)

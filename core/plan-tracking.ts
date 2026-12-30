@@ -10,7 +10,7 @@ import { APEX_DELIVERED_META } from "./apex-prompts.js"
 import { HIDDEN_FLAG, sayHidden } from "./hidden-messages.js"
 import { sendNote, userTurn } from "./notes.js"
 import { linkSession, processTable, taskProcesses } from "./plan-processes.js"
-import { firstUserText, formatRef, parseStepLine, parseVerdict } from "./metrics-ledger.js"
+import { findStepLine, firstUserText, formatRef, parseStepLine, parseVerdict, reporterOf } from "./metrics-ledger.js"
 import { sharedTracker } from "./metrics-attempts.js"
 import { runLinkHook } from "./explore.js"
 import { isFanoutChild } from "./fanout-registry.js"
@@ -44,7 +44,7 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
      * Texto del bloqueo si el freno (plan.dependencies) impide esta delegación; undefined si pasa.
      * Nunca lanza: un fallo propio se registra y la llamada sigue su curso.
      */
-    const beforeDelegation = async (event: { tool: string; sessionID: unknown; input: unknown }): Promise<string | undefined> => {
+    const beforeDelegation = async (event: { tool: string; sessionID: unknown; input: unknown; id?: unknown }): Promise<string | undefined> => {
       try {
         if (event.tool === "shell") {
           // Procesos de fondo: la foto antes de la orden; la diferencia sale en execute.after (afterShell).
@@ -71,7 +71,7 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
         // `apex_agent` (swarm.fanout, 2.4.13) is a delegation like `subagent`: its `role` is the agent, and it never continues a session.
         if (event.tool !== "subagent" && event.tool !== "apex_agent") return undefined
         const fanned = event.tool === "apex_agent"
-        const raw = event.input as { prompt?: string; sessionID?: string; agent?: string; role?: string } | undefined
+        const raw = event.input as { prompt?: string; sessionID?: string; agent?: string; role?: string; model?: unknown } | undefined
         const input = fanned ? { prompt: raw?.prompt, agent: raw?.role } : raw
         const caller = String(event.sessionID)
         const rootID = await root(caller)
@@ -84,7 +84,7 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
           const ref = sharedTracker().find(continued)
           if (ref) {
             const before = readPlan(ref.rootID)?.steps.find((s) => s.id === ref.stepID)?.status
-            if (before === "delivered" || before === "in-progress") sharedTracker().correction(continued)
+            if (before === "delivered" || before === "in-progress") sharedTracker().correction(continued, before === "delivered" ? "delivered" : "running")
             commitPlan(ref.rootID, (p) => (p ? patchStep(p, ref.stepID, { status: "in-progress", note: undefined }) : p))
           }
           return undefined
@@ -102,9 +102,10 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
             return undefined
           }
           line = { step: mapped }
-          // The child is paired with its delegation by the `[step N]` first line of its brief: a fan-out child gets it written in,
-          // so a native delegation waiting in the same turn is never paired with it by mistake.
-          if (fanned && raw) (event as { input: unknown }).input = { ...raw, prompt: `[step ${mapped}]\n${raw.prompt ?? ""}` }
+          // The child is paired with its delegation only by the `[step N]` mark of its brief (never by order), so the mark is
+          // written in, for a native `subagent` call as for a fan-out one: OpenCode runs the tool with the input this hook
+          // leaves on the event (opencode core/src/tool.ts `run`, core/src/plugin/hooks.ts `trigger`).
+          if (raw) (event as { input: unknown }).input = { ...raw, prompt: `[step ${mapped}]\n${raw.prompt ?? ""}` }
           queueDrift(caller, "plan-link", `[apex · plan] delegation linked to step ${mapped} automatically (no "[step N]" mark). Start briefs with "[step N]".`)
         }
         const step = line.step
@@ -129,12 +130,17 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
 
         // The attempt opens before assigning: the `[step N]` line with what Build declared (METRICS.md §3).
         const role = String(input?.agent ?? "unknown")
+        const requestedModel = typeof raw?.model === "string" && raw.model ? raw.model : undefined
         const ref = sharedTracker().open({
           rootID,
           stepID: step,
           parentSessionID: caller,
           goalVersion: plan.version,
+          // Plan generation: a new plan of this root restarts its step ids (METRICS.md §3).
+          planGen: plan.createdAt,
           role,
+          ...(requestedModel ? { requestedModel } : {}),
+          ...(typeof event.id === "string" && event.id ? { callID: event.id } : {}),
           briefLen: (input?.prompt ?? "").length,
           line,
           brief: input?.prompt ?? "",
@@ -219,11 +225,12 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
                 const info = await childInfo(sid)
                 const parentID = info?.parentID
                 if (!parentID || !sharedTracker().pending(parentID)) return
-                // Pairing by the child's brief `[step N]`; without a mark, the first one waiting.
+                // Pairing by the `[step N]` in the first lines of the child's first text (OpenCode puts its own line before the
+                // brief); without a mark, only a lone fresh entry (metrics-attempts.ts `link`).
                 const firstText = firstUserText(await childMessages(sid))
                 // A fan-out child with no `[step N]` was not opened by a delegation of the plan: it must not take the turn of a
                 // native one that is waiting for its child.
-                if (isFanoutChild(sid) && !parseStepLine(firstText ?? "")) return
+                if (isFanoutChild(sid) && !findStepLine(firstText ?? "")) return
                 const ref = sharedTracker().link(sid, {
                   parentSessionID: parentID,
                   ...(firstText !== undefined ? { firstText } : {}),
@@ -243,6 +250,8 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
                 if (checkFlow && sid) checkFlow.turnEnded(sid)
                 const ref = sharedTracker().find(sid)
                 if (!ref) return
+                // The member's minutes end at its first report; the run's end stands in when no report comes.
+                sharedTracker().ended(sid)
                 // A fan-out child reports to its script, not to the parent's inbox: its run ending is its delivery.
                 if (!isFanoutChild(sid)) {
                   clearAwaiting(sid)
@@ -290,6 +299,10 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
                 const text = item?.payload?.text ?? ""
                 const kind = text.includes("NEEDS") ? parseNeeds(text) : null
                 const verdict = text.includes("VERDICT") ? parseVerdict(text) : undefined
+                // Only the reporting child's own session is resolved, never an id quoted in the report's body.
+                const reporter = reporterOf(item?.payload)
+                // Its first report ends the member's minutes (before `deliver` writes the close).
+                if (reporter) sharedTracker().reported(reporter)
                 // The report of a child whose end was waiting for it: the step is delivered now, unless the report asks for
                 // something (NEEDS blocks it below).
                 const reported = item?.payload?.metadata?.source === "subagent" && typeof item.payload.metadata.childID === "string" ? item.payload.metadata.childID : undefined
@@ -307,19 +320,16 @@ export function registerPlanTracking(env: PlanEnv, recite: ReciteHooks): Effect.
                 }
                 if (reported && kind) clearAwaiting(reported)
                 if (!kind && !verdict) return
-                for (const match of text.matchAll(/ses_[A-Za-z0-9]+/g)) {
-                  const ref = sharedTracker().find(match[0])
-                  if (!ref) continue
-                  // `oracle` verdict (METRICS.md §5): counts against the reviewed step.
-                  if (verdict && ref.role === "oracle") {
-                    sharedTracker().note(ref.attemptID, { oracle: verdict })
-                    sharedTracker().card(ref.attemptID)
-                  }
-                  if (!kind) return
-                  sharedTracker().needs(match[0], kind)
-                  commitPlan(ref.rootID, (p) => (p ? patchStep(p, ref.stepID, { status: "blocked", note: kind }) : p))
-                  return
+                const ref = reporter ? sharedTracker().find(reporter) : undefined
+                if (!reporter || !ref) return
+                // `oracle` verdict (METRICS.md §5): kept on the reviewer's attempt and, with `reviews=N`, on the reviewed one.
+                if (verdict && ref.role === "oracle") {
+                  sharedTracker().verdict(reporter, verdict)
+                  sharedTracker().card(ref.attemptID)
                 }
+                if (!kind) return
+                sharedTracker().needs(reporter, kind)
+                commitPlan(ref.rootID, (p) => (p ? patchStep(p, ref.stepID, { status: "blocked", note: kind }) : p))
                 return
               }
               case "session.moved": {

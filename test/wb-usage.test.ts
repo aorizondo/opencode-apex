@@ -271,10 +271,104 @@ check("audit: orphans = no child, and child missing from the rollup", audit.orph
 check("audit: dupes = open twice, child linked to two attempts", audit.dupes.some((d) => d.key === "r2:1:1" && d.kind === "open-twice" && d.n === 2) && audit.dupes.some((d) => d.key === "s3" && d.kind === "child-twice" && d.n === 2), audit.dupes)
 check("query: a missing rollup is a no-rollup error", (() => { try { Q.usageSummary({ rollupDb: join(root, "missing.sqlite"), days: 1 }); return false } catch (e) { return (e as { code?: string }).code === "no-rollup" } })())
 
+const W = (await import(`${APEX}/daemon/usage-worker.ts`)) as typeof import("../daemon/usage-worker")
+
+// --- 5b. First try counts judged attempts only (METRICS.md §5, 2.5.2) -----------------------
+
+console.log("first try: judged attempts only")
+{
+  // Child s3 (fixer · claude/haiku#high): u1 judged first try, u2 judged not (verified false), u3 nobody judged.
+  const judgedLedger = join(root, "ledger-judged")
+  const delivered = (id: string, verified?: boolean) => {
+    L.appendLine(judgedLedger, L1({ t: "open", at, attemptID: `${id}:1:1`, rootID: id, stepID: 1, goalVersion: 1, attempt: 1, pid: 1, taskClass: "bounded-edit", briefLen: 10 }))
+    L.appendLine(judgedLedger, L1({ t: "link", at, attemptID: `${id}:1:1`, childSessionID: "s3", role: "fixer", requestedModel: "acp/claude/haiku#high" }))
+    L.appendLine(judgedLedger, L1({ t: "close", at, attemptID: `${id}:1:1`, outcome: "delivered", actualModel: "acp/claude/haiku#high", wallMin: 5, blockedMin: 0 }))
+    if (verified !== undefined) L.appendLine(judgedLedger, L1({ t: "note", at, attemptID: `${id}:1:1`, verified }))
+  }
+  delivered("u1", true)
+  delivered("u2", false)
+  delivered("u3")
+  const judgedPath = join(root, "out", "rollup-judged.sqlite")
+  const jr = R.rollup({ sourceDb: sourcePath, rollupDb: judgedPath, ledgerDir: judgedLedger, now: NOW })
+  check("judged: 3 attempts counted", jr.counted === 3, jr.counted)
+  const rowOf = (path: string) => Q.usageModels({ rollupDb: path, days: 14, now: NOW }).rows.find((r) => r.model === "claude/haiku" && r.variant === "high")
+  const row = rowOf(judgedPath)
+  check("judged: attempts stays the total (3)", row?.attempts === 3, row)
+  check("judged: the unjudged attempt is in neither k nor n; the judged-false one is in n only (1 of 2)", row?.firstTry.k === 1 && row?.firstTry.n === 2, row?.firstTry)
+  const w12 = Q.wilson(1, 2)
+  check("judged: the interval is the one of 1 of 2", row?.firstTry.lo === w12.lo && row?.firstTry.hi === w12.hi, row?.firstTry)
+  check("judged: unjudged attempts counted apart (1)", row?.unjudged === 1, row)
+  const stored = (() => {
+    const db = new Database(judgedPath, { readonly: true })
+    try {
+      return db.query("SELECT attempt_id, judged, first_try FROM attempt ORDER BY attempt_id").all() as { attempt_id: string; judged: number; first_try: number }[]
+    } finally {
+      db.close()
+    }
+  })()
+  check("judged: the rollup stores judged and first_try per attempt", JSON.stringify(stored.map((r) => [r.attempt_id, r.judged, r.first_try])) === JSON.stringify([["u1:1:1", 1, 1], ["u2:1:1", 1, 0], ["u3:1:1", 0, 0]]), stored)
+
+  // A rollup written by schema 2 (no `judged`; the unjudged attempt stored as first_try 0), rolled up a moment ago.
+  const oldPath = join(root, "out", "rollup-v2.sqlite")
+  R.rollup({ sourceDb: sourcePath, rollupDb: oldPath, ledgerDir: judgedLedger, now: NOW })
+  {
+    const db = new Database(oldPath)
+    db.exec(`
+      DROP TABLE attempt;
+      CREATE TABLE attempt (
+        attempt_id TEXT PRIMARY KEY, child_session_id TEXT, at INTEGER NOT NULL, role TEXT, model TEXT, variant TEXT,
+        task_class TEXT, outcome TEXT, counted INTEGER NOT NULL, first_try INTEGER NOT NULL, minutes REAL
+      );
+      UPDATE step_bucket SET steps = steps * 10;
+    `)
+    const old = db.prepare("INSERT INTO attempt VALUES (?, 's3', ?, 'fixer', 'claude/haiku', 'high', 'bounded-edit', 'delivered', 1, ?, 5)")
+    old.run("u1:1:1", at, 1)
+    old.run("u2:1:1", at, 0)
+    old.run("u3:1:1", at, 0)
+    db.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema', '2')")
+    db.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('rolled_at', ?)", [String(NOW)])
+    db.close()
+  }
+  check("old schema: rolledAt says no rollup, so the worker rolls up at once", R.rolledAt(oldPath) === null, R.rolledAt(oldPath))
+  const paths = { sourceDb: sourcePath, rollupDb: oldPath, ledgerDir: judgedLedger }
+  const rebuilt = W.ensureFresh(paths, 3_600_000, NOW)
+  check("old schema: ensureFresh rebuilds it although rolled_at is fresh", rebuilt !== null && rebuilt.counted === 3, rebuilt)
+  const after = rowOf(oldPath)
+  check("old schema: first try after the rebuild is 1 of 2, attempts 3", after?.firstTry.k === 1 && after?.firstTry.n === 2 && after?.attempts === 3, after)
+  const stepsBefore = Q.usageSummary({ rollupDb: judgedPath, days: 14, now: NOW }).totals.steps
+  const stepsAfter = Q.usageSummary({ rollupDb: oldPath, days: 14, now: NOW }).totals.steps
+  check("old schema: the steps are re-read from the source, not kept", stepsAfter === stepsBefore, [stepsBefore, stepsAfter])
+  check("old schema: a second pass is fresh again (no rebuild loop)", W.ensureFresh(paths, 3_600_000, NOW) === null)
+}
+
+// --- 5c. Rollup: the whole first-try rule, flagged attempts not judged (2.5.2 review) -------------
+console.log("rollup: history and flagged attempts")
+{
+  const dir = join(root, "ledger-history")
+  const put = (id: string, o: { role?: string; closes?: string[] }) => {
+    L.appendLine(dir, L1({ t: "open", at, attemptID: `${id}:1:1`, rootID: id, stepID: 1, goalVersion: 1, attempt: 1, pid: 1, taskClass: "bounded-edit", briefLen: 10 }))
+    L.appendLine(dir, L1({ t: "link", at, attemptID: `${id}:1:1`, childSessionID: "s3", role: o.role ?? "fixer", requestedModel: "acp/claude/haiku#high" }))
+    for (const outcome of o.closes ?? ["delivered"]) L.appendLine(dir, L1({ t: "close", at, attemptID: `${id}:1:1`, outcome, actualModel: "acp/claude/haiku#high", wallMin: 5, blockedMin: 0, costUSD: 0.2 }))
+    L.appendLine(dir, L1({ t: "note", at, attemptID: `${id}:1:1`, verified: true }))
+  }
+  put("h1", { closes: ["failed", "delivered"] })
+  put("h2", { role: "explore" })
+  const path = join(root, "out", "rollup-history.sqlite")
+  R.rollup({ sourceDb: sourcePath, rollupDb: path, ledgerDir: dir, now: NOW })
+  const stored = (() => {
+    const db = new Database(path, { readonly: true })
+    try {
+      return db.query("SELECT attempt_id, counted, judged, first_try FROM attempt ORDER BY attempt_id").all() as { attempt_id: string; counted: number; judged: number; first_try: number }[]
+    } finally {
+      db.close()
+    }
+  })()
+  check("rollup: failed then delivered is judged, not first", JSON.stringify(stored.find((r) => r.attempt_id === "h1:1:1")) === JSON.stringify({ attempt_id: "h1:1:1", counted: 1, judged: 1, first_try: 0 }), stored)
+  check("rollup: a flagged attempt is counted but not judged", JSON.stringify(stored.find((r) => r.attempt_id === "h2:1:1")) === JSON.stringify({ attempt_id: "h2:1:1", counted: 1, judged: 0, first_try: 0 }), stored)
+}
 // --- 6. statsQuery (daemon worker) on a fixture shaped like OpenCode 2.6.6 -----------------
 
 console.log("stats query")
-const W = (await import(`${APEX}/daemon/usage-worker.ts`)) as typeof import("../daemon/usage-worker")
 const statsPath = join(root, "stats-opencode.db")
 const stats = new Database(statsPath)
 stats.exec(`

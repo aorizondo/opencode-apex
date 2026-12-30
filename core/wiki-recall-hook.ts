@@ -474,7 +474,10 @@ export function deliverRecall(ctx: Plugin.Context, sessionID: string, rootKey: s
     // the deliver arm and nothing is written to the recall ledger.
     const recording = recallRecording()
     const arm = input.kind === "prompt" && recording ? armOf(rootKey, runtime.config.holdoutPct ?? 0) : "deliver"
-    if (recording)
+    // The first row written after the root's state was created or cleared carries `reset` once (kept until a row is written).
+    const reset = recording ? session.ledgerReset : undefined
+    if (
+      recording &&
       appendRecall({
         at: now,
         sessionID,
@@ -493,7 +496,11 @@ export function deliverRecall(ctx: Plugin.Context, sessionID: string, rootKey: s
             ? { shadowIds: semantic.ids.slice(0, limit), semanticMs: semantic.ms }
             : { semanticMs: semantic.ms, semanticError: semantic.error }
           : {}),
-      })
+        ...(reset ? { reset } : {}),
+      }) &&
+      reset
+    )
+      session.ledgerReset = undefined
     if (arm === "holdout") return NOTHING
     if (selection.text === "") {
       if (input.kind !== "hint") countStat("recall", "empty")

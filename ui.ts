@@ -80,7 +80,7 @@ import { createSettingsRpc } from "./core/settings-rpc.js"
 import { createMachinesRpc, machinesDesk } from "./core/machines-rpc.js"
 import { createMachinesConfigRpc } from "./core/machines-config-rpc.js"
 import { memoryOpsOf, memoryScope, publishWorkbench, quietNote, routeObserver, setWorkbenchSinks, startProposalsTimer, withSwarmReload, workbenchHandlers, type RouteProducerDep, type WatchObserverDep } from "./core/workbench-rpc.js"
-import { doneList, sharedLedgerCache } from "./core/metrics-stats.js"
+import { proposalItems, sharedLedgerCache } from "./core/metrics-stats.js"
 import { APEX_VERSION } from "./core/version.js"
 import { defaultWorkbenchInstance, registerWorkbench, type WorkbenchInstance } from "./core/workbench-gate.js"
 import { defaultAdminDeps, setProjectFilter } from "./core/memory-admin.js"
@@ -704,10 +704,10 @@ export function register(
         if (!used) return undefined
         const swarm = workbench.config().swarm
         const learned = readState(defaultStateFile())
-        const { views, baselines } = sharedLedgerCache().get()
         return {
           tiers: used.map((tier) => ({ tier, candidates: [...tierCandidates(tier, swarm, learned)] })),
-          items: doneList(views, baselines, Date.now()),
+          // The whole first-try rule (history) and flagged attempts out, as the swarm's own proposals (METRICS §5, §7).
+          items: proposalItems(sharedLedgerCache().get(), Date.now()),
         }
       },
       dir: () => workbenchDirectory(stateDirectory()),

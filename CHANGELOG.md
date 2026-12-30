@@ -3,6 +3,64 @@
 All notable changes to `opencode-apex`. Format based on
 [Keep a Changelog](https://keepachangelog.com/); versioning follows [SemVer](https://semver.org/).
 
+## [2.5.2] — 2026-12-30
+
+The swarm's statistics now measure what their design says, and the swarm's prompts close the gaps the corrected numbers point at. It needs OpenCode 2.7.0 or later, as 2.5.0 does. After the update, OpenCode Desktop and Web ask once to enable the apex GUI plugin again, because its version changed.
+
+### Fixed
+
+- **Swarm statistics: a subagent could be recorded on the wrong delegation.** OpenCode puts a line of its own before the brief, so apex never found the `[step N]` mark on the first line and paired each new subagent with the oldest waiting delegation; one delegation that never got a subagent shifted every later one in that process, in the ledger and in the plan list. Now:
+  - the mark is found within the first lines of the brief;
+  - when apex maps an unmarked delegation to a step, it writes the mark into the brief, for a native `subagent` call as for a fan-out one;
+  - an unmarked subagent is paired only when a single fresh delegation waits;
+  - a `subagent` or `apex_agent` call that fails closes its attempt at once, and a delegation that never gets a subagent leaves the queue after 10 minutes, closed `interrupted`.
+
+  Attempts whose record shows that fault (linked late, a role other than the one asked for, or a class that does not fit the role) are left out of every first-try figure and counted apart. A swap between two delegations of the same role linked close together leaves no trace and stays in.
+- **First-try no longer counts "nobody judged it" as a failure.** An attempt with no `verified` note is unjudged: left out of the figure everywhere, and shown as its own count in the advice and in `/apex-swarm stats`, and marked on case cards. The workbench's window and panel print the rate over judged attempts only; the count is in its API. An attempt that failed and was then delivered, or was marked `verified: false` and later `true`, is no longer first-try in the figures. A case card does not read that history yet and can still say first try.
+- **A failure is charged to the member that started the attempt**, not to the model it was escalated to. When exploration picked the model, that is the explored model.
+- **A review's verdict counts on the reviewed step**, and every verdict is kept: a later go no longer overwrites a no-go. A reviewer has no first-try of its own. Its line shows its reviews with their time and cost, and how many of its verdicts were go and how many were no-go.
+- **A report that quotes another session's id** no longer changes that session's plan step, and the last `VERDICT:` line of a report is the one read.
+- **Plans that reuse step numbers** no longer mix their attempts with an earlier plan's.
+- **A message sent while a subagent is still working** no longer counts against its first-try.
+- **Minutes:** the median in `/apex-swarm stats` and the p50 in the advice are the subagent's own minutes, from its start to its first report (a NEEDS included). Calibration, case cards and the workbench keep the step's clock.
+- **The sweep of attempts left open** no longer closes those of another OpenCode process that is still running.
+- **`apex_stats`:** the swarm sentence says what it counts, and the first-try figure is computed from the ledger, with its unjudged and flagged counts. `repicks` and `tierSwitches` are gone from the output: they counted plugin loads, not decisions.
+- **Workbench:** the usage view and the proposals' watch count judged attempts only, as the advice does. The usage rollup is rebuilt once after the update.
+
+### Changed
+
+- **`apex_swarm_advice`:**
+  - reads the last 30 days and says so;
+  - leans towards a member only when the data separates it from the next one;
+  - lists members with few attempts after the others;
+  - shows each member's unjudged attempts and NEEDS;
+  - for reviews, shows how many reviewed steps were accepted at first review and the median round of a go;
+  - counts on a line of their own the attempts left out for the pairing fault.
+- **Swarm prompts:**
+  - The brief tags each fact as checked or unchecked, says where its check runs, and lists every cause or finding a fix must close.
+  - The fixer re-reads the brief before reporting and looks for a second site of the same fault. It never leaves a failing test in a tree where a full run may be under way.
+  - A review brief holds the exact change, the requirement, the checks run and what was not tested. It never gives an opinion of the work. The reviewer first checks that what it received is the change, and asks instead of approving what it could not see.
+  - Advice that is not a review (design, diagnosis) ends without a `VERDICT` line.
+  - Explore cites a line number only for a line it read in that session, with a few of its words.
+  - A step is closed with `verified: true` only after the orchestrator's own run of its check. One step is one deliverable by one specialist.
+  - The project's checks run on a tree nobody is writing to, in CI's conditions.
+
+### Added
+
+- **Swarm ledger fields:**
+  - open row: `planGen`, `role`, `requestedModel`;
+  - close row: `memberMin`;
+  - correction row: `phase`;
+  - note row: `review` (verdict, blockers, reviewer, round);
+  - a `baseline` row when the tiers are saved, so the advice can count each member's attempts since then.
+
+  A case card's id now includes the plan generation, and a card can say `unjudged`. Rows written by earlier versions still load.
+- **`/apex-swarm stats`:** an unjudged column, and a line counting the attempts left out.
+- **Workbench API:** `usage.models` rows may carry `unjudged`: the attempts left out of the first-try rate (nobody judged them, their record is flagged, or they are reviews).
+- **Recall ledger:** a row says when it is the first after a new state (`reset: "start"`) or after a compaction (`reset: "compaction"`), so repeats caused by a restart can be told from the intended ones.
+
+See [docs/SWARM.md](docs/SWARM.md) and [docs/design/METRICS.md](docs/design/METRICS.md).
+
 ## [2.5.1] — 2026-12-30
 
 Remote machines are on by default and their panel edits their setup; the settings page gains a search field and a Machines group; the advisor's action list takes patterns. It needs OpenCode 2.7.0 or later, as 2.5.0 does.

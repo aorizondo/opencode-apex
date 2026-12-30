@@ -54,9 +54,22 @@ export interface AttemptOpen {
   rootID: string
   stepID: number
   goalVersion: number
+  /**
+   * Delegation number of the step within its plan generation (2.5.2; before, within the root). The number in
+   * `attemptID` keeps counting every open of the root's step, so ids stay unique across generations.
+   */
   attempt: number
-  /** PID of the process that opened the attempt: the next startup closes the ones not linked. */
+  /** PID of the process that opened the attempt: a later startup closes the ones not linked, once that process is gone. */
   pid: number
+  /**
+   * Plan generation (2.5.2): the plan's `createdAt`. A new plan of the same root restarts its step ids, so re-delegation
+   * counts, the `reviews=N` join and the card key use root, generation and step. Absent on rows before 2.5.2 (legacy).
+   */
+  planGen?: number
+  /** Subagent the delegation asked for (`agent` of the call), when it names one (2.5.2). The child's own is on the link. */
+  role?: string
+  /** Model the delegation asked for (`model` of the call), when it names one (2.5.2). */
+  requestedModel?: string
   taskClass?: TaskClass
   risk?: Risk
   expectedMin?: number
@@ -104,12 +117,16 @@ export interface AttemptNeeds {
   kind: string
 }
 
+export type CorrectionPhase = "running" | "delivered"
+
 /** Continuation on a step already delivered or in progress: correction (METRICS.md §3). */
 export interface AttemptCorrection {
   t: "correction"
   v: typeof LEDGER_VERSION
   at: number
   attemptID: string
+  /** Step state when the correction came (2.5.2): `running` (in progress) or `delivered`. Legacy: from row order. */
+  phase?: CorrectionPhase
 }
 
 /** Attempt close. May repeat (the same child retried): the last one wins. */
@@ -120,8 +137,13 @@ export interface AttemptClose {
   attemptID: string
   outcome: Outcome
   actualModel?: string
-  /** finishedAt − startedAt − blockedMs, in minutes. */
+  /** finishedAt − startedAt − blockedMs, in minutes: the step's clock. */
   wallMin?: number
+  /**
+   * The member's own minutes (2.5.2): from the link to the child's first report (its run's end when no report came,
+   * the close when neither is known). The same on every close of the attempt. Absent with no linked child.
+   */
+  memberMin?: number
   blockedMin: number
   busyMin?: number
   turns?: number
@@ -140,15 +162,37 @@ export interface AttemptNote {
   verified?: boolean
   verifiedNote?: string
   closeNote?: string
-  oracle?: { verdict: "go" | "no-go"; blockers: number }
+  /** The reviewer's own verdict, on the reviewer's attempt. Every one is kept, in order (2.5.2). */
+  oracle?: Verdict
+  /** A verdict received by the reviewed attempt (2.5.2): written when the review's open row has `reviews=N`. */
+  review?: ReviewMark
 }
 
-/** The person marks where a member's history starts (`/apex-swarm baseline`, METRICS.md §2). No attemptID. */
+export interface Verdict {
+  verdict: "go" | "no-go"
+  blockers: number
+}
+
+/** A review received: the verdict, the reviewer's attempt, and the round (1 = first verdict on that step in its plan). */
+export interface ReviewMark extends Verdict {
+  by: string
+  round: number
+}
+
+/**
+ * A baseline row, no attemptID. With `member`: the person marks where that member's history starts (`/apex-swarm
+ * baseline`, METRICS.md §2); earlier attempts of the member stop counting. With `scope: "tiers"` (2.5.2): the tiers
+ * were saved (`apex_swarm_models` action=set); it cuts nothing, and the advice counts each member's attempts since the
+ * last one (METRICS.md §7).
+ */
 export interface BaselineLine {
   t: "baseline"
   v: typeof LEDGER_VERSION
   at: number
-  member: string
+  member?: string
+  scope?: "tiers"
+  /** `scope: "tiers"`: the tiers that save wrote. */
+  tiers?: string[]
   segment?: "prompt" | "brief" | "catalog"
   value?: string
 }
@@ -186,8 +230,8 @@ export interface CanaryLine {
 }
 
 /**
- * Case card of a closed step (METRICS.md §8, F3). Written by code, no model tokens. `id` is
- * `rootID:stepID`: the last card of a step wins (LedgerCache). No attemptID, so the joins skip it.
+ * Case card of a closed step (METRICS.md §8, F3). Written by code, no model tokens. `id` is `cardKey` (root,
+ * generation, step): the last card of a step wins (LedgerCache). No attemptID, so the joins skip it.
  */
 export interface CaseCard {
   t: "card"
@@ -210,6 +254,8 @@ export interface CaseCard {
   costUSD?: number
   outcome: "delivered" | "failed"
   firstTry: boolean
+  /** 2.5.2: no `verified` yet and nothing against first-try; `firstTry` is then false and means nothing (METRICS.md §5). */
+  unjudged?: true
 }
 
 export type LedgerLine =
@@ -235,11 +281,25 @@ export interface AttemptView {
   tunes: AttemptTune[]
   needs: string[]
   corrections: number
+  /** Phase of each correction, in order (2.5.2). Legacy rows: `delivered` after the first close, else `running`. */
+  correctionPhases: CorrectionPhase[]
+  /** Last close (each close replaces the previous one). */
   close?: AttemptClose
+  /** `at` of the first close. */
+  firstCloseAt?: number
+  /** `at` of the link row. */
+  linkAt?: number
+  /** Member minutes: the first close's `memberMin`; legacy rows, from the link to the first close. */
+  memberMin?: number
   verified?: boolean
   verifiedNote?: string
   closeNote?: string
-  oracle?: { verdict: "go" | "no-go"; blockers: number }
+  /** The last verdict of this (reviewer's) attempt. Kept for the 2.5.1 statistics; `verdicts` has them all. */
+  oracle?: Verdict
+  /** Every verdict this (reviewer's) attempt gave, in order (2.5.2). */
+  verdicts: (Verdict & { at: number })[]
+  /** Every verdict this (reviewed) attempt received, in order (2.5.2). */
+  reviews: (ReviewMark & { at: number })[]
   explore?: { explored: boolean; propensity: number; model?: string }
 }
 
@@ -283,18 +343,62 @@ export function parseStepLine(prompt: string): StepLine | null {
   return out
 }
 
+/**
+ * Key of a step's case card: `rootID:planGen:stepID`, or `rootID:stepID` for an attempt with no generation (legacy).
+ * The last card of a key wins.
+ */
+export function cardKey(open: Pick<AttemptOpen, "rootID" | "stepID" | "planGen">): string {
+  return open.planGen !== undefined ? `${open.rootID}:${open.planGen}:${open.stepID}` : `${open.rootID}:${open.stepID}`
+}
+
 /** Size by estimated minutes (METRICS.md §4, proposal): S ≤ 10, M ≤ 40, L > 40. */
 export function sizeOf(minutes: number | undefined): Size | undefined {
   if (minutes === undefined) return undefined
   return minutes <= 10 ? "S" : minutes <= 40 ? "M" : "L"
 }
 
-/** Verdict from the `oracle` report (`VERDICT:` and `BLOCKERS:` block, ORACLE_PROMPT). */
-export function parseVerdict(text: string): { verdict: "go" | "no-go"; blockers: number } | undefined {
-  const verdict = String(text ?? "").match(/VERDICT:[ \t]*(go|no-go)\b/i)
+/**
+ * `[step N]` mark of a child's first text: the first of its first `maxLines` non-empty lines that starts with a mark.
+ * OpenCode puts its own line before the brief (`You are a subagent spawned by another session.`); its wording is not
+ * matched, so a change in it changes nothing. `parseStepLine` stays strict for Build's own brief.
+ */
+export function findStepLine(text: string, maxLines = 5): StepLine | null {
+  const lines = String(text ?? "")
+    .split("\n")
+    .filter((line) => line.trim().length > 0)
+    .slice(0, maxLines)
+  for (const line of lines) {
+    const found = parseStepLine(line)
+    if (found) return found
+  }
+  return null
+}
+
+/**
+ * Verdict from the `oracle` report (`VERDICT:` and `BLOCKERS:` block, ORACLE_PROMPT). The last `VERDICT:` line wins
+ * (a report may quote an earlier review); its `BLOCKERS:` is the first one after it, else 0.
+ */
+export function parseVerdict(text: string): Verdict | undefined {
+  const source = String(text ?? "")
+  const verdict = [...source.matchAll(/VERDICT:[ \t]*(go|no-go)\b/gi)].pop()
   if (!verdict) return undefined
-  const blockers = String(text).match(/BLOCKERS:[ \t]*(\d+)/i)
+  const blockers = source.slice((verdict.index ?? 0) + verdict[0].length).match(/BLOCKERS:[ \t]*(\d+)/i)
   return { verdict: verdict[1]!.toLowerCase() as "go" | "no-go", blockers: blockers ? Number(blockers[1]) : 0 }
+}
+
+/**
+ * The session that sent a report in the parent's inbox: `metadata.childID` of a subagent report. A payload with no
+ * metadata (older OpenCode) is attributed only by a `ses_…` id on its first non-empty line, its header. An id quoted
+ * in the body is never the reporter.
+ */
+export function reporterOf(payload: { text?: unknown; metadata?: { source?: unknown; childID?: unknown } } | undefined): string | undefined {
+  const meta = payload?.metadata
+  if (meta && meta.source === "subagent" && typeof meta.childID === "string" && meta.childID) return meta.childID
+  if (meta?.childID !== undefined || meta?.source !== undefined) return undefined
+  const head = String(payload?.text ?? "")
+    .split("\n")
+    .find((line) => line.trim().length > 0)
+  return head?.match(/^\s*(ses_[A-Za-z0-9]+)/)?.[1]
 }
 
 /** `provider/model#variant`, the format of members (core/model-tiers.ts). */
@@ -385,13 +489,13 @@ export function firstUserText(messages: readonly unknown[]): string | undefined 
 // Joining lines
 // ---------------------------------------------------------------------------
 
-/** Joins an attempt's lines. Each close replaces the previous one; notes accumulate. */
+/** Joins an attempt's lines. Each close replaces the previous one; notes, verdicts and corrections accumulate. */
 export function mergeAttempts(lines: readonly LedgerLine[]): AttemptView[] {
   const byID = new Map<string, AttemptView>()
   for (const line of lines) {
     if (line.t === "baseline" || line.t === "card" || line.t === "canary") continue
     if (line.t === "open") {
-      byID.set(line.attemptID, { attemptID: line.attemptID, open: line, tunes: [], needs: [], corrections: 0 })
+      byID.set(line.attemptID, { attemptID: line.attemptID, open: line, tunes: [], needs: [], corrections: 0, correctionPhases: [], verdicts: [], reviews: [] })
       continue
     }
     const view = byID.get(line.attemptID)
@@ -400,6 +504,7 @@ export function mergeAttempts(lines: readonly LedgerLine[]): AttemptView[] {
       case "link":
         view.child = line.childSessionID
         view.role = line.role
+        view.linkAt = line.at
         if (line.requestedModel) view.requestedModel = line.requestedModel
         break
       case "tune":
@@ -410,15 +515,26 @@ export function mergeAttempts(lines: readonly LedgerLine[]): AttemptView[] {
         break
       case "correction":
         view.corrections++
+        view.correctionPhases.push(line.phase ?? (view.close ? "delivered" : "running"))
         break
       case "close":
+        if (!view.close) {
+          view.firstCloseAt = line.at
+          const legacy = view.linkAt !== undefined ? Math.round(((line.at - view.linkAt) / 60_000) * 100) / 100 : undefined
+          const memberMin = line.memberMin ?? legacy
+          if (memberMin !== undefined) view.memberMin = memberMin
+        }
         view.close = line
         break
       case "note":
         if (line.verified !== undefined) view.verified = line.verified
         if (line.verifiedNote !== undefined) view.verifiedNote = line.verifiedNote
         if (line.closeNote !== undefined) view.closeNote = line.closeNote
-        if (line.oracle) view.oracle = line.oracle
+        if (line.oracle) {
+          view.oracle = line.oracle
+          view.verdicts.push({ verdict: line.oracle.verdict, blockers: line.oracle.blockers, at: line.at })
+        }
+        if (line.review) view.reviews.push({ ...line.review, at: line.at })
         break
       case "explore":
         view.explore = { explored: line.explored, propensity: line.propensity, ...(line.model ? { model: line.model } : {}) }

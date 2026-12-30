@@ -85,7 +85,8 @@ read-aloud) in the Desktop composer strip.
 - **Ledger `open`:** `promptHash` (sha256 of role system prompt + agent-append text, first 12 chars),
   `briefTpl`, `catalogFP`. Existing optional fields, so `v` stays 1.
 - **`apex/memory/recall-YYYY-MM.jsonl`**, one line per decision: `{at, sessionID, rootID,
-  arm:"deliver"|"holdout", ids[], chars, queryHash, topScore, latencyMs, ranker:"lexical"|"hybrid:<model>", shadowIds?}`.
+  arm:"deliver"|"holdout", ids[], chars, queryHash, topScore, latencyMs, ranker:"lexical"|"hybrid:<model>", shadowIds?, reset?:"start"|"compaction"}`. `reset` (2.5.2) marks the
+  first row written for a root after its recall state was created or cleared by a compaction.
 - **`apex/maint/ledger-YYYY-MM.jsonl`:** `{at, sessionID, rootID, agent, signal, rung, action, mode, wouldAct, result}`.
 - **Derived at read time:** tool calls, errors and error class per child session; tokens even when cost
   is 0; instruction hashes per session. Attempt counts reconciled by `usage.audit`.
@@ -103,7 +104,7 @@ Errors come back as `{error, code}`. (w) marks methods that change state.
 | Method | Input | Output |
 |---|---|---|
 | `usage.summary` | `{days, projectID?}` | `{window, freshness:{watermark, lagMs}, totals:{steps, sessions, tokens, costUSD, toolCalls, toolErrors}}` |
-| `usage.models` | `{days, projectID?, by:["model","variant","agent"\|"taskClass"]}` | `rows[{model, variant, agent?, taskClass?, steps, attempts, firstTry:{k,n,lo,hi}, stepMs:{p50,p95}, wallMin:{p50}, tokens:{avg,total}, costUSD}]` |
+| `usage.models` | `{days, projectID?, by:["model","variant","agent"\|"taskClass"]}` | `rows[{model, variant, agent?, taskClass?, steps, attempts, firstTry:{k,n,lo,hi}, unjudged?, stepMs:{p50,p95}, wallMin:{p50}, tokens:{avg,total}, costUSD}]` |
 | `usage.tools` | `{days, projectID?, agent?}` | `rows[{tool, calls, errors, policy, errorRate, ms:{p50,p95,total}, classes:{[cls]:n}}]` |
 | `usage.failures` | `{days, by:"instruction"\|"agent"\|"tool"}` | `clusters[{key, cls, n, agents[], tools[], instruction?:{key, hash, changedAt, rateBefore, rateAfter}, sample:{sessionID, at, msg60}}]` |
 | `usage.timeseries` | `{metric, days, bucket:"hour"\|"day", by?}` | `{series[{key, points:[[t,v]]}]}` |
@@ -120,6 +121,8 @@ Errors come back as `{error, code}`. (w) marks methods that change state.
 | `memory.embeddings.status` / `.eval` | `{}` | `{mode, model, indexed, stale}` / `{lexical:{ndcg3, r3}, hybrid:{…}, p95Ms, gate:"pass"\|"fail"}` |
 | `proposals.list` / `.decide` (w) / `.revert` (w) | `{status?, kind?}` / `{id, decision}` / `{id}` | `{items[{id, kind, mode, ceiling, evidence, diff, status, watch}]}` |
 | `voice.status` / `voice.transcribe` / `voice.speak` | `{}` / `{audio:b64 pcm16, rate, lang}` / `{text \| sessionID+messageID, lang, voice?}` | `{stt, tts, ready}` / `{text}` / `{audio:b64 \| null, engine}` (null = GUI uses the system voice) |
+
+In `usage.models`, `attempts` counts every counted attempt, while `firstTry` uses the judged ones only, as the advice does (METRICS.md §5): an attempt nobody judged is in neither k nor n and is reported in `unjudged` (absent when zero). The rollup applies the whole rule (failed then delivered, `verified` false then true, legacy review verdicts), and a flagged attempt (METRICS.md §7: untrusted link or class) is stored as not judged, so it also lands in `unjudged`, as does a review (a reviewer has no first-try); their tokens and cost stay. Rollup schema 3 stores `judged` per attempt; an older rollup is dropped and rebuilt from the sources on its next use.
 
 ### Stuck rules and remediation ladder
 

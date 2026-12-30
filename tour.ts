@@ -16,6 +16,7 @@ import type { Scope } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { dirname } from "node:path"
 import { readStats, statsFile, statsReport } from "./core/tour-stats.js"
+import { ledgerFirstTry, sharedLedgerCache } from "./core/metrics-stats.js"
 import { readRecordSummary, renderRecord } from "./core/permission-record.js"
 import type { AutonomyState } from "./core/module-state.js"
 import { requestTourConfig } from "./ui.js"
@@ -108,7 +109,15 @@ export function register(
         execute: () =>
           Effect.promise(async () => {
             const live = deps.live?.()
+            // First try from the swarm ledger, computed now (2.5.2): the old counter only went up.
+            let swarmFirstTry: ReturnType<typeof ledgerFirstTry> | undefined
+            try {
+              swarmFirstTry = ledgerFirstTry(sharedLedgerCache().get(), Date.now())
+            } catch (error) {
+              console.error(`[apex.tour] swarm ledger unreadable, no first try in apex_stats: ${String(error)}`)
+            }
             const report = statsReport({
+              ...(swarmFirstTry ? { swarmFirstTry } : {}),
               version: deps.version,
               modules: live ? Object.fromEntries(Object.entries(live.modules).map(([name, state]) => [name, state.effective])) : deps.modules,
               stats: readStats(statsFile()),
