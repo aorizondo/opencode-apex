@@ -3,6 +3,32 @@
 All notable changes to `opencode-apex`. Format based on
 [Keep a Changelog](https://keepachangelog.com/); versioning follows [SemVer](https://semver.org/).
 
+## [2.5.1] — 2026-12-30
+
+Remote machines are on by default and their panel edits their setup; the settings page gains a search field and a Machines group; the advisor's action list takes patterns. It needs OpenCode 2.7.0 or later, as 2.5.0 does.
+
+### Changed
+
+- **Remote machines are on by default** (`modules.machines`; still experimental). apex writes `experimental.machines: true` to the global `opencode.json` once, at idle, and only when no source sets the flag, the host is OpenCode 2.7.0 or newer, the run is not in CI, and the file exists and can be written. `/apex-flags undo` takes it back; `modules.machines: false` turns the module off. The door stays off by default and Destroy still asks.
+- **`advisor.actions` takes patterns.** `*` stands for any run of characters (`browse_*`); exact names work as before and an empty list still means every tool. An entry written before 2.5.1 that holds a literal `*` is a pattern now.
+- **Plan panel:** visual polish of the header, the steps and their texts; the header also fits a narrow panel.
+
+### Added
+
+- **Machines panel: the Setup view** (Desktop and Web; global config only). Providers with their steps in order, machines with their provider and variables, and which credentials each machine may receive (`cred.env.machines`). Every change is shown in a review card and written only after you confirm it; the card expires after 2 minutes. A value under a key that looks like a secret is refused unless it is a reference (`{{cred.NAME}}` or `{{env.NAME}}`); the panel never shows a secret or the door's token. A refusal names the field and the reason, and a removal that something still uses says what uses it and what to do first.
+- **Machines panel: a detail per machine and the door.** Press a machine's name for its options: the provider of its first start, Rejoin, the worker version and Force for an update, and the names of the variables it receives. While `machines.door.enabled` is on, the panel shows the door's state and starts or stops it (Start asks first); rotating stays with `apex_machine_door`.
+- **Settings page: a search field** over names, keys and help. It draws at most 40 rows and then says how many more match.
+- **Settings page: a Machines group**, and every group folds.
+- **A record of permission requests** (`permission-record.jsonl`, next to `apex-stats.json`, at most about 2,000 lines). For each request OpenCode shows you: the action, the kind of session, apex's reason for leaving it to you, how it ended (`once`, `always`, `reject`, or `gone` when apex infers that it was dropped) and in how many milliseconds. Names and numbers only: no command, path or prompt text. `apex_stats` summarises it. See "Who answered a request" in docs/ADVISOR.md.
+
+### Fixed
+
+- **Settings page: a field could start with another setting's text.** OpenCode hands a plugin's text fields back in the order they were created, with the text they had. After a plugin reload (saving the config is one) a field could come back with another setting's text and count as a change you never made, and Discard did not clear it. Each field now starts from its own value; the same holds for the fields of the machines panel and the workbench. And after an Apply that does not reload the plugin (the personal scope, for example), the applied field could keep its old text and offer to revert what was just saved; a field nobody typed in now follows the saved value.
+- **Settings page:** the search index is built when the settings load, not on the first key; a script error while the page draws now shows its text with a Retry button instead of OpenCode's general error card.
+- **Workbench and machines panel:** text fields take focus and text.
+- **Machines Setup view:** saving a provider after adding a variable was refused as invalid. The edit rules now accept every step key the runtime reads (`capture`, `detach`, `log`, `expect`, and the optional mark `{{x?}}`).
+
+See [docs/MACHINES.md](docs/MACHINES.md#the-panel), [docs/SETTINGS.md](docs/SETTINGS.md) and [docs/ADVISOR.md](docs/ADVISOR.md).
 ## [2.5.0] — 2026-12-29
 
 The first stable release of the 2.5 line. It needs OpenCode 2.7.0 or later; on OpenCode 2.6, pin `opencode-apex@2.4.45`, the last release for it. The defaults that changed since 2.4 are listed under the 2.5.0-beta headings below and in docs/MIGRATION-2.5.md.
