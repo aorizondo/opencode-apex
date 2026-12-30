@@ -177,6 +177,13 @@ const SPACE = { gap: 8, inset: 12 }
 const present = (items: readonly (UiNode | false | null | undefined)[]): UiNode[] => items.filter((item): item is UiNode => Boolean(item))
 const hairline = (): UiNode => ui.frame({ w: "full", h: 1, fill: "border-weak" }, [])
 
+/** The sum of the versions of the setup view's open editors. Editors are made lazily and dropped on close, so the sum follows them; the panel's memo key carries it. */
+export function setupEditorsVersion(ctx: WindowCtx): number {
+  let total = 0
+  for (const editor of stateOf(ctx).editors.values()) total += editor.Version()
+  return total
+}
+
 export function machinesSetup(ctx: WindowCtx, deps: MachinesSetupDeps): UiNode {
   const App = ctx.GetService("App")
   const state = stateOf(ctx)

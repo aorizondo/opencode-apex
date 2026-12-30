@@ -97,6 +97,10 @@ export function attachWorkbenchPanel(ctx: WindowCtx): void {
     return { server: route.server, directory: route.directory }
   }
 
+  /** Every text editor handed to a tab: their versions go in the panel's memo key. */
+  const tabEditors: { Version(): number }[] = []
+  const editorsVersion = (): number => tabEditors.reduce((total, editor) => total + editor.Version(), 0)
+
   const host: WbTabHost = {
     call: async (method, input) => {
       const at = where()
@@ -111,7 +115,11 @@ export function attachWorkbenchPanel(ctx: WindowCtx): void {
     redraw: () => changed.Fire(),
     width: () => width,
     sessionID: () => sessionID,
-    editor: (initial) => ctx.CreateEditor(initial),
+    editor: (initial) => {
+      const editor = ctx.CreateEditor(initial)
+      tabEditors.push(editor)
+      return editor
+    },
     locale: () => App.Locale(),
   }
 
@@ -235,7 +243,8 @@ export function attachWorkbenchPanel(ctx: WindowCtx): void {
           sessionID = props.sessionId
           panelOn = props.active
           showTab(props.active && workbenchOn ? currentTab().id : undefined)
-          return view.Memo("apex-workbench", `${tabStore.Version()}:${changed.Version()}:${props.width}:${props.height}:${App.Locale()}`, () => body(props.height))
+          // Editor versions change with text, caret and focus: without them in the key the fields never redraw.
+          return view.Memo("apex-workbench", `${tabStore.Version()}:${changed.Version()}:${editorsVersion()}:${props.width}:${props.height}:${App.Locale()}`, () => body(props.height))
         },
         onFocus: () => {
           panelOn = true

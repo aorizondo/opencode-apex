@@ -60,7 +60,7 @@ import {
   type RowOptions,
   type Words,
 } from "./machines-model"
-import { machinesSetup } from "./machines-config"
+import { machinesSetup, setupEditorsVersion } from "./machines-config"
 import { onServerEvents } from "./server-events"
 
 const PANEL_ID = "machines"
@@ -680,7 +680,8 @@ export function attachMachinesPanel(ctx: WindowCtx): void {
       render: (view, props) => {
         panelOn = props.active
         if (panelOn) startPolling()
-        return view.Memo("apex-machines", `${locale()}:${changed.Version()}:${props.width}:${props.height}`, () => body())
+        // Editor versions change with text, caret and focus: without them in the key the fields never redraw.
+        return view.Memo("apex-machines", `${locale()}:${changed.Version()}:${rowVersion.Version()}:${allVersion.Version()}:${setupEditorsVersion(ctx)}:${props.width}:${props.height}`, () => body())
       },
       onFocus: () => {
         panelOn = true
