@@ -357,6 +357,43 @@ console.log("RPC contract: every settings/callbacks/cred method is registered an
   check("settings.schema lists every key", schema.entries.length > 100)
 }
 
+console.log("settings page: a reload hands old fields back by creation order; Discard leaves nothing staged")
+{
+  type Tree = { kind: string; props: Record<string, unknown>; children: Tree[] }
+  const page = (await import("./settings-search-load.test.js")) as typeof import("./settings-search-load.test.js")
+  const rows = page.previewRows()
+  const fieldsOf = (tree: Tree) => page.walk(tree).filter((item) => item.kind === "field" && String(item.props.key ?? "").startsWith("field-"))
+  const textsOf = (tree: Tree) => new Map(fieldsOf(tree).map((item) => [String(item.props.key), (item.props.editor as { Text(): string }).Text()]))
+  const staged = (tree: Tree) => page.walk(tree).some((item) => item.props.key === "apply-bar")
+  // Every field drawn makes its editor on the first draw; the second draw is what a person sees next.
+  const drawFor = (opened: Awaited<ReturnType<typeof page.openPage>>, query: string) => (opened.search.SetText(query), opened.draw(), opened.draw() as Tree)
+  const cleanTexts = async (query: string) => textsOf(drawFor(await page.openPage(rows), query))
+  const fields: import("./settings-search-load.test.js").HostField[] = []
+  const before = await page.openPage(rows, { fields })
+  // More fields than the reloaded page makes before Discard, so the fields Discard makes again are old ones too.
+  for (const query of ["puerta", "url", "segundos", "e", "a", "o", "i"]) drawFor(before, query)
+  // The reload: new code, the same host fields, editors numbered from 0 again, drawn in another order.
+  const after = await page.openPage(rows, { fields })
+  check("the reloaded page's search field starts empty", after.search.Text() === "")
+  for (const query of ["segundos", "url", "puerta"]) {
+    const tree = drawFor(after, query)
+    const want = await cleanTexts(query)
+    const got = textsOf(tree)
+    check(`after a reload, "${query}": every field shows its own value`, want.size > 0 && got.size === want.size && [...want].every(([key, text]) => got.get(key) === text), { want: [...want], got: [...got] })
+    check(`after a reload, "${query}": nothing staged`, !staged(tree))
+  }
+  let tree = drawFor(after, "puerta")
+  for (const item of fieldsOf(tree).slice(0, 2)) (item.props.editor as { SetText(text: string): void }).SetText("typed by hand")
+  tree = after.draw() as Tree
+  check("typed text is staged and survives a redraw", staged(tree) && [...textsOf(tree).values()].filter((text) => text === "typed by hand").length === 2)
+  const discard = page.walk(tree).find((item) => item.kind === "button" && item.props.text === "Descartar")
+  ;(discard?.props.onPress as (() => void) | undefined)?.()
+  tree = drawFor(after, "puerta")
+  const want = await cleanTexts("puerta")
+  check("Discard: nothing staged", discard !== undefined && !staged(tree))
+  check("Discard: every field shows its stored value", [...want].every(([key, text]) => textsOf(tree).get(key) === text), { want: [...want], got: [...textsOf(tree)] })
+}
+
 const restore = quiet()
 restore()
 rmSync(root, { recursive: true, force: true })

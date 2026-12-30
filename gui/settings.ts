@@ -29,6 +29,7 @@
 
 import plugin from "@opencode/plugin"
 import { onLanguage } from "./language"
+import { freshEditor } from "./fresh-editor"
 import ui from "@opencode/ui"
 import { RPC_ID } from "./cred-types"
 import {
@@ -111,6 +112,16 @@ interface EntryEdit {
 const PICKER_MAX = 400
 /** How often an open page compares its rows with the files. */
 const WATCH_MS = 4000
+/** A draw slower than this is reported (once) by the watch loop. */
+const SLOW_DRAW_MS = 120
+
+/** A throw of the page body's draw, drawn in place of the page until Retry. `reported`: the watch loop has warned about it. */
+interface DrawFailure {
+  readonly message: string
+  readonly stack: string
+  reported: boolean
+}
+
 /** Kinds that open an edit area below the row. */
 const EDIT_KINDS: ReadonlySet<FieldKind> = new Set<FieldKind>(["model", "voice-model", "long", "json", "list", "secret", "keyed"])
 
@@ -176,14 +187,15 @@ export function attachSettings(ctx: WindowCtx): void {
   const Toast = ctx.GetService("Toast")
   const changed = ctx.CreateSignal()
   /** A new keyed entry's name, the reference typed for an entry, and the search text. */
-  const nameEditor = ctx.CreateEditor()
-  const entryEditor = ctx.CreateEditor()
-  const searchEditor = ctx.CreateEditor()
-  searchEditor.SetText("")
+  const nameEditor = freshEditor(ctx)
+  const entryEditor = freshEditor(ctx)
+  const searchEditor = freshEditor(ctx)
   const scopeValue = Store.Value<SettingsScope>("settings.scope", "global")
   /** Fold state: sections and groups unfolded (`settings.open`), and the open-by-default ones folded (`settings.closed`). */
   const openValue = Store.Value<string>("settings.open", "")
   const closedValue = Store.Value<string>("settings.closed", "")
+  /** The last throw of a draw (JSON: at, message, stack), written by the watch loop, so it can be read after a reload. */
+  const lastErrorValue = Store.Value<string>("settings.lastError", "")
 
   let scope: SettingsScope = scopeValue.Get() === "project" ? "project" : scopeValue.Get() === "personal" ? "personal" : "global"
   let rows: SettingRow[] = []
@@ -201,8 +213,11 @@ export function attachSettings(ctx: WindowCtx): void {
   let onlyChanged = false
   let schemaLoaded = false
   let page: Page | undefined
-  /** Key → lowercase search text, built once per load (a draw must not rebuild it for every key). */
+  /** Key → lowercase search text of `rows`, built in load() with them (never in a draw, the heaviest one is the first search). */
   let searchIndex: Map<string, string> | undefined
+  /** The throw the page shows instead of its body, and the slowest draw since the watch loop last reported. */
+  let drawFailure: DrawFailure | undefined
+  let slowestDraw: number | undefined
   /** The staged changes of the draw in progress, so each row does not work them out again. */
   let drawnStaged: ReturnType<typeof staged> | undefined
   let revealed: string | undefined
@@ -249,15 +264,20 @@ export function attachSettings(ctx: WindowCtx): void {
     return { error: str(json.type) ? `${str(json.type)}: ${message}` : message, code: str(json.type) ?? "rpc" }
   }
 
+  /** Replaces the rows, and their search index with them. */
+  function setRows(next: SettingRow[]): void {
+    rows = next
+    searchIndex = new Map(next.map((row) => [row.path, searchTextOf(row)]))
+  }
+
   async function load(): Promise<void> {
-    searchIndex = undefined
     const reply = await rpc("settings.get", { scope })
     const failure = errorOf(reply)
     if (failure) {
-      rows = []
+      setRows([])
       loadError = isRpcUnavailable(reply) ? say("moduleUi") : failure.message
     } else {
-      rows = (reply.entries as SettingRow[] | undefined) ?? []
+      setRows((reply.entries as SettingRow[] | undefined) ?? [])
       loadError = undefined
       target = isObj(reply.target) ? (reply.target as typeof target) : {}
       deprecated = isObj(reply.deprecated) ? (reply.deprecated as unknown as DeprecatedFiles) : undefined
@@ -276,12 +296,11 @@ export function attachSettings(ctx: WindowCtx): void {
     return drawnStaged ?? staged()
   }
 
-  /** The matcher of a search: the index is built on first use, then reused by every draw until the next load. */
+  /** The matcher of a search, over the index load() built with the rows (a row it lacks is read on its own, never kept). */
   function matcherFor(query: string): (row: SettingRow) => boolean {
-    if (!searchIndex) searchIndex = new Map(rows.map((row) => [row.path, searchTextOf(row)]))
     const index = searchIndex
     const words = queryWords(query)
-    return (row) => matchesWords(index.get(row.path) ?? "", words)
+    return (row) => matchesWords(index?.get(row.path) ?? searchTextOf(row), words)
   }
 
   /**
@@ -306,6 +325,7 @@ export function attachSettings(ctx: WindowCtx): void {
     try {
       for (;;) {
         await new Promise<void>((done) => setTimeout(done, WATCH_MS))
+        reportDraws()
         const before = Date.now()
         changed.Fire()
         await new Promise<void>((done) => setTimeout(done, 250))
@@ -315,6 +335,21 @@ export function attachSettings(ctx: WindowCtx): void {
       }
     } finally {
       watching = false
+    }
+  }
+
+  /** From the watch loop, never in a draw (the host fails a page that logs an error while it draws): one warning for a caught throw, one for the slowest slow draw. */
+  function reportDraws(): void {
+    const failure = drawFailure
+    if (failure && !failure.reported) {
+      failure.reported = true
+      const at = failure.stack.split("\n").map((line) => line.trim()).find((line) => line.startsWith("at ")) ?? ""
+      console.warn(`apex: the settings page failed to draw: ${failure.message}${at ? ` (${at})` : ""}`)
+      lastErrorValue.Set(JSON.stringify({ at: Date.now(), message: failure.message, stack: failure.stack }))
+    }
+    if (slowestDraw !== undefined) {
+      console.warn(`apex: a settings page draw took ${slowestDraw} ms`)
+      slowestDraw = undefined
     }
   }
 
@@ -364,7 +399,7 @@ export function attachSettings(ctx: WindowCtx): void {
         lastDrawn = Date.now()
         // The page's `changed` is what draws it again, so the watch loop can tell a page someone looks at from a closed one.
         if (!watching) void watchFiles()
-        return view.Memo("apex-settings", `${rev}:${editorsVersion()}:${scope}:${locale()}`, () => body())
+        return view.Memo("apex-settings", `${rev}:${editorsVersion()}:${scope}:${locale()}`, () => guardedBody())
       },
     })
   }
@@ -415,7 +450,7 @@ export function attachSettings(ctx: WindowCtx): void {
   function editorOf(row: SettingRow): Editor {
     let editor = editors.get(row.path)
     if (!editor) {
-      editor = ctx.CreateEditor(textOf(row))
+      editor = freshEditor(ctx, textOf(row))
       editors.set(row.path, editor)
     }
     return editor
@@ -566,6 +601,34 @@ export function attachSettings(ctx: WindowCtx): void {
   /** The one-pixel hairline between a header and its body, and between two rows. */
   function divider(): Node {
     return ui.frame({ w: "full", h: 1, fill: "border-weak" }, [])
+  }
+
+  /** The page body, timed. A throw is drawn in its place (selectable, with Retry) instead of failing the whole page. */
+  function guardedBody(): Node {
+    if (drawFailure) return failureCard(drawFailure)
+    const started = Date.now()
+    try {
+      return body()
+    } catch (error) {
+      drawnStaged = undefined
+      drawFailure = { message: error instanceof Error ? error.message : String(error), stack: error instanceof Error ? (error.stack ?? "") : "", reported: false }
+      return failureCard(drawFailure)
+    } finally {
+      const ms = Date.now() - started
+      if (ms > SLOW_DRAW_MS) slowestDraw = Math.max(slowestDraw ?? 0, ms)
+    }
+  }
+
+  /** A caught throw of the body: a danger callout whose message and stack can be selected, and Retry. */
+  function failureCard(failure: DrawFailure): Node {
+    return ui.col({ gap: SPACE.gap }, [
+      ui.frame({ key: "draw-failed", direction: "col", w: "full", px: 10, py: 8, gap: 6, fill: "status-danger-bg", radius: 8 }, [
+        ui.row({ gap: 8, align: "start" }, [ui.icon("warning", { size: 16, color: "status-danger" }), ui.text(say("drawFailed"), { size: 13, wrap: true, grow: 1, shrink: true })]),
+        ui.text(failure.message, { size: 12, mono: true, wrap: true, selectable: true }),
+        failure.stack ? ui.text(failure.stack, { size: 11, mono: true, wrap: true, selectable: true, color: "text-weak" }) : null,
+      ]),
+      ui.row({ gap: 8 }, [ui.button({ key: "draw-retry", text: say("retry"), size: "small", onPress: () => ((drawFailure = undefined), touch()) })]),
+    ])
   }
 
   function body(): Node {

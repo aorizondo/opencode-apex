@@ -32,3 +32,6 @@ name = "settings.scope"
 
 [[stores]]
 name = "settings.open"
+
+[[stores]]
+name = "settings.lastError"

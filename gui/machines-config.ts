@@ -15,6 +15,7 @@ import ui from "@opencode/ui"
 import { middleCut } from "./settings-view"
 import { IDLE, canConfirm, errorOf, isRpcUnavailable, type PendingState } from "./settings-model"
 import { onServerEvents } from "./server-events"
+import { freshEditor } from "./fresh-editor"
 import { say as sayText, type ConfigKey } from "./machines-config-text"
 import {
   DOOR_CREDENTIAL,
@@ -283,7 +284,7 @@ export function machinesSetup(ctx: WindowCtx, deps: MachinesSetupDeps): UiNode {
   function editorOf(key: string, initial: string): Editor {
     let editor = state.editors.get(key)
     if (!editor) {
-      editor = ctx.CreateEditor(initial)
+      editor = freshEditor(ctx, initial)
       state.editors.set(key, editor)
     }
     return editor

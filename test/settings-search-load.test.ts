@@ -49,20 +49,33 @@ export function previewRows(): Record<string, unknown>[] {
   }) as unknown as Record<string, unknown>[]
 }
 
+/** A field the fake host keeps for a plugin, by creation order, across "reloads" (as OpenCode Desktop does). */
+export type HostField = { text: string; version: number }
+type FakeEditor = { Text: () => string; SetText: (text: string) => void; Version: () => number }
+
+export interface PageOptions {
+  /** The host's fields of the plugin: an editor made n-th gets field n back with its text and ignores its initial text. */
+  fields?: HostField[]
+  /** settings.get's rows for this call (the n-th call, from 0); the page's `rows` by default. */
+  get?: (call: number) => Promise<Record<string, unknown>[]> | Record<string, unknown>[]
+}
+
 /** A fresh page on a fake host with these rows. Returns the page's draw and the search editor (the third editor the page creates). */
-export async function openPage(rows: Record<string, unknown>[]) {
+export async function openPage(rows: Record<string, unknown>[], options: PageOptions = {}) {
   const pages: { render: (view: unknown, props: unknown) => Tree }[] = []
-  const editors: { Text: () => string; SetText: (text: string) => void; Version: () => number }[] = []
+  const editors: FakeEditor[] = []
+  const connected: ((up: boolean) => void)[] = []
+  let gets = 0
   const reply = (output: unknown) => ({ ok: true, json: { output } })
   const ctx = {
     GetService(name: string) {
       if (name === "App") return { Locale: () => "es", Route: () => ({ directory: "/work/project" }), LocaleChanged: { Connect: () => undefined } }
       if (name === "Server")
         return {
-          Connected: { Connect: () => undefined },
+          Connected: { Connect: (handler: (up: boolean) => void) => void connected.push(handler) },
           RpcAsync: async (id: string, method: string) => {
             if (id !== RPC_ID) return { ok: false }
-            if (method === "settings.get") return reply({ entries: rows, target: { file: "/home/x/.config/opencode/opencode.json", exists: true }, version: "2.5.1", deprecated: {} })
+            if (method === "settings.get") return reply({ entries: options.get ? await options.get(gets++) : rows, target: { file: "/home/x/.config/opencode/opencode.json", exists: true }, version: "2.5.1", deprecated: {} })
             if (method === "settings.schema") return reply({ entries: settingsSchemaEntries() })
             if (method === "voice.models") return reply({ models: [] })
             return reply({})
@@ -75,9 +88,9 @@ export async function openPage(rows: Record<string, unknown>[]) {
     },
     CreateSignal: () => ({ Fire: () => undefined }),
     CreateEditor(text = "") {
-      let value = text
-      let version = 0
-      const editor = { Text: () => value, SetText: (next: string) => ((value = next), (version += 1)), Version: () => version }
+      const fields = options.fields ?? []
+      const field = (fields[editors.length] ??= { text, version: 0 })
+      const editor = { Text: () => field.text, SetText: (next: string) => ((field.text = next), (field.version += 1)), Version: () => field.version }
       editors.push(editor)
       return editor
     },
@@ -90,7 +103,7 @@ export async function openPage(rows: Record<string, unknown>[]) {
   await new Promise((done) => setTimeout(done, 20))
   const page = pages.at(-1)!
   const view = { Memo: (_key: string, _deps: string, build: () => Tree) => build() }
-  return { draw: () => page.render(view, {}), search: editors[2]! }
+  return { draw: () => page.render(view, {}), search: editors[2]!, editors, reconnect: () => connected.forEach((handler) => handler(true)) }
 }
 
 /** One draw for a search text: nodes built, setting rows drawn, and the time it took under Bun. */
@@ -134,6 +147,71 @@ if (import.meta.main) {
       check(`${label} "${query}": nodes at most ${NODE_CEILING}`, result.nodes <= NODE_CEILING, result)
     }
   }
+
+  console.log("search index: built by load() with the rows, never kept from rows a pending load replaces")
+  {
+    let sectionReads = 0
+    const counted = previewRows().map((row) => {
+      const section = row.section
+      const copy = { ...row }
+      Object.defineProperty(copy, "section", { enumerable: true, get: () => ((sectionReads += 1), section) })
+      return copy
+    })
+    await openPage(counted)
+    check("after load(), before any draw, every row's search text was built", sectionReads >= counted.length, { sectionReads, rows: counted.length })
+
+    const all = previewRows()
+    const without = all.filter((row) => row.path !== "voice.tts.speed")
+    let release = (): void => undefined
+    const held = new Promise<void>((done) => (release = done))
+    const page = await openPage(all, { get: async (call) => (call === 0 ? without : (await held, all)) })
+    page.search.SetText("voice.tts.speed")
+    const isRow = (item: Tree) => item.props.key === "row-voice.tts.speed"
+    check("the first rows lack the key: the search finds nothing", !walk(page.draw()).some(isRow))
+    page.reconnect()
+    await new Promise((done) => setTimeout(done, 10))
+    page.draw()
+    release()
+    await new Promise((done) => setTimeout(done, 20))
+    check("a draw during the pending load does not leave an index of the old rows: the new key is found", walk(page.draw()).some(isRow))
+  }
+
+  console.log("a throw in the body's draw: drawn in place, not thrown, warned once from the watch loop")
+  {
+    const warnings: string[] = []
+    const original = console.warn
+    console.warn = (...args: unknown[]) => void warnings.push(args.map(String).join(" "))
+    try {
+      const page = await openPage(previewRows())
+      const text = page.search.Text
+      page.search.Text = () => {
+        throw new Error("boom in draw")
+      }
+      let tree: Tree | undefined
+      let thrown: unknown
+      try {
+        tree = page.draw()
+        tree = page.draw()
+      } catch (error) {
+        thrown = error
+      }
+      page.search.Text = text
+      check("the throw does not leave the page's draw", thrown === undefined && tree !== undefined, String(thrown))
+      const nodes = tree ? walk(tree) : []
+      check("a danger callout holds the message, selectable", nodes.some((item) => item.props.key === "draw-failed" && item.props.fill === "status-danger-bg") && nodes.some((item) => item.props.text === "boom in draw" && item.props.selectable === true))
+      const retry = nodes.find((item) => item.props.key === "draw-retry")
+      check("the callout has Retry", typeof retry?.props.onPress === "function")
+      check("nothing is logged while drawing", warnings.length === 0, warnings)
+      await new Promise((done) => setTimeout(done, 4400))
+      check("the watch loop warned once, with the message", warnings.filter((line) => line.includes("failed to draw") && line.includes("boom in draw")).length === 1, warnings)
+      ;(retry?.props.onPress as (() => void) | undefined)?.()
+      const healed = walk(page.draw())
+      check("Retry draws the page again", !healed.some((item) => item.props.key === "draw-failed") && healed.some((item) => item.props.key === "settings-search"))
+    } finally {
+      console.warn = original
+    }
+  }
+
   console.log(`\n${passed} ✓ · ${failed} ✗`)
   if (failed > 0) process.exit(1)
 }

@@ -26,6 +26,7 @@ import { wbMemoryTab } from "./wb-memory"
 import { wbProposalsTab } from "./wb-proposals"
 import { WB_EVENTS, type WbEvent, type WbNode, type WbTab, type WbTabHost, type WbTabId } from "./wb-tab"
 import { onServerEvents } from "./server-events"
+import { freshEditor } from "./fresh-editor"
 
 const PANEL_ID = "workbench"
 const TAB_STORE = "apex.workbench.tab"
@@ -116,7 +117,7 @@ export function attachWorkbenchPanel(ctx: WindowCtx): void {
     width: () => width,
     sessionID: () => sessionID,
     editor: (initial) => {
-      const editor = ctx.CreateEditor(initial)
+      const editor = freshEditor(ctx, initial)
       tabEditors.push(editor)
       return editor
     },

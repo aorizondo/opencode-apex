@@ -62,6 +62,7 @@ import {
 } from "./machines-model"
 import { machinesSetup, setupEditorsVersion } from "./machines-config"
 import { onServerEvents } from "./server-events"
+import { freshEditor } from "./fresh-editor"
 
 const PANEL_ID = "machines"
 const CHANGED = "rpc.apex-ui.machines.changed"
@@ -138,8 +139,8 @@ export function attachMachinesPanel(ctx: WindowCtx): void {
   const changed = ctx.CreateSignal()
   const model = new MachinesModel()
   /** The detail's version and the update-all version: one control, drawn the same in both places. */
-  const rowVersion = ctx.CreateEditor()
-  const allVersion = ctx.CreateEditor()
+  const rowVersion = freshEditor(ctx)
+  const allVersion = freshEditor(ctx)
   /** The update-all's version note (an invalid version), one line. */
   let allNote = ""
   /** When the door was last read (ms). */
