@@ -147,6 +147,19 @@ The paths and the phone form are explained in [CRED.md](CRED.md#which-client-ans
 | No code on the phone | The code push goes out only once the page is open, under its own archived child session titled `apex · secure code`. Tapping the notification opens OpenCode and removes it | Pull down the notification shade and read the code without tapping. Use **Send the code again** on the page (3 at most, 15 s apart). If it still fails, look for `code push: no archived session` in the log. |
 | Load warning: `"cred.mobile.allowTyped" is retired` | The key is from an older config | Remove it. |
 
+## A change in the Machines panel is not saved
+
+The Setup view of the Machines panel refuses a change in words and writes nothing. The rules are in [MACHINES.md](MACHINES.md#when-a-change-is-refused).
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| "Not saved: Create, step 2 › shell. This key is not one apex reads here." (any "Not saved: …") | The message names the field and the reason. Here, a step has a key the runtime does not read | Fix or remove that field and save again. |
+| "The key … holds a secret in plain text. Write {{cred.NAME}} there and store the secret as a credential." | A literal secret under a key such as authorization, token, key, secret, password or cookie, also in a command's `env` | Store the secret as a credential (Setup, Credentials, **Add credential**) and write `{{cred.NAME}}` or `{{env.NAME}}` there. `env:NAME` and `file:PATH` are refused in a machine step. |
+| "Providers are read-only while … holds a secret in plain text" | One provider holds a literal secret, which locks every provider | Move that secret to a stored credential in the config file. |
+| "A machine operation is running. Changes wait until it ends." | Saving the config reloads apex and would cut the operation | Wait until the machine's operation ends, then save again. |
+| "The change is not saved yet. Try Confirm again." | At confirm a machine operation runs or the machines could not be read; the change is still pending | Press **Confirm** again before the card expires (120 seconds). |
+| "The review expired. Make the change again." or "The change was not saved." | The card expired, the config changed in between, or a rule now refuses. The message is general at this step: it does not name the field | Make the change again. |
+| "Set in your personal file, so it is read-only here." | The entry comes from your personal file | Change it there. The Setup view writes the global config only. |
 ## The browser tools say "No desktop browser is connected"
 
 That message comes from OpenCode: no browser is attached to the session. To let agents use your own browser, install OpenCode's [browse](https://opencode.ai/product/browse) and use its tools.

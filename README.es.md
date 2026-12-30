@@ -134,7 +134,7 @@ Cada módulo tiene un interruptor, `modules.<nombre>`. El valor por defecto es e
 | `extras` | Servidores MCP adicionales (ast-grep está apagado) | activo | [EXTRAS](docs/EXTRAS.md) |
 | `agentRequest` | Cabeceras y cuerpo de petición por agente | activo (no hace nada sin `agents.<id>.request`) | [AGENT-REQUEST](docs/AGENT-REQUEST.md) |
 | `memorySync` | Compartir el wiki mediante un repositorio git | apagado | [MEMORY-SYNC](docs/MEMORY-SYNC.md) |
-| `machines` | Arrancar, suspender y destruir máquinas remotas (experimental; apex enciende por sí mismo el flag `machines` de OpenCode). Encendido desde la 2.5.1, que revierte el valor por defecto de la 2.5.0; antes de bajar a la 2.5.0 o anterior, ejecuta `/apex-flags undo` | encendido | [MACHINES](docs/MACHINES.md) |
+| `machines` | Arrancar, suspender y destruir máquinas remotas (experimental; apex enciende por sí mismo el flag `machines` de OpenCode). Un panel «Máquinas» hace lo mismo a mano, y su vista «Ajustes» edita proveedores, máquinas y las variables que recibe cada una, con la tarjeta de revisión de los ajustes. Encendido desde la 2.5.1, que revierte el valor por defecto de la 2.5.0; antes de bajar a la 2.5.0 o anterior, ejecuta `/apex-flags undo` | encendido | [MACHINES](docs/MACHINES.md) |
 | `hostFlags` (un modo, no un módulo) | Proponer o ajustar las opciones experimentales de OpenCode, sin pisar nunca las tuyas | apagado | [HOST-FLAGS](docs/HOST-FLAGS.md) |
 
 La voz y el workbench no son módulos: tienen sus propias claves (`voice.*`, `workbench.enabled`). La voz está apagada hasta que eliges un modelo de voz.

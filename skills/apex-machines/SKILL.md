@@ -56,6 +56,13 @@ The worker needs a global WebSocket. It refuses join, up and run with exit code 
 
 The person can run the same operations from a terminal: `npx -p opencode-apex apex-machines list | up <name> | suspend <name> | destroy <name> | update <name> | door status | door stop | worker version`. The command reads the global apex config only and never opens the credentials store, so a `{ "cred": … }` password or a `{{cred.…}}` step needs OpenCode and the tools. `door start` and `door rotate` are not in the CLI: they need the credentials store.
 
+## The person can do this by hand
+
+The Machines panel (Desktop and Web) does the same operations, plus the door's Start and Stop; the TUI page `/apex-machines` has the list. The panel acts as the person: the `build`-only rule is for your tools.
+
+Config edits belong to the person. The panel's **Setup** view edits providers, machines and `cred.env.machines` in the global config; each change goes through the settings review card and is written only when the person confirms. Never write the `machines` block behind their back; describe the change.
+
+Never ask for or paste a literal secret. Name a credential: under a key that looks secret (authorization, token, key, secret, password, cookie, x-auth, also in `env`) only `{{cred.NAME}}` or `{{env.NAME}}` is accepted. `env:NAME`, `file:PATH` and `[masked]` are not. The person adds a missing credential. A refusal such as "Not saved: Create, step 2 › shell. This key is not one apex reads here." names the field: tell the person that line.
 ## Providers
 
 How a provider is written (steps, templates such as `{{workerPath}}`, `{{root}}`, `{{join}}`, `{{cred.NAME}}`, capturing ids): `references/providers.md`. Read it before you write or change a provider.
