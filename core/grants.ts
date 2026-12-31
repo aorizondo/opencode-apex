@@ -72,6 +72,11 @@ export interface Grant {
   hits: number
   readonly sessionID?: string
   readonly agent?: string
+  /**
+   * webfetch only: the HTTP methods the grant covers. An advisor allow of a GET or HEAD stores `["GET", "HEAD"]`.
+   * Absent: a person's grant covers any method (as before 2.5.3); an advisor grant stored by 2.5.2 counts as GET/HEAD.
+   */
+  readonly methods?: readonly string[]
 }
 
 /** Grant nuevo, antes de tener id y fechas. */
@@ -81,6 +86,7 @@ export interface NewGrant {
   readonly source: GrantSource
   readonly sessionID?: string
   readonly agent?: string
+  readonly methods?: readonly string[]
 }
 
 /** Rutas y entorno que usa la derivación. Inyectable en tests. */
@@ -563,6 +569,29 @@ function urlPattern(resource: string): string | undefined {
   }
 }
 
+/** Methods that only read: the only ones an advisor allow may turn into a webfetch grant. */
+export const WEBFETCH_READ_METHODS: readonly string[] = ["GET", "HEAD"]
+
+/**
+ * HTTP method of a webfetch request, from its metadata. Code Mode `fetch` always sends `{ method, url }`
+ * (OpenCode codemode/fetch.ts); image and video generation send `{ url }` only and fetch with GET, as
+ * OpenCode's own `display` defaults a missing method to GET.
+ */
+export function webfetchMethod(metadata: Record<string, unknown> | undefined): string {
+  const method = metadata?.method
+  return typeof method === "string" && method.trim().length > 0 ? method.trim().toUpperCase() : "GET"
+}
+
+/**
+ * Methods a webfetch grant covers, or undefined for any method. A person's grant without `methods` keeps the
+ * behaviour before 2.5.3 (any method); an advisor grant without them was stored by 2.5.2 and counts as GET/HEAD.
+ */
+export function grantMethods(grant: Pick<Grant, "action" | "source" | "methods">): readonly string[] | undefined {
+  if (grant.action !== "webfetch") return undefined
+  if (grant.methods) return grant.methods
+  return grant.source === "advisor" ? WEBFETCH_READ_METHODS : undefined
+}
+
 // ---------------------------------------------------------------------------
 // Derivación y cobertura
 // ---------------------------------------------------------------------------
@@ -584,9 +613,14 @@ export function derivePattern(action: string, resource: string, paths: GrantPath
   return filePattern(resource, paths)
 }
 
-/** ¿El grant cubre este recurso de esta acción? */
-export function covers(grant: Grant, action: string, resource: string, paths: GrantPaths = defaultGrantPaths()): boolean {
+/**
+ * ¿El grant cubre este recurso de esta acción? `method` is the webfetch request's method (see `webfetchMethod`); a
+ * grant limited to some methods never covers a request whose method is unknown.
+ */
+export function covers(grant: Grant, action: string, resource: string, paths: GrantPaths = defaultGrantPaths(), method?: string): boolean {
   if (grant.action !== action || !GRANTABLE.has(action)) return false
+  const methods = grantMethods(grant)
+  if (methods && (method === undefined || !methods.includes(method.toUpperCase()))) return false
   if (action !== "external_directory") return derivePattern(action, resource, paths) === grant.pattern
   if (!grant.pattern.endsWith("/*")) return false
   const dir = externalDir(resource)
@@ -605,19 +639,20 @@ export function matchGrants(
   action: string,
   resources: readonly string[],
   paths: GrantPaths = defaultGrantPaths(),
+  method?: string,
 ): Grant[] | undefined {
   if (resources.length === 0) return undefined
   const used = new Map<string, Grant>()
   for (const resource of resources) {
-    const grant = grants.find((g) => covers(g, action, resource, paths))
+    const grant = grants.find((g) => covers(g, action, resource, paths, method))
     if (!grant) return undefined
     used.set(grant.id, grant)
   }
   return [...used.values()]
 }
 
-export function allCovered(grants: readonly Grant[], action: string, resources: readonly string[], paths?: GrantPaths): boolean {
-  return matchGrants(grants, action, resources, paths) !== undefined
+export function allCovered(grants: readonly Grant[], action: string, resources: readonly string[], paths?: GrantPaths, method?: string): boolean {
+  return matchGrants(grants, action, resources, paths, method) !== undefined
 }
 
 export interface GrantOrigin {
@@ -626,6 +661,8 @@ export interface GrantOrigin {
   readonly agent?: string
   /** El evento trae `metadata.reason` (comando opaco): nunca se concede. */
   readonly opaque?: boolean
+  /** webfetch from the advisor: the request's method. Only GET or HEAD makes a grant, limited to GET/HEAD. */
+  readonly method?: string
 }
 
 /**
@@ -634,6 +671,9 @@ export interface GrantOrigin {
  */
 export function grantsFromOnce(action: string, resources: readonly string[], paths: GrantPaths, origin: GrantOrigin): NewGrant[] | undefined {
   if (resources.length === 0 || origin.opaque) return undefined
+  // An advisor allow of a webfetch covers only reads: a POST, PUT, PATCH or DELETE is asked again every time.
+  const readOnly = action === "webfetch" && origin.source === "advisor"
+  if (readOnly && !WEBFETCH_READ_METHODS.includes((origin.method ?? "GET").toUpperCase())) return undefined
   const out: NewGrant[] = []
   for (const resource of resources) {
     const pattern = derivePattern(action, resource, paths)
@@ -645,6 +685,7 @@ export function grantsFromOnce(action: string, resources: readonly string[], pat
         source: origin.source,
         ...(origin.sessionID ? { sessionID: origin.sessionID } : {}),
         ...(origin.agent ? { agent: origin.agent } : {}),
+        ...(readOnly ? { methods: WEBFETCH_READ_METHODS } : {}),
       })
     }
   }
@@ -693,7 +734,8 @@ function isGrant(value: unknown): value is Grant {
     typeof g.createdAt === "number" &&
     typeof g.lastUsedAt === "number" &&
     typeof g.expiresAt === "number" &&
-    typeof g.hits === "number"
+    typeof g.hits === "number" &&
+    (g.methods === undefined || (Array.isArray(g.methods) && g.methods.every((m) => typeof m === "string")))
   )
 }
 
@@ -796,7 +838,9 @@ export function addGrants(
 ): Grant[] {
   const next = liveGrants(list, now, options.ttlDays).map((g) => ({ ...g }))
   for (const candidate of candidates) {
-    const existing = next.find((g) => g.action === candidate.action && g.pattern === candidate.pattern)
+    // Same methods too: an advisor GET/HEAD grant must not swallow a person's grant for any method, or the reverse.
+    const sameMethods = (g: Grant) => (grantMethods(g) ?? []).join(",") === (grantMethods(candidate) ?? []).join(",")
+    const existing = next.find((g) => g.action === candidate.action && g.pattern === candidate.pattern && sameMethods(g))
     if (existing) {
       existing.expiresAt = Math.max(existing.expiresAt, expiresFrom(now, options.ttlDays))
       continue
@@ -812,6 +856,7 @@ export function addGrants(
       hits: 0,
       ...(candidate.sessionID ? { sessionID: candidate.sessionID } : {}),
       ...(candidate.agent ? { agent: candidate.agent } : {}),
+      ...(candidate.methods ? { methods: candidate.methods } : {}),
     })
   }
   return capGrants(next, options.maxPerProject)
@@ -1134,7 +1179,8 @@ export function isIgnoredEvaluation(flags: { agent?: string; advisorSession: boo
  */
 export function applyGrantsToEvent(event: EvaluationEvent, grants: readonly Grant[], paths: GrantPaths): Grant[] | undefined {
   if (event.effect !== "ask" || isForcedAsk(event) || event.metadata?.reason) return undefined
-  const matched = matchGrants(grants, event.action, event.resources, paths)
+  const method = event.action === "webfetch" ? webfetchMethod(event.metadata) : undefined
+  const matched = matchGrants(grants, event.action, event.resources, paths, method)
   if (!matched) return undefined
   event.effect = "allow"
   return matched
@@ -1367,6 +1413,7 @@ export async function recordAdvisorGrant(
       sessionID: event.sessionID,
       ...(event.agent ? { agent: event.agent } : {}),
       opaque: Boolean(event.metadata?.reason),
+      ...(event.action === "webfetch" ? { method: webfetchMethod(event.metadata) } : {}),
     })
     if (!grants) return
     const saved = mutateGrantFile(grantsFile(session.key), session.key, (list, now) =>
@@ -1389,7 +1436,7 @@ function renderGrantList(grants: readonly Grant[], now: number, ttlDays: number)
     say("row", {
       id: g.id.slice(0, 8),
       action: g.action.padEnd(18),
-      pattern: g.pattern,
+      pattern: grantMethods(g) ? `${g.pattern} (${grantMethods(g)?.join("/")})` : g.pattern,
       origin: say(g.source === "user" ? "person" : "advisor"),
       hits: g.hits,
       until: g.expiresAt >= NO_EXPIRY ? say("never") : new Date(g.expiresAt).toISOString().slice(0, 10),

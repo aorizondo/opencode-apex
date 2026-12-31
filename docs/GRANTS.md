@@ -36,7 +36,7 @@ Look at what apex remembers, in OpenCode:
 | `shell` | The exact command, or `<cmd> *` for plain read-only commands with simple arguments |
 | `external_directory` | The project root (never the session directory or a parent of it) |
 | `read`, `edit`, `write`, `patch` | The exact file |
-| `webfetch` | The origin of the URL, or the exact URL when the host is `localhost`, private, `*.internal` or an IP address |
+| `webfetch` | The origin of the URL, or the exact URL when the host is `localhost`, private, `*.internal` or an IP address. From the advisor: only a GET or HEAD allow is remembered, and it covers only GET and HEAD (a grant from before 2.5.3 counts as GET/HEAD); a POST, PUT, PATCH or DELETE is asked every time. Your own "once" covers any method |
 
 Never remembered: destructive commands; commands with quotes, `$`, `*` or shell wrappers; names that look like secrets; any other action. A deny, an `ask` forced by a [guard](GUARD.md) rule or by a parallel session, and a request that carries a reason are never turned into allow.
 

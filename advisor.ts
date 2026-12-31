@@ -399,6 +399,8 @@ export function planCacheKey(plan: AdvisorPlan | undefined): string {
  * reused in another session.
  * `processes` (the affected-process block) joins the key only for kill-type commands: `kill 1234`
  * approved while 1234 was the agent's test server is no good once that PID is the user's browser.
+ * `input` (see `requestInputKey`) joins the key only for requests whose meaning lives in their metadata. Without
+ * it the key is the 2.5.2 key, so verdicts already cached stay valid.
  * Conversation is not in the key: it changed on every request, so the cache almost never hit.
  */
 export function generateCacheKey(
@@ -407,26 +409,145 @@ export function generateCacheKey(
   resources: readonly string[],
   processes = "",
   rootID = "",
+  input = "",
 ): string {
   const normalized = [...new Set(resources.map((resource) => resource.trim()))].sort()
-  const input = JSON.stringify([agent, action, normalized, processes, rootID])
-  return createHash("sha256").update(input).digest("hex").slice(0, 32)
+  const parts: unknown[] = [agent, action, normalized, processes, rootID]
+  if (input) parts.push(input)
+  return createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 32)
 }
 
-async function loadCache(storage: Plugin.Context["storage"]): Promise<Map<string, CacheEntry>> {
+/**
+ * JSON replacer for the canonical form: a Map or a Set keeps its content (JSON alone writes `{}`). A Date
+ * reaches it already as its ISO text (`toJSON` runs first), and a class instance as its own fields.
+ */
+function canonicalReplacer(_key: string, value: unknown): unknown {
+  if (value instanceof Map) return { "$map": [...value.entries()] }
+  if (value instanceof Set) return { "$set": [...value.values()] }
+  return value
+}
+
+/**
+ * Copy of plain JSON data with object keys sorted at every depth; arrays keep their order. Built on
+ * `Object.create(null)`, so a `__proto__` key stays a key instead of setting the prototype.
+ */
+function sortedKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortedKeys)
+  if (value === null || typeof value !== "object") return value
+  const out = Object.create(null) as Record<string, unknown>
+  for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+    out[key] = sortedKeys((value as Record<string, unknown>)[key])
+  }
+  return out
+}
+
+/**
+ * JSON with object keys sorted at every depth: the same input gives the same text whatever its key order. The
+ * value goes through JSON first, so a Date counts by its time and a class instance by its fields, not as `{}`.
+ */
+export function stableJson(value: unknown): string {
+  const plain = JSON.stringify(value, canonicalReplacer)
+  if (plain === undefined) return "null"
+  return JSON.stringify(sortedKeys(JSON.parse(plain)))
+}
+
+/**
+ * Digest of a request's input for the cache key: the full SHA-256 of its stable JSON (64 hex characters; it only
+ * feeds the outer key hash, so it is not cut). The raw input is never kept in the cache or the audit log: it can
+ * hold message text or secrets. An input that cannot be serialised (a cycle, a BigInt) gets a random digest, so it
+ * is never served from the cache.
+ */
+export function inputHash(value: unknown): string {
+  let text: string
+  try {
+    text = stableJson(value)
+  } catch {
+    text = randomUUID()
+  }
+  return createHash("sha256").update(text).digest("hex")
+}
+
+/**
+ * Requests of OpenCode 2.7.0 that name a real resource while what decides the verdict is in their metadata. Each
+ * one's metadata holds no id or timestamp that changes between identical calls, so the cache still hits:
+ * - `webfetch`: Code Mode `fetch` asks with `[url]` and `{ method, url }` (codemode/fetch.ts:84, :418), so a GET
+ *   allow must not cover a POST; image and video generation send `{ url }` only, the same as the resource.
+ * - `opencode_api`: `[METHOD path]` and `{ input: { method, url, directory?, body? } }` (codemode/fetch.ts:317).
+ * - `opencode_session_prompt`: `[sessionID]` and `{ input: { sessionID, text } }` (tool/plugin/cross-session.ts:171).
+ * - `opencode_session_create`: `[directory]` and `{ input: { directory, title?, agent?, model?, prompt? } }`
+ *   (tool/plugin/cross-session.ts:118).
+ * - `artifact_publish`: `[destination:visibility]` and `{ title, provider, destination, visibility }`
+ *   (tool/plugin/artifact.ts:202).
+ */
+export const INPUT_KEYED_ACTIONS: ReadonlySet<string> = new Set([
+  "webfetch",
+  "opencode_api",
+  "opencode_session_prompt",
+  "opencode_session_create",
+  "artifact_publish",
+])
+
+/**
+ * Input part of the cache key: the digest of the whole metadata (`{ input }` for an MCP tool), joined to the key
+ * when the resources say nothing about the call (none, or only `*`: MCP tools, handoff, question) or when the
+ * action is in `INPUT_KEYED_ACTIONS`. So an allow for `beeper_send_message` to one chat is not reused for another
+ * chat, nor a GET allow for a POST. Empty for any other request (shell, files), whose key stays as it was.
+ */
+export function requestInputKey(
+  resources: readonly string[],
+  metadata: Record<string, unknown> | undefined,
+  action = "",
+): string {
+  const wildcard = resources.every((resource) => resource.trim() === "" || resource.trim() === "*")
+  return wildcard || INPUT_KEYED_ACTIONS.has(action) ? `input:${inputHash(metadata ?? {})}` : ""
+}
+
+/** Cache key of one permission request, as the permission hook builds it. */
+export function permissionCacheKey(
+  event: { agent?: string; action: string; resources: readonly string[]; metadata?: Record<string, unknown> },
+  context: string,
+  rootID: string,
+): string {
+  return generateCacheKey(
+    event.agent ?? "",
+    event.action,
+    event.resources,
+    context,
+    rootID,
+    requestInputKey(event.resources, event.metadata, event.action),
+  )
+}
+
+/** Drops the entries older than the cache TTL, in place. Returns how many it dropped. */
+export function pruneCache(cache: Map<string, CacheEntry>, now = Date.now()): number {
+  let dropped = 0
+  for (const [key, entry] of cache) {
+    if (!(now - entry.timestamp < CACHE_TTL_MS)) {
+      cache.delete(key)
+      dropped++
+    }
+  }
+  return dropped
+}
+
+/** Reads the verdict cache from plugin storage, without the expired entries. */
+export async function loadCache(storage: Plugin.Context["storage"], now = Date.now()): Promise<Map<string, CacheEntry>> {
   const stored = await Effect.runPromise(storage.get(ADVISOR_CACHE_KEY))
   if (!stored) return new Map()
   try {
-    return new Map(JSON.parse(stored as string) as [string, CacheEntry][])
+    const cache = new Map(JSON.parse(stored as string) as [string, CacheEntry][])
+    pruneCache(cache, now)
+    return cache
   } catch {
     return new Map()
   }
 }
 
-async function saveCache(storage: Plugin.Context["storage"], cache: Map<string, CacheEntry>): Promise<void> {
+/** Writes the verdict cache to plugin storage, after dropping the expired entries. */
+export async function saveCache(storage: Plugin.Context["storage"], cache: Map<string, CacheEntry>, now = Date.now()): Promise<void> {
+  pruneCache(cache, now)
   await Effect.runPromise(storage.set(ADVISOR_CACHE_KEY, JSON.stringify(Array.from(cache.entries())) as never))
 }
-
 async function loadAuditLog(storage: Plugin.Context["storage"]): Promise<AuditEntry[]> {
   const stored = await Effect.runPromise(storage.get(ADVISOR_AUDIT_KEY))
   if (!stored) return []
@@ -1339,9 +1460,9 @@ export function register(
           })
           return
         }
-        // Se calculan ANTES de la caché: ambos forman parte de la clave — si el
-        // usuario acaba de autorizar algo en el chat, la clave cambia y no se
-        // sirve un veredicto cacheado de antes de esa autorización.
+        // Computed BEFORE the cache: the process block (kill-type commands) is part of the key, and the root
+        // session too. The conversation is not: a verdict cached in the last 10 minutes is reused even after the
+        // person writes something new in the chat.
         const processes = processContext
           ? await buildProcessContext(ctx, { sessionID: e.sessionID, action: e.action, resources: e.resources }).catch(
               () => null,
@@ -1368,7 +1489,7 @@ export function register(
         // El paso actual forma parte de la clave (su id, no su estado: el veredicto no cambia al pasar de pendiente a en curso).
         const planText = planBlockOf(rootID)
         const planKey = planOn ? planStepKeyOf(rootID) : ""
-        const cacheKey = generateCacheKey(e.agent ?? "", e.action, e.resources, `${processes?.text ?? ""}${planKey}`, rootID)
+        const cacheKey = permissionCacheKey(e, `${processes?.text ?? ""}${planKey}`, rootID)
 
         // Fast path: cached verdict. Built before the conversation context: a hit does not need it.
         const cached = cache.get(cacheKey)

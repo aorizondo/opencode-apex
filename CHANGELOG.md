@@ -3,6 +3,16 @@
 All notable changes to `opencode-apex`. Format based on
 [Keep a Changelog](https://keepachangelog.com/); versioning follows [SemVer](https://semver.org/).
 
+## [2.5.3] — 2026-12-31
+
+### Security
+
+- **An advisor verdict no longer covers other arguments of the same tool.** The advisor's cache key had only the agent, the action and the resources, but some requests carry what decides the verdict in their metadata. So for 10 minutes one allow was reused for any arguments: for an MCP tool such as `beeper_send_message` or `browse_eval` (OpenCode asks with `resources: ["*"]` and the arguments in `metadata.input`), any recipient, text or code; for a Code Mode `fetch`, a POST after a GET allow to the same URL; for `opencode_session_prompt`, any text to the same session. Now a digest of the request's metadata joins the key (stable JSON with sorted keys, full SHA-256) for:
+  - any request whose resources are empty or only `*` (every MCP tool, `handoff`);
+  - `webfetch`, `opencode_api`, `opencode_session_prompt`, `opencode_session_create` and `artifact_publish`.
+
+  A verdict then covers only calls with the same metadata. OpenCode does not put everything in it: a `fetch` body and headers are never there, so a POST allow to a URL still covers any POST body to it for 10 minutes; an `opencode_api` body appears only as a 500-character preview; `artifact_publish` carries the title and target, not the content. Neither the cache nor the audit log keeps the metadata (the audit keeps the action, the resources, the verdict and the reason); the arguments still reach the advisor's session in the activity it reads. Other requests (shell, files) keep their key, so their cached verdicts stay valid. Expired entries are now dropped from the stored cache when it is read or written; before, it was never pruned. The same fault in grants is closed too: a grant made from an advisor `webfetch` allow (`grants.fromAdvisor`, on by default) covered the whole origin for any method, for 14 days. Now it carries the method: a GET or HEAD allow covers only GET and HEAD to that origin, and a POST, PUT, PATCH or DELETE allow creates no grant, so each such call goes to the advisor or to you. An advisor grant stored by 2.5.2 has no method and counts as GET/HEAD. A grant you approve yourself covers any method, as before. MCP tools and the other actions above never get a grant.
+
 ## [2.5.2] — 2026-12-30
 
 The swarm's statistics now measure what their design says, and the swarm's prompts close the gaps the corrected numbers point at. It needs OpenCode 2.7.0 or later, as 2.5.0 does. After the update, OpenCode Desktop and Web ask once to enable the apex GUI plugin again, because its version changed.
