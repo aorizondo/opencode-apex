@@ -25,6 +25,9 @@ name = "apex.plan.view"
 name = "apex.workbench.tab"
 
 [[stores]]
+name = "apex.learn.notice"
+
+[[stores]]
 name = "apex.live-output.follow"
 
 [[stores]]

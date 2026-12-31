@@ -54,6 +54,14 @@ const SHELL_LIVE = {
 }
 
 /** Cuerpo de `plan.updated`: la raíz cuyo plan cambió y su versión nueva. */
+/** `learn.pending`: counts only (never a title or a body), one per learning pass that left new pending proposals. */
+const LEARN_PENDING = {
+  type: OBJECT,
+  properties: { added: { type: INTEGER }, skills: { type: INTEGER }, pending: { type: INTEGER }, id: { type: STRING } },
+  required: ["added", "skills", "pending", "id"],
+  additionalProperties: false,
+}
+
 const PLAN_UPDATED = {
   type: OBJECT,
   properties: { rootID: { type: STRING }, version: { type: INTEGER } },
@@ -494,6 +502,10 @@ export const UI_RPC_DEFINITION = {
     "proposals.decide": { input: ANY, output: ANY },
     /** `{ id }` (w) → `{ status }`: restores the snapshot (W12). */
     "proposals.revert": { input: ANY, output: ANY },
+    /** `{}` → `{ items, total }`: the pending learn proposals (`staged`), ranked as `/learn-pending` ranks them (core/wb-learn-rpc.ts). */
+    "learn.list": { input: ANY, output: ANY },
+    /** `{ id, decision: "approve" | "reject", sessionID? }` (w) → `{ status, id, text }`: through the learn controller, or `{ error, code }`. */
+    "learn.decide": { input: ANY, output: ANY },
     /** `{}` → `{ enabled, stt, tts, ready, maxSeconds, lang }`: `tts` is the model ref or "none"; `stt` is always "none" (dictation moved to Hex in 2.4.42; the field stays for windows that already read it). */
     "voice.status": { input: ANY, output: ANY },
     /** `{ text, lang?, voice?, sessionID?, directory? }` → `{ engine: "model", readID, parts, lang }` (parts are fetched with voice.part), `{ audio: null, engine: "none" }` without voice.tts.model, or `{ error, code }`. */
@@ -549,6 +561,8 @@ export const UI_RPC_DEFINITION = {
     "maint.alert": { schema: ANY },
     "memory.updated": { schema: ANY },
     "proposals.updated": { schema: ANY },
+    /** A learning pass left new pending learn proposals: `{ added, skills, pending, id }`, counts only. Live only. */
+    "learn.pending": { schema: LEARN_PENDING },
     /** A voice call started (the shortcut, or another window): open windows pick it up (gui/call.ts). Live only. */
     "call.changed": { schema: ANY },
     /** The keyboard shortcut asks the app that holds the call: `{ nonce, window }`; the window answers with `call.route { ack }` (core/voice-call-route.ts). */

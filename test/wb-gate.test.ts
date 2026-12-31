@@ -35,6 +35,7 @@ const METHODS = [
   "memory.list", "memory.get", "memory.update", "memory.supersede", "memory.restore", "memory.effect", "memory.label",
   "memory.embeddings.status", "memory.embeddings.eval",
   "proposals.list", "proposals.decide", "proposals.revert",
+  "learn.list", "learn.decide",
   "voice.status", "voice.speak", "voice.part", "voice.stream", "voice.streamState", "voice.stop", "voice.models",
   "plan.gantt",
 ]

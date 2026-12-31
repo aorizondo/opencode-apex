@@ -27,9 +27,12 @@ import { wbProposalsTab } from "./wb-proposals"
 import { WB_EVENTS, type WbEvent, type WbNode, type WbTab, type WbTabHost, type WbTabId } from "./wb-tab"
 import { onServerEvents } from "./server-events"
 import { freshEditor } from "./fresh-editor"
+import { createThrottle, learnPendingOf, type LearnNotice, type NoticeState, noticeText } from "./learn-notify-model"
 
 const PANEL_ID = "workbench"
 const TAB_STORE = "apex.workbench.tab"
+/** When the last learn notice was shown and which announcements it told (gui/learn-notify-model.ts), for every window. */
+const NOTICE_STORE = "apex.learn.notice"
 const EVENT_PREFIX = "rpc.apex-ui."
 const DEFAULT_TAB: WbTabId = "models"
 
@@ -279,7 +282,50 @@ export function attachWorkbenchPanel(ctx: WindowCtx): void {
   })
   void refreshSwitch()
 
+  // 2.5.4: one OS notice when learning passes leave new learn proposals (`learn.pending`, counts only). At most one per
+  // 30 minutes across every window: the last notice's time and the announcements it told live in the host's global store
+  // (NOTICE_STORE), which every window reads and another window's Set updates, so a new or reloaded window does not notify
+  // again within the gap. What comes meanwhile is added up and told when the gap ends (gui/learn-notify-model.ts). The
+  // notice id is fixed, so the host shows it once across windows. Clicking it opens this panel on the Proposals tab.
+  const noticeStore = ctx.GetService("Store").Value<NoticeState | null>(NOTICE_STORE, null)
+  const throttle = createThrottle(undefined, { get: () => noticeStore.Get(), set: (state) => noticeStore.Set({ at: state.at, ids: [...state.ids] }) })
+  let flushPending = false
+  const notifyLearn = (notice: LearnNotice): void => {
+    try {
+      const words = noticeText(App.Locale(), notice)
+      ctx.GetService("Notifications").Notify({
+        id: "apex-learn-pending",
+        title: words.title,
+        body: words.body,
+        onClick: () => {
+          tabStore.Set("proposals")
+          try {
+            Layout.OpenPanel(PANEL_ID)
+          } catch {
+            // no session on screen: the notice still said where to look
+          }
+        },
+      })
+    } catch (error) {
+      console.error(`apex: learn notice not shown: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  const learnPending = (data: unknown): void => {
+    const counts = learnPendingOf(data)
+    if (!counts) return
+    const offered = throttle.offer(counts, Date.now())
+    if (offered.notice) return notifyLearn(offered.notice)
+    if (offered.due === undefined || flushPending) return
+    flushPending = true
+    setTimeout(() => {
+      flushPending = false
+      const notice = throttle.flush(Date.now())
+      if (notice) notifyLearn(notice)
+    }, Math.max(1000, offered.due - Date.now()))
+  }
+
   onServerEvents(Server, EVENT_PREFIX).Connect((event) => {
+    if (event.type === `${EVENT_PREFIX}learn.pending`) learnPending(event.data)
     if (!workbenchOn || shown === undefined || !event.type.startsWith(EVENT_PREFIX)) return
     const name = event.type.slice(EVENT_PREFIX.length)
     if (!isWbEvent(name)) return
