@@ -201,7 +201,7 @@ function candidate(action: string, pattern: string): { action: string; pattern: 
   check("alta: una entrada", list.length === 1)
   check("alta: caduca en ttlDays", list[0]?.expiresAt === NOW + 14 * DAY)
   const again = grants.addGrants(list, [candidate("external_directory", "/work/repo/*")], NOW + DAY, OPTS)
-  check("sin duplicados por (acción, patrón)", again.length === 1)
+  check("sin duplicados por (acción, patrón, métodos)", again.length === 1)
   check("un duplicado solo alarga la caducidad", again[0]?.expiresAt === NOW + DAY + 14 * DAY)
   const touched = grants.touchGrant({ ...list[0] }, NOW + 5 * DAY, 14)
   check("caducidad deslizante: el uso la alarga", touched.expiresAt === NOW + 19 * DAY && touched.hits === 1)
@@ -895,6 +895,67 @@ console.log("contador por nivel")
   check("resumen: una petición no cubierta se marca y se recupera una vez", (statsMod.markUncovered("kk", NOW), statsMod.takeUncovered("kk", NOW)) === true && statsMod.takeUncovered("kk", NOW) === false)
 }
 
+console.log("webfetch: an advisor grant carries the method (2.5.3)")
+{
+  const { Effect } = await import("effect")
+  const URL_ = "https://api.example.com/items"
+  const fetchEv = (method: string) => ev("ask", [URL_], "webfetch", { method, url: URL_ })
+  const stateHome = mkdtempSync(join(tmpdir(), "apex-grants-state-"))
+  const savedState = process.env.XDG_STATE_HOME
+  process.env.XDG_STATE_HOME = stateHome
+  try {
+    // The real advisor path: recordAdvisorGrant reads the request's method from its metadata.
+    const ctxFor = (projectID: string) =>
+      ({ location: { directory: scratch }, session: { get: () => Effect.succeed({ projectID, directory: scratch }) } }) as any
+    const cfg = { ...defaultGrantsConfig(), enabled: true, fromAdvisor: true }
+    await grants.recordAdvisorGrant(ctxFor("adv_get"), { sessionID: "ses_adv_get", action: "webfetch", resources: [URL_], metadata: { method: "GET", url: URL_ } }, cfg)
+    const got = grants.readGrantFile(grants.grantsFile("project:adv_get")).grants
+    check("advisor GET allow → one webfetch grant for the origin", got.length === 1 && got[0]?.pattern === "https://api.example.com/*")
+    const postAfterGet = fetchEv("POST")
+    grants.applyGrantsToEvent(postAfterGet, got, paths)
+    check("advisor GET allow does not cover a POST to the same origin", postAfterGet.effect === "ask")
+    const getAgain = fetchEv("GET")
+    grants.applyGrantsToEvent(getAgain, got, paths)
+    const headAgain = fetchEv("HEAD")
+    grants.applyGrantsToEvent(headAgain, got, paths)
+    check("advisor GET allow still covers GET and HEAD to that origin", getAgain.effect === "allow" && headAgain.effect === "allow")
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+      const project = `adv_${method.toLowerCase()}`
+      await grants.recordAdvisorGrant(ctxFor(project), { sessionID: `ses_${project}`, action: "webfetch", resources: [URL_], metadata: { method, url: URL_ } }, cfg)
+      check(`advisor ${method} allow creates no grant`, grants.readGrantFile(grants.grantsFile(`project:${project}`)).grants.length === 0)
+    }
+  } finally {
+    if (savedState === undefined) delete process.env.XDG_STATE_HOME
+    else process.env.XDG_STATE_HOME = savedState
+    rmSync(stateHome, { recursive: true, force: true })
+  }
+  // A grant stored by 2.5.2 has no methods: from the advisor it counts as GET/HEAD only.
+  const old = { id: "old1", action: "webfetch", pattern: "https://api.example.com/*", source: "advisor", createdAt: 0, lastUsedAt: 0, expiresAt: NOW + DAY, hits: 0 }
+  const postOld = fetchEv("POST")
+  grants.applyGrantsToEvent(postOld, [old], paths)
+  check("old method-less advisor grant does not cover a POST", postOld.effect === "ask")
+  const getOld = fetchEv("GET")
+  grants.applyGrantsToEvent(getOld, [old], paths)
+  check("old method-less advisor grant still covers a GET", getOld.effect === "allow")
+  // A person's grant keeps the behaviour before 2.5.3: any method.
+  const person = grants.addGrants([], grants.grantsFromOnce("webfetch", [URL_], paths, { source: "user" }) ?? [], NOW, OPTS)
+  const postPerson = fetchEv("POST")
+  grants.applyGrantsToEvent(postPerson, person, paths)
+  check("person's webfetch grant has no methods and covers a POST (unchanged)", person[0]?.methods === undefined && postPerson.effect === "allow")
+  const both = grants.addGrants(person, grants.grantsFromOnce("webfetch", [URL_], paths, { source: "advisor", method: "GET" }) ?? [], NOW, OPTS)
+  check("advisor GET grant does not merge into a person's grant for the same origin", both.length === 2)
+  // The methods survive the grant file; a stored grant with malformed methods is not read (it could not be matched safely).
+  {
+    const file = grants.grantsFile("project:methods", base)
+    grants.mutateGrantFile(file, "project:methods", (list: any[], now: number) => grants.addGrants(list, grants.grantsFromOnce("webfetch", [URL_], paths, { source: "advisor", method: "HEAD" }) ?? [], now, OPTS), NOW)
+    const back = grants.readGrantFile(file).grants
+    check("grant file keeps the methods of an advisor webfetch grant", back.length === 1 && JSON.stringify(back[0]?.methods) === '["GET","HEAD"]')
+    const bad = grants.grantsFile("project:badmethods", base)
+    mkdirSync(join(bad, ".."), { recursive: true })
+    writeFileSync(bad, JSON.stringify({ version: 1, project: "project:badmethods", grants: [{ ...old, id: "bad1", methods: "POST" }, { ...old, id: "ok1" }] }))
+    const read = grants.readGrantFile(bad).grants
+    check("a stored grant with malformed methods is dropped, a valid one stays", read.length === 1 && read[0]?.id === "ok1")
+  }}
 console.log(`\n${passed} ok, ${failed} fallos`)
 rmSync(base, { recursive: true, force: true })
 rmSync(scratch, { recursive: true, force: true })
