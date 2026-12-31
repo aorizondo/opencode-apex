@@ -139,6 +139,17 @@ check("propuesta ya decidida rechaza", LIB.stageDecision({ ...queued, status: "s
   check("prompt: reglas duras", prompt.includes("No secrets") && prompt.includes("Never grant or widen permissions") && prompt.includes("Evidence required"))
   check("prompt: solo lee, apex escribe", prompt.includes("You READ only. You never write files."))
   check("prompt: sin herramienta de preguntas ni otras rutas", prompt.includes("No question tool, no other paths."))
+  check(
+    "prompt (2.5.4): skill by recurrence in 2+ sessions and wasted work; hard rules stay lessons and are copied in; curated and factor advice to skill.suggest",
+    prompt.includes("Seen before lists it ×2+ and, with this session, 2+ sessions") &&
+      prompt.includes("this delta shows the bare run wasted work") &&
+      prompt.includes("that rule is ALSO its own lesson") &&
+      prompt.includes("lesson = one rule, trap or fact") &&
+      prompt.includes("Curated id: skill.suggest") &&
+      prompt.includes("Model/effort, machine, env or time-of-day advice: skill.suggest, never a skill body") &&
+      prompt.includes("Max 1 skill per pass"),
+  )
+  check("prompt (2.5.4): a duplicate is skipped again (apex folds it), discards are outside the item cap", prompt.includes("log line or proposal: skip.") && prompt.includes("discards not counted") && !prompt.includes('note "recurs"'))
   check("petición de consolidación: candidatos con motivo y reglas", LIB.renderConsolidationRequest("consolidate_x", [{ paths: ["entities/A.md", "entities/a.md"], reason: "similar names" }], 25).includes("entities/A.md + entities/a.md · similar names") && LIB.renderConsolidationRequest("consolidate_x", [], 25).includes("entities/User.md"))
   const { REQUEST_CLOSE } = await import(`${APEX}/core/closing.ts`)
   check("prompt del bibliotecario: inglés, solo tools, «reply exactly: ok»", prompt.includes("English only") && prompt.includes("reply exactly: ok") && prompt.includes("Non-apex message") && !/zero text|end turn/.test(prompt))
@@ -335,6 +346,35 @@ const WIKI = await import(`${APEX}/core/wiki.ts`)
   check("quote: quote only in an [event] line: not vouched", !quotedFromUser("[event] siempre dry-run antes de aplicar", "siempre dry-run antes de aplicar", "Dry-run", "Siempre dry-run antes de aplicar."))
   check("quote: shorter than QUOTE_MIN: never", !quotedFromUser("[user] sí", "sí", "Sí", "Sí."))
   check("contentWords: stopwords and short words dropped, lowercased", contentWords("The and para Dry-run 9090 Producción").size === 3 && contentWords("The and it").size === 0)
+}
+
+// ===========================================================================
+console.log("\n## Recurrence counts (Seen before)")
+{
+  const t = (title: string, createdAt: number) => ({ title, createdAt })
+  const traefik = [
+    t("Traefik does not retry certificates after DNS changes", 1),
+    t("Traefik will not retry a failed certificate request after DNS changes", 2),
+    t("Traefik dashboard needs basic auth", 3),
+    t("Traefik retries certificates only after a restart", 4),
+  ]
+  const groups = PROP.groupTitles(traefik)
+  const big = groups.find((g: { count: number }) => g.count === 2)
+  check("grouping: a paraphrased title joins its group (Jaccard >= 0.6)", groups.length === 3 && big?.title === "Traefik will not retry a failed certificate request after DNS changes", JSON.stringify(groups.map((g: { title: string; count: number }) => [g.title, g.count])))
+  check("grouping: a title on the same tool but another point stays apart", groups.filter((g: { count: number }) => g.count === 1).length === 2)
+  check("grouping: punctuation, case and stopwords do not matter", PROP.groupTitles([t("Use the dry-run, always!", 1), t("ALWAYS use dry run", 2)]).length === 1)
+  const lines = PROP.seenBeforeLines(traefik, "[user] hola")
+  check("Seen before: only groups seen at least twice, with the latest title, sessions and date", lines.length === 1 && lines[0] === `Seen before: "Traefik will not retry a failed certificate request after DNS changes" ×2 · 1 session · ${PROP.monthDay(2)}`, JSON.stringify(lines))
+  const pair = (words: string, at: number) => [t(`${words} alpha beta gamma`, at), t(`${words} alpha beta gamma!`, at + 1)]
+  const mixed = [...pair("deploy kubernetes cluster", 10), ...pair("rotate backup snapshot", 20)]
+  const byDelta = PROP.seenBeforeLines(mixed, "[agent] the kubernetes cluster deploy failed")
+  check("Seen before: the group closest to the delta comes first", byDelta.length === 2 && byDelta[0]!.includes("kubernetes") && byDelta[1]!.includes("snapshot"), JSON.stringify(byDelta))
+  check("Seen before: with no overlap, the most recent first", PROP.seenBeforeLines(mixed, "[user] nada que ver")[0]!.includes("snapshot"))
+  const many = Array.from({ length: 20 }, (_, i) => [t(`Topic${i} keeps failing`, i * 2), t(`topic${i} keeps failing!`, i * 2 + 1)]).flat()
+  check("Seen before: at most 8 lines", PROP.seenBeforeLines(many, "").length === 8)
+  const long = Array.from({ length: 20 }, (_, i) => [t(`Subject${i} ${"wordy ".repeat(17)}end`, i * 2), t(`subject${i} ${"wordy ".repeat(17)}end.`, i * 2 + 1)]).flat()
+  const capped = PROP.seenBeforeLines(long, "")
+  check("Seen before: the block stays within about 800 characters", capped.length > 0 && capped.length < 8 && capped.join("\n").length <= 800, String(capped.join("\n").length))
 }
 
 console.log(`\n${passed} pasan, ${failed} fallan`)

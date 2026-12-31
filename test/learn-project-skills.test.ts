@@ -113,7 +113,13 @@ try {
     const id = /requestID=(learn_[0-9a-f-]+)/.exec(f.log.libPrompts[0] ?? "")?.[1] ?? ""
     return { ...f, c, id }
   }
-  const stored = (title: string) => S.readProposals(store).find((p: { title: string }) => p.title === title)
+  const stored = (title: string) => S.readProposals(store).find((p: { id: string; title: string }) => p.title === title && !p.id.startsWith("prop_prior_"))
+  // 2.5.4 gate: a skill create needs 3 occurrences in 2+ sessions. Two earlier sightings in other sessions let it through.
+  let seedN = 0
+  const seenTwice = (title: string) =>
+    S.addProposals(store, [{ id: `prop_prior_${++seedN}`, rootID: "root_x", type: "lesson", title, body: "B.", evidence: "«e»", confidence: "medium", flags: [], status: "discarded", createdAt: NOW - 2, updatedAt: NOW - 2, seen: [{ rootID: "root_y", at: NOW - 1 }] }])
+  seenTwice("Project migration template")
+  seenTwice("Global one")
 
   {
     const p = await pass()

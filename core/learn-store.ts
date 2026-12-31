@@ -18,7 +18,7 @@ import { basename, dirname, join } from "node:path"
 import { withFileLock } from "./registry.js"
 import { stateDirectory } from "./server-endpoint.js"
 import { parseSkillFile, type PackagedSkill } from "./skills.js"
-import { isLearnedSkillId, type Confidence, type ProposalType, type WriteSource } from "./learn-proposals.js"
+import { expiredPending, isLearnedSkillId, SIGHTINGS_MAX, type Confidence, type ProposalType, type Sighting, type WriteSource } from "./learn-proposals.js"
 import { mtimeMs, withWikiLock } from "./wiki.js"
 import { assertWritable, forwardPath } from "./memory-home.js"
 import { personSay } from "./speaking.js"
@@ -58,6 +58,17 @@ export interface StoredProposal {
   /** 2.4.15, skills only: `project` = it belongs to the project `projectId` and is written in that project's skills folder. */
   readonly scope?: "project"
   readonly projectId?: string
+  /** 2.5.4: later sightings of the same item (title match), folded into this proposal instead of a new row. */
+  readonly seen?: readonly Sighting[]
+  /** 2.5.4, skills: the earlier proposals whose recurrence let this skill through the gate. */
+  readonly matched?: readonly string[]
+  /** 2.5.4: brought back from the archive; the expiry clock starts again here. */
+  readonly restoredAt?: number
+}
+
+/** 2.5.4: an expired pending proposal in `proposals-archive.json`, restorable. */
+export interface ArchivedProposal extends StoredProposal {
+  readonly archivedAt: number
 }
 
 /**
@@ -104,6 +115,7 @@ export interface LedgerEntry {
 }
 
 const PROPOSALS_FILE = "proposals.json"
+const ARCHIVE_FILE = "proposals-archive.json"
 const LEDGER_FILE = "ledger.jsonl"
 
 /** Directorio del almacén (por defecto bajo el estado de OpenCode). */
@@ -156,6 +168,103 @@ export function patchProposal(dir: string, id: string, patch: Partial<StoredProp
     }),
   )
   return updated
+}
+
+/** Folds one more sighting into a pending proposal (2.5.4). Undefined when it is gone or no longer pending. */
+export function addSighting(dir: string, id: string, sighting: Sighting, now: number = Date.now()): StoredProposal | undefined {
+  let updated: StoredProposal | undefined
+  mutateProposals(dir, (list) =>
+    list.map((item) => {
+      if (item.id !== id || (item.status !== "queued" && item.status !== "staged")) return item
+      updated = { ...item, seen: [...(item.seen ?? []), sighting].slice(-SIGHTINGS_MAX), updatedAt: now }
+      return updated
+    }),
+  )
+  return updated
+}
+
+/** Archived proposals (expired from the queue); empty when there is no file or it is corrupt. */
+export function readArchive(dir: string): ArchivedProposal[] {
+  const file = join(dir, ARCHIVE_FILE)
+  try {
+    if (!existsSync(file)) return []
+    const raw = JSON.parse(readFileSync(file, "utf8")) as unknown
+    return Array.isArray(raw) ? (raw as ArchivedProposal[]) : []
+  } catch (error) {
+    console.error(`[apex.learn] could not read ${file}, ignored: ${String(error)}`)
+    return []
+  }
+}
+
+/** 2.5.4: the archive file is not a readable list. Nothing was written over it; `copy` is the copy kept aside. */
+export class ArchiveUnreadable extends Error {
+  constructor(
+    readonly path: string,
+    readonly copy: string,
+    cause: string,
+  ) {
+    super(`archive ${path} is unreadable (${cause}); a copy is at ${copy}; nothing was written`)
+  }
+}
+
+/**
+ * The archive, read for a write. A corrupt file is never read as empty and overwritten: a copy goes aside once
+ * (`proposals-archive.json.corrupt`) and this throws ArchiveUnreadable, so expiry and restore change nothing until a
+ * person repairs or removes the file.
+ */
+function archiveForWrite(dir: string): ArchivedProposal[] {
+  const file = join(dir, ARCHIVE_FILE)
+  if (!existsSync(file)) return []
+  let cause: string
+  try {
+    const raw = JSON.parse(readFileSync(file, "utf8")) as unknown
+    if (Array.isArray(raw)) return raw as ArchivedProposal[]
+    cause = "not a list"
+  } catch (error) {
+    cause = String(error)
+  }
+  const copy = `${file}.corrupt`
+  if (!existsSync(copy)) copyFileSync(file, copy)
+  throw new ArchiveUnreadable(file, copy, cause)
+}
+
+/**
+ * Moves pending proposals not seen for `days` to `proposals-archive.json` (never deleted). Both files change under the
+ * proposals lock, so two processes cannot archive the same item twice. Returns what moved. Throws ArchiveUnreadable when
+ * the archive is corrupt; then nothing moves.
+ */
+export function archiveExpired(dir: string, now: number, days?: number): ArchivedProposal[] {
+  let moved: ArchivedProposal[] = []
+  mutateProposals(dir, (list) => {
+    const expired = new Set(expiredPending(list, now, days).map((item) => item.id))
+    if (expired.size === 0) return list
+    const archive = archiveForWrite(dir)
+    moved = list.filter((item) => expired.has(item.id)).map((item) => ({ ...item, archivedAt: now }))
+    writeAtomic(join(dir, ARCHIVE_FILE), `${JSON.stringify([...archive, ...moved], null, 2)}\n`)
+    return list.filter((item) => !expired.has(item.id))
+  })
+  return moved
+}
+
+/**
+ * Brings archived proposals back to the queue with their status (`all` or ids). Returns what came back. Each id comes
+ * back once (2.5.4): an id archived twice comes back as its latest copy, and an id already in the queue is not added
+ * again; every archived copy of a restored id leaves the archive. Throws ArchiveUnreadable when the archive is corrupt.
+ */
+export function restoreArchived(dir: string, ids: readonly string[], now: number = Date.now()): StoredProposal[] {
+  const every = ids.some((id) => id.toLowerCase() === "all")
+  let restored: StoredProposal[] = []
+  mutateProposals(dir, (list) => {
+    const archive = archiveForWrite(dir)
+    const latest = new Map<string, ArchivedProposal>()
+    for (const item of archive) if (every || ids.includes(item.id)) latest.set(item.id, item)
+    if (latest.size === 0) return list
+    const live = new Set(list.map((item) => item.id))
+    restored = [...latest.values()].filter((item) => !live.has(item.id)).map(({ archivedAt: _archivedAt, ...item }) => ({ ...item, restoredAt: now, updatedAt: now }))
+    writeAtomic(join(dir, ARCHIVE_FILE), `${JSON.stringify(archive.filter((item) => !latest.has(item.id)), null, 2)}\n`)
+    return [...list, ...restored]
+  })
+  return restored
 }
 
 export function appendLedger(dir: string, entry: LedgerEntry): void {
