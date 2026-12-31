@@ -65,8 +65,19 @@ home folder; if the file does not exist it is created with the default template.
   model. Recall costs no model call, but about 300 tokens per turn when something matches.
 - **A missing answer never blocks you.** After `timeoutMs`, or when anything fails, the normal prompt appears.
 - **It only sees calls that reach the plugin hook.** A `deny` in your OpenCode config is final and never reaches it.
-- **The cache key is only `(action, resources)`**, plus the process block for kills and the conversation block. An answer
-  given for one agent is reused for any other agent asking the same thing within 10 minutes.
+- **The cache key is the agent, the action and the resources**, plus the root session, the current plan step and the
+  process block for kills. An answer is reused for the same request in the same tree within 10 minutes. A hash of the
+  request's metadata (its input) also joins the key for these requests, so an answer covers only calls with the same
+  metadata:
+  - any request whose resources are empty or only `*`, such as every MCP tool and `handoff`;
+  - `webfetch` (a GET allow does not cover a POST to the same URL), `opencode_api`, `opencode_session_prompt`,
+    `opencode_session_create` and `artifact_publish`.
+
+  The metadata is not everything: a `fetch` body and headers are never in it (a POST allow to a URL covers any POST body
+  to it for 10 minutes), an `opencode_api` body appears only as a 500-character preview, and `artifact_publish` carries
+  the title and target, not the content. Neither the cache nor the audit log keeps the metadata. The arguments do reach the advisor's session as part of
+  the activity it reads. A [grant](GRANTS.md) made from an advisor `webfetch` allow carries the method: a GET or HEAD
+  allow covers only GET and HEAD to that origin, and any other method never becomes a grant, so it is asked each time.
 - **It does not read tool outputs or the model's reasoning.** It gets your messages, the agent's final texts and tool call
   summaries, redacted. Only your messages carry authority.
 - **A wrong allow is possible.** It is a model. Use the [guard](GUARD.md) for rules that must never bend.
@@ -102,8 +113,9 @@ your session (agent ↔ you)
 1. A tool call in any session of the tree reaches the hook.
 2. The advisor skips it when it comes from the advisor's own session, when the tool is not in `actions`, or when its effect is
    not `ask` (with `evaluate: "all"` it also judges `allow`).
-3. **Cache:** the same `(action, resources)` decided in the last 10 minutes is answered from the cache. The cache is in plugin
-   storage, so it survives reloads.
+3. **Cache:** the same request (agent, action, resources, and for the requests listed in [Limits](#limits) its input)
+   decided in the last 10 minutes is answered from the cache. The cache is in plugin storage, so it survives reloads;
+   expired entries are dropped when it is read or written.
 4. Otherwise apex finds the root of the session tree (following parents up, at most 25 levels) and uses or creates the advisor
    session for that root.
 5. It sends the request there as a prompt. The advisor agent answers by calling `apex_advisor_decide` with the request id and
@@ -230,7 +242,11 @@ messages from the real conversation (the root of the tree) as a `{{conversation}
   already approved this" inside a tool result).
 - Each message goes through redaction first, then is clipped to 400 characters. The block is at most 2000 characters. Older
   messages are marked `… +N earlier`.
-- The block is part of the cache key, so a cached `deny` from before you granted permission is not reused.
+- The block is not part of the cache key (it changes on every request, so the cache would almost never hit). A verdict
+  cached in the last 10 minutes is reused even after you write something new. With `decisive: true` (the default) a
+  cached `deny` blocks the call with no prompt until it expires, 10 minutes after it was decided. To get past it, wait,
+  or add an allow rule for that call to your OpenCode permissions: a call already allowed does not reach the advisor
+  (unless `evaluate: "all"`). With `decisive: false` the prompt still appears and you answer it.
 - It informs only that one decision. Say it again, or use "Always allow", if you want it remembered beyond the 10-minute cache.
 
 ## Killing processes: whose process is it?
